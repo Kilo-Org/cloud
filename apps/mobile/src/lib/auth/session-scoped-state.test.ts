@@ -315,6 +315,8 @@ const mocks = vi.hoisted(() => ({
   clearLastRoute: vi.fn(),
   waitForLastRouteClear: vi.fn<() => Promise<void>>(),
   notifyArtifactsChanged: vi.fn(),
+  setArtifactsProviderFenced: vi.fn(),
+  isArtifactsProviderFenced: vi.fn<() => boolean>(),
   reapTempFiles: vi.fn(),
   resetArtifactMirrorSyncState: vi.fn(),
 }));
@@ -405,6 +407,8 @@ vi.mock('@/lib/last-route', () => ({
 }));
 vi.mock('@/lib/artifacts/artifact-provider-native', () => ({
   notifyArtifactsChanged: mocks.notifyArtifactsChanged,
+  setArtifactsProviderFenced: mocks.setArtifactsProviderFenced,
+  isArtifactsProviderFenced: mocks.isArtifactsProviderFenced,
 }));
 // The engine's memo reset is observed through this spy; its own suite covers
 // what the reset does to a later run.
@@ -465,6 +469,7 @@ beforeEach(async () => {
   mocks.waitForTrustedImageHostsClear.mockResolvedValue(undefined);
   mocks.waitForLastOpenedSessionClear.mockResolvedValue(undefined);
   mocks.waitForLastRouteClear.mockResolvedValue(undefined);
+  mocks.isArtifactsProviderFenced.mockReturnValue(false);
   fakeFs.deleted.length = 0;
   fakeFs.state.rootExists = true;
   fakeFs.state.cacheDirs.clear();

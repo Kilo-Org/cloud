@@ -4,10 +4,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   captureTelemetry: vi.fn(),
   deleteRoot: vi.fn<() => void>(),
+  setArtifactsProviderFenced: vi.fn<(fenced: boolean) => void>(),
+  isArtifactsProviderFenced: vi.fn<() => boolean>(),
 }));
 
 vi.mock('@/lib/telemetry/error-sink', () => ({
   captureTelemetry: mocks.captureTelemetry,
+}));
+vi.mock('@/lib/artifacts/artifact-provider-native', () => ({
+  setArtifactsProviderFenced: mocks.setArtifactsProviderFenced,
+  isArtifactsProviderFenced: mocks.isArtifactsProviderFenced,
 }));
 // Android resolves the mirror root from the documents directory alone.
 vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
@@ -26,6 +32,7 @@ import { clearArtifactMirror } from './artifact-mirror';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.isArtifactsProviderFenced.mockReturnValue(false);
 });
 
 describe('clearArtifactMirror reporting', () => {
@@ -44,6 +51,7 @@ describe('clearArtifactMirror reporting', () => {
       level: 'warning',
       tags: { 'error.subsystem': 'artifact-mirror', 'error.operation': 'clear' },
     });
+    expect(mocks.setArtifactsProviderFenced).toHaveBeenCalledExactlyOnceWith(true);
   });
 
   it('reports nothing when the container answers', () => {
@@ -51,5 +59,6 @@ describe('clearArtifactMirror reporting', () => {
 
     expect(mocks.deleteRoot).toHaveBeenCalledTimes(1);
     expect(mocks.captureTelemetry).not.toHaveBeenCalled();
+    expect(mocks.setArtifactsProviderFenced).toHaveBeenCalledExactlyOnceWith(false);
   });
 });

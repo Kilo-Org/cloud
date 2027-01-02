@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the mirror engine owns the atomic index, repair walk, and failed-clear fence as one cohesive unit */
 import { Directory, File } from 'expo-file-system';
 import { z } from 'zod';
 
@@ -12,6 +13,7 @@ import {
   parseArtifactMirrorManifest,
   serializeArtifactMirrorManifest,
 } from './artifact-mirror-manifest';
+import { isArtifactsProviderFenced, setArtifactsProviderFenced } from './artifact-provider-native';
 
 /**
  * The read-only mirror of the signed-in user's agent artifacts, laid out for
@@ -61,6 +63,54 @@ type MirrorVerification = {
  * bounded by root count; time and run-count limits force a periodic repair.
  */
 const mirrorVerifications = new Map<string, MirrorVerification>();
+
+/**
+ * Mirror roots whose deletion failed, plus a flag for when the root URI could
+ * not even be read, so readers stay fenced until a complete snapshot replaces
+ * the tree.
+ */
+const fencedMirrorRoots = new Set<string>();
+let unknownMirrorRootFenced = false;
+
+function setMirrorFence(rootUri: string | null): void {
+  if (rootUri === null) {
+    unknownMirrorRootFenced = true;
+  } else {
+    fencedMirrorRoots.add(rootUri);
+  }
+  try {
+    setArtifactsProviderFenced(true);
+  } catch {
+    // The native module may be absent or its context torn down; the JS fence
+    // still withholds reads here.
+  }
+}
+
+function clearMirrorFence(rootUri: string | null): void {
+  if (rootUri !== null) {
+    fencedMirrorRoots.delete(rootUri);
+  }
+  unknownMirrorRootFenced = false;
+  try {
+    setArtifactsProviderFenced(false);
+  } catch {
+    // The native module may be absent or its context torn down.
+  }
+}
+
+function isMirrorFenced(rootUri: string | null): boolean {
+  if (unknownMirrorRootFenced) {
+    return true;
+  }
+  if (rootUri !== null && fencedMirrorRoots.has(rootUri)) {
+    return true;
+  }
+  try {
+    return isArtifactsProviderFenced();
+  } catch {
+    return true;
+  }
+}
 
 function rememberVerification(
   rootUri: string,
@@ -113,6 +163,15 @@ export type ArtifactMirrorReadSnapshot = { bytes: string; manifest: ArtifactMirr
 export function readArtifactMirrorSnapshot(): ArtifactMirrorReadSnapshot | null {
   const root = artifactMirrorRoot();
   if (root === null) {
+    return null;
+  }
+  let rootUri: string | null = null;
+  try {
+    rootUri = root.uri;
+  } catch {
+    rootUri = null;
+  }
+  if (isMirrorFenced(rootUri)) {
     return null;
   }
   try {
@@ -285,6 +344,7 @@ export function applyArtifactSnapshot(
           skippedRuns: cached.skippedRuns + 1,
           sessionFiles: nextSessionFiles,
         });
+        clearMirrorFence(rootUri);
       } else {
         mirrorVerifications.delete(rootUri);
       }
@@ -321,6 +381,7 @@ export function applyArtifactSnapshot(
     writeManifest(root, bytes, options.currentBytes);
     if (complete) {
       rememberVerification(rootUri, { bytes, verifiedAt: now, sessionFiles });
+      clearMirrorFence(rootUri);
     } else {
       mirrorVerifications.delete(rootUri);
     }
@@ -346,12 +407,30 @@ export function applyArtifactSnapshot(
 export function clearArtifactMirror(): void {
   mirrorVerifications.clear();
   clearMirrorVerifications();
+  let root: Directory | null = null;
+  let rootUri: string | null = null;
   try {
-    const root = artifactMirrorRoot();
+    root = artifactMirrorRoot();
+    rootUri = root?.uri ?? null;
     if (root?.exists) {
       root.delete();
     }
+    clearMirrorFence(rootUri);
   } catch (error) {
+    setMirrorFence(rootUri);
+    // On older native binaries that lack the clear fence bridge, removing the
+    // index directly still blinds the provider when only a session entry
+    // blocked the recursive delete.
+    if (root !== null) {
+      try {
+        const manifestFile = new File(root, ARTIFACT_MIRROR_MANIFEST_FILE_NAME);
+        if (manifestFile.exists) {
+          manifestFile.delete();
+        }
+      } catch {
+        // Best effort: the fence and telemetry still apply.
+      }
+    }
     captureTelemetry({
       error,
       level: 'warning',

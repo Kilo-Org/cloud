@@ -29,6 +29,7 @@ object ArtifactsLockStore {
   private const val KEY_BACKGROUNDED_BOOT_COUNT = "backgrounded_boot_count"
   /** Legacy wall-clock window key; treated as withheld until cleared. */
   private const val KEY_BACKGROUNDED_AT_MS = "backgrounded_at_ms"
+  private const val KEY_CLEAR_FENCED = "clear_fenced"
   private const val WRITE_ATTEMPTS = 2
 
   private val stateLock = Any()
@@ -46,12 +47,15 @@ object ArtifactsLockStore {
   private var backgroundedBootCount: Int? = null
   private var legacyBackgroundedWindow = false
   private var persistenceFailed = false
+  private var clearFenced = false
+  private var clearFencePersistenceFailed = false
 
   private data class LockSnapshot(
     val enabled: Boolean?,
     val intervalMs: Long,
     val backgroundedAtElapsedMs: Long?,
     val backgroundedBootCount: Int?,
+    val clearFenced: Boolean,
   )
 
   fun setLock(context: Context, enabled: Boolean, intervalMs: Long) {
@@ -142,6 +146,9 @@ object ArtifactsLockStore {
     val effectiveBootCount = bootCount ?: readBootCount(context)
     synchronized(stateLock) {
       ensureLoadedLocked(context)
+      if (clearFenced || clearFencePersistenceFailed) {
+        return true
+      }
       if (persistenceFailed) {
         return true
       }
@@ -195,7 +202,35 @@ object ArtifactsLockStore {
       null
     }
     legacyBackgroundedWindow = prefs.contains(KEY_BACKGROUNDED_AT_MS)
+    clearFenced = prefs.getBoolean(KEY_CLEAR_FENCED, false)
+    clearFencePersistenceFailed = false
     loaded = true
+  }
+
+  /**
+   * Sets or lifts the persisted clear fence that withholds the mirror after a
+   * failed clear, independent of the App Lock switch or visibility. Returns
+   * whether the fence changed so the caller signals the roots only on a
+   * transition.
+   */
+  fun setClearFenced(context: Context, fenced: Boolean): Boolean {
+    synchronized(stateLock) {
+      ensureLoadedLocked(context)
+      if (clearFenced == fenced) {
+        return false
+      }
+      clearFenced = fenced
+      persistLocked(context)
+      return true
+    }
+  }
+
+  /** Whether the clear fence is active, failing closed after a rejected fenced write. */
+  fun isClearFenced(context: Context): Boolean {
+    synchronized(stateLock) {
+      ensureLoadedLocked(context)
+      return clearFenced || clearFencePersistenceFailed
+    }
   }
 
   private fun hasBackgroundWindowLocked(): Boolean =
@@ -235,6 +270,7 @@ object ArtifactsLockStore {
       lockIntervalMs,
       backgroundedAtElapsedMs,
       backgroundedBootCount,
+      clearFenced,
     )
     val appContext = context.applicationContext ?: context
     writes.execute {
@@ -243,6 +279,11 @@ object ArtifactsLockStore {
         // A failed write while the lock is on (or still unsettled) must not
         // leave the provider open until some later write happens to succeed.
         persistenceFailed = !persisted && snapshot.enabled != false
+        if (!persisted && snapshot.clearFenced) {
+          clearFencePersistenceFailed = true
+        } else if (persisted) {
+          clearFencePersistenceFailed = false
+        }
       }
     }
   }
@@ -268,6 +309,11 @@ object ArtifactsLockStore {
         editor.putInt(KEY_BACKGROUNDED_BOOT_COUNT, snapshot.backgroundedBootCount)
       }
       editor.remove(KEY_BACKGROUNDED_AT_MS)
+      if (snapshot.clearFenced) {
+        editor.putBoolean(KEY_CLEAR_FENCED, true)
+      } else {
+        editor.remove(KEY_CLEAR_FENCED)
+      }
       if (editor.commit()) {
         return true
       }

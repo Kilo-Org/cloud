@@ -938,4 +938,54 @@ describe('clearArtifactMirror', () => {
       clearArtifactMirror();
     }).not.toThrow();
   });
+
+  it('fences reads after a failed clear even when the index cannot be deleted', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    applyArtifactSnapshot(snapshot);
+    fakeFs.refuseDelete(MIRROR_ROOT);
+    fakeFs.refuseDelete(MANIFEST_URI);
+
+    clearArtifactMirror();
+
+    expect(fakeFs.has(MANIFEST_URI)).toBe(true);
+    expect(readArtifactMirrorSnapshot()).toBeNull();
+    expect(readArtifactMirror()).toBeNull();
+
+    fakeFs.restoreDelete(MIRROR_ROOT);
+    fakeFs.restoreDelete(MANIFEST_URI);
+    applyArtifactSnapshot(snapshot);
+
+    expect(readArtifactMirror()).toEqual(snapshot);
+  });
+
+  it('deletes manifest.json directly when only the root delete fails', () => {
+    applyArtifactSnapshot(snapshotOf([{ id: 's1', files: ['f1'] }]));
+    fakeFs.refuseDelete(MIRROR_ROOT);
+
+    clearArtifactMirror();
+
+    expect(fakeFs.has(MANIFEST_URI)).toBe(false);
+    expect(fakeFs.has(SESSIONS_DIR)).toBe(true);
+    expect(readArtifactMirror()).toBeNull();
+  });
+
+  it('keeps the fence after an incomplete apply and lifts it after a complete one', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['keep', 'stale'] }]);
+    applyArtifactSnapshot(snapshot);
+    fakeFs.refuseDelete(MIRROR_ROOT);
+    fakeFs.refuseDelete(MANIFEST_URI);
+    clearArtifactMirror();
+
+    const next = snapshotOf([{ id: 's1', files: ['keep'] }]);
+    fakeFs.seedFile(`${SESSIONS_DIR}/s1/stale`, 'stale');
+    fakeFs.refuseDelete(`${SESSIONS_DIR}/s1/stale`);
+    applyArtifactSnapshot(next);
+
+    expect(readArtifactMirrorSnapshot()).toBeNull();
+
+    fakeFs.restoreDelete(`${SESSIONS_DIR}/s1/stale`);
+    applyArtifactSnapshot(next);
+
+    expect(readArtifactMirror()).toEqual(next);
+  });
 });

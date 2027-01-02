@@ -206,6 +206,7 @@ describe('artifacts DocumentsProvider contract', () => {
     expect(lockStoreSource).toContain(
       'private const val KEY_BACKGROUNDED_AT_MS = "backgrounded_at_ms"'
     );
+    expect(lockStoreSource).toContain('private const val KEY_CLEAR_FENCED = "clear_fenced"');
     // The grace-period window uses the monotonic elapsed-realtime clock, which
     // advances during deep sleep and ignores wall-clock changes, rather than
     // System.currentTimeMillis().
@@ -226,6 +227,7 @@ describe('artifacts DocumentsProvider contract', () => {
     expect(loadBody).toContain('prefs.contains(KEY_BACKGROUNDED_AT_ELAPSED_MS)');
     expect(loadBody).toContain('prefs.contains(KEY_BACKGROUNDED_BOOT_COUNT)');
     expect(loadBody).toContain('legacyBackgroundedWindow = prefs.contains(KEY_BACKGROUNDED_AT_MS)');
+    expect(loadBody).toContain('clearFenced = prefs.getBoolean(KEY_CLEAR_FENCED, false)');
     expect(lockStoreSource).toContain('val enabled = lockEnabled ?: return true');
     expect(lockStoreSource).toContain('if (!enabled) {');
     expect(lockStoreSource).toContain('if (legacyBackgroundedWindow) {');
@@ -233,6 +235,17 @@ describe('artifacts DocumentsProvider contract', () => {
     expect(lockStoreSource).toContain('requiresBootCount()');
     expect(lockStoreSource).toContain('backgroundedBootCount != effectiveBootCount');
     const withheldBody = functionBody(lockStoreSource, 'isWithheld');
+    // The clear fence withholds before the lock switch, persistence failure or
+    // visibility is consulted.
+    const clearFenceGuard = withheldBody.indexOf(
+      'if (clearFenced || clearFencePersistenceFailed) {'
+    );
+    expect(clearFenceGuard).toBeGreaterThan(-1);
+    expect(clearFenceGuard).toBeLessThan(withheldBody.indexOf('if (persistenceFailed) {'));
+    expect(clearFenceGuard).toBeLessThan(
+      withheldBody.indexOf('val enabled = lockEnabled ?: return true')
+    );
+    expect(clearFenceGuard).toBeLessThan(withheldBody.indexOf('if (!visible) {'));
     expect(withheldBody).toContain('if (legacyBackgroundedWindow) {');
     expect(withheldBody).toMatch(/if \(legacyBackgroundedWindow\) \{[\s\S]*?return true/);
     expect(withheldBody).toMatch(
@@ -277,6 +290,9 @@ describe('artifacts DocumentsProvider contract', () => {
     expect(lockBody).toContain('!foreground -> if (!hasBackgroundWindowLocked()) {');
     expect(lockBody).toContain('backgroundedAtElapsedMs = SystemClock.elapsedRealtime()');
     expect(lockBody).toContain('backgroundedBootCount = readBootCount(context)');
+    for (const body of [lockBody, visibleBody, foregroundBody, backgroundBody]) {
+      expect(body).not.toContain('clearFenced =');
+    }
   });
 
   it('writes lock terms off the main thread and fails closed on a rejected write', () => {
@@ -290,17 +306,32 @@ describe('artifacts DocumentsProvider contract', () => {
       'persistenceFailed = !persisted && snapshot.enabled != false'
     );
     expect(lockStoreSource).toContain('if (persistenceFailed) {');
+    expect(lockStoreSource).toContain('if (!persisted && snapshot.clearFenced) {');
+    expect(lockStoreSource).toContain('clearFencePersistenceFailed = true');
+    expect(lockStoreSource).toContain('clearFencePersistenceFailed = false');
     const writeBody = functionBody(lockStoreSource, 'writeSnapshot');
     expect(writeBody).toContain('if (editor.commit()) {');
+    expect(writeBody).toContain('editor.putBoolean(KEY_CLEAR_FENCED, true)');
+    expect(writeBody).toContain('editor.remove(KEY_CLEAR_FENCED)');
+    const setFencedBody = functionBody(lockStoreSource, 'setClearFenced');
+    expect(setFencedBody).toContain('clearFenced = fenced');
+    expect(setFencedBody).toContain('persistLocked(context)');
+    const isFencedBody = functionBody(lockStoreSource, 'isClearFenced');
+    expect(isFencedBody).toContain('return clearFenced || clearFencePersistenceFailed');
   });
 
   it('exposes the lock bridge and follows the Android activity lifecycle', () => {
     expect(moduleSource).toContain('Function("setArtifactsProviderLock")');
     expect(moduleSource).toContain('Function("setArtifactsProviderVisible")');
+    expect(moduleSource).toContain('Function("setArtifactsProviderFenced")');
+    expect(moduleSource).toContain('Function("isArtifactsProviderFenced")');
     expect(moduleSource).toContain(
       'ArtifactsLockStore.setLock(current, enabled, intervalMs.toLong())'
     );
     expect(moduleSource).toContain('ArtifactsLockStore.setVisible(current, visible)');
+    expect(moduleSource).toContain('ArtifactsLockStore.setClearFenced(current, fenced)');
+    expect(moduleSource).toContain('ArtifactsLockStore.isClearFenced(context)');
+    expect(moduleSource).toContain('if (ArtifactsLockStore.setClearFenced(current, fenced)) {');
     expect(moduleSource).toContain('OnActivityEntersBackground');
     expect(moduleSource).toContain('ArtifactsLockStore.recordBackgrounded(current)');
     expect(moduleSource).toContain('OnActivityEntersForeground');

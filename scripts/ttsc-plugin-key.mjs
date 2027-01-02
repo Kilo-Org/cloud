@@ -19,6 +19,11 @@
 import { buildKeyInput } from './build-key-inputs.mjs';
 
 const plugins = ['ttsc', 'typia', '@ttsc/unplugin', 'typescript'];
+// Version for the plugin build environment. This script is one of the hashed
+// key inputs below, so bumping this value (or editing this file) rotates every
+// derived key and keeps artifacts built in a different environment from being
+// reused.
+export const POLICY_VERSION = 'container-nocgo-v1';
 // The action holds the cache steps, and this script decides the inputs: a
 // change to either must not reuse plugins restored the old way.
 export const files = [

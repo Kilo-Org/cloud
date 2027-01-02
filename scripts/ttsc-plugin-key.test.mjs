@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { dump, load } from 'js-yaml';
 
-import { files, pluginKey } from './ttsc-plugin-key.mjs';
+import { files, pluginKey, POLICY_VERSION } from './ttsc-plugin-key.mjs';
 
 const manifest = 'packages/harness-sdk/package.json';
 const tsconfig = 'packages/harness-sdk/tsconfig.json';
@@ -117,4 +117,19 @@ test('moving a plugin package moves the key', () => {
   });
 
   assert.notEqual(keyOf(changed).key, keyOf(before).key);
+});
+
+test('bumping the plugin build environment version rotates the key', () => {
+  assert.equal(typeof POLICY_VERSION, 'string');
+  assert.ok(POLICY_VERSION.length > 0);
+  const before = repository();
+  const rotated = edited(before, root => {
+    const path = join(root, 'scripts/ttsc-plugin-key.mjs');
+    const source = readFileSync(path, 'utf8');
+    const literal = `'${POLICY_VERSION}'`;
+    assert.ok(source.includes(literal));
+    writeFileSync(path, source.replace(literal, `'${POLICY_VERSION}-next'`));
+  });
+
+  assert.notEqual(keyOf(rotated).key, keyOf(before).key);
 });

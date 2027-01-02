@@ -216,7 +216,7 @@ import {
   classifyPlatformPublishHold,
   PLATFORM_SUBSCRIPTION_OWNER,
   readPlatformSubscriptionPublishHold,
-  servingSubscriptionSnapshot,
+  servingSubscriptionSnapshotWithReadyProfiles,
   snapshotPairs,
   syncSubscriptionSnapshot,
   type PlatformPublishHoldClassification,
@@ -772,11 +772,12 @@ export async function publishPlatformRoutingTable(
 
   const current = currentProfileContextFromConfig(config);
   const catalog = await fetchBenchmarkModelCatalog(env, fetchImpl);
-  const snapshot = await servingSubscriptionSnapshot(
-    env.BENCH_DB,
-    config,
-    PLATFORM_SUBSCRIPTION_OWNER
-  );
+  const { snapshot, readyRows: candidateReadyRows } =
+    await servingSubscriptionSnapshotWithReadyProfiles(
+      env.BENCH_DB,
+      config,
+      PLATFORM_SUBSCRIPTION_OWNER
+    );
   // A serving pair the current target set no longer contains means the alias moved and
   // its replacement is not ready yet (or resolution failed). The table keeps the pair
   // that is still serving, so the rebuild would drop a live model: hold, and say why.
@@ -801,7 +802,26 @@ export async function publishPlatformRoutingTable(
   );
   const prices = catalogCandidatePrices(catalog);
 
-  const readyRows = await listReadyCurrentProfilesForEntries(env.BENCH_DB, current, desired);
+  const desiredKeys = new Set(desired.map(pair => exactPairKey(pair.model, pair.variant)));
+  const readyRows = candidateReadyRows.filter(row => {
+    const key = exactPairKey(row.model, variantFromStorage(row.variant));
+    return desiredKeys.has(key) && targets.has(key);
+  });
+  const missingDesired = desired.filter(
+    pair => !targets.has(exactPairKey(pair.model, pair.variant))
+  );
+  if (missingDesired.length > 0) {
+    const extraReadyRows = await listReadyCurrentProfilesForEntries(
+      env.BENCH_DB,
+      current,
+      missingDesired
+    );
+    readyRows.push(
+      ...extraReadyRows.filter(row =>
+        desiredKeys.has(exactPairKey(row.model, variantFromStorage(row.variant)))
+      )
+    );
+  }
   const readyEntries = readyRows
     .filter((row): row is typeof row & { run_id: string } => Boolean(row.run_id))
     .map(row => ({
@@ -840,7 +860,6 @@ export async function publishPlatformRoutingTable(
       });
     }
   }
-  const desiredKeys = new Set(desired.map(pair => exactPairKey(pair.model, pair.variant)));
   // Fail closed when the cutover marker is unreadable: a worker that cannot tell whether
   // this pool predates the paid cutover must not rebuild the live artifact.
   const cutoverAt = await readCachedBenchmarkCutover(env.BENCH_DB).catch(() => null);

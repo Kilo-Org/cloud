@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const fixtureDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
 const repoRoot = path.join(fixtureDirectory, '..', '..', '..', '..');
+const probePrefix = '__no_abort_probe_';
 const oxlintBinary = path.join(repoRoot, 'node_modules', '.bin', 'oxlint');
 
 type OxlintOutput = {
@@ -76,11 +78,21 @@ test('accepts helpers, other AbortSignal methods and shadowed identifiers', asyn
   assert.equal(exitCode, 0);
 });
 
+const removeStaleProbes = () => {
+  const sourceDirectory = path.join(repoRoot, 'services', 'usage-ingest', 'src');
+  for (const entry of readdirSync(sourceDirectory)) {
+    if (entry.startsWith(probePrefix)) {
+      rmSync(path.join(sourceDirectory, entry), { force: true });
+    }
+  }
+};
+
 test('enforces the rule on usage-ingest sources through the repository config', async () => {
   const sourceDirectory = path.join(repoRoot, 'services', 'usage-ingest', 'src');
+  removeStaleProbes();
   const probe = `export function probe() {\n  return AbortSignal.timeout(1_000);\n}\n`;
-  const sourceProbe = path.join(sourceDirectory, `__no_abort_probe_${process.pid}__.ts`);
-  const testProbe = path.join(sourceDirectory, `__no_abort_probe_${process.pid}__.test.ts`);
+  const sourceProbe = path.join(sourceDirectory, `${probePrefix}${randomUUID()}.ts`);
+  const testProbe = path.join(sourceDirectory, `${probePrefix}${randomUUID()}.test.ts`);
   const config = path.join(repoRoot, '.oxlintrc.json');
   try {
     writeFileSync(sourceProbe, probe);

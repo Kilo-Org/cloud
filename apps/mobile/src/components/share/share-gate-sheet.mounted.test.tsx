@@ -22,8 +22,10 @@ import {
 import { i18n } from '@/i18n';
 import {
   __resetSharePayloadStoreForTests,
+  clearAccountStagedSharePayloads,
   peekSharePayload,
   putSharePayload,
+  setSharePersistUserId,
 } from '@/lib/share-payload';
 import { type KiloSessionId } from '@kilocode/cloud-agent-sdk';
 import { type CreateSessionOutcome } from '@/lib/hooks/remote-instance-spawn-classifier';
@@ -56,6 +58,7 @@ const shareDestinationListProps = vi.hoisted(() => ({
   current: null as {
     onSpawnInstance: (row: ShareCliSpawnRow) => void;
     instanceRowsDisabled: boolean;
+    state: { kind: string };
   } | null,
 }));
 const instanceRows = vi.hoisted((): ShareCliSpawnRow[] => [
@@ -222,6 +225,24 @@ vi.mock('expo-file-system', () => {
   };
 });
 vi.mock('expo-share-intent', () => ({}));
+// Signed-in share persistence lazily imports drafts, which pulls in
+// expo-sqlite/encrypted-kv and the RN Sentry SDK that do not load under Node.
+// Keep the store path deterministic with an in-memory no-op drafts module.
+vi.mock('@/lib/persist/drafts', () => ({
+  SHARE_PAYLOADS_DRAFT_KEY: 'share-payloads',
+  PENDING_SHARE_ID_DRAFT_KEY: 'pending-share-id',
+  SHARE_NAV_DRAFT_KEY: 'share-navigation',
+  isStringDraft: (value: unknown): value is string => typeof value === 'string',
+  isSharePayloadsDraft: () => false,
+  isShareNavigationDraft: () => false,
+  loadDraft: vi.fn(() => Promise.resolve(null)),
+  loadDraftOutcome: vi.fn(() => Promise.resolve({ status: 'missing' as const })),
+  loadDrafts: vi.fn(() => Promise.resolve([null, null, null])),
+  saveDraft: vi.fn(),
+  flushDraft: vi.fn(() => Promise.resolve(undefined)),
+  flushDraftWithResult: vi.fn(() => Promise.resolve(true)),
+  clearDraftIfStill: vi.fn(() => Promise.resolve('unchanged' as const)),
+}));
 // Wrap only `peekSharePayload` so the tests can force a single settle-time
 // miss (a cleared payload) while the real store keeps staging. Everything
 // else in the module stays the real implementation.
@@ -254,6 +275,7 @@ vi.mock('./share-destination-list', () => ({
     onSpawnInstance: (row: ShareCliSpawnRow) => void;
     instanceRowsDisabled: boolean;
     headerContent: ReactNode;
+    state: { kind: string };
   }): ReactNode => {
     shareDestinationListProps.current = props;
     return props.headerContent;
@@ -317,6 +339,7 @@ async function mountGate(shareId: string): Promise<TestRenderer.ReactTestRendere
 function captureListProps(): {
   onSpawnInstance: (row: ShareCliSpawnRow) => void;
   instanceRowsDisabled: boolean;
+  state: { kind: string };
 } {
   const props = shareDestinationListProps.current;
   if (!props) {
@@ -597,6 +620,77 @@ describe('ShareGateSheet spawn operationKey wiring', () => {
       .filter(node => node.props.className === 'mt-0.5 text-xs text-muted-foreground')
       .map(node => node.children.filter(child => typeof child === 'string').join(''));
     expect(subtitles).toEqual(['group/sub/repo!7']);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+});
+
+describe('ShareGateSheet account boundary', () => {
+  beforeEach(() => {
+    shareDestinationListProps.current = null;
+    listInstancesQueryMock.current = undefined;
+    __resetSharePayloadStoreForTests();
+    __resetPendingShareNavigationForTests();
+  });
+
+  afterEach(() => {
+    organizationMock.current = { organizationId: null, isLoaded: true };
+    __resetSharePayloadStoreForTests();
+  });
+
+  it('drops a mounted account-scoped preview when the account boundary clears it', async () => {
+    setSharePersistUserId('account-a');
+    const shareId = putSharePayload({
+      text: 'prior account text',
+      files: [{ name: 'prior-account.txt', uri: 'file:///cache/prior-account.txt' }],
+      failedFiles: [],
+    });
+    const renderer = await mountGate(shareId);
+    expect(captureListProps().state.kind).not.toBe('stale-share');
+    expect(renderer.root.findAllByType('SharePayloadPreview')).toHaveLength(1);
+
+    act(() => {
+      clearAccountStagedSharePayloads();
+    });
+    await flushAsync();
+
+    expect(renderer.root.findAllByType('SharePayloadPreview')).toHaveLength(0);
+    expect(captureListProps().state.kind).toBe('stale-share');
+    expect(listInstancesQueryMock.current?.enabled).toBe(false);
+    const labels = renderer.root
+      .findAllByProps({ accessibilityRole: 'button' })
+      .map(node => node.props.accessibilityLabel);
+    expect(labels).not.toContain(i18n.t('common.newSession'));
+    expect(labels).not.toContain(i18n.t('common.reviewPr'));
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps a mounted signed-out preview across the account boundary', async () => {
+    setSharePersistUserId(null);
+    const shareId = putSharePayload({
+      text: 'signed-out share',
+      files: [],
+      failedFiles: [],
+    });
+    const renderer = await mountGate(shareId);
+    expect(renderer.root.findAllByType('SharePayloadPreview')).toHaveLength(1);
+
+    act(() => {
+      clearAccountStagedSharePayloads();
+    });
+    await flushAsync();
+
+    const previews = renderer.root.findAllByType('SharePayloadPreview');
+    expect(previews).toHaveLength(1);
+    const previewProps = previews[0]?.props as { payload?: { text?: string } } | undefined;
+    expect(previewProps?.payload?.text).toBe('signed-out share');
+    expect(captureListProps().state.kind).not.toBe('stale-share');
+    expect(listInstancesQueryMock.current?.enabled).toBe(true);
 
     act(() => {
       renderer.unmount();

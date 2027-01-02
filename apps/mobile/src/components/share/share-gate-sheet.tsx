@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { selectionHaptic } from '@/lib/haptics';
 import { useRouter } from 'expo-router';
 import { GitPullRequest, Plus } from '@/components/ui/icons';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Alert, View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -30,8 +30,10 @@ import { appendShareParams, setPendingShareNavigation } from '@/lib/share-naviga
 import {
   clearPendingShareIdDraft,
   clearSharePayload,
+  getShareAccountScopeRevision,
   peekSharePayload,
   type ShareId,
+  subscribeAccountStagedShareClear,
 } from '@/lib/share-payload';
 import { useTRPC } from '@/lib/trpc';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
@@ -122,7 +124,19 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
     previousShareIdRef.current = shareId;
   }, [shareId]);
 
-  const payload = useMemo(() => (shareId ? peekSharePayload(shareId) : null), [shareId]);
+  const accountScopeRevision = useSyncExternalStore(
+    subscribeAccountStagedShareClear,
+    getShareAccountScopeRevision,
+    getShareAccountScopeRevision
+  );
+  // The account boundary drops staged shares in the module store without
+  // changing `shareId`; the scope revision invalidates this memo so the gate
+  // re-reads the store and leaves the preview when its share was dropped.
+  const payload = useMemo(
+    () => (shareId ? peekSharePayload(shareId) : null),
+    // eslint-disable-next-line react/exhaustive-deps -- the account scope revision is a real input: `peekSharePayload` reads the module store, so the staged share must re-derive when the account boundary drops it.
+    [shareId, accountScopeRevision]
+  );
 
   const [validation, setValidation] = useState<SharePayloadValidation | null>(null);
 

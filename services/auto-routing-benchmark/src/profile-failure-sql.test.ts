@@ -1231,7 +1231,7 @@ describe('catalog load deferrals (production migrations and real SQLite)', () =>
     const config = schedulerConfig('{"slots":1}');
     const [claim] = await claimScheduledChunks(db, config, NOW, 'first');
     if (!claim) throw new Error('Expected a claim');
-    expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
+    expect(await startChunk(db, claim.id, claim.token, NOW)).not.toBeNull();
 
     await deferCatalogChunk(db, claim.id, claim.token, NOW + 15_000);
     await cooldownCatalog(db, NOW + 15_000);

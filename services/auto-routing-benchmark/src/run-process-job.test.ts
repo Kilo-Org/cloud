@@ -98,7 +98,6 @@ vi.mock('./scheduler', async importOriginal => {
     // builders are the seam a test can see.
 
     finishChunk: vi.fn(),
-    getChunk: vi.fn(),
     getPaidCaseStartedAt: vi.fn(),
     hasUnsettledChunks: vi.fn(),
     recoverChunks: vi.fn(),
@@ -320,7 +319,6 @@ import {
   failChunk,
   finishChunk,
   failScheduledEntry,
-  getChunk,
   getPaidCaseStartedAt,
   hasUnsettledChunks,
   recoverChunks,
@@ -493,7 +491,7 @@ function mockClaim(overrides: Partial<SchedulerClaim> = {}): SchedulerClaim {
     lease_reclaims: 0,
     ...overrides,
   };
-  vi.mocked(getChunk).mockResolvedValue(claim);
+  vi.mocked(startChunk).mockResolvedValue(claim);
   return claim;
 }
 
@@ -691,7 +689,7 @@ beforeEach(async () => {
     },
   }));
   queueSend.mockResolvedValue(undefined);
-  vi.mocked(startChunk).mockResolvedValue(true);
+  vi.mocked(startChunk).mockResolvedValue(null);
   vi.mocked(finishChunk).mockResolvedValue(undefined);
   vi.mocked(restartPaidCase).mockResolvedValue(true);
   vi.mocked(getPaidCaseStartedAt).mockResolvedValue(null);
@@ -1055,7 +1053,7 @@ describe('processJob — scheduler-owned execution', () => {
     const claim = mockClaim();
     for (let index = 0; index <= SCHEDULED_RUN_SNAPSHOT_CACHE_MAX_ENTRIES; index += 1) {
       const indexedRunId = `snapshot-run-${index}`;
-      vi.mocked(getChunk).mockResolvedValueOnce({
+      vi.mocked(startChunk).mockResolvedValueOnce({
         ...claim,
         id: `chunk-${index}`,
         token: `token-${index}`,
@@ -1070,7 +1068,7 @@ describe('processJob — scheduler-owned execution', () => {
       });
     }
     expect(getRunWithModels).toHaveBeenCalledTimes(SCHEDULED_RUN_SNAPSHOT_CACHE_MAX_ENTRIES + 1);
-    vi.mocked(getChunk).mockResolvedValueOnce({
+    vi.mocked(startChunk).mockResolvedValueOnce({
       ...claim,
       id: 'chunk-0',
       token: 'token-0',
@@ -1181,7 +1179,6 @@ describe('processJob — scheduler-owned execution', () => {
     });
 
     expect(startChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1', expect.any(Number));
-    expect(getChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
     expect(warmUpCliContainer).toHaveBeenCalledWith(
       env,
       expect.objectContaining({
@@ -2411,9 +2408,9 @@ describe('processJob — scheduler-owned execution', () => {
   });
 
   it('makes a delivery whose token no longer owns its chunk a no-op', async () => {
-    vi.mocked(startChunk).mockResolvedValue(false);
+    vi.mocked(startChunk).mockResolvedValue(null);
     await processJob(env, deciderMessage());
-    expect(getChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
+    expect(startChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1', expect.any(Number));
     expect(getRunWithModels).not.toHaveBeenCalled();
     expect(runDeciderCaseViaCli).not.toHaveBeenCalled();
     expect(finishChunk).not.toHaveBeenCalled();
@@ -2421,10 +2418,11 @@ describe('processJob — scheduler-owned execution', () => {
     expect(claimScheduledChunks).not.toHaveBeenCalled();
   });
 
-  it('does not start a claim whose token ownership is absent', async () => {
-    vi.mocked(getChunk).mockResolvedValue(null);
+  it('does not run downstream work when the stored claim is absent', async () => {
+    vi.mocked(startChunk).mockResolvedValue(null);
     await processJob(env, deciderMessage());
-    expect(startChunk).not.toHaveBeenCalled();
+    expect(startChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1', expect.any(Number));
+    expect(getRunWithModels).not.toHaveBeenCalled();
     expect(runDeciderCaseViaCli).not.toHaveBeenCalled();
     expect(finishChunk).not.toHaveBeenCalled();
   });

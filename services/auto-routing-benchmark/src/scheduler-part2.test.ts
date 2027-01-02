@@ -71,7 +71,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
     if (!other) throw new Error('Expected another model to reuse the freed slot');
     expect(other.slot).toBe(claim.slot);
     expect(other.id).not.toBe(claim.id);
-    expect(await startChunk(db, other.id, other.token, NOW)).toBe(true);
+    expect(await startChunk(db, other.id, other.token, NOW)).not.toBeNull();
     await finishChunk(db, other.id, other.token);
     expect(await claimMany(db, config, 1, 'too-soon', NOW + 999)).toEqual([]);
     const [available] = await claimMany(db, config, 1, 'available', NOW + 1000);
@@ -288,7 +288,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
     const [claim] = await claimMany(db, config, 1, 'user-no-model-1', NOW);
     if (!claim) throw new Error('Expected the user claim');
     expect(claim.attempts).toBe(SCHEDULER_MAX_USER_ATTEMPTS);
-    expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
+    expect(await startChunk(db, claim.id, claim.token, NOW)).not.toBeNull();
 
     expect(await deferNoModelCallChunk(db, claim.id, claim.token, NOW + 1, false, 'unknown')).toBe(
       'deferred'
@@ -356,7 +356,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
     const config = schedulerConfig('{"slots":1}');
     const [claim] = await claimMany(db, config, 1, 'shared-conflict-1', NOW);
     if (!claim) throw new Error('Expected the claim');
-    expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
+    expect(await startChunk(db, claim.id, claim.token, NOW)).not.toBeNull();
 
     // An active exhausted block ignored by onlyQueued must neither fail nor write a lane failure.
     expect(await deferChunk(db, claim.id, claim.token, NOW + 1, true, 'provider_unavailable')).toBe(
@@ -544,7 +544,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
     const config = schedulerConfig('{"slots":1}');
     const [claim] = await claimMany(db, config, 1, 'refund-claim', NOW);
     if (!claim) throw new Error('Expected the claim');
-    expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
+    expect(await startChunk(db, claim.id, claim.token, NOW)).not.toBeNull();
     // The retry spent its attempt and moved the ledger start, then was refused.
     sqlite.prepare('UPDATE scheduler_chunks SET attempts = 2 WHERE id = ?').run(claim.id);
     const ledgerKey = {
@@ -633,7 +633,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
     const config = schedulerConfig('{"slots":1}');
     const [claim] = await claimMany(db, config, 1, 'refused-claim', NOW);
     if (!claim) throw new Error('Expected the claim');
-    expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
+    expect(await startChunk(db, claim.id, claim.token, NOW)).not.toBeNull();
     expect(
       await beginPaidCase(
         db,
@@ -677,7 +677,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
     const config = schedulerConfig('{"slots":1}');
     const [claim] = await claimMany(db, config, 1, 'accepted-claim', NOW);
     if (!claim) throw new Error('Expected the claim');
-    expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
+    expect(await startChunk(db, claim.id, claim.token, NOW)).not.toBeNull();
     const ledgerKey = {
       runId: 'accepted',
       model: claim.model,
@@ -736,7 +736,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
     const config = schedulerConfig('{"slots":1}');
     const [claim] = await claimMany(db, config, 1, 'refunded-claim', NOW);
     if (!claim) throw new Error('Expected the claim');
-    expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
+    expect(await startChunk(db, claim.id, claim.token, NOW)).not.toBeNull();
     const ledgerKey = {
       runId: 'refunded',
       model: claim.model,
@@ -799,7 +799,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
     const config = schedulerConfig('{"slots":1}');
     const [claim] = await claimMany(db, config, 1, 'expired-claim', NOW);
     if (!claim) throw new Error('Expected the claim');
-    expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
+    expect(await startChunk(db, claim.id, claim.token, NOW)).not.toBeNull();
     const ledgerKey = {
       runId: 'expired',
       model: claim.model,
@@ -863,7 +863,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
     const config = schedulerConfig('{"slots":1}');
     const [claim] = await claimMany(db, config, 1, 'windows-claim', NOW);
     if (!claim) throw new Error('Expected the claim');
-    expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
+    expect(await startChunk(db, claim.id, claim.token, NOW)).not.toBeNull();
     const ledgerKey = {
       runId: 'windows',
       model: claim.model,
@@ -930,7 +930,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
     const config = schedulerConfig('{"slots":1}');
     const [claim] = await claimMany(db, config, 1, 'paused-claim', NOW);
     if (!claim) throw new Error('Expected the claim');
-    expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
+    expect(await startChunk(db, claim.id, claim.token, NOW)).not.toBeNull();
     const ledgerKey = {
       runId: 'paused',
       model: claim.model,

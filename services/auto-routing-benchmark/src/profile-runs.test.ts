@@ -27,7 +27,6 @@ import {
 import {
   claimScheduledChunks,
   finishChunk,
-  getChunk,
   recoverChunks,
   scheduleRunChunks,
   startChunk,
@@ -90,7 +89,6 @@ vi.mock('./scheduler', async importOriginal => ({
   ...(await importOriginal<typeof SchedulerModule>()),
   claimScheduledChunks: vi.fn(),
   finishChunk: vi.fn(),
-  getChunk: vi.fn(),
   recoverChunks: vi.fn(),
   scheduleRunChunks: vi.fn(),
   startChunk: vi.fn(),
@@ -487,8 +485,7 @@ beforeEach(() => {
   vi.mocked(scheduleRunChunks).mockReset().mockResolvedValue(true);
   vi.mocked(claimScheduledChunks).mockReset().mockResolvedValue([]);
   vi.mocked(recoverChunks).mockReset().mockResolvedValue([]);
-  vi.mocked(startChunk).mockReset().mockResolvedValue(true);
-  vi.mocked(getChunk).mockReset().mockResolvedValue(null);
+  vi.mocked(startChunk).mockReset().mockResolvedValue(null);
   vi.mocked(finishChunk).mockReset().mockResolvedValue(undefined);
   queueSend.mockReset().mockResolvedValue(undefined);
   vi.mocked(reuseDeciderCaseResults).mockReset().mockResolvedValue(0);
@@ -939,7 +936,7 @@ describe('decider run completion', () => {
 
   async function finalizeVia(runId: string, model: string, variant: string | null) {
     vi.mocked(getExistingCaseResultIds).mockResolvedValue(new Set([DECIDER_CASES[0].id]));
-    vi.mocked(getChunk).mockResolvedValue({
+    vi.mocked(startChunk).mockResolvedValue({
       id: 'completion-claim',
       run_id: runId,
       model,

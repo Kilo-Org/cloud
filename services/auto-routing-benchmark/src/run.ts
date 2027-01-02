@@ -244,7 +244,6 @@ import {
   failChunk,
   failScheduledEntryStatements,
   finishChunk,
-  getChunk,
   getPaidCaseStartedAt,
   getPaidCaseStartedAtStatement,
   getCachedSchedulerOverrides,
@@ -3204,9 +3203,8 @@ async function processScheduledChunk(
   token: string,
   ctx?: SecretsExecutionContext
 ): Promise<void> {
-  const claim = await getChunk(env.BENCH_DB, id, token);
+  const claim = await startChunk(env.BENCH_DB, id, token, Date.now());
   if (!claim) return;
-  if (!(await startChunk(env.BENCH_DB, id, token, Date.now()))) return;
   let state: RunState | undefined;
   try {
     try {

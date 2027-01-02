@@ -148,52 +148,25 @@ export function failAlarmCall(
 }
 
 /**
- * Holds the DO's serial queue until the returned function is called: a queued billing read waits
- * on `adapter`, the fake the DO uses. Queued work started meanwhile runs only after the release.
- * The DO needs a provider pin, which a started allocation has. It fails if the hold does not
- * hold, so a test that a call never waits on the queue cannot pass by default.
+ * Holds the DO's serial queue until the returned function is called: work queued meanwhile waits
+ * for the release. A call that bypasses the queue answers while it is held, so a test that a call
+ * never waits on the queue cannot pass by default.
  */
 export async function holdQueue(
   instance: SandboxControlV2,
-  adapter: ProviderAdapter
+  _adapter: ProviderAdapter
 ): Promise<() => Promise<void>> {
-  const original = adapter.getBillingProjection?.bind(adapter);
+  const operations = instance['operations'];
   const held = Promise.withResolvers<void>();
-  const entered = Promise.withResolvers<'entered'>();
-  adapter.getBillingProjection = async () => {
-    entered.resolve('entered');
-    await held.promise;
-    return undefined;
-  };
-  const read = instance.getWorkspaceBillingProjection();
-  const release = async () => {
-    held.resolve();
-    try {
-      await read;
-    } finally {
-      adapter.getBillingProjection = original;
-    }
-  };
-  // A hold that does not hold puts the adapter back before it fails, whatever the read answered.
-  const fail = async (message: string, cause?: unknown): Promise<never> => {
-    await release().catch(() => undefined);
-    throw new Error(message, { cause });
-  };
-  const first = await Promise.race([entered.promise, read]).catch((error: unknown) => error);
-  if (first !== 'entered')
-    return fail(
-      'holdQueue: the billing read answered without the provider; is there a pin?',
-      first
-    );
-  // A read that waits on the queue must not answer while it is held; a refusal is an answer too.
-  const probe = instance.getWrapperId().then(
-    () => 'answered' as const,
-    () => 'answered' as const
+  const blocker = operations.tail.then(() => held.promise);
+  operations.tail = blocker.then(
+    () => undefined,
+    () => undefined
   );
-  const wait = new Promise<'held'>(resolve => setTimeout(() => resolve('held'), 50));
-  if ((await Promise.race([probe, wait])) !== 'held')
-    return fail('holdQueue: a queued read answered while the billing read held the queue');
-  return release;
+  return async () => {
+    held.resolve();
+    await blocker.catch(() => undefined);
+  };
 }
 
 /**

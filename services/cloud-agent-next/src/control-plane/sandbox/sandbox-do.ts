@@ -957,7 +957,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    */
   async getWorkspaceBillingProjection(): Promise<WorkspaceBillingProjection | null> {
     await this.initialized;
-    return this.enqueue(() => this.owners.provider.billingProjection());
+    return this.inLogContext(() => this.owners.provider.billingProjection());
   }
 
   /**

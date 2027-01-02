@@ -2,13 +2,34 @@ import { describe, expect, it } from 'vitest';
 import type { AgentMemory } from '@/src/shared/agent-memories';
 import { formatLocalListDate } from './format-local-date';
 import {
-  deriveMemoriesSettingsView,
   deriveMemoriesSettingsViewFromPrepared,
   formatMemorySourceDomain,
   prepareMemorySettingsEntries,
   toMemorySettingsListItem,
 } from './memory-settings-state';
-import type { MemorySettingsListItem, MemoriesSettingsView } from './memory-settings-state';
+import type {
+  MemorySettingsListItem,
+  MemoriesSettingsView,
+  PreparedMemorySettingsEntry,
+} from './memory-settings-state';
+
+const deriveView = ({
+  isLoaded,
+  loadError,
+  memories,
+  query,
+}: {
+  isLoaded: boolean;
+  loadError: boolean;
+  memories: readonly AgentMemory[];
+  query: string;
+}): MemoriesSettingsView =>
+  deriveMemoriesSettingsViewFromPrepared({
+    entries: prepareMemorySettingsEntries(memories),
+    isLoaded,
+    loadError,
+    query,
+  });
 
 const memory = (overrides: Partial<AgentMemory> = {}): AgentMemory => ({
   createdAt: 1_700_000_000_000,
@@ -57,7 +78,7 @@ describe('memory settings list item mapping', () => {
 describe('memories settings view selection', () => {
   it('shows loading while not loaded', () => {
     expect(
-      deriveMemoriesSettingsView({
+      deriveView({
         isLoaded: false,
         loadError: false,
         memories: [memory()],
@@ -68,7 +89,7 @@ describe('memories settings view selection', () => {
 
   it('shows load error after load fails', () => {
     expect(
-      deriveMemoriesSettingsView({
+      deriveView({
         isLoaded: true,
         loadError: true,
         memories: [],
@@ -79,7 +100,7 @@ describe('memories settings view selection', () => {
 
   it('shows empty when loaded with zero memories', () => {
     expect(
-      deriveMemoriesSettingsView({
+      deriveView({
         isLoaded: true,
         loadError: false,
         memories: [],
@@ -91,7 +112,7 @@ describe('memories settings view selection', () => {
   it('lists memories newest-first', () => {
     const older = memory({ createdAt: 100, id: 'old', text: 'Older' });
     const newer = memory({ createdAt: 200, id: 'new', text: 'Newer' });
-    const view = deriveMemoriesSettingsView({
+    const view = deriveView({
       isLoaded: true,
       loadError: false,
       memories: [older, newer],
@@ -124,7 +145,7 @@ describe('memories settings view selection', () => {
   it('does not flash empty during loadError when prior memories exist', () => {
     // LoadError wins after isLoaded — list is not shown until reload succeeds.
     expect(
-      deriveMemoriesSettingsView({
+      deriveView({
         isLoaded: true,
         loadError: true,
         memories: [memory()],
@@ -142,7 +163,7 @@ describe('memories settings view selection', () => {
 
     expect(toMemorySettingsListItem(injected).pageTitle).toBe('Poison Keyword');
     expect(
-      deriveMemoriesSettingsView({
+      deriveView({
         isLoaded: true,
         loadError: false,
         memories: [injected],
@@ -162,7 +183,7 @@ describe('memories settings view selection', () => {
     const other = memory({ createdAt: 200, id: 'other', text: 'Unrelated note about widgets' });
 
     expect(
-      deriveMemoriesSettingsView({
+      deriveView({
         isLoaded: true,
         loadError: false,
         memories: [reply, other],
@@ -174,7 +195,7 @@ describe('memories settings view selection', () => {
     });
 
     expect(
-      deriveMemoriesSettingsView({
+      deriveView({
         isLoaded: true,
         loadError: false,
         memories: [reply, other],
@@ -188,7 +209,7 @@ describe('memories settings view selection', () => {
 
   it('reports no matches when the filter excludes every memory', () => {
     expect(
-      deriveMemoriesSettingsView({
+      deriveView({
         isLoaded: true,
         loadError: false,
         memories: [memory()],
@@ -196,85 +217,15 @@ describe('memories settings view selection', () => {
       })
     ).toStrictEqual({ kind: 'noMatches' });
   });
-});
-
-const requireListItems = (view: MemoriesSettingsView): readonly MemorySettingsListItem[] => {
-  if (view.kind !== 'list') {
-    throw new Error(`Expected a list view, received ${view.kind}`);
-  }
-
-  return view.items;
-};
-
-describe('prepared memories settings view parity', () => {
-  const memories = [
-    memory({
-      createdAt: 300,
-      id: 'reply',
-      note: 'Reply style',
-      pageUrl: 'https://example.com/chat',
-      text: 'User prefers concise replies and metric units.',
-    }),
-    memory({ createdAt: 100, id: 'old', text: 'Older note about widgets' }),
-    memory({ createdAt: 200, id: 'mid', text: 'Middle note about plans' }),
-  ];
-
-  it('matches deriveMemoriesSettingsView for loading, errors, empty, and every query', () => {
-    const prepared = prepareMemorySettingsEntries(memories);
-    const queries = ['', 'NEWER', 'widgets', 'zzzz', 'REPLY preferences'];
-    expect(
-      queries.map(query =>
-        deriveMemoriesSettingsViewFromPrepared({
-          entries: prepared,
-          isLoaded: true,
-          loadError: false,
-          query,
-        })
-      )
-    ).toStrictEqual(
-      queries.map(query =>
-        deriveMemoriesSettingsView({ isLoaded: true, loadError: false, memories, query })
-      )
-    );
-
-    const states = [
-      { isLoaded: false, loadError: false },
-      { isLoaded: true, loadError: true },
-    ];
-    expect(
-      states.map(state =>
-        deriveMemoriesSettingsViewFromPrepared({
-          entries: prepared,
-          isLoaded: state.isLoaded,
-          loadError: state.loadError,
-          query: '',
-        })
-      )
-    ).toStrictEqual(
-      states.map(state =>
-        deriveMemoriesSettingsView({
-          isLoaded: state.isLoaded,
-          loadError: state.loadError,
-          memories,
-          query: '',
-        })
-      )
-    );
-
-    const empty = prepareMemorySettingsEntries([]);
-    expect(
-      deriveMemoriesSettingsViewFromPrepared({
-        entries: empty,
-        isLoaded: true,
-        loadError: false,
-        query: '',
-      })
-    ).toStrictEqual({ kind: 'empty' });
-  });
 
   it('keeps entries newest-first and reuses the same prepared items', () => {
-    const prepared = prepareMemorySettingsEntries(memories);
-    expect(prepared.map(entry => entry.item.id)).toStrictEqual(['reply', 'mid', 'old']);
+    const prepared: readonly PreparedMemorySettingsEntry[] = prepareMemorySettingsEntries([
+      memory({ createdAt: 200, id: 'new', text: 'Newer' }),
+      memory({ createdAt: 100, id: 'old', text: 'Older' }),
+      memory({ createdAt: 300, id: 'newest', text: 'Newest' }),
+    ]);
+    expect(prepared.map(entry => entry.item.id)).toStrictEqual(['newest', 'new', 'old']);
+
     const view = deriveMemoriesSettingsViewFromPrepared({
       entries: prepared,
       isLoaded: true,
@@ -285,8 +236,17 @@ describe('prepared memories settings view parity', () => {
       items: prepared.map(entry => entry.item),
       kind: 'list',
     });
+
     const items = requireListItems(view);
     expect(items).toHaveLength(prepared.length);
     expect(items.every((item, index) => item === prepared[index]?.item)).toBe(true);
   });
 });
+
+const requireListItems = (view: MemoriesSettingsView): readonly MemorySettingsListItem[] => {
+  if (view.kind !== 'list') {
+    throw new Error(`Expected a list view, received ${view.kind}`);
+  }
+
+  return view.items;
+};

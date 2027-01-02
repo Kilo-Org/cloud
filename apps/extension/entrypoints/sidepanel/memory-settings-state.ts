@@ -109,21 +109,3 @@ export const deriveMemoriesSettingsViewFromPrepared = ({
     kind: 'list',
   };
 };
-
-export const deriveMemoriesSettingsView = ({
-  isLoaded,
-  loadError,
-  memories,
-  query,
-}: {
-  isLoaded: boolean;
-  loadError: boolean;
-  memories: readonly AgentMemory[];
-  query: string;
-}): MemoriesSettingsView =>
-  deriveMemoriesSettingsViewFromPrepared({
-    entries: prepareMemorySettingsEntries(memories),
-    isLoaded,
-    loadError,
-    query,
-  });

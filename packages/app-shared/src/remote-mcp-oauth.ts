@@ -59,7 +59,9 @@ export const parseAuthorizationRedirect = (redirectUrl: string, expectedState: s
     );
   }
   if (states[0] !== expectedState) {
-    throw new RemoteMcpOAuthRedirectError('Authorization redirect state did not match.');
+    throw new RemoteMcpOAuthRedirectError(
+      'Authorization redirect state did not match: the authorization redirect answered another request.'
+    );
   }
 
   const error = params.get('error');
@@ -72,7 +74,7 @@ export const parseAuthorizationRedirect = (redirectUrl: string, expectedState: s
 
   const codes = params.getAll('code');
   if (codes.length === 0) {
-    throw new RemoteMcpOAuthRedirectError('Authorization redirect did not include a code.');
+    throw new RemoteMcpOAuthRedirectError('Authorization redirect carried no code.');
   }
   if (codes.length > 1) {
     throw new RemoteMcpOAuthRedirectError(

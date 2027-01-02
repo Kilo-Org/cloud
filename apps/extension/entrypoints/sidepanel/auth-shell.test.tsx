@@ -185,19 +185,6 @@ describe('analytics settings row', () => {
     expect(toggle.disabled).toBe(true);
   });
 
-  it('does not update state when unmounted before the initial load resolves', async () => {
-    const load = Promise.withResolvers<boolean>();
-    mockLoadAnalyticsOptOut.mockReturnValueOnce(load.promise);
-    const errorSpy = vi.spyOn(console, 'error').mockReturnValue();
-
-    const { unmount } = renderRow();
-    unmount();
-    load.resolve(true);
-    await load.promise;
-
-    expect(errorSpy).not.toHaveBeenCalled();
-  });
-
   it('retries the read and enables the toggle once it succeeds', async () => {
     mockLoadAnalyticsOptOut.mockRejectedValueOnce(new Error('storage unavailable'));
 

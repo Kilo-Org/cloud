@@ -1057,6 +1057,26 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     }
   }
 
+  /** Reads the shared revocation backoff currently persisted in DO storage. */
+  #readRevocationBackoff(): RevocationBackoff | null {
+    const parsed = RevocationBackoffSchema.safeParse(
+      this.ctx.storage.kv.get(TOKEN_REVOKE_BACKOFF_KEY)
+    );
+    return parsed.success ? parsed.data : null;
+  }
+
+  /**
+   * Clears the shared revocation backoff only when it is absent or expired at `now`, so a sweep
+   * finishing after a concurrent mint retained a token cannot erase the fresh window.
+   */
+  #clearExpiredRevocationBackoff(now: number): void {
+    const raw = this.ctx.storage.kv.get(TOKEN_REVOKE_BACKOFF_KEY);
+    if (raw === undefined) return;
+    const parsed = RevocationBackoffSchema.safeParse(raw);
+    if (parsed.success && now < parsed.data.until) return;
+    this.ctx.storage.kv.delete(TOKEN_REVOKE_BACKOFF_KEY);
+  }
+
   /** Persists a revocation backoff window shared by sweep and post-creation retention failures. */
   #recordRevocationBackoff(
     now: number,
@@ -1077,9 +1097,9 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     // Retry the failed token first once the backoff clears instead of resuming past it.
     this.ctx.storage.kv.delete(TOKEN_REVOKE_CURSOR_KEY);
     this.#invalidateRevokeSweepMemo();
-    if (this.#nextRevokeCheckAt === null || until < this.#nextRevokeCheckAt) {
-      this.#nextRevokeCheckAt = until;
-    }
+    // The active backoff window defers every revocation attempt, so an earlier periodic check
+    // seeded before it must move forward rather than wake the alarm before `until`.
+    this.#nextRevokeCheckAt = until;
     return until;
   }
 
@@ -1410,9 +1430,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
    * Withdrawing or narrowing a grant stops new mints in `mint`; this closes the rest.
    */
   async #revokeWithdrawnTokens(now: number): Promise<number | null> {
-    const storedBackoffRaw = this.ctx.storage.kv.get(TOKEN_REVOKE_BACKOFF_KEY);
-    const storedBackoff = RevocationBackoffSchema.safeParse(storedBackoffRaw);
-    const backoff: RevocationBackoff | null = storedBackoff.success ? storedBackoff.data : null;
+    const backoff = this.#readRevocationBackoff();
     if (backoff !== null && now < backoff.until) return backoff.until;
     let nextCheck: number | null = null;
     const index = GithubAppTokenDO.policyIndexOverride ?? policyIndex;
@@ -1433,7 +1451,9 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       memo.fingerprint === fingerprint &&
       (memo.earliestExpiresAt === null || now < memo.earliestExpiresAt)
     ) {
-      if (storedBackoffRaw !== undefined) this.ctx.storage.kv.delete(TOKEN_REVOKE_BACKOFF_KEY);
+      this.#clearExpiredRevocationBackoff(now);
+      const activeBackoff = this.#readRevocationBackoff();
+      if (activeBackoff !== null && now < activeBackoff.until) return activeBackoff.until;
       // Keep the persisted alarm within one check interval even while the memo is valid, so a
       // cold start after a policy deployment still revalidates promptly instead of sleeping
       // until the earliest token expires.
@@ -1826,9 +1846,11 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       maxRetryAfterMs !== null ||
       (due.length > 0 && transientFailures * 2 >= due.length)
     ) {
-      return this.#recordRevocationBackoff(now, backoff, maxRetryAfterMs);
+      return this.#recordRevocationBackoff(now, this.#readRevocationBackoff(), maxRetryAfterMs);
     }
-    if (storedBackoffRaw !== undefined) this.ctx.storage.kv.delete(TOKEN_REVOKE_BACKOFF_KEY);
+    this.#clearExpiredRevocationBackoff(now);
+    const activeBackoff = this.#readRevocationBackoff();
+    if (activeBackoff !== null && now < activeBackoff.until) return activeBackoff.until;
     if (hitBudget) {
       this.#revokeSweepMemo = null;
       return now + 1_000;
@@ -1869,7 +1891,16 @@ export class GithubAppTokenDO extends DurableObject<Env> {
           reason: errorName(error),
         });
       }
-      this.#nextRevokeCheckAt = await this.#revokeWithdrawnTokens(now);
+      const checkAtBeforeSweep = this.#nextRevokeCheckAt;
+      const sweepCheckAt = await this.#revokeWithdrawnTokens(now);
+      const currentCheckAt = this.#nextRevokeCheckAt;
+      // A concurrent mint may retain a token and schedule a later backoff wake while the sweep
+      // awaited GitHub; never replace that fresh wake with the sweep's earlier result.
+      const concurrentCheckAt =
+        currentCheckAt !== checkAtBeforeSweep && currentCheckAt !== sweepCheckAt
+          ? currentCheckAt
+          : null;
+      this.#nextRevokeCheckAt = concurrentCheckAt ?? sweepCheckAt;
       // A sealed token still within GitHub's lifetime keeps its row even past the hourly window;
       // only rows with no revocation material left are pruned.
       this.#db
@@ -1883,7 +1914,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         .run();
       this.#audit.pruneIfDue(now);
       try {
-        await this.#scheduleAlarm(Date.now(), failed);
+        await this.#scheduleAlarm(Date.now(), failed, true);
         this.#alarmRecoveryNeeded = false;
       } catch (error) {
         this.#alarmRecoveryNeeded = true;
@@ -1907,7 +1938,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     }
   }
 
-  async #scheduleAlarm(now: number, failed: boolean): Promise<void> {
+  async #scheduleAlarm(now: number, failed: boolean, fromAlarm = false): Promise<void> {
     // A failed mint row no audit row follows still needs an alarm at its prune deadline; the audit
     // log has none of its own then.
     const oldest = this.#db
@@ -1952,9 +1983,21 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     ].filter((at): at is number => at !== null);
     if (candidates.length === 0) return;
     const target = Math.max(Math.min(...candidates), now + 1_000);
-    // From the alarm handler too, only bring an earlier concurrent alarm forward, never push it
-    // back: a mint finishing while the handler awaits relay or revocation may have scheduled
-    // its own wake sooner than this handler's later target.
-    await this.#alarm.scheduleAt(target);
+    const activeBackoff = this.#readRevocationBackoff();
+    // An active revocation backoff is the only remaining work, so replace any stale earlier alarm
+    // (for example one a concurrent mint scheduled for an audit row since cleared) rather than
+    // leaving a wake inside the Retry-After window. Otherwise only bring an earlier concurrent
+    // alarm forward, never push it back: a mint finishing while the handler awaits relay or
+    // revocation may have scheduled its own wake sooner than this handler's later target.
+    if (
+      fromAlarm &&
+      activeBackoff !== null &&
+      now < activeBackoff.until &&
+      target >= activeBackoff.until
+    ) {
+      await this.#alarm.replaceAt(target);
+    } else {
+      await this.#alarm.scheduleAt(target);
+    }
   }
 }

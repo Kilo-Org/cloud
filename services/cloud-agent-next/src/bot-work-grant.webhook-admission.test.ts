@@ -357,20 +357,20 @@ describe('bot work grant response teardown', () => {
   } as const;
 
   it('cancels the unread response body and clears its timeout on web authorization exits', async () => {
-    readStsToken.mockResolvedValue({ kind: 'token', token: 'admission-token' });
-    for (const { status, code } of [
-      { status: 402, code: 'PAYMENT_REQUIRED' },
-      { status: 403, code: 'FORBIDDEN' },
-      { status: 500, code: 'SERVICE_UNAVAILABLE' },
-      { status: 302, code: 'SERVICE_UNAVAILABLE' },
-    ] as const) {
-      const { response, cancel } = cancellableResponse(status);
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async () => response)
-      );
-      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
-      try {
+    vi.useFakeTimers();
+    try {
+      readStsToken.mockResolvedValue({ kind: 'token', token: 'admission-token' });
+      for (const { status, code } of [
+        { status: 402, code: 'PAYMENT_REQUIRED' },
+        { status: 403, code: 'FORBIDDEN' },
+        { status: 500, code: 'SERVICE_UNAVAILABLE' },
+        { status: 302, code: 'SERVICE_UNAVAILABLE' },
+      ] as const) {
+        const { response, cancel } = cancellableResponse(status);
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => response)
+        );
         await expect(
           authorizeBotSession({
             env: productionEnv(vi.fn()),
@@ -380,10 +380,10 @@ describe('bot work grant response teardown', () => {
           })
         ).rejects.toMatchObject({ code });
         await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
-        expect(clearTimeoutSpy).toHaveBeenCalled();
-      } finally {
-        clearTimeoutSpy.mockRestore();
+        expect(vi.getTimerCount()).toBe(0);
       }
+    } finally {
+      vi.useRealTimers();
     }
   });
 

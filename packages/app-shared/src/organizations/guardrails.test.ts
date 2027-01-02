@@ -10,6 +10,7 @@ import {
   enkryptGuardrailsConfigKey,
   enkryptGuardrailsConfigsEqual,
   EnkryptGuardrailsFormDraftSchema,
+  GUARDRAILS_UNAVAILABLE_MESSAGE,
   EnkryptPiiGroupSchema,
   EnkryptPolicyRuleSchema,
   EnkryptReviseDetectorActionSchema,
@@ -37,6 +38,14 @@ describe('Enkrypt guardrail constants', () => {
       ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS.length
     );
     expect(new Set(ENKRYPT_PII_GROUPS).size).toBe(ENKRYPT_PII_GROUPS.length);
+  });
+});
+
+describe('GUARDRAILS_UNAVAILABLE_MESSAGE', () => {
+  it('owns the exact wire refusal shared by server and client classification', () => {
+    expect(GUARDRAILS_UNAVAILABLE_MESSAGE).toBe(
+      'AI Guardrails is not available for this organization.'
+    );
   });
 });
 

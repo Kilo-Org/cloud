@@ -1,10 +1,14 @@
 import { CONTROL_PLANE_TIMEOUT_MESSAGE } from '@kilocode/app-shared/control-plane';
+import { GUARDRAILS_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/organizations';
 import { RequestDeadlineError } from '@kilocode/event-service';
 import { describe, expect, it } from 'vitest';
 
 import {
   isAccountBlockedTrpcError,
   isControlPlaneTimeout,
+  isGuardrailsUnavailableError,
+  isGuardrailsUnavailableRefusal,
+  isPermissionDeniedError,
   readTrpcServerMessage,
   trpcErrorVariant,
 } from '@/lib/trpc-error';
@@ -92,6 +96,26 @@ describe('trpcErrorVariant', () => {
     expect(trpcErrorVariant(new Error('network down'))).toBe('server');
     expect(trpcErrorVariant(undefined)).toBe('server');
     expect(trpcErrorVariant(null)).toBe('server');
+  });
+});
+
+describe('isGuardrailsUnavailableError', () => {
+  it('classifies only the canonical guardrails refusal message as unavailable', () => {
+    expect(isGuardrailsUnavailableRefusal('FORBIDDEN', GUARDRAILS_UNAVAILABLE_MESSAGE)).toBe(true);
+    expect(isGuardrailsUnavailableRefusal('FORBIDDEN', 'Other forbidden message')).toBe(false);
+    expect(isGuardrailsUnavailableRefusal('UNAUTHORIZED', GUARDRAILS_UNAVAILABLE_MESSAGE)).toBe(
+      false
+    );
+
+    const refusal = {
+      data: { code: 'FORBIDDEN', message: GUARDRAILS_UNAVAILABLE_MESSAGE },
+    };
+    expect(isGuardrailsUnavailableError(refusal)).toBe(true);
+    expect(isPermissionDeniedError(refusal)).toBe(false);
+
+    const permissionLoss = { data: { code: 'FORBIDDEN', message: 'You do not have access.' } };
+    expect(isGuardrailsUnavailableError(permissionLoss)).toBe(false);
+    expect(isPermissionDeniedError(permissionLoss)).toBe(true);
   });
 });
 

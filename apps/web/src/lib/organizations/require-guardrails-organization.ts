@@ -1,4 +1,7 @@
-import { isKiloEncryptEnabled } from '@kilocode/app-shared/organizations';
+import {
+  GUARDRAILS_UNAVAILABLE_MESSAGE,
+  isKiloEncryptEnabled,
+} from '@kilocode/app-shared/organizations';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { TRPCError } from '@trpc/server';
 
@@ -10,7 +13,7 @@ export async function requireGuardrailsOrganization(organizationId: string) {
   if (!isKiloEncryptEnabled(organization.settings)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
-      message: 'AI Guardrails is not available for this organization.',
+      message: GUARDRAILS_UNAVAILABLE_MESSAGE,
     });
   }
   return organization;

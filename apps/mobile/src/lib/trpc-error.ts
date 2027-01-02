@@ -2,6 +2,7 @@ import {
   accountBlockedRefusalReason,
   type AccountBlockedRefusalReason,
 } from '@kilocode/app-shared/auth';
+import { GUARDRAILS_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/organizations';
 import { z } from 'zod';
 import {
   CONTROL_PLANE_TIMEOUT_MESSAGE,
@@ -297,8 +298,6 @@ function readTrpcErrorData(error: unknown) {
  * is feature-gated per organization, so this `FORBIDDEN` is an expected answer
  * the screen renders as unavailable, not a membership permission loss.
  */
-const GUARDRAILS_UNAVAILABLE_MESSAGE = 'AI Guardrails is not available for this organization.';
-
 export function isGuardrailsUnavailableRefusal(
   code: string | undefined,
   message: string | undefined

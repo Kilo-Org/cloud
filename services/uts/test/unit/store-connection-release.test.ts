@@ -1723,6 +1723,84 @@ describe('preview-session store connection release', () => {
     expect(activeClients.size).toBe(0);
   });
 
+  it('releases the lookup connection before org authority for org-bound preview operations with a null connection', async () => {
+    for (const mode of ['inspect', 'issue', 'verify'] as const) {
+      previewMocks.inspectPreviewEntry.mockClear();
+      previewMocks.issuePreviewSession.mockClear();
+      previewMocks.verifyPreviewSession.mockClear();
+      const { context } = collector();
+      responder =
+        mode === 'verify'
+          ? previewResponder({
+              preview: previewTargetRow({
+                orgId: ORG,
+                sessionId: testUuid(31),
+                connection: null,
+                primaryEmail: null,
+              }),
+            })
+          : previewResponder({
+              ticket: previewTicketRow({
+                orgId: ORG,
+                connection: null,
+                primaryEmail: null,
+              }),
+            });
+      const orgSeen = deferred<void>();
+      const gate = deferred<UtsOrgsListResponse>();
+      const connectedBefore = connectedIds.length;
+      const orgs: AuthorityPorts['orgs'] = async () => {
+        expect(connectedIds, mode).toHaveLength(connectedBefore + 1);
+        expect(activeClients.size, mode).toBe(0);
+        expect(endedClients.has(connectedIds[connectedBefore]!), mode).toBe(true);
+        orgSeen.resolve();
+        return gate.promise;
+      };
+      const sso = vi.fn<AuthorityPorts['sso']>(async () => {
+        throw new Error('unexpected SSO read');
+      });
+      const pending = handlePreviewSessionRequest(
+        previewRequest(mode),
+        previewDeps(orgs, sso, context)
+      );
+      await orgSeen.promise;
+      await flush();
+      expect(activeClients.size, mode).toBe(0);
+      expect(endedClients.has(connectedIds[connectedBefore]!), mode).toBe(true);
+      gate.resolve(ORG_LIST_OK);
+      const response = await pending;
+      expect(response.status, mode).toBe(200);
+      if (mode === 'inspect') {
+        await expect(response.json()).resolves.toEqual({ userId: ACCOUNT });
+        const args = previewMocks.inspectPreviewEntry.mock.calls[0] ?? [];
+        expect(args[3]).toMatchObject({ kind: 'member', organization: { id: ORG } });
+        expect(args[4]).toBeNull();
+        expect(args[6]).toEqual({ accountId: ACCOUNT, orgId: ORG });
+      } else if (mode === 'issue') {
+        await expect(response.json()).resolves.toEqual({
+          credential: expect.stringMatching(/^kilo_pvs_/),
+          expiresAt: 12345,
+        });
+        const args = previewMocks.issuePreviewSession.mock.calls[0] ?? [];
+        expect(args[5]).toMatchObject({ kind: 'member', organization: { id: ORG } });
+        expect(args[6]).toBeNull();
+      } else {
+        await expect(response.json()).resolves.toEqual({});
+        const args = previewMocks.verifyPreviewSession.mock.calls[0] ?? [];
+        expect(args[3]).toMatchObject({ kind: 'member', organization: { id: ORG } });
+        expect(args[4]).toEqual({ accountId: ACCOUNT, orgId: ORG });
+        expect(args[5]).toBeNull();
+      }
+      expect(sso, mode).not.toHaveBeenCalled();
+      expect(connectedIds.length, mode).toBeGreaterThan(connectedBefore + 1);
+      expect(
+        connectedIds.slice(connectedBefore).every(id => endedClients.has(id)),
+        mode
+      ).toBe(true);
+      expect(activeClients.size, mode).toBe(0);
+    }
+  });
+
   it('reuses one connection when no outbound authority call is needed', async () => {
     const { context } = collector();
     for (const mode of ['inspect', 'issue', 'verify'] as const) {

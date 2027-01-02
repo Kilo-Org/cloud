@@ -170,7 +170,7 @@ export const readPngChunks = (png: Uint8Array): PngChunk[] | undefined => {
       end,
       length,
       start: offset,
-      type: String.fromCharCode(
+      type: String.fromCodePoint(
         png[offset + 4] ?? 0,
         png[offset + 5] ?? 0,
         png[offset + 6] ?? 0,
@@ -200,17 +200,17 @@ const readImageData = (png: Uint8Array<ArrayBuffer>): PngImageData | undefined =
   let lastEnd = -1;
 
   for (const chunk of chunks) {
-    if (chunk.type !== 'IDAT') {
-      continue;
-    }
+    if (chunk.type === 'IDAT') {
+      if (firstStart !== -1 && lastEnd !== chunk.start) {
+        return undefined;
+      }
 
-    if (firstStart !== -1 && lastEnd !== chunk.start) {
-      return undefined;
+      firstStart = firstStart === -1 ? chunk.start : firstStart;
+      lastEnd = chunk.end;
+      data.push(
+        png.subarray(chunk.start + CHUNK_HEADER, chunk.start + CHUNK_HEADER + chunk.length)
+      );
     }
-
-    firstStart = firstStart === -1 ? chunk.start : firstStart;
-    lastEnd = chunk.end;
-    data.push(png.subarray(chunk.start + CHUNK_HEADER, chunk.start + CHUNK_HEADER + chunk.length));
   }
 
   return data.length === 0

@@ -260,6 +260,14 @@ const JPEG_FRAME_MARKERS = new Set([
   192, 193, 194, 195, 197, 198, 199, 201, 202, 203, 205, 206, 207,
 ]);
 
+const tryDecodeBase64 = (text: string): Uint8Array | undefined => {
+  try {
+    return decodeBase64(text);
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * The pixel size of a base64 png or jpeg, decoded from its own header.
  *
@@ -279,11 +287,9 @@ const imagePixelSize = (
   }
 
   const prefix = base64.slice(0, IMAGE_HEADER_BASE64_CHARS - (IMAGE_HEADER_BASE64_CHARS % 4));
-  let bytes: Uint8Array;
+  const bytes = tryDecodeBase64(prefix);
 
-  try {
-    bytes = decodeBase64(prefix);
-  } catch {
+  if (bytes === undefined) {
     return undefined;
   }
 

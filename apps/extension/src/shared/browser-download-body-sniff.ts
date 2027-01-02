@@ -24,7 +24,7 @@ const SAVED_SIGNATURES: readonly string[] = [
  */
 const RENDERED_SIGNATURES: readonly string[] = [
   '%PDF-',
-  String.fromCharCode(...PNG_SIGNATURE),
+  String.fromCodePoint(...PNG_SIGNATURE),
   'GIF87a',
   'GIF89a',
   '\u00FF\u00D8\u00FF',

@@ -11,15 +11,22 @@ export default {
     delete process.env.KILO_CLOUD_WAKEUP_SECRET;
     const activeGoals = new Set();
     const lifetime = new AbortController();
+    const iterator = ctx.event.subscribe()[Symbol.asyncIterator]();
     void (async () => {
-      for await (const event of ctx.event.subscribe()) {
-        if (lifetime.signal.aborted) break;
-        if (event.type !== 'rpc.opencode.goal.changed') continue;
-        const { sessionID, goal } = event.data;
-        if (goal?.status === 'active') activeGoals.add(sessionID);
-        else activeGoals.delete(sessionID);
+      try {
+        while (!lifetime.signal.aborted) {
+          const next = await iterator.next();
+          if (lifetime.signal.aborted || next.done) break;
+          const event = next.value;
+          if (event.type !== 'rpc.opencode.goal.changed') continue;
+          const { sessionID, goal } = event.data;
+          if (goal?.status === 'active') activeGoals.add(sessionID);
+          else activeGoals.delete(sessionID);
+        }
+      } catch {
+        if (!lifetime.signal.aborted) console.error('Cloud wakeup event subscription failed.');
       }
-    })().catch(() => undefined);
+    })();
 
     await ctx.tool.transform(tools => {
       for (const name of ['schedule_wakeup', 'cancel_wakeup']) {
@@ -82,6 +89,17 @@ export default {
         });
       }
     });
-    return () => lifetime.abort();
+    let cleaned = false;
+    return () => {
+      if (cleaned) return;
+      cleaned = true;
+      lifetime.abort();
+      try {
+        const closing = iterator.return?.();
+        if (closing && typeof closing.then === 'function') closing.catch(() => undefined);
+      } catch {
+        // Ignore iterator cleanup failures after intentional disposal.
+      }
+    };
   },
 };

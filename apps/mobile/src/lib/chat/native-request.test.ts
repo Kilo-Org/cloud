@@ -12,6 +12,7 @@ import {
 import type * as NativeToolSchema from './native-tool-schema';
 import { nativeTools } from './native-tool-schema';
 import { offeredTools } from './offered-tools';
+import { REQUEST_IDENTITY_VECTORS } from './request-identity-contract';
 
 const nativeToolsSpy = vi.hoisted(() => vi.fn());
 vi.mock('./native-tool-schema', async importOriginal => {
@@ -81,20 +82,18 @@ beforeEach(() => {
 });
 
 describe('the native request identity', () => {
-  it('matches the shared canonical vector', () => {
-    expect(
-      nativeRequestAccounting({
-        id: 'canonical',
-        system: 'Be brief.',
-        maxTokens: 1000,
-        tools: [{ name: 'time', description: 'Current time', parameters: '{}' }],
-        messages: [
-          { role: 'user', text: 'Hi' },
-          { role: 'toolCalls', calls: [{ id: 'c1', name: 'time', arguments: '{}' }] },
-          { role: 'toolOutput', callId: 'c1', name: 'time', text: 'noon' },
-        ],
-      })
-    ).toBe('a2e4cec8fa2ef9a0');
+  it('matches every shared contract vector', () => {
+    for (const vector of REQUEST_IDENTITY_VECTORS) {
+      expect(
+        nativeRequestAccounting({
+          id: vector.name,
+          system: vector.request.system,
+          maxTokens: 1000,
+          tools: vector.request.tools,
+          messages: vector.request.messages,
+        })
+      ).toBe(vector.digest);
+    }
   });
 });
 

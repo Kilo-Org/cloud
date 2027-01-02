@@ -1,0 +1,275 @@
+{
+  "hash": {
+    "offset": 2166136261,
+    "prime": 16777619,
+    "alt": 2654435769,
+    "mixAddend": 2246822507,
+    "wordHexWidth": 8
+  },
+  "fieldOrder": {
+    "request": ["system", "tools", "messages"],
+    "tool": ["name", "description", "parameters"],
+    "image": ["media", "data"],
+    "call": ["id", "name", "arguments"],
+    "message": ["role", "text", "images", "calls", "callId", "name"]
+  },
+  "vectors": [
+    {
+      "name": "empty",
+      "request": {
+        "system": "",
+        "tools": [],
+        "messages": []
+      },
+      "digest": "4ab0f7b72003b343"
+    },
+    {
+      "name": "canonical",
+      "request": {
+        "system": "Be brief.",
+        "tools": [{ "name": "time", "description": "Current time", "parameters": "{}" }],
+        "messages": [
+          {
+            "role": "user",
+            "text": "Hi",
+            "images": [],
+            "calls": [],
+            "callId": "",
+            "name": ""
+          },
+          {
+            "role": "toolCalls",
+            "text": "",
+            "images": [],
+            "calls": [{ "id": "c1", "name": "time", "arguments": "{}" }],
+            "callId": "",
+            "name": ""
+          },
+          {
+            "role": "toolOutput",
+            "text": "noon",
+            "images": [],
+            "calls": [],
+            "callId": "c1",
+            "name": "time"
+          }
+        ]
+      },
+      "digest": "a2e4cec8fa2ef9a0"
+    },
+    {
+      "name": "tools-images-calls",
+      "request": {
+        "system": "Be brief.",
+        "tools": [
+          { "name": "time", "description": "Current time", "parameters": "{}" },
+          {
+            "name": "lookup",
+            "description": "Look something up",
+            "parameters": "{\"type\":\"object\"}"
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "text": "Hi",
+            "images": [{ "media": "image/png", "data": "aGVsbG8=" }],
+            "calls": [],
+            "callId": "",
+            "name": ""
+          },
+          {
+            "role": "toolCalls",
+            "text": "",
+            "images": [],
+            "calls": [
+              { "id": "c1", "name": "time", "arguments": "{}" },
+              { "id": "c2", "name": "lookup", "arguments": "{\"query\":\"x\"}" }
+            ],
+            "callId": "",
+            "name": ""
+          },
+          {
+            "role": "toolOutput",
+            "text": "noon",
+            "images": [],
+            "calls": [],
+            "callId": "c1",
+            "name": "time"
+          },
+          {
+            "role": "assistant",
+            "text": "It is noon.",
+            "images": [{ "media": "image/jpeg", "data": "d29ybGQ=" }],
+            "calls": [],
+            "callId": "",
+            "name": ""
+          }
+        ]
+      },
+      "digest": "3287aeb756164f8d"
+    },
+    {
+      "name": "non-bmp-unicode",
+      "request": {
+        "system": "Be brief. 🙂",
+        "tools": [],
+        "messages": [
+          {
+            "role": "user",
+            "text": "Hello 👋🌍",
+            "images": [],
+            "calls": [],
+            "callId": "",
+            "name": ""
+          },
+          {
+            "role": "assistant",
+            "text": "Hi 🚀",
+            "images": [],
+            "calls": [],
+            "callId": "",
+            "name": ""
+          }
+        ]
+      },
+      "digest": "d810bce25f9acdf8"
+    },
+    {
+      "name": "reordered-messages",
+      "request": {
+        "system": "Be brief.",
+        "tools": [{ "name": "time", "description": "Current time", "parameters": "{}" }],
+        "messages": [
+          {
+            "role": "toolCalls",
+            "text": "",
+            "images": [],
+            "calls": [{ "id": "c1", "name": "time", "arguments": "{}" }],
+            "callId": "",
+            "name": ""
+          },
+          {
+            "role": "user",
+            "text": "Hi",
+            "images": [],
+            "calls": [],
+            "callId": "",
+            "name": ""
+          },
+          {
+            "role": "toolOutput",
+            "text": "noon",
+            "images": [],
+            "calls": [],
+            "callId": "c1",
+            "name": "time"
+          }
+        ]
+      },
+      "digest": "e8a627e83b901d8c"
+    },
+    {
+      "name": "mutated-system",
+      "request": {
+        "system": "Be brief!",
+        "tools": [{ "name": "time", "description": "Current time", "parameters": "{}" }],
+        "messages": [
+          {
+            "role": "user",
+            "text": "Hi",
+            "images": [],
+            "calls": [],
+            "callId": "",
+            "name": ""
+          },
+          {
+            "role": "toolCalls",
+            "text": "",
+            "images": [],
+            "calls": [{ "id": "c1", "name": "time", "arguments": "{}" }],
+            "callId": "",
+            "name": ""
+          },
+          {
+            "role": "toolOutput",
+            "text": "noon",
+            "images": [],
+            "calls": [],
+            "callId": "c1",
+            "name": "time"
+          }
+        ]
+      },
+      "digest": "dd60edbb52b61b99"
+    },
+    {
+      "name": "mutated-tool-parameters",
+      "request": {
+        "system": "Be brief.",
+        "tools": [{ "name": "time", "description": "Current time", "parameters": "{\"x\":1}" }],
+        "messages": [
+          {
+            "role": "user",
+            "text": "Hi",
+            "images": [],
+            "calls": [],
+            "callId": "",
+            "name": ""
+          },
+          {
+            "role": "toolCalls",
+            "text": "",
+            "images": [],
+            "calls": [{ "id": "c1", "name": "time", "arguments": "{}" }],
+            "callId": "",
+            "name": ""
+          },
+          {
+            "role": "toolOutput",
+            "text": "noon",
+            "images": [],
+            "calls": [],
+            "callId": "c1",
+            "name": "time"
+          }
+        ]
+      },
+      "digest": "9fc1598a8ea5af53"
+    },
+    {
+      "name": "mutated-message-text",
+      "request": {
+        "system": "Be brief.",
+        "tools": [{ "name": "time", "description": "Current time", "parameters": "{}" }],
+        "messages": [
+          {
+            "role": "user",
+            "text": "Hi!",
+            "images": [],
+            "calls": [],
+            "callId": "",
+            "name": ""
+          },
+          {
+            "role": "toolCalls",
+            "text": "",
+            "images": [],
+            "calls": [{ "id": "c1", "name": "time", "arguments": "{}" }],
+            "callId": "",
+            "name": ""
+          },
+          {
+            "role": "toolOutput",
+            "text": "noon",
+            "images": [],
+            "calls": [],
+            "callId": "c1",
+            "name": "time"
+          }
+        ]
+      },
+      "digest": "fb455d0a10755043"
+    }
+  ]
+}

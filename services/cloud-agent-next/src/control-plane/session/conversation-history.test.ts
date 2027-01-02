@@ -104,7 +104,6 @@ async function fixture() {
         sessionId,
         rootKiloSessionId,
         kiloSessionId,
-        metadata: null,
         ...input,
       },
       source

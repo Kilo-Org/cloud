@@ -328,7 +328,7 @@ test('related web-test shard count uses the six-worker estimate with narrow fast
   assert.equal(four.web_test_shard_count, '8');
 
   const capped = select(
-    Array.from({ length: 40 }, (_, index) => `apps/web/src/lib/module-${index}.ts`)
+    Array.from({ length: 30 }, (_, index) => `apps/web/src/lib/module-${index}.ts`)
   );
   assert.equal(capped.web_test_mode, 'related-sharded');
   assert.equal(
@@ -361,7 +361,7 @@ test('high-fanout related web changes scale past 20 shards up to the 36 cap', ()
   }
   const saturated = evaluateFilters({
     changedFiles: Array.from(
-      { length: 40 },
+      { length: 30 },
       (_, index) => `apps/web/src/routers/router-${index}.ts`
     ),
     baseValid: true,
@@ -474,7 +474,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
   assert.equal(neutralPlusWeb.web_test_mode, 'related-sharded');
   assert.equal(
     neutralPlusWeb.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
   );
   assert.deepEqual(JSON.parse(neutralPlusWeb.web_test_files), [
     'apps/web/src/routers/user-router.ts',

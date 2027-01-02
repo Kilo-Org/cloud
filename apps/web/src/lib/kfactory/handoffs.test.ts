@@ -732,6 +732,33 @@ describe('KFactory artifacts, handoffs and context links with real PostgreSQL', 
     expect(afterRepin?.consumers.map(consumer => consumer.consumerUnitId)).toEqual(['C']);
     const receiptB = await getKFactoryArtifactConsumption(db, ownerId, task.id, pinB.response.id);
     expect(receiptB?.current).toBe(false);
+    const repinHistoryB = await listKFactoryArtifactConsumptions(db, ownerId, task.id, {
+      consumerUnitId: 'B',
+    });
+    expect(repinHistoryB.status).toBe('ok');
+    if (repinHistoryB.status === 'ok') {
+      expect(
+        repinHistoryB.consumptions.map(consumption => ({
+          version: consumption.version,
+          current: consumption.current,
+        }))
+      ).toEqual([
+        { version: 2, current: true },
+        { version: 1, current: false },
+      ]);
+    }
+    const currentAfterRepinB = await listKFactoryArtifactConsumptions(db, ownerId, task.id, {
+      consumerUnitId: 'B',
+      currentOnly: true,
+    });
+    expect(currentAfterRepinB.status).toBe('ok');
+    if (currentAfterRepinB.status === 'ok') {
+      expect(currentAfterRepinB.consumptions).toHaveLength(1);
+      expect(currentAfterRepinB.consumptions[0]).toMatchObject({
+        version: 2,
+        current: true,
+      });
+    }
     const supersededAckTarget = await acknowledgeKFactoryArtifactConsumption(db, {
       ownerId,
       taskId: task.id,

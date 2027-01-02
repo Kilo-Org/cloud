@@ -2,10 +2,6 @@ import './stripe-test-env';
 
 import { jest } from '@jest/globals';
 import type Stripe from 'stripe';
-import type {
-  ServiceFeeAssessmentRecord,
-  ServiceFeeAssessmentStore,
-} from '@kilocode/web-shared/lib/service-fees/assessments';
 import {
   KiloPassCadence,
   KiloPassIssuanceItemKind,
@@ -530,44 +526,4 @@ export function sampleEarlyFraudWarningEvent(params: {
     },
     type: 'radar.early_fraud_warning.created',
   } as unknown as Stripe.Event;
-}
-
-export function createMemoryAssessmentStore(): ServiceFeeAssessmentStore {
-  const rows = new Map<string, ServiceFeeAssessmentRecord>();
-  const store: ServiceFeeAssessmentStore = {
-    async transact(fn) {
-      return fn(store);
-    },
-    async findByAssessmentKey(assessmentKey) {
-      const row = rows.get(assessmentKey);
-      return row ? { ...row, metadata: { ...row.metadata } } : null;
-    },
-    async insert(record) {
-      if (rows.has(record.assessmentKey)) {
-        throw new Error(`duplicate assessment_key ${record.assessmentKey}`);
-      }
-      const copy = { ...record, metadata: { ...record.metadata } };
-      rows.set(record.assessmentKey, copy);
-      return { ...copy };
-    },
-    async update(assessmentKey, patch) {
-      const existing = rows.get(assessmentKey);
-      if (!existing) throw new Error(`missing ${assessmentKey}`);
-      const next = {
-        ...existing,
-        ...patch,
-        metadata: { ...existing.metadata, ...(patch.metadata ?? {}) },
-      };
-      rows.set(assessmentKey, next);
-      return { ...next };
-    },
-  };
-  return Object.assign(store, {
-    async findByStripeInvoiceId(stripeInvoiceId: string) {
-      const row = [...rows.values()].find(
-        candidate => candidate.stripeInvoiceId === stripeInvoiceId
-      );
-      return row ? { ...row, metadata: { ...row.metadata } } : null;
-    },
-  });
 }

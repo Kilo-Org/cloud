@@ -1,4 +1,9 @@
-import { parseHttpUrlAuthority } from '@/lib/url-authority';
+import {
+  basePathOf,
+  formatHttpUrlHost,
+  parseHttpUrlAuthority,
+  urlPathOf,
+} from '@/lib/url-authority';
 
 export type PreviewCopyCacheInput = {
   partId: string;
@@ -16,24 +21,7 @@ export function canonicalPreviewUrl(url: string): string | undefined {
   if (authority === null || authority.hasUserInfo) {
     return undefined;
   }
-  const schemeEnd = url.indexOf('://');
-  const remainder = url.slice(schemeEnd + 3);
-  const authorityEnd = remainder.search(/[/?#\\]/);
-  let path = authorityEnd === -1 ? '' : remainder.slice(authorityEnd);
-  const pathEnd = path.search(/[?#]/);
-  if (pathEnd !== -1) {
-    path = path.slice(0, pathEnd);
-  }
-  if (path === '') {
-    path = '/';
-  }
-  const port =
-    authority.port === '' ||
-    (authority.protocol === 'https' && authority.port === '443') ||
-    (authority.protocol === 'http' && authority.port === '80')
-      ? ''
-      : `:${authority.port}`;
-  return `${authority.protocol}://${authority.hostname}${port}${path}`;
+  return `${authority.protocol}://${formatHttpUrlHost(authority)}${basePathOf(urlPathOf(url))}`;
 }
 
 export function previewCopyCacheKey(input: PreviewCopyCacheInput): string | undefined {

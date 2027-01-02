@@ -2,6 +2,8 @@ import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
+
 import { RowTouchable } from '@/components/todos/todo-row-touchable';
 import { TodoSwipeRow } from '@/components/todos/todo-swipe-row';
 import { IconTile } from '@/components/ui/icon-tile';
@@ -44,7 +46,7 @@ export const TodoListRow = memo(function TodoListRow({
           {list.name}
         </Text>
         <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-          {list.gitUrl ?? t('todos.lists.noRepository')}
+          {list.gitUrl ? formatGitUrlProject(list.gitUrl) : t('todos.lists.noRepository')}
         </Text>
       </View>
       <Text className="text-sm tabular-nums text-muted-foreground">{openCount}</Text>

@@ -137,14 +137,14 @@ export type ExtractionGuardrailFinding = {
   dependency_scope?: string | null;
 };
 
-function escapeUntrustedJson(value: unknown): string {
+export function escapeUntrustedJson(value: unknown): string {
   return JSON.stringify(value)
     .replace(/&/g, '\\u0026')
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e');
 }
 
-function escapeUntrustedBlockText(value: string): string {
+export function escapeUntrustedBlockText(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 

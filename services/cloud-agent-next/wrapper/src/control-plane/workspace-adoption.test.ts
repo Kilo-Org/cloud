@@ -614,4 +614,13 @@ describe('truncateWrapperLog', () => {
     expect(await rejection(truncateWrapperLog(undefined))).toBeUndefined();
     expect(await rejection(truncateWrapperLog(path.join(root, 'absent.log')))).toBeUndefined();
   });
+
+  it('rejects when the log cannot be truncated', async () => {
+    const directoryAtLogPath = path.join(root, 'not-a-log');
+    await fs.mkdir(directoryAtLogPath);
+
+    const error = await rejection(truncateWrapperLog(directoryAtLogPath));
+
+    expect((error as NodeJS.ErrnoException).code).toBe('EISDIR');
+  });
 });

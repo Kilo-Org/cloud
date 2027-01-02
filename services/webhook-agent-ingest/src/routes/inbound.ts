@@ -173,10 +173,11 @@ async function handleWebhookCapture(
  * spend it and block the real sender.
  */
 async function isRateLimited(env: Env, address: string, doKey: string): Promise<boolean> {
-  const sender = await env.INBOUND_SENDER_RATE_LIMITER.limit({ key: address });
-  if (!sender.success) return true;
-  const trigger = await env.INBOUND_TRIGGER_RATE_LIMITER.limit({ key: `${address}|${doKey}` });
-  return !trigger.success;
+  const [sender, trigger] = await Promise.all([
+    env.INBOUND_SENDER_RATE_LIMITER.limit({ key: address }),
+    env.INBOUND_TRIGGER_RATE_LIMITER.limit({ key: `${address}|${doKey}` }),
+  ]);
+  return !sender.success || !trigger.success;
 }
 
 function isUnsupportedContentType(contentType: string): boolean {

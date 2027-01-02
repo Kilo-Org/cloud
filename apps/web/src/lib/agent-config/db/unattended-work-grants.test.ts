@@ -7,7 +7,6 @@ import {
   type WorkGrantRetirement,
 } from '@kilocode/db/unattended-work-grants';
 import { UTS_WORK_GRANT_REVOKE_PATH, utsWorkGrantScopesForPurpose } from '@kilocode/uts-contracts';
-import { TRPCError } from '@trpc/server';
 
 const mockDbDelete = jest.fn<unknown, [table: unknown]>();
 const mockDbSelect = jest.fn<unknown, [fields: unknown]>();
@@ -45,7 +44,6 @@ import { stsCallerToken, stsServiceToken } from '@kilocode/web-shared/lib/sts-se
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   publishWorkGrantRetirements,
-  revokePendingWorkGrants,
   workGrantEnrollment,
   type WorkGrantTarget,
 } from './unattended-work-grants';
@@ -232,7 +230,6 @@ describe('work-grant enrollment', () => {
 describe('work-grant retirement batching', () => {
   it('returns immediately for an empty retirement batch', async () => {
     await expect(publishWorkGrantRetirements([])).resolves.toBe(0);
-    await expect(revokePendingWorkGrants([])).resolves.toBeUndefined();
 
     expect(existingBrowserSessionSetup).not.toHaveBeenCalled();
     expect(stsCallerToken).not.toHaveBeenCalled();
@@ -299,19 +296,6 @@ describe('work-grant retirement batching', () => {
     expect(updateCalls).toHaveLength(0);
   });
 
-  it('treats non-cascaded 404 retirements as failed when the outbox was not recorded', async () => {
-    const pending = makeRetirements(2);
-    mockRevokeFetch(() => new Response(null, { status: 404 }));
-
-    await expect(revokePendingWorkGrants(pending, { outboxRecorded: false })).rejects.toMatchObject(
-      { code: 'SERVICE_UNAVAILABLE' }
-    );
-
-    expect(deleteCalls).toHaveLength(1);
-    expect(deleteCalls[0]?.returning).toBe(true);
-    expect(selectCalls).toHaveLength(0);
-  });
-
   it('isolates per-grant failures, continues the batch, and backs off failed rows in one update', async () => {
     const pending = makeRetirements(5);
     const serverFailure = pending[1]!;
@@ -341,51 +325,41 @@ describe('work-grant retirement batching', () => {
     expect(updateCalls).toHaveLength(1);
   });
 
-  it('throws SERVICE_UNAVAILABLE when revocation setup or the token is unavailable', async () => {
+  it('reports failures and backs off when revocation setup or the token is unavailable', async () => {
     const retired = makeRetirements(1);
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
     jest.mocked(existingBrowserSessionSetup).mockReturnValueOnce(null);
-    const setupError = await revokePendingWorkGrants(retired).catch(error => error);
-    expect(setupError).toBeInstanceOf(TRPCError);
-    expect(setupError).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    await expect(publishWorkGrantRetirements(retired)).resolves.toBe(1);
+    expect(updateCalls).toHaveLength(1);
 
     jest.mocked(stsCallerToken).mockRejectedValueOnce(new Error('token service unavailable'));
-    const tokenError = await revokePendingWorkGrants(retired).catch(error => error);
-    expect(tokenError).toBeInstanceOf(TRPCError);
-    expect(tokenError).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    await expect(publishWorkGrantRetirements(retired)).resolves.toBe(1);
+    expect(updateCalls).toHaveLength(2);
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(mockDbDelete).not.toHaveBeenCalled();
   });
 
-  it('rejects the whole revoke call when any grant fails', async () => {
+  it('reports a failed count and backs off when any grant fails', async () => {
     const pending = makeRetirements(2);
     mockRevokeFetch(
       retirement =>
         new Response(null, { status: retirement.grant_id === pending[0]?.grant_id ? 204 : 500 })
     );
 
-    await expect(revokePendingWorkGrants(pending)).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-    });
+    await expect(publishWorkGrantRetirements(pending)).resolves.toBe(1);
 
     expect(deleteCalls).toHaveLength(1);
-    expect(updateCalls).toHaveLength(0);
+    expect(updateCalls).toHaveLength(1);
   });
 
-  it('treats a failed 204 cleanup as SERVICE_UNAVAILABLE and backs off on publish', async () => {
+  it('treats a failed 204 cleanup as failed and backs off on publish', async () => {
     const pending = makeRetirements(3);
     mockRevokeFetch(() => new Response(null, { status: 204 }));
     mockDbDelete.mockImplementationOnce(() => {
       throw new Error('database cleanup failed');
     });
-    await expect(revokePendingWorkGrants(pending)).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-    });
 
-    mockDbDelete.mockImplementationOnce(() => {
-      throw new Error('database cleanup failed');
-    });
     await expect(publishWorkGrantRetirements(pending)).resolves.toBe(3);
     expect(updateCalls).toHaveLength(1);
   });

@@ -271,6 +271,79 @@ describe('createVoiceInputController - lifecycle', () => {
       expect(controller.getSnapshot().status).toBe('idle');
     });
   });
+  describe('abortEngine', () => {
+    const buildEngines = () => {
+      const os = createVoiceInputNativeHarness();
+      const gateway = createVoiceInputNativeHarness();
+      const controller = createVoiceInputController(
+        { os: os.native, gateway: gateway.native },
+        () => 'os'
+      );
+      return { gateway, os, controller };
+    };
+
+    it.each(['listening', 'transcribing'] as const)(
+      'aborts an active gateway session in the %s phase',
+      async phase => {
+        const { gateway, os, controller } = buildEngines();
+        await controller.start(makeStartOptions({ engine: 'gateway' }));
+        gateway.emit('start', null);
+        if (phase === 'transcribing') {
+          gateway.emit('transcribing', null);
+        }
+
+        controller.abortEngine('gateway');
+
+        expect(gateway.mocks.abort).toHaveBeenCalledTimes(1);
+        expect(os.mocks.abort).not.toHaveBeenCalled();
+        expect(controller.getSnapshot().status).toBe('stopping');
+        gateway.emit('end', null);
+        expect(controller.getSnapshot().status).toBe('idle');
+      }
+    );
+
+    it('aborts an active gateway session in the stopping phase', async () => {
+      const { gateway, os, controller } = buildEngines();
+      await controller.start(makeStartOptions({ engine: 'gateway' }));
+      gateway.emit('start', null);
+      const stopping = controller.stop('owner1');
+      expect(controller.getSnapshot().status).toBe('stopping');
+
+      controller.abortEngine('gateway');
+
+      expect(gateway.mocks.abort).toHaveBeenCalledTimes(1);
+      expect(os.mocks.abort).not.toHaveBeenCalled();
+      gateway.emit('end', null);
+      await expect(stopping).resolves.toBe(true);
+      expect(controller.getSnapshot().status).toBe('idle');
+    });
+
+    it('terminalizes synchronously when gateway abort emits end', async () => {
+      const { gateway, controller } = buildEngines();
+      await controller.start(makeStartOptions({ engine: 'gateway' }));
+      gateway.emit('start', null);
+      gateway.mocks.abort.mockImplementationOnce((): void => {
+        gateway.emit('end', null);
+      });
+
+      controller.abortEngine('gateway');
+
+      expect(gateway.mocks.abort).toHaveBeenCalledTimes(1);
+      expect(controller.getSnapshot()).toMatchObject({ owner: null, status: 'idle' });
+    });
+
+    it('leaves an active OS session untouched', async () => {
+      const { gateway, os, controller } = buildEngines();
+      await controller.start(makeStartOptions({ engine: 'os' }));
+      os.emit('start', null);
+
+      controller.abortEngine('gateway');
+
+      expect(gateway.mocks.abort).not.toHaveBeenCalled();
+      expect(os.mocks.abort).not.toHaveBeenCalled();
+      expect(controller.getSnapshot()).toMatchObject({ owner: 'owner1', status: 'listening' });
+    });
+  });
   describe('dispose', () => {
     it('removes every permanent native listener and clears subscribers', () => {
       const { harness, controller } = build();

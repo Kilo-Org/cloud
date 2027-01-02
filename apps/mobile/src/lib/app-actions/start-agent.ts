@@ -27,6 +27,8 @@ import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   noRepositoryFailure,
   preflightStartAgent,
+  retryableStartFailure,
+  startCancelledResult,
   unsupportedRepositoryFailure,
 } from '@/lib/app-actions/start-agent-preflight';
 import { type StartAgentRuntime } from '@/lib/app-actions/start-agent-runtime';
@@ -279,28 +281,6 @@ function successResult(
     // No catalog key names a started agent yet, and this slice adds none: the
     // result carries the id and the href the surfaces open.
     message: i18n.t('common.done'),
-  };
-}
-
-/** A cancelled start reports no error and invites no retry. */
-function startCancelledResult(): AppActionResult {
-  return {
-    ok: false,
-    action: 'StartAgent',
-    retryable: false,
-    code: 'start-cancelled',
-    message: i18n.t('common.cancelled'),
-  };
-}
-
-/** A `start-failed` result the user can retry. */
-function retryableStartFailure(): AppActionResult {
-  return {
-    ok: false,
-    action: 'StartAgent',
-    code: 'start-failed',
-    retryable: true,
-    message: i18n.t('agentChat.session.serviceUnavailable'),
   };
 }
 

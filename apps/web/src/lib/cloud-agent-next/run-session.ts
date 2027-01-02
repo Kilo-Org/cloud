@@ -13,7 +13,7 @@ import {
   type SessionStorage,
 } from '@kilocode/cloud-agent-sdk';
 import { orderMessageIds } from '@kilocode/cloud-agent-sdk/storage/helpers';
-import type { CloudAgentEvent, StreamError } from './event-types';
+import type { CloudAgentEvent, StreamError } from '@kilocode/cloud-agent-sdk';
 import type { CloudAgentNextClient } from './cloud-agent-client';
 import { InsufficientCreditsError } from './cloud-agent-client';
 import type { PrepareSessionInput } from './cloud-agent-client';

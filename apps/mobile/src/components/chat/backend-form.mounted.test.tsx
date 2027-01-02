@@ -104,7 +104,10 @@ let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
 let commitCount = 0;
 const save = vi.fn<(draft: ChatBackendDraft) => void>();
 
-function backendFormElement(onDirtyChange?: (dirty: boolean) => void) {
+function backendFormElement(
+  onDirtyChange?: (dirty: boolean) => void,
+  currentBackend: StoredChatBackend = backend
+) {
   return createElement(
     Profiler,
     {
@@ -114,16 +117,18 @@ function backendFormElement(onDirtyChange?: (dirty: boolean) => void) {
       },
     },
     createElement(BackendForm, {
-      backend,
+      backend: currentBackend,
       onSave: save,
       onDirtyChange,
     })
   );
 }
 
-async function mount(options: { onDirtyChange?: (dirty: boolean) => void } = {}) {
+async function mount(
+  options: { onDirtyChange?: (dirty: boolean) => void; backend?: StoredChatBackend } = {}
+) {
   await act(async () => {
-    renderer = TestRenderer.create(backendFormElement(options.onDirtyChange));
+    renderer = TestRenderer.create(backendFormElement(options.onDirtyChange, options.backend));
     await Promise.resolve();
   });
 }
@@ -142,6 +147,13 @@ function formField(label: string) {
 async function changeText(label: string, value: string) {
   await act(async () => {
     callHandler(formField(label).props.onChangeText, value);
+    await Promise.resolve();
+  });
+}
+
+async function blurField(label: string) {
+  await act(async () => {
+    callHandler(formField(label).props.onBlur);
     await Promise.resolve();
   });
 }
@@ -515,7 +527,7 @@ describe('backend discovered models', () => {
     const commitsAfterMount = commitCount;
 
     await changeText('modelChat.backends.name', 'Renamed');
-    await changeText('modelChat.backends.baseUrl', 'https://models.example/v2');
+    await changeText('modelChat.backends.baseUrl', 'https://models.example/v1/');
     await changeText('modelChat.backends.apiKey', 'new-key');
     await editModel({ name: 'Edited Model' });
     expect(commitCount).toBe(commitsAfterMount);
@@ -545,5 +557,115 @@ describe('backend discovered models', () => {
     await changeText('modelChat.backends.baseUrl', 'https://second.example/v1');
     await changeText('modelChat.backends.apiKey', 'another-key');
     expect(commitCount).toBe(commitsAfterClear);
+  });
+});
+
+describe('backend credentials on URL changes', () => {
+  const credentialedBackend: StoredChatBackend = {
+    ...backend,
+    apiKey: 'stored-api-key',
+  };
+
+  it('clears saved API key and headers for requests and reveal after the base URL moves', async () => {
+    await mount({ backend: credentialedBackend });
+    await changeText('modelChat.backends.baseUrl', 'https://other.example/v1');
+
+    await pressDiscover();
+    await flush();
+    expect(requests.discover.mock.calls[0]?.[0]).toMatchObject({ apiKey: '', headers: {} });
+
+    await checkModel();
+    await flush();
+    expect(requests.check.mock.calls[0]?.[0]).toMatchObject({ apiKey: '', headers: {} });
+
+    await pressSave();
+    expect(save.mock.calls[0]?.[0]).toMatchObject({ apiKey: '', headers: {} });
+
+    await toggleHeaders();
+    expect(headersField()[0]?.props.defaultValue).toBe('{}');
+    expect(formField('modelChat.backends.apiKey').props.defaultValue).toBe('');
+    expect(JSON.stringify(renderer?.toJSON())).not.toContain('stored-secret');
+  });
+
+  it('clears credentials when the base URL is unparseable or rejected', async () => {
+    await mount({ backend: credentialedBackend });
+    await changeText('modelChat.backends.baseUrl', 'http://public.example/v1');
+    await toggleHeaders();
+    expect(headersField()[0]?.props.defaultValue).toBe('{}');
+    expect(formField('modelChat.backends.apiKey').props.defaultValue).toBe('');
+
+    await changeText('modelChat.backends.baseUrl', 'https://other.example/v1');
+    await pressSave();
+    expect(save.mock.calls[0]?.[0]).toMatchObject({ apiKey: '', headers: {} });
+  });
+
+  it('keeps saved credentials for same-endpoint respellings without extra commits', async () => {
+    await mount({ backend: credentialedBackend });
+    const commitsAfterMount = commitCount;
+    await changeText('modelChat.backends.baseUrl', 'HTTPS://MODELS.EXAMPLE:443/v1/');
+    expect(commitCount).toBe(commitsAfterMount);
+
+    await pressSave();
+    expect(save.mock.calls[0]?.[0]).toMatchObject({
+      apiKey: 'stored-api-key',
+      headers: credentialedBackend.headers,
+    });
+  });
+
+  it('restores saved credentials on returning to the saved URL, but not over typed credentials', async () => {
+    await mount({ backend: credentialedBackend });
+    await changeText('modelChat.backends.baseUrl', 'https://other.example/v1');
+    await changeText('modelChat.backends.baseUrl', 'https://models.example/v1');
+    await pressSave();
+    expect(save.mock.calls[0]?.[0]).toMatchObject({
+      apiKey: 'stored-api-key',
+      headers: credentialedBackend.headers,
+    });
+    save.mockClear();
+
+    await changeText('modelChat.backends.baseUrl', 'https://other.example/v1');
+    await changeText('modelChat.backends.apiKey', 'other-key');
+    await toggleHeaders();
+    await act(async () => {
+      callHandler(headersField()[0]?.props.onChangeText, '{"X-Other":"other"}');
+      await Promise.resolve();
+    });
+    await changeText('modelChat.backends.baseUrl', 'https://models.example/v1');
+    await pressSave();
+    expect(save.mock.calls[0]?.[0]).toMatchObject({ apiKey: '', headers: {} });
+  });
+
+  it('keeps credentials typed before a URL unbound until an action binds them', async () => {
+    const emptyBackend: StoredChatBackend = { ...backend, baseUrl: '', apiKey: '', headers: {} };
+    await mount({ backend: emptyBackend });
+    await changeText('modelChat.backends.apiKey', 'prebound-key');
+    await changeText('modelChat.backends.baseUrl', 'https://first.example/v1');
+    await pressDiscover();
+    await flush();
+    expect(requests.discover.mock.calls[0]?.[0]).toMatchObject({ apiKey: 'prebound-key' });
+
+    await changeText('modelChat.backends.baseUrl', 'https://second.example/v1');
+    await pressSave();
+    expect(save.mock.calls[0]?.[0]).toMatchObject({ apiKey: '' });
+  });
+
+  it('binds typed credentials when the base URL blurs', async () => {
+    const emptyBackend: StoredChatBackend = { ...backend, baseUrl: '', apiKey: '', headers: {} };
+    await mount({ backend: emptyBackend });
+    await changeText('modelChat.backends.apiKey', 'prebound-key');
+    await changeText('modelChat.backends.baseUrl', 'https://first.example/v1');
+    await blurField('modelChat.backends.baseUrl');
+    await changeText('modelChat.backends.baseUrl', 'https://second.example/v1');
+    await pressSave();
+    expect(save.mock.calls[0]?.[0]).toMatchObject({ apiKey: '' });
+  });
+
+  it('does not remount empty fields or add commits on repeated URL edits', async () => {
+    const emptyBackend: StoredChatBackend = { ...backend, apiKey: '', headers: {} };
+    await mount({ backend: emptyBackend });
+    const commitsAfterMount = commitCount;
+    await changeText('modelChat.backends.baseUrl', 'https://first.example/v1');
+    await changeText('modelChat.backends.baseUrl', 'https://second.example/v1');
+    expect(commitCount).toBe(commitsAfterMount);
   });
 });

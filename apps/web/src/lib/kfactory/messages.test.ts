@@ -10,6 +10,7 @@ import type { KFactoryDatabase } from './database';
 import { createKFactoryDocument, getKFactoryDocument, reviseKFactoryDocument } from './documents';
 import { readKFactoryJournalPage } from './journal';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
+import { memoryStore } from '@/tests/helpers/kfactory.helper';
 import { contentVersions } from './schema';
 import { createKFactoryTask, getKFactoryTaskSummary } from './tasks';
 import {
@@ -22,26 +23,6 @@ import {
 } from './messages';
 
 jest.setTimeout(60_000);
-
-function memoryStore(options: { failPutText?: string } = {}) {
-  const objects = new Map<string, string>();
-  let puts = 0;
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      puts += 1;
-      objects.set(key, text);
-      if (options.failPutText === text) throw new Error('Blob write confirmation failed');
-    },
-    get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
-    },
-    delete: async key => {
-      objects.delete(key);
-    },
-  };
-  return { objects, store, puts: () => puts };
-}
 
 async function createTask(
   db: KFactoryDatabase,

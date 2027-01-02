@@ -1,6 +1,7 @@
 import { type ReviewEvent, type ReviewSide } from '@kilocode/app-shared/pr-review';
 import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { i18n } from '@/i18n';
+import { formatLineLocation } from '@/lib/pr-review/line-range-label';
 
 export type { ReviewEvent } from '@kilocode/app-shared/pr-review';
 
@@ -102,10 +103,7 @@ export function formatPendingCommentBody(item: {
   startLine?: number;
   body: string;
 }): string {
-  const location =
-    item.startLine !== undefined && item.startLine !== item.line
-      ? `${item.path}:L${item.startLine}–L${item.line}`
-      : `${item.path}:L${item.line}`;
+  const location = formatLineLocation(item.path, item.line, item.startLine);
   return `${location}\n\n${item.body}`;
 }
 

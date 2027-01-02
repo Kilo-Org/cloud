@@ -1,4 +1,4 @@
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import type { BundleResult, MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -19,10 +19,10 @@ function binding(answer: (request: MintRequest) => MintResult) {
   return {
     mintTokens: vi.fn(async (request: MintRequest) => answer(request)),
     // Production reads its secrets over the same binding; the proof secret comes from the bundle.
-    getBundle: vi.fn(async () => ({
-      status: 'ok' as const,
+    getBundle: vi.fn(async (): Promise<BundleResult> => ({
+      status: 'ok',
       workload: 'kilo-code-review-worker',
-      environment: 'production' as const,
+      environment: 'production',
       etag: '"0123456789abcdef"',
       stale: false,
       fetchedAt: '2026-11-27T00:00:00.000Z',
@@ -275,4 +275,84 @@ describe('status callback credentials', () => {
       statusCallbackCredential(localEnv(), ctx, REVIEW_ID, ATTEMPT_ID, 'http://127.0.0.1:3000')
     ).rejects.toMatchObject({ reason: 'sts_binding_missing' });
   });
+
+  it('does not read the callback bundle when the STS binding is missing', async () => {
+    let secretReads = 0;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: SECRET.repeat(2),
+      ENVIRONMENT: 'development',
+      get CALLBACK_TOKEN_SECRET(): string {
+        secretReads += 1;
+        throw new Error('callback bundle should not be read');
+      },
+    } as StatusCallbackEnv;
+    await expect(
+      statusCallbackCredential(env, ctx, REVIEW_ID, ATTEMPT_ID, 'http://127.0.0.1:3000')
+    ).rejects.toMatchObject({ reason: 'sts_binding_missing' });
+    expect(secretReads).toBe(0);
+  });
+
+  it('starts the callback bundle read before the STS mint completes', async () => {
+    let resolveMint!: (result: MintResult) => void;
+    const pendingMint = new Promise<MintResult>(resolve => {
+      resolveMint = resolve;
+    });
+    const sts = binding(issued);
+    sts.mintTokens.mockImplementationOnce(() => pendingMint);
+    const write = statusCallbackCredential(
+      {
+        STS_BROKER_CALLER_HMAC_KEY: SECRET.repeat(2),
+        CALLBACK_TOKEN_SECRET: SECRET,
+        ENVIRONMENT: 'production',
+        STS: sts,
+      },
+      ctx,
+      REVIEW_ID,
+      ATTEMPT_ID,
+      API_URL
+    );
+    await vi.waitFor(() => expect(sts.getBundle).toHaveBeenCalledTimes(1));
+    expect(sts.mintTokens).toHaveBeenCalledTimes(1);
+    resolveMint(issued({ tokens: [STATUS_CALLBACK_SCOPE] }));
+    await expect(write).resolves.toEqual({
+      headers: {
+        Authorization: `Bearer ${TOKEN}`,
+        'X-Code-Review-Attempt-Proof': await proof(),
+      },
+    });
+  });
+
+  const stsRefusalCases: readonly [
+    string,
+    (request: MintRequest) => MintResult,
+    string | undefined,
+  ][] = [
+    ['token_denied', request => denied(request), 'unknown_scope'],
+    ['token_unavailable', () => ({ status: 'unavailable', retryAfterSeconds: 5 }), undefined],
+  ];
+  it.each(stsRefusalCases)(
+    'keeps the STS refusal %s ahead of a rejected callback bundle read',
+    async (reason, answer, deniedReason) => {
+      const sts = binding(answer);
+      sts.getBundle.mockResolvedValue({ status: 'denied', reason: 'unknown_workload' });
+      const write = statusCallbackCredential(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: SECRET.repeat(2),
+          CALLBACK_TOKEN_SECRET: SECRET,
+          ENVIRONMENT: 'production',
+          STS: sts,
+        },
+        ctx,
+        REVIEW_ID,
+        ATTEMPT_ID,
+        API_URL
+      );
+      await expect(write).rejects.toMatchObject({
+        name: 'StatusCallbackCredentialError',
+        reason,
+        ...(deniedReason === undefined ? {} : { deniedReason }),
+      });
+      expect(sts.getBundle).toHaveBeenCalledTimes(1);
+    }
+  );
 });

@@ -16,6 +16,10 @@ import { currentTraceContext, withTraceHeaders } from './trace';
 
 const POLICY_CACHE_TTL_MS = 60_000;
 const POLICY_CACHE_LIMIT = 2_000;
+const IN_FLIGHT_POLICY_LIMIT = 256;
+// The per-attempt fetch and token deadlines add up to under 5 s across both attempts.
+const IN_FLIGHT_POLICY_DEADLINE_MS = 6_000;
+const IN_FLIGHT_POLICY_POLL_MS = 10;
 // Two gateway attempts stay inside the CLI's decide budget.
 const DENIED_MODELS_ATTEMPT_TIMEOUT_MS = 1_500;
 const DENIED_MODELS_TOKEN_WAIT_MS = 750;
@@ -32,12 +36,30 @@ type PolicyCacheEntry = {
   sequence: number;
 };
 
+type LookupRecord = {
+  key: string;
+  /** Start order of this lookup, so an older answer never replaces a newer cached answer. */
+  sequence: number;
+  startedAt: number;
+  generation: number;
+};
+
+type InFlightPolicy = LookupRecord & {
+  deadline: number;
+  state: 'pending' | 'resolved' | 'failed';
+  result: AutoRoutingDeniedModelsResponse | null;
+};
+
 const deniedModelsCache = new Map<string, PolicyCacheEntry>();
+const inFlightPolicies = new Map<string, InFlightPolicy>();
 
 let lookupSequence = 0;
+let cacheGeneration = 0;
 
 export function clearOrganizationPolicyCache(): void {
   deniedModelsCache.clear();
+  inFlightPolicies.clear();
+  cacheGeneration += 1;
 }
 
 class DeniedModelsResponseError extends Error {
@@ -110,9 +132,143 @@ async function fetchPolicyWithRetry(
   return null;
 }
 
+function storeCompletedPolicy(lookup: LookupRecord, policy: AutoRoutingDeniedModelsResponse): void {
+  // Invalidation means a lookup that was already running must not repopulate the cache.
+  if (lookup.generation !== cacheGeneration) return;
+  const existing = deniedModelsCache.get(lookup.key);
+  // A lookup that started before the cached answer must not replace it, and the TTL runs from the
+  // lookup's start, not from when the gateway happened to answer.
+  if (existing !== undefined && existing.sequence > lookup.sequence) return;
+  deniedModelsCache.delete(lookup.key);
+  deniedModelsCache.set(lookup.key, {
+    expiresAt: lookup.startedAt + POLICY_CACHE_TTL_MS,
+    value: policy,
+    sequence: lookup.sequence,
+  });
+  if (deniedModelsCache.size > POLICY_CACHE_LIMIT) {
+    const oldest = deniedModelsCache.keys().next().value;
+    if (oldest !== undefined) deniedModelsCache.delete(oldest);
+  }
+}
+
+function removeInFlightPolicy(flight: InFlightPolicy): void {
+  // Only remove the exact flight we hold; a replacement for the same key may have taken its place.
+  if (inFlightPolicies.get(flight.key) === flight) inFlightPolicies.delete(flight.key);
+}
+
+function finishInFlightPolicy(
+  flight: InFlightPolicy,
+  policy: AutoRoutingDeniedModelsResponse | null
+): void {
+  if (flight.state !== 'pending') return;
+  removeInFlightPolicy(flight);
+  flight.state = policy === null ? 'failed' : 'resolved';
+  flight.result = policy;
+  if (policy !== null) storeCompletedPolicy(flight, policy);
+}
+
+function expireInFlightPolicy(flight: InFlightPolicy): void {
+  if (flight.state !== 'pending') return;
+  removeInFlightPolicy(flight);
+  flight.state = 'failed';
+  flight.result = null;
+}
+
+function pruneExpiredInFlightPolicies(now: number): void {
+  for (const flight of inFlightPolicies.values()) {
+    if (flight.state !== 'pending' || flight.deadline <= now) expireInFlightPolicy(flight);
+  }
+}
+
+// Joiners read plain shared state on their own bounded timer instead of awaiting the originating
+// request's promise, which can be dropped when that request ends.
+async function waitForInFlightPolicy(
+  flight: InFlightPolicy
+): Promise<AutoRoutingDeniedModelsResponse | null> {
+  while (flight.state === 'pending') {
+    const remaining = flight.deadline - Date.now();
+    if (remaining <= 0) {
+      expireInFlightPolicy(flight);
+      break;
+    }
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, Math.min(IN_FLIGHT_POLICY_POLL_MS, remaining));
+    });
+  }
+  return flight.result;
+}
+
+function startInFlightPolicy(
+  env: GatewayPolicyEnv,
+  request: AutoRoutingDeniedModelsRequest,
+  ctx: SecretsExecutionContext | undefined,
+  lookup: LookupRecord
+): Promise<AutoRoutingDeniedModelsResponse | null> {
+  const flight: InFlightPolicy = {
+    ...lookup,
+    deadline: lookup.startedAt + IN_FLIGHT_POLICY_DEADLINE_MS,
+    state: 'pending',
+    result: null,
+  };
+  inFlightPolicies.set(lookup.key, flight);
+
+  const settledLookup = fetchPolicyWithRetry(env, request, ctx).then(
+    policy => {
+      finishInFlightPolicy(flight, policy);
+      return policy;
+    },
+    () => {
+      finishInFlightPolicy(flight, null);
+      return null;
+    }
+  );
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<AutoRoutingDeniedModelsResponse | null>(resolve => {
+    deadlineTimer = setTimeout(() => {
+      expireInFlightPolicy(flight);
+      resolve(null);
+    }, IN_FLIGHT_POLICY_DEADLINE_MS);
+  });
+  const result = Promise.race([settledLookup, deadline]).finally(() => {
+    if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+  });
+  // The detached work stays in the originating request context, bounded by the overall deadline.
+  ctx?.waitUntil(result.then(() => undefined));
+  return result;
+}
+
+async function runIndependentLookup(
+  env: GatewayPolicyEnv,
+  request: AutoRoutingDeniedModelsRequest,
+  ctx: SecretsExecutionContext | undefined,
+  lookup: LookupRecord
+): Promise<AutoRoutingDeniedModelsResponse | null> {
+  let timedOut = false;
+  const settledLookup = fetchPolicyWithRetry(env, request, ctx).then(
+    policy => {
+      if (!timedOut && policy !== null) storeCompletedPolicy(lookup, policy);
+      return policy;
+    },
+    () => null
+  );
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<AutoRoutingDeniedModelsResponse | null>(resolve => {
+    deadlineTimer = setTimeout(() => {
+      timedOut = true;
+      resolve(null);
+    }, IN_FLIGHT_POLICY_DEADLINE_MS);
+  });
+  const result = Promise.race([settledLookup, deadline]).finally(() => {
+    if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+  });
+  ctx?.waitUntil(result.then(() => undefined));
+  return result;
+}
+
 // The gateway evaluates the organization model policy for a member (ADR 0005). Null means the
 // policy could not be read after a retry; the caller must not admit any gateway entry or classify
-// the prompt then. Only answers are cached, so the next request asks again.
+// the prompt then. Completed answers are cached; simultaneous misses with the same identity share
+// one in-flight lookup, while failures are shared only with the joiners that were already waiting.
 export async function organizationRoutingPolicy(
   env: GatewayPolicyEnv,
   request: AutoRoutingDeniedModelsRequest,
@@ -131,29 +287,36 @@ export async function organizationRoutingPolicy(
     return null;
   }
   const modelIds = [...new Set(request.modelIds)].sort();
-  const key = JSON.stringify([request.organizationId, request.userId, modelIds]);
+  const normalizedRequest = { ...request, modelIds };
+  const key = JSON.stringify([
+    env.STS_ENVIRONMENT ?? null,
+    env.KILO_AI_GATEWAY_BASE_URL,
+    request.organizationId,
+    request.userId,
+    modelIds,
+  ]);
   const now = Date.now();
   const hit = deniedModelsCache.get(key);
   if (hit && hit.expiresAt > now) return hit.value;
-  lookupSequence += 1;
-  const sequence = lookupSequence;
-  // Only a resolved answer is cached: a pending lookup belongs to the request that started it, so
-  // a request that joined it would fail when that request was cancelled.
-  const policy = await fetchPolicyWithRetry(env, { ...request, modelIds }, ctx);
-  if (policy === null) return null;
-  const existing = deniedModelsCache.get(key);
-  // A lookup that started before the cached answer must not replace it, and the TTL runs from the
-  // lookup's start, not from when the gateway happened to answer.
-  if (existing !== undefined && existing.sequence > sequence) return policy;
-  deniedModelsCache.delete(key);
-  deniedModelsCache.set(key, {
-    expiresAt: now + POLICY_CACHE_TTL_MS,
-    value: policy,
-    sequence,
-  });
-  if (deniedModelsCache.size > POLICY_CACHE_LIMIT) {
-    const oldest = deniedModelsCache.keys().next().value;
-    if (oldest !== undefined) deniedModelsCache.delete(oldest);
+
+  let existing = inFlightPolicies.get(key);
+  if (existing !== undefined && (existing.state !== 'pending' || existing.deadline <= now)) {
+    expireInFlightPolicy(existing);
+    existing = undefined;
   }
-  return policy;
+  if (existing !== undefined) return waitForInFlightPolicy(existing);
+
+  pruneExpiredInFlightPolicies(now);
+  lookupSequence += 1;
+  const lookup: LookupRecord = {
+    key,
+    sequence: lookupSequence,
+    startedAt: now,
+    generation: cacheGeneration,
+  };
+  if (inFlightPolicies.size < IN_FLIGHT_POLICY_LIMIT) {
+    return startInFlightPolicy(env, normalizedRequest, ctx, lookup);
+  }
+  // Do not evict live work when the registry is full; this request simply performs its own lookup.
+  return runIndependentLookup(env, normalizedRequest, ctx, lookup);
 }

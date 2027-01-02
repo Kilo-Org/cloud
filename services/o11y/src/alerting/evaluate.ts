@@ -163,6 +163,104 @@ function rememberEpisodeState(
   );
 }
 
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason: unknown) => void;
+};
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  // Callers may await the promise only after the prefetch phase completes.
+  void promise.catch(() => undefined);
+  return { promise, resolve, reject };
+}
+
+/**
+ * Prefetch uncached episode states in bounded KV multi-get chunks under the
+ * shared I/O limiter. Cache entries are reserved synchronously so concurrent
+ * page windows in one tick share one in-flight read per dimension. A chunk
+ * failure falls back to sequential single-key reads inside the same I/O slot.
+ */
+async function prefetchEpisodeReads(
+  env: Env,
+  alertType: 'error_rate' | 'ttfb',
+  scope: string,
+  dimensions: readonly WindowSample[],
+  episodeReads: EpisodeReadCache,
+  errors: unknown[],
+  ioLimiter: IoLimiter
+): Promise<void> {
+  type PendingEpisodeRead = {
+    key: string;
+    sample: WindowSample;
+    deferred: Deferred<AlertEpisodeRead>;
+  };
+  const pending: PendingEpisodeRead[] = [];
+  for (const sample of dimensions) {
+    const key = episodeCacheKey(scope, sample.provider, sample.model, sample.clientName);
+    if (episodeReads.has(key)) continue;
+    const deferred = createDeferred<AlertEpisodeRead>();
+    episodeReads.set(key, deferred.promise);
+    pending.push({ key, sample, deferred });
+  }
+  if (pending.length === 0) return;
+
+  const chunks: PendingEpisodeRead[][] = [];
+  for (let offset = 0; offset < pending.length; offset += KV_BULK_GET_LIMIT) {
+    chunks.push(pending.slice(offset, offset + KV_BULK_GET_LIMIT));
+  }
+  await forEachWithConcurrency(
+    chunks,
+    async chunk => {
+      try {
+        const states = await readAlertEpisodeStates(
+          env.O11Y_ALERT_STATE,
+          scope,
+          chunk.map(item => ({
+            provider: item.sample.provider,
+            model: item.sample.model,
+            clientName: item.sample.clientName,
+          }))
+        );
+        for (const item of chunk) {
+          const state = states.get(
+            alertEpisodeKey(scope, item.sample.provider, item.sample.model, item.sample.clientName)
+          );
+          item.deferred.resolve(
+            state ?? { state: { active: false, consecutiveBelowCount: 0 }, absent: true }
+          );
+        }
+      } catch (err) {
+        errors.push(new Error(`${alertType} page episode batch read`, { cause: err }));
+        for (const item of chunk) {
+          try {
+            const state = await readAlertEpisodeState(
+              env.O11Y_ALERT_STATE,
+              scope,
+              item.sample.provider,
+              item.sample.model,
+              item.sample.clientName
+            );
+            item.deferred.resolve(state);
+          } catch (readErr) {
+            if (episodeReads.get(item.key) === item.deferred.promise) {
+              episodeReads.delete(item.key);
+            }
+            item.deferred.reject(readErr);
+          }
+        }
+      }
+    },
+    ioLimiter
+  );
+}
+
 export type DimensionKey = `${string}:${string}:${string}`; // provider:model:clientName
 
 export function dimensionKey(provider: string, model: string, clientName: string): DimensionKey {
@@ -545,11 +643,34 @@ async function applyPageCrossings(
     eligible.push({ key, sample, alert: sample.alert });
   }
 
+  const scope = pageEpisodeScope(alertType);
+  await prefetchEpisodeReads(
+    env,
+    alertType,
+    scope,
+    eligible.map(item => item.sample),
+    episodeReads,
+    errors,
+    ioLimiter
+  );
+
+  // A sibling page window may have reserved some of these cache entries while
+  // its own prefetch chunks are still in flight. Wait for those reads without
+  // holding an I/O slot: observations waiting on a deferred while occupying a
+  // slot could take every slot and starve the KV chunks that resolve it.
+  await Promise.allSettled(
+    eligible.flatMap(({ sample }) => {
+      const pending = episodeReads.get(
+        episodeCacheKey(scope, sample.provider, sample.model, sample.clientName)
+      );
+      return pending ? [pending] : [];
+    })
+  );
+
   await forEachWithConcurrency(
     eligible,
     async ({ key, sample, alert }) => {
       const guard = `${alertType}:${key}`;
-      const scope = pageEpisodeScope(alertType);
       let claimed = false;
       try {
         await observePageEpisode(

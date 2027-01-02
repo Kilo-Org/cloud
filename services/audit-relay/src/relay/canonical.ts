@@ -3,21 +3,55 @@
  * would change content-addressed keys and must not happen without an archive migration.
  */
 export function canonicalJson(value: unknown): string {
-  if (value === null) return 'null';
-  if (typeof value === 'string') return JSON.stringify(value);
+  const chunks: string[] = [];
+  writeCanonicalJson(value, chunks);
+  return chunks.join('');
+}
+
+function writeCanonicalJson(value: unknown, chunks: string[]): void {
+  if (value === null) {
+    chunks.push('null');
+    return;
+  }
+  if (typeof value === 'string') {
+    chunks.push(JSON.stringify(value));
+    return;
+  }
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) throw new TypeError('canonicalJson: non-finite number');
-    return JSON.stringify(value);
+    chunks.push(JSON.stringify(value));
+    return;
   }
-  if (typeof value === 'boolean') return value ? 'true' : 'false';
-  if (Array.isArray(value)) return `[${value.map(item => canonicalJson(item)).join(',')}]`;
+  if (typeof value === 'boolean') {
+    chunks.push(value ? 'true' : 'false');
+    return;
+  }
+  if (Array.isArray(value)) {
+    chunks.push('[');
+    for (let index = 0; index < value.length; index++) {
+      if (index > 0) chunks.push(',');
+      if (index in value) writeCanonicalJson(value[index], chunks);
+    }
+    chunks.push(']');
+    return;
+  }
   if (typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>).filter(
-      ([, item]) => item !== undefined
-    );
-    entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-    const fields = entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`);
-    return `{${fields.join(',')}}`;
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record);
+    keys.sort();
+    chunks.push('{');
+    let first = true;
+    for (const key of keys) {
+      const item = record[key];
+      if (item === undefined) continue;
+      if (first) first = false;
+      else chunks.push(',');
+      chunks.push(JSON.stringify(key));
+      chunks.push(':');
+      writeCanonicalJson(item, chunks);
+    }
+    chunks.push('}');
+    return;
   }
   throw new TypeError(`canonicalJson: unsupported value of type ${typeof value}`);
 }

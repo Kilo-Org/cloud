@@ -18,7 +18,11 @@ import {
   MINTING_FOLDER,
   RELAY_DELAY_MS,
 } from '../../src/constants';
-import { GithubAppTokenDO, type GithubAppTokenMintRequest } from '../../src/dos/GithubAppTokenDO';
+import {
+  GithubAppTokenDO,
+  MAX_REVOKES_PER_ALARM,
+  type GithubAppTokenMintRequest,
+} from '../../src/dos/GithubAppTokenDO';
 import { getGithubAppTokenStub } from '../../src/dos/stubs';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
 import { githubAppTokenGrant, type GithubAppTokenGrant } from '../../src/policy/schema';
@@ -1916,4 +1920,211 @@ it('skips an in-flight pending slot during a concurrent alarm and revokes the or
     release.resolve();
     appendSpy.mockRestore();
   }
+});
+
+it('keeps the revocation cursor at its prior value while the due SQL batch is in flight', async () => {
+  const start = 1_800_260_000_000;
+  const mid = start + RELAY_DELAY_MS;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await mintToken();
+  await replicateSealedRevocation(MAX_REVOKES_PER_ALARM + 2);
+  await runInDurableObject(stub(), async (_instance, state) => {
+    clearAuditRows(state);
+    state.storage.kv.put('github-token-revoke-cursor', 'sql:1');
+    await state.storage.deleteAlarm();
+  });
+  GithubAppTokenDO.policyIndexOverride = withoutGrant(policyIndex);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  fakes.onDelete = async () => {
+    entered.resolve();
+    await release.promise;
+  };
+  vi.setSystemTime(mid);
+  const observed = await runInDurableObject(stub(), async (instance, state) => {
+    const alarmPromise = instance.alarm();
+    await entered.promise;
+    const duringCursor = state.storage.kv.get('github-token-revoke-cursor');
+    release.resolve();
+    await alarmPromise;
+    return {
+      duringCursor,
+      cursor: state.storage.kv.get('github-token-revoke-cursor'),
+      sealed: sealedCount(state),
+      alarm: await state.storage.getAlarm(),
+    };
+  });
+  expect(observed).toEqual({
+    duringCursor: 'sql:1',
+    cursor: 'sql:6',
+    sealed: 2,
+    alarm: mid + 1_000,
+  });
+});
+
+it('retries the full SQL revocation batch after clearing sealed tokens fails', async () => {
+  const start = 1_800_270_000_000;
+  const mid = start + RELAY_DELAY_MS;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  installFakes(keyPem);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await mintToken();
+  await replicateSealedRevocation(MAX_REVOKES_PER_ALARM + 2);
+  await runInDurableObject(stub(), async (_instance, state) => {
+    clearAuditRows(state);
+    await state.storage.deleteAlarm();
+  });
+  GithubAppTokenDO.policyIndexOverride = withoutGrant(policyIndex);
+  vi.setSystemTime(mid);
+  const failed = await runInDurableObject(stub(), async (instance, state) => {
+    type SqlExec = DurableObjectState['storage']['sql']['exec'];
+    const originalExec = state.storage.sql.exec.bind(state.storage.sql);
+    let clearAttempts = 0;
+    const allClearAttempts = Promise.withResolvers<void>();
+    state.storage.sql.exec = ((query: string, ...params: unknown[]) => {
+      if (
+        /\bupdate\b/i.test(query) &&
+        query.includes('github_app_token') &&
+        query.includes('sealed_token')
+      ) {
+        clearAttempts += 1;
+        if (clearAttempts === MAX_REVOKES_PER_ALARM) allClearAttempts.resolve();
+        throw new Error('seeded sql clear failure');
+      }
+      return originalExec(query, ...params);
+    }) as SqlExec;
+    let threw = false;
+    try {
+      await instance.alarm();
+    } catch {
+      threw = true;
+    }
+    await allClearAttempts.promise;
+    const snapshot = {
+      cursor: state.storage.kv.get('github-token-revoke-cursor'),
+      sealed: sealedCount(state),
+    };
+    state.storage.sql.exec = originalExec;
+    return { threw, ...snapshot };
+  });
+  expect(failed).toEqual({ threw: true, cursor: undefined, sealed: MAX_REVOKES_PER_ALARM + 2 });
+
+  vi.setSystemTime(mid + 1_001);
+  const firstRetry = await runInDurableObject(stub(), async (instance, state) => {
+    await instance.alarm();
+    return {
+      cursor: state.storage.kv.get('github-token-revoke-cursor'),
+      sealed: sealedCount(state),
+      alarm: await state.storage.getAlarm(),
+    };
+  });
+  expect(firstRetry).toEqual({
+    cursor: `sql:${MAX_REVOKES_PER_ALARM}`,
+    sealed: 2,
+    alarm: mid + 2_001,
+  });
+
+  vi.setSystemTime(mid + 2_002);
+  const recovered = await runInDurableObject(stub(), async (instance, state) => {
+    await instance.alarm();
+    return {
+      cursor: state.storage.kv.get('github-token-revoke-cursor'),
+      sealed: sealedCount(state),
+    };
+  });
+  expect(recovered).toEqual({ cursor: undefined, sealed: 0 });
+});
+
+it('retries the full legacy KV revocation batch after a sidecar delete fails', async () => {
+  const start = 1_800_280_000_000;
+  const mid = start + RELAY_DELAY_MS;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await mintToken();
+  const keys = Array.from(
+    { length: MAX_REVOKES_PER_ALARM + 1 },
+    (_, index) => `github-token-revoke:legacy-${index}`
+  );
+  await runInDurableObject(stub(), async (_instance, state) => {
+    const legacy = extractLegacySealedRevocation(state);
+    clearAuditRows(state);
+    for (const key of keys) state.storage.kv.put(key, legacy);
+    await state.storage.deleteAlarm();
+  });
+  GithubAppTokenDO.policyIndexOverride = withoutGrant(policyIndex);
+  const deletesEntered = Promise.withResolvers<void>();
+  const releaseDeletes = Promise.withResolvers<void>();
+  let deleteCalls = 0;
+  fakes.onDelete = async () => {
+    deleteCalls += 1;
+    if (deleteCalls === MAX_REVOKES_PER_ALARM) deletesEntered.resolve();
+    await releaseDeletes.promise;
+  };
+  vi.setSystemTime(mid);
+  const failed = await runInDurableObject(stub(), async (instance, state) => {
+    const originalDelete = state.storage.kv.delete.bind(state.storage.kv);
+    let sidecarDeleteAttempts = 0;
+    const allSidecarDeletes = Promise.withResolvers<void>();
+    const deleteSpy = vi.spyOn(state.storage.kv, 'delete').mockImplementation((key: string) => {
+      if (key.startsWith('github-token-revoke:')) {
+        sidecarDeleteAttempts += 1;
+        if (sidecarDeleteAttempts === MAX_REVOKES_PER_ALARM) allSidecarDeletes.resolve();
+        throw new Error('seeded legacy sidecar delete failure');
+      }
+      return originalDelete(key);
+    });
+    const alarmPromise = instance.alarm();
+    await deletesEntered.promise;
+    const duringCursor = state.storage.kv.get('github-token-revoke-cursor');
+    releaseDeletes.resolve();
+    let threw = false;
+    try {
+      await alarmPromise;
+    } catch {
+      threw = true;
+    }
+    await allSidecarDeletes.promise;
+    const snapshot = {
+      cursor: state.storage.kv.get('github-token-revoke-cursor'),
+      sealed: sealedCount(state),
+    };
+    deleteSpy.mockRestore();
+    return { threw, duringCursor, ...snapshot };
+  });
+  expect(failed).toEqual({
+    threw: true,
+    duringCursor: undefined,
+    cursor: undefined,
+    sealed: MAX_REVOKES_PER_ALARM + 1,
+  });
+  fakes.onDelete = null;
+
+  vi.setSystemTime(mid + 1_001);
+  const firstRetry = await runInDurableObject(stub(), async (instance, state) => {
+    await instance.alarm();
+    return {
+      cursor: state.storage.kv.get('github-token-revoke-cursor'),
+      sealed: sealedCount(state),
+    };
+  });
+  expect(firstRetry).toEqual({
+    cursor: keys[MAX_REVOKES_PER_ALARM - 1],
+    sealed: 1,
+  });
+
+  vi.setSystemTime(mid + 2_002);
+  const recovered = await runInDurableObject(stub(), async (instance, state) => {
+    await instance.alarm();
+    return {
+      cursor: state.storage.kv.get('github-token-revoke-cursor'),
+      sealed: sealedCount(state),
+    };
+  });
+  expect(recovered).toEqual({ cursor: undefined, sealed: 0 });
 });

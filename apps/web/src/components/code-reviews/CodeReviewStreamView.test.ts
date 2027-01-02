@@ -5,7 +5,7 @@ import type { inferRouterOutputs } from '@trpc/server';
 import { createRequire } from 'node:module';
 import React, { act, createElement, type ComponentProps, type ReactNode } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
-import type { CloudAgentEvent } from '@/lib/cloud-agent-next/event-types';
+import type { CloudAgentEvent } from '@kilocode/cloud-agent-sdk';
 import type {
   ConnectionState,
   createWebSocketManager,

@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "guarded-route-json", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "guarded-route-json/require-guarded-route-json": "error"
+  }
+}

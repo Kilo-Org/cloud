@@ -10,19 +10,18 @@
  * the mutation cannot write its stale result back after it.
  */
 
+import { createBoundedTtlCache } from './bounded-ttl-cache';
+
 /** How long one live-connection check stays fresh. */
 export const OPENAI_CHATGPT_LIVE_CONNECTION_CACHE_TTL_MS = 30_000;
 
 /** Upper bound on cached owners; the oldest entry is evicted first (LRU). */
 export const OPENAI_CHATGPT_LIVE_CONNECTION_CACHE_MAX_ENTRIES = 1024;
 
-type CacheEntry = {
-  live: boolean;
-  expiresAt: number;
-};
-
-const entries = new Map<string, CacheEntry>();
-let invalidationGeneration = 0;
+const cache = createBoundedTtlCache<boolean>({
+  ttlMs: OPENAI_CHATGPT_LIVE_CONNECTION_CACHE_TTL_MS,
+  maxEntries: OPENAI_CHATGPT_LIVE_CONNECTION_CACHE_MAX_ENTRIES,
+});
 
 /**
  * The current invalidation generation. Callers capture it before an async
@@ -30,7 +29,7 @@ let invalidationGeneration = 0;
  * invalidation during the read discards the stale write.
  */
 export function openAiChatGptLiveConnectionCacheGeneration(): number {
-  return invalidationGeneration;
+  return cache.generation();
 }
 
 /**
@@ -41,15 +40,7 @@ export function readOpenAiChatGptLiveConnectionCache(
   ownerKey: string,
   now: number = Date.now()
 ): boolean | null {
-  const entry = entries.get(ownerKey);
-  if (!entry) return null;
-  if (entry.expiresAt <= now) {
-    entries.delete(ownerKey);
-    return null;
-  }
-  entries.delete(ownerKey);
-  entries.set(ownerKey, entry);
-  return entry.live;
+  return cache.read(ownerKey, now);
 }
 
 /**
@@ -62,17 +53,7 @@ export function writeOpenAiChatGptLiveConnectionCache(
   generation: number,
   now: number = Date.now()
 ): void {
-  if (generation !== invalidationGeneration) return;
-  entries.delete(ownerKey);
-  entries.set(ownerKey, {
-    live,
-    expiresAt: now + OPENAI_CHATGPT_LIVE_CONNECTION_CACHE_TTL_MS,
-  });
-  while (entries.size > OPENAI_CHATGPT_LIVE_CONNECTION_CACHE_MAX_ENTRIES) {
-    const oldest = entries.keys().next().value;
-    if (oldest === undefined) break;
-    entries.delete(oldest);
-  }
+  cache.write(ownerKey, live, generation, now);
 }
 
 /**
@@ -80,12 +61,10 @@ export function writeOpenAiChatGptLiveConnectionCache(
  * in-flight read for any owner cannot write a stale result.
  */
 export function invalidateOpenAiChatGptLiveConnectionCache(ownerKey: string): void {
-  invalidationGeneration += 1;
-  entries.delete(ownerKey);
+  cache.invalidate(ownerKey);
 }
 
 /** Clears all cache state between tests. */
 export function resetOpenAiChatGptLiveConnectionCacheForTest(): void {
-  invalidationGeneration += 1;
-  entries.clear();
+  cache.reset();
 }

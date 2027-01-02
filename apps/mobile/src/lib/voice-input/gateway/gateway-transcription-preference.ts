@@ -51,13 +51,25 @@ export function isGatewayTranscriptionEnabled(): boolean {
   return enabledStore.getRequested();
 }
 
+const gatewayTranscriptionEnabledListeners = new Set<() => void>();
+
 /** Non-React subscription for module-scope consumers (e.g. the native binding). */
 export function subscribeToGatewayTranscriptionEnabled(listener: () => void): () => void {
-  return enabledStore.subscribe(listener);
+  gatewayTranscriptionEnabledListeners.add(listener);
+  const unsubscribe = enabledStore.subscribe(listener);
+  return () => {
+    gatewayTranscriptionEnabledListeners.delete(listener);
+    unsubscribe();
+  };
 }
 
 export function setGatewayTranscriptionEnabled(value: boolean): void {
   enabledStore.set(value);
+  if (!value) {
+    for (const listener of gatewayTranscriptionEnabledListeners) {
+      listener();
+    }
+  }
 }
 
 export function readGatewayTranscriptionModel(): GatewayTranscriptionModel | null {

@@ -60,7 +60,7 @@ function preflightCallSignal(input: StoredSessionPreflightInput): {
     ...(signal === undefined ? {} : { signal }),
     deadlineAt: Math.min(
       Date.now() + MODEL_PREFLIGHT_RPC_TIMEOUT_MS,
-      input.replayBudget?.deadlineAt ?? Number.POSITIVE_INFINITY
+      input.replayBudget?.callerDeadlineAt ?? Number.POSITIVE_INFINITY
     ),
   };
 }
@@ -69,11 +69,12 @@ type ExistingPromptModelPreflightInput = StoredSessionPreflightInput & {
   requestedModel?: string;
 };
 
-function assertPrefetchedMetadataIdentity(
-  metadata: CloudAgentSessionState,
+export function assertPrefetchedMetadataIdentity(
+  metadata: CloudAgentSessionState | null | undefined,
   userId: string,
   sessionId: string
 ): void {
+  if (metadata == null) return;
   if (metadata.identity.userId !== userId || metadata.identity.sessionId !== sessionId) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session metadata identity mismatch' });
   }
@@ -86,6 +87,9 @@ async function fetchSessionMetadataWithSignal(
     fetchSessionMetadata(input.env, input.userId, input.cloudAgentSessionId, input.replayBudget);
   const signal = combinedPreflightSignal(input);
   if (signal === undefined) return await read();
+  // The metadata RPC already honors the replay budget's signal, which is the
+  // combined signal whenever the caller shares it with the budget.
+  if (signal === input.replayBudget?.signal) return await read();
   if (signal.aborted) throw modelAvailabilityUnavailable(signal.reason);
   const cancelled = Promise.withResolvers<never>();
   const onAbort = () => cancelled.reject(signal.reason);
@@ -100,25 +104,27 @@ async function fetchSessionMetadataWithSignal(
   }
 }
 
-async function requireSessionMetadata(
-  input: StoredSessionPreflightInput
-): Promise<CloudAgentSessionState> {
-  const prefetched = input.metadata;
-  if (prefetched === null) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
-  }
-  if (prefetched !== undefined) {
-    assertPrefetchedMetadataIdentity(prefetched, input.userId, input.cloudAgentSessionId);
-  }
-  const metadata = prefetched ?? (await fetchSessionMetadataWithSignal(input));
+export function validateSessionMetadata(
+  metadata: CloudAgentSessionState | null,
+  input: { userId: string; cloudAgentSessionId: string }
+): CloudAgentSessionState {
   if (!metadata) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }
+  assertPrefetchedMetadataIdentity(metadata, input.userId, input.cloudAgentSessionId);
   const retiredReason = retiredRuntimeMessage(metadata);
   if (retiredReason !== null) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: retiredReason });
   }
   return metadata;
+}
+
+async function requireSessionMetadata(
+  input: StoredSessionPreflightInput
+): Promise<CloudAgentSessionState> {
+  const raw =
+    input.metadata !== undefined ? input.metadata : await fetchSessionMetadataWithSignal(input);
+  return validateSessionMetadata(raw, input);
 }
 
 export async function preflightSessionRuntime(

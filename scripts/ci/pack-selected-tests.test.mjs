@@ -33,7 +33,6 @@ const row = (name, dir, suite, runner = MED, extra = {}) => ({
 function broad() {
   const rows = [];
   const plain = [
-    '@kilocode/db:packages/db',
     '@kilocode/cloud-agent-profile:packages/cloud-agent-profile',
     'event-service:services/event-service',
     'cloudflare-ai-attribution:services/ai-attribution',
@@ -73,7 +72,8 @@ function broad() {
   for (let i = 1; i <= 2; i++)
     rows.push(row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', `shard-${i}`));
   for (let i = 1; i <= 24; i++) rows.push(row('cloudflare-uts', 'services/uts', `shard-${i}`));
-  for (let i = 1; i <= 4; i++) rows.push(row('cloudflare-uts', 'services/uts', `repo-script-${i}`));
+  for (let i = 1; i <= 8; i++) rows.push(row('cloudflare-uts', 'services/uts', `repo-script-${i}`));
+  for (let i = 1; i <= 2; i++) rows.push(row('@kilocode/db', 'packages/db', `shard-${i}`, MED));
   for (let i = 1; i <= 8; i++)
     rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', `vitest-${i}`));
   for (const suite of ['deploy-1', 'deploy-2', 'legacy-cancel-1', 'legacy-cancel-2'])
@@ -108,7 +108,7 @@ const commands = list =>
 
 test('broad selection preserves every logical workspace and suite exactly once', () => {
   const rows = broad();
-  assert.equal(rows.length, 126);
+  assert.equal(rows.length, 131);
   const { matrix, expected } = packMatrix(rows, {
     enabled: true,
     runnerMedium: MED,
@@ -126,7 +126,7 @@ test('broad selection preserves every logical workspace and suite exactly once',
   const packed = matrix.filter(r => r.bin);
   assert.ok(packed.length > 48, 'the broad selection exceeds the old 48-bin ceiling');
   assert.ok(packed.length <= MAX_BINS);
-  assert.equal(matrix.filter(r => !r.bin).length, 4);
+  assert.equal(matrix.filter(r => !r.bin).length, 12);
   assert.equal(Object.keys(expected).length, packed.length);
   // Shard denominators are logical identity: /24 must survive.
   assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=24/24')));
@@ -245,7 +245,12 @@ test('repository-only STS and UTS selections never widen', () => {
     row('cloudflare-uts', 'services/uts', 'repo-script-2'),
     row('cloudflare-uts', 'services/uts', 'repo-script-3'),
     row('cloudflare-uts', 'services/uts', 'repo-script-4'),
-    row('@kilocode/db', 'packages/db', null, DEF),
+    row('cloudflare-uts', 'services/uts', 'repo-script-5'),
+    row('cloudflare-uts', 'services/uts', 'repo-script-6'),
+    row('cloudflare-uts', 'services/uts', 'repo-script-7'),
+    row('cloudflare-uts', 'services/uts', 'repo-script-8'),
+    row('@kilocode/db', 'packages/db', 'shard-1', DEF),
+    row('@kilocode/db', 'packages/db', 'shard-2', DEF),
   ];
   const { matrix } = packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
   assert.deepEqual(ids(flat(matrix)), ids(rows));
@@ -256,7 +261,6 @@ test('cloudflare-latency-ingest is isolated by name without fast metadata', () =
   assert.equal(isPackable(latency, { runnerMedium: MED, runnerDefault: DEF }), false);
   const packable = [
     'kiloclaw',
-    '@kilocode/db',
     '@kilocode/cloud-agent-profile',
     'event-service',
     'cloudflare-ai-attribution',
@@ -300,6 +304,14 @@ test('isolated profiles retain their original runner and suite', () => {
   assert.deepEqual(ids(iso), [
     'auto-routing-benchmark#python',
     'cloudflare-latency-ingest',
+    'cloudflare-uts#repo-script-1',
+    'cloudflare-uts#repo-script-2',
+    'cloudflare-uts#repo-script-3',
+    'cloudflare-uts#repo-script-4',
+    'cloudflare-uts#repo-script-5',
+    'cloudflare-uts#repo-script-6',
+    'cloudflare-uts#repo-script-7',
+    'cloudflare-uts#repo-script-8',
     'kilo-extension#shard-1',
     'kilo-extension#shard-2',
   ]);
@@ -385,6 +397,66 @@ test('a member heavier than the lane target occupies its lane alone', () => {
   assert.ok(heavyLanes > 0, 'broad selection has heavy rows');
 });
 
+test('every heavy row lands in its own empty solo bin on broad selection', () => {
+  const { matrix } = packMatrix(broad(), {
+    enabled: true,
+    runnerMedium: MED,
+    runnerDefault: DEF,
+  });
+  const packed = matrix.filter(r => r.bin);
+  const heavy = packed.flatMap(bin => bin.members).filter(m => weightFor(m) > TARGET_LANE_SECONDS);
+  assert.ok(heavy.length > 0, 'broad selection has heavy rows');
+  for (const member of heavy) {
+    const bin = packed.find(r => r.members.some(m => logicalId(m) === logicalId(member)));
+    assert.ok(bin, `heavy ${logicalId(member)} is packed`);
+    assert.equal(
+      bin.members.length,
+      1,
+      `bin ${bin.bin} shares with heavy solo row ${logicalId(member)}`
+    );
+    assert.equal(bin.members[0].lane, 0);
+  }
+});
+
+test('heavy rows pair up when solo bins would exceed the 96-bin ceiling', () => {
+  const heavyRows = Array.from({ length: MAX_BINS + 1 }, (_, index) =>
+    row(
+      `solo-heavy-${String(index + 1).padStart(3, '0')}`,
+      `services/solo-heavy-${index + 1}`,
+      null,
+      DEF
+    )
+  );
+  const lightRows = [
+    'cloudflare-ai-attribution',
+    '@kilocode/worker-utils',
+    'container-usage-meter',
+    'kiloclaw-inbound-email',
+  ].map(name => row(name, `services/${name.replace(/^@[^/]+\//, '')}`, null, MED));
+  for (const member of heavyRows)
+    assert.ok(weightFor(member) > TARGET_LANE_SECONDS, `${member.name} is heavy`);
+  for (const member of lightRows)
+    assert.ok(weightFor(member) <= TARGET_LANE_SECONDS, `${member.name} is light`);
+  const rows = [...heavyRows, ...lightRows];
+  const { matrix } = packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  assert.deepEqual(ids(flat(matrix)), ids(rows));
+  const packed = matrix.filter(r => r.bin);
+  assert.ok(packed.length <= MAX_BINS, `packed into ${packed.length} bins`);
+  let pairedHeavyBins = 0;
+  for (const bin of packed) {
+    const heavyMembers = bin.members.filter(m => weightFor(m) > TARGET_LANE_SECONDS);
+    if (heavyMembers.length === 0) continue;
+    assert.equal(
+      bin.members.length,
+      heavyMembers.length,
+      `bin ${bin.bin} shares a light row with a heavy row`
+    );
+    assert.equal(new Set(heavyMembers.map(m => m.lane)).size, heavyMembers.length);
+    if (heavyMembers.length === 2) pairedHeavyBins += 1;
+  }
+  assert.ok(pairedHeavyBins > 0, 'heavy rows pair two per bin under the ceiling');
+});
+
 test('heavy workerd suites never share a packed bin', () => {
   const { matrix } = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
   let workerd = 0;
@@ -408,8 +480,8 @@ test('heavy workerd suites never share a packed bin', () => {
 
 test('mixed heavy and light selection packs without counting heavy solo-lane seconds', () => {
   // Heavy rows (63s + 59s + 30s, same workspace) plus seven light rows (45s).
-  // Counting the heavy solo-lane seconds as packable over-allocated bins;
-  // the exact lane bounds pack the selection into 3 bins.
+  // Heavy rows each get a closed solo bin; the light rows pack into two more
+  // bins, so the selection uses 5 bins without stacking a heavy lane.
   const rows = [
     row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-3'),
     row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy-1'),
@@ -422,19 +494,20 @@ test('mixed heavy and light selection packs without counting heavy solo-lane sec
     row('cloudflare-models-health-check', 'services/models-health-check', null, DEF),
     row('cloudflare-web-health-check', 'services/web-health-check', null, DEF),
   ];
+  const weights = {
+    ...WEIGHTS,
+    'auto-routing-benchmark#vitest-3': 63,
+    'auto-routing-benchmark#deploy-1': 59,
+    'auto-routing-benchmark#vitest-4': 30,
+  };
   const { matrix } = packMatrix(rows, {
     enabled: true,
     runnerMedium: MED,
     runnerDefault: DEF,
-    weights: {
-      ...WEIGHTS,
-      'auto-routing-benchmark#vitest-3': 63,
-      'auto-routing-benchmark#deploy-1': 59,
-      'auto-routing-benchmark#vitest-4': 30,
-    },
+    weights,
   });
   const packed = matrix.filter(r => r.bin);
-  assert.ok(packed.length >= 1 && packed.length <= 3, `packed into ${packed.length} bins`);
+  assert.equal(packed.length, 5, `packed into ${packed.length} bins`);
   assert.deepEqual(ids(flat(matrix)), ids(rows));
   for (const bin of packed) {
     assert.ok(bin.members.length >= 1 && bin.members.length <= MAX_MEMBERS_PER_BIN);
@@ -444,6 +517,10 @@ test('mixed heavy and light selection packs without counting heavy solo-lane sec
       if (laneByName.has(m.name))
         assert.equal(laneByName.get(m.name), m.lane, `${m.name} in bin ${bin.bin}`);
       laneByName.set(m.name, m.lane);
+    }
+    if (bin.members.some(m => weights[logicalId(m)] > TARGET_LANE_SECONDS)) {
+      assert.equal(bin.members.length, 1, `bin ${bin.bin} shares a heavy solo bin`);
+      assert.equal(bin.members[0].lane, 0);
     }
   }
 });
@@ -492,14 +569,14 @@ test('selection filling the 96-bin ceiling packs without stacking heavy lanes', 
   }
 });
 
-test('placement overflow pushes a new bin when demand undercounts same-workspace lanes', () => {
+test('same-workspace heavy rows each get their own empty solo bin', () => {
   const rows = [
     row('notifications', 'services/notifications', 'workers-1'),
     row('notifications', 'services/notifications', 'workers-2'),
     row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy-1'),
     row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy-2'),
-    row('cloudflare-uts', 'services/uts', 'repo-script-1'),
-    row('cloudflare-uts', 'services/uts', 'repo-script-2'),
+    row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', 'shard-1'),
+    row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', 'shard-2'),
   ];
   const weights = Object.fromEntries(rows.map(member => [logicalId(member), 40]));
   const { matrix, bins } = packMatrix(rows, {
@@ -509,24 +586,15 @@ test('placement overflow pushes a new bin when demand undercounts same-workspace
     weights,
     minPackedRows: 1,
   });
-  // Demand reserves three bins; three same-workspace heavy pairs cannot share a
-  // bin, so placement pushes a fourth bin through the overflow path.
-  assert.equal(bins.length, 4);
-  assert.equal(matrix.filter(r => r.bin).length, 4);
+  // Each heavy row gets a closed solo bin even when same-workspace pairs
+  // previously forced an extra shared bin.
+  assert.equal(bins.length, 6);
+  assert.equal(matrix.filter(r => r.bin).length, 6);
   assert.deepEqual(ids(flat(matrix)), ids(rows));
   for (const bin of bins) {
-    assert.ok(bin.members.length >= 1 && bin.members.length <= MAX_MEMBERS_PER_BIN);
-    const laneByName = new Map();
-    for (const member of bin.members) {
-      if (laneByName.has(member.name))
-        assert.equal(laneByName.get(member.name), member.lane, `${member.name} in bin ${bin.bin}`);
-      laneByName.set(member.name, member.lane);
-    }
-    for (const lane of [0, 1]) {
-      const members = bin.members.filter(m => m.lane === lane);
-      if (members.some(m => weights[logicalId(m)] > TARGET_LANE_SECONDS))
-        assert.equal(members.length, 1, `bin ${bin.bin} lane ${lane} stacks a heavy row`);
-    }
+    assert.equal(bin.members.length, 1, `bin ${bin.bin} shares with another member`);
+    assert.equal(bin.members[0].lane, 0);
+    assert.ok(weights[logicalId(bin.members[0])] > TARGET_LANE_SECONDS);
   }
 });
 
@@ -732,20 +800,25 @@ test('missing duplicate and malformed members fail planning', () => {
   assert.throws(() => packMatrix('nope', { enabled: true }), /not an array/);
 });
 
-test('repo-script shards carry Node commands, solo bins, and no legacy suite', () => {
+test('repo-script shards carry Node commands and run as isolated jobs', () => {
   assert.deepEqual(SPECIAL_SUITES['cloudflare-uts'], [
     ...Array.from({ length: 24 }, (_, index) => `shard-${index + 1}`),
     'repo-script-1',
     'repo-script-2',
     'repo-script-3',
     'repo-script-4',
+    'repo-script-5',
+    'repo-script-6',
+    'repo-script-7',
+    'repo-script-8',
   ]);
-  const rows = Array.from({ length: 4 }, (_, index) =>
+  const rows = Array.from({ length: 8 }, (_, index) =>
     row('cloudflare-uts', 'services/uts', `repo-script-${index + 1}`)
   );
-  for (let shard = 1; shard <= 4; shard++) {
+  for (let shard = 1; shard <= 8; shard++) {
     const member = rows[shard - 1];
-    assert.equal(weightFor(member), 30);
+    assert.equal(weightFor(member), 29);
+    assert.equal(isPackable(member, { runnerMedium: MED, runnerDefault: DEF }), false);
     assert.deepEqual(commandFor(member), [
       'pnpm',
       '--filter',
@@ -761,7 +834,7 @@ test('repo-script shards carry Node commands, solo bins, and no legacy suite', (
       'repo',
       '--project',
       'script',
-      `--shard=${shard}/4`,
+      `--shard=${shard}/8`,
     ]);
   }
   assert.equal(Object.hasOwn(WEIGHTS, 'cloudflare-uts#repo-script'), false);
@@ -775,12 +848,8 @@ test('repo-script shards carry Node commands, solo bins, and no legacy suite', (
     runnerDefault: DEF,
     minPackedRows: 1,
   });
-  const packed = matrix.filter(r => r.bin);
-  assert.equal(packed.length, 4);
-  for (const bin of packed) {
-    assert.equal(bin.members.length, 1);
-    assert.ok(bin.members[0].suite.startsWith('repo-script-'));
-  }
+  assert.equal(matrix.length, 8);
+  assert.equal(matrix.filter(r => r.bin).length, 0);
   const broadBins = packMatrix(broad(), {
     enabled: true,
     runnerMedium: MED,
@@ -789,19 +858,7 @@ test('repo-script shards carry Node commands, solo bins, and no legacy suite', (
   const repoScriptBins = broadBins.filter(bin =>
     bin.members.some(m => m.name === 'cloudflare-uts' && m.suite?.startsWith('repo-script-'))
   );
-  assert.equal(repoScriptBins.length, 4);
-  for (const bin of repoScriptBins) {
-    const repoScript = bin.members.filter(
-      m => m.name === 'cloudflare-uts' && m.suite?.startsWith('repo-script-')
-    );
-    assert.equal(repoScript.length, 1);
-    assert.notEqual(repoScript[0].lane, undefined);
-    assert.equal(
-      bin.members.filter(m => m.lane === repoScript[0].lane).length,
-      1,
-      'repo-script shard occupies its heavy lane alone'
-    );
-  }
+  assert.equal(repoScriptBins.length, 0);
   const root = fileURLToPath(new URL('../..', import.meta.url));
   for (const rel of [
     'scripts/ci/pack-selected-tests.mjs',

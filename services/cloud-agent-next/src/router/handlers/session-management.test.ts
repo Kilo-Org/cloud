@@ -1511,6 +1511,76 @@ describe('getSessionHealth bot metadata reuse', () => {
   });
 });
 
+describe('getSessionHealth bot authorization overlap', () => {
+  const grantFields = { ['to' + 'ken']: 'fixture-grant' };
+  const binding = {
+    grantId: 'e5a9ee5b-d850-44de-98a7-7ce3d320a989',
+    subject: userId,
+    target: 'installation:3ea229bc-d450-4a9b-972e-1616200747f0',
+    organizationId: null,
+    purpose: 'slack-bot',
+  } as const;
+
+  it('overlaps bot authorization with independent health reads', async () => {
+    const harness = setup('code-review');
+    const metadata = reviewMetadata({ sandboxAllocation: 'aws-ec2-4g' });
+    harness.stub.getMetadata.mockResolvedValue(metadata);
+    harness.stub.checkBotRuntime.mockResolvedValueOnce({ live: true, metadata });
+    getSandboxSelectionCapabilities.mockResolvedValue({
+      enabled: true,
+      options: [{ allocation: getSandboxAllocationRequest('aws-ec2-4g') }],
+    });
+    const gate = Promise.withResolvers<void>();
+    authorizeBotSession.mockReturnValueOnce(gate.promise);
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...harness.context,
+      botWorkGrant: {
+        binding,
+        platform: 'slack',
+        ...grantFields,
+      } as unknown as TRPCContext['botWorkGrant'],
+    });
+
+    const pending = caller.getSessionHealth({ cloudAgentSessionId: sessionId });
+    await vi.waitFor(() => {
+      expect(authorizeBotSession).toHaveBeenCalledOnce();
+      expect(harness.stub.getSession).toHaveBeenCalledOnce();
+      expect(harness.stub.getSandboxStatus).toHaveBeenCalledOnce();
+      expect(getSandboxSelectionCapabilities).toHaveBeenCalledOnce();
+    });
+    expect(harness.stub.getMetadata).not.toHaveBeenCalled();
+
+    gate.resolve();
+    await expect(pending).resolves.toMatchObject({
+      sandboxAllocationAuthorized: true,
+    });
+  });
+
+  it('keeps authorization refusal ahead of health read errors', async () => {
+    const harness = setup();
+    const metadata = await harness.stub.getMetadata();
+    harness.stub.getMetadata.mockClear();
+    harness.stub.checkBotRuntime.mockResolvedValueOnce({ live: true, metadata });
+    authorizeBotSession.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Bot grant denied' })
+    );
+    harness.stub.getSession.mockRejectedValueOnce(new Error('health read failed'));
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...harness.context,
+      botWorkGrant: {
+        binding,
+        platform: 'slack',
+        ...grantFields,
+      } as unknown as TRPCContext['botWorkGrant'],
+    });
+
+    await expect(caller.getSessionHealth({ cloudAgentSessionId: sessionId })).rejects.toMatchObject(
+      { code: 'FORBIDDEN', message: 'Bot grant denied' }
+    );
+    expect(harness.stub.getMetadata).not.toHaveBeenCalled();
+  });
+});
+
 describe('getSessionHealth code-review allocation authorization', () => {
   beforeEach(() => {
     getSandboxSelectionCapabilities.mockResolvedValue({

@@ -3,7 +3,7 @@ import {
   MAX_WORKTREE_SNAPSHOT_BYTES,
   jsonStringUtf8ByteLength,
   jsonUtf8ByteLength,
-  worktreeChangesBaseRef,
+  worktreeChangesGuardedBaseRef,
   worktreeSnapshotCaptureSchema,
   type SessionGitSummaryPayload,
   type WorktreeFileRecord,
@@ -22,9 +22,7 @@ import { isEnvironmentRoot, type RouteRoot } from './workspace-roots.js';
  * ref. A synthetic review ref is not a remote branch, so it also gets the default.
  */
 export function rootBaseRef(root: RouteRoot): string | undefined {
-  const { requestedBranch } = root;
-  if (requestedBranch === undefined || requestedBranch.startsWith('refs/')) return undefined;
-  return worktreeChangesBaseRef(requestedBranch);
+  return worktreeChangesGuardedBaseRef(root.requestedBranch);
 }
 
 export type CaptureRoot = (

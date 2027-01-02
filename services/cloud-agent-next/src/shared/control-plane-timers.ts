@@ -12,8 +12,28 @@ const HOUR_MS = 60 * MINUTE_MS;
 // accepted backstop = turn hard cap + 5 min.
 const QUEUED_BACKSTOP_MARGIN_MS = 3 * MINUTE_MS;
 const ACCEPTED_BACKSTOP_MARGIN_MS = 5 * MINUTE_MS;
-// Spec §8 "provider lease": existing lease length, the idle stop plus 1 min.
-const PROVIDER_LEASE_MARGIN_MS = MINUTE_MS;
+export const SANDBOX_DEADLINE_MS = {
+  startup: 2 * MINUTE_MS,
+  repositoryStartup: 5 * MINUTE_MS,
+  socketHandshake: 10_000,
+  wrapperReadiness: 90_000,
+  heartbeatExpiry: 90_000,
+  acceptedAlarmCap: 30_000,
+  kiloInactivity: 7 * MINUTE_MS,
+  idleStop: 10 * MINUTE_MS,
+  stopAttempt: 30_000,
+  stopAttemptLadder: [5_000, 10_000, 10_000, 10_000, 10_000] as const,
+  reconciliation: 5 * MINUTE_MS,
+  reconciliationWindow: 60 * MINUTE_MS,
+  createSettle: 5 * MINUTE_MS,
+  acceptedOverdue: 90_000,
+  // Spec §8 "provider lease": existing lease length, the idle stop plus 1 min.
+  idleStopLeaseMargin: MINUTE_MS,
+} as const;
+export const DEADLINE_MS = SANDBOX_DEADLINE_MS;
+export function leaseAtLeastMs(idleMs: number = SANDBOX_DEADLINE_MS.idleStop): number {
+  return idleMs + SANDBOX_DEADLINE_MS.idleStopLeaseMargin;
+}
 
 export type ControlPlaneTimers = {
   session: {
@@ -109,7 +129,7 @@ export type ControlPlaneTimers = {
 
 // External-work bounds for one preparation attempt. They stay real (never
 // scaled) because they bound provider and container work.
-const PROVIDER_CREATE_MS = 2 * MINUTE_MS;
+const PROVIDER_CREATE_MS = SANDBOX_DEADLINE_MS.startup;
 const PROVIDER_CREATE_RETRY_MS = 10_000;
 // A storage-read outage answers or fails fast, so a fast create failure may
 // retry four times at 10, 30, 90 and 210 s after the first one. The window
@@ -120,7 +140,7 @@ const CREATE_STORAGE_RETRY_WINDOW_MS = 4 * MINUTE_MS;
 // reproduces costs one container each time. Three starts inside this window are
 // the budget; the next failure fails the routes instead of starting again.
 const STARTUP_FAILURE_RETRY_WINDOW_MS = 10 * MINUTE_MS;
-const PROVIDER_STOP_ATTEMPT_MS = 30_000;
+const PROVIDER_STOP_ATTEMPT_MS = SANDBOX_DEADLINE_MS.stopAttempt;
 // After the fast stop ladder ends unconfirmed, the sandbox may still run with no
 // provider-side lease. Retry slowly for an hour so transient provider failures
 // self-heal instead of stranding the instance.
@@ -129,9 +149,8 @@ const PROVIDER_STOP_RETRY_MS = 5 * MINUTE_MS;
 // production, the stop after a timed-out restore was confirmed 38 s, 2 min 13 s
 // and 3 min 14 s after the first stop began; one 30-s stop never confirmed it.
 const SNAPSHOT_RETRY_STOP_MS = 4 * MINUTE_MS;
-// Snapshot starts use `DEADLINE_MS.repositoryStartup` for each launch attempt;
-// this module also ships in the wrapper without the worker sources.
-const PREPARATION_CREATE_MS = 5 * MINUTE_MS;
+// Snapshot starts use `DEADLINE_MS.repositoryStartup` for each launch attempt.
+const PREPARATION_CREATE_MS = SANDBOX_DEADLINE_MS.repositoryStartup;
 const WRAPPER_FIRST_CONNECT_MS = 5 * MINUTE_MS;
 const WRAPPER_HELLO_MS = 30_000;
 const RESTORE_MS = 2 * MINUTE_MS;
@@ -187,7 +206,7 @@ function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
     heartbeatMs: ms(45_000),
     reconnectMs: ms(90_000),
     routePreparationMs: ROUTE_PREPARATION_MS,
-    idleMs: ms(10 * MINUTE_MS),
+    idleMs: ms(SANDBOX_DEADLINE_MS.idleStop),
     unattendedIdleMs: ms(MINUTE_MS),
     // Bounds one Sandbox -> Session notification; real (not scaled) like the
     // other bounds on external work.
@@ -209,7 +228,7 @@ function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
     organizationMembershipReadAttempts: 3,
     organizationMembershipReadRetryMs: 1_000,
     providerStopAttemptMs: PROVIDER_STOP_ATTEMPT_MS,
-    providerStopLadderMs: [5_000, 10_000, 10_000, 10_000, 10_000],
+    providerStopLadderMs: SANDBOX_DEADLINE_MS.stopAttemptLadder,
     providerStopRetryMs: PROVIDER_STOP_RETRY_MS,
     snapshotRetryStopMs: SNAPSHOT_RETRY_STOP_MS,
     snapshotCaptureMs: CAPTURE_MS,
@@ -271,7 +290,7 @@ function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
     },
     sandbox: {
       ...sandbox,
-      providerLeaseMs: sandbox.idleMs + PROVIDER_LEASE_MARGIN_MS,
+      providerLeaseMs: leaseAtLeastMs(sandbox.idleMs),
     },
     wrapper,
     supervisor,

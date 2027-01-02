@@ -55,10 +55,12 @@ describe('ActiveAgentsApproveReceiver', () => {
     // The start must sit in a try whose catch gives up before the lock is taken:
     // a throw otherwise escapes `onReceive` and leaves the static lock held.
     const tryIndex = DISPATCH_BODY.indexOf('try {');
+    const start = DISPATCH_BODY.indexOf('startApproveService()');
     const catchIndex = DISPATCH_BODY.indexOf('catch (');
     const wakeLock = DISPATCH_BODY.indexOf('acquireWakeLock()');
     expect(tryIndex).toBeGreaterThan(-1);
-    expect(catchIndex).toBeGreaterThan(tryIndex);
+    expect(start).toBeGreaterThan(tryIndex);
+    expect(catchIndex).toBeGreaterThan(start);
     expect(wakeLock).toBeGreaterThan(catchIndex);
     expect(DISPATCH_BODY.slice(catchIndex, wakeLock)).toMatch(/\breturn\b/);
   });

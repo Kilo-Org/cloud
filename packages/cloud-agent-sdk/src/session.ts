@@ -85,8 +85,9 @@ type CloudAgentSessionConfig = {
    */
   onComposerCapabilityChange?: () => void;
   /**
-   * Fired whenever the per-session capabilities the owning CLI advertises in
-   * `sessions.heartbeat` / `sessions.list` change. Drives the attachment gate
+   * Fired with the latest per-session capabilities the owning CLI advertises
+   * in `sessions.heartbeat` / `sessions.list`, on every observation and every
+   * owner reset/reconnect — even when unchanged. Drives the attachment gate
    * (`supportsAttachments`).
    */
   onCliCapabilitiesReported?:

@@ -98,12 +98,13 @@ type CliLiveTransportConfig = {
    */
   onComposerCapabilityChange?: (() => void) | undefined;
   /**
-   * Fired whenever the per-session capabilities advertised by the owning
-   * CLI in `sessions.heartbeat` / `sessions.list` change (upgrade, downgrade,
-   * reconnect, or absent). The payload is the latest capabilities — `undefined`
-   * means the CLI has not reported any (older CLIs, mid-reconnect, or a CLI
-   * whose session list dropped this session), which the session manager's
-   * gate treats as supported. The session manager uses this to recompute the
+   * Fired with the latest per-session capabilities advertised by the owning
+   * CLI in `sessions.heartbeat` / `sessions.list`, on every observation and
+   * every owner reset/reconnect — even when the snapshot is unchanged. The
+   * payload is the latest capabilities — `undefined` means the CLI has not
+   * reported any (older CLIs, mid-reconnect, or a CLI whose session list
+   * dropped this session), which the session manager's gate treats as
+   * supported. The session manager uses this to recompute the
    * `supportsAttachments` gate.
    */
   onCliCapabilitiesReported?:
@@ -359,8 +360,11 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
       // owner reported. The session manager's gate is optimistic, so it keeps
       // the feature available until the new owner's next heartbeat /
       // sessions.list reports an explicit negative. Empty currentCapabilities
-      // also drives the existing 'idle' reset on the consumer side.
-      publishCapabilities(undefined);
+      // also drives the existing 'idle' reset on the consumer side. Skip the
+      // reset when there was no prior owner: on initial connect the session
+      // manager has just seeded capabilities from session resolution, and the
+      // first owner observation publishes the CLI's own value.
+      if (previousOwnerConnectionId) publishCapabilities(undefined);
       config.onComposerCapabilityChange?.();
     }
 

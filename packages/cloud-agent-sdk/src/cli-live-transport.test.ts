@@ -4944,6 +4944,30 @@ describe('CliLiveTransport page-seam + reconnect', () => {
 });
 
 describe('CliLiveTransport remote attachment capabilities', () => {
+  it('does not publish a capability reset on initial connect before any owner', async () => {
+    const connection = createConnection();
+    jest
+      .mocked(connection.sendCommand)
+      .mockImplementation((_sessionId, command) =>
+        Promise.resolve(command === 'list_models' ? WIRE_CATALOG : { ok: true })
+      );
+    const capabilities: ({ attachments?: boolean } | undefined)[] = [];
+    const { transport } = createTransportWithSinks({
+      connection,
+      onCliCapabilitiesReported: capability => capabilities.push(capability),
+    });
+
+    transport.connect();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Initial connect must not wipe capabilities the session manager seeded
+    // from session resolution before any owner observation arrives.
+    expect(capabilities).toEqual([]);
+
+    transport.destroy();
+  });
+
   it('publishes heartbeat attachments: true via onCliCapabilitiesReported', async () => {
     const connection = createConnection();
     jest

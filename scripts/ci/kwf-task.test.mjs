@@ -2253,6 +2253,7 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
   );
   const agentEnv = cloudAgent.steps.at(-1).env;
   assert.equal(agentEnv.GITHUB_WORKSPACE, '/workspace/repo');
+  assert.equal(agentEnv.BLACKSMITH_TEST_SELECTION, '0');
   assert.equal(agentEnv.RUNNER_TEMP, '/tmp');
   assert.equal(agentEnv.POSTGRES_URL, baseUrl);
   const workerAgent = resolveTaskCommand(
@@ -2539,6 +2540,26 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     },
   ]);
   assert.ok(ci.includes('pnpm --filter auto-routing-benchmark run test:python'));
+});
+
+test('cloud-agent-row pins selective test execution off', () => {
+  for (const row of ['other', 'workers-1']) {
+    const resolved = resolveTaskCommand(
+      {
+        version: 1,
+        taskKey: 'ci/contract',
+        suite: 'ci',
+        profile: 'normal',
+        input: { kind: 'cloud-agent-row', row, targetedFiles: [] },
+      },
+      { cwd: '/workspace/repo', runnerTemp: '/tmp' }
+    );
+    assert.equal(
+      resolved.steps.at(-1).env.BLACKSMITH_TEST_SELECTION,
+      '0',
+      `cloud-agent-row/${row} pins selective test execution off`
+    );
+  }
 });
 
 test('kwf-task wire output is compact and strictly bounded with multibyte annotations', () => {

@@ -87,7 +87,7 @@ function requestContext(c: {
   }
 }
 
-type TicketMintStage = BearerAuthStage | 'do_mint';
+type TicketMintStage = BearerAuthStage | 'rate_limit' | 'do_mint';
 type DurableObjectFailureReason =
   | 'deadline_exceeded'
   | 'do_overloaded'
@@ -477,6 +477,20 @@ async function authenticateAndMintTicket(
           onStage(stage) {
             progress.stage = stage;
           },
+          async beforeAccountLookup(userId) {
+            // The deadline can expire while the credential verifies; never burn quota or change
+            // the stage label once it has.
+            if (signal.aborted) throw signal.reason;
+            const authStage = progress.stage;
+            progress.stage = 'rate_limit';
+            const quota = await env.TICKET_MINT_RATE_LIMITER.limit({ key: userId });
+            // A timeout may fire while the limiter is in flight; stop before restoring the stage
+            // or letting account lookup start.
+            if (signal.aborted) throw signal.reason;
+            if (!quota.success) return false;
+            progress.stage = authStage;
+            return true;
+          },
         });
         if (auth.outcome === 'refused') {
           return {
@@ -484,6 +498,9 @@ async function authenticateAndMintTicket(
             response: auth.response,
             stage: progress.stage,
           } satisfies TicketMintResult;
+        }
+        if (auth.outcome === 'rate_limited') {
+          return { outcome: 'rate_limited' } satisfies TicketMintResult;
         }
         if (auth.outcome === 'unauthorized') {
           return { outcome: 'unauthorized' } satisfies TicketMintResult;
@@ -496,8 +513,6 @@ async function authenticateAndMintTicket(
         if (signal.aborted) throw signal.reason;
 
         progress.stage = 'do_mint';
-        const quota = await env.TICKET_MINT_RATE_LIMITER.limit({ key: auth.userId });
-        if (!quota.success) return { outcome: 'rate_limited' } satisfies TicketMintResult;
         const minted = await mintConnectionTicket(
           env,
           auth.userId,
@@ -543,7 +558,10 @@ async function authenticateAndMintTicket(
       return { outcome: 'auth_unavailable', stage, reason: 'auth_unavailable' };
     }
     logUnexpectedConnectTicketError(stage, err);
-    return { outcome: stage === 'do_mint' ? 'mint_rejected' : 'auth_failed', stage };
+    return {
+      outcome: stage === 'do_mint' || stage === 'rate_limit' ? 'mint_rejected' : 'auth_failed',
+      stage,
+    };
   }
 }
 

@@ -97,6 +97,7 @@ class FakeStorage {
   beforeGet: (() => Promise<void>) | null = null;
   beforeTransaction: (() => Promise<void>) | null = null;
   beforeTxnPut: (() => Promise<void>) | null = null;
+  beforeTxnSetAlarm: (() => Promise<void>) | null = null;
   afterTransaction: (() => Promise<void>) | null = null;
   readonly #getFaults = new Map<string, Error[]>();
   readonly #transactionFaults: Error[] = [];
@@ -151,6 +152,7 @@ class FakeStorage {
     fn: (txn: {
       put: (key: string, value: unknown) => Promise<void>;
       delete: (key: string) => Promise<void>;
+      setAlarm: (at: number) => Promise<void>;
     }) => Promise<T>
   ): Promise<T> {
     this.transactionCalls += 1;
@@ -160,6 +162,7 @@ class FakeStorage {
     if (fault !== undefined) throw fault;
     const puts = new Map<string, unknown>();
     const deletes = new Set<string>();
+    let alarm: number | undefined;
     const result = await fn({
       put: async (key, value) => {
         if (this.beforeTxnPut !== null) await this.beforeTxnPut();
@@ -170,9 +173,19 @@ class FakeStorage {
         puts.delete(key);
         deletes.add(key);
       },
+      setAlarm: async at => {
+        if (this.beforeTxnSetAlarm !== null) await this.beforeTxnSetAlarm();
+        const alarmFault = this.#setAlarmFaults.shift();
+        if (alarmFault !== undefined) throw alarmFault;
+        alarm = at;
+      },
     });
     for (const [key, value] of puts) this.data.set(key, value);
     for (const key of deletes) this.data.delete(key);
+    if (alarm !== undefined) {
+      this.setAlarms.push(alarm);
+      this.alarm = alarm;
+    }
     if (this.afterTransaction !== null) await this.afterTransaction();
     return result;
   }
@@ -300,7 +313,7 @@ describe('UtsFeedDO cold start resilience', () => {
 
     const keys = await instance.publicKeys();
     expect(keys).toMatchObject({ status: 'ok', feed: 0 });
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(2);
     expect(feedBackfill.entered).toBe(1);
   });
 
@@ -317,7 +330,7 @@ describe('UtsFeedDO cold start resilience', () => {
     const keys = await instance.publicKeys();
     if (keys.status !== 'ok') throw new Error(`unexpected status ${keys.status}`);
     expect(keys.keys).toEqual(publishedKeys(state));
-    expect(storage.transactionCalls).toBe(0);
+    expect(storage.transactionCalls).toBe(1);
     expect(storage.alarm).not.toBeNull();
   });
 
@@ -332,7 +345,7 @@ describe('UtsFeedDO cold start resilience', () => {
     expect(storage.transactionCalls).toBe(2);
 
     await expect(instance.publicKeys()).resolves.toMatchObject({ status: 'ok', feed: 0 });
-    expect(storage.transactionCalls).toBe(3);
+    expect(storage.transactionCalls).toBe(4);
     expect(storage.data.has(KEY_STATE)).toBe(true);
     expect(feedBackfill.entered).toBe(1);
   });
@@ -348,7 +361,7 @@ describe('UtsFeedDO cold start resilience', () => {
     const keys = await instance.publicKeys();
     if (keys.status !== 'ok') throw new Error(`unexpected status ${keys.status}`);
     expect(keys.keys).toEqual(publishedKeys(state));
-    expect(storage.transactionCalls).toBe(0);
+    expect(storage.transactionCalls).toBe(1);
     expect(storage.alarm).not.toBeNull();
   });
 
@@ -358,15 +371,15 @@ describe('UtsFeedDO cold start resilience', () => {
     const instance = await start(storage);
 
     const persisted = SignerStateSchema.parse(storage.data.get(KEY_STATE));
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(2);
     expect(storage.alarm).toBeNull();
     await expect(instance.publicKeys()).resolves.toEqual({ status: 'unavailable' });
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(3);
 
     const keys = await instance.publicKeys();
     if (keys.status !== 'ok') throw new Error(`unexpected status ${keys.status}`);
     expect(keys.keys).toEqual(publishedKeys({ ...persisted, forgotten: [] }));
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(4);
     expect(storage.alarm).not.toBeNull();
     await expect(instance.head()).resolves.toMatchObject({ status: 'ok' });
     await expect(instance.publish([])).resolves.toEqual({ status: 'stored', vouching: true });
@@ -424,7 +437,7 @@ describe('UtsFeedDO cold start resilience', () => {
     expect(storage.transactionCalls).toBe(0);
 
     await expect(instance.publicKeys()).resolves.toMatchObject({ status: 'ok', feed: 0 });
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(2);
   });
 
   it('coalesces concurrent cold-start RPCs into one load attempt and one backfill', async () => {
@@ -457,7 +470,7 @@ describe('UtsFeedDO cold start resilience', () => {
     expect(list).toEqual({ status: 'not_found' });
     expect(lists).toEqual({ status: 'ok', lists: [{ status: 'not_found' }] });
     expect(publish).toEqual({ status: 'stored', vouching: true });
-    expect(storage.transactionCalls).toBe(2);
+    expect(storage.transactionCalls).toBe(3);
     expect(feedBackfill.entered).toBe(1);
   });
 
@@ -472,7 +485,7 @@ describe('UtsFeedDO cold start resilience', () => {
     // The retry load runs in this request and starts the startup backfill there.
     await expect(instance.publicKeys()).resolves.toMatchObject({ status: 'ok', feed: 0 });
     expect(feedBackfill.entered).toBe(1);
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(2);
 
     const head = instance.head();
     const publish = instance.publish([]);
@@ -485,7 +498,7 @@ describe('UtsFeedDO cold start resilience', () => {
     await expect(head).resolves.toMatchObject({ status: 'ok' });
     await expect(publish).resolves.toEqual({ status: 'stored', vouching: true });
     expect(feedBackfill.entered).toBe(1);
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(2);
   });
 
   it('stops the head startup wait 100 ms ahead of the caller deadline', async () => {
@@ -548,7 +561,7 @@ describe('UtsFeedDO cold start resilience', () => {
     storage.failNextSetAlarm(1);
     const instance = await start(storage);
     expect(storage.data.has(KEY_STATE)).toBe(true);
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(2);
     expect(storage.alarm).toBeNull();
 
     const gate = Promise.withResolvers<void>();
@@ -566,7 +579,7 @@ describe('UtsFeedDO cold start resilience', () => {
     await alarm;
     const after = Date.now();
     expect(feedBackfill.entered).toBe(1);
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(3);
     expect(storage.setAlarms.length).toBeGreaterThanOrEqual(2);
     const nextAlarm = storage.setAlarms.at(-1) ?? 0;
     expect(nextAlarm).toBeGreaterThanOrEqual(before + FEED_ALARM_INTERVAL_MS);
@@ -621,10 +634,10 @@ describe('UtsFeedDO cold start resilience', () => {
     await background[0];
     await Promise.all(background);
     expect(storage.getCalls).toEqual([KEY_STATE, FORGOTTEN_KIDS_KEY]);
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(2);
     expect(storage.data.has(KEY_STATE)).toBe(true);
     await expect(instance.publicKeys()).resolves.toMatchObject({ status: 'ok', feed: 0 });
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(2);
     await vi.advanceTimersByTimeAsync(0);
     await Promise.all(background);
     expect(feedBackfill.entered).toBe(1);
@@ -653,7 +666,7 @@ describe('UtsFeedDO cold start resilience', () => {
     stall = false;
     await expect(instance.publicKeys()).resolves.toMatchObject({ status: 'ok', feed: 0 });
     expect(storage.getCalls).toHaveLength(4);
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(2);
     expect(loadedSettled).toBe(false);
     expect(errors).toHaveBeenCalledWith(
       expect.stringContaining('"event":"uts.feed.load_timed_out"')
@@ -661,12 +674,90 @@ describe('UtsFeedDO cold start resilience', () => {
 
     gate.resolve();
     for (let index = 0; index < 10; index += 1) await Promise.resolve();
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(2);
     await vi.advanceTimersByTimeAsync(0);
     await loaded;
     await Promise.all(background);
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(2);
     expect(feedBackfill.entered).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('fences the load-time alarm write so a superseded attempt cannot overwrite a newer alarm', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const storage = new FakeStorage();
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let stall = true;
+    storage.beforeTxnSetAlarm = async () => {
+      if (!stall) return;
+      stall = false;
+      entered.resolve();
+      await gate.promise;
+    };
+    const { instance, loaded, background } = begin(storage);
+    await entered.promise;
+    expect(storage.alarm).toBeNull();
+    expect(storage.data.has(KEY_STATE)).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(FEED_LOAD_LEASE_MS);
+    const keys = await instance.publicKeys();
+    if (keys.status !== 'ok') throw new Error(`unexpected status ${keys.status}`);
+    const replacementAlarm = now + FEED_LOAD_LEASE_MS + FEED_ALARM_INTERVAL_MS;
+    expect(storage.alarm).toBe(replacementAlarm);
+    expect(storage.setAlarms).toEqual([replacementAlarm]);
+
+    gate.resolve();
+    await loaded;
+    await Promise.all(background);
+    expect(storage.alarm).toBe(replacementAlarm);
+    expect(storage.setAlarms).toEqual([replacementAlarm]);
+    expect(errors).not.toHaveBeenCalledWith(expect.stringContaining('uts.feed.load_failed'));
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.all(background);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('emits the post-commit bootstrap event even when superseded while the data center lookup is pending', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const storage = new FakeStorage();
+    const entered = Promise.withResolvers<void>();
+    const alarmGate = Promise.withResolvers<void>();
+    const trace = Promise.withResolvers<Response>();
+    let stall = true;
+    storage.beforeTxnSetAlarm = async () => {
+      if (!stall) return;
+      stall = false;
+      entered.resolve();
+      await alarmGate.promise;
+    };
+    vi.mocked(globalThis.fetch).mockReturnValue(trace.promise);
+    const { instance, loaded, background } = begin(storage);
+    await entered.promise;
+    const persisted = { ...SignerStateSchema.parse(storage.data.get(KEY_STATE)), forgotten: [] };
+    const bootstrapped = () =>
+      logs.mock.calls
+        .map(call => String(call[0]))
+        .filter(line => line.includes('"event":"uts.feed.bootstrapped"'));
+    expect(bootstrapped()).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(FEED_LOAD_LEASE_MS);
+    await expect(instance.publicKeys()).resolves.toMatchObject({ status: 'ok', feed: 0 });
+    expect(bootstrapped()).toEqual([]);
+
+    trace.resolve({ status: 503, body: null } as unknown as Response);
+    alarmGate.resolve();
+    await loaded;
+    await Promise.all(background);
+    const events = bootstrapped();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toContain(persisted.current.kid);
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.all(background);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -692,13 +783,13 @@ describe('UtsFeedDO cold start resilience', () => {
     await loaded;
     const keys = await instance.publicKeys();
     if (keys.status !== 'ok') throw new Error(`unexpected status ${keys.status}`);
-    expect(storage.transactionCalls).toBe(2);
+    expect(storage.transactionCalls).toBe(3);
     const replacement = { ...SignerStateSchema.parse(storage.data.get(KEY_STATE)), forgotten: [] };
     expect(publishedKeys(replacement)).toEqual(keys.keys);
 
     gate.resolve();
     await Promise.all(background);
-    expect(storage.transactionCalls).toBe(2);
+    expect(storage.transactionCalls).toBe(3);
     const persisted = { ...SignerStateSchema.parse(storage.data.get(KEY_STATE)), forgotten: [] };
     expect(persisted.current.kid).toBe(replacement.current.kid);
     expect(publishedKeys(persisted)).toEqual(keys.keys);
@@ -749,7 +840,7 @@ describe('UtsFeedDO cold start resilience', () => {
     await expect(keys).resolves.toMatchObject({ status: 'ok', feed: 0 });
     await expect(lateKeys).resolves.toMatchObject({ status: 'ok', feed: 0 });
     expect(storage.getCalls).toEqual([KEY_STATE, FORGOTTEN_KIDS_KEY]);
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(2);
     await loaded;
     await Promise.all(background);
     await vi.advanceTimersByTimeAsync(0);
@@ -795,7 +886,7 @@ describe('UtsFeedDO cold start resilience', () => {
     await loaded;
     await expect(head).resolves.toEqual({ status: 'unavailable' });
     await Promise.all(background);
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(2);
     expect(storage.getCalls).toEqual([KEY_STATE, FORGOTTEN_KIDS_KEY]);
     await vi.advanceTimersByTimeAsync(0);
     expect(vi.getTimerCount()).toBe(0);
@@ -831,7 +922,7 @@ describe('UtsFeedDO cold start resilience', () => {
     gate.resolve();
     await expect(keys).resolves.toMatchObject({ status: 'ok', feed: 0 });
     await Promise.all(background);
-    expect(storage.transactionCalls).toBe(1);
+    expect(storage.transactionCalls).toBe(2);
     expect(feedBackfill.entered).toBe(1);
     await vi.advanceTimersByTimeAsync(0);
     expect(vi.getTimerCount()).toBe(0);

@@ -769,7 +769,7 @@ export class UtsFeedDO extends DurableObject<Env> {
       if (persisted === null) return;
       loaded = persisted;
       if (!this.#isActiveLoad(attempt)) return;
-      this.ctx.waitUntil(this.#logBootstrap(id.index, state, attempt));
+      this.ctx.waitUntil(this.#logBootstrap(id.index, state));
     }
     // An alarm set an hour out while the store was unbound also moves into the regular interval,
     // so the deploy that binds the store does not wait for it. A transient error here leaves the
@@ -777,7 +777,21 @@ export class UtsFeedDO extends DurableObject<Env> {
     const interval = feedAlarmIntervalMs(identityStoreBinding(this.env));
     const alarmNow = Date.now();
     if (shouldReplaceAlarm(alarm, alarmNow + interval, alarmNow)) {
-      await this.ctx.storage.setAlarm(alarmNow + interval);
+      // Fence the write like a state commit so a superseded attempt cannot overwrite a
+      // replacement attempt's newer alarm after its write resolves late.
+      try {
+        await this.ctx.storage.transaction(async txn => {
+          const assertActive = (): void => {
+            if (!this.#isActiveLoad(attempt)) throw new SupersededLoadError();
+          };
+          assertActive();
+          await txn.setAlarm(alarmNow + interval);
+          assertActive();
+        });
+      } catch (error) {
+        if (error instanceof SupersededLoadError) return;
+        throw error;
+      }
       if (!this.#isActiveLoad(attempt)) return;
     }
     this.#phase = { status: 'ready', ...loaded };
@@ -795,10 +809,8 @@ export class UtsFeedDO extends DurableObject<Env> {
     });
   }
 
-  async #logBootstrap(feed: number, state: SignerState, attempt: number): Promise<void> {
-    if (!this.#isActiveLoad(attempt)) return;
+  async #logBootstrap(feed: number, state: SignerState): Promise<void> {
     const colo = this.#config.jurisdiction === 'none' ? null : await dataCenter();
-    if (!this.#isActiveLoad(attempt)) return;
     console.log(
       JSON.stringify({
         event: 'uts.feed.bootstrapped',

@@ -11,7 +11,6 @@ import {
   type NormalizedEvent,
   type ServiceEvent,
 } from './normalizer';
-import { setBounded } from './bounded-map';
 import {
   replaySnapshotPage,
   replayStoredMessages,
@@ -137,6 +136,9 @@ const EMPTY_REMOTE_MODEL_CATALOG_ERROR = 'Remote model catalog is empty';
 // Upper bound for pending question/permission ownership tracked per transport,
 // so a long-lived connection cannot retain an unbounded interaction history.
 const MAX_TRACKED_INTERACTIONS = 1024;
+// Per-session share of the ownership table so one session cannot fill it and
+// prevent other sessions from having their interactions tracked.
+const MAX_TRACKED_SESSION_INTERACTIONS = Math.max(1, MAX_TRACKED_INTERACTIONS / 16);
 
 /**
  * Deep-copy a list of validated remote slash commands.
@@ -239,6 +241,66 @@ function interactionIdentity(event: ServiceEvent): InteractionIdentity | null {
     default:
       return null;
   }
+}
+
+/**
+ * Records a non-root session's ownership of a pending interaction without
+ * evicting another session's entry. Both the whole table and each session's
+ * share are bounded; an interaction that would exceed either bound is not
+ * tracked so the caller drops the event instead of mutating existing ownership.
+ */
+function trackSessionInteraction(
+  owners: Map<string, string>,
+  key: string,
+  sessionId: string,
+  max: number,
+  maxPerSession: number
+): boolean {
+  const existing = owners.get(key);
+  if (existing !== undefined) {
+    if (existing !== sessionId) return false;
+    owners.delete(key);
+    owners.set(key, sessionId);
+    return true;
+  }
+  if (owners.size >= max) return false;
+  let sessionCount = 0;
+  for (const owner of owners.values()) {
+    if (owner !== sessionId) continue;
+    sessionCount += 1;
+    if (sessionCount >= maxPerSession) return false;
+  }
+  owners.set(key, sessionId);
+  return true;
+}
+
+/**
+ * Records the root session's ownership of a pending interaction. Root events
+ * are always forwarded, so this only updates ownership and evicts a non-root
+ * entry first when the table is full, keeping root-owned interactions intact
+ * while child sessions occupy the remaining capacity.
+ */
+function trackRootInteraction(
+  owners: Map<string, string>,
+  key: string,
+  sessionId: string,
+  max: number
+): void {
+  const existing = owners.get(key);
+  if (existing === undefined && owners.size >= max) {
+    for (const [candidateKey, owner] of owners) {
+      if (owner !== sessionId) {
+        owners.delete(candidateKey);
+        break;
+      }
+    }
+    if (owners.size >= max) {
+      const oldest = owners.keys().next().value;
+      if (oldest !== undefined) owners.delete(oldest);
+    }
+  }
+  owners.delete(key);
+  owners.set(key, sessionId);
 }
 
 function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactory {
@@ -632,7 +694,12 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           if (interaction.resolution) {
             interactionOwners.delete(interaction.key);
           } else {
-            setBounded(interactionOwners, interaction.key, sessionId, MAX_TRACKED_INTERACTIONS);
+            trackRootInteraction(
+              interactionOwners,
+              interaction.key,
+              sessionId,
+              MAX_TRACKED_INTERACTIONS
+            );
           }
         }
         sink.onServiceEvent(normalized);
@@ -643,9 +710,16 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         if (interaction.resolution) {
           if (owner !== sessionId) return;
           interactionOwners.delete(interaction.key);
-        } else {
-          if (owner !== undefined && owner !== sessionId) return;
-          setBounded(interactionOwners, interaction.key, sessionId, MAX_TRACKED_INTERACTIONS);
+        } else if (
+          !trackSessionInteraction(
+            interactionOwners,
+            interaction.key,
+            sessionId,
+            MAX_TRACKED_INTERACTIONS,
+            MAX_TRACKED_SESSION_INTERACTIONS
+          )
+        ) {
+          return;
         }
         sink.onServiceEvent(normalized);
         return;

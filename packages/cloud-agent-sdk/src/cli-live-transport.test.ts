@@ -1280,6 +1280,193 @@ describe('CliLiveTransport unified user web connection', () => {
     transport.destroy();
   });
 
+  it('keeps root pending prompts owned while many child prompts arrive', () => {
+    const { userWebConnection, transport, serviceEvents } = createTransportWithSinks();
+    transport.connect();
+    const child = kiloId(`ses_${'2'.repeat(26)}`);
+    const frame = (sessionId: string, event: string, data: unknown) =>
+      userWebConnection.emitCli({
+        sessionId,
+        ...(sessionId === KILO_SESSION_ID ? {} : { parentSessionId: KILO_SESSION_ID }),
+        event,
+        data,
+      });
+
+    frame(KILO_SESSION_ID, 'question.asked', { id: 'root-question' });
+    for (let index = 0; index < 1100; index += 1) {
+      frame(child, 'question.asked', { id: `child-question-${index}` });
+    }
+    const forwarded = serviceEvents.length;
+
+    frame(child, 'question.asked', { id: 'root-question' });
+    frame(child, 'question.replied', { requestID: 'root-question' });
+    expect(serviceEvents).toHaveLength(forwarded);
+
+    frame(KILO_SESSION_ID, 'question.replied', { requestID: 'root-question' });
+    expect(serviceEvents.at(-1)).toEqual({
+      type: 'question.replied',
+      requestId: 'root-question',
+    });
+    transport.destroy();
+  });
+
+  it('bounds child interactions per session while keeping newer root prompts and siblings working', () => {
+    const { userWebConnection, transport, serviceEvents } = createTransportWithSinks();
+    transport.connect();
+    const child = kiloId(`ses_${'2'.repeat(26)}`);
+    const sibling = kiloId(`ses_${'3'.repeat(26)}`);
+    const frame = (sessionId: string, event: string, data: unknown) =>
+      userWebConnection.emitCli({
+        sessionId,
+        ...(sessionId === KILO_SESSION_ID ? {} : { parentSessionId: KILO_SESSION_ID }),
+        event,
+        data,
+      });
+    const ask = (id: string) => ({
+      id,
+      questions: [
+        {
+          question: 'Continue?',
+          header: 'Continue',
+          options: [{ label: 'Yes', description: 'Continue the run' }],
+        },
+      ],
+    });
+
+    for (let index = 0; index < 1100; index += 1) {
+      frame(child, 'question.asked', ask(`child-question-${index}`));
+    }
+    const childForwarded = serviceEvents.filter(
+      event => event.type === 'question.asked' && event.requestId.startsWith('child-question-')
+    ).length;
+    expect(childForwarded).toBeGreaterThan(0);
+    expect(childForwarded).toBeLessThan(1100);
+
+    const beforeExcess = serviceEvents.length;
+    frame(child, 'question.asked', ask('child-question-excess'));
+    frame(child, 'question.replied', { requestID: 'child-question-excess' });
+    expect(serviceEvents).toHaveLength(beforeExcess);
+
+    frame(child, 'question.replied', { requestID: 'child-question-0' });
+    expect(serviceEvents.at(-1)).toEqual({
+      type: 'question.replied',
+      requestId: 'child-question-0',
+    });
+
+    frame(sibling, 'question.asked', ask('sibling-question'));
+    const siblingEvent = serviceEvents.at(-1);
+    expect(siblingEvent?.type).toBe('question.asked');
+    expect(siblingEvent && 'requestId' in siblingEvent ? siblingEvent.requestId : undefined).toBe(
+      'sibling-question'
+    );
+    frame(sibling, 'question.replied', { requestID: 'sibling-question' });
+    expect(serviceEvents.at(-1)).toEqual({
+      type: 'question.replied',
+      requestId: 'sibling-question',
+    });
+
+    frame(KILO_SESSION_ID, 'question.asked', ask('root-question-a'));
+    frame(KILO_SESSION_ID, 'question.asked', ask('root-question-b'));
+    expect(serviceEvents.slice(-2).map(event => event.type)).toEqual([
+      'question.asked',
+      'question.asked',
+    ]);
+
+    const beforeRejected = serviceEvents.length;
+    frame(child, 'question.asked', ask('root-question-a'));
+    frame(child, 'question.replied', { requestID: 'root-question-a' });
+    expect(serviceEvents).toHaveLength(beforeRejected);
+
+    frame(KILO_SESSION_ID, 'question.replied', { requestID: 'root-question-a' });
+    expect(serviceEvents.at(-1)).toEqual({
+      type: 'question.replied',
+      requestId: 'root-question-a',
+    });
+    frame(KILO_SESSION_ID, 'question.replied', { requestID: 'root-question-b' });
+    expect(serviceEvents.at(-1)).toEqual({
+      type: 'question.replied',
+      requestId: 'root-question-b',
+    });
+    transport.destroy();
+  });
+
+  it('keeps existing ownership intact when the shared interaction table is full', () => {
+    const { userWebConnection, transport, serviceEvents } = createTransportWithSinks();
+    transport.connect();
+    const frame = (sessionId: string, event: string, data: unknown) =>
+      userWebConnection.emitCli({
+        sessionId,
+        ...(sessionId === KILO_SESSION_ID ? {} : { parentSessionId: KILO_SESSION_ID }),
+        event,
+        data,
+      });
+    const ask = (id: string) => ({
+      id,
+      questions: [
+        {
+          question: 'Continue?',
+          header: 'Continue',
+          options: [{ label: 'Yes', description: 'Continue the run' }],
+        },
+      ],
+    });
+    const childSession = (index: number) => kiloId(`ses_${index.toString(16).padStart(26, '0')}`);
+
+    frame(KILO_SESSION_ID, 'question.asked', ask('root-question-first'));
+    let childQuestionCount = 0;
+    for (let sessionIndex = 0; sessionIndex < 16; sessionIndex += 1) {
+      const asks = sessionIndex === 15 ? 63 : 64;
+      for (let index = 0; index < asks; index += 1) {
+        frame(childSession(sessionIndex), 'question.asked', ask(`child-${sessionIndex}-${index}`));
+        childQuestionCount += 1;
+      }
+    }
+    expect(childQuestionCount).toBe(1023);
+
+    const newSession = childSession(16);
+    const beforeFull = serviceEvents.length;
+    frame(newSession, 'question.asked', ask('new-session-question'));
+    frame(newSession, 'question.replied', { requestID: 'new-session-question' });
+    expect(serviceEvents).toHaveLength(beforeFull);
+
+    frame(KILO_SESSION_ID, 'question.asked', ask('root-question-second'));
+    expect(serviceEvents.at(-1)?.type).toBe('question.asked');
+
+    // The new root prompt evicts a child entry, not the first root entry.
+    const beforeEvictedReply = serviceEvents.length;
+    frame(childSession(0), 'question.replied', { requestID: 'child-0-0' });
+    expect(serviceEvents).toHaveLength(beforeEvictedReply);
+    const beforeRejected = serviceEvents.length;
+    frame(childSession(0), 'question.asked', ask('root-question-first'));
+    frame(childSession(0), 'question.replied', { requestID: 'root-question-first' });
+    expect(serviceEvents).toHaveLength(beforeRejected);
+
+    frame(childSession(15), 'question.replied', { requestID: 'child-15-62' });
+    expect(serviceEvents.at(-1)).toEqual({
+      type: 'question.replied',
+      requestId: 'child-15-62',
+    });
+    frame(newSession, 'question.asked', ask('new-session-question'));
+    expect(serviceEvents.at(-1)?.type).toBe('question.asked');
+    frame(newSession, 'question.replied', { requestID: 'new-session-question' });
+    expect(serviceEvents.at(-1)).toEqual({
+      type: 'question.replied',
+      requestId: 'new-session-question',
+    });
+
+    frame(KILO_SESSION_ID, 'question.replied', { requestID: 'root-question-first' });
+    expect(serviceEvents.at(-1)).toEqual({
+      type: 'question.replied',
+      requestId: 'root-question-first',
+    });
+    frame(KILO_SESSION_ID, 'question.replied', { requestID: 'root-question-second' });
+    expect(serviceEvents.at(-1)).toEqual({
+      type: 'question.replied',
+      requestId: 'root-question-second',
+    });
+    transport.destroy();
+  });
+
   it('stops only when the known owner disconnects or drops the tracked session', () => {
     const { userWebConnection, transport, serviceEvents } = createTransportWithSinks();
     transport.connect();

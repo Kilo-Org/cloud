@@ -322,9 +322,14 @@
         "packages/**/*.ts",
         "services/uts/src/**/*.ts",
         "services/security-auto-analysis/src/**/*.ts",
-        "services/auto-routing-benchmark/src/**/*.ts"
+        "services/auto-routing-benchmark/src/**/*.ts",
+        "services/o11y/src/**/*.ts",
+        "services/auto-routing/src/**/*.ts"
       ],
       "excludeFiles": [
+        // Pre-existing site in the end-of-life kilo-chat tree, which cannot be
+        // edited; the rest of the tree stays covered.
+        "packages/kilo-chat/src/client.ts",
         "**/*.test.ts",
         "**/*.test.tsx",
         "**/__tests__/**/*.ts",

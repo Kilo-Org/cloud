@@ -7,6 +7,7 @@ const CREDENTIAL_HEADER =
   /(?:authorization|proxy-authorization|cookie|api[-_]?key|apikey|token|secret)/i;
 const CREDENTIAL_IDENTIFIER = /(?:auth|token|api[-_]?key|apikey|secret|credential)/i;
 const REDIRECT_REFUSAL_VALUES = new Set(['error', 'manual']);
+const FETCH_CALLEE_NAMES = new Set(['fetch', 'fetchImpl', 'fetchFn', 'fetcher']);
 
 function unwrap(expression: ESTree.Expression): ESTree.Expression {
   let current = expression;
@@ -258,7 +259,12 @@ function expressionHasCredentialHeaders(
     case 'Identifier':
       return identifierHasCredentialHeaders(sourceCode, target, seen);
     case 'CallExpression':
-      return callHasCredentialHeaders(sourceCode, target.callee, seen);
+      if (callHasCredentialHeaders(sourceCode, target.callee, seen)) return true;
+      return target.arguments.some(argument =>
+        argument.type === 'SpreadElement'
+          ? expressionHasCredentialHeaders(sourceCode, argument.argument, seen)
+          : expressionHasCredentialHeaders(sourceCode, argument, seen)
+      );
     case 'NewExpression':
       if (target.callee.type === 'Identifier' && target.callee.name === 'Headers') {
         return target.arguments.some(argument =>
@@ -556,12 +562,12 @@ function analyzeOptions(
 
 function isFetchCallee(callee: ESTree.Expression): boolean {
   const target = unwrap(callee);
-  if (target.type === 'Identifier') return target.name === 'fetch';
+  if (target.type === 'Identifier') return FETCH_CALLEE_NAMES.has(target.name);
   if (
     target.type === 'MemberExpression' &&
     !target.computed &&
     target.property.type === 'Identifier' &&
-    target.property.name === 'fetch'
+    FETCH_CALLEE_NAMES.has(target.property.name)
   ) {
     return true;
   }

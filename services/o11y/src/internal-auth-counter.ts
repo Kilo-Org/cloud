@@ -101,7 +101,12 @@ export async function summarizeInternalAuthCounter(
   try {
     response = await fetch(
       `https://api.cloudflare.com/client/v4/accounts/${env.O11Y_CF_ACCOUNT_ID}/analytics_engine/sql`,
-      { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: sqlFor(window) }
+      {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { Authorization: `Bearer ${token}` },
+        body: sqlFor(window),
+      }
     );
   } catch (error) {
     log('o11y_internal_auth_summary_failed', {

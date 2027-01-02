@@ -481,54 +481,58 @@ describe('dedup', () => {
     ]);
   });
 
-  it('keeps ticket cooldown checks on isolated single-key reads', async () => {
+  it('reads ticket suppression markers in a single multi-get', async () => {
     const store = new Map<string, string | null>([
       ['o11y:alert:page:error_rate:a%3Ab:c:d', 'legacy-page-marker'],
     ]);
-    const calls: string[] = [];
+    const calls: string[][] = [];
     const kv = {
-      get: async (key: string) => {
-        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
-        calls.push(key);
-        return store.get(key) ?? null;
+      get: async (keys: string[]) => {
+        calls.push(keys);
+        return new Map(keys.map(key => [key, store.get(key) ?? null]));
       },
     } as unknown as KVNamespace;
 
     await expect(shouldSuppress(kv, 'ticket', 'error_rate', 'a%3Ab', 'c', 'd')).resolves.toBe(true);
     expect(calls).toEqual([
-      'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
-      'o11y:alert:ticket:error_rate:a%3Ab:c:d',
-      'o11y:v2:alert:page:error_rate:a%253Ab:c:d',
-      'o11y:alert:page:error_rate:a%3Ab:c:d',
+      [
+        'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
+        'o11y:alert:ticket:error_rate:a%3Ab:c:d',
+        'o11y:v2:alert:page:error_rate:a%253Ab:c:d',
+        'o11y:alert:page:error_rate:a%3Ab:c:d',
+      ],
     ]);
   });
 
-  it('stops ticket cooldown checks at the first live marker', async () => {
+  it('reads a live ticket marker and higher severities in one multi-get', async () => {
     const store = new Map<string, string | null>([
       ['o11y:alert:ticket:error_rate:openai:gpt-4:kilo-gateway', 'ticket-marker'],
     ]);
-    const calls: string[] = [];
+    const calls: string[][] = [];
     const kv = {
-      get: async (key: string) => {
-        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
-        calls.push(key);
-        return store.get(key) ?? null;
+      get: async (keys: string[]) => {
+        calls.push(keys);
+        return new Map(keys.map(key => [key, store.get(key) ?? null]));
       },
     } as unknown as KVNamespace;
 
     await expect(
       shouldSuppress(kv, 'ticket', 'error_rate', 'openai', 'gpt-4', 'kilo-gateway')
     ).resolves.toBe(true);
-    expect(calls).toEqual(['o11y:alert:ticket:error_rate:openai:gpt-4:kilo-gateway']);
+    expect(calls).toEqual([
+      [
+        'o11y:alert:ticket:error_rate:openai:gpt-4:kilo-gateway',
+        'o11y:alert:page:error_rate:openai:gpt-4:kilo-gateway',
+      ],
+    ]);
   });
 
-  it('does not suppress when all ticket cooldown keys miss without a multi-get', async () => {
-    const calls: string[] = [];
+  it('does not suppress when all ticket cooldown keys miss in one multi-get', async () => {
+    const calls: string[][] = [];
     const kv = {
-      get: async (key: string) => {
-        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
-        calls.push(key);
-        return null;
+      get: async (keys: string[]) => {
+        calls.push(keys);
+        return new Map(keys.map(key => [key, null]));
       },
     } as unknown as KVNamespace;
 
@@ -536,31 +540,36 @@ describe('dedup', () => {
       false
     );
     expect(calls).toEqual([
-      'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
-      'o11y:alert:ticket:error_rate:a%3Ab:c:d',
-      'o11y:v2:alert:page:error_rate:a%253Ab:c:d',
-      'o11y:alert:page:error_rate:a%3Ab:c:d',
+      [
+        'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
+        'o11y:alert:ticket:error_rate:a%3Ab:c:d',
+        'o11y:v2:alert:page:error_rate:a%253Ab:c:d',
+        'o11y:alert:page:error_rate:a%3Ab:c:d',
+      ],
     ]);
   });
 
-  it('falls back to the legacy ticket marker when the canonical read is undefined', async () => {
-    const entries = new Map<string, string | null | undefined>([
-      ['o11y:v2:alert:ticket:error_rate:a%253Ab:c:d', undefined],
+  it('falls back to the legacy ticket marker when the canonical marker is missing', async () => {
+    const entries = new Map<string, string | null>([
+      ['o11y:v2:alert:ticket:error_rate:a%253Ab:c:d', null],
       ['o11y:alert:ticket:error_rate:a%3Ab:c:d', 'legacy-ticket-marker'],
     ]);
-    const calls: string[] = [];
+    const calls: string[][] = [];
     const kv = {
-      get: async (key: string) => {
-        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
-        calls.push(key);
-        return entries.get(key);
+      get: async (keys: string[]) => {
+        calls.push(keys);
+        return new Map(keys.map(key => [key, entries.get(key) ?? null]));
       },
     } as unknown as KVNamespace;
 
     await expect(shouldSuppress(kv, 'ticket', 'error_rate', 'a%3Ab', 'c', 'd')).resolves.toBe(true);
     expect(calls).toEqual([
-      'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
-      'o11y:alert:ticket:error_rate:a%3Ab:c:d',
+      [
+        'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
+        'o11y:alert:ticket:error_rate:a%3Ab:c:d',
+        'o11y:v2:alert:page:error_rate:a%253Ab:c:d',
+        'o11y:alert:page:error_rate:a%3Ab:c:d',
+      ],
     ]);
   });
 
@@ -569,12 +578,11 @@ describe('dedup', () => {
       ['o11y:v2:alert:ticket:error_rate:a%253Ab:c:d', ''],
       ['o11y:alert:ticket:error_rate:a%3Ab:c:d', 'legacy-ticket-marker'],
     ]);
-    const calls: string[] = [];
+    const calls: string[][] = [];
     const kv = {
-      get: async (key: string) => {
-        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
-        calls.push(key);
-        return entries.get(key) ?? null;
+      get: async (keys: string[]) => {
+        calls.push(keys);
+        return new Map(keys.map(key => [key, entries.get(key) ?? null]));
       },
     } as unknown as KVNamespace;
 
@@ -582,18 +590,20 @@ describe('dedup', () => {
       false
     );
     expect(calls).toEqual([
-      'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
-      'o11y:v2:alert:page:error_rate:a%253Ab:c:d',
-      'o11y:alert:page:error_rate:a%3Ab:c:d',
+      [
+        'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
+        'o11y:alert:ticket:error_rate:a%3Ab:c:d',
+        'o11y:v2:alert:page:error_rate:a%253Ab:c:d',
+        'o11y:alert:page:error_rate:a%3Ab:c:d',
+      ],
     ]);
   });
 
-  it('propagates single-key read failures from the ticket cooldown path', async () => {
-    const calls: string[] = [];
+  it('propagates multi-get read failures from the ticket suppression path', async () => {
+    const calls: string[][] = [];
     const kv = {
-      get: async (key: string) => {
-        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
-        calls.push(key);
+      get: async (keys: string[]) => {
+        calls.push(keys);
         throw new Error('kv read failed');
       },
     } as unknown as KVNamespace;
@@ -601,6 +611,11 @@ describe('dedup', () => {
     await expect(
       shouldSuppress(kv, 'ticket', 'error_rate', 'openai', 'gpt-4', 'kilo-gateway')
     ).rejects.toThrow('kv read failed');
-    expect(calls).toEqual(['o11y:alert:ticket:error_rate:openai:gpt-4:kilo-gateway']);
+    expect(calls).toEqual([
+      [
+        'o11y:alert:ticket:error_rate:openai:gpt-4:kilo-gateway',
+        'o11y:alert:page:error_rate:openai:gpt-4:kilo-gateway',
+      ],
+    ]);
   });
 });

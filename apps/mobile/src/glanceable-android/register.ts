@@ -1,4 +1,3 @@
-import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { AppState, Linking } from 'react-native';
 import {
   getWidgetInfo,
@@ -10,10 +9,8 @@ import { z } from 'zod';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import { getTerminalBlankEpoch, subscribeGlanceableTerminalEnd } from '@/lib/glanceable/cleanup';
-import { formatGlanceableCount } from '@/lib/glanceable/count-format';
 import {
   applyHomeWidgetDataRestore,
-  getHomeWidgetDataForSnapshot,
   getLastHomeWidgetData,
   readHomeWidgetDataForRestore,
   shouldReadHomeWidgetDataForRestore,
@@ -39,13 +36,10 @@ import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
 import { renderActiveAgentsWidget, WIDGET_NAME } from './active-agents-widget';
 import { androidSink, handleAppStateActive } from './android-sink';
-import { formatGlanceableClock, isWidgetRtl } from './count-format';
+import { isWidgetRtl } from './count-format';
 import { getStoredWidgetSnapshot, setWidgetSnapshot } from './live-update';
-import {
-  type AndroidWidgetProps,
-  buildCurrentWidgetProps,
-  buildGenericWidgetProps,
-} from './widget-props';
+import { buildPropsForSnapshot, currentWidgetSnapshot } from './widget-render';
+import { type AndroidWidgetProps, buildGenericWidgetProps } from './widget-props';
 
 // Register the Android sink and persist mirror at import time: headless refresh
 // skips the foreground graph, so terminal responses still reach the persist sink.
@@ -110,21 +104,6 @@ subscribeLiveActivityEnabled(() => {
 
 const translate = glanceableTranslate;
 
-function buildPropsForSnapshot(snapshot: GlanceableAgentsSnapshot): AndroidWidgetProps {
-  return buildCurrentWidgetProps(
-    snapshot,
-    translate,
-    formatGlanceableCount,
-    formatGlanceableClock,
-    getHomeWidgetDataForSnapshot(snapshot)
-  );
-}
-
-/** Native storage is authoritative; Home-only data covers an empty native widget. */
-function currentWidgetSnapshot(): GlanceableAgentsSnapshot | null {
-  return getStoredWidgetSnapshot() ?? getLastHomeWidgetData()?.snapshot ?? null;
-}
-
 /**
  * A cached widget view can still dispatch the retired one-tap approve click
  * action. Treat it as an ordinary tap on the widget: redraw without an approve
@@ -182,16 +161,8 @@ export async function handleWidgetTask(task: WidgetTaskHandlerProps): Promise<vo
   }
   // An authoritative re-read after restoration also catches a snapshot published
   // while the cold-start reads were in flight.
-  const stored = getStoredWidgetSnapshot();
-  let props: AndroidWidgetProps | null = null;
-  if (stored !== null) {
-    props = buildPropsForSnapshot(stored);
-  } else {
-    const homeSnapshot = getLastHomeWidgetData()?.snapshot ?? null;
-    if (homeSnapshot !== null) {
-      props = buildPropsForSnapshot(homeSnapshot);
-    }
-  }
+  const snapshot = currentWidgetSnapshot();
+  let props: AndroidWidgetProps | null = snapshot === null ? null : buildPropsForSnapshot(snapshot);
   if (props === null) {
     // Migrate the existing mirror when this installation has no native snapshot
     // yet. The restore above already adopted the Home-only record for the

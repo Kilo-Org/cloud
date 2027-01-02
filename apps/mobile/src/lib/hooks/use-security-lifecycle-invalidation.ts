@@ -8,7 +8,6 @@ import {
   invalidateSecurityQueryScopes,
 } from '@/lib/hooks/use-security-agent-commands';
 import {
-  invalidateAllSecurityScopes,
   refreshAllSecurityScopes,
   registerSecurityRefreshDeps,
   resetSecurityRefreshCoalescing,
@@ -42,18 +41,6 @@ export function invalidateSecurityLifecycleScope(
     'analysis',
   ]);
   invalidateSecurityAgentCommandObserver(queryClient, trpc, scope);
-}
-
-/**
- * Invalidates every security family for every scope (personal and all
- * organizations) with no scope in hand. Preserved as an explicit full pass for
- * callers that need all families; foreground/reconnect recovery uses the
- * volatile-family coalescing pass instead.
- */
-export function invalidateAllSecurityLifecycleScopes(
-  deps: SecurityLifecycleInvalidationDeps
-): void {
-  invalidateAllSecurityScopes(deps);
 }
 
 /**

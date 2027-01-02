@@ -438,7 +438,7 @@ describe('createSlackWebhookHandler', () => {
     expect(unlinkTeamKiloUsers).not.toHaveBeenCalledWith(expect.anything(), 'slack', 'E123');
   });
 
-  test('falls back to the enterprise id when an ambiguous event deletes no workspace', async () => {
+  test('does not fall back to the enterprise id when an ambiguous event deletes no workspace', async () => {
     jest.mocked(deleteInstallationByTeamId).mockImplementationOnce(async (teamId, options) => {
       await options?.deleteChatSdkInstallation?.(teamId);
       return { success: true, deleted: false };
@@ -453,22 +453,104 @@ describe('createSlackWebhookHandler', () => {
     const response = await handler(makeRequest(body, signedHeaders(body)));
 
     expect(response.status).toBe(200);
-    expect(deleteInstallationByTeamId).toHaveBeenCalledTimes(2);
-    expect(deleteInstallationByTeamId).toHaveBeenNthCalledWith(1, 'T123', {
+    expect(deleteInstallationByTeamId).toHaveBeenCalledTimes(1);
+    expect(deleteInstallationByTeamId).toHaveBeenCalledWith('T123', {
       deleteChatSdkInstallation: expect.any(Function),
     });
-    expect(deleteInstallationByTeamId).toHaveBeenNthCalledWith(2, 'E123', {
-      deleteChatSdkInstallation: expect.any(Function),
-    });
-    expect(slackAdapter.deleteInstallation).toHaveBeenCalledWith('E123');
-    expect(unlinkTeamKiloUsers).toHaveBeenCalledWith(expect.anything(), 'slack', 'E123');
+    expect(slackAdapter.deleteInstallation).not.toHaveBeenCalledWith('E123');
+    expect(unlinkTeamKiloUsers).toHaveBeenCalledWith(expect.anything(), 'slack', 'T123');
+    expect(unlinkTeamKiloUsers).not.toHaveBeenCalledWith(expect.anything(), 'slack', 'E123');
   });
 
-  test('asks for redelivery with the enterprise installation id when the fallback unlink fails', async () => {
+  test('does not touch enterprise state on a redelivery after the workspace was cleaned up', async () => {
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T123',
+      enterprise_id: 'E123',
+      event: { type: 'app_uninstalled' },
+    });
+
+    const first = await handler(makeRequest(body, signedHeaders(body)));
+    expect(first.status).toBe(200);
+
     jest.mocked(deleteInstallationByTeamId).mockResolvedValueOnce({
       success: true,
       deleted: false,
     });
+    const retry = await handler(
+      makeRequest(body, {
+        ...signedHeaders(body),
+        'x-slack-retry-num': '1',
+        'x-slack-retry-reason': 'http_timeout',
+      })
+    );
+
+    expect(retry.status).toBe(200);
+    expect(deleteInstallationByTeamId).toHaveBeenCalledTimes(2);
+    expect(deleteInstallationByTeamId).toHaveBeenLastCalledWith('T123', {
+      deleteChatSdkInstallation: expect.any(Function),
+    });
+    expect(slackAdapter.deleteInstallation).not.toHaveBeenCalledWith('E123');
+    expect(unlinkTeamKiloUsers).toHaveBeenCalledTimes(2);
+    expect(unlinkTeamKiloUsers).toHaveBeenLastCalledWith(expect.anything(), 'slack', 'T123');
+    expect(unlinkTeamKiloUsers).not.toHaveBeenCalledWith(expect.anything(), 'slack', 'E123');
+  });
+
+  test('does not touch enterprise state for an ambiguous event targeting an already absent workspace', async () => {
+    jest.mocked(deleteInstallationByTeamId).mockResolvedValueOnce({
+      success: true,
+      deleted: false,
+    });
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T123',
+      enterprise_id: 'E123',
+      event: { type: 'app_uninstalled' },
+    });
+
+    const response = await handler(makeRequest(body, signedHeaders(body)));
+
+    expect(response.status).toBe(200);
+    expect(deleteInstallationByTeamId).toHaveBeenCalledTimes(1);
+    expect(deleteInstallationByTeamId).toHaveBeenCalledWith('T123', {
+      deleteChatSdkInstallation: expect.any(Function),
+    });
+    expect(unlinkTeamKiloUsers).toHaveBeenCalledTimes(1);
+    expect(unlinkTeamKiloUsers).toHaveBeenCalledWith(expect.anything(), 'slack', 'T123');
+    expect(unlinkTeamKiloUsers).not.toHaveBeenCalledWith(expect.anything(), 'slack', 'E123');
+  });
+
+  test('does not fall back to the enterprise id on a retry after a workspace cleanup failure', async () => {
+    jest.mocked(unlinkTeamKiloUsers).mockRejectedValueOnce(new Error('state store down'));
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T123',
+      enterprise_id: 'E123',
+      event: { type: 'app_uninstalled' },
+    });
+
+    const first = await handler(makeRequest(body, signedHeaders(body)));
+    expect(first.status).toBe(503);
+
+    jest.mocked(deleteInstallationByTeamId).mockResolvedValueOnce({
+      success: true,
+      deleted: false,
+    });
+    const retry = await handler(
+      makeRequest(body, { ...signedHeaders(body), 'x-slack-retry-num': '1' })
+    );
+
+    expect(retry.status).toBe(200);
+    expect(deleteInstallationByTeamId).toHaveBeenCalledTimes(2);
+    expect(deleteInstallationByTeamId).toHaveBeenLastCalledWith('T123', {
+      deleteChatSdkInstallation: expect.any(Function),
+    });
+    expect(unlinkTeamKiloUsers).toHaveBeenCalledTimes(2);
+    expect(unlinkTeamKiloUsers).toHaveBeenLastCalledWith(expect.anything(), 'slack', 'T123');
+    expect(unlinkTeamKiloUsers).not.toHaveBeenCalledWith(expect.anything(), 'slack', 'E123');
+  });
+
+  test('asks for redelivery with the enterprise installation id when the enterprise unlink fails', async () => {
     jest
       .mocked(unlinkTeamKiloUsers)
       .mockResolvedValueOnce(0)
@@ -477,6 +559,7 @@ describe('createSlackWebhookHandler', () => {
       type: 'event_callback',
       team_id: 'T123',
       enterprise_id: 'E123',
+      is_enterprise_install: true,
       event: { type: 'app_uninstalled' },
     });
 
@@ -493,6 +576,35 @@ describe('createSlackWebhookHandler', () => {
         extra: { installationId: 'E123' },
       })
     );
+  });
+
+  test('resumes enterprise cleanup on a redelivery after an enterprise unlink fails', async () => {
+    jest
+      .mocked(unlinkTeamKiloUsers)
+      .mockResolvedValueOnce(0)
+      .mockRejectedValueOnce(new Error('state store down'));
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T123',
+      enterprise_id: 'E123',
+      is_enterprise_install: true,
+      event: { type: 'app_uninstalled' },
+    });
+
+    const first = await handler(makeRequest(body, signedHeaders(body)));
+    expect(first.status).toBe(503);
+
+    const retry = await handler(
+      makeRequest(body, { ...signedHeaders(body), 'x-slack-retry-reason': 'timeout' })
+    );
+
+    expect(retry.status).toBe(200);
+    expect(deleteInstallationByTeamId).toHaveBeenCalledWith('E123', {
+      deleteChatSdkInstallation: expect.any(Function),
+    });
+    expect(deleteInstallationByTeamId).toHaveBeenCalledTimes(2);
+    expect(unlinkTeamKiloUsers).toHaveBeenCalledWith(expect.anything(), 'slack', 'E123');
+    expect(unlinkTeamKiloUsers).toHaveBeenCalledWith(expect.anything(), 'slack', 'T123');
   });
 
   test('does not run cleanup for an app_uninstalled event with no installation identity', async () => {

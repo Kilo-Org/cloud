@@ -179,40 +179,29 @@ export function createSlackWebhookHandler(chat: Chat, slackAdapter: SlackAdapter
       const identity = getSlackInstallationIdentity(eventData);
       const installationId = getSlackInstallationId(identity);
       const teamId = identity?.teamId ?? null;
-      const enterpriseId = identity?.enterpriseId ?? null;
       const enterpriseInstallFlag = identity?.enterpriseInstallFlag ?? null;
       const canCleanUpUninstall = !(enterpriseInstallFlag === false && !teamId);
       if (isSlackAppUninstalledEvent(eventData) && installationId && canCleanUpUninstall) {
-        let cleanupInstallationId: string = installationId;
         try {
+          const state = chat.getState();
           const deleteOptions = {
             deleteChatSdkInstallation: (
               targetId: string,
               context?: Parameters<typeof deleteSlackAdapterInstallation>[2]
             ) => deleteSlackAdapterInstallation(targetId, slackAdapter, context),
           };
-          const deleted = await deleteInstallationByTeamId(installationId, deleteOptions);
-          await unlinkTeamKiloUsers(chat.getState(), PLATFORM.SLACK, installationId);
+
+          await deleteInstallationByTeamId(installationId, deleteOptions);
+          await unlinkTeamKiloUsers(state, PLATFORM.SLACK, installationId);
 
           if (enterpriseInstallFlag === true && teamId && teamId !== installationId) {
-            await unlinkTeamKiloUsers(chat.getState(), PLATFORM.SLACK, teamId);
-          } else if (
-            enterpriseInstallFlag === null &&
-            teamId &&
-            enterpriseId &&
-            enterpriseId !== teamId &&
-            installationId === teamId &&
-            deleted.deleted === false
-          ) {
-            cleanupInstallationId = enterpriseId;
-            await deleteInstallationByTeamId(enterpriseId, deleteOptions);
-            await unlinkTeamKiloUsers(chat.getState(), PLATFORM.SLACK, enterpriseId);
+            await unlinkTeamKiloUsers(state, PLATFORM.SLACK, teamId);
           }
         } catch (error) {
           // Every cleanup step is idempotent, so Slack's redelivery finishes it.
           captureException(error, {
             tags: { component: 'kilo-bot', op: 'slack-app-uninstalled' },
-            extra: { installationId: cleanupInstallationId },
+            extra: { installationId },
           });
           return new Response('Service unavailable', { status: 503 });
         }

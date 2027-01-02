@@ -1,3 +1,4 @@
+import { trackDeviceClear } from '@/lib/auth/device-clear-gate';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 
 import {
@@ -11,10 +12,10 @@ import {
  * subsystem and rethrown, so the account boundary can refuse to publish the
  * next account over titles that were never cleared.
  *
- * The clear is idempotent — it drops the whole stored list — so the two
- * boundaries that call it (the privacy lock and the account boundary) never
- * have to coordinate, and a failed clear is retried by the next boundary or by
- * the next sync, which re-publishes the current account's titles.
+ * The clear is idempotent — it drops the whole stored list — so the account
+ * boundary and the signed-out-launch re-clear never have to coordinate, and a
+ * failed clear is retried by the next boundary or by the next sync, which
+ * re-publishes the current account's titles.
  */
 export async function clearSessionCatalog(): Promise<void> {
   try {
@@ -32,11 +33,13 @@ export async function clearSessionCatalog(): Promise<void> {
 /**
  * Clear the App Intents catalog on a best-effort boundary. The rejection is
  * already reported by {@link clearSessionCatalog}; it is swallowed here so a
- * signed-out launch can continue past it.
+ * signed-out launch can continue past it. The clear is registered with the
+ * device-clear gate so a writer of the catalog waits for it to settle before
+ * publishing the next account's titles.
  */
 export async function clearSessionCatalogBestEffort(): Promise<void> {
   try {
-    await clearSessionCatalog();
+    await trackDeviceClear(clearSessionCatalog());
   } catch {
     // Reported already; the next boundary retries the idempotent clear.
   }

@@ -12,7 +12,10 @@ import { clearSessionPreviewStore } from '@/components/agents/session-preview-st
 import { clearCondenseTranscriptCache } from '@/components/agents/session-transcript';
 import { clearToolCardImageCache } from '@/components/agents/tool-card-image-cache';
 import { clearClipboardImages } from '@/lib/agent-attachments/clipboard-image';
-import { clearSessionCatalog } from '@/lib/app-actions/session-catalog';
+import {
+  clearSessionCatalog,
+  clearSessionCatalogBestEffort,
+} from '@/lib/app-actions/session-catalog';
 import { rotateKey as rotateStartAgentOperationKey } from '@/lib/app-actions/start-agent-operation-key';
 import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
 import { resetArtifactMirrorSyncState } from '@/lib/artifacts/artifact-mirror-sync';
@@ -134,11 +137,7 @@ async function clearSessionCatalogTracked(): Promise<void> {
 }
 
 async function clearSessionCatalogBestEffortTracked(): Promise<void> {
-  try {
-    await clearSessionCatalogTracked();
-  } catch {
-    // Reported already; the next signed-out launch retries the clear.
-  }
+  await clearSessionCatalogBestEffort();
 }
 
 type ClearStep = () => void | Promise<void>;

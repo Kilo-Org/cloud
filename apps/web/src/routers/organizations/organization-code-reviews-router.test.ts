@@ -336,6 +336,62 @@ describe('organization review agent router: toggleReviewAgent', () => {
     expect(seenOptions).toEqual([undefined, undefined]);
     mockEnrollSelectedGitLabProjects.mockReset();
   });
+
+  it('restores only the enabled flag when GitLab enable settlement fails', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+      runtime_state: {
+        uts_work_grants: { [`review-installation:${crypto.randomUUID()}`]: 'not-a-uuid' },
+      },
+    });
+    const before = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    mockEnrollSelectedGitLabProjects.mockImplementationOnce(async (...args: unknown[]) => {
+      const onCommitInTx = args[2];
+      if (typeof onCommitInTx !== 'function') throw new Error('missing commit callback');
+      await db.transaction(async tx => {
+        await onCommitInTx(tx);
+      });
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.toggleReviewAgent({
+        organizationId: organization.id,
+        platform: 'gitlab',
+        isEnabled: true,
+      })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Code review could not finish enabling. Try again.',
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.is_enabled).toBe(false);
+    expect(stored?.config_revision).toBe((before?.config_revision ?? 0) + 1);
+    expect(stored?.config).toEqual(before?.config);
+    mockEnrollSelectedGitLabProjects.mockReset();
+  });
 });
 
 describe('organization review agent router: council config', () => {

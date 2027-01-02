@@ -769,22 +769,21 @@ describe('clearSessionScopedState', () => {
     expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(2);
   });
 
-  it('reports a rejected catalog clear and keeps clearing the rest', async () => {
+  it('reports a rejected catalog clear, keeps clearing the rest, and rejects', async () => {
     const failure = new Error('The catalog store refused the clear.');
     sessionCatalogMock.clearNativeSessionCatalog.mockRejectedValue(failure);
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    const clearing = clearSessionScopedState();
 
-    await vi.waitFor(() => {
-      expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
-        error: failure,
-        level: 'warning',
-        tags: { 'error.subsystem': 'app-intent-catalog', 'error.operation': 'clear' },
-      });
+    await expect(clearing).rejects.toBe(failure);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'app-intent-catalog', 'error.operation': 'clear' },
     });
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    expect(mocks.clearLastRoute).toHaveBeenCalledTimes(1);
+    expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
   });
 
   it('drops the stored system search organization evidence', async () => {
@@ -796,6 +795,30 @@ describe('clearSessionScopedState', () => {
     await clearSessionScopedState();
 
     expect(secureStoreMock.items.has(SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY)).toBe(false);
+  });
+
+  it('rejects when the stored system search organization evidence fails to clear and still clears the rest', async () => {
+    const failure = new Error('The stored organization evidence did not clear.');
+    secureStoreMock.deleteItemAsync.mockImplementation(key => {
+      if (key === SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY) {
+        return Promise.reject(failure);
+      }
+      secureStoreMock.items.delete(key);
+      return Promise.resolve();
+    });
+    try {
+      const clearing = clearSessionScopedState();
+
+      await expect(clearing).rejects.toBe(failure);
+      expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+      expect(mocks.clearLastRoute).toHaveBeenCalledTimes(1);
+      expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
+    } finally {
+      secureStoreMock.deleteItemAsync.mockImplementation(key => {
+        secureStoreMock.items.delete(key);
+        return Promise.resolve();
+      });
+    }
   });
 
   it('drops the OS launcher surfaces and the durable last-session records', () => {
@@ -864,21 +887,21 @@ describe('clearSessionScopedState', () => {
     });
   });
 
-  it('reports a rejected recents clear instead of leaving it unhandled', async () => {
+  it('reports a rejected recents clear, keeps clearing the rest, and rejects', async () => {
     const failure = new Error('The stored pull requests did not clear.');
     recentPrsMock.clearRecentPrs.mockRejectedValue(failure);
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    const clearing = clearSessionScopedState();
 
-    await vi.waitFor(() => {
-      expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
-        error: failure,
-        level: 'warning',
-        tags: { 'error.subsystem': 'recent-prs', 'error.operation': 'clear' },
-      });
+    await expect(clearing).rejects.toBe(failure);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'recent-prs', 'error.operation': 'clear' },
     });
+    expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+    expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
   });
 
   it('starts the native clear synchronously, reports its rejection, clears everything else, and rejects', async () => {
@@ -969,6 +992,26 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     // Siri for the whole signed-out window.
     clearSystemSearchIndexOnSignedOutLaunch();
     expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a failed catalog re-clear best-effort on signed-out launch', async () => {
+    const failure = new Error('The catalog store refused the clear.');
+    sessionCatalogMock.clearNativeSessionCatalog.mockRejectedValue(failure);
+
+    expect(() => {
+      clearSystemSearchIndexOnSignedOutLaunch();
+    }).not.toThrow();
+
+    await vi.waitFor(() => {
+      expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+        error: failure,
+        level: 'warning',
+        tags: { 'error.subsystem': 'app-intent-catalog', 'error.operation': 'clear' },
+      });
+    });
+    expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
+    expect(mocks.resetArtifactMirrorSyncState).not.toHaveBeenCalled();
   });
 
   it('re-runs the stored system search organization evidence delete for the signed-out launch', async () => {
@@ -1170,15 +1213,15 @@ describe('clearSessionScopedState', () => {
     }
   });
 
-  it('still deletes the mirror and reaps when an earlier member throws', () => {
+  it('still deletes the mirror and reaps when an earlier member throws, then rejects', async () => {
+    const failure = new Error('secure store unavailable');
     mocks.clearTrustedHosts.mockImplementationOnce(() => {
-      throw new Error('secure store unavailable');
+      throw failure;
     });
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    const clearing = clearSessionScopedState();
 
+    await expect(clearing).rejects.toBe(failure);
     expect(fakeFs.deleted).toEqual([MIRROR_ROOT_URI]);
     expect(mocks.reapTempFiles).toHaveBeenCalledWith({ all: true });
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);

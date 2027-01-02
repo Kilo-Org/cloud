@@ -224,6 +224,22 @@ describe('importCategoryViews', () => {
     });
   });
 
+  it('treats a non-record snapshot as not reactivated', () => {
+    const views = importCategoryViews(
+      makePreview({
+        commands: {
+          added: [],
+          changed: [changed('cmd-explain', null as unknown as CommandItem, command('explain'), [])],
+        },
+      })
+    );
+    expect(views[0]?.items[0]).toMatchObject({
+      label: 'explain',
+      reactivates: false,
+      changes: [],
+    });
+  });
+
   it('keeps an enabled field change when the item itself is not reactivated', () => {
     const views = importCategoryViews(
       makePreview({
@@ -320,6 +336,52 @@ describe('importCategoryViews', () => {
     ]);
   });
 
+  it('windows identical long values to their leading context instead of stalling', () => {
+    const value = 'a'.repeat(100);
+    const views = importCategoryViews(
+      makePreview({
+        commands: {
+          added: [],
+          changed: [
+            changed('cmd-explain', command('explain'), command('explain'), [
+              { field: 'description', before: value, after: value },
+            ]),
+          ],
+        },
+      })
+    );
+    expect(views[0]?.items[0]?.changes).toEqual([
+      { field: 'description', before: `…${'a'.repeat(20)}`, after: `…${'a'.repeat(20)}` },
+    ]);
+  });
+
+  it('keeps a short value intact while windowing its long counterpart', () => {
+    const prefix = 'a'.repeat(30);
+    const views = importCategoryViews(
+      makePreview({
+        commands: {
+          added: [],
+          changed: [
+            changed('cmd-explain', command('explain'), command('explain'), [
+              {
+                field: 'description',
+                before: `${prefix}SHORT`,
+                after: `${prefix}LONG${'b'.repeat(100)}`,
+              },
+            ]),
+          ],
+        },
+      })
+    );
+    expect(views[0]?.items[0]?.changes).toEqual([
+      {
+        field: 'description',
+        before: `${prefix}SHORT`,
+        after: `…${'a'.repeat(20)}LONG${'b'.repeat(56)}…`,
+      },
+    ]);
+  });
+
   it('formats null, empty, multiline, and long-prefix field values for display', () => {
     const longPrefix = 'a'.repeat(120);
     const views = importCategoryViews(
@@ -329,6 +391,7 @@ describe('importCategoryViews', () => {
           changed: [
             changed('cmd-explain', command('explain'), command('explain'), [
               { field: 'description', before: null, after: '' },
+              { field: 'missing', before: undefined, after: null },
               { field: 'template', before: 'line1\nline2', after: 'line1\nline3' },
               {
                 field: 'agent',
@@ -343,14 +406,60 @@ describe('importCategoryViews', () => {
     const changes = views[0]?.items[0]?.changes;
     expect(changes).toEqual([
       { field: 'description', before: 'null', after: '""' },
+      { field: 'missing', before: 'null', after: 'null' },
       { field: 'template', before: 'line1\\nline2', after: 'line1\\nline3' },
       { field: 'agent', before: expect.stringContaining('…'), after: expect.stringContaining('…') },
     ]);
-    expect(changes?.[2]?.before).toContain('OLD-tail');
-    expect(changes?.[2]?.after).toContain('NEW-tail');
-    expect(changes?.[2]?.before.startsWith('…')).toBe(true);
-    expect(changes?.[2]?.before).not.toContain('a'.repeat(100));
-    expect((changes?.[2]?.before.length ?? 0) <= 82).toBe(true);
+    expect(changes?.[3]?.before).toContain('OLD-tail');
+    expect(changes?.[3]?.after).toContain('NEW-tail');
+    expect(changes?.[3]?.before.startsWith('…')).toBe(true);
+    expect(changes?.[3]?.before).not.toContain('a'.repeat(100));
+    expect((changes?.[3]?.before.length ?? 0) <= 82).toBe(true);
+  });
+
+  it('formats non-finite numbers with their scalar string value', () => {
+    const views = importCategoryViews(
+      makePreview({
+        commands: {
+          added: [],
+          changed: [
+            changed('cmd-explain', command('explain'), command('explain'), [
+              { field: 'nan', before: Number.NaN, after: Number.POSITIVE_INFINITY },
+              { field: 'neg', before: Number.NEGATIVE_INFINITY, after: 0 },
+            ]),
+          ],
+        },
+      })
+    );
+    expect(views[0]?.items[0]?.changes).toEqual([
+      { field: 'nan', before: 'NaN', after: 'Infinity' },
+      { field: 'neg', before: '-Infinity', after: '0' },
+    ]);
+  });
+
+  it('keeps enabled field changes that are not the normalized reactivation transition', () => {
+    const disabledCommand = { ...command('explain'), enabled: false };
+    const views = importCategoryViews(
+      makePreview({
+        commands: {
+          added: [],
+          changed: [
+            changed('cmd-explain', disabledCommand, command('explain'), [
+              { field: 'enabled', before: false, after: true },
+              { field: 'enabled', before: false, after: false },
+              { field: 'enabled', before: true, after: true },
+            ]),
+          ],
+        },
+      })
+    );
+    expect(views[0]?.items[0]).toMatchObject({
+      reactivates: true,
+      changes: [
+        { field: 'enabled', before: 'false', after: 'false' },
+        { field: 'enabled', before: 'true', after: 'true' },
+      ],
+    });
   });
 
   it('drops a category with nothing to import', () => {

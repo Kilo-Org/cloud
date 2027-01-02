@@ -65,7 +65,6 @@ vi.mock('./store', async importOriginal => {
   return {
     ...actual,
     deleteChat: vi.fn(),
-    listChats: vi.fn(() => []),
     listChatsPage: mock.listChatsPage,
     renameChat: mock.renameChat,
     summaryOfChat: vi.fn(() => null),

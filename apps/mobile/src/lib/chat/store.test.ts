@@ -12,10 +12,10 @@ import {
   CHAT_PAGE_SIZE,
   type ChatDatabase,
   type ChatPageCursor,
+  type ChatPageItem,
   chatSummaryOf,
   deleteChat,
   forgetSession,
-  listChats,
   listChatsPage,
   mergeAppendedPageRows,
   mergeFirstPageRows,
@@ -188,7 +188,10 @@ beforeEach(async () => {
   await write(Effect.void);
 });
 
-describe('listChats', () => {
+const withoutCursor = (items: readonly ChatPageItem[]) =>
+  items.map(({ cursor: _cursor, ...summary }) => summary);
+
+describe('listChatsPage', () => {
   it('lists one scope newest first, titled by the first thing the user said', async () => {
     await write(conversation('s1', 'kilo/one', 'what is a monad'));
     await write(conversation('s2', 'kilo/two', 'and a functor'));
@@ -197,7 +200,7 @@ describe('listChats', () => {
     rememberChat(db, { sessionId: 's2', scope: 'me:personal', at: 200 });
     rememberChat(db, { sessionId: 's3', scope: 'me:acme', at: 300 });
 
-    expect(listChats(db, 'me:personal')).toEqual([
+    expect(withoutCursor(listChatsPage(db, 'me:personal').chats)).toEqual([
       { sessionId: 's2', model: 'kilo/two', title: 'and a functor', preview: 'ok', updatedAt: 200 },
       {
         sessionId: 's1',
@@ -212,7 +215,7 @@ describe('listChats', () => {
   it('leaves out a chat whose session was never written', () => {
     rememberChat(db, { sessionId: 'ghost', scope: 'me:personal', at: 100 });
 
-    expect(listChats(db, 'me:personal')).toEqual([]);
+    expect(listChatsPage(db, 'me:personal').chats).toEqual([]);
   });
 
   it('gives an empty title to a chat nothing was said in', async () => {
@@ -225,7 +228,7 @@ describe('listChats', () => {
     );
     rememberChat(db, { sessionId: 'fresh', scope: 'me:personal', at: 1 });
 
-    expect(listChats(db, 'me:personal')[0]?.title).toBe('');
+    expect(listChatsPage(db, 'me:personal').chats[0]?.title).toBe('');
   });
 
   it('reduces a long first message to one short line for the title and the preview', async () => {
@@ -244,7 +247,7 @@ describe('listChats', () => {
     );
     rememberChat(db, { sessionId: 'long', scope: 'me:personal', at: 1 });
 
-    const [row] = listChats(db, 'me:personal');
+    const [row] = listChatsPage(db, 'me:personal').chats;
     expect(row?.title).toHaveLength(DERIVED_CHAT_TEXT_MAX_LENGTH);
     expect(row?.title.endsWith('…')).toBe(true);
     expect(row?.title.startsWith('tell me about the composer')).toBe(true);
@@ -285,7 +288,7 @@ describe('listChats', () => {
       },
     };
 
-    const [row] = listChats(recording, 'me:personal');
+    const [row] = listChatsPage(recording, 'me:personal').chats;
     expect(rows).toHaveLength(1);
     const [stored] = rows;
     expect(stored).toBeDefined();
@@ -310,12 +313,12 @@ describe('listChats', () => {
     rememberChat(db, { sessionId: 'named', scope: 'me:personal', at: 1 });
     renameChat(db, 'named', '  Composer notes  ');
 
-    expect(listChats(db, 'me:personal')[0]?.title).toBe('  Composer notes  ');
+    expect(listChatsPage(db, 'me:personal').chats[0]?.title).toBe('  Composer notes  ');
   });
 
   it('answers both subqueries from the parts session index without scanning or sorting', () => {
     const recording = recordingDatabase(database);
-    listChats(recording.db, 'me:personal');
+    listChatsPage(recording.db, 'me:personal');
 
     expect(recording.queries).toHaveLength(1);
     const query = recording.queries[0];
@@ -374,7 +377,7 @@ describe('listChats', () => {
 
     derivedCalls.count = 0;
     readRows.length = 0;
-    const first = listChats(counting, 'me:personal');
+    const first = listChatsPage(counting, 'me:personal').chats;
     expect(first).toHaveLength(CHAT_PAGE_SIZE);
     expect(readRows).toEqual([CHAT_PAGE_SIZE + 1]);
     expect(derivedCalls.count).toBeLessThanOrEqual(first.length * 2);
@@ -602,7 +605,9 @@ describe('summaryOfChat', () => {
     rememberChat(db, { sessionId: 's3', scope: 'me:acme', at: 300 });
     renameChat(db, 's2', '  Named chat  ');
 
-    const listed = new Map(listChats(db, 'me:personal').map(chat => [chat.sessionId, chat]));
+    const listed = new Map(
+      withoutCursor(listChatsPage(db, 'me:personal').chats).map(chat => [chat.sessionId, chat])
+    );
     expect(summaryOfChat(db, 'me:personal', 's1')).toEqual(listed.get('s1'));
     expect(summaryOfChat(db, 'me:personal', 's2')).toEqual(listed.get('s2'));
     expect(summaryOfChat(db, 'me:personal', 's2')?.title).toBe('  Named chat  ');
@@ -692,7 +697,7 @@ describe('moveChat', () => {
 
     moveChat(db, { from: 'old', to: 'new', at: 400 });
 
-    expect(listChats(db, 'me:personal')).toEqual([
+    expect(withoutCursor(listChatsPage(db, 'me:personal').chats)).toEqual([
       { sessionId: 'new', model: 'kilo/two', title: 'hello', preview: 'ok', updatedAt: 400 },
     ]);
     expect(scopeOfChat(db, 'old')).toBeNull();
@@ -707,7 +712,7 @@ describe('moveChat', () => {
 
     moveChat(db, { from: 'old', to: 'new', at: 400 });
 
-    expect(listChats(db, 'me:personal')).toEqual([
+    expect(withoutCursor(listChatsPage(db, 'me:personal').chats)).toEqual([
       { sessionId: 'new', model: 'kilo/two', title: 'Greetings', preview: 'ok', updatedAt: 400 },
     ]);
   });
@@ -777,7 +782,7 @@ describe('deleteChat', () => {
 
     expect(watched.counts.statements).toHaveLength(4);
     expect(watched.counts.transactions).toBe(1);
-    expect(listChats(db, 'me:personal')).toEqual([]);
+    expect(listChatsPage(db, 'me:personal').chats).toEqual([]);
     for (const table of ['chats', 'sessions', 'turns', 'parts']) {
       expect(database.prepare(`select count(*) as n from ${table}`).get()).toEqual({ n: 0 });
     }
@@ -796,7 +801,7 @@ describe('deleteChat', () => {
     );
 
     expect(rowCounts()).toEqual([2, 2, 1, 1]);
-    expect(listChats(db, 'me:personal')).toHaveLength(1);
+    expect(listChatsPage(db, 'me:personal').chats).toHaveLength(1);
     await deleteChat(db, 's1');
     expect(rowCounts()).toEqual([0, 0, 0, 0]);
   });
@@ -816,12 +821,12 @@ describe('deleteChat', () => {
 
     const deleting = deleteChat(db, 's1');
     expect(database.isTransaction).toBe(true);
-    expect(listChats(db, 'me:personal')).toHaveLength(1);
+    expect(listChatsPage(db, 'me:personal').chats).toHaveLength(1);
     storeUnit.resolve(undefined);
     await closing;
     await deleting;
 
-    expect(listChats(db, 'me:personal')).toEqual([]);
+    expect(listChatsPage(db, 'me:personal').chats).toEqual([]);
     for (const table of ['chats', 'sessions', 'turns', 'parts']) {
       expect(tally(`select count(*) as n from ${table}`)).toBe(0);
     }
@@ -887,8 +892,8 @@ describe('wipeChats', () => {
 
     await wipeChats(db, 'me');
 
-    expect(listChats(db, 'me:personal')).toEqual([]);
-    expect(listChats(db, 'you:personal')).toHaveLength(1);
+    expect(listChatsPage(db, 'me:personal').chats).toEqual([]);
+    expect(listChatsPage(db, 'you:personal').chats).toHaveLength(1);
     expect(database.prepare('select count(*) as n from sessions').get()).toEqual({ n: 1 });
   });
 
@@ -912,7 +917,7 @@ describe('wipeChats', () => {
 
     await wipeChats(db, 'me');
 
-    expect(listChats(db, 'mendel:personal')).toHaveLength(1);
+    expect(listChatsPage(db, 'mendel:personal').chats).toHaveLength(1);
   });
 
   it('treats SQL wildcard characters in the account as literal', async () => {
@@ -965,7 +970,7 @@ describe('wipeChats', () => {
       expect(tally(wiped)).toBe(0);
       expect(tally(`select count(*) as n from ${table}`)).toBe(2);
     }
-    expect(listChats(db, 'you:personal')).toHaveLength(1);
+    expect(listChatsPage(db, 'you:personal').chats).toHaveLength(1);
   });
 
   it('rolls the whole account back when the database refuses a statement', async () => {

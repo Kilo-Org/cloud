@@ -913,6 +913,143 @@ describe('browser_find', () => {
     expect(registered.at(-1)).toContain('e99999');
   });
 
+  it('probes hidden text only for matching lines and their rendered snippets', async () => {
+    const expressions: string[] = [];
+    const fillerCount = 100;
+    const { session } = createSession({
+      axNodes: [
+        axNode({ childIds: ['panel'], nodeId: 'root', role: 'generic' }),
+        axNode({
+          backendDOMNodeId: 10,
+          childIds: ['match', ...Array.from({ length: fillerCount }, (_, i) => `f${String(i)}`)],
+          name: 'Panel',
+          nodeId: 'panel',
+          role: 'region',
+        }),
+        axNode({ backendDOMNodeId: 11, name: 'Needle', nodeId: 'match', role: 'button' }),
+        ...Array.from({ length: fillerCount }, (_, i) =>
+          axNode({
+            backendDOMNodeId: 100 + i,
+            name: `Filler ${String(i)}`,
+            nodeId: `f${String(i)}`,
+            role: 'button',
+          })
+        ),
+      ],
+      frameTree: MAIN_ONLY_FRAME_TREE,
+    });
+    const agentSession: BrowserToolPageSession = {
+      ...session,
+      send: (method, params) => {
+        if (method === 'Page.createIsolatedWorld') {
+          return Promise.resolve({ executionContextId: 5 });
+        }
+
+        if (method === 'Runtime.evaluate') {
+          expressions.push(String(params?.['expression']));
+
+          return Promise.resolve({ result: { value: '{"hidden":[],"values":[]}' } });
+        }
+
+        return session.send(method, params);
+      },
+    };
+    const result = await runReadBrowserTool('browser_find', { text: 'Needle' }, agentSession, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+
+    expect(String(result.ok ? result.value : '')).toContain('Found 1 match(es) for "Needle"');
+    const hiddenProbes = expressions.filter(expression => expression.includes('CANDIDATES'));
+
+    expect(hiddenProbes).toHaveLength(1);
+    const probe = hiddenProbes[0] ?? '';
+    const candidateJson = /var CANDIDATES = new Set\((\[[^\n]*\])\);/u.exec(probe)?.[1];
+    const candidates: readonly string[] =
+      candidateJson === undefined ? [] : (JSON.parse(candidateJson) as string[]);
+
+    // Only the match, its rendered ancestor, and the three following snippet lines are probed.
+    expect(candidates).toStrictEqual(['Panel', 'Needle', 'Filler 0', 'Filler 1', 'Filler 2']);
+    expect(candidates).toHaveLength(5);
+    expect(probe).not.toContain('Filler 50');
+  });
+
+  it('drops hidden matching, ancestor, and context text for an agent find', async () => {
+    const hidden = new Set([
+      'Panel',
+      'Hidden Needle',
+      'Hidden 1',
+      'Hidden 2',
+      'Hidden 3',
+      'Hidden 4',
+    ]);
+    const { session } = createSession({
+      axNodes: [
+        axNode({ childIds: ['panel'], nodeId: 'root', role: 'generic' }),
+        axNode({
+          backendDOMNodeId: 10,
+          childIds: ['hiddenMatch', 'match', 'h1', 'h2', 'h3', 'h4', 'tail'],
+          name: 'Panel',
+          nodeId: 'panel',
+          role: 'region',
+        }),
+        axNode({
+          backendDOMNodeId: 11,
+          name: 'Hidden Needle',
+          nodeId: 'hiddenMatch',
+          role: 'button',
+        }),
+        axNode({ backendDOMNodeId: 12, name: 'Needle', nodeId: 'match', role: 'button' }),
+        ...['h1', 'h2', 'h3', 'h4'].map((nodeId, index) =>
+          axNode({
+            backendDOMNodeId: 13 + index,
+            name: `Hidden ${String(index + 1)}`,
+            nodeId,
+            role: 'button',
+          })
+        ),
+        axNode({ backendDOMNodeId: 20, name: 'Visible tail', nodeId: 'tail', role: 'button' }),
+      ],
+      frameTree: MAIN_ONLY_FRAME_TREE,
+    });
+    const agentSession: BrowserToolPageSession = {
+      ...session,
+      send: (method, params) => {
+        if (method === 'Page.createIsolatedWorld') {
+          return Promise.resolve({ executionContextId: 5 });
+        }
+
+        if (method === 'Runtime.evaluate') {
+          const expression = String(params?.['expression']);
+          const candidateJson = /var CANDIDATES = new Set\((\[[^\n]*\])\);/u.exec(expression)?.[1];
+
+          if (candidateJson !== undefined) {
+            const candidates = JSON.parse(candidateJson) as readonly string[];
+            const hiddenHere = candidates.filter(name => hidden.has(name));
+
+            return Promise.resolve({
+              result: { value: JSON.stringify({ hidden: hiddenHere, values: [] }) },
+            });
+          }
+
+          return Promise.resolve({ result: { value: '{"hidden":[],"values":[]}' } });
+        }
+
+        return session.send(method, params);
+      },
+    };
+    const result = await runReadBrowserTool('browser_find', { text: 'Needle' }, agentSession, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+    const text = String(result.ok ? result.value : '');
+
+    expect(text).toContain('Found 1 match(es) for "Needle"');
+    expect(text).toContain('- button "Needle"');
+    expect(text).toContain('- button "Visible tail"');
+    for (const name of hidden) {
+      expect(text).not.toContain(name);
+    }
+  });
+
   it('leaves browser_snapshot capped at the printed-line limit', async () => {
     const { session } = createSession({ axNodes: LONG_TREE, frameTree: MAIN_ONLY_FRAME_TREE });
     const panel = await runReadBrowserTool('browser_snapshot', {}, session);

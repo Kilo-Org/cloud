@@ -1939,6 +1939,10 @@ export const captureAgentSnapshotView = async (
     readonly rootFrameId?: string | undefined;
     /** The call's shared frame inventory reader; falls back to reading the tab's frames once. */
     readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
+    /** Selects the names the hidden-text probe checks; defaults to every printed name. */
+    readonly selectProbeCandidates?:
+      | ((lines: readonly AgentSnapshotLine[]) => readonly string[])
+      | undefined;
   } = {}
 ): Promise<AgentSnapshotView> => {
   let inventoryPromise: Promise<AgentFrameInventory> | undefined = undefined;
@@ -1956,48 +1960,95 @@ export const captureAgentSnapshotView = async (
   });
   const inventory = await readFrames();
   const parents = frameParentMap(inventory.frames);
-  // The hidden-text filter only ever asks about the names these lines print, so the probe checks those and no other text.
-  const candidates = [
-    ...new Set(capture.lines.map(line => line.name.trim()).filter(name => name !== '')),
+  const candidateSelector =
+    options.selectProbeCandidates ?? (lines => lines.map(line => line.name));
+  const candidatesOf = (lines: readonly AgentSnapshotLine[]): string[] => [
+    ...new Set(
+      candidateSelector(lines)
+        .map(name => name.trim())
+        .filter(name => name !== '')
+    ),
   ];
   const hiddenText = new Set<string>();
   const sensitiveValues = new Set<string>();
-  const frameProbes = await Promise.all(
-    capture.readableFrameIds.map(frameId => {
-      const sessionId = frameSessionIdOf(parents, capture.childSessions, frameId);
+  const probedNames = new Set<string>();
+  let unchecked = false;
 
-      return readFrameAgentProbes(session, frameId, candidates, sessionId);
-    })
-  );
+  const probeNames = async (names: readonly string[]): Promise<void> => {
+    const frameProbes = await Promise.all(
+      capture.readableFrameIds.map(frameId => {
+        const sessionId = frameSessionIdOf(parents, capture.childSessions, frameId);
 
-  for (const probe of frameProbes) {
-    for (const text of probe.hiddenText) {
-      hiddenText.add(text);
+        return readFrameAgentProbes(session, frameId, names, sessionId);
+      })
+    );
+
+    for (const probe of frameProbes) {
+      for (const text of probe.hiddenText) {
+        hiddenText.add(text);
+      }
+
+      for (const value of probe.sensitiveValues) {
+        sensitiveValues.add(value);
+      }
+
+      if (probe.hiddenTextUnchecked === true) {
+        unchecked = true;
+      }
+    }
+  };
+
+  const buildLines = (): AgentSnapshotLine[] => {
+    const lines: AgentSnapshotLine[] = [];
+    const mask = createSensitiveValueMasker([...sensitiveValues]);
+
+    for (const line of capture.lines) {
+      const kept = applyAgentSnapshotLine(line, { hiddenText, sensitiveValues });
+
+      if (kept !== undefined) {
+        lines.push({ ...kept, name: maskSnapshotLineName(kept, mask) });
+      }
     }
 
-    for (const value of probe.sensitiveValues) {
-      sensitiveValues.add(value);
-    }
+    return lines;
+  };
+
+  // The hidden-text filter only asks about the names the caller's output can show, so a scoped caller probes only those.
+  const initialCandidates = candidatesOf(capture.lines);
+
+  for (const name of initialCandidates) {
+    probedNames.add(name);
   }
 
-  const lines: AgentSnapshotLine[] = [];
-  const mask = createSensitiveValueMasker([...sensitiveValues]);
+  await probeNames(initialCandidates);
+  let lines = buildLines();
 
-  for (const line of capture.lines) {
-    const kept = applyAgentSnapshotLine(line, { hiddenText, sensitiveValues });
+  if (options.selectProbeCandidates !== undefined) {
+    // Filtering hidden lines or masking a value can pull another line into a rendered snippet; probe those names too.
+    for (;;) {
+      const nextCandidates = candidatesOf(lines).filter(name => !probedNames.has(name));
 
-    if (kept !== undefined) {
-      lines.push({ ...kept, name: maskSnapshotLineName(kept, mask) });
+      if (nextCandidates.length === 0) {
+        break;
+      }
+
+      for (const name of nextCandidates) {
+        probedNames.add(name);
+      }
+
+      // eslint-disable-next-line no-await-in-loop -- the next candidates depend on what this probe finds.
+      await probeNames(nextCandidates);
+      lines = buildLines();
     }
   }
 
   session.registerRefs(capture.refs, { merge: options.mergeRefs === true });
 
+  const mask = createSensitiveValueMasker([...sensitiveValues]);
   const body =
     lines.length === 0
       ? '(no accessibility nodes)'
       : lines.map(line => renderLine(line)).join('\n');
-  const unchecked = frameProbes.some(probe => probe.hiddenTextUnchecked === true);
   const checked = unchecked ? `${body}\n${UNCHECKED_TEXT_NOTE}` : body;
   const text = capture.truncated
     ? `${checked}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`

@@ -538,6 +538,59 @@ const describeFindLine = (line: BrowserAriaSnapshotLine): string => {
   return line.name === '' ? line.role : `${line.role} '${line.name}'`;
 };
 
+/**
+ * The names a find's hidden-text probe needs: every query-matching line and the
+ * lines that can appear in those matches' rendered snippets (ancestors and
+ * following context). A match with a hostile pattern still falls back to every
+ * name, leaving the search itself to report the pattern error.
+ */
+const findSnippetCandidateNames = (
+  lines: readonly BrowserAriaSnapshotLine[],
+  makePattern: () => SearchPattern
+): readonly string[] => {
+  const pattern = makePattern();
+
+  if (!pattern.ok) {
+    return lines.map(line => line.name);
+  }
+
+  const matches: number[] = [];
+
+  try {
+    for (const [index, line] of lines.entries()) {
+      if (pattern.test(findableLineText(line))) {
+        matches.push(index);
+      }
+    }
+  } catch {
+    return lines.map(line => line.name);
+  }
+
+  const names: string[] = [];
+  const add = (line: BrowserAriaSnapshotLine | undefined): void => {
+    if (line !== undefined && line.name.trim() !== '') {
+      names.push(line.name);
+    }
+  };
+
+  for (const index of matches) {
+    for (const ancestor of collectAncestors(lines, index)) {
+      add(ancestor);
+    }
+
+    add(lines[index]);
+
+    for (const following of lines.slice(
+      index + 1,
+      index + 1 + MAX_BROWSER_TOOL_FIND_CONTEXT_LINES
+    )) {
+      add(following);
+    }
+  }
+
+  return names;
+};
+
 const renderFindSnippet = (lines: readonly BrowserAriaSnapshotLine[], index: number): string => {
   const match = lines[index];
 
@@ -586,10 +639,17 @@ const snapshotRootFrameId = async (
 const captureScopedSnapshot = async (
   deps: BrowserReadActionDeps,
   options: BrowserSnapshotCaptureOptions,
-  mergeRefs = false
+  capture: {
+    readonly mergeRefs?: boolean | undefined;
+    readonly selectProbeCandidates?:
+      | ((lines: readonly BrowserAriaSnapshotLine[]) => readonly string[])
+      | undefined;
+  } = {}
 ): Promise<BrowserAriaSnapshotCapture> => {
   if (deps.agentScope === undefined) {
-    return captureBrowserAriaSnapshot(deps.session, options, { mergeRefs });
+    return captureBrowserAriaSnapshot(deps.session, options, {
+      mergeRefs: capture.mergeRefs === true,
+    });
   }
 
   const target = options.target ?? '';
@@ -601,9 +661,12 @@ const captureScopedSnapshot = async (
   return captureAgentSnapshotView(deps.session, deps.agentScope, {
     ...(options.depth === undefined ? {} : { depth: options.depth }),
     ...(options.maxLines === undefined ? {} : { maxLines: options.maxLines }),
-    mergeRefs: mergeRefs || target !== '',
+    mergeRefs: capture.mergeRefs === true || target !== '',
     ...(rootFrameId === undefined ? {} : { rootFrameId }),
     readFrames,
+    ...(capture.selectProbeCandidates === undefined
+      ? {}
+      : { selectProbeCandidates: capture.selectProbeCandidates }),
   });
 };
 
@@ -935,11 +998,16 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
     );
   }
 
+  const makeSelectorPattern = (): SearchPattern =>
+    regex === undefined ? literalPattern(text ?? '') : compileFindPattern(regex);
   // A search reads far more of the tree than one snapshot prints: a match past those lines still needs its ref, and its refs merge into the registry whatever the target.
   const capture = await captureScopedSnapshot(
     deps,
     { maxLines: MAX_BROWSER_TOOL_FIND_LINES },
-    true
+    {
+      mergeRefs: true,
+      selectProbeCandidates: lines => findSnippetCandidateNames(lines, makeSelectorPattern),
+    }
   );
   const matches: number[] = [];
 

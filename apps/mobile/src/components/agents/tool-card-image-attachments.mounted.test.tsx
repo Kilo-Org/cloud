@@ -6,6 +6,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ToolCardImageAttachments } from './tool-card-image-attachments';
+import { ToolAttachmentSessionContext } from './tool-attachment-session-context';
 import { __resetToolCardImageCacheForTests, cacheToolAttachment } from './tool-card-image-cache';
 
 type FileInstance = {
@@ -80,8 +81,13 @@ vi.mock('expo-file-system', () => ({
 
 vi.mock('@/lib/share-remote-file', () => ({
   SHARE_DOWNLOAD_MAX_BYTES: 25 * 1024 * 1024,
-  getSafeCacheFilename: ({ id, filename }: { id: string; filename: string }) =>
-    `${id}-${filename.replaceAll(/[^a-zA-Z0-9._-]/g, '_')}`,
+  getSafeCacheFilename: ({ id, filename }: { id: string; filename: string }) => {
+    const sanitized = filename.replaceAll(/[^a-zA-Z0-9._-]/g, '_');
+    const [kind, sessionId, partId] = JSON.parse(id) as [string, string, string];
+    const legacyPart = kind === 'file' ? `file-${partId}` : partId;
+    const scoped = sessionId === 'session-1' ? legacyPart : `${sessionId}-${legacyPart}`;
+    return `${scoped}-${sanitized}`;
+  },
 }));
 
 vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
@@ -145,8 +151,13 @@ async function flushCacheWrites(): Promise<void> {
   await flushMicrotasks();
 }
 
-async function seedImageCache(): Promise<void> {
-  cacheToolAttachment('part-1', { mime: 'image/png', dataUrl: 'data:image/png;base64,QUJD' });
+const TEST_SESSION = 'session-1';
+
+async function seedImageCache(sessionId = TEST_SESSION): Promise<void> {
+  cacheToolAttachment(sessionId, 'part-1', {
+    mime: 'image/png',
+    dataUrl: 'data:image/png;base64,QUJD',
+  });
   await flushCacheWrites();
 }
 
@@ -162,7 +173,13 @@ async function mount(part: ToolPart): Promise<TestRenderer.ReactTestRenderer> {
   };
   await act(async () => {
     await Promise.resolve();
-    rendererRef.current = TestRenderer.create(createElement(ToolCardImageAttachments, { part }));
+    rendererRef.current = TestRenderer.create(
+      createElement(
+        ToolAttachmentSessionContext.Provider,
+        { value: TEST_SESSION },
+        createElement(ToolCardImageAttachments, { part })
+      )
+    );
   });
   const renderer = rendererRef.current;
   if (!renderer) {
@@ -286,6 +303,19 @@ describe('ToolCardImageAttachments mounted', () => {
     await unmount(renderer);
   });
 
+  it('does not expose another session cached image', async () => {
+    await act(async () => {
+      await seedImageCache('session-other');
+    });
+    const renderer = await mount(makeToolPart([makeAttachment('att-1', 'image/png', '')]));
+    const root = renderer.root;
+
+    expect(previewButtons(root)).toHaveLength(0);
+    expect(texts(root)).toContain('Image preview unavailable in this session.');
+
+    await unmount(renderer);
+  });
+
   it('renders nothing when the part has no image attachments', async () => {
     const renderer = await mount(makeToolPart([]));
 
@@ -329,7 +359,7 @@ describe('ToolCardImageAttachments mounted', () => {
     expect(texts(renderer.root)).toContain('Image unavailable');
     await act(async () => {
       __resetToolCardImageCacheForTests();
-      cacheToolAttachment('part-1', {
+      cacheToolAttachment(TEST_SESSION, 'part-1', {
         mime: 'image/png',
         dataUrl: 'data:image/png;base64,QUJD',
         filename: 'replacement.png',

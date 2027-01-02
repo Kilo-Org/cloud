@@ -554,12 +554,6 @@ export async function sandboxStateForAttempt(
   return { key: UTS_SANDBOX_GRANT_KEY, value: { ...state, attempt: attemptId } };
 }
 
-/** Makes `attemptId` the session's current route attempt; a new attempt replaces the last. */
-export async function recordSandboxAttempt(storage: Storage, attemptId: string): Promise<void> {
-  const update = await sandboxStateForAttempt(storage, attemptId);
-  if (update !== null) await storage.put(update.key, update.value);
-}
-
 /**
  * The C5 state after a Stop, for the caller to write in the same storage write as its stop epoch,
  * or null when nothing changes. A Stop that names its attempt closes that attempt if it is

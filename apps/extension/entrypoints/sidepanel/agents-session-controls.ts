@@ -1,4 +1,7 @@
-import { buildContextLengthByModelId, resolveContextWindow } from '@kilocode/cloud-agent-sdk';
+import {
+  buildContextLengthByModelId,
+  resolveContextWindow,
+} from '@kilocode/cloud-agent-sdk/model-context-lengths';
 import type {
   ActiveSessionType,
   ContextUsage,

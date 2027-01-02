@@ -412,6 +412,36 @@ describe('publishSignedCommit response handling', () => {
     });
   });
 
+  it('strips Git config environment variables from every git invocation', async () => {
+    setupGit();
+    const fetchImpl = (async () =>
+      Response.json({ message: 'Bad Gateway' }, { status: 502 })) as unknown as typeof fetch;
+
+    const outcome = await publishSignedCommit({
+      workspacePath: '/workspace',
+      branch,
+      upstream: `origin/${branch}`,
+      env: {
+        GH_TOKEN: 'token',
+        GIT_CONFIG: '/tmp/caller-git-config',
+        GIT_CONFIG_PARAMETERS: "'caller.config=value'",
+      },
+      log: () => {},
+      fetchImpl,
+    });
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub API returned an unexpected response (HTTP 502)',
+      unknown: true,
+    });
+    expect(mockGit).toHaveBeenCalled();
+    for (const [, options] of mockGit.mock.calls) {
+      expect(options?.env?.GIT_CONFIG).toBeUndefined();
+      expect(options?.env?.GIT_CONFIG_PARAMETERS).toBeUndefined();
+    }
+  });
+
   it('treats a 502 branch-creation response as an uncertain failure', async () => {
     setupGit({ remoteHead: null });
     const requests: string[] = [];

@@ -6,9 +6,9 @@ import {
   markServiceFeeAssessmentMissed,
   prepareServiceFeeAssessmentDecision,
   upsertServiceFeeAssessment,
-  type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
 } from '@kilocode/web-shared/lib/service-fees/assessments';
+import { createMemoryServiceFeeAssessmentStore } from '@kilocode/web-shared/tests/helpers/service-fee-assessment-store.helper';
 import {
   SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
   SERVICE_FEE_DESCRIPTION,
@@ -2320,7 +2320,7 @@ describe('organization Kilo Pass Stripe adapter', () => {
         tier: 'tier_19',
         allocations: [],
         serviceFee: {
-          store: createMemoryAssessmentStore(),
+          store: createMemoryServiceFeeAssessmentStore(),
         },
       })
     ).resolves.toEqual({ kind: 'payment_action', clientSecret: 'pi_secret_1' });
@@ -2387,7 +2387,7 @@ describe('organization Kilo Pass Stripe adapter', () => {
         tier: 'tier_19',
         allocations: [],
         serviceFee: {
-          store: createMemoryAssessmentStore(),
+          store: createMemoryServiceFeeAssessmentStore(),
           stripe: {
             invoices: { listLineItems, createPreview },
             invoiceItems: { create: invoiceItemCreate },
@@ -2452,7 +2452,7 @@ describe('organization Kilo Pass Stripe adapter', () => {
       status: 'draft',
       lines: { object: 'list', data: previewLines, has_more: false, url: '/v1/invoices' },
     });
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     update.mockImplementation(async () => {
       const assessmentKey = createdInvoiceItemAssessmentKey() ?? 'org-checkout:x';
       return {
@@ -2557,7 +2557,7 @@ describe('organization Kilo Pass Stripe adapter', () => {
       has_more: false,
       url: '/v1/invoice_payments',
     });
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const { createOrganizationKiloPassCheckout } = await import('./stripe-adapter');
 
     await createOrganizationKiloPassCheckout({
@@ -2639,46 +2639,6 @@ describe('organization Kilo Pass Stripe adapter', () => {
 
 const SEAT_PRODUCT_ID = [...SEAT_PRODUCT_IDS][0] ?? 'prod_seat';
 const SEAT_PRICE_ID = process.env.STRIPE_TEAMS_MONTHLY_PRICE_ID ?? 'price_seat';
-
-function createMemoryAssessmentStore(): ServiceFeeAssessmentStore {
-  const rows = new Map<string, ServiceFeeAssessmentRecord>();
-  const store: ServiceFeeAssessmentStore = {
-    async transact(fn) {
-      return fn(store);
-    },
-    async findByAssessmentKey(assessmentKey) {
-      const row = rows.get(assessmentKey);
-      return row ? { ...row, metadata: { ...row.metadata } } : null;
-    },
-    async insert(record) {
-      if (rows.has(record.assessmentKey)) {
-        throw new Error(`duplicate assessment_key ${record.assessmentKey}`);
-      }
-      const copy = { ...record, metadata: { ...record.metadata } };
-      rows.set(record.assessmentKey, copy);
-      return { ...copy };
-    },
-    async update(assessmentKey, patch) {
-      const existing = rows.get(assessmentKey);
-      if (!existing) throw new Error(`missing ${assessmentKey}`);
-      const next = {
-        ...existing,
-        ...patch,
-        metadata: { ...existing.metadata, ...(patch.metadata ?? {}) },
-      };
-      rows.set(assessmentKey, next);
-      return { ...next };
-    },
-  };
-  return Object.assign(store, {
-    async findByStripeInvoiceId(stripeInvoiceId: string) {
-      const row = [...rows.values()].find(
-        candidate => candidate.stripeInvoiceId === stripeInvoiceId
-      );
-      return row ? { ...row, metadata: { ...row.metadata } } : null;
-    },
-  });
-}
 
 function passInvoiceLine(
   amount: number,
@@ -2821,7 +2781,7 @@ describe('organization Kilo Pass service-fee attachment', () => {
     const result = await attachOrganizationKiloPassServiceFeeToDraftInvoice({
       invoice: mixedDraftInvoice(),
       subscription: subscription(),
-      store: createMemoryAssessmentStore(),
+      store: createMemoryServiceFeeAssessmentStore(),
       stripe: {
         invoices: { listLineItems: async () => ({ data: [], has_more: false }) },
         invoiceItems: { create },
@@ -2854,7 +2814,7 @@ describe('organization Kilo Pass service-fee attachment', () => {
         lines: [seatInvoiceLine(8_000), passInvoiceLine(3_000, { id: 'il_pass_proration' })],
       }),
       subscription: subscription(),
-      store: createMemoryAssessmentStore(),
+      store: createMemoryServiceFeeAssessmentStore(),
       stripe: {
         invoices: { listLineItems: async () => ({ data: [], has_more: false }) },
         invoiceItems: { create },
@@ -2895,7 +2855,7 @@ describe('organization Kilo Pass service-fee attachment', () => {
         id: 'in_zero',
         lines: [seatInvoiceLine(72_000), passInvoiceLine(0, { id: 'il_zero' })],
       }),
-      store: createMemoryAssessmentStore(),
+      store: createMemoryServiceFeeAssessmentStore(),
       stripe: stripeClient,
       deps,
     });
@@ -2908,7 +2868,7 @@ describe('organization Kilo Pass service-fee attachment', () => {
           passInvoiceLine(-5_000, { id: 'il_credit' }),
         ],
       }),
-      store: createMemoryAssessmentStore(),
+      store: createMemoryServiceFeeAssessmentStore(),
       stripe: stripeClient,
       deps,
     });
@@ -2937,7 +2897,7 @@ describe('organization Kilo Pass service-fee attachment', () => {
     });
     const result = await attachOrganizationKiloPassServiceFeeToDraftInvoice({
       invoice: mixedDraftInvoice(),
-      store: createMemoryAssessmentStore(),
+      store: createMemoryServiceFeeAssessmentStore(),
       stripe: {
         invoices: { listLineItems: async () => ({ data: [], has_more: false }) },
         invoiceItems: { create },
@@ -2967,7 +2927,7 @@ describe('organization Kilo Pass service-fee attachment', () => {
     const create = jest.fn(async () => ({ id: 'ii_fee', amount: 245 }));
     const result = await attachOrganizationKiloPassServiceFeeToDraftInvoice({
       invoice: mixedDraftInvoice({ id: 'in_manual' }),
-      store: createMemoryAssessmentStore(),
+      store: createMemoryServiceFeeAssessmentStore(),
       stripe: {
         invoices: { listLineItems: async () => ({ data: [], has_more: false }) },
         invoiceItems: { create },
@@ -2990,7 +2950,7 @@ describe('organization Kilo Pass service-fee attachment', () => {
     const create = jest.fn(async () => ({ id: 'ii_fee', amount: 245 }));
     const result = await attachOrganizationKiloPassServiceFeeToDraftInvoice({
       invoice: mixedDraftInvoice({ id: 'in_tax' }),
-      store: createMemoryAssessmentStore(),
+      store: createMemoryServiceFeeAssessmentStore(),
       stripe: {
         invoices: { listLineItems: async () => ({ data: [], has_more: false }) },
         invoiceItems: { create },
@@ -3033,7 +2993,7 @@ describe('organization Kilo Pass service-fee attachment', () => {
     });
     const result = await attachOrganizationKiloPassServiceFeeToDraftInvoice({
       invoice: mixedDraftInvoice(),
-      store: createMemoryAssessmentStore(),
+      store: createMemoryServiceFeeAssessmentStore(),
       stripe: {
         invoices: { listLineItems: async () => ({ data: [], has_more: false }) },
         invoiceItems: { create },
@@ -3109,7 +3069,7 @@ describe('organization Kilo Pass seat-capacity fee preparation', () => {
       paidSeatQuantity: 10,
       isIncreasingSeats: true,
       prorationDate,
-      store: createMemoryAssessmentStore(),
+      store: createMemoryServiceFeeAssessmentStore(),
       stripe: seatCapacityStripe({
         previewLines: [seatInvoiceLine(8_000), passInvoiceLine(3_000, { id: 'il_pass_proration' })],
         create,
@@ -3186,7 +3146,7 @@ describe('organization Kilo Pass seat-capacity fee preparation', () => {
       paidSeatQuantity: 10,
       isIncreasingSeats: true,
       prorationDate,
-      store: createMemoryAssessmentStore(),
+      store: createMemoryServiceFeeAssessmentStore(),
       stripe: stripeClient,
       deps: {
         now,
@@ -3207,7 +3167,7 @@ describe('organization Kilo Pass seat-capacity fee preparation', () => {
 
   test('seat-only subscriptions skip preview and assessment', async () => {
     const { prepareOrganizationKiloPassSeatCapacityFee } = await import('./stripe-adapter');
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const insert = jest.spyOn(store, 'insert');
     const prepared = await prepareOrganizationKiloPassSeatCapacityFee({
       subscription: subscription({
@@ -3247,7 +3207,7 @@ describe('organization Kilo Pass seat-capacity fee preparation', () => {
 
   test('manual agreements skip preview and assessment', async () => {
     const { prepareOrganizationKiloPassSeatCapacityFee } = await import('./stripe-adapter');
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const insert = jest.spyOn(store, 'insert');
     const prepared = await prepareOrganizationKiloPassSeatCapacityFee({
       subscription: subscription({ customer: 'cus_1' }),
@@ -3279,7 +3239,7 @@ describe('organization Kilo Pass seat-capacity fee preparation', () => {
       paidSeatQuantity: 10,
       isIncreasingSeats: true,
       prorationDate,
-      store: createMemoryAssessmentStore(),
+      store: createMemoryServiceFeeAssessmentStore(),
       stripe: seatCapacityStripe({
         previewLines: [seatInvoiceLine(8_000), passInvoiceLine(3_000)],
       }),
@@ -3319,7 +3279,7 @@ describe('organization Kilo Pass seat-capacity fee preparation', () => {
       organizationId: 'org_1',
       kiloUserId: 'user_1',
       assessmentKey,
-      store: createMemoryAssessmentStore(),
+      store: createMemoryServiceFeeAssessmentStore(),
       stripe: seatCapacityStripe({
         previewLines: [seatInvoiceLine(8_000), passInvoiceLine(3_000)],
       }),
@@ -3355,7 +3315,7 @@ describe('organization Kilo Pass seat-capacity fee preparation', () => {
       prepareOrganizationKiloPassSeatCapacityFee,
       attachPreparedOrganizationKiloPassServiceFee,
     } = await import('./stripe-adapter');
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const create = jest.fn(async (params: Stripe.InvoiceItemCreateParams) => {
       expect(params).toMatchObject({
         invoice: 'in_actual',
@@ -3524,7 +3484,7 @@ describe('organization Kilo Pass invoice.paid settlement', () => {
     'settles a %s assessment before activating the agreement',
     async outcome => {
       retrieve.mockResolvedValue(subscription());
-      const store = createMemoryAssessmentStore();
+      const store = createMemoryServiceFeeAssessmentStore();
       const invoiceId = `in_org_${outcome}`;
       const record = await persistOrgAssessment({ store, invoiceId, outcome });
       const invoice = paidOrgInvoice({
@@ -3560,7 +3520,7 @@ describe('organization Kilo Pass invoice.paid settlement', () => {
 
   test('settlement before activation is idempotent', async () => {
     retrieve.mockResolvedValue(subscription());
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const invoiceId = 'in_org_idempotent';
     const record = await persistOrgAssessment({
       store,

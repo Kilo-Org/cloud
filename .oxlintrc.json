@@ -6,6 +6,7 @@
     { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
     { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
     { "name": "zod-utf8-byte-length", "specifier": "./tools/oxlint/zod-utf8-byte-length/index.ts" },
+    { "name": "computed-key-write", "specifier": "./tools/oxlint/computed-key-write/index.ts" },
     { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" },
     { "name": "clipboard-write", "specifier": "./tools/oxlint/clipboard-write/index.ts" },
     {
@@ -116,6 +117,10 @@
     {
       "name": "test-hygiene",
       "specifier": "./tools/oxlint/test-hygiene/index.ts"
+    },
+    {
+      "name": "own-property-lookup",
+      "specifier": "./tools/oxlint/own-property-lookup/index.ts"
     }
   ],
   "options": {
@@ -273,6 +278,32 @@
       }
     },
     {
+      // Computed-key writes into plain object records route a `__proto__` key
+      // through the prototype setter. Require an explicit guard or
+      // Object.defineProperty so persisted keys stay own data properties.
+      "files": [
+        "packages/cloud-agent-profile/src/builtin-agents.ts",
+        "packages/cloud-agent-profile/src/import/config-file.ts",
+        "packages/harness-sdk/src/plugins/gateway/wire/messages-body.ts",
+        "packages/harness-sdk/src/plugins/gateway/wire/usage.ts",
+        "packages/web-shared/src/lib/admin/admin-action-audit.ts",
+        "packages/worker-utils/src/webhook-body-validation.ts"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "computed-key-write/require-prototype-safe-key-write": "error"
+      }
+    },
+    {
       // Credentialed fetches must refuse redirects. Tests and fixtures build fake
       // credentials and transports, so the rule stays off for those trees.
       "files": [
@@ -328,16 +359,54 @@
       }
     },
     {
-      // Verification parsers read protocol bytes with TextDecoder before JSON.parse,
-      // so invalid UTF-8 must fail closed instead of being replaced with U+FFFD.
-      "files": ["packages/verify/src/**/*.ts"],
+      // Verification parsers, web library decoders, and worker service parsers
+      // read protocol bytes with TextDecoder or Buffer.toString() before
+      // JSON.parse, so invalid UTF-8 must fail closed instead of being replaced
+      // with U+FFFD. The pre-existing production sites below are deferred for
+      // separate review; keep this exclusion list limited to those verified sites.
+      "files": [
+        "packages/verify/src/**/*.ts",
+        "packages/worker-utils/src/**/*.ts",
+        "services/user-data-export/src/**/*.ts",
+        "apps/web/src/lib/**/*.ts"
+      ],
       "excludeFiles": [
         "**/*.test.ts",
         "**/__tests__/**/*.ts",
         "**/test/**/*.ts",
         "**/tests/**/*.ts",
         "**/fixtures/**/*.ts",
-        "**/*-fixture.ts"
+        "**/*-fixture.ts",
+        "packages/worker-utils/src/factory-dev-inventory.ts",
+        "services/user-data-export/src/index.ts",
+        "services/user-data-export/src/worker.ts",
+        "apps/web/src/lib/kfactory-identity.ts",
+        "apps/web/src/lib/admin-secrets/sts-secret-crud-client.ts",
+        "apps/web/src/lib/auth/apple-jwks.ts",
+        "apps/web/src/lib/auth/bounded-json.ts",
+        "apps/web/src/lib/cloud-agent-next/aws-setup-client.ts",
+        "apps/web/src/lib/cloudflare/analytics-graphql.ts",
+        "apps/web/src/lib/integrations/platforms/github/admin-response.ts",
+        "apps/web/src/lib/integrations/platforms/github/webhook-handler.ts",
+        "apps/web/src/lib/internal-read-proxy/client.ts",
+        "apps/web/src/lib/kfactory/http.ts",
+        "apps/web/src/lib/auth/after-sign-in-attribution-proof.ts",
+        "apps/web/src/lib/auth/native-admission-google.ts",
+        "apps/web/src/lib/integrations/github/pkce-oauth-state.ts",
+        "apps/web/src/lib/integrations/google/oauth-state.ts",
+        "apps/web/src/lib/integrations/platforms/github/provided-token.ts",
+        "apps/web/src/lib/integrations/platforms/gitlab/oauth-state.ts",
+        "apps/web/src/lib/integrations/platforms/slack/credential-keyset.ts",
+        "apps/web/src/lib/kfactory/m0-smoke/local/local-blob-server.ts",
+        "apps/web/src/lib/kfactory/m0-smoke/local/local-identities.ts",
+        "apps/web/src/lib/kfactory/m0-smoke/local/local-recorder.ts",
+        "apps/web/src/lib/kilo-pass-org/billing-history.ts",
+        "apps/web/src/lib/kilo-pass/google-play-notifications.ts",
+        "apps/web/src/lib/oss-sponsorship/list-query.ts",
+        "apps/web/src/lib/provider-review/gitlab-read.ts",
+        "apps/web/src/lib/signed-token.ts",
+        "apps/web/src/lib/sts-canary.ts",
+        "apps/web/src/lib/timestamp-cursor.ts"
       ],
       "rules": {
         "strict-utf8-json/require-fatal-utf8-decoder": "error"
@@ -515,7 +584,7 @@
       // New-tab links and popups must keep noopener and noreferrer so opened
       // pages cannot reach window.opener. Tests and fixtures exercise invalid
       // shapes and stay outside this rule.
-      "files": ["apps/web/src/components/organizations/**/*.tsx"],
+      "files": ["apps/web/src/components/**/*.tsx"],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -772,7 +841,13 @@
         "services/auto-routing-benchmark/src/**/*.ts",
         "services/cloud-agent-next/src/**/*.ts",
         "services/git-token-service/src/**/*.ts",
-        "services/uts/src/**/*.ts"
+        "services/uts/src/**/*.ts",
+        "apps/web/src/lib/organizations/guardrails/catalog/**/*.ts",
+        "apps/web/src/lib/active-sessions-list.ts",
+        "apps/web/src/lib/model-eval-ingest-client.ts",
+        "apps/web/src/lib/session-sync/session-sync-client.ts",
+        "apps/web/src/lib/security-agent/services/security-worker-request.ts",
+        "apps/web/src/routers/active-sessions-router.ts"
       ],
       "excludeFiles": [
         "services/auto-routing-benchmark/src/bench-runner-container.ts",
@@ -969,7 +1044,7 @@
       // Awaited stream and response body cancellations can reject when the
       // stream is already closed, cancelled or errored, so they must handle
       // rejection without masking the caller's domain error.
-      "files": ["packages/worker-utils/src/**/*.ts"],
+      "files": ["packages/worker-utils/src/**/*.ts", "packages/web-shared/src/**/*.ts"],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -1139,6 +1214,20 @@
         "@typescript-eslint/no-unsafe-member-access": "off",
         "@typescript-eslint/no-unsafe-return": "off",
         "@typescript-eslint/unbound-method": "off"
+      }
+    },
+    {
+      // Model and alias metadata are plain-object dictionaries keyed by upstream
+      // model ids, so dynamic reads must prove the key is an own property.
+      "files": [
+        "packages/web-shared/src/lib/ai-gateway/byok/index.ts",
+        "packages/web-shared/src/lib/ai-gateway/byok/availability.ts",
+        "packages/web-shared/src/lib/ai-gateway/providers/gateway-model-metadata.ts",
+        "packages/web-shared/src/lib/ai-gateway/providers/model-settings.ts",
+        "packages/web-shared/src/lib/ai-gateway/providers/latest-alias-targets.ts"
+      ],
+      "rules": {
+        "own-property-lookup/require-own-property-guard": "error"
       }
     },
     {

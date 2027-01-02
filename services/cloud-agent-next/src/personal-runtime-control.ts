@@ -1,10 +1,7 @@
 import { postBackendAdmission } from './backend-admission.js';
 import type { BalanceOnlyResult } from './balance-validation.js';
 import { getWorkerDb } from '@kilocode/db/client';
-import {
-  queryPersonalRuntimeControlAccountAndTarget,
-  queryPersonalRuntimeControlTarget,
-} from '@kilocode/worker-utils/cloud-agent-session-access';
+import { queryPersonalRuntimeControlAccountAndTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
@@ -43,7 +40,7 @@ export type PersonalRuntimeControlAuthority = {
   userId: string;
   cloudSession: string;
   bearer: string;
-  target?: PersonalRuntimeControlTarget | null;
+  target: PersonalRuntimeControlTarget | null;
 };
 
 function isOperation(path: string): path is PersonalRuntimeControl {
@@ -156,27 +153,11 @@ export async function validatePersonalRuntimeControl(
   const { userId: kiloUserId, cloudSession: cloudAgentSessionId } = authority;
   let allowedKiloSessionId: string | undefined;
   try {
-    if (authority.target !== undefined) {
-      const target = authority.target;
-      if (target !== null) {
-        const metadata = await fetchSessionMetadata(env, kiloUserId, cloudAgentSessionId);
-        if (metadataMatchesTarget(metadata, kiloUserId, cloudAgentSessionId, target))
-          allowedKiloSessionId = target.kiloSessionId;
-      }
-    } else {
-      const db = getWorkerDb(env.HYPERDRIVE.connectionString);
-      const [targetResult, metadataResult] = await Promise.allSettled([
-        queryPersonalRuntimeControlTarget(db, kiloUserId, cloudAgentSessionId),
-        fetchSessionMetadata(env, kiloUserId, cloudAgentSessionId),
-      ]);
-      if (targetResult.status === 'rejected') throw targetResult.reason;
-      const target = targetResult.value;
-      if (target) {
-        if (metadataResult.status === 'rejected') throw metadataResult.reason;
-        const metadata = metadataResult.value;
-        if (metadataMatchesTarget(metadata, kiloUserId, cloudAgentSessionId, target))
-          allowedKiloSessionId = target.kiloSessionId;
-      }
+    const target = authority.target;
+    if (target !== null) {
+      const metadata = await fetchSessionMetadata(env, kiloUserId, cloudAgentSessionId);
+      if (metadataMatchesTarget(metadata, kiloUserId, cloudAgentSessionId, target))
+        allowedKiloSessionId = target.kiloSessionId;
     }
   } catch (cause) {
     throw new TRPCError({

@@ -12,10 +12,13 @@ import {
 } from '@kilocode/worker-utils/runtime-authorization';
 import {
   getRuntimeAuthorizationRecoveryState,
+  hasModernRuntimeAuthorization,
+  hasRuntimeAuthorizationClaim,
   renewStoredRuntimeAuthorization,
   runtimeTokenAuth,
   runtimeTokenFitsDestination,
   RuntimeTokenDestinationRequiredError,
+  tokenHasRuntimeAuthorizationClaim,
 } from './runtime-authorization-persistence.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 
@@ -318,6 +321,77 @@ describe('runtime authorization persistence', () => {
       })
     ).rejects.toBeInstanceOf(RuntimeAuthorizationRevokedError);
   });
+});
+
+describe('runtimeAuthorization claim detection', () => {
+  it('detects claim key presence on objects', () => {
+    expect(hasRuntimeAuthorizationClaim(null)).toBe(false);
+    expect(hasRuntimeAuthorizationClaim('claim')).toBe(false);
+    expect(hasRuntimeAuthorizationClaim({})).toBe(false);
+    expect(hasRuntimeAuthorizationClaim({ runtimeAuthorization: undefined })).toBe(true);
+    expect(hasRuntimeAuthorizationClaim({ runtimeAuthorization: null })).toBe(true);
+    expect(hasRuntimeAuthorizationClaim({ runtimeAuthorization: { id: 'id_1' } })).toBe(true);
+    expect(tokenHasRuntimeAuthorizationClaim(undefined)).toBe(false);
+  });
+
+  it('treats absent and object claims consistently', async () => {
+    expect(tokenHasRuntimeAuthorizationClaim('legacy-token')).toBe(false);
+    expect(hasModernRuntimeAuthorization(metadata('legacy-token'))).toBe(false);
+    await expect(
+      getRuntimeAuthorizationRecoveryState({
+        metadata: metadata('legacy-token'),
+        getAuthorization: async () => undefined,
+      })
+    ).resolves.toEqual({ state: 'legacy' });
+
+    const token = jwt.sign({ runtimeAuthorization: { id: 'id_1' } }, 'test-secret');
+    expect(tokenHasRuntimeAuthorizationClaim(token)).toBe(true);
+    expect(hasModernRuntimeAuthorization(metadata(token))).toBe(true);
+    await expect(
+      getRuntimeAuthorizationRecoveryState({
+        metadata: metadata(token),
+        getAuthorization: async () => undefined,
+      })
+    ).resolves.toEqual({ state: 'revoked' });
+    await expect(
+      renewStoredRuntimeAuthorization({
+        ...request,
+        metadata: metadata(token),
+        getAuthorization: async () => undefined,
+        putAuthorization: async () => {},
+        getMetadata: async () => metadata(token),
+        putMetadata: async () => {},
+        renew: async () => ({ tokens: sameTokens('unexpected') }),
+      })
+    ).rejects.toBeInstanceOf(RuntimeAuthorizationRevokedError);
+  });
+
+  it.each([null, 'claim', true])(
+    'fails closed for a malformed %s runtimeAuthorization claim',
+    async value => {
+      const token = jwt.sign({ runtimeAuthorization: value }, 'test-secret');
+      const stored = metadata(token);
+      expect(tokenHasRuntimeAuthorizationClaim(token)).toBe(true);
+      expect(hasModernRuntimeAuthorization(stored)).toBe(true);
+      await expect(
+        getRuntimeAuthorizationRecoveryState({
+          metadata: stored,
+          getAuthorization: async () => undefined,
+        })
+      ).resolves.toEqual({ state: 'revoked' });
+      await expect(
+        renewStoredRuntimeAuthorization({
+          ...request,
+          metadata: stored,
+          getAuthorization: async () => undefined,
+          putAuthorization: async () => {},
+          getMetadata: async () => stored,
+          putMetadata: async () => {},
+          renew: async () => ({ tokens: sameTokens('unexpected') }),
+        })
+      ).rejects.toBeInstanceOf(RuntimeAuthorizationRevokedError);
+    }
+  );
 });
 
 describe('per-destination runtime tokens', () => {

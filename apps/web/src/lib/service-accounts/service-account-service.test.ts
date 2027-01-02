@@ -14,14 +14,16 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { and, eq } from 'drizzle-orm';
 import { markOrganizationAsDeleted } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
-  createOrganizationServiceAccount,
-  deleteOrganizationServiceAccount,
-  isServiceAccountUserId,
-  listOrganizationServiceAccounts,
   SERVICE_ACCOUNT_EMAIL_DOMAIN,
   SERVICE_ACCOUNT_USER_ID_PREFIX,
+  isServiceAccountUserId,
   serviceAccountEmail,
   serviceAccountUserId,
+} from '@kilocode/uts-contracts';
+import {
+  createOrganizationServiceAccount,
+  deleteOrganizationServiceAccount,
+  listOrganizationServiceAccounts,
   ServiceAccountLimitReachedError,
   ServiceAccountNotFoundError,
   setOrganizationServiceAccountStatus,

@@ -231,6 +231,23 @@ describe('workspace canonical storage', () => {
     expect(placement.provider).toBe('cloudflare-containers');
     expect(placement.byoc).toEqual(byoc);
   });
+
+  it('rejects malformed legacy placement BYOC metadata', () => {
+    const spec = adoptableSpec({
+      providerBinding: { kind: 'cloudflare-containers' },
+      placement: {
+        provider: 'kilo-managed',
+        byoc: { userId: 'usr_owner', credentialId: 'not-a-uuid' },
+      },
+    });
+    const record = {
+      workspaceId: 'worktree_00000000-0000-4000-8000-000000000001',
+      contract: 'sandbox_v1',
+      idleTimeoutMs: null,
+      spec,
+    } as WorkspaceSpecRecord;
+    expect(() => workspacePlacementInput(record, 'sandbox-id')).toThrow();
+  });
 });
 
 describe('workspace policy projection cache', () => {

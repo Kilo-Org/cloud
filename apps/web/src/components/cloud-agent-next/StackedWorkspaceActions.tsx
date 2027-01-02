@@ -227,7 +227,7 @@ export function StackedWorkspaceActions({
             </Button>
             {topPr?.prUrl?.includes('github.com') && (
               <Button asChild variant="ghost">
-                <a href={topPr.prUrl} target="_blank" rel="noreferrer">
+                <a href={topPr.prUrl} target="_blank" rel="noopener noreferrer">
                   <ExternalLink className="size-4" />
                   Rebase on GitHub
                 </a>

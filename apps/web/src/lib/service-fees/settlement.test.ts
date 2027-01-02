@@ -5,10 +5,9 @@ import { getKnownStripePriceIdsForKiloPass } from '@kilocode/web-shared/lib/kilo
 import {
   markServiceFeeAssessmentCharged,
   prepareServiceFeeAssessmentDecision,
-  sanitizeServiceFeeAssessmentMetadata,
   upsertServiceFeeAssessment,
-  type ServiceFeeAssessmentRecord,
 } from '@kilocode/web-shared/lib/service-fees/assessments';
+import { createMemoryServiceFeeAssessmentStore } from '@kilocode/web-shared/tests/helpers/service-fee-assessment-store.helper';
 import { calculateServiceFeeMinor } from '@kilocode/web-shared/lib/service-fees/calculation';
 import { createInvoiceServiceFeeAssessmentKey } from '@kilocode/web-shared/lib/service-fees/checkout';
 import {
@@ -30,48 +29,6 @@ import { buildServiceFeeLineMetadata } from '@kilocode/web-shared/lib/service-fe
 
 const KILO_PASS_PRICE_ID = getKnownStripePriceIdsForKiloPass()[0]!;
 const ACTIVATION = SERVICE_FEE_ACTIVATION_UNIX_SECONDS;
-
-function createMemorySettlementStore(): ServiceFeeSettlementStore {
-  const rows = new Map<string, ServiceFeeAssessmentRecord>();
-  const store: ServiceFeeSettlementStore = {
-    async transact(fn) {
-      return fn(store);
-    },
-    async findByAssessmentKey(assessmentKey) {
-      const row = rows.get(assessmentKey);
-      return row ? { ...row, metadata: { ...row.metadata } } : null;
-    },
-    async findByStripeInvoiceId(stripeInvoiceId) {
-      const row = [...rows.values()].find(
-        candidate => candidate.stripeInvoiceId === stripeInvoiceId
-      );
-      return row ? { ...row, metadata: { ...row.metadata } } : null;
-    },
-    async insert(record) {
-      if (rows.has(record.assessmentKey)) {
-        throw new Error(`duplicate assessment_key ${record.assessmentKey}`);
-      }
-      const copy = { ...record, metadata: { ...record.metadata } };
-      rows.set(record.assessmentKey, copy);
-      return { ...copy };
-    },
-    async update(assessmentKey, patch) {
-      const existing = rows.get(assessmentKey);
-      if (!existing) throw new Error(`missing ${assessmentKey}`);
-      const next = {
-        ...existing,
-        ...patch,
-        metadata:
-          patch.metadata !== undefined
-            ? sanitizeServiceFeeAssessmentMetadata(patch.metadata)
-            : { ...existing.metadata },
-      };
-      rows.set(assessmentKey, next);
-      return { ...next };
-    },
-  };
-  return store;
-}
 
 function invoiceLine(
   overrides: Partial<Stripe.InvoiceLineItem> & {
@@ -274,7 +231,7 @@ describe('settleKiloPassInvoiceServiceFee', () => {
   });
 
   test('ignores invoices without paid evidence', async () => {
-    const store = createMemorySettlementStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistCheckoutAssessment(store, {
       assessmentKey: 'checkout:abc',
       eligibleSubtotalMinor: 4_900,
@@ -300,7 +257,7 @@ describe('settleKiloPassInvoiceServiceFee', () => {
   });
 
   test('paginates lines and resolves the assessment by metadata then invoice id', async () => {
-    const store = createMemorySettlementStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const assessmentKey = 'checkout:meta';
     await persistCheckoutAssessment(store, {
       assessmentKey,
@@ -369,7 +326,7 @@ describe('settleKiloPassInvoiceServiceFee', () => {
   });
 
   test('discounted checkout settles below expected from the observed fee line', async () => {
-    const store = createMemorySettlementStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const assessmentKey = 'checkout:discount';
     await persistCheckoutAssessment(store, {
       assessmentKey,
@@ -409,7 +366,7 @@ describe('settleKiloPassInvoiceServiceFee', () => {
   });
 
   test('100% discount settles product 0 fee 0 as charged', async () => {
-    const store = createMemorySettlementStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const assessmentKey = 'checkout:free';
     await persistCheckoutAssessment(store, {
       assessmentKey,
@@ -448,7 +405,7 @@ describe('settleKiloPassInvoiceServiceFee', () => {
   });
 
   test('restricted coupon deviation is recorded and alerted without correction', async () => {
-    const store = createMemorySettlementStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const assessmentKey = 'checkout:restricted';
     await persistCheckoutAssessment(store, {
       assessmentKey,
@@ -492,7 +449,7 @@ describe('settleKiloPassInvoiceServiceFee', () => {
   });
 
   test('reconciles distinct InvoiceItem and finalized line identities idempotently', async () => {
-    const store = createMemorySettlementStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const assessmentKey = createInvoiceServiceFeeAssessmentKey('in_ids');
     await persistCheckoutAssessment(store, {
       assessmentKey,
@@ -553,7 +510,7 @@ describe('settleKiloPassInvoiceServiceFee', () => {
   });
 
   test('reconciles a hosted Checkout fee line by persisted price id without metadata', async () => {
-    const store = createMemorySettlementStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const assessmentKey = 'checkout:price-id';
     const decision = await prepareServiceFeeAssessmentDecision({
       assessmentKey,
@@ -614,7 +571,7 @@ describe('settleKiloPassInvoiceServiceFee', () => {
   });
 
   test('uses the subscription-aware classifier so unknown-price pass items still settle', async () => {
-    const store = createMemorySettlementStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const assessmentKey = createInvoiceServiceFeeAssessmentKey('in_sub_aware');
     await persistCheckoutAssessment(store, {
       assessmentKey,
@@ -730,7 +687,7 @@ describe('settleKiloPassInvoiceServiceFee', () => {
   });
 
   test('pending without an observed fee line marks missed and still settles product', async () => {
-    const store = createMemorySettlementStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const assessmentKey = createInvoiceServiceFeeAssessmentKey('in_pending_missed');
     const decision = await prepareServiceFeeAssessmentDecision({
       assessmentKey,
@@ -775,7 +732,7 @@ describe('settleKiloPassInvoiceServiceFee', () => {
   });
 
   test('pre-activation invoice without an assessment does not alert', async () => {
-    const store = createMemorySettlementStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const sendAlert: NonNullable<KiloPassServiceFeeSettlementDependencies['sendAlert']> = jest.fn(
       async () => undefined
     );
@@ -799,7 +756,7 @@ describe('settleKiloPassInvoiceServiceFee', () => {
   });
 
   test('missing assessment ignores fee revenue and returns product-only amount', async () => {
-    const store = createMemorySettlementStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const sendAlert: NonNullable<KiloPassServiceFeeSettlementDependencies['sendAlert']> = jest.fn(
       async () => undefined
     );
@@ -829,7 +786,7 @@ describe('settleKiloPassInvoiceServiceFee', () => {
   });
 
   test('applies a full refund observed before paid and is idempotent on replay', async () => {
-    const store = createMemorySettlementStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const assessmentKey = createInvoiceServiceFeeAssessmentKey('in_refund_first');
     await persistCheckoutAssessment(store, {
       assessmentKey,

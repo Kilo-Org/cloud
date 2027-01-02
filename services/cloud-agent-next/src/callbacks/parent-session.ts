@@ -112,6 +112,18 @@ export async function resolveCallbackWorkspace(
   };
 }
 
+export function hasValidWorkspaceCallbackJob(
+  job: CallbackQueueJob
+): job is CallbackQueueJob & { parentSession: { userId: string; messageId: string } } {
+  const source = job.parentSession;
+  return Boolean(
+    source?.userId &&
+    isCanonicalMessageId(source.messageId) &&
+    isControlPlaneSessionId(job.payload.cloudAgentSessionId) &&
+    ('type' in job || job.payload.sessionId === job.payload.cloudAgentSessionId)
+  );
+}
+
 /**
  * Delivers a child result to one existing chat in the child's parent workspace.
  * This path rechecks lineage, workspace, owner, organization and current
@@ -122,18 +134,12 @@ export async function deliverWorkspaceSessionCallback(
   job: CallbackQueueJob,
   attempts: number
 ): Promise<DeliveryResult> {
-  const source = job.parentSession;
-  const interaction = 'type' in job;
   const targetSessionId = parseWorkspaceSessionCallbackTarget(job.target.url);
-  if (
-    targetSessionId === null ||
-    !source?.userId ||
-    !isCanonicalMessageId(source.messageId) ||
-    !isControlPlaneSessionId(job.payload.cloudAgentSessionId) ||
-    (!interaction && job.payload.sessionId !== job.payload.cloudAgentSessionId)
-  ) {
+  if (targetSessionId === null || !hasValidWorkspaceCallbackJob(job)) {
     return { type: 'failed', error: 'Invalid workspace session callback' };
   }
+  const source = job.parentSession;
+  const interaction = 'type' in job;
 
   try {
     // One client and one 3-branch query resolve both the account state and session access.

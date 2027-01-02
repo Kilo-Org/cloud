@@ -66,6 +66,7 @@ import {
   runHeldWebAuthorityMutation,
   WebAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { deleteExpiredRowsInBatches } from './delete-expired-rows';
 import { deleteExpiredPasskeyManagementAuthorizations } from './passkey-management';
 import {
   checkPasskeyEnrollmentCode,
@@ -966,39 +967,20 @@ export async function cleanupExpiredPasskeyRows(): Promise<{
 }> {
   const cutoff = new Date().toISOString();
 
-  let challenges = 0;
-  for (let batch = 0; batch < PASSKEY_CLEANUP_MAX_BATCHES; batch += 1) {
-    const result = await db.execute(sql`
-      DELETE FROM ${passkey_challenges}
-      WHERE id = ANY (ARRAY(
-        SELECT id FROM ${passkey_challenges}
-        WHERE expires_at < ${cutoff}::timestamptz
-        ORDER BY expires_at ASC
-        LIMIT ${PASSKEY_CLEANUP_BATCH_SIZE}
-        FOR UPDATE SKIP LOCKED
-      ))
-    `);
-    const batchDeleted = result.rowCount ?? 0;
-    challenges += batchDeleted;
-    if (batchDeleted < PASSKEY_CLEANUP_BATCH_SIZE) break;
-  }
-
-  let tickets = 0;
-  for (let batch = 0; batch < PASSKEY_CLEANUP_MAX_BATCHES; batch += 1) {
-    const result = await db.execute(sql`
-      DELETE FROM ${passkey_sign_in_tickets}
-      WHERE id = ANY (ARRAY(
-        SELECT id FROM ${passkey_sign_in_tickets}
-        WHERE expires_at < ${cutoff}::timestamptz
-        ORDER BY expires_at ASC
-        LIMIT ${PASSKEY_CLEANUP_BATCH_SIZE}
-        FOR UPDATE SKIP LOCKED
-      ))
-    `);
-    const batchDeleted = result.rowCount ?? 0;
-    tickets += batchDeleted;
-    if (batchDeleted < PASSKEY_CLEANUP_BATCH_SIZE) break;
-  }
+  const challenges = await deleteExpiredRowsInBatches({
+    table: passkey_challenges,
+    keyColumn: 'id',
+    cutoff,
+    batchSize: PASSKEY_CLEANUP_BATCH_SIZE,
+    maxBatches: PASSKEY_CLEANUP_MAX_BATCHES,
+  });
+  const tickets = await deleteExpiredRowsInBatches({
+    table: passkey_sign_in_tickets,
+    keyColumn: 'id',
+    cutoff,
+    batchSize: PASSKEY_CLEANUP_BATCH_SIZE,
+    maxBatches: PASSKEY_CLEANUP_MAX_BATCHES,
+  });
 
   const managementAuthorizations = await deleteExpiredPasskeyManagementAuthorizations(cutoff);
 

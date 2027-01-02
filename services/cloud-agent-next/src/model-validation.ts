@@ -18,6 +18,10 @@ import {
 import { readCloudAgentNextSecret } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from './constants.js';
+import {
+  hasRuntimeAuthorizationClaim,
+  tokenHasRuntimeAuthorizationClaim,
+} from './session/runtime-authorization-persistence.js';
 import { logger } from './logger.js';
 import { modelValidationAudience } from './model-validation-audience.js';
 import { currentTraceContext, traceHeaders, traceLogFields } from './trace.js';
@@ -606,13 +610,6 @@ function tokenWithoutCatalogBase(token: string): string {
   return encodedBase ? token.slice(token.lastIndexOf(':') + 1) : token;
 }
 
-// Decoding only selects the stricter path; every claim used to issue proof is verified below.
-function hasRuntimeAuthorizationClaim(token: string | undefined): boolean {
-  if (!token) return false;
-  const decoded = jwt.decode(tokenWithoutCatalogBase(token));
-  return Boolean(decoded && typeof decoded !== 'string' && 'runtimeAuthorization' in decoded);
-}
-
 // Every claim used to issue proof is verified here before the validation request is sent.
 async function attestCatalogContext(
   env: ModelValidationEnv,
@@ -626,8 +623,7 @@ async function attestCatalogContext(
   const token = encodedBase
     ? context.token.slice(context.token.lastIndexOf(':') + 1)
     : context.token;
-  const decoded = jwt.decode(token);
-  if (!decoded || typeof decoded === 'string' || !('runtimeAuthorization' in decoded)) return;
+  if (!hasRuntimeAuthorizationClaim(jwt.decode(token))) return;
   context.runtimeCredential = true;
   const deny = () =>
     new TRPCError({ code: 'FORBIDDEN', message: 'Model catalog authentication unavailable' });
@@ -684,7 +680,9 @@ export async function assertKiloModelAvailable(
       context.organizationId
     );
   }
-  context.runtimeCredential = hasRuntimeAuthorizationClaim(context.token);
+  context.runtimeCredential = tokenHasRuntimeAuthorizationClaim(
+    context.token ? tokenWithoutCatalogBase(context.token) : undefined
+  );
   const cacheKey = modelValidationCacheKey(selectedUrl, officialUrl, modelId, context);
   let result: ModelValidationResult | undefined = readModelValidationCache(cacheKey);
   if (!result) {

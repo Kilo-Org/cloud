@@ -4,9 +4,20 @@ import {
   PR_REVIEW_MAX_LISTED_FILES,
 } from '@/lib/pr-review/diff/pr-diff-list-items';
 
+export type PaginationItemArgs = Pick<
+  BuildItemsArgs,
+  | 'isLoading'
+  | 'isFetchingNextPage'
+  | 'hasNextPage'
+  | 'laterPageError'
+  | 'fetchToCompletionRunning'
+  | 'fetchToCompletionLoaded'
+  | 'totalFiles'
+>;
+
 function buildPaginationStateItem(
   state: PaginationRowItem['state'],
-  args: BuildItemsArgs
+  args: PaginationItemArgs
 ): PaginationRowItem {
   return {
     kind: 'pagination-row',
@@ -17,7 +28,7 @@ function buildPaginationStateItem(
   };
 }
 
-export function buildPaginationItem(args: BuildItemsArgs): PaginationRowItem {
+export function buildPaginationItem(args: PaginationItemArgs): PaginationRowItem {
   if (args.isLoading) {
     return buildPaginationStateItem('loading', args);
   }

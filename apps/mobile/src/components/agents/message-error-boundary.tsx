@@ -3,8 +3,7 @@ import { View } from 'react-native';
 
 import { i18n } from '@/i18n';
 import { Text } from '@/components/ui/text';
-import { captureTelemetry, truncateComponentStack } from '@/lib/telemetry/error-sink';
-import { errorFingerprintParts } from '@/lib/telemetry/sentry-scrub';
+import { reportRenderBoundaryError } from '@/lib/telemetry/render-error-reporting';
 
 type Props = {
   children: ReactNode;
@@ -43,28 +42,11 @@ export class MessageErrorBoundary extends Component<Props, State> {
 
   // eslint-disable-next-line class-methods-use-this -- React lifecycle requires instance method
   override componentDidCatch(error: unknown, errorInfo: ErrorInfo): void {
-    try {
-      // A boundary stops the error from reaching Sentry's global handler, so
-      // this is the only telemetry the renderer crash produces. Report through
-      // the shared sink with the subsystem/operation tags and a component
-      // stack; the fingerprint groups the same renderer crash instead of
-      // flooding one issue per message.
-      const componentStack = errorInfo.componentStack?.trim() ?? '';
-      captureTelemetry({
-        level: 'error',
-        error,
-        tags: {
-          'error.subsystem': 'agent-message-render',
-          'error.operation': 'render_part',
-        },
-        ...(componentStack.length > 0
-          ? { extra: { componentStack: truncateComponentStack(componentStack) } }
-          : {}),
-        fingerprint: ['agent-message-render', 'render_part', ...errorFingerprintParts(error)],
-      });
-    } catch {
-      // Telemetry must never throw into the render path.
-    }
+    reportRenderBoundaryError(error, {
+      componentStack: errorInfo.componentStack,
+      subsystem: 'agent-message-render',
+      operation: 'render_part',
+    });
   }
 
   override render(): ReactNode {

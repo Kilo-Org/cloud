@@ -56,20 +56,6 @@ export const TelemetryDescriptionSchema = z.looseObject({
 
 export type TelemetryDescription = z.infer<typeof TelemetryDescriptionSchema>;
 
-/**
- * Cap the React component stack before it rides in `extra`: a pathological
- * render tree must not bloat the telemetry event.
- */
-const MAX_COMPONENT_STACK_LENGTH = 2000;
-
-/** Truncate a React component stack to the telemetry size cap. */
-export function truncateComponentStack(componentStack: string): string {
-  if (componentStack.length <= MAX_COMPONENT_STACK_LENGTH) {
-    return componentStack;
-  }
-  return `${componentStack.slice(0, MAX_COMPONENT_STACK_LENGTH)}…`;
-}
-
 export type TelemetrySink = (event: TelemetryEvent) => void;
 
 let sink: TelemetrySink | null = null;

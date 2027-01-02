@@ -4,6 +4,7 @@ import {
   isEligibleGlanceableWork,
   isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { homeWidgetOfflineBoundaries } from '@kilocode/app-shared/home-widget';
 import { type AndroidNotificationChannelId } from '@kilocode/notifications/schemas';
 import { requireOptionalNativeModule } from 'expo';
 
@@ -12,7 +13,6 @@ import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { LAUNCHER_SESSION_URL_PREFIX, launcherSessionUrl } from '@/lib/launcher-surfaces';
 import { parseTimestamp } from '@/lib/utils';
 
-import { widgetRedrawBoundaries } from './widget-boundaries';
 import type LIVE_UPDATE_CARD_CONTRACT from './live-update-contract.json';
 
 /**
@@ -193,7 +193,7 @@ function widgetRedrawTimes(
   if (!showsClock) {
     return [];
   }
-  return widgetRedrawBoundaries(snapshot, homeData, now).filter(
+  return homeWidgetOfflineBoundaries(snapshot, homeData, now).filter(
     at => expiresAt <= 0 || at !== expiresAt
   );
 }

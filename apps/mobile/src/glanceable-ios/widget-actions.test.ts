@@ -675,13 +675,15 @@ describe('runPendingWidgetActions', () => {
     await runPendingWidgetActions();
 
     // The failure republish replaces the timeline, so it owes WidgetKit the
-    // same three frames the sink writes: a single frame would leave a widget
-    // nothing refreshes claiming the failure line as current past `expiresAt`.
-    expect(widgetState.timeline).toHaveLength(3);
+    // same frames the sink writes: a single frame would leave a widget nothing
+    // refreshes claiming the failure line as current past `expiresAt`.
+    expect(widgetState.timeline).toHaveLength(4);
     expect(widgetState.timeline[0]?.props.newestTitle).toBe('glanceable.couldNotApprove');
     expect(widgetState.timeline[1]?.props.statusLine).toBe('glanceable.stale');
-    expect(widgetState.timeline[2]?.date.getTime()).toBe(Date.parse(snapshot.expiresAt));
-    expect(widgetState.timeline[2]?.props).toMatchObject({ statusLine: 'glanceable.expired' });
+    const expiryFrame = widgetState.timeline.find(
+      frame => frame.date.getTime() === Date.parse(snapshot.expiresAt)
+    );
+    expect(expiryFrame?.props).toMatchObject({ statusLine: 'glanceable.expired' });
   });
 
   it('schedules the terminal clear and restores the terminal frame on failure republish', async () => {
@@ -739,20 +741,24 @@ describe('runPendingWidgetActions', () => {
     expect(widgetState.snapshots.at(-1)).toMatchObject({ home: { status: 'content' } });
   });
 
-  it('writes one frame when the last snapshot already lapsed', async () => {
+  it('writes only the current and midnight frames when the last snapshot already lapsed', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
     mocks.runWidgetApprove.mockResolvedValue({ kind: 'failed' });
-    // A snapshot that lapsed while the app was away: both trailing frames would
-    // land behind the current one, and WidgetKit never rewinds to an entry it
-    // has already passed, so the failure line keeps the timeline to itself.
+    // A snapshot that lapsed while the app was away: the stale and expiry frames
+    // would land behind the current one, and WidgetKit never rewinds to an entry
+    // it has already passed, so only the current failure frame and the future
+    // local-midnight frame remain.
     _setLastGlanceableSnapshotForTests(
       snapshotFor([{ status: 'permission' }], Date.now() - GLANCEABLE_SNAPSHOT_EXPIRY_MS - 60_000)
     );
 
     await runPendingWidgetActions();
 
-    expect(widgetState.timeline).toHaveLength(1);
+    expect(widgetState.timeline).toHaveLength(2);
     expect(widgetState.timeline[0]?.props.newestTitle).toBe('glanceable.couldNotApprove');
+    const midnight = widgetState.timeline[1]?.date;
+    expect(midnight?.getHours()).toBe(0);
+    expect(midnight?.getMinutes()).toBe(0);
   });
 
   it('clears the previous failure line before a retried approve runs', async () => {

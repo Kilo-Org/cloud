@@ -12,6 +12,7 @@ import {
   glanceableAgentsSnapshotSchema,
   glanceableNeedsInputKind,
   GLANCEABLE_NEEDS_INPUT_STATUSES,
+  GLANCEABLE_STALE_MS,
   GLANCEABLE_STATUS_KIND_RANK,
   GLANCEABLE_STATUS_KINDS,
   GLANCEABLE_TITLE_LIMIT,
@@ -458,4 +459,60 @@ export function buildHomeWidgetPresentationTimeline(
     at,
     home: buildHomeWidgetPresentation(data, at),
   }));
+}
+
+/**
+ * The one stale instant for a happy snapshot: one stale window past its last
+ * confirmation, and only while it still precedes expiry. A snapshot that is
+ * already stale, empty, waiting or terminal has no stale frame to retract.
+ */
+export function homeWidgetStaleBoundary(snapshot: GlanceableAgentsSnapshot): number | null {
+  if (snapshot.status !== 'happy') return null;
+  const updatedAt = timestampMs(snapshot.updatedAt);
+  const expiresAt = timestampMs(snapshot.expiresAt);
+  if (updatedAt === null || expiresAt === null) return null;
+  const staleAt = updatedAt + GLANCEABLE_STALE_MS;
+  return staleAt < expiresAt ? staleAt : null;
+}
+
+function nextLocalMidnight(at: number): number {
+  const date = new Date(at);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
+}
+
+/**
+ * Every instant a placed widget's offline copy or state can change without new
+ * data: expiry, the shared stale/wake/retry presentation boundaries, each
+ * scheduled agent's wake, and the next local midnight. Finite, deduplicated and
+ * strictly after `now`, so native timelines and redraw alarms agree.
+ */
+export function homeWidgetOfflineBoundaries(
+  snapshot: GlanceableAgentsSnapshot,
+  data: HomeWidgetData,
+  now: number
+): number[] {
+  const boundaries: number[] = [];
+  const add = (boundary: number): void => {
+    if (Number.isFinite(boundary) && boundary > now && !boundaries.includes(boundary)) {
+      boundaries.push(boundary);
+    }
+  };
+  if (snapshot.status === 'happy' || snapshot.status === 'stale') {
+    const expiresAt = timestampMs(snapshot.expiresAt);
+    if (expiresAt !== null) add(expiresAt);
+  }
+  const staleAt = homeWidgetStaleBoundary(snapshot);
+  if (staleAt !== null) add(staleAt);
+  for (const boundary of homeWidgetPresentationTimelineBoundaries(data, now)) {
+    add(boundary);
+  }
+  for (const agent of data.details.scheduledAgents) {
+    if (agent.scheduledAt !== null) {
+      const at = timestampMs(agent.scheduledAt);
+      if (at !== null) add(at);
+    }
+  }
+  add(nextLocalMidnight(now));
+  // eslint-disable-next-line unicorn/no-array-sort -- the local array is owned by this call and Hermes lacks Array.prototype.toSorted
+  return boundaries.sort((a, b) => a - b);
 }

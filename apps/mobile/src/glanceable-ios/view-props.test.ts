@@ -341,6 +341,29 @@ describe('Home-only presentation and timeline', () => {
     expect(afterRetry.home).toMatchObject({ scheduledAt: wake, awaitingUpdate: false });
   });
 
+  it('emits scheduled-agent and local-midnight frames from the shared offline boundaries', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const agentAt = NOW + 3 * 60 * 60 * 1000;
+    const snapshot = snapshotFor([{ status: 'busy' }]);
+    const data = {
+      snapshot,
+      details: {
+        ...emptyHomeWidgetDetails(),
+        scheduledAgents: [{ title: 'Later', scheduledAt: new Date(agentAt).toISOString() }],
+      },
+    };
+    const props = toWidgetProps(buildGlanceableViewProps(snapshot, {}, translate, data, NOW));
+    const frames = widgetTimelineFrames(snapshot, props, translate, data) ?? [];
+    const local = new Date(NOW);
+    const midnight = new Date(local.getFullYear(), local.getMonth(), local.getDate() + 1).getTime();
+    const times = frames.map(frame => frame.date.getTime());
+    expect(times).toContain(agentAt);
+    expect(times).toContain(midnight);
+    expect(times.every(time => Number.isFinite(time))).toBe(true);
+    expect(new Set(times).size).toBe(times.length);
+  });
+
   it('builds one Home presentation per emitted future frame without the discarded helpers', () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);

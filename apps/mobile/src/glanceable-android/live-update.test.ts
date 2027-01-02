@@ -263,6 +263,26 @@ describe('live-update widget snapshot handoff', () => {
     );
   });
 
+  it('includes scheduled-agent and local-midnight boundaries for offline redraws', () => {
+    const agentAt = NOW + 3 * 60 * 60_000;
+    const happy = snapshot();
+    rememberHomeWidgetData({
+      snapshot: happy,
+      details: {
+        ...emptyHomeWidgetDetails(),
+        scheduledAgents: [{ title: 'Later', scheduledAt: new Date(agentAt).toISOString() }],
+      },
+    });
+
+    setWidgetSnapshot(happy);
+
+    const local = new Date(NOW);
+    const midnight = new Date(local.getFullYear(), local.getMonth(), local.getDate() + 1).getTime();
+    const times = lastRedrawTimes();
+    expect(times).toContain(agentAt);
+    expect(times).toContain(midnight);
+  });
+
   it('keeps local redraw boundaries for an empty surface with no expiry deadline', () => {
     const empty = snapshot({ sessions: [] });
 

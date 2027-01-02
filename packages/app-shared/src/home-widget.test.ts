@@ -5,7 +5,9 @@ import {
   buildHomeWidgetPresentation,
   buildHomeWidgetPresentationTimeline,
   emptyHomeWidgetDetails,
+  homeWidgetOfflineBoundaries,
   homeWidgetPresentationTimelineBoundaries,
+  homeWidgetStaleBoundary,
   glanceableSessionTitle,
   homeWidgetRefreshAt,
   homeWidgetDataSchema,
@@ -658,6 +660,53 @@ describe('native Home presentation timeline', () => {
     expect(boundaries).toEqual(
       buildHomeWidgetPresentationTimeline(data, now).map(entry => entry.at)
     );
+  });
+
+  it('builds finite sorted offline boundaries including agents and local midnight', () => {
+    const data = buildHomeWidgetData({
+      ...scope,
+      sessions: [{ status: 'scheduled', scheduledAt: '2026-10-09T11:00:00Z' }],
+    });
+    data.details.scheduledAgents = [
+      { title: 'Later', scheduledAt: '2026-10-09T13:00:00Z' },
+      { title: 'Past', scheduledAt: '2026-10-09T09:00:00Z' },
+      { title: 'Invalid', scheduledAt: 'not-a-time' },
+    ];
+    const local = new Date(now);
+    const midnight = new Date(local.getFullYear(), local.getMonth(), local.getDate() + 1).getTime();
+    const wake = now + 60 * 60 * 1000;
+    const expected = [
+      ...new Set([
+        now + GLANCEABLE_STALE_MS,
+        wake,
+        wake + 15 * 60 * 1000,
+        Date.parse(data.snapshot.expiresAt),
+        Date.parse('2026-10-09T13:00:00Z'),
+        midnight,
+      ]),
+    ]
+      .filter(at => at > now)
+      // eslint-disable-next-line unicorn/no-array-sort -- local array owned by this test
+      .sort((a, b) => a - b);
+    const boundaries = homeWidgetOfflineBoundaries(data.snapshot, data, now);
+    expect(boundaries).toEqual(expected);
+    expect(boundaries).toContain(Date.parse('2026-10-09T13:00:00Z'));
+    expect(boundaries).toContain(midnight);
+    expect(boundaries).not.toContain(Date.parse('2026-10-09T09:00:00Z'));
+    expect(boundaries.every(at => Number.isFinite(at) && at > now)).toBe(true);
+    expect(new Set(boundaries).size).toBe(boundaries.length);
+  });
+
+  it('limits the stale boundary to happy snapshots before expiry', () => {
+    const data = buildHomeWidgetData({ ...scope, sessions: [{ status: 'busy' }] });
+    expect(homeWidgetStaleBoundary(data.snapshot)).toBe(now + GLANCEABLE_STALE_MS);
+    expect(homeWidgetStaleBoundary({ ...data.snapshot, status: 'stale' })).toBeNull();
+    expect(
+      homeWidgetStaleBoundary({
+        ...data.snapshot,
+        expiresAt: new Date(now + GLANCEABLE_STALE_MS).toISOString(),
+      })
+    ).toBeNull();
   });
 
   it('preserves the existing timeline entries for a non-finite now', () => {

@@ -15,6 +15,7 @@ import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import {
   _resetHomeWidgetDataForTests,
   _setHomeWidgetStoreForTests,
+  rememberHomeWidgetData,
 } from '@/lib/glanceable/home-widget-data';
 
 import {
@@ -1527,8 +1528,10 @@ describe('iosSink widget publish', () => {
         primaryCount: 1,
         primaryKind: 'running',
       });
-      const expired = mockState.timeline.at(-1);
-      expect(expired?.date.getTime()).toBe(Date.parse(snapshot.expiresAt));
+      const expired = mockState.timeline.find(
+        entry => entry.date.getTime() === Date.parse(snapshot.expiresAt)
+      );
+      expect(expired).toBeDefined();
 
       const expiredProps = expired?.props as GlanceableViewProps;
       expect(expiredProps.countLines).toEqual([]);
@@ -1555,16 +1558,45 @@ describe('iosSink widget publish', () => {
 
     // WidgetKit owns this clock: the app may be force quit, and then no
     // background wake ever arrives to correct the frame it is showing.
-    expect(mockState.timeline.map(entry => entry.date.getTime())).toEqual([
-      NOW,
-      NOW + GLANCEABLE_STALE_MS,
-      Date.parse(snapshot.expiresAt),
-    ]);
-    expect(mockState.timeline[1]?.props).toMatchObject({
+    const local = new Date(NOW);
+    const midnight = new Date(local.getFullYear(), local.getMonth(), local.getDate() + 1).getTime();
+    const expected = [
+      ...new Set([NOW, NOW + GLANCEABLE_STALE_MS, Date.parse(snapshot.expiresAt), midnight]),
+    ]
+      .filter(time => time >= NOW)
+      // eslint-disable-next-line unicorn/no-array-sort -- local array owned by this test
+      .sort((left, right) => left - right);
+    expect(mockState.timeline.map(entry => entry.date.getTime())).toEqual(expected);
+    const stale = mockState.timeline.find(
+      entry => entry.date.getTime() === NOW + GLANCEABLE_STALE_MS
+    );
+    expect(stale?.props).toMatchObject({
       statusLine: "Can't update now",
       primaryCount: 1,
       primaryKind: 'running',
     });
+  });
+
+  it('emits scheduled-agent and local-midnight frames for offline aging', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const agentAt = NOW + 3 * 60 * 60 * 1000;
+    const snapshot = snapshotFor([{ status: 'busy' }]);
+    rememberHomeWidgetData({
+      snapshot,
+      details: {
+        ...emptyHomeWidgetDetails(),
+        scheduledAgents: [{ title: 'Later', scheduledAt: new Date(agentAt).toISOString() }],
+      },
+    });
+
+    iosSink.publish(snapshot);
+
+    const local = new Date(NOW);
+    const midnight = new Date(local.getFullYear(), local.getMonth(), local.getDate() + 1).getTime();
+    const times = mockState.timeline.map(entry => entry.date.getTime());
+    expect(times).toContain(agentAt);
+    expect(times).toContain(midnight);
   });
 
   it('keeps Home empty rather than replacing it with an activity-expired message', () => {

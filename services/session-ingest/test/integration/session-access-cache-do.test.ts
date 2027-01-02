@@ -275,13 +275,19 @@ describe('SessionAccessCacheDO integration', () => {
     await expect(stub.getScopedChildAccess(sessionId)).resolves.toEqual(access);
 
     await runInDurableObject(stub, async (_instance, state) => {
-      const [key, stored] = [
-        ...state.storage.kv.list<{ expiresAt: number }>({ prefix: 'scopedChild/' }),
-      ][0];
-      expect(key).toBe(`scopedChild/${sessionId}`);
-      expect(stored.expiresAt).toBeGreaterThan(Date.now());
-      expect(stored.expiresAt).toBeLessThanOrEqual(Date.now() + SESSION_ACCESS_CACHE_TTL_MS);
-      state.storage.kv.put(key, { ...stored, expiresAt: Date.now() - 1 });
+      const [row] = [
+        ...state.storage.sql.exec<{ expires_at: number }>(
+          'SELECT expires_at FROM scoped_child_access WHERE session_id = ?',
+          sessionId
+        ),
+      ];
+      expect(row?.expires_at).toBeGreaterThan(Date.now());
+      expect(row?.expires_at).toBeLessThanOrEqual(Date.now() + SESSION_ACCESS_CACHE_TTL_MS);
+      state.storage.sql.exec(
+        'UPDATE scoped_child_access SET expires_at = ? WHERE session_id = ?',
+        Date.now() - 1,
+        sessionId
+      );
     });
 
     await expect(stub.getScopedChildAccess(sessionId)).resolves.toBeNull();
@@ -304,10 +310,11 @@ describe('SessionAccessCacheDO integration', () => {
     }
 
     await runInDurableObject(stub, async (_instance, state) => {
-      const [oldestKey, oldest] = [
-        ...state.storage.kv.list<Record<string, unknown>>({ prefix: 'scopedChild/' }),
-      ][0];
-      state.storage.kv.put(oldestKey, { ...oldest, expiresAt: Date.now() + 10_000 });
+      state.storage.sql.exec(
+        'UPDATE scoped_child_access SET expires_at = ? WHERE session_id = ?',
+        Date.now() + 10_000,
+        sessionIds[0]
+      );
     });
 
     const newestSessionId = 'ses_cap_newest';
@@ -323,14 +330,29 @@ describe('SessionAccessCacheDO integration', () => {
     await expect(stub.getScopedChildAccess(newestSessionId)).resolves.toMatchObject({
       sessionId: newestSessionId,
     });
-    const keys = await runInDurableObject(stub, async (_instance, state) => {
-      return [...state.storage.kv.list()].map(([key]) => key);
+    const counts = await runInDurableObject(stub, async (_instance, state) => {
+      const [childCount] = [
+        ...state.storage.sql.exec<{ count: number }>(
+          'SELECT COUNT(*) AS count FROM scoped_child_access'
+        ),
+      ];
+      const [fenceCount] = [
+        ...state.storage.sql.exec<{ count: number }>(
+          'SELECT COUNT(*) AS count FROM scope_identity_fences'
+        ),
+      ];
+      const keys = [...state.storage.kv.list()].map(([key]) => key);
+      return {
+        childCount: childCount?.count,
+        fenceCount: fenceCount?.count,
+        legacyKeys: keys.filter(
+          key => key.startsWith('scopedChild/') || key.startsWith('cloudAgentScope/')
+        ),
+      };
     });
-    const scopedChildKeys = keys.filter(key => key.startsWith('scopedChild/'));
-    const scopeIdentityKeys = keys.filter(key => key.startsWith('cloudAgentScope/'));
-    expect(scopedChildKeys).toHaveLength(MAX_SCOPED_CHILD_CACHE_ENTRIES);
-    expect(scopeIdentityKeys).toHaveLength(MAX_SCOPE_IDENTITY_CACHE_ENTRIES);
-    expect(keys).toHaveLength(MAX_SCOPED_CHILD_CACHE_ENTRIES + MAX_SCOPE_IDENTITY_CACHE_ENTRIES);
+    expect(counts.childCount).toBe(MAX_SCOPED_CHILD_CACHE_ENTRIES);
+    expect(counts.fenceCount).toBe(MAX_SCOPE_IDENTITY_CACHE_ENTRIES);
+    expect(counts.legacyKeys).toEqual([]);
   });
 
   it('prunes expired and over-cap scoped child entries when refreshing an existing entry', async () => {
@@ -343,31 +365,42 @@ describe('SessionAccessCacheDO integration', () => {
       memberRootKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
     };
     const now = Date.now();
+    await stub.putScopedChildValidated({ sessionId: liveSessionId, ...common });
     await runInDurableObject(stub, async (_instance, state) => {
-      state.storage.kv.put(`scopedChild/${liveSessionId}`, {
-        ...common,
-        expiresAt: now + 30_000,
-      });
-      state.storage.kv.put('scopedChild/ses_refresh_expired', {
-        ...common,
-        expiresAt: now - 1,
-      });
+      state.storage.sql.exec('DELETE FROM scoped_child_access');
+      const insert = (id: string, expiresAt: number) => {
+        state.storage.sql.exec(
+          `INSERT INTO scoped_child_access (
+            session_id, organization_id, cloud_agent_session_scope_id, cloud_agent_worktree_id,
+            member_root_kilo_session_id, expires_at
+          ) VALUES (?, ?, ?, ?, ?, ?)`,
+          id,
+          common.organizationId,
+          common.cloudAgentSessionScopeId,
+          common.cloudAgentWorktreeId,
+          common.memberRootKiloSessionId,
+          expiresAt
+        );
+      };
+      insert(liveSessionId, now + 30_000);
+      insert('ses_refresh_expired', now - 1);
       for (let index = 0; index < MAX_SCOPED_CHILD_CACHE_ENTRIES + 2; index += 1) {
-        state.storage.kv.put(`scopedChild/ses_refresh_${String(index).padStart(4, '0')}`, {
-          ...common,
-          expiresAt: now + 60_000 + index,
-        });
+        insert(`ses_refresh_${String(index).padStart(4, '0')}`, now + 60_000 + index);
       }
     });
 
     await stub.putScopedChildValidated({ sessionId: liveSessionId, ...common });
 
-    const keys = await runInDurableObject(stub, async (_instance, state) => {
-      return [...state.storage.kv.list({ prefix: 'scopedChild/' })].map(([key]) => key);
+    const sessionIds = await runInDurableObject(stub, async (_instance, state) => {
+      return [
+        ...state.storage.sql.exec<{ session_id: string }>(
+          'SELECT session_id FROM scoped_child_access'
+        ),
+      ].map(row => row.session_id);
     });
-    expect(keys).toHaveLength(MAX_SCOPED_CHILD_CACHE_ENTRIES);
-    expect(keys).toContain(`scopedChild/${liveSessionId}`);
-    expect(keys).not.toContain('scopedChild/ses_refresh_expired');
+    expect(sessionIds).toHaveLength(MAX_SCOPED_CHILD_CACHE_ENTRIES);
+    expect(sessionIds).toContain(liveSessionId);
+    expect(sessionIds).not.toContain('ses_refresh_expired');
     await expect(stub.getScopedChildAccess(liveSessionId)).resolves.toMatchObject({
       sessionId: liveSessionId,
     });
@@ -395,23 +428,27 @@ describe('SessionAccessCacheDO integration', () => {
     });
 
     await runInDurableObject(stub, async (_instance, state) => {
-      const fenceKeys = [...state.storage.kv.list({ prefix: 'cloudAgentScope/' })].map(
-        ([key]) => key
-      );
-      expect(fenceKeys).toHaveLength(MAX_SCOPE_IDENTITY_CACHE_ENTRIES);
-      expect(fenceKeys).not.toContain(`cloudAgentScope/${sessionIds[0]}`);
-      expect(fenceKeys).toContain(`cloudAgentScope/${newestSessionId}`);
-
-      const [entry] = [
-        ...state.storage.kv.list<{ identity: string; expiresAt: number }>({
-          prefix: 'cloudAgentScope/',
-        }),
+      const rows = [
+        ...state.storage.sql.exec<{ session_id: string; identity: string; expires_at: number }>(
+          'SELECT session_id, identity, expires_at FROM scope_identity_fences'
+        ),
       ];
-      expect(entry).toBeDefined();
-      const value = entry![1];
-      expect(typeof value.identity).toBe('string');
-      expect(value.expiresAt).toBeGreaterThan(Date.now());
-      expect(value.expiresAt).toBeLessThanOrEqual(Date.now() + SESSION_ACCESS_SCOPE_FENCE_TTL_MS);
+      const fenceKeys = rows.map(row => row.session_id);
+      expect(fenceKeys).toHaveLength(MAX_SCOPE_IDENTITY_CACHE_ENTRIES);
+      expect(fenceKeys).not.toContain(sessionIds[0]);
+      expect(fenceKeys).toContain(newestSessionId);
+
+      const newest = rows.find(row => row.session_id === newestSessionId);
+      expect(newest).toBeDefined();
+      expect(JSON.parse(newest!.identity)).toEqual(['workspace_root', null]);
+      expect(newest!.expires_at).toBeGreaterThan(Date.now());
+      expect(newest!.expires_at).toBeLessThanOrEqual(
+        Date.now() + SESSION_ACCESS_SCOPE_FENCE_TTL_MS
+      );
+      const legacyKeys = [...state.storage.kv.list()]
+        .map(([key]) => key)
+        .filter(key => key.startsWith('cloudAgentScope/') || key.startsWith('scopedChild/'));
+      expect(legacyKeys).toEqual([]);
     });
   });
 
@@ -429,10 +466,11 @@ describe('SessionAccessCacheDO integration', () => {
 
     await runInDurableObject(stub, async (_instance, state) => {
       for (const sessionId of [firstSessionId, secondSessionId]) {
-        const key = `cloudAgentScope/${sessionId}`;
-        const value = state.storage.kv.get<{ identity: string; expiresAt: number }>(key);
-        expect(value).toBeDefined();
-        if (value !== undefined) state.storage.kv.put(key, { ...value, expiresAt: Date.now() - 1 });
+        state.storage.sql.exec(
+          'UPDATE scope_identity_fences SET expires_at = ? WHERE session_id = ?',
+          Date.now() - 1,
+          sessionId
+        );
       }
     });
 
@@ -449,10 +487,19 @@ describe('SessionAccessCacheDO integration', () => {
       cloudAgentSessionScopeId: 'workspace_other',
     });
 
-    const fenceKeys = await runInDurableObject(stub, async (_instance, state) => {
-      return [...state.storage.kv.list({ prefix: 'cloudAgentScope/' })].map(([key]) => key);
+    const fenceRows = await runInDurableObject(stub, async (_instance, state) => {
+      return [
+        ...state.storage.sql.exec<{ session_id: string; identity: string }>(
+          'SELECT session_id, identity FROM scope_identity_fences'
+        ),
+      ];
     });
-    expect(fenceKeys).toEqual([`cloudAgentScope/${firstSessionId}`]);
+    expect(fenceRows).toEqual([
+      {
+        session_id: firstSessionId,
+        identity: JSON.stringify(['workspace_other', '11111111-1111-4111-8111-111111111111']),
+      },
+    ]);
   });
 
   it('keeps the scope identity fence after invalidating the organization', async () => {
@@ -577,8 +624,14 @@ describe('SessionAccessCacheDO integration', () => {
     await stub.putScopedChildValidated(scopedChild);
     await runInDurableObject(stub, async (_instance, state) => {
       // Remove the mirrored scope fence so only the live scoped child entry can reject the write.
-      state.storage.kv.delete(`cloudAgentScope/${sessionId}`);
-      expect(state.storage.kv.get(`scopedChild/${sessionId}`)).toBeDefined();
+      state.storage.sql.exec('DELETE FROM scope_identity_fences WHERE session_id = ?', sessionId);
+      const [row] = [
+        ...state.storage.sql.exec<{ session_id: string }>(
+          'SELECT session_id FROM scoped_child_access WHERE session_id = ?',
+          sessionId
+        ),
+      ];
+      expect(row?.session_id).toBe(sessionId);
     });
     await stub.putValidated({
       sessionId,

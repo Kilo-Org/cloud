@@ -1,3 +1,5 @@
+import type { SQL } from 'drizzle-orm';
+import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const cacheMocks = vi.hoisted(() => ({
@@ -65,12 +67,25 @@ function createKv() {
 
 function makeDb() {
   const insertedRows: unknown[] = [];
+  const deleteCalls: unknown[] = [];
+  const runCalls: unknown[] = [];
   return {
     insertedRows,
+    deleteCalls,
+    runCalls,
     values: () => [],
     all: () => [],
+    run: (query: unknown) => {
+      runCalls.push(query);
+    },
     select: () => ({ from: () => ({ where: () => ({ get: () => undefined }) }) }),
-    delete: () => ({ where: () => ({ run: () => undefined }) }),
+    delete: () => ({
+      where: (where: unknown) => {
+        deleteCalls.push(where);
+        return { run: () => undefined };
+      },
+      run: () => undefined,
+    }),
     insert: () => ({
       values: (row: unknown) => ({
         onConflictDoUpdate: () => ({
@@ -94,7 +109,14 @@ function makeDO() {
     },
   };
   const instance = new SessionAccessCacheDO(state as never, {} as never);
-  return { instance, store, listCalls, insertedRows: db.insertedRows };
+  return {
+    instance,
+    store,
+    listCalls,
+    insertedRows: db.insertedRows,
+    deleteCalls: db.deleteCalls,
+    runCalls: db.runCalls,
+  };
 }
 
 beforeEach(() => {
@@ -123,8 +145,9 @@ describe('SessionAccessCacheDO tombstone pruning', () => {
 
     await instance.putValidated(access);
 
-    expect(listCalls).toHaveLength(1);
-    expect(listCalls[0]).toMatchObject({
+    const tombstoneListCalls = listCalls.filter(call => call.prefix === 'deletedSession/');
+    expect(tombstoneListCalls).toHaveLength(1);
+    expect(tombstoneListCalls[0]).toMatchObject({
       prefix: 'deletedSession/',
       limit: TOMBSTONE_PRUNE_BATCH_SIZE,
       returned: TOMBSTONE_PRUNE_BATCH_SIZE,
@@ -149,12 +172,17 @@ describe('SessionAccessCacheDO tombstone pruning', () => {
     }
     store.set('deletedSession/zz_live', now + 60_000);
 
+    const tombstoneListCalls = () => listCalls.filter(call => call.prefix === 'deletedSession/');
+
     await instance.putValidated(access);
-    expect(listCalls[0]).toMatchObject({ limit: TOMBSTONE_PRUNE_BATCH_SIZE, returned: 32 });
+    expect(tombstoneListCalls()[0]).toMatchObject({
+      limit: TOMBSTONE_PRUNE_BATCH_SIZE,
+      returned: 32,
+    });
     expect(store.get('deletedSessionPruneCursor')).toBe('deletedSession/ses_0031');
 
     await instance.putValidated(access);
-    expect(listCalls[1]).toMatchObject({
+    expect(tombstoneListCalls()[1]).toMatchObject({
       limit: TOMBSTONE_PRUNE_BATCH_SIZE,
       startAfter: 'deletedSession/ses_0031',
       returned: 11,
@@ -164,11 +192,11 @@ describe('SessionAccessCacheDO tombstone pruning', () => {
 
     // A fresh write starts a new sweep from the beginning.
     await instance.putValidated(access);
-    expect(listCalls[2]).toMatchObject({
+    expect(tombstoneListCalls()[2]).toMatchObject({
       limit: TOMBSTONE_PRUNE_BATCH_SIZE,
       returned: 1,
     });
-    expect(listCalls[2].startAfter).toBeUndefined();
+    expect(tombstoneListCalls()[2].startAfter).toBeUndefined();
     expect(store.get('deletedSession/zz_live')).toBe(now + 60_000);
   });
 
@@ -179,14 +207,16 @@ describe('SessionAccessCacheDO tombstone pruning', () => {
 
     await instance.putValidated(access);
 
-    expect(listCalls[0]).toMatchObject({ returned: 2 });
+    expect(listCalls.find(call => call.prefix === 'deletedSession/')).toMatchObject({
+      returned: 2,
+    });
     expect([...store.keys()].sort()).toEqual(['deletedSession/ses_live']);
   });
 });
 
 describe('SessionAccessCacheDO lazy migration', () => {
   it('coalesces concurrent validations onto one in-flight migration', async () => {
-    const { instance, store } = makeDO();
+    const { instance, insertedRows } = makeDO();
     const pending = Promise.withResolvers<void>();
     cacheMocks.migrate.mockImplementationOnce(() => pending.promise);
     const first = instance.putValidated({
@@ -204,12 +234,22 @@ describe('SessionAccessCacheDO lazy migration', () => {
     pending.resolve();
     await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined]);
     expect(cacheMocks.migrate).toHaveBeenCalledTimes(1);
-    expect(store.get('cloudAgentScope/ses_migration_one')).toBeDefined();
-    expect(store.get('cloudAgentScope/ses_migration_two')).toBeDefined();
+    expect(insertedRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          session_id: 'ses_migration_one',
+          identity: JSON.stringify(['scope_one', null]),
+        }),
+        expect.objectContaining({
+          session_id: 'ses_migration_two',
+          identity: JSON.stringify(['scope_two', null]),
+        }),
+      ])
+    );
   });
 
   it('clears the in-flight migration after a rejection so a retry succeeds', async () => {
-    const { instance, store } = makeDO();
+    const { instance, insertedRows } = makeDO();
     cacheMocks.migrate.mockImplementationOnce(() => Promise.reject(new Error('migration failed')));
     const retry = {
       sessionId: 'ses_retry_migration',
@@ -218,11 +258,26 @@ describe('SessionAccessCacheDO lazy migration', () => {
     };
 
     await expect(instance.putValidated(retry)).rejects.toThrow('migration failed');
-    expect(store.get('cloudAgentScope/ses_retry_migration')).toBeUndefined();
+    expect(
+      insertedRows.some(
+        row =>
+          typeof row === 'object' &&
+          row !== null &&
+          'session_id' in row &&
+          row.session_id === 'ses_retry_migration'
+      )
+    ).toBe(false);
 
     await expect(instance.putValidated(retry)).resolves.toBeUndefined();
     expect(cacheMocks.migrate).toHaveBeenCalledTimes(2);
-    expect(store.get('cloudAgentScope/ses_retry_migration')).toBeDefined();
+    expect(insertedRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          session_id: 'ses_retry_migration',
+          identity: JSON.stringify(['scope_retry', null]),
+        }),
+      ])
+    );
   });
 
   it.each([
@@ -251,4 +306,70 @@ describe('SessionAccessCacheDO lazy migration', () => {
       expect(insertedRows).toEqual([]);
     }
   );
+});
+
+describe('SessionAccessCacheDO indexed storage', () => {
+  it('uses indexed SQLite queries without scope or child KV prefix scans after migration', async () => {
+    const dialect = new SQLiteSyncDialect();
+    const { instance, listCalls, deleteCalls } = makeDO();
+    await instance.putValidated({
+      sessionId: 'ses_warm_scope',
+      organizationId: null,
+      cloudAgentSessionScopeId: 'scope_warm',
+    });
+    expect(listCalls.filter(call => call.prefix !== 'deletedSession/')).toHaveLength(2);
+    listCalls.length = 0;
+    deleteCalls.length = 0;
+
+    await instance.putValidated({
+      sessionId: 'ses_sqlite_scope',
+      organizationId: null,
+      cloudAgentSessionScopeId: 'scope_sqlite',
+    });
+    await instance.putScopedChildValidated({
+      sessionId: 'ses_sqlite_child',
+      organizationId: 'org_sqlite',
+      cloudAgentSessionScopeId: 'scope_sqlite',
+      cloudAgentWorktreeId: 'worktree_sqlite',
+      memberRootKiloSessionId: 'ses_sqlite_root',
+    });
+    await instance.invalidateOrganization('org_sqlite');
+    await instance.invalidateAll();
+
+    expect(listCalls.filter(call => call.prefix !== 'deletedSession/')).toEqual([]);
+    const queries = deleteCalls.map(call => dialect.sqlToQuery(call as SQL).sql);
+    expect(queries).toHaveLength(9);
+    expect(
+      queries.filter(
+        query =>
+          query.includes('scope_identity_fences') &&
+          query.includes('ORDER BY') &&
+          query.includes('LIMIT -1 OFFSET')
+      )
+    ).toHaveLength(2);
+    expect(
+      queries.filter(
+        query =>
+          query.includes('scoped_child_access') &&
+          query.includes('ORDER BY') &&
+          query.includes('LIMIT -1 OFFSET')
+      )
+    ).toHaveLength(1);
+    expect(
+      queries.filter(
+        query =>
+          query.includes('scope_identity_fences') &&
+          query.includes('expires_at') &&
+          query.includes('<=')
+      )
+    ).toHaveLength(2);
+    expect(
+      queries.filter(
+        query =>
+          query.includes('scoped_child_access') &&
+          query.includes('expires_at') &&
+          query.includes('<=')
+      )
+    ).toHaveLength(1);
+  });
 });

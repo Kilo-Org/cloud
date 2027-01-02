@@ -122,7 +122,7 @@ import {
 } from './running-cost-seed';
 import migrations from '../../drizzle/migrations';
 import { migrationsCurrent } from '@kilocode/worker-utils';
-import { hasStoredTable } from './migrations';
+import { ensureSessionAccessCacheTables, hasStoredTable } from './migrations';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import {
   applySessionLiveSummaryStatus,
@@ -852,6 +852,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (this.schemaReady) return;
     this.migration ??= (async () => {
       if (!migrationsCurrent(this.db, LATEST_MIGRATION_MILLIS)) {
+        ensureSessionAccessCacheTables(this.db);
         await migrate(this.db, migrations);
       }
       this.schemaReady = true;

@@ -5,7 +5,10 @@ import { describe, expect, it } from 'vitest';
 import { tryEncodeKiloSdkMessagesCursor } from '@kilocode/session-ingest-contracts';
 
 import migrations from '../../drizzle/migrations';
-import type { SessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
+import {
+  SESSION_ACCESS_SCOPE_FENCE_TTL_MS,
+  type SessionAccessCacheDO,
+} from '../../src/dos/SessionAccessCacheDO';
 import type { SessionIngestDO } from '../../src/dos/SessionIngestDO';
 
 type IngestStub = DurableObjectStub<SessionIngestDO>;
@@ -229,6 +232,9 @@ describe('SessionIngestDO lazy migrations', () => {
         expect.arrayContaining([
           'ingest_items_item_type_item_id_idx',
           'ingest_items_inline_message_id_idx',
+          'scope_identity_fences_expires_at_idx',
+          'scoped_child_access_organization_id_idx',
+          'scoped_child_access_expires_at_idx',
         ])
       );
       const rows = [
@@ -350,15 +356,6 @@ describe('SessionAccessCacheDO lazy migrations', () => {
     await expect(stub.getAccess(sessionId)).resolves.toBeNull();
     await expect(stub.has(sessionId)).resolves.toBe(false);
     await expect(stub.getScopedChildAccess(sessionId)).resolves.toBeNull();
-    await expect(
-      stub.putScopedChildValidated({
-        sessionId,
-        organizationId: null,
-        cloudAgentSessionScopeId: 'scope_lazy',
-        cloudAgentWorktreeId: 'worktree_lazy',
-        memberRootKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
-      })
-    ).resolves.toBeUndefined();
     await expect(stub.deleteSession(sessionId)).resolves.toBeUndefined();
     await expect(stub.remove(sessionId)).resolves.toBeUndefined();
     await expect(stub.invalidateOrganization('organization_lazy')).resolves.toBeUndefined();
@@ -374,6 +371,33 @@ describe('SessionAccessCacheDO lazy migrations', () => {
     });
   });
 
+  it('triggers lazy migration when putScopedChildValidated writes a brand-new object', async () => {
+    const suffix = crypto.randomUUID().replaceAll('-', '');
+    const stub = cacheStub(`usr_cache_child_lazy_${suffix}`);
+    const access = {
+      sessionId: 'ses_12345678901234567890123456',
+      organizationId: null,
+      cloudAgentSessionScopeId: 'scope_lazy',
+      cloudAgentWorktreeId: 'worktree_lazy',
+      memberRootKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+    };
+
+    await stub.putScopedChildValidated(access);
+
+    await expect(stub.getScopedChildAccess(access.sessionId)).resolves.toEqual(access);
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(userTables(state)).toEqual([
+        '__drizzle_migrations',
+        'agent_notification_dispatch',
+        'ingest_items',
+        'ingest_meta',
+        'scope_identity_fences',
+        'scoped_child_access',
+        'sessions',
+      ]);
+    });
+  });
+
   it('refuses a conflicting validation from a KV scope fence without migrating', async () => {
     const suffix = crypto.randomUUID().replaceAll('-', '');
     const stub = cacheStub(`usr_cache_fence_${suffix}`);
@@ -385,7 +409,19 @@ describe('SessionAccessCacheDO lazy migrations', () => {
       cloudAgentWorktreeId: 'worktree_lazy',
       memberRootKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
     };
-    await stub.putScopedChildValidated(scopedChild);
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.kv.put(
+        `cloudAgentScope/${sessionId}`,
+        JSON.stringify(['workspace_root', scopedChild.organizationId])
+      );
+      state.storage.kv.put(`scopedChild/${sessionId}`, {
+        organizationId: scopedChild.organizationId,
+        cloudAgentSessionScopeId: scopedChild.cloudAgentSessionScopeId,
+        cloudAgentWorktreeId: scopedChild.cloudAgentWorktreeId,
+        memberRootKiloSessionId: scopedChild.memberRootKiloSessionId,
+        expiresAt: Date.now() + 60_000,
+      });
+    });
     await expect(
       stub.putValidated({
         sessionId,
@@ -393,11 +429,101 @@ describe('SessionAccessCacheDO lazy migrations', () => {
         cloudAgentSessionScopeId: 'other_scope',
       })
     ).resolves.toBeUndefined();
+    await expect(
+      stub.putScopedChildValidated({
+        sessionId,
+        organizationId: '22222222-2222-4222-8222-222222222222',
+        cloudAgentSessionScopeId: 'other_scope',
+        cloudAgentWorktreeId: 'worktree_lazy',
+        memberRootKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+      })
+    ).resolves.toBeUndefined();
     await expect(stub.getScopedChildAccess(sessionId)).resolves.toEqual(scopedChild);
     await expect(stub.getAccess(sessionId)).resolves.toBeNull();
 
     await runInDurableObject(stub, (_instance, state) => {
       expect(userTables(state)).toEqual([]);
+    });
+  });
+
+  it('migrates legacy KV scope fences and scoped child entries into indexed tables', async () => {
+    const suffix = crypto.randomUUID().replaceAll('-', '');
+    const stub = cacheStub(`usr_cache_legacy_kv_${suffix}`);
+    const legacySessionId = 'ses_legacy_scope_0000000000001';
+    const legacyChildId = 'ses_legacy_child_0000000000001';
+    const legacyIdentity = JSON.stringify([
+      'workspace_legacy',
+      '11111111-1111-4111-8111-111111111111',
+    ]);
+    const now = Date.now();
+    const child = {
+      sessionId: legacyChildId,
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      cloudAgentSessionScopeId: 'workspace_legacy',
+      cloudAgentWorktreeId: 'worktree_legacy',
+      memberRootKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+    };
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.kv.put(`cloudAgentScope/${legacySessionId}`, legacyIdentity);
+      state.storage.kv.put(`cloudAgentScope/ses_expired_fence`, {
+        identity: legacyIdentity,
+        expiresAt: now - 1,
+      });
+      state.storage.kv.put(`scopedChild/${legacyChildId}`, {
+        organizationId: child.organizationId,
+        cloudAgentSessionScopeId: child.cloudAgentSessionScopeId,
+        cloudAgentWorktreeId: child.cloudAgentWorktreeId,
+        memberRootKiloSessionId: child.memberRootKiloSessionId,
+        expiresAt: now + 60_000,
+      });
+      state.storage.kv.put('scopedChild/ses_expired_child', {
+        organizationId: child.organizationId,
+        cloudAgentSessionScopeId: child.cloudAgentSessionScopeId,
+        cloudAgentWorktreeId: child.cloudAgentWorktreeId,
+        memberRootKiloSessionId: child.memberRootKiloSessionId,
+        expiresAt: now - 1,
+      });
+    });
+
+    await stub.putValidated({
+      sessionId: 'ses_legacy_trigger',
+      organizationId: null,
+      cloudAgentSessionScopeId: 'workspace_trigger',
+    });
+
+    await expect(stub.getScopedChildAccess(legacyChildId)).resolves.toEqual(child);
+    await expect(stub.getScopedChildAccess('ses_expired_child')).resolves.toBeNull();
+    await runInDurableObject(stub, async (_instance, state) => {
+      const fences = [
+        ...state.storage.sql.exec<{ session_id: string; identity: string; expires_at: number }>(
+          'SELECT session_id, identity, expires_at FROM scope_identity_fences ORDER BY session_id'
+        ),
+      ];
+      expect(fences).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            session_id: legacySessionId,
+            identity: legacyIdentity,
+          }),
+          expect.objectContaining({ session_id: 'ses_legacy_trigger' }),
+        ])
+      );
+      expect(fences.map(row => row.session_id)).not.toContain('ses_expired_fence');
+      const migrated = fences.find(row => row.session_id === legacySessionId);
+      expect(migrated!.expires_at).toBeGreaterThan(Date.now());
+      expect(migrated!.expires_at).toBeLessThanOrEqual(
+        now + SESSION_ACCESS_SCOPE_FENCE_TTL_MS + 1000
+      );
+      const children = [
+        ...state.storage.sql.exec<{ session_id: string }>(
+          'SELECT session_id FROM scoped_child_access ORDER BY session_id'
+        ),
+      ].map(row => row.session_id);
+      expect(children).toEqual([legacyChildId]);
+      const remainingKeys = [...state.storage.kv.list()]
+        .map(([key]) => key)
+        .filter(key => key.startsWith('cloudAgentScope/') || key.startsWith('scopedChild/'));
+      expect(remainingKeys).toEqual([]);
     });
   });
 
@@ -465,6 +591,9 @@ describe('SessionAccessCacheDO lazy migrations', () => {
         expect.arrayContaining([
           'ingest_items_item_type_item_id_idx',
           'ingest_items_inline_message_id_idx',
+          'scope_identity_fences_expires_at_idx',
+          'scoped_child_access_organization_id_idx',
+          'scoped_child_access_expires_at_idx',
         ])
       );
       const rows = [

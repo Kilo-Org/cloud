@@ -82,3 +82,37 @@ export const agentNotificationDispatch = sqliteTable('agent_notification_dispatc
   state: text('state', { enum: ['pending', 'dispatched'] }).notNull(),
   created_at: integer('created_at').notNull(),
 });
+
+/**
+ * Scope-identity fences for validated session access, indexed by expiry so the write path can
+ * drop lapsed and excess fences without scanning the KV store.
+ */
+export const scopeIdentityFences = sqliteTable(
+  'scope_identity_fences',
+  {
+    session_id: text('session_id').primaryKey(),
+    identity: text('identity').notNull(),
+    expires_at: integer('expires_at').notNull(),
+  },
+  table => [index('scope_identity_fences_expires_at_idx').on(table.expires_at)]
+);
+
+/**
+ * Cached scoped child-session resolutions, indexed by organization for invalidation and by
+ * expiry for pruning and capacity eviction.
+ */
+export const scopedChildAccess = sqliteTable(
+  'scoped_child_access',
+  {
+    session_id: text('session_id').primaryKey(),
+    organization_id: text('organization_id'),
+    cloud_agent_session_scope_id: text('cloud_agent_session_scope_id').notNull(),
+    cloud_agent_worktree_id: text('cloud_agent_worktree_id').notNull(),
+    member_root_kilo_session_id: text('member_root_kilo_session_id').notNull(),
+    expires_at: integer('expires_at').notNull(),
+  },
+  table => [
+    index('scoped_child_access_organization_id_idx').on(table.organization_id),
+    index('scoped_child_access_expires_at_idx').on(table.expires_at),
+  ]
+);

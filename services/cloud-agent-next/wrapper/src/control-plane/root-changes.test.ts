@@ -16,12 +16,13 @@ import type {
 import {
   flattenGroupedSnapshot,
   groupedWorktreeSnapshotSchema,
+  type GroupedWorktreeSnapshot,
 } from '../../../src/shared/worktree-groups.js';
 import type { WrapperKiloClient } from '../kilo-api.js';
 import { collectWorktreeSnapshot } from '../control/worktree-changes.js';
 import { resetDirectoryOperationState } from '../control/worktree-operations.js';
 import { createControlPlaneKiloRequests } from './kilo-requests.js';
-import { captureRootSnapshots, fitSnapshotBudget, rootBaseRef } from './root-changes.js';
+import { captureRootSnapshots, rootBaseRef } from './root-changes.js';
 import { createControlPlaneWorktreeChanges } from './worktree-changes.js';
 import type { RouteRoot } from './workspace-roots.js';
 
@@ -347,15 +348,19 @@ describe('the snapshot budget of a multi-repository route', () => {
     expect(frames[0]).toMatchObject({ type: 'worktree.result', ok: true });
   });
 
-  it('leaves a result inside the budget as it is', () => {
-    const grouped = {
-      repositories: roots.map(root => ({
-        directory: root.directory,
-        repoFullName: root.repoFullName!,
-        capture: bigCapture(1, 5),
-      })),
-    };
-    expect(fitSnapshotBudget(grouped)).toBe(grouped);
+  it('leaves a result inside the budget as it is', async () => {
+    const capture = bigCapture(1, 5);
+    const grouped = await captureRootSnapshots({
+      roots,
+      revision: 5,
+      capture: async () => capture,
+    });
+    expect(grouped.repositories).toHaveLength(roots.length);
+    for (const [index, group] of grouped.repositories.entries()) {
+      expect(group.directory).toBe(roots[index]!.directory);
+      expect(group.repoFullName).toBe(roots[index]!.repoFullName!);
+      expect(group.capture).toEqual(capture);
+    }
   });
 
   it('evicts earlier records when a later root overhead pushes the snapshot past the budget', async () => {
@@ -446,34 +451,33 @@ describe('the snapshot budget of a multi-repository route', () => {
   });
 
   it('fits grouped snapshots without JSON.stringify', async () => {
-    const overBudget = {
-      repositories: roots.map(root => ({
-        directory: root.directory,
-        repoFullName: root.repoFullName!,
-        capture: bigCapture(3, 5),
-      })),
-    };
     const originalStringify = JSON.stringify;
     let stringifyCalls = 0;
     JSON.stringify = ((...args: unknown[]) => {
       stringifyCalls += 1;
       return originalStringify(...(args as Parameters<typeof JSON.stringify>));
     }) as typeof JSON.stringify;
-    let fitted: ReturnType<typeof fitSnapshotBudget>;
+    let fitted: GroupedWorktreeSnapshot;
     try {
-      fitted = fitSnapshotBudget(overBudget, 20_000);
-      await captureRootSnapshots({
+      fitted = await captureRootSnapshots({
         roots,
         revision: 5,
-        capture: async () => bigCapture(2, 5),
+        capture: async () => bigCapture(15, 5),
       });
     } finally {
       JSON.stringify = originalStringify;
     }
 
     expect(stringifyCalls).toBe(0);
-    expect(jsonUtf8ByteLength(fitted)).toBeLessThanOrEqual(20_000);
+    expect(jsonUtf8ByteLength(fitted)).toBeLessThanOrEqual(MAX_WORKTREE_SNAPSHOT_BYTES);
     expect(groupedWorktreeSnapshotSchema.safeParse(fitted).success).toBe(true);
+    expect(
+      fitted.repositories.some(group =>
+        group.capture.files.some(
+          file => file.diff.status === 'omitted' && file.diff.reason === 'budget_exhausted'
+        )
+      )
+    ).toBe(true);
   });
 
   it('captures one root at a time and retains only budgeted content across many roots', async () => {

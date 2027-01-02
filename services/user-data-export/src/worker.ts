@@ -1227,6 +1227,27 @@ export async function reconcile(env: ExportEnv, ctx?: SecretsExecutionContext): 
   await withSpan('reconcile_notifications', {}, () => dispatchReadyNotifications(env, state, ctx));
 }
 
+const MULTIPART_ABORT_CONCURRENCY = 8;
+const NOTIFICATION_DISPATCH_CONCURRENCY = 8;
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      const item = items[index];
+      if (item === undefined) break;
+      await worker(item);
+    }
+  });
+  await Promise.all(workers);
+}
+
 export async function processScheduledExportWork(
   env: {
     EXPORT_BUCKET: Pick<R2Bucket, 'delete' | 'resumeMultipartUpload'>;
@@ -1235,45 +1256,68 @@ export async function processScheduledExportWork(
   state: Pick<
     ReturnType<typeof createStateDb>,
     | 'expiredObjects'
-    | 'markExpired'
+    | 'markExportsExpired'
     | 'failedMultipartUploads'
-    | 'clearMultipartUpload'
+    | 'clearMultipartUploads'
     | 'claimPendingOutbox'
     | 'completeOutboxClaims'
     | 'releaseOutboxClaims'
   >
 ): Promise<void> {
-  for (const item of await state.expiredObjects()) {
+  const expired = await state.expiredObjects();
+  if (expired.length > 0) {
     let stage = 'r2_delete';
     try {
-      await env.EXPORT_BUCKET.delete(item.r2_object_key);
+      await env.EXPORT_BUCKET.delete(expired.map(item => item.r2_object_key));
       stage = 'state_update';
-      await state.markExpired(item.id);
-      logExportEvent('info', 'export_expired_object_deleted', { exportId: item.id });
+      await state.markExportsExpired(expired.map(item => item.id));
+      for (const item of expired) {
+        logExportEvent('info', 'export_expired_object_deleted', { exportId: item.id });
+      }
     } catch (error) {
-      logExportEvent('warn', 'export_expiry_cleanup_failed', {
-        exportId: item.id,
-        stage,
-        ...safeError(error),
-      });
+      for (const item of expired) {
+        logExportEvent('warn', 'export_expiry_cleanup_failed', {
+          exportId: item.id,
+          stage,
+          ...safeError(error),
+        });
+      }
     }
   }
-  for (const item of await state.failedMultipartUploads()) {
-    let stage = 'multipart_abort';
-    try {
-      const key = userDataExportObjectKey(item.id);
-      await abortMultipartUpload(
-        env.EXPORT_BUCKET.resumeMultipartUpload(key, item.multipart_upload_id)
-      );
-      stage = 'state_update';
-      await state.clearMultipartUpload(item.id);
-      logExportEvent('info', 'failed_export_multipart_deleted', { exportId: item.id });
-    } catch (error) {
-      logExportEvent('warn', 'failed_export_multipart_cleanup_failed', {
-        exportId: item.id,
-        stage,
-        ...safeError(error),
-      });
+  const uploads = await state.failedMultipartUploads();
+  if (uploads.length > 0) {
+    const abortedIds = new Set<string>();
+    await runWithConcurrency(uploads, MULTIPART_ABORT_CONCURRENCY, async item => {
+      try {
+        const objectPath = userDataExportObjectKey(item.id);
+        await abortMultipartUpload(
+          env.EXPORT_BUCKET.resumeMultipartUpload(objectPath, item.multipart_upload_id)
+        );
+        abortedIds.add(item.id);
+      } catch (error) {
+        logExportEvent('warn', 'failed_export_multipart_cleanup_failed', {
+          exportId: item.id,
+          stage: 'multipart_abort',
+          ...safeError(error),
+        });
+      }
+    });
+    const clearedIds = uploads.filter(item => abortedIds.has(item.id)).map(item => item.id);
+    if (clearedIds.length > 0) {
+      try {
+        await state.clearMultipartUploads(clearedIds);
+        for (const exportId of clearedIds) {
+          logExportEvent('info', 'failed_export_multipart_deleted', { exportId });
+        }
+      } catch (error) {
+        for (const exportId of clearedIds) {
+          logExportEvent('warn', 'failed_export_multipart_cleanup_failed', {
+            exportId,
+            stage: 'state_update',
+            ...safeError(error),
+          });
+        }
+      }
     }
   }
   const claimed = await state.claimPendingOutbox();
@@ -1340,8 +1384,6 @@ export async function processScheduledExportWork(
   }
 }
 
-const MULTIPART_ABORT_CONCURRENCY = 8;
-
 export async function deletePendingObjects(
   bucket: Pick<R2Bucket, 'delete' | 'resumeMultipartUpload'>,
   state: Pick<
@@ -1357,29 +1399,20 @@ export async function deletePendingObjects(
     (item): item is (typeof items)[number] & { multipart_upload_id: string } =>
       item.multipart_upload_id !== null
   );
-  let nextIndex = 0;
-  const workers = Array.from(
-    { length: Math.min(MULTIPART_ABORT_CONCURRENCY, abortable.length) },
-    async () => {
-      while (nextIndex < abortable.length) {
-        const item = abortable[nextIndex++];
-        if (item === undefined) break;
-        try {
-          await abortMultipartUpload(
-            bucket.resumeMultipartUpload(item.object_key, item.multipart_upload_id)
-          );
-        } catch (error) {
-          failedAbortKeys.add(item.object_key);
-          logExportEvent('warn', 'account_export_object_cleanup_failed', {
-            exportId: exportIdFromUserDataExportObjectKey(item.object_key),
-            stage: 'multipart_abort',
-            ...safeError(error),
-          });
-        }
-      }
+  await runWithConcurrency(abortable, MULTIPART_ABORT_CONCURRENCY, async item => {
+    try {
+      await abortMultipartUpload(
+        bucket.resumeMultipartUpload(item.object_key, item.multipart_upload_id)
+      );
+    } catch (error) {
+      failedAbortKeys.add(item.object_key);
+      logExportEvent('warn', 'account_export_object_cleanup_failed', {
+        exportId: exportIdFromUserDataExportObjectKey(item.object_key),
+        stage: 'multipart_abort',
+        ...safeError(error),
+      });
     }
-  );
-  await Promise.all(workers);
+  });
   if (failedAbortKeys.size > 0) {
     await state.recordObjectDeletionFailures([...failedAbortKeys]);
   }
@@ -1461,7 +1494,9 @@ export async function dispatchReadyNotifications(
       ? async () => undefined
       : () => (sharedKey ??= readUserDataExportSecret(env, 'INTERNAL_API_SECRET', ctx)),
   };
-  for (const item of pending) {
+  let stopDispatch = false;
+  await runWithConcurrency(pending, NOTIFICATION_DISPATCH_CONCURRENCY, async item => {
+    if (stopDispatch) return;
     // Per item: a held STS token is a memory read, and a long sweep presents a fresh one.
     let credential: Awaited<ReturnType<typeof webInternalCredential>>;
     try {
@@ -1475,6 +1510,7 @@ export async function dispatchReadyNotifications(
     } catch (error) {
       // An unreadable shared key is a credential problem, not a failed sweep: report it the way the
       // unavailable path does and leave every item for the next run.
+      stopDispatch = true;
       logExportEvent('warn', 'export_notification_callback_failed', {
         exportId: item.id,
         reason: 'credential_unavailable',
@@ -1487,7 +1523,8 @@ export async function dispatchReadyNotifications(
         exportId: item.id,
         reason: 'credential_unavailable',
       });
-      if (production) continue;
+      if (production) return;
+      stopDispatch = true;
       return;
     }
     try {
@@ -1512,7 +1549,7 @@ export async function dispatchReadyNotifications(
           status: response.status,
           redirectHost: redirectTargetHost(response, callbackUrl),
         });
-        continue;
+        return;
       }
       logExportEvent(response.ok ? 'info' : 'warn', 'export_notification_callback_completed', {
         exportId: item.id,
@@ -1528,5 +1565,5 @@ export async function dispatchReadyNotifications(
         ...safeError(error),
       });
     }
-  }
+  });
 }

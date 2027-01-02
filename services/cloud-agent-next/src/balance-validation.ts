@@ -334,6 +334,14 @@ export function extractProcedureNames(pathname: string, isBatch: boolean): strin
   return isBatch ? path.split(',') : [path];
 }
 
+/**
+ * Mirrors tRPC's batch detection: a request is batched only when the `batch`
+ * query parameter is exactly `1`.
+ */
+export function isBatchTrpcRequest(url: URL): boolean {
+  return url.searchParams.get('batch') === '1';
+}
+
 export type TrpcCallInput = {
   procedure: string;
   input: unknown;
@@ -382,7 +390,7 @@ async function readRawInputs(
  * procedure so it can enforce balance per scope instead of once per request.
  */
 export async function readTrpcCalls(request: Request, url: URL): Promise<TrpcCallsReadResult> {
-  const isBatch = url.searchParams.get('batch') === '1';
+  const isBatch = isBatchTrpcRequest(url);
   const procedures = extractProcedureNames(url.pathname, isBatch);
   if (procedures === null) {
     return { success: false, message: 'Invalid request path' };

@@ -13,7 +13,7 @@ import { V1Failure, invalid, notFound, parseBody, readJsonBody } from './errors.
 import { json, type V1Handler } from './http.js';
 import { claimIdempotency, readIdempotencyKey, replayResponse } from './idempotency.js';
 import { controlError, requireReady } from './sandbox-ready.js';
-import { terminalCreateSchema } from './schemas.js';
+import { closeTerminalResponseSchema, terminalCreateSchema } from './schemas.js';
 import type { V1RouteId } from './scopes.js';
 import { requireRunning, requireSandbox } from './workspaces.js';
 
@@ -337,6 +337,6 @@ export const terminalHandlers: Readonly<Record<TerminalRouteId, V1Handler>> = {
     requireRunning(handle);
     const closed = await handle.control.closeWorkspaceTerminal(terminalId);
     if (!closed.ok) throw controlError(closed.error);
-    return json({ closed: true });
+    return json(closeTerminalResponseSchema.parse({ closed: true }));
   },
 };

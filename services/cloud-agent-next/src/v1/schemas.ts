@@ -25,7 +25,10 @@ import {
   sandboxCommandFields,
 } from '../shared/control-plane-protocol.js';
 import { sandboxTerminalSizeSchema } from '../shared/sandbox-terminal-protocol.js';
-import { isolatedRepositoryPolicy } from '../shared/isolated-repository.js';
+import {
+  isolatedReadOnlyRepositorySchema,
+  isolatedRepositoryPolicy,
+} from '../shared/isolated-repository.js';
 import { ISOLATED_REPOSITORY_MODEL } from '../kilo/isolated-repository-gateway.js';
 import {
   PUBLIC_SANDBOX_PROVIDERS,
@@ -95,6 +98,19 @@ export const createSandboxSchema = z
     label: z.string().min(1).max(200).optional(),
   })
   .describe('Create a blank, repository-, environment- or profile-backed sandbox');
+
+export const isolatedReadOnlySandboxSchema = createSandboxSchema.extend({
+  provider: z.literal('kilo-managed').optional(),
+  repositoryPolicy: isolatedRepositoryPolicy,
+  repositories: z.tuple([
+    repositorySchema.required({ branch: true }).extend({
+      platform: z.literal('github'),
+      fullName: isolatedReadOnlyRepositorySchema,
+    }),
+  ]),
+  environmentId: z.never().optional(),
+  profileId: z.never().optional(),
+});
 
 export const sandboxPreflightSchema = z.strictObject({
   repositoryPolicy: isolatedRepositoryPolicy,
@@ -315,6 +331,48 @@ export const FINAL_SANDBOX_ERROR_CODES: ReadonlySet<SandboxErrorCode> = new Set(
   'repository_access_denied',
 ]);
 
+/** The response of an operation accepted for asynchronous processing. */
+export const acceptedOperationResponseSchema = z.strictObject({
+  operationId: z.uuid(),
+  /** Only when the operation has one: the preparation a start began, or the allocation a deferred signal waits for. */
+  generation: z.string().optional(),
+  status: z.string(),
+});
+
+/** The response of stopping a sandbox that was already stopped or confirmed absent. */
+export const stopSandboxResponseSchema = z.strictObject({
+  operationId: z.uuid(),
+  status: z.literal('stopped'),
+});
+
+/** A minted preview entry link. */
+export const previewResponseSchema = z.strictObject({
+  url: z.url(),
+  expiresAt: z.iso.datetime(),
+});
+
+/** A signal accepted by a durable process. */
+export const signalProcessResponseSchema = z.strictObject({
+  delivered: z.literal(true),
+});
+
+/** A closed interactive terminal. */
+export const closeTerminalResponseSchema = z.strictObject({
+  closed: z.literal(true),
+});
+
+/** The written file path and byte count. */
+export const writeFileResponseSchema = z.strictObject({
+  path: z.string(),
+  bytes: z.int().nonnegative(),
+});
+
+/** The response of deleting a chat whose cleanup completed synchronously. */
+export const deleteChatResponseSchema = z.strictObject({
+  deleted: z.literal(true),
+  cleanup: z.literal('complete'),
+});
+
 export const sandboxInfoSchema = z
   .strictObject({
     id: z.string().min(1),
@@ -483,6 +541,13 @@ export const optionsSchema = z
   .describe('What this caller may create');
 
 export type SandboxInfo = z.infer<typeof sandboxInfoSchema>;
+export type AcceptedOperationResponse = z.infer<typeof acceptedOperationResponseSchema>;
+export type StopSandboxResponse = z.infer<typeof stopSandboxResponseSchema>;
+export type PreviewResponse = z.infer<typeof previewResponseSchema>;
+export type SignalProcessResponse = z.infer<typeof signalProcessResponseSchema>;
+export type CloseTerminalResponse = z.infer<typeof closeTerminalResponseSchema>;
+export type WriteFileResponse = z.infer<typeof writeFileResponseSchema>;
+export type DeleteChatResponse = z.infer<typeof deleteChatResponseSchema>;
 export type ProcessInfo = z.infer<typeof processInfoSchema>;
 export type ChatInfo = z.infer<typeof chatInfoSchema>;
 export type SendMessageResponse = z.infer<typeof sendMessageResponseSchema>;

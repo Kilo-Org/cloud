@@ -52,12 +52,14 @@ import {
   unavailable,
 } from './errors.js';
 import {
+  acceptedOperationResponseSchema,
   auditQuerySchema,
   changesCaptureSchema,
   changesFileQuerySchema,
   createChatSchema,
   createSandboxSchema,
   chatListQuerySchema,
+  deleteChatResponseSchema,
   execResultSchema,
   execSchema,
   fileListQuerySchema,
@@ -71,6 +73,8 @@ import {
   sandboxListQuerySchema,
   sandboxListResponseSchema,
   sandboxPreflightSchema,
+  signalProcessResponseSchema,
+  stopSandboxResponseSchema,
   workspaceChatListResponseSchema,
   patchSandboxSchema,
   previewSchema,
@@ -80,6 +84,7 @@ import {
   signalSchema,
   replyInteractionSchema,
   rejectInteractionSchema,
+  writeFileResponseSchema,
 } from './schemas.js';
 import {
   createSandbox,
@@ -133,11 +138,11 @@ function accepted(
   location: string
 ): Response {
   return json(
-    {
+    acceptedOperationResponseSchema.parse({
       operationId: input.operationId,
       ...(input.generation === undefined ? {} : { generation: input.generation }),
       status: input.status ?? 'accepted',
-    },
+    }),
     202,
     {
       location,
@@ -433,7 +438,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
           throw unavailable('stop_unconfirmed', 'Retry the sandbox stop with the same key', 1);
         });
         if (result === 'not_owned') throw notFound('No such sandbox');
-        if (result === 'confirmed') return json({ operationId, status: 'stopped' });
+        if (result === 'confirmed')
+          return json(stopSandboxResponseSchema.parse({ operationId, status: 'stopped' }));
         return accepted(
           { operationId, retryAfterSeconds: 2, status: 'stopping' },
           `/v1/sandboxes/${publicSandboxId(handle.row.worktreeId)}`
@@ -595,7 +601,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         processId: pid,
         signal: body.signal,
       });
-      if (result.ok) return json({ delivered: true });
+      if (result.ok) return json(signalProcessResponseSchema.parse({ delivered: true }));
       if (result.deferred !== undefined) {
         return accepted(
           { ...result.deferred, retryAfterSeconds: 1, status: 'deferred' },
@@ -729,7 +735,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
           throw new V1Failure(409, 'file_exists', 'The file already exists');
         throw controlError(written.error);
       }
-      return json({ path: query.path, bytes: written.value.size });
+      return json(writeFileResponseSchema.parse({ path: query.path, bytes: written.value.size }));
     },
 
     'DELETE /v1/sandboxes/:id/files': async (c, auth) => {
@@ -869,7 +875,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
             `/v1/chats/${deleted.sessionId}`
           );
         }
-        const body = { deleted: true, cleanup: deleted.cleanup };
+        const body = deleteChatResponseSchema.parse({ deleted: true, cleanup: deleted.cleanup });
         await claim?.complete({ status: 200, body, resourceId: deleted.sessionId });
         return json(body);
       } catch (error) {

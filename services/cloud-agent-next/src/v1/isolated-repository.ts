@@ -4,9 +4,9 @@ import { preflightIsolatedReadOnlyWorkspaceScm } from '../control-plane/sandbox/
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
 import { supportsIsolatedReadOnlyRepository } from '../sandbox-control/cloudflare-containers-provider.js';
 import { hashToSandboxId } from '../sandbox-id.js';
-import { isolatedReadOnlyRepositorySchema } from '../shared/isolated-repository.js';
 import type { Env } from '../types.js';
 import { forbidden, invalid, unavailable } from './errors.js';
+import { isolatedReadOnlySandboxSchema } from './schemas.js';
 import type { CreateSandboxInput } from './workspaces.js';
 import type { IsolatedRepositoryAuthority } from '../control-plane/sandbox/workspace-spec.js';
 
@@ -20,22 +20,14 @@ export function isolatedRepositoryRequest(
       'Isolated repository sandboxes require an organization'
     );
   }
-  const repository = input.repositories?.[0];
-  if (
-    input.repositoryPolicy !== 'isolated-read-only' ||
-    (input.provider !== undefined && input.provider !== 'kilo-managed') ||
-    input.environmentId !== undefined ||
-    input.profileId !== undefined ||
-    input.repositories?.length !== 1 ||
-    repository?.platform !== 'github' ||
-    repository.branch === undefined ||
-    !isolatedReadOnlyRepositorySchema.safeParse(repository.fullName).success
-  ) {
+  const parsed = isolatedReadOnlySandboxSchema.safeParse(input);
+  if (!parsed.success) {
     throw invalid(
       'invalid_repository_policy',
       'Isolated read-only requires one GitHub repository with an explicit branch, kilo-managed compute and no environment or profile'
     );
   }
+  const repository = parsed.data.repositories[0];
   return { organizationId: orgId, repository: repository.fullName.toLowerCase() };
 }
 

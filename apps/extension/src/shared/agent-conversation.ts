@@ -34,6 +34,7 @@ export type AgentToolName =
 
 const safeToolNameSet = new Set<string>(SAFE_TOOL_NAMES);
 const workflowToolNameSet = new Set<string>(WORKFLOW_TOOL_NAMES);
+const readOnlyWorkflowToolNameSet = new Set<string>(READ_ONLY_WORKFLOW_TOOL_NAMES);
 const builtinGatewayToolNameSet = new Set<string>(BUILTIN_GATEWAY_TOOL_NAMES);
 const agentModeSet = new Set<string>(AGENT_MODES);
 const errorRetryKindSet = new Set<string>(ERROR_RETRY_KINDS);
@@ -41,6 +42,8 @@ const errorRetryKindSet = new Set<string>(ERROR_RETRY_KINDS);
 export const isSafeToolName = (name: string): name is SafeToolName => safeToolNameSet.has(name);
 export const isWorkflowToolName = (name: string): name is WorkflowToolName =>
   workflowToolNameSet.has(name);
+export const isReadOnlyWorkflowToolName = (name: string): boolean =>
+  readOnlyWorkflowToolNameSet.has(name);
 export const isBuiltinGatewayToolName = (name: string): name is BuiltinGatewayToolName =>
   builtinGatewayToolNameSet.has(name);
 export const isRemoteMcpToolName = (name: string): name is RemoteMcpAgentToolName =>

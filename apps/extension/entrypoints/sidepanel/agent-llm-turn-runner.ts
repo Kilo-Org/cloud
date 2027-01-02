@@ -2,7 +2,7 @@
 /* eslint-disable max-lines -- the turn runner carries the WebMCP discovery cache alongside the tool-family wiring. */
 /* eslint-disable import/max-dependencies -- The turn runner wires every mode's tool families: browser tools, workflows, remote MCP, and web search. */
 import { browser } from '#imports';
-import { isSafeToolName, READ_ONLY_WORKFLOW_TOOL_NAMES } from '@/src/shared/agent-conversation';
+import { isReadOnlyWorkflowToolName, isSafeToolName } from '@/src/shared/agent-conversation';
 import type {
   AgentConversationEvent,
   AgentMode,
@@ -13,7 +13,7 @@ import { runLlmTurn } from '@/src/shared/agent-llm-turn-runner-core';
 import type { OnTurnUsage } from '@/src/shared/agent-llm-turn-runner-core';
 import { maxAgentToolRounds } from '@/src/shared/agent-tool-round-limit';
 import type { FetchLike } from '@/src/shared/kilo-api-url';
-import { KILO_SAFE_BROWSER_TOOL_NAMES } from '@/src/shared/browser-tool-definitions';
+import { isKiloSafeBrowserToolName } from '@/src/shared/browser-tool-definitions';
 import type { BrowserCaller } from '@/src/shared/browser-caller';
 import type { KiloGatewayToolDefinition } from '@/src/shared/kilo-api-client';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
@@ -128,7 +128,7 @@ const isReadOnlyToolCall = (toolCall: RunToolCallEvent): boolean => {
   }
 
   if (isWorkflowToolCallEvent(toolCall)) {
-    return READ_ONLY_WORKFLOW_TOOL_NAMES.some(name => name === toolCall.name);
+    return isReadOnlyWorkflowToolName(toolCall.name);
   }
 
   return isSafeToolName(toolCall.name);
@@ -270,7 +270,7 @@ export const runAgentLlmTurn = ({
     executeToolCall: async (toolCall): Promise<EvalTabResult> => {
       if (isKiloBrowserToolCallEvent(toolCall)) {
         // Navigation and page-mutating browser actions can change the page's WebMCP registrations.
-        if (!KILO_SAFE_BROWSER_TOOL_NAMES.includes(toolCall.name)) {
+        if (!isKiloSafeBrowserToolName(toolCall.name)) {
           invalidateWebMcpDiscovery();
         }
         // Safe mode exposes only the read-only tools, so a dialog answer it cannot call is not offered.

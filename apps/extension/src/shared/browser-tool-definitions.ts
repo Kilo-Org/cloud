@@ -129,3 +129,8 @@ export const createKiloBrowserToolDefinitions = (mode: AgentMode): KiloGatewayTo
 export const KILO_SAFE_BROWSER_TOOL_NAMES: readonly string[] = BROWSER_TOOL_CONTRACT.filter(
   entry => entry.readOnly
 ).map(entry => toKiloBrowserToolName(entry.name));
+
+const kiloSafeBrowserToolNameSet = new Set<string>(KILO_SAFE_BROWSER_TOOL_NAMES);
+
+export const isKiloSafeBrowserToolName = (name: string): boolean =>
+  kiloSafeBrowserToolNameSet.has(name);

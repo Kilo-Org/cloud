@@ -1,4 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import {
+  CLOUD_AGENT_ADMISSION_FAILURE_CODES,
+  RETRYABLE_RESULT_CODES as CANONICAL_RETRYABLE_RESULT_CODES,
+  toAdmissionFailureCode,
+} from '@kilocode/worker-utils/cloud-agent-failure';
 
 import { RETRYABLE_RESULT_CODES, isRetryableResultCode } from './retryable-result-codes.js';
 
@@ -21,6 +26,18 @@ describe('RETRYABLE_RESULT_CODES', () => {
       (RETRYABLE_RESULT_CODES as unknown as string[]).pop();
     }).toThrow(TypeError);
   });
+
+  it('re-exports the canonical list from the admission failure contract', () => {
+    expect(RETRYABLE_RESULT_CODES).toBe(CANONICAL_RETRYABLE_RESULT_CODES);
+  });
+
+  it.each(canonicalRetryableCodes)(
+    'maps retryable code %s to itself through toAdmissionFailureCode',
+    code => {
+      expect(CLOUD_AGENT_ADMISSION_FAILURE_CODES).toContain(code);
+      expect(toAdmissionFailureCode(code)).toBe(code);
+    }
+  );
 });
 
 describe('isRetryableResultCode', () => {

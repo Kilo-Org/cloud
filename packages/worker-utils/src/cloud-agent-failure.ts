@@ -158,6 +158,26 @@ export function userVisibleSessionFailureMessage(code: CloudAgentSessionFailureC
 }
 
 /**
+ * Canonical retryable execution error codes.
+ *
+ * These map to 503 Service Unavailable. The admission failure table and the
+ * Cloud Agent service both read from this single list.
+ */
+export const RETRYABLE_RESULT_CODES = Object.freeze([
+  'SANDBOX_CONNECT_FAILED',
+  'WORKSPACE_SETUP_FAILED',
+  'KILO_SERVER_FAILED',
+  'WRAPPER_START_FAILED',
+  'WRAPPER_FINALIZING',
+] as const);
+
+export type RetryableResultCode = (typeof RETRYABLE_RESULT_CODES)[number];
+
+export function isRetryableResultCode(code: string): code is RetryableResultCode {
+  return (RETRYABLE_RESULT_CODES as readonly string[]).includes(code);
+}
+
+/**
  * Bounded admission-result codes carried across the setup failure boundary so
  * the classifier can attribute an `initial_admission` rejection. `UNKNOWN` is a
  * runtime sentinel for a code this version does not recognise.
@@ -172,11 +192,7 @@ export const CLOUD_AGENT_ADMISSION_FAILURE_CODES = [
   'PENDING_QUEUE_FULL',
   'FORBIDDEN',
   'MODEL_VALIDATION_UNAVAILABLE',
-  'SANDBOX_CONNECT_FAILED',
-  'WORKSPACE_SETUP_FAILED',
-  'KILO_SERVER_FAILED',
-  'WRAPPER_START_FAILED',
-  'WRAPPER_FINALIZING',
+  ...RETRYABLE_RESULT_CODES,
   'UNKNOWN',
 ] as const;
 export const CloudAgentAdmissionFailureCodeSchema = z.enum(CLOUD_AGENT_ADMISSION_FAILURE_CODES);

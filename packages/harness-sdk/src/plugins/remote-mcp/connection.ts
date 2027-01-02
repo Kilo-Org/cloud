@@ -169,7 +169,7 @@ const withServer = <A>(
         Effect.sync(() => makeDeadline(timeoutMs, deps.signal)),
         made => Effect.sync(made.stop)
       );
-      const credential = yield* credentialFor(server, deps.token, deadline);
+      const credential = yield* credentialFor(server, deps.token?.bind(deps), deadline);
       if (server.auth.type === 'oauth' && deps.authProvider === undefined) {
         yield* authProviderFor(
           server,

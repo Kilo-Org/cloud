@@ -191,7 +191,11 @@ describe('SSH backup import scope', () => {
     });
 
     expect(state.sshDatabase).toHaveBeenCalledWith(ACCOUNT_A);
-    expect(state.mergeSshBackup).toHaveBeenCalledWith({ id: 'db' }, state.plan.incoming);
+    expect(state.mergeSshBackup).toHaveBeenCalledWith(
+      { id: 'db' },
+      state.plan.incoming,
+      state.plan.additions
+    );
     expect(state.toastSuccess).toHaveBeenCalled();
     expect(state.replace).toHaveBeenCalledWith('/ssh');
   });

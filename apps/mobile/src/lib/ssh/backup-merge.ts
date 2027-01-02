@@ -180,10 +180,28 @@ export function planSshBackupMerge(incoming: SshBackup, existing: SshBackup): Ss
   return { incoming, additions, conflicts };
 }
 
-export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupPlan {
+export function mergeSshBackup(
+  db: SshDatabase,
+  incoming: SshBackup,
+  approved?: SshBackup
+): SshBackupPlan {
   const accountId = requireAccountId(db);
   const existing = readSshBackup(db);
   const plan = planSshBackupMerge(incoming, existing);
+  if (approved !== undefined) {
+    const filter = <T extends { id: string }>(rows: T[], approvedRows: T[]): T[] => {
+      const approvedIds = new Set(approvedRows.map(row => row.id));
+      return rows.filter(row => approvedIds.has(row.id));
+    };
+    plan.additions = {
+      ...plan.additions,
+      keys: filter(plan.additions.keys, approved.keys),
+      hosts: filter(plan.additions.hosts, approved.hosts),
+      knownHosts: filter(plan.additions.knownHosts, approved.knownHosts),
+      snippets: filter(plan.additions.snippets, approved.snippets),
+      forwards: filter(plan.additions.forwards, approved.forwards),
+    };
+  }
   db.withTransactionSync(() => {
     const { keyRows, hostRows, createdHostIds } = prepareBackupKeyAndHostRows({
       accountId,

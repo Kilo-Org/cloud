@@ -1,12 +1,13 @@
 import { expect, it, vi } from 'vitest';
 
-import { mergeSshBackup } from './backup-merge';
+import { mergeSshBackup, planSshBackupMerge } from './backup-merge';
 import { readSshBackup, type SshBackup } from './backup-payload';
 import { type SqlValue, type SshDatabase } from './database';
 import { createSshTestDatabase } from './database.test-helpers';
 import { createForward, listForwards } from './forwards';
 import { createHost, listHosts } from './hosts';
-import { listKnownHosts, trustHostKey } from './known-hosts';
+import { createKey, deleteKey, listKeys } from './keys';
+import { listKnownHosts, removeKnownHost, trustHostKey } from './known-hosts';
 import { createSnippet, listSnippets } from './snippets';
 
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
@@ -458,6 +459,109 @@ it('imports every collection in bounded multi-row chunks', () => {
     updatedAt: 6000,
   });
   expect(restored.forwards.find(row => row.bindPort === 20_000)?.hostId).toBe(host?.id);
+});
+
+it('does not import a known host that conflicted in the confirmed plan after the device changes', () => {
+  const source = createSshTestDatabase();
+  createHost(
+    source,
+    {
+      label: 'target',
+      hostname: 'target.test',
+      username: 'test',
+      port: 2222,
+      authMethod: 'password',
+    },
+    100
+  );
+  trustHostKey(
+    source,
+    {
+      hostPattern: targetPattern,
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'ed25519-fixture',
+      fingerprintSha256: 'SHA256:host',
+    },
+    103
+  );
+  const backup = readSshBackup(source);
+
+  const destination = createSshTestDatabase();
+  trustHostKey(
+    destination,
+    {
+      hostPattern: targetPattern,
+      keyAlgorithm: 'ssh-rsa',
+      publicKeyBase64: 'existing-rsa-fixture',
+      fingerprintSha256: 'SHA256:existing',
+    },
+    50
+  );
+  const preview = planSshBackupMerge(backup, readSshBackup(destination));
+  expect(preview.conflicts).toEqual([{ collection: 'knownHosts', label: targetPattern }]);
+  expect(preview.additions.knownHosts).toEqual([]);
+  const [conflicting] = listKnownHosts(destination);
+  if (conflicting === undefined) {
+    throw new Error('Missing fixture known host');
+  }
+  removeKnownHost(destination, conflicting.id);
+
+  mergeSshBackup(destination, preview.incoming, preview.additions);
+
+  expect(listKnownHosts(destination)).toEqual([]);
+  expect(listHosts(destination).map(host => host.label)).toEqual(['target']);
+});
+
+it('rolls back when an approved host references a skipped key deleted before apply', () => {
+  const source = createSshTestDatabase();
+  const sourceKey = createKey(
+    source,
+    {
+      label: 'shared',
+      algorithm: 'ed25519',
+      source: 'imported',
+      privateKeyOpenssh: 'private-fixture',
+      publicKeyOpenssh: 'public-fixture',
+      fingerprintSha256: 'SHA256:shared',
+    },
+    100
+  );
+  createHost(
+    source,
+    {
+      label: 'target',
+      hostname: 'target.test',
+      username: 'test',
+      authMethod: 'key',
+      keyId: sourceKey.id,
+    },
+    101
+  );
+  const backup = readSshBackup(source);
+
+  const destination = createSshTestDatabase();
+  const existingKey = createKey(
+    destination,
+    {
+      label: 'shared',
+      algorithm: 'ed25519',
+      source: 'imported',
+      privateKeyOpenssh: 'private-fixture',
+      publicKeyOpenssh: 'public-fixture',
+      fingerprintSha256: 'SHA256:shared',
+    },
+    50
+  );
+  const preview = planSshBackupMerge(backup, readSshBackup(destination));
+  expect(preview.additions.keys).toEqual([]);
+  expect(preview.additions.hosts.map(host => host.label)).toEqual(['target']);
+  deleteKey(destination, existingKey.id);
+
+  expect(() => mergeSshBackup(destination, preview.incoming, preview.additions)).toThrow(
+    'Missing backup reference'
+  );
+  expect(listKeys(destination)).toEqual([]);
+  expect(listHosts(destination)).toEqual([]);
 });
 
 it('validates accepted rows before writing any collection', () => {

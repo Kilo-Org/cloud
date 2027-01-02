@@ -223,6 +223,32 @@ describe('workflow settings', () => {
     });
   });
 
+  it('keeps the list visible when an equal workflows array is recreated', async () => {
+    const freshWorkflows = {
+      ...emptyResult,
+      get workflows() {
+        return [{ ...approvedWorkflow }];
+      },
+    };
+    mockUseAgentWorkflows.mockReturnValue(freshWorkflows);
+    mockLoadWorkflowSettings.mockResolvedValue({
+      ...DEFAULT_WORKFLOW_SETTINGS,
+      allowWorkflowsInSafeMode: false,
+    });
+
+    const view = render(createElement(WorkflowSettings), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(view.getByText('Order pizza')).toBeDefined();
+    });
+
+    view.rerender(createElement(WorkflowSettings));
+    expect(view.getByText('Order pizza')).toBeDefined();
+    expect(view.queryByText('Loading…')).toBeNull();
+  });
+
   it('sets run request atom and closes settings on Run click', async () => {
     mockUseAgentWorkflows.mockReturnValue({
       ...emptyResult,

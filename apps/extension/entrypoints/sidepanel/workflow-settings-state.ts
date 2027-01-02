@@ -59,51 +59,48 @@ interface WorkflowSettingsViewInput {
   workflows: readonly AgentWorkflow[];
 }
 
-const deriveWorkflowSettingsViewWith = (
-  { isLoaded, loadError, workflows }: WorkflowSettingsViewInput,
-  sortedItems: readonly WorkflowSettingsListItem[]
-): WorkflowSettingsView => {
+const nonListWorkflowSettingsView = ({
+  isLoaded,
+  loadError,
+  workflows,
+}: WorkflowSettingsViewInput): WorkflowSettingsView | undefined => {
   if (!isLoaded) {
     return { kind: 'loading' };
   }
-
   if (loadError) {
     return { kind: 'loadError' };
   }
-
   if (workflows.length === 0) {
     return { kind: 'empty' };
   }
-
-  return { items: sortedItems, kind: 'list' };
+  return undefined;
 };
 
 export const derivePendingWorkflowSettingsView = (
   input: WorkflowSettingsViewInput
-): WorkflowSettingsView => {
-  const { isLoaded, loadError, workflows } = input;
-  if (!isLoaded || loadError || workflows.length === 0) {
-    return deriveWorkflowSettingsViewWith(input, []);
-  }
-  return deriveWorkflowSettingsViewWith(
-    input,
-    sortByUpdatedAtDesc(workflows).map(entry => toWorkflowSettingsListItem(entry, false))
-  );
-};
+): WorkflowSettingsView =>
+  nonListWorkflowSettingsView(input) ?? {
+    items: sortByUpdatedAtDesc(input.workflows).map(entry =>
+      toWorkflowSettingsListItem(entry, false)
+    ),
+    kind: 'list',
+  };
 
 export const deriveWorkflowSettingsView = async (
   input: WorkflowSettingsViewInput
 ): Promise<WorkflowSettingsView> => {
-  const { isLoaded, loadError, workflows } = input;
-  if (!isLoaded || loadError || workflows.length === 0) {
-    return deriveWorkflowSettingsViewWith(input, []);
+  const nonListView = nonListWorkflowSettingsView(input);
+  if (nonListView !== undefined) {
+    return nonListView;
   }
-  const sorted = sortByUpdatedAtDesc(workflows);
+  const sorted = sortByUpdatedAtDesc(input.workflows);
   const approvals = await Promise.all(sorted.map(workflow => isWorkflowApproved(workflow)));
-  return deriveWorkflowSettingsViewWith(
-    input,
-    sorted.map((entry, index) => toWorkflowSettingsListItem(entry, approvals[index] ?? false))
-  );
+  return {
+    items: sorted.map((entry, index) =>
+      toWorkflowSettingsListItem(entry, approvals[index] ?? false)
+    ),
+    kind: 'list',
+  };
 };
 
 export const deriveWorkflowRunDisabledReason = ({

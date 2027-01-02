@@ -3,7 +3,7 @@ import type { JSX } from 'react';
 import { useCallback, useEffect, useState } from 'react';
 import { runningConversationIdsAtom } from './agent-chat-atoms';
 import { DEFAULT_WORKFLOW_SETTINGS } from '@/src/shared/agent-workflows';
-import type { AgentWorkflow, AgentWorkflowSettings } from '@/src/shared/agent-workflows';
+import type { AgentWorkflowSettings } from '@/src/shared/agent-workflows';
 import { useAgentWorkflows } from './use-agent-workflows';
 import { useOptimisticSettings } from './use-optimistic-settings';
 import { WorkflowRow } from './workflow-row';
@@ -106,13 +106,15 @@ export const SettingsToggle = ({
 export const WorkflowSettings = (): JSX.Element => {
   const { isLoaded, loadError, reload, workflows } = useAgentWorkflows();
   const pendingView = derivePendingWorkflowSettingsView({ isLoaded, loadError, workflows });
+  const workflowSnapshot = JSON.stringify(workflows);
   const [resolvedView, setResolvedView] = useState<{
-    workflows: readonly AgentWorkflow[];
+    snapshot: string;
     view: WorkflowSettingsView;
   }>();
+  const resolvedSnapshot = resolvedView?.snapshot;
 
   useEffect(() => {
-    if (pendingView.kind !== 'list') {
+    if (pendingView.kind !== 'list' || resolvedSnapshot === workflowSnapshot) {
       return;
     }
     let cancelled = false;
@@ -124,18 +126,18 @@ export const WorkflowSettings = (): JSX.Element => {
         // Keep the conservative unapproved list when hashing fails.
       }
       if (!cancelled) {
-        setResolvedView({ view: nextView, workflows });
+        setResolvedView({ snapshot: workflowSnapshot, view: nextView });
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [isLoaded, loadError, pendingView.kind, workflows]);
+  }, [isLoaded, loadError, pendingView.kind, resolvedSnapshot, workflowSnapshot, workflows]);
 
   let view: WorkflowSettingsView = pendingView;
   if (pendingView.kind === 'list') {
     // Avoid flashing every workflow as unapproved while approvals resolve.
-    view = resolvedView?.workflows === workflows ? resolvedView.view : { kind: 'loading' };
+    view = resolvedView?.snapshot === workflowSnapshot ? resolvedView.view : { kind: 'loading' };
   }
   const runningConversationIds = useAtomValue(runningConversationIdsAtom);
   const mode = useAtomValue(conversationModeAtom);

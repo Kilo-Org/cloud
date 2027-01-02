@@ -17,6 +17,9 @@ describe('isPublicIp', () => {
     '2606:4700:4700::1111',
     '2001:200::1',
     '2001:1000::1',
+    `2606:4700:4700::${dotted(8, 8, 8, 8)}`,
+    `::ffff:${dotted(8, 8, 8, 8)}`,
+    '2606:4700:4700::1111%eth0',
   ])('accepts public address %s', address => {
     expect(isPublicIp(address)).toBe(true);
   });
@@ -36,6 +39,8 @@ describe('isPublicIp', () => {
     '::1',
     'fc00::1',
     'fe80::1',
+    '::ffff:127.0.0.1',
+    `2606:4700:4700::${dotted(1000, 0, 1, 1)}`,
   ])('rejects non-public address %s', address => {
     expect(isPublicIp(address)).toBe(false);
   });
@@ -63,6 +68,10 @@ describe('isPrivateHostname', () => {
       'internal',
       'localdomain',
       'arpa',
+      'corp',
+      'home',
+      'intranet',
+      'lan',
     ]);
   });
 
@@ -74,6 +83,10 @@ describe('isPrivateHostname', () => {
     'nas.localdomain',
     'router.home.arpa',
     'service.arpa',
+    'nas.lan',
+    'service.home',
+    'box.corp',
+    'db.intranet',
   ])('rejects private hostname %s', hostname => {
     expect(isPrivateHostname(hostname)).toBe(true);
   });
@@ -87,17 +100,25 @@ describe('isPrivateHostname', () => {
 });
 
 describe('isIpAddress', () => {
-  it.each([dotted(8, 8, 8, 8), '::1', '2606:4700:4700::1111', '[2001:db8::1]'])(
-    'accepts literal %s',
-    address => {
-      expect(isIpAddress(address)).toBe(true);
-    }
-  );
+  it.each([
+    dotted(8, 8, 8, 8),
+    '::1',
+    '2606:4700:4700::1111',
+    '[2001:db8::1]',
+    '::ffff:127.0.0.1',
+    'fe80::1%eth0',
+  ])('accepts literal %s', address => {
+    expect(isIpAddress(address)).toBe(true);
+  });
 
-  it.each(['', dotted(256, 0, 0, 1), dotted(1, 2, 3), '2001:db8:::1', 'example.com'])(
-    'rejects non-literal %j',
-    value => {
-      expect(isIpAddress(value)).toBe(false);
-    }
-  );
+  it.each([
+    '',
+    dotted(256, 0, 0, 1),
+    dotted(1, 2, 3),
+    '2001:db8:::1',
+    'example.com',
+    `::ffff:${dotted(1000, 0, 1, 1)}`,
+  ])('rejects non-literal %j', value => {
+    expect(isIpAddress(value)).toBe(false);
+  });
 });

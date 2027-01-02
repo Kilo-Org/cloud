@@ -78,9 +78,18 @@ function parseIpv6Parts(value: string): number[] | null {
 
 function parseIpv6(address: string): number[] | null {
   const normalized = normalizeIpLiteral(address).toLowerCase();
-  if (!normalized.includes(':')) return null;
-  if (normalized.includes('.')) return null;
-  const parts = normalized.split('::');
+  const withoutZone = normalized.split('%')[0] ?? '';
+  if (!withoutZone.includes(':')) return null;
+  let value = withoutZone;
+  if (value.includes('.')) {
+    const embeddedMatch = /(?:^|:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/u.exec(value);
+    const embedded = embeddedMatch?.[1];
+    if (embedded === undefined || !ipv4Pattern.test(embedded)) return null;
+    const [a = 0, b = 0, c = 0, d = 0] = embedded.split('.').map(Number);
+    const replacement = `${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+    value = value.slice(0, -embedded.length) + replacement;
+  }
+  const parts = value.split('::');
   if (parts.length > 2) return null;
   const left = parseIpv6Parts(parts[0] ?? '');
   if (!left) return null;
@@ -124,7 +133,6 @@ function ipv6Prefix(prefixBits: number, ...words: number[]): Ipv6PrefixCheck {
 const IPV6_NON_PUBLIC: readonly Ipv6PrefixCheck[] = [
   ipv6Prefix(128, 0, 0, 0, 0, 0, 0, 0, 0),
   ipv6Prefix(128, 0, 0, 0, 0, 0, 0, 0, 1),
-  ipv6Prefix(96, 0, 0, 0, 0, 0, 0xffff, 0, 0),
   ipv6Prefix(7, 0xfc00),
   ipv6Prefix(10, 0xfe80),
   ipv6Prefix(8, 0xff00),
@@ -157,12 +165,17 @@ export const PRIVATE_HOSTNAME_SUFFIXES = [
   'internal',
   'localdomain',
   'arpa',
+  'corp',
+  'home',
+  'intranet',
+  'lan',
 ] as const;
 
 /**
  * True when `hostname` is a private or reserved name (`localhost`, `.local`,
- * `.internal`, `.localdomain`, `.arpa`), matching an exact label or a
- * dot-separated suffix, case-insensitively and ignoring a single trailing dot.
+ * `.internal`, `.localdomain`, `.arpa`, `.corp`, `.home`, `.intranet`, `.lan`),
+ * matching an exact label or a dot-separated suffix, case-insensitively and
+ * ignoring a single trailing dot.
  */
 export function isPrivateHostname(hostname: string): boolean {
   const normalized = hostname.toLowerCase().replace(/\.$/, '');
@@ -182,6 +195,27 @@ export function isPublicIp(address: string): boolean {
 
   const parsed = parseIpv6(address);
   if (!parsed) return false;
+  const [
+    first = 0,
+    second = 0,
+    third = 0,
+    fourth = 0,
+    fifth = 0,
+    sixth = 0,
+    seventh = 0,
+    eighth = 0,
+  ] = parsed;
+  if (
+    first === 0 &&
+    second === 0 &&
+    third === 0 &&
+    fourth === 0 &&
+    fifth === 0 &&
+    sixth === 0xffff
+  ) {
+    const octets = [seventh >> 8, seventh & 255, eighth >> 8, eighth & 255];
+    return isPublicIp(octets.join('.'));
+  }
   for (const prefix of IPV6_NON_PUBLIC) {
     if (matchesIpv6Prefix(parsed, prefix)) return false;
   }

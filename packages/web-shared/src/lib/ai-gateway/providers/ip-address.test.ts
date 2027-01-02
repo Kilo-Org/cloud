@@ -1,6 +1,8 @@
 import { describe, expect, test } from '@jest/globals';
 import { isIpAddress, isPublicIp } from './ip-address';
 
+const dotted = (...octets: number[]): string => octets.join('.');
+
 describe('IP policy', () => {
   test('allows ordinary public IPv4 addresses', () => {
     expect(isPublicIp('8.8.8.8')).toBe(true);
@@ -51,12 +53,16 @@ describe('IP policy', () => {
   test('allows ordinary public IPv6 addresses and bracketed literals', () => {
     expect(isPublicIp('2606:4700:4700::1111')).toBe(true);
     expect(isPublicIp('[2606:4700:4700::1111]')).toBe(true);
+    expect(isPublicIp(`2606:4700:4700::${dotted(8, 8, 8, 8)}`)).toBe(true);
+    expect(isPublicIp(`::ffff:${dotted(8, 8, 8, 8)}`)).toBe(true);
+    expect(isPublicIp('2606:4700:4700::1111%eth0')).toBe(true);
   });
 
   test.each([
     '::',
     '::1',
     '::ffff:0:0',
+    '::ffff:127.0.0.1',
     'fc00::1',
     'fd00::1',
     'fe80::1',
@@ -128,6 +134,8 @@ describe('isIpAddress', () => {
     '1:2:3:4:5:6:7:8',
     '1:2:3:4:5:6:7::',
     '1::8',
+    '::ffff:127.0.0.1',
+    'fe80::1%eth0',
   ])('accepts valid literal %s', address => {
     expect(isIpAddress(address)).toBe(true);
   });
@@ -146,7 +154,7 @@ describe('isIpAddress', () => {
     ':1',
     '1:',
     ':::',
-    '::ffff:127.0.0.1',
+    `::ffff:${dotted(1000, 0, 1, 1)}`,
     '[::1',
     '::1]',
   ])('rejects invalid literal %s', address => {

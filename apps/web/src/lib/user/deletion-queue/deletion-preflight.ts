@@ -1,7 +1,10 @@
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { kilocode_users, user_deletion_requests, type User } from '@kilocode/db/schema';
-import { UserDeletionRequestStatus } from '@kilocode/db/schema-types';
+import {
+  UserDeletionCloudSubjectResolution,
+  UserDeletionRequestStatus,
+} from '@kilocode/db/schema-types';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -345,6 +348,17 @@ async function evaluateDeletionPreflight(
   }
 
   const { email, currentUser } = identity;
+  if (
+    !effectiveRequest.user_id &&
+    effectiveRequest.cloud_subject_resolution ===
+      UserDeletionCloudSubjectResolution.AuthoritativeAbsence &&
+    currentUser
+  ) {
+    return {
+      request: effectiveRequest,
+      outcome: { kind: 'needs_attention', errorCode: 'user_identity_mismatch' },
+    };
+  }
   if (effectiveRequest.user_id) {
     if (!currentUser || currentUser.id !== effectiveRequest.user_id) {
       return {

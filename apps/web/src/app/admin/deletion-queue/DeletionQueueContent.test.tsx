@@ -912,10 +912,14 @@ describe('DeletionQueueContent email filter', () => {
       text.trim()
         ? [
             { email: 'customer@example.com', pylonTicket: '1234' },
+            { email: 'absent@example.com', pylonTicket: '9999' },
             { email: '', pylonTicket: '5678' },
           ]
         : [];
-    await typeInto(getTextarea('deletion-entries'), 'customer@example.com\n#5678');
+    await typeInto(
+      getTextarea('deletion-entries'),
+      'customer@example.com\nabsent@example.com\n#5678'
+    );
     mockPreviewMutateAsync = async () => ({
       accepted: [
         {
@@ -923,6 +927,12 @@ describe('DeletionQueueContent email filter', () => {
           pylonTicket: '1234',
           warnings: [],
           userId: 'previewed-user-id',
+        },
+        {
+          email: 'absent@example.com',
+          pylonTicket: '9999',
+          warnings: [],
+          userId: null,
         },
         { email: '', pylonTicket: '5678', warnings: [], userId: null },
       ],
@@ -948,10 +958,69 @@ describe('DeletionQueueContent email filter', () => {
             pylonTicket: '1234',
             trustedUserId: 'previewed-user-id',
           },
+          {
+            email: 'absent@example.com',
+            pylonTicket: '9999',
+            trustedUserId: null,
+          },
           { email: '', pylonTicket: '5678' },
         ],
       },
     ]);
+  });
+
+  it('does not restore a stale preview response after a failed submit clears it', async () => {
+    await renderWithSearchParams();
+    await clickButton('Add requests');
+    mockParseDeletionEntries = text =>
+      text.trim() ? [{ email: text.trim(), pylonTicket: '1234' }] : [];
+    await typeInto(getTextarea('deletion-entries'), 'customer@example.com');
+    mockPreviewMutateAsync = async () => ({
+      accepted: [
+        {
+          email: 'customer@example.com',
+          pylonTicket: '1234',
+          warnings: [],
+          userId: 'previewed-user-id',
+        },
+      ],
+      rejected: [],
+    });
+    await clickButton('Preview');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(dom.container.textContent).toContain('Accepted (1)');
+
+    const stalePreview = createDeferred<unknown>();
+    mockPreviewMutateAsync = () => stalePreview.promise;
+    await clickButton('Preview');
+    mockSubmitMutateAsync = async () => [{ status: 'invalid', code: 'user_hint_mismatch' }];
+    await clickButton('Confirm submit');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(dom.container.textContent).not.toContain('Accepted (1)');
+
+    await act(async () => {
+      stalePreview.resolve({
+        accepted: [
+          {
+            email: 'customer@example.com',
+            pylonTicket: '1234',
+            warnings: [],
+            userId: 'previewed-user-id',
+          },
+        ],
+        rejected: [],
+      });
+      await stalePreview.promise;
+      await Promise.resolve();
+    });
+
+    expect(dom.container.textContent).not.toContain('Accepted (1)');
   });
 
   it('surfaces invalid submit results, clears the stale preview, and keeps the dialog open', async () => {

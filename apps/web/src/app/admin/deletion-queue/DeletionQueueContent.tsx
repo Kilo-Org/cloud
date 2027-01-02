@@ -680,12 +680,12 @@ function AddRequestsDialog({
                     }
                   }
                 }}
-                disabled={entries.length === 0 || previewMutation.isPending}
+                disabled={entries.length === 0 || previewMutation.isPending || submitting}
               >
                 Preview
               </Button>
               <Button
-                disabled={!canSubmit}
+                disabled={!canSubmit || previewMutation.isPending}
                 onClick={async () => {
                   if (!preview || preview.accepted.length === 0) return;
                   const version = submitVersion.current;
@@ -711,7 +711,10 @@ function AddRequestsDialog({
                       ) {
                         onSubmitted();
                       }
-                      if (previewAtSubmit === previewVersion.current) setPreview(null);
+                      if (previewAtSubmit === previewVersion.current) {
+                        previewVersion.current += 1;
+                        setPreview(null);
+                      }
                       const codes = [...new Set(failures.map(failure => failure.code))].join(', ');
                       toast.error(`Some requests could not be submitted: ${codes}`);
                       return;

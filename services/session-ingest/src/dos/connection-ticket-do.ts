@@ -23,6 +23,10 @@ const LEGACY_INTERRUPT_KEY = 'interrupt';
 const TICKET_KEY_PREFIX = CONNECTION_TICKET_KEY_PREFIX;
 const INTERRUPT_KEY_PREFIX = 'interrupt:';
 const SHARD_MARKER_KEY = CONNECTION_TICKET_SHARD_MARKER_KEY;
+// Rolled-back pre-index workers rewrite the shard marker to `true` on mint. A versioned marker
+// lets the indexed code detect that a payload may have been minted without an expiry index entry
+// even though `_expiry_index` is still set, and reconcile the payload keyspace before trusting it.
+const SHARD_MARKER_VERSION = 'expiry-index-v2';
 const STORAGE_LIST_PAGE_SIZE = 1_000;
 const EXPIRY_INDEX_PREFIX = '_expiry:';
 const EXPIRY_INDEX_MARKER_KEY = '_expiry_index';
@@ -165,7 +169,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       if (existingMarker === undefined) {
         // A brand-new named shard starts with an authoritative empty expiry index.
         await this.ctx.storage.put({
-          [SHARD_MARKER_KEY]: true,
+          [SHARD_MARKER_KEY]: SHARD_MARKER_VERSION,
           [EXPIRY_INDEX_MARKER_KEY]: true,
         });
         this.indexReady = true;
@@ -410,18 +414,15 @@ export class ConnectionTicketDO extends DurableObject<Env> {
   }
 
   /**
-   * Rebuilds an expiry index for shards created before the index existed. Progress is persisted
-   * per page under a cursor, and the authoritative marker is written only after the final page.
+   * Scans the full payload keyspace to index live payloads and delete expired/malformed ones.
+   * Always scans from the beginning so a rollback that minted unindexed payloads below an old
+   * cursor cannot be skipped.
    */
-  private async runIndexMigration(now: number): Promise<number | null> {
-    if ((await this.ctx.storage.get(EXPIRY_INDEX_MARKER_KEY)) === true) return null;
+  private async indexExistingPayloads(now: number): Promise<number | null> {
     let earliestLiveBucket: number | null = null;
-    let cursorPresent = false;
+    let startAfter: string | undefined;
 
     while (true) {
-      const storedCursor = await this.ctx.storage.get<string>(EXPIRY_INDEX_CURSOR_KEY);
-      const startAfter = typeof storedCursor === 'string' ? storedCursor : undefined;
-      if (startAfter !== undefined) cursorPresent = true;
       const page = await this.ctx.storage.list({
         limit: STORAGE_LIST_PAGE_SIZE,
         ...(startAfter !== undefined ? { startAfter } : {}),
@@ -462,12 +463,28 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       }
 
       if (page.size < STORAGE_LIST_PAGE_SIZE || lastKey === undefined) break;
-      await this.ctx.storage.put(EXPIRY_INDEX_CURSOR_KEY, lastKey);
-      cursorPresent = true;
+      startAfter = lastKey;
     }
 
-    if (cursorPresent) await this.ctx.storage.delete(EXPIRY_INDEX_CURSOR_KEY);
-    await this.ctx.storage.put(EXPIRY_INDEX_MARKER_KEY, true);
+    return earliestLiveBucket;
+  }
+
+  /**
+   * Rebuilds an expiry index for shards created before the index existed. The authoritative
+   * marker is written only after a complete scan from the start of the keyspace.
+   */
+  private async runIndexMigration(now: number): Promise<number | null> {
+    const [indexMarker, shardMarker] = await Promise.all([
+      this.ctx.storage.get(EXPIRY_INDEX_MARKER_KEY),
+      this.ctx.storage.get(SHARD_MARKER_KEY),
+    ]);
+    if (indexMarker === true && shardMarker === SHARD_MARKER_VERSION) return null;
+    const earliestLiveBucket = await this.indexExistingPayloads(now);
+    await this.ctx.storage.delete(EXPIRY_INDEX_CURSOR_KEY);
+    await this.putStorageEntries({
+      [EXPIRY_INDEX_MARKER_KEY]: true,
+      [SHARD_MARKER_KEY]: SHARD_MARKER_VERSION,
+    });
     return earliestLiveBucket;
   }
 
@@ -514,15 +531,12 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     entries: Array<[string, unknown]>,
     bucket: number,
     now: number
-  ): Promise<{ liveBucket: number | null; restored: Record<string, ExpiryIndexValue> }> {
+  ): Promise<number | null> {
     let liveBucket: number | null = null;
-    const restored: Record<string, ExpiryIndexValue> = {};
 
     for (let offset = 0; offset < entries.length; offset += INDEX_ENTRY_BATCH_SIZE) {
       const chunk = entries.slice(offset, offset + INDEX_ENTRY_BATCH_SIZE);
-      const chunkRestored: Record<string, ExpiryIndexValue> = {};
       const chunkLive = await this.ctx.storage.transaction(async txn => {
-        for (const key of Object.keys(chunkRestored)) delete chunkRestored[key];
         let localLive: number | null = null;
         const toDelete = new Set<string>();
 
@@ -564,8 +578,9 @@ export class ConnectionTicketDO extends DurableObject<Env> {
             currentIndex.expiresAt === parsedPayload.expiresAt &&
             parsedKey.bucket === correctBucket;
           if (!indexMatches) {
-            if (currentIndexValue !== undefined) toDelete.add(rawKey);
-            chunkRestored[correctKey] = { expiresAt: parsedPayload.expiresAt };
+            // Write the replacement before removing the old entry so repair stays atomic.
+            await txn.put(correctKey, { expiresAt: parsedPayload.expiresAt });
+            if (currentIndexValue !== undefined && rawKey !== correctKey) toDelete.add(rawKey);
           }
           localLive = localLive === null ? correctBucket : Math.min(localLive, correctBucket);
         }
@@ -576,13 +591,12 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       if (chunkLive !== null) {
         liveBucket = liveBucket === null ? chunkLive : Math.min(liveBucket, chunkLive);
       }
-      Object.assign(restored, chunkRestored);
     }
-    return { liveBucket, restored };
+    return liveBucket;
   }
 
   private async sweepIndexedShard(now: number, generationBefore: number): Promise<void> {
-    const dueEnd = connectionTicketSweepTarget(now);
+    const dueEnd = Math.floor(now / SHARD_SWEEP_INTERVAL_MS) * SHARD_SWEEP_INTERVAL_MS;
     let earliestLiveBucket: number | null = null;
     let nextBucket: number | null = null;
     let outerCursor: string | undefined;
@@ -618,15 +632,12 @@ export class ConnectionTicketDO extends DurableObject<Env> {
         });
         if (page.size === 0) break;
         const entries = [...page.entries()];
-        const processed = await this.processIndexEntries(entries, bucket, now);
-        if (processed.liveBucket !== null) {
+        const processedLiveBucket = await this.processIndexEntries(entries, bucket, now);
+        if (processedLiveBucket !== null) {
           earliestLiveBucket =
             earliestLiveBucket === null
-              ? processed.liveBucket
-              : Math.min(earliestLiveBucket, processed.liveBucket);
-        }
-        if (Object.keys(processed.restored).length > 0) {
-          await this.putStorageEntries(processed.restored);
+              ? processedLiveBucket
+              : Math.min(earliestLiveBucket, processedLiveBucket);
         }
         lastBucketKey = entries[entries.length - 1][0];
         if (page.size < STORAGE_LIST_PAGE_SIZE) break;
@@ -635,12 +646,18 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       outerCursor = lastBucketKey ?? firstKey;
     }
 
-    const target =
+    let target =
       earliestLiveBucket === null
         ? nextBucket
         : nextBucket === null
           ? earliestLiveBucket
           : Math.min(earliestLiveBucket, nextBucket);
+
+    if (target === null) {
+      // Before declaring the shard drained, reconcile the payload keyspace. A rolled-back
+      // pre-index worker can mint payloads without index entries while leaving the marker set.
+      target = await this.indexExistingPayloads(now);
+    }
 
     if (target === null) {
       await this.enqueueAlarm(async () => {

@@ -29,6 +29,7 @@ async function interruptKey(secret: string): Promise<string> {
 }
 
 const SHARD_ALARM_BUCKET_MS = 10_000;
+const SHARD_MARKER_VERSION = 'expiry-index-v2';
 
 function shardAlarmTarget(expiresAt: number): number {
   return Math.ceil(expiresAt / SHARD_ALARM_BUCKET_MS) * SHARD_ALARM_BUCKET_MS;
@@ -100,6 +101,7 @@ function makeStorage() {
     transaction: async <T>(
       fn: (txn: {
         get: <T2>(key: string) => Promise<T2 | undefined>;
+        put: (keyOrEntries: string | Record<string, unknown>, value?: unknown) => Promise<void>;
         delete: (key: string | string[]) => Promise<void>;
       }) => Promise<T>
     ): Promise<T> => {
@@ -108,6 +110,15 @@ function makeStorage() {
           txnGetKeys.push(key);
           examinedEntries += 1;
           return store.get(key) as T2 | undefined;
+        },
+        put: async (keyOrEntries: string | Record<string, unknown>, value?: unknown) => {
+          if (typeof keyOrEntries === 'string') {
+            store.set(keyOrEntries, value);
+          } else {
+            for (const [entryKey, entryValue] of Object.entries(keyOrEntries)) {
+              store.set(entryKey, entryValue);
+            }
+          }
         },
         delete: async (key: string | string[]) => {
           const keys = Array.isArray(key) ? key : [key];
@@ -700,7 +711,7 @@ describe('ConnectionTicketDO', () => {
       expiresAt,
       secret: SECRET,
     });
-    expect(store.get('_shard')).toBe(true);
+    expect(store.get('_shard')).toBe(SHARD_MARKER_VERSION);
 
     await expect(instance.consume(SECRET)).resolves.toEqual({
       userId: 'usr_1',
@@ -711,7 +722,7 @@ describe('ConnectionTicketDO', () => {
     expect(listCalls).toEqual([]);
     expect(operations).toEqual([]);
     expect(getAlarm()).toBe(shardAlarmTarget(expiresAt));
-    expect(store.get('_shard')).toBe(true);
+    expect(store.get('_shard')).toBe(SHARD_MARKER_VERSION);
     expect(store.get(expiryIndexKey(await ticketKey(SECRET), expiresAt))).toBeUndefined();
     expect(store.size).toBe(2);
 
@@ -719,7 +730,7 @@ describe('ConnectionTicketDO', () => {
 
     expect(getAlarm()).toBeNull();
     expect(operations).toEqual(['deleteAlarm']);
-    expect(store.get('_shard')).toBe(true);
+    expect(store.get('_shard')).toBe(SHARD_MARKER_VERSION);
     expect(store.get('_expiry_index')).toBe(true);
     expect(store.size).toBe(2);
   });
@@ -746,7 +757,7 @@ describe('ConnectionTicketDO', () => {
 
     expect(getAlarm()).toBeNull();
     expect(operations).toEqual(['deleteAlarm']);
-    expect(store.get('_shard')).toBe(true);
+    expect(store.get('_shard')).toBe(SHARD_MARKER_VERSION);
     expect(store.get('_expiry_index')).toBe(true);
     expect(store.size).toBe(2);
   });
@@ -762,7 +773,7 @@ describe('ConnectionTicketDO', () => {
     });
     const payloadKey = await ticketKey(SECRET);
     store.delete(expiryIndexKey(payloadKey, expiresAt));
-    const expiredAt = Date.now() - 1;
+    const expiredAt = Math.floor(Date.now() / SHARD_ALARM_BUCKET_MS) * SHARD_ALARM_BUCKET_MS - 1;
     store.set(payloadKey, {
       tenant: 'account',
       userId: 'usr_1',
@@ -775,7 +786,7 @@ describe('ConnectionTicketDO', () => {
 
     expect(getAlarm()).toBeNull();
     expect(operations).toEqual(['deleteAlarm']);
-    expect(store.get('_shard')).toBe(true);
+    expect(store.get('_shard')).toBe(SHARD_MARKER_VERSION);
     expect(store.get('_expiry_index')).toBe(true);
     expect(store.get(payloadKey)).toBeUndefined();
     expect(store.size).toBe(2);
@@ -796,7 +807,7 @@ describe('ConnectionTicketDO', () => {
     await instance.alarm();
 
     expect(store.size).toBe(2);
-    expect(store.get('_shard')).toBe(true);
+    expect(store.get('_shard')).toBe(SHARD_MARKER_VERSION);
     expect(store.get('_expiry_index')).toBe(true);
     expect(getAlarm()).toBeNull();
     expect(deleteCalls.length).toBeGreaterThan(1);
@@ -840,7 +851,7 @@ describe('ConnectionTicketDO', () => {
       expiresAt: liveExpiresAt,
       secret: 'live-secret',
     });
-    expect(store.get('_shard')).toBe(true);
+    expect(store.get('_shard')).toBe(SHARD_MARKER_VERSION);
     expect(store.get('_expiry_index')).toBe(true);
     expect(store.get(expiryIndexKey(liveKey, liveExpiresAt))).toEqual({
       expiresAt: liveExpiresAt,
@@ -972,7 +983,7 @@ describe('ConnectionTicketDO', () => {
       secret: 'live-secret',
     };
     const liveKey = await ticketKey(live.secret);
-    store.set('_shard', true);
+    store.set('_shard', SHARD_MARKER_VERSION);
     store.set('_expiry_index', true);
     store.set(liveKey, live);
     store.set(expiryIndexKey(liveKey, liveExpiresAt), { expiresAt: liveExpiresAt });
@@ -1184,7 +1195,7 @@ describe('ConnectionTicketDO', () => {
     });
     await instance.mintInterrupt(interrupt);
 
-    expect(store.get('_shard')).toBe(true);
+    expect(store.get('_shard')).toBe(SHARD_MARKER_VERSION);
     expect(store.get('ticket')).toBeUndefined();
     expect(store.get('interrupt')).toBeUndefined();
     expect(store.get(await ticketKey(SECRET))).toBeDefined();
@@ -1347,7 +1358,7 @@ describe('ConnectionTicketDO', () => {
     const now = Date.now();
     const expiresAt = now + 60_000;
     const payloadKey = `ticket:${'a'.repeat(64)}`;
-    store.set('_shard', true);
+    store.set('_shard', SHARD_MARKER_VERSION);
     store.set('_expiry_index', true);
     store.set(payloadKey, {
       tenant: 'account',
@@ -1359,7 +1370,8 @@ describe('ConnectionTicketDO', () => {
     store.set(correctIndexKey, { expiresAt });
     const malformedKey = '_expiry:!bad:_shard';
     store.set(malformedKey, { expiresAt: now - 1 });
-    const malformedValueKey = expiryIndexKey(`ticket:${'b'.repeat(64)}`, now - 1);
+    const dueExpiredAt = Math.floor(now / SHARD_ALARM_BUCKET_MS) * SHARD_ALARM_BUCKET_MS - 1;
+    const malformedValueKey = expiryIndexKey(`ticket:${'b'.repeat(64)}`, dueExpiredAt);
     store.set(malformedValueKey, 'not-an-index-value');
 
     await instance.alarm();
@@ -1372,13 +1384,164 @@ describe('ConnectionTicketDO', () => {
     expect(getAlarm()).toBe(shardAlarmTarget(expiresAt));
   });
 
+  it('reconciles unindexed payloads left by a rollback before draining the index', async () => {
+    const { instance, store, getAlarm } = makeDO('ticket-shard-0');
+    const now = Date.now();
+    // A rolled-back pre-index mint rewrites the shard marker to `true` while the index marker
+    // and an indexed future ticket remain in place.
+    store.set('_shard', true);
+    store.set('_expiry_index', true);
+
+    const futureExpiresAt = now + 60_000;
+    const futureKey = await ticketKey('future-secret');
+    store.set(futureKey, {
+      tenant: 'account',
+      userId: 'usr_future',
+      expiresAt: futureExpiresAt,
+      secret: 'future-secret',
+    });
+    store.set(expiryIndexKey(futureKey, futureExpiresAt), { expiresAt: futureExpiresAt });
+
+    const expiredKey = await ticketKey('expired-secret');
+    store.set(expiredKey, {
+      tenant: 'account',
+      userId: 'usr_expired',
+      expiresAt: now - 1,
+      secret: 'expired-secret',
+    });
+    const liveExpiresAt = now + 30_000;
+    const liveKey = await ticketKey('live-secret');
+    store.set(liveKey, {
+      tenant: 'account',
+      userId: 'usr_live',
+      expiresAt: liveExpiresAt,
+      secret: 'live-secret',
+    });
+
+    await instance.alarm();
+
+    expect(store.has(expiredKey)).toBe(false);
+    expect(store.get(liveKey)).toBeDefined();
+    expect(store.get(expiryIndexKey(liveKey, liveExpiresAt))).toEqual({
+      expiresAt: liveExpiresAt,
+    });
+    expect(store.get(futureKey)).toBeDefined();
+    expect(store.get('_shard')).toBe(SHARD_MARKER_VERSION);
+    expect(getAlarm()).toBe(shardAlarmTarget(liveExpiresAt));
+  });
+
+  it('does not trust a stale migration cursor that skips keys below it', async () => {
+    const { instance, store, getAlarm } = makeDO('ticket-shard-0');
+    const now = Date.now();
+    const firstKey = `ticket:${'0'.repeat(64)}`;
+    const secondKey = `ticket:${'1'.repeat(64)}`;
+    const first = {
+      tenant: 'account' as const,
+      userId: 'usr_first',
+      expiresAt: now + 60_000,
+      secret: 'first-secret',
+    };
+    const second = {
+      tenant: 'account' as const,
+      userId: 'usr_second',
+      expiresAt: now + 30_000,
+      secret: 'second-secret',
+    };
+    store.set('_shard', true);
+    store.set(firstKey, first);
+    store.set(secondKey, second);
+    // A rolled-back worker minted the first key below the persisted cursor.
+    store.set('_expiry_index_cursor', secondKey);
+
+    await instance.alarm();
+
+    expect(store.get(expiryIndexKey(firstKey, first.expiresAt))).toEqual({
+      expiresAt: first.expiresAt,
+    });
+    expect(store.get(expiryIndexKey(secondKey, second.expiresAt))).toEqual({
+      expiresAt: second.expiresAt,
+    });
+    expect(store.get('_expiry_index')).toBe(true);
+    expect(store.get('_expiry_index_cursor')).toBeUndefined();
+    expect(getAlarm()).toBe(shardAlarmTarget(second.expiresAt));
+  });
+
+  it('leaves the next not-yet-due bucket untouched when the alarm fires just past a boundary', async () => {
+    const { instance, store, getAlarm, listCalls, txnGetKeys } = makeDO('ticket-shard-0');
+    const base = Math.floor(Date.now() / SHARD_ALARM_BUCKET_MS) * SHARD_ALARM_BUCKET_MS;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(base + 5_000);
+      const expiresAt = base + 7_000;
+      const payloadKey = `ticket:${'a'.repeat(64)}`;
+      store.set('_shard', SHARD_MARKER_VERSION);
+      store.set('_expiry_index', true);
+      store.set(payloadKey, {
+        tenant: 'account',
+        userId: 'usr_live',
+        expiresAt,
+        secret: 'live-secret',
+      });
+      store.set(expiryIndexKey(payloadKey, expiresAt), { expiresAt });
+
+      await instance.alarm();
+
+      expect(txnGetKeys).toEqual([]);
+      expect(listCalls.every(call => (call as { limit?: number } | undefined)?.limit === 1)).toBe(
+        true
+      );
+      expect(store.get(payloadKey)).toBeDefined();
+      expect(getAlarm()).toBe(base + SHARD_ALARM_BUCKET_MS);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('paginates due sweep buckets past the storage list page size', async () => {
+    const { instance, store, getAlarm, listCalls, deletedKeys } = makeDO('ticket-shard-0');
+    const now = Date.now();
+    const expiredAt = Math.floor(now / SHARD_ALARM_BUCKET_MS) * SHARD_ALARM_BUCKET_MS - 1;
+    store.set('_shard', SHARD_MARKER_VERSION);
+    store.set('_expiry_index', true);
+    const indexKeys: string[] = [];
+    for (let index = 0; index < 1_050; index++) {
+      const payloadKey = `ticket:${index.toString(16).padStart(64, '0')}`;
+      store.set(payloadKey, {
+        tenant: 'account',
+        userId: `usr_${index}`,
+        expiresAt: expiredAt,
+        secret: `secret-${index}`,
+      });
+      const indexKey = expiryIndexKey(payloadKey, expiredAt);
+      indexKeys.push(indexKey);
+      store.set(indexKey, { expiresAt: expiredAt });
+    }
+    indexKeys.sort();
+    const bucketPrefix = indexKeys[0].slice(0, indexKeys[0].indexOf(':', 8) + 1);
+
+    await instance.alarm();
+
+    const bucketPages = listCalls.filter(
+      call => (call as { prefix?: string } | undefined)?.prefix === bucketPrefix
+    );
+    expect(bucketPages).toEqual([
+      { prefix: bucketPrefix, limit: 1_000 },
+      { prefix: bucketPrefix, limit: 1_000, startAfter: indexKeys[999] },
+    ]);
+    expect(store.size).toBe(2);
+    expect(store.get('_shard')).toBe(SHARD_MARKER_VERSION);
+    expect(store.get('_expiry_index')).toBe(true);
+    expect(getAlarm()).toBeNull();
+    expect(deletedKeys.filter(key => key.startsWith('ticket:'))).toHaveLength(1_050);
+  });
+
   it('bounds initialized shard sweep work to the due population as future tickets grow', async () => {
     const runSweep = async (futureCount: number) => {
       const { instance, store, getAlarm, getExaminedEntries, resetExaminedEntries } =
         makeDO('ticket-shard-0');
       const now = Date.now();
-      const dueExpiresAt = now - 1;
-      store.set('_shard', true);
+      const dueExpiresAt = Math.floor(now / SHARD_ALARM_BUCKET_MS) * SHARD_ALARM_BUCKET_MS - 1;
+      store.set('_shard', SHARD_MARKER_VERSION);
       store.set('_expiry_index', true);
 
       const dueKeys: string[] = [];

@@ -4100,7 +4100,6 @@
       "lowBalanceBelow": "Per sota de {{amount}}"
     },
     "kiloPass": {
-      "activating": "Activant",
       "canceling": "Cancel·lant",
       "couldNotLoadStatus": "No s'ha pogut carregar l'estat",
       "creditProcessingDelayed": "Retard en el processament de crèdits · es reintenta automàticament",

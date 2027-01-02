@@ -3964,7 +3964,6 @@
       "lowBalanceBelow": "ຕໍ່າກວ່າ {{amount}}"
     },
     "kiloPass": {
-      "activating": "ກຳລັງເປີດໃຊ້",
       "canceling": "ກຳລັງຍົກເລີກ",
       "couldNotLoadStatus": "ບໍ່ສາມາດໂຫຼດສະຖານະໄດ້",
       "creditProcessingDelayed": "ການປະມວນຜົນເຄຣດິດລ່າຊ້າ · ກຳລັງລອງອີກຄັ້ງອັດຕະໂນມັດ",

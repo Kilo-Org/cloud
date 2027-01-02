@@ -4311,7 +4311,6 @@
       "selectAllVisible": "تحديد كل المعروضين"
     },
     "kiloPass": {
-      "activating": "جارٍ التفعيل",
       "canceling": "جارٍ الإلغاء",
       "couldNotLoadStatus": "تعذّر تحميل الحالة",
       "creditProcessingDelayed": "تأخرت معالجة الرصيد · جارٍ إعادة المحاولة تلقائيًا",

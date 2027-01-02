@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "زیر {{amount}}"
     },
     "kiloPass": {
-      "activating": "در حال فعال‌سازی",
       "canceling": "در حال لغو",
       "couldNotLoadStatus": "وضعیت بارگذاری نشد",
       "creditProcessingDelayed": "پردازش اعتبار به تأخیر افتاده · تلاش دوباره به‌صورت خودکار",

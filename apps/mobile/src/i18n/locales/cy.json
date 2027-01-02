@@ -4319,7 +4319,6 @@
       "lowBalanceBelow": "O dan {{amount}}"
     },
     "kiloPass": {
-      "activating": "Yn actifadu",
       "canceling": "Yn canslo",
       "couldNotLoadStatus": "Methu llwytho'r statws",
       "creditProcessingDelayed": "Oedi wrth brosesu credydau · yn ceisio eto'n awtomatig",

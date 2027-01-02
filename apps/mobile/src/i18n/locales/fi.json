@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "Alle {{amount}}"
     },
     "kiloPass": {
-      "activating": "Aktivoidaan",
       "canceling": "Peruutetaan",
       "couldNotLoadStatus": "Tilaa ei voitu ladata",
       "creditProcessingDelayed": "Krediittien käsittely viivästyi · yritetään automaattisesti uudelleen",

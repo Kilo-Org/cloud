@@ -4100,7 +4100,6 @@
       "lowBalanceBelow": "Zem {{amount}}"
     },
     "kiloPass": {
-      "activating": "Aktivizē",
       "canceling": "Atceļ",
       "couldNotLoadStatus": "Neizdevās ielādēt statusu",
       "creditProcessingDelayed": "Kredītu apstrāde kavējas · automātiski mēģina vēlreiz",

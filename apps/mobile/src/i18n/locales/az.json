@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "{{amount}}-dan aşağı"
     },
     "kiloPass": {
-      "activating": "Aktivləşdirilir",
       "canceling": "Ləğv edilir",
       "couldNotLoadStatus": "Status yüklənə bilmədi",
       "creditProcessingDelayed": "Kreditlərin emalı gecikir · avtomatik yenidən cəhd edilir",

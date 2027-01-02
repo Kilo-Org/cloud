@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "له {{amount}} څخه کم"
     },
     "kiloPass": {
-      "activating": "فعالېږي",
       "canceling": "لغوه کېږي",
       "couldNotLoadStatus": "حالت بار نه شو",
       "creditProcessingDelayed": "د کریډیټ پروسس ځنډېدلی · په اتومات ډول بیا هڅه کېږي",

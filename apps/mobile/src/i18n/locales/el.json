@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "Κάτω από {{amount}}"
     },
     "kiloPass": {
-      "activating": "Ενεργοποίηση",
       "canceling": "Ακύρωση",
       "couldNotLoadStatus": "Δεν ήταν δυνατή η φόρτωση της κατάστασης",
       "creditProcessingDelayed": "Καθυστέρηση επεξεργασίας πιστώσεων · αυτόματη επανάληψη",

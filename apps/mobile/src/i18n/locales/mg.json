@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "Latsaky ny {{amount}}"
     },
     "kiloPass": {
-      "activating": "Mampandeha",
       "canceling": "Manafoana",
       "couldNotLoadStatus": "Tsy voaray ny sata",
       "creditProcessingDelayed": "Tara ny fikirakirana ny kireditra · andramana indray ho azy",

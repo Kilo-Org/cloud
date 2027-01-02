@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "{{amount}} سے کم"
     },
     "kiloPass": {
-      "activating": "فعال ہو رہا ہے",
       "canceling": "منسوخ ہو رہا ہے",
       "couldNotLoadStatus": "حالت لوڈ نہیں ہو سکی",
       "creditProcessingDelayed": "کریڈٹ پروسیسنگ میں تاخیر · خود بخود دوبارہ کوشش ہو رہی ہے",

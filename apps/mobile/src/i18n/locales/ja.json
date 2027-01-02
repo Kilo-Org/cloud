@@ -3953,7 +3953,6 @@
       "selectAllVisible": "表示されている全員を選択"
     },
     "kiloPass": {
-      "activating": "有効化中",
       "canceling": "解約中",
       "couldNotLoadStatus": "ステータスを読み込めませんでした",
       "creditProcessingDelayed": "クレジット処理に遅延・自動再試行中",

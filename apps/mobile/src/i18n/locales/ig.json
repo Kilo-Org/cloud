@@ -3965,7 +3965,6 @@
       "lowBalanceBelow": "N'okpuru {{amount}}"
     },
     "kiloPass": {
-      "activating": "Na-eme ka ọ rụọ ọrụ",
       "canceling": "Na-akagbu",
       "couldNotLoadStatus": "Enweghị ike ibudata ọnọdụ",
       "creditProcessingDelayed": "Nhazi ego ojiji egbuola oge · na-anwa ọzọ na-akpaghị aka",

@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "Ka yar {{amount}}"
     },
     "kiloPass": {
-      "activating": "Waa la hawlgelinayaa",
       "canceling": "Waa la joojinayaa",
       "couldNotLoadStatus": "Xaaladda lama soo shubi karin",
       "creditProcessingDelayed": "Habaynta lacagta isticmaalka way daahday · si toos ah ayaa mar kale la isku dayayaa",

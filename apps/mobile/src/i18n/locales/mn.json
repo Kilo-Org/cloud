@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "{{amount}}-оос доош"
     },
     "kiloPass": {
-      "activating": "Идэвхжүүлж байна",
       "canceling": "Цуцалж байна",
       "couldNotLoadStatus": "Төлөвийг ачаалж чадсангүй",
       "creditProcessingDelayed": "Кредит боловсруулах ажил саатсан · автоматаар дахин оролдож байна",

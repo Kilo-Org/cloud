@@ -4173,7 +4173,6 @@
       "lowBalanceBelow": "Pod {{amount}}"
     },
     "kiloPass": {
-      "activating": "Aktivuje sa",
       "canceling": "Ruší sa",
       "couldNotLoadStatus": "Stav sa nepodarilo načítať",
       "creditProcessingDelayed": "Spracovanie kreditov mešká · pokus sa automaticky opakuje",

@@ -106,11 +106,76 @@ async function enqueueNotificationMarkerOperation(operation: () => Promise<void>
 }
 
 /**
+ * Removes the durable pending marker for the given dismissal attempt and
+ * reports any refusal to remove it. Resolves whether no marker remains.
+ */
+async function clearPendingNotificationMarker(generation: number): Promise<boolean> {
+  let cleared = true;
+  await enqueueNotificationMarkerOperation(async () => {
+    if (generation !== notificationDismissalGeneration) {
+      return;
+    }
+    try {
+      const registry = await readPendingClearRegistry();
+      if (generation !== notificationDismissalGeneration) {
+        return;
+      }
+      if (registry.status !== 'value') {
+        cleared = false;
+        captureTelemetry({
+          error: new Error('The pending notification dismissal marker could not be read.'),
+          level: 'warning',
+          tags: { 'error.subsystem': 'notifications', 'error.operation': 'clear-pending' },
+        });
+        return;
+      }
+      if (registry.keys.has(PENDING_NOTIFICATION_DISMISSAL_KEY)) {
+        const removed = await removePendingClearKey(PENDING_NOTIFICATION_DISMISSAL_KEY);
+        if (!removed) {
+          cleared = false;
+          captureTelemetry({
+            error: new Error('The pending notification dismissal marker was not removed.'),
+            level: 'warning',
+            tags: { 'error.subsystem': 'notifications', 'error.operation': 'clear-pending' },
+          });
+        }
+      }
+    } catch (cleanupError) {
+      cleared = false;
+      captureTelemetry({
+        error: cleanupError,
+        level: 'warning',
+        tags: { 'error.subsystem': 'notifications', 'error.operation': 'clear-pending' },
+      });
+    }
+  });
+  return cleared;
+}
+
+/**
+ * Completes a dismissal that cleared the notification tray: drops the
+ * in-memory pending flag and removes the durable marker. A marker that cannot
+ * be removed keeps the pending state recorded so the next retry tries again.
+ */
+async function finishNotificationDismissal(generation: number): Promise<void> {
+  if (generation !== notificationDismissalGeneration) {
+    return;
+  }
+  notificationDismissalPending = false;
+  const cleared = await clearPendingNotificationMarker(generation);
+  if (!cleared && generation === notificationDismissalGeneration) {
+    notificationDismissalPending = true;
+  }
+}
+
+/**
  * Dismiss every delivered OS notification. The call starts at once, before any
  * await, so a synchronous account boundary begins the clear in order. On
- * failure the delivered notifications are dismissed one by one, a durable
- * pending marker is written for a later retry, and the original failure is
- * rethrown so the account boundary can decide whether to proceed.
+ * failure the delivered notifications are dismissed one by one and a durable
+ * pending marker is written for a later retry. When that fallback dismisses
+ * every presented notification the tray is empty, so the dismissal completes
+ * and clears the marker; otherwise the original failure is rethrown so the
+ * account boundary can decide whether to proceed.
  */
 async function dismissDeliveredNotifications(): Promise<void> {
   const generation = (notificationDismissalGeneration += 1);
@@ -130,7 +195,17 @@ async function dismissDeliveredNotifications(): Promise<void> {
     const markerWrite = isCurrentAttempt
       ? enqueueNotificationMarkerOperation(async () => {
           try {
-            await addPendingClearKey(PENDING_NOTIFICATION_DISMISSAL_KEY);
+            const recorded = await addPendingClearKey(PENDING_NOTIFICATION_DISMISSAL_KEY);
+            if (!recorded) {
+              captureTelemetry({
+                error: new Error('The pending notification dismissal marker was not recorded.'),
+                level: 'warning',
+                tags: {
+                  'error.subsystem': 'notifications',
+                  'error.operation': 'persist-pending',
+                },
+              });
+            }
           } catch (markerError) {
             captureTelemetry({
               error: markerError,
@@ -140,13 +215,16 @@ async function dismissDeliveredNotifications(): Promise<void> {
           }
         })
       : Promise.resolve();
+    let fallbackCleared = false;
     try {
       const presented = await Notifications.getPresentedNotificationsAsync();
+      let fallbackFailed = false;
       await Promise.all(
         presented.map(async notification => {
           try {
             await Notifications.dismissNotificationAsync(notification.request.identifier);
           } catch (fallbackError) {
+            fallbackFailed = true;
             captureTelemetry({
               error: fallbackError,
               level: 'warning',
@@ -155,6 +233,7 @@ async function dismissDeliveredNotifications(): Promise<void> {
           }
         })
       );
+      fallbackCleared = !fallbackFailed;
     } catch (fallbackError) {
       captureTelemetry({
         error: fallbackError,
@@ -164,33 +243,13 @@ async function dismissDeliveredNotifications(): Promise<void> {
     } finally {
       await markerWrite;
     }
-    throw new NotificationDismissalFailure(failure);
-  }
-  if (generation !== notificationDismissalGeneration) {
-    return;
-  }
-  notificationDismissalPending = false;
-  await enqueueNotificationMarkerOperation(async () => {
-    if (generation !== notificationDismissalGeneration) {
+    if (fallbackCleared) {
+      await finishNotificationDismissal(generation);
       return;
     }
-    try {
-      const registry = await readPendingClearRegistry();
-      if (
-        generation === notificationDismissalGeneration &&
-        registry.status === 'value' &&
-        registry.keys.has(PENDING_NOTIFICATION_DISMISSAL_KEY)
-      ) {
-        await removePendingClearKey(PENDING_NOTIFICATION_DISMISSAL_KEY);
-      }
-    } catch (cleanupError) {
-      captureTelemetry({
-        error: cleanupError,
-        level: 'warning',
-        tags: { 'error.subsystem': 'notifications', 'error.operation': 'clear-pending' },
-      });
-    }
-  });
+    throw new NotificationDismissalFailure(failure);
+  }
+  await finishNotificationDismissal(generation);
 }
 
 /** Whether a previous notification-dismissal failure is still awaiting retry. */

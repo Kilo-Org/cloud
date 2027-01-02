@@ -3,6 +3,8 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setProtectedDataAvailable } from '@/lib/protected-data';
+
 const nativeSearchMock = vi.hoisted(() => ({
   clearSystemSearchIndex: vi.fn<() => Promise<void>>(),
 }));
@@ -534,7 +536,7 @@ describe('clearSessionScopedState', () => {
     expect(report).not.toHaveBeenCalled();
   });
 
-  it('rejects after reporting a failed dismissal, falling back per notification, and recording the pending marker', async () => {
+  it('reports a failed dismissal, falls back per notification, and completes when every notification is dismissed', async () => {
     const failure = new Error('notification shade unavailable');
     notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
     notificationsMock.getPresentedNotificationsAsync.mockResolvedValueOnce([
@@ -544,7 +546,7 @@ describe('clearSessionScopedState', () => {
 
     const clearing = clearSessionScopedState();
     expect(notificationsMock.dismissAllNotificationsAsync).toHaveBeenCalledTimes(1);
-    await expect(clearing).rejects.toBe(failure);
+    await expect(clearing).resolves.toBeUndefined();
 
     expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
       error: failure,
@@ -555,12 +557,16 @@ describe('clearSessionScopedState', () => {
     expect(notificationsMock.dismissNotificationAsync).toHaveBeenCalledWith('notification-a');
     expect(notificationsMock.dismissNotificationAsync).toHaveBeenCalledWith('notification-b');
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
-    expect(hasStoredNotificationDismissalMarker()).toBe(true);
+    expect(hasStoredNotificationDismissalMarker()).toBe(false);
+    await expect(hasPendingNotificationDismissal()).resolves.toBe(false);
   });
 
   it('clears the pending notification-dismissal marker after a later successful dismissal', async () => {
     const failure = new Error('notification shade unavailable');
     notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    notificationsMock.getPresentedNotificationsAsync.mockRejectedValueOnce(
+      new Error('presented notifications unavailable')
+    );
     await expect(clearSessionScopedState()).rejects.toBe(failure);
     expect(hasStoredNotificationDismissalMarker()).toBe(true);
 
@@ -569,11 +575,14 @@ describe('clearSessionScopedState', () => {
     expect(hasStoredNotificationDismissalMarker()).toBe(false);
   });
 
-  it('reports a synchronous dismissal throw, falls back, and records the pending marker', async () => {
+  it('reports a synchronous dismissal throw, falls back, and records the pending marker when the fallback fails', async () => {
     const failure = new Error('native notification module unavailable');
     notificationsMock.dismissAllNotificationsAsync.mockImplementationOnce(() => {
       throw failure;
     });
+    notificationsMock.getPresentedNotificationsAsync.mockRejectedValueOnce(
+      new Error('presented notifications unavailable')
+    );
 
     await expect(clearSessionScopedState()).rejects.toBe(failure);
 
@@ -584,6 +593,113 @@ describe('clearSessionScopedState', () => {
     });
     expect(notificationsMock.getPresentedNotificationsAsync).toHaveBeenCalledTimes(1);
     expect(hasStoredNotificationDismissalMarker()).toBe(true);
+  });
+
+  it('reports a refused pending marker write and leaves the dismissal pending', async () => {
+    const failure = new Error('notification shade unavailable');
+    notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    notificationsMock.getPresentedNotificationsAsync.mockRejectedValueOnce(
+      new Error('presented notifications unavailable')
+    );
+    const originalWrite = secureStoreMock.setItemAsync.getMockImplementation();
+    secureStoreMock.setItemAsync.mockImplementation(async (key, value) => {
+      if (key === PENDING_CLEAR_REGISTRY_KEY) {
+        throw new Error('keychain refused');
+      }
+      await originalWrite?.(key, value);
+    });
+    setProtectedDataAvailable(false);
+    try {
+      await expect(clearSessionScopedState()).rejects.toBe(failure);
+    } finally {
+      setProtectedDataAvailable(true);
+      if (originalWrite !== undefined) {
+        secureStoreMock.setItemAsync.mockImplementation(originalWrite);
+      }
+    }
+
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: expect.any(Error),
+      level: 'warning',
+      tags: { 'error.subsystem': 'notifications', 'error.operation': 'persist-pending' },
+    });
+    expect(hasStoredNotificationDismissalMarker()).toBe(false);
+    await expect(hasPendingNotificationDismissal()).resolves.toBe(true);
+  });
+
+  it('reports a refused pending marker removal and keeps the dismissal pending', async () => {
+    const failure = new Error('notification shade unavailable');
+    notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    notificationsMock.getPresentedNotificationsAsync.mockRejectedValueOnce(
+      new Error('presented notifications unavailable')
+    );
+    await expect(clearSessionScopedState()).rejects.toBe(failure);
+    expect(hasStoredNotificationDismissalMarker()).toBe(true);
+    telemetryMock.captureTelemetry.mockClear();
+
+    const originalDelete = secureStoreMock.deleteItemAsync.getMockImplementation();
+    secureStoreMock.deleteItemAsync.mockImplementation(async key => {
+      if (key === PENDING_CLEAR_REGISTRY_KEY) {
+        throw new Error('keychain refused');
+      }
+      await originalDelete?.(key);
+    });
+    setProtectedDataAvailable(false);
+    try {
+      await expect(clearSessionScopedState()).resolves.toBeUndefined();
+    } finally {
+      setProtectedDataAvailable(true);
+      if (originalDelete !== undefined) {
+        secureStoreMock.deleteItemAsync.mockImplementation(originalDelete);
+      }
+    }
+
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: expect.any(Error),
+      level: 'warning',
+      tags: { 'error.subsystem': 'notifications', 'error.operation': 'clear-pending' },
+    });
+    expect(hasStoredNotificationDismissalMarker()).toBe(true);
+    await expect(hasPendingNotificationDismissal()).resolves.toBe(true);
+  });
+
+  it('reports an unreadable pending marker and keeps the dismissal pending', async () => {
+    const failure = new Error('notification shade unavailable');
+    notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    notificationsMock.getPresentedNotificationsAsync.mockRejectedValueOnce(
+      new Error('presented notifications unavailable')
+    );
+    await expect(clearSessionScopedState()).rejects.toBe(failure);
+    expect(hasStoredNotificationDismissalMarker()).toBe(true);
+    _resetNotificationDismissalStateForTests();
+    resetPendingClearRegistryCache();
+    telemetryMock.captureTelemetry.mockClear();
+
+    const originalRead = secureStoreMock.getItemAsync.getMockImplementation();
+    secureStoreMock.getItemAsync.mockImplementation(async key => {
+      if (key === PENDING_CLEAR_REGISTRY_KEY) {
+        throw new Error('keychain unavailable');
+      }
+      const value = await originalRead?.(key);
+      return value ?? null;
+    });
+    setProtectedDataAvailable(false);
+    try {
+      await expect(clearSessionScopedState()).resolves.toBeUndefined();
+    } finally {
+      setProtectedDataAvailable(true);
+      if (originalRead !== undefined) {
+        secureStoreMock.getItemAsync.mockImplementation(originalRead);
+      }
+    }
+
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: expect.any(Error),
+      level: 'warning',
+      tags: { 'error.subsystem': 'notifications', 'error.operation': 'clear-pending' },
+    });
+    expect(hasStoredNotificationDismissalMarker()).toBe(true);
+    await expect(hasPendingNotificationDismissal()).resolves.toBe(true);
   });
 
   it('reports fallback enumeration and per-notification failures while keeping the marker', async () => {
@@ -629,7 +745,7 @@ describe('clearSessionScopedState', () => {
     const second = clearSessionScopedState();
     await second;
     presented.resolve([]);
-    await expect(first).rejects.toBe(failure);
+    await expect(first).resolves.toBeUndefined();
 
     expect(hasStoredNotificationDismissalMarker()).toBe(false);
   });
@@ -639,6 +755,9 @@ describe('clearSessionScopedState', () => {
     const firstDismissal = Promise.withResolvers<undefined>();
     notificationsMock.dismissAllNotificationsAsync.mockReturnValueOnce(firstDismissal.promise);
     notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    notificationsMock.getPresentedNotificationsAsync.mockRejectedValueOnce(
+      new Error('presented notifications unavailable')
+    );
 
     const first = clearSessionScopedState();
     await flushMicrotasks(3);
@@ -656,6 +775,9 @@ describe('clearSessionScopedState', () => {
   it('does not report a stale pending marker while a newer dismissal is removing it', async () => {
     const failure = new Error('notification shade unavailable');
     notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    notificationsMock.getPresentedNotificationsAsync.mockRejectedValueOnce(
+      new Error('presented notifications unavailable')
+    );
     await expect(clearSessionScopedState()).rejects.toBe(failure);
     expect(hasStoredNotificationDismissalMarker()).toBe(true);
 
@@ -1037,6 +1159,9 @@ describe('hasPendingNotificationDismissal', () => {
   it('reads a persisted pending marker after a cold start', async () => {
     const failure = new Error('notification shade unavailable');
     notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    notificationsMock.getPresentedNotificationsAsync.mockRejectedValueOnce(
+      new Error('presented notifications unavailable')
+    );
     await expect(clearSessionScopedState()).rejects.toBe(failure);
     _resetNotificationDismissalStateForTests();
 
@@ -1062,6 +1187,9 @@ describe('retryPendingNotificationDismissal', () => {
   it('retries dismissal and clears the stored marker', async () => {
     const failure = new Error('notification shade unavailable');
     notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    notificationsMock.getPresentedNotificationsAsync.mockRejectedValueOnce(
+      new Error('presented notifications unavailable')
+    );
     await expect(clearSessionScopedState()).rejects.toBe(failure);
     expect(hasStoredNotificationDismissalMarker()).toBe(true);
     notificationsMock.dismissAllNotificationsAsync.mockClear();
@@ -1198,6 +1326,9 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     try {
       notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(
         new Error('notification shade unavailable')
+      );
+      notificationsMock.getPresentedNotificationsAsync.mockRejectedValueOnce(
+        new Error('presented notifications unavailable')
       );
 
       clearSystemSearchIndexOnSignedOutLaunch();

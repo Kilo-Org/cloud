@@ -1264,6 +1264,62 @@ describe('AuthProvider account boundary', () => {
     expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
   });
 
+  it('refuses sign-in when the bounded clear times out with a pending notification dismissal', async () => {
+    const auth = await mount();
+    const started = Promise.withResolvers<undefined>();
+    const unanswered = Promise.withResolvers<undefined>();
+    hoisted.clearSessionScopedState.mockImplementationOnce(() => {
+      started.resolve(undefined);
+      return unanswered.promise;
+    });
+    hoisted.hasPendingNotificationDismissal.mockResolvedValueOnce(true);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        const signingIn = auth.signInWithUtsSession(session, new AbortController().signal);
+        const rejection = expect(signingIn).rejects.toThrow(
+          'Session-scoped state clear timed out.'
+        );
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(5000);
+        await rejection;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(hoisted.hasPendingNotificationDismissal).toHaveBeenCalledTimes(1);
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+  });
+
+  it('blocks a direct account switch when the bounded clear times out', async () => {
+    const auth = await mountSignedIn();
+    const started = Promise.withResolvers<undefined>();
+    const unanswered = Promise.withResolvers<undefined>();
+    hoisted.clearSessionScopedState.mockImplementationOnce(() => {
+      started.resolve(undefined);
+      return unanswered.promise;
+    });
+    const incoming = {
+      ...session,
+      subject: { userId: 'user-2', grantId: 'grant-2' },
+    };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        const signingIn = auth.signInWithUtsSession(incoming, new AbortController().signal);
+        const rejection = expect(signingIn).rejects.toThrow(
+          'Session-scoped state clear timed out.'
+        );
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(5000);
+        await rejection;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+  });
+
   it('completes sign-in while persisting the identity hint is still pending', async () => {
     const auth = await mount();
     const hintWrite = Promise.withResolvers<undefined>();

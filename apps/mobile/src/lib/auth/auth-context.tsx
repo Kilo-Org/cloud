@@ -184,15 +184,33 @@ const BOUNDARY_CLEAR_TIMEOUT_MS = 5000;
 /**
  * Clears the session-scoped state and waits for its device-wide and durable
  * deletes, so the next account is published over an empty device. The wait is
- * bounded: a native clear that never answers must not hold the sign-in screen.
+ * bounded: a native clear that never answers rejects the wait so the sign-in
+ * boundary can apply its incomplete-clear guard without hanging.
  */
 async function clearSessionScopedStateBounded(): Promise<void> {
-  const { promise: timeout, resolve } = Promise.withResolvers<undefined>();
+  const state = { timedOut: false };
+  const { promise: timeout, resolve } = Promise.withResolvers<'timeout'>();
   const timer = setTimeout(() => {
-    resolve(undefined);
+    state.timedOut = true;
+    resolve('timeout');
   }, BOUNDARY_CLEAR_TIMEOUT_MS);
   try {
-    await Promise.race([clearSessionScopedState(), timeout]);
+    const clearing = (async () => {
+      try {
+        await clearSessionScopedState();
+        return 'cleared' as const;
+      } catch (error) {
+        if (state.timedOut) {
+          // A clear that rejects after the timeout must not become an unhandled rejection.
+          return 'cleared' as const;
+        }
+        throw error;
+      }
+    })();
+    const outcome = await Promise.race([clearing, timeout]);
+    if (outcome === 'timeout') {
+      throw new Error('Session-scoped state clear timed out.');
+    }
   } finally {
     clearTimeout(timer);
   }

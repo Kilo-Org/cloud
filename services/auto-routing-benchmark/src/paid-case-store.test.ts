@@ -2698,6 +2698,86 @@ describe('staging reuse and paused reopen', () => {
     return key({ caseId });
   }
 
+  it('evaluates the reuse evidence predicate once per staged slot', () => {
+    const captured: string[] = [];
+    const base = sqliteD1(sqlite);
+    const capturingDb = new Proxy(base, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sqlText: string) => {
+            captured.push(sqlText);
+            return target.prepare(sqlText);
+          };
+        return Reflect.get(target, property);
+      },
+    }) as D1Database;
+    enqueuePaidCaseBatchStatements(capturingDb, {
+      requestId: 'request-a',
+      cases: [stageKey('case-1'), stageKey('case-2')],
+      eligibility: {
+        router: 'efficient',
+        engineIdentity: ENGINE,
+        minimumRevisions: { 'case-1': 1, 'case-2': 1 },
+      },
+    });
+    const insert = captured.find(sqlText =>
+      sqlText.includes('INSERT INTO paid_benchmark_request_cases')
+    );
+    expect(insert).toBeDefined();
+    expect(insert).toContain('WITH staged AS MATERIALIZED');
+    expect(insert?.match(/case_results AS stored/g)).toHaveLength(1);
+  });
+
+  it('stages reused and unusable settled slots in one batch', async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs (
+          id, kind, status, started_at, min_accuracy, switch_cost_factor,
+          max_concurrency, engine_identity, repetitions, purpose, measurement_revision
+        ) VALUES ('source-run', 'decider', 'completed', '2026-01-01T00:00:00.000Z', 0.7, 0.5, 4,
+          ?, 1, 'platform', 3)`
+      )
+      .run(ENGINE);
+    const insertRun = sqlite.prepare(
+      `INSERT INTO benchmark_case_runs (
+        engine_identity, model, variant, rep, case_id, status, generation,
+        platform_covered, result_usable, created_at, updated_at, settled_at
+      ) VALUES (?, ?, '', 0, ?, 'settled', 1, 0, ?, 'x', 'x', 'x')`
+    );
+    insertRun.run(ENGINE, MODEL, 'case-1', 1);
+    insertRun.run(ENGINE, MODEL, 'case-2', 0);
+    sqlite
+      .prepare(
+        `INSERT INTO case_results (
+          run_id, model, variant, case_id, score, latency_ms, exit_code, rep,
+          prompt_revision, error, timed_out
+        ) VALUES ('source-run', ?, '', 'case-1', 1, 10, 0, 0, 3, NULL, 0)`
+      )
+      .run(MODEL);
+    await seedRequest(db, 'request-a', alice, 2);
+    await db.batch(
+      enqueuePaidCaseBatchStatements(db, {
+        requestId: 'request-a',
+        cases: [stageKey('case-1'), stageKey('case-2')],
+        eligibility: {
+          router: 'efficient',
+          engineIdentity: ENGINE,
+          minimumRevisions: { 'case-1': 1, 'case-2': 1 },
+        },
+      })
+    );
+    const rows = sqlite
+      .prepare(
+        `SELECT case_id, status, reason FROM paid_benchmark_request_cases
+        WHERE request_id = 'request-a' ORDER BY case_id`
+      )
+      .all();
+    expect(rows).toEqual([
+      { case_id: 'case-1', status: 'reused', reason: null },
+      { case_id: 'case-2', status: 'failed', reason: PAID_CASE_UNUSABLE_REASON },
+    ]);
+  });
+
   it('never advertises a settled slot without a usable stored result as reused', async () => {
     // A settled generation whose result row is errored: the flag alone is not evidence.
     sqlite

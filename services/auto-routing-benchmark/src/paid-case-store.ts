@@ -999,42 +999,59 @@ export function enqueuePaidCaseBatchStatements(
       : []),
     db
       .prepare(
-        `INSERT INTO paid_benchmark_request_cases (
+        `WITH staged AS MATERIALIZED (
+          SELECT
+            selected.value AS value,
+            run.engine_identity AS engine_identity,
+            run.model AS model,
+            run.variant AS variant,
+            run.rep AS rep,
+            run.case_id AS case_id,
+            run.status AS status,
+            run.generation AS generation,
+            run.platform_covered AS platform_covered,
+            run.result_usable AS result_usable,
+            run.failure_reason AS failure_reason,
+            (${reused}) AS reused
+          FROM json_each(?) AS selected
+          JOIN benchmark_case_runs AS run ON ${runJoin}
+          WHERE true
+        )
+        INSERT INTO paid_benchmark_request_cases (
           request_id, engine_identity, model, variant, rep, case_id, status, generation,
           covered_by_kilo, charged_microdollars, reason, updated_at
         )
-        SELECT ?, run.engine_identity, run.model, run.variant, run.rep, run.case_id,
+        SELECT ?, engine_identity, model, variant, rep, case_id,
           CASE
-            WHEN ${reused} THEN 'reused'
-            WHEN run.status = 'failed' THEN 'failed'
+            WHEN reused THEN 'reused'
+            WHEN status = 'failed' THEN 'failed'
             -- A settled canonical run without a usable result is already terminal: write
             -- its display state now instead of relying on a later full-request sync.
-            WHEN run.status = 'settled' AND run.result_usable = 0 THEN 'failed'
+            WHEN status = 'settled' AND result_usable = 0 THEN 'failed'
             -- A paused slot shows 'paused' unless this batch reopened it: the reclaim
             -- statement above turns it back into 'queued', so the CASE sees that state
             -- and the row becomes fresh work only after the guards passed.
-            WHEN run.status IN ('cancelled', 'paused') THEN 'paused'
+            WHEN status IN ('cancelled', 'paused') THEN 'paused'
             ELSE 'queued'
           END,
           -- The generation this row joins. Exact while the run is running (a mid-run
           -- join); a queued run's pre-claim value is corrected by the claim batch below.
-          run.generation,
+          generation,
           -- The approved covered bit from the quote is monotonic: once a slot is
           -- promised Kilo-paid it never becomes a user payer, even after removal.
           MAX(
-            COALESCE(json_extract(selected.value, '$.coveredByKilo'), 0),
-            COALESCE(run.platform_covered, 0)
+            COALESCE(json_extract(value, '$.coveredByKilo'), 0),
+            COALESCE(platform_covered, 0)
           ), 0,
           CASE
-            WHEN ${reused} THEN NULL
-            WHEN run.status = 'failed'
-              OR (run.status = 'settled' AND run.result_usable = 0)
-            THEN COALESCE(run.failure_reason, ?)
+            WHEN reused THEN NULL
+            WHEN status = 'failed'
+              OR (status = 'settled' AND result_usable = 0)
+            THEN COALESCE(failure_reason, ?)
             ELSE NULL
           END,
           ?
-        FROM json_each(?) AS selected
-        JOIN benchmark_case_runs AS run ON ${runJoin}
+        FROM staged
         WHERE true
         -- A reclaimed slot reopened in this batch must update the row that an earlier
         -- stage left paused; only a genuinely reopened case may move off 'paused'.
@@ -1050,14 +1067,13 @@ export function enqueuePaidCaseBatchStatements(
           AND excluded.status IN ('queued', 'running', 'reused')`
       )
       .bind(
+        // The MATERIALIZED CTE appears before the outer SELECT, so the evidence predicate
+        // and selected-slot placeholders bind first, once per statement.
+        ...reuseBinds,
+        plan,
         input.requestId,
-        // The reused predicate is evaluated in both the status and reason CASEs, so its
-        // placeholders bind twice in the same left-to-right order.
-        ...reuseBinds,
-        ...reuseBinds,
         PAID_CASE_UNUSABLE_REASON,
-        at,
-        plan
+        at
       ),
     ...(input.recount === false
       ? []

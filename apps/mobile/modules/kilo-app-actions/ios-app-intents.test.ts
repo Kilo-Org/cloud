@@ -475,8 +475,10 @@ describe('the app-target Resources phase', () => {
     const project = {
       pbxNativeTargetSection: () => ({
         widget: { productType: '"com.apple.product-type.app-extension"' },
-        app: { productType: '"com.apple.product-type.application"' },
+        // The comment entry comes first so the test fails if comment
+        // filtering is dropped and `find` returns it instead of `app`.
         app_comment: { productType: '"com.apple.product-type.application"' },
+        app: { productType: '"com.apple.product-type.application"' },
       }),
     };
 

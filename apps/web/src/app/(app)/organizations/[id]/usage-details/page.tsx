@@ -23,7 +23,7 @@ import { periodToDateRange } from '@/components/usage-analytics/date-range';
 import {
   USAGE_BREAKDOWN_LIMITS,
   commonFilters,
-  withUsageViewerKey,
+  withUsageViewerQueryOptions,
 } from '@/components/usage-analytics/usage-query-inputs';
 import { resolveUsageView, usageViewTabs } from '@/components/usage-analytics/usage-view';
 
@@ -141,10 +141,7 @@ async function OrganizationUsageStatsPageContent({
                 { organizationId: effectiveOrgId },
                 requestOptions
               );
-              return queryClient.query({
-                ...coverageOptions,
-                queryKey: withUsageViewerKey(coverageOptions.queryKey, viewerId),
-              });
+              return queryClient.query(withUsageViewerQueryOptions(coverageOptions, viewerId));
             });
           }
           if (isOrgAdmin) {
@@ -188,10 +185,7 @@ async function OrganizationUsageStatsPageContent({
                 },
                 requestOptions
               );
-              return queryClient.query({
-                ...dashboardOptions,
-                queryKey: withUsageViewerKey(dashboardOptions.queryKey, viewerId),
-              });
+              return queryClient.query(withUsageViewerQueryOptions(dashboardOptions, viewerId));
             });
           }
           const results = await Promise.allSettled(queries.map(run => run()));

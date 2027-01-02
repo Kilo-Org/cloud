@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
 import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
@@ -20,7 +20,7 @@ import {
   commonFilters,
   USAGE_BREAKDOWN_LIMITS,
   USAGE_TABLE_EXPORT_ROWS,
-  withUsageViewerKey,
+  withUsageViewerQueryOptions,
   type UsageQueryCommonArgs,
 } from './usage-query-inputs';
 
@@ -110,9 +110,20 @@ export function useUsageViewerScope(): {
     utsStatus?.seedRetired !== true &&
     (utsStatus?.checkSettled === false ||
       (utsStatus?.status === 'authenticated' && utsStatus?.viewerRetained !== false));
-  const seedViewerId = seedVisible
-    ? (queryClient.getQueryData<ClientUser | null>(['user'])?.id ?? null)
-    : null;
+  const subscribeSeedUser = useCallback(
+    (onStoreChange: () => void) => queryClient.getQueryCache().subscribe(onStoreChange),
+    [queryClient]
+  );
+  const getSeedUserSnapshot = useCallback(
+    () => queryClient.getQueryData<ClientUser | null>(['user']),
+    [queryClient]
+  );
+  const seedUser = useSyncExternalStore(
+    subscribeSeedUser,
+    getSeedUserSnapshot,
+    getSeedUserSnapshot
+  );
+  const seedViewerId = seedVisible ? (seedUser?.id ?? null) : null;
   const authenticatedViewerId =
     !peerSignedOut && hasAuthenticatedViewer ? (resolvedViewerId ?? null) : null;
   const viewerId = authenticatedViewerId ?? (peerSignedOut ? null : seedViewerId);
@@ -243,8 +254,7 @@ export function useUsageCoverage(scope: {
     USAGE_QUERY_TRPC_OPTIONS
   );
   return useQuery({
-    ...options,
-    queryKey: withUsageViewerKey(options.queryKey, viewerScope.viewerId),
+    ...withUsageViewerQueryOptions(options, viewerScope.viewerId),
     enabled: (scope.enabled ?? true) && viewerScope.active,
     retry: shouldRetryUsageQuery,
     // The coverage start only moves as the backfill grows, and its end is the current hour.
@@ -286,8 +296,7 @@ export function useUsageSummary(args: CommonArgs & { enabled?: boolean }) {
     USAGE_QUERY_TRPC_OPTIONS
   );
   return useQuery({
-    ...options,
-    queryKey: withUsageViewerKey(options.queryKey, viewerScope.viewerId),
+    ...withUsageViewerQueryOptions(options, viewerScope.viewerId),
     enabled: (args.enabled ?? true) && viewerScope.active,
     retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
@@ -318,8 +327,7 @@ export function useUsageTimeseries(
     USAGE_QUERY_TRPC_OPTIONS
   );
   return useQuery({
-    ...options,
-    queryKey: withUsageViewerKey(options.queryKey, viewerScope.viewerId),
+    ...withUsageViewerQueryOptions(options, viewerScope.viewerId),
     enabled: (args.enabled ?? true) && viewerScope.active,
     retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
@@ -346,8 +354,7 @@ export function useUsageBreakdown(
     USAGE_QUERY_TRPC_OPTIONS
   );
   return useQuery({
-    ...options,
-    queryKey: withUsageViewerKey(options.queryKey, viewerScope.viewerId),
+    ...withUsageViewerQueryOptions(options, viewerScope.viewerId),
     enabled: (args.enabled ?? true) && viewerScope.active,
     retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
@@ -372,8 +379,7 @@ export function useSubOrganizationUsage(args: {
     USAGE_QUERY_TRPC_OPTIONS
   );
   return useQuery({
-    ...options,
-    queryKey: withUsageViewerKey(options.queryKey, viewerScope.viewerId),
+    ...withUsageViewerQueryOptions(options, viewerScope.viewerId),
     enabled: (args.enabled ?? true) && viewerScope.active,
     retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
@@ -404,8 +410,7 @@ export function useUsageTable(
     USAGE_QUERY_TRPC_OPTIONS
   );
   return useQuery({
-    ...options,
-    queryKey: withUsageViewerKey(options.queryKey, viewerScope.viewerId),
+    ...withUsageViewerQueryOptions(options, viewerScope.viewerId),
     enabled: (args.enabled ?? true) && viewerScope.active,
     retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
@@ -437,11 +442,15 @@ export function useLoadUsageExport(
     const peerSignOutEpochAtStart = peerSignOutEpoch;
     const isViewerScopeStale = () => {
       const latestScope = viewerScopeRef.current;
+      const identityKeyChanged =
+        viewerIdentityKey !== null &&
+        latestScope.viewerIdentityKey !== null &&
+        latestScope.viewerIdentityKey !== viewerIdentityKey;
       return (
         peerSignOutEpoch !== peerSignOutEpochAtStart ||
         !latestScope.active ||
         latestScope.viewerId !== viewerId ||
-        latestScope.viewerIdentityKey !== viewerIdentityKey
+        identityKeyChanged
       );
     };
     const tableOptions = trpc.usageAnalytics.getTable.queryOptions(
@@ -449,8 +458,7 @@ export function useLoadUsageExport(
       USAGE_QUERY_TRPC_OPTIONS
     );
     const { rows, users: tableUsers } = await queryClient.query({
-      ...tableOptions,
-      queryKey: withUsageViewerKey(tableOptions.queryKey, viewerId),
+      ...withUsageViewerQueryOptions(tableOptions, viewerId),
       retry: shouldRetryUsageQuery,
       staleTime: USAGE_STALE_TIME_MS,
     });
@@ -470,8 +478,7 @@ export function useLoadUsageExport(
       USAGE_QUERY_TRPC_OPTIONS
     );
     const { users } = await queryClient.query({
-      ...resolveOptions,
-      queryKey: withUsageViewerKey(resolveOptions.queryKey, viewerId),
+      ...withUsageViewerQueryOptions(resolveOptions, viewerId),
       retry: shouldRetryUsageQuery,
       staleTime: USAGE_STALE_TIME_MS,
     });
@@ -573,10 +580,10 @@ export function useUsageDashboard(
     },
     USAGE_QUERY_TRPC_OPTIONS
   );
-  const fetchDashboard = baseQueryOptions.queryFn;
+  const scopedQueryOptions = withUsageViewerQueryOptions(baseQueryOptions, viewerScope.viewerId);
+  const fetchDashboard = scopedQueryOptions.queryFn;
   return useQuery({
-    ...baseQueryOptions,
-    queryKey: withUsageViewerKey(baseQueryOptions.queryKey, viewerScope.viewerId),
+    ...scopedQueryOptions,
     // Per-widget failures arrive inside a successful dashboard response, so
     // handle transport and widget retries in one bounded budget here instead
     // of letting React Query start a fresh budget after a transport failure.
@@ -642,8 +649,7 @@ export function useBenchmarkCharges(args: CommonArgs & { enabled?: boolean }) {
     USAGE_QUERY_TRPC_OPTIONS
   );
   return useQuery({
-    ...options,
-    queryKey: withUsageViewerKey(options.queryKey, viewerScope.viewerId),
+    ...withUsageViewerQueryOptions(options, viewerScope.viewerId),
     enabled: (args.enabled ?? true) && viewerScope.active,
     retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
@@ -682,8 +688,7 @@ export function useResolveOrgUsers(
     USAGE_QUERY_TRPC_OPTIONS
   );
   return useQuery({
-    ...queryOptions,
-    queryKey: withUsageViewerKey(queryOptions.queryKey, viewerScope.viewerId),
+    ...withUsageViewerQueryOptions(queryOptions, viewerScope.viewerId),
     enabled,
     retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,

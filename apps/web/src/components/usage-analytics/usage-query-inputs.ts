@@ -5,7 +5,7 @@ import {
   type UsageFilterKey,
   type UsageFilters,
 } from '@kilocode/app-shared/utils';
-import type { QueryClient } from '@tanstack/react-query';
+import type { DataTag, QueryClient, QueryFunction } from '@tanstack/react-query';
 
 import {
   DEFAULT_DASHBOARD_BREAKDOWN_LIMITS,
@@ -34,8 +34,44 @@ export const SUB_ORGANIZATION_USAGE_QUERY_KEY = [
 export function withUsageViewerKey<const TKey extends readonly unknown[]>(
   queryKey: TKey,
   viewerKey: string | null | undefined
-): TKey {
-  return [...queryKey, viewerKey ?? 'signed-out'] as unknown as TKey;
+): readonly [...TKey, string] {
+  return [...queryKey, viewerKey ?? 'signed-out'];
+}
+
+type ViewerScopedQueryKey<TOptions extends { queryKey: readonly unknown[] }> = DataTag<
+  readonly [...TOptions['queryKey'], string],
+  TOptions['queryKey'] extends DataTag<unknown, infer TValue, unknown> ? TValue : unknown,
+  TOptions['queryKey'] extends DataTag<unknown, unknown, infer TError> ? TError : Error
+>;
+
+type ViewerScopedQueryFn<TQueryFn, TKey extends readonly unknown[]> =
+  TQueryFn extends QueryFunction<infer TData, never, infer TPageParam>
+    ? QueryFunction<TData, TKey, TPageParam>
+    : TQueryFn;
+
+type ViewerScopedQueryOptions<TOptions extends { queryKey: readonly unknown[] }> = {
+  queryKey: ViewerScopedQueryKey<TOptions>;
+} & ('queryFn' extends keyof TOptions
+  ? {
+      queryFn: ViewerScopedQueryFn<TOptions['queryFn'], ViewerScopedQueryKey<TOptions>>;
+    }
+  : {}) &
+  ('trpc' extends keyof TOptions ? Pick<TOptions, 'trpc'> : {}) &
+  ('retryDelay' extends keyof TOptions ? Pick<TOptions, 'retryDelay'> : {});
+
+/**
+ * Re-keys tRPC query options with the viewer scope. tRPC's query function uses
+ * the key it was created with, so overriding the cache key does not change the
+ * request it sends.
+ */
+export function withUsageViewerQueryOptions<TOptions extends { queryKey: readonly unknown[] }>(
+  options: TOptions,
+  viewerKey: string | null | undefined
+): ViewerScopedQueryOptions<TOptions> {
+  return {
+    ...options,
+    queryKey: withUsageViewerKey(options.queryKey, viewerKey),
+  } as unknown as ViewerScopedQueryOptions<TOptions>;
 }
 
 export function clearUsageAnalyticsQueries(

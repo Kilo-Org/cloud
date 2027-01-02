@@ -9,6 +9,7 @@ import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/
 import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { periodToDateRange } from '@/components/usage-analytics/date-range';
 import { defaultGranularityForPeriod } from '@/components/usage-analytics/dashboard-state';
+import { withUsageViewerQueryOptions } from '@/components/usage-analytics/usage-query-inputs';
 import {
   parseSubOrganizationPeopleSearchParams,
   SubOrganizationPeopleInputSchema,
@@ -69,7 +70,8 @@ export default async function OrganizationSubOrganizationSectionPage({
         // getServerComponentAuth is request-cached, so this reuses the identity
         // already resolved by the layout instead of authenticating again.
         const auth = await getServerComponentAuth();
-        if (isTimedOut() || Date.now() >= deadlineAt) return;
+        const viewerId = auth.user?.id;
+        if (!viewerId || isTimedOut() || Date.now() >= deadlineAt) return;
         await withUsageReadScope(
           async () => {
             const ctx = await createTRPCContext({ resolvedAuth: auth });
@@ -78,8 +80,8 @@ export default async function OrganizationSubOrganizationSectionPage({
             const dateRange = periodToDateRange(DEFAULT_USAGE_PERIOD);
             const granularity = defaultGranularityForPeriod(DEFAULT_USAGE_PERIOD);
             const queryOptions = { trpc: { abortOnUnmount: true } };
-            const thirtyDayUsage = () =>
-              trpc.organizations.subOrganizations.usage.queryOptions(
+            const thirtyDayUsage = () => {
+              const options = trpc.organizations.subOrganizations.usage.queryOptions(
                 {
                   organizationId: id,
                   startDate: dateRange.startDate,
@@ -88,6 +90,8 @@ export default async function OrganizationSubOrganizationSectionPage({
                 },
                 queryOptions
               );
+              return withUsageViewerQueryOptions(options, viewerId);
+            };
 
             const queries: Array<() => Promise<unknown>> = (() => {
               switch (section) {

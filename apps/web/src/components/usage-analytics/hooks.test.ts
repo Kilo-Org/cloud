@@ -29,6 +29,9 @@ const mockUtsState = {
 const mockQueryClient = {
   query: jest.fn(),
   getQueryData: jest.fn(),
+  getQueryCache: jest.fn((): { subscribe: (listener: () => void) => () => void } => ({
+    subscribe: jest.fn(() => () => undefined),
+  })),
   cancelQueries: jest.fn(),
   removeQueries: jest.fn(),
 };
@@ -60,6 +63,7 @@ jest.mock('react', () => {
     ],
     useEffect: () => undefined,
     useRef: (initial: unknown) => ({ current: initial }),
+    useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
   };
 });
 
@@ -572,6 +576,10 @@ describe('usage viewer scope lifecycle', () => {
     mockUtsState.viewerSession = 'session-a';
     mockQueryClient.query.mockReset();
     mockQueryClient.getQueryData.mockReset();
+    mockQueryClient.getQueryCache.mockReset();
+    mockQueryClient.getQueryCache.mockImplementation(() => ({
+      subscribe: jest.fn(() => () => undefined),
+    }));
     mockQueryClient.cancelQueries.mockReset();
     mockQueryClient.removeQueries.mockReset();
   }
@@ -672,17 +680,63 @@ describe('usage viewer scope lifecycle', () => {
     }
   });
 
-  it('shares one storage listener and clears a peer sign-out on direct session replacement', async () => {
+  it('updates the seeded viewer when the SSR user entry arrives after mount', async () => {
     const { React, createRoot, hooks } = await loadRealHooks();
     let latest: ReturnType<typeof hooks.useUsageViewerScope> | undefined;
     function Probe() {
       latest = hooks.useUsageViewerScope();
       return null;
     }
-    function TwoProbes() {
+    let onCacheChange: (() => void) | undefined;
+    mockQueryClient.getQueryCache.mockReturnValue({
+      subscribe: (listener: () => void) => {
+        onCacheChange = listener;
+        return () => undefined;
+      },
+    });
+    mockViewerState.status = 'loading';
+    mockViewerState.id = undefined;
+    mockViewerState.kiloUserId = undefined;
+    mockUtsState.status = 'loading';
+    mockUtsState.checkSettled = false;
+    mockUtsState.seedRetired = false;
+    mockQueryClient.getQueryData.mockReturnValue(undefined);
+    const root = createRoot(dom.container);
+    try {
+      await React.act(async () => {
+        root.render(React.createElement(Probe));
+        await Promise.resolve();
+      });
+      expect(latest).toEqual({
+        viewerId: null,
+        viewerIdentityKey: null,
+        active: false,
+        peerSignedOut: false,
+      });
+
+      mockQueryClient.getQueryData.mockReturnValue({ id: 'seed-user' });
+      await React.act(async () => {
+        onCacheChange?.();
+        await Promise.resolve();
+      });
+      expect(latest).toEqual({
+        viewerId: 'seed-user',
+        viewerIdentityKey: null,
+        active: true,
+        peerSignedOut: false,
+      });
+    } finally {
+      React.act(() => root.unmount());
+    }
+  });
+
+  it('shares one storage listener and clears a peer sign-out on direct session replacement', async () => {
+    const { React, createRoot, hooks } = await loadRealHooks();
+    let latest: ReturnType<typeof hooks.useUsageViewerScope> | undefined;
+    function TwoProbes({ tick = 0 }: { tick?: number }) {
       latest = hooks.useUsageViewerScope();
       hooks.useUsageViewerScope();
-      return null;
+      return React.createElement('span', { 'data-tick': tick });
     }
     const addListener = jest.spyOn(dom.window, 'addEventListener');
     const root = createRoot(dom.container);
@@ -719,7 +773,7 @@ describe('usage viewer scope lifecycle', () => {
 
       mockUtsState.viewerSession = 'session-b';
       await React.act(async () => {
-        root.render(React.createElement(Probe, { tick: 1 }));
+        root.render(React.createElement(TwoProbes, { tick: 1 }));
         await Promise.resolve();
       });
       expect(latest).toEqual({
@@ -776,6 +830,55 @@ describe('usage viewer scope lifecycle', () => {
         active: true,
         peerSignedOut: false,
       });
+    } finally {
+      React.act(() => root.unmount());
+    }
+  });
+
+  it('finishes an export when the seeded identity is verified by the live session', async () => {
+    const { React, createRoot, hooks } = await loadRealHooks();
+    const pendingRows = Promise.withResolvers<{
+      rows: Array<{ dimensions: { user?: string } }>;
+      users: Array<{ id: string }>;
+    }>();
+    mockQueryClient.query.mockImplementationOnce(() => pendingRows.promise);
+    mockViewerState.status = 'loading';
+    mockViewerState.id = undefined;
+    mockViewerState.kiloUserId = undefined;
+    mockUtsState.status = 'loading';
+    mockUtsState.checkSettled = false;
+    mockUtsState.seedRetired = false;
+    mockQueryClient.getQueryData.mockReturnValue({ id: 'seed-user' });
+    let latestExport: (() => Promise<unknown>) | undefined;
+    function Probe() {
+      latestExport = hooks.useLoadUsageExport(exportArgs());
+      return null;
+    }
+    const root = createRoot(dom.container);
+    try {
+      await React.act(async () => {
+        root.render(React.createElement(Probe, { tick: 1 }));
+        await Promise.resolve();
+      });
+      const exportPromise = latestExport!();
+
+      mockViewerState.status = 'authenticated';
+      mockViewerState.id = 'seed-user';
+      mockViewerState.kiloUserId = 'seed-user';
+      mockUtsState.status = 'authenticated';
+      mockUtsState.checkSettled = true;
+      mockUtsState.seedRetired = true;
+      await React.act(async () => {
+        root.render(React.createElement(Probe, { tick: 2 }));
+        await Promise.resolve();
+      });
+      await React.act(async () => {
+        pendingRows.resolve({ rows: [], users: [] });
+        await Promise.resolve();
+      });
+
+      await expect(exportPromise).resolves.toEqual({ rows: [], users: [] });
+      expect(mockQueryClient.query).toHaveBeenCalledTimes(1);
     } finally {
       React.act(() => root.unmount());
     }

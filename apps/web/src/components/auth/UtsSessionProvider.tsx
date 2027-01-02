@@ -295,10 +295,14 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       void refetch();
     };
     const onPageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) {
-        clearSignedInDevices();
-        clearViewerScopedQueries();
-      }
+      if (!event.persisted) return;
+      clearSignedInDevices();
+      // Restored pages resume with stale cached data and observers. Reset active observers so
+      // they refetch instead of retaining the previous viewer's data, and revalidate the session
+      // because it may have changed while the page was in the back-forward cache.
+      resetViewerScopedQueries();
+      void queryClient.cancelQueries({ queryKey: QUERY_KEY, exact: true });
+      void refetch();
     };
     window.addEventListener('storage', onStorage);
     window.addEventListener('pageshow', onPageShow);
@@ -313,6 +317,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     retireSeededUser,
     clearSignedInDevices,
     clearViewerScopedQueries,
+    resetViewerScopedQueries,
   ]);
 
   const check = data?.check;

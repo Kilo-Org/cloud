@@ -638,9 +638,11 @@ describe('UtsSessionProvider revalidation', () => {
 
     await act(async () => {
       dispatchPageShow(true);
+      await jest.advanceTimersByTimeAsync(5);
     });
+    await settle(() => requested.length === 2, 'the restored session check');
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
-    expect(requested).toEqual([SESSION_PATH]);
+    expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
   });
 
   test('ending the session drops cached device lists without a storage event', async () => {
@@ -1067,9 +1069,46 @@ describe('UtsSessionProvider revalidation', () => {
 
     await act(async () => {
       dispatchPageShow(true);
+      await jest.advanceTimersByTimeAsync(5);
     });
+    await settle(() => requested.length === 2, 'the restored session check');
     for (const key of viewerScopedKeys()) {
       expect(client?.getQueryData(key)).toBeUndefined();
     }
+  });
+
+  test('a back-forward cache restore resets active viewer-scoped observers', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(signedInAnswer, signedInAnswer);
+    let reads = 0;
+    function ScopedQueryProbe() {
+      const query = useQuery({
+        queryKey: ['auto-routing-custom-routers', 'personal', 'u1:session-a:0'],
+        queryFn: async () => {
+          reads += 1;
+          return `routers:${reads}`;
+        },
+        staleTime: 60 * 1000,
+      });
+      return createElement(
+        'p',
+        { 'data-testid': 'scoped-query', 'data-status': query.status },
+        query.data ?? 'none'
+      );
+    }
+    const scopedText = () =>
+      dom?.container.querySelector('[data-testid="scoped-query"]')?.textContent;
+    await render(createElement(ScopedQueryProbe));
+    await settle(() => probe().status === 'authenticated', 'the first session answer');
+    await settle(() => scopedText() === 'routers:1', 'the first router read');
+
+    await act(async () => {
+      dispatchPageShow(true);
+      await jest.advanceTimersByTimeAsync(5);
+    });
+    await settle(() => requested.length === 2, 'the restored session check');
+    await settle(() => scopedText() === 'routers:2', 'the reset observer refetch');
+    expect(reads).toBe(2);
   });
 });

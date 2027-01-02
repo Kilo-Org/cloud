@@ -42,31 +42,43 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
   const viewer = useBrowserViewer();
   const utsStatus = useUtsBrowserStatus();
   const viewerId = viewer.kiloUserId ?? viewer.id;
-  const hasViewerIdentity = viewer.status === 'authenticated' && Boolean(viewerId);
-  const viewerScopeKey = hasViewerIdentity
-    ? `${viewerId}:${utsStatus?.viewerSession ?? 'none'}:${utsStatus?.identityReset ?? 0}`
-    : 'signed-out';
+  const resolvedViewerScopeKey =
+    viewer.status === 'authenticated' && viewerId
+      ? `${viewerId}:${utsStatus?.viewerSession ?? 'none'}:${utsStatus?.identityReset ?? 0}`
+      : null;
+  const lastViewerScopeKeyRef = useRef<string | null>(null);
+  if (resolvedViewerScopeKey !== null) lastViewerScopeKeyRef.current = resolvedViewerScopeKey;
+  // A transiently unavailable viewer read keeps the last resolved scope so cached routers and
+  // an open editor survive instead of being treated as a sign-out or viewer switch.
+  const viewerScopeKey =
+    resolvedViewerScopeKey ??
+    (viewer.status === 'authenticated' ? lastViewerScopeKeyRef.current : null);
+  const hasViewerIdentity = viewerScopeKey !== null;
   const [peerSignedOut, setPeerSignedOut] = useState(false);
   const clearedAfterPeerNoticeRef = useRef(false);
   const peerNoticeIdentityRef = useRef<string | null | undefined>(undefined);
   const currentViewerIdentityRef = useRef<string>('signed-out');
-  currentViewerIdentityRef.current = viewerScopeKey;
+  currentViewerIdentityRef.current = viewerScopeKey ?? 'signed-out';
   useEffect(() => {
     if (!peerSignedOut) {
       clearedAfterPeerNoticeRef.current = false;
       return;
     }
-    if (!hasViewerIdentity) {
+    if (resolvedViewerScopeKey === null) {
       clearedAfterPeerNoticeRef.current = true;
       return;
     }
-    if (clearedAfterPeerNoticeRef.current || peerNoticeIdentityRef.current !== viewerScopeKey) {
+    if (
+      clearedAfterPeerNoticeRef.current ||
+      peerNoticeIdentityRef.current !== resolvedViewerScopeKey
+    ) {
       peerNoticeIdentityRef.current = undefined;
       clearedAfterPeerNoticeRef.current = false;
       setPeerSignedOut(false);
     }
-  }, [peerSignedOut, hasViewerIdentity, viewerScopeKey]);
-  const effectiveViewerKey = hasViewerIdentity && !peerSignedOut ? viewerScopeKey : 'signed-out';
+  }, [peerSignedOut, resolvedViewerScopeKey]);
+  const effectiveViewerKey =
+    hasViewerIdentity && !peerSignedOut ? (viewerScopeKey ?? 'signed-out') : 'signed-out';
   const queryKey = useMemo(
     () => customRoutersQueryKey(organizationId, effectiveViewerKey),
     [organizationId, effectiveViewerKey]

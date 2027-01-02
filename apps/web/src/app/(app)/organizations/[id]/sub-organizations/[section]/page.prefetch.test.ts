@@ -138,6 +138,14 @@ describe('OrganizationSubOrganizationSectionPage prefetch', () => {
     expect(overviewOptions).not.toHaveBeenCalled();
     expect(creditsOptions).not.toHaveBeenCalled();
     expect(hydratedQueryCount(page)).toBe(1);
+    expect(
+      hydratedQueryData(page, [
+        'subOrganizations',
+        'usage',
+        usageOptions.mock.calls[0]?.[0],
+        'user-1',
+      ])
+    ).toEqual({ usage: true });
   });
 
   it('bounds usage queries with the shared read scope deadline', async () => {
@@ -185,6 +193,16 @@ describe('OrganizationSubOrganizationSectionPage prefetch', () => {
     expect(overviewOptions).not.toHaveBeenCalled();
     expect(usageOptions).not.toHaveBeenCalled();
     expect(hydratedQueryCount(page)).toBe(1);
+  });
+
+  it('skips prefetch when the session has no user', async () => {
+    mockGetServerComponentAuth.mockResolvedValue({ user: undefined });
+
+    const page = await loadPage('usage');
+
+    expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(usageOptions).not.toHaveBeenCalled();
+    expect(hydratedQueryCount(page)).toBe(0);
   });
 
   it('skips people prefetch when URL search filters are invalid', async () => {
@@ -303,7 +321,12 @@ describe('OrganizationSubOrganizationSectionPage prefetch', () => {
       expect(cancelSpy).toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(
-        hydratedQueryData(page, ['subOrganizations', 'usage', usageOptions.mock.calls[0]?.[0]])
+        hydratedQueryData(page, [
+          'subOrganizations',
+          'usage',
+          usageOptions.mock.calls[0]?.[0],
+          'user-1',
+        ])
       ).toEqual({ usage: true });
 
       pending.reject(new Error('late overview failure'));

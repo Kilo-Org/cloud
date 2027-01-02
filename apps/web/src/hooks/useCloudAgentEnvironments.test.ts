@@ -356,6 +356,39 @@ describe('useEnvironmentBuildLogs', () => {
     expect(queryClient.getQueryData<EnvironmentBuildLogs>(viewerAKey)).toBeUndefined();
   });
 
+  it('keeps cached build logs while viewer identity is unavailable, clears on sign-out', async () => {
+    const firstPage = logsResponse({
+      lines: logLines(1, 2),
+      nextCursor: 2,
+      complete: true,
+    });
+    const { trpcClient, calls } = createBuildLogsClient([firstPage]);
+    const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+    const input = {
+      organizationId: ORGANIZATION_ID,
+      environmentId: ENVIRONMENT_ID,
+      buildId: BUILD_ID,
+    };
+    const queryKey = scopedBuildLogsKey(trpc, input);
+    const { getResult, setLive } = renderHook(trpcClient);
+    await flush();
+    expect(getResult().data?.lines).toEqual(logLines(1, 2));
+    expect(calls).toEqual([input]);
+
+    mockViewerState.id = undefined;
+    mockViewerState.kiloUserId = undefined;
+    setLive(true);
+    await flush();
+    expect(queryClient.getQueryData<EnvironmentBuildLogs>(queryKey)?.lines).toEqual(logLines(1, 2));
+    expect(getResult().data?.lines).toEqual(logLines(1, 2));
+
+    mockViewerState.status = 'unauthenticated';
+    setLive(false);
+    await flush();
+    expect(queryClient.getQueryData<EnvironmentBuildLogs>(queryKey)).toBeUndefined();
+    expect(getResult().data).toBeUndefined();
+  });
+
   it('keeps a shared scoped build-log entry when sibling hooks switch viewer session', async () => {
     const sessionAPage = logsResponse({
       lines: logLines(1, 2),

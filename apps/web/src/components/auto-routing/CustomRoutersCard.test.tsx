@@ -804,6 +804,72 @@ describe('CustomRoutersCard viewer scope and errors', () => {
     }
   });
 
+  it('keeps cached routers and the editor open while viewer identity is unavailable', async () => {
+    mockListState.routers = [routerWith()];
+    mockQueryOverrides.data = { routers: mockListState.routers, canCreate: true };
+    mockClearedQueryKeys.length = 0;
+    mockCancelledQueryKeys.length = 0;
+    mockQueries.length = 0;
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+      const createButton = Array.from(dom.container.querySelectorAll('button')).find(button =>
+        button.textContent?.includes('Create router')
+      );
+      await act(async () => {
+        createButton?.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+        await Promise.resolve();
+      });
+      expect(dom.container.querySelector('[data-testid="custom-router-editor"]')).not.toBeNull();
+
+      mockViewerState.id = undefined;
+      mockViewerState.kiloUserId = undefined;
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+      expect(mockClearedQueryKeys).toEqual([]);
+      expect(dom.container.querySelector('[data-testid="custom-router-editor"]')).not.toBeNull();
+      expect(mockQueries.at(-1)?.enabled).toBe(true);
+      expect(mockQueries.at(-1)?.queryKey).toEqual([
+        'auto-routing-custom-routers',
+        'personal',
+        mockViewerScopedKey,
+      ]);
+
+      mockViewerState.status = 'unauthenticated';
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+      expect(mockClearedQueryKeys).toContainEqual(['auto-routing-custom-routers']);
+      expect(dom.container.querySelector('[data-testid="custom-router-editor"]')).toBeNull();
+      expect(mockQueries.at(-1)?.queryKey).toEqual([
+        'auto-routing-custom-routers',
+        'personal',
+        'signed-out',
+      ]);
+    } finally {
+      mockViewerState.status = 'authenticated';
+      mockViewerState.id = 'viewer-1';
+      mockViewerState.kiloUserId = 'viewer-1';
+      delete mockQueryOverrides.data;
+      mockListState.routers = [];
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
   it('keeps the editor closed when a successful refetch follows an error', async () => {
     mockListState.routers = [routerWith()];
     mockQueryOverrides.data = { routers: mockListState.routers, canCreate: true };

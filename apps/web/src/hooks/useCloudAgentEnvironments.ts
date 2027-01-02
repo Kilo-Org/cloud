@@ -210,33 +210,45 @@ export function useEnvironmentBuildLogs(
   const viewer = useBrowserViewer();
   const utsStatus = useUtsBrowserStatus();
   const viewerId = viewer.kiloUserId ?? viewer.id;
-  const hasViewerIdentity = viewer.status === 'authenticated' && Boolean(viewerId);
   const viewerSession = utsStatus?.viewerSession ?? null;
   const identityReset = utsStatus?.identityReset ?? 0;
-  const viewerIdentityKey = hasViewerIdentity ? `${viewerId}:${viewerSession ?? 'none'}` : null;
-  const viewerScopeKey = hasViewerIdentity ? `${viewerIdentityKey}:${identityReset}` : 'signed-out';
+  const resolvedViewerScopeKey =
+    viewer.status === 'authenticated' && viewerId
+      ? `${viewerId}:${viewerSession ?? 'none'}:${identityReset}`
+      : null;
+  const lastViewerScopeKeyRef = useRef<string | null>(null);
+  if (resolvedViewerScopeKey !== null) lastViewerScopeKeyRef.current = resolvedViewerScopeKey;
+  // A transiently unavailable viewer read keeps the last resolved scope so cached build logs
+  // survive instead of being treated as a sign-out or viewer switch.
+  const viewerScopeKey =
+    resolvedViewerScopeKey ??
+    (viewer.status === 'authenticated' ? lastViewerScopeKeyRef.current : null);
+  const hasViewerIdentity = viewerScopeKey !== null;
   const [peerSignedOut, setPeerSignedOut] = useState(false);
   const clearedAfterPeerNoticeRef = useRef(false);
   const peerNoticeIdentityRef = useRef<string | null | undefined>(undefined);
   const currentViewerIdentityRef = useRef<string>('signed-out');
-  currentViewerIdentityRef.current = viewerScopeKey;
+  currentViewerIdentityRef.current = viewerScopeKey ?? 'signed-out';
   useEffect(() => {
     if (!peerSignedOut) {
       clearedAfterPeerNoticeRef.current = false;
       return;
     }
-    if (!hasViewerIdentity) {
+    if (resolvedViewerScopeKey === null) {
       clearedAfterPeerNoticeRef.current = true;
       return;
     }
-    if (clearedAfterPeerNoticeRef.current || peerNoticeIdentityRef.current !== viewerScopeKey) {
+    if (
+      clearedAfterPeerNoticeRef.current ||
+      peerNoticeIdentityRef.current !== resolvedViewerScopeKey
+    ) {
       peerNoticeIdentityRef.current = undefined;
       clearedAfterPeerNoticeRef.current = false;
       setPeerSignedOut(false);
     }
-  }, [peerSignedOut, hasViewerIdentity, viewerScopeKey]);
+  }, [peerSignedOut, resolvedViewerScopeKey]);
   const effectiveViewerScopeKey =
-    hasViewerIdentity && !peerSignedOut ? viewerScopeKey : 'signed-out';
+    hasViewerIdentity && !peerSignedOut ? (viewerScopeKey ?? 'signed-out') : 'signed-out';
   const input = useMemo(
     () => ({ organizationId, environmentId: environmentId ?? '', buildId: buildId ?? '' }),
     [organizationId, environmentId, buildId]

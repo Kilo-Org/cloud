@@ -12,7 +12,7 @@ import { parseDashboardStateFromParams } from '@/components/usage-analytics/dash
 import { periodToDateRange } from '@/components/usage-analytics/date-range';
 import {
   personalUsageQueryInputs,
-  withUsageViewerKey,
+  withUsageViewerQueryOptions,
 } from '@/components/usage-analytics/usage-query-inputs';
 import { resolveUsageView, usageViewTabs } from '@/components/usage-analytics/usage-view';
 import {
@@ -122,10 +122,7 @@ export default async function UsagePage({
           const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
           const dashboardOptions = trpc.usageAnalytics.getDashboard.queryOptions(inputs.dashboard);
           const results = await Promise.allSettled([
-            queryClient.query({
-              ...dashboardOptions,
-              queryKey: withUsageViewerKey(dashboardOptions.queryKey, user.id),
-            }),
+            queryClient.query(withUsageViewerQueryOptions(dashboardOptions, user.id)),
           ]);
           for (const result of results) {
             if (

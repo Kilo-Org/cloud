@@ -1586,12 +1586,26 @@ describe('scanRequestWithVerdictCache', () => {
   it('looks up every segment of a long conversation in bounded batches', async () => {
     const segments = Array.from({ length: 1_044 }, (_, index) => segment('user', `m${index}`));
     const store = memoryStore();
+    const mget = store.mget.getMockImplementation();
+    let inFlight = 0;
+    let peak = 0;
+    store.mget.mockImplementation(async keys => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      try {
+        return await mget!(keys);
+      } finally {
+        inFlight -= 1;
+      }
+    });
 
     await scanConversation(makeRequest(segments), deps(store));
 
     expect(store.mget.mock.calls).toHaveLength(5);
     expect(store.mget.mock.calls.every(([batch]) => batch.length <= 256)).toBe(true);
     expect(store.mget.mock.calls.flatMap(([batch]) => batch)).toEqual(keysFor(segments));
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(4);
   });
 
   it('looks up a repeated segment key once', async () => {
@@ -1607,8 +1621,9 @@ describe('scanRequestWithVerdictCache', () => {
     expect(store.mget.mock.calls).toEqual([[keysFor(repeated.slice(0, 2))]]);
   });
 
-  it('discards a partial multi-batch lookup and scans in full', async () => {
+  it('keeps the verdicts of a successful batch when a later batch fails', async () => {
     const segments = Array.from({ length: 300 }, (_, index) => segment('user', `m${index}`));
+    const keys = keysFor(segments);
     const store = memoryStore();
     let batch = 0;
     store.mget.mockImplementation(async keys => {
@@ -1625,14 +1640,136 @@ describe('scanRequestWithVerdictCache', () => {
     });
 
     expect(store.mget).toHaveBeenCalledTimes(2);
-    expect(onCacheHits).not.toHaveBeenCalled();
-    expect(scannedTexts(dependencies)).toHaveLength(300);
+    expect(onCacheHits).toHaveBeenCalledWith(keys.slice(0, 256));
+    expect(sorted(scannedTexts(dependencies))).toEqual(sorted(unitTexts(segments).slice(256)));
+    expect(result.report).toMatchObject({
+      verdict_cache: 'error',
+      cached_units: 256,
+      attempts: 44,
+    });
+    expect(result.cacheEntries).toHaveLength(44);
+  });
+
+  it('keeps looking up later batches when an earlier batch fails', async () => {
+    const segments = Array.from({ length: 1_044 }, (_, index) => segment('user', `m${index}`));
+    const store = memoryStore();
+    let batch = 0;
+    store.mget.mockImplementation(async keys => {
+      batch += 1;
+      if (batch === 1) throw new Error('unreachable');
+      if (batch === 5) {
+        return keys.map((_, index) =>
+          index === keys.length - 1
+            ? JSON.stringify({ action: 'block', detectors: ['keyword_detector'] })
+            : 'allow'
+        );
+      }
+      return keys.map(() => 'allow');
+    });
+    const dependencies = deps(store);
+
+    const result = await scanConversation(makeRequest(segments), dependencies);
+
+    expect(store.mget).toHaveBeenCalledTimes(5);
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+    expect(result.verdict).toMatchObject({ action: 'block' });
+    expect(result.report).toMatchObject({
+      verdict_cache: 'error',
+      cached_units: 788,
+      attempts: 0,
+      calls_skipped: 256,
+    });
+  });
+
+  it('keeps a cached block from a successful batch when a later batch fails', async () => {
+    const segments = Array.from({ length: 300 }, (_, index) => segment('user', `m${index}`));
+    const store = memoryStore();
+    let batch = 0;
+    store.mget.mockImplementation(async keys => {
+      batch += 1;
+      if (batch === 1) {
+        return keys.map((_, index) =>
+          index === 0
+            ? JSON.stringify({ action: 'block', detectors: ['keyword_detector'] })
+            : 'allow'
+        );
+      }
+      throw new Error('unreachable');
+    });
+    const dependencies = deps(store);
+
+    const result = await scanConversation(makeRequest(segments), dependencies);
+
+    expect(store.mget).toHaveBeenCalledTimes(2);
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+    expect(result.verdict).toMatchObject({ action: 'block' });
+    expect(result.report).toMatchObject({
+      verdict_cache: 'error',
+      cached_units: 256,
+      attempts: 0,
+      calls_skipped: 44,
+    });
+  });
+
+  it('stops looking up later batches when every batch in a wave fails', async () => {
+    const segments = Array.from({ length: 1_044 }, (_, index) => segment('user', `m${index}`));
+    const store = memoryStore();
+    store.mget.mockRejectedValue(new Error('unreachable'));
+    const dependencies = deps(store);
+
+    const result = await scanConversation(makeRequest(segments), dependencies);
+
+    expect(store.mget).toHaveBeenCalledTimes(4);
+    expect(sorted(scannedTexts(dependencies))).toEqual(sorted(unitTexts(segments)));
     expect(result.report).toMatchObject({
       verdict_cache: 'error',
       cached_units: 0,
-      attempts: 300,
+      attempts: 1_044,
     });
-    expect(result.cacheEntries).toHaveLength(300);
+  });
+
+  it('keeps verdicts from a batch when another batch throws synchronously', async () => {
+    const segments = Array.from({ length: 300 }, (_, index) => segment('user', `m${index}`));
+    const store = memoryStore();
+    let batch = 0;
+    store.mget.mockImplementation(keys => {
+      batch += 1;
+      if (batch === 1) throw new Error('sync failure');
+      return Promise.resolve(keys.map(() => 'allow'));
+    });
+    const dependencies = deps(store);
+
+    const result = await scanConversation(makeRequest(segments), dependencies);
+
+    expect(store.mget).toHaveBeenCalledTimes(2);
+    expect(sorted(scannedTexts(dependencies))).toEqual(sorted(unitTexts(segments).slice(0, 256)));
+    expect(result.report).toMatchObject({
+      verdict_cache: 'error',
+      cached_units: 44,
+      attempts: 256,
+    });
+  });
+
+  it('keeps verdicts from a batch when another batch returns a malformed response', async () => {
+    const segments = Array.from({ length: 300 }, (_, index) => segment('user', `m${index}`));
+    const store = memoryStore();
+    let batch = 0;
+    store.mget.mockImplementation(async keys => {
+      batch += 1;
+      if (batch === 1) return null as unknown as unknown[];
+      return keys.map(() => 'allow');
+    });
+    const dependencies = deps(store);
+
+    const result = await scanConversation(makeRequest(segments), dependencies);
+
+    expect(store.mget).toHaveBeenCalledTimes(2);
+    expect(sorted(scannedTexts(dependencies))).toEqual(sorted(unitTexts(segments).slice(0, 256)));
+    expect(result.report).toMatchObject({
+      verdict_cache: 'error',
+      cached_units: 44,
+      attempts: 256,
+    });
   });
 
   describe('splitting', () => {
@@ -2802,7 +2939,7 @@ describe('scanRequestWithVerdictCache', () => {
         allowed(keysFor(conversation))
       );
       expect(mockedWarnExceptInTest).toHaveBeenCalledWith(
-        '[enkrypt-guardrail] verdict cache lookup failed; scanning in full',
+        '[enkrypt-guardrail] verdict cache lookup failed; scanning uncached units',
         { organization_id: organizationId, error: 'The operation timed out.' }
       );
       expect(console.debug).toHaveBeenCalledWith(

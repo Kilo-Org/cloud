@@ -64,6 +64,9 @@ export const ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS = 5 * 60;
 /** Maximum number of verdict cache keys sent to Redis in one read or refresh call. */
 const VERDICT_CACHE_BATCH_SIZE = 256;
 
+/** How many verdict cache read batches may be in flight at once. */
+const VERDICT_CACHE_READ_CONCURRENCY = 4;
+
 const UNSCANNABLE_ATTACHMENT_MESSAGE =
   "Your organization's Enkrypt AI guardrail cannot inspect a document or file attachment in this request, so it was not sent. Remove the attachment or send its text as UTF-8, then retry.";
 
@@ -246,9 +249,10 @@ function keyedUnits(
 type VerdictLookup = { failed: boolean; verdicts: Map<string, CachedVerdict> };
 
 /**
- * The cached verdicts of `units`, by key, looked up in one call, and whether the lookup failed: a
- * failed lookup finds no verdict, so every unit is scanned. The cache status of a part is derived
- * from its own units with `cacheStatus`.
+ * The cached verdicts of `units`, by key, looked up in bounded batches issued a bounded number at
+ * a time, and whether any lookup failed. Each batch is looked up independently: a failed batch
+ * finds no verdict for its units, so they are scanned, while verdicts from batches that succeeded
+ * are kept. The cache status of a part is derived from its own units with `cacheStatus`.
  */
 async function lookup(
   organizationId: string,
@@ -258,28 +262,52 @@ async function lookup(
   const verdicts = new Map<string, CachedVerdict>();
   const keys = [...new Set(units.flatMap(unit => (unit.key ? [unit.key] : [])))];
   if (!cache || keys.length === 0) return { failed: false, verdicts };
-  try {
-    const allowHits: string[] = [];
-    for (let start = 0; start < keys.length; start += VERDICT_CACHE_BATCH_SIZE) {
-      const batch = keys.slice(start, start + VERDICT_CACHE_BATCH_SIZE);
-      const values = await cache.store.mget(batch);
-      batch.forEach((key, index) => {
-        const verdict = cachedVerdict(values[index], cache.config);
-        if (!verdict) return;
-        verdicts.set(key, verdict);
-        if (verdict === 'allow') allowHits.push(key);
-      });
-    }
-    for (const key of allowHits) cache.hits.add(key);
-    return { failed: false, verdicts };
-  } catch (error) {
-    verdicts.clear();
-    warnExceptInTest('[enkrypt-guardrail] verdict cache lookup failed; scanning in full', {
-      organization_id: organizationId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return { failed: true, verdicts };
+  const batches: string[][] = [];
+  for (let start = 0; start < keys.length; start += VERDICT_CACHE_BATCH_SIZE) {
+    batches.push(keys.slice(start, start + VERDICT_CACHE_BATCH_SIZE));
   }
+  const allowHits: string[] = [];
+  let failed = false;
+  let failure: unknown;
+  for (let start = 0; start < batches.length; start += VERDICT_CACHE_READ_CONCURRENCY) {
+    const group = batches.slice(start, start + VERDICT_CACHE_READ_CONCURRENCY);
+    const outcomes = await Promise.allSettled(group.map(async batch => cache.store.mget(batch)));
+    let waveSucceeded = false;
+    for (let index = 0; index < outcomes.length; index += 1) {
+      const outcome = required(outcomes[index]);
+      if (outcome.status === 'rejected') {
+        if (!failed) failure = outcome.reason;
+        failed = true;
+        continue;
+      }
+      const batch = required(group[index]);
+      try {
+        const values = outcome.value;
+        if (!Array.isArray(values)) {
+          throw new TypeError('verdict cache batch response is not an array');
+        }
+        waveSucceeded = true;
+        batch.forEach((key, keyIndex) => {
+          const verdict = cachedVerdict(values[keyIndex], cache.config);
+          if (!verdict) return;
+          verdicts.set(key, verdict);
+          if (verdict === 'allow') allowHits.push(key);
+        });
+      } catch (error) {
+        if (!failed) failure = error;
+        failed = true;
+      }
+    }
+    if (!waveSucceeded) break;
+  }
+  if (failed) {
+    warnExceptInTest('[enkrypt-guardrail] verdict cache lookup failed; scanning uncached units', {
+      organization_id: organizationId,
+      error: failure instanceof Error ? failure.message : String(failure),
+    });
+  }
+  for (const key of allowHits) cache.hits.add(key);
+  return { failed, verdicts };
 }
 
 /**

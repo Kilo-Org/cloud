@@ -410,9 +410,10 @@ describe('remote MCP tool executor revalidation', () => {
     });
 
     abort.abort();
-    deferred.resolve();
 
     await expect(result).resolves.toStrictEqual(unavailable);
+    deferred.resolve();
+    await Promise.resolve();
     expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
   });
 

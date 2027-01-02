@@ -999,7 +999,7 @@ export function enqueuePaidCaseBatchStatements(
       : []),
     db
       .prepare(
-        `WITH staged AS MATERIALIZED (
+        `WITH staged_slots AS MATERIALIZED (
           SELECT
             selected.value AS value,
             run.engine_identity AS engine_identity,
@@ -1051,7 +1051,7 @@ export function enqueuePaidCaseBatchStatements(
             ELSE NULL
           END,
           ?
-        FROM staged
+        FROM staged_slots
         WHERE true
         -- A reclaimed slot reopened in this batch must update the row that an earlier
         -- stage left paused; only a genuinely reopened case may move off 'paused'.

@@ -2724,7 +2724,7 @@ describe('staging reuse and paused reopen', () => {
       sqlText.includes('INSERT INTO paid_benchmark_request_cases')
     );
     expect(insert).toBeDefined();
-    expect(insert).toContain('WITH staged AS MATERIALIZED');
+    expect(insert).toContain('WITH staged_slots AS MATERIALIZED');
     expect(insert?.match(/case_results AS stored/g)).toHaveLength(1);
   });
 

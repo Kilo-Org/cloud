@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => {
       setWidgetSnapshot: vi.fn((raw: string, _expiresAt: number) => {
         storedSnapshot = raw;
       }),
+      isKeyguardWidget: vi.fn<(widgetId: number) => boolean>(() => false),
     },
     setNativeSnapshot(raw: string | null): void {
       storedSnapshot = raw;
@@ -141,6 +142,7 @@ beforeEach(async () => {
   mocks.setNativeSnapshot(null);
   mocks.native.getWidgetSnapshot.mockClear();
   mocks.native.setWidgetSnapshot.mockClear();
+  mocks.native.isKeyguardWidget.mockReset().mockReturnValue(false);
   mocks.requestWidgetUpdate.mockClear();
   mocks.renderCalls.length = 0;
   buildSpy.mockClear();
@@ -200,6 +202,78 @@ describe('fresh widget props reuse', () => {
     expect(mocks.renderCalls).toHaveLength(2);
     expect(mocks.renderCalls[0]?.props).toBe(mocks.renderCalls[1]?.props);
     expect(mocks.renderCalls[0]?.props.homeCopy.primaryCount).toBe('2');
+  });
+
+  it('redacts keyguard instances without mutating cached Home props', () => {
+    const data = buildHomeWidgetData({
+      sessions: [
+        { status: 'permission', title: 'Private permission' },
+        {
+          status: 'scheduled',
+          title: 'Private schedule',
+          scheduledAt: new Date(NOW + 30 * 60_000).toISOString(),
+        },
+      ],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberHomeWidgetData(data);
+    setWidgetSnapshot(data.snapshot);
+    const props = widgetPropsFor(data.snapshot);
+    renderWidgetNow(props);
+    mocks.native.isKeyguardWidget.mockImplementation(widgetId => widgetId === 2);
+    mocks.renderCalls.length = 0;
+    const renderWidget = latestRenderWidget();
+    const info = (widgetId: number) => ({ widgetId, width: 172, height: 224 });
+
+    renderWidget(info(1));
+    renderWidget(info(2));
+    renderWidget(info(1));
+
+    expect(mocks.renderCalls).toHaveLength(3);
+    const [home, keyguard, homeAgain] = mocks.renderCalls;
+    expect(home?.props.homeCopy.title).toBe('Private permission');
+    expect(home?.props.home?.primaryTitle).toBe('Private permission');
+    expect(keyguard?.props.homeCopy.title).toBeNull();
+    expect(keyguard?.props.homeCopy.waitingAgents).toEqual([]);
+    expect(keyguard?.props.homeCopy.scheduledAgents).toEqual([]);
+    expect(keyguard?.props.homeCopy.accessibilityLabel).toBe(keyguard?.props.accessibilityLabel);
+    expect(JSON.stringify(keyguard?.props)).not.toContain('Private');
+    expect(keyguard?.props.homeCopy.primaryCount).toBe(home?.props.homeCopy.primaryCount);
+    expect(keyguard?.props.homeCopy.primaryLabel).toBe(home?.props.homeCopy.primaryLabel);
+    expect(keyguard?.props.homeCopy.secondaryCounts).toEqual(home?.props.homeCopy.secondaryCounts);
+    expect(keyguard?.props.homeCopy.footer).toBe(home?.props.homeCopy.footer);
+    expect(keyguard?.props.homeCopy.wake).toBe(home?.props.homeCopy.wake);
+    expect(keyguard?.props.home?.canCreate).toBe(true);
+    expect(keyguard?.props.actions.newAgent).toBe(true);
+    expect(keyguard?.props.actions.approve).toBe(false);
+
+    expect(homeAgain?.props).toBe(home?.props);
+    expect(homeAgain?.props.homeCopy.title).toBe('Private permission');
+    expect(props.homeCopy.title).toBe('Private permission');
+  });
+
+  it('fails closed to keyguard redaction when the host query throws', () => {
+    const data = buildHomeWidgetData({
+      sessions: [{ status: 'permission', title: 'Private permission' }],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberHomeWidgetData(data);
+    setWidgetSnapshot(data.snapshot);
+    const props = widgetPropsFor(data.snapshot);
+    renderWidgetNow(props);
+    mocks.native.isKeyguardWidget.mockImplementation(() => {
+      throw new Error('host query failed');
+    });
+    mocks.renderCalls.length = 0;
+
+    latestRenderWidget()({ widgetId: 1, width: 172, height: 224 });
+
+    expect(mocks.renderCalls[0]?.props.homeCopy.title).toBeNull();
+    expect(JSON.stringify(mocks.renderCalls[0]?.props)).not.toContain('Private');
   });
 
   it('keeps direct getCurrentWidgetProps calls reading native storage', () => {

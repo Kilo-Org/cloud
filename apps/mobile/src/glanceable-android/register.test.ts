@@ -1,8 +1,8 @@
 /* eslint-disable max-lines -- one cohesive headless widget-task suite; comments carry the layout reasoning */
 // Dynamic imports deliberately exercise fresh JS process/module-loading boundaries.
 import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
-import { type JSX } from 'react';
+import { buildHomeWidgetData, emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
+import { isValidElement, type JSX } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
@@ -55,6 +55,7 @@ const mocks = vi.hoisted(() => {
       startOrUpdate: vi.fn(),
       update: vi.fn(),
       isDeviceLocked: vi.fn(),
+      isKeyguardWidget: vi.fn<(widgetId: number) => boolean>(() => false),
     },
     getDeadline: () => deadline,
     getRedrawTimes: () => redrawTimes,
@@ -117,6 +118,13 @@ vi.mock('./widget-props', async importOriginal => {
   };
 });
 
+function rootAccessibilityLabel(element: JSX.Element | undefined): string | undefined {
+  if (element === undefined || !isValidElement<{ accessibilityLabel?: string }>(element)) {
+    return undefined;
+  }
+  return element.props.accessibilityLabel;
+}
+
 async function registerAfterRestart(snapshot: GlanceableAgentsSnapshot | null) {
   const persist = await import('@/lib/glanceable/persist');
   const home = await import('@/lib/glanceable/home-widget-data');
@@ -158,6 +166,7 @@ beforeEach(() => {
   mocks.requestById.mockReset().mockResolvedValue(undefined);
   mocks.runWidgetApprove.mockReset();
   mocks.native.isDeviceLocked.mockReset().mockReturnValue(false);
+  mocks.native.isKeyguardWidget.mockReset().mockReturnValue(false);
   // eslint-disable-next-line require-await -- mock returning a resolved promise
   secureStore.getItemAsync.mockReset().mockImplementation(async key => store.get(key) ?? null);
   // The class upgrade has run: an absent record is absent, not unreadable.
@@ -470,6 +479,58 @@ describe('WorkManager Home-only refresh', () => {
     expect(times).toContain(NOW + 30 * 60_000);
   });
 
+  it('redacts keyguard titles while preserving Home titles in one refresh', async () => {
+    const data = buildHomeWidgetData({
+      sessions: [
+        { status: 'permission', title: 'Private permission' },
+        { status: 'question', title: 'Private question' },
+        {
+          status: 'scheduled',
+          title: 'Private scheduled',
+          scheduledAt: new Date(NOW + 30 * 60_000).toISOString(),
+        },
+      ],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    const { handleHomeWidgetRefresh } = await registerAfterRestart(snapshotFor());
+    const home = await import('@/lib/glanceable/home-widget-data');
+    home.rememberHomeWidgetData(data);
+    mocks.applyResponse.mockResolvedValue(true);
+    const widgets = [WIDGET, { ...WIDGET, widgetId: 2 }];
+    mocks.getWidgetInfo.mockResolvedValue(widgets);
+    mocks.native.isKeyguardWidget.mockImplementation(widgetId => widgetId === 2);
+    const rendered = new Map<number, { light: JSX.Element }>();
+    mocks.requestById.mockImplementation(
+      async ({
+        widgetId,
+        renderWidget,
+      }: {
+        widgetId: number;
+        renderWidget: (info: (typeof widgets)[number]) => Promise<{ light: JSX.Element }>;
+      }) => {
+        const widget = widgets.find(candidate => candidate.widgetId === widgetId);
+        if (widget !== undefined) {
+          rendered.set(widgetId, await renderWidget(widget));
+        }
+      }
+    );
+
+    await handleHomeWidgetRefresh({ response: {}, ...CONTEXT });
+
+    const homeText = collectText(rendered.get(1)?.light);
+    const keyguardText = collectText(rendered.get(2)?.light);
+    expect(homeText).toContain('Private permission');
+    expect(keyguardText).not.toContain('Private permission');
+    expect(keyguardText).not.toContain('Private question');
+    expect(keyguardText).not.toContain('Private scheduled');
+    expect(keyguardText).toEqual(expect.arrayContaining(['2', 'Needs input']));
+    const keyguardLabel = rootAccessibilityLabel(rendered.get(2)?.light);
+    expect(keyguardLabel).not.toContain('Private');
+    expect(keyguardLabel).toContain('Needs input');
+  });
+
   it('draws a neutral privacy refusal with no server response or private counts', async () => {
     const { handleHomeWidgetRefresh } = await registerAfterRestart(null);
     mocks.applyResponse.mockResolvedValue(true);
@@ -491,6 +552,46 @@ describe('WorkManager Home-only refresh', () => {
     expect(rendered).not.toContain('2');
     expect(rendered).not.toContain('New agent');
   });
+});
+
+it('redacts private titles for a keyguard widget task while preserving Home titles and counts', async () => {
+  const data = buildHomeWidgetData({
+    sessions: [
+      { status: 'permission', title: 'Private permission' },
+      { status: 'question', title: 'Private question' },
+      {
+        status: 'scheduled',
+        title: 'Private scheduled',
+        scheduledAt: new Date(NOW + 30 * 60_000).toISOString(),
+      },
+    ],
+    userId: 'u1',
+    organizationId: null,
+    now: NOW,
+  });
+  const { handleWidgetTask } = await registerAfterRestart(null);
+  const home = await import('@/lib/glanceable/home-widget-data');
+  home.rememberHomeWidgetData(data);
+
+  mocks.native.isKeyguardWidget.mockReturnValue(false);
+  const homeRendered = await runWidgetTask(handleWidgetTask, 172);
+  expect(collectText(homeRendered.light)).toContain('Private permission');
+
+  mocks.native.isKeyguardWidget.mockReturnValue(true);
+  const keyguardRendered = await runWidgetTask(handleWidgetTask, 172);
+  const keyguardText = collectText(keyguardRendered.light);
+  expect(keyguardText).not.toContain('Private permission');
+  expect(keyguardText).not.toContain('Private question');
+  expect(keyguardText).not.toContain('Private scheduled');
+  expect(keyguardText).toEqual(expect.arrayContaining(['2', 'Needs input']));
+  expect(collectControls(keyguardRendered.light)).toEqual(['New agent']);
+  const keyguardLabel = rootAccessibilityLabel(keyguardRendered.light);
+  expect(keyguardLabel).not.toContain('Private');
+  expect(keyguardLabel).toContain('Needs input');
+
+  mocks.native.isKeyguardWidget.mockReturnValue(false);
+  const homeAgain = await runWidgetTask(handleWidgetTask, 172);
+  expect(collectText(homeAgain.light)).toContain('Private permission');
 });
 
 it('renders an authorized native/Home-only record even without any activity snapshot', async () => {

@@ -9,7 +9,7 @@
 import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { type HomeWidgetData } from '@kilocode/app-shared/home-widget';
 import { type TOptions } from 'i18next';
-import { requestWidgetUpdate } from 'react-native-android-widget';
+import { requestWidgetUpdate, type WidgetInfo } from 'react-native-android-widget';
 
 import { i18n } from '@/i18n';
 import { formatGlanceableCount } from '@/lib/glanceable/count-format';
@@ -27,9 +27,14 @@ import {
   getLastWrittenWidgetSnapshot,
   getStoredWidgetSnapshot,
   getWidgetSnapshotWriteEpoch,
+  isKeyguardWidget,
 } from './live-update';
 import { widgetRedrawBoundaries } from './widget-boundaries';
-import { type AndroidWidgetProps, buildCurrentWidgetProps } from './widget-props';
+import {
+  type AndroidWidgetProps,
+  buildCurrentWidgetProps,
+  redactWidgetPropsForKeyguard,
+} from './widget-props';
 
 /** Translated copy for the widget and the card's terminal line. */
 export function translate(key: string, options?: TOptions): string {
@@ -147,6 +152,13 @@ export function getCurrentWidgetProps(): AndroidWidgetProps | null {
   return snapshot === null ? null : widgetPropsFor(snapshot);
 }
 
+function renderForHost(props: AndroidWidgetProps, info: WidgetInfo, rtl: boolean) {
+  const renderedProps = isKeyguardWidget(info.widgetId)
+    ? redactWidgetPropsForKeyguard(props)
+    : props;
+  return renderActiveAgentsWidget(renderedProps, info, rtl);
+}
+
 export function renderWidgetNow(props: AndroidWidgetProps): void {
   let fallback: { props: AndroidWidgetProps; rtl: boolean; language: string } | null = null;
   void requestWidgetUpdate({
@@ -155,20 +167,20 @@ export function renderWidgetNow(props: AndroidWidgetProps): void {
       const now = Date.now();
       const cached = freshCachedWidgetProps(now);
       if (cached !== null) {
-        return renderActiveAgentsWidget(cached.props, info, cached.rtl);
+        return renderForHost(cached.props, info, cached.rtl);
       }
       const snapshot = getStoredWidgetSnapshot() ?? getLastHomeWidgetData()?.snapshot ?? null;
       if (snapshot !== null) {
         const built = buildCachedWidgetProps(snapshot, now);
         widgetPropsCache = built;
-        return renderActiveAgentsWidget(built.props, info, built.rtl);
+        return renderForHost(built.props, info, built.rtl);
       }
       let resolved = fallback;
       if (resolved === null || resolved.language !== i18n.language) {
         resolved = { props, rtl: isWidgetRtl(), language: i18n.language };
         fallback = resolved;
       }
-      return renderActiveAgentsWidget(resolved.props, info, resolved.rtl);
+      return renderForHost(resolved.props, info, resolved.rtl);
     },
   });
 }

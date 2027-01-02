@@ -46,6 +46,7 @@ type LiveUpdateNativeModule = {
   isPromotionCapable(): boolean;
   isDndAccessGranted(): boolean;
   isDeviceLocked(): boolean;
+  isKeyguardWidget?(widgetId: number): boolean;
   start(
     card: LiveUpdateCard,
     channelId: AndroidNotificationChannelId,
@@ -93,6 +94,23 @@ export function getDndAccessGranted(): boolean | null {
 export function isDeviceLocked(): boolean {
   try {
     return nativeModule?.isDeviceLocked() ?? false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Whether the placed widget instance is hosted on the lock screen. False when
+ * the native module or this optional query is absent (older builds and iOS),
+ * and fails closed to true if the native query throws so private titles never
+ * reach a host that may be the keyguard.
+ */
+export function isKeyguardWidget(widgetId: number): boolean {
+  try {
+    if (nativeModule?.isKeyguardWidget === undefined) {
+      return false;
+    }
+    return nativeModule.isKeyguardWidget(widgetId);
   } catch {
     return true;
   }

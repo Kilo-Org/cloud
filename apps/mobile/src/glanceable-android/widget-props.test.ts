@@ -15,6 +15,7 @@ import {
   buildAndroidWidgetProps,
   buildCurrentWidgetProps,
   buildGenericWidgetProps,
+  redactWidgetPropsForKeyguard,
 } from './widget-props';
 
 const NOW = 1_750_000_000_000;
@@ -288,6 +289,67 @@ describe('shared Home presentation localization', () => {
     expect(props.accessibilityLabel).not.toContain(', ');
     expect(props.homeCopy.accessibilityLabel).toContain('、');
     expect(props.homeCopy.accessibilityLabel).not.toContain(', ');
+  });
+
+  it('redacts keyguard titles, approvals and spoken titles while preserving Home counts and actions', () => {
+    const props = propsFor(MIXED);
+    const cachedHome = props.home;
+    const cachedCopy = props.homeCopy;
+    const redacted = redactWidgetPropsForKeyguard(props);
+
+    expect(redacted).not.toBe(props);
+    expect(redacted.home).not.toBe(cachedHome);
+    expect(redacted.homeCopy).not.toBe(cachedCopy);
+    expect(redacted.home).toMatchObject({
+      primaryKind: cachedHome?.primaryKind,
+      primaryCount: cachedHome?.primaryCount,
+      status: cachedHome?.status,
+      checkedAt: cachedHome?.checkedAt,
+      scheduledAt: cachedHome?.scheduledAt,
+      canCreate: true,
+      primaryTitle: null,
+      waitingAgents: [],
+      scheduledAgents: [],
+      approvalKey: null,
+      canApprove: false,
+    });
+    expect(redacted.homeCopy).toMatchObject({
+      statusKind: cachedCopy.statusKind,
+      primaryKind: cachedCopy.primaryKind,
+      primaryCount: cachedCopy.primaryCount,
+      primaryLabel: cachedCopy.primaryLabel,
+      secondaryCounts: cachedCopy.secondaryCounts,
+      footer: cachedCopy.footer,
+      wake: cachedCopy.wake,
+      title: null,
+      waitingAgents: [],
+      scheduledAgents: [],
+      accessibilityLabel: props.accessibilityLabel,
+    });
+    expect(redacted.actions).toEqual({ ...props.actions, approve: false });
+    expect(redacted.actions.newAgent).toBe(true);
+    expect(redacted.accessibilityLabel).toBe(props.accessibilityLabel);
+
+    const serialized = JSON.stringify(redacted);
+    for (const title of [
+      'Permission title',
+      'Question title',
+      'Running title',
+      'Schedule title',
+      'Idle title',
+    ]) {
+      expect(serialized).not.toContain(title);
+    }
+
+    // The cached Home props stay untouched for Home-screen instances.
+    expect(cachedHome?.primaryTitle).toBe('Permission title');
+    expect(cachedHome?.waitingAgents.length).toBeGreaterThan(0);
+    expect(cachedHome?.canApprove).toBe(true);
+    expect(cachedCopy.title).toBe('Permission title');
+    expect(cachedCopy.waitingAgents.length).toBeGreaterThan(0);
+    expect(cachedCopy.scheduledAgents.length).toBeGreaterThan(0);
+    expect(cachedCopy.accessibilityLabel).toContain('Permission title');
+    expect(props.actions.approve).toBe(true);
   });
 
   it.each([

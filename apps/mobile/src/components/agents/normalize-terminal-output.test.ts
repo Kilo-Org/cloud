@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { prepareMonoScrollContent } from './mono-scroll-block-model';
 import {
   clearNormalizeTerminalOutputCache,
   normalizeTerminalOutput,
-  normalizeTerminalOutputForDisplay,
-} from './normalize-terminal-output';
+} from '@kilocode/app-shared/control-plane';
+
+import { prepareMonoScrollContent } from './mono-scroll-block-model';
+import { normalizeTerminalOutputForDisplay } from './normalize-terminal-output';
 
 describe('normalizeTerminalOutput', () => {
   beforeEach(() => {

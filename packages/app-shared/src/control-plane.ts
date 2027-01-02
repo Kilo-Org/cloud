@@ -1,6 +1,17 @@
 export * from './notification-preview-modes';
 
 /**
+ * Canonical terminal output normalization, ANSI stripping, and bounded cache
+ * contract, re-exported through this existing package entrypoint so web and
+ * mobile share one implementation without a separate package export.
+ */
+export {
+  clearNormalizeTerminalOutputCache,
+  normalizeTerminalOutput,
+  stripAnsi,
+} from './terminal-output';
+
+/**
  * The message the server puts on a mobile control-plane call that outlived its
  * procedure budget (`packages/web-shared/src/lib/trpc/control-plane-budget.ts`).
  *

@@ -58,6 +58,8 @@ const CALLBACK_BATCH_TIMEOUT_MS = 300_000;
 const CALLBACK_INTERRUPT_TIMEOUT_MS = 300_000;
 /** Boot/container budget, consumed before the action window starts. */
 const CONTAINER_BUDGET_MS = 120_000;
+/** Completion-scenario container budget, preserved from its original inline bound. */
+const CALLBACK_COMPLETION_CONTAINER_BUDGET_MS = 60_000;
 /** Bound for the fast warm-up turn that proves the container is ready. */
 const BOOT_TERMINAL_BUDGET_MS = 120_000;
 /** Bound for the paced-progress readiness wait; the slow hold outlasts it. */
@@ -150,8 +152,14 @@ type CallbackWarmupResult =
       stream: StreamConnection;
       container: string;
     }
-  | { ok: false; reason: 'container'; stream: StreamConnection }
-  | { ok: false; reason: 'boot-terminal'; stream: StreamConnection; messageId: string };
+  | { ok: false; reason: 'container'; sessionId: string; stream: StreamConnection }
+  | {
+      ok: false;
+      reason: 'boot-terminal';
+      sessionId: string;
+      stream: StreamConnection;
+      messageId: string;
+    };
 
 /**
  * Boot the session on a fast warm-up turn (no callback target yet) and observe
@@ -166,6 +174,7 @@ async function bootCallbackWarmup(
   api: ApiVersion,
   identityLabel: string,
   labels: CallbackWarmupLabels,
+  containerBudgetMs: number,
   onSessionCreated: (sessionId: string) => void
 ): Promise<CallbackWarmupResult> {
   let stream: StreamConnection | undefined;
@@ -187,12 +196,17 @@ async function bootCallbackWarmup(
       sandbox.waitForContainer({
         cloudAgentSessionId: session.cloudAgentSessionId,
         kiloSessionId: session.kiloSessionId,
-        timeoutMs: Math.max(1, Math.min(CONTAINER_BUDGET_MS, deadline.remaining(labels.container))),
+        timeoutMs: Math.max(1, Math.min(containerBudgetMs, deadline.remaining(labels.container))),
         signal,
       })
     );
     if (container === null) {
-      return { ok: false, reason: 'container', stream: bootStream };
+      return {
+        ok: false,
+        reason: 'container',
+        sessionId: session.cloudAgentSessionId,
+        stream: bootStream,
+      };
     }
 
     const bootTerminal = await deadline.within(labels.bootTerminal, () =>
@@ -202,6 +216,7 @@ async function bootCallbackWarmup(
       return {
         ok: false,
         reason: 'boot-terminal',
+        sessionId: session.cloudAgentSessionId,
         stream: bootStream,
         messageId: session.messageId,
       };
@@ -259,12 +274,14 @@ async function startCallbackPacedHold(
         container: `${label} container`,
         bootTerminal: `${label} boot terminal`,
       },
+      CONTAINER_BUDGET_MS,
       id => {
         sessionId = id;
       }
     );
     if (!warmup.ok) {
       stream = warmup.stream;
+      sessionId = warmup.sessionId;
       if (warmup.reason === 'container') {
         throw new Error(`${label}: sandbox did not appear`);
       }
@@ -351,12 +368,14 @@ async function runCallbackCompletion(
         container: 'container',
         bootTerminal: 'boot terminal',
       },
+      CALLBACK_COMPLETION_CONTAINER_BUDGET_MS,
       id => {
         sessionId = id;
       }
     );
     if (!warmup.ok) {
       stream = warmup.stream;
+      sessionId = warmup.sessionId;
       return {
         name: scenarioName,
         conversation,

@@ -1,6 +1,6 @@
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getStreamDOStub } from '../src/dos/StreamDO';
+import { getStreamDOStub, LEGACY_DRAIN_RETRY_MS } from '../src/dos/StreamDO';
 import type { StreamDO } from '../src/dos/StreamDO';
 import {
   DEAD_LETTER_BACKUP_MAX_ROWS,
@@ -1271,7 +1271,12 @@ describe('dead-letter backup legacy drain', () => {
       };
     }
     await runInDurableObject(stub, async (_instance, state) => {
-      await state.storage.put(entries);
+      const keys = Object.keys(entries);
+      for (let index = 0; index < keys.length; index += 64) {
+        const chunk: Record<string, unknown> = {};
+        for (const key of keys.slice(index, index + 64)) chunk[key] = entries[key];
+        await state.storage.put(chunk);
+      }
       await state.storage.put(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
         rows: total,
         bytes: bytes.byteLength * total,
@@ -1323,6 +1328,62 @@ describe('dead-letter backup legacy drain', () => {
       const raw = await state.storage.list({ prefix: 'dead_letter_backup_conflict:' });
       expect(raw.size).toBe(total);
     });
+  });
+
+  it('backs off the alarm after a backup drain failure instead of hot-looping', async () => {
+    const stream = uniqueStream('backup-drain-failure-backoff');
+    const stub = getStreamDOStub(env, stream);
+    const now = Date.now();
+    const heldAt = now - 30_000;
+    const bytes = bodyOf('failure payload');
+    const key = 'row';
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put(`dead_letter_backup_conflict:${key}`, {
+        key,
+        owner: stream,
+        heldAt,
+        bytes,
+        size: bytes.byteLength,
+        conflict: { detail: 'content', at: heldAt },
+      });
+      await state.storage.put('legacy_stream', stream);
+      await state.storage.put(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
+        rows: 1,
+        bytes: bytes.byteLength,
+        conflicts: 1,
+        unpaged: 0,
+      });
+      await state.storage.setAlarm(now - 1_000);
+    });
+    let restore: (() => void) | undefined;
+    await runInDurableObject(stub, async (_instance, state) => {
+      restore = patchStorageMethod(
+        state.storage,
+        'list',
+        original =>
+          function (this: unknown, ...args: unknown[]) {
+            const options = (args[0] ?? {}) as { prefix?: string; limit?: number };
+            if (
+              options.prefix === 'dead_letter_backup_conflict:' &&
+              options.limit === DEAD_LETTER_BACKUP_MAX_ROWS + 1
+            ) {
+              throw new Error('persistent list failure');
+            }
+            return original.apply(this, args);
+          }
+      );
+    });
+    try {
+      await runDurableObjectAlarm(stub).catch(() => false);
+    } finally {
+      await runInDurableObject(stub, async () => {
+        restore?.();
+      });
+    }
+    const state = await backupState(stub);
+    expect(state.alarm).not.toBeNull();
+    expect(state.alarm as number).toBeGreaterThanOrEqual(now + LEGACY_DRAIN_RETRY_MS);
+    expect(state.alarm as number).toBeLessThan(now + LEGACY_DRAIN_RETRY_MS + 5_000);
   });
 
   it('uses compact metadata only for unexpired sweeps and planning after mixed backfill', async () => {

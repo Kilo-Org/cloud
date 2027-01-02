@@ -307,8 +307,9 @@ export class StreamDO extends DurableObject<Env> {
           if (backupDue !== null) await this.#armAt(backupDue);
         } catch (error) {
           // A failed backfill or sweep must leave a continuation armed even for parked-only rows
-          // whose counters otherwise need no legacy watchdog.
-          await this.#armAt(Date.now());
+          // whose counters otherwise need no legacy watchdog. Back off like the legacy lanes so a
+          // persistent failure does not hot-loop the alarm.
+          await this.#armAt(Date.now() + LEGACY_DRAIN_RETRY_MS);
           backupFailed = true;
           backupError = error;
         }

@@ -90,8 +90,9 @@ it('releases a claim with a bounded backoff rather than dropping the dispatch', 
   await state.releaseOutboxClaim({ id: 'outbox-id', version: 'fixture-version' });
   const query = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0] as SQL);
   expect(query.sql).toContain('attempt_count = attempt_count + 1');
-  expect(query.sql).toContain('outbox.updated_at = $2');
-  expect(query.params).toEqual(['outbox-id', 'fixture-version']);
+  expect(query.sql).toContain('unnest($1::uuid[], $2::timestamptz[])');
+  expect(query.sql).toContain('outbox.updated_at = claimed.version');
+  expect(query.params).toEqual([['outbox-id'], ['fixture-version']]);
 });
 
 it('claims due outbox rows in one locked, set-based lease statement', async () => {

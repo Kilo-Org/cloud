@@ -38,11 +38,6 @@ const nextRetryAt = sql`now() + make_interval(
 const activeStatusesSql = sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL);
 const leasedStatusesSql = sql.raw(USER_DATA_EXPORT_LEASED_STATUS_SQL);
 
-function liveOutboxClaim(claim: OutboxClaim) {
-  return sql`outbox.id = ${claim.id} AND outbox.updated_at = ${claim.version}
-    AND outbox.sent_at IS NULL AND outbox.available_at > clock_timestamp()`;
-}
-
 const archiveObjectKeyPrefixSql = sql.raw(
   `'${USER_DATA_EXPORT_OBJECT_KEY_PREFIX.replaceAll("'", "''")}'`
 );
@@ -122,6 +117,33 @@ function callerMayAccess(kiloUserId: string) {
 
 export function createStateDb(binding: HyperdriveBinding) {
   const db = getWorkerDb(binding.connectionString, { statement_timeout: 30_000 });
+  const completeOutboxClaims = async (claims: OutboxClaim[]): Promise<void> => {
+    if (claims.length === 0) return;
+    await db.execute(sql`
+      UPDATE user_data_export_outbox outbox
+      SET sent_at = clock_timestamp(), updated_at = ${nextOutboxVersion}
+      FROM unnest(${sql.param(claims.map(claim => claim.id))}::uuid[], ${sql.param(claims.map(claim => claim.version))}::timestamptz[]) AS claimed(id, version)
+      WHERE outbox.id = claimed.id
+        AND outbox.updated_at = claimed.version
+        AND outbox.sent_at IS NULL
+        AND outbox.available_at > clock_timestamp()
+    `);
+  };
+  const releaseOutboxClaims = async (claims: OutboxClaim[]): Promise<void> => {
+    if (claims.length === 0) return;
+    await db.execute(sql`
+      UPDATE user_data_export_outbox outbox
+      SET
+        attempt_count = attempt_count + 1,
+        available_at = ${nextRetryAt},
+        updated_at = ${nextOutboxVersion}
+      FROM unnest(${sql.param(claims.map(claim => claim.id))}::uuid[], ${sql.param(claims.map(claim => claim.version))}::timestamptz[]) AS claimed(id, version)
+      WHERE outbox.id = claimed.id
+        AND outbox.updated_at = claimed.version
+        AND outbox.sent_at IS NULL
+        AND outbox.available_at > clock_timestamp()
+    `);
+  };
   return {
     async claim(
       exportId: string,
@@ -358,50 +380,10 @@ export function createStateDb(binding: HyperdriveBinding) {
       `);
       return rows.rows[0] ?? null;
     },
-    async completeOutboxClaim(claim: OutboxClaim): Promise<void> {
-      await db.execute(sql`
-        UPDATE user_data_export_outbox outbox
-        SET sent_at = clock_timestamp(), updated_at = ${nextOutboxVersion}
-        WHERE ${liveOutboxClaim(claim)}
-      `);
-    },
-    async releaseOutboxClaim(claim: OutboxClaim): Promise<void> {
-      await db.execute(sql`
-        UPDATE user_data_export_outbox outbox
-        SET
-          attempt_count = attempt_count + 1,
-          available_at = ${nextRetryAt},
-          updated_at = ${nextOutboxVersion}
-        WHERE ${liveOutboxClaim(claim)}
-      `);
-    },
-    async completeOutboxClaims(claims: OutboxClaim[]): Promise<void> {
-      if (claims.length === 0) return;
-      await db.execute(sql`
-        UPDATE user_data_export_outbox outbox
-        SET sent_at = clock_timestamp(), updated_at = ${nextOutboxVersion}
-        FROM unnest(${sql.param(claims.map(claim => claim.id))}::uuid[], ${sql.param(claims.map(claim => claim.version))}::timestamptz[]) AS claimed(id, version)
-        WHERE outbox.id = claimed.id
-          AND outbox.updated_at = claimed.version
-          AND outbox.sent_at IS NULL
-          AND outbox.available_at > clock_timestamp()
-      `);
-    },
-    async releaseOutboxClaims(claims: OutboxClaim[]): Promise<void> {
-      if (claims.length === 0) return;
-      await db.execute(sql`
-        UPDATE user_data_export_outbox outbox
-        SET
-          attempt_count = attempt_count + 1,
-          available_at = ${nextRetryAt},
-          updated_at = ${nextOutboxVersion}
-        FROM unnest(${sql.param(claims.map(claim => claim.id))}::uuid[], ${sql.param(claims.map(claim => claim.version))}::timestamptz[]) AS claimed(id, version)
-        WHERE outbox.id = claimed.id
-          AND outbox.updated_at = claimed.version
-          AND outbox.sent_at IS NULL
-          AND outbox.available_at > clock_timestamp()
-      `);
-    },
+    completeOutboxClaim: (claim: OutboxClaim) => completeOutboxClaims([claim]),
+    releaseOutboxClaim: (claim: OutboxClaim) => releaseOutboxClaims([claim]),
+    completeOutboxClaims,
+    releaseOutboxClaims,
     async readyObject(exportId: string, kiloUserId: string): Promise<ReadyExportObject | null> {
       const rows = await db.execute<ReadyExportObject>(sql`
         SELECT r2_object_key, expires_at

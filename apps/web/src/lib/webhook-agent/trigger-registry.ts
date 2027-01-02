@@ -9,16 +9,23 @@ import type { TriggerConfigResponse } from './webhook-agent-client';
 
 /**
  * Overlays the canonical PostgreSQL trigger configuration onto the worker's
- * response when the registry row is populated (`prompt_template` non-null).
- * Legacy rows or malformed rows fall back to the worker config. DO-owned
- * runtime scheduling fields (`lastScheduledAt`, `nextScheduledAt`) and
- * identity timestamps always come from the worker response.
+ * response when the registry row is populated (`prompt_template` non-null) and
+ * its projected configuration generation matches the worker config. Legacy,
+ * outdated, or malformed rows fall back to the worker config. DO-owned runtime
+ * scheduling fields (`lastScheduledAt`, `nextScheduledAt`) and identity
+ * timestamps always come from the worker response.
  */
 export function mergeTriggerConfigWithRegistry(
   dbTrigger: WebhookTrigger,
   workerConfig: TriggerConfigResponse
 ): TriggerConfigResponse {
   if (dbTrigger.prompt_template === null || dbTrigger.prompt_template === undefined) {
+    return workerConfig;
+  }
+  if (
+    workerConfig.configGeneration !== undefined &&
+    dbTrigger.config_generation !== workerConfig.configGeneration
+  ) {
     return workerConfig;
   }
 

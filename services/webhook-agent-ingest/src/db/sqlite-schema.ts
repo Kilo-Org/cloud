@@ -103,4 +103,6 @@ export const triggerConfig = sqliteTable('trigger_config', {
   /** Registry row that last configured this object; fences stale writes after id reuse. */
   registry_row_id: text('registry_row_id'),
   registry_created_at_ms: integer('registry_created_at_ms'),
+  /** Monotonic counter incremented for every persisted configuration write. */
+  config_generation: integer('config_generation').notNull().default(0),
 });

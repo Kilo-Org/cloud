@@ -204,6 +204,7 @@ type StoredConfig = {
   webhookAuthSecretHash?: string;
   lastScheduledAt?: string | null;
   nextScheduledAt?: string | null;
+  configGeneration?: number;
 };
 
 type ScheduledInvocation = { success: true; requestId: string } | { success: false; error: string };
@@ -952,6 +953,60 @@ describe('canonical PostgreSQL trigger configuration', () => {
     });
     expect(body.data).not.toHaveProperty('webhookAuthSecretHash');
     expect(body.data).not.toHaveProperty('utsWorkGrantId');
+  });
+
+  it('falls back to the Durable Object config when the registry projection generation is stale', async () => {
+    const harness = createRouteHarness({
+      ...existingConfig('cloud_agent'),
+      model: 'fresh-do-model',
+      promptTemplate: 'Fresh DO prompt',
+      configGeneration: 2,
+    });
+    const env = {
+      ...harness.env,
+      HYPERDRIVE: { connectionString: 'unused' },
+    } as unknown as Env;
+    registryRows.current = [{ ...registryRow, config_generation: 1 }];
+
+    const response = await apiRequest(
+      `/triggers/user/user-1/${TRIGGER_ID}`,
+      { method: 'GET' },
+      env
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { success: boolean; data?: Record<string, unknown> };
+    expect(body.data).toMatchObject({
+      promptTemplate: 'Fresh DO prompt',
+      model: 'fresh-do-model',
+      configGeneration: 2,
+    });
+  });
+
+  it('reads the Durable Object config directly when source=do is requested', async () => {
+    const harness = createRouteHarness({
+      ...existingConfig('cloud_agent'),
+      model: 'fresh-do-model',
+      promptTemplate: 'Fresh DO prompt',
+    });
+    const env = {
+      ...harness.env,
+      HYPERDRIVE: { connectionString: 'unused' },
+    } as unknown as Env;
+    registryRows.current = [registryRow];
+
+    const response = await apiRequest(
+      `/triggers/user/user-1/${TRIGGER_ID}?source=do`,
+      { method: 'GET' },
+      env
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { success: boolean; data?: Record<string, unknown> };
+    expect(body.data).toMatchObject({
+      promptTemplate: 'Fresh DO prompt',
+      model: 'fresh-do-model',
+    });
   });
 
   it('returns 404 when the Durable Object is missing even if a PostgreSQL row remains', async () => {

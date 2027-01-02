@@ -494,6 +494,7 @@ export class TriggerDO extends DurableObject<Env> {
       cronTimezone: configOverrides.cronTimezone ?? 'UTC',
     };
 
+    const nextConfigGeneration = (existing?.config_generation ?? 0) + 1;
     const insertValues = {
       trigger_id: config.triggerId,
       namespace: config.namespace,
@@ -526,6 +527,7 @@ export class TriggerDO extends DurableObject<Env> {
       cron_timezone: config.cronTimezone ?? 'UTC',
       registry_row_id: registryFence?.rowId ?? null,
       registry_created_at_ms: registryFence?.createdAtMs ?? null,
+      config_generation: nextConfigGeneration,
       ...(replacesRegistry ? { last_scheduled_at: null, next_scheduled_at: null } : {}),
     };
 
@@ -648,6 +650,7 @@ export class TriggerDO extends DurableObject<Env> {
       cronTimezone: record.cron_timezone ?? 'UTC',
       lastScheduledAt: record.last_scheduled_at ?? null,
       nextScheduledAt: record.next_scheduled_at ?? null,
+      configGeneration: record.config_generation,
     };
     this.configMemo = { value: config, expiresAt: Date.now() + CONFIG_MEMO_TTL_MS };
     return config;
@@ -738,6 +741,7 @@ export class TriggerDO extends DurableObject<Env> {
           ? null
           : existingConfig.profileId;
 
+    const nextConfigGeneration = (existingConfig.configGeneration ?? 0) + 1;
     const updatedConfig: TriggerConfig = {
       ...existingConfig,
       executionUserId: clearExecutionUser ? null : existingConfig.executionUserId,
@@ -761,6 +765,7 @@ export class TriggerDO extends DurableObject<Env> {
       webhookAuthSecretHash: webhookAuth?.secretHash,
       cronExpression: updates.cronExpression ?? existingConfig.cronExpression,
       cronTimezone: updates.cronTimezone ?? existingConfig.cronTimezone,
+      configGeneration: nextConfigGeneration,
     };
 
     this.db
@@ -789,6 +794,7 @@ export class TriggerDO extends DurableObject<Env> {
         webhook_auth_secret_hash: webhookAuth?.secretHash ?? null,
         cron_expression: updatedConfig.cronExpression ?? null,
         cron_timezone: updatedConfig.cronTimezone ?? 'UTC',
+        config_generation: nextConfigGeneration,
       })
       .where(eq(triggerConfigTable.trigger_id, updatedConfig.triggerId))
       .run();

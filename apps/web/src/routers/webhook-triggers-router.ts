@@ -51,7 +51,7 @@ import {
   type EnvironmentResponse,
 } from '@kilocode/cloud-agent-profile';
 import { TRPCError } from '@trpc/server';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -417,6 +417,9 @@ function triggerRegistryProjection(
     condense_on_complete: config.condenseOnComplete ?? null,
     skip_if_running: config.skipIfRunning ?? false,
     webhook_auth_header: config.webhookAuthHeader ?? null,
+    ...(config.configGeneration !== undefined
+      ? { config_generation: config.configGeneration }
+      : {}),
     ...(options?.webhookAuthSecretHash !== undefined
       ? { webhook_auth_secret_hash: options.webhookAuthSecretHash }
       : {}),
@@ -428,13 +431,24 @@ async function projectTriggerRegistry(
   config: TriggerConfigResponse,
   options?: { webhookAuthSecretHash?: string | null; preserveLegacyPromptTemplate?: boolean }
 ): Promise<void> {
+  const generation = config.configGeneration;
+  const where =
+    generation === undefined
+      ? eq(cloud_agent_webhook_triggers.id, dbTriggerId)
+      : and(
+          eq(cloud_agent_webhook_triggers.id, dbTriggerId),
+          or(
+            isNull(cloud_agent_webhook_triggers.config_generation),
+            lte(cloud_agent_webhook_triggers.config_generation, generation)
+          )
+        );
   await db
     .update(cloud_agent_webhook_triggers)
     .set({
       ...triggerRegistryProjection(config, options),
       updated_at: new Date().toISOString(),
     })
-    .where(eq(cloud_agent_webhook_triggers.id, dbTriggerId));
+    .where(where);
 }
 
 async function readLiveTriggerConfig(
@@ -465,7 +479,9 @@ async function readProjectedTriggerConfig(
   config: TriggerConfigResponse | undefined
 ): Promise<TriggerConfigResponse> {
   if (config) return config;
-  const result = await getWorkerTrigger(userId, organizationId, triggerId);
+  // Mutation fallbacks must read the Durable Object directly: the canonical GET
+  // overlays PostgreSQL, which is a pre-mutation snapshot until this projection runs.
+  const result = await getWorkerTrigger(userId, organizationId, triggerId, { source: 'do' });
   if (result.found === 'error') {
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',

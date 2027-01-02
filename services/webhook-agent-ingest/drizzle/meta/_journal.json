@@ -127,6 +127,13 @@
       "when": 1798115909635,
       "tag": "0017_trigger_registry_fence",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1799000000000,
+      "tag": "0018_trigger_config_generation",
+      "breakpoints": true
     }
   ]
 }

@@ -361,6 +361,39 @@ describe('webhook agent client sandbox allocation forwarding', () => {
       config: { sandboxAllocation: 'isolated-standard' },
     });
   });
+
+  it('requests the Durable Object source and parses the config generation', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: {
+            triggerId: 'trigger',
+            namespace: 'user/user-1',
+            userId: 'user-1',
+            orgId: null,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            isActive: true,
+            targetType: 'cloud_agent',
+            githubRepo: 'owner/repo',
+            mode: 'code',
+            model: 'model',
+            promptTemplate: 'Run task',
+            webhookAuthConfigured: false,
+            activationMode: 'webhook',
+            configGeneration: 3,
+          },
+        }),
+        { status: 200 }
+      )
+    );
+
+    await expect(
+      getWorkerTrigger('user-1', undefined, 'trigger', { source: 'do' })
+    ).resolves.toMatchObject({ found: true, config: { configGeneration: 3 } });
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain(
+      '/triggers/user/user-1/trigger?source=do'
+    );
+  });
 });
 
 describe('webhook agent client environment forwarding', () => {

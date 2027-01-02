@@ -353,14 +353,15 @@ export async function getWorkerTrigger(
   userId: string | undefined,
   organizationId: string | undefined,
   triggerId: string,
-  options?: WorkerRequestOptions
+  options?: WorkerRequestOptions & { source?: 'canonical' | 'do' }
 ): Promise<
   | { found: true; config: TriggerConfigResponse }
   | { found: false }
   | { found: 'error'; error: string; status: number }
 > {
   const namespace = buildNamespace(userId, organizationId);
-  const path = buildTriggerPath(namespace, triggerId);
+  const basePath = buildTriggerPath(namespace, triggerId);
+  const path = options?.source === 'do' ? `${basePath}?source=do` : basePath;
 
   const result = await workerFetch<unknown>(path, { method: 'GET' }, options);
 

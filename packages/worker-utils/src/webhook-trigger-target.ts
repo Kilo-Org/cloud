@@ -166,6 +166,8 @@ export const triggerConfigSchema = z.object({
   cronTimezone: z.string().nullable().optional().default('UTC'),
   lastScheduledAt: z.string().nullable().optional(),
   nextScheduledAt: z.string().nullable().optional(),
+  /** Monotonic counter for each persisted trigger configuration write in the Durable Object. */
+  configGeneration: z.number().int().nonnegative().optional(),
 });
 export type TriggerConfig = z.infer<typeof triggerConfigSchema>;
 
@@ -205,6 +207,7 @@ export const triggerConfigResponseSchema: z.ZodType<TriggerConfigResponse> = z
     cronTimezone: z.string().nullable().optional(),
     lastScheduledAt: z.string().nullable().optional(),
     nextScheduledAt: z.string().nullable().optional(),
+    configGeneration: z.number().int().nonnegative().optional(),
   })
   .passthrough();
 
@@ -243,6 +246,7 @@ export type TriggerConfigResponse = {
   cronTimezone?: string | null | undefined;
   lastScheduledAt?: string | null | undefined;
   nextScheduledAt?: string | null | undefined;
+  configGeneration?: number | undefined;
 };
 
 /** Request payload accepted by the worker create-trigger endpoint. */

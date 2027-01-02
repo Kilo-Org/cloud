@@ -4712,6 +4712,13 @@
       "when": 1798869898000,
       "tag": "0672_cloud_agent_webhook_triggers_canonical_config",
       "breakpoints": true
+    },
+    {
+      "idx": 673,
+      "version": "7",
+      "when": 1799000000001,
+      "tag": "0673_cloud_agent_webhook_triggers_config_generation",
+      "breakpoints": true
     }
   ]
 }

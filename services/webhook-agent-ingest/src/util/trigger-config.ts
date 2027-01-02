@@ -155,30 +155,50 @@ export function sanitizeTriggerConfigForResponse(
   };
 }
 
+async function readStubTriggerConfig(
+  stub: DurableObjectStub<TriggerDO>
+): Promise<TriggerConfig | null> {
+  return await stub.getConfig();
+}
+
 /**
  * Reads the trigger config through a Durable Object stub with its real type.
  *
  * `Rpc.Result` derives the stub method's type from its return type, and `bodySchema`
  * (`Record<string, unknown>`) is not RPC-`Serializable`, so `stub.getConfig()` types only as the
- * `null` member and control flow narrows the rest to `never`. This function boundary restores
+ * `null` member and control flow narrows the rest to `never`. The helper boundary above restores
  * `TriggerConfig | null` without a cast.
  *
  * When a source with a Hyperdrive binding is provided, the PostgreSQL registry row is canonical
- * for a populated row (`prompt_template` non-null). A missing DO returns `null` before any database
- * read so deleted triggers cannot resurrect, and DO-owned runtime scheduling fields always come
- * from the Durable Object response.
+ * for a populated row (`prompt_template` non-null) whose projected configuration generation
+ * matches the Durable Object's current generation. A missing or outdated row falls back to the DO
+ * config so a failed or out-of-order projection cannot serve stale configuration. A missing DO
+ * returns `null` before any database read so deleted triggers cannot resurrect, and DO-owned
+ * runtime scheduling fields always come from the Durable Object response.
  */
 export async function readTriggerConfig(
   stub: DurableObjectStub<TriggerDO>,
   source?: TriggerConfigSource
 ): Promise<TriggerConfig | null> {
-  const doConfig = await stub.getConfig();
+  const doConfig = await readStubTriggerConfig(stub);
   if (doConfig === null) return null;
   if (!source?.env.HYPERDRIVE?.connectionString) return doConfig;
 
   try {
     const row = await readRegistryRow(source);
     if (!row || row.prompt_template === null) return doConfig;
+    if (
+      doConfig.configGeneration !== undefined &&
+      row.config_generation !== doConfig.configGeneration
+    ) {
+      logger.warn('Ignoring stale canonical trigger config projection', {
+        triggerId: source.triggerId,
+        namespace: source.namespace,
+        rowGeneration: row.config_generation,
+        doGeneration: doConfig.configGeneration,
+      });
+      return doConfig;
+    }
     return mergeRegistryRow(row, doConfig);
   } catch (error) {
     logger.warn('Failed to read canonical trigger config from PostgreSQL', {

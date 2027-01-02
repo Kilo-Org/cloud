@@ -7287,6 +7287,7 @@ export const cloud_agent_webhook_triggers = pgTable(
     skip_if_running: boolean('skip_if_running'),
     webhook_auth_header: text('webhook_auth_header'),
     webhook_auth_secret_hash: text('webhook_auth_secret_hash'),
+    config_generation: integer('config_generation'),
     created_at: timestamp('created_at', { withTimezone: true, mode: 'string' })
       .defaultNow()
       .notNull(),

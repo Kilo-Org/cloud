@@ -79,10 +79,15 @@ describe('trigger config migrations', () => {
         .select({
           registryRowId: triggerConfig.registry_row_id,
           registryCreatedAtMs: triggerConfig.registry_created_at_ms,
+          configGeneration: triggerConfig.config_generation,
         })
         .from(triggerConfig)
         .get();
-      expect(savedRow).toEqual({ registryRowId: null, registryCreatedAtMs: null });
+      expect(savedRow).toEqual({
+        registryRowId: null,
+        registryCreatedAtMs: null,
+        configGeneration: 0,
+      });
       expect(await instance.getRequest('saved-request')).toMatchObject({
         body: ' preserved body ',
         processStatus: 'captured',

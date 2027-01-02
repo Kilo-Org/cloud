@@ -323,11 +323,12 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
 
   try {
     const stub = getTriggerDOStub(c.env, doKey);
-    const config = c.env.HYPERDRIVE?.connectionString
-      ? sanitizeTriggerConfigForResponse(
-          await readTriggerConfig(stub, { env: c.env, namespace, triggerId })
-        )
-      : await stub.getConfigForResponse();
+    const config =
+      c.req.query('source') !== 'do' && c.env.HYPERDRIVE?.connectionString
+        ? sanitizeTriggerConfigForResponse(
+            await readTriggerConfig(stub, { env: c.env, namespace, triggerId })
+          )
+        : await stub.getConfigForResponse();
 
     if (!config) {
       return c.json(resError('Trigger not found'), 404);

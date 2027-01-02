@@ -4214,6 +4214,54 @@ describe('canonical PostgreSQL trigger configuration', () => {
     expect(projection).toHaveProperty('webhook_auth_secret_hash', await sha256Hex(creatorSecret));
   });
 
+  it('uses the Durable Object config for update fallback reads instead of the canonical overlay', async () => {
+    mockGetWorkerTrigger
+      .mockResolvedValueOnce({ found: true, config: triggerConfig })
+      .mockResolvedValueOnce({
+        found: true,
+        config: {
+          ...triggerConfig,
+          promptTemplate: 'Fresh DO prompt',
+          configGeneration: 2,
+        },
+      });
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({ success: true });
+
+    await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      promptTemplate: 'Updated prompt',
+    });
+
+    expect(mockGetWorkerTrigger).toHaveBeenLastCalledWith('user-1', undefined, 'trigger-id', {
+      source: 'do',
+    });
+    const projection = mockDbUpdateSet.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(projection).toMatchObject({
+      prompt_template: 'Fresh DO prompt',
+      config_generation: 2,
+    });
+  });
+
+  it('falls back to the worker config when the projected generation is stale', async () => {
+    mockSelectWhere.mockResolvedValueOnce([{ ...canonicalTriggerRow, config_generation: 1 }]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        ...triggerConfig,
+        promptTemplate: 'Fresh DO prompt',
+        model: 'fresh-do-model',
+        configGeneration: 2,
+      },
+    });
+
+    const result = await createCaller({ user }).get({ triggerId: 'trigger-id' });
+
+    expect(result).toMatchObject({
+      promptTemplate: 'Fresh DO prompt',
+      model: 'fresh-do-model',
+    });
+  });
+
   it('merges canonical PostgreSQL config with DO schedule fields and hides the secret hash', async () => {
     mockGetWorkerTrigger.mockResolvedValueOnce({
       found: true,

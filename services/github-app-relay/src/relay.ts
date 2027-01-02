@@ -8,6 +8,10 @@ import {
 } from '@kilocode/sts-contracts';
 import { failureResponse, type Verifier } from '@kilocode/verify';
 import {
+  parseTraceContext,
+  traceLogFields,
+} from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
+import {
   BodyTooLargeError,
   MAX_STS_MINT_BODY_BYTES,
   forwardStsGithubAppRequest,
@@ -57,6 +61,7 @@ export type RelayLog = {
   status: number;
   reason: string | null;
   detail?: AccessTokenValidationDetail;
+  traceId?: string;
   ms: number;
 };
 
@@ -101,6 +106,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
 
   return async request => {
     const started = now();
+    const traceContext = parseTraceContext(request.headers);
     const line: RelayLog = {
       method: request.method,
       route: null,
@@ -108,6 +114,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       environment: null,
       status: 0,
       reason: null,
+      ...traceLogFields(traceContext),
       ms: 0,
     };
     const finish = (
@@ -231,6 +238,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
         signal: stop.signal,
         now,
         waitUntil,
+        traceContext,
       });
       return finish(response, reason, detail);
     } finally {

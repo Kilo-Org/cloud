@@ -29,6 +29,7 @@ import { createRelayServer } from '../src/server';
 import {
   BodyTooLargeError,
   MAX_STS_MINT_BODY_BYTES,
+  forwardStsGithubAppRequest,
   matchStsGithubAppTarget,
   validateStsAppAssertion,
 } from '../src/sts-github-app';
@@ -2102,4 +2103,194 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       expect(logs[0]?.reason).toBeNull();
     }
   );
+
+  const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+  const PARENT_ID = '00f067aa0ba902b7';
+  const TRACEPARENT = `00-${TRACE_ID}-${PARENT_ID}-01`;
+  const TRACESTATE = 'vendor=value,other=thing';
+
+  function installationReply(): Response {
+    return Response.json({
+      id: STS_GITHUB_APP_RELAY.installationId,
+      app_id: STS_GITHUB_APP_RELAY.appId,
+      app_slug: STS_GITHUB_APP_RELAY.appSlug,
+      account: { login: STS_GITHUB_APP_RELAY.owner },
+    });
+  }
+
+  it('propagates valid W3C trace context to outbound GitHub requests and logs traceId without tracestate', async () => {
+    const { relay, upstream, logs } = setup(async () => installationReply(), {
+      now: () => STS_NOW,
+    });
+    const response = await relay(
+      request(STS_INSTALL_PATH, {
+        [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+        authorization: stsAppAssertion(),
+        traceparent: TRACEPARENT,
+        tracestate: TRACESTATE,
+      })
+    );
+    expect(response.status).toBe(200);
+    const sent = new Headers(upstream[0]?.init.headers);
+    expect(sent.get('traceparent')).toBe(TRACEPARENT);
+    expect(sent.get('tracestate')).toBe(TRACESTATE);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]?.traceId).toBe(TRACE_ID);
+    expect(JSON.stringify(logs)).not.toContain(TRACESTATE);
+  });
+
+  it('propagates valid W3C trace context to compensating token revocations', async () => {
+    const leakedToken = ['ghs', 'traced_unverified_token_01'].join('_');
+    const { relay, upstream, logs, background } = setup(
+      async (_url, init) => {
+        if (init.method === 'DELETE') return new Response(null, { status: 204 });
+        return Response.json(
+          {
+            token: leakedToken,
+            expires_at: STS_EXPIRY,
+            repository_selection: 'selected',
+            repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+            permissions: { contents: 'read', actions: 'write', metadata: 'read' },
+          },
+          { status: 201 }
+        );
+      },
+      { now: () => STS_NOW }
+    );
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+          authorization: stsAppAssertion(),
+          traceparent: TRACEPARENT,
+          tracestate: TRACESTATE,
+        },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+        }
+      )
+    );
+    expect(response.status).toBe(502);
+    await Promise.all(background);
+    const deleteCall = upstream.find(call => call.init.method === 'DELETE');
+    expect(deleteCall).toBeDefined();
+    const sent = new Headers(deleteCall?.init.headers);
+    expect(sent.get('traceparent')).toBe(TRACEPARENT);
+    expect(sent.get('tracestate')).toBe(TRACESTATE);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]?.traceId).toBe(TRACE_ID);
+    expect(JSON.stringify(logs)).not.toContain(TRACESTATE);
+  });
+
+  it.each([
+    ['invalid format', 'not-a-traceparent'],
+    ['version ff', `ff-${TRACE_ID}-${PARENT_ID}-01`],
+    ['all-zero trace id', `00-${'0'.repeat(32)}-${PARENT_ID}-01`],
+    ['all-zero parent id', `00-${TRACE_ID}-${'0'.repeat(16)}-01`],
+  ] as const)(
+    'drops trace context on outbound requests and logs when traceparent has %s',
+    async (_label, traceparent) => {
+      const { relay, upstream, logs } = setup(async () => installationReply(), {
+        now: () => STS_NOW,
+      });
+      const response = await relay(
+        request(STS_INSTALL_PATH, {
+          [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+          authorization: stsAppAssertion(),
+          traceparent,
+          tracestate: TRACESTATE,
+        })
+      );
+      expect(response.status).toBe(200);
+      const sent = new Headers(upstream[0]?.init.headers);
+      expect(sent.get('traceparent')).toBeNull();
+      expect(sent.get('tracestate')).toBeNull();
+      expect(logs).toHaveLength(1);
+      expect('traceId' in (logs[0] ?? {})).toBe(false);
+    }
+  );
+
+  it.each([
+    ['empty', ''],
+    ['over 512 bytes', 'a'.repeat(513)],
+    ['non-printable ASCII', 'vendor=value\u0001'],
+  ] as const)(
+    'drops a %s tracestate while forwarding valid traceparent and logging traceId',
+    async (_label, tracestate) => {
+      const { relay, upstream, logs } = setup(async () => installationReply(), {
+        now: () => STS_NOW,
+      });
+      const response = await relay(
+        request(STS_INSTALL_PATH, {
+          [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+          authorization: stsAppAssertion(),
+          traceparent: TRACEPARENT,
+          tracestate,
+        })
+      );
+      expect(response.status).toBe(200);
+      const sent = new Headers(upstream[0]?.init.headers);
+      expect(sent.get('traceparent')).toBe(TRACEPARENT);
+      expect(sent.get('tracestate')).toBeNull();
+      expect(logs).toHaveLength(1);
+      expect(logs[0]?.traceId).toBe(TRACE_ID);
+    }
+  );
+
+  it('correlates traceId on refusal paths and keeps health checks unlogged', async () => {
+    const { relay, logs } = setup(async () => new Response('unexpected', { status: 500 }), {
+      now: () => STS_NOW,
+    });
+    const notAllowed = await relay(
+      request('/migration-proxy/x', {
+        traceparent: TRACEPARENT,
+        tracestate: TRACESTATE,
+      })
+    );
+    expect(notAllowed.status).toBe(403);
+    const devToken = `Bearer ${await stsMintToken(development)}`;
+    const verifierRefusal = await relay(
+      request(STS_INSTALL_PATH, {
+        [RELAY_AUTHORIZATION_HEADER]: devToken,
+        authorization: stsAppAssertion(),
+        traceparent: TRACEPARENT,
+        tracestate: TRACESTATE,
+      })
+    );
+    expect(verifierRefusal.status).toBe(401);
+    const health = await relay(
+      request('/healthz', { traceparent: TRACEPARENT, tracestate: TRACESTATE })
+    );
+    expect(health.status).toBe(200);
+    expect(logs).toHaveLength(2);
+    expect(logs.map(log => log.traceId)).toEqual([TRACE_ID, TRACE_ID]);
+    expect(logs.map(log => log.status)).toEqual([403, 401]);
+    expect(logs[0]?.reason).toBe('path_not_allowed');
+    expect(logs[1]?.reason).not.toBeNull();
+    expect(JSON.stringify(logs)).not.toContain(TRACESTATE);
+  });
+
+  it('preserves outbound headers when forwardStsGithubAppRequest is called without trace context', async () => {
+    const match = matchStsGithubAppTarget(STS_INSTALL_PATH);
+    if (!match.matched || !match.allowed) throw new Error('expected allowed route');
+    let sent: Headers | undefined;
+    const result = await forwardStsGithubAppRequest({
+      route: match.route,
+      githubOrigin: 'https://api.github.com',
+      githubAuthorization: stsAppAssertion(),
+      appInstallationName: 'kilo-maintainer',
+      mintRequest: null,
+      fetch: async (_url, init) => {
+        sent = new Headers(init.headers);
+        return installationReply();
+      },
+      signal: new AbortController().signal,
+      now: () => STS_NOW,
+    });
+    expect(result.response.status).toBe(200);
+    expect(sent?.get('traceparent')).toBeNull();
+    expect(sent?.get('tracestate')).toBeNull();
+  });
 });

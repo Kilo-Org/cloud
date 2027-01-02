@@ -4182,13 +4182,10 @@ describe('browser tool session scripting backend', () => {
           ok: true,
           value: 'No matches for /go/.',
         });
-        const flaggedText = JSON.stringify(
-          await session.callTool('browser_find', { regex: '/go/i' })
-        );
-
-        expect(flaggedText).toContain('"ok":true');
-        expect(flaggedText).toContain('Found 1 matching line(s)');
-        expect(flaggedText).toContain('- button \\"Go\\"');
+        await expect(session.callTool('browser_find', { regex: '/go/i' })).resolves.toStrictEqual({
+          ok: true,
+          value: 'Found 1 matching line(s):\n\n- button "Go" [ref=e2]\n- paragraph "idle"',
+        });
       }
     );
   });

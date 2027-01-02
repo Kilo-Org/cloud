@@ -208,7 +208,11 @@ export const compileSearchPattern = (source: string, flags: string): SearchPatte
   };
 };
 
-/** Accepts a plain pattern or Playwright's `/pattern/flags` form, keeping explicit flags. */
+/**
+ * Accepts a plain regex source or Playwright's `/pattern/flags` form. A plain
+ * source compiles with Unicode mode and no `i` flag; a slash-wrapped pattern
+ * keeps its explicit flags.
+ */
 export const compileFindPattern = (query: string): SearchPattern => {
   const slashWrapped = /^\/(.*)\/([dgimsuvy]*)$/su.exec(query);
 

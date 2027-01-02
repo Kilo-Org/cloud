@@ -5,11 +5,16 @@ import {
   maskIsolatedAgentScreenshot,
   readIsolatedFrames,
   readIsolatedScreenshotMask,
+  readIsolatedSensitivePresence,
   readIsolatedSnapshotProbes,
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedProbeResult } from './browser-agent-isolated-probe';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
-import { classifyFocusedElement, classifyTargetElement } from './browser-agent-probes';
+import {
+  classifyFocusedElement,
+  classifyTargetElement,
+  ISOLATED_AGENT_PROBE_RULES,
+} from './browser-agent-probes';
 import { readAgentFrames } from './browser-agent-frames';
 import { preflightAgentCall } from './browser-agent-gate';
 import { SENSITIVE_REASON } from './browser-agent-checks';
@@ -41,6 +46,8 @@ const runInPage = (
           };
         }
       | undefined;
+    /** Overrides the probe rules; `null` simulates a caller that supplied none. */
+    readonly rules?: unknown;
   } = {}
 ): unknown => {
   const dom = new JSDOM(html, {
@@ -56,7 +63,8 @@ const runInPage = (
     'globalThis',
     'kind',
     'selector',
-    `return (${runIsolatedAgentProbe.toString()})(kind, selector);`
+    'rules',
+    `return (${runIsolatedAgentProbe.toString()})(kind, selector, null, rules);`
   );
 
   return JSON.parse(
@@ -71,7 +79,8 @@ const runInPage = (
           chrome: page.chrome,
         },
         kind,
-        page.selector ?? ''
+        page.selector ?? '',
+        JSON.stringify(page.rules === undefined ? ISOLATED_AGENT_PROBE_RULES : page.rules)
       )
     )
   );
@@ -434,6 +443,56 @@ describe('isolated agent probe in the page', () => {
       closed: false,
       present: true,
     });
+  });
+
+  it.each([
+    ['closed', JSON.stringify({ closed: false }), 'unknown'],
+    ['present', JSON.stringify({ present: false }), 'unknown'],
+    ['empty', '{}', 'unknown'],
+    ['malformed', JSON.stringify({ closed: false, present: 'no' }), 'unknown'],
+  ])('treats a presence reply missing %s as unknown', async (_label, result, expected) => {
+    const probe = (): Promise<readonly IsolatedProbeResult[]> =>
+      Promise.resolve([{ frameId: 0, result }]);
+
+    await expect(readIsolatedSensitivePresence(probe, '0')).resolves.toBe(expected);
+  });
+
+  it('fails closed when the isolated probe rules are missing', () => {
+    expect(
+      runInPage('<p style="display: none">Secret</p><p>Visible</p>', 'hidden-text', {
+        rules: null,
+        selector: JSON.stringify(['Secret', 'Visible']),
+      })
+    ).toStrictEqual({ hidden: ['Secret', 'Visible'], truncated: true, unproven: false });
+    expect(runInPage('<div id="host"></div>', 'focused', { rules: null })).toStrictEqual({});
+  });
+
+  it('fails closed when the isolated probe rules are malformed', () => {
+    expect(
+      runInPage('<p style="display: none">Secret</p><p>Visible</p>', 'hidden-text', {
+        rules: { ...ISOLATED_AGENT_PROBE_RULES, maxHiddenTextNodes: 1.5 },
+        selector: JSON.stringify(['Secret', 'Visible']),
+      })
+    ).toStrictEqual({ hidden: ['Secret', 'Visible'], truncated: true, unproven: false });
+    expect(
+      runInPage('<div id="host"></div>', 'focused', {
+        rules: { ...ISOLATED_AGENT_PROBE_RULES, shadowHostableHtmlTags: [123] },
+      })
+    ).toStrictEqual({});
+  });
+
+  it('uses the supplied hidden-text node cap', () => {
+    const answer = runInPage('<p>Visible</p><p>Late</p>', 'hidden-text', {
+      rules: { ...ISOLATED_AGENT_PROBE_RULES, maxHiddenTextNodes: 0 },
+      selector: JSON.stringify(['Visible', 'Late']),
+      setup: window => {
+        window.Element.prototype.getClientRects = function getClientRects() {
+          return [{ height: 20, left: 0, top: 0, width: 100 } as DOMRect] as unknown as DOMRectList;
+        };
+      },
+    });
+
+    expect(answer).toStrictEqual({ hidden: ['Visible', 'Late'], truncated: true, unproven: false });
   });
 
   it('sees a password field inside a readable closed shadow root on a built-in host', () => {

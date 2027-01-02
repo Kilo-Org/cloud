@@ -1,6 +1,11 @@
 /* eslint-disable max-lines -- The probe expressions are page-side source strings; splitting them from the parsers that read them hurts review. */
-import { SENSITIVE_REASON, sensitiveReasonForField } from './browser-agent-checks';
-import type { BrowserSensitiveField } from './browser-agent-checks';
+import {
+  parseBrowserSensitiveProbe,
+  parseSensitiveFieldPresence,
+  SENSITIVE_REASON,
+  sensitiveReasonForField,
+} from './browser-agent-checks';
+import type { SensitiveFieldKind } from './browser-agent-checks';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import {
   readIsolatedFocusProbe,
@@ -45,10 +50,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isString = (value: unknown): value is string =>
   // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates one protocol reply at its boundary
   typeof value === 'string';
-
-const isBoolean = (value: unknown): value is boolean =>
-  // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates one protocol reply at its boundary
-  typeof value === 'boolean';
 
 const isStringArray = (value: unknown): value is readonly string[] =>
   Array.isArray(value) && value.every(item => isString(item));
@@ -629,6 +630,34 @@ const readProbePayload = <Parsed>(
   return readProbePayloadFreshWorld(session, frameId, expression, schema, sessionId);
 };
 
+/** Built-in HTML elements that may host a shadow root, shared by the debugger and isolated focus probes. */
+export const SHADOW_HOSTABLE_HTML_TAGS = [
+  'article',
+  'aside',
+  'blockquote',
+  'body',
+  'div',
+  'footer',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'main',
+  'nav',
+  'p',
+  'section',
+  'span',
+] as const;
+
+/** Rules the serialized isolated probe receives explicitly because it reads no module scope. */
+export const ISOLATED_AGENT_PROBE_RULES = {
+  maxHiddenTextNodes: MAX_HIDDEN_TEXT_NODES,
+  shadowHostableHtmlTags: SHADOW_HOSTABLE_HTML_TAGS,
+} as const;
+
 /** The most nodes the search for one frame's closed shadow roots may serialize, over all its reads. */
 const MAX_CLOSED_ROOT_SCAN_NODES = 50_000;
 
@@ -674,7 +703,7 @@ export const KEEP_CLOSED_ROOT_FUNCTION = `function () {
  */
 export const hiddenTextProbeExpression = (candidates: readonly string[]): string => `(() => {
   var probe = ${runIsolatedAgentProbe.toString()};
-  return probe('hidden-text', ${JSON.stringify(JSON.stringify(candidates))}, { closedRootsManaged: true, maxTextNodes: ${MAX_HIDDEN_TEXT_NODES} });
+  return probe('hidden-text', ${JSON.stringify(JSON.stringify(candidates))}, { closedRootsManaged: true, maxTextNodes: ${MAX_HIDDEN_TEXT_NODES} }, ${JSON.stringify(JSON.stringify(ISOLATED_AGENT_PROBE_RULES))});
 })()`;
 
 interface HiddenTextPayload {
@@ -1129,26 +1158,9 @@ export const SENSITIVE_TARGET_PROBE_FUNCTION = `function () {
   return probe('classify', '', this);
 }`;
 
-const SHADOW_HOSTABLE_NODE_NAMES: ReadonlySet<string> = new Set([
-  'ARTICLE',
-  'ASIDE',
-  'BLOCKQUOTE',
-  'BODY',
-  'DIV',
-  'FOOTER',
-  'H1',
-  'H2',
-  'H3',
-  'H4',
-  'H5',
-  'H6',
-  'HEADER',
-  'MAIN',
-  'NAV',
-  'P',
-  'SECTION',
-  'SPAN',
-]);
+const SHADOW_HOSTABLE_NODE_NAMES: ReadonlySet<string> = new Set(
+  SHADOW_HOSTABLE_HTML_TAGS.map(tag => tag.toUpperCase())
+);
 
 /**
  * Reads focus through readable frame documents and shadow roots, classifying
@@ -1161,11 +1173,7 @@ const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
   var htmlName = function (element) {
     return element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
   };
-  var shadowHostable = {
-    article: true, aside: true, blockquote: true, body: true, div: true, footer: true,
-    h1: true, h2: true, h3: true, h4: true, h5: true, h6: true,
-    header: true, main: true, nav: true, p: true, section: true, span: true
-  };
+  var shadowHostable = new Set(${JSON.stringify(SHADOW_HOSTABLE_HTML_TAGS)});
   var closedReadFailed = false;
   var readOpenOrClosed = function (element) {
     try {
@@ -1229,7 +1237,7 @@ const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
       if (name.indexOf('-') !== -1) {
         return null;
       }
-      if (shadowHostable[name] === true) {
+      if (shadowHostable.has(name)) {
         if (name === 'body') {
           return element;
         }
@@ -1295,55 +1303,10 @@ const objectIdOf = (response: unknown): string | undefined => {
   return object['objectId'];
 };
 
-/** A field the probe positively identified as one of the sensitive kinds. */
-type SensitiveFieldKind = BrowserSensitiveField['kind'];
-
-interface SensitiveProbePayload {
-  readonly fields: readonly { readonly kind: SensitiveFieldKind }[];
-  readonly inPaymentForm?: boolean | undefined;
-  readonly paymentFormSubmit: boolean;
-}
-
 interface ClassifyProbeOptions {
   /** The call submits the target's owning form, e.g. `browser_type` with `submit: true`. */
   readonly submitsForm?: boolean | undefined;
 }
-
-const SENSITIVE_FIELD_KINDS: ReadonlySet<string> = new Set([
-  'one-time-code',
-  'password',
-  'payment',
-]);
-
-const isSensitiveFieldKind = (value: unknown): value is SensitiveFieldKind =>
-  isString(value) && SENSITIVE_FIELD_KINDS.has(value);
-
-const parseSensitiveProbePayload: PayloadParser<SensitiveProbePayload> = value => {
-  if (
-    !isRecord(value) ||
-    !Array.isArray(value['fields']) ||
-    !isBoolean(value['paymentFormSubmit']) ||
-    (value['inPaymentForm'] !== undefined && !isBoolean(value['inPaymentForm']))
-  ) {
-    return;
-  }
-
-  const fields: { readonly kind: SensitiveFieldKind }[] = [];
-
-  for (const field of value['fields']) {
-    if (!isRecord(field) || !isSensitiveFieldKind(field['kind'])) {
-      return;
-    }
-
-    fields.push({ kind: field['kind'] });
-  }
-
-  return {
-    fields,
-    ...(isBoolean(value['inPaymentForm']) ? { inPaymentForm: value['inPaymentForm'] } : {}),
-    paymentFormSubmit: value['paymentFormSubmit'],
-  };
-};
 
 /**
  * The one sensitive-step classification. `plain` is only returned for a fully
@@ -1375,7 +1338,7 @@ const classifyProbePayload = (
   parsed: unknown,
   options?: ClassifyProbeOptions
 ): SensitiveVerdict => {
-  const payload = parseSensitiveProbePayload(parsed);
+  const payload = parseBrowserSensitiveProbe(parsed);
 
   if (payload === undefined) {
     return { cause: 'the probe payload did not match its schema', kind: 'unknown' };
@@ -1912,6 +1875,15 @@ export const targetArgumentsOf = (
   return [...new Set(texts)];
 };
 
+/** The argument keys that name a target element, in resolution order. */
+export const TARGET_ARGUMENT_KEYS = [
+  'target',
+  'ref',
+  'selector',
+  'startTarget',
+  'endTarget',
+] as const;
+
 /** The tools whose target element decides whether the step is sensitive. */
 const TARGETED_TOOLS: ReadonlySet<string> = new Set([
   'browser_click',
@@ -1934,32 +1906,7 @@ export const sensitiveTargetsOf = (
   toolName: string,
   args: Record<string, unknown>
 ): readonly string[] =>
-  TARGETED_TOOLS.has(toolName)
-    ? targetArgumentsOf(args, ['target', 'ref', 'selector', 'startTarget', 'endTarget'])
-    : [];
-
-interface SensitiveFieldPresencePayload {
-  readonly closed?: boolean | undefined;
-  readonly present?: boolean | undefined;
-}
-
-const parseSensitiveFieldPresencePayload: PayloadParser<SensitiveFieldPresencePayload> = value => {
-  if (!isRecord(value)) {
-    return;
-  }
-
-  const { closed, present } = value;
-
-  if (closed !== undefined && !isBoolean(closed)) {
-    return;
-  }
-
-  if (present !== undefined && !isBoolean(present)) {
-    return;
-  }
-
-  return { closed, present };
-};
+  TARGETED_TOOLS.has(toolName) ? targetArgumentsOf(args, TARGET_ARGUMENT_KEYS) : [];
 
 /**
  * Whether a frame holds any field the sensitive gate protects. `browser_evaluate`
@@ -1996,7 +1943,7 @@ export const readFrameSensitiveFields = async (
     session,
     frameId,
     SENSITIVE_FIELD_PRESENCE_PROBE_EXPRESSION,
-    parseSensitiveFieldPresencePayload,
+    parseSensitiveFieldPresence,
     sessionId
   );
 
@@ -2004,11 +1951,11 @@ export const readFrameSensitiveFields = async (
     return 'unknown';
   }
 
-  if (payload.present === true) {
+  if (payload.present) {
     return 'present';
   }
 
-  return payload.closed === true ? 'unknown' : 'absent';
+  return payload.closed ? 'unknown' : 'absent';
 };
 
 /**

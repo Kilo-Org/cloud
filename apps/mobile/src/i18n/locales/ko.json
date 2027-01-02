@@ -248,8 +248,6 @@
     "passkeyFailed": "패스키로 로그인하지 못했습니다. 다시 시도하세요.",
     "couldNotCompleteSignIn": "로그인을 완료할 수 없습니다. 다시 시도하세요.",
     "sessionEnded": "세션이 종료되었습니다. 다시 로그인하세요.",
-    "signInCodeExpired": "로그인 코드가 만료되었습니다. 다시 시도하세요.",
-    "accessDenied": "접근이 거부되었습니다.",
     "codeSent": "코드 전송됨",
     "signInCodeField": "로그인 코드",
     "pleaseEnterEmail": "이메일 주소를 입력하세요.",

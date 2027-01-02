@@ -87,7 +87,6 @@ export type NativeAuthResult = {
 
 type PendingLinkBinding = {
   pendingLink: PendingLinkOffer | null;
-  onPendingLinkOffer: (offer: PendingLinkOffer) => void;
   onPendingLinkResolved: () => void;
 };
 

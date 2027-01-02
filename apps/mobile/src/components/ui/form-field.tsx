@@ -24,10 +24,10 @@ type FormFieldProps = Omit<TextInputProps, 'value'> &
     /**
      * The gap between the field's label row and its input. The default
      * `gap-1.5` keeps the ordinary compact block; a screen whose row controls
-     * hover over the label line passes `COMMAND_ROW_FIELD_GAP_CLASS`. The
-     * class lands on a wrapper around the label row and the input only — the
-     * block root keeps `gap-1.5`, so a shown error or reserved message below
-     * the input keeps the ordinary spacing.
+     * hover over the label line can widen it. The class lands on a wrapper
+     * around the label row and the input only — the block root keeps
+     * `gap-1.5`, so a shown error or reserved message below the input keeps
+     * the ordinary spacing.
      */
     gapClassName?: string;
     /** Reserve the tallest localized message, including wrapping and font scaling. The

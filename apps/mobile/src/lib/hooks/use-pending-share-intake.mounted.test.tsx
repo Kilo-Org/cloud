@@ -19,6 +19,11 @@ import {
   takePendingShareNavigation,
 } from '@/lib/share-navigation';
 import { act, TestRenderer } from '@/test/renderer';
+import {
+  armInMemoryEncryptedKv,
+  kvMock,
+  inMemoryEncryptedKvStore as kvStore,
+} from '@/test/in-memory-encrypted-kv';
 
 import { type PendingShareIntake, usePendingShareIntake } from './use-pending-share-intake';
 
@@ -89,127 +94,10 @@ vi.mock('react-native', () => ({ AccessibilityInfo: { announceForAccessibility }
 
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
-const kvStore = vi.hoisted(
-  () => new Map<string, { scope: string; k: string; v: string; updatedAt: number }>()
-);
-const kvMock = vi.hoisted(() => ({
-  isStorageEnvironmentError: vi.fn(() => false),
-  getItem: vi.fn((_scope: string, _k: string): Promise<string | null> => Promise.resolve(null)),
-  getItems: vi.fn((_scope: string, _keys: readonly string[]): Promise<Map<string, string>> =>
-    Promise.resolve(new Map())
-  ),
-  setItem: vi.fn((_scope: string, _k: string, _v: string): Promise<void> =>
-    Promise.resolve(undefined)
-  ),
-  removeItem: vi.fn((_scope: string, _k: string): Promise<void> => Promise.resolve(undefined)),
-  removeItemIfValue: vi.fn((_scope: string, _k: string, _v: string): Promise<boolean> =>
-    Promise.resolve(false)
-  ),
-  removeItems: vi.fn((_scope: string, _keys: readonly string[]): Promise<void> =>
-    Promise.resolve(undefined)
-  ),
-  listEntries: vi.fn((_scope: string): Promise<{ k: string; updatedAt: number }[]> =>
-    Promise.resolve([])
-  ),
-  countEntries: vi.fn((_scope: string): Promise<number> => Promise.resolve(0)),
-  listOldestKeys: vi.fn(
-    (_scope: string, _limit: number): Promise<{ k: string; updatedAt: number }[]> =>
-      Promise.resolve([])
-  ),
-  listBlankStringCandidates: vi.fn(
-    (
-      _scope: string,
-      _after: { k: string; updatedAt: number } | null,
-      _limit: number
-    ): Promise<{ k: string; v: string; updatedAt: number }[]> => Promise.resolve([])
-  ),
-}));
-
-vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
-
-function storageKey(scope: string, k: string): string {
-  return `${scope}\u0000${k}`;
-}
-
-let nextUpdatedAt = 1;
-
-function armDraftStorage(): void {
-  kvStore.clear();
-  nextUpdatedAt = 1;
-  kvMock.getItem.mockImplementation((scope, k) =>
-    Promise.resolve(kvStore.get(storageKey(scope, k))?.v ?? null)
-  );
-  kvMock.setItem.mockImplementation((scope, k, v) => {
-    kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
-    nextUpdatedAt += 1;
-    return Promise.resolve();
-  });
-  kvMock.removeItem.mockImplementation((scope, k) => {
-    kvStore.delete(storageKey(scope, k));
-    return Promise.resolve();
-  });
-  kvMock.getItems.mockImplementation((scope, keys) => {
-    const found = new Map<string, string>();
-    for (const key of keys) {
-      const entry = kvStore.get(storageKey(scope, key));
-      if (entry) {
-        found.set(key, entry.v);
-      }
-    }
-    return Promise.resolve(found);
-  });
-  kvMock.removeItemIfValue.mockImplementation((scope, k, v) => {
-    const key = storageKey(scope, k);
-    const entry = kvStore.get(key);
-    if (entry?.v === v) {
-      kvStore.delete(key);
-      return Promise.resolve(true);
-    }
-    return Promise.resolve(false);
-  });
-  kvMock.removeItems.mockImplementation((scope, keys) => {
-    for (const key of keys) {
-      kvStore.delete(storageKey(scope, key));
-    }
-    return Promise.resolve();
-  });
-  const rowsForScope = (scope: string) =>
-    [...kvStore.values()]
-      .filter(entry => entry.scope === scope)
-      .toSorted((a, b) => a.updatedAt - b.updatedAt || (a.k < b.k ? -1 : Number(a.k > b.k)));
-  kvMock.listEntries.mockImplementation(scope =>
-    Promise.resolve(rowsForScope(scope).map(entry => ({ k: entry.k, updatedAt: entry.updatedAt })))
-  );
-  kvMock.countEntries.mockImplementation(scope => Promise.resolve(rowsForScope(scope).length));
-  kvMock.listOldestKeys.mockImplementation((scope, limit) =>
-    Promise.resolve(
-      rowsForScope(scope)
-        .slice(0, limit)
-        .map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
-    )
-  );
-  kvMock.listBlankStringCandidates.mockImplementation((scope, after, limit) =>
-    Promise.resolve(
-      rowsForScope(scope)
-        .filter(entry => {
-          try {
-            const parsed: unknown = JSON.parse(entry.v);
-            return typeof parsed === 'string' && !/[!-~]/.test(parsed);
-          } catch {
-            return false;
-          }
-        })
-        .filter(
-          entry =>
-            after === null ||
-            entry.updatedAt > after.updatedAt ||
-            (entry.updatedAt === after.updatedAt && entry.k > after.k)
-        )
-        .slice(0, limit)
-        .map(entry => ({ k: entry.k, v: entry.v, updatedAt: entry.updatedAt }))
-    )
-  );
-}
+vi.mock('@/lib/persist/encrypted-kv', async () => {
+  const shared = await import('@/test/in-memory-encrypted-kv');
+  return shared.kvMock;
+});
 
 type MountProps = { userId: string | undefined; isShellReady: boolean; hasSession: boolean };
 
@@ -300,7 +188,7 @@ async function rerender(
 beforeEach(() => {
   __resetSharePayloadStoreForTests();
   __resetPendingShareNavigationForTests();
-  armDraftStorage();
+  armInMemoryEncryptedKv();
   shareIntentState.hasShareIntent = false;
   shareIntentState.shareIntent = { text: '', webUrl: null, meta: null, files: [] };
   shareIntentState.error = null;

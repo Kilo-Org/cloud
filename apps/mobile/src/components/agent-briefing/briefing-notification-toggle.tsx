@@ -1,7 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner-native';
 
 import { Button } from '@/components/ui/button';
 import { ConfigureRow } from '@/components/ui/configure-row';
@@ -10,6 +9,7 @@ import { PreferenceRow } from '@/components/ui/preference-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Text } from '@/components/ui/text';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { type BriefingPreferences, useBriefingPreferences } from '@/lib/agent-briefing';
 import {
   isCurrentBriefingPreferencesMutation,
@@ -59,7 +59,7 @@ function useBriefingNotificationSwitch() {
       },
       onError: (_error, _input, context) => {
         rollbackBriefingPreferences(client, context);
-        toast.error(t('common.couldNotSaveSetting'));
+        announcingToast.error(t('common.couldNotSaveSetting'));
         void client.invalidateQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
       },
     })

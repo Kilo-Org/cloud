@@ -248,8 +248,6 @@
     "passkeyFailed": "无法使用通行密钥登录。请改用 Apple、Google 或电子邮件登录。",
     "couldNotCompleteSignIn": "无法完成登录。请重试。",
     "sessionEnded": "你的会话已结束。请重新登录。",
-    "signInCodeExpired": "你的登录验证码已过期。请重试。",
-    "accessDenied": "访问遭拒。",
     "codeSent": "验证码已发送",
     "signInCodeField": "登录验证码",
     "pleaseEnterEmail": "请输入邮箱地址。",

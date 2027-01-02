@@ -38,6 +38,15 @@ export function isValidTranscriptTime(created: number | undefined | null): boole
   return created > 0 && created <= MAX_DATE_MS;
 }
 
+/** Format an epoch-ms timestamp as an absolute medium date and short time. */
+export function formatAbsoluteDateTime(created: number | undefined | null): string | null {
+  const date = toTranscriptDate(created);
+  if (date === null) {
+    return null;
+  }
+  return dateTime().format(date);
+}
+
 /** Whether two epoch-ms instants fall on the same local calendar day. */
 export function isSameLocalDay(aMs: number, bMs: number): boolean {
   scratchA.setTime(aMs);

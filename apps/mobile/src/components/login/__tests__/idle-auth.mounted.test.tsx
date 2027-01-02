@@ -1951,7 +1951,6 @@ describe('IdleAuth sign-in hierarchy', () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>(), undefined, {
       header,
       pendingLink: offer,
-      onPendingLink: vi.fn<(link: PendingLinkOffer) => void>(),
       onClearPendingLink: vi.fn<() => void>(),
     });
 

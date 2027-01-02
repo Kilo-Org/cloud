@@ -17,6 +17,12 @@
 /** The most text nodes one hidden-text or snapshot scan checks before failing closed. */
 export const MAX_HIDDEN_TEXT_NODES = 5000;
 
+/** Rules supplied by the caller because the serialized probe reads no module scope. */
+export interface IsolatedAgentProbeRules {
+  readonly maxHiddenTextNodes?: number | undefined;
+  readonly shadowHostableHtmlTags?: readonly string[] | undefined;
+}
+
 /** One element's viewport box, the shape the screenshot mask reads. */
 interface ProbeBox {
   readonly height: number;
@@ -25,11 +31,28 @@ interface ProbeBox {
   readonly width: number;
 }
 
+// eslint-disable-next-line max-params -- serialized probe takes kind, selector, optional target, and optional serialized rules
 export const runIsolatedAgentProbe = (
   kind: string,
   selector: string,
-  target?: unknown
+  target?: unknown,
+  rules?: string
 ): string | Element | null => {
+  // eslint-disable-next-line init-declarations -- absent or invalid rules leave the probe rules undefined
+  let probeRules: IsolatedAgentProbeRules | undefined;
+
+  if (rules !== undefined && rules !== '') {
+    try {
+      const parsed: unknown = JSON.parse(rules);
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected probe rules at the world boundary
+      if (typeof parsed === 'object' && parsed !== null) {
+        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- each rule is validated where it is read
+        probeRules = parsed as IsolatedAgentProbeRules;
+      }
+    } catch {
+      probeRules = undefined;
+    }
+  }
   const frameIdOf = (frameNode: unknown): number | null => {
     try {
       const runtime = (
@@ -501,26 +524,17 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'focused') {
-    const shadowHostableNames = new Set([
-      'article',
-      'aside',
-      'blockquote',
-      'body',
-      'div',
-      'footer',
-      'h1',
-      'h2',
-      'h3',
-      'h4',
-      'h5',
-      'h6',
-      'header',
-      'main',
-      'nav',
-      'p',
-      'section',
-      'span',
-    ]);
+    const shadowHostableTags = probeRules?.shadowHostableHtmlTags;
+
+    if (
+      !Array.isArray(shadowHostableTags) ||
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected probe rules at the world boundary
+      !shadowHostableTags.every(tag => typeof tag === 'string')
+    ) {
+      return JSON.stringify({});
+    }
+
+    const shadowHostableNames = new Set(shadowHostableTags);
     let current: Document = document;
     let element: Element | null = current.activeElement;
 
@@ -596,7 +610,23 @@ export const runIsolatedAgentProbe = (
     }
 
     const candidateSet = new Set(candidates);
-    let maxTextNodes = 5000;
+    const maxHiddenTextNodes = probeRules?.maxHiddenTextNodes;
+
+    if (
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected probe rules at the world boundary
+      typeof maxHiddenTextNodes !== 'number' ||
+      !Number.isInteger(maxHiddenTextNodes) ||
+      maxHiddenTextNodes < 0
+    ) {
+      const hidden = [...candidateSet].filter(candidate => candidate !== '');
+      return JSON.stringify(
+        snapshot
+          ? { hidden, truncated: true, unproven: false, values: [] }
+          : { hidden, truncated: true, unproven: false }
+      );
+    }
+
+    let maxTextNodes = maxHiddenTextNodes;
     let closedRootsManaged = false;
     const readProbeConfig = (value: unknown): void => {
       if (value === null || value === undefined) {

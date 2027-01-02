@@ -1,7 +1,9 @@
 import {
+  delayMs,
   deletePendingClearMarker,
   readPendingClearMarker,
   readStoredValueForUpdate,
+  RETRY_DELAYS_MS,
   writePendingClearMarker,
 } from '@/lib/auth/secure-store-value';
 import { chainSave } from '@/lib/hooks/save-chain';
@@ -199,6 +201,27 @@ export function createPrReviewStoreFencePersistence(
     return legacy.value === null || legacy.value.length === 0 ? 'empty' : 'non-empty';
   }
 
+  // Mirrors deleteStoredValueWithRetry's cadence: a scope clear that gives up
+  // after one attempt leaves durable entries behind for the next account to read.
+  async function clearDataScopesWithRetry(kv: StoreFenceKv): Promise<void> {
+    for (const retryDelayMs of RETRY_DELAYS_MS) {
+      try {
+        for (const scope of dataScopes) {
+          // eslint-disable-next-line no-await-in-loop -- clear each data scope in order before reporting success
+          await kv.clearScope(scope);
+        }
+        return;
+      } catch {
+        // eslint-disable-next-line no-await-in-loop -- backoff between attempts
+        await delayMs(retryDelayMs);
+      }
+    }
+    for (const scope of dataScopes) {
+      // eslint-disable-next-line no-await-in-loop -- clear each data scope in order so failure propagates
+      await kv.clearScope(scope);
+    }
+  }
+
   return {
     readLegacyMigrationMarker,
     markLegacyMigration,
@@ -206,5 +229,6 @@ export function createPrReviewStoreFencePersistence(
     readClearFence,
     clearClearFence,
     clearedScopeStatus,
+    clearDataScopesWithRetry,
   };
 }

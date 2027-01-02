@@ -249,8 +249,6 @@
     "passkeyFailed": "Sarbide-gako horrekin ezin izan da saioa hasi. Hasi saioa Apple, Google edo zure posta elektronikoarekin.",
     "couldNotCompleteSignIn": "Ezin izan da saioa hasteko prozesua amaitu. Saiatu berriro.",
     "sessionEnded": "Zure saioa amaitu da. Hasi saioa berriro.",
-    "signInCodeExpired": "Saioa hasteko zure kodea iraungi da. Saiatu berriro.",
-    "accessDenied": "Sarbidea ukatu da.",
     "codeSent": "Kodea bidalita",
     "pleaseEnterEmail": "Sartu zure helbide elektronikoa.",
     "signInCodeField": "Saioa hasteko kodea",

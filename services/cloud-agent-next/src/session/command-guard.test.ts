@@ -1666,8 +1666,7 @@ describe('command guard permission payload budget', () => {
   // serialized KILO_CONFIG_CONTENT at MAX_KILO_CONFIG_BYTES; keep the
   // serialized permission map below that cap to leave headroom for provider,
   // MCP server, and agent configuration.
-  const NON_PERMISSION_CONFIG_HEADROOM_BYTES = 16 * 1024;
-  const PERMISSION_BUDGET_BYTES = MAX_KILO_CONFIG_BYTES - NON_PERMISSION_CONFIG_HEADROOM_BYTES;
+  const PERMISSION_BUDGET_BYTES = 104 * 1024;
   const bitbucketReviewId = '123e4567-e89b-12d3-a456-426614174023';
 
   type GuardCase = {

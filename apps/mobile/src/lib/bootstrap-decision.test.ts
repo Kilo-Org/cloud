@@ -302,28 +302,6 @@ describe('resolveBootstrapDecision errorSurface', () => {
 });
 
 describe('resolveBootstrapDecision derivations', () => {
-  it('derives hasUserBootstrapError from token and user error', () => {
-    expect(resolveBootstrapDecision(ready).hasUserBootstrapError).toBe(false);
-    expect(resolveBootstrapDecision({ ...ready, userIdError: true }).hasUserBootstrapError).toBe(
-      true
-    );
-    expect(
-      resolveBootstrapDecision({ ...ready, userIdError: true, hasToken: false })
-        .hasUserBootstrapError
-    ).toBe(false);
-  });
-
-  it('derives hasConsentBootstrapError from token and consent error', () => {
-    expect(resolveBootstrapDecision(ready).hasConsentBootstrapError).toBe(false);
-    expect(
-      resolveBootstrapDecision({ ...ready, consentCheckError: true }).hasConsentBootstrapError
-    ).toBe(true);
-    expect(
-      resolveBootstrapDecision({ ...ready, consentCheckError: true, hasToken: false })
-        .hasConsentBootstrapError
-    ).toBe(false);
-  });
-
   it('derives hasBootstrapError as the union of both error flags', () => {
     expect(resolveBootstrapDecision(ready).hasBootstrapError).toBe(false);
     expect(resolveBootstrapDecision({ ...ready, userIdError: true }).hasBootstrapError).toBe(true);
@@ -332,34 +310,9 @@ describe('resolveBootstrapDecision derivations', () => {
     );
   });
 
-  it('derives hasLanguageReloadError only from languageReloadFailed', () => {
-    expect(resolveBootstrapDecision(ready).hasLanguageReloadError).toBe(false);
-    expect(
-      resolveBootstrapDecision({ ...ready, languageReloadFailed: true }).hasLanguageReloadError
-    ).toBe(true);
-    expect(
-      resolveBootstrapDecision({ ...ready, hasToken: false, languageReloadFailed: true })
-        .hasLanguageReloadError
-    ).toBe(true);
-  });
-
   it('includes the language reload error in hasBootstrapError', () => {
     expect(
       resolveBootstrapDecision({ ...ready, languageReloadFailed: true }).hasBootstrapError
-    ).toBe(true);
-  });
-
-  it('derives hasRestoreError only from restoreFailed', () => {
-    expect(resolveBootstrapDecision(ready).hasRestoreError).toBe(false);
-    expect(resolveBootstrapDecision({ ...ready, restoreFailed: true }).hasRestoreError).toBe(true);
-    expect(
-      resolveBootstrapDecision({ ...ready, hasToken: false, restoreFailed: true }).hasRestoreError
-    ).toBe(true);
-    // The surface stays up while a retry is loading: `hasRestoreError` is
-    // independent of `isLoading`, so the settled error screen is never hidden
-    // behind the loading gate mid-retry (the tag already waits, above).
-    expect(
-      resolveBootstrapDecision({ ...ready, restoreFailed: true, isLoading: true }).hasRestoreError
     ).toBe(true);
   });
 

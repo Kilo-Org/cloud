@@ -11,6 +11,7 @@ import {
   frameExecutionContext,
   invalidateIsolatedWorldCache,
   readFrameAgentProbes,
+  readFrameSensitiveFields,
   sensitiveTargetsOf,
   targetArgumentsOf,
 } from './browser-agent-probes';
@@ -224,6 +225,23 @@ describe('sensitive classification', () => {
       classifyProbeValue(JSON.stringify({ fields: [], paymentFormSubmit: true }))
     ).toMatchObject({ kind: 'sensitive' });
     expect(classifyProbeValue(CLEAN)).toStrictEqual({ kind: 'plain' });
+  });
+
+  it.each([
+    ['valid absent', JSON.stringify({ closed: false, present: false }), 'absent'],
+    ['valid closed', JSON.stringify({ closed: true, present: false }), 'unknown'],
+    ['valid present', JSON.stringify({ closed: false, present: true }), 'present'],
+    ['missing present', JSON.stringify({ closed: false }), 'unknown'],
+    ['missing closed', JSON.stringify({ present: false }), 'unknown'],
+    ['empty', '{}', 'unknown'],
+    ['malformed', JSON.stringify({ closed: false, present: 'no' }), 'unknown'],
+  ])('reads a presence reply with %s as %s', async (_label, value, expected) => {
+    const { session } = createSession({
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.evaluate': () => ({ result: { value } }),
+    });
+
+    await expect(readFrameSensitiveFields(session, 'main')).resolves.toBe(expected);
   });
 
   it('classifies submission of a payment form and fails closed without membership', () => {

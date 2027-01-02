@@ -1,34 +1,31 @@
 /* eslint-disable max-lines -- one personal screen owns its hourly window, body states and detail sheet */
-import { REQUEST_LOGS_LIMIT } from '@kilocode/app-shared/organizations';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
-import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
+import { type ListRenderItemInfo } from '@shopify/flash-list';
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Platform, ScrollView, useWindowDimensions, View, type ViewStyle } from 'react-native';
+import { Platform, ScrollView, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { EmptyState } from '@/components/empty-state';
 import { canStepOlderTo, WINDOW_MS } from '@/components/organization/request-log-window';
 import { PermissionDenied } from '@/components/organization/permission-denied';
 import { RequestLogRow } from '@/components/organization/request-log-row';
+import {
+  classifyRequestLogsBody,
+  type RequestLogsBody,
+  RequestLogsEmptyState,
+  RequestLogsList,
+  RequestLogsWindowHeader,
+} from '@/components/organization/request-logs-shared';
 import { RequestLogsSkeleton } from '@/components/organization/request-logs-skeleton';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { SheetHeader } from '@/components/sheet-header';
 import { TabScreenScrollView, useTabBarBottomPadding } from '@/components/tab-screen';
-import { Button } from '@/components/ui/button';
-import {
-  DirectionalArrowLeft,
-  DirectionalArrowRight,
-  DirectionalLogs,
-} from '@/components/ui/directional-icons';
 import { KvRow } from '@/components/ui/kv-row';
 import { RefreshControl } from '@/components/ui/refresh-control';
 import { RowGroup } from '@/components/ui/row-group';
 import { Sheet } from '@/components/ui/sheet';
-import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
-import { isolateBidiText } from '@/lib/bidi';
 import {
   formatClockTime,
   formatDate,
@@ -41,27 +38,16 @@ import {
   type PersonalRequestLogEntry,
   usePersonalRequestLogs,
 } from '@/lib/hooks/use-personal-request-logs';
-import { useMutedDisabledInk, useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import {
-  classifyReadFailureKind,
-  type ReadFailureKind,
   readFailureKindIsRetryable,
   readFailureKindVariant,
 } from '@/lib/query/read-failure-variant';
 import { useSideInsetStyle } from '@/lib/screen-insets';
-import { cn, parseTimestamp } from '@/lib/utils';
-
-const listStyle = { flex: 1 } satisfies ViewStyle;
-
-const ListTopPad = () => <View className="pt-3" />;
-
-const WINDOW_DATE = { weekday: 'short', month: 'short', day: 'numeric' } as const;
+import { parseTimestamp } from '@/lib/utils';
 
 const DETAIL_DATE = { month: 'short', day: 'numeric', year: 'numeric' } as const;
-
-const RowSeparator = () => <View className="h-3" />;
 
 /** Header, drag handle and divider allowance for the detail sheet. */
 const DETAIL_SHEET_CHROME_HEIGHT = 112;
@@ -69,37 +55,18 @@ const DETAIL_SHEET_CHROME_HEIGHT = 112;
 const DETAIL_SHEET_EDGE_GAP = 24;
 
 type PersonalRequestLogsBody =
-  | Readonly<{ kind: 'loading' }>
-  | Readonly<{
-      kind: 'list';
-      rows: readonly PersonalRequestLogEntry[];
-      truncated: boolean;
-    }>
-  | Readonly<{ kind: 'empty' }>
-  | Readonly<{ kind: 'permission' }>
-  | Readonly<{ kind: 'failure'; failure: ReadFailureKind }>;
+  | RequestLogsBody<PersonalRequestLogEntry>
+  | Readonly<{ kind: 'permission' }>;
 
 function personalRequestLogsBody(
   rows: readonly PersonalRequestLogEntry[] | undefined,
   error: unknown
 ): PersonalRequestLogsBody {
-  if (rows !== undefined) {
-    return rows.length === 0
-      ? { kind: 'empty' }
-      : { kind: 'list', rows, truncated: rows.length >= REQUEST_LOGS_LIMIT };
-  }
-  if (error === null || error === undefined) {
-    return { kind: 'loading' };
-  }
-  const failure = classifyReadFailureKind({
-    errors: [error],
-    isPaused: false,
-    connectivity: 'unknown',
-  });
-  if (failure === 'permission') {
+  const body = classifyRequestLogsBody(rows, error);
+  if (body.kind === 'failure' && body.failure === 'permission') {
     return { kind: 'permission' };
   }
-  return { kind: 'failure', failure };
+  return body;
 }
 
 function formatRequestLogDuration(milliseconds: number | null, locale: string): string {
@@ -273,8 +240,6 @@ export function PersonalRequestLogsView({
 }: PersonalRequestLogsViewProps) {
   const { t } = useTranslation();
   const sideInsetStyle = useSideInsetStyle();
-  const colors = useThemeColors();
-  const mutedDisabledInk = useMutedDisabledInk();
   const paddingBottom = useTabBarBottomPadding();
   const body = personalRequestLogsBody(rows, error);
   const renderItem = useCallback(
@@ -332,41 +297,16 @@ export function PersonalRequestLogsView({
         );
       }
       case 'empty': {
-        return (
-          <EmptyState
-            placement="top"
-            inset="gutter"
-            icon={DirectionalLogs}
-            title={t('organization.requestLogs.emptyTitle')}
-            description={
-              canStepOlder
-                ? t('organization.requestLogs.emptyDescription')
-                : t('organization.requestLogs.emptyBoundDescription')
-            }
-          />
-        );
+        return <RequestLogsEmptyState canStepOlder={canStepOlder} />;
       }
       case 'list': {
         return (
-          <FlashList
-            style={listStyle}
-            data={current.rows}
-            keyExtractor={item => item.id}
+          <RequestLogsList
+            rows={current.rows}
             renderItem={renderItem}
-            getItemType={() => 'requestLog'}
-            ItemSeparatorComponent={RowSeparator}
-            ListHeaderComponent={<ListTopPad />}
+            truncated={current.truncated}
+            paddingBottom={paddingBottom}
             refreshControl={refreshControl}
-            ListFooterComponent={
-              <View className="pt-3">
-                {current.truncated ? (
-                  <Text variant="caption" className="px-4 text-center">
-                    {t('organization.requestLogs.truncated')}
-                  </Text>
-                ) : null}
-                <View style={{ height: paddingBottom }} pointerEvents="none" />
-              </View>
-            }
           />
         );
       }
@@ -387,55 +327,14 @@ export function PersonalRequestLogsView({
         backFallback={PROFILE_TAB_HREF}
       />
       {body.kind === 'permission' ? null : (
-        <View style={sideInsetStyle}>
-          <View className="gap-2 px-4 pt-3">
-            <View className="gap-0.5">
-              <Text className="text-sm font-medium text-foreground">
-                {formatDate(windowStart, i18n.language, WINDOW_DATE)}
-              </Text>
-              <Text variant="caption" className="tabular-nums">
-                {t('common.timeRange', {
-                  start: isolateBidiText(formatClockTime(windowStart, i18n.language)),
-                  end: isolateBidiText(formatClockTime(windowEnd, i18n.language)),
-                })}
-              </Text>
-            </View>
-            <View className="flex-row gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                className={cn('flex-1', !canStepOlder && 'bg-muted opacity-100')}
-                disabled={!canStepOlder}
-                onPress={onOlder}
-                accessibilityLabel={t('organization.requestLogs.older')}
-              >
-                <DirectionalArrowLeft
-                  size={16}
-                  color={canStepOlder ? colors.foreground : mutedDisabledInk}
-                />
-                <Text className={canStepOlder ? undefined : 'text-muted-foreground'}>
-                  {t('organization.requestLogs.older')}
-                </Text>
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className={cn('flex-1', !canStepNewer && 'bg-muted opacity-100')}
-                disabled={!canStepNewer}
-                onPress={onNewer}
-                accessibilityLabel={t('organization.requestLogs.newer')}
-              >
-                <Text className={canStepNewer ? undefined : 'text-muted-foreground'}>
-                  {t('organization.requestLogs.newer')}
-                </Text>
-                <DirectionalArrowRight
-                  size={16}
-                  color={canStepNewer ? colors.foreground : mutedDisabledInk}
-                />
-              </Button>
-            </View>
-          </View>
-        </View>
+        <RequestLogsWindowHeader
+          windowStart={windowStart}
+          windowEnd={windowEnd}
+          canStepOlder={canStepOlder}
+          canStepNewer={canStepNewer}
+          onOlder={onOlder}
+          onNewer={onNewer}
+        />
       )}
       {bodyPulls ? (
         <TabScreenScrollView

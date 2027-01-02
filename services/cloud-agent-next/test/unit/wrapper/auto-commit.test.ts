@@ -1132,6 +1132,25 @@ describe('runAutoCommit', () => {
     );
   });
 
+  it('redacts MCP header tokens from commit hook stderr in events and logs', async () => {
+    const secret = 'fixture-private-header-value';
+    mockGetCurrentBranch.mockResolvedValue('feature/worktree');
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'status') return ok(statusV2({ branch: 'feature/worktree' }));
+      if (args[0] === 'commit')
+        return { stdout: '', stderr: `pre-commit: rejected ${secret}`, exitCode: 1 };
+      return ok();
+    });
+    const { opts, events } = createOpts({
+      env: {},
+      config: { mcp: { docs: { headers: { 'X-Private': secret } } } },
+    });
+    await runAutoCommit(opts);
+    expect(JSON.stringify(events)).toContain('pre-commit: rejected [REDACTED]');
+    expect(JSON.stringify(events)).not.toContain(secret);
+    expect(JSON.stringify(vi.mocked(logToFile).mock.calls)).not.toContain(secret);
+  });
+
   it('redacts explicit worktree profile credentials from finalization failures and logs', async () => {
     const secret = 'explicit-profile-github-credential';
     mockGetCurrentBranch.mockResolvedValue('feature/worktree');

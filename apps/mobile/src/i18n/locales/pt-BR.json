@@ -251,8 +251,6 @@
     "passkeyFailed": "Não foi possível entrar com uma chave de acesso. Tente novamente.",
     "couldNotCompleteSignIn": "Não foi possível concluir o login. Tente novamente.",
     "sessionEnded": "Sua sessão terminou. Entre novamente.",
-    "signInCodeExpired": "Seu código de login expirou. Tente novamente.",
-    "accessDenied": "O acesso foi negado.",
     "codeSent": "Código enviado",
     "signInCodeField": "Código de login",
     "pleaseEnterEmail": "Digite seu endereço de e-mail.",

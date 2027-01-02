@@ -322,29 +322,41 @@ function analyzeOptionsExpression(
   }
 }
 
-function calleeIsGlobalFetch(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+const INJECTED_FETCH_NAMES = new Set(['fetch', 'fetchImpl', 'fetchFn']);
+const INBOUND_HANDLER_NAMES = new Set(['app', 'router', 'hono', 'worker', 'handler']);
+
+function calleeIsInjectedFetch(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type !== 'Identifier' || !INJECTED_FETCH_NAMES.has(target.name)) return false;
+  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+  return variable !== null && isBoundParameter(variable);
+}
+
+function calleeIsFetch(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
   const target = unwrap(expression);
   switch (target.type) {
     case 'Identifier':
-      return isGlobalIdentifier(sourceCode, target, 'fetch');
+      return (
+        isGlobalIdentifier(sourceCode, target, 'fetch') || calleeIsInjectedFetch(sourceCode, target)
+      );
     case 'MemberExpression': {
       if (memberPropertyName(target) !== 'fetch') return false;
       const object = unwrap(target.object as ESTree.Expression);
-      return isGlobalIdentifier(sourceCode, object, 'globalThis');
+      if (isGlobalIdentifier(sourceCode, object, 'globalThis')) return true;
+      if (object.type === 'Identifier' && INBOUND_HANDLER_NAMES.has(object.name)) {
+        return false;
+      }
+      return true;
     }
     case 'LogicalExpression':
-      return (
-        calleeIsGlobalFetch(sourceCode, target.left) ||
-        calleeIsGlobalFetch(sourceCode, target.right)
-      );
+      return calleeIsFetch(sourceCode, target.left) || calleeIsFetch(sourceCode, target.right);
     case 'ConditionalExpression':
       return (
-        calleeIsGlobalFetch(sourceCode, target.consequent) ||
-        calleeIsGlobalFetch(sourceCode, target.alternate)
+        calleeIsFetch(sourceCode, target.consequent) || calleeIsFetch(sourceCode, target.alternate)
       );
     case 'SequenceExpression': {
       const last = target.expressions[target.expressions.length - 1];
-      return last !== undefined && calleeIsGlobalFetch(sourceCode, last);
+      return last !== undefined && calleeIsFetch(sourceCode, last);
     }
     default:
       return false;
@@ -412,7 +424,20 @@ export const requireAbortDeadlineRule = defineRule({
   createOnce(context) {
     return {
       CallExpression(node) {
-        if (!calleeIsGlobalFetch(context.sourceCode, node.callee)) return;
+        if (!calleeIsFetch(context.sourceCode, node.callee)) return;
+        const callee = unwrap(node.callee);
+        if (
+          callee.type === 'MemberExpression' &&
+          memberPropertyName(callee) === 'fetch' &&
+          !isGlobalIdentifier(
+            context.sourceCode,
+            callee.object as ESTree.Expression,
+            'globalThis'
+          ) &&
+          node.arguments.length > 2
+        ) {
+          return;
+        }
         if (!callMissingDeadline(context.sourceCode, node.arguments)) return;
         context.report({ node, messageId: 'requireAbortDeadline' });
       },

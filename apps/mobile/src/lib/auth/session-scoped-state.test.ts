@@ -29,6 +29,11 @@ const sessionCatalogMock = vi.hoisted(() => ({
   clearNativeSessionCatalog: vi.fn<() => Promise<boolean>>(),
 }));
 
+const scopeNamesMock = vi.hoisted(() => ({
+  clearScopeNames: vi.fn(),
+  waitForScopeNamesClear: vi.fn<() => Promise<void>>(),
+}));
+
 const formDraftMock = vi.hoisted(() => ({
   clearFormDrafts: vi.fn(),
 }));
@@ -118,6 +123,7 @@ vi.mock('@/lib/share-navigation', () => ({
 // The App Intents catalog is the same titles in another place; the boundary's
 // real clear helper runs against this faked bridge.
 vi.mock('@/lib/app-actions/native-bridge', () => sessionCatalogMock);
+vi.mock('@/lib/code-reviewer-scope-name', () => scopeNamesMock);
 
 vi.mock('@/lib/telemetry/error-sink', () => telemetryMock);
 
@@ -151,6 +157,7 @@ import {
   getSessionPreviewSnapshot,
   openSessionPreviewStore,
 } from '@/components/agents/session-preview-state';
+import { clearSessionCatalogBestEffort } from '@/lib/app-actions/session-catalog';
 import { getViewedFiles, toggleViewedFile } from '@/lib/pr-review/viewed-files';
 import {
   getCodeReviewerAnalyticsSelection,
@@ -164,6 +171,7 @@ import {
 import { createLauncherSurfacesPublisher } from '@/lib/launcher-surfaces-publish';
 import { type ConversationComment } from '@/lib/pr-review/discussion/review-discussion-types';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { whenDeviceClearsSettled } from '@/lib/auth/device-clear-gate';
 import { beginTodoStart, getTodoStartsSnapshot } from '@/lib/todos/todo-start-store';
 import { setCreatedKeyId, takeCreatedKeyId } from '@/lib/ssh/created-key';
 import { livePreviewUris } from '@/lib/ssh/files/cache-cleanup';
@@ -177,7 +185,7 @@ import { retryTransfer } from '@/lib/ssh/files/transfers';
 import {
   adoptForwards,
   clearAllSessionForwards,
-  forwardsSnapshot,
+  sessionForwardsSnapshot,
 } from '@/lib/ssh/forwards-runtime';
 import {
   isKeyAccessUnlocked,
@@ -194,7 +202,11 @@ import {
   writeSession,
 } from '@/lib/ssh/session/session-store';
 import { trackInFlightConnect, waitForSshClear } from '@/lib/ssh/session/native-teardown';
-import { SSH_SESSION_OWNER_KEY, SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY } from '@/lib/storage-keys';
+import {
+  PR_REVIEW_VIEWED_KEY,
+  SSH_SESSION_OWNER_KEY,
+  SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY,
+} from '@/lib/storage-keys';
 import {
   clearSessionScopedState,
   clearSystemSearchIndexOnSignedOutLaunch,
@@ -431,6 +443,7 @@ const SESSION_MEMBERS = [
   mocks.clearClipboardImages,
   mocks.clearSessionAutoApprove,
   mocks.clearUserSessionTitles,
+  scopeNamesMock.clearScopeNames,
   mocks.forgetMcpState,
   mocks.clearReviewConfigSaveSenders,
   shareMock.clearAccountStagedSharePayloads,
@@ -466,6 +479,7 @@ beforeEach(async () => {
   notificationsMock.getPresentedNotificationsAsync.mockResolvedValue([]);
   mocks.waitForMcpStateClears.mockResolvedValue(undefined);
   mocks.waitForTrustedHostsClear.mockResolvedValue(undefined);
+  scopeNamesMock.waitForScopeNamesClear.mockResolvedValue(undefined);
   mocks.waitForTrustedImageHostsClear.mockResolvedValue(undefined);
   mocks.waitForLastOpenedSessionClear.mockResolvedValue(undefined);
   mocks.waitForLastRouteClear.mockResolvedValue(undefined);
@@ -769,22 +783,163 @@ describe('clearSessionScopedState', () => {
     expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(2);
   });
 
-  it('reports a rejected catalog clear and keeps clearing the rest', async () => {
+  it('reports a rejected catalog clear, keeps clearing the rest, and rejects', async () => {
     const failure = new Error('The catalog store refused the clear.');
     sessionCatalogMock.clearNativeSessionCatalog.mockRejectedValue(failure);
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    const clearing = clearSessionScopedState();
 
-    await vi.waitFor(() => {
-      expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
-        error: failure,
-        level: 'warning',
-        tags: { 'error.subsystem': 'app-intent-catalog', 'error.operation': 'clear' },
-      });
+    await expect(clearing).rejects.toBe(failure);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'app-intent-catalog', 'error.operation': 'clear' },
     });
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    expect(mocks.clearLastRoute).toHaveBeenCalledTimes(1);
+    expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the direct best-effort catalog clear from rejecting after reporting', async () => {
+    const failure = new Error('The catalog store refused the clear.');
+    sessionCatalogMock.clearNativeSessionCatalog.mockRejectedValue(failure);
+
+    await expect(clearSessionCatalogBestEffort()).resolves.toBeUndefined();
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'app-intent-catalog', 'error.operation': 'clear' },
+    });
+  });
+
+  it('holds the device-clear gate until the direct best-effort catalog clear settles', async () => {
+    const clear = Promise.withResolvers<boolean>();
+    sessionCatalogMock.clearNativeSessionCatalog.mockReturnValueOnce(clear.promise);
+    let settled = false;
+
+    const clearing = clearSessionCatalogBestEffort();
+    const waiting = (async () => {
+      await whenDeviceClearsSettled();
+      settled = true;
+    })();
+    await flushMicrotasks(10);
+    expect(settled).toBe(false);
+
+    clear.resolve(true);
+    await clearing;
+    await waiting;
+    expect(settled).toBe(true);
+  });
+
+  it.each([
+    {
+      name: 'the trusted image-host clear throws',
+      arrange: () => {
+        const failure = new Error('The trusted image hosts did not clear.');
+        mocks.clearTrustedImageHosts.mockImplementationOnce(() => {
+          throw failure;
+        });
+        return failure;
+      },
+    },
+    {
+      name: 'the trusted-host wait rejects',
+      arrange: () => {
+        const failure = new Error('The trusted hosts did not clear.');
+        mocks.waitForTrustedHostsClear.mockRejectedValueOnce(failure);
+        return failure;
+      },
+    },
+    {
+      name: 'the MCP clear wait rejects',
+      arrange: () => {
+        const failure = new Error('The MCP state did not clear.');
+        mocks.waitForMcpStateClears.mockRejectedValueOnce(failure);
+        return failure;
+      },
+    },
+    {
+      name: 'the last-opened-session wait rejects',
+      arrange: () => {
+        const failure = new Error('The last opened session did not clear.');
+        mocks.waitForLastOpenedSessionClear.mockRejectedValueOnce(failure);
+        return failure;
+      },
+    },
+    {
+      name: 'the last-route wait rejects',
+      arrange: () => {
+        const failure = new Error('The last route did not clear.');
+        mocks.waitForLastRouteClear.mockRejectedValueOnce(failure);
+        return failure;
+      },
+    },
+    {
+      name: 'the scope-name wait rejects',
+      arrange: () => {
+        const failure = new Error('The scope names did not clear.');
+        scopeNamesMock.waitForScopeNamesClear.mockRejectedValueOnce(failure);
+        return failure;
+      },
+    },
+  ])('rejects when $name and still clears the rest', async ({ arrange }) => {
+    const failure = arrange();
+    const clearing = clearSessionScopedState();
+
+    await expect(clearing).rejects.toBe(failure);
+    expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+    expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
+    expect(mocks.reapTempFiles).toHaveBeenCalledWith({ all: true });
+  });
+
+  it('rejects when the stored viewed files fail to clear and still clears the rest', async () => {
+    const failure = new Error('The stored viewed files did not clear.');
+    secureStoreMock.deleteItemAsync.mockImplementation(key => {
+      if (key === PR_REVIEW_VIEWED_KEY) {
+        return Promise.reject(failure);
+      }
+      secureStoreMock.items.delete(key);
+      return Promise.resolve();
+    });
+    vi.useFakeTimers();
+    try {
+      const clearing = clearSessionScopedState();
+      const rejection = expect(clearing).rejects.toBe(failure);
+      await vi.runAllTimersAsync();
+      await rejection;
+      expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+      expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+      expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      secureStoreMock.deleteItemAsync.mockImplementation(key => {
+        secureStoreMock.items.delete(key);
+        return Promise.resolve();
+      });
+    }
+  });
+
+  it('rejects with the first durable failure after multiple durable clears fail', async () => {
+    const recentsFailure = new Error('The stored pull requests did not clear.');
+    const catalogFailure = new Error('The catalog store refused the clear.');
+    recentPrsMock.clearRecentPrs.mockRejectedValue(recentsFailure);
+    sessionCatalogMock.clearNativeSessionCatalog.mockRejectedValue(catalogFailure);
+
+    await expect(clearSessionScopedState()).rejects.toBe(recentsFailure);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: recentsFailure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'recent-prs', 'error.operation': 'clear' },
+    });
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: catalogFailure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'app-intent-catalog', 'error.operation': 'clear' },
+    });
+    expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    expect(mocks.clearLastRoute).toHaveBeenCalledTimes(1);
+    expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
   });
 
   it('drops the stored system search organization evidence', async () => {
@@ -796,6 +951,30 @@ describe('clearSessionScopedState', () => {
     await clearSessionScopedState();
 
     expect(secureStoreMock.items.has(SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY)).toBe(false);
+  });
+
+  it('rejects when the stored system search organization evidence fails to clear and still clears the rest', async () => {
+    const failure = new Error('The stored organization evidence did not clear.');
+    secureStoreMock.deleteItemAsync.mockImplementation(key => {
+      if (key === SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY) {
+        return Promise.reject(failure);
+      }
+      secureStoreMock.items.delete(key);
+      return Promise.resolve();
+    });
+    try {
+      const clearing = clearSessionScopedState();
+
+      await expect(clearing).rejects.toBe(failure);
+      expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+      expect(mocks.clearLastRoute).toHaveBeenCalledTimes(1);
+      expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
+    } finally {
+      secureStoreMock.deleteItemAsync.mockImplementation(key => {
+        secureStoreMock.items.delete(key);
+        return Promise.resolve();
+      });
+    }
   });
 
   it('drops the OS launcher surfaces and the durable last-session records', () => {
@@ -864,21 +1043,21 @@ describe('clearSessionScopedState', () => {
     });
   });
 
-  it('reports a rejected recents clear instead of leaving it unhandled', async () => {
+  it('reports a rejected recents clear, keeps clearing the rest, and rejects', async () => {
     const failure = new Error('The stored pull requests did not clear.');
     recentPrsMock.clearRecentPrs.mockRejectedValue(failure);
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    const clearing = clearSessionScopedState();
 
-    await vi.waitFor(() => {
-      expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
-        error: failure,
-        level: 'warning',
-        tags: { 'error.subsystem': 'recent-prs', 'error.operation': 'clear' },
-      });
+    await expect(clearing).rejects.toBe(failure);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'recent-prs', 'error.operation': 'clear' },
     });
+    expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+    expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
   });
 
   it('starts the native clear synchronously, reports its rejection, clears everything else, and rejects', async () => {
@@ -969,6 +1148,26 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     // Siri for the whole signed-out window.
     clearSystemSearchIndexOnSignedOutLaunch();
     expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a failed catalog re-clear best-effort on signed-out launch', async () => {
+    const failure = new Error('The catalog store refused the clear.');
+    sessionCatalogMock.clearNativeSessionCatalog.mockRejectedValue(failure);
+
+    expect(() => {
+      clearSystemSearchIndexOnSignedOutLaunch();
+    }).not.toThrow();
+
+    await vi.waitFor(() => {
+      expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+        error: failure,
+        level: 'warning',
+        tags: { 'error.subsystem': 'app-intent-catalog', 'error.operation': 'clear' },
+      });
+    });
+    expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
+    expect(mocks.resetArtifactMirrorSyncState).not.toHaveBeenCalled();
   });
 
   it('re-runs the stored system search organization evidence delete for the signed-out launch', async () => {
@@ -1170,15 +1369,15 @@ describe('clearSessionScopedState', () => {
     }
   });
 
-  it('still deletes the mirror and reaps when an earlier member throws', () => {
+  it('still deletes the mirror and reaps when an earlier member throws, then rejects', async () => {
+    const failure = new Error('secure store unavailable');
     mocks.clearTrustedHosts.mockImplementationOnce(() => {
-      throw new Error('secure store unavailable');
+      throw failure;
     });
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    const clearing = clearSessionScopedState();
 
+    await expect(clearing).rejects.toBe(failure);
     expect(fakeFs.deleted).toEqual([MIRROR_ROOT_URI]);
     expect(mocks.reapTempFiles).toHaveBeenCalledWith({ all: true });
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
@@ -1440,7 +1639,7 @@ describe('clearSessionScopedState', () => {
       expect(live.size).toBe(0);
       expect(sessionList()).toEqual([]);
       expect(sessionById('ssh-app-1')).toBeNull();
-      expect(forwardsSnapshot().size).toBe(0);
+      expect(sessionForwardsSnapshot(entry.id).size).toBe(0);
       expect(transfersSnapshot()).toEqual([]);
       expect(transferAbort.signal.aborted).toBe(true);
       expect(abortController.signal.aborted).toBe(true);

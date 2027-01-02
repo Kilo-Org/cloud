@@ -249,8 +249,6 @@
     "passkeyFailed": "Det gick inte att logga in med en passnyckel. Logga in med Apple, Google eller din e-post i stället.",
     "couldNotCompleteSignIn": "Kunde inte slutföra inloggningen. Försök igen.",
     "sessionEnded": "Din session avslutades. Logga in igen.",
-    "signInCodeExpired": "Din inloggningskod har upphört att gälla. Försök igen.",
-    "accessDenied": "Åtkomst nekades.",
     "codeSent": "Kod skickad",
     "pleaseEnterEmail": "Ange din e-postadress.",
     "signInCodeField": "Inloggningskod",

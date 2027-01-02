@@ -67,7 +67,7 @@ test('reports every service fetch without an unconditional deadline signal', asy
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 28);
+  assert.equal(expected.length, 37);
   assert.equal(exitCode, 1);
 });
 
@@ -90,6 +90,10 @@ test('reports non-array AbortSignal.any operands and deadline spreads over forwa
     'await fetch(url, { signal: AbortSignal.any(AbortSignal.timeout(1000)) });',
     'await fetch(url, { signal: AbortSignal.any(timeoutSignal) });',
     'await fetch(url, { signal: AbortSignal.any(...[AbortSignal.timeout(1000)]) });',
+    'await binding.fetch(url);',
+    'await deps.fetch(url, {});',
+    'await fetchImpl(url);',
+    'await fetchFn(url, { signal: input.signal });',
   ]) {
     const lineIndex = lines.findIndex(line => line.includes(snippet));
     assert.notEqual(lineIndex, -1, `missing fixture case: ${snippet}`);

@@ -6,7 +6,8 @@
 // say which unit its three windows are in.
 
 import { type ComponentType, createElement, type ReactNode } from 'react';
-import { act, TestRenderer } from '@/test/renderer';
+import { act, type ReactTestRenderer } from '@/test/renderer';
+import { findAll as findByType, mountComponent } from '@/test/mounted-tree.test-helpers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
@@ -193,22 +194,7 @@ vi.mock('expo-haptics', () => ({
 
 const Screen = CodeReviewerAnalyticsRoute as ComponentType<Record<string, never>>;
 
-function mountScreen(): TestRenderer.ReactTestRenderer {
-  const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
-  act(() => {
-    ref.current = TestRenderer.create(createElement(Screen));
-  });
-  if (!ref.current) {
-    throw new Error('analytics screen did not render');
-  }
-  return ref.current;
-}
-
-function findByType(root: TestRenderer.ReactTestInstance, type: string) {
-  return root.findAll(node => typeof node.type === 'string' && node.type === type);
-}
-
-function segmentedControl(renderer: TestRenderer.ReactTestRenderer, index: number) {
+function segmentedControl(renderer: ReactTestRenderer, index: number) {
   const control = findByType(renderer.root, 'SegmentedControlMock')[index];
   if (!control) {
     throw new Error(`segmented control ${index} did not render`);
@@ -236,7 +222,7 @@ describe('CodeReviewerAnalytics denied scope', () => {
     queries.dashboard.data = undefined;
     queries.dashboard.isError = true;
     queries.dashboard.error = denial;
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
 
     const denied = findByType(renderer.root, 'ScopeAccessDeniedScreenMock')[0];
     expect(denied?.props.kind).toBe('denied');
@@ -260,7 +246,7 @@ describe('CodeReviewerAnalytics denied scope', () => {
     queries.dashboard.isError = true;
     queries.dashboard.error = denial;
     rememberedNames.set(SCOPE, 'Drain Labs');
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
 
     const denied = findByType(renderer.root, 'ScopeAccessDeniedScreenMock')[0];
     expect(denied?.props.subtitle).toBe('Drain Labs');
@@ -275,7 +261,7 @@ describe('CodeReviewerAnalytics denied scope', () => {
     queries.dashboard.isError = true;
     queries.dashboard.error = denial;
     queries.organizations.data = [];
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
 
     const denied = findByType(renderer.root, 'ScopeAccessDeniedScreenMock')[0];
     expect(denied?.props.subtitle).toBe('Organization');
@@ -289,7 +275,7 @@ describe('CodeReviewerAnalytics denied scope', () => {
     queries.dashboard.data = undefined;
     queries.dashboard.isError = true;
     queries.dashboard.error = { data: { code: 'NOT_FOUND', httpStatus: 404 } };
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
 
     expect(findByType(renderer.root, 'ScopeAccessDeniedScreenMock')[0]?.props.kind).toBe(
       'not-found'
@@ -304,7 +290,7 @@ describe('CodeReviewerAnalytics denied scope', () => {
     queries.dashboard.data = undefined;
     queries.dashboard.isError = true;
     queries.dashboard.error = denial;
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
     const denied = findByType(renderer.root, 'ScopeAccessDeniedScreenMock')[0];
     if (!denied) {
       throw new Error('the no-access surface did not render');
@@ -328,7 +314,7 @@ describe('CodeReviewerAnalytics retryable failure', () => {
     queries.dashboard.data = undefined;
     queries.dashboard.isError = true;
     queries.dashboard.error = { data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500 } };
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
 
     const error = findByType(renderer.root, 'QueryErrorMock')[0];
     expect(error?.props.title).toBe('Could not load analytics');
@@ -345,7 +331,7 @@ describe('CodeReviewerAnalytics retryable failure', () => {
     queries.dashboard.isError = true;
     // A code the shared terminal list carries, so retrying cannot recover it.
     queries.dashboard.error = { data: { code: 'UNPROCESSABLE_CONTENT', httpStatus: 422 } };
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
 
     expect(findByType(renderer.root, 'QueryErrorMock')[0]?.props.onRetry).toBeUndefined();
 
@@ -364,7 +350,7 @@ describe('CodeReviewerAnalytics first read offline states', () => {
     queries.dashboard.isPending = true;
     queries.dashboard.fetchStatus = 'paused';
     queries.connectivity = 'offline';
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
 
     const errors = findByType(renderer.root, 'QueryErrorMock');
     expect(errors).toHaveLength(1);
@@ -385,7 +371,7 @@ describe('CodeReviewerAnalytics first read offline states', () => {
     queries.dashboard.isPending = true;
     queries.dashboard.fetchStatus = 'paused';
     queries.connectivity = 'unknown';
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
 
     expect(findByType(renderer.root, 'QueryErrorMock')).toHaveLength(0);
     expect(findByType(renderer.root, 'SkeletonMock')).not.toHaveLength(0);
@@ -400,7 +386,7 @@ describe('CodeReviewerAnalytics first read offline states', () => {
     queries.dashboard.isPending = true;
     queries.dashboard.isFetching = true;
     queries.dashboard.fetchStatus = 'fetching';
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
 
     expect(findByType(renderer.root, 'QueryErrorMock')).toHaveLength(0);
     expect(findByType(renderer.root, 'SkeletonMock')).not.toHaveLength(0);
@@ -414,7 +400,7 @@ describe('CodeReviewerAnalytics first read offline states', () => {
 describe('CodeReviewerAnalytics stale cache', () => {
   it('keeps the metrics and offers Retry on the offline notice when the refresh pauses', () => {
     queries.dashboard.fetchStatus = 'paused';
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
 
     const notices = findByType(renderer.root, 'QueryErrorMock');
     expect(notices).toHaveLength(1);
@@ -433,7 +419,7 @@ describe('CodeReviewerAnalytics stale cache', () => {
   it('keeps the paused notice mounted while its Retry runs', () => {
     queries.dashboard.fetchStatus = 'paused';
     queries.dashboard.isFetching = true;
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
 
     const notices = findByType(renderer.root, 'QueryErrorMock');
     expect(notices).toHaveLength(1);
@@ -448,7 +434,7 @@ describe('CodeReviewerAnalytics stale cache', () => {
   it('keeps the metrics and offers Retry when the refresh fails retryably', () => {
     queries.dashboard.isError = true;
     queries.dashboard.error = { data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500 } };
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
 
     const notices = findByType(renderer.root, 'QueryErrorMock');
     expect(notices).toHaveLength(1);
@@ -463,7 +449,7 @@ describe('CodeReviewerAnalytics stale cache', () => {
   it('withholds Retry from a stale notice whose failure cannot recover', () => {
     queries.dashboard.isError = true;
     queries.dashboard.error = { data: { code: 'UNPROCESSABLE_CONTENT', httpStatus: 422 } };
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
 
     const notices = findByType(renderer.root, 'QueryErrorMock');
     expect(notices).toHaveLength(1);
@@ -478,7 +464,7 @@ describe('CodeReviewerAnalytics stale cache', () => {
 
 describe('CodeReviewerAnalytics period labels', () => {
   it('labels each period segment with its day unit and selects the 30-day window', () => {
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
     const periods = segmentedControl(renderer, 1);
 
     expect(periods.props.options).toEqual([
@@ -495,7 +481,7 @@ describe('CodeReviewerAnalytics period labels', () => {
   });
 
   it('switches the dashboard to the picked window', () => {
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
     const periods = segmentedControl(renderer, 1);
 
     act(() => {
@@ -513,7 +499,7 @@ describe('CodeReviewerAnalytics period labels', () => {
 describe('CodeReviewerAnalytics empty state', () => {
   it('renders a disabled EmptyState naming the platform when analytics is off', () => {
     queries.dashboard.data = { ...dashboard, settings: { enabled: false, platform: 'github' } };
-    const offRenderer = mountScreen();
+    const offRenderer = mountComponent(Screen);
 
     const offEmpty = findByType(offRenderer.root, 'EmptyStateMock')[0];
     expect(offEmpty?.props.title).toBe('Analytics is off for GitHub');
@@ -533,7 +519,7 @@ describe('CodeReviewerAnalytics empty state', () => {
     // setting it renders: the same organization with GitLab off reads as GitLab
     // being off, not the whole organization.
     queries.dashboard.data = { ...dashboard, settings: { enabled: false, platform: 'gitlab' } };
-    const offGitLabRenderer = mountScreen();
+    const offGitLabRenderer = mountComponent(Screen);
 
     const offGitLabEmpty = findByType(offGitLabRenderer.root, 'EmptyStateMock')[0];
     expect(offGitLabEmpty?.props.title).toBe('Analytics is off for GitLab');
@@ -545,7 +531,7 @@ describe('CodeReviewerAnalytics empty state', () => {
 
   it('keeps the metric cards and the generic empty state when analytics is on', () => {
     queries.dashboard.data = dashboard;
-    const onRenderer = mountScreen();
+    const onRenderer = mountComponent(Screen);
 
     expect(findByType(onRenderer.root, 'EmptyStateMock')[0]?.props.description).toBe(
       'Analytics records completed reviews while it is enabled for the organization.'
@@ -558,7 +544,7 @@ describe('CodeReviewerAnalytics empty state', () => {
 
   it('explains what tracked reviews counts and names the uncounted amount beside the cards', () => {
     queries.dashboard.data = dashboard;
-    const onRenderer = mountScreen();
+    const onRenderer = mountComponent(Screen);
 
     const captions = findByType(onRenderer.root, 'TextMock')
       .map(node => node.props.children)
@@ -582,7 +568,7 @@ describe('CodeReviewerAnalytics empty state', () => {
         missing: 0,
       },
     };
-    const completeRenderer = mountScreen();
+    const completeRenderer = mountComponent(Screen);
 
     const completeCaptions = findByType(completeRenderer.root, 'TextMock')
       .map(node => node.props.children)
@@ -602,7 +588,7 @@ describe('CodeReviewerAnalytics empty state', () => {
 
 describe('CodeReviewerAnalytics header', () => {
   it('titles the screen with its own name and names the organization on the subtitle', () => {
-    const renderer = mountScreen();
+    const renderer = mountComponent(Screen);
     const header = findByType(renderer.root, 'ReviewerHeaderMock')[0];
 
     expect(header?.props.title).toBe('Analytics');

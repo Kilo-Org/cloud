@@ -11,7 +11,10 @@ import {
 } from './control-plane/workload-identity.js';
 import { getCurrentBranch, git, logToFile as writeLog } from './utils.js';
 import { createWorktreeGitExecutor, pushFailureReason } from './control/worktree-git-operations.js';
-import { gitSigningEnvironmentActive } from '../../src/shared/runtime-environment.js';
+import {
+  gitSigningEnvironmentActive,
+  type KiloRuntimeConfig,
+} from '../../src/shared/runtime-environment.js';
 import { createSecretRedactor } from './redact-output.js';
 import { publishSignedCommit } from './github-signed-commit.js';
 import { credentialFreeGitUrl } from './control/git-credentials.js';
@@ -304,6 +307,7 @@ export type AutoCommitOptions = {
   runGit?: typeof git;
   /** Env key names whose values must be redacted even when the name is not secret-like. */
   secretEnvKeys?: readonly string[];
+  config?: KiloRuntimeConfig;
 };
 
 function emitStarted(
@@ -413,7 +417,12 @@ async function runAutoCommitInDirectory(
   let locallyCommitted = false;
   let evidence: CommitEvidence | undefined;
   let pushStatus: AutoCommitPushStatus = 'not_attempted';
-  const redact = createSecretRedactor(process.env, env ? [env] : [], opts.secretEnvKeys ?? []);
+  const redact = createSecretRedactor(
+    process.env,
+    env ? [env] : [],
+    opts.secretEnvKeys ?? [],
+    opts.config
+  );
   const logToFile = (message: string): void => writeLog(redact(message));
 
   logToFile(`auto-commit: starting workspacePath=${workspacePath}`);

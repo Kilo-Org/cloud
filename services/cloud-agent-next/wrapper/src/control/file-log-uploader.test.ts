@@ -45,20 +45,24 @@ async function fixture() {
   directories.push(root);
   const homeRoot = path.join(root, 'homes');
   const directory = path.join(root, 'workspace');
-  const env = buildWorktreeKiloEnvironment(directory, directoryHome(directory, homeRoot), {
-    scopeId: 'scope_test',
-    token: 'synthetic-runtime-token',
-    targets: {
-      backendBaseUrl: 'https://backend.example',
-      providerBaseUrl: 'https://provider.example',
-      sessionIngestBaseUrl: 'https://ingest.example',
-    },
-  });
+  const { env, config } = buildWorktreeKiloEnvironment(
+    directory,
+    directoryHome(directory, homeRoot),
+    {
+      scopeId: 'scope_test',
+      token: 'synthetic-runtime-token',
+      targets: {
+        backendBaseUrl: 'https://backend.example',
+        providerBaseUrl: 'https://provider.example',
+        sessionIngestBaseUrl: 'https://ingest.example',
+      },
+    }
+  );
   const nativeLogDir = path.join(env.XDG_DATA_HOME, 'kilo2', 'log');
   await mkdir(nativeLogDir, { recursive: true });
   const wrapperLogPath = path.join(root, 'kilocode-control-wrapper.log');
   await writeFile(wrapperLogPath, 'control-plane session started\n');
-  return { root, homeRoot, nativeLogDir, wrapperLogPath, env };
+  return { root, homeRoot, nativeLogDir, wrapperLogPath, env, config };
 }
 
 async function extract(body: Buffer, root: string) {
@@ -172,6 +176,7 @@ describe('control-plane file log archive', () => {
           key: files.env.PWD,
           directory: files.env.PWD,
           env: files.env,
+          config: files.config,
         });
         const runtime = host.runtimes.get(files.env.PWD);
         if (!runtime || !feed) throw new Error('Runtime did not start');

@@ -249,8 +249,6 @@
     "passkeyFailed": "Kirish kaliti bilan kirib boʻlmadi. Qayta urinib koʻring.",
     "couldNotCompleteSignIn": "Kirishni yakunlab bo'lmadi. Iltimos, qayta urinib ko'ring.",
     "sessionEnded": "Seansingiz tugadi. Iltimos, qayta kiring.",
-    "signInCodeExpired": "Kirish kodingizning amal qilish muddati tugadi. Iltimos, qayta urinib ko'ring.",
-    "accessDenied": "Kirish rad etildi.",
     "codeSent": "Kod yuborildi",
     "pleaseEnterEmail": "Iltimos, elektron pochta manzilingizni kiriting.",
     "signInCodeField": "Kirish kodi",

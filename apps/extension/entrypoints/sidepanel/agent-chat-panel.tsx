@@ -110,7 +110,7 @@ import type { AgentMemory } from '@/src/shared/agent-memories';
 import { formatAgentMemoryIndex } from '@/src/shared/agent-memories';
 import { requestApproval } from './pending-approval';
 import { workflowRunRequestAtom } from './workflow-settings-state';
-import { sanitizeTabContextText, sanitizeTabContextUrl } from '@/src/shared/tab-context-sanitize';
+import { sanitizeTabContextTitle, sanitizeTabContextUrl } from '@/src/shared/tab-context-sanitize';
 import type { InspectableTab } from '@/src/shared/tab-debugger';
 import { maxAgentToolRounds } from '@/src/shared/agent-tool-round-limit';
 import { getConversationEmptyHint } from '@/src/shared/agent-conversation-tabs';
@@ -252,7 +252,7 @@ export const formatSystemEnvironment = ({
   }
 
   const lines = [
-    `Selected tab title: ${sanitizeTabContextText(selectedTab.title)}`,
+    `Selected tab title: ${sanitizeTabContextTitle(selectedTab.title)}`,
     `Selected tab URL: ${sanitizeTabContextUrl(selectedTab.url)}`,
     `Current time: ${new Date().toISOString()}`,
     `Timezone: ${new Intl.DateTimeFormat().resolvedOptions().timeZone}`,

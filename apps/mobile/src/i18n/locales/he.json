@@ -250,8 +250,6 @@
     "passkeyFailed": "לא ניתן היה להיכנס באמצעות מפתח הגישה הזה. היכנס במקום זאת באמצעות Apple, Google או הדוא״ל שלך.",
     "couldNotCompleteSignIn": "לא ניתן להשלים את הכניסה. נסה שוב.",
     "sessionEnded": "תוקף החיבור שלך פג. היכנס שוב.",
-    "signInCodeExpired": "תוקף קוד הכניסה שלך פג. נסה שוב.",
-    "accessDenied": "הגישה נדחתה.",
     "codeSent": "הקוד נשלח",
     "signInCodeField": "קוד כניסה",
     "pleaseEnterEmail": "הזן את כתובת הדוא״ל שלך.",

@@ -353,8 +353,6 @@
     "passkeyFailed": "That passkey could not sign you in. Sign in with Apple, Google, or your email instead.",
     "couldNotCompleteSignIn": "Could not complete sign in. Please try again.",
     "sessionEnded": "Your session ended. Please sign in again.",
-    "signInCodeExpired": "Your sign-in code has expired. Please try again.",
-    "accessDenied": "Access was denied.",
     "codeSent": "Code sent",
     "pleaseEnterEmail": "Please enter your email address.",
     "signInCodeField": "Sign-in code",

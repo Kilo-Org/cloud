@@ -1606,12 +1606,12 @@ test('scanner handles regex literals and JSX text apostrophes before imports and
       // later `it's` closes the phantom string and the following `/*` is stripped.
       'apps/web/src/lib/jsx-apostrophe.test.tsx':
         "const view = <p>Don't</p>;\nconst marker = \"it's /*\";\nimport { scannerLeaf } from './scanner-leaf';\nexport const test = view ?? marker ?? scannerLeaf;\n",
-      // A quote in a regex literal must not open a string that exposes `/*`.
+      // Same-line quote in a regex literal must not open a string that exposes `/*` across lines.
       'apps/web/src/lib/regex-quote.test.ts':
-        'const pattern = /foo"bar/;\nconst marker = "/*";\nimport { scannerLeaf } from \'./scanner-leaf\';\nexport const test = pattern ?? marker ?? scannerLeaf;\n',
-      // Escaped regex tokens must not be treated as a block comment before a require.
+        'const pattern = /foo"bar/; const marker = "/*";\nimport { scannerLeaf } from \'./scanner-leaf\';\nexport const test = pattern ?? marker ?? scannerLeaf;\n',
+      // Unescaped `/*` inside a regex literal must not open a block comment before a require.
       'apps/web/src/lib/regex-comment-token.test.ts':
-        "const pattern = /\\/\\*/;\nconst loaded = require('./scanner-leaf');\nexport const test = pattern ?? loaded;\n",
+        "const pattern = /[/*]/; const loaded = require('./scanner-leaf');\nexport const test = pattern ?? loaded;\n",
     });
     const out = evaluateFilters({
       changedFiles: ['apps/web/src/lib/scanner-leaf.ts'],

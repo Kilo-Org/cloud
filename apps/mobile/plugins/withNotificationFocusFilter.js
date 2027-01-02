@@ -27,6 +27,7 @@ const EMBED_PHASE_NAME = 'Embed Foundation Extensions';
 // The extension reads `UserDefaults(suiteName:)` from the group the Focus
 // filter writes, and both bundles receive the identifier in their Info.plist.
 const DEFAULT_APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier;
+const APP_GROUP_INFO_PLIST_KEY = IOS_APP_CONTRACT.appGroupInfoPlistKey;
 
 // Copied into the generated target directory at prebuild. The entry point sits
 // in the extension's own directory; the storage is the module's top-level file
@@ -248,7 +249,7 @@ function infoPlist(marketingVersion, currentProjectVersion, appGroupIdentifier, 
 \t<string>${marketingVersion}</string>
 \t<key>CFBundleVersion</key>
 \t<string>${currentProjectVersion}</string>
-\t<key>KiloAppGroupIdentifier</key>
+\t<key>${APP_GROUP_INFO_PLIST_KEY}</key>
 \t<string>${appGroupIdentifier}</string>
 \t<key>NSExtension</key>
 \t<dict>

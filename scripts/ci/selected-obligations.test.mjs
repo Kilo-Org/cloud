@@ -699,6 +699,7 @@ const COPIED_SCRIPTS = [
   'scripts/ci/resolve-base-sha.mjs',
   'scripts/ci/pack-selected-tests.mjs',
   'scripts/ci/full-inventory.mjs',
+  'scripts/ci/mobile-related-input.mjs',
   'scripts/ci/selected-obligations.mjs',
 ];
 
@@ -3005,6 +3006,95 @@ test('unknown event ignores narrow mobile and extension selections', () => {
   );
   assert.equal(rowsByFamily(doc, 'mobile').length, 29);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
+});
+
+test('mobile forceFull keeps full shards even with a related selection', () => {
+  const source = 'apps/mobile/src/components/agents/session-list.tsx';
+  const doc = buildSelectedObligations(
+    baseInput({
+      changedFiles: [source],
+      affected: emptyAffected({ dirs: ['apps/mobile'], packages: ['kilo-app'] }),
+      mobile: {
+        mobile: true,
+        lintOnly: false,
+        trpcOnly: false,
+        catalogs: false,
+        forceFull: true,
+        testMode: 'related',
+        testFiles: [source],
+        testGuardFiles: [],
+      },
+    })
+  );
+  const mobile = rowsByFamily(doc, 'mobile');
+  assert.ok(mobile.includes('mobile/mobile-test-1/24'));
+  assert.ok(mobile.includes('mobile/mobile-test-24/24'));
+  assert.ok(!mobile.some(id => id.startsWith('mobile/mobile-test-related-')));
+});
+
+test('union keeps full mobile shards and removes related mobile shards', () => {
+  const source = 'apps/mobile/src/components/agents/session-list.tsx';
+  const affected = () => emptyAffected({ dirs: ['apps/mobile'], packages: ['kilo-app'] });
+  const relatedSelection = {
+    mobile: true,
+    lintOnly: false,
+    trpcOnly: false,
+    catalogs: false,
+    forceFull: false,
+    testMode: 'related',
+    testFiles: [source],
+    testGuardFiles: [],
+  };
+  const fullSelection = {
+    mobile: true,
+    lintOnly: false,
+    trpcOnly: false,
+    catalogs: false,
+    forceFull: false,
+  };
+  const relatedFirst = buildSelectedObligations(
+    baseInput({
+      changedFiles: [source],
+      affected: affected(),
+      mobile: relatedSelection,
+    })
+  );
+  assert.equal(
+    rowsByFamily(relatedFirst, 'mobile').filter(id => id.includes('-related-')).length,
+    4
+  );
+  const fullAfterRelated = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: [source],
+      affected: affected(),
+      mobile: fullSelection,
+      priorObligations: relatedFirst,
+    })
+  );
+  const afterFull = rowsByFamily(fullAfterRelated, 'mobile');
+  assert.equal(afterFull.filter(id => id.startsWith('mobile/mobile-test-')).length, 24);
+  assert.ok(!afterFull.some(id => id.startsWith('mobile/mobile-test-related-')));
+
+  const fullFirst = buildSelectedObligations(
+    baseInput({
+      changedFiles: [source],
+      affected: affected(),
+      mobile: fullSelection,
+    })
+  );
+  const relatedAfterFull = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: [source],
+      affected: affected(),
+      mobile: relatedSelection,
+      priorObligations: fullFirst,
+    })
+  );
+  const afterRelated = rowsByFamily(relatedAfterFull, 'mobile');
+  assert.equal(afterRelated.filter(id => id.startsWith('mobile/mobile-test-')).length, 24);
+  assert.ok(!afterRelated.some(id => id.startsWith('mobile/mobile-test-related-')));
 });
 
 test('union keeps file-less earlier rows whose changed files still differ', () => {

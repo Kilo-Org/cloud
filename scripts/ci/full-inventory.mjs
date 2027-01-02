@@ -53,6 +53,8 @@ export const MOBILE_RELATED_SHARD_COUNT = 4;
 
 export const MOBILE_RELATED_MAX_FILES = 20;
 
+export const MOBILE_RELATED_MAX_GUARD_FILES = 512;
+
 export const EXTENSION_SHARDS = [1, 2, 3, 4];
 
 export const MOBILE_JOBS = [

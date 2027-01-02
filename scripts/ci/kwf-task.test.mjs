@@ -608,7 +608,17 @@ test('related mobile-test-shard runs vitest related with assert:all on shard 1',
     },
   });
   const options = { cwd: '/workspace/repo', runnerTemp: '/tmp' };
-  const first = resolveTaskCommand(makeTask(1), options);
+  const savedVitestWorkers = process.env.VITEST_MAX_WORKERS;
+  let first;
+  let second;
+  try {
+    delete process.env.VITEST_MAX_WORKERS;
+    first = resolveTaskCommand(makeTask(1), options);
+    second = resolveTaskCommand(makeTask(2), options);
+  } finally {
+    if (savedVitestWorkers === undefined) delete process.env.VITEST_MAX_WORKERS;
+    else process.env.VITEST_MAX_WORKERS = savedVitestWorkers;
+  }
   assert.equal(first.supported, true);
   assert.ok(
     first.steps.some(
@@ -637,13 +647,40 @@ test('related mobile-test-shard runs vitest related with assert:all on shard 1',
   ]);
   assert.equal(first.steps.at(-1).env.BLACKSMITH_TEST_SELECTION, '0');
   assert.equal(first.steps.at(-1).env.VITEST_MAX_WORKERS, '4');
-  const second = resolveTaskCommand(makeTask(2), options);
   assert.equal(second.supported, true);
   assert.ok(
     !second.steps.some(step => step.args.includes('assert:all')),
     'shards other than 1 skip assert:all'
   );
   assert.ok(second.steps.at(-1).args.includes('--shard=2/4'));
+});
+
+test('related mobile-test-shard fails closed when fallback guard discovery cannot run', () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'kwf-task-guard-discovery-'));
+  try {
+    assert.throws(
+      () =>
+        resolveTaskCommand(
+          {
+            version: 1,
+            taskKey: 'kilo-app-ci/mobile/mobile-test-related-1/4',
+            suite: 'kilo-app-ci',
+            profile: 'normal',
+            input: {
+              kind: 'mobile-test-shard',
+              mode: 'related',
+              files: ['apps/mobile/src/components/agents/session-list.tsx'],
+              shard: 1,
+              total: 4,
+            },
+          },
+          { cwd: workDir, runnerTemp: '/tmp' }
+        ),
+      /guard discovery failed/
+    );
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
 });
 
 test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard indices', () => {

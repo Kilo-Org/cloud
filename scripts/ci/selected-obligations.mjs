@@ -37,9 +37,11 @@ import {
   EXTENSION_IDENTITIES,
   MOBILE_IDENTITIES,
   MOBILE_RELATED_MAX_FILES,
+  MOBILE_RELATED_MAX_GUARD_FILES,
   MOBILE_RELATED_SHARD_COUNT,
   SCRIPT_SHARDS,
 } from './full-inventory.mjs';
+import { isMobileRelatedGuardFile, isMobileRelatedSourceFile } from './mobile-related-input.mjs';
 import {
   FULL_WEB_SHARDS,
   WEB_SOURCE_GUARD_TESTS,
@@ -316,19 +318,6 @@ function validateWorkspaceRows(value, name = 'workspaceRows') {
   return value;
 }
 
-const MOBILE_RELATED_FILE_RE = /^apps\/mobile\/src\/.+\.(?:ts|tsx|js|jsx)$/;
-const MOBILE_GUARD_FILE_RE = /^apps\/mobile\/.+\.test\.[cm]?[jt]sx?$/;
-const MOBILE_SAFE_PATH_RE = /^[A-Za-z0-9._@()[\]/-]+$/;
-
-function isSafeMobileRelatedPath(file, pattern) {
-  return (
-    typeof file === 'string' &&
-    pattern.test(file) &&
-    MOBILE_SAFE_PATH_RE.test(file) &&
-    !file.split('/').includes('..')
-  );
-}
-
 function validateMobile(value) {
   if (value === undefined) return null;
   const mobile = requireObject(value, 'mobile');
@@ -350,16 +339,19 @@ function validateMobile(value) {
       fail(`mobile.testFiles must hold 1..${MOBILE_RELATED_MAX_FILES} files`);
     }
     for (const [index, file] of mobile.testFiles.entries()) {
-      if (!isSafeMobileRelatedPath(file, MOBILE_RELATED_FILE_RE)) {
+      if (!isMobileRelatedSourceFile(file)) {
         fail(`mobile.testFiles[${index}] must be a safe source file under apps/mobile/src`);
       }
     }
     if (mobile.testGuardFiles !== undefined) {
-      if (!Array.isArray(mobile.testGuardFiles)) {
-        fail('mobile.testGuardFiles must be an array');
+      if (
+        !Array.isArray(mobile.testGuardFiles) ||
+        mobile.testGuardFiles.length > MOBILE_RELATED_MAX_GUARD_FILES
+      ) {
+        fail(`mobile.testGuardFiles must hold 0..${MOBILE_RELATED_MAX_GUARD_FILES} test files`);
       }
       for (const [index, file] of mobile.testGuardFiles.entries()) {
-        if (!isSafeMobileRelatedPath(file, MOBILE_GUARD_FILE_RE)) {
+        if (!isMobileRelatedGuardFile(file)) {
           fail(`mobile.testGuardFiles[${index}] must be a safe test file under apps/mobile`);
         }
       }
@@ -653,20 +645,21 @@ function dedicatedRows({
   return rows;
 }
 
-function mobileRows({ mobile, full }) {
+function mobileRows({ mobile, broad }) {
   if (mobile == null) return [];
   const selected = mobile.mobile === true;
+  const forceFull = mobile.forceFull === true;
   const rows = [];
   const add = id =>
-    rows.push(makeRow('mobile', `mobile/${id}`, full ? 'broad-fallback' : 'dependent'));
-  if (!selected && !mobile.forceFull && !mobile.catalogs) return rows;
+    rows.push(makeRow('mobile', `mobile/${id}`, broad ? 'broad-fallback' : 'dependent'));
+  if (!selected && !forceFull && !mobile.catalogs) return rows;
   if (selected) {
     if (!mobile.lintOnly) add('mobile-typecheck');
     add('mobile-lint');
     if (!mobile.trpcOnly) add('i18n-leftover');
     add('check-unused');
     if (!mobile.lintOnly && !mobile.trpcOnly) {
-      if (!full && mobile.testMode === 'related') {
+      if (!broad && !forceFull && mobile.testMode === 'related') {
         for (let shard = 1; shard <= MOBILE_RELATED_SHARD_COUNT; shard += 1) {
           add(`mobile-test-related-${shard}/${MOBILE_RELATED_SHARD_COUNT}`);
         }
@@ -677,7 +670,7 @@ function mobileRows({ mobile, full }) {
       }
     }
   }
-  if (mobile.forceFull || (mobile.catalogs && (!selected || mobile.trpcOnly))) add('i18n-catalogs');
+  if (forceFull || (mobile.catalogs && (!selected || mobile.trpcOnly))) add('i18n-catalogs');
   return rows;
 }
 
@@ -1033,7 +1026,7 @@ export function buildSelectedObligations(input = {}) {
       );
     }
   } else {
-    for (const row of mobileRows({ mobile: mobileInput, full: broad })) add(row);
+    for (const row of mobileRows({ mobile: mobileInput, broad })) add(row);
   }
   if (extensionInput == null || full) {
     for (const id of EXTENSION_IDENTITIES) {
@@ -1109,6 +1102,12 @@ export function buildSelectedObligations(input = {}) {
   }
   if (CLOUD_AGENT_FULL_PARTS.every(part => present.has(`cloud-agent-next/${part}`))) {
     for (const part of CLOUD_AGENT_TARGETED_PARTS) byId.delete(`cloud-agent-next/${part}`);
+  }
+  const fullMobileIdentities = MOBILE_IDENTITIES.filter(id => id.startsWith('mobile-test-'));
+  if (fullMobileIdentities.every(id => present.has(`mobile/${id}`))) {
+    for (const id of [...present]) {
+      if (id.startsWith('mobile/mobile-test-related-')) byId.delete(id);
+    }
   }
   const merged = [...byId.values()].sort((a, b) =>
     a.family === b.family

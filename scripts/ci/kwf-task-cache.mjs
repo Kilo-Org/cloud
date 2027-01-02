@@ -1,6 +1,14 @@
 import { createHash } from 'node:crypto';
 
-import { MOBILE_RELATED_MAX_FILES, MOBILE_RELATED_SHARD_COUNT } from './full-inventory.mjs';
+import {
+  MOBILE_RELATED_MAX_FILES,
+  MOBILE_RELATED_MAX_GUARD_FILES,
+  MOBILE_RELATED_SHARD_COUNT,
+} from './full-inventory.mjs';
+import {
+  isMobileRelatedGuardFileList,
+  isMobileRelatedSourceFileList,
+} from './mobile-related-input.mjs';
 import { EXTRA_CLOSURES, MAX_MEMBERS_PER_BIN, SPECIAL_SUITES } from './pack-selected-tests.mjs';
 import { isSensitivePath } from './sensitive-paths.mjs';
 import { readLocalCommitTreeSha } from './verify-main-tree-reuse.mjs';
@@ -288,24 +296,10 @@ function isAllowedMobileTestShardInput(input) {
   if (mode !== 'related') return false;
   const guardFilesValid =
     input.guardFiles === undefined ||
-    (Array.isArray(input.guardFiles) &&
-      input.guardFiles.every(
-        file =>
-          typeof file === 'string' &&
-          /^apps\/mobile\/.+\.test\.[cm]?[jt]sx?$/.test(file) &&
-          isWellFormedRelativePath(file)
-      ));
+    isMobileRelatedGuardFileList(input.guardFiles, MOBILE_RELATED_MAX_GUARD_FILES);
   return (
     input.total === MOBILE_RELATED_SHARD_COUNT &&
-    Array.isArray(input.files) &&
-    input.files.length >= 1 &&
-    input.files.length <= MOBILE_RELATED_MAX_FILES &&
-    input.files.every(
-      file =>
-        typeof file === 'string' &&
-        file.startsWith('apps/mobile/src/') &&
-        isWellFormedRelativePath(file)
-    ) &&
+    isMobileRelatedSourceFileList(input.files, MOBILE_RELATED_MAX_FILES) &&
     guardFilesValid
   );
 }

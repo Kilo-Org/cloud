@@ -1,6 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
+import { MOBILE_TEST_FILE_RE } from './mobile-related-input.mjs';
+
 // Tests that read non-imported mobile source files via `node:fs` are invisible
 // to Vitest's static import graph, so `vitest related` would skip them unless
 // they are passed explicitly. Keep this discovery in one place so the
@@ -8,7 +10,6 @@ import { join, relative } from 'node:path';
 export const MOBILE_FS_READ_TEST_RE =
   /\b(?:readFileSync|readdirSync|existsSync|statSync|lstatSync|readFile|readdir)\b|from\s+['"](?:node:)?fs(?:\/promises)?['"]/;
 
-const MOBILE_TEST_FILE_RE = /\.test\.[cm]?[jt]sx?$/;
 const MOBILE_GUARD_DIRS = Object.freeze(['e2e', 'modules', 'plugins', 'scripts']);
 
 function repoRelative(rootDir, fullPath) {
@@ -80,7 +81,7 @@ export function discoverMobileFsReadingTestPaths(rootDir) {
   const guards = new Set();
   for (const directory of MOBILE_GUARD_DIRS) {
     for (const entry of stackDirectories(rootDir, directory, { ignoreMissing: true })) {
-      if (entry.name.endsWith('.test.ts')) guards.add(entry.path);
+      if (MOBILE_TEST_FILE_RE.test(entry.name)) guards.add(entry.path);
     }
   }
   for (const path of srcFsReadingTests(rootDir)) guards.add(path);

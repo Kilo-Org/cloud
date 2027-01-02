@@ -35,10 +35,17 @@ import {
 import {
   DB_SUITES,
   MOBILE_RELATED_MAX_FILES,
+  MOBILE_RELATED_MAX_GUARD_FILES,
   MOBILE_RELATED_SHARD_COUNT,
 } from './full-inventory.mjs';
 import { FULL_WEB_SHARDS, MAX_RELATED_WEB_FILES } from './match-path-filters.mjs';
 import { discoverMobileFsReadingTestPaths } from './mobile-fs-reading-tests.mjs';
+import {
+  MOBILE_RELATED_GUARD_FILE_RE,
+  MOBILE_RELATED_SOURCE_FILE_RE,
+  isMobileRelatedGuardFileList,
+  isSafeMobileRelatedPathChars,
+} from './mobile-related-input.mjs';
 import {
   MAX_BINS,
   MAX_MEMBERS_PER_BIN,
@@ -62,8 +69,6 @@ const POSTGRES_LABEL_URL =
 // Native web-test-shard containers are capped at 8 vCPUs; 6 Jest workers leave
 // headroom for Postgres/Redis and Node GC while avoiding host-vCPU oversubscription.
 const WEB_TEST_MAX_WORKERS = '6';
-const MOBILE_GUARD_TEST_FILE_RE = /^apps\/mobile\/.+\.test\.[cm]?[jt]sx?$/;
-const MOBILE_RELATED_MAX_GUARD_FILES = 512;
 const TIMEOUT_GRACE_MS = 5000;
 const FORCE_SETTLE_MS = 250;
 const EXIT_CLOSE_GRACE_MS = 250;
@@ -1575,12 +1580,15 @@ function buildCommands(kind, input, options = {}) {
         ) {
           fail(`related mobile-test-shard needs 1..${MOBILE_RELATED_MAX_FILES} files`);
         }
-        files = input.files.map((file, index) => requireSafePath(file, `files[${index}]`));
-        for (const file of files) {
-          if (!file.startsWith('apps/mobile/src/')) {
+        files = input.files.map((file, index) => {
+          if (!isSafeMobileRelatedPathChars(file)) {
+            fail(`files[${index}] must be a safe relative path`);
+          }
+          if (!MOBILE_RELATED_SOURCE_FILE_RE.test(file)) {
             fail('related mobile-test-shard files must be under apps/mobile/src/');
           }
-        }
+          return file;
+        });
         const workDir = options.cwd ?? process.cwd();
         if (input.guardFiles !== undefined) {
           if (
@@ -1591,22 +1599,36 @@ function buildCommands(kind, input, options = {}) {
               `related mobile-test-shard guardFiles must hold 0..${MOBILE_RELATED_MAX_GUARD_FILES} files`
             );
           }
-          guardFiles = input.guardFiles.map((file, index) =>
-            requireSafePath(file, `guardFiles[${index}]`)
-          );
-          for (const file of guardFiles) {
-            if (!MOBILE_GUARD_TEST_FILE_RE.test(file)) {
+          guardFiles = input.guardFiles.map((file, index) => {
+            if (!isSafeMobileRelatedPathChars(file)) {
+              fail(`guardFiles[${index}] must be a safe relative path`);
+            }
+            if (!MOBILE_RELATED_GUARD_FILE_RE.test(file)) {
               fail('related mobile-test-shard guardFiles must be mobile test files');
             }
+            return file;
+          });
+          if (!isMobileRelatedGuardFileList(guardFiles, MOBILE_RELATED_MAX_GUARD_FILES)) {
+            fail('related mobile-test-shard guardFiles are invalid');
           }
         } else {
           const mobileRoot = resolve(workDir, 'apps', 'mobile');
+          let discovered;
           try {
-            guardFiles = statSync(mobileRoot).isDirectory()
-              ? discoverMobileFsReadingTestPaths(mobileRoot).map(path => `apps/mobile/${path}`)
-              : [];
-          } catch {
-            guardFiles = [];
+            if (!statSync(mobileRoot).isDirectory()) {
+              throw new Error(`${mobileRoot} is not a directory`);
+            }
+            discovered = discoverMobileFsReadingTestPaths(mobileRoot);
+          } catch (error) {
+            fail(
+              `related mobile-test-shard guard discovery failed: ${
+                error instanceof Error ? error.message : String(error)
+              }`
+            );
+          }
+          guardFiles = discovered.map(path => `apps/mobile/${path}`);
+          if (!isMobileRelatedGuardFileList(guardFiles, MOBILE_RELATED_MAX_GUARD_FILES)) {
+            fail('related mobile-test-shard discovered guard files are invalid');
           }
         }
       }

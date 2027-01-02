@@ -20,6 +20,8 @@ import { fileURLToPath } from 'node:url';
 import {
   EXTENSION_IDENTITIES,
   MOBILE_IDENTITIES,
+  MOBILE_RELATED_MAX_FILES,
+  MOBILE_RELATED_MAX_GUARD_FILES,
   MOBILE_RELATED_SHARD_COUNT,
 } from './full-inventory.mjs';
 import {
@@ -30,6 +32,7 @@ import {
   matchesFilterPattern,
 } from './match-path-filters.mjs';
 import { discoverMobileFsReadingTestPaths } from './mobile-fs-reading-tests.mjs';
+import { isMobileRelatedSourceFile } from './mobile-related-input.mjs';
 import { buildSelectedObligations, rowsByFamily } from './selected-obligations.mjs';
 import { GHA_DELEGATED_CI_OBLIGATIONS, buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
 import { resolveTaskCommand } from './kwf-task.mjs';
@@ -723,11 +726,22 @@ for (const caseDef of CASES) {
       !mobileInput.lintOnly &&
       !mobileInput.trpcOnly &&
       changedFiles.length > 0 &&
-      changedFiles.length <= 20 &&
-      changedFiles.every(file => /^apps\/mobile\/src\/.+\.(?:ts|tsx|js|jsx)$/.test(file))
+      changedFiles.length <= MOBILE_RELATED_MAX_FILES &&
+      changedFiles.every(file => isMobileRelatedSourceFile(file) && existsSync(join(dir, file)))
     ) {
-      mobileInput.testMode = 'related';
-      mobileInput.testFiles = [...changedFiles].sort();
+      let guardFiles = null;
+      try {
+        guardFiles = discoverMobileFsReadingTestPaths(join(dir, 'apps', 'mobile')).map(
+          file => `apps/mobile/${file}`
+        );
+      } catch {
+        guardFiles = null;
+      }
+      if (guardFiles && guardFiles.length <= MOBILE_RELATED_MAX_GUARD_FILES) {
+        mobileInput.testMode = 'related';
+        mobileInput.testFiles = [...changedFiles].sort();
+        mobileInput.testGuardFiles = guardFiles;
+      }
     }
     const extensionInput = extensionSelection(changedFiles, caseDef.event, effectiveFull);
     const expectedDoc = buildSelectedObligations({
@@ -1074,6 +1088,13 @@ test('scoped apps/mobile/src pull request emits four related mobile test shards 
     const badFullTask = badFull.tasks.find(task => task.input.kind === 'mobile-test-shard');
     badFullTask.input.total = 23;
     assert.equal(validateNativePlan(badFull).ok, false);
+    const tooManyGuards = structuredClone(plan);
+    tooManyGuards.tasks.find(task => task.input.kind === 'mobile-test-shard').input.guardFiles =
+      Array.from(
+        { length: MOBILE_RELATED_MAX_GUARD_FILES + 1 },
+        (_, index) => `apps/mobile/scripts/guard-${index}.test.ts`
+      );
+    assert.equal(validateNativePlan(tooManyGuards).ok, false);
 
     const twentyFiles = Object.fromEntries(
       Array.from({ length: 20 }, (_, index) => [
@@ -1196,8 +1217,38 @@ test('mobile related mode fails closed to full mobile shards', () => {
       }),
       'invalid base'
     );
+    reset();
+    git(['rm', '-q', 'apps/mobile/src/index.ts']);
+    git(['commit', '--quiet', '-m', 'deleted mobile source']);
+    const deletedHead = git(['rev-parse', 'HEAD']).trim();
+    assertFullShards(build(deletedHead), 'deleted mobile source');
   } finally {
     reset();
+  }
+});
+
+test('mobile fs-reading guard discovery matches every mobile test extension', () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'mobile-fs-guards-'));
+  try {
+    mkdirSync(join(rootDir, 'src'), { recursive: true });
+    mkdirSync(join(rootDir, 'scripts'), { recursive: true });
+    mkdirSync(join(rootDir, 'modules', 'native'), { recursive: true });
+    writeFileSync(
+      join(rootDir, 'scripts', 'guard.test.tsx'),
+      "import { readFileSync } from 'node:fs';\n"
+    );
+    writeFileSync(join(rootDir, 'modules', 'native', 'guard.test.js'), 'export const x = 1;\n');
+    writeFileSync(
+      join(rootDir, 'src', 'reader.test.ts'),
+      "import { readFileSync } from 'node:fs';\n"
+    );
+    assert.deepEqual(discoverMobileFsReadingTestPaths(rootDir), [
+      'modules/native/guard.test.js',
+      'scripts/guard.test.tsx',
+      'src/reader.test.ts',
+    ]);
+  } finally {
+    rmSync(rootDir, { recursive: true, force: true });
   }
 });
 

@@ -22,9 +22,15 @@ import {
 import {
   DB_SUITES,
   MOBILE_RELATED_MAX_FILES,
+  MOBILE_RELATED_MAX_GUARD_FILES,
   MOBILE_RELATED_SHARD_COUNT,
 } from './full-inventory.mjs';
 import { discoverMobileFsReadingTestPaths } from './mobile-fs-reading-tests.mjs';
+import {
+  isMobileRelatedGuardFileList,
+  isMobileRelatedSourceFile,
+  isMobileRelatedSourceFileList,
+} from './mobile-related-input.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
 import { buildSelectedObligations, validateSelectedObligations } from './selected-obligations.mjs';
@@ -444,17 +450,11 @@ function selectExtension({ policyRoot, changedFiles, event, baseValid, effective
   };
 }
 
-const MOBILE_RELATED_SOURCE_FILE_RE = /^apps\/mobile\/src\/.+\.(?:ts|tsx|js|jsx)$/;
-const MOBILE_GUARD_TEST_FILE_RE = /^apps\/mobile\/.+\.test\.[cm]?[jt]sx?$/;
-
 function relatedMobileSelection({ changedFiles, event, baseValid, effectiveFull, repoDir }) {
   if (effectiveFull || !baseValid || event !== 'pull_request') return null;
   if (changedFiles.length === 0 || changedFiles.length > MOBILE_RELATED_MAX_FILES) return null;
   const valid = changedFiles.every(
-    file =>
-      MOBILE_RELATED_SOURCE_FILE_RE.test(file) &&
-      SAFE_PATH_RE.test(file) &&
-      !file.split('/').includes('..')
+    file => isMobileRelatedSourceFile(file) && existsSync(resolve(repoDir, file))
   );
   if (!valid) return null;
   let guardFiles;
@@ -463,6 +463,9 @@ function relatedMobileSelection({ changedFiles, event, baseValid, effectiveFull,
       path => `apps/mobile/${path}`
     );
   } catch {
+    return null;
+  }
+  if (!isMobileRelatedGuardFileList(guardFiles, MOBILE_RELATED_MAX_GUARD_FILES)) {
     return null;
   }
   return { files: [...changedFiles].sort(), guardFiles };
@@ -1112,32 +1115,15 @@ function makeMobileTask(row, addTask, mobile) {
     }
     const files =
       mobile?.testMode === 'related' && Array.isArray(mobile.testFiles) ? mobile.testFiles : [];
-    if (files.length === 0) {
-      fail(`related mobile test shard obligation ${id} has no related test files`);
-    }
-    for (const file of files) {
-      if (
-        typeof file !== 'string' ||
-        !MOBILE_RELATED_SOURCE_FILE_RE.test(file) ||
-        !SAFE_PATH_RE.test(file) ||
-        file.split('/').includes('..')
-      ) {
-        fail(`related mobile test file ${String(file)} is invalid`);
-      }
+    if (!isMobileRelatedSourceFileList(files, MOBILE_RELATED_MAX_FILES)) {
+      fail(`related mobile test shard obligation ${id} has invalid related test files`);
     }
     const guardFiles =
       mobile?.testMode === 'related' && Array.isArray(mobile.testGuardFiles)
         ? mobile.testGuardFiles
         : [];
-    for (const file of guardFiles) {
-      if (
-        typeof file !== 'string' ||
-        !MOBILE_GUARD_TEST_FILE_RE.test(file) ||
-        !SAFE_PATH_RE.test(file) ||
-        file.split('/').includes('..')
-      ) {
-        fail(`related mobile guard test file ${String(file)} is invalid`);
-      }
+    if (!isMobileRelatedGuardFileList(guardFiles, MOBILE_RELATED_MAX_GUARD_FILES)) {
+      fail(`related mobile test shard obligation ${id} has invalid related guard test files`);
     }
     addTask({
       ...base,
@@ -1564,27 +1550,10 @@ export function validateNativePlan(plan) {
       if (task.input.kind === 'mobile-test-shard') {
         const { shard, total, mode, files, guardFiles } = task.input;
         const filesValid =
-          files === undefined ||
-          (Array.isArray(files) &&
-            files.length >= 1 &&
-            files.length <= MOBILE_RELATED_MAX_FILES &&
-            files.every(
-              file =>
-                typeof file === 'string' &&
-                MOBILE_RELATED_SOURCE_FILE_RE.test(file) &&
-                SAFE_PATH_RE.test(file) &&
-                !file.split('/').includes('..')
-            ));
+          files === undefined || isMobileRelatedSourceFileList(files, MOBILE_RELATED_MAX_FILES);
         const guardFilesValid =
           guardFiles === undefined ||
-          (Array.isArray(guardFiles) &&
-            guardFiles.every(
-              file =>
-                typeof file === 'string' &&
-                MOBILE_GUARD_TEST_FILE_RE.test(file) &&
-                SAFE_PATH_RE.test(file) &&
-                !file.split('/').includes('..')
-            ));
+          isMobileRelatedGuardFileList(guardFiles, MOBILE_RELATED_MAX_GUARD_FILES);
         const modeValid =
           mode === 'related'
             ? total === MOBILE_RELATED_SHARD_COUNT &&

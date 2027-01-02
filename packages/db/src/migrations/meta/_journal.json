@@ -4705,6 +4705,13 @@
       "when": 1798848916350,
       "tag": "0671_kilocode_users_legacy_normalized_email_index",
       "breakpoints": true
+    },
+    {
+      "idx": 672,
+      "version": "7",
+      "when": 1798869898000,
+      "tag": "0672_cloud_agent_webhook_triggers_canonical_config",
+      "breakpoints": true
     }
   ]
 }

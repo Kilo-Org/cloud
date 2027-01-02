@@ -428,4 +428,79 @@ describe('admin webhook request policy', () => {
     );
     expect(trigger).not.toHaveProperty('inboundUrl');
   });
+
+  it('prefers canonical PostgreSQL configuration while preserving DO schedule fields', async () => {
+    const owner = await insertTestUser();
+    const admin = await insertTestUser({ is_admin: true });
+    const profileId = crypto.randomUUID();
+    await db.insert(agent_environment_profiles).values({
+      id: profileId,
+      name: 'Webhook test',
+      owned_by_user_id: owner.id,
+      owned_by_organization_id: null,
+    });
+    const triggerId = 'canonical-trigger';
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: triggerId,
+      user_id: owner.id,
+      organization_id: null,
+      target_type: 'cloud_agent',
+      github_repo: 'example/repository',
+      profile_id: profileId,
+      execution_user_id: owner.id,
+      mode: 'canonical-mode',
+      model: 'canonical-model',
+      variant: 'high',
+      prompt_template: 'Canonical prompt',
+      body_schema: { type: 'object' },
+      auto_commit: false,
+      condense_on_complete: true,
+      skip_if_running: true,
+      webhook_auth_header: 'x-secret',
+      webhook_auth_secret_hash: 'existing-hash',
+    });
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        triggerId,
+        namespace: `user/${owner.id}`,
+        userId: owner.id,
+        orgId: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        isActive: true,
+        targetType: 'cloud_agent',
+        githubRepo: 'example/repository',
+        mode: 'stale-mode',
+        model: 'stale-model',
+        promptTemplate: 'Stale prompt',
+        webhookAuthConfigured: false,
+        activationMode: 'webhook',
+        lastScheduledAt: '2026-01-01T00:00:00.000Z',
+        nextScheduledAt: '2026-01-02T00:00:00.000Z',
+      },
+    });
+
+    const trigger = await createCaller({
+      user: admin,
+      credential: 'session',
+      webSessionId: 'webhook-session',
+    }).get({ scope: 'user', userId: owner.id, triggerId });
+
+    expect(trigger).toMatchObject({
+      triggerId,
+      mode: 'canonical-mode',
+      model: 'canonical-model',
+      variant: 'high',
+      promptTemplate: 'Canonical prompt',
+      bodySchema: { type: 'object' },
+      autoCommit: false,
+      condenseOnComplete: true,
+      skipIfRunning: true,
+      webhookAuthHeader: 'x-secret',
+      webhookAuthConfigured: true,
+      lastScheduledAt: '2026-01-01T00:00:00.000Z',
+      nextScheduledAt: '2026-01-02T00:00:00.000Z',
+    });
+    expect(trigger).not.toHaveProperty('webhookAuthSecretHash');
+  });
 });

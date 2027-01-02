@@ -43,6 +43,7 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { encodeWebhookTriggerCursor } from '@kilocode/app-shared/utils';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
 
 const mockEnsureOrganizationAccess =
   jest.fn<typeof OrganizationsUtilsModule.ensureOrganizationAccess>();
@@ -4076,5 +4077,258 @@ describe('webhook trigger combined capabilities read', () => {
     expect(result).not.toHaveProperty('canSetSandboxAllocation');
     expect(result).not.toHaveProperty('sandboxSelection');
     expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+  });
+});
+
+describe('canonical PostgreSQL trigger configuration', () => {
+  const canonicalTriggerRow = {
+    id: '00000000-0000-4000-8000-000000000002',
+    activation_mode: 'webhook',
+    target_type: 'cloud_agent',
+    github_repo: 'owner/repo',
+    profile_id: createInput.profileId,
+    execution_user_id: null,
+    is_active: true,
+    cloud_agent_session_id: null,
+    kiloclaw_instance_id: null,
+    mode: 'canonical-mode',
+    model: 'canonical-model',
+    variant: 'high',
+    sandbox_allocation: null,
+    environment_id: null,
+    prompt_template: 'Canonical prompt',
+    body_schema: { type: 'object' },
+    auto_commit: false,
+    condense_on_complete: true,
+    skip_if_running: true,
+    webhook_auth_header: 'x-secret',
+    webhook_auth_secret_hash: 'existing-hash',
+    cron_expression: null,
+    cron_timezone: 'UTC',
+    updated_at: '2026-01-01 00:00:00.123456+00',
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSelectWhere.mockResolvedValue([canonicalTriggerRow]);
+    mockGetWorkerTrigger.mockResolvedValue({ found: true, config: triggerConfig });
+    mockCreateWorkerTrigger.mockResolvedValue({
+      success: true,
+      inboundUrl: 'https://inbound',
+      config: {
+        ...triggerConfig,
+        variant: 'high',
+        bodySchema: { type: 'object' },
+        autoCommit: false,
+        condenseOnComplete: true,
+        skipIfRunning: true,
+        webhookAuthHeader: 'x-secret',
+        webhookAuthConfigured: true,
+      },
+    });
+    mockUpdateWorkerTrigger.mockResolvedValue({ success: true, config: triggerConfig });
+  });
+
+  it('persists the full configuration and hashed secret on create without overwriting the hash', async () => {
+    await createCaller({ user }).create({
+      ...createInput,
+      variant: 'high',
+      bodySchema: { type: 'object' },
+      autoCommit: false,
+      condenseOnComplete: true,
+      skipIfRunning: true,
+      webhookAuth: { header: ' X-Secret ', secret: creatorSecret },
+    });
+
+    const expectedHash = await sha256Hex(creatorSecret);
+    expect(mockDbInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        execution_user_id: null,
+        mode: 'code',
+        model: 'model',
+        variant: 'high',
+        sandbox_allocation: null,
+        environment_id: null,
+        prompt_template: 'Run task',
+        body_schema: { type: 'object' },
+        auto_commit: false,
+        condense_on_complete: true,
+        skip_if_running: true,
+        webhook_auth_header: 'x-secret',
+        webhook_auth_secret_hash: expectedHash,
+      })
+    );
+
+    const projection = mockDbUpdateSet.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(projection).toMatchObject({
+      prompt_template: 'Run task',
+      variant: 'high',
+      body_schema: { type: 'object' },
+      auto_commit: false,
+      condense_on_complete: true,
+      skip_if_running: true,
+      webhook_auth_header: 'x-secret',
+    });
+    expect(projection).not.toHaveProperty('webhook_auth_secret_hash');
+  });
+
+  it('preserves the stored secret hash on header-only updates and never exposes it', async () => {
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      config: { ...triggerConfig, webhookAuthHeader: 'x-new-header', webhookAuthConfigured: true },
+    });
+
+    const result = await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      webhookAuth: { header: 'x-new-header' },
+    });
+
+    const projection = mockDbUpdateSet.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(projection).toMatchObject({ webhook_auth_header: 'x-new-header' });
+    expect(projection).not.toHaveProperty('webhook_auth_secret_hash');
+    expect(result).not.toHaveProperty('webhookAuthSecretHash');
+
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      config: {
+        ...triggerConfig,
+        webhookAuthHeader: 'x-new-header',
+        webhookAuthConfigured: false,
+      },
+    });
+    await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      webhookAuth: { header: null, secret: null },
+    });
+    const clearedProjection = mockDbUpdateSet.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(clearedProjection).toHaveProperty('webhook_auth_secret_hash', null);
+  });
+
+  it('hashes a replacement secret when an update sets one', async () => {
+    await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      webhookAuth: { secret: creatorSecret },
+    });
+
+    const projection = mockDbUpdateSet.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(projection).toHaveProperty('webhook_auth_secret_hash', await sha256Hex(creatorSecret));
+  });
+
+  it('merges canonical PostgreSQL config with DO schedule fields and hides the secret hash', async () => {
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        ...triggerConfig,
+        promptTemplate: 'Stale DO prompt',
+        mode: 'stale-do-mode',
+        lastScheduledAt: '2026-01-01T00:00:00.000Z',
+        nextScheduledAt: '2026-01-02T00:00:00.000Z',
+        webhookAuthConfigured: false,
+      },
+    });
+
+    const result = await createCaller({ user }).get({ triggerId: 'trigger-id' });
+
+    expect(result).toMatchObject({
+      promptTemplate: 'Canonical prompt',
+      mode: 'canonical-mode',
+      model: 'canonical-model',
+      variant: 'high',
+      bodySchema: { type: 'object' },
+      autoCommit: false,
+      condenseOnComplete: true,
+      skipIfRunning: true,
+      webhookAuthHeader: 'x-secret',
+      webhookAuthConfigured: true,
+      lastScheduledAt: '2026-01-01T00:00:00.000Z',
+      nextScheduledAt: '2026-01-02T00:00:00.000Z',
+    });
+    expect(result).not.toHaveProperty('webhookAuthSecretHash');
+  });
+
+  it('falls back to the worker config for legacy rows with a null prompt_template', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      { ...canonicalTriggerRow, prompt_template: null, mode: 'ignored-mode' },
+    ]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: { ...triggerConfig, promptTemplate: 'Worker prompt', mode: 'worker-mode' },
+    });
+
+    const result = await createCaller({ user }).get({ triggerId: 'trigger-id' });
+
+    expect(result).toMatchObject({ promptTemplate: 'Worker prompt', mode: 'worker-mode' });
+  });
+
+  it('keeps a legacy row unpromoted when webhook auth is configured but the secret hash is unknown', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      {
+        ...canonicalTriggerRow,
+        prompt_template: null,
+        webhook_auth_header: 'x-secret',
+        webhook_auth_secret_hash: null,
+      },
+    ]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        ...triggerConfig,
+        model: 'stale-do-model',
+        webhookAuthHeader: 'x-secret',
+        webhookAuthConfigured: true,
+      },
+    });
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      config: {
+        ...triggerConfig,
+        model: 'updated-model',
+        webhookAuthHeader: 'x-secret',
+        webhookAuthConfigured: true,
+      },
+    });
+
+    await createCaller({ user }).update({ triggerId: 'trigger-id', model: 'updated-model' });
+
+    const projection = mockDbUpdateSet.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(projection).toMatchObject({ model: 'updated-model', webhook_auth_header: 'x-secret' });
+    expect(projection).not.toHaveProperty('prompt_template');
+    expect(projection).not.toHaveProperty('webhook_auth_secret_hash');
+  });
+
+  it('promotes a legacy row once an update supplies the missing secret hash', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      {
+        ...canonicalTriggerRow,
+        prompt_template: null,
+        webhook_auth_header: 'x-secret',
+        webhook_auth_secret_hash: null,
+      },
+    ]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        ...triggerConfig,
+        webhookAuthHeader: 'x-secret',
+        webhookAuthConfigured: true,
+      },
+    });
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      config: {
+        ...triggerConfig,
+        webhookAuthHeader: 'x-secret',
+        webhookAuthConfigured: true,
+      },
+    });
+
+    await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      webhookAuth: { secret: creatorSecret },
+    });
+
+    const projection = mockDbUpdateSet.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(projection).toHaveProperty('prompt_template', 'Run task');
+    expect(projection).toHaveProperty('webhook_auth_secret_hash', await sha256Hex(creatorSecret));
   });
 });

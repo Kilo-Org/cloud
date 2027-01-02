@@ -5,6 +5,19 @@ import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/te
 
 import { api, TriggerConfigInput, TriggerConfigUpdateInput } from './api';
 import { logger } from '../util/logger';
+
+const registryRows = vi.hoisted(() => ({ current: [] as unknown[] }));
+vi.mock('@kilocode/db/client', () => ({
+  getWorkerDb: () => ({
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => registryRows.current,
+        }),
+      }),
+    }),
+  }),
+}));
 import type {
   CapturedRequest,
   CapturedRequestAdminSummary,
@@ -178,10 +191,19 @@ type StoredConfig = {
   sandboxAllocation?: SandboxAllocation;
   isActive?: boolean;
   executionUserId?: string | null;
+  model?: string | null;
+  promptTemplate?: string;
+  variant?: string;
+  bodySchema?: unknown;
+  autoCommit?: boolean;
+  condenseOnComplete?: boolean;
+  skipIfRunning?: boolean;
   cronExpression?: string | null;
   cronTimezone?: string | null;
   webhookAuthHeader?: string;
   webhookAuthSecretHash?: string;
+  lastScheduledAt?: string | null;
+  nextScheduledAt?: string | null;
 };
 
 type ScheduledInvocation = { success: true; requestId: string } | { success: false; error: string };
@@ -859,6 +881,94 @@ describe('trigger configuration validation parity', () => {
     );
     expect(configure).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+describe('canonical PostgreSQL trigger configuration', () => {
+  beforeEach(() => {
+    registryRows.current = [];
+  });
+
+  const registryRow = {
+    target_type: 'cloud_agent',
+    cloud_agent_session_id: null,
+    execution_user_id: 'user-1',
+    is_active: true,
+    kiloclaw_instance_id: null,
+    github_repo: 'owner/repo',
+    mode: 'code',
+    model: 'canonical-model',
+    variant: 'high',
+    sandbox_allocation: 'isolated-standard',
+    environment_id: null,
+    prompt_template: 'Canonical prompt',
+    profile_id: null,
+    body_schema: { type: 'object' },
+    auto_commit: false,
+    condense_on_complete: true,
+    skip_if_running: true,
+    webhook_auth_header: 'x-secret',
+    webhook_auth_secret_hash: 'secret-hash',
+    activation_mode: 'webhook',
+    cron_expression: null,
+    cron_timezone: 'UTC',
+  };
+
+  it('prefers populated PostgreSQL config while keeping DO scheduling fields', async () => {
+    const harness = createRouteHarness({
+      ...existingConfig('cloud_agent'),
+      model: 'stale-do-model',
+      promptTemplate: 'Stale DO prompt',
+      lastScheduledAt: '2026-01-01T00:00:00.000Z',
+      nextScheduledAt: '2026-01-02T00:00:00.000Z',
+    });
+    const env = {
+      ...harness.env,
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as unknown as Env;
+    registryRows.current = [registryRow];
+
+    const response = await apiRequest(
+      `/triggers/user/user-1/${TRIGGER_ID}`,
+      { method: 'GET' },
+      env
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { success: boolean; data?: Record<string, unknown> };
+    expect(body.data).toMatchObject({
+      promptTemplate: 'Canonical prompt',
+      model: 'canonical-model',
+      variant: 'high',
+      sandboxAllocation: 'isolated-standard',
+      bodySchema: { type: 'object' },
+      autoCommit: false,
+      condenseOnComplete: true,
+      skipIfRunning: true,
+      webhookAuthHeader: 'x-secret',
+      webhookAuthConfigured: true,
+      lastScheduledAt: '2026-01-01T00:00:00.000Z',
+      nextScheduledAt: '2026-01-02T00:00:00.000Z',
+    });
+    expect(body.data).not.toHaveProperty('webhookAuthSecretHash');
+    expect(body.data).not.toHaveProperty('utsWorkGrantId');
+  });
+
+  it('returns 404 when the Durable Object is missing even if a PostgreSQL row remains', async () => {
+    const harness = createRouteHarness(null);
+    const env = {
+      ...harness.env,
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as unknown as Env;
+    registryRows.current = [registryRow];
+
+    const response = await apiRequest(
+      `/triggers/user/user-1/${TRIGGER_ID}`,
+      { method: 'GET' },
+      env
+    );
+
+    expect(response.status).toBe(404);
   });
 });
 

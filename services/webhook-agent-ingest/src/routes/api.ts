@@ -12,6 +12,7 @@ import {
   TriggerConfigUpdateInput,
   formatTriggerConfigIssues,
   readTriggerConfig,
+  sanitizeTriggerConfigForResponse,
   validateTriggerCreateExecution,
   validateTriggerUpdateCrossFields,
 } from '../util/trigger-config';
@@ -321,7 +322,12 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
   const doKey = buildTriggerDOKey(namespace, triggerId);
 
   try {
-    const config = await getTriggerDOStub(c.env, doKey).getConfigForResponse();
+    const stub = getTriggerDOStub(c.env, doKey);
+    const config = c.env.HYPERDRIVE?.connectionString
+      ? sanitizeTriggerConfigForResponse(
+          await readTriggerConfig(stub, { env: c.env, namespace, triggerId })
+        )
+      : await stub.getConfigForResponse();
 
     if (!config) {
       return c.json(resError('Trigger not found'), 404);
@@ -390,7 +396,11 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
   }
 
   try {
-    const existingConfig = await readTriggerConfig(getTriggerDOStub(c.env, doKey));
+    const existingConfig = await readTriggerConfig(getTriggerDOStub(c.env, doKey), {
+      env: c.env,
+      namespace,
+      triggerId,
+    });
 
     if (!existingConfig) {
       return c.json(resError('Trigger not found'), 404);

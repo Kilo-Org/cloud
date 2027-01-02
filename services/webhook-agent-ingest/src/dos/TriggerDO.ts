@@ -50,7 +50,6 @@ import {
   compareWebhookSecret,
   hashWebhookSecret,
   normalizeAuthHeader,
-  sanitizeWebhookAuth,
   type StoredWebhookAuth,
   type WebhookAuthInput,
 } from '../util/webhook-auth';
@@ -61,6 +60,8 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { computeNextCronTime } from '../util/cron';
 import {
+  extractStoredWebhookAuth,
+  sanitizeTriggerConfigForResponse,
   validateTriggerCreateCron,
   validateTriggerCreateExecution,
   validateTriggerTargetSettings,
@@ -654,7 +655,7 @@ export class TriggerDO extends DurableObject<Env> {
 
   async getConfigForResponse(): Promise<TriggerConfigResponse | null> {
     const config = await this.getConfig();
-    return this.sanitizeConfigForResponse(config);
+    return sanitizeTriggerConfigForResponse(config);
   }
 
   /**
@@ -901,29 +902,6 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     return { header, secretHash };
-  }
-
-  private sanitizeConfigForResponse(config: TriggerConfig | null): TriggerConfigResponse | null {
-    if (!config) {
-      return null;
-    }
-
-    const {
-      webhookAuthSecretHash: _webhookAuthSecretHash,
-      utsWorkGrantId: _utsWorkGrantId,
-      ...rest
-    } = config;
-    const webhookAuth = sanitizeWebhookAuth(extractStoredWebhookAuth(config));
-
-    return {
-      ...rest,
-      githubRepo: config.githubRepo ?? null,
-      mode: config.mode ?? null,
-      model: config.model ?? null,
-      cronTimezone: config.cronTimezone ?? 'UTC',
-      webhookAuthHeader: webhookAuth.webhookAuthHeader,
-      webhookAuthConfigured: webhookAuth.webhookAuthConfigured,
-    };
   }
 
   async captureRequest(request: {
@@ -2228,16 +2206,6 @@ function parseNamespace(namespace: string): { userId: string | null; orgId: stri
   return {
     userId: namespace,
     orgId: null,
-  };
-}
-
-function extractStoredWebhookAuth(config: TriggerConfig | null): StoredWebhookAuth | null {
-  if (!config?.webhookAuthHeader || !config.webhookAuthSecretHash) {
-    return null;
-  }
-  return {
-    header: config.webhookAuthHeader,
-    secretHash: config.webhookAuthSecretHash,
   };
 }
 

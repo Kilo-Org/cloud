@@ -215,25 +215,40 @@ async function clearOrganizationCreatorExecution(
       executionUserIds = new Map(entries);
     }
     for (const row of rows) {
-      if (executionUserIds.get(row.triggerId) !== userId) continue;
-      const [current] = await db
-        .select({ id: cloud_agent_webhook_triggers.id })
-        .from(cloud_agent_webhook_triggers)
-        .where(eq(cloud_agent_webhook_triggers.id, row.id))
-        .limit(1);
-      if (!current) continue;
-      const updated = await updateWorkerTrigger(
-        undefined,
-        organizationId,
-        row.triggerId,
-        { clearExecutionUserId: userId },
-        workerCallOptions(options.deadlineMs, options.signal)
-      );
-      if (!updated.success && !updated.isNotFound) {
-        throw new Error(
-          `Failed to clear creator from webhook trigger ${row.triggerId}: ${updated.error}`
+      const workerExecutionUserId = executionUserIds.get(row.triggerId) ?? null;
+      if (workerExecutionUserId === userId) {
+        const [current] = await db
+          .select({ id: cloud_agent_webhook_triggers.id })
+          .from(cloud_agent_webhook_triggers)
+          .where(eq(cloud_agent_webhook_triggers.id, row.id))
+          .limit(1);
+        if (!current) continue;
+        const updated = await updateWorkerTrigger(
+          undefined,
+          organizationId,
+          row.triggerId,
+          { clearExecutionUserId: userId },
+          workerCallOptions(options.deadlineMs, options.signal)
         );
+        if (!updated.success && !updated.isNotFound) {
+          throw new Error(
+            `Failed to clear creator from webhook trigger ${row.triggerId}: ${updated.error}`
+          );
+        }
+      } else if (workerExecutionUserId !== null) {
+        continue;
       }
+      // Retries may observe that the worker already cleared the creator while a
+      // previous registry update failed, so reconcile under the row/user guard.
+      await db
+        .update(cloud_agent_webhook_triggers)
+        .set({ execution_user_id: null })
+        .where(
+          and(
+            eq(cloud_agent_webhook_triggers.id, row.id),
+            eq(cloud_agent_webhook_triggers.execution_user_id, userId)
+          )
+        );
     }
   }
 }

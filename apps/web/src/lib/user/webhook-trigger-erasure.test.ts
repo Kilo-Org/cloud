@@ -9,7 +9,29 @@ import type * as OutboxModule from '@kilocode/db/external-side-effect-outbox';
 import type * as WebhookAgentClientModule from '@/lib/webhook-agent/webhook-agent-client';
 import type * as DispatcherModule from './webhook-trigger-erasure';
 
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() } }));
+const mockUpdateState: {
+  setCalls: Array<Record<string, unknown>>;
+  whereCalls: unknown[];
+  failure: Error | null;
+} = { setCalls: [], whereCalls: [], failure: null };
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: {
+    select: jest.fn(),
+    update: jest.fn(() => ({
+      set: (values: Record<string, unknown>) => {
+        mockUpdateState.setCalls.push(values);
+        return {
+          where: (condition: unknown) => {
+            mockUpdateState.whereCalls.push(condition);
+            if (mockUpdateState.failure) return Promise.reject(mockUpdateState.failure);
+            return Promise.resolve();
+          },
+        };
+      },
+    })),
+  },
+}));
 jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
   ...jest.requireActual<typeof OutboxModule>('@kilocode/db/external-side-effect-outbox'),
   claimDueWebhookTriggerErasures: jest.fn(),
@@ -28,7 +50,9 @@ jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   updateWorkerTrigger: jest.fn(),
 }));
 
-const mockDb = jest.requireMock<{ db: { select: jest.Mock } }>('@kilocode/web-shared/lib/drizzle');
+const mockDb = jest.requireMock<{ db: { select: jest.Mock; update: jest.Mock } }>(
+  '@kilocode/web-shared/lib/drizzle'
+);
 const {
   claimDueWebhookTriggerErasures,
   deleteWebhookTriggerErasure,
@@ -112,6 +136,9 @@ function mockSelectSequence(...results: unknown[][]) {
 describe('dispatchQueuedWebhookTriggerErasures', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockUpdateState.setCalls.length = 0;
+    mockUpdateState.whereCalls.length = 0;
+    mockUpdateState.failure = null;
     mockSelectSequence();
     reclaim.mockResolvedValue([]);
     rearm.mockResolvedValue([]);
@@ -467,6 +494,146 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
       { clearExecutionUserId: 'synthetic-user-1' },
       { budgetMs: expect.any(Number) }
     );
+    expect(mockDb.db.update).toHaveBeenCalledTimes(1);
+    expect(mockUpdateState.setCalls[0]).toEqual({ execution_user_id: null });
+    const updateDialect = new PgDialect();
+    const updateQuery = updateDialect.sqlToQuery(mockUpdateState.whereCalls[0] as SQL);
+    expect(updateQuery.sql).toContain('"id" =');
+    expect(updateQuery.sql).toContain('"execution_user_id" =');
+    expect(updateQuery.params).toEqual(
+      expect.arrayContaining(['org-trigger-row', 'synthetic-user-1'])
+    );
+  });
+
+  test('reconciles Postgres creator execution when the worker already cleared it', async () => {
+    const detachData: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: [],
+      organizationTriggers: [],
+      organizationCreatorDetach: {
+        organizationIds: ['synthetic-organization-1'],
+        createdBefore: '2026-01-01T00:00:00.000Z',
+      },
+    };
+    claim.mockResolvedValueOnce([makeRow(1, detachData)]);
+    mockSelectSequence([{ id: 'org-trigger-row', triggerId: 'organization-trigger-1' }]);
+    getExecutionUserIds.mockResolvedValueOnce({
+      supported: true,
+      executionUserIds: new Map<string, string | null>([['organization-trigger-1', null]]),
+    });
+
+    await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toMatchObject({
+      delivered: 1,
+    });
+
+    expect(updateWorker).not.toHaveBeenCalled();
+    expect(mockDb.db.update).toHaveBeenCalledTimes(1);
+    expect(mockUpdateState.setCalls[0]).toEqual({ execution_user_id: null });
+    const updateQuery = new PgDialect().sqlToQuery(mockUpdateState.whereCalls[0] as SQL);
+    expect(updateQuery.sql).toContain('"id" =');
+    expect(updateQuery.sql).toContain('"execution_user_id" =');
+    expect(updateQuery.params).toEqual(
+      expect.arrayContaining(['org-trigger-row', 'synthetic-user-1'])
+    );
+  });
+
+  test('does not clear Postgres creator execution when the worker detach fails', async () => {
+    const detachData: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: [],
+      organizationTriggers: [],
+      organizationCreatorDetach: {
+        organizationIds: ['synthetic-organization-1'],
+        createdBefore: '2026-01-01T00:00:00.000Z',
+      },
+    };
+    claim.mockResolvedValueOnce([makeRow(1, detachData)]);
+    mockSelectSequence(
+      [{ id: 'org-trigger-row', triggerId: 'organization-trigger-1' }],
+      [{ id: 'org-trigger-row' }]
+    );
+    getExecutionUserIds.mockResolvedValueOnce({
+      supported: true,
+      executionUserIds: new Map<string, string | null>([
+        ['organization-trigger-1', 'synthetic-user-1'],
+      ]),
+    });
+    updateWorker.mockResolvedValueOnce({
+      success: false,
+      error: 'worker unavailable',
+      status: 503,
+      isNotFound: false,
+    });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toMatchObject({
+        delivered: 0,
+        retried: 1,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(updateWorker).toHaveBeenCalledTimes(1);
+    expect(mockDb.db.update).not.toHaveBeenCalled();
+    expect(deleteMarker).not.toHaveBeenCalled();
+  });
+
+  test('retries a failed Postgres creator reconciliation and clears it once the worker is detached', async () => {
+    const detachData: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: [],
+      organizationTriggers: [],
+      organizationCreatorDetach: {
+        organizationIds: ['synthetic-organization-1'],
+        createdBefore: '2026-01-01T00:00:00.000Z',
+      },
+    };
+    const row = makeRow(1, detachData);
+    claim.mockResolvedValueOnce([row]);
+    mockSelectSequence(
+      [{ id: 'org-trigger-row', triggerId: 'organization-trigger-1' }],
+      [{ id: 'org-trigger-row' }]
+    );
+    getExecutionUserIds.mockResolvedValueOnce({
+      supported: true,
+      executionUserIds: new Map<string, string | null>([
+        ['organization-trigger-1', 'synthetic-user-1'],
+      ]),
+    });
+    mockUpdateState.failure = new Error('registry unavailable');
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toMatchObject({
+        delivered: 0,
+        retried: 1,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(markRetry).toHaveBeenCalledWith(expect.anything(), {
+      id: row.id,
+      claimedAt: row.claimed_at!,
+      error: 'webhook_trigger_erasure_failed',
+    });
+    expect(deleteMarker).not.toHaveBeenCalled();
+
+    mockUpdateState.failure = null;
+    claim.mockResolvedValueOnce([row]);
+    mockSelectSequence([{ id: 'org-trigger-row', triggerId: 'organization-trigger-1' }]);
+    getExecutionUserIds.mockResolvedValueOnce({
+      supported: true,
+      executionUserIds: new Map<string, string | null>([['organization-trigger-1', null]]),
+    });
+
+    await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toMatchObject({
+      delivered: 1,
+    });
+
+    expect(updateWorker).toHaveBeenCalledTimes(1);
+    expect(mockUpdateState.setCalls.at(-1)).toEqual({ execution_user_id: null });
+    expect(deleteMarker).toHaveBeenCalled();
   });
 
   test('detaches the erased creator from organization triggers when batch identity lookup is unsupported', async () => {

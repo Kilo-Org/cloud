@@ -243,10 +243,11 @@ function abortReason(signal: AbortSignal): 'timeout' | 'aborted' {
 
 async function cancelLookupResponseBody(response: Response): Promise<void> {
   const body = response.body;
-  if (body === null || response.bodyUsed || body.locked) return;
+  if (body === null || response.bodyUsed) return;
   try {
     await body.cancel();
   } catch (error) {
+    if (body.locked) return;
     logPatLookupFailure('body_cancel_failed', {
       httpStatus: response.status,
       errorName: diagnosticErrorName(error),

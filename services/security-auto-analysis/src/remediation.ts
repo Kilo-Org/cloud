@@ -1888,7 +1888,10 @@ async function verifyPr(params: {
       redirect: 'manual',
     }
   );
-  if (!response.ok) return null;
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return null;
+  }
   const pr = await response.json<{
     number?: number;
     html_url?: string;
@@ -1941,7 +1944,10 @@ async function recoverPrByExpectedBranch(params: {
       redirect: 'manual',
     }
   );
-  if (!response.ok) return null;
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return null;
+  }
   const prs = await response.json<
     Array<{
       number?: number;

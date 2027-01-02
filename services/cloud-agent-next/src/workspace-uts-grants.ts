@@ -31,7 +31,7 @@ const WORKSPACE_GRANT_TIMEOUT_MS = 5_000;
  */
 export function discardResponseBody(response: Response): void {
   const body = response.body;
-  if (body === null || response.bodyUsed || body.locked) return;
+  if (body === null || response.bodyUsed) return;
   try {
     void body.cancel().catch(() => undefined);
   } catch {

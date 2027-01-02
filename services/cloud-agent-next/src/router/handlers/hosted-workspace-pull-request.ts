@@ -544,6 +544,7 @@ async function githubRequest(
     throw new GitHubRequestError('unavailable');
   }
   if (response.status === 401 || response.status === 403 || response.status === 429) {
+    await response.body?.cancel().catch(() => undefined);
     if (
       response.status === 429 ||
       response.headers.get('retry-after') !== null ||
@@ -553,8 +554,14 @@ async function githubRequest(
     }
     throw new GitHubRequestError('access_denied');
   }
-  if (response.status === 404) throw new GitHubRequestError('not_found');
-  if (!response.ok) throw new GitHubRequestError('unavailable');
+  if (response.status === 404) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new GitHubRequestError('not_found');
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new GitHubRequestError('unavailable');
+  }
   let data: unknown;
   try {
     data = await response.json();

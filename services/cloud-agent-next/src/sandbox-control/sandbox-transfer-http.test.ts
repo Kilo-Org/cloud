@@ -49,6 +49,80 @@ describe('sandbox transfer HTTP helpers', () => {
     expect(await readBoundedBytes(tooLarge, 3)).toBeUndefined();
   });
 
+  it('pre-sizes the buffer from a valid Content-Length and returns a view', async () => {
+    const body = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const request = {
+      headers: new Headers({ 'Content-Length': '4096' }),
+      body,
+    } as unknown as Request;
+    const read = await readBoundedBytes(request, 8192);
+    expect(read).toEqual(new Uint8Array([1, 2, 3, 4]));
+    if (read === undefined) throw new Error('expected bytes');
+    expect(read.byteLength).toBe(4);
+    expect(read.buffer.byteLength).toBe(4096);
+  });
+
+  it.each([
+    { label: 'missing', headers: new Headers(), maxBytes: 100_000, capacity: 16 * 1024 },
+    {
+      label: 'invalid',
+      headers: new Headers({ 'Content-Length': 'abc' }),
+      maxBytes: 100_000,
+      capacity: 16 * 1024,
+    },
+    {
+      label: 'oversized',
+      headers: new Headers({ 'Content-Length': '5000' }),
+      maxBytes: 4096,
+      capacity: 4096,
+    },
+  ])(
+    'falls back to a bounded initial buffer for a $label Content-Length',
+    async ({ headers, maxBytes, capacity }) => {
+      const body = new ReadableStream<Uint8Array>(
+        {
+          start(controller) {
+            controller.enqueue(new Uint8Array([9]));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 }
+      );
+      const read = await readBoundedBytes({ headers, body } as unknown as Request, maxBytes);
+      expect(read).toEqual(new Uint8Array([9]));
+      if (read === undefined) throw new Error('expected bytes');
+      expect(read.buffer.byteLength).toBe(capacity);
+    }
+  );
+
+  it('does not allocate above the declared byte cap for a large Content-Length', async () => {
+    const body = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          controller.enqueue(new Uint8Array([1]));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const request = {
+      headers: new Headers({ 'Content-Length': '1000000' }),
+      body,
+    } as unknown as Request;
+    const read = await readBoundedBytes(request, 3);
+    expect(read).toEqual(new Uint8Array([1]));
+    if (read === undefined) throw new Error('expected bytes');
+    expect(read.buffer.byteLength).toBe(3);
+  });
+
   it('copies one-byte chunks into the result without retaining them', async () => {
     const total = 40_000;
     // The sender reuses one backing buffer, so a retained chunk would read back its last value.

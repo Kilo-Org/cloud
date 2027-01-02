@@ -889,6 +889,7 @@ vars:
     production: brand/social-card-bd333d89160d.png
     targets:
       - worker:pages
+      - worker:pages-prod
   PAT_LOOKUP_CONNECTIONS:
     description: Cloudflare Worker Wrangler non-secret variable `PAT_LOOKUP_CONNECTIONS`.
     production: '32'

@@ -46,9 +46,6 @@ import { stsBrokerProof, secretsSource, type SecuritySyncSecretsEnv } from '../s
 
 const STUCK_CLAIM_RECOVERY_MINUTES = 5;
 const MAX_SLA_MATERIALIZATION_PER_OWNER_PER_TICK = 250;
-// Owners are evaluated in bounded batches so a small admission budget stops scanning owners
-// once the tick's materialization budget is spent instead of joining every eligible owner.
-const SLA_OWNER_QUERY_BATCH_SIZE = 50;
 // Each dispatch costs one fetch subrequest, and the tick mints one STS token over a service
 // binding. Workers allow 1,000 subrequests per invocation, so 250 dispatches leave headroom in
 // the subrequest budget. Concurrency 10 with a 10 s timeout bounds worst-case wall time to 250 s,
@@ -360,10 +357,13 @@ async function recoverStagedRows(
     STAGED_RECOVERY_LIMIT
   );
   let stagedRecovered = 0;
-  const cancellations = new Map<NotificationCancellationReason, string[]>();
+  const cancellations = new Map<string, string[]>();
 
-  await canonicalizeStagedOwnerRepos(db, rows, states);
+  if (maxPublish > 0) {
+    await canonicalizeStagedOwnerRepos(db, rows, states);
+  }
 
+  const publishIds: string[] = [];
   for (const row of rows) {
     const decision = classifyNotificationEligibility(row, states, recipients, now);
     if (decision.outcome !== 'eligible') {
@@ -377,18 +377,21 @@ async function recoverStagedRows(
       }
       continue;
     }
-    if (stagedRecovered >= maxPublish) continue;
+    if (publishIds.length >= maxPublish) continue;
+    publishIds.push(row.notificationId);
+  }
+  if (publishIds.length > 0) {
     const updated = await db
       .update(security_finding_notifications)
       .set({ status: SecurityFindingNotificationStatus.Pending, updated_at: sql`now()` })
       .where(
         and(
-          eq(security_finding_notifications.id, row.notificationId),
+          inArray(security_finding_notifications.id, publishIds),
           eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Staged)
         )
       )
       .returning({ id: security_finding_notifications.id });
-    stagedRecovered += updated.length;
+    stagedRecovered = updated.length;
   }
   const cancelled = await cancelNotificationsByReason(db, cancellations);
   return { stagedRecovered, cancelled };
@@ -419,18 +422,14 @@ async function canonicalizeStagedOwnerRepos(
     entry.repoFullNames.add(row.repoFullName);
   }
 
-  for (const { owner, repoFullNames } of reposByOwner.values()) {
-    await supersedeDuplicateFindings(db, [...repoFullNames], owner);
-  }
-}
-
-async function supersedeDuplicateFindings(
-  db: Pick<WorkerDb, 'transaction'>,
-  repoFullNames: string[],
-  owner: SecurityNotificationOwner
-): Promise<void> {
+  if (reposByOwner.size === 0) return;
   await db.transaction(async tx => {
-    await supersedeDuplicateFindingsInRepositories(tx, { owner, repoFullNames });
+    for (const { owner, repoFullNames } of reposByOwner.values()) {
+      await supersedeDuplicateFindingsInRepositories(tx, {
+        owner,
+        repoFullNames: [...repoFullNames],
+      });
+    }
   });
 }
 
@@ -482,7 +481,7 @@ async function cancelIneligibleRows(
     [SecurityFindingNotificationStatus.Pending],
     INELIGIBLE_EVALUATION_LIMIT
   );
-  const cancellations = new Map<NotificationCancellationReason, string[]>();
+  const cancellations = new Map<string, string[]>();
   for (const row of rows) {
     const decision = classifyNotificationEligibility(row, states, recipients, now);
     if (decision.outcome !== 'cancelled') continue;
@@ -498,7 +497,7 @@ async function cancelIneligibleRows(
 
 async function cancelNotificationsByReason(
   db: WorkerDb,
-  notificationIdsByReason: Map<NotificationCancellationReason, string[]>
+  notificationIdsByReason: ReadonlyMap<string, string[]>
 ): Promise<number> {
   let cancelled = 0;
   for (const [reason, notificationIds] of notificationIdsByReason) {
@@ -521,29 +520,6 @@ async function cancelNotificationsByReason(
     cancelled += rows.length;
   }
   return cancelled;
-}
-
-async function cancelNotification(
-  db: WorkerDb,
-  notificationId: string,
-  reason: string
-): Promise<number> {
-  const rows = await db
-    .update(security_finding_notifications)
-    .set({
-      status: SecurityFindingNotificationStatus.Cancelled,
-      claimed_at: null,
-      error_message: reason,
-      updated_at: sql`now()`,
-    })
-    .where(
-      and(
-        eq(security_finding_notifications.id, notificationId),
-        inArray(security_finding_notifications.status, [...ACTIVE_NOTIFICATION_STATUSES])
-      )
-    )
-    .returning({ id: security_finding_notifications.id });
-  return rows.length;
 }
 
 async function materializeSlaNotifications(
@@ -607,280 +583,267 @@ async function materializeSlaNotifications(
     kind: SlaNotificationKind;
   }> = [];
 
-  for (
-    let chunkStart = 0;
-    chunkStart < orderedOwners.length;
-    chunkStart += SLA_OWNER_QUERY_BATCH_SIZE
-  ) {
-    const remainingGlobalBeforeChunk = maxAttempts - attempted;
-    if (remainingGlobalBeforeChunk <= 0) {
-      capReached = true;
-      break;
-    }
+  const orgOwnerPositions: number[] = [];
+  const orgOrganizationIds: string[] = [];
+  const orgRecipientUserIds: string[] = [];
+  const orgWarningDays: number[] = [];
+  const orgMinSeverityRanks: number[] = [];
+  const userOwnerPositions: number[] = [];
+  const userUserIds: string[] = [];
+  const userRecipientUserIds: string[] = [];
+  const userWarningDays: number[] = [];
+  const userMinSeverityRanks: number[] = [];
 
-    const chunkOwners = orderedOwners.slice(chunkStart, chunkStart + SLA_OWNER_QUERY_BATCH_SIZE);
-    const orgOwnerPositions: number[] = [];
-    const orgOrganizationIds: string[] = [];
-    const orgRecipientUserIds: string[] = [];
-    const orgWarningDays: number[] = [];
-    const orgMinSeverityRanks: number[] = [];
-    const userOwnerPositions: number[] = [];
-    const userUserIds: string[] = [];
-    const userRecipientUserIds: string[] = [];
-    const userWarningDays: number[] = [];
-    const userMinSeverityRanks: number[] = [];
-
-    for (let ownerPosition = 0; ownerPosition < chunkOwners.length; ownerPosition++) {
-      const orderedOwner = chunkOwners[ownerPosition];
-      if (!orderedOwner) continue;
-      const { state, recipientIds } = orderedOwner;
-      const warningDays = state.policy.sla_notification_warning_days;
-      const minSeverityRank = SECURITY_SEVERITY_RANKS[state.policy.sla_notification_min_severity];
-      if (isOrganizationNotificationOwner(state.owner)) {
-        for (const recipientUserId of recipientIds) {
-          orgOwnerPositions.push(ownerPosition);
-          orgOrganizationIds.push(state.owner.organizationId);
-          orgRecipientUserIds.push(recipientUserId);
-          orgWarningDays.push(warningDays);
-          orgMinSeverityRanks.push(minSeverityRank);
-        }
-      } else {
-        for (const recipientUserId of recipientIds) {
-          userOwnerPositions.push(ownerPosition);
-          userUserIds.push(state.owner.userId);
-          userRecipientUserIds.push(recipientUserId);
-          userWarningDays.push(warningDays);
-          userMinSeverityRanks.push(minSeverityRank);
-        }
+  for (let ownerPosition = 0; ownerPosition < orderedOwners.length; ownerPosition++) {
+    const orderedOwner = orderedOwners[ownerPosition];
+    if (!orderedOwner) continue;
+    const { state, recipientIds } = orderedOwner;
+    const warningDays = state.policy.sla_notification_warning_days;
+    const minSeverityRank = SECURITY_SEVERITY_RANKS[state.policy.sla_notification_min_severity];
+    if (isOrganizationNotificationOwner(state.owner)) {
+      for (const recipientUserId of recipientIds) {
+        orgOwnerPositions.push(ownerPosition);
+        orgOrganizationIds.push(state.owner.organizationId);
+        orgRecipientUserIds.push(recipientUserId);
+        orgWarningDays.push(warningDays);
+        orgMinSeverityRanks.push(minSeverityRank);
+      }
+    } else {
+      for (const recipientUserId of recipientIds) {
+        userOwnerPositions.push(ownerPosition);
+        userUserIds.push(state.owner.userId);
+        userRecipientUserIds.push(recipientUserId);
+        userWarningDays.push(warningDays);
+        userMinSeverityRanks.push(minSeverityRank);
       }
     }
+  }
 
-    const orgKindSql = classifySlaNotificationKindSql({
-      now: sql`${nowIso}`,
-      slaDueAt: security_findings.sla_due_at,
-      warningDays: sql`org_owner.warning_days`,
-    });
-    const userKindSql = classifySlaNotificationKindSql({
-      now: sql`${nowIso}`,
-      slaDueAt: security_findings.sla_due_at,
-      warningDays: sql`user_owner.warning_days`,
-    });
-    const severityRankSql = getSecurityNotificationSeverityRankSql(security_findings.severity);
-    const perOwnerCap = Math.min(
-      MAX_SLA_MATERIALIZATION_PER_OWNER_PER_TICK,
-      remainingGlobalBeforeChunk
-    );
-    const perOwnerLimit = perOwnerCap + 1;
-    const remainingLimit = remainingGlobalBeforeChunk + 1;
+  const orgKindSql = classifySlaNotificationKindSql({
+    now: sql`${nowIso}`,
+    slaDueAt: security_findings.sla_due_at,
+    warningDays: sql`org_owner.warning_days`,
+  });
+  const userKindSql = classifySlaNotificationKindSql({
+    now: sql`${nowIso}`,
+    slaDueAt: security_findings.sla_due_at,
+    warningDays: sql`user_owner.warning_days`,
+  });
+  const severityRankSql = getSecurityNotificationSeverityRankSql(security_findings.severity);
+  const perOwnerCap = Math.min(MAX_SLA_MATERIALIZATION_PER_OWNER_PER_TICK, maxAttempts);
+  const perOwnerLimit = perOwnerCap + 1;
+  const remainingLimit = maxAttempts + 1;
 
-    // Each owner's candidates are ranked and capped by a LATERAL scan ordered by `sla_due_at`,
-    // which matches the open-SLA index and the SLA kind priority (every breach is due at or before
-    // every warning), so the per-owner LIMIT bounds the rows read for each owner.
-    const result = await db.execute<{
+  // Each owner's candidates are ranked and capped by a LATERAL scan ordered by `sla_due_at`,
+  // which matches the open-SLA index and the SLA kind priority (every breach is due at or before
+  // every warning), so the per-owner LIMIT bounds the rows read for each owner. One owner-ordered
+  // query covers every eligible owner so a tick pays a single round trip instead of owner chunks.
+  const result = await db.execute<{
+    findingId: string;
+    recipientUserId: string;
+    kind: SlaNotificationKind;
+    notificationId: string | null;
+    slaDueAt: string | Date;
+    ownerPosition: number;
+  }>(sql`
+    WITH org_owners AS (
+      SELECT
+        org_owner.owner_position,
+        org_owner.organization_id,
+        org_owner.warning_days,
+        org_owner.min_severity_rank,
+        array_agg(org_owner.recipient_user_id ORDER BY org_owner.recipient_user_id) AS recipient_user_ids
+      FROM unnest(
+        ${sql.param(orgOwnerPositions)}::int[],
+        ${sql.param(orgOrganizationIds)}::uuid[],
+        ${sql.param(orgRecipientUserIds)}::text[],
+        ${sql.param(orgWarningDays)}::int[],
+        ${sql.param(orgMinSeverityRanks)}::int[]
+      ) AS org_owner(owner_position, organization_id, recipient_user_id, warning_days, min_severity_rank)
+      GROUP BY
+        org_owner.owner_position,
+        org_owner.organization_id,
+        org_owner.warning_days,
+        org_owner.min_severity_rank
+    ),
+    user_owners AS (
+      SELECT
+        user_owner.owner_position,
+        user_owner.user_id,
+        user_owner.warning_days,
+        user_owner.min_severity_rank,
+        array_agg(user_owner.recipient_user_id ORDER BY user_owner.recipient_user_id) AS recipient_user_ids
+      FROM unnest(
+        ${sql.param(userOwnerPositions)}::int[],
+        ${sql.param(userUserIds)}::text[],
+        ${sql.param(userRecipientUserIds)}::text[],
+        ${sql.param(userWarningDays)}::int[],
+        ${sql.param(userMinSeverityRanks)}::int[]
+      ) AS user_owner(owner_position, user_id, recipient_user_id, warning_days, min_severity_rank)
+      GROUP BY
+        user_owner.owner_position,
+        user_owner.user_id,
+        user_owner.warning_days,
+        user_owner.min_severity_rank
+    ),
+    org_candidates AS (
+      SELECT
+        org_owner.owner_position AS owner_position,
+        candidate.finding_id,
+        candidate.recipient_user_id,
+        candidate.kind,
+        candidate.notification_id,
+        candidate.sla_due_at
+      FROM org_owners org_owner
+      CROSS JOIN LATERAL (
+        SELECT
+          ${security_findings.id} AS finding_id,
+          recipient.recipient_user_id AS recipient_user_id,
+          ${orgKindSql} AS kind,
+          n.id AS notification_id,
+          ${security_findings.sla_due_at} AS sla_due_at
+        FROM ${security_findings}
+        CROSS JOIN unnest(org_owner.recipient_user_ids) AS recipient(recipient_user_id)
+        LEFT JOIN ${security_finding_notifications} n
+          ON n.finding_id = ${security_findings.id}
+         AND n.recipient_user_id = recipient.recipient_user_id
+         AND n.kind = ${orgKindSql}
+        WHERE ${security_findings.owned_by_organization_id} = org_owner.organization_id
+          AND ${security_findings.status} = 'open'
+          AND ${security_findings.sla_due_at} IS NOT NULL
+          AND ${security_findings.sla_due_at} <= ((${nowIso})::timestamptz + (org_owner.warning_days * interval '1 day'))
+          AND COALESCE(${security_findings.ignored_reason}, '') NOT LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN}
+          AND ${severityRankSql} <= org_owner.min_severity_rank
+          AND (${orgKindSql}) IS NOT NULL
+          AND (n.id IS NULL OR n.status = ${CANCELLED_NOTIFICATION_STATUS_SQL})
+        ORDER BY
+          ${security_findings.sla_due_at},
+          ${security_findings.id},
+          recipient.recipient_user_id
+        LIMIT ${perOwnerLimit}
+      ) candidate
+    ),
+    user_candidates AS (
+      SELECT
+        user_owner.owner_position AS owner_position,
+        candidate.finding_id,
+        candidate.recipient_user_id,
+        candidate.kind,
+        candidate.notification_id,
+        candidate.sla_due_at
+      FROM user_owners user_owner
+      CROSS JOIN LATERAL (
+        SELECT
+          ${security_findings.id} AS finding_id,
+          recipient.recipient_user_id AS recipient_user_id,
+          ${userKindSql} AS kind,
+          n.id AS notification_id,
+          ${security_findings.sla_due_at} AS sla_due_at
+        FROM ${security_findings}
+        CROSS JOIN unnest(user_owner.recipient_user_ids) AS recipient(recipient_user_id)
+        LEFT JOIN ${security_finding_notifications} n
+          ON n.finding_id = ${security_findings.id}
+         AND n.recipient_user_id = recipient.recipient_user_id
+         AND n.kind = ${userKindSql}
+        WHERE ${security_findings.owned_by_user_id} = user_owner.user_id
+          AND ${security_findings.status} = 'open'
+          AND ${security_findings.sla_due_at} IS NOT NULL
+          AND ${security_findings.sla_due_at} <= ((${nowIso})::timestamptz + (user_owner.warning_days * interval '1 day'))
+          AND COALESCE(${security_findings.ignored_reason}, '') NOT LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN}
+          AND ${severityRankSql} <= user_owner.min_severity_rank
+          AND (${userKindSql}) IS NOT NULL
+          AND (n.id IS NULL OR n.status = ${CANCELLED_NOTIFICATION_STATUS_SQL})
+        ORDER BY
+          ${security_findings.sla_due_at},
+          ${security_findings.id},
+          recipient.recipient_user_id
+        LIMIT ${perOwnerLimit}
+      ) candidate
+    ),
+    candidate_rows AS (
+      SELECT owner_position, finding_id, recipient_user_id, kind, notification_id, sla_due_at
+      FROM org_candidates
+      UNION ALL
+      SELECT owner_position, finding_id, recipient_user_id, kind, notification_id, sla_due_at
+      FROM user_candidates
+    )
+    SELECT
+      finding_id AS "findingId",
+      recipient_user_id AS "recipientUserId",
+      kind,
+      notification_id AS "notificationId",
+      sla_due_at AS "slaDueAt",
+      owner_position AS "ownerPosition"
+    FROM candidate_rows
+    ORDER BY
+      owner_position,
+      sla_due_at,
+      finding_id,
+      recipient_user_id
+    LIMIT ${remainingLimit}
+  `);
+
+  const rowsByOwner = new Map<
+    number,
+    Array<{
       findingId: string;
       recipientUserId: string;
       kind: SlaNotificationKind;
       notificationId: string | null;
       slaDueAt: string | Date;
-      ownerPosition: number;
-    }>(sql`
-      WITH org_owners AS (
-        SELECT
-          org_owner.owner_position,
-          org_owner.organization_id,
-          org_owner.warning_days,
-          org_owner.min_severity_rank,
-          array_agg(org_owner.recipient_user_id ORDER BY org_owner.recipient_user_id) AS recipient_user_ids
-        FROM unnest(
-          ${sql.param(orgOwnerPositions)}::int[],
-          ${sql.param(orgOrganizationIds)}::uuid[],
-          ${sql.param(orgRecipientUserIds)}::text[],
-          ${sql.param(orgWarningDays)}::int[],
-          ${sql.param(orgMinSeverityRanks)}::int[]
-        ) AS org_owner(owner_position, organization_id, recipient_user_id, warning_days, min_severity_rank)
-        GROUP BY
-          org_owner.owner_position,
-          org_owner.organization_id,
-          org_owner.warning_days,
-          org_owner.min_severity_rank
-      ),
-      user_owners AS (
-        SELECT
-          user_owner.owner_position,
-          user_owner.user_id,
-          user_owner.warning_days,
-          user_owner.min_severity_rank,
-          array_agg(user_owner.recipient_user_id ORDER BY user_owner.recipient_user_id) AS recipient_user_ids
-        FROM unnest(
-          ${sql.param(userOwnerPositions)}::int[],
-          ${sql.param(userUserIds)}::text[],
-          ${sql.param(userRecipientUserIds)}::text[],
-          ${sql.param(userWarningDays)}::int[],
-          ${sql.param(userMinSeverityRanks)}::int[]
-        ) AS user_owner(owner_position, user_id, recipient_user_id, warning_days, min_severity_rank)
-        GROUP BY
-          user_owner.owner_position,
-          user_owner.user_id,
-          user_owner.warning_days,
-          user_owner.min_severity_rank
-      ),
-      org_candidates AS (
-        SELECT
-          org_owner.owner_position AS owner_position,
-          candidate.finding_id,
-          candidate.recipient_user_id,
-          candidate.kind,
-          candidate.notification_id,
-          candidate.sla_due_at
-        FROM org_owners org_owner
-        CROSS JOIN LATERAL (
-          SELECT
-            ${security_findings.id} AS finding_id,
-            recipient.recipient_user_id AS recipient_user_id,
-            ${orgKindSql} AS kind,
-            n.id AS notification_id,
-            ${security_findings.sla_due_at} AS sla_due_at
-          FROM ${security_findings}
-          CROSS JOIN unnest(org_owner.recipient_user_ids) AS recipient(recipient_user_id)
-          LEFT JOIN ${security_finding_notifications} n
-            ON n.finding_id = ${security_findings.id}
-           AND n.recipient_user_id = recipient.recipient_user_id
-           AND n.kind = ${orgKindSql}
-          WHERE ${security_findings.owned_by_organization_id} = org_owner.organization_id
-            AND ${security_findings.status} = 'open'
-            AND ${security_findings.sla_due_at} IS NOT NULL
-            AND COALESCE(${security_findings.ignored_reason}, '') NOT LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN}
-            AND ${severityRankSql} <= org_owner.min_severity_rank
-            AND (${orgKindSql}) IS NOT NULL
-            AND (n.id IS NULL OR n.status = ${CANCELLED_NOTIFICATION_STATUS_SQL})
-          ORDER BY
-            ${security_findings.sla_due_at},
-            ${security_findings.id},
-            recipient.recipient_user_id
-          LIMIT ${perOwnerLimit}
-        ) candidate
-      ),
-      user_candidates AS (
-        SELECT
-          user_owner.owner_position AS owner_position,
-          candidate.finding_id,
-          candidate.recipient_user_id,
-          candidate.kind,
-          candidate.notification_id,
-          candidate.sla_due_at
-        FROM user_owners user_owner
-        CROSS JOIN LATERAL (
-          SELECT
-            ${security_findings.id} AS finding_id,
-            recipient.recipient_user_id AS recipient_user_id,
-            ${userKindSql} AS kind,
-            n.id AS notification_id,
-            ${security_findings.sla_due_at} AS sla_due_at
-          FROM ${security_findings}
-          CROSS JOIN unnest(user_owner.recipient_user_ids) AS recipient(recipient_user_id)
-          LEFT JOIN ${security_finding_notifications} n
-            ON n.finding_id = ${security_findings.id}
-           AND n.recipient_user_id = recipient.recipient_user_id
-           AND n.kind = ${userKindSql}
-          WHERE ${security_findings.owned_by_user_id} = user_owner.user_id
-            AND ${security_findings.status} = 'open'
-            AND ${security_findings.sla_due_at} IS NOT NULL
-            AND COALESCE(${security_findings.ignored_reason}, '') NOT LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN}
-            AND ${severityRankSql} <= user_owner.min_severity_rank
-            AND (${userKindSql}) IS NOT NULL
-            AND (n.id IS NULL OR n.status = ${CANCELLED_NOTIFICATION_STATUS_SQL})
-          ORDER BY
-            ${security_findings.sla_due_at},
-            ${security_findings.id},
-            recipient.recipient_user_id
-          LIMIT ${perOwnerLimit}
-        ) candidate
-      ),
-      candidate_rows AS (
-        SELECT owner_position, finding_id, recipient_user_id, kind, notification_id, sla_due_at
-        FROM org_candidates
-        UNION ALL
-        SELECT owner_position, finding_id, recipient_user_id, kind, notification_id, sla_due_at
-        FROM user_candidates
-      )
-      SELECT
-        finding_id AS "findingId",
-        recipient_user_id AS "recipientUserId",
-        kind,
-        notification_id AS "notificationId",
-        sla_due_at AS "slaDueAt",
-        owner_position AS "ownerPosition"
-      FROM candidate_rows
-      ORDER BY
-        owner_position,
-        sla_due_at,
-        finding_id,
-        recipient_user_id
-      LIMIT ${remainingLimit}
-    `);
+    }>
+  >();
+  for (const row of result.rows) {
+    const ownerPosition = Number(row.ownerPosition);
+    const rows = rowsByOwner.get(ownerPosition);
+    if (rows) {
+      rows.push(row);
+    } else {
+      rowsByOwner.set(ownerPosition, [row]);
+    }
+  }
 
-    const rowsByOwner = new Map<
-      number,
-      Array<{
-        findingId: string;
-        recipientUserId: string;
-        kind: SlaNotificationKind;
-        notificationId: string | null;
-        slaDueAt: string | Date;
-      }>
-    >();
-    for (const row of result.rows) {
-      const ownerPosition = Number(row.ownerPosition);
-      const rows = rowsByOwner.get(ownerPosition);
-      if (rows) {
-        rows.push(row);
-      } else {
-        rowsByOwner.set(ownerPosition, [row]);
-      }
+  for (let ownerPosition = 0; ownerPosition < orderedOwners.length; ownerPosition++) {
+    const remainingGlobal = maxAttempts - attempted;
+    if (remainingGlobal <= 0) {
+      capReached = true;
+      break;
     }
 
-    for (let ownerPosition = 0; ownerPosition < chunkOwners.length; ownerPosition++) {
-      const remainingGlobal = maxAttempts - attempted;
-      if (remainingGlobal <= 0) {
-        capReached = true;
-        break;
-      }
+    const ownerCap = Math.min(MAX_SLA_MATERIALIZATION_PER_OWNER_PER_TICK, remainingGlobal);
+    const ownerRows = rowsByOwner.get(ownerPosition) ?? [];
+    const overflowed = ownerRows.length > ownerCap;
+    const candidates = overflowed ? ownerRows.slice(0, ownerCap) : ownerRows;
+    if (overflowed) capReached = true;
 
-      const ownerCap = Math.min(MAX_SLA_MATERIALIZATION_PER_OWNER_PER_TICK, remainingGlobal);
-      const ownerRows = rowsByOwner.get(ownerPosition) ?? [];
-      const overflowed = ownerRows.length > ownerCap;
-      const candidates = overflowed ? ownerRows.slice(0, ownerCap) : ownerRows;
-      if (overflowed) capReached = true;
-
-      const orderedOwner = chunkOwners[ownerPosition];
-      if (orderedOwner) {
-        for (const candidate of candidates) {
-          const eligibleAt =
-            candidate.kind === 'sla_breach'
-              ? candidate.slaDueAt
-              : calculateSlaWarningBoundary(
-                  candidate.slaDueAt,
-                  orderedOwner.state.policy.sla_notification_warning_days
-                );
-          recordOldestAge(
-            oldestEligibleSlaCandidateAgeMsByKind,
-            candidate.kind,
-            getAgeMs(now, eligibleAt)
-          );
-          if (candidate.notificationId) {
-            cancelledIds.push(candidate.notificationId);
-          } else {
-            missing.push({
-              findingId: candidate.findingId,
-              recipientUserId: candidate.recipientUserId,
-              kind: candidate.kind,
-            });
-          }
+    const orderedOwner = orderedOwners[ownerPosition];
+    if (orderedOwner) {
+      for (const candidate of candidates) {
+        const eligibleAt =
+          candidate.kind === 'sla_breach'
+            ? candidate.slaDueAt
+            : calculateSlaWarningBoundary(
+                candidate.slaDueAt,
+                orderedOwner.state.policy.sla_notification_warning_days
+              );
+        recordOldestAge(
+          oldestEligibleSlaCandidateAgeMsByKind,
+          candidate.kind,
+          getAgeMs(now, eligibleAt)
+        );
+        if (candidate.notificationId) {
+          cancelledIds.push(candidate.notificationId);
+        } else {
+          missing.push({
+            findingId: candidate.findingId,
+            recipientUserId: candidate.recipientUserId,
+            kind: candidate.kind,
+          });
         }
       }
-
-      attempted += candidates.length;
     }
+
+    attempted += candidates.length;
   }
 
   if (cancelledIds.length > 0) {
@@ -956,7 +919,8 @@ async function selectPendingDue(db: WorkerDb): Promise<NotificationFindingRow[]>
     .limit(PENDING_SELECTION_LIMIT);
 }
 
-async function claimNotification(db: WorkerDb, notificationId: string): Promise<boolean> {
+async function claimNotifications(db: WorkerDb, notificationIds: string[]): Promise<string[]> {
+  if (notificationIds.length === 0) return [];
   const rows = await db
     .update(security_finding_notifications)
     .set({
@@ -967,13 +931,13 @@ async function claimNotification(db: WorkerDb, notificationId: string): Promise<
     })
     .where(
       and(
-        eq(security_finding_notifications.id, notificationId),
+        inArray(security_finding_notifications.id, notificationIds),
         eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Pending),
         lte(security_finding_notifications.next_attempt_at, sql`now()`)
       )
     )
     .returning({ id: security_finding_notifications.id });
-  return rows.length > 0;
+  return rows.map(row => row.id);
 }
 
 export async function dispatchNotification(
@@ -1018,7 +982,8 @@ function retryDelayMs(attemptCountAfterFailure: number, notificationId: string):
   return base + (jitterSeed % 30_000);
 }
 
-async function markSent(db: WorkerDb, notificationId: string): Promise<void> {
+async function markSentMany(db: WorkerDb, notificationIds: string[]): Promise<void> {
+  if (notificationIds.length === 0) return;
   await db
     .update(security_finding_notifications)
     .set({
@@ -1030,13 +995,17 @@ async function markSent(db: WorkerDb, notificationId: string): Promise<void> {
     })
     .where(
       and(
-        eq(security_finding_notifications.id, notificationId),
+        inArray(security_finding_notifications.id, notificationIds),
         eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Sending)
       )
     );
 }
 
-async function markDeferredInvalidPolicy(db: WorkerDb, notificationId: string): Promise<void> {
+async function markDeferredInvalidPolicyMany(
+  db: WorkerDb,
+  notificationIds: string[]
+): Promise<void> {
+  if (notificationIds.length === 0) return;
   await db
     .update(security_finding_notifications)
     .set({
@@ -1048,58 +1017,60 @@ async function markDeferredInvalidPolicy(db: WorkerDb, notificationId: string): 
     })
     .where(
       and(
-        eq(security_finding_notifications.id, notificationId),
+        inArray(security_finding_notifications.id, notificationIds),
         eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Sending)
       )
     );
 }
 
-async function markFailure(
-  db: WorkerDb,
-  row: NotificationFindingRow,
-  reason: string,
-  permanent: boolean,
-  now: Date
-): Promise<'retried' | 'failed'> {
-  const attemptCount = row.attemptCount + 1;
-  if (permanent || attemptCount >= MAX_ATTEMPTS) {
-    await db
-      .update(security_finding_notifications)
-      .set({
-        status: SecurityFindingNotificationStatus.Failed,
-        attempt_count: attemptCount,
-        claimed_at: null,
-        error_message: reason,
-        updated_at: sql`now()`,
-      })
-      .where(
-        and(
-          eq(security_finding_notifications.id, row.notificationId),
-          eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Sending)
-        )
-      );
-    return 'failed';
-  }
+type FailedNotificationUpdate = {
+  notificationId: string;
+  attemptCount: number;
+  reason: string;
+};
 
-  await db
-    .update(security_finding_notifications)
-    .set({
-      status: SecurityFindingNotificationStatus.Pending,
-      attempt_count: attemptCount,
-      claimed_at: null,
-      error_message: reason,
-      next_attempt_at: new Date(
-        now.getTime() + retryDelayMs(attemptCount, row.notificationId)
-      ).toISOString(),
-      updated_at: sql`now()`,
-    })
-    .where(
-      and(
-        eq(security_finding_notifications.id, row.notificationId),
-        eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Sending)
-      )
-    );
-  return 'retried';
+type RetriedNotificationUpdate = FailedNotificationUpdate & { nextAttemptAt: string };
+
+async function markFailedMany(db: WorkerDb, updates: FailedNotificationUpdate[]): Promise<void> {
+  if (updates.length === 0) return;
+  await db.execute(sql`
+    UPDATE security_finding_notifications AS notification
+    SET
+      status = 'failed',
+      attempt_count = batch.attempt_count,
+      claimed_at = NULL,
+      error_message = batch.error_message,
+      updated_at = now()
+    FROM unnest(
+      ${sql.param(updates.map(update => update.notificationId))}::uuid[],
+      ${sql.param(updates.map(update => update.attemptCount))}::int[],
+      ${sql.param(updates.map(update => update.reason))}::text[]
+    ) AS batch(notification_id, attempt_count, error_message)
+    WHERE notification.id = batch.notification_id
+      AND notification.status = 'sending'
+  `);
+}
+
+async function markRetriedMany(db: WorkerDb, updates: RetriedNotificationUpdate[]): Promise<void> {
+  if (updates.length === 0) return;
+  await db.execute(sql`
+    UPDATE security_finding_notifications AS notification
+    SET
+      status = 'pending',
+      attempt_count = batch.attempt_count,
+      claimed_at = NULL,
+      error_message = batch.error_message,
+      next_attempt_at = batch.next_attempt_at,
+      updated_at = now()
+    FROM unnest(
+      ${sql.param(updates.map(update => update.notificationId))}::uuid[],
+      ${sql.param(updates.map(update => update.attemptCount))}::int[],
+      ${sql.param(updates.map(update => update.reason))}::text[],
+      ${sql.param(updates.map(update => update.nextAttemptAt))}::timestamptz[]
+    ) AS batch(notification_id, attempt_count, error_message, next_attempt_at)
+    WHERE notification.id = batch.notification_id
+      AND notification.status = 'sending'
+  `);
 }
 
 async function dispatchPendingRows(
@@ -1118,6 +1089,7 @@ async function dispatchPendingRows(
   const pendingRows = await selectPendingDue(db);
   const rowsToDispatch: NotificationFindingRow[] = [];
   const ownerDispatchCounts = new Map<OwnerKey, number>();
+  const cancellations = new Map<string, string[]>();
   let cancelled = 0;
   let dispatchCapReached = false;
 
@@ -1129,7 +1101,12 @@ async function dispatchPendingRows(
     const decision = classifyNotificationEligibility(row, states, recipients, now);
     if (decision.outcome === 'deferred') continue;
     if (decision.outcome === 'cancelled') {
-      cancelled += await cancelNotification(db, row.notificationId, decision.reason);
+      const ids = cancellations.get(decision.reason);
+      if (ids) {
+        ids.push(row.notificationId);
+      } else {
+        cancellations.set(decision.reason, [row.notificationId]);
+      }
       continue;
     }
     const owner = rowOwner(row);
@@ -1144,6 +1121,8 @@ async function dispatchPendingRows(
     rowsToDispatch.push(row);
   }
 
+  cancelled += await cancelNotificationsByReason(db, cancellations);
+
   let sent = 0;
   let retried = 0;
   let failed = 0;
@@ -1151,28 +1130,43 @@ async function dispatchPendingRows(
 
   for (let i = 0; i < rowsToDispatch.length; i += DISPATCH_CONCURRENCY) {
     const batch = rowsToDispatch.slice(i, i + DISPATCH_CONCURRENCY);
+    let claimedIds: string[];
+    try {
+      claimedIds = await claimNotifications(
+        db,
+        batch.map(row => row.notificationId)
+      );
+    } catch (error) {
+      console.error('[security-notifications] dispatch claim failed', {
+        errorType: error instanceof Error ? error.name : 'UnknownError',
+      });
+      failed += batch.length;
+      continue;
+    }
+
+    const claimCounts = new Map<string, number>();
+    for (const id of claimedIds) {
+      claimCounts.set(id, (claimCounts.get(id) ?? 0) + 1);
+    }
+    const claimedRows = batch.filter(row => {
+      const remaining = claimCounts.get(row.notificationId) ?? 0;
+      if (remaining <= 0) return false;
+      claimCounts.set(row.notificationId, remaining - 1);
+      return true;
+    });
+
     const results = await Promise.allSettled(
-      batch.map(async row => {
-        const claimed = await claimNotification(db, row.notificationId);
-        if (!claimed) return 'skipped' as const;
+      claimedRows.map(async row => {
         const outcome = await dispatchNotification(backendUrl, credential, row.notificationId);
-        switch (outcome.outcome) {
-          case 'sent':
-            await markSent(db, row.notificationId);
-            return 'sent' as const;
-          case 'cancelled':
-            await cancelNotification(db, row.notificationId, outcome.reason);
-            return 'cancelled' as const;
-          case 'deferred':
-            await markDeferredInvalidPolicy(db, row.notificationId);
-            return 'deferred' as const;
-          case 'retryable_failure':
-            return markFailure(db, row, outcome.reason, false, now);
-          case 'permanent_failure':
-            return markFailure(db, row, outcome.reason, true, now);
-        }
+        return { row, outcome };
       })
     );
+
+    const sentIds: string[] = [];
+    const deferredIds: string[] = [];
+    const failedUpdates: FailedNotificationUpdate[] = [];
+    const retriedUpdates: RetriedNotificationUpdate[] = [];
+    const outcomeCancellations = new Map<string, string[]>();
 
     for (const result of results) {
       if (result.status === 'rejected') {
@@ -1182,12 +1176,64 @@ async function dispatchPendingRows(
         failed += 1;
         continue;
       }
-      if (result.value === 'sent') sent += 1;
-      if (result.value === 'retried') retried += 1;
-      if (result.value === 'failed') failed += 1;
-      if (result.value === 'deferred') deferred += 1;
-      if (result.value === 'cancelled') cancelled += 1;
+      const { row, outcome } = result.value;
+      switch (outcome.outcome) {
+        case 'sent':
+          sentIds.push(row.notificationId);
+          sent += 1;
+          break;
+        case 'cancelled': {
+          const ids = outcomeCancellations.get(outcome.reason);
+          if (ids) {
+            ids.push(row.notificationId);
+          } else {
+            outcomeCancellations.set(outcome.reason, [row.notificationId]);
+          }
+          cancelled += 1;
+          break;
+        }
+        case 'deferred':
+          deferredIds.push(row.notificationId);
+          deferred += 1;
+          break;
+        case 'retryable_failure': {
+          const attemptCount = row.attemptCount + 1;
+          if (attemptCount >= MAX_ATTEMPTS) {
+            failedUpdates.push({
+              notificationId: row.notificationId,
+              attemptCount,
+              reason: outcome.reason,
+            });
+            failed += 1;
+          } else {
+            retriedUpdates.push({
+              notificationId: row.notificationId,
+              attemptCount,
+              reason: outcome.reason,
+              nextAttemptAt: new Date(
+                now.getTime() + retryDelayMs(attemptCount, row.notificationId)
+              ).toISOString(),
+            });
+            retried += 1;
+          }
+          break;
+        }
+        case 'permanent_failure':
+          failedUpdates.push({
+            notificationId: row.notificationId,
+            attemptCount: row.attemptCount + 1,
+            reason: outcome.reason,
+          });
+          failed += 1;
+          break;
+      }
     }
+
+    await markSentMany(db, sentIds);
+    await markDeferredInvalidPolicyMany(db, deferredIds);
+    await cancelNotificationsByReason(db, outcomeCancellations);
+    await markFailedMany(db, failedUpdates);
+    await markRetriedMany(db, retriedUpdates);
   }
 
   return {

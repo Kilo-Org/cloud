@@ -12,11 +12,12 @@ import {
   SECURITY_FINDING_SUPERSEDED_REASON_PREFIX,
   SecuritySeveritySchema,
   deriveSecurityFindingAuditEventKey,
-  insertSecurityFindingAuditEvent,
+  insertSecurityFindingAuditEvents,
   securityFindingAuditOwnerKeyPart,
   toSecurityFindingAuditOwner,
+  type SecurityFindingAuditBatchWriterDb,
   type SecurityFindingAuditEventFinding,
-  type SecurityFindingAuditWriterDb,
+  type SecurityFindingAuditEventInput,
 } from '@kilocode/worker-utils/security-finding-audit';
 import {
   isOrgSecurityOwner,
@@ -196,16 +197,13 @@ export function buildSupersedeDuplicateFindingsQuery(
     `;
 }
 
-async function writeSupersededFindingAuditEvent(
-  db: SecurityFindingAuditWriterDb,
-  params: {
-    owner: SecurityFindingSupersessionOwner;
-    finding: SupersededSecurityFindingResult;
-    occurredAt: string;
-  }
-): Promise<void> {
+function buildSupersededFindingAuditEventInput(params: {
+  owner: SecurityFindingSupersessionOwner;
+  finding: SupersededSecurityFindingResult;
+  occurredAt: string;
+}): SecurityFindingAuditEventInput {
   const { owner, finding, occurredAt } = params;
-  await insertSecurityFindingAuditEvent(db, {
+  return {
     owner: toSecurityFindingAuditOwner(owner),
     finding: toAuditEventFinding(finding),
     actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
@@ -229,11 +227,11 @@ async function writeSupersededFindingAuditEvent(
       repo_full_name: finding.repoFullName,
       source_alert_number: finding.sourceId,
     },
-  });
+  };
 }
 
 export async function supersedeDuplicateFindingsInRepositories(
-  db: Pick<WorkerDb, 'execute'> & SecurityFindingAuditWriterDb,
+  db: Pick<WorkerDb, 'execute'> & SecurityFindingAuditBatchWriterDb,
   params: {
     owner: SecurityFindingSupersessionOwner;
     repoFullNames: string[];
@@ -244,8 +242,11 @@ export async function supersedeDuplicateFindingsInRepositories(
   );
   const superseded = result.rows.map(row => supersededSecurityFindingResultSchema.parse(row));
   const occurredAt = new Date().toISOString();
-  for (const finding of superseded) {
-    await writeSupersededFindingAuditEvent(db, { owner: params.owner, finding, occurredAt });
-  }
+  await insertSecurityFindingAuditEvents(
+    db,
+    superseded.map(finding =>
+      buildSupersededFindingAuditEventInput({ owner: params.owner, finding, occurredAt })
+    )
+  );
   return superseded;
 }

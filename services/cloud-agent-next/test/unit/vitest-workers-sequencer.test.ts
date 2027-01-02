@@ -91,7 +91,8 @@ function predictedMaxLoad(shards: TestSpecification[][]): number {
 }
 
 describe('workers timing sequencer', () => {
-  it('partitions every integration file plus unlisted new files across 64 shards exactly once', async () => {
+  it('partitions every integration file plus unlisted new files across 96 shards exactly once', async () => {
+    expect(integrationFiles().length).toBeGreaterThanOrEqual(WORKERS_SHARD_COUNT);
     const specs = [...integrationFiles(), ...UNLISTED_NEW_FILES].map(fakeSpec);
     const shards = await collectShardPartition(specs);
     expect(shards).toHaveLength(WORKERS_SHARD_COUNT);
@@ -153,7 +154,7 @@ describe('workers timing sequencer', () => {
 
   it('beats the default hash partition on a skewed-duration fixture and passes the 35s target', async () => {
     const relativePaths = Array.from(
-      { length: 96 },
+      { length: WORKERS_SHARD_COUNT * 2 },
       (_, index) => `test/integration/skew-fixture-${String(index).padStart(3, '0')}.test.ts`
     );
     const specs = relativePaths.map(fakeSpec);

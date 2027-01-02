@@ -20,6 +20,7 @@ import { Writable } from 'node:stream';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { isLiveProcess } from './process-liveness.mjs';
 import { buildNativePlan } from './kwf-plan.mjs';
 import {
   procsForCpus,
@@ -37,6 +38,7 @@ import {
   executeTask,
   parseFailureAnnotations,
   resolveTaskCommand,
+  sessionMemberPids,
   transformCacheInstallArgs,
   transformCacheInstallPlan,
   tryRestorePrewarmedDist,
@@ -1737,18 +1739,7 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
     const exit = await withTimeout(repeat.exit, 4000, 'repeat exit');
     assert.equal(exit.code, 143);
     assert.ok(Date.now() - started < 2000, 'repeated SIGTERM escalates bounded');
-    await waitFor(
-      () => {
-        try {
-          process.kill(repeatPid, 0);
-          return false;
-        } catch {
-          return true;
-        }
-      },
-      3000,
-      'repeat group child killed'
-    );
+    await waitFor(() => !isLiveProcess(repeatPid), 3000, 'repeat group child killed');
   } finally {
     if (repeat.child.exitCode === null) repeat.child.kill('SIGKILL');
     if (repeatPid !== null) killPid(repeatPid);
@@ -2050,6 +2041,13 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
   assert.equal(agentEnv.GITHUB_WORKSPACE, '/workspace/repo');
   assert.equal(agentEnv.RUNNER_TEMP, '/tmp');
   assert.equal(agentEnv.POSTGRES_URL, baseUrl);
+  const workerAgent = resolveTaskCommand(
+    task({
+      input: { kind: 'cloud-agent-row', row: 'workers-1', targetedFiles: [] },
+    }),
+    options
+  );
+  assert.equal(workerAgent.steps.at(-1).env.CLOUD_AGENT_WORKERS_SHARD_COUNT, '96');
   assert.ok(cloudAgentRunner.includes('$RUNNER_TEMP/wrapper-build'));
   assert.ok(cloudAgentRunner.includes('$GITHUB_WORKSPACE/services/cloud-agent-next'));
 
@@ -3307,12 +3305,8 @@ if (member === 'web') {
   const waitForPidGone = async (pid, label) => {
     const deadline = Date.now() + 2000;
     while (Date.now() < deadline) {
-      try {
-        process.kill(pid, 0);
-        await new Promise(resolveWait => setTimeout(resolveWait, 20));
-      } catch {
-        return;
-      }
+      if (!isLiveProcess(pid)) return;
+      await new Promise(resolveWait => setTimeout(resolveWait, 20));
     }
     assert.fail(`${label} ${pid} stayed alive after abort`);
   };
@@ -3600,19 +3594,7 @@ setInterval(() => {}, 1000);
     const exitInfo = await withTimeout(exit, 4000, 'packed lanes exit');
     assert.equal(exitInfo.code, 143);
     assert.ok(Date.now() - started < 2500, 'shared handler escalates bounded');
-    await waitFor(
-      () =>
-        pids.every(pid => {
-          try {
-            process.kill(pid, 0);
-            return false;
-          } catch {
-            return true;
-          }
-        }),
-      3000,
-      'both lane groups killed'
-    );
+    await waitFor(() => pids.every(pid => !isLiveProcess(pid)), 3000, 'both lane groups killed');
   } finally {
     if (child.exitCode === null) child.kill('SIGKILL');
     for (const pid of pids) killPid(pid);
@@ -4743,3 +4725,41 @@ test('executeTask times out when the deadline expires during a cache hit', async
     'steps after an expired cache hit never run'
   );
 });
+
+test(
+  'sessionMemberPids parses /proc stat entries, handles spaces/parens in comm, skips non-numeric/vanished, and respects excludePgrp',
+  { skip: process.platform !== 'linux' },
+  () => {
+    const procRoot = mkdtempSync(join(tmpdir(), 'kwf-proc-'));
+    try {
+      const writeStat = (pid, comm, pgrp, session) => {
+        mkdirSync(join(procRoot, String(pid)));
+        writeFileSync(
+          join(procRoot, String(pid), 'stat'),
+          `${pid} (${comm}) S 1 ${pgrp} ${session} 0 0 0\n`
+        );
+      };
+      // Session leader in pgrp 100
+      writeStat(100, 'node', 100, 100);
+      // Descendant in same session, separate pgrp, with spaces and parentheses in comm
+      writeStat(200, 'pnpm (lifecycle) runner', 200, 100);
+      // Process in a different session
+      writeStat(300, 'other', 300, 300);
+      // Current process should always be skipped
+      writeStat(process.pid, 'self', process.pid, 100);
+      // Vanished process directory without a stat file
+      mkdirSync(join(procRoot, '400'));
+      // Non-numeric entry
+      mkdirSync(join(procRoot, 'self'));
+      writeFileSync(join(procRoot, 'self', 'stat'), '0 (self) S 1 100 100 0 0 0\n');
+
+      assert.deepEqual(
+        sessionMemberPids(100, procRoot).sort((a, b) => a - b),
+        [100, 200]
+      );
+      assert.deepEqual(sessionMemberPids(100, procRoot, { excludePgrp: 100 }), [200]);
+    } finally {
+      rmSync(procRoot, { recursive: true, force: true });
+    }
+  }
+);

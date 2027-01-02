@@ -4,10 +4,11 @@
 
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type * as ReactI18next from 'react-i18next';
 
+import { resetNowTickersForTests } from '@/lib/hooks/now-ticker-store';
 import { lightColors } from '@/lib/hooks/use-theme-colors';
 import { type PrOverviewDto } from '@/lib/pr-review/merge/merge-blocked-reasons';
 
@@ -72,6 +73,8 @@ function overview(overrides: Partial<PrOverviewDto> = {}): PrOverviewDto {
   return dto as PrOverviewDto;
 }
 
+const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
+
 function render(dto: PrOverviewDto) {
   const rendered: { current: TestRenderer.ReactTestRenderer | null } = { current: null };
   act(() => {
@@ -80,8 +83,18 @@ function render(dto: PrOverviewDto) {
   if (!rendered.current) {
     throw new Error('render produced no tree');
   }
+  mountedRenderers.push(rendered.current);
   return rendered.current;
 }
+
+afterEach(() => {
+  for (const renderer of mountedRenderers.splice(0)) {
+    act(() => {
+      renderer.unmount();
+    });
+  }
+  resetNowTickersForTests();
+});
 
 describe('PrOverviewMeta', () => {
   it('draws only the timeline line when GitHub reported no sidebar metadata', () => {

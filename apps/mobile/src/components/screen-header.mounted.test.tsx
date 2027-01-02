@@ -3,7 +3,7 @@
 import { createRequire } from 'node:module';
 import tailwindcss from '@tailwindcss/postcss';
 import postcss from 'postcss';
-import { type ComponentProps, createElement } from 'react';
+import { type ComponentProps, createElement, type ReactElement } from 'react';
 import { View } from 'react-native';
 import type * as NativeCSSCompiler from 'react-native-css/compiler';
 import { act, TestRenderer } from '@/test/renderer';
@@ -278,16 +278,40 @@ function findInlineActionsWrapper(root: TestInstance): TestInstance {
  * invariant the slots refuse, so the layout markers are empty views.
  */
 const slotView = () => createElement(View, null);
-function renderHeader(props: ScreenHeaderProps): TestRenderer.ReactTestRenderer {
+const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
+
+function renderElement(element: ReactElement): TestRenderer.ReactTestRenderer {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
-    ref.current = TestRenderer.create(createElement(ScreenHeader, props));
+    ref.current = TestRenderer.create(element);
   });
   const renderer = ref.current;
   if (!renderer) {
     throw new Error('renderer was not created');
   }
+  const baseUnmount = renderer.unmount.bind(renderer);
+  let unmounted = false;
+  renderer.unmount = () => {
+    if (unmounted) {
+      return;
+    }
+    unmounted = true;
+    baseUnmount();
+  };
+  mountedRenderers.push(renderer);
   return renderer;
+}
+
+afterEach(() => {
+  for (const renderer of mountedRenderers.splice(0)) {
+    act(() => {
+      renderer.unmount();
+    });
+  }
+});
+
+function renderHeader(props: ScreenHeaderProps): TestRenderer.ReactTestRenderer {
+  return renderElement(createElement(ScreenHeader, props));
 }
 
 /**
@@ -1854,20 +1878,13 @@ describe('ScreenHeader mounted', () => {
   });
 
   it('reserves the offline banner height above a pinned header while offline', () => {
-    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
-    act(() => {
-      ref.current = TestRenderer.create(
-        createElement(
-          OfflineBannerSpaceProvider,
-          { isOffline: true },
-          createElement(ScreenHeader, { title: 'Profile', size: 'large' })
-        )
-      );
-    });
-    const renderer = ref.current;
-    if (!renderer) {
-      throw new Error('renderer was not created');
-    }
+    const renderer = renderElement(
+      createElement(
+        OfflineBannerSpaceProvider,
+        { isOffline: true },
+        createElement(ScreenHeader, { title: 'Profile', size: 'large' })
+      )
+    );
     expect(findOuterContainer(renderer.root).props.style).toEqual({
       paddingTop: 8 + OFFLINE_BANNER_HEIGHT,
     });
@@ -1920,20 +1937,13 @@ describe('ScreenHeader mounted', () => {
 
   it('never reserves the offline banner for a modal header on either platform', () => {
     const renderOfflineModal = () => {
-      const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
-      act(() => {
-        ref.current = TestRenderer.create(
-          createElement(
-            OfflineBannerSpaceProvider,
-            { isOffline: true },
-            createElement(ScreenHeader, { title: 'Sessions', modal: true })
-          )
-        );
-      });
-      const renderer = ref.current;
-      if (!renderer) {
-        throw new Error('renderer was not created');
-      }
+      const renderer = renderElement(
+        createElement(
+          OfflineBannerSpaceProvider,
+          { isOffline: true },
+          createElement(ScreenHeader, { title: 'Sessions', modal: true })
+        )
+      );
       return findOuterContainer(renderer.root).props.style;
     };
 

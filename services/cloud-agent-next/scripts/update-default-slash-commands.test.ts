@@ -1,16 +1,17 @@
-import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 
-const scriptPath = fileURLToPath(new URL('./update-default-slash-commands.mjs', import.meta.url));
+const scriptPath = fileURLToPath(
+  new URL('./update-default-slash-commands.mjs', import.meta.url).href
+);
 
 test('removes temporary directories when the kilo server fails', t => {
   const root = mkdtempSync(join(tmpdir(), 'update-default-slash-commands-test-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.onTestFinished(() => rmSync(root, { recursive: true, force: true }));
 
   const fakeKilo = join(root, 'kilo');
   writeFileSync(
@@ -35,9 +36,9 @@ exit 1
     encoding: 'utf8',
   });
 
-  assert.notEqual(result.status, 0);
+  expect(result.status).not.toBe(0);
   const leaked = readdirSync(root).filter(
     name => name.startsWith('kilo-home-') || name.startsWith('kilo-cmd-')
   );
-  assert.deepEqual(leaked, []);
+  expect(leaked).toEqual([]);
 });

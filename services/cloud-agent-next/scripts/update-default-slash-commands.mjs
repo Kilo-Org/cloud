@@ -35,7 +35,7 @@ function getFreePort() {
   });
 }
 
-function runKiloServer(port, cwd, home) {
+function runKiloServer(port, cwd, home, onSpawn) {
   return new Promise((resolve, reject) => {
     const env = {
       ...process.env,
@@ -47,6 +47,7 @@ function runKiloServer(port, cwd, home) {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    onSpawn?.(proc);
 
     let stdout = '';
     let stderr = '';
@@ -57,13 +58,18 @@ function runKiloServer(port, cwd, home) {
       stderr += d;
     });
 
+    let timedOut = false;
     const timeout = setTimeout(() => {
-      proc.kill();
-      reject(new Error('kilo server failed to start within 15s'));
+      timedOut = true;
+      clearInterval(checkReady);
+      killAndWait(proc).finally(() => {
+        reject(new Error('kilo server failed to start within 15s'));
+      });
     }, 15000);
 
     proc.on('error', err => {
       clearTimeout(timeout);
+      clearInterval(checkReady);
       reject(err);
     });
 
@@ -77,34 +83,45 @@ function runKiloServer(port, cwd, home) {
 
     proc.on('exit', code => {
       clearInterval(checkReady);
-      if (code !== 0 && code !== null) {
-        clearTimeout(timeout);
-        reject(
-          new Error(`kilo server exited with code ${code}\nstdout: ${stdout}\nstderr: ${stderr}`)
-        );
-      }
+      if (timedOut) return;
+      clearTimeout(timeout);
+      reject(
+        new Error(`kilo server exited with code ${code}\nstdout: ${stdout}\nstderr: ${stderr}`)
+      );
     });
   });
 }
 
 function killAndWait(proc) {
   return new Promise(resolve => {
-    if (!proc || proc.killed || proc.exitCode !== null) {
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
       resolve();
       return;
     }
-    proc.once('exit', () => resolve());
-    proc.once('error', () => resolve());
-    proc.kill();
-    // fallback: force-kill after 3s
-    setTimeout(() => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(forceKill);
+      clearTimeout(giveUp);
+      resolve();
+    };
+    // fallback: force-kill after 3s, then stop waiting if it still has not exited
+    const forceKill = setTimeout(() => {
       try {
         proc.kill('SIGKILL');
       } catch {
-        // ignore
+        finish();
       }
-      resolve();
     }, 3000);
+    const giveUp = setTimeout(finish, 6000);
+    proc.once('exit', finish);
+    proc.once('error', finish);
+    try {
+      proc.kill();
+    } catch {
+      finish();
+    }
   });
 }
 
@@ -189,7 +206,9 @@ async function main() {
   try {
     tmpHome = await mkdtemp(`${tmpdir()}/kilo-home-`);
     tmpDir = await mkdtemp(`${tmpdir()}/kilo-cmd-`);
-    proc = await runKiloServer(port, tmpDir, tmpHome);
+    proc = await runKiloServer(port, tmpDir, tmpHome, spawned => {
+      proc = spawned;
+    });
     console.log('kilo server started, fetching /command ...');
 
     const raw = await fetchCommands(port);

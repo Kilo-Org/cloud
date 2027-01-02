@@ -132,6 +132,48 @@ describe('remote backend requests', () => {
     expect(sent).toBeLessThanOrEqual(MAX_MODEL_LIST_BYTES + 2 * chunk.byteLength);
   });
 
+  it('still refuses a declared oversized list when cancelling its body rejects', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      cancel: () => Promise.reject(new Error('stream closed')),
+    });
+    const transport: BackendDiscoveryFetch = async () => {
+      await Promise.resolve();
+      return {
+        ok: true,
+        status: 200,
+        headers: {
+          get: name => (name === 'content-length' ? String(MAX_MODEL_LIST_BYTES + 1) : null),
+        },
+        body,
+        text: () => Promise.resolve(''),
+      };
+    };
+
+    await expectProblem(
+      discoverBackendModels(profile, new AbortController().signal, transport),
+      'invalidResponse'
+    );
+  });
+
+  it('still refuses a streamed oversized list when cancelling its reader rejects', async () => {
+    const chunk = new TextEncoder().encode(' '.repeat(MAX_MODEL_LIST_BYTES + 1));
+    const body = new ReadableStream<Uint8Array>({
+      pull: controller => {
+        controller.enqueue(chunk);
+      },
+      cancel: () => Promise.reject(new Error('stream closed')),
+    });
+    const transport: BackendDiscoveryFetch = async () => {
+      await Promise.resolve();
+      return { ok: true, status: 200, body, text: () => new Response(body).text() };
+    };
+
+    await expectProblem(
+      discoverBackendModels(profile, new AbortController().signal, transport),
+      'invalidResponse'
+    );
+  });
+
   it('counts the bytes of a list that arrives without a stream', async () => {
     const note = 'é'.repeat(MAX_MODEL_LIST_BYTES / 2);
     await expectProblem(

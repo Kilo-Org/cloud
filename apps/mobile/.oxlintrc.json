@@ -90,6 +90,10 @@
     {
       "name": "own-property-lookup",
       "specifier": "../../tools/oxlint/own-property-lookup/index.ts"
+    },
+    {
+      "name": "guarded-stream-cancel",
+      "specifier": "../../tools/oxlint/guarded-stream-cancel/index.ts"
     }
   ],
   "options": {
@@ -444,6 +448,7 @@
     "mobile-mutation-invalidation/no-awaited-invalidation": "error",
     "mobile-optimistic-rollback/require-generation-guard": "error",
     "no-json-stringify-equality/no-json-stringify-equality": "error",
+    "guarded-stream-cancel/require-rejection-handling": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 

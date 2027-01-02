@@ -43,12 +43,3 @@ export function saveLastSelectedPreference(
     return { result, generation };
   });
 }
-
-/** Clear the canonical last-selected model preference through the shared queue. */
-export function clearLastSelectedPreference(
-  generationKey: string
-): Promise<LastSelectedMutationResult> {
-  return chainLastSelectedPreference(generationKey, () =>
-    trpcClient.modelPreferences.clearLastSelected.mutate()
-  );
-}

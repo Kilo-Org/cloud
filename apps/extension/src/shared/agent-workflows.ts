@@ -176,18 +176,29 @@ export const hashWorkflowScript = async (script: string): Promise<string> => {
 
 const MAX_PATH_DECODE_PASSES = 5;
 
+const normalizePathCompatibility = (value: string): string =>
+  value
+    .normalize('NFKC')
+    .replaceAll(/[\u3002\uFF61]/g, '.')
+    .replaceAll(/[\u2044\u2215\u29F8]/g, '/');
+
 const normalizePathSeparators = (value: string): string =>
-  value.replaceAll('\\', '/').replaceAll(/\/{2,}/g, '/');
+  normalizePathCompatibility(value)
+    .replaceAll('\\', '/')
+    .replaceAll(/\/{2,}/g, '/');
 
 const isIgnorableSegmentCharacter = (character: string): boolean => {
   const code = character.codePointAt(0) ?? 0;
   return (
-    code <= 31 || (code >= 127 && code <= 159) || /\s/u.test(character) || /\p{Cf}/u.test(character)
+    code <= 31 ||
+    (code >= 127 && code <= 159) ||
+    /\s/u.test(character) ||
+    /\p{Default_Ignorable_Code_Point}/u.test(character)
   );
 };
 
 const dotSegmentStem = (segment: string): string => {
-  const head = segment.split(';', 1)[0] ?? '';
+  const head = segment.split(/[;?#]/, 1)[0] ?? '';
   let stem = '';
   for (const character of head) {
     if (!isIgnorableSegmentCharacter(character)) {
@@ -198,7 +209,7 @@ const dotSegmentStem = (segment: string): string => {
 };
 
 const resolveDotSegments = (value: string): string => {
-  const compatibilityValue = normalizePathSeparators(value.normalize('NFKC'));
+  const compatibilityValue = normalizePathSeparators(value);
   const resolved: string[] = [];
   let lastWasDotSegment = false;
 

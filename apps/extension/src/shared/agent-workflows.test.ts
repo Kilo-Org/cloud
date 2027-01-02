@@ -312,6 +312,15 @@ describe('matchesWorkflowScope function', () => {
       'https://shop.example.com/products/%ef%bc%8e%ef%bc%8e/admin',
       'https://shop.example.com/products%ef%bc%8f..%ef%bc%8fadmin',
       'https://shop.example.com/products/%ef%bc%85%ef%bc%92%ef%bd%85%ef%bc%85%ef%bc%92%ef%bd%85%ef%bc%8fadmin',
+      'https://shop.example.com/products/%e3%80%82%e3%80%82/admin',
+      'https://shop.example.com/products/%ef%bd%a1%ef%bd%a1/admin',
+      'https://shop.example.com/products%e2%88%95..%e2%88%95admin',
+      'https://shop.example.com/products%e2%81%84..%e2%81%84admin',
+      'https://shop.example.com/products%e2%a7%b8..%e2%a7%b8admin',
+      'https://shop.example.com/products/%2e%2e%3f/admin',
+      'https://shop.example.com/products/%2e%2e%23/admin',
+      'https://shop.example.com/products/.%ef%b8%8f./admin',
+      'https://shop.example.com/products/.%cd%8f./admin',
       'https://shop.example.com/products/ .. /admin',
       'https://shop.example.com/products/discount-50%25/%252e%252e/%252e%252e/admin',
     ];
@@ -468,6 +477,15 @@ describe('matchesWorkflowScope function', () => {
         'https://shop.example.com/products//v1/items'
       )
     ).toBe(true);
+  });
+
+  it('normalizes compatibility forms in pathPrefix values', () => {
+    const compatibilityPrefix = { ...base, pathPrefix: '/ｐｒｏｄｕｃｔｓ' };
+    expect(
+      matchesWorkflowScope(compatibilityPrefix, 'https://shop.example.com/products/items')
+    ).toBe(true);
+    const dotPrefix = { ...base, pathPrefix: '/products/．．/catalog' };
+    expect(matchesWorkflowScope(dotPrefix, 'https://shop.example.com/catalog/items')).toBe(true);
   });
 
   it('accepts encoded percent literals and nested encodings in pathPrefix values', () => {

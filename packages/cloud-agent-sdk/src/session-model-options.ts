@@ -196,6 +196,36 @@ export function validateRemoteModelOverride<TOption extends SessionModelOverride
   };
 }
 
+export function validateRemoteModelOverrideForState(
+  override: RemoteModelOverride | null,
+  state: Pick<RemoteModelState, 'protocol' | 'catalog'>
+): RemoteModelOverride | null {
+  if (!override || state.protocol === 'unknown') return override;
+
+  if (state.protocol === 'legacy') {
+    const valid =
+      override.source === 'legacy-gateway' && override.selection.model.providerID === 'kilo';
+    return valid ? override : null;
+  }
+
+  if (override.source !== 'cli-catalog') return null;
+  const provider = state.catalog?.providers.find(
+    item => item.id === override.selection.model.providerID
+  );
+  const model = provider?.models.find(item => item.id === override.selection.model.modelID);
+  if (!provider || !model) {
+    return validateRemoteModelOverride(override, [], 'cli-catalog');
+  }
+
+  const option = {
+    id: model.id,
+    modelRef: override.selection.model,
+    variants: model.variants,
+    overrideSource: 'cli-catalog' as const,
+  };
+  return validateRemoteModelOverride(override, [option], 'cli-catalog');
+}
+
 export function revalidateLegacyGatewayOverride(
   override: RemoteModelOverride | null,
   gatewayModels: readonly { id: string; variants?: readonly string[] }[]

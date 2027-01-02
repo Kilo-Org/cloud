@@ -106,6 +106,7 @@ import { findLatestContextUsage } from './context-usage';
 import type { ContextUsage } from './context-usage';
 import { CLI_MODEL_ID, cliModelLabel } from './cli-model';
 import { readCloudSnapshotPage, type SnapshotRead } from './cloud-agent-transport';
+import { validateRemoteModelOverrideForState } from './session-model-options';
 
 /**
  * The machine kind of a failed session-history read, carried beside
@@ -2457,43 +2458,6 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     }
   }
 
-  /**
-   * Drops the composer's pick when the catalog the owner reports does not
-   * offer it, and strips a variant that catalog no longer lists.
-   */
-  function validateRemoteModelOverride(state: RemoteModelState): void {
-    const override = store.get(remoteModelOverrideAtom);
-    if (!override) return;
-    const sourceMatchesProtocol =
-      (state.protocol === 'v1' && override.source === 'cli-catalog') ||
-      (state.protocol === 'legacy' && override.source === 'legacy-gateway');
-    const provider = state.catalog?.providers.find(
-      item => item.id === override.selection.model.providerID
-    );
-    const catalogModel = provider?.models.find(
-      item => item.id === override.selection.model.modelID
-    );
-    const modelMatchesProtocol =
-      state.protocol === 'v1'
-        ? catalogModel !== undefined
-        : state.protocol === 'legacy' && override.selection.model.providerID === 'kilo';
-    if (!sourceMatchesProtocol || !modelMatchesProtocol) {
-      store.set(remoteModelOverrideAtom, null);
-      return;
-    }
-    if (
-      override.source === 'cli-catalog' &&
-      override.selection.variant &&
-      catalogModel &&
-      !catalogModel.variants.includes(override.selection.variant)
-    ) {
-      store.set(remoteModelOverrideAtom, {
-        source: 'cli-catalog',
-        selection: { model: override.selection.model },
-      });
-    }
-  }
-
   function handleRemoteModelStateChange(state: RemoteModelState): void {
     const previousOwnerConnectionId = store.get(remoteModelStateAtom).ownerConnectionId;
     store.set(remoteModelStateAtom, state);
@@ -2517,7 +2481,11 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     // An owner that has not reported a protocol yet cannot judge the pick: it
     // is still loading its catalog, and dropping the pick there would discard
     // one this same session just kept.
-    if (state.protocol !== 'unknown') validateRemoteModelOverride(state);
+    if (state.protocol !== 'unknown') {
+      const override = store.get(remoteModelOverrideAtom);
+      const validated = validateRemoteModelOverrideForState(override, state);
+      if (validated !== override) store.set(remoteModelOverrideAtom, validated);
+    }
     if (
       (observedModelSource === null || observedModelSource === 'catalog') &&
       state.catalog?.currentModel

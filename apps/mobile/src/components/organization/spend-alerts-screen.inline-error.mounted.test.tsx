@@ -12,6 +12,7 @@ import { i18n } from '@/i18n';
 import { SpendAlertsScreen } from '@/components/organization/spend-alerts-screen';
 import { thresholdError } from '@/components/organization/spend-alert-validators';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
+import { byType, settingsFixture, texts } from './spend-alerts-screen.test-helpers';
 
 const getQueryFn = vi.hoisted(() => vi.fn());
 const saveMutationFn = vi.hoisted(() => vi.fn());
@@ -110,96 +111,10 @@ vi.mock('@/lib/persist/drafts', () => ({
 vi.mock('@/lib/persist/use-form-draft', () => ({
   useFormDraft: () => ({ kind: 'ready', value: null, save: vi.fn(), clear: vi.fn() }),
 }));
-vi.mock('@/lib/format', () => {
-  const normalizeLocalizedNumber = (value: string) => {
-    const normalized = value.trim().replaceAll(',', '');
-    return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(normalized) ? normalized : null;
-  };
-  return {
-    formatPrefixedMoney: (amount: number) => `$${amount}`,
-    formatPrefixedUsd: (amount: number, _locale: string, options: Intl.NumberFormatOptions = {}) =>
-      `$${amount.toLocaleString('en-US', options)}`,
-    formatCurrency: (amount: number) => `$${amount}`,
-    formatNumber: String,
-    formatList: (values: readonly string[]) => values.join(' and '),
-    normalizeLocalizedNumber,
-    parseLocalizedNumber: (value: string) => {
-      const normalized = normalizeLocalizedNumber(value);
-      if (normalized === null) {
-        return null;
-      }
-      const parsed = Number(normalized);
-      return Number.isFinite(parsed) ? parsed : null;
-    },
-  };
+vi.mock('@/lib/format', async () => {
+  const { createFormatMock } = await import('./spend-alerts-screen.test-helpers');
+  return createFormatMock({ localeAwareUsd: true, includeCurrency: true });
 });
-
-function thresholdRule() {
-  return {
-    kind: 'threshold',
-    enabled: true,
-    threshold: 25,
-    windowHours: 24,
-    multiplierBasisPoints: null,
-    emailEnabled: true,
-    pushEnabled: false,
-    firing: false,
-  };
-}
-
-function anomalyRule() {
-  return {
-    kind: 'anomaly',
-    enabled: true,
-    threshold: null,
-    windowHours: null,
-    multiplierBasisPoints: 200,
-    emailEnabled: true,
-    pushEnabled: false,
-    firing: false,
-  };
-}
-
-function settingsFixture() {
-  return {
-    scope: 'personal',
-    scopeName: 'Ada',
-    canManage: true,
-    pushCategoryEnabled: true,
-    pushChannelBlocked: false,
-    enabled: true,
-    rules: [thresholdRule(), anomalyRule()],
-    spend: {
-      spend24hMicrodollars: 1_500_000,
-      spend7dMicrodollars: 2_000_000,
-      baselineHourlyMicrodollars: null,
-    },
-  };
-}
-
-function collectText(node: unknown): string[] {
-  if (node == null || typeof node === 'boolean') {
-    return [];
-  }
-  if (typeof node === 'string' || typeof node === 'number') {
-    return [String(node)];
-  }
-  if (Array.isArray(node)) {
-    return node.flatMap(item => collectText(item));
-  }
-  if (typeof node === 'object' && 'children' in node) {
-    return collectText((node as { children?: unknown }).children);
-  }
-  return [];
-}
-
-function texts(renderer: ReactTestRenderer): string[] {
-  return collectText(renderer.toJSON());
-}
-
-function byType(renderer: ReactTestRenderer, nodeType: string): ReactTestInstance[] {
-  return renderer.root.findAll(node => node.type === nodeType);
-}
 
 function inputByLabel(renderer: ReactTestRenderer, label: string): ReactTestInstance {
   const input = byType(renderer, 'TextInput').find(node =>

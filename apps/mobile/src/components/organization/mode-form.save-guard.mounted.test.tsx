@@ -4,11 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ModeForm } from '@/components/organization/mode-form';
 import { type OrgMode } from '@/components/organization/org-mode-form-model';
-import { FormField } from '@/components/ui/form-field';
 import { i18n } from '@/i18n';
 import { backAcceptedBy, noteAcceptedBack, resetLeaveSettle } from '@/lib/navigation/leave-settle';
 import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
+import { changeField, storedMode } from './mode-form.test-helpers';
 
 const h = vi.hoisted(() => ({
   confirm: vi.fn(),
@@ -124,48 +124,9 @@ const PRESSABLE: unknown = 'Pressable';
 const nameLabel = i18n.t('organization.modes.nameLabel');
 const roleLabel = i18n.t('organization.modes.roleLabel');
 
-function storedMode(id: string, name: string, slug: string): OrgMode {
-  return {
-    id,
-    organization_id: 'org-1',
-    name,
-    slug,
-    created_by: 'user-1',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-    config: {
-      roleDefinition: `You are the ${name} mode.`,
-      description: '',
-      whenToUse: '',
-      customInstructions: '',
-      groups: ['read'],
-    },
-  };
-}
-
 const existingModes: readonly OrgMode[] = [storedMode('mode-1', 'Architect', 'architect')];
 
 type WidgetProps = Record<string, unknown>;
-
-function findField(root: ReactTestInstance, label: string): ReactTestInstance {
-  const field = root
-    .findAll(node => node.type === FormField)
-    .find(node => (node.props as WidgetProps).label === label);
-  if (!field) {
-    throw new Error(`field ${label} was not rendered`);
-  }
-  return field;
-}
-
-function changeField(root: ReactTestInstance, label: string, value: string): void {
-  const onChangeText = (findField(root, label).props as WidgetProps).onChangeText;
-  if (typeof onChangeText !== 'function') {
-    throw new TypeError('expected a change handler');
-  }
-  act(() => {
-    (onChangeText as (text: string) => void)(value);
-  });
-}
 
 function pressSave(root: ReactTestInstance): void {
   const [button, ...extra] = root.findAll(

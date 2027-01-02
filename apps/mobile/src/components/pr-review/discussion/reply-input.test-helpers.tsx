@@ -1,31 +1,11 @@
 // Shared harness for reply-input.mounted.test.tsx: the renderer registry, the
 // field/button probes, and the settle wrapper the submit cases await.
 
-import { type ReactElement } from 'react';
+import { act, type ReactTestRenderer } from '@/test/renderer';
 
-import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
+import { typeInto } from './pr-review-discussion.test-helpers';
 
-const mounted: ReactTestRenderer[] = [];
-
-export async function mount(element: ReactElement): Promise<ReactTestRenderer> {
-  const holder: { current: ReactTestRenderer | undefined } = { current: undefined };
-  await act(async () => {
-    holder.current = TestRenderer.create(element);
-    await Promise.resolve();
-  });
-  const renderer = holder.current;
-  if (!renderer) {
-    throw new Error('renderer did not mount');
-  }
-  mounted.push(renderer);
-  return renderer;
-}
-
-export function unmountAll(): void {
-  for (const renderer of mounted.splice(0)) {
-    renderer.unmount();
-  }
-}
+export { mount, unmountAll } from './pr-review-discussion.test-helpers';
 
 export function field(renderer: ReactTestRenderer) {
   return renderer.root.findByType('TextInput');
@@ -36,9 +16,7 @@ function submitButton(renderer: ReactTestRenderer) {
 }
 
 export function typeBody(renderer: ReactTestRenderer, text: string): void {
-  act(() => {
-    (field(renderer).props.onChangeText as (value: string) => void)(text);
-  });
+  typeInto(renderer, 'TextInput', text);
 }
 
 export function pressReply(renderer: ReactTestRenderer): void {

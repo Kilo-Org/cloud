@@ -1,6 +1,15 @@
 import { GIT_CREDENTIAL_HELPER, GIT_SIGNING_HELPER } from './runtime-distribution';
 import { BITBUCKET_REVIEW_TARGET_ENV } from './bitbucket-review-target';
 
+/**
+ * Largest serialized Kilo CLI config passed through `KILO_CONFIG_CONTENT` and
+ * `OPENCODE_CONFIG_CONTENT`. Linux `execve` rejects an environment string
+ * longer than MAX_ARG_STRLEN (131,072 bytes including `NAME=` and the NUL), so
+ * 120 KiB leaves headroom for the variable name and the rest of the launch
+ * environment.
+ */
+export const MAX_KILO_CONFIG_BYTES = 120 * 1024;
+
 export const PNPM_STORE_DIR = '/var/cache/kilo/pnpm-store';
 export const PNPM_STORE_ENV_VAR = 'pnpm_config_store_dir';
 

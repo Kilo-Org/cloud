@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  formatAbsoluteDateTime,
   formatTranscriptMarkerLabel,
   formatTranscriptTimeLabel,
   isSameLocalDay,
@@ -73,6 +74,23 @@ describe('formatTranscriptTimeLabel', () => {
     const created = new Date(2025, 11, 31, 23, 59).getTime();
     const now = new Date(2026, 7, 5, 9, 1).getTime();
     expect(formatTranscriptTimeLabel(created, now)).toBe(DATE_TIME.format(new Date(created)));
+  });
+});
+
+describe('formatAbsoluteDateTime', () => {
+  it('returns null when the timestamp is absent, non-positive, non-finite, or out of range', () => {
+    expect(formatAbsoluteDateTime(undefined)).toBeNull();
+    expect(formatAbsoluteDateTime(null)).toBeNull();
+    expect(formatAbsoluteDateTime(0)).toBeNull();
+    expect(formatAbsoluteDateTime(-1)).toBeNull();
+    expect(formatAbsoluteDateTime(Number.NaN)).toBeNull();
+    expect(formatAbsoluteDateTime(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(formatAbsoluteDateTime(Number.MAX_VALUE)).toBeNull();
+  });
+
+  it('formats a valid epoch as a medium date and short time', () => {
+    const created = new Date(2026, 7, 5, 14, 32).getTime();
+    expect(formatAbsoluteDateTime(created)).toBe(DATE_TIME.format(new Date(created)));
   });
 });
 

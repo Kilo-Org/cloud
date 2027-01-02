@@ -2,16 +2,13 @@ import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
 import { i18n } from '@/i18n';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
-import { dateTimeFormat } from '@/lib/intl-cache';
 
-import {
-  childSessionCallbackCopyText,
-  parseChildSessionCallbackMessage,
-} from './child-session-callback';
-import { collectCopyableText, hasCopyableText, messageTextParts } from './collect-copyable-text';
+import { collectCopyableText, hasCopyableText } from './collect-copyable-text';
 import { formatCost } from './context-usage-display';
+import { resolveMessageCopyText } from './message-copy-payload';
 import { type MessageDeliveryStatement, selectMessageFailure } from './message-failure-state';
 import { resolveMessageDisplayModel } from './message-model-label';
+import { formatAbsoluteDateTime } from './message-time-label';
 import { isPartStreaming } from './part-types';
 import { parseRuntimeContinuationMessage } from './runtime-continuation';
 import { friendlyModelName } from './session-model-display';
@@ -61,15 +58,7 @@ export function getMessageDetailsContent(
   // Copy message copies the message's own text only. The details sheet shows
   // the thinking block above an assistant reply as its own row; the clipboard
   // must start with the reply, so reasoning and tool parts are not collected.
-  // A child-session callback row copies its result or failure copy rather than
-  // the generated wrapper and JSON.
-  const callback = continuation ? null : parseChildSessionCallbackMessage(message);
-  let copyable = continuation
-    ? ''
-    : collectCopyableText({ parts: messageTextParts(message.parts) });
-  if (callback) {
-    copyable = childSessionCallbackCopyText(callback) ?? '';
-  }
+  const copyable = resolveMessageCopyText(message, deliveryState) ?? '';
   const failureCopyDetail =
     selectMessageFailure({ deliveryState, info: message.info })?.copyDetail ?? '';
   const fullCopy = [copyable, failureCopyDetail].filter(text => text.length > 0).join('\n\n');
@@ -203,15 +192,5 @@ function isZeroUsage(usage: AssistantUsage): boolean {
 
 /** Format an epoch-ms created timestamp; null when absent/invalid. */
 export function formatMessageSentTime(created: number | undefined | null): string | null {
-  if (created === undefined || created === null || !Number.isFinite(created) || created <= 0) {
-    return null;
-  }
-  const date = new Date(created);
-  if (Number.isNaN(date.getTime())) {
-    return null;
-  }
-  return dateTimeFormat(i18n.language, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(date);
+  return formatAbsoluteDateTime(created);
 }

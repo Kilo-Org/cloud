@@ -319,21 +319,23 @@ describe('createUserWebConnection', () => {
   });
 
   it('treats every code in the shared auth-failure close-code list as an auth failure', async () => {
-    const codes = AUTH_FAILURE_CLOSE_CODES as unknown as number[];
-    codes.push(4999);
-    const getAuthToken = jest.fn().mockReturnValueOnce('old-token').mockResolvedValue('new-token');
-    const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken });
-    try {
-      const release = client.subscribeToCliSession('ses-1');
-      open();
-      sockets[0].onclose?.({ code: 4999 } as CloseEvent);
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(getAuthToken).toHaveBeenCalledTimes(2);
-      release();
-    } finally {
-      codes.pop();
-      client.destroy();
+    for (const code of AUTH_FAILURE_CLOSE_CODES) {
+      const getAuthToken = jest
+        .fn()
+        .mockReturnValueOnce('old-token')
+        .mockResolvedValue('new-token');
+      const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken });
+      try {
+        const release = client.subscribeToCliSession('ses-1');
+        open();
+        sockets.at(-1)?.onclose?.({ code } as CloseEvent);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(getAuthToken).toHaveBeenCalledTimes(2);
+        release();
+      } finally {
+        client.destroy();
+      }
     }
   });
 

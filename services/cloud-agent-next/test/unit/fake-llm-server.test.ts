@@ -27,12 +27,11 @@ import {
   MAX_TOOL_STREAM_BYTES,
   parseDirective,
   parseFileDirective,
-  startFakeLlmServer,
   splitRealisticContent,
   stripKiloPromptWrapping,
   toolCallId,
-  type FakeLlmServerHandle,
-} from '../e2e/fake-llm-server.js';
+} from '../e2e/fake-llm-core.js';
+import { startFakeLlmServer, type FakeLlmServerHandle } from '../e2e/fake-llm-server.js';
 import { LOCAL_FAKE_LLM_ADMIN_TOKEN, resolveFakeAdminToken } from '../e2e/fake-llm-admin.js';
 import {
   findControlPlaneKiloRuntime,

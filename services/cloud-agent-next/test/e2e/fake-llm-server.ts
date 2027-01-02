@@ -33,35 +33,6 @@ import {
 } from './fake-llm-core.js';
 
 import { verifyLocalFakeControl } from './fake-llm-local-auth';
-// Pure helpers stay importable from here so existing importers are untouched.
-export {
-  buildRealisticReasoning,
-  buildSeedFixture,
-  extractLastUserMessageText,
-  extractMultipartField,
-  isToolError,
-  MAX_FILE_SEED_BYTES,
-  MAX_FILE_SEED_NONCE_LENGTH,
-  MAX_QUESTION_DIRECTIVE_OPTIONS,
-  MAX_REALISTIC_CHARS,
-  MAX_REALISTIC_PIECES,
-  MAX_TOOL_STREAM_BYTES,
-  normalizeToolResult,
-  parseDirective,
-  parseFileDirective,
-  scenarioRegistry,
-  splitRealisticContent,
-  stripKiloPromptWrapping,
-  toolCallId,
-} from './fake-llm-core.js';
-export type {
-  Directive,
-  FakeScenarioStatus,
-  FileDirective,
-  FileDirectiveParse,
-  ScenarioContext,
-  ScenarioHandler,
-} from './fake-llm-core.js';
 
 export type FakeLlmServerHandle = {
   /** Base URL without trailing slash, e.g. `http://0.0.0.0:18811`. */

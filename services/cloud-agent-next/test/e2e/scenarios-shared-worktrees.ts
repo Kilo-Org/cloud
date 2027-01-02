@@ -42,7 +42,11 @@ import {
   echoPayloadMatches,
   type SharedScenario,
 } from './scenarios-shared.js';
-import { assertReaderCannotDeriveNonce, parseFileReadEcho } from './scenario-assertions.js';
+import {
+  assertReaderCannotDeriveNonce,
+  isExpectedTrpcRejection,
+  parseFileReadEcho,
+} from './scenario-assertions.js';
 import {
   awaitDurableTerminal,
   createOwnedSessionRegistry,
@@ -1235,7 +1239,10 @@ async function runWorktreeMultiChat(
         answerQuestion(scenarioConfig, siblingId, asked.id, [['Continue']], signal)
       );
       wrongSiblingRejected = wrong.success !== true;
-    } catch {
+    } catch (error) {
+      if (!isExpectedTrpcRejection(error, { procedure: 'answerQuestion', statuses: [403, 404] })) {
+        throw error;
+      }
       wrongSiblingRejected = true;
     }
     if (!wrongSiblingRejected)
@@ -1435,7 +1442,10 @@ async function runWorktreeMultiChat(
       await deadline.within('deleted sibling read', signal =>
         getSessionSnapshot(scenarioConfig, siblingId, signal)
       );
-    } catch {
+    } catch (error) {
+      if (!isExpectedTrpcRejection(error, { procedure: 'getSession', statuses: [404] })) {
+        throw error;
+      }
       deletedRejected = true;
     }
     if (!deletedRejected) throw new Error('the deleted sibling still returned a session snapshot');

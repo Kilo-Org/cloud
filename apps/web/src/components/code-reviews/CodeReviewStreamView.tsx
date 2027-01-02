@@ -20,7 +20,7 @@ import {
   createWebSocketManager,
   type ConnectionState,
 } from '@/lib/cloud-agent-next/websocket-manager';
-import type { CloudAgentEvent, StreamError } from '@/lib/cloud-agent-next/event-types';
+import type { CloudAgentEvent, StreamError } from '@kilocode/cloud-agent-sdk';
 import { CLOUD_AGENT_NEXT_WS_URL } from '@kilocode/web-shared/lib/constants';
 import {
   CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS,

@@ -1233,21 +1233,8 @@ export class StreamDO extends DurableObject<Env> {
       HOT_COPY_PREFIX,
       HOT_COPY_PARKED_PREFIX,
     ]) {
-      let startAfter: string | undefined;
-      for (;;) {
-        const rows = await this.ctx.storage.list<{ stream?: unknown }>({
-          prefix,
-          limit: LEGACY_DRAIN_ROWS_PER_ALARM,
-          startAfter,
-        });
-        for (const [key, row] of rows) {
-          const stream = row?.stream;
-          if (typeof stream === 'string' && this.#ownsStream(stream))
-            return this.#registerCustody(stream);
-          startAfter = key;
-        }
-        if (rows.size < LEGACY_DRAIN_ROWS_PER_ALARM) break;
-      }
+      const stream = await this.#findOwnedCustodyStream(prefix, row => row?.stream);
+      if (stream !== null) return this.#registerCustody(stream);
     }
     // Once the expiry index is complete, parked custody discovery reads compact metadata only;
     // during legacy backfill it keeps scanning raw conflict rows so registration still retries.
@@ -1258,22 +1245,34 @@ export class StreamDO extends DurableObject<Env> {
       if (indexed.stream !== null) return this.#registerCustody(indexed.stream);
       return true;
     }
+    const conflictStream = await this.#findOwnedCustodyStream(
+      backup.CONFLICT_PREFIX,
+      row => row?.owner ?? backup.UNKNOWN_STREAM_OBJECT
+    );
+    if (conflictStream !== null) return this.#registerCustody(conflictStream);
+    return true;
+  }
+
+  /** Scans a custody prefix page by page, returning the first stream owned by this actor. */
+  async #findOwnedCustodyStream(
+    prefix: string,
+    extract: (row: { stream?: unknown; owner?: unknown }) => unknown
+  ): Promise<string | null> {
     let startAfter: string | undefined;
     for (;;) {
       const rows = await this.ctx.storage.list<{ stream?: unknown; owner?: unknown }>({
-        prefix: backup.CONFLICT_PREFIX,
+        prefix,
         limit: LEGACY_DRAIN_ROWS_PER_ALARM,
         startAfter,
       });
       for (const [key, row] of rows) {
-        const stream = row?.owner ?? backup.UNKNOWN_STREAM_OBJECT;
-        if (typeof stream === 'string' && this.#ownsStream(stream))
-          return this.#registerCustody(stream);
+        const stream = extract(row);
+        if (typeof stream === 'string' && this.#ownsStream(stream)) return stream;
         startAfter = key;
       }
       if (rows.size < LEGACY_DRAIN_ROWS_PER_ALARM) break;
     }
-    return true;
+    return null;
   }
 
   /**

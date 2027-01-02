@@ -1,4 +1,4 @@
-/* eslint-disable import/first, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, promise/avoid-new, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title -- test fixture constraints */
+/* eslint-disable import/first, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, no-unsafe-type-assertion, promise/avoid-new, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title -- test fixture constraints */
 // @vitest-environment jsdom
 
 import { createStore, Provider as JotaiProvider } from 'jotai';
@@ -86,9 +86,9 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
     const select = screen.getByLabelText<HTMLSelectElement>('Auth');
-    const options = Array.from(select.options, option => [option.value, option.textContent]);
-    const bearerLabel = ['Bearer', 'token'].join(' ');
+    const options = [...select.options].map(option => [option.value, option.textContent]);
     expect(options.map(([value]) => value)).toStrictEqual(['none', 'bearer', 'header', 'oauth']);
+    const bearerLabel = ['Bearer', 'token'].join(' ');
     expect(options.map(([, label]) => label)).toStrictEqual([
       'None',
       bearerLabel,
@@ -102,6 +102,34 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Edit Late server' }));
     expect(screen.getByLabelText<HTMLSelectElement>('Auth').value).toBe('header');
     expect(screen.getByText('••••••• saved')).toBeTruthy();
+  });
+
+  it('falls back to no auth for an unrecognized stored auth type', async () => {
+    mockLoad.mockResolvedValue({
+      servers: [
+        {
+          ...lateServer,
+          auth: { type: 'legacy' } as unknown as RemoteMcpServer['auth'],
+        },
+      ],
+    });
+    const store = createStore();
+    render(
+      <JotaiProvider store={store}>
+        <RemoteMcpSettings />
+      </JotaiProvider>
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Late server' }));
+    const select = screen.getByLabelText<HTMLSelectElement>('Auth');
+    expect(select.value).toBe('none');
+    expect([...select.options].map(option => option.value)).toStrictEqual([
+      'none',
+      'bearer',
+      'header',
+      'oauth',
+    ]);
+    expect(screen.queryByLabelText('Header name')).toBeNull();
   });
 
   it('keeps the shared store intact when hydration rejects', async () => {

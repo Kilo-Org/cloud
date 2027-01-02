@@ -65,10 +65,11 @@ const defaultForm = (): FormState => ({
 
 const formFromServer = (server: RemoteMcpServer): FormState => {
   const { auth } = server;
+  const authType: RemoteMcpAuthType = isRemoteMcpAuthType(auth.type) ? auth.type : 'none';
   const headerName = auth.type === 'header' ? auth.headerName : '';
   return {
     allowInSafeMode: server.allowInSafeMode,
-    authType: auth.type,
+    authType,
     bearerToken: '',
     displayName: server.displayName,
     enabled: server.enabled,

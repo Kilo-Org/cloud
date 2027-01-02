@@ -1,22 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const fixtureDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
-const repositoryRoot = path.join(fixtureDirectory, '..', '..', '..', '..');
-const oxlintBinary = path.join(
-  fixtureDirectory,
-  '..',
-  '..',
-  '..',
-  '..',
-  'node_modules',
-  '.bin',
-  'oxlint'
-);
+const repoRoot = path.join(fixtureDirectory, '..', '..', '..', '..');
+const stsContractsSourceDirectory = path.join(repoRoot, 'packages', 'sts-contracts', 'src');
+const fixturePrefix = '__strict-utf8-fixture-';
+const oxlintBinary = path.join(repoRoot, 'node_modules', '.bin', 'oxlint');
 
 type OxlintOutput = {
   readonly diagnostics: readonly {
@@ -66,15 +60,16 @@ const stripJsonComments = (input: string): string => {
   return output;
 };
 
-const runOxlint = (fixture: string) => {
+const runOxlintAt = (cwd: string, config: string, fixtures: string | readonly string[]) => {
   const { promise, resolve } = Promise.withResolvers<{
     exitCode: number | undefined;
     stdout: string;
   }>();
+  const targets = typeof fixtures === 'string' ? [fixtures] : fixtures;
   execFile(
     oxlintBinary,
-    ['--config', 'oxlintrc.json', '--format', 'json', fixture],
-    { cwd: fixtureDirectory },
+    ['--config', config, '--format', 'json', ...targets],
+    { cwd },
     (error, stdout) => {
       resolve({
         exitCode: error === null ? 0 : typeof error.code === 'number' ? error.code : undefined,
@@ -84,6 +79,8 @@ const runOxlint = (fixture: string) => {
   );
   return promise;
 };
+
+const runOxlint = (fixture: string) => runOxlintAt(fixtureDirectory, 'oxlintrc.json', fixture);
 
 test('reports non-fatal TextDecoder and Buffer decodes flowing into JSON.parse', async () => {
   const fixture = 'invalid-utf8-json.ts';
@@ -120,13 +117,13 @@ test('reports non-fatal TextDecoder and Buffer decodes flowing into JSON.parse',
       assert.ok(!diagnostic?.message.includes('Buffer.prototype.toString()'));
     }
   }
-  assert.equal(expected.length, 29);
+  assert.equal(expected.length, 32);
   assert.equal(exitCode, 1);
 });
 
 test('applies the rule to cloud-agent-next production files outside tests and fixtures', () => {
   const config = JSON.parse(
-    stripJsonComments(readFileSync(path.join(repositoryRoot, '.oxlintrc.json'), 'utf8'))
+    stripJsonComments(readFileSync(path.join(repoRoot, '.oxlintrc.json'), 'utf8'))
   ) as {
     overrides?: readonly {
       files?: readonly string[];
@@ -152,4 +149,79 @@ test('accepts fatal decoders, non-UTF-8 encodings, and decodes outside JSON.pars
 
   assert.deepEqual(report.diagnostics, []);
   assert.equal(exitCode, 0);
+});
+
+const removeStaleFixtures = () => {
+  for (const entry of readdirSync(stsContractsSourceDirectory)) {
+    if (entry.startsWith(fixturePrefix)) {
+      rmSync(path.join(stsContractsSourceDirectory, entry), { recursive: true, force: true });
+    }
+  }
+};
+
+const nonFatalJsonSource = [
+  'const bytes = new Uint8Array([123, 125]);',
+  'export function parseJson(): unknown {',
+  '  const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));',
+  '  return parsed;',
+  '}',
+].join('\n');
+
+test('enforces the fatal decoder rule in shared contract packages', async () => {
+  removeStaleFixtures();
+  const fixturePath = path.join(stsContractsSourceDirectory, `${fixturePrefix}${randomUUID()}.ts`);
+  try {
+    writeFileSync(fixturePath, nonFatalJsonSource);
+    const { exitCode, stdout } = await runOxlintAt(
+      repoRoot,
+      '.oxlintrc.json',
+      path.relative(repoRoot, fixturePath)
+    );
+    const report = JSON.parse(stdout) as OxlintOutput;
+
+    assert.deepEqual(
+      report.diagnostics.map(diagnostic => diagnostic.code),
+      ['strict-utf8-json(require-fatal-utf8-decoder)']
+    );
+    assert.equal(exitCode, 1);
+  } finally {
+    rmSync(fixturePath, { force: true });
+  }
+});
+
+test('excludes test and fixture files from the fatal decoder rule in shared contract packages', async () => {
+  removeStaleFixtures();
+  const fixtureRoot = path.join(stsContractsSourceDirectory, `${fixturePrefix}${randomUUID()}`);
+  const fixtures = [
+    'test/fixture.ts',
+    'tests/fixture.ts',
+    '__tests__/fixture.ts',
+    'fixtures/fixture.ts',
+    'sample.test.ts',
+    'sample-fixture.ts',
+  ];
+  const controlFixture = 'control.ts';
+  try {
+    for (const fixture of [...fixtures, controlFixture]) {
+      const fixturePath = path.join(fixtureRoot, fixture);
+      mkdirSync(path.dirname(fixturePath), { recursive: true });
+      writeFileSync(fixturePath, nonFatalJsonSource);
+    }
+    const { exitCode, stdout } = await runOxlintAt(
+      repoRoot,
+      '.oxlintrc.json',
+      [...fixtures, controlFixture].map(fixture =>
+        path.relative(repoRoot, path.join(fixtureRoot, fixture))
+      )
+    );
+    const report = JSON.parse(stdout) as OxlintOutput;
+
+    assert.deepEqual(
+      report.diagnostics.map(diagnostic => diagnostic.code),
+      ['strict-utf8-json(require-fatal-utf8-decoder)']
+    );
+    assert.equal(exitCode, 1);
+  } finally {
+    rmSync(fixtureRoot, { recursive: true, force: true });
+  }
 });

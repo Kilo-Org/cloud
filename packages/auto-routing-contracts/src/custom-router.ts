@@ -700,7 +700,9 @@ export async function verifyAutoDecision(
   if (!valid) return { ok: false, reason: 'bad_signature' };
   let json: unknown;
   try {
-    json = JSON.parse(new TextDecoder().decode(payloadBytes));
+    json = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(payloadBytes)
+    );
   } catch {
     return { ok: false, reason: 'malformed' };
   }

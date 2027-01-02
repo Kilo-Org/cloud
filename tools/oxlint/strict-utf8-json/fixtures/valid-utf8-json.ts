@@ -32,6 +32,26 @@ export const unrelatedDecode = { decode: (value: string) => value };
 export const parsedUnrelated = JSON.parse(unrelatedDecode.decode('{}'));
 export const ignoredOptions = nonFatalOptions;
 
+declare function readBody(): Promise<Uint8Array>;
+declare function readTextBody(): Promise<string>;
+declare const schema: { safeParse(value: unknown): unknown };
+const moduleFatalDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+
+export async function awaitedFatalJson() {
+  return JSON.parse(
+    new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await readBody())
+  );
+}
+
+export function moduleFatalDecoderJson(input: Uint8Array) {
+  return JSON.parse(moduleFatalDecoder.decode(input));
+}
+
+export function rawBindingFatalJson(input: Uint8Array) {
+  const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(input);
+  return schema.safeParse(JSON.parse(raw));
+}
+
 const buffer = Buffer.from(bytes);
 declare function readEncoding(): string;
 const count = 123;

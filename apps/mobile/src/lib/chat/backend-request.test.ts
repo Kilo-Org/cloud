@@ -97,15 +97,15 @@ describe('remote backend requests', () => {
   });
 
   it.each([
-    ['private-header', 400, 'invalidResponse'],
-    [{ data: [{ id: '' }] }, 400, 'invalidResponse'],
+    ['private-header', 200, 'invalidResponse'],
+    [{ data: [{ id: '' }] }, 200, 'invalidResponse'],
     [{ data: [] }, 200, 'noModels'],
   ] as const)('renders discovery body %s with status %i as %s', async (body, status, problem) => {
     await expectProblem(
       discoverBackendModels(
         profile,
         new AbortController().signal,
-        discoveryAnswering(JSON.stringify(body), status)
+        discoveryAnswering(typeof body === 'string' ? body : JSON.stringify(body), status)
       ),
       problem
     );

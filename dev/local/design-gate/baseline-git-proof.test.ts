@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
+/* oxlint-disable typescript/no-floating-promises -- node:test schedules each test without an awaited return value. */
+
 import type { Finding } from './findings';
 import type { ProbeDump } from './tree';
 

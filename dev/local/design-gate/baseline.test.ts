@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+/* oxlint-disable typescript/no-floating-promises -- node:test schedules each test without an awaited return value. */
+
 import { ProofManifestSchema, readProofManifest, targetReadiness } from './baseline';
 import {
   BIG_TEXT,

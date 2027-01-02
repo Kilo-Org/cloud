@@ -6,6 +6,8 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+/* oxlint-disable typescript/no-floating-promises -- node:test schedules each test without an awaited return value. */
+
 import { isLiveProcess } from '../../../scripts/ci/process-liveness.mjs';
 import { compareProof, prepareProof, validatePreparedSource, type Preparation } from './baseline';
 import { capture, error, syntheticRepo } from './baseline-test-helpers';

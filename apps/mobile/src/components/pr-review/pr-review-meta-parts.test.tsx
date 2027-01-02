@@ -37,7 +37,6 @@ vi.mock('@/components/ui/icons', () => ({
   Clock: 'Clock',
   MessageSquare: 'MessageSquare',
   UserRound: 'UserRound',
-  Users: 'Users',
 }));
 
 vi.mock('@/components/ui/image', () => ({ Image: 'Image' }));
@@ -87,10 +86,13 @@ function render(dto: PrOverviewDto) {
 describe('PrOverviewMeta', () => {
   it('draws only the timeline line when GitHub reported no sidebar metadata', () => {
     const renderer = render(overview());
-    // The timeline is the single Text; no section heading icon is mounted.
-    expect(renderer.root.findAll(node => String(node.type) === 'Users')).toHaveLength(0);
-    expect(renderer.root.findAll(node => String(node.type) === 'UserRound')).toHaveLength(0);
-    expect(renderer.root.findAll(node => String(node.type) === 'CircleDot')).toHaveLength(0);
+    // The timeline is the single Text; no empty Section mounts a heading.
+    expect(
+      renderer.root.findAll(
+        node => String(node.type) === 'Text' && node.props.accessibilityRole === 'header'
+      )
+    ).toHaveLength(0);
+    expect(renderer.root.findAll(node => String(node.type) === 'Text')).toHaveLength(1);
   });
 
   it('paints a label chip with GitHub’s own color and a readable text color', () => {

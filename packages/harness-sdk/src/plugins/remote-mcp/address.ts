@@ -174,12 +174,12 @@ const isBlockedIPv6 = (first: number, second: number): boolean => {
   // IETF Protocol Assignments (2001::/23), documentation (2001:db8::/32),
   // 6to4 (2002::/16), and 3fff::/20.
   if (first === 8_193) {
-    return second === 3_512 || (second & 0xfe00) === 0;
+    return second === 3_512 || (second & 65_024) === 0;
   }
   if (first === 8_194) {
     return true;
   }
-  return first === 16_383 && (second & 0xf000) === 0;
+  return first === 16_383 && (second & 61_440) === 0;
 };
 
 const isPublicIPv6 = (groups: readonly number[]): boolean => {

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the destructive destination policy table stays beside the request-policy tests that exercise it */
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { bounded, makeDeadline } from './http.js';

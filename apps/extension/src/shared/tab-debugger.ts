@@ -4,7 +4,7 @@ import { toBrowserOrigin } from './browser-agent-checks';
 import { browserCallerSchema } from './browser-caller';
 import type { BrowserCaller } from './browser-caller';
 import { createSerialAsyncChain } from './serial-async-chain';
-import { sanitizeTabContextUrl } from './tab-context-sanitize';
+import { stripTabContextUrlDetails } from './tab-context-sanitize';
 
 export const DEBUGGER_PROTOCOL_VERSION = '1.3';
 export const LIST_INSPECTABLE_TABS_MESSAGE = 'kilo.tabs.listInspectable';
@@ -593,7 +593,7 @@ export const listInspectableTabs = async (
 
       return {
         id: target.tabId,
-        title: title === undefined || title === '' ? sanitizeTabContextUrl(target.url) : title,
+        title: stripTabContextUrlDetails(title === undefined || title === '' ? target.url : title),
         url: target.url,
       };
     });
@@ -614,7 +614,7 @@ export const listInspectableTabsWithTabsApi = async (
 
       return {
         id: tab.id,
-        title: title === undefined || title === '' ? sanitizeTabContextUrl(tab.url) : title,
+        title: stripTabContextUrlDetails(title === undefined || title === '' ? tab.url : title),
         url: tab.url,
       };
     });

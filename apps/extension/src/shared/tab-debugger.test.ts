@@ -168,6 +168,27 @@ describe('tab debugger helpers', () => {
     ]);
   });
 
+  it('strips URL details from URL-valued target titles while preserving the real URL', async () => {
+    const debuggerApi = createDebuggerApi({
+      targets: [
+        {
+          tabId: 5,
+          title: '  https://example.com/reset?view=summary#section  ',
+          type: 'page',
+          url: 'https://example.com/open',
+        },
+      ],
+    });
+
+    await expect(listInspectableTabs(debuggerApi)).resolves.toStrictEqual([
+      {
+        id: 5,
+        title: 'https://example.com/reset',
+        url: 'https://example.com/open',
+      },
+    ]);
+  });
+
   it('sanitizes URL fallbacks for targets with empty titles while preserving the real URL', async () => {
     const debuggerApi = createDebuggerApi({
       targets: [
@@ -446,6 +467,26 @@ describe('tab debugger helpers', () => {
       { id: 1, title: 'Kilo', url: 'https://app.kilo.ai/' },
       { id: 3, title: 'http://localhost:3001/', url: 'http://localhost:3001/' },
       { id: 4, title: 'Local image', url: 'file:///tmp/kilo-image.png' },
+    ]);
+  });
+
+  it('strips URL details from URL-valued tab titles through the tabs API', async () => {
+    const tabsApi: BrowserTabsApi = {
+      query: () => [
+        {
+          id: 5,
+          title: 'https://example.com/reset?view=summary#section',
+          url: 'https://example.com/open',
+        },
+      ],
+    };
+
+    await expect(listInspectableTabsWithTabsApi(tabsApi)).resolves.toStrictEqual([
+      {
+        id: 5,
+        title: 'https://example.com/reset',
+        url: 'https://example.com/open',
+      },
     ]);
   });
 

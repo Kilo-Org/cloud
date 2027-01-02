@@ -1,11 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { sql } from 'drizzle-orm';
-import type {
-  ProfileDatabase,
-  ProfileOwner,
-  ProfileTransaction,
-  RepositoryPlatform,
-} from './types';
+import type { ProfileDatabase, ProfileOwner, RepositoryPlatform } from './types';
 import {
   countRepoAllocations,
   deleteContextAllocation,
@@ -19,19 +13,9 @@ import {
 } from './sandbox-allocation-settings-db';
 import { withProfileTransaction } from './database';
 import { canonicalRepoFullName } from './profile-resolution';
+import { lockOwnerWrite } from './profile-utils';
 
 export const MAX_OWNER_REPO_SANDBOX_ALLOCATIONS = 500;
-
-async function lockOwnerRepoAllocationWrites(
-  db: ProfileTransaction,
-  owner: ProfileOwner
-): Promise<void> {
-  const ownerId = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
-  const key = `cloud-agent-sandbox-allocation:${owner.type}:${ownerId}`;
-  await db.execute(
-    sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`
-  );
-}
 
 export type RepositoryAllocationSetting = {
   repositoryFullName: string;
@@ -139,7 +123,7 @@ export async function setRepoSandboxAllocation(
 ): Promise<void> {
   const canonicalFullName = canonicalRepoFullName(repoFullName);
   await withProfileTransaction(db, async tx => {
-    await lockOwnerRepoAllocationWrites(tx, owner);
+    await lockOwnerWrite(tx, 'cloud-agent-sandbox-allocation', owner);
     const existing = await selectRepoAllocation(tx, owner, canonicalFullName, platform);
     if (!existing) {
       const repoCount = await countRepoAllocations(tx, owner);

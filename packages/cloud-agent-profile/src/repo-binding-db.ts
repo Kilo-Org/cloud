@@ -2,31 +2,9 @@ import {
   agent_environment_profiles,
   agent_environment_profile_repo_bindings,
 } from '@kilocode/db/schema';
-import { eq, and, count, sql, isNotNull } from 'drizzle-orm';
-import type {
-  ProfileDatabase,
-  ProfileOwner,
-  ProfileTransaction,
-  RepositoryPlatform,
-} from './types';
-
-export function buildBindingOwnerCondition(owner: ProfileOwner) {
-  return owner.type === 'user'
-    ? and(
-        eq(agent_environment_profile_repo_bindings.owned_by_user_id, owner.id),
-        sql`${agent_environment_profile_repo_bindings.owned_by_organization_id} IS NULL`
-      )
-    : and(
-        eq(agent_environment_profile_repo_bindings.owned_by_organization_id, owner.id),
-        sql`${agent_environment_profile_repo_bindings.owned_by_user_id} IS NULL`
-      );
-}
-
-function ownerColumns(owner: ProfileOwner) {
-  return owner.type === 'user'
-    ? { owned_by_user_id: owner.id, owned_by_organization_id: null }
-    : { owned_by_organization_id: owner.id, owned_by_user_id: null };
-}
+import { eq, and, count, isNotNull } from 'drizzle-orm';
+import type { ProfileDatabase, ProfileOwner, RepositoryPlatform } from './types';
+import { buildOwnerCondition, ownerColumnValues } from './profile-utils';
 
 /**
  * Upsert a repo binding: insert or update the profile for this owner+repo+platform.
@@ -48,7 +26,7 @@ export async function upsertBinding(
         repo_full_name: repoFullName,
         platform,
         profile_id: profileId,
-        ...ownerColumns(owner),
+        ...ownerColumnValues(owner),
       })
       .onConflictDoUpdate({
         target: [b.repo_full_name, b.platform, b.owned_by_user_id],
@@ -62,7 +40,7 @@ export async function upsertBinding(
         repo_full_name: repoFullName,
         platform,
         profile_id: profileId,
-        ...ownerColumns(owner),
+        ...ownerColumnValues(owner),
       })
       .onConflictDoUpdate({
         target: [b.repo_full_name, b.platform, b.owned_by_organization_id],
@@ -72,26 +50,11 @@ export async function upsertBinding(
   }
 }
 
-/**
- * Serialize the bindings of one owner until the transaction ends, so a binding count cannot
- * move before the insert it guards. Takes a transaction for that reason.
- */
-export async function lockOwnerBindings(
-  db: ProfileTransaction,
-  owner: ProfileOwner
-): Promise<void> {
-  const ownerId = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
-  const key = `agent-environment-profile-repo-bindings:${owner.type}:${ownerId}`;
-  await db.execute(
-    sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`
-  );
-}
-
 export async function countBindings(db: ProfileDatabase, owner: ProfileOwner): Promise<number> {
   const [row] = await db
     .select({ n: count() })
     .from(agent_environment_profile_repo_bindings)
-    .where(buildBindingOwnerCondition(owner));
+    .where(buildOwnerCondition(agent_environment_profile_repo_bindings, owner));
   return Number(row.n);
 }
 
@@ -114,7 +77,7 @@ export async function findBinding(
       and(
         eq(agent_environment_profile_repo_bindings.repo_full_name, repoFullName),
         eq(agent_environment_profile_repo_bindings.platform, platform),
-        buildBindingOwnerCondition(owner)
+        buildOwnerCondition(agent_environment_profile_repo_bindings, owner)
       )
     )
     .limit(1);
@@ -138,7 +101,7 @@ export async function deleteBindingForRepo(
       and(
         eq(agent_environment_profile_repo_bindings.repo_full_name, repoFullName),
         eq(agent_environment_profile_repo_bindings.platform, platform),
-        buildBindingOwnerCondition(owner)
+        buildOwnerCondition(agent_environment_profile_repo_bindings, owner)
       )
     )
     .returning({ id: agent_environment_profile_repo_bindings.id });
@@ -153,7 +116,7 @@ export async function selectBindingsWithProfiles(
   owner: ProfileOwner,
   profileId?: string
 ) {
-  const ownerCondition = buildBindingOwnerCondition(owner);
+  const ownerCondition = buildOwnerCondition(agent_environment_profile_repo_bindings, owner);
   const condition =
     profileId === undefined
       ? ownerCondition

@@ -27,15 +27,16 @@ import type {
   ProfileResponse,
   RepositoryPlatform,
 } from './types';
-import { buildBindingOwnerCondition } from './repo-binding-db';
 import { canonicalRepoFullName } from './profile-resolution';
 import {
   assertOwnerProfileLimit,
   buildEffectiveDefaultLookup,
+  buildOwnerCondition,
   buildOwnershipCondition,
   buildProfileCollectionCondition,
   lockProfileCreation,
   lockProfileOwnership,
+  ownerColumnValues,
   verifyProfileOwnership,
 } from './profile-utils';
 import { withProfileTransaction } from './database';
@@ -89,8 +90,7 @@ export async function insertProfileRow(
     .insert(agent_environment_profiles)
     .values({
       ...(id === undefined ? {} : { id }),
-      owned_by_organization_id: owner.type === 'organization' ? owner.id : null,
-      owned_by_user_id: owner.type === 'user' ? owner.id : null,
+      ...ownerColumnValues(owner),
       created_by_user_id: createdByUserId,
       name,
       description: description ?? null,
@@ -834,7 +834,7 @@ export async function resolveSessionProfileSelection(
         canonicalRepoFullName(args.repoFullName)
       ),
       eq(agent_environment_profile_repo_bindings.platform, args.platform),
-      buildBindingOwnerCondition(owner)
+      buildOwnerCondition(agent_environment_profile_repo_bindings, owner)
     );
     selections.push(sql`(
       select ${agent_environment_profile_repo_bindings.profile_id}

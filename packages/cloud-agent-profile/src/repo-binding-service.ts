@@ -1,13 +1,12 @@
 import type { ProfileDatabase, ProfileOwner, RepositoryPlatform } from './types';
 import { TRPCError } from '@trpc/server';
-import { lockProfileOwnership } from './profile-utils';
+import { lockOwnerWrite, lockProfileOwnership } from './profile-utils';
 import { withProfileTransaction } from './database';
 import { MAX_OWNER_REPO_BINDINGS } from './contracts/profiles';
 import { canonicalRepoFullName } from './profile-resolution';
 import {
   upsertBinding,
   countBindings,
-  lockOwnerBindings,
   findBinding,
   deleteBindingForRepo,
   selectBindingsWithProfiles,
@@ -36,7 +35,7 @@ export async function bindProfileToRepo(
   await withProfileTransaction(db, async tx => {
     const repo = canonicalRepoFullName(repoFullName);
     await lockProfileOwnership(tx, profileId, owner);
-    await lockOwnerBindings(tx, owner);
+    await lockOwnerWrite(tx, 'agent-environment-profile-repo-bindings', owner);
     if (
       !(await findBinding(tx, owner, repo, platform)) &&
       (await countBindings(tx, owner)) >= MAX_OWNER_REPO_BINDINGS

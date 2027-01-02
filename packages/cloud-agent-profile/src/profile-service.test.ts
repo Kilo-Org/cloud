@@ -162,8 +162,10 @@ function renderQuerySql(selection: Record<string, unknown>, table: unknown): str
 function assertOwnershipFilter(condition: unknown, profileId: string, owner: ProfileOwner) {
   expect(condition).toBeInstanceOf(SQL);
   const rendered = new PgDialect().sqlToQuery(condition as SQL);
-  expect(rendered.sql.toLowerCase()).toContain('"id" =');
-  expect(rendered.sql.toLowerCase()).toContain('owned_by_user_id');
+  const sqlText = rendered.sql.toLowerCase();
+  expect(sqlText).toContain('"id" =');
+  expect(sqlText).toContain('owned_by_user_id');
+  expect(sqlText).toContain('"owned_by_organization_id" is null');
   expect(rendered.params).toEqual(expect.arrayContaining([profileId, owner.id]));
 }
 
@@ -495,7 +497,7 @@ function isSeededRow(row: unknown): row is Record<string, unknown> {
 }
 
 function ownershipColumnFor(sqlText: string): 'owned_by_user_id' | 'owned_by_organization_id' {
-  return sqlText.includes('owned_by_user_id') ? 'owned_by_user_id' : 'owned_by_organization_id';
+  return sqlText.includes('"owned_by_user_id" =') ? 'owned_by_user_id' : 'owned_by_organization_id';
 }
 
 /**
@@ -546,6 +548,9 @@ function assertScopedChildRead(query: ProfileReadQuery, profileId: string, owner
   expect(where.sql).toContain('"profile_id" =');
   expect(where.sql).toContain(
     owner.type === 'user' ? 'owned_by_user_id' : 'owned_by_organization_id'
+  );
+  expect(where.sql).toContain(
+    owner.type === 'user' ? '"owned_by_organization_id" is null' : '"owned_by_user_id" is null'
   );
   expect(where.params).toContain(profileId);
   expect(where.params).toContain(owner.id);
@@ -717,6 +722,7 @@ describe('getProfile', () => {
     const profileQuery = queries[0];
     const profileWhere = renderCondition(profileQuery.where);
     expect(profileWhere.sql).toContain('owned_by_user_id');
+    expect(profileWhere.sql).toContain('"owned_by_organization_id" is null');
     expect(profileWhere.params).toEqual(expect.arrayContaining([PROFILE_ID, OWNER.id]));
     const profileSelection = renderQuerySql(
       profileQuery.selection ?? {},
@@ -878,11 +884,11 @@ describe('getProfile', () => {
     const profileQuery = queries.find(query => query.table === agent_environment_profiles);
     const profileWhere = renderCondition(profileQuery?.where);
     expect(profileWhere.sql).toContain('owned_by_organization_id');
-    expect(profileWhere.sql).not.toContain('owned_by_user_id');
+    expect(profileWhere.sql).toContain('"owned_by_user_id" is null');
     expect(profileWhere.params).toEqual(expect.arrayContaining([PROFILE_ID, ORG_OWNER.id]));
     for (const query of queries.filter(query => query.table !== agent_environment_profiles)) {
       assertScopedChildRead(query, PROFILE_ID, ORG_OWNER);
-      expect(renderCondition(query.where).sql).not.toContain('owned_by_user_id');
+      expect(renderCondition(query.where).sql).toContain('"owned_by_user_id" is null');
     }
   });
 
@@ -936,6 +942,11 @@ describe('getProfile', () => {
         const where = renderCondition(queries[0].where);
         expect(where.sql).toContain(
           owner.type === 'user' ? 'owned_by_user_id' : 'owned_by_organization_id'
+        );
+        expect(where.sql).toContain(
+          owner.type === 'user'
+            ? '"owned_by_organization_id" is null'
+            : '"owned_by_user_id" is null'
         );
         expect(where.params).toEqual(expect.arrayContaining([profileId, owner.id]));
       }
@@ -1095,7 +1106,7 @@ describe('getEffectiveDefaultProfileId', () => {
     expect(queries).toHaveLength(1);
     const where = new PgDialect().sqlToQuery(queries[0].where as SQL);
     expect(where.sql.toLowerCase()).toContain('owned_by_organization_id');
-    expect(where.sql.toLowerCase()).not.toContain('owned_by_user_id');
+    expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" is null');
     expect(where.sql.toLowerCase()).not.toContain(' or ');
     expect(where.params).toEqual(expect.arrayContaining(['org_test']));
     expect(where.params).not.toContain('user_test');

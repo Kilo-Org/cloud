@@ -65,7 +65,10 @@ export {
 // Utilities
 export {
   buildEffectiveDefaultLookup,
+  buildOwnerCondition,
   buildOwnershipCondition,
+  lockOwnerWrite,
+  ownerColumnValues,
   profileExistsForOwner,
   verifyProfileOwnership,
   type EffectiveDefaultLookup,

@@ -1,6 +1,7 @@
 import { cloud_agent_sandbox_allocation_settings } from '@kilocode/db/schema';
-import { and, count, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, count, eq, isNotNull, isNull, or } from 'drizzle-orm';
 import type { ProfileDatabase, ProfileOwner, RepositoryPlatform } from './types';
+import { buildOwnerCondition, ownerColumnValues } from './profile-utils';
 
 export type SandboxAllocationSettingRow = {
   id: string;
@@ -12,15 +13,7 @@ export type SandboxAllocationSettingRow = {
 const t = cloud_agent_sandbox_allocation_settings;
 
 function ownerCondition(owner: ProfileOwner) {
-  return owner.type === 'user'
-    ? and(eq(t.owned_by_user_id, owner.id), sql`${t.owned_by_organization_id} IS NULL`)
-    : and(eq(t.owned_by_organization_id, owner.id), sql`${t.owned_by_user_id} IS NULL`);
-}
-
-function ownerColumns(owner: ProfileOwner) {
-  return owner.type === 'user'
-    ? { owned_by_user_id: owner.id, owned_by_organization_id: null }
-    : { owned_by_organization_id: owner.id, owned_by_user_id: null };
+  return buildOwnerCondition(t, owner);
 }
 
 export async function selectAllocationSettings(
@@ -112,7 +105,7 @@ export async function upsertContextAllocation(
   if (owner.type === 'user') {
     await db
       .insert(t)
-      .values({ ...ownerColumns(owner), allocation })
+      .values({ ...ownerColumnValues(owner), allocation })
       .onConflictDoUpdate({
         target: [t.owned_by_user_id],
         targetWhere: and(isNotNull(t.owned_by_user_id), isNull(t.repository_full_name)),
@@ -122,7 +115,7 @@ export async function upsertContextAllocation(
   }
   await db
     .insert(t)
-    .values({ ...ownerColumns(owner), allocation })
+    .values({ ...ownerColumnValues(owner), allocation })
     .onConflictDoUpdate({
       target: [t.owned_by_organization_id],
       targetWhere: and(isNotNull(t.owned_by_organization_id), isNull(t.repository_full_name)),
@@ -138,7 +131,7 @@ export async function upsertRepoAllocation(
   allocation: string
 ): Promise<void> {
   const values = {
-    ...ownerColumns(owner),
+    ...ownerColumnValues(owner),
     repository_full_name: repositoryFullName,
     repository_platform: repositoryPlatform,
     allocation,

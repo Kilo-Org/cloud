@@ -1,17 +1,63 @@
 import { agent_environment_profiles } from '@kilocode/db/schema';
-import { count, eq, and, or, sql, type SQL } from 'drizzle-orm';
+import { count, eq, and, isNull, or, sql, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { TRPCError } from '@trpc/server';
 import { MAX_OWNER_PROFILES } from './contracts/profiles';
 import type { ProfileDatabase, ProfileOwner, ProfileTransaction } from './types';
 
+type OwnerColumns = {
+  owned_by_user_id: AnyPgColumn;
+  owned_by_organization_id: AnyPgColumn;
+};
+
+/**
+ * Build the owner-scoped predicate for a table owned by exactly one user or
+ * organization: the owner's column matches and the opposite column is NULL.
+ */
+export function buildOwnerCondition(columns: OwnerColumns, owner: ProfileOwner): SQL {
+  return owner.type === 'user'
+    ? (and(eq(columns.owned_by_user_id, owner.id), isNull(columns.owned_by_organization_id)) as SQL)
+    : (and(
+        eq(columns.owned_by_organization_id, owner.id),
+        isNull(columns.owned_by_user_id)
+      ) as SQL);
+}
+
+/**
+ * Owner columns for an insert payload: set the owner's column and null the
+ * opposite column.
+ */
+export function ownerColumnValues(owner: ProfileOwner): {
+  owned_by_user_id: string | null;
+  owned_by_organization_id: string | null;
+} {
+  return owner.type === 'user'
+    ? { owned_by_user_id: owner.id, owned_by_organization_id: null }
+    : { owned_by_organization_id: owner.id, owned_by_user_id: null };
+}
+
 /**
  * Build ownership condition for profile queries.
  */
-export function buildOwnershipCondition(owner: ProfileOwner) {
-  return owner.type === 'user'
-    ? eq(agent_environment_profiles.owned_by_user_id, owner.id)
-    : eq(agent_environment_profiles.owned_by_organization_id, owner.id);
+export function buildOwnershipCondition(owner: ProfileOwner): SQL {
+  return buildOwnerCondition(agent_environment_profiles, owner);
+}
+
+/**
+ * Take the transaction-scoped advisory lock for an owner and write scope.
+ * Organization IDs are lowercased so their key is case-insensitive; user IDs
+ * keep their spelling.
+ */
+export async function lockOwnerWrite(
+  db: ProfileTransaction,
+  scope: string,
+  owner: ProfileOwner
+): Promise<void> {
+  const ownerId = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
+  const key = `${scope}:${owner.type}:${ownerId}`;
+  await db.execute(
+    sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`
+  );
 }
 
 export type EffectiveDefaultLookupOptions = {
@@ -145,11 +191,7 @@ export async function lockProfileCreation(
   db: ProfileTransaction,
   owner: ProfileOwner
 ): Promise<void> {
-  const ownerId = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
-  const key = `agent-environment-profile-creation:${owner.type}:${ownerId}`;
-  await db.execute(
-    sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`
-  );
+  await lockOwnerWrite(db, 'agent-environment-profile-creation', owner);
 }
 
 /**

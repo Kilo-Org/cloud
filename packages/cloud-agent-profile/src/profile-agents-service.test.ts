@@ -249,6 +249,7 @@ describe('getProfileAgents', () => {
     const where = renderSql(queries[0].where);
     expect(where.sql.toLowerCase()).toContain('"id" =');
     expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" =');
+    expect(where.sql.toLowerCase()).toContain('"owned_by_organization_id" is null');
     expect(where.params).toEqual(expect.arrayContaining([TEST_PROFILE_ID, OWNER.id]));
   });
 
@@ -298,7 +299,7 @@ describe('getProfileAgents', () => {
 
     const personalWhere = renderSql(personalQueries[0].where);
     expect(personalWhere.sql.toLowerCase()).toContain('"owned_by_user_id" =');
-    expect(personalWhere.sql.toLowerCase()).not.toContain('"owned_by_organization_id"');
+    expect(personalWhere.sql.toLowerCase()).toContain('"owned_by_organization_id" is null');
     expect(personalWhere.params).toEqual(expect.arrayContaining([TEST_PROFILE_ID, OWNER.id]));
     expect(personalWhere.params).not.toContain('user_other');
   });
@@ -336,7 +337,7 @@ describe('getProfileAgents', () => {
     expect(where.sql.toLowerCase()).toContain('"agent_environment_profiles"."id"');
     expect(where.sql.toLowerCase()).toContain('"agent_environment_profiles"."is_default" =');
     expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" =');
-    expect(where.sql.toLowerCase()).not.toContain('"owned_by_organization_id"');
+    expect(where.sql.toLowerCase()).toContain('"owned_by_organization_id" is null');
     expect(where.sql.toLowerCase()).toContain('limit 1');
     expect(where.sql.toLowerCase()).not.toContain('case when');
     expect(where.params).toEqual(expect.arrayContaining([OWNER.id]));
@@ -378,7 +379,7 @@ describe('getProfileAgents', () => {
     expect(queries).toHaveLength(1);
     const where = renderSql(queries[0].where);
     expect(where.sql.toLowerCase()).toContain('"owned_by_organization_id" =');
-    expect(where.sql.toLowerCase()).not.toContain('"owned_by_user_id"');
+    expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" is null');
     expect(where.sql.toLowerCase()).not.toContain('case when');
     expect(where.params).toEqual(expect.arrayContaining([ORG_OWNER.id]));
   });
@@ -394,7 +395,7 @@ describe('getProfileAgents', () => {
     expect(queries).toHaveLength(1);
     const where = renderSql(queries[0].where);
     expect(where.sql.toLowerCase()).toContain('"owned_by_organization_id" =');
-    expect(where.sql.toLowerCase()).not.toContain('"owned_by_user_id"');
+    expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" is null');
     expect(where.sql.toLowerCase()).not.toContain('case when');
     expect(where.params).toEqual(expect.arrayContaining([ORG_OWNER.id]));
     expect(where.params).not.toContain('user_personal');

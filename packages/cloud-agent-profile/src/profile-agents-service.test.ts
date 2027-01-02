@@ -11,9 +11,9 @@ import { createLimitTestDb, TEST_PROFILE_ID } from './profile-limit-test-db';
 import {
   MAX_PROFILE_AGENTS,
   createAgent,
-  getAgentsForSession,
   getProfileAgents,
   listAgentsForProfile,
+  materializeAgentsForSession,
   type AgentCreateInput,
 } from './profile-agents-service';
 import type { ProfileOwner } from './types';
@@ -60,7 +60,7 @@ describe('createAgent cap enforcement', () => {
   });
 });
 
-describe('getAgentsForSession', () => {
+describe('materializeAgentsForSession', () => {
   // The limit fake models inserts and locks, not this read, so a fixed row list is enough here.
   const storedRow = (slug: string, name: string, config: Record<string, unknown> = {}) => ({
     id: `agent_${slug}`,
@@ -71,23 +71,23 @@ describe('getAgentsForSession', () => {
     created_at: '2026-01-01T00:00:00.000Z',
     updated_at: '2026-01-01T00:00:00.000Z',
   });
+  const rows = [
+    storedRow('reviewer', 'Reviewer'),
+    storedRow('explore', 'Explore', { prompt: 'x' }),
+    storedRow('general', 'General'),
+  ];
   const db = {
     select: () => ({
       from: () => ({
         where: () => ({
-          orderBy: () =>
-            Promise.resolve([
-              storedRow('reviewer', 'Reviewer'),
-              storedRow('explore', 'Explore', { prompt: 'x' }),
-              storedRow('general', 'General'),
-            ]),
+          orderBy: () => Promise.resolve(rows),
         }),
       }),
     }),
   } as unknown as WorkerDb;
 
-  test('omits stored agents whose id belongs to the CLI and names them', async () => {
-    await expect(getAgentsForSession(db, TEST_PROFILE_ID)).resolves.toEqual({
+  test('omits stored agents whose id belongs to the CLI and names them', () => {
+    expect(materializeAgentsForSession(rows)).toEqual({
       agents: [{ slug: 'reviewer', name: 'Reviewer', config: {} }],
       skippedSlugs: ['explore', 'general'],
     });
@@ -118,17 +118,18 @@ describe('getAgentsForSession', () => {
         ),
       },
     };
+    const legacyRows = [storedRow('legacy', 'Legacy', storedConfig)];
     const legacyDb = {
       select: () => ({
         from: () => ({
           where: () => ({
-            orderBy: () => Promise.resolve([storedRow('legacy', 'Legacy', storedConfig)]),
+            orderBy: () => Promise.resolve(legacyRows),
           }),
         }),
       }),
     } as unknown as WorkerDb;
 
-    await expect(getAgentsForSession(legacyDb, TEST_PROFILE_ID)).resolves.toEqual({
+    expect(materializeAgentsForSession(legacyRows)).toEqual({
       agents: [{ slug: 'legacy', name: 'Legacy', config: storedConfig }],
       skippedSlugs: [],
     });

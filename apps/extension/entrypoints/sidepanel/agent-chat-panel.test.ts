@@ -1210,6 +1210,63 @@ describe('streamed conversation updates', () => {
     });
   });
 
+  it('aborts an in-flight run and ignores late events when conversations are reset', async () => {
+    const assistant: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-reset',
+      role: 'assistant',
+      text: 'Partial',
+      type: 'message',
+    };
+    const late: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-reset-late',
+      role: 'assistant',
+      text: 'late',
+      type: 'message',
+    };
+    const started = Promise.withResolvers<void>();
+    const finishRun = Promise.withResolvers<void>();
+
+    panelFixture.runAgentHandler = async options => {
+      options.onAssistantStreaming?.(assistant.id);
+      options.appendEvents([assistant]);
+      started.resolve();
+      await finishRun.promise;
+    };
+
+    const view = renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+    await act(async () => {
+      store.set(draftAtomFamily('conversation-1'), 'question');
+      panelFixture.composer?.onSubmit();
+      await started.promise;
+    });
+    const options = panelFixture.runAgentOptions;
+    expect(options?.signal.aborted).toBe(false);
+    expect(store.get(runningConversationIdsAtom)).toContain('conversation-1');
+
+    act(() => {
+      clearPerConversationAtoms();
+    });
+
+    expect(options?.signal.aborted).toBe(true);
+    expect(store.get(runningConversationIdsAtom)).toStrictEqual([]);
+    options?.updateAssistantMessage(assistant.id, 'stale');
+    options?.appendEvents([late]);
+    finishRun.resolve();
+    await Promise.resolve();
+
+    expect({
+      stored: getAssistantText(panelFixture.conversationStore, assistant.id),
+      lateStored: getAssistantText(panelFixture.conversationStore, late.id) !== undefined,
+    }).toStrictEqual({
+      stored: 'Partial',
+      lateStored: false,
+    });
+    view.unmount();
+  });
+
   it('keeps the thinking details element mounted across streaming to finalized transitions', () => {
     const thinking: Extract<AgentConversationEvent, { readonly type: 'thinking' }> = {
       id: 'thinking-1',

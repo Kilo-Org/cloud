@@ -1,13 +1,17 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { agent_configs, security_findings } from '@kilocode/db/schema';
+import { agent_configs, security_audit_log, security_findings } from '@kilocode/db/schema';
 import type { NewSecurityFinding } from '@kilocode/db/schema';
 import type { SecurityFindingAnalysis } from '@kilocode/db/schema-types';
-import { SecurityAuditLogActorType } from '@kilocode/db/schema-types';
+import { SecurityAuditLogAction, SecurityAuditLogActorType } from '@kilocode/db/schema-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { and, eq, inArray } from 'drizzle-orm';
-import { autoDismissEligibleFindings, countEligibleForAutoDismiss } from './auto-dismiss-service';
+import {
+  autoDismissEligibleFindings,
+  countEligibleForAutoDismiss,
+  maybeAutoDismissAnalysis,
+} from './auto-dismiss-service';
 
 const mockDismissDependabotAlert = jest.fn();
 
@@ -229,6 +233,139 @@ describe('auto-dismiss eligibility', () => {
       'missing-severity': 'open',
     });
     expect(mockDismissDependabotAlert).not.toHaveBeenCalled();
+  });
+
+  it('treats non-space and Unicode whitespace in metadata like the JS guard', async () => {
+    const user = await insertTestUser();
+    await enableAutoDismissFor(user.id);
+    const inserted = await db
+      .insert(security_findings)
+      .values(
+        [
+          finding(user.id, 'tab-low', { severity: '\tlow\n', dependency_scope: 'runtime' }),
+          finding(user.id, 'vertical-tab-low', {
+            severity: '\vlow\f',
+            dependency_scope: 'runtime',
+          }),
+          finding(user.id, 'unicode-low', {
+            severity: '\u00a0low\ufeff',
+            dependency_scope: 'runtime',
+          }),
+          finding(user.id, 'newline-medium-dev', {
+            severity: '\tmedium\n',
+            dependency_scope: '\r\ndevelopment\t',
+          }),
+          finding(user.id, 'unicode-medium-dev', {
+            severity: '\u3000medium\u2028',
+            dependency_scope: '\u2029development\u2000',
+          }),
+          finding(user.id, 'literal-v-low', { severity: 'vlow', dependency_scope: 'runtime' }),
+          finding(user.id, 'literal-v-medium-dev', {
+            severity: 'medium',
+            dependency_scope: 'developmentv',
+          }),
+          finding(user.id, 'whitespace-wrapped-high', {
+            severity: '\thigh\n',
+            dependency_scope: '\tdevelopment\t',
+          }),
+          finding(user.id, 'unicode-wrapped-high', {
+            severity: '\u00a0high\u00a0',
+            dependency_scope: 'development',
+          }),
+        ].map(row => ({ ...row, analysis: triageAnalysis() }))
+      )
+      .returning({ id: security_findings.id, sourceId: security_findings.source_id });
+
+    await expect(countEligibleForAutoDismiss({ userId: user.id }, user.id)).resolves.toEqual({
+      eligible: 5,
+      byConfidence: { high: 5, medium: 0, low: 0 },
+    });
+
+    await expect(
+      autoDismissEligibleFindings(
+        { userId: user.id },
+        {
+          type: SecurityAuditLogActorType.CustomerUser,
+          id: user.id,
+          email: 'owner@example.com',
+          name: 'Owner Example',
+        }
+      )
+    ).resolves.toEqual({ dismissed: 5, skipped: 4, errors: 0 });
+
+    await expect(statusesBySourceId(user.id)).resolves.toEqual({
+      'tab-low': 'ignored',
+      'vertical-tab-low': 'ignored',
+      'unicode-low': 'ignored',
+      'newline-medium-dev': 'ignored',
+      'unicode-medium-dev': 'ignored',
+      'literal-v-low': 'open',
+      'literal-v-medium-dev': 'open',
+      'whitespace-wrapped-high': 'open',
+      'unicode-wrapped-high': 'open',
+    });
+
+    const auditEvents = await db
+      .select({
+        resourceId: security_audit_log.resource_id,
+        snapshot: security_audit_log.finding_snapshot,
+      })
+      .from(security_audit_log)
+      .where(
+        and(
+          eq(security_audit_log.owned_by_user_id, user.id),
+          eq(security_audit_log.action, SecurityAuditLogAction.FindingAutoDismissed)
+        )
+      );
+    expect(auditEvents).toHaveLength(5);
+    const snapshotSeverityBySourceId = Object.fromEntries(
+      auditEvents.map(event => {
+        const source = inserted.find(row => row.id === event.resourceId);
+        return [source?.sourceId, event.snapshot?.severity];
+      })
+    );
+    expect(snapshotSeverityBySourceId).toEqual({
+      'tab-low': 'low',
+      'vertical-tab-low': 'low',
+      'unicode-low': 'low',
+      'newline-medium-dev': 'medium',
+      'unicode-medium-dev': 'medium',
+    });
+  });
+
+  it('normalizes canonical severity in single-finding audit events', async () => {
+    const user = await insertTestUser();
+    await enableAutoDismissFor(user.id);
+    const [inserted] = await db
+      .insert(security_findings)
+      .values({
+        ...finding(user.id, 'single-whitespace-low', {
+          severity: '\tLOW\n',
+          dependency_scope: '\u00a0development\u00a0',
+        }),
+        analysis: triageAnalysis(),
+      })
+      .returning({ id: security_findings.id });
+
+    await expect(
+      maybeAutoDismissAnalysis({
+        findingId: inserted!.id,
+        analysis: triageAnalysis(),
+        owner: { userId: user.id },
+        userId: user.id,
+      })
+    ).resolves.toEqual({ dismissed: true, source: 'triage' });
+
+    const [event] = await db
+      .select({ snapshot: security_audit_log.finding_snapshot })
+      .from(security_audit_log)
+      .where(
+        and(
+          eq(security_audit_log.resource_id, inserted!.id),
+          eq(security_audit_log.action, SecurityAuditLogAction.FindingAutoDismissed)
+        )
+      );
+    expect(event?.snapshot?.severity).toBe('low');
   });
 
   it('skips findings with missing or malformed confidence without poisoning the batch', async () => {

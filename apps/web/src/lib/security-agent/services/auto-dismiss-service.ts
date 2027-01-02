@@ -13,7 +13,7 @@ import 'server-only';
 import pLimit from 'p-limit';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { security_findings, type SecurityFinding } from '@kilocode/db/schema';
-import { and, asc, count, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, asc, count, eq, gt, inArray, sql, type SQLWrapper } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { trackSecurityAgentAutoDismiss } from '../posthog-tracking';
 import { getSecurityAgentConfig } from '../db/security-config';
@@ -134,10 +134,27 @@ function autoDismissCandidateCondition(owner: Owner) {
   );
 }
 
+// Match the JS guard's trim().toLowerCase() normalization. btrim's default
+// character set only removes spaces, so list every character removed by
+// ECMAScript String.prototype.trim().
+function normalizedGuardrailValue(column: SQLWrapper) {
+  return sql`lower(btrim(coalesce(${column}, ''), E' \\t\\n\\r\\f\\x0b\\u00a0\\u1680\\u2000\\u2001\\u2002\\u2003\\u2004\\u2005\\u2006\\u2007\\u2008\\u2009\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff'))`;
+}
+
 function autoDismissGuardrailCondition() {
-  const severity = sql`lower(btrim(coalesce(${security_findings.severity}, '')))`;
-  const dependencyScope = sql`lower(btrim(coalesce(${security_findings.dependency_scope}, '')))`;
+  const severity = normalizedGuardrailValue(security_findings.severity);
+  const dependencyScope = normalizedGuardrailValue(security_findings.dependency_scope);
   return sql`(${severity} = 'low' OR (${severity} = 'medium' AND ${dependencyScope} = 'development'))`;
+}
+
+function canonicalAuditFinding(finding: SecurityFinding): SecurityFinding {
+  // Audit snapshots validate severity against the canonical enum, while the
+  // trimmed guardrail accepts values with surrounding whitespace or casing.
+  return {
+    ...finding,
+    severity: finding.severity.trim().toLowerCase(),
+    dependency_scope: finding.dependency_scope?.trim().toLowerCase() ?? finding.dependency_scope,
+  };
 }
 
 async function dismissFindingWithAuditEvent(
@@ -198,7 +215,7 @@ async function dismissFindingWithAuditEvent(
 
     await insertSecurityFindingAuditEvent(tx, {
       owner: toSecurityFindingAuditOwner(params.owner),
-      finding: updatedFinding,
+      finding: canonicalAuditFinding(updatedFinding),
       actor: params.actor,
       action: SecurityAuditLogAction.FindingAutoDismissed,
       occurredAt,
@@ -616,7 +633,7 @@ export async function autoDismissEligibleFindings(
                 const candidate = eligibleById.get(updatedFinding.id);
                 return {
                   owner: toSecurityFindingAuditOwner(owner),
-                  finding: updatedFinding,
+                  finding: canonicalAuditFinding(updatedFinding),
                   actor,
                   action: SecurityAuditLogAction.FindingAutoDismissed,
                   occurredAt,

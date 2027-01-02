@@ -569,15 +569,17 @@ describe('SandboxControlV2 credentials (B3)', () => {
   it('does not persist raw issuer material on a failed route', async () => {
     const provider = createFakeProvider();
     const broker = createFakeCredentialBroker();
+    const kiloToken = NATIVE_KILO_TOKEN;
     broker.issueGitHubSessionCapability = () =>
-      Promise.reject(new Error('git-token-service unavailable'));
+      Promise.reject(new Error(`git-token-service unavailable: ${NATIVE_GIT_TOKEN}`));
     const stub = await setup(provider, broker);
 
-    await stub.prepare(prepareInput(SESSION));
+    await stub.prepare(prepareInput(SESSION, credentialsSource(SESSION, { kiloToken })));
     const row = await readRouteRow(stub, SESSION);
     expect(row?.state).toBe('failed');
-    expect(JSON.stringify(row?.spec)).not.toContain(NATIVE_KILO_TOKEN);
-    expect(JSON.stringify(row?.spec)).not.toContain(NATIVE_GIT_TOKEN);
+    expect(JSON.stringify(row)).not.toContain(kiloToken);
+    expect(JSON.stringify(row)).not.toContain(NATIVE_GIT_TOKEN);
+    expect(row?.grant).toBeNull();
     expect(row?.credential_source).toBeNull();
   });
 

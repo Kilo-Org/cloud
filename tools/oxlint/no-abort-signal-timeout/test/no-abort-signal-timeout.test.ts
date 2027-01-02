@@ -1,21 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const fixtureDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
-const oxlintBinary = path.join(
-  fixtureDirectory,
-  '..',
-  '..',
-  '..',
-  '..',
-  'node_modules',
-  '.bin',
-  'oxlint'
-);
+const repoRoot = path.join(fixtureDirectory, '..', '..', '..', '..');
+const oxlintBinary = path.join(repoRoot, 'node_modules', '.bin', 'oxlint');
 
 type OxlintOutput = {
   readonly diagnostics: readonly {
@@ -25,15 +17,19 @@ type OxlintOutput = {
   }[];
 };
 
-const runOxlint = (fixture: string) => {
+const runOxlint = (
+  fixture: string,
+  config: string = 'oxlintrc.json',
+  cwd: string = fixtureDirectory
+) => {
   const { promise, resolve } = Promise.withResolvers<{
     exitCode: number | undefined;
     stdout: string;
   }>();
   execFile(
     oxlintBinary,
-    ['--config', 'oxlintrc.json', '--format', 'json', fixture],
-    { cwd: fixtureDirectory },
+    ['--config', config, '--format', 'json', fixture],
+    { cwd },
     (error, stdout) => {
       resolve({
         exitCode: error === null ? 0 : typeof error.code === 'number' ? error.code : undefined,
@@ -78,4 +74,35 @@ test('accepts helpers, other AbortSignal methods and shadowed identifiers', asyn
 
   assert.deepEqual(report.diagnostics, []);
   assert.equal(exitCode, 0);
+});
+
+test('enforces the rule on usage-ingest sources through the repository config', async () => {
+  const sourceDirectory = path.join(repoRoot, 'services', 'usage-ingest', 'src');
+  const probe = `export function probe() {\n  return AbortSignal.timeout(1_000);\n}\n`;
+  const sourceProbe = path.join(sourceDirectory, `__no_abort_probe_${process.pid}__.ts`);
+  const testProbe = path.join(sourceDirectory, `__no_abort_probe_${process.pid}__.test.ts`);
+  const config = path.join(repoRoot, '.oxlintrc.json');
+  try {
+    writeFileSync(sourceProbe, probe);
+    writeFileSync(testProbe, probe);
+    const sourceReport = JSON.parse(
+      (await runOxlint(sourceProbe, config, repoRoot)).stdout
+    ) as OxlintOutput;
+    assert.ok(
+      sourceReport.diagnostics.some(
+        diagnostic => diagnostic.code === 'no-abort-signal-timeout(no-abort-signal-timeout)'
+      )
+    );
+    const testReport = JSON.parse(
+      (await runOxlint(testProbe, config, repoRoot)).stdout
+    ) as OxlintOutput;
+    assert.ok(
+      testReport.diagnostics.every(
+        diagnostic => diagnostic.code !== 'no-abort-signal-timeout(no-abort-signal-timeout)'
+      )
+    );
+  } finally {
+    rmSync(sourceProbe, { force: true });
+    rmSync(testProbe, { force: true });
+  }
 });

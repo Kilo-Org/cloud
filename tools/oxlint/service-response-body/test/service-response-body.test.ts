@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const fixtureDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
 const repoRoot = path.join(fixtureDirectory, '..', '..', '..', '..');
-const webApiDirectory = path.join(repoRoot, 'apps', 'web', 'src', 'app', 'api');
+const webAppDirectory = path.join(repoRoot, 'apps', 'web', 'src', 'app');
+const webApiDirectory = path.join(webAppDirectory, 'api');
 const fixturePrefix = '__response-body-fixture-';
 const oxlintBinary = path.join(
   fixtureDirectory,
@@ -51,9 +52,11 @@ const runOxlintAt = (cwd: string, config: string, fixture: string) => {
 const runOxlint = (fixture: string) => runOxlintAt(fixtureDirectory, 'oxlintrc.json', fixture);
 
 const removeStaleFixtures = () => {
-  for (const entry of readdirSync(webApiDirectory)) {
-    if (entry.startsWith(fixturePrefix)) {
-      rmSync(path.join(webApiDirectory, entry), { recursive: true, force: true });
+  for (const directory of [webAppDirectory, webApiDirectory]) {
+    for (const entry of readdirSync(directory)) {
+      if (entry.startsWith(fixturePrefix)) {
+        rmSync(path.join(directory, entry), { recursive: true, force: true });
+      }
     }
   }
 };
@@ -129,6 +132,30 @@ test('reports unbounded outbound body reads in web API routes', async () => {
     assert.equal(exitCode, 1);
   } finally {
     rmSync(fixturePath, { force: true });
+  }
+});
+
+test('reports unbounded outbound body reads in web App Router routes outside api', async () => {
+  removeStaleFixtures();
+  const fixtureDirectoryPath = path.join(webAppDirectory, `${fixturePrefix}${randomUUID()}`);
+  const fixturePath = path.join(fixtureDirectoryPath, 'route.ts');
+  mkdirSync(fixtureDirectoryPath, { recursive: true });
+  try {
+    writeFileSync(fixturePath, unboundedRouteSource);
+    const { exitCode, stdout } = await runOxlintAt(
+      repoRoot,
+      '.oxlintrc.json',
+      path.relative(repoRoot, fixturePath)
+    );
+    const report = JSON.parse(stdout) as OxlintOutput;
+
+    assert.deepEqual(
+      report.diagnostics.map(diagnostic => diagnostic.code),
+      ['service-response-body(no-unbounded-body-read)']
+    );
+    assert.equal(exitCode, 1);
+  } finally {
+    rmSync(fixtureDirectoryPath, { recursive: true, force: true });
   }
 });
 

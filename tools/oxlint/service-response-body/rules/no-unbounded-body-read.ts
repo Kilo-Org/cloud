@@ -620,7 +620,7 @@ function isCalleeOfCall(member: ESTree.MemberExpression): boolean {
 /**
  * Forbid unbounded whole-body reads (`json`, `text`, `arrayBuffer`, `blob`,
  * `formData`, `bytes`) on outbound fetch, `fetchWithinBudget`, and
- * service-binding responses, including in web API route handlers; read
+ * service-binding responses, including in web App Router route handlers; read
  * `response.body` through
  * `readBoundedJsonBody`, `readBoundedBytes`, `readBoundedStream`, or a service's
  * bounded text reader instead so a large or slow upstream body cannot buffer
@@ -631,7 +631,7 @@ export const noUnboundedBodyReadRule = defineRule({
     type: 'problem',
     docs: {
       description:
-        'Forbid unbounded whole-body reads on outbound fetch, fetchWithinBudget, and service-binding response objects in covered services and web API route handlers; read response.body through bounded stream helpers instead.',
+        'Forbid unbounded whole-body reads on outbound fetch, fetchWithinBudget, and service-binding response objects in covered services and web App Router route handlers; read response.body through bounded stream helpers instead.',
     },
     messages: {
       noUnboundedBodyRead:

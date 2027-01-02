@@ -6671,7 +6671,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       rootKiloSessionId,
       ...parsed,
       kiloSessionId,
-      metadata: isRoot ? this.metadata : null,
       parentID: lineage?.parentID,
       omittedItemCount:
         readHistoryHydration(this.ctx.storage, isRoot ? undefined : kiloSessionId)

@@ -7,7 +7,6 @@ import {
   toolDisplayModeSchema,
 } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
-import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import { decodeBase64Url, encodeBase64Url } from '../../utils/base64url.js';
 import type { SessionEventQueries } from './event-queries.js';
 import { events } from './sqlite-schema.js';
@@ -192,7 +191,6 @@ export function readSessionMessagesPage(input: {
   kiloSessionId: string;
   cursor?: string;
   limit?: number;
-  metadata: SessionMetadata | null;
   parentID?: string;
   omittedItemCount?: number;
   toolDisplay?: ToolDisplayMode;

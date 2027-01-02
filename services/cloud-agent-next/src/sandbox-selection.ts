@@ -22,7 +22,11 @@ import {
   type SandboxAllocation,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
+import {
+  egressRequestSupported,
+  providerSupports,
+  type EgressRequest,
+} from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import { PROVIDER_DESCRIPTORS } from './shared/sandbox-provider.js';
 import { getDefaultSandboxDestination, isOrgInList } from './sandbox-id.js';
 import {
@@ -51,6 +55,18 @@ function eligibilityOwnerFor(
 ): EligibilityOwner {
   if (capability !== 'review') return owner;
   return owner.orgId === undefined ? {} : { orgId: owner.orgId };
+}
+
+/** Selectable saved allocations whose provider supports the requested egress policy. */
+export function eligibleSavedSandboxAllocations(
+  candidates: readonly (string | undefined)[],
+  runtime: EgressRequest | undefined
+): SandboxAllocation[] {
+  return candidates
+    .filter(isSelectableSandboxAllocation)
+    .filter(allocation =>
+      egressRequestSupported(getSandboxAllocationProvider(allocation), runtime ?? {})
+    );
 }
 
 export const RETIRED_SANDBOX_ALLOCATION_MESSAGE =

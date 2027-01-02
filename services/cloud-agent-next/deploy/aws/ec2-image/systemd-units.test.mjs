@@ -210,13 +210,15 @@ test('install installs every manifest unit and enables only the enable subset', 
 test('run-proxy stages from KILO_PROXY_STATE_DIR and defaults to DEFAULT_STATE_DIR', () => {
   const baseEnv = { ...process.env };
   delete baseEnv.KILO_PROXY_STATE_DIR;
-  const run = stateDir =>
-    spawnSync('sh', [new URL('run-proxy', import.meta.url).pathname], {
-      encoding: 'utf8',
-      env: stateDir === undefined ? baseEnv : { ...baseEnv, KILO_PROXY_STATE_DIR: stateDir },
-    });
   const root = mkdtempSync(join(tmpdir(), 'run-proxy-test-'));
   try {
+    const script = join(root, 'run-proxy');
+    writeFileSync(script, read('run-proxy').replaceAll('/usr/local/bin/node', process.execPath));
+    const run = stateDir =>
+      spawnSync('sh', [script], {
+        encoding: 'utf8',
+        env: stateDir === undefined ? baseEnv : { ...baseEnv, KILO_PROXY_STATE_DIR: stateDir },
+      });
     const staged = join(root, 'staged');
     mkdirSync(join(staged, 'current'), { recursive: true });
     writeFileSync(

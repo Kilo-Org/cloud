@@ -5,6 +5,12 @@ import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/te
 
 import { api, TriggerConfigInput, TriggerConfigUpdateInput } from './api';
 import { logger } from '../util/logger';
+import {
+  formatTriggerConfigIssues,
+  validateTriggerUpdateCrossFields,
+  type TriggerUpdateCrossFieldInput,
+  type TriggerUpdateExistingConfig,
+} from '../util/trigger-config';
 import type {
   CapturedRequest,
   CapturedRequestAdminSummary,
@@ -174,8 +180,10 @@ const TRIGGER_ID = 'trigger-1';
 
 type StoredConfig = {
   targetType: 'cloud_agent' | 'kiloclaw_chat' | 'cloud_agent_chat';
-  activationMode: string;
+  activationMode: 'webhook' | 'scheduled';
   sandboxAllocation?: SandboxAllocation;
+  environmentId?: string | null;
+  promptTemplate?: string;
   isActive?: boolean;
   executionUserId?: string | null;
   cronExpression?: string | null;
@@ -188,7 +196,7 @@ type ScheduledInvocation = { success: true; requestId: string } | { success: fal
 
 function existingConfig(
   targetType: StoredConfig['targetType'],
-  activationMode = 'webhook',
+  activationMode: StoredConfig['activationMode'] = 'webhook',
   sandboxAllocation?: StoredConfig['sandboxAllocation'],
   isActive = true
 ): StoredConfig {
@@ -205,7 +213,21 @@ function createRouteHarness(
   executionUserIdsByTrigger?: Record<string, string | null | 'error'>
 ) {
   const config = initialConfig;
-  const configure = vi.fn(async () => ({ success: true }));
+  const configure = vi.fn(
+    async (
+      _namespace: string,
+      _triggerId: string,
+      _input: unknown
+    ): Promise<{
+      success: boolean;
+      config?: Record<string, unknown> | null;
+      error?: string;
+      message?: string;
+    }> => ({
+      success: true,
+      config: config ? { ...config } : null,
+    })
+  );
   const getConfig = vi.fn(async () => config);
   const exists = vi.fn(async () => config !== null);
   const listRequests = vi.fn(async (_limit: number): Promise<{ requests: CapturedRequest[] }> => ({
@@ -223,16 +245,52 @@ function createRouteHarness(
   );
   const getRequest = vi.fn(async (_requestId: string): Promise<CapturedRequest | null> => null);
   const deleteTrigger = vi.fn(async () => ({ success: true }));
-  const updateConfig = vi.fn(async (updates: { sandboxAllocation?: SandboxAllocation | null }) => {
-    if (config && updates.sandboxAllocation !== undefined) {
+  const updateConfig = vi.fn(
+    async (
+      updates: Record<string, unknown>
+    ): Promise<{
+      success: boolean;
+      config?: Record<string, unknown> | null;
+      error?: string;
+      message?: string;
+    }> => {
+      if (!config) {
+        return { success: false, error: 'NOT_FOUND' };
+      }
+      const issues = validateTriggerUpdateCrossFields(
+        updates as TriggerUpdateCrossFieldInput,
+        config as TriggerUpdateExistingConfig
+      );
+      if (issues.length > 0) {
+        return {
+          success: false,
+          error: 'VALIDATION_ERROR',
+          message: formatTriggerConfigIssues(issues),
+        };
+      }
       if (updates.sandboxAllocation === null) {
         delete config.sandboxAllocation;
-      } else {
-        config.sandboxAllocation = updates.sandboxAllocation;
+      } else if (updates.sandboxAllocation !== undefined) {
+        config.sandboxAllocation = updates.sandboxAllocation as SandboxAllocation;
       }
+      if (updates.environmentId !== undefined) {
+        config.environmentId = updates.environmentId as string | null;
+      }
+      if (updates.promptTemplate !== undefined) {
+        config.promptTemplate = updates.promptTemplate as string;
+      }
+      if (updates.isActive !== undefined) {
+        config.isActive = updates.isActive as boolean;
+      }
+      if (updates.cronExpression !== undefined) {
+        config.cronExpression = updates.cronExpression as string;
+      }
+      if (updates.cronTimezone !== undefined) {
+        config.cronTimezone = updates.cronTimezone as string;
+      }
+      return { success: true, config: { ...config } };
     }
-    return { success: true };
-  });
+  );
   const getConfigForResponse = vi.fn(async () => config);
   const getExecutionUserId = vi.fn(async (): Promise<string | null> => null);
   const idFromName = vi.fn((name: string) => name);
@@ -489,7 +547,7 @@ describe('creator execution contract', () => {
       success: false,
       error: 'Webhook auth is required for creator execution',
     });
-    expect(updateConfig).not.toHaveBeenCalled();
+    expect(updateConfig).toHaveBeenCalledOnce();
   });
 });
 
@@ -575,7 +633,7 @@ describe('trigger sandbox allocation routes', () => {
     const response = await requestTrigger(env, 'PUT', payload);
 
     expect(response.status).toBe(400);
-    expect(updateConfig).not.toHaveBeenCalled();
+    expect(updateConfig).toHaveBeenCalledOnce();
   });
 
   it('returns 404 before target validation for an unknown trigger', async () => {
@@ -584,7 +642,7 @@ describe('trigger sandbox allocation routes', () => {
     const response = await requestTrigger(env, 'PUT', { sandboxAllocation: null });
 
     expect(response.status).toBe(404);
-    expect(updateConfig).not.toHaveBeenCalled();
+    expect(updateConfig).toHaveBeenCalledOnce();
   });
 
   it('allows unrelated KiloClaw updates', async () => {
@@ -606,7 +664,7 @@ describe('trigger sandbox allocation routes', () => {
     { activationMode: 'scheduled', sandboxAllocation: 'isolated-standard' as const },
     { activationMode: 'scheduled', sandboxAllocation: 'cloudflare-containers-standard-4' as const },
     { activationMode: 'scheduled', sandboxAllocation: null },
-  ])('updates allocation for stored $activationMode cloud triggers', async updates => {
+  ] as const)('updates allocation for stored $activationMode cloud triggers', async updates => {
     const { env, updateConfig } = createRouteHarness(
       existingConfig('cloud_agent', updates.activationMode, 'isolated-standard')
     );
@@ -720,7 +778,7 @@ describe('trigger environment selection routes', () => {
     const response = await requestTrigger(env, 'PUT', { environmentId });
 
     expect(response.status).toBe(400);
-    expect(updateConfig).not.toHaveBeenCalled();
+    expect(updateConfig).toHaveBeenCalledOnce();
   });
 });
 
@@ -791,7 +849,7 @@ describe('trigger configuration validation parity', () => {
       success: false,
       error: 'Sandbox allocation is only supported for cloud agent triggers',
     });
-    expect(sandbox.updateConfig).not.toHaveBeenCalled();
+    expect(sandbox.updateConfig).toHaveBeenCalledOnce();
 
     const environment = createRouteHarness(existingConfig('kiloclaw_chat'));
     const environmentResponse = await requestTrigger(environment.env, 'PUT', {
@@ -802,7 +860,7 @@ describe('trigger configuration validation parity', () => {
       success: false,
       error: 'Environment selection is only supported for Cloud Agent triggers',
     });
-    expect(environment.updateConfig).not.toHaveBeenCalled();
+    expect(environment.updateConfig).toHaveBeenCalledOnce();
 
     const creator = createRouteHarness({
       ...existingConfig('cloud_agent'),
@@ -818,7 +876,7 @@ describe('trigger configuration validation parity', () => {
       success: false,
       error: 'Webhook auth is required for creator execution',
     });
-    expect(creator.updateConfig).not.toHaveBeenCalled();
+    expect(creator.updateConfig).toHaveBeenCalledOnce();
   });
 
   it('reports an invalid stored timezone for cron-only updates', async () => {
@@ -835,7 +893,7 @@ describe('trigger configuration validation parity', () => {
       success: false,
       error: 'Invalid timezone',
     });
-    expect(updateConfig).not.toHaveBeenCalled();
+    expect(updateConfig).toHaveBeenCalledOnce();
   });
 
   it('logs rejected create skip-if-running options', async () => {
@@ -868,10 +926,14 @@ describe('trigger configuration response enrichment', () => {
   });
 
   it.each(['POST', 'PUT'] as const)(
-    'keeps a successful %s when reading the response config fails',
+    'keeps a successful %s when the response config is unavailable',
     async method => {
       const harness = createRouteHarness(method === 'POST' ? null : existingConfig('cloud_agent'));
-      harness.getConfigForResponse.mockRejectedValueOnce(new Error('rpc unavailable'));
+      if (method === 'POST') {
+        harness.configure.mockResolvedValueOnce({ success: true, config: null });
+      } else {
+        harness.updateConfig.mockResolvedValueOnce({ success: true, config: null });
+      }
       const payload =
         method === 'POST'
           ? {
@@ -893,8 +955,78 @@ describe('trigger configuration response enrichment', () => {
       expect(body.data?.config).toBeUndefined();
       if (method === 'POST') expect(harness.configure).toHaveBeenCalledOnce();
       else expect(harness.updateConfig).toHaveBeenCalledOnce();
+      expect(harness.getConfigForResponse).not.toHaveBeenCalled();
     }
   );
+
+  it('returns the config from the configure RPC without a follow-up read', async () => {
+    const harness = createRouteHarness(null);
+    const config = {
+      triggerId: TRIGGER_ID,
+      namespace: NAMESPACE,
+      targetType: 'cloud_agent',
+    };
+    harness.configure.mockResolvedValueOnce({ success: true, config });
+
+    const response = await requestTrigger(harness.env, 'POST', {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'openai/gpt-4.1',
+      promptTemplate: 'Process {{body}}',
+    });
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({
+      success: true,
+      data: { triggerId: TRIGGER_ID, namespace: NAMESPACE, config },
+    });
+    expect(harness.getConfigForResponse).not.toHaveBeenCalled();
+    expect(harness.getConfig).not.toHaveBeenCalled();
+  });
+
+  it('returns the config from the updateConfig RPC without follow-up reads', async () => {
+    const harness = createRouteHarness(existingConfig('cloud_agent'));
+    const config = {
+      triggerId: TRIGGER_ID,
+      namespace: NAMESPACE,
+      promptTemplate: 'Changed',
+    };
+    harness.updateConfig.mockResolvedValueOnce({ success: true, config });
+
+    const response = await requestTrigger(harness.env, 'PUT', { promptTemplate: 'Changed' });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ success: true, data: config });
+    expect(harness.updateConfig).toHaveBeenCalledOnce();
+    expect(harness.getConfigForResponse).not.toHaveBeenCalled();
+    expect(harness.getConfig).not.toHaveBeenCalled();
+  });
+
+  it('maps structured update validation and not-found outcomes from the DO', async () => {
+    const invalid = createRouteHarness(existingConfig('cloud_agent'));
+    invalid.updateConfig.mockResolvedValueOnce({
+      success: false,
+      error: 'VALIDATION_ERROR',
+      message: 'Invalid update',
+    });
+    const invalidResponse = await requestTrigger(invalid.env, 'PUT', {
+      promptTemplate: 'Changed',
+    });
+    expect(invalidResponse.status).toBe(400);
+    expect(await invalidResponse.json()).toMatchObject({ success: false, error: 'Invalid update' });
+    expect(invalid.getConfigForResponse).not.toHaveBeenCalled();
+
+    const missing = createRouteHarness(null);
+    const missingResponse = await requestTrigger(missing.env, 'PUT', {
+      promptTemplate: 'Changed',
+    });
+    expect(missingResponse.status).toBe(404);
+    expect(await missingResponse.json()).toMatchObject({
+      success: false,
+      error: 'Trigger not found',
+    });
+    expect(missing.getConfigForResponse).not.toHaveBeenCalled();
+  });
 });
 
 describe('scheduled trigger invocation routes', () => {

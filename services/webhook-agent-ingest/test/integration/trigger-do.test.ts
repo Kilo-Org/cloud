@@ -15,6 +15,8 @@ import {
 } from '../../src/dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateWebhookBody } from '@kilocode/worker-utils/webhook-body-validation';
+import { skipIfRunningUnsupported } from '@kilocode/worker-utils/webhook-trigger-target';
+import { logger } from '../../src/util/logger';
 import {
   ACTIVE_RUN_STALE_AFTER_SECONDS,
   MAX_INFLIGHT_REQUESTS,
@@ -82,7 +84,7 @@ describe('TriggerDO', () => {
         registryRowId: oldRowId,
         registryCreatedAtMs: 1_000,
       })
-    ).toEqual({ success: true });
+    ).toMatchObject({ success: true });
     expect(
       await stub.configure(testUserNamespace, triggerId, {
         ...baseConfig,
@@ -90,7 +92,7 @@ describe('TriggerDO', () => {
         registryRowId: newRowId,
         registryCreatedAtMs: 2_000,
       })
-    ).toEqual({ success: true });
+    ).toMatchObject({ success: true });
     expect(
       await stub.configure(testUserNamespace, triggerId, {
         ...baseConfig,
@@ -128,7 +130,7 @@ describe('TriggerDO', () => {
         registryRowId: oldRowId,
         registryCreatedAtMs: 1_000,
       })
-    ).toEqual({ success: true });
+    ).toMatchObject({ success: true });
     expect(
       await stub.configure(testOrgNamespace, triggerId, {
         ...baseConfig,
@@ -138,7 +140,7 @@ describe('TriggerDO', () => {
         registryRowId: newRowId,
         registryCreatedAtMs: 2_000,
       })
-    ).toEqual({ success: true });
+    ).toMatchObject({ success: true });
     expect((await stub.getConfig())?.promptTemplate).toBe('New prompt');
     expect((await stub.getConfig())?.executionUserId).toBe('oauth/new-creator');
   });
@@ -166,7 +168,7 @@ describe('TriggerDO', () => {
         registryRowId: oldRowId,
         registryCreatedAtMs: 1_000,
       })
-    ).toEqual({ success: true });
+    ).toMatchObject({ success: true });
     await runInDurableObject(stub, async (_instance, state) => {
       drizzle(state.storage)
         .insert(requests)
@@ -190,7 +192,7 @@ describe('TriggerDO', () => {
         registryRowId: newRowId,
         registryCreatedAtMs: 2_000,
       })
-    ).toEqual({ success: true });
+    ).toMatchObject({ success: true });
 
     const stored = await runInDurableObject(stub, async (_instance, state) => ({
       requests: drizzle(state.storage).select().from(requests).all(),
@@ -349,8 +351,12 @@ describe('TriggerDO', () => {
             })
           ).rejects.toThrow('immutable');
           if (activationMode === 'webhook') {
-            await expect(instance.updateConfig({ webhookAuth: { secret: null } })).rejects.toThrow(
-              'Webhook auth is required'
+            await expect(instance.updateConfig({ webhookAuth: { secret: null } })).resolves.toEqual(
+              {
+                success: false,
+                error: 'VALIDATION_ERROR',
+                message: 'Webhook auth is required for creator execution',
+              }
             );
           }
         });
@@ -414,7 +420,7 @@ describe('TriggerDO', () => {
           clearExecutionUserId: 'oauth/other',
           promptTemplate: 'Mismatched clear',
         })
-      ).resolves.toEqual({ success: true });
+      ).resolves.toMatchObject({ success: true });
       await expectExecutionUser('oauth/creator');
 
       await expect(
@@ -422,10 +428,10 @@ describe('TriggerDO', () => {
           clearExecutionUserId: 'oauth/creator',
           promptTemplate: 'Matched clear',
         })
-      ).resolves.toEqual({ success: true });
+      ).resolves.toMatchObject({ success: true });
       await expectExecutionUser(null);
 
-      await expect(stub.updateConfig({ promptTemplate: 'After clear' })).resolves.toEqual({
+      await expect(stub.updateConfig({ promptTemplate: 'After clear' })).resolves.toMatchObject({
         success: true,
       });
       await expectExecutionUser(null);
@@ -460,7 +466,7 @@ describe('TriggerDO', () => {
 
       await expectProfile('profile-original');
 
-      await expect(stub.updateConfig({ promptTemplate: 'Omitted clear' })).resolves.toEqual({
+      await expect(stub.updateConfig({ promptTemplate: 'Omitted clear' })).resolves.toMatchObject({
         success: true,
       });
       await expectProfile('profile-original');
@@ -470,7 +476,7 @@ describe('TriggerDO', () => {
           clearProfileId: 'profile-other',
           promptTemplate: 'Mismatched clear',
         })
-      ).resolves.toEqual({ success: true });
+      ).resolves.toMatchObject({ success: true });
       await expectProfile('profile-original');
 
       await expect(
@@ -479,7 +485,7 @@ describe('TriggerDO', () => {
           profileId: 'profile-explicit',
           promptTemplate: 'Explicit profile wins',
         })
-      ).resolves.toEqual({ success: true });
+      ).resolves.toMatchObject({ success: true });
       await expectProfile('profile-explicit');
 
       await expect(
@@ -487,10 +493,10 @@ describe('TriggerDO', () => {
           clearProfileId: 'profile-explicit',
           promptTemplate: 'Matched clear',
         })
-      ).resolves.toEqual({ success: true });
+      ).resolves.toMatchObject({ success: true });
       await expectProfile(null);
 
-      await expect(stub.updateConfig({ promptTemplate: 'After clear' })).resolves.toEqual({
+      await expect(stub.updateConfig({ promptTemplate: 'After clear' })).resolves.toMatchObject({
         success: true,
       });
       await expectProfile(null);
@@ -729,17 +735,23 @@ describe('TriggerDO', () => {
       await runInDurableObject(kiloclawStub, async instance => {
         await expect(
           instance.updateConfig({ sandboxAllocation: 'isolated-standard' })
-        ).rejects.toThrow('Sandbox allocation is only supported for cloud agent triggers');
-        await expect(instance.updateConfig({ sandboxAllocation: null })).rejects.toThrow(
-          'Sandbox allocation is only supported for cloud agent triggers'
-        );
+        ).resolves.toEqual({
+          success: false,
+          error: 'VALIDATION_ERROR',
+          message: 'Sandbox allocation is only supported for cloud agent triggers',
+        });
+        await expect(instance.updateConfig({ sandboxAllocation: null })).resolves.toEqual({
+          success: false,
+          error: 'VALIDATION_ERROR',
+          message: 'Sandbox allocation is only supported for cloud agent triggers',
+        });
       });
       expect(await kiloclawStub.getConfig()).toEqual(before);
       await expectSandboxAllocation(kiloclawStub, undefined);
 
       await expect(
         kiloclawStub.updateConfig({ promptTemplate: 'Updated {{body}}' })
-      ).resolves.toEqual({ success: true });
+      ).resolves.toMatchObject({ success: true });
       expect(await kiloclawStub.getConfig()).toMatchObject({
         ...before,
         promptTemplate: 'Updated {{body}}',
@@ -865,16 +877,18 @@ describe('TriggerDO', () => {
       const before = await kiloclawStub.getConfig();
 
       await runInDurableObject(kiloclawStub, async instance => {
-        await expect(instance.updateConfig({ environmentId })).rejects.toThrow(
-          'Environment selection is only supported for Cloud Agent triggers'
-        );
+        await expect(instance.updateConfig({ environmentId })).resolves.toEqual({
+          success: false,
+          error: 'VALIDATION_ERROR',
+          message: 'Environment selection is only supported for Cloud Agent triggers',
+        });
       });
       expect(await kiloclawStub.getConfig()).toEqual(before);
       await expectEnvironmentId(kiloclawStub, null);
 
       await expect(
         kiloclawStub.updateConfig({ promptTemplate: 'Updated {{body}}', environmentId: null })
-      ).resolves.toEqual({ success: true });
+      ).resolves.toMatchObject({ success: true });
       await expectEnvironmentId(kiloclawStub, null);
       expect(await kiloclawStub.getConfig()).toMatchObject({
         ...before,
@@ -2215,6 +2229,84 @@ describe('trigger config memoization', () => {
     expect((await stub.getConfig())?.promptTemplate).toBe('Third');
   });
 
+  it('returns the sanitized stored config from configure and updateConfig', async () => {
+    const triggerId = 'response-config';
+    const stub = triggerStub(triggerId);
+    const input = {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'model-1',
+      promptTemplate: 'Process {{body}}',
+      activationMode: 'scheduled' as const,
+      cronExpression: '*/5 * * * *',
+    };
+
+    const created = await stub.configure(namespace, triggerId, input);
+    expect(created).toMatchObject({
+      success: true,
+      config: {
+        triggerId,
+        namespace,
+        promptTemplate: 'Process {{body}}',
+        createdAt: expect.any(String),
+        nextScheduledAt: expect.any(String),
+        webhookAuthConfigured: false,
+      },
+    });
+    if (!created.success) throw new Error('Expected configure to succeed');
+    expect(created.config).not.toHaveProperty('webhookAuthSecretHash');
+    const createdAt = created.config?.createdAt;
+
+    const reconfigured = await stub.configure(namespace, triggerId, {
+      ...input,
+      promptTemplate: 'Reconfigured',
+    });
+    expect(reconfigured).toMatchObject({
+      success: true,
+      config: { promptTemplate: 'Reconfigured', createdAt },
+    });
+
+    const updated = await stub.updateConfig({ promptTemplate: 'Updated' });
+    expect(updated).toMatchObject({
+      success: true,
+      config: {
+        triggerId,
+        namespace,
+        promptTemplate: 'Updated',
+        createdAt,
+        nextScheduledAt: expect.any(String),
+      },
+    });
+    if (!updated.success) throw new Error('Expected updateConfig to succeed');
+    expect(updated.config?.nextScheduledAt).toBe((await stub.getConfig())?.nextScheduledAt);
+    expect(updated.config?.createdAt).toBe(createdAt);
+  });
+
+  it('returns config null when post-write response sanitization fails', async () => {
+    const triggerId = 'response-config-fallback';
+    const stub = triggerStub(triggerId);
+    await runInDurableObject(stub, async instance => {
+      const target = instance as unknown as {
+        sanitizeConfigForResponse: (config: unknown) => unknown;
+      };
+      const spy = vi.spyOn(target, 'sanitizeConfigForResponse').mockImplementation(() => {
+        throw new Error('sanitize failed');
+      });
+      try {
+        await expect(
+          instance.configure(namespace, triggerId, { promptTemplate: 'Created' })
+        ).resolves.toEqual({ success: true, config: null });
+        await expect(instance.updateConfig({ promptTemplate: 'Updated' })).resolves.toEqual({
+          success: true,
+          config: null,
+        });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+    expect((await stub.getConfig())?.promptTemplate).toBe('Updated');
+  });
+
   it('invalidates the memo when an alarm records scheduling progress', async () => {
     const triggerId = 'memo-alarm-invalidation';
     const stub = triggerStub(triggerId);
@@ -2281,6 +2373,39 @@ describe('trigger config memoization', () => {
 });
 
 describe('trigger configuration validation parity', () => {
+  it('returns NOT_FOUND from updateConfig for an unconfigured trigger', async () => {
+    const triggerId = 'update-not-found';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`user/user-1/${triggerId}`));
+    await expect(stub.updateConfig({ promptTemplate: 'Updated' })).resolves.toEqual({
+      success: false,
+      error: 'NOT_FOUND',
+    });
+  });
+
+  it('logs rejected skip-if-running updates', async () => {
+    const triggerId = 'skip-update-rejected';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`user/user-1/${triggerId}`));
+    await stub.configure('user/user-1', triggerId, {
+      targetType: 'kiloclaw_chat',
+      kiloclawInstanceId: '00000000-0000-4000-8000-000000000001',
+      promptTemplate: 'Run',
+    });
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(stub.updateConfig({ skipIfRunning: true })).resolves.toEqual({
+        success: false,
+        error: 'VALIDATION_ERROR',
+        message: skipIfRunningUnsupported,
+      });
+      expect(warn).toHaveBeenCalledWith(skipIfRunningUnsupported, {
+        event: 'webhook_trigger_skip_option_rejected',
+        target: 'kiloclaw_chat',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('uses canonical target validation messages on configure and update', async () => {
     const triggerId = 'canonical-validation';
     const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`user/user-1/${triggerId}`));
@@ -2304,9 +2429,12 @@ describe('trigger configuration validation parity', () => {
       cronExpression: '* * * * *',
     });
     await runInDurableObject(stub, async instance => {
-      await expect(instance.updateConfig({ bodySchema })).rejects.toThrow(
-        'Body validation is only available for Cloud Agent webhooks'
-      );
+      await expect(instance.updateConfig({ bodySchema })).resolves.toEqual({
+        success: false,
+        error: 'VALIDATION_ERROR',
+        message: 'Body validation is only available for Cloud Agent webhooks',
+      });
+      expect((instance as unknown as { configMemo?: unknown }).configMemo).toBeUndefined();
     });
   });
 
@@ -2347,16 +2475,20 @@ describe('trigger configuration validation parity', () => {
     });
 
     await runInDurableObject(stub, async instance => {
-      await expect(instance.updateConfig({ cronTimezone: 'Not/AZone' })).rejects.toThrow(
-        'Invalid timezone'
-      );
+      await expect(instance.updateConfig({ cronTimezone: 'Not/AZone' })).resolves.toEqual({
+        success: false,
+        error: 'VALIDATION_ERROR',
+        message: 'Invalid timezone',
+      });
     });
 
     await runInDurableObject(stub, async (instance, state) => {
       drizzle(state.storage).update(triggerConfig).set({ cron_timezone: 'Not/AZone' }).run();
-      await expect(instance.updateConfig({ cronExpression: '* * * * *' })).rejects.toThrow(
-        'Invalid timezone'
-      );
+      await expect(instance.updateConfig({ cronExpression: '* * * * *' })).resolves.toEqual({
+        success: false,
+        error: 'VALIDATION_ERROR',
+        message: 'Invalid timezone',
+      });
     });
     expect((await stub.getConfig())?.cronExpression).toBe('*/5 * * * *');
   });
@@ -2475,7 +2607,11 @@ describe('webhook body validation', () => {
       });
       await stub.configure('user/schema', 'unsupported', { promptTemplate: 'test', ...options });
       await runInDurableObject(stub, async instance => {
-        await expect(instance.updateConfig({ bodySchema })).rejects.toThrow('only available');
+        await expect(instance.updateConfig({ bodySchema })).resolves.toEqual({
+          success: false,
+          error: 'VALIDATION_ERROR',
+          message: 'Body validation is only available for Cloud Agent webhooks',
+        });
       });
     }
   });
@@ -4086,7 +4222,7 @@ describe('scheduled trigger alarm state', () => {
       await state.storage.put('alarmRetry', true);
     });
 
-    await expect(stub.updateConfig({ isActive: false })).resolves.toEqual({ success: true });
+    await expect(stub.updateConfig({ isActive: false })).resolves.toMatchObject({ success: true });
 
     const after = await readStoredSchedule(stub);
     expect(after.nextScheduledAt).toBeNull();
@@ -4102,7 +4238,7 @@ describe('scheduled trigger alarm state', () => {
       nextScheduledAt: '2099-01-01T00:00:00.000Z',
     });
 
-    await expect(stub.updateConfig({ cronTimezone: 'America/New_York' })).resolves.toEqual({
+    await expect(stub.updateConfig({ cronTimezone: 'America/New_York' })).resolves.toMatchObject({
       success: true,
     });
 

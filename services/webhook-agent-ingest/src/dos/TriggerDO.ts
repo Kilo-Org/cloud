@@ -61,6 +61,7 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { computeNextCronTime } from '../util/cron';
 import {
+  formatTriggerConfigIssues,
   validateTriggerCreateCron,
   validateTriggerCreateExecution,
   validateTriggerTargetSettings,
@@ -211,6 +212,15 @@ type WebhookAuthUpdateInput = {
   header?: string | null;
   secret?: string | null;
 };
+
+export type ConfigureResult =
+  | { success: true; config: TriggerConfigResponse | null }
+  | { success: false };
+
+export type UpdateConfigResult =
+  | { success: true; config: TriggerConfigResponse | null }
+  | { success: false; error: 'NOT_FOUND' }
+  | { success: false; error: 'VALIDATION_ERROR'; message: string };
 
 type UpdateConfigInput = {
   clearExecutionUserId?: string;
@@ -370,7 +380,7 @@ export class TriggerDO extends DurableObject<Env> {
     namespace: string,
     triggerId: string,
     configOverrides?: ConfigureInput
-  ): Promise<{ success: boolean }> {
+  ): Promise<ConfigureResult> {
     await this.ensureSchema();
     const { userId, orgId } = parseNamespace(namespace);
 
@@ -582,7 +592,9 @@ export class TriggerDO extends DurableObject<Env> {
       activationMode: config.activationMode,
     });
 
-    return { success: true };
+    const responseConfig = this.readConfigForResponseSafely(namespace, triggerId);
+    this.invalidateConfigCache();
+    return { success: true, config: responseConfig };
   }
 
   private invalidateConfigCache(): void {
@@ -668,6 +680,24 @@ export class TriggerDO extends DurableObject<Env> {
     return this.sanitizeConfigForResponse(config);
   }
 
+  private readConfigForResponseSafely(
+    namespace: string,
+    triggerId: string
+  ): TriggerConfigResponse | null {
+    try {
+      return this.sanitizeConfigForResponse(this.readConfigSync());
+    } catch (error) {
+      // The mutation already succeeded; failing the response would make the caller
+      // roll back its registry row while the Trigger DO stays live.
+      logger.error('Failed to read trigger config for response', {
+        namespace,
+        triggerId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
+
   /**
    * Read only the execution identity, without deserializing the full trigger
    * config or creating schema on an uninitialized/deleted object. Missing
@@ -694,13 +724,13 @@ export class TriggerDO extends DurableObject<Env> {
    * - null = explicitly clear the field
    * - value = set to new value
    */
-  async updateConfig(updates: UpdateConfigInput): Promise<{ success: boolean }> {
+  async updateConfig(updates: UpdateConfigInput): Promise<UpdateConfigResult> {
     if ('executionUserId' in updates) {
       throw new Error('Execution user is immutable after creation');
     }
-    const existingConfig = await this.getConfig();
+    const existingConfig = this.readConfigSync();
     if (!existingConfig) {
-      return { success: false };
+      return { success: false, error: 'NOT_FOUND' };
     }
     const updateIssues = validateTriggerUpdateCrossFields(updates, existingConfig);
     if (updateIssues.some(issue => issue.message === skipIfRunningUnsupported)) {
@@ -709,10 +739,13 @@ export class TriggerDO extends DurableObject<Env> {
         target: existingConfig.targetType,
       });
     }
-    const [firstUpdateIssue] = updateIssues;
-    if (firstUpdateIssue) {
+    if (updateIssues.length > 0) {
       this.invalidateConfigCache();
-      throw new Error(firstUpdateIssue.message);
+      return {
+        success: false,
+        error: 'VALIDATION_ERROR',
+        message: formatTriggerConfigIssues(updateIssues),
+      };
     }
 
     const bodySchemaUpdate = webhookBodySchema.nullish().parse(updates.bodySchema);
@@ -843,7 +876,12 @@ export class TriggerDO extends DurableObject<Env> {
       profileId: updatedConfig.profileId,
     });
 
-    return { success: true };
+    const responseConfig = this.readConfigForResponseSafely(
+      updatedConfig.namespace,
+      updatedConfig.triggerId
+    );
+    this.invalidateConfigCache();
+    return { success: true, config: responseConfig };
   }
 
   private async resolveWebhookAuthOnCreate(

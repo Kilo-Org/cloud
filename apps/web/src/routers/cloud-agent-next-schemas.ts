@@ -2,8 +2,8 @@ import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script'
 import * as z from 'zod';
 import {
   permissionResponseSchema,
-  pullRequestSummaryStateSchema,
-  workspaceReviewDecisionSchema,
+  refreshHostedWorkspacePullRequestOutputSchema,
+  workspacePullRequestSummarySchema,
 } from '@kilocode/app-shared/cloud-agent';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { createEncryptedEnvelopeSchema } from '@kilocode/encryption/gcp-kms';
@@ -82,7 +82,6 @@ import { selectableSandboxAllocationInputSchema } from '@kilocode/worker-utils/s
 import {
   clientKiloSessionIdSchema,
   cloudAgentWorktreeIdSchema,
-  hostedWorkspacePullRequestRefreshStatusSchema,
   MAX_GIT_URL_LENGTH,
   MESSAGE_ID_PATTERN,
   sessionIdSchema as kiloSessionIdSchema,
@@ -923,8 +922,6 @@ const hostedWorkspaceOrganizationField = {
   organizationId: canonicalOrganizationUuidSchema,
 };
 
-const hostedWorkspacePullRequestCountSchema = z.number().int().nonnegative();
-
 export const hostedSessionSummarySchema = z
   .object({
     kiloSessionId: kiloSessionIdSchema,
@@ -945,56 +942,6 @@ export const hostedSessionSummarySchema = z
 const hostedWorkspaceSessionSummarySchema = hostedSessionSummarySchema.extend({
   workspaceId: cloudAgentWorktreeIdSchema,
 });
-
-const workspacePullRequestChecksSchema = z
-  .object({
-    total: hostedWorkspacePullRequestCountSchema,
-    passed: hostedWorkspacePullRequestCountSchema,
-    failed: hostedWorkspacePullRequestCountSchema,
-    pending: hostedWorkspacePullRequestCountSchema,
-    skipped: hostedWorkspacePullRequestCountSchema,
-    unknown: hostedWorkspacePullRequestCountSchema,
-    complete: z.boolean(),
-    available: z.boolean(),
-  })
-  .strict();
-
-const workspacePullRequestSummarySchema = z
-  .object({
-    url: z.string().min(1).max(2048),
-    number: z.number().int().positive(),
-    state: pullRequestSummaryStateSchema,
-    title: z.string().max(1024).nullable(),
-    headSha: z
-      .string()
-      .regex(/^[a-f\d]{40}$/i)
-      .nullable(),
-    lastSyncedAt: z.string().min(1),
-    review: z
-      .object({
-        decision: workspaceReviewDecisionSchema.nullable(),
-        available: z.boolean(),
-        pending: z.boolean(),
-      })
-      .strict(),
-    checks: workspacePullRequestChecksSchema,
-    conversations: z
-      .object({
-        unresolved: hostedWorkspacePullRequestCountSchema.nullable(),
-        complete: z.boolean(),
-      })
-      .strict(),
-    mergeability: z
-      .object({
-        mergeable: z.boolean().nullable(),
-        state: z.string().max(100).nullable(),
-        complete: z.boolean(),
-      })
-      .strict(),
-    partial: z.boolean(),
-    unavailable: z.array(z.enum(['checks', 'statuses', 'reviews'])),
-  })
-  .strict();
 
 export const hostedWorkspaceSummarySchema = z
   .object({
@@ -1108,18 +1055,8 @@ export const baseRefreshHostedWorkspacePullRequestNextSchema = z
 export const organizationRefreshHostedWorkspacePullRequestNextSchema =
   baseRefreshHostedWorkspacePullRequestNextSchema.extend(hostedWorkspaceOrganizationField).strict();
 
-export const baseRefreshHostedWorkspacePullRequestNextOutputSchema = z
-  .object({
-    workspaceId: cloudAgentWorktreeIdSchema,
-    pullRequest: workspacePullRequestSummarySchema.nullable(),
-    refresh: z
-      .object({
-        status: hostedWorkspacePullRequestRefreshStatusSchema,
-        retryAt: z.string().nullable(),
-      })
-      .strict(),
-  })
-  .strict();
+export const baseRefreshHostedWorkspacePullRequestNextOutputSchema =
+  refreshHostedWorkspacePullRequestOutputSchema;
 
 export const baseGetHostedWorkspacePullRequestFileNextSchema =
   getHostedWorkspacePullRequestFileInput.omit({ kilocodeOrganizationId: true }).strict();

@@ -8,8 +8,8 @@ import {
 import {
   cloudAgentWorktreeIdSchema,
   hostedWorkspacePullRequestRefreshResultSchema,
-  hostedWorkspacePullRequestRefreshStatusSchema,
 } from '@kilocode/session-ingest-contracts';
+import { refreshHostedWorkspacePullRequestOutputSchema } from '@kilocode/app-shared/cloud-agent';
 import { hasOrganizationAccess, readBoundedBody, redactErrorForLog } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { stsBrokerProof, readCloudAgentNextSecret } from '../../secrets.js';
@@ -21,7 +21,6 @@ import { logger } from '../../logger.js';
 import {
   readWorkspacePullRequestSummaries,
   workspacePullRequestKey,
-  workspacePullRequestSummarySchema,
   type WorkspacePullRequestSummary,
 } from '../../session/workspace-pull-request.js';
 import type { Env } from '../../types.js';
@@ -40,18 +39,8 @@ export const refreshHostedWorkspacePullRequestInput = z
   .object({ workspaceId: cloudAgentWorktreeIdSchema })
   .strict();
 
-export const refreshHostedWorkspacePullRequestOutput = z
-  .object({
-    workspaceId: cloudAgentWorktreeIdSchema,
-    pullRequest: workspacePullRequestSummarySchema.nullable(),
-    refresh: z
-      .object({
-        status: hostedWorkspacePullRequestRefreshStatusSchema,
-        retryAt: z.string().nullable(),
-      })
-      .strict(),
-  })
-  .strict();
+export const refreshHostedWorkspacePullRequestOutput =
+  refreshHostedWorkspacePullRequestOutputSchema;
 
 export const refreshHostedWorkspacePullRequest = protectedProcedure
   .input(refreshHostedWorkspacePullRequestInput)

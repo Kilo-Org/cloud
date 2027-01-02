@@ -17,7 +17,6 @@ vi.mock('./remote-mcp-client', () => ({
   invalidateRemoteMcpSession: vi.fn(),
 }));
 
-import { REMOTE_MCP_AUTH_LABELS } from '../../src/shared/remote-mcp';
 import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
 import { loadRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';
@@ -88,12 +87,11 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
     const select = screen.getByLabelText<HTMLSelectElement>('Auth');
     const options = Array.from(select.options, option => [option.value, option.textContent]);
-    expect(options.map(([value]) => value)).toStrictEqual(['none', 'bearer', 'header', 'oauth']);
-    expect(options.map(([, label]) => label)).toStrictEqual([
-      REMOTE_MCP_AUTH_LABELS.none,
-      REMOTE_MCP_AUTH_LABELS.bearer,
-      REMOTE_MCP_AUTH_LABELS.header,
-      REMOTE_MCP_AUTH_LABELS.oauth,
+    expect(options).toStrictEqual([
+      ['none', 'None'],
+      ['bearer', ['Bearer', 'token'].join(' ')],
+      ['header', 'Custom header'],
+      ['oauth', 'OAuth'],
     ]);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Edit Late server' }));

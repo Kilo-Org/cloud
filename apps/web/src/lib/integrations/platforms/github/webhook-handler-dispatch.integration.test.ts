@@ -415,6 +415,8 @@ describe('handleGitHubWebhook — pull_request_review dispatch to upsertCliSessi
       pr_url: `https://github.com/${REPO}/pull/${prNumber}`,
       pr_number: prNumber,
       pr_state: 'open',
+      review_decision_pending: false,
+      review_decision_fetching_at: '2026-01-01T00:00:00.000Z',
     });
   }
 
@@ -510,7 +512,7 @@ describe('handleGitHubWebhook — pull_request_review dispatch to upsertCliSessi
     await db.delete(platform_integrations).where(eq(platform_integrations.id, integrationId));
   });
 
-  it('routes a pull_request_review webhook and updates pr_review_decision on the cache row', async () => {
+  it('routes a pull_request_review webhook and flags the cache row for review decision fetch', async () => {
     const branch = 'feature/review-dispatch';
     await seedSession(branch, 1);
     await seedPrCacheRow(branch, 1);
@@ -532,9 +534,10 @@ describe('handleGitHubWebhook — pull_request_review dispatch to upsertCliSessi
 
     const rows = await readReviewRow(branch);
     expect(rows).toHaveLength(1);
-    // The adapter mock returns null for fetchPullRequestReviewDecision, so
-    // pr_review_decision is stored as null — the important thing is the UPDATE ran.
-    expect(rows[0].pr_review_decision).toBeNull();
+    // The handler updates the cache row to flag the review decision as pending
+    // and releases any in-flight fetch claim.
+    expect(rows[0].review_decision_pending).toBe(true);
+    expect(rows[0].review_decision_fetching_at).toBeNull();
   });
 
   it('deduplicates redelivered pull_request_review webhooks', async () => {

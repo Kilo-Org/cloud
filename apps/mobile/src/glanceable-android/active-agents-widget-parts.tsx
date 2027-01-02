@@ -30,7 +30,7 @@ export type Frame = {
 
 export type Rect = { x: number; y: number; width: number; height: number };
 
-export type Ink = 'foreground' | 'muted' | 'warn' | 'primaryForeground';
+export type Ink = 'foreground' | 'muted' | 'warn';
 
 export type Weight = 'normal' | '600' | 'bold';
 

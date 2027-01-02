@@ -14,6 +14,7 @@ import {
   invalidateModelCatalogCache,
   invalidateWorkspaceFolderStatusCache,
   runChildSessionTool,
+  WORKSPACE_FOLDER_STATUS_FAILURE_TTL_MS,
   workspaceFolderToolsVisible,
 } from './child-session-tools';
 import { createMcpHandler } from './index';
@@ -978,7 +979,7 @@ describe('scoped workspace folder tool visibility', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(258);
   });
 
-  it('does not cache failures and evicts a previously cached entry', async () => {
+  it('briefly caches failures and evicts a previously cached entry', async () => {
     vi.useFakeTimers();
     const start = Date.now();
     vi.setSystemTime(start);
@@ -992,6 +993,13 @@ describe('scoped workspace folder tool visibility', () => {
       fetchImpl.mockRejectedValueOnce(new Error('network unavailable'));
       expect(await workspaceFolderToolsVisible(options)).toBe(false);
       expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(await workspaceFolderToolsVisible(options)).toBe(false);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(WORKSPACE_FOLDER_STATUS_FAILURE_TTL_MS);
+      expect(await workspaceFolderToolsVisible(options)).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
       expect(await workspaceFolderToolsVisible(options)).toBe(true);
       expect(fetchImpl).toHaveBeenCalledTimes(3);
     } finally {
@@ -1056,13 +1064,15 @@ describe('scoped workspace folder tool visibility', () => {
     try {
       let statusUrl: URL | undefined;
       let statusInit: RequestInit | undefined;
+      let statusFetches = 0;
       fetchImpl.mockImplementation((input, init) => {
         statusUrl = new URL(input instanceof Request ? input.url : input.toString());
         statusInit = init;
+        statusFetches++;
         return new Promise<Response>(() => {});
       });
       const pending = rpc('tools/list', {});
-      await vi.runAllTimersAsync();
+      await vi.advanceTimersByTimeAsync(WORKSPACE_FOLDER_STATUS_FAILURE_TTL_MS - 1);
       const body = await pending;
       expect(names(body)).toEqual(otherNames);
       expect(statusUrl?.pathname).toBe('/api/trpc/workspaceFolders.grantStatus');
@@ -1075,6 +1085,11 @@ describe('scoped workspace folder tool visibility', () => {
         event: 'kilo_mcp_workspace_folder_status_unavailable',
         reason: 'timeout',
       });
+      statusFetches = 0;
+      const second = await rpc('tools/list', {});
+      expect(names(second)).toEqual(otherNames);
+      expect(statusFetches).toBe(0);
+      expect(warn).toHaveBeenCalledTimes(1);
     } finally {
       warn.mockRestore();
       vi.useRealTimers();

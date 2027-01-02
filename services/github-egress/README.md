@@ -53,10 +53,12 @@ limit key; it grants and denies nothing. A missing or malformed value is `400`.
 - The connection is pinned to the checked address, TLS verifies the original host name, and a
   redirect is returned as it came: never followed, never with `Location`.
 - Only `authorization`, `accept`, `content-encoding` (only `gzip` or `identity`), `content-type`,
-  `x-github-api-version`, `if-none-match` and `if-modified-since` are forwarded. `content-length`
-  is validated against the request-body limit and forwarded when present. The service sets its own
-  `User-Agent` and replaces the caller's. Only `content-type`, `etag`, `last-modified`, `link`,
-  `retry-after`, `x-github-request-id` and `x-ratelimit-*` come back.
+  `x-github-api-version`, `if-none-match` and `if-modified-since` are forwarded. Validated W3C
+  `traceparent` and `tracestate` headers are also forwarded; a malformed `traceparent` drops both,
+  while a malformed `tracestate` drops only itself. `content-length` is validated against the
+  request-body limit and forwarded when present. The service sets its own `User-Agent` and replaces
+  the caller's. Only `content-type`, `etag`, `last-modified`, `link`, `retry-after`,
+  `x-github-request-id` and `x-ratelimit-*` come back.
 - Request and response bodies stream; neither is read to the end first.
 
 ## Limits
@@ -68,18 +70,19 @@ limit key; it grants and denies nothing. A missing or malformed value is `400`.
 | In-flight per caller | 32 | The approved design's bound, the same as the GitHub relay's |
 | Streamed request | 8 MiB | The approved design's bound; configurable |
 | Streamed response | 64 MiB | The approved design's bound; configurable |
-| Setup / upload idle | 10 s | Agent queueing, TCP connect, TLS and an idle upload; the approved design's connect bound |
-| Response headers after upload | 25 s | The approved design's upstream deadline, below the client's 30 s timeout |
+| Connect / DNS / upload | 10 s | DNS, agent queueing, TCP connect, TLS and the complete upload share one budget |
+| Response headers after upload | 25 s | The approved design's upstream deadline, inside the client's 40 s timeout with the 10 s connect budget and 1 s response margin |
 | Request head | 10 s threshold | Node checks connections every 30 s, so an incomplete head can close after about 40 s |
 
-The setup deadline starts when the request is created and clears after TLS is ready, so a full
-connection pool or a stalled connect ends with the typed 504. DNS has its own deadline. The 25 s
-deadline starts when the upload finishes and covers the wait for response headers, so a healthy
-long upload is not cut off. The caller limit must be greater than the organization limit, and the
-process refuses to start otherwise. Every value is configuration. A limit refusal is `503` with
-`Retry-After` and `Kilo-Egress-Refusal: egress_unavailable`, because the client's closed reason set
-has no separate rate-limit member. The counters are per process, so two instances enforce at most
-twice the configured value in aggregate.
+The connect deadline starts before DNS and stays active through setup and the complete upload, so a
+slow DNS answer or a full connection pool, stalled connect or slow upload ends with the typed 504.
+The 25 s deadline starts when the upload finishes and covers the wait for response headers. The
+connect budget and the upstream deadline must leave the 1 s response margin inside the client's
+40 s timeout, so the process refuses to start otherwise; the caller limit must be greater than the
+organization limit, and the process refuses to start otherwise. Every value is configuration. A
+limit refusal is `503` with `Retry-After` and `Kilo-Egress-Refusal: egress_unavailable`, because the
+client's closed reason set has no separate rate-limit member. The counters are per process, so two
+instances enforce at most twice the configured value in aggregate.
 
 ## Logs
 
@@ -108,8 +111,8 @@ Non-secret environment variables. The process refuses to start when a value is i
 | `GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE` | `600` | Per-organization limit |
 | `GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE` | `6000` | Per-caller limit; must be greater than the organization limit |
 | `GITHUB_EGRESS_MAX_IN_FLIGHT_PER_CALLER` | `32` | Concurrent upstream exchanges per caller |
-| `GITHUB_EGRESS_CONNECT_TIMEOUT_MS` | `10000` | Setup (queueing, connect, TLS) and upload idle bound |
-| `GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS` | `25000` | Time to upstream response headers, after the upload |
+| `GITHUB_EGRESS_CONNECT_TIMEOUT_MS` | `10000` | DNS, setup (queueing, connect, TLS) and complete upload budget; plus the upstream timeout must leave 1000 ms inside the client's 40 s timeout |
+| `GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS` | `25000` | Time to upstream response headers, after the upload; plus the connect timeout must leave 1000 ms inside the client's 40 s timeout |
 | `GITHUB_EGRESS_MAX_REQUEST_BYTES` | `8388608` | Streamed and declared request body bound |
 | `GITHUB_EGRESS_MAX_RESPONSE_BYTES` | `67108864` | Streamed response bound |
 

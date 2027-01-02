@@ -22,6 +22,7 @@ import {
 import type * as AuthModule from '@kilocode/web-shared/lib/user/server';
 import type * as CliSessionsModule from '@/lib/r2/cli-sessions';
 import { generateSignedUploadUrl } from '@/lib/r2/cli-sessions';
+import { interceptUpdateBeforeExecution } from '@/tests/helpers/intercept-update-before-execution.helper';
 import { and, eq } from 'drizzle-orm';
 
 const mockHeaders = jest.fn<Promise<Headers>, []>();
@@ -88,56 +89,6 @@ async function insertSession(userId: string, organizationId: string | null = nul
 function fakeUtsBearer(payload: Record<string, unknown>): string {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
   return `${encode({ alg: 'EdDSA', typ: 'at+jwt' })}.${encode(payload)}.signature`;
-}
-
-function interceptUpdateBeforeExecution(runBeforeUpdate: () => Promise<void>) {
-  // oxlint-disable-next-line drizzle/enforce-update-with-where -- test spy on db.update
-  const originalUpdate = db.update.bind(db);
-  const updateSpy = jest.spyOn(db, 'update').mockImplementation(((table: unknown) => {
-    const query = (originalUpdate as unknown as (table: unknown) => unknown)(table) as {
-      set: (...args: unknown[]) => unknown;
-    };
-    return new Proxy(query, {
-      get(target, property) {
-        if (property === 'set') {
-          return (...args: unknown[]) => {
-            const setQuery = target.set(...args) as { where: (...wargs: unknown[]) => unknown };
-            return new Proxy(setQuery, {
-              get(setTarget, setProperty) {
-                if (setProperty === 'where') {
-                  return (...wargs: unknown[]) => {
-                    const whereQuery = setTarget.where(...wargs) as {
-                      [key: string]: unknown;
-                    };
-                    return new Proxy(whereQuery, {
-                      get(whereTarget, whereProperty) {
-                        if (whereProperty === 'returning') {
-                          return async (...rargs: unknown[]) => {
-                            await runBeforeUpdate();
-                            const returning = whereTarget.returning as (
-                              ...args: unknown[]
-                            ) => unknown;
-                            return returning.apply(whereTarget, rargs);
-                          };
-                        }
-                        const value = Reflect.get(whereTarget, whereProperty, whereTarget);
-                        return typeof value === 'function' ? value.bind(whereTarget) : value;
-                      },
-                    });
-                  };
-                }
-                const value = Reflect.get(setTarget, setProperty, setTarget);
-                return typeof value === 'function' ? value.bind(setTarget) : value;
-              },
-            });
-          };
-        }
-        const value = Reflect.get(target, property, target);
-        return typeof value === 'function' ? value.bind(target) : value;
-      },
-    });
-  }) as unknown as typeof db.update);
-  return { originalUpdate, updateSpy };
 }
 
 describe('POST /api/upload-cli-session-blob-v2', () => {
@@ -993,7 +944,7 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     expect(mockedGenerateSignedUploadUrl).toHaveBeenCalledTimes(1);
   });
 
-  test('returns 200 for bot and delegated workload credentials on an organization session', async () => {
+  test('returns 200 for bot and runtime-proxied credentials on an organization session', async () => {
     const organizationOwner = await insertTestUser();
     const organization = await createTestOrganization('Workload org', organizationOwner.id, 0);
     await db.insert(organization_sso_domains).values({
@@ -1038,8 +989,8 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     mockedGetUserFromAuth.mockResolvedValueOnce({
       user: workloadUser,
       authFailedResponse: null,
-      credential: 'delegated_workload',
-      tokenSource: 'cloud-agent',
+      credential: 'human_bearer',
+      cloudAgentRuntimeProxied: true,
     });
     mockedGenerateSignedUploadUrl.mockResolvedValueOnce({
       signedUrl: 'https://r2.example.com/signed-upload-url',
@@ -1056,6 +1007,36 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
 
     expect(workloadResponse.status).toBe(200);
   });
+
+  test.each(['cloud-agent', 'kilo-chat'])(
+    'returns 403 for a bare delegated workload credential from %s on an SSO-required organization',
+    async tokenSource => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization('Bare workload SSO org', user.id, 0);
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: `sso-${crypto.randomUUID()}.example.test`,
+      });
+      const session = await insertSession(user.id, organization.id);
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+        credential: 'delegated_workload',
+        tokenSource,
+      });
+
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      expect(response.status).toBe(403);
+      expect(mockedGenerateSignedUploadUrl).not.toHaveBeenCalled();
+    }
+  );
 
   test('rejects an organization-bound credential targeting a personal session with 403', async () => {
     const user = await insertTestUser();

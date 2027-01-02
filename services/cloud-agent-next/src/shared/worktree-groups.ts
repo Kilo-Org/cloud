@@ -6,10 +6,15 @@ import {
   MAX_WORKTREE_SNAPSHOT_BYTES,
   jsonStringUtf8ByteLength,
   jsonUtf8ByteLength,
+  worktreeChangesFileJsonByteLength,
   worktreeFileIdentity,
+  worktreeFileRecordJsonByteLength,
+  worktreeRecoveryFileJsonByteLength,
+  worktreeRecoveryFilePatchJsonByteLength,
   worktreeSnapshotCaptureBaseSchema,
   worktreeSnapshotCaptureByteLength,
   worktreeSnapshotCaptureSchema,
+  withWorktreeFileRecordPath,
   type WorktreeRecovery,
   type WorktreeSnapshotCapture,
 } from './worktree-changes-wire.js';
@@ -123,11 +128,12 @@ export function flattenGroupedSnapshot(
 
   const recoveryFiles: WorktreeRecovery['files'] = [];
   const recoveryPatches: Array<string | undefined> = [];
-  let recoveryBytes = jsonUtf8ByteLength({ files: [] });
+  const recoveryPatchCosts: Array<number | undefined> = [];
+  let recoveryBytes = 12;
   for (const { group, identity } of entries) {
     for (const file of group.capture.recovery?.files ?? []) {
       const saved = { path: pathBelowCwd(identity.path, file.path), status: file.status };
-      const cost = jsonUtf8ByteLength(saved) + (recoveryFiles.length === 0 ? 0 : 1);
+      const cost = worktreeRecoveryFileJsonByteLength(saved) + (recoveryFiles.length === 0 ? 0 : 1);
       if (
         recoveryFiles.length >= MAX_WORKTREE_CHANGES_FILES ||
         recoveryBytes + cost > MAX_WORKTREE_CHANGES_BYTES
@@ -136,13 +142,15 @@ export function flattenGroupedSnapshot(
       }
       recoveryFiles.push(saved);
       recoveryPatches.push(file.patch);
+      recoveryPatchCosts.push(worktreeRecoveryFilePatchJsonByteLength(file));
       recoveryBytes += cost;
     }
   }
   for (const [index, file] of recoveryFiles.entries()) {
     const patch = recoveryPatches[index];
-    if (patch === undefined) continue;
-    const cost = 9 + jsonStringUtf8ByteLength(patch);
+    const patchBytes = recoveryPatchCosts[index];
+    if (patch === undefined || patchBytes === undefined) continue;
+    const cost = 9 + patchBytes;
     if (recoveryBytes + cost > MAX_WORKTREE_CHANGES_BYTES) continue;
     file.patch = patch;
     recoveryBytes += cost;
@@ -181,9 +189,9 @@ export function flattenGroupedSnapshot(
         continue;
       }
       const summaryFile = { ...listed, path: pathBelowCwd(prefix, listed.path) };
-      const fileRecord = { ...record, path: summaryFile.path };
-      const summaryCost = jsonUtf8ByteLength(summaryFile) + 1;
-      const recordCost = jsonUtf8ByteLength(fileRecord);
+      const fileRecord = withWorktreeFileRecordPath(record, summaryFile.path);
+      const summaryCost = worktreeChangesFileJsonByteLength(listed, summaryFile.path) + 1;
+      const recordCost = worktreeFileRecordJsonByteLength(fileRecord);
       if (
         summaryFiles.length >= MAX_WORKTREE_CHANGES_FILES ||
         summaryBytes + summaryCost > MAX_WORKTREE_CHANGES_BYTES ||

@@ -131,6 +131,25 @@ does not control. See the model run below, where served models range from 0.28 t
 0.9997 on identical breakpoints, and where the same model moved from 0.80 to
 0.9987 between two runs of the same prompts.
 
+### Prepared statements in the Node store
+
+`nodeDriver` prepares each SQL text once and keeps up to sixty-four statements,
+evicting the least recently used, closing a statement it evicts, drops after a
+throw, or releases on close, and clearing the cache on close without closing the
+caller's database. Measured on 2027-01-01, Node v24.22.0, Linux x64, twenty
+thousand calls of `SELECT a, b FROM probe WHERE a = ?` against an in-memory
+database, median of seven rounds:
+
+|  | us / call |
+|---|---:|
+| prepare and run each call | 4.57 |
+| cached statement | 2.50 |
+
+Preparation alone was 3.11 us of that and the cache lookup with its recency
+move was 0.062 us. Retaining sixty-four distinct statements added 10.5 kB of V8
+heap (0 to 40 B external) after three full collections, about 0.16 kB per
+statement.
+
 ### The validator
 
 Measured on the SSE hot path, per streamed token, 200k events, Node v24.14.1,
@@ -1575,25 +1594,26 @@ sort, because a ULID already carries the order.
 A turn and its parts are written in one transaction. A turn whose parts went
 missing would read back as an empty message and quietly shorten the prompt.
 
-**Every write of one connection stands in one line.** A session and its subagent
-share a connection by design, and every adapter is async, so each `await` inside
-a transaction lets the other one's statement in. SQLite cannot start a
-transaction inside a transaction: the second `BEGIN` throws, its `ROLLBACK`
-takes the first writer's rows with it, and the first then commits nothing. So
-`driver.ts` pairs a driver with the line its writes queue in, and `transact`
-holds that line for the whole unit. Reads stay out of it — a session holds
-itself while it writes, so no read asks for the rows being written.
+**One per-handle gate owns every statement on a connection.** A session and its
+subagent share a connection by design, and every adapter is async, so each
+`await` inside a transaction lets the other one's statement in. SQLite cannot
+start a transaction inside a transaction: the second `BEGIN` throws, its
+`ROLLBACK` takes the first writer's rows with it, and the first then commits
+nothing. `driver.ts` keys one gate by the database handle (`driver.handle ??
+driver`): readers share it and a writer takes it alone, queued ahead of later
+readers. `Connection.write` and `transact` hold it for the whole unit, so a
+concurrent read cannot observe uncommitted rows, while `Connection.read` routes
+reads through the same gate. Statements already inside an exclusive scope use
+the raw driver to avoid re-acquiring it.
 
-**A read never straddles a write, and a statement is prepared once.** The line
-keeps two writers apart; it says nothing about a reader. That is enough on
-`node:sqlite`, where a statement runs to completion in one call, and not enough
-on Expo, where a read is a run and then a fetch of its rows with an `await`
-between them. So `expoDriver` holds the connection for the whole of a read and
-alone for a write: SQLite does not support changing a table while a cursor is
-open on it. It also prepares each SQL text once and runs it again, keeping up to
-four idle statements per text so two reads of one query do not wait for each
-other, and finalizes every one of them when the store's layer is released —
-`SqlDriver.close` is that hook, and a driver that keeps no handle leaves it out.
+**A statement is prepared once on Expo.** `expoDriver` prepares each SQL text
+and runs it again, keeping up to four idle statements per text so two reads of
+one query do not wait for each other, and finalizes every one of them when the
+store's layer is released — `SqlDriver.close` is that hook, and a driver that
+keeps no handle leaves it out. The exported `expoDriver` gates each statement
+through the shared per-handle gate, while `layerExpoStore` hands the store an
+ungated driver whose connection acquires the gate once per operation or
+transaction.
 
 **An image is stored as base64, not as a blob.** Base64 is what every gateway
 shape wants on the wire, so storing it that way costs a third more space and

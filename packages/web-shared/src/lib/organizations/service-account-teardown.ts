@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { organizationServiceAccountsLockKey } from '@kilocode/db';
+import { SERVICE_ACCOUNT_DELETED_REASON } from '@kilocode/db/user-soft-delete-reasons';
 import {
   kilocode_users,
   organization_memberships,
@@ -15,7 +16,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 export const SERVICE_ACCOUNT_SUSPENDED_REASON = 'service-account-suspended';
-export const SERVICE_ACCOUNT_DELETED_REASON = 'service-account-deleted';
+export { SERVICE_ACCOUNT_DELETED_REASON };
 
 const SERVICE_ACCOUNT_TEARDOWN_ACTOR = 'system:service-account-deletion';
 

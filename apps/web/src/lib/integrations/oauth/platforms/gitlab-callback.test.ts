@@ -33,6 +33,23 @@ jest.mock('@/lib/integrations/oauth/common', () => ({
   assertOAuthOrganizationSso: jest.fn(async () => undefined),
   oauthCallbackRedirectPath: jest.fn((_request: unknown, path: string) => path),
   organizationAccessDenialErrorCode: jest.fn(() => null),
+  buildIntegrationOAuthRedirectPath: jest.fn(
+    (
+      platform: string,
+      owner: { type: string; id: string } | null | undefined,
+      query: string,
+      returnTo?: string
+    ) => {
+      if (returnTo) {
+        return returnTo.includes('?') ? `${returnTo}&${query}` : `${returnTo}?${query}`;
+      }
+      if (owner?.type === 'org') {
+        return `/organizations/${owner.id}/integrations/${platform}?${query}`;
+      }
+      if (owner?.type === 'user') return `/integrations/${platform}?${query}`;
+      return `/integrations?${query}`;
+    }
+  ),
 }));
 jest.mock('@/lib/integrations/oauth/callback-safety', () => ({
   oauthStateHash: jest.fn(() => 'state-hash'),

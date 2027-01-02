@@ -809,7 +809,6 @@ export class SandboxContainers extends DurableObject<Env> {
       {
         image: this.containerImage(input.nativeImage ?? 'runtime-free'),
         instance: input.instance,
-        mainProcess,
         env: input.env,
         interception:
           input.containment === true ||
@@ -1000,6 +999,12 @@ export class SandboxContainers extends DurableObject<Env> {
   async isBillingBlocked(): Promise<boolean> {
     const billing = this.billingForRecord(await this.readRecord());
     return billing ? billing.isBillingBlocked() : false;
+  }
+
+  /** Settle an admission whose container never started, when it is still the current generation. */
+  async settleUnstartedAdmission(generation: string, admissionClaim?: string): Promise<void> {
+    const billing = this.billingForRecord(await this.readRecord());
+    await billing?.settleUnstartedAdmission(generation, admissionClaim);
   }
 
   async isContainerRunning(): Promise<boolean> {

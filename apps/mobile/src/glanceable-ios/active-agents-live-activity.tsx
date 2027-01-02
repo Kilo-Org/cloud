@@ -78,6 +78,20 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
   const locale = COPY.locale ?? 'en';
   const approveTarget = COPY.approveTarget ?? 'approve';
+  // The aggregate Approve must name the exact request this card displays.
+  // Server-pushed content states carry no binding, so their Approve stays
+  // hidden; the ids are encoded so a colon in either value cannot shift the
+  // segments apart on the press side.
+  const hasApproveBinding =
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- the live activity reads raw pushed content-state JSON, not the typed props vitest renders
+    typeof props.approveSessionId === 'string' &&
+    props.approveSessionId.length > 0 &&
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- the live activity reads raw pushed content-state JSON, not the typed props vitest renders
+    typeof props.approvePermissionId === 'string' &&
+    props.approvePermissionId.length > 0;
+  const approveRequestTarget = hasApproveBinding
+    ? `${approveTarget}:${encodeURIComponent(props.approveSessionId as string)}:${encodeURIComponent(props.approvePermissionId as string)}`
+    : null;
   const WidgetButton = Button as (props: WidgetButtonProps) => React.JSX.Element;
   // Mirrors @kilocode/app-shared parseTimestamp: the stringified 'widget'
   // layout cannot call imported helpers, so Hermes parsing semantics stay
@@ -246,17 +260,19 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     countSize: 32,
     labelSize: 15,
   };
-  // Approval is offered only while an ask actually waits and the app recorded
-  // one Approve can answer. `needsInput` counts questions and retried asks too,
-  // so the wait count alone must not offer a control that cannot act; the
-  // pushed `needsApproval` — the `permission` rows — narrows it. That narrower
-  // count is also what stands in when the app wrote no flag, which is every
-  // state that arrived over APNs: a question-only server state then offers no
-  // tap, while a `permission` server state still offers the tap the app-closed
-  // press answers. A lapsed frame blanks both counts in the same transition,
-  // so an expired card offers nothing either way.
+  // Approval is offered only while an ask actually waits, the app recorded one
+  // Approve can answer, and the card carries the exact request binding it
+  // displays. `needsInput` counts questions and retried asks too, so the wait
+  // count alone must not offer a control that cannot act; the pushed
+  // `needsApproval` — the `permission` rows — narrows it. Server-pushed APNs
+  // states carry no session or permission ids, so they render no unbound
+  // Approve control at all. A lapsed frame blanks both counts in the same
+  // transition, so an expired card offers nothing either way.
   const canApprove =
-    (props.needsInput ?? 0) > 0 && (props.needsApproval ?? 0) > 0 && props.canApprove !== false;
+    (props.needsInput ?? 0) > 0 &&
+    (props.needsApproval ?? 0) > 0 &&
+    props.canApprove !== false &&
+    approveRequestTarget !== null;
   // The press in flight replaces Approve with a muted Approving… pill; a
   // failure brings Approve back with its line under the counts.
   const approving = props.approving === true && (props.needsInput ?? 0) > 0;
@@ -357,9 +373,9 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   );
 
   // The Approve pill, or the muted Approving… pill while the press is in
-  // flight. The target comes from the baked `approveTarget` copy, which
+  // flight. The target starts from the baked `approveTarget` copy, which
   // `layout-copy.ts` sources from `GLANCEABLE_APPROVE_TARGET` in
-  // `approve-target.ts`.
+  // `approve-target.ts`, and appends the encoded request binding above.
   const pill = (label: string, width: number, tone: { fill: string; color: string }) => (
     <Text
       modifiers={[
@@ -389,7 +405,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     return (
       <WidgetButton
         openAppWhenRun
-        target={approveTarget}
+        target={approveRequestTarget}
         modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
       >
         {pill(COPY.approve ?? 'Approve', 96, {
@@ -569,7 +585,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
             {!approving && canApprove ? (
               <WidgetButton
                 openAppWhenRun
-                target={approveTarget}
+                target={approveRequestTarget}
                 modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
               >
                 <Text

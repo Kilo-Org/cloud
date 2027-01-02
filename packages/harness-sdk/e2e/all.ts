@@ -10,8 +10,9 @@
  * sweep is to learn everything that broke, not the first thing. Name runs to
  * pick a few: `pnpm test:e2e:all stop reasoning`.
  *
- * Every run works through one model. `pnpm test:e2e:all full` works through all
- * eleven, which is eleven times the bill and is asked for by hand.
+ * Most runs work through one model. `pnpm test:e2e:all full` sweeps all eleven
+ * for those runs, which is eleven times the bill and is asked for by hand.
+ * `reasoning` and `replay` pin their own fixture model instead of sweeping.
  */
 import { spawn } from 'node:child_process';
 

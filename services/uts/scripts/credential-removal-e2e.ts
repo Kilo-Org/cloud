@@ -15,9 +15,13 @@ import { isLoopbackHost } from './connection';
 import { localDatabaseUrl } from './e2e-store';
 
 // Run two local mint Workers at UTS_E2E_BASE_URL and UTS_E2E_DISABLED_BASE_URL; UTS_E2E_ADMIN_URL
-// is the admin Postgres connection. The expected 503 Retry-After: 60 response on the first check is
-// the unbound IDENTITY_STORE route guard; snapshot imports unconditionally enforce required-SSO
-// domain policy.
+// is the admin Postgres connection. handleInternalRequest returns 503 Retry-After: 60 for every
+// /internal/authority/* route when IDENTITY_STORE is unbound (deps.subjects === null), which is
+// the guard behind the initial credential-removal check on UTS_E2E_DISABLED_BASE_URL. The later
+// POST /internal/authority/email assertions expecting 200 against that same URL require
+// IDENTITY_STORE to be bound, so a single static disabled Worker configuration cannot satisfy
+// both. Snapshot imports unconditionally enforce required-SSO domain policy on the non-bulk path
+// (importCohort sets enforceSsoPolicy: true when bulkRequested is false).
 function base(name: string) {
   const url = new URL(process.env[name] ?? '');
   assert(
@@ -328,6 +332,8 @@ try {
   );
   assert(Array.isArray(receipt.rows[0]?.feed_entries) && receipt.rows[0].feed_entries.length > 0);
   // The disabled Worker has independent live feed objects; it can republish the frozen receipt.
+  // This 200 assertion requires IDENTITY_STORE to be bound on the disabled Worker, unlike the
+  // initial 503 Retry-After: 60 check against the same URL.
   assert.deepEqual(await postRevocation(emailPath, move, UTS_AUTHORITY_SCOPE, disabled), {
     status: 200,
     retry: null,
@@ -376,6 +382,7 @@ try {
   );
   const pausedOperation = randomUUID();
   const pausedNewEmail = `${randomUUID()}@example.test`;
+  // Expects 200 from the disabled Worker, which also requires IDENTITY_STORE to be bound.
   assert.deepEqual(
     await post(
       `${UTS_AUTHORITY_PATH_PREFIX}email`,

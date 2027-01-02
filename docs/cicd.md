@@ -45,8 +45,8 @@ Rules:
   `needs:` and `needs.<id>` reference moves with it.
 - The mobile workflow (`kilo-app-ci.yml`) prefixes every job that mirrors a
   context `ci.yml` publishes with `mobile-`: `mobile-typecheck`, `mobile-lint`
-  and `mobile-test-result` (the mobile Vitest aggregator). Its shard jobs are
-  already unique as `mobile-test (1/10)` and so on.
+  and `mobile-test-result` (the mobile Vitest aggregator). Its 24 shard jobs
+  are already unique as `mobile-test (1/24)` and so on.
 - `i18n-leftover` and `check-unused` keep their unprefixed names because
   `kilo-app-ci.yml` is their only publisher. Renaming them would make those
   required contexts unsatisfiable until the ruleset or `ci.yml` gains an
@@ -54,6 +54,11 @@ Rules:
 - Workflows that publish checks but do not run on `pull_request` or `merge_group`
   (for example `explorer-ios-release.yml` job `build`) never satisfy the
   ruleset on a PR, so they are excluded from the uniqueness comparison.
+- `kilo-app-ci.yml` is the exception: in this repository it has no
+  `pull_request` or `merge_group` trigger because native KWF CI owns those runs,
+  and the workflow stays callable via `workflow_dispatch` and `workflow_call`.
+  Its job names still count as required-context publishers in the uniqueness
+  comparison.
 
 `scripts/typecheck-ci.test.mjs` pins this: it derives every publishing workflow
 from the required context list above, asserts each context has exactly one
@@ -80,10 +85,10 @@ everything, `scripts/changed-workspaces.sh` selects every workspace with tests
 from the `BASE_SHA` the step passes, mobile detection runs its full suite, and
 the extension workspace matrix selects every workspace while its e2e output
 fails closed (its explicit path filter does not itself select everything).
-Secret scanning falls back to the full-history scan, and its step sets
-`MERGE_GROUP_FETCH_FILTER=` so the resolver fetches without a blob filter,
-because a filtered fetch turns the checkout into a partial clone that the local
-`file://` clone the scanner uses cannot lazily fetch from.
+Secret scanning is not a merge-group consumer: `trufflehog.yml` triggers only
+on `pull_request` and `schedule`, with no full-history merge-group fallback.
+No workflow disables the resolver's default `blob:none` fetch filter with
+`MERGE_GROUP_FETCH_FILTER=`.
 
 An entry's selection is not guaranteed to be a superset of an earlier entry's.
 Related web-test mode ignores a neutral file unless it matches the

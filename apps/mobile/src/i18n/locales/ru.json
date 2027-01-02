@@ -5753,7 +5753,22 @@
     "providerMetadataError": "Не удалось загрузить сведения о провайдере.",
     "providerMetadataErrorDescription": "Повторите попытку, чтобы увидеть значки политик и фильтры по штаб-квартире.",
     "providerBadgeSafetyOnly": "Только безопасность",
-    "providerBadgeByokRequired": "Требуется BYOK"
+    "providerBadgeByokRequired": "Требуется BYOK",
+    "providerDetails": "Сведения о провайдере",
+    "providerDetailsA11y": "Открыть сведения о {{provider}}",
+    "providerDetailsEmpty": "Нет моделей для этого провайдера",
+    "providerDetailsEmptyDescription": "У этого провайдера нет моделей в каталоге шлюза.",
+    "providerEnabled": "Включено для организации",
+    "providerToggleA11y": "Разрешить {{provider}} в этой организации",
+    "providerModelsDescription": "Включение или отключение модели здесь применяется ко всем провайдерам, которые её предлагают. Закройте эту панель и нажмите «Сохранить», чтобы применить.",
+    "badgeZdr": "ZDR (нулевое хранение данных)",
+    "byokOnly": "Только BYOK",
+    "byokOnlyDescription": "Требуется собственный API-ключ вашей организации для этого провайдера. Ваше соглашение с провайдером определяет, как он обрабатывает ваши данные.",
+    "inferenceRegions": "Регионы инференса",
+    "selectAll": "Выбрать все",
+    "deselectAll": "Снять выбор со всех",
+    "modelToggleA11y": "Разрешить {{model}}",
+    "pendingAutoEnable": "Включится автоматически"
   },
   "settingsSearch": {
     "placeholder": "Поиск настроек",
@@ -5896,8 +5911,8 @@
       "switchTo": "{{label}}, {{state}}",
       "paste": "Вставить",
       "hideKeyboard": "Скрыть клавиатуру",
-      "pasteTitle": "Вставить несколько строк?",
-      "pasteMultiLine": "Этот текст занимает несколько строк и будет отправлен одной командой.",
+      "pasteTitle": "Вставить этот текст?",
+      "pasteMultiLine": "Этот текст содержит разрывы строк или символы, которые могут изменить то, как терминал его читает.",
       "hostKeyTitle": "Неизвестный ключ хоста",
       "hostKeyBody": "Первое подключение к {{pattern}}. Сравните этот отпечаток с тем, который сообщает ваш сервер, прежде чем доверять ему.",
       "hostKeyChangedTitle": "Ключ хоста изменился",
@@ -6167,5 +6182,20 @@
     "jetbrainsSubtitle": "Установите плагин Kilo Code для IDE JetBrains.",
     "cliSubtitle": "Установите Kilo CLI.",
     "allOptions": "Посмотреть все варианты установки"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Не удалось загрузить журналы запросов.",
+    "entrySubtitle": "Ваши личные запросы к шлюзу",
+    "loadErrorTitle": "Не удалось загрузить журналы запросов",
+    "permissionDenied": "У вас нет разрешения на чтение журналов ваших запросов.",
+    "detailTitle": "Детали запроса",
+    "detail": {
+      "cacheHitTokens": "Токены чтения кэша",
+      "latency": "Задержка",
+      "generationTime": "Время генерации",
+      "userAgent": "User-Agent",
+      "timestamp": "Метка времени",
+      "requestId": "ID запроса"
+    }
   }
 }

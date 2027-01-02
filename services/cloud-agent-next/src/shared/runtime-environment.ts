@@ -5,6 +5,32 @@ export const PNPM_STORE_DIR = '/var/cache/kilo/pnpm-store';
 export const PNPM_STORE_ENV_VAR = 'pnpm_config_store_dir';
 
 /**
+ * CA-bundle variables that replace the default trust store, so each must point
+ * to the full system bundle.
+ */
+export const CA_BUNDLE_ENV_VARS = [
+  'SSL_CERT_FILE',
+  'GIT_SSL_CAINFO',
+  'CURL_CA_BUNDLE',
+  'REQUESTS_CA_BUNDLE',
+] as const;
+
+/** CA trust and proxy-bypass names a process needs to reach egress. */
+export const NETWORK_TRUST_ENV_VARS = [
+  'NODE_EXTRA_CA_CERTS',
+  ...CA_BUNDLE_ENV_VARS,
+  'SSL_CERT_DIR',
+  'NO_PROXY',
+  'no_proxy',
+  'NODE_USE_ENV_PROXY',
+] as const;
+
+export const PROXY_ENV_VARS = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'] as const;
+
+/** The complete inherited network environment: trust names and proxies. */
+export const NETWORK_ENV_VARS = [...NETWORK_TRUST_ENV_VARS, ...PROXY_ENV_VARS] as const;
+
+/**
  * Launch-env gate that makes a session's HEAD-read timeout report the specific
  * `commit_read_timeout` subtype on both wire sources. Absent or not exactly `1`
  * keeps the legacy `workspace_setup_unknown` value, so a fleet that has not yet
@@ -129,7 +155,9 @@ const SYSTEM_GIT_CONFIG_KEYS: ReadonlySet<string> = new Set(Object.keys(SYSTEM_G
  * a faithful reflection of the profile it was built from.
  */
 export function isStrippedGitConfigEnvVar(key: string): boolean {
-  return key.startsWith('GIT_CONFIG_') && !SYSTEM_GIT_CONFIG_KEYS.has(key);
+  return (
+    key === 'GIT_CONFIG' || (key.startsWith('GIT_CONFIG_') && !SYSTEM_GIT_CONFIG_KEYS.has(key))
+  );
 }
 
 /**

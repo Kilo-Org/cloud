@@ -237,16 +237,19 @@ const responsesEnding = async (ending: unknown) => {
   return outcome;
 };
 
-it('fails the stream when the responses shape reports a failed response', async () => {
-  /* `response.failed` carries its reason as `response.error`, so the frame has
-     no top-level `error` to read. Letting it pass ends the stream on a `done`
-     that says `unknown`, and the fragment is stored as a whole answer. */
-  const result = await responsesEnding({
+it.each([
+  {
     type: 'response.failed',
     response: { status: 'failed', error: { code: 'server_error', message: 'went wrong' } },
-  });
-
+  },
+  { type: 'error', message: 'SYN_ECHO' },
+  { type: 'response.failed', response: { status: 'failed' } },
+])('fails the stream when the responses shape reports a failure, nested or bare', async ending => {
+  /* `response.failed` carries its reason as `response.error` or a bare status.
+     Letting either pass stores a fragment as a whole answer. */
+  const result = await responsesEnding(ending);
   expect(result).toMatchObject({ failure: { reason: 'stream' } });
+  expect(JSON.stringify(result)).not.toContain('SYN_ECHO');
 });
 
 it('lets a completed response through, error and all', async () => {

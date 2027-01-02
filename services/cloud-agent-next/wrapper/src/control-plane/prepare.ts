@@ -309,6 +309,8 @@ export type PrepareDeps = {
   homeRoots?: HomeRoots;
   /** Bounds release cleanup; defaults to `RELEASE_CLEANUP_DEADLINE_MS`. */
   releaseCleanupDeadlineMs?: number;
+  /** Test-only opt-in for `file://` origins; production callers omit it. */
+  allowFileProtocolForTest?: boolean;
 };
 
 type PreparedRoute = {
@@ -632,6 +634,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     mkdir,
     hasGit,
     log,
+    ...(deps.allowFileProtocolForTest ? { allowFileProtocolForTest: true } : {}),
     // Launch-owned gate, read from this wrapper's trusted startup env before any
     // per-session merge. Off (or not exactly `1`) keeps the legacy subtype.
     headCommitTimeoutSubtype: commitReadTimeoutSubtypeEnabled(inheritedEnv)
@@ -1456,6 +1459,17 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         });
       }
     }
+    // Validate raw repository URLs before normalization strips their userinfo
+    // or an unsupported route reaches repository setup.
+    try {
+      if (spec.git) repository.validateCloneUrl(spec.git.url);
+      for (const root of roots) {
+        if (root.spec.git) repository.validateCloneUrl(root.spec.git.url);
+      }
+    } catch (error) {
+      setStep('clone');
+      throw error;
+    }
     // Git authenticates through the pinned helper's per-session record, never
     // through `origin`. A reused workspace is refreshed here too, so a renewed
     // grant reaches the next `git push` without touching the remote. The host
@@ -1617,7 +1631,6 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
               throw error;
             }
           },
-          hasGit,
           clone: async (root, rootSignal) => {
             let checkoutStarted = false;
             if (roots.length === 1 && collectsReviewCheckoutDiagnostics(root.spec)) {

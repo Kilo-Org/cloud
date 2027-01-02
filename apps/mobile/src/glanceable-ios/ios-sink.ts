@@ -54,7 +54,12 @@ import {
   setGlanceableActionApproving,
   setGlanceableActionNotice,
 } from '@/lib/glanceable/action-notice';
-import { getWaitingAsk } from '@/lib/glanceable/waiting-ask';
+import { recordSelectedAsk } from '@/lib/glanceable/ask-binding';
+import {
+  getWaitingAsk,
+  selectWaitingAsk,
+  type WaitingAskContext,
+} from '@/lib/glanceable/waiting-ask';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 
 import { getActiveAgentsLiveActivity, OPEN_AGENTS_URL } from './active-agents-live-activity';
@@ -211,9 +216,21 @@ function translate(key: string): string {
  * the publisher records the ask before it emits, and redraws once the binding
  * lands, so the flag matches the counts in the same state.
  */
-function isApprovableAskRecorded(): boolean {
+function approvableAskBinding(): { approveSessionId: string; approvePermissionId: string } | null {
   const ask = getWaitingAsk();
-  return ask?.status === 'permission' && ask.isCloudAgent && ask.boundPermissionId !== null;
+  if (
+    ask?.status !== 'permission' ||
+    !ask.isCloudAgent ||
+    ask.boundPermissionId === null ||
+    ask.kiloSessionId.length === 0 ||
+    ask.boundPermissionId.length === 0
+  ) {
+    return null;
+  }
+  return {
+    approveSessionId: ask.kiloSessionId,
+    approvePermissionId: ask.boundPermissionId,
+  };
 }
 
 // Re-exported because the interaction and widget suites import them from the
@@ -233,15 +250,17 @@ function liveActivityContentState(
 ): GlanceableLiveActivityProps {
   pruneActionNotice(fullSnapshot);
   const hasNeedsInput = snapshot.needsInput > 0;
+  const binding = approvableAskBinding();
   const contentState = buildGlanceableLiveActivityContentState(
     snapshot,
-    isApprovableAskRecorded(),
+    binding !== null,
     hasNeedsInput ? (getActionNotice() ?? undefined) : undefined
   );
+  const boundState = binding === null ? contentState : { ...contentState, ...binding };
   if (!hasNeedsInput || !isActionApproving()) {
-    return contentState;
+    return boundState;
   }
-  return { ...contentState, approving: true };
+  return { ...boundState, approving: true };
 }
 
 /**
@@ -784,7 +803,56 @@ export function republishAggregateCard(): void {
       : undefined;
   // A follow change does not alter the persisted snapshot the Home widget
   // renders; only the aggregate Live Activity excludes followed sessions.
-  updateLiveActivityFromSnapshot(snapshot, ctx);
+  const card = withoutFollowedSessions(snapshot);
+  reselectWaitingAskForFollowChange(snapshot, card, ctx);
+  updateLiveActivityFromSnapshot(snapshot, ctx, card);
+}
+
+/**
+ * Keep the recorded waiting ask in step with the sessions the aggregate card
+ * still counts after a follow or unfollow. The excluded session's ask must
+ * never stay recorded, or the aggregate Approve control could answer a request
+ * the card no longer shows. Terminal snapshots return untouched; snapshots
+ * whose rows are unavailable or that are not happy only clear an ask that now
+ * belongs to a followed session, so a stale or expired frame never selects a
+ * new one.
+ */
+function reselectWaitingAskForFollowChange(
+  snapshot: GlanceableAgentsSnapshot,
+  card: GlanceableAgentsSnapshot,
+  ctx: GlanceableSinkContext | undefined
+): void {
+  if (isTerminalGlanceableStatus(snapshot.status)) {
+    return;
+  }
+  const current = getWaitingAsk();
+  const followedIds = getFollowedSessionIds();
+  const currentFollowed = current !== null && followedIds.has(current.kiloSessionId);
+  const rows = getSnapshotRows(snapshot);
+  if (snapshot.status !== 'happy' || rows === null) {
+    if (currentFollowed) {
+      recordSelectedAsk(null);
+    }
+    return;
+  }
+  if (!isEligibleGlanceableWork(card)) {
+    recordSelectedAsk(null);
+    return;
+  }
+  let askCtx: WaitingAskContext | null = null;
+  if (ctx !== undefined && ctx.userId !== null) {
+    askCtx = { userId: ctx.userId, organizationId: ctx.organizationId };
+  } else if (current !== null && current.scopeKey === snapshot.scopeKey) {
+    askCtx = { userId: current.userId, organizationId: current.organizationId };
+  }
+  if (askCtx === null) {
+    if (currentFollowed) {
+      recordSelectedAsk(null);
+    }
+    return;
+  }
+  const remaining = rows.filter(row => row.id === undefined || !followedIds.has(row.id));
+  recordSelectedAsk(selectWaitingAsk(remaining, askCtx, Date.now()));
 }
 
 /** Monotonic counter incremented on every widget publish (and test reset). */
@@ -836,10 +904,10 @@ async function triggerTerminalWidgetClear(): Promise<void> {
  */
 function updateLiveActivityFromSnapshot(
   snapshot: GlanceableAgentsSnapshot,
-  ctx?: GlanceableSinkContext
+  ctx?: GlanceableSinkContext,
+  card: GlanceableAgentsSnapshot = withoutFollowedSessions(snapshot)
 ): void {
   // The Live Activity counts only the sessions this device does not follow.
-  const card = withoutFollowedSessions(snapshot);
 
   const contentState = liveActivityContentState(card, snapshot);
   // Refresh (or drop) the deferred start's input on every newer frame before
@@ -1099,7 +1167,7 @@ function reconcileLiveActivityFrame(
   return startCard(contentState, card, { ctx, prefetched: instances });
 }
 
-function publishWidgetSnapshot(snapshot: GlanceableAgentsSnapshot): void {
+export function publishWidgetSnapshot(snapshot: GlanceableAgentsSnapshot): void {
   // Clear the follow-republish context before any widget write: a terminal
   // snapshot ends the scope, and a throwing updateSnapshot must not skip it.
   if (isTerminalGlanceableStatus(snapshot.status)) {

@@ -5654,7 +5654,22 @@
     "providerMetadataError": "Impossible de charger les détails du fournisseur.",
     "providerMetadataErrorDescription": "Réessayez pour voir les badges de politique et les filtres de siège social.",
     "providerBadgeSafetyOnly": "Sécurité uniquement",
-    "providerBadgeByokRequired": "BYOK requis"
+    "providerBadgeByokRequired": "BYOK requis",
+    "providerDetails": "Détails du fournisseur",
+    "providerDetailsA11y": "Ouvrir les détails de {{provider}}",
+    "providerDetailsEmpty": "Aucun modèle pour ce fournisseur",
+    "providerDetailsEmptyDescription": "Ce fournisseur n'a aucun modèle dans le catalogue de la passerelle.",
+    "providerEnabled": "Activé pour l'organisation",
+    "providerToggleA11y": "Autoriser {{provider}} dans cette organisation",
+    "providerModelsDescription": "Activer ou désactiver un modèle ici s'applique à tous les fournisseurs qui le proposent. Fermez ce panneau et sélectionnez Enregistrer pour appliquer.",
+    "badgeZdr": "ZDR (aucune rétention de données)",
+    "byokOnly": "BYOK uniquement",
+    "byokOnlyDescription": "Nécessite la clé API propre à votre organisation pour ce fournisseur. Votre accord avec le fournisseur détermine comment il gère vos données.",
+    "inferenceRegions": "Régions d'inférence",
+    "selectAll": "Tout sélectionner",
+    "deselectAll": "Tout désélectionner",
+    "modelToggleA11y": "Autoriser {{model}}",
+    "pendingAutoEnable": "S'activera automatiquement"
   },
   "settingsSearch": {
     "placeholder": "Rechercher une préférence",
@@ -5797,8 +5812,8 @@
       "switchTo": "{{label}}, {{state}}",
       "paste": "Coller",
       "hideKeyboard": "Masquer le clavier",
-      "pasteTitle": "Coller plusieurs lignes ?",
-      "pasteMultiLine": "Ce texte s’étend sur plusieurs lignes et est envoyé comme une seule commande.",
+      "pasteTitle": "Coller ce texte ?",
+      "pasteMultiLine": "Ce texte contient des sauts de ligne ou des caractères qui peuvent modifier la façon dont le terminal le lit.",
       "hostKeyTitle": "Clé d’hôte inconnue",
       "hostKeyBody": "Première connexion à {{pattern}}. Comparez cette empreinte avec celle que votre serveur indique avant de lui faire confiance.",
       "hostKeyChangedTitle": "La clé d’hôte a changé",
@@ -6068,5 +6083,20 @@
     "jetbrainsSubtitle": "Installez le plugin Kilo Code pour les IDE JetBrains.",
     "cliSubtitle": "Installez la CLI Kilo.",
     "allOptions": "Voir toutes les options d'installation"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Les journaux de requêtes n'ont pas pu être chargés.",
+    "entrySubtitle": "Vos requêtes de passerelle personnelles",
+    "loadErrorTitle": "Impossible de charger les journaux de requêtes",
+    "permissionDenied": "Vous n'avez pas la permission de lire vos journaux de requêtes.",
+    "detailTitle": "Détails de la requête",
+    "detail": {
+      "cacheHitTokens": "Jetons de lecture du cache",
+      "latency": "Latence",
+      "generationTime": "Temps de génération",
+      "userAgent": "Agent utilisateur",
+      "timestamp": "Horodatage",
+      "requestId": "ID de la requête"
+    }
   }
 }

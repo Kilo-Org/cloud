@@ -493,6 +493,22 @@ describe('UsersTable URL state synchronization', () => {
     }, 'page=2');
   });
 
+  it('falls back to default sort for invalid URL sort parameters', async () => {
+    await withTable(async () => {
+      const fetchParams = lastFetchParams();
+      expect(fetchParams.get('sortBy')).toBe('created_at');
+      expect(fetchParams.get('sortOrder')).toBe('desc');
+    }, 'sortBy=not_a_field&sortOrder=sideways');
+  });
+
+  it('preserves valid URL sort parameters', async () => {
+    await withTable(async () => {
+      const fetchParams = lastFetchParams();
+      expect(fetchParams.get('sortBy')).toBe('microdollars_used');
+      expect(fetchParams.get('sortOrder')).toBe('asc');
+    }, 'sortBy=microdollars_used&sortOrder=asc');
+  });
+
   it('clears local override state when the external URL search params change', async () => {
     await withTable(
       async container => {

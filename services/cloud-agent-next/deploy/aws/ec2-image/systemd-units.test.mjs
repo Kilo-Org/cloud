@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -12,6 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { DEFAULT_STATE_DIR } from '../../../../sandbox-egress/src/proxy-paths.ts';
 import { parseSystemdUnits } from './build-bundle.mjs';
 
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8');
@@ -28,7 +30,6 @@ const values = (text, key) =>
 // A timer with a failing condition is skipped at boot and never retried. kilo-role writes
 // proxy.env after the timers start on a first boot, so the condition belongs to the service.
 for (const [timerName, serviceName] of [
-  ['kilo-proxy-reclaim.timer', 'kilo-proxy-reclaim.service'],
   ['kilo-proxy-updater.timer', 'kilo-proxy-updater.service'],
 ]) {
   test(`${timerName} starts on a clean boot and leaves the proxy.env gate to its service`, () => {
@@ -43,6 +44,30 @@ for (const [timerName, serviceName] of [
     ]);
   });
 }
+
+test('proxy reclaim runs as a persistent watch service ordered after role and claim', () => {
+  const service = read('kilo-proxy-reclaim.service');
+  const unit = section(service, 'Unit');
+  const words = key => values(unit, key).flatMap(value => value.split(/\s+/));
+
+  assert.equal(existsSync(new URL('kilo-proxy-reclaim.timer', import.meta.url)), false);
+  assert.deepEqual(values(unit, 'ConditionPathExists'), ['/etc/kilo/proxy.env']);
+  assert.equal(words('Requires').includes('kilo-role.service'), false);
+  assert.ok(words('Wants').includes('kilo-role.service'));
+  assert.ok(words('After').includes('kilo-role.service'));
+  assert.ok(words('After').includes('kilo-proxy-claim.service'));
+  assert.equal(words('Requires').includes('kilo-proxy-claim.service'), false);
+
+  const body = section(service, 'Service');
+  assert.deepEqual(values(body, 'Type'), ['simple']);
+  assert.deepEqual(values(body, 'Restart'), ['on-failure']);
+  assert.deepEqual(values(body, 'RestartSec'), ['15s']);
+  assert.deepEqual(values(section(service, 'Install'), 'WantedBy'), ['multi-user.target']);
+  const [start, extra] = values(body, 'ExecStart');
+  assert.equal(extra, undefined);
+  assert.match(start, /proxy-claim\.mjs watch'$/);
+  assert.match(start, /\$\$\{KILO_EGRESS_ALLOCATION_ID:-\}/);
+});
 
 test('the readiness signal runs once per creation and never again on a completed stack', () => {
   const service = read('kilo-proxy-signal.service');
@@ -75,6 +100,9 @@ test('the proxy keeps its claim dependency so the address is owned before it sta
   const words = key => values(section(service, 'Unit'), key).flatMap(value => value.split(/\s+/));
   assert.ok(words('Requires').includes('kilo-proxy-claim.service'));
   assert.ok(words('After').includes('kilo-proxy-claim.service'));
+  const stopPost = values(section(service, 'Service'), 'ExecStopPost');
+  assert.equal(stopPost.length, 1);
+  assert.match(stopPost[0], /rm -f .*KILO_READY_FILE:-.*\/run\/kilo-proxy\/ready/);
 });
 
 test('the manifest lists every unit on disk with [Install] matching its enablement mode', () => {
@@ -82,7 +110,7 @@ test('the manifest lists every unit on disk with [Install] matching its enableme
   const onDisk = readdirSync(new URL('./', import.meta.url))
     .filter(name => /\.(service|timer)$/.test(name))
     .sort();
-  assert.equal(manifest.length, 11);
+  assert.equal(manifest.length, 10);
   assert.deepEqual(manifest.map(({ unit }) => unit).sort(), onDisk);
   assert.deepEqual(
     manifest.filter(({ mode }) => mode === 'enable').map(({ unit }) => unit),
@@ -93,7 +121,7 @@ test('the manifest lists every unit on disk with [Install] matching its enableme
       'kilo-proxy-resolver.service',
       'kilo-proxy-claim.service',
       'kilo-proxy-signal.service',
-      'kilo-proxy-reclaim.timer',
+      'kilo-proxy-reclaim.service',
       'kilo-proxy-updater.timer',
       'kilo-sandbox.service',
     ]
@@ -177,6 +205,48 @@ test('install installs every manifest unit and enables only the enable subset', 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('run-proxy stages from KILO_PROXY_STATE_DIR and defaults to DEFAULT_STATE_DIR', () => {
+  const baseEnv = { ...process.env };
+  delete baseEnv.KILO_PROXY_STATE_DIR;
+  const root = mkdtempSync(join(tmpdir(), 'run-proxy-test-'));
+  try {
+    const script = join(root, 'run-proxy');
+    writeFileSync(script, read('run-proxy').replaceAll('/usr/local/bin/node', process.execPath));
+    const run = stateDir =>
+      spawnSync('sh', [script], {
+        encoding: 'utf8',
+        env: stateDir === undefined ? baseEnv : { ...baseEnv, KILO_PROXY_STATE_DIR: stateDir },
+      });
+    const staged = join(root, 'staged');
+    mkdirSync(join(staged, 'current'), { recursive: true });
+    writeFileSync(
+      join(staged, 'current', 'stack-proxy.mjs'),
+      'console.log(JSON.stringify({ script: process.argv[1], version: process.env.KILO_PROXY_VERSION }));\n'
+    );
+    writeFileSync(join(staged, 'current', 'version.txt'), '2027.01.02\r\n');
+    for (const stateDir of [staged, `${staged}/`]) {
+      const result = run(stateDir);
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), {
+        script: join(staged, 'current', 'stack-proxy.mjs'),
+        version: '2027.01.02',
+      });
+    }
+
+    const empty = join(root, 'empty');
+    mkdirSync(empty);
+    for (const result of [run(empty), run(undefined), run('')]) {
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /\/opt\/kilo\/proxy\/stack-proxy\.mjs/);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  const source = read('run-proxy');
+  assert.ok(source.includes(`state_dir=\${KILO_PROXY_STATE_DIR:-${DEFAULT_STATE_DIR}}`));
 });
 
 test('the sandbox unit delegates a runtime subgroup inside its own limits', () => {

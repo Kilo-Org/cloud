@@ -186,6 +186,28 @@ export function createAwsEc2Lifecycle(deps: {
     return workspace;
   }
   /**
+   * Best-effort compensation write whose failure must not replace the error that caused it.
+   */
+  async function writeCompensating(
+    workspace: AwsEc2Workspace,
+    logTag: string,
+    message: string
+  ): Promise<void> {
+    try {
+      await write(workspace);
+    } catch (writeError) {
+      logger
+        .withFields({
+          logTag,
+          provider: 'aws-ec2',
+          sandboxId: deps.sandboxId,
+          allocationId: workspace.allocation.id,
+          errorName: writeError instanceof Error ? writeError.name : 'unknown',
+        })
+        .warn(message);
+    }
+  }
+  /**
    * One stable line per teardown step transition, addressed by the logical
    * sandbox id because the provider call can run outside the Durable Object log
    * context. It carries no account, instance or volume id. A `coalesce` report
@@ -396,17 +418,11 @@ export function createAwsEc2Lifecycle(deps: {
         // a fresh sandbox instead of reporting this teardown. A failed write keeps the
         // conservative marker and the original error still reaches the caller.
         if (awsEc2RequestRejected(error))
-          await write({ ...workspace, submittedAt: undefined }).catch(writeError => {
-            logger
-              .withFields({
-                logTag: 'aws_ec2_submission_marker_clear_failed',
-                provider: 'aws-ec2',
-                sandboxId: deps.sandboxId,
-                allocationId: workspace.allocation.id,
-                errorName: writeError instanceof Error ? writeError.name : 'unknown',
-              })
-              .warn('AWS EC2 submission marker clear failed');
-          });
+          await writeCompensating(
+            { ...workspace, submittedAt: undefined },
+            'aws_ec2_submission_marker_clear_failed',
+            'AWS EC2 submission marker clear failed'
+          );
         throw error;
       }
     }
@@ -425,16 +441,24 @@ export function createAwsEc2Lifecycle(deps: {
     if (!rootVolume || !vm.privateIp || deadlineAt <= now()) return undefined;
     if (workspace.privateIp && workspace.privateIp !== vm.privateIp)
       throw new ProviderCreationError('invalid_configuration');
-    if (!workspace.rootVolume || !workspace.privateIp)
-      workspace = await write({ ...workspace, rootVolume, privateIp: vm.privateIp });
-    const key = awsEc2LaunchKey(workspace);
-    if (workspace.allocation.document === undefined) {
-      if (!startup) return undefined;
+    const missingIdentity = !workspace.rootVolume || !workspace.privateIp;
+    const pendingDocument = workspace.allocation.document === undefined;
+    if (pendingDocument && !startup) {
+      if (missingIdentity)
+        workspace = await write({ ...workspace, rootVolume, privateIp: vm.privateIp });
+      return undefined;
+    }
+    if (missingIdentity || pendingDocument) {
       workspace = await write({
         ...workspace,
-        allocation: { ...workspace.allocation, document: 'pending' },
+        ...(missingIdentity ? { rootVolume, privateIp: vm.privateIp } : {}),
+        ...(pendingDocument
+          ? { allocation: { ...workspace.allocation, document: 'pending' as const } }
+          : {}),
       });
     }
+    const key = awsEc2LaunchKey(workspace);
+    let readyNeeded = false;
     if (workspace.allocation.document === 'pending') {
       if (startup) {
         if (deadlineAt <= now()) return undefined;
@@ -457,37 +481,110 @@ export function createAwsEc2Lifecycle(deps: {
       } else if (!(await objects.launchExists(key))) {
         return undefined;
       }
-      workspace = await write({
-        ...workspace,
-        allocation: { ...workspace.allocation, document: 'ready' },
-      });
+      readyNeeded = true;
     }
-    if (deadlineAt <= now()) return undefined;
+    if (deadlineAt <= now()) {
+      if (readyNeeded)
+        workspace = await write({
+          ...workspace,
+          allocation: { ...workspace.allocation, document: 'ready' },
+        });
+      return undefined;
+    }
+    let grantedThisPass = false;
     // The VM reads its launch document through the stack proxy, which serves only a granted address.
     if (!workspace.allocation.granted) {
-      deps.assertLaunchActive?.();
-      if (!workspace.allocation.grantPending) {
+      try {
+        deps.assertLaunchActive?.();
+      } catch (error) {
+        if (readyNeeded)
+          await writeCompensating(
+            {
+              ...workspace,
+              allocation: { ...workspace.allocation, document: 'ready' },
+            },
+            'aws_ec2_launch_document_ready_write_failed',
+            'AWS EC2 launch document ready write failed'
+          );
+        throw error;
+      }
+      const grantPending = !workspace.allocation.grantPending;
+      if (readyNeeded) {
+        workspace = await write({
+          ...workspace,
+          allocation: {
+            ...workspace.allocation,
+            document: 'ready',
+            ...(grantPending ? { grantPending: true as const } : {}),
+          },
+        });
+        readyNeeded = false;
+      } else if (grantPending) {
         workspace = await write({
           ...workspace,
           allocation: { ...workspace.allocation, grantPending: true },
         });
       }
       await deps.egress.grant({ ...workspace, instanceId: vm.id, privateIp: vm.privateIp });
+      grantedThisPass = true;
+    } else if (readyNeeded) {
       workspace = await write({
         ...workspace,
-        allocation: { ...workspace.allocation, granted: true, grantPending: undefined },
+        allocation: { ...workspace.allocation, document: 'ready' },
       });
     }
-    if (deadlineAt <= now()) return undefined;
+    if (deadlineAt <= now()) {
+      if (grantedThisPass)
+        workspace = await write({
+          ...workspace,
+          allocation: { ...workspace.allocation, granted: true, grantPending: undefined },
+        });
+      return undefined;
+    }
     if (vm.state === 'stopped') {
-      deps.assertLaunchActive?.();
+      try {
+        deps.assertLaunchActive?.();
+      } catch (error) {
+        if (grantedThisPass)
+          await writeCompensating(
+            {
+              ...workspace,
+              allocation: {
+                ...workspace.allocation,
+                granted: true as const,
+                grantPending: undefined,
+              },
+            },
+            'aws_ec2_launch_grant_commit_failed',
+            'AWS EC2 launch egress grant commit failed'
+          );
+        throw error;
+      }
       workspace = await write({
         ...workspace,
-        allocation: { ...workspace.allocation, resumeSubmittedAt: now() },
+        allocation: {
+          ...workspace.allocation,
+          ...(grantedThisPass ? { granted: true as const, grantPending: undefined } : {}),
+          resumeSubmittedAt: now(),
+        },
       });
       await ec2.start(vm.id);
+      await write({ ...workspace, phase: 'active' });
+      return launchResult(workspace);
     }
-    await write({ ...workspace, phase: 'active' });
+    await write({
+      ...workspace,
+      phase: 'active',
+      ...(grantedThisPass
+        ? {
+            allocation: {
+              ...workspace.allocation,
+              granted: true as const,
+              grantPending: undefined,
+            },
+          }
+        : {}),
+    });
     return launchResult(workspace);
   }
 

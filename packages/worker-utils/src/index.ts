@@ -1,5 +1,8 @@
 export { getCachedSecret, clearSecretCacheForTest } from './cached-secret';
 
+export { migrationsCurrent } from './durable-object-migrations';
+export type { MigrationJournalDb } from './durable-object-migrations';
+
 export { MIN_STUB_RETRY_TIMEOUT_MS, withCallScope, stubRetryForDeadline } from './call-scope';
 export type { CallScope, StubRetry } from './call-scope';
 
@@ -37,6 +40,13 @@ export {
 } from './egress-tls';
 
 export { formatError } from './format-error';
+
+export { createDoCapabilityMacCache } from './do-capability-cache';
+export type {
+  CapabilityCacheEntry,
+  DoCapabilityMacCache,
+  DoCapabilityMacCacheOptions,
+} from './do-capability-cache';
 
 export { extractBearerToken, extractStrictBearerToken } from './extract-bearer-token';
 

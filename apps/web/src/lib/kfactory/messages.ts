@@ -18,28 +18,12 @@ import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import { documentRevisions, documents, kfactoryMessages, taskRevisionUnits, tasks } from './schema';
 import { stableIdSchema } from './tasks';
+import { isSupportedKFactoryText, readKFactoryTextStream } from './text';
 
 export const MAX_KFACTORY_MESSAGE_REQUEST_BYTES = 1024 * 1024;
 export const MAX_KFACTORY_MESSAGE_BODY_CHARS = 100_000;
 export const MAX_KFACTORY_MESSAGE_LIST_LIMIT = 100;
 export const DEFAULT_KFACTORY_MESSAGE_LIST_LIMIT = 20;
-
-const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-
-function isSupportedMessageBody(value: string) {
-  if (value.includes('\u0000')) return false;
-  try {
-    return utf8Decoder.decode(utf8Encoder.encode(value)) === value;
-  } catch {
-    return false;
-  }
-}
-
-async function readMessageTextStream(stream: ReadableStream<Uint8Array>) {
-  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
-  return utf8Decoder.decode(bytes);
-}
 
 export const kfactoryMessageKindSchema = z.enum([
   'update',
@@ -59,7 +43,7 @@ const messageBodySchema = z
     value => [...value].length <= MAX_KFACTORY_MESSAGE_BODY_CHARS,
     'Message bodies exceed the maximum Unicode character count'
   )
-  .refine(isSupportedMessageBody, 'Message bodies must be UTF-8 text without NUL bytes');
+  .refine(isSupportedKFactoryText, 'Message bodies must be UTF-8 text without NUL bytes');
 
 export const createKFactoryMessageInputSchema = z
   .object({
@@ -533,7 +517,7 @@ export async function getKFactoryMessage(
   if (!row) return null;
   const stream = await readKFactoryContent(db, store, ownerId, row.bodyContentId);
   if (!stream) throw new Error('KFactory message content is unavailable');
-  const body = await readMessageTextStream(stream);
+  const body = await readKFactoryTextStream(stream);
   return { ...toMessageSummary(row), body };
 }
 

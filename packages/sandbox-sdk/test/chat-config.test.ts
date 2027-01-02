@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { sandboxScopes } from '../src/index.js';
-import { configWire } from '../src/config-types.js';
+import { configInput, configWire } from '../src/config-types.js';
 import { environmentBuildAcceptedSchema } from '../src/environment-build-status.js';
 import {
   chat,
@@ -181,6 +181,28 @@ void test('strict config and async chat validation reject locally before sending
   assert.equal(calls.length, 2);
 });
 
+void test('profile commands bound blank padding and raw list length', () => {
+  const atCap = Array.from({ length: 20 }, (_, index) => `cmd ${index}`);
+  assert.equal(
+    configInput.profile.safeParse({ name: 'default', commands: [...atCap, '', '\t', ' '] }).success,
+    true
+  );
+  assert.equal(
+    configInput.profile.safeParse({
+      name: 'default',
+      commands: Array.from({ length: 21 }, () => ''),
+    }).success,
+    false
+  );
+  assert.equal(
+    configInput.profile.safeParse({
+      name: 'default',
+      commands: Array.from({ length: 41 }, () => 'x'),
+    }).success,
+    false
+  );
+});
+
 void test('profile agent config matches the canonical agent contract', () => {
   const id = '00000000-0000-4000-8000-000000000010';
   const time = '2026-01-01T00:00:00.000Z';
@@ -263,7 +285,9 @@ void test('waiting for a turn, fetching digest/tool output, and handling interac
     Response.json({ replied: true }),
     Response.json({ rejected: true }),
   ];
-  const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'));
+  const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'), {
+    token: scope => scope,
+  });
   const session = await client.chats.get('chat-1');
   assert.equal((await session.waitTurn('message-1', { pollIntervalMs: 1 })).status, 'completed');
   assert.equal(
@@ -277,7 +301,9 @@ void test('waiting for a turn, fetching digest/tool output, and handling interac
   });
   assert.deepEqual(await session.interactions.reject('question-1'), { rejected: true });
   assert.equal(calls[4]?.url.searchParams.get('max'), '6000');
+  assert.equal(calls[4]?.headers.get('authorization'), `Bearer ${sandboxScopes.read}`);
   assert.equal(calls[5]?.url.pathname, `${chatPath}/tools/part%2Fassistant-1%2Fpart-1`);
+  assert.equal(calls[5]?.headers.get('authorization'), `Bearer ${sandboxScopes.use}`);
   assert.equal(calls[7]?.url.pathname, `${chatPath}/interactions/question-1/reply`);
   assert.equal(calls[7]?.body, '{"answers":[["yes"]]}');
   assert.equal(calls[8]?.url.pathname, `${chatPath}/interactions/question-1/reject`);

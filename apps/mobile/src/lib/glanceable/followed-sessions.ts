@@ -51,7 +51,11 @@ export function getFollowedSessionCounts(): FollowedSessionCounts {
 }
 
 /** One tray row the aggregate card can leave out by session id. */
-export type FollowableSessionRow = GlanceableSessionRow & { id?: string };
+export type FollowableSessionRow = GlanceableSessionRow & {
+  id?: string;
+  connectionId?: string | null;
+  cloudAgentSessionId?: string | null;
+};
 
 let snapshotRows: { scopeKey: string; rows: readonly FollowableSessionRow[] } | null = null;
 

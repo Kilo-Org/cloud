@@ -59,18 +59,15 @@ describe('native Durable Object retries', () => {
       Promise.all([
         stub.getConfig(),
         stub.getConfigForResponse(),
-        stub.getAuthConfig(),
         stub.listRequests(),
         stub.getRequest(requestId),
       ]);
 
     const before = await readAll();
-    expect(await stub.isActive()).toBe(true);
     expect(await stub.exists()).toBe(true);
     expect(await stub.authorizeAutomationDispatch(admission)).toBe(true);
     expect(await stub.hasLiveCallbackCapability(requestId, HASH)).toBe(true);
 
-    expect(await stub.isActive()).toBe(true);
     expect(await stub.exists()).toBe(true);
     expect(await stub.authorizeAutomationDispatch(admission)).toBe(true);
     expect(await stub.hasLiveCallbackCapability(requestId, HASH)).toBe(true);

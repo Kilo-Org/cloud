@@ -10,6 +10,7 @@ import { announceForA11y } from '@/lib/a11y/announce';
 import { getShareFailureKind, shareLocalFile } from '@/lib/share-remote-file';
 
 import { ToolCardFileAttachments } from './tool-card-file-attachments';
+import { ToolAttachmentSessionContext } from './tool-attachment-session-context';
 import { __resetToolCardImageCacheForTests, cacheToolAttachment } from './tool-card-image-cache';
 
 type FileInstance = {
@@ -83,12 +84,18 @@ vi.mock('expo-file-system', () => ({
 }));
 
 vi.mock('@/lib/share-remote-file', () => ({
+  SHARE_DOWNLOAD_MAX_BYTES: 25 * 1024 * 1024,
   shareLocalFile: vi.fn(async () => {
     await Promise.resolve();
   }),
   getShareFailureKind: vi.fn(() => 'general'),
-  getSafeCacheFilename: ({ id, filename }: { id: string; filename: string }) =>
-    `${id}-${filename.replaceAll(/[^a-zA-Z0-9._-]/g, '_')}`,
+  getSafeCacheFilename: ({ id, filename }: { id: string; filename: string }) => {
+    const sanitized = filename.replaceAll(/[^a-zA-Z0-9._-]/g, '_');
+    const [kind, sessionId, partId] = JSON.parse(id) as [string, string, string];
+    const legacyPart = kind === 'file' ? `file-${partId}` : partId;
+    const scoped = sessionId === 'session-1' ? legacyPart : `${sessionId}-${legacyPart}`;
+    return `${scoped}-${sanitized}`;
+  },
 }));
 
 vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
@@ -160,8 +167,10 @@ async function flushCacheWrites(): Promise<void> {
   await flushMicrotasks();
 }
 
-async function seedFileCache(): Promise<void> {
-  cacheToolAttachment('part-1', {
+const TEST_SESSION = 'session-1';
+
+async function seedFileCache(sessionId = TEST_SESSION): Promise<void> {
+  cacheToolAttachment(sessionId, 'part-1', {
     mime: 'application/pdf',
     dataUrl: 'data:application/pdf;base64,QUJD',
     filename: 'report.pdf',
@@ -181,7 +190,13 @@ async function mount(part: ToolPart): Promise<TestRenderer.ReactTestRenderer> {
   };
   await act(async () => {
     await Promise.resolve();
-    rendererRef.current = TestRenderer.create(createElement(ToolCardFileAttachments, { part }));
+    rendererRef.current = TestRenderer.create(
+      createElement(
+        ToolAttachmentSessionContext.Provider,
+        { value: TEST_SESSION },
+        createElement(ToolCardFileAttachments, { part })
+      )
+    );
   });
   const renderer = rendererRef.current;
   if (!renderer) {
@@ -264,7 +279,7 @@ describe('ToolCardFileAttachments mounted', () => {
   });
 
   it('shares the file attachment URI when the same part also has an image attachment', async () => {
-    cacheToolAttachment('part-1', {
+    cacheToolAttachment(TEST_SESSION, 'part-1', {
       mime: 'image/png',
       dataUrl: 'data:image/png;base64,QUFB',
     });
@@ -369,6 +384,19 @@ describe('ToolCardFileAttachments mounted', () => {
     const [icon] = root.findAll(node => (node.type as string) === 'FileIcon');
     expect(icon?.props.size).toBe(16);
     expect(root.findAll(node => (node.type as string) === 'Share2')).toHaveLength(0);
+
+    await unmount(renderer);
+  });
+
+  it('does not expose another session cached file', async () => {
+    await act(async () => {
+      await seedFileCache('session-other');
+    });
+    const renderer = await mount(makeToolPart('send_file', [reportPdf]));
+    const root = renderer.root;
+
+    expect(shareButtons(root)).toHaveLength(0);
+    expect(texts(root)).toContain('File unavailable in this session.');
 
     await unmount(renderer);
   });

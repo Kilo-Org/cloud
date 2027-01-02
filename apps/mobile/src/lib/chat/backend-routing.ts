@@ -71,7 +71,7 @@ export function routedModelClient({
   const clients = new Map<string, ModelClientService>();
   let knownProfiles: readonly StoredChatBackend[] | undefined = undefined;
   return {
-    stream: request =>
+    stream: (request, facts) =>
       Stream.unwrap(
         Effect.try({
           try: () => {
@@ -93,7 +93,7 @@ export function routedModelClient({
               ? request
               : withoutImages(request);
             if (target.kind === 'kilo') {
-              return kilo.stream(sent);
+              return kilo.stream(sent, facts);
             }
             if (target.kind === 'local') {
               // A build without this provider fails explicitly; it never falls back.

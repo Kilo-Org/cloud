@@ -172,8 +172,8 @@ import type {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   SEAT_PRICE_IDS,
+  getSubscriptionSeatBreakdown,
   isPaidSeatInvoiceLine,
-  isSeatLineItem,
 } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { annualTotal, seatPrice } from '@kilocode/web-shared/lib/organizations/constants';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
@@ -187,17 +187,21 @@ import {
   resolveFixedUsdPriceDetails,
   settleTrustedAutoTopUpInvoice,
   settleTrustedTopUpCharge,
-  type ServiceFeeCheckoutDependencies,
 } from '@kilocode/web-shared/lib/service-fees/checkout';
 import type { ServiceFeeAssessmentStore } from '@kilocode/web-shared/lib/service-fees/assessments';
 import type { ServiceFeeTaxPrincipal } from '@kilocode/web-shared/lib/service-fees/tax';
-import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
+import {
+  createServiceFeeStores,
+  createTopUpServiceFeeDependencies,
+} from '@kilocode/web-shared/lib/service-fees/drizzle-store';
+import { createAutoTopUpSetupSession } from '@/lib/stripe/auto-top-up-setup-checkout';
 import { handleKiloPassInvoiceCreated } from '@/lib/service-fees/invoice-created';
 import { getEffectiveOrganizationServiceFeeExemption } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
 import {
   isServiceFeeOnlyRefundedCharge,
   observeServiceFeeChargeRefunded,
   observeServiceFeeCreditNote,
+  ServiceFeeObservationNotReadyError,
 } from '@/lib/service-fees/refunds';
 import {
   observeServiceFeeDisputeClosed,
@@ -825,35 +829,6 @@ export type StripeTopupMetadata = {
   serviceFeeOrganizationId?: string;
 };
 
-function createStripeTopUpFeeDeps(client: Stripe): ServiceFeeCheckoutDependencies {
-  const stores = createServiceFeeStores();
-  return {
-    store: stores.assessments,
-    findEffectiveExemption: async (organizationId, at) =>
-      getEffectiveOrganizationServiceFeeExemption({
-        store: stores.exemptions,
-        organizationId,
-        at,
-      }),
-    stripe: client,
-    listCheckoutLineItems: (sessionId, params) =>
-      client.checkout.sessions.listLineItems(sessionId, params),
-    expireCheckoutSession: sessionId => client.checkout.sessions.expire(sessionId),
-    createInvoiceItem: itemParams => client.invoiceItems.create(itemParams),
-    retrieveCheckoutSessionCreated: async paymentIntentId => {
-      try {
-        const listed = await client.checkout.sessions.list({
-          payment_intent: paymentIntentId,
-          limit: 1,
-        });
-        return listed.data[0]?.created ?? null;
-      } catch {
-        return null;
-      }
-    },
-  };
-}
-
 async function lookupOrganizationKiloPassPurchaseChannel(
   organizationId: string
 ): Promise<'self_serve' | 'manual' | null> {
@@ -1248,7 +1223,7 @@ export async function handleSuccessfulChargeWithPayment(
   // the user topup flow and credit application stuff should only apply the charge is not from an organization
   const config: StripeConfig = { type: 'stripe', stripe_payment_id: charge.id };
   const client = await getStripeClient();
-  const feeDeps = createStripeTopUpFeeDeps(client);
+  const feeDeps = createTopUpServiceFeeDependencies(client);
 
   const organizationId = paymentIntent.metadata.organizationId;
   const kiloUserId = paymentIntent.metadata.kiloUserId;
@@ -1359,7 +1334,8 @@ export async function handleSuccessfulChargeWithPayment(
     }
     return;
   }
-  const user = await findUserByStripeCustomerId(charge.customer as string);
+  const customerId = stripeReferenceId(charge.customer);
+  const user = customerId ? await findUserByStripeCustomerId(customerId) : undefined;
   if (!user) {
     warnExceptInTest(
       'No user found for Stripe charge; skipping processing.',
@@ -1832,7 +1808,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
               chargeId,
               kiloUserId: user.id,
               flow: 'personal_auto_top_up',
-              deps: createStripeTopUpFeeDeps(client),
+              deps: createTopUpServiceFeeDependencies(client),
             });
             if (!settlement.shouldCredit) {
               break;
@@ -1911,7 +1887,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
                 initiatingUserId === SYSTEM_AUTO_TOP_UP_USER_ID ? undefined : initiatingUserId,
               organizationId,
               flow: 'organization_auto_top_up',
-              deps: createStripeTopUpFeeDeps(client),
+              deps: createTopUpServiceFeeDependencies(client),
             });
             if (!settlement.shouldCredit) {
               break;
@@ -2162,6 +2138,17 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
 
     case 'credit_note.voided': {
       const stripe = await getStripeClient();
+      try {
+        await observeServiceFeeCreditNote({
+          store: createServiceFeeStores().assessments,
+          creditNote: event.data.object,
+          stripe,
+        });
+      } catch (error) {
+        if (!(error instanceof ServiceFeeObservationNotReadyError)) {
+          throw error;
+        }
+      }
       await handlePaidSeatCoverageCreditNoteEvent({
         creditNote: event.data.object,
         eventCreated: event.created,
@@ -2520,8 +2507,10 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       break;
     }
 
-    // A declined card reaches the webhook as this event, not as `charge.failed`. Reporting it keeps
-    // bouncer's `card_testing` rule fed; without it the rule never sees a failure.
+    // Stripe may emit this event alongside `charge.failed` or on its own when no charge was created.
+    // `reportDeclinedCharge` deduplicates paired events by `charge:${chargeId}`, falling back to
+    // `payment_intent:${paymentIntentId}`, so reporting this event keeps bouncer's `card_testing`
+    // rule fed when only `payment_intent.payment_failed` arrives without double-counting the attempt.
     case 'payment_intent.payment_failed': {
       const paymentIntent = event.data.object;
       if (isAuthenticationFailure(paymentIntent)) {
@@ -2569,89 +2558,29 @@ export async function createAutoTopUpSetupCheckoutSession(
   amountCents: number = 5000
 ): Promise<string | null> {
   const amountDollars = amountCents / 100;
-  const paidCreditTerms = getPaidCreditTerms('stripe');
   const client = await getStripeClient();
-  const feeDeps = createStripeTopUpFeeDeps(client);
-  const prepared = await prepareTopUpCheckoutFee({
+
+  return createAutoTopUpSetupSession({
+    client,
     flow: 'personal_auto_top_up_setup',
-    principalMinor: amountCents,
     kiloUserId,
     stripeCustomerId,
-    taxPrincipal: { kind: 'inline' },
-    deps: feeDeps,
+    amountCents,
+    metadata: { type: AUTO_TOP_UP_SETUP_METADATA_TYPE },
+    paymentIntentMetadata: { type: AUTO_TOP_UP_SETUP_METADATA_TYPE },
+    productData: {
+      name: 'Credit Top-Up with Auto-Refill Setup',
+      description: `Initial $${amountDollars} top-up. Your card will be saved for automatic $${amountDollars} top ups when balance drops below $${AUTO_TOP_UP_THRESHOLD_DOLLARS}.`,
+    },
+    successUrl: `${APP_URL}/payments/auto-topup/success?session_id={CHECKOUT_SESSION_ID}`,
+    cancelUrl: `${APP_URL}/profile?auto_topup_setup=cancelled`,
   });
-
-  const checkoutSession = await createTopUpCheckoutSession({
-    prepared,
-    buildSessionParams: feeLine => ({
-      mode: 'payment',
-      ...(paidCreditTerms === 'one_year' && {
-        custom_text: {
-          submit: {
-            message:
-              'Purchased credits expire one year after purchase. Existing credits keep their current terms. Promotional and bonus credits may expire sooner.',
-          },
-        },
-      }),
-      customer: stripeCustomerId,
-      billing_address_collection: 'required',
-      line_items: [
-        {
-          price_data: {
-            currency: 'usd',
-            product_data: {
-              name: 'Credit Top-Up with Auto-Refill Setup',
-              description: `Initial $${amountDollars} top-up. Your card will be saved for automatic $${amountDollars} top ups when balance drops below $${AUTO_TOP_UP_THRESHOLD_DOLLARS}.`,
-            },
-            unit_amount: amountCents,
-          },
-          quantity: 1,
-        },
-        ...(feeLine ? [feeLine] : []),
-      ],
-      invoice_creation: {
-        enabled: true,
-      },
-      customer_update: {
-        name: 'auto',
-        address: 'auto',
-      },
-      tax_id_collection: {
-        enabled: true,
-        required: 'never',
-      },
-      success_url: `${APP_URL}/payments/auto-topup/success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${APP_URL}/profile?auto_topup_setup=cancelled`,
-      metadata: mergeServiceFeeCommercialMetadata(
-        { type: AUTO_TOP_UP_SETUP_METADATA_TYPE, kiloUserId, paid_credit_policy: paidCreditTerms },
-        prepared.commercialMetadata
-      ),
-      payment_intent_data: {
-        metadata: mergeServiceFeeCommercialMetadata(
-          {
-            type: AUTO_TOP_UP_SETUP_METADATA_TYPE,
-            kiloUserId,
-            amountCents: String(amountCents),
-            paid_credit_policy: paidCreditTerms,
-          },
-          prepared.commercialMetadata
-        ),
-        // KEY CONFIGURATION: This saves the payment method for future off-session charges
-        setup_future_usage: 'off_session',
-      },
-      expand: ['line_items.data.price.product'],
-    }),
-    createSession: params => client.checkout.sessions.create(params),
-    deps: feeDeps,
-  });
-
-  return typeof checkoutSession.url === 'string' ? checkoutSession.url : null;
 }
 
 export async function getStripeTopUpCheckoutUrl(
   kiloUserId: User['id'],
   stripeCustomerId: User['stripe_customer_id'],
-  amount: number,
+  amount: number | undefined,
   origin: string = 'web',
   organizationId?: string | null,
   /** Optional internal path to redirect to when the user cancels checkout. */
@@ -2667,7 +2596,7 @@ export async function getStripeTopUpCheckoutUrl(
   const trustMetadata = organizationId
     ? await getOrganizationPaymentTrustMetadata(organizationId, resolvedPayerFamily)
     : {};
-  const feeDeps = createStripeTopUpFeeDeps(client);
+  const feeDeps = createTopUpServiceFeeDependencies(client);
   const paidCreditTerms = getPaidCreditTerms('stripe');
   const defaultPriceId = amount ? null : getEnvVariable('STRIPE_TOP_UP_PRICE_ID');
   let principalMinor: number;
@@ -3062,14 +2991,7 @@ function resolveSeatUpdateOrganizationPassItem(
   if (subscription.metadata?.type !== ORGANIZATION_KILO_PASS_METADATA_TYPE) {
     return undefined;
   }
-  if (typeof resolveOrganizationKiloPassSubscriptionItem === 'function') {
-    return resolveOrganizationKiloPassSubscriptionItem({ subscription });
-  }
-  // Adapter test doubles omit the resolver. Keep the bound non-seat add-on so
-  // the base capacity update still runs.
-  return subscription.items.data.find(
-    item => !isSeatLineItem(item) && !KNOWN_SEAT_PRICE_IDS.has(item.price.id)
-  );
+  return resolveOrganizationKiloPassSubscriptionItem({ subscription });
 }
 
 export async function handleUpdateSeatCount(
@@ -3096,8 +3018,9 @@ export async function handleUpdateSeatCount(
 
   // Find the paid seat item by known price ID, not blindly using items[0]
   // which could be a free-seat line item (Finding #5).
-  const paidSeatItem = subscription.items.data.find(item =>
-    KNOWN_SEAT_PRICE_IDS.has(item.price.id)
+  const { paidSeatItem, freeSeatCount } = getSubscriptionSeatBreakdown(
+    subscription,
+    KNOWN_SEAT_PRICE_IDS
   );
   if (!paidSeatItem) {
     throw new Error(`No recognized paid seat item found in subscription ${subscriptionStripeId}`);
@@ -3126,12 +3049,6 @@ export async function handleUpdateSeatCount(
     }
   }
 
-  // Calculate the free seat count from non-paid seat-product items to preserve them.
-  // Non-seat add-ons can share the subscription but must not reduce the paid seat quantity.
-  const freeSeatCount = subscription.items.data
-    .filter(item => isSeatLineItem(item) && !KNOWN_SEAT_PRICE_IDS.has(item.price.id))
-    .reduce((total, item) => total + (item.quantity ?? 0), 0);
-
   // The requested newSeatCount is the desired total. Deduct free seats to get paid quantity.
   // The Stripe subscription must retain at least 1 paid seat (Stripe does not allow 0-quantity
   // line items). Reducing to 0 paid seats requires cancelling the subscription instead.
@@ -3159,11 +3076,7 @@ export async function handleUpdateSeatCount(
     expectedFeeMinor: 0,
     commercialMetadata: null,
   };
-  if (
-    organizationPassItem &&
-    isIncreasingSeats &&
-    typeof prepareOrganizationKiloPassSeatCapacityFee === 'function'
-  ) {
+  if (organizationPassItem && isIncreasingSeats) {
     try {
       prepared = await prepareOrganizationKiloPassSeatCapacityFee({
         subscription,
@@ -3245,11 +3158,7 @@ export async function handleUpdateSeatCount(
 
   let paymentIntent: Stripe.PaymentIntent | null = null;
 
-  if (
-    invoiceObj &&
-    prepared.shouldAttach &&
-    typeof attachPreparedOrganizationKiloPassServiceFee === 'function'
-  ) {
+  if (invoiceObj && prepared.shouldAttach) {
     try {
       const charged = await attachPreparedOrganizationKiloPassServiceFee({
         prepared,

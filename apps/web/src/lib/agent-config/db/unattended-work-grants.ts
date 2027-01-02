@@ -651,17 +651,3 @@ export async function publishWorkGrantRetirements(
 ): Promise<number> {
   return (await publishWorkGrantRetirementsDetailed(pending)).length;
 }
-
-export async function revokePendingWorkGrants(
-  pending: readonly WorkGrantRetirement[],
-  { outboxRecorded = true }: { outboxRecorded?: boolean } = {}
-): Promise<void> {
-  if (pending.length === 0) return;
-  let failed: WorkGrantRetirement[];
-  try {
-    failed = await executeWorkGrantRevocations(pending, { outboxRecorded });
-  } catch {
-    throw unavailable();
-  }
-  if (failed.length) throw unavailable();
-}

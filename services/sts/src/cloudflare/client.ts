@@ -1,28 +1,18 @@
-import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import {
   CLOUDFLARE_FETCH_TIMEOUT_MS,
   DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX,
   RATE_LIMITED_DEFAULT_WAIT_MS,
 } from '../constants';
+import { readBoundedJson } from '../http-json';
 import { parseRetryAfterMs } from '../retry-after';
 import { currentTraceContext, withTraceRequestInit } from '../trace';
 
 /** Reads a JSON body only up to `limit` bytes; null on overflow or invalid JSON (never partial). */
 async function readCappedJson(response: Response, limit: number): Promise<unknown> {
-  const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > limit) {
-    void response.body?.cancel().catch(() => undefined);
-    return null;
-  }
-  if (response.body === null) return null;
-  const read = await readBoundedBody(response.body, limit).catch(() => null);
-  if (read === null || !read.ok) return null;
-  try {
-    return JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
-  } catch {
-    return null;
-  }
+  const read = await readBoundedJson(response, limit);
+  return read.ok ? read.value : null;
 }
 
 /** https://developers.cloudflare.com/api/ */
@@ -54,9 +44,9 @@ const CreatedTokenSchema = z.object({
     value: z.string().min(1),
     expires_on: z.iso.datetime({ offset: true }),
     /**
-     * Null when STS cannot read them: a group without its name, a resource value that is not a
-     * string, or no policy at all. The token exists, so STS deletes it as a `grant_mismatch`
-     * instead of treating the answer as unknown.
+     * Null when STS cannot read them: a group without its name, a resource value that is neither
+     * a string nor a nested map of strings, or no policy at all. The token exists, so STS deletes
+     * it as a `grant_mismatch` instead of treating the answer as unknown.
      */
     policies: z.array(ReturnedPolicySchema).min(1).nullable().catch(null),
   }),

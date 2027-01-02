@@ -335,6 +335,39 @@ describe('PrMergeSection mergeability poll', () => {
     reasonsModel.reasons = [];
   });
 
+  it.each(['', '   ', 'head-1'])(
+    'renders no merge or auto-merge CTA when the overview head SHA is invalid (%j)',
+    headSha => {
+      const onRefetch = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      act(() => {
+        renderer = TestRenderer.create(
+          sectionElement(overview({ mergeable: true, mergeableState: 'clean', headSha }), onRefetch)
+        );
+      });
+      const mounted = renderer;
+      if (!mounted) {
+        throw new Error('the merge section did not mount');
+      }
+      expect(countOf(mounted, 'Button')).toBe(0);
+
+      act(() => {
+        mounted.update(
+          sectionElement(
+            overview({
+              mergeable: false,
+              mergeableState: 'blocked',
+              headSha,
+              repo: { ...overview().repo, allowAutoMerge: true },
+            }),
+            onRefetch
+          )
+        );
+      });
+      expect(countOf(mounted, 'BlockedPanel')).toBe(1);
+      expect(countOf(mounted, 'Button')).toBe(0);
+    }
+  );
+
   it('renders the closed sentence and nothing for a merged review', () => {
     const onRefetch = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     act(() => {

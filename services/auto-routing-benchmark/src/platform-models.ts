@@ -2,7 +2,6 @@ import {
   ALIAS_MODEL_PREFIX,
   BenchmarkCatalogVariantsSchema,
   getBenchmarkEffortVariants,
-  getReasoningVariantKeys,
   resolveConcreteCatalogModel,
   type BenchmarkConfig,
   type CandidatePricing,
@@ -136,11 +135,11 @@ export function catalogSupportsBenchmarkPair(
   catalog: z.infer<typeof BenchmarkModelCatalogSchema>,
   pair: { model: string; variant: string | null }
 ): boolean {
-  const model = catalog.data.find(model => model.id === pair.model);
+  const index = catalogIndexFor(catalog);
+  const model = index.modelsById.get(pair.model);
   if (!model || model.id.startsWith(ALIAS_MODEL_PREFIX)) return false;
   if (!catalogModelIsBenchmarkEligible(model)) return false;
-  const variants = getReasoningVariantKeys(model.opencode?.variants);
-  return variants.length > 0 ? variants.includes(pair.variant ?? '') : pair.variant === null;
+  return variantMatchesModel(index, model, pair.variant);
 }
 
 /**
@@ -151,7 +150,8 @@ export function benchmarkPairUnavailability(
   catalog: z.infer<typeof BenchmarkModelCatalogSchema>,
   pair: { model: string; variant: string | null }
 ): ProfileFailure | null {
-  const model = catalog.data.find(model => model.id === pair.model);
+  const index = catalogIndexFor(catalog);
+  const model = index.modelsById.get(pair.model);
   if (!model || model.id.startsWith(ALIAS_MODEL_PREFIX)) {
     return { failureClass: 'catalog_absent', reason: CATALOG_PAIR_UNAVAILABLE_REASON };
   }
@@ -161,7 +161,7 @@ export function benchmarkPairUnavailability(
   if (!catalogModelSupportsTextOutput(model)) {
     return { failureClass: 'catalog_absent', reason: CATALOG_NO_TEXT_OUTPUT_REASON };
   }
-  if (!catalogSupportsBenchmarkPair(catalog, pair)) {
+  if (!catalogModelIsBenchmarkEligible(model) || !variantMatchesModel(index, model, pair.variant)) {
     const requested = (pair.variant ?? 'default').slice(0, 60);
     return {
       failureClass: 'catalog_absent',
@@ -179,13 +179,13 @@ export function platformRegistryEntries(
   config: Pick<BenchmarkConfig, 'deciderModels'>,
   catalog: z.infer<typeof BenchmarkModelCatalogSchema>
 ): RunModelEntry[] {
-  const modelsById = new Map(catalog.data.map(model => [model.id, model]));
+  const index = catalogIndexFor(catalog);
   const entries: RunModelEntry[] = [];
   const seen = new Set<string>();
   for (const selected of config.deciderModels) {
-    const model = resolveConcreteCatalogModel(selected.id, modelsById);
+    const model = resolveConcreteCatalogModel(selected.id, index.modelsById);
     if (!model || !catalogModelIsBenchmarkEligible(model)) continue;
-    for (const variant of getBenchmarkEffortVariants(model)) {
+    for (const variant of index.variantsById.get(model.id) ?? [null]) {
       const key = exactPairKey(model.id, variant);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -195,15 +195,91 @@ export function platformRegistryEntries(
   return entries;
 }
 
+type CatalogLookupIndex = {
+  modelsById: Map<string, CatalogModel>;
+  variantsById: Map<string, (string | null)[]>;
+  prices: Map<string, CandidatePricing | null>;
+  allPrices: Map<string, CandidatePricing | null>;
+};
+
+let catalogIndices = new WeakMap<object, CatalogLookupIndex>();
+
+function buildCatalogLookupIndex(
+  catalog: z.infer<typeof BenchmarkModelCatalogSchema>
+): CatalogLookupIndex {
+  const modelsById = new Map<string, CatalogModel>();
+  const variantsById = new Map<string, (string | null)[]>();
+  const prices = new Map<string, CandidatePricing | null>();
+  const allPrices = new Map<string, CandidatePricing | null>();
+  for (const model of catalog.data) {
+    modelsById.set(model.id, model);
+    variantsById.set(model.id, getBenchmarkEffortVariants(model));
+    const price = catalogModelCandidatePricing(model);
+    allPrices.set(model.id, price);
+    if (!model.id.startsWith(ALIAS_MODEL_PREFIX)) {
+      prices.set(model.id, price);
+    }
+  }
+  return { modelsById, variantsById, prices, allPrices };
+}
+
+function catalogIndexFor(catalog: z.infer<typeof BenchmarkModelCatalogSchema>): CatalogLookupIndex {
+  let index = catalogIndices.get(catalog);
+  if (!index) {
+    index = buildCatalogLookupIndex(catalog);
+    catalogIndices.set(catalog, index);
+  }
+  return index;
+}
+
+function variantMatchesModel(
+  index: CatalogLookupIndex,
+  model: CatalogModel,
+  variant: string | null
+): boolean {
+  const variants = index.variantsById.get(model.id) ?? getBenchmarkEffortVariants(model);
+  return variants.length > 0 && variants[0] !== null
+    ? variant !== null && variants.includes(variant)
+    : variant === null;
+}
+
+function modelVariantsFromIndex(
+  index: CatalogLookupIndex,
+  modelId: string
+): { model: string; variants: (string | null)[] } | null {
+  const model = resolveConcreteCatalogModel(modelId, index.modelsById);
+  if (!model) return null;
+  return {
+    model: model.id,
+    variants: [...(index.variantsById.get(model.id) ?? getBenchmarkEffortVariants(model))],
+  };
+}
+
+export type BenchmarkModelCatalogIndex = {
+  modelVariants(modelId: string): { model: string; variants: (string | null)[] } | null;
+  candidatePrices(): ReadonlyMap<string, CandidatePricing | null>;
+};
+
+/**
+ * Reuse the per-catalog lookup index for a top-level operation. Resolving many entries or
+ * scanning many ready rows then reads the same map instead of rebuilding it on every lookup.
+ */
+export function createBenchmarkModelCatalogIndex(
+  catalog: z.infer<typeof BenchmarkModelCatalogSchema>
+): BenchmarkModelCatalogIndex {
+  const index = catalogIndexFor(catalog);
+  return {
+    modelVariants: modelId => modelVariantsFromIndex(index, modelId),
+    candidatePrices: () => index.prices,
+  };
+}
+
 /** The concrete catalog model behind `modelId` and its reasoning variants, or null when absent. */
 export function catalogModelVariants(
   catalog: z.infer<typeof BenchmarkModelCatalogSchema>,
   modelId: string
 ): { model: string; variants: (string | null)[] } | null {
-  const modelsById = new Map(catalog.data.map(m => [m.id, m]));
-  const model = resolveConcreteCatalogModel(modelId, modelsById);
-  if (!model) return null;
-  return { model: model.id, variants: getBenchmarkEffortVariants(model) };
+  return modelVariantsFromIndex(catalogIndexFor(catalog), modelId);
 }
 
 /** Convert a catalog model's pricing into the candidate pricing contract, or null when unpriced. */
@@ -222,7 +298,7 @@ export function catalogModelCandidatePricing(
 export function catalogCandidatePrices(
   catalog: z.infer<typeof BenchmarkModelCatalogSchema>
 ): ReadonlyMap<string, CandidatePricing | null> {
-  return new Map(catalog.data.map(model => [model.id, catalogModelCandidatePricing(model)]));
+  return catalogIndexFor(catalog).allPrices;
 }
 
 /**
@@ -274,6 +350,7 @@ let catalogCaches = new WeakMap<typeof fetch, Map<string, CatalogCacheEntry>>();
 export function invalidateBenchmarkModelCatalogCache(): void {
   catalogCacheGeneration += 1;
   catalogCaches = new WeakMap();
+  catalogIndices = new WeakMap();
 }
 
 function catalogCacheBucket(fetchImpl: typeof fetch): Map<string, CatalogCacheEntry> {

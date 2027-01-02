@@ -269,25 +269,32 @@ export function buildExportHealthSql(asOf: SQL, options?: BuildExportHealthSqlOp
   const finalizingWithoutLease = sql`(e.status = 'finalizing' AND e.lease_token IS NULL)`;
   const queuedWithHeldLease = sql`(e.status = 'queued' AND e.lease_token IS NOT NULL)`;
   const terminalWithWorkerLease = sql`(e.status NOT IN (${activeStatusesSql}) AND e.lease_token IS NOT NULL)`;
-  const needsAttention = sql`(${sql.join(
-    [
-      failed,
-      staleLease,
-      processingWithoutLease,
-      activeOutboxMissing,
-      activeOutboxRetry,
-      failedMultipartCleanupDue,
-      legacyGeneratorState,
-      expiryCleanupDue,
-      emailUnhealthy,
-      finalizingWithoutLease,
-      queuedWithHeldLease,
-      terminalWithWorkerLease,
-    ],
-    sql` OR `
-  )})`;
+  const activeNeedsAttention = [
+    staleLease,
+    processingWithoutLease,
+    activeOutboxMissing,
+    activeOutboxRetry,
+    legacyGeneratorState,
+    finalizingWithoutLease,
+    queuedWithHeldLease,
+  ];
+  const inactiveNeedsAttention = [
+    failed,
+    failedMultipartCleanupDue,
+    legacyGeneratorState,
+    expiryCleanupDue,
+    emailUnhealthy,
+    terminalWithWorkerLease,
+  ];
+  const needsAttentionParts = [...activeNeedsAttention];
+  for (const part of inactiveNeedsAttention) {
+    if (!needsAttentionParts.includes(part)) needsAttentionParts.push(part);
+  }
+  const needsAttention = sql`(${sql.join(needsAttentionParts, sql` OR `)})`;
   return {
     needsAttention,
+    activeNeedsAttention,
+    inactiveNeedsAttention,
     active,
     staleLease,
     pendingDispatch,

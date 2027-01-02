@@ -18,6 +18,7 @@ export type ControlPlaneWorktreeDeletionDeps = {
   retireDirectory: (directory: string) => Promise<void>;
   detachRoot?: (kiloSessionId: string) => void;
   detachTerminals?: (directory: string) => Promise<void>;
+  directoryForSession?: (kiloSessionId: string) => string | undefined;
   onDiagnostic?: ControlDiagnosticReporter;
   log?: (message: string) => void;
 };
@@ -40,6 +41,7 @@ export function createControlPlaneWorktreeDeletion(deps: ControlPlaneWorktreeDel
         retireDirectory: deps.retireDirectory,
         ...(deps.detachRoot ? { detachRoot: deps.detachRoot } : {}),
         ...(deps.detachTerminals ? { detachTerminals: deps.detachTerminals } : {}),
+        ...(deps.directoryForSession ? { directoryForSession: deps.directoryForSession } : {}),
         ...(deps.onDiagnostic ? { onDiagnostic: deps.onDiagnostic } : {}),
       };
       const result =

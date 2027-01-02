@@ -3,6 +3,8 @@ import type {
   GetWorktreeFileOutput,
   WorktreeChangesFile,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
+import type { z } from 'zod';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import type { SessionStub } from '../sandbox-session/session-stub.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
@@ -10,26 +12,19 @@ import { logControlDiagnostic, sanitizeDiagnosticToken } from '../sandbox-contro
 import { errorDetails } from '../telemetry/error-diagnostics.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
+import type { changesCaptureSchema, changesFileSchema } from './schemas.js';
 import { V1Failure, notFound, unavailable } from './errors.js';
 import { listWorkspaceChats } from './workspaces.js';
 import type { V1WorkspaceControl } from './workspace-peer.js';
 
-/** The capture scope a changed file is listed under; a file read must name it exactly. */
-type WorktreeChangesScope = NonNullable<WorktreeChangesFile['scope']>;
-
 /** One changed file's identity inside a capture: the tuple a file read must match exactly. */
-export type ChangesFile = {
-  path: string;
-  scope?: WorktreeChangesScope;
-  revision: number;
-};
+export type ChangesFile = z.infer<typeof changesFileSchema>;
 
 /** One captured revision of the workspace's changes, as the passive read projects it. */
-export type ChangesCapture = {
-  revision: number;
-  files: ChangesFile[];
-  truncated: boolean;
-};
+export type ChangesCapture = z.infer<typeof changesCaptureSchema>;
+
+/** The capture scope a changed file is listed under; a file read must name it exactly. */
+type WorktreeChangesScope = NonNullable<WorktreeChangesFile['scope']>;
 
 function notCaptured(message = 'The workspace changes are not captured'): V1Failure {
   return new V1Failure(409, 'changes_not_captured', message, {
@@ -55,8 +50,20 @@ function changesUnavailable(): V1Failure {
   return unavailable('changes_unavailable', 'The workspace changes are unavailable', 2);
 }
 
+function requestAborted(): V1Failure {
+  return new V1Failure(499, 'request_aborted', 'The request was aborted', { retryable: false });
+}
+
 type ChangesOperation = 'changes_capture' | 'changes_file';
 type ChangesStorage = 'sandbox_control' | 'session';
+
+function changesErrorName(error: unknown): string {
+  const { errorName } = errorDetails(error);
+  if (errorName === 'DOMException' && error instanceof Error && error.name !== '') {
+    return sanitizeDiagnosticToken(error.name);
+  }
+  return sanitizeDiagnosticToken(errorName);
+}
 
 function logChangesUnavailable(
   operation: ChangesOperation,
@@ -68,7 +75,7 @@ function logChangesUnavailable(
     operation,
     storage,
     worktreeId,
-    errorName: sanitizeDiagnosticToken(errorDetails(error).errorName),
+    errorName: changesErrorName(error),
     cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
   });
 }
@@ -118,34 +125,115 @@ function ifNoneMatchMatches(header: string | undefined, etag: string): boolean {
   return candidates.includes(target);
 }
 
+/** Subsequent fallback probes run in fixed concurrent batches of at most this many sessions. */
+const SESSION_PROBE_BATCH_SIZE = 6;
+
+/** Worker-side deadline for every legacy Session DO RPC in the fallback path. */
+const SESSION_RPC_TIMEOUT_MS = 5_000;
+
+type SessionProbe = {
+  stub: SessionStub;
+  states: Awaited<ReturnType<SessionStub['getWorktreeChangeStates']>>;
+};
+
+type SessionProbeOutcome = ({ ok: true } & SessionProbe) | { ok: false; error: unknown };
+
+/** Starts one probe and attaches its rejection handler immediately, never leaving it unhandled. */
+async function startSessionProbe(
+  env: Env,
+  auth: V1Auth,
+  sessionId: string,
+  seedLegacy: boolean,
+  signal?: AbortSignal
+): Promise<SessionProbeOutcome> {
+  const deadlineAt = Date.now() + SESSION_RPC_TIMEOUT_MS;
+  try {
+    return await withCallScope({ deadlineAt, signal }, async () => {
+      const stub = getSandboxSessionStub(env, auth.principal.userId, sessionId, {
+        retry: stubRetryForDeadline(deadlineAt),
+      });
+      const states = seedLegacy
+        ? await stub.getWorktreeChangeStates()
+        : await stub.getWorktreeChangeStates({ seedLegacy: false });
+      return { ok: true as const, stub, states };
+    });
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
 /**
  * The first root session of the worktree whose shared capture exists. The Sandbox DO owns the
  * shared capture, but a worktree that has not migrated yet can still hold its only capture in
  * Session DO storage; reading one of those sessions seeds the Sandbox DO before serving it. A
- * root without a cloud session id cannot serve a capture and is never asked. A Durable Object
- * failure is kept and rethrown, so an outage stays a retryable 5xx instead of "not captured".
+ * root without a cloud session id cannot serve a capture and is never asked. The first eligible
+ * session is probed alone and may seed the shared Sandbox DO capture. After a miss or failure,
+ * later sessions are probed passively in fixed batches, so only the earliest chat hit seeds the
+ * shared capture once its outcome is consumed in chat order. A Durable Object failure is kept
+ * and rethrown once no capture is found, so an outage stays a retryable 5xx instead of "not
+ * captured".
  */
 async function captureSession(
   env: Env,
   auth: V1Auth,
   worktreeId: string,
-  operation: ChangesOperation
-): Promise<{
-  stub: SessionStub;
-  states: Awaited<ReturnType<SessionStub['getWorktreeChangeStates']>>;
-} | null> {
+  operation: ChangesOperation,
+  signal?: AbortSignal
+): Promise<SessionProbe | null> {
+  const sessions = (await listWorkspaceChats(env, auth, worktreeId))
+    .map(chat => chat.cloudAgentSessionId)
+    .filter(sessionId => sessionId !== '');
+  if (signal?.aborted) throw requestAborted();
+  if (sessions.length === 0) return null;
+
   let lastError: unknown;
-  for (const chat of await listWorkspaceChats(env, auth, worktreeId)) {
-    if (chat.cloudAgentSessionId === '') continue;
-    try {
-      const stub = getSandboxSessionStub(env, auth.principal.userId, chat.cloudAgentSessionId);
-      const states = await stub.getWorktreeChangeStates();
-      if (states.snapshot != null) return { stub, states };
-    } catch (error) {
-      lastError = error;
+  let failed = false;
+
+  const consumeBatch = async (
+    batch: string[],
+    seedLegacy: boolean
+  ): Promise<SessionProbe | null> => {
+    if (signal?.aborted) throw requestAborted();
+    const probes = batch.map(sessionId =>
+      startSessionProbe(env, auth, sessionId, seedLegacy, signal)
+    );
+    for (const probe of probes) {
+      const outcome = await probe;
+      if (signal?.aborted) throw requestAborted();
+      if (!outcome.ok) {
+        failed = true;
+        lastError = outcome.error;
+        continue;
+      }
+      if (outcome.states.snapshot == null) continue;
+      if (seedLegacy) return { stub: outcome.stub, states: outcome.states };
+      try {
+        const states = await withCallScope(
+          { deadlineAt: Date.now() + SESSION_RPC_TIMEOUT_MS, signal },
+          () => outcome.stub.getWorktreeChangeStates()
+        );
+        if (signal?.aborted) throw requestAborted();
+        if (states.snapshot != null) return { stub: outcome.stub, states };
+      } catch (error) {
+        if (signal?.aborted) throw requestAborted();
+        failed = true;
+        lastError = error;
+      }
     }
+    return null;
+  };
+
+  const first = await consumeBatch(sessions.slice(0, 1), true);
+  if (first !== null) return first;
+  for (let start = 1; start < sessions.length; start += SESSION_PROBE_BATCH_SIZE) {
+    if (signal?.aborted) throw requestAborted();
+    const capture = await consumeBatch(
+      sessions.slice(start, start + SESSION_PROBE_BATCH_SIZE),
+      false
+    );
+    if (capture !== null) return capture;
   }
-  if (lastError !== undefined) {
+  if (failed) {
     logChangesUnavailable(operation, 'session', worktreeId, lastError);
     throw changesUnavailable();
   }
@@ -161,9 +249,11 @@ export async function readChangesCapture(
   auth: V1Auth,
   control: Pick<V1WorkspaceControl, 'getSavedWorktreeChanges'>,
   worktreeId: string,
-  workspace: WorkspaceSpecRecord | null
+  workspace: WorkspaceSpecRecord | null,
+  signal?: AbortSignal
 ): Promise<ChangesCapture> {
   assertHasRepository(workspace);
+  if (signal?.aborted) throw requestAborted();
   let snapshot: GetWorktreeChangesOutput['snapshot'];
   try {
     snapshot = (await control.getSavedWorktreeChanges(worktreeId)).snapshot;
@@ -173,7 +263,8 @@ export async function readChangesCapture(
   }
   if (snapshot === null) {
     snapshot =
-      (await captureSession(env, auth, worktreeId, 'changes_capture'))?.states.snapshot ?? null;
+      (await captureSession(env, auth, worktreeId, 'changes_capture', signal))?.states.snapshot ??
+      null;
   }
   if (snapshot === null) throw notCaptured();
   return {
@@ -199,9 +290,11 @@ export async function readChangeFile(
   worktreeId: string,
   workspace: WorkspaceSpecRecord | null,
   query: { path: string; scope?: WorktreeChangesScope; revision: number },
-  ifNoneMatch?: string
+  ifNoneMatch?: string,
+  signal?: AbortSignal
 ): Promise<Response> {
   assertHasRepository(workspace);
+  if (signal?.aborted) throw requestAborted();
   const fileQuery = {
     path: query.path,
     ...(query.scope === undefined ? {} : { scope: query.scope }),
@@ -215,11 +308,15 @@ export async function readChangeFile(
     throw changesUnavailable();
   }
   if (result.status === 'not_captured') {
-    const capture = await captureSession(env, auth, worktreeId, 'changes_file');
+    const capture = await captureSession(env, auth, worktreeId, 'changes_file', signal);
     if (capture === null) throw notCaptured();
     try {
-      result = await capture.stub.getWorktreeFile(fileQuery);
+      result = await withCallScope<GetWorktreeFileOutput>(
+        { deadlineAt: Date.now() + SESSION_RPC_TIMEOUT_MS, signal },
+        async () => await capture.stub.getWorktreeFile(fileQuery)
+      );
     } catch (error) {
+      if (signal?.aborted) throw requestAborted();
       logChangesUnavailable('changes_file', 'session', worktreeId, error);
       throw changesUnavailable();
     }

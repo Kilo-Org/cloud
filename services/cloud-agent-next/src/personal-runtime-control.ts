@@ -1,8 +1,7 @@
 import { postBackendAdmission } from './backend-admission.js';
 import type { BalanceOnlyResult } from './balance-validation.js';
 import { getWorkerDb } from '@kilocode/db/client';
-import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
-import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { queryPersonalRuntimeControlAccountAndTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
@@ -31,11 +30,17 @@ const gate = createUtsUserGate({
   routes: personalRuntimeControlRoutes,
 });
 
+export type PersonalRuntimeControlTarget = {
+  kiloSessionId: string;
+  worktreeId: string | null;
+};
+
 export type PersonalRuntimeControlAuthority = {
   operation: PersonalRuntimeControl;
   userId: string;
   cloudSession: string;
   bearer: string;
+  target: PersonalRuntimeControlTarget | null;
 };
 
 function isOperation(path: string): path is PersonalRuntimeControl {
@@ -87,12 +92,42 @@ export async function admitPersonalRuntimeControl(
   )
     return buildTrpcErrorResponse(403, 'Runtime control access denied', operation);
 
-  const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, caller.userId);
-  if (!account || account.blocked) {
+  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString, {
+    connectionTimeoutMillis: 2_000,
+    query_timeout: 2_000,
+  });
+  const lookup = await queryPersonalRuntimeControlAccountAndTarget(
+    db,
+    caller.userId,
+    cloudSession.data
+  );
+  if (!lookup.account || lookup.account.blocked) {
     return buildTrpcErrorResponse(401, 'Invalid or expired token', operation);
   }
   observeUserAuth('cloud-agent-next', 'personal_runtime', 'uts');
-  return { operation, userId: caller.userId, cloudSession: cloudSession.data, bearer };
+  return {
+    operation,
+    userId: caller.userId,
+    cloudSession: cloudSession.data,
+    bearer,
+    target: lookup.target,
+  };
+}
+
+function metadataMatchesTarget(
+  metadata: Awaited<ReturnType<typeof fetchSessionMetadata>>,
+  kiloUserId: string,
+  cloudAgentSessionId: string,
+  target: PersonalRuntimeControlTarget
+): boolean {
+  return (
+    metadata?.identity.userId === kiloUserId &&
+    metadata.identity.sessionId === cloudAgentSessionId &&
+    metadata.identity.orgId === undefined &&
+    metadata.identity.botId === undefined &&
+    metadata.auth.kiloSessionId === target.kiloSessionId &&
+    (metadata.workspace?.worktreeId ?? null) === target.worktreeId
+  );
 }
 
 const controlInputSchema = z.object({
@@ -118,24 +153,10 @@ export async function validatePersonalRuntimeControl(
   const { userId: kiloUserId, cloudSession: cloudAgentSessionId } = authority;
   let allowedKiloSessionId: string | undefined;
   try {
-    const db = getWorkerDb(env.HYPERDRIVE.connectionString);
-    const [targetResult, metadataResult] = await Promise.allSettled([
-      queryPersonalRuntimeControlTarget(db, kiloUserId, cloudAgentSessionId),
-      fetchSessionMetadata(env, kiloUserId, cloudAgentSessionId),
-    ]);
-    if (targetResult.status === 'rejected') throw targetResult.reason;
-    const target = targetResult.value;
-    if (target) {
-      if (metadataResult.status === 'rejected') throw metadataResult.reason;
-      const metadata = metadataResult.value;
-      if (
-        metadata?.identity.userId === kiloUserId &&
-        metadata.identity.sessionId === cloudAgentSessionId &&
-        metadata.identity.orgId === undefined &&
-        metadata.identity.botId === undefined &&
-        metadata.auth.kiloSessionId === target.kiloSessionId &&
-        (metadata.workspace?.worktreeId ?? null) === target.worktreeId
-      )
+    const target = authority.target;
+    if (target !== null) {
+      const metadata = await fetchSessionMetadata(env, kiloUserId, cloudAgentSessionId);
+      if (metadataMatchesTarget(metadata, kiloUserId, cloudAgentSessionId, target))
         allowedKiloSessionId = target.kiloSessionId;
     }
   } catch (cause) {

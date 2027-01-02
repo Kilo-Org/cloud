@@ -286,6 +286,49 @@ describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
     );
   });
 
+  it('reports combined and per-source deleted counts when both cleanups delete rows', async () => {
+    mockCleanupTouches.mockResolvedValueOnce({
+      deletedCount: 3,
+      batchesRun: 2,
+      hasMore: false,
+      timedOut: false,
+    });
+    mockCleanupRegistrationAttempts.mockResolvedValueOnce({
+      deletedCount: 4,
+      batchesRun: 1,
+      hasMore: true,
+      timedOut: false,
+    });
+
+    const response = await GET(makeRequest());
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.deletedCount).toBe(3);
+    expect(body.deletedRegistrationAttemptsCount).toBe(4);
+    expect(body.batchSize).toBe(2500);
+    expect(body.batchesRun).toBe(2);
+    expect(body.registrationAttemptBatchSize).toBe(2500);
+    expect(body.registrationAttemptBatchesRun).toBe(1);
+    expect(body.hasMore).toBe(true);
+    expect(body.timedOut).toBe(false);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledTimes(1);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'succeeded',
+        deleted_impact_attribution_touches_count: 3,
+        deleted_impact_advocate_registration_attempts_count: 4,
+        deleted_count: 7,
+        batch_size: 2500,
+        batches_run: 2,
+        registration_attempt_batch_size: 2500,
+        registration_attempt_batches_run: 1,
+        has_more: true,
+        timed_out: false,
+      })
+    );
+  });
+
   it('deletes expired completed registration attempts while preserving active attempts', async () => {
     const owner = await insertTestUser({
       google_user_email: 'canary-route-owner@example.test',
@@ -436,5 +479,94 @@ describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
     const conversions = await db.select().from(impact_referral_conversions);
     expect(conversions).toHaveLength(1);
     expect(conversions[0].source_touch_id).toBeNull();
+  });
+
+  it.each([
+    {
+      name: 'only the touch cleanup reports hasMore',
+      touch: { hasMore: true, timedOut: false },
+      registrationAttempts: { hasMore: false, timedOut: false },
+      expected: { hasMore: true, timedOut: false },
+    },
+    {
+      name: 'only the registration-attempt cleanup reports hasMore',
+      touch: { hasMore: false, timedOut: false },
+      registrationAttempts: { hasMore: true, timedOut: false },
+      expected: { hasMore: true, timedOut: false },
+    },
+    {
+      name: 'only the touch cleanup reports timedOut',
+      touch: { hasMore: false, timedOut: true },
+      registrationAttempts: { hasMore: false, timedOut: false },
+      expected: { hasMore: false, timedOut: true },
+    },
+    {
+      name: 'only the registration-attempt cleanup reports timedOut',
+      touch: { hasMore: false, timedOut: false },
+      registrationAttempts: { hasMore: false, timedOut: true },
+      expected: { hasMore: false, timedOut: true },
+    },
+    {
+      name: 'both cleanups report both flags',
+      touch: { hasMore: true, timedOut: true },
+      registrationAttempts: { hasMore: true, timedOut: true },
+      expected: { hasMore: true, timedOut: true },
+    },
+  ])('combines cleanup outcomes when $name', async ({ touch, registrationAttempts, expected }) => {
+    mockCleanupTouches.mockResolvedValueOnce({
+      deletedCount: 1,
+      batchesRun: 2,
+      ...touch,
+    });
+    mockCleanupRegistrationAttempts.mockResolvedValueOnce({
+      deletedCount: 3,
+      batchesRun: 4,
+      ...registrationAttempts,
+    });
+
+    const response = await GET(makeRequest());
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.hasMore).toBe(expected.hasMore);
+    expect(body.timedOut).toBe(expected.timedOut);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deleted_impact_attribution_touches_count: 1,
+        deleted_impact_advocate_registration_attempts_count: 3,
+        deleted_count: 4,
+        batches_run: 2,
+        registration_attempt_batches_run: 4,
+        has_more: expected.hasMore,
+        timed_out: expected.timedOut,
+      })
+    );
+  });
+
+  it('emits a failure event and rethrows when registration-attempt cleanup rejects', async () => {
+    const failure = new Error('registration attempt cleanup failed');
+    failure.name = 'RegistrationCleanupError';
+    mockCleanupTouches.mockResolvedValueOnce({
+      deletedCount: 2,
+      batchesRun: 1,
+      hasMore: false,
+      timedOut: false,
+    });
+    mockCleanupRegistrationAttempts.mockRejectedValueOnce(failure);
+
+    await expect(GET(makeRequest())).rejects.toBe(failure);
+
+    expect(mockCleanupTouches).toHaveBeenCalledTimes(1);
+    expect(mockCleanupRegistrationAttempts).toHaveBeenCalledTimes(1);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledTimes(1);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'failed',
+        exception_name: 'RegistrationCleanupError',
+      })
+    );
+    expect(mockEmitScheduledJobEvent).not.toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: 'succeeded' })
+    );
   });
 });

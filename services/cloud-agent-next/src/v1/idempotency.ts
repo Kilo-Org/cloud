@@ -1,6 +1,8 @@
+import { utf8ByteLength } from '@kilocode/app-shared/cloud-agent';
 import {
   admitOperation,
   formatSandboxV1OperationKey,
+  getOperation,
   MAX_CANONICAL_RESULT_BYTES,
   settleOperation,
 } from '@kilocode/db/operation-ledger';
@@ -17,6 +19,75 @@ export const IDEMPOTENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const STALE_CLAIM_MS = 2 * 60_000;
 const KEY_PATTERN = /^[\x20-\x7e]{1,255}$/;
+
+/** Finite bounds for artifact storage work after the external operation has run. */
+const ARTIFACT_IO_DEADLINE_MS = 10_000;
+const ARTIFACT_CLEANUP_DEADLINE_MS = 2_000;
+
+class ArtifactDeadlineExceeded extends Error {
+  constructor() {
+    super('Idempotency artifact deadline exceeded');
+    this.name = 'ArtifactDeadlineExceeded';
+  }
+}
+
+function withDeadline<T>(
+  deadlineAt: number,
+  operation: () => Promise<T>,
+  onTimeout?: () => void
+): Promise<T> {
+  if (!Number.isFinite(deadlineAt)) {
+    return Promise.reject(new RangeError('Idempotency artifact deadline must be finite'));
+  }
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 0) return Promise.reject(new ArtifactDeadlineExceeded());
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        onTimeout?.();
+      } catch {
+        // Timeout cleanup must not mask the bounded failure.
+      }
+      reject(new ArtifactDeadlineExceeded());
+    }, remainingMs);
+    const settle = (complete: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      complete();
+    };
+    Promise.resolve()
+      .then(operation)
+      .then(
+        value => settle(() => resolve(value)),
+        error => settle(() => reject(error))
+      );
+  });
+}
+
+function cancelArtifactBody(artifact: unknown): void {
+  if (artifact === null || typeof artifact !== 'object') return;
+  const body = (artifact as { body?: { cancel?: () => Promise<unknown> | void } }).body;
+  if (typeof body?.cancel !== 'function') return;
+  try {
+    void Promise.resolve(body.cancel()).catch(() => {});
+  } catch {
+    // Ignore cancellation failures; the deadline still bounds the read.
+  }
+}
+
+async function deleteArtifactBestEffort(env: Env, key: string): Promise<void> {
+  try {
+    await withDeadline(Date.now() + ARTIFACT_CLEANUP_DEADLINE_MS, () =>
+      env.WORKSPACE_ARTIFACTS_BUCKET.delete(key)
+    );
+  } catch {
+    // The queued expiry sweep owns removal when this best-effort delete fails.
+  }
+}
 
 export type IdempotencyRequest = {
   userId: string;
@@ -65,30 +136,6 @@ export async function requestHash(intent: unknown): Promise<string> {
   return sha256(canonicalJson(intent));
 }
 
-/** UTF-8 byte length without allocating a buffer; matches TextEncoder for well-formed input. */
-function utf8ByteLength(text: string): number {
-  let bytes = 0;
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
-      const next = text.charCodeAt(index + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        index++;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
 const textEncoder = new TextEncoder();
 
 async function sha256Bytes(bytes: BufferSource): Promise<string> {
@@ -115,6 +162,36 @@ export function readIdempotencyKey(request: Request): string | null {
   return key;
 }
 
+type ExistingAdmission = Extract<
+  Awaited<ReturnType<typeof admitOperation>>,
+  {
+    admission: 'duplicate_settled' | 'duplicate_in_flight' | 'duplicate_reconcile_in_progress';
+  }
+>;
+
+function liveDuplicateFromSnapshot(
+  row: Awaited<ReturnType<typeof getOperation>> | null,
+  request: IdempotencyRequest,
+  requestSha256: string,
+  nowMs: number
+): ExistingAdmission | null {
+  if (!row) return null;
+  if (Date.parse(row.expires_at) < nowMs) return null;
+  if (row.organization_id !== (request.orgId ?? null)) return null;
+  if (row.canonical_result?.requestSha256 !== requestSha256) return null;
+  const leaseExpiresAt = Date.parse(row.lease_expires_at);
+  switch (row.status) {
+    case 'completed':
+      return { admission: 'duplicate_settled', row };
+    case 'admitted':
+      return leaseExpiresAt >= nowMs ? { admission: 'duplicate_in_flight', row } : null;
+    case 'reconcile_pending':
+      return leaseExpiresAt >= nowMs ? { admission: 'duplicate_reconcile_in_progress', row } : null;
+    default:
+      return null;
+  }
+}
+
 /**
  * Claims one idempotency key. A fresh claim runs the operation and stores its answer in the same
  * 24-hour window; a repeated key replays that answer only when the client intent hashes equal,
@@ -127,13 +204,22 @@ export async function claimIdempotency(
 ): Promise<IdempotencyClaim> {
   const db = getPgDb(env);
   const requestSha256 = await requestHash(request.intent);
+  const operationKey = formatSandboxV1OperationKey({ ...request, idempotencyKey: request.key });
+  const existing = await getOperation(db, {
+    userId: request.userId,
+    domain: 'sandbox_v1',
+    operationKey,
+  });
+  const duplicate = liveDuplicateFromSnapshot(existing, request, requestSha256, Date.now());
+  if (duplicate) return duplicateClaim(env, request, duplicate);
+
   const claimToken = crypto.randomUUID();
   const claim = await admitOperation(db, {
     userId: request.userId,
     orgId: request.orgId,
     domain: 'sandbox_v1',
     intent: request.operation,
-    operationKey: formatSandboxV1OperationKey({ ...request, idempotencyKey: request.key }),
+    operationKey,
     resourceKey: request.parentId,
     taxonomy: 'reconcile-first',
     leaseSeconds: Math.ceil((request.activeForMs ?? STALE_CLAIM_MS) / 1000),
@@ -147,6 +233,47 @@ export async function claimIdempotency(
     retryFailed: true,
   });
 
+  return handleAdmission(env, db, request, claimToken, requestSha256, claim);
+}
+
+async function duplicateClaim(
+  env: Env,
+  request: IdempotencyRequest,
+  claim: ExistingAdmission
+): Promise<IdempotencyClaim> {
+  switch (claim.admission) {
+    case 'duplicate_settled': {
+      const parsed = replayReceipt.safeParse(claim.row.canonical_result);
+      if (!parsed.success) throw replayUnavailable();
+      const receipt = parsed.data;
+      // Authorize the stored resource before the stored answer is read: a
+      // deleted sandbox answers 404 even when its artifact is already gone.
+      await request.beforeReplay?.(receipt.responseResourceId);
+      const body =
+        'responseArtifactKey' in receipt
+          ? await readArtifact(env, receipt.responseArtifactKey, receipt.responseArtifactSha256)
+          : receipt.responseBody;
+      return {
+        kind: 'replay',
+        status: receipt.responseStatus,
+        body,
+        resourceId: receipt.responseResourceId,
+      };
+    }
+    case 'duplicate_in_flight':
+    case 'duplicate_reconcile_in_progress':
+      throw inFlight();
+  }
+}
+
+async function handleAdmission(
+  env: Env,
+  db: ReturnType<typeof getPgDb>,
+  request: IdempotencyRequest,
+  claimToken: string,
+  requestSha256: string,
+  claim: Awaited<ReturnType<typeof admitOperation>>
+): Promise<IdempotencyClaim> {
   switch (claim.admission) {
     case 'canonical_mismatch':
     case 'organization_mismatch':
@@ -169,27 +296,10 @@ export async function claimIdempotency(
         expiresAt: Date.parse(claim.row.expires_at),
       });
     }
-    case 'duplicate_settled': {
-      const parsed = replayReceipt.safeParse(claim.row.canonical_result);
-      if (!parsed.success) throw replayUnavailable();
-      const receipt = parsed.data;
-      // Authorize the stored resource before the stored answer is read: a
-      // deleted sandbox answers 404 even when its artifact is already gone.
-      await request.beforeReplay?.(receipt.responseResourceId);
-      const body =
-        'responseArtifactKey' in receipt
-          ? await readArtifact(env, receipt.responseArtifactKey, receipt.responseArtifactSha256)
-          : receipt.responseBody;
-      return {
-        kind: 'replay',
-        status: receipt.responseStatus,
-        body,
-        resourceId: receipt.responseResourceId,
-      };
-    }
+    case 'duplicate_settled':
     case 'duplicate_in_flight':
     case 'duplicate_reconcile_in_progress':
-      throw inFlight();
+      return duplicateClaim(env, request, claim);
   }
 }
 
@@ -220,9 +330,35 @@ function replayUnavailable(): V1Failure {
 }
 
 async function readArtifact(env: Env, key: string, expectedHash: string): Promise<unknown> {
+  const deadlineAt = Date.now() + ARTIFACT_IO_DEADLINE_MS;
+  let timedOut = false;
   try {
-    const text = await (await env.WORKSPACE_ARTIFACTS_BUCKET.get(key))?.text();
-    if (text === undefined || (await sha256(text)) !== expectedHash) throw replayUnavailable();
+    const artifact = await withDeadline(
+      deadlineAt,
+      async () => {
+        const result = await env.WORKSPACE_ARTIFACTS_BUCKET.get(key);
+        if (timedOut || Date.now() >= deadlineAt) {
+          cancelArtifactBody(result);
+          throw new ArtifactDeadlineExceeded();
+        }
+        return result;
+      },
+      () => {
+        timedOut = true;
+      }
+    );
+    if (artifact === null || artifact === undefined) throw replayUnavailable();
+    const text = await withDeadline(
+      deadlineAt,
+      () => artifact.text(),
+      () => {
+        timedOut = true;
+        cancelArtifactBody(artifact);
+      }
+    );
+    if (text === undefined) throw replayUnavailable();
+    const actualHash = await withDeadline(deadlineAt, () => sha256(text));
+    if (actualHash !== expectedHash) throw replayUnavailable();
     return JSON.parse(text);
   } catch {
     throw replayUnavailable();
@@ -303,22 +439,57 @@ function freshClaim(
         const artifactBytes = encodedBody ?? textEncoder.encode(bodyJson);
         // Persistence stays strictly ordered so no untracked R2 orphan can be
         // written, while the digest runs concurrently with that pipeline.
+        const deadlineAt = Date.now() + ARTIFACT_IO_DEADLINE_MS;
+        let timedOut = false;
+        let writtenKey: string | undefined;
+        let putCompleted = false;
+        let cleanupStarted = false;
+        const cleanupLateArtifact = (key: string) => {
+          if (cleanupStarted) return;
+          cleanupStarted = true;
+          void deleteArtifactBestEffort(env, key);
+        };
         const persistence = (async () => {
           const sandboxId = await hashToSandboxId(parentId, 'ses');
-          const control = getSandboxControlStub(env, sandboxId);
+          if (timedOut || Date.now() >= deadlineAt) throw new ArtifactDeadlineExceeded();
+          const control = getSandboxControlStub(env, sandboxId, { retry: { maxRetries: 0 } });
           const key = await control.queueV1ReplayArtifactExpiry({
             worktreeId: parentId,
             rowId,
             claimToken: expectedClaimToken,
             expiresAt: claim.expiresAt,
           });
-          await env.WORKSPACE_ARTIFACTS_BUCKET.put(key, artifactBytes);
+          // A timed-out expiry RPC can resolve later; never start the R2 write
+          // after the deadline or after the caller was told completion failed.
+          if (timedOut || Date.now() >= deadlineAt) throw new ArtifactDeadlineExceeded();
+          writtenKey = key;
+          const put = env.WORKSPACE_ARTIFACTS_BUCKET.put(key, artifactBytes);
+          put.then(
+            () => {
+              putCompleted = true;
+              if (timedOut || Date.now() >= deadlineAt) cleanupLateArtifact(key);
+            },
+            () => {}
+          );
+          await put;
+          if (timedOut || Date.now() >= deadlineAt) throw new ArtifactDeadlineExceeded();
           return key;
         })();
-        const [key, responseArtifactSha256] = await Promise.all([
-          persistence,
-          sha256Bytes(artifactBytes),
-        ]);
+        let key: string;
+        let responseArtifactSha256: string;
+        try {
+          [key, responseArtifactSha256] = await withDeadline(
+            deadlineAt,
+            () => Promise.all([persistence, sha256Bytes(artifactBytes)]),
+            () => {
+              timedOut = true;
+              if (putCompleted && writtenKey !== undefined) cleanupLateArtifact(writtenKey);
+            }
+          );
+        } catch (error) {
+          if (timedOut || error instanceof ArtifactDeadlineExceeded) throw replayUnavailable();
+          throw error;
+        }
         objectKey = key;
         canonicalResult = {
           ...receipt,
@@ -334,8 +505,7 @@ function freshClaim(
         canonicalResult,
       });
       if (!result.settled) {
-        if (objectKey !== undefined)
-          await env.WORKSPACE_ARTIFACTS_BUCKET.delete(objectKey).catch(() => {});
+        if (objectKey !== undefined) await deleteArtifactBestEffort(env, objectKey);
         throw inFlight();
       }
     },

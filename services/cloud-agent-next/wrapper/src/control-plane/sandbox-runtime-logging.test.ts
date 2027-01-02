@@ -165,6 +165,7 @@ describe('sandbox runtime failure logging', () => {
         fromSeq: 0,
         maxBytes: 1024,
       } as ControlPlaneWrapperFrame);
+      await waitFor(() => resultFrame(frames, 'output') !== undefined);
       expect(resultFrame(frames, 'output')).toMatchObject({
         ok: false,
         error: {
@@ -258,6 +259,7 @@ describe('sandbox runtime failure logging', () => {
         fromSeq: 0,
         maxBytes: 1024,
       } as ControlPlaneWrapperFrame);
+      await waitFor(() => resultFrame(frames, 'output') !== undefined);
       expect(resultFrame(frames, 'output')).toMatchObject({
         ok: false,
         error: {

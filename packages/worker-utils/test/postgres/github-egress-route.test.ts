@@ -1,6 +1,6 @@
 import { eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
+import type { DrizzleClient } from '@kilocode/db/client';
 import { kilocode_users, organizations, platform_integrations } from '@kilocode/db/schema';
 import {
   GITHUB_EGRESS_ROUTE_CACHE_TTL_MS,
@@ -11,6 +11,7 @@ import {
   resolveGitHubEgressRouteForOrganization,
   type GitHubEgressRoute,
 } from '../../src/github-egress-route';
+import { closeLocalPostgresClient, createLocalPostgresClient } from './local-postgres';
 
 let client: DrizzleClient;
 
@@ -19,28 +20,25 @@ const createdUserIds: string[] = [];
 const createdInstallationIds: string[] = [];
 
 beforeAll(async () => {
-  const connectionString = process.env.POSTGRES_URL;
-  if (!connectionString) throw new Error('Set POSTGRES_URL to a local test database');
-  if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(connectionString).hostname)) {
-    throw new Error('The GitHub egress route tests require a local PostgreSQL database');
-  }
-  client = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
+  client = createLocalPostgresClient('GitHub egress route tests');
 });
 
 afterAll(async () => {
-  if (!client) return;
-  if (createdInstallationIds.length > 0) {
-    await client.db
-      .delete(platform_integrations)
-      .where(inArray(platform_integrations.platform_installation_id, createdInstallationIds));
-  }
-  if (createdOrganizationIds.length > 0) {
-    await client.db.delete(organizations).where(inArray(organizations.id, createdOrganizationIds));
-  }
-  if (createdUserIds.length > 0) {
-    await client.db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
-  }
-  await client.pool.end();
+  await closeLocalPostgresClient(client, async () => {
+    if (createdInstallationIds.length > 0) {
+      await client.db
+        .delete(platform_integrations)
+        .where(inArray(platform_integrations.platform_installation_id, createdInstallationIds));
+    }
+    if (createdOrganizationIds.length > 0) {
+      await client.db
+        .delete(organizations)
+        .where(inArray(organizations.id, createdOrganizationIds));
+    }
+    if (createdUserIds.length > 0) {
+      await client.db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
+    }
+  });
 });
 
 async function insertOrganization(): Promise<string> {

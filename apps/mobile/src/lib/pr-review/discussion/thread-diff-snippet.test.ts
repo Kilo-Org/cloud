@@ -1,10 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { parsePatch } from '@/lib/pr-review/diff/parse-patch';
 import {
   selectThreadDiffSnippet,
   THREAD_SNIPPET_MAX_LINES,
   type ThreadDiffSnippetInput,
 } from './thread-diff-snippet';
+
+function expectedLines(diffHunk: string) {
+  return parsePatch(diffHunk)
+    .hunks.flatMap(h => h.lines)
+    .slice(-THREAD_SNIPPET_MAX_LINES);
+}
+
+function expectedTotal(diffHunk: string) {
+  return parsePatch(diffHunk).hunks.reduce((total, h) => total + h.lines.length, 0);
+}
 
 const SIMPLE_HUNK = [
   '@@ -10,4 +10,5 @@ function greet() {',
@@ -151,5 +162,131 @@ describe('selectThreadDiffSnippet', () => {
     const snippet = selectThreadDiffSnippet(baseThread({ diffHunk: SIMPLE_HUNK }));
     expect(snippet).not.toBeNull();
     expect(snippet?.lines.length).toBeGreaterThan(0);
+  });
+
+  it('keeps the exact tail order across ring-buffer wrap-around and multiple hunks', () => {
+    const firstBody: string[] = [];
+    for (let i = 0; i < 25; i += 1) {
+      if (i % 3 === 0) {
+        firstBody.push(`+added ${i}`);
+      } else if (i % 3 === 1) {
+        firstBody.push(`-removed ${i}`);
+      } else {
+        firstBody.push(` context ${i}`);
+      }
+    }
+    const secondBody: string[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      secondBody.push(i % 2 === 0 ? `+second ${i}` : ` context ${i}`);
+    }
+    const diffHunk = [
+      '@@ -1,25 +1,25 @@ first',
+      ...firstBody,
+      '@@ -100,20 +100,20 @@ second',
+      ...secondBody,
+    ].join('\n');
+
+    const snippet = selectThreadDiffSnippet(baseThread({ diffHunk }));
+    expect(snippet?.totalLineCount).toBe(45);
+    expect(snippet?.lines).toEqual(expectedLines(diffHunk));
+    expect(snippet?.lines).toHaveLength(THREAD_SNIPPET_MAX_LINES);
+    expect(snippet?.lines[0]?.text).toBe('added 15');
+    expect(snippet?.lines[THREAD_SNIPPET_MAX_LINES - 1]?.text).toBe('context 19');
+  });
+
+  it('attaches the no-newline marker to the preceding body line within its hunk', () => {
+    const diffHunk = [
+      '@@ -1,3 +1,3 @@ first',
+      ' context one',
+      '+added one',
+      '\\ No newline at end of file',
+      'unrecognized line',
+      '-removed one',
+      '\\ No newline at end of file',
+      '@@ -10,2 +10,2 @@ second',
+      ' context two',
+      '\\ No newline at end of file',
+      'diff --git a/x b/x',
+      '\\ No newline at end of file',
+    ].join('\n');
+
+    const snippet = selectThreadDiffSnippet(baseThread({ diffHunk }));
+    expect(snippet?.totalLineCount).toBe(expectedTotal(diffHunk));
+    expect(snippet?.lines).toEqual(expectedLines(diffHunk));
+    expect(snippet?.lines[1]?.noNewlineAtEndOfFile).toBe(true);
+    expect(snippet?.lines[2]?.noNewlineAtEndOfFile).toBe(true);
+    expect(snippet?.lines[3]?.noNewlineAtEndOfFile).toBe(true);
+  });
+
+  it('matches parsePatch for CRLF endings and preserves lone carriage returns', () => {
+    const diffHunk = [
+      '@@ -1,3 +1,3 @@',
+      ' context\r',
+      '+added\r',
+      '\\ No newline at end of file\r',
+      '-removed',
+    ].join('\n');
+
+    const snippet = selectThreadDiffSnippet(baseThread({ diffHunk }));
+    expect(snippet?.totalLineCount).toBe(expectedTotal(diffHunk));
+    expect(snippet?.lines).toEqual(expectedLines(diffHunk));
+
+    const crlfHunk = ['@@ -1,3 +1,3 @@', ' context', '+added', '\\ No newline at end of file'].join(
+      '\r\n'
+    );
+    const crlfSnippet = selectThreadDiffSnippet(baseThread({ diffHunk: crlfHunk }));
+    expect(crlfSnippet?.totalLineCount).toBe(expectedTotal(crlfHunk));
+    expect(crlfSnippet?.lines).toEqual(expectedLines(crlfHunk));
+    expect(crlfSnippet?.lines[1]?.noNewlineAtEndOfFile).toBe(true);
+
+    const loneCrHunk = '@@ -1,2 +1,2 @@\n context\n+added\r';
+    const loneCrSnippet = selectThreadDiffSnippet(baseThread({ diffHunk: loneCrHunk }));
+    expect(loneCrSnippet?.totalLineCount).toBe(expectedTotal(loneCrHunk));
+    expect(loneCrSnippet?.lines).toEqual(expectedLines(loneCrHunk));
+    expect(loneCrSnippet?.lines[1]?.text).toBe('added\r');
+  });
+
+  it('aborts on a malformed @@ header while preserving earlier valid hunk lines', () => {
+    const diffHunk = [
+      '@@ -1,2 +1,2 @@',
+      ' kept one',
+      '+kept two',
+      '@@ malformed',
+      '+ignored after abort',
+    ].join('\n');
+
+    const snippet = selectThreadDiffSnippet(baseThread({ diffHunk }));
+    expect(snippet?.totalLineCount).toBe(2);
+    expect(snippet?.lines).toEqual(expectedLines(diffHunk));
+    expect(snippet?.lines.map(line => line.text)).toEqual(['kept one', 'kept two']);
+  });
+
+  it('scans a high-line-count hunk and keeps only the trailing cap', () => {
+    const count = 120_000;
+    const body = Array.from({ length: count }, (_, i) => ` line ${i}`);
+    const diffHunk = [`@@ -1,${count} +1,${count} @@`, ...body].join('\n');
+
+    const splitSpy = vi.spyOn(String.prototype, 'split');
+    const sliceSpy = vi.spyOn(String.prototype, 'slice');
+    let snippet: ReturnType<typeof selectThreadDiffSnippet> = null;
+    let splitCalls = 0;
+    let sliceCalls = 0;
+    try {
+      snippet = selectThreadDiffSnippet(baseThread({ diffHunk }));
+      splitCalls = splitSpy.mock.calls.length;
+      sliceCalls = sliceSpy.mock.calls.length;
+    } finally {
+      splitSpy.mockRestore();
+      sliceSpy.mockRestore();
+    }
+
+    expect(splitCalls).toBe(0);
+    expect(sliceCalls).toBeLessThanOrEqual(THREAD_SNIPPET_MAX_LINES * 2);
+    expect(snippet?.totalLineCount).toBe(count);
+    expect(snippet?.lines).toHaveLength(THREAD_SNIPPET_MAX_LINES);
+    expect(snippet?.lines[0]?.text).toBe(`line ${count - THREAD_SNIPPET_MAX_LINES}`);
+    expect(snippet?.lines[0]?.oldLine).toBe(count - THREAD_SNIPPET_MAX_LINES + 1);
+    expect(snippet?.lines[THREAD_SNIPPET_MAX_LINES - 1]?.text).toBe(`line ${count - 1}`);
+    expect(snippet?.lines[THREAD_SNIPPET_MAX_LINES - 1]?.oldLine).toBe(count);
   });
 });

@@ -129,6 +129,7 @@ export type TurnKiloRuntime = {
   isUnavailable(): boolean;
   isRetiredClient(client: Harness): boolean;
   sessionState(id: string): ReturnType<SessionSupervisor['state']>;
+  hasLiveTreeExecutions(root: string): boolean | undefined;
   liveTreeExecutions(root: string): number[] | undefined;
   refreshActivity(): Promise<void>;
   applyPendingCredentials?(canRestart: () => boolean): Promise<boolean>;
@@ -767,7 +768,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       runtime.isRestarting() ||
       runtime.isUnavailable() ||
       runtime.sessionState(route.kiloSessionId) !== undefined ||
-      runtime.liveTreeExecutions(route.kiloSessionId)?.length !== 0
+      runtime.hasLiveTreeExecutions(route.kiloSessionId) !== false
     )
       return false;
     for (const other of routes.values()) {

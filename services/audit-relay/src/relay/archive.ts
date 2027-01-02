@@ -4,6 +4,7 @@ import {
   ArchivedBatchSchema,
   type ArchivedBatch,
 } from '@kilocode/sts-contracts';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { errorName } from './error-name';
 
 export { ArchivedBatchSchema, type ArchivedBatch };
@@ -57,8 +58,12 @@ async function pipeThrough(
   return new Uint8Array(await new Response(source.pipeThrough(transform)).arrayBuffer());
 }
 
+export function gzipBytes(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  return pipeThrough(bytes, new CompressionStream('gzip'));
+}
+
 export function gzipText(text: string): Promise<Uint8Array<ArrayBuffer>> {
-  return pipeThrough(new TextEncoder().encode(text), new CompressionStream('gzip'));
+  return gzipBytes(new TextEncoder().encode(text));
 }
 
 export function gzipJson(value: unknown): Promise<Uint8Array<ArrayBuffer>> {
@@ -212,42 +217,16 @@ export async function readAtMost(
   limit: number,
   signal?: AbortSignal
 ): Promise<Uint8Array<ArrayBuffer> | null> {
-  const reader = stream.getReader();
-  const cancel = () => {
-    void reader.cancel().catch(() => undefined);
-  };
-  signal?.addEventListener('abort', cancel, { once: true });
-  try {
-    if (signal?.aborted) cancel();
-    signal?.throwIfAborted();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      signal?.throwIfAborted();
-      if (done) break;
-      if (!(value instanceof Uint8Array)) {
-        cancel();
-        throw new TypeError('body yielded a non-byte chunk');
-      }
-      total += value.byteLength;
-      if (total > limit) {
-        cancel();
-        return null;
-      }
-      chunks.push(value);
-    }
-    const joined = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      joined.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return joined;
-  } finally {
-    signal?.removeEventListener('abort', cancel);
-    reader.releaseLock();
-  }
+  const source =
+    signal === undefined
+      ? stream
+      : stream.pipeThrough(new TransformStream<unknown, unknown>(), { signal });
+  const result = await readBoundedStream(source, limit);
+  if (result.ok) return result.bytes;
+  // Only the size cap is a non-throwing result; read failures reject above.
+  const reason: string = result.reason;
+  if (reason !== 'too_large') throw new Error(`bounded stream read failed: ${reason}`);
+  return null;
 }
 
 /**

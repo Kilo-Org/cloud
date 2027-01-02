@@ -53,6 +53,7 @@ import * as schema from '../db/bundle-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { GithubRunSchema, type GithubRun } from '../identity/verify';
 import { policyIndex } from '../policy';
+import { currentRpcTraceContext, runWithRpcTraceContext, type RpcTraceContext } from '../trace';
 import {
   groupedBundlePolicyHashPrefix,
   hasBundlePolicyPrefix,
@@ -76,6 +77,7 @@ import { AlarmRuns, ensureSchemaVersion, errorName, retryAfterSeconds } from './
 import { bundleObjectName, getBundleId, getRefresherStub } from './stubs';
 
 type BundleDatabase = DrizzleSqliteDODatabase<typeof schema>;
+type BundleTarget = ReturnType<typeof BundleTargetSchema.parse>;
 type BundleRow = typeof schema.bundle.$inferSelect;
 type BundleFill = BundleRow | 'retry_soon' | null;
 type BundleKeys = {
@@ -425,7 +427,8 @@ export class BundleDO extends DurableObject<Env> {
     const kv = this.ctx.storage.kv;
     const tail = this.#audit.deliveryTailIndexed(key, sinceMs, ownFolderOnly);
     // Stamped on every delivery append and never pruned with the audit rows, so an
-    // idle workload can prove its own silence across the whole 720 h proof window.
+    // idle workload can prove its own silence across the whole 744 h delete evidence
+    // window (720 h zero-read proof window plus the 24 h revalidation audit interval).
     let producerLastEventAt = kv.get<number>('producer_last_event_at') ?? null;
     if (tail.producerHighSeq > 0 && producerLastEventAt === null) {
       // Pre-rollout producer with no stamp yet: a retained audit row still carries the
@@ -447,7 +450,8 @@ export class BundleDO extends DurableObject<Env> {
     request: BundleRequest,
     run: GithubRun | null = null,
     identityDigest?: string,
-    capability?: string
+    capability?: string,
+    traceContext?: RpcTraceContext
   ): Promise<BundleResult> {
     const target = BundleTargetSchema.parse({ workload, environment });
     const ownName = this.ctx.id.name ?? '';
@@ -461,6 +465,17 @@ export class BundleDO extends DurableObject<Env> {
         retryAfterSeconds: AUDIT_RETRY_AFTER_SECONDS,
       };
     }
+    return await runWithRpcTraceContext(traceContext, () =>
+      this.#getBundle(target, request, run, identityDigest)
+    );
+  }
+
+  async #getBundle(
+    target: BundleTarget,
+    request: BundleRequest,
+    run: GithubRun | null,
+    identityDigest?: string
+  ): Promise<BundleResult> {
     const ifNoneMatch = BundleRequestSchema.parse(request).ifNoneMatch;
     // RPC hands over whatever the caller sent; the broker sends a verified token's run, so
     // anything else is a bug, refused before it can reach the delivery row. The common null
@@ -970,7 +985,7 @@ export class BundleDO extends DurableObject<Env> {
         const result = await plainRpcResult(
           getRefresherStub(this.env, this.#config, {
             retry: stubRetryForDeadline(deadlineAt),
-          }).buildBundleV2(request, capability)
+          }).buildBundleV2(request, capability, currentRpcTraceContext())
         );
         return result.status === 'built'
           ? { bundle: result.bundle, retainedSince: result.retainedSince }

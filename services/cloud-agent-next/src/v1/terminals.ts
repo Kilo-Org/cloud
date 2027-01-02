@@ -249,20 +249,18 @@ export function relayAuthorized(
     },
     gate: {
       intervalMs: REVALIDATE_INTERVAL_MS,
-      async check(signal) {
+      check(signal) {
         const now = performance.now();
         if (Date.now() >= auth.previewCredential.exp * 1000) return expired;
         if (lastCheck !== null && now - lastCheck < REVALIDATE_INTERVAL_MS) {
           return { action: 'allow' };
         }
-        if (pending !== null) return expiredAfter(await pending);
+        if (pending !== null) return pending.then(expiredAfter);
         const run = runGateCheck(signal);
         pending = run;
-        try {
-          return expiredAfter(await run);
-        } finally {
+        return run.then(expiredAfter).finally(() => {
           if (pending === run) pending = null;
-        }
+        });
       },
     },
   });

@@ -166,7 +166,8 @@ function dedicatedSteps(identity, rules) {
 
 const DB_STEPS = {
   'container-usage': 'Run container usage Postgres tests',
-  'session-ingest-do': 'Run Session Ingest Durable Object regressions',
+  'session-ingest-do-1': 'Run Session Ingest Durable Object regressions (1/2)',
+  'session-ingest-do-2': 'Run Session Ingest Durable Object regressions (2/2)',
   'session-ingest-pg': 'Run Session Ingest Postgres tests',
   'worker-utils': 'Run worker-utils membership Postgres tests',
 };
@@ -199,22 +200,29 @@ function workspaceSteps(identity) {
     return ['Run tests'];
   }
   if (name === 'kilo-extension') return ['Run kilo-extension tests'];
+  if (name === '@kilocode/db') return ['Run @kilocode/db test shards'];
   if (name === 'cloudflare-sts') {
-    if (suite === 'mint') return ['Run STS mint tests'];
+    if (suite.startsWith('mint-')) return ['Run STS mint tests'];
     if (suite.startsWith('rest-')) return ['Run remaining STS tests'];
     return ['Run STS repo and runtime tests'];
   }
   if (name === 'cloudflare-uts') {
-    return suite === 'repo-script'
+    return suite.startsWith('repo-script-')
       ? ['Run UTS repo, script, and unit tests']
       : ['Run UTS Worker test shards'];
   }
   if (name === 'auto-routing-benchmark') {
-    if (suite === 'deploy') return ['Run auto-routing-benchmark deploy tests'];
+    if (suite.startsWith('deploy-') || suite.startsWith('legacy-cancel-'))
+      return ['Run auto-routing-benchmark deploy tests'];
     if (suite === 'python') return ['Run auto-routing-benchmark Python tests'];
     return ['Run auto-routing-benchmark vitest tests'];
   }
   if (name === 'kilo-chat') return ['Run kilo-chat tests'];
+  if (name === 'notifications') {
+    return suite === 'node'
+      ? ['Run notifications Node tests']
+      : ['Run notifications Worker test shards'];
+  }
   if (name === 'cloudflare-internal-read-proxy') return ['Run internal-read-proxy test shards'];
   if (name === 'cloudflare-session-sync') {
     return suite === 'scripts'

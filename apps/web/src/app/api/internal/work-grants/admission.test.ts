@@ -111,6 +111,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing', () => ({
     mockGetOpenAiChatGptCandidateModel(...args),
 }));
 
+const mockIsOpenAiModelServed = jest.fn();
+jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models', () => ({
+  isOpenAiModelServed: (...args: unknown[]) => mockIsOpenAiModelServed(...args),
+}));
+
 const mockGetEnhancedOpenRouterModels = jest.fn();
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getEnhancedOpenRouterModels: (...args: unknown[]) => mockGetEnhancedOpenRouterModels(...args),
@@ -235,6 +240,7 @@ beforeEach(() => {
     async (_apiKind: unknown, modelId: string) =>
       modelId.startsWith('openai/') ? modelId.slice('openai/'.length) : null
   );
+  mockIsOpenAiModelServed.mockResolvedValue(true);
   mockReadOpenAiChatGptStoredConnection.mockImplementation(
     async (owner: Parameters<typeof ownerKey>[0]) => {
       chatGptOwnersRead.push(ownerKey(owner));

@@ -36,7 +36,9 @@ export function AuditLogsPage({ organizationId, role, organizationPlan }: Props)
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const currentPlan = organizationData?.plan ?? organizationPlan;
 
-  // Check if user can view audit logs based on role testing and organization settings
+  // Audit logs are restricted to organization owners on the Enterprise plan.
+  // The shared gate reads the effective role (including role testing) and the
+  // live organization plan once it loads, falling back to the SSR plan.
   const canViewAuditLogs = canViewOrganizationAuditLogs(currentRole, currentPlan);
 
   // Fetch audit logs

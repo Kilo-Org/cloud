@@ -401,4 +401,24 @@ describe('creating a service account for UTS consent', () => {
       consoleError.mockRestore();
     }
   });
+
+  it.each([
+    ['empty', ''],
+    ['whitespace only', '   '],
+    ['control character', 'Bot\u0007Name'],
+    ['zero-width character', '\u200b\u200b'],
+    ['blank filler', '\u3164'],
+    ['combining mark', '\u0301\u0301'],
+    ['unpaired surrogate', '\ud800'],
+    ['over length', 'x'.repeat(101)],
+  ])('rejects an invalid name (%s)', async (_label, name) => {
+    const { ownerId, organizationId } = await seedOrganizationWithOwner();
+
+    const result = await callJson({ appUserId: ownerId, organizationId, name });
+
+    expect(result.status).toBe(200);
+    expect(result.cache).toBe('no-store');
+    expect(result.body).toEqual({ outcome: 'invalid_name' });
+    expect(createServiceAccount).not.toHaveBeenCalled();
+  });
 });

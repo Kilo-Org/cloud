@@ -281,6 +281,16 @@ export async function connectSentry<Payload>(
  * envelope past `SENTRY_MAX_BYTES` stops the loop immediately with `response_too_large`; the
  * remaining upstream elements are never projected or redacted. Within budget, the pre-encoded
  * envelope bytes are returned so `encodeRouteOutput` does not re-stringify the result.
+ *
+ * When `options.filter` is supplied and no rows remain (`rowCount === 0`), `nextCursor` is
+ * forced to `null` even if the upstream `Link` header advertises a `rel="next"; results="true"`
+ * cursor. This fires both when the filter dropped every upstream element and when the upstream
+ * array was already empty while a filter is active. Filtered callers (`projects.list` and
+ * `issues.list`) pass `options.filter` and therefore emit `nextCursor: null` on empty retained
+ * pages, while unfiltered callers (`issue.events`) omit `options.filter` and preserve the
+ * parsed upstream `Link` cursor. `minBaseBytes` is computed from the unfiltered `prefixTail`, so
+ * substituting `"nextCursor":null` can only keep or reduce the encoded envelope size and does
+ * not weaken the `SENTRY_MAX_BYTES` budget check.
  */
 export function encodeSentryArrayResponse<Payload>(
   bytes: Uint8Array,
@@ -330,6 +340,8 @@ export function encodeSentryArrayResponse<Payload>(
     arrayBytes = nextArrayBytes;
   }
   const durationMs = Math.max(0, Date.now() - startedAt);
+  // Filtered-empty pages must not advertise a continuation cursor derived from the upstream
+  // `Link` header; unfiltered callers keep `prefixTail` with the parsed upstream cursor.
   const effectiveTail =
     filter !== undefined && rowCount === 0 ? ',"nextCursor":null,"rowCount":' : prefixTail;
   const encodedBody = encoder.encode(

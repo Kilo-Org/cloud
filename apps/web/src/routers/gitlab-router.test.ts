@@ -12,43 +12,16 @@ import { gitlabRouter } from './gitlab-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { GITLAB_PROJECT_NOT_IN_CACHE_MESSAGE } from '@/lib/integrations/platforms/gitlab/project-scope';
 import { GITLAB_INSTALLATION_REPOSITORY_PREVIEW_LIMIT } from '@/lib/integrations/gitlab-service';
+import {
+  collectPlanNodes,
+  readCapturedQuery,
+  type CapturedQuery,
+  type PlanNode,
+} from '@/tests/helpers/pg-explain.helper';
 
 const testRouter = createTRPCRouter({ gitlab: gitlabRouter });
 const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
   createCallerForRouter(testRouter, userId, opts);
-
-type CapturedQuery = { text: string; params: unknown[] };
-
-function readCapturedQuery(call: unknown[]): CapturedQuery {
-  const first = call[0];
-  let text = '';
-  if (typeof first === 'string') {
-    text = first;
-  } else if (first && typeof first === 'object' && 'text' in first) {
-    text = (first as { text?: string }).text ?? '';
-  }
-
-  const second = call[1];
-  if (second !== undefined) return { text, params: second as unknown[] };
-  if (first && typeof first === 'object' && 'values' in first) {
-    return { text, params: (first as { values?: unknown[] }).values ?? [] };
-  }
-  return { text, params: [] };
-}
-
-type PlanNode = {
-  'Node Type'?: string;
-  'Function Name'?: string;
-  'Actual Rows'?: number;
-  'Actual Loops'?: number;
-  'Rows Removed by Filter'?: number;
-  'Rows Removed by Index Recheck'?: number;
-  Plans?: PlanNode[];
-};
-
-function collectPlanNodes(node: PlanNode): PlanNode[] {
-  return [node, ...(node.Plans ?? []).flatMap(collectPlanNodes)];
-}
 
 function parsePlan(rows: { 'QUERY PLAN': unknown }[]): PlanNode {
   const raw = rows[0]?.['QUERY PLAN'];

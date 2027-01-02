@@ -8,8 +8,8 @@ import { and, eq, sql } from 'drizzle-orm';
 import { gitLabReviewInstanceCondition } from '../db/gitlab-review-identity';
 import {
   buildGitLabMergeRequestUrl,
-  DEFAULT_GITLAB_INSTANCE_URL,
   normalizeGitLabInstanceUrl,
+  readGitLabInstanceUrlFromMetadata,
 } from '@/lib/integrations/platforms/gitlab/instance-url';
 
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
@@ -109,12 +109,5 @@ export async function resolveGitLabAccessToken(
  * Extracts the GitLab instance URL from an integration's metadata.
  */
 export function getGitLabInstanceUrl(integration: PlatformIntegration): string {
-  const metadata = integration.metadata;
-  if (metadata !== null && typeof metadata === 'object' && !Array.isArray(metadata)) {
-    const instanceUrl = (metadata as Record<string, unknown>).gitlab_instance_url;
-    if (typeof instanceUrl === 'string' && instanceUrl.length > 0) {
-      return instanceUrl;
-    }
-  }
-  return DEFAULT_GITLAB_INSTANCE_URL;
+  return readGitLabInstanceUrlFromMetadata(integration.metadata);
 }

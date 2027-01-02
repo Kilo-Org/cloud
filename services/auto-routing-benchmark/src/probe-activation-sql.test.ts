@@ -172,6 +172,68 @@ describe('probe activation migration (real SQLite)', () => {
       .prepare('SELECT * FROM benchmark_profiles WHERE model = ? AND variant = ?')
       .get(model, variant);
 
+  function clearActivations() {
+    sqlite.exec('DELETE FROM probe_activations');
+  }
+
+  function stageActivation({
+    router = PROBE_ACTIVATION_ROUTER,
+    action = 'remeasure',
+    requiredRevision = ACTIVE_MEASUREMENT_REVISION,
+    model = MODEL,
+    variant = VARIANT,
+    requestedAt = PROBE_ACTIVATION_REQUESTED_AT,
+  }: {
+    router?: string;
+    action?: string;
+    requiredRevision?: number;
+    model?: string;
+    variant?: string;
+    requestedAt?: string;
+  } = {}) {
+    sqlite
+      .prepare(
+        `INSERT INTO probe_activations (router, action, required_revision, model, variant,
+          engine_identity, repetitions, requested_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        router,
+        action,
+        requiredRevision,
+        model,
+        variant,
+        PROBE_ACTIVATION_ENGINE_IDENTITY,
+        PROBE_ACTIVATION_REPETITIONS,
+        requestedAt
+      );
+  }
+
+  function setDispatchLock(id: number, token: string | null, leaseUntil: number) {
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_dispatch_lock (id, token, lease_until) VALUES (?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET token = excluded.token, lease_until = excluded.lease_until`
+      )
+      .run(id, token, leaseUntil);
+  }
+
+  function seedEligibleActivation() {
+    seedReadyPair({ model: MODEL, variant: VARIANT });
+    clearActivations();
+    stageActivation();
+  }
+
+  function countingDb() {
+    let calls = 0;
+    const counted = sqliteD1(sqlite, () => {
+      calls += 1;
+    });
+    return { db: counted, calls: () => calls };
+  }
+
+  const NOW = Date.parse(PROBE_ACTIVATION_REQUESTED_AT) + 60_000;
+
   it('mirrors the pair list and actions the code names', () => {
     expect(PROBE_ACTIVATION_PAIRS).toHaveLength(30);
     expect(PROBE_ACTIVATION_CASE_IDS).toHaveLength(22);
@@ -254,6 +316,122 @@ describe('probe activation migration (real SQLite)', () => {
       queued: 24,
       readmitted: 6,
     });
+  });
+
+  it('reads once and leaves activations staged while any live row-1 lease holds', async () => {
+    seedEligibleActivation();
+    setDispatchLock(1, null, NOW + 1);
+    const counted = countingDb();
+
+    expect(await applyProbeActivations(counted.db, PROBE_ACTIVATION_ROUTER, NOW)).toEqual({
+      queued: 0,
+      readmitted: 0,
+    });
+    expect(counted.calls()).toBe(1);
+    expect(queuedPairs()).toEqual([]);
+    expect(profileRow(MODEL, VARIANT)).toMatchObject({ status: 'ready' });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM probe_activations').get()).toEqual({ n: 1 });
+  });
+
+  it('reads once when no activation is staged', async () => {
+    clearActivations();
+    const counted = countingDb();
+
+    expect(await applyProbeActivations(counted.db, PROBE_ACTIVATION_ROUTER, NOW)).toEqual({
+      queued: 0,
+      readmitted: 0,
+    });
+    expect(counted.calls()).toBe(1);
+    expect(queuedPairs()).toEqual([]);
+  });
+
+  it('reads once when router, revision, or requestedAfter filters every staged row', async () => {
+    const cases = [
+      {
+        staged: { router: 'other-router' },
+        apply: [NOW, ACTIVE_MEASUREMENT_REVISION, null] as const,
+      },
+      {
+        staged: { requiredRevision: ACTIVE_MEASUREMENT_REVISION + 1 },
+        apply: [NOW, ACTIVE_MEASUREMENT_REVISION, null] as const,
+      },
+      {
+        staged: { requestedAt: '2026-11-19T23:59:59.999Z' },
+        apply: [NOW, ACTIVE_MEASUREMENT_REVISION, PROBE_ACTIVATION_REQUESTED_AT] as const,
+      },
+    ];
+    for (const scenario of cases) {
+      clearActivations();
+      stageActivation(scenario.staged);
+      const counted = countingDb();
+
+      expect(
+        await applyProbeActivations(
+          counted.db,
+          PROBE_ACTIVATION_ROUTER,
+          scenario.apply[0],
+          scenario.apply[1],
+          scenario.apply[2]
+        )
+      ).toEqual({ queued: 0, readmitted: 0 });
+      expect(counted.calls()).toBe(1);
+      expect(queuedPairs()).toEqual([]);
+      expect(sqlite.prepare('SELECT COUNT(*) AS n FROM probe_activations').get()).toEqual({
+        n: 1,
+      });
+    }
+  });
+
+  it('applies in two reads when row 1 is absent even while other lease rows are live', async () => {
+    seedEligibleActivation();
+    sqlite.exec('DELETE FROM scheduler_dispatch_lock WHERE id = 1');
+    setDispatchLock(2, 'init', NOW + 60_000);
+    setDispatchLock(3, 'deploy-intent', NOW + 60_000);
+    setDispatchLock(4, 'alias-readiness', NOW + 60_000);
+    const counted = countingDb();
+
+    expect(await applyProbeActivations(counted.db, PROBE_ACTIVATION_ROUTER, NOW)).toEqual({
+      queued: 1,
+      readmitted: 0,
+    });
+    expect(counted.calls()).toBe(2);
+    expect(queuedPairs()).toEqual([
+      {
+        model: MODEL,
+        variant: VARIANT,
+        run_id: null,
+        requested_at: PROBE_ACTIVATION_REQUESTED_AT,
+      },
+    ]);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM probe_activations').get()).toEqual({ n: 0 });
+  });
+
+  it('applies in two reads once row 1 expired', async () => {
+    seedEligibleActivation();
+    setDispatchLock(1, 'dispatch', NOW - 1);
+    const counted = countingDb();
+
+    expect(await applyProbeActivations(counted.db, PROBE_ACTIVATION_ROUTER, NOW)).toEqual({
+      queued: 1,
+      readmitted: 0,
+    });
+    expect(counted.calls()).toBe(2);
+    expect(queuedPairs()).toHaveLength(1);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM probe_activations').get()).toEqual({ n: 0 });
+  });
+
+  it('applies in two reads at the exact row-1 expiration boundary', async () => {
+    seedEligibleActivation();
+    setDispatchLock(1, 'dispatch', NOW);
+    const counted = countingDb();
+
+    expect(await applyProbeActivations(counted.db, PROBE_ACTIVATION_ROUTER, NOW)).toEqual({
+      queued: 1,
+      readmitted: 0,
+    });
+    expect(counted.calls()).toBe(2);
+    expect(queuedPairs()).toHaveLength(1);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM probe_activations').get()).toEqual({ n: 0 });
   });
 
   it('applies a staged row only once the active revision reaches its required revision', async () => {

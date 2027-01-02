@@ -63,6 +63,7 @@ async function reportHistoryId(
         body: JSON.stringify({ userId, historyId: decoded.data.historyId }),
       })
     );
+    cancelUnusedResponse(res);
     if (!res.ok) {
       console.warn(
         `[gmail-push] Failed to record historyId for ${userId}: ${res.status}`,
@@ -235,6 +236,7 @@ async function processMessage(
 
     const statusRes = statusResult.value;
     if (!statusRes.ok) {
+      cancelUnusedResponse(statusRes);
       discardTokenResponse();
       console.warn(
         `[gmail-push] Status lookup failed for user ${userId}: ${statusRes.status}`,
@@ -293,6 +295,7 @@ async function processMessage(
     const tokenRes = tokenResult.value;
 
     if (!tokenRes.ok) {
+      cancelUnusedResponse(tokenRes);
       console.error(
         `[gmail-push] Gateway token lookup failed for user ${userId}: ${tokenRes.status}`,
         traceLogFields(trace)

@@ -78,6 +78,17 @@ function memberToRepository(member: EnvironmentRepositoryMember): EnvironmentRep
   }
 }
 
+/** Identity of a member using the same normalization as repository comparison. */
+export function memberKey(member: EnvironmentRepositoryMember): string | null {
+  if (
+    member.platform === 'bitbucket' &&
+    (!member.bitbucketWorkspaceUuid || !member.bitbucketRepositoryUuid)
+  ) {
+    return null;
+  }
+  return repositoryKey(memberToRepository(member));
+}
+
 /** A stored V2 repository as the create and update inputs take it. */
 export function entryToRepository(entry: EnvironmentRepositoryEntry): EnvironmentRepository {
   return memberToRepository(environmentRepositoryMemberOf(entry));

@@ -67,6 +67,8 @@ export const hostedWorkspaceChangeStateSchema = z
   })
   .strict();
 
+export const hostedWorkspaceChangeStatesSchema = z.array(hostedWorkspaceChangeStateSchema);
+
 export const hostedWorkspaceChangeRepositoryIdentitySchema = z
   .object({
     path: z.string().max(4096),

@@ -51,6 +51,10 @@ describe('deletionAttentionHint', () => {
     expect(deletionAttentionHint('already_active')?.title).toMatch(/already in the queue/);
     expect(deletionAttentionHint('usage_prefix_progress_invalid')?.action).not.toMatch(/Mark done/);
     expect(deletionAttentionHint('delete_ready_missing')?.action).toMatch(/delete-ready/);
+    expect(deletionAttentionHint('ticket_requester_unverified')?.action).toMatch(
+      /verify|confirm mailbox ownership/i
+    );
+    expect(deletionAttentionHint('ticket_requester_unverified')?.action).toMatch(/re-enqueue/i);
     expect(deletionAttentionHint('completion_email_unavailable')).toEqual({
       title: 'Completion email provider is not configured',
       action: 'Repair the Mailgun configuration, then use Retry to send the completion email.',

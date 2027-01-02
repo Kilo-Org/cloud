@@ -3,6 +3,7 @@ import { randomUUID } from 'expo-crypto';
 import { type SftpEntry, type TransferOptions } from './ReactNativeSsh.types';
 import ReactNativeSsh from './ReactNativeSshModule';
 import { guard, SshError } from './errors';
+import { SSH_EVENTS } from './ssh-events';
 
 /** Opens the SFTP subsystem on a new channel of the session. */
 export function openSftp(sessionId: string): Promise<string> {
@@ -45,8 +46,11 @@ export function removeDirectory(sftpId: string, path: string): Promise<void> {
 
 /**
  * Copies a remote file to `localFileUrl`, a `file://` URL in the app sandbox.
- * Resolves with the number of bytes written once the file is complete: an
- * interrupted transfer leaves nothing at `localFileUrl`.
+ * Bytes are written to a `.part` staging file next to the destination and
+ * renamed into place only after a successful transfer. When the copy fails,
+ * the staging file is removed and any pre-existing file at `localFileUrl` is
+ * left untouched. Resolves with the number of bytes written once the file is
+ * complete.
  */
 // oxlint-disable-next-line max-params -- the session, the two paths and the transfer options are separate inputs every caller already holds
 export function download(
@@ -106,7 +110,7 @@ async function transfer(
 }
 
 function listen(transferId: string, onProgress: NonNullable<TransferOptions['onProgress']>) {
-  return ReactNativeSsh.addListener('onTransferProgress', event => {
+  return ReactNativeSsh.addListener(SSH_EVENTS.onTransferProgress, event => {
     if (event.transferId === transferId) {
       onProgress({ transferred: event.transferred, total: event.total });
     }

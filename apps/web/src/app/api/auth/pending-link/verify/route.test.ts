@@ -1,3 +1,7 @@
+jest.mock('@sentry/nextjs', () => ({
+  captureException: jest.fn(),
+  captureMessage: jest.fn(),
+}));
 jest.mock('@/lib/auth/pending-link', () => ({
   clearPendingLinkCookie: jest.fn(),
   completePendingLink: jest.fn(),
@@ -28,6 +32,7 @@ jest.mock('@/lib/user', () => {
   };
 });
 
+import { captureException } from '@sentry/nextjs';
 import { POST } from './route';
 import {
   completePendingLink,
@@ -70,6 +75,7 @@ const mockRelease = jest.mocked(releaseSignInCode);
 const mockFindUser = jest.mocked(findUserById);
 const mockMailbox = jest.mocked(accountMailboxProofStanding);
 const mockEligibility = jest.mocked(checkDomainSignInEligibility);
+const mockCaptureException = jest.mocked(captureException);
 
 async function flushMicrotasks() {
   for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -297,6 +303,65 @@ describe('POST /api/auth/pending-link/verify', () => {
     );
     expect(mockConsume).not.toHaveBeenCalled();
     expect(mockComplete).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed release after a settlement error without leaking secrets', async () => {
+    mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
+    mockReserve.mockResolvedValue('ok');
+    const primaryError = new Error('settlement db down');
+    mockCommit.mockRejectedValue(primaryError);
+    mockRelease.mockRejectedValue(
+      Object.assign(new Error('release failed'), {
+        name: 'DrizzleQueryError',
+        code: '40001',
+        query:
+          "update magic_link_tokens set code = '123456' where email = 'user@example.com' and challenge_id = 'challenge-1'",
+        params: ['123456', 'user@example.com', 'challenge-1'],
+      })
+    );
+    mockComplete.mockResolvedValue({ status: 'linked', provider: 'github' });
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      await expect(POST(verifyRequest())).rejects.toBe(primaryError);
+
+      const logs = errorSpy.mock.calls.map(call => String(call[0]));
+      expect(logs).toHaveLength(1);
+      expect(JSON.parse(logs[0]!)).toEqual({
+        event: 'pending_link_verify.cleanup_failed',
+        route: '/api/auth/pending-link/verify',
+        operation: 'release_sign_in_code',
+        reason: 'email_settlement_error',
+        errorName: 'DrizzleQueryError',
+        code: '40001',
+      });
+      for (const log of logs) {
+        expect(log).not.toContain('123456');
+        expect(log).not.toContain('user@example.com');
+        expect(log).not.toContain('challenge-1');
+      }
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      const [capturedError, context] = mockCaptureException.mock.calls[0]!;
+      const captured = capturedError as Error & { code?: string; params?: unknown[] };
+      expect(captured.message).not.toContain('123456');
+      expect(captured.message).not.toContain('user@example.com');
+      expect(captured.message).not.toContain('challenge-1');
+      expect(captured.message).toContain('[redacted]');
+      expect(captured.name).toBe('DrizzleQueryError');
+      expect(captured.code).toBe('40001');
+      expect(captured.params).toEqual(['[redacted]', '[redacted]', '[redacted]']);
+      expect(context).toEqual({
+        tags: {
+          route: '/api/auth/pending-link/verify',
+          operation: 'release_sign_in_code',
+          reason: 'email_settlement_error',
+        },
+      });
+      expect(mockConsume).not.toHaveBeenCalled();
+      expect(mockComplete).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('reads the user once and reuses it for mailbox and domain eligibility', async () => {

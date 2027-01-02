@@ -1,7 +1,7 @@
 import { Effect, Layer, Option } from 'effect';
 import { expect, it } from 'vitest';
 import { asked, bench, options } from './resume-fixture.js';
-import { cloneSession, SessionNotFoundError } from './resume.js';
+import { cloneSession, continueSession, SessionNotFoundError } from './resume.js';
 import { openSession } from './run.js';
 import { texts } from './session-fixture.js';
 import { SessionStore, StoreError, type SessionStoreService } from './storage.js';
@@ -15,6 +15,23 @@ const named = (name: string): Tool => ({
 
 const registry = (...names: readonly string[]): Layer.Layer<ToolRegistry> =>
   Layer.succeed(ToolRegistry, { tools: names.map(name => named(name)) });
+
+/** A registry layer that counts each read of its tool list. */
+const trackedRegistry = (
+  ...names: readonly string[]
+): { readonly layer: Layer.Layer<ToolRegistry>; readonly reads: () => number } => {
+  let reads = 0;
+  const tools = names.map(name => named(name));
+  return {
+    reads: () => reads,
+    layer: Layer.succeed(ToolRegistry, {
+      get tools() {
+        reads += 1;
+        return tools;
+      },
+    }),
+  };
+};
 
 /** Wraps a real store to record which methods a clone attempted to call. */
 const counting = (
@@ -169,6 +186,45 @@ it('clones onto the available tools after a fallback from an unavailable set', a
 
   expect(texts(cloned.value.history)).toEqual(['user:first', 'assistant:an answer']);
   expect(Option.getOrThrow(cloned.value.stored).tools).toEqual(['time']);
+});
+
+it('resolves a clone from the registry once', async () => {
+  const desk = bench();
+  const sessionId = await opened(desk, { ...options, tools: ['time'] }, registry('time'));
+  const tracked = trackedRegistry('time');
+
+  await desk.run(Effect.provide(Effect.asVoid(cloneSession(sessionId)), tracked.layer));
+
+  expect(tracked.reads()).toBe(1);
+});
+
+it('resolves a continued session from the registry once', async () => {
+  const desk = bench();
+  const sessionId = await opened(desk, { ...options, tools: ['time'] }, registry('time'));
+  const tracked = trackedRegistry('time');
+
+  await desk.run(Effect.provide(Effect.asVoid(continueSession(sessionId)), tracked.layer));
+
+  expect(tracked.reads()).toBe(1);
+});
+
+it('refuses to continue an unavailable stored tool before loading history', async () => {
+  const desk = bench();
+  const sessionId = await opened(desk, { ...options, tools: ['gone'] }, registry('gone'));
+
+  const attempt = await desk.run(
+    Effect.gen(function* () {
+      const store = yield* SessionStore;
+      const spy = counting(store);
+      const failed = yield* Effect.flip(
+        Effect.provide(Effect.provide(continueSession(sessionId), registry('time')), spy.layer)
+      );
+      return { failed, calls: spy.calls };
+    })
+  );
+
+  expect(attempt.value.failed).toBeInstanceOf(ToolMissingError);
+  expect(attempt.value.calls).toEqual(['read']);
 });
 
 it('clones onto an empty tool set without a registry', async () => {

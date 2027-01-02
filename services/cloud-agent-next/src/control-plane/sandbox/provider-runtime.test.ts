@@ -1,4 +1,4 @@
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -10,6 +10,7 @@ import migrations from './drizzle/migrations.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { createProviderRuntime, runProviderStop } from './provider-runtime.js';
+import { createSqliteStorage } from './sqlite-test-storage.js';
 import { adoptWorkspaceSpec } from './workspace-spec.js';
 
 const SANDBOX_ID = 'ses-abcdef';
@@ -96,35 +97,7 @@ async function fixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const kv = new Map<string, unknown>();
-  const storage = {
-    get: async (key: string) => kv.get(key),
-    put: async (key: string, value: unknown) => {
-      kv.set(key, value);
-    },
-    sql: {
-      exec(query: string, ...params: SQLInputValue[]) {
-        const statement = sqlite.prepare(query);
-        const columns = statement.columns();
-        const rows = statement.all(...params);
-        return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync<T>(action: () => T): T {
-      sqlite.exec('BEGIN');
-      try {
-        const result = action();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  } as unknown as DurableObjectStorage;
+  const storage = createSqliteStorage(sqlite, { kvStore: kv });
   const db = drizzle(storage);
   await migrate(db, migrations);
   sqlite
@@ -327,6 +300,41 @@ describe('provider runtime state', () => {
     const provider = f.runtime(next => adapter(next.provider));
 
     await expect(provider.harness()).resolves.toBe('kilo2');
+  });
+
+  it('reads the workspace harness without parsing spec_json', async () => {
+    const f = await fixture();
+    f.kv.set('runtime_harness', 'kilo');
+    adoptWorkspaceSpec(f.db, {
+      workspaceId: 'wrk-1',
+      contract: 'sandbox_v1',
+      origin: null,
+      spec: {
+        mode: 'blank',
+        directory: '/workspace',
+        owner: { userId: 'user-1', orgId: null },
+        provider: 'kilo-managed',
+        providerBinding: null,
+        allocation: SANDBOX_ID,
+        payer: { type: 'user', id: 'user-1' },
+        placement: {},
+        repositories: [],
+        environment: null,
+        environmentSetupCommandCount: 0,
+        environmentId: null,
+        profileId: null,
+        label: null,
+        idleTimeoutMs: null,
+      },
+    });
+    f.sqlite
+      .prepare("UPDATE workspace_spec SET spec_json = '{not-json' WHERE id = 'current'")
+      .run();
+    const parse = vi.spyOn(JSON, 'parse');
+    const provider = f.runtime(next => adapter(next.provider));
+
+    await expect(provider.harness()).resolves.toBe('kilo2');
+    expect(parse).not.toHaveBeenCalled();
   });
 
   it('falls back to the stored runtime harness when the workspace spec has no pin', async () => {

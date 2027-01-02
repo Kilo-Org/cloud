@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
-import { SshKeyImportScreen } from './key-import-screen';
+import { failureMessageKey, SshKeyImportScreen } from './key-import-screen';
 
 const KEY_URI = 'file:///cache/imported-key.pem';
 
@@ -16,6 +16,7 @@ type ParsedKey = {
 
 type StoredKey = {
   id: string;
+  label: string;
   publicKeyOpenssh: string;
   fingerprintSha256: string;
 };
@@ -50,6 +51,7 @@ const parsedKey: ParsedKey = {
 
 const storedKey: StoredKey = {
   id: 'key-1',
+  label: 'stored-key-label',
   publicKeyOpenssh: 'ssh-ed25519 AAAA stored-public',
   fingerprintSha256: 'SHA256:stored-fingerprint',
 };
@@ -241,6 +243,14 @@ async function pickFile() {
   return renderer;
 }
 
+it('maps only unreadable failures to a status message key', () => {
+  expect(failureMessageKey(null)).toBeNull();
+  expect(failureMessageKey({ kind: 'wrongPassphrase' })).toBeNull();
+  expect(failureMessageKey({ kind: 'unreadable', messageKey: 'ssh.keys.unsupported' })).toBe(
+    'ssh.keys.unsupported'
+  );
+});
+
 it('removes the cached key file after a successful read', async () => {
   const renderer = await pickFile();
   expect(state.readUris).toEqual([KEY_URI]);
@@ -315,6 +325,7 @@ it('awaits parsing before saving and admits one import at a time', async () => {
   );
   expect(state.setCreatedKeyId).toHaveBeenCalledWith('key-1');
   const block = renderer.root.find(node => (node.type as string) === 'SshPublicKeyBlock');
+  expect(block.props.name).toBe(storedKey.label);
   expect(block.props.publicKey).toBe(storedKey.publicKeyOpenssh);
   expect(block.props.fingerprint).toBe(storedKey.fingerprintSha256);
 });
@@ -378,6 +389,35 @@ it('keeps the passphrase field mounted while retrying with a retained passphrase
     await flush();
   });
   expect(passphraseField()).toBeDefined();
+});
+
+it('clears a retained passphrase when a new key file is picked', async () => {
+  state.parsePrivateKey.mockRejectedValueOnce(
+    Object.assign(new Error('wrong passphrase'), { code: 'WrongPassphrase' })
+  );
+  const renderer = mountScreen();
+  await typeKey(renderer, 'synthetic imported key');
+  await pressButton(renderer, 1);
+
+  const passphraseField = () =>
+    renderer.root
+      .findAll(node => (node.type as string) === 'FormField')
+      .find(node => node.props.label === 'ssh.session.passphrase');
+  const field = passphraseField();
+  expect(field).toBeDefined();
+  if (!field) {
+    throw new Error('expected passphrase field');
+  }
+  act(() => {
+    (field.props.onChangeText as (value: string) => void)('stale passphrase');
+  });
+
+  state.keyText = 'replacement imported key';
+  await pressButton(renderer, 0);
+  expect(passphraseField()).toBeUndefined();
+
+  await pressButton(renderer, 1);
+  expect(state.parsePrivateKey).toHaveBeenLastCalledWith('replacement imported key', null);
 });
 
 it('does not start a second file picker while one is pending', async () => {

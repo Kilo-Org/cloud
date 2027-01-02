@@ -1,7 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
 import type { AppEnv, HonoContext } from '../types';
+import { createMockStsBinding } from '../test-utils';
 import { pushRoute } from './push';
+import {
+  GmailOidcEmailCache,
+  gmailOidcEmailCacheKey,
+  resetGmailOidcEmailCacheForTest,
+} from './gmail-oidc-email-cache';
 
 vi.mock('../auth/oidc', () => ({
   verifyOidcToken: vi.fn(),
@@ -14,35 +20,12 @@ const mockValidateOidc = vi.mocked(verifyOidcToken);
 const TEST_USER = 'user123';
 const TEST_SA_EMAIL = 'gmail-push@my-project.iam.gserviceaccount.com';
 
-function createMockStsBinding() {
-  return {
-    getBundle: vi.fn(async () => ({
-      status: 'ok' as const,
-      workload: 'cloudflare-gmail-push',
-      environment: 'production' as const,
-      etag: '"0123456789abcdef"',
-      stale: false,
-      fetchedAt: '2026-11-28T00:00:00.000Z',
-      secrets: {},
-      missing: ['INTERNAL_API_SECRET'],
-    })),
-    mintTokens: vi.fn(async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
-      status: 'ok' as const,
-      tokens: request.tokens.map(({ audience, scope }) => ({
-        status: 'issued' as const,
-        audience,
-        scope,
-        token: `minted-${scope}`,
-        jti: 'jti-gmail-push',
-        expiresAt: Math.floor(Date.now() / 1000) + 300,
-      })),
-    })),
-  };
-}
-
 function createApp(
   kiloFetch?: (req: Request) => Promise<Response>,
-  envOverrides: Partial<Omit<AppEnv, 'WORKER_ENV'>> & { WORKER_ENV?: string } = {}
+  envOverrides: Partial<Omit<AppEnv, 'WORKER_ENV' | 'OIDC_AUDIENCE_BASE'>> & {
+    WORKER_ENV?: string;
+    OIDC_AUDIENCE_BASE?: string;
+  } = {}
 ) {
   const app = new Hono<HonoContext>();
   const mockQueue = {
@@ -90,6 +73,7 @@ function streamedRequest(
 describe('POST /push/user/:userId', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetGmailOidcEmailCacheForTest();
   });
 
   it.each([
@@ -736,6 +720,7 @@ describe('POST /push/user/:userId in production', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetGmailOidcEmailCacheForTest();
   });
 
   afterEach(() => {
@@ -964,4 +949,316 @@ describe('POST /push/user/:userId in production', () => {
       expect(mockQueue.send).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('Gmail OIDC email cache on push route', () => {
+  const PUB_SUB_BODY = JSON.stringify({ message: { data: 'dGVzdA==', messageId: 'cached-msg' } });
+  const ROTATED_SA_EMAIL = 'rotated@example.test';
+
+  function emailResponse(email: string | null) {
+    return new Response(JSON.stringify({ gmailPushOidcEmail: email }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+
+  function postPush(app: Hono<HonoContext>, token = 'Bearer valid-token') {
+    return app.request(`/push/user/${TEST_USER}`, {
+      method: 'POST',
+      headers: { authorization: token },
+      body: PUB_SUB_BODY,
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetGmailOidcEmailCacheForTest();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('skips credential and platform lookup on repeated matching deliveries', async () => {
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    const kiloFetch = vi.fn(() => Promise.resolve(emailResponse(TEST_SA_EMAIL)));
+    const sts = createMockStsBinding();
+    const { app, mockQueue } = createApp(kiloFetch, {
+      STS: sts as unknown as NonNullable<AppEnv['STS']>,
+    });
+
+    const first = await postPush(app);
+    const second = await postPush(app);
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(mockValidateOidc).toHaveBeenCalledTimes(2);
+    expect(sts.mintTokens).toHaveBeenCalledOnce();
+    expect(kiloFetch).toHaveBeenCalledOnce();
+    expect(mockQueue.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates a cached email on token mismatch and refreshes for the new email', async () => {
+    let storedEmail: string | null = TEST_SA_EMAIL;
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    const kiloFetch = vi.fn(() => Promise.resolve(emailResponse(storedEmail)));
+    const { app, mockQueue } = createApp(kiloFetch);
+
+    await postPush(app);
+    expect(kiloFetch).toHaveBeenCalledOnce();
+
+    storedEmail = ROTATED_SA_EMAIL;
+    mockValidateOidc.mockResolvedValue({ valid: true, email: ROTATED_SA_EMAIL });
+    const rotated = await postPush(app);
+    const rotatedAgain = await postPush(app);
+
+    expect(rotated.status).toBe(200);
+    expect(rotatedAgain.status).toBe(200);
+    expect(kiloFetch).toHaveBeenCalledTimes(2);
+    expect(mockQueue.send).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not cache a refreshed lookup that still mismatches the verified token', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    const kiloFetch = vi.fn(() => Promise.resolve(emailResponse(TEST_SA_EMAIL)));
+    const { app, mockQueue } = createApp(kiloFetch);
+
+    await postPush(app);
+    mockValidateOidc.mockResolvedValue({ valid: true, email: ROTATED_SA_EMAIL });
+    await postPush(app);
+    await postPush(app);
+
+    expect(kiloFetch).toHaveBeenCalledTimes(3);
+    expect(mockQueue.send).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('does not cache lookup failures', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    const kiloFetch = vi.fn(() => Promise.resolve(new Response('failed', { status: 500 })));
+    const { app, mockQueue } = createApp(kiloFetch);
+
+    await postPush(app);
+    await postPush(app);
+
+    expect(kiloFetch).toHaveBeenCalledTimes(2);
+    expect(mockQueue.send).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it('does not cache disconnected null emails and rechecks after reconnect', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    const kiloFetch = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve(emailResponse(null)))
+      .mockImplementationOnce(() => Promise.resolve(emailResponse(null)))
+      .mockImplementationOnce(() => Promise.resolve(emailResponse(TEST_SA_EMAIL)));
+    const { app, mockQueue } = createApp(kiloFetch);
+
+    await postPush(app);
+    await postPush(app);
+    await postPush(app);
+
+    expect(kiloFetch).toHaveBeenCalledTimes(3);
+    expect(mockQueue.send).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
+
+  it('verifies the OIDC token on every request even after caching an email', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    const kiloFetch = vi.fn(() => Promise.resolve(emailResponse(TEST_SA_EMAIL)));
+    const { app, mockQueue } = createApp(kiloFetch);
+
+    await postPush(app);
+    mockValidateOidc.mockResolvedValue({ valid: false, error: 'bad token' });
+    await postPush(app, 'Bearer bad-token');
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    await postPush(app);
+
+    expect(mockValidateOidc).toHaveBeenCalledTimes(3);
+    expect(kiloFetch).toHaveBeenCalledOnce();
+    expect(mockQueue.send).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+
+  it('expires a cached email five seconds after lookup start without sliding', async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    const kiloFetch = vi.fn(() => Promise.resolve(emailResponse(TEST_SA_EMAIL)));
+    const { app, mockQueue } = createApp(kiloFetch);
+
+    await postPush(app);
+    now += 4_000;
+    await postPush(app);
+    expect(kiloFetch).toHaveBeenCalledOnce();
+
+    now += 1_001;
+    await postPush(app);
+    expect(kiloFetch).toHaveBeenCalledTimes(2);
+    expect(mockQueue.send).toHaveBeenCalledTimes(3);
+  });
+
+  it('validates WORKER_ENV even when a matching cached entry exists', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    const kiloFetch = vi.fn(() => Promise.resolve(emailResponse(TEST_SA_EMAIL)));
+    const { app, mockQueue } = createApp(kiloFetch);
+    await postPush(app);
+
+    const invalidEnvSts = createMockStsBinding();
+    const invalid = createApp(kiloFetch, {
+      STS: invalidEnvSts as unknown as NonNullable<AppEnv['STS']>,
+      WORKER_ENV: 'staging',
+    });
+    const res = await postPush(invalid.app);
+
+    expect(res.status).toBe(500);
+    expect(kiloFetch).toHaveBeenCalledOnce();
+    expect(invalidEnvSts.mintTokens).not.toHaveBeenCalled();
+    expect(mockQueue.send).toHaveBeenCalledOnce();
+    error.mockRestore();
+  });
+
+  it('scopes cached entries by audience base and worker environment', async () => {
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    const kiloFetch = vi.fn(() => Promise.resolve(emailResponse(TEST_SA_EMAIL)));
+    const production = createApp(kiloFetch);
+    await postPush(production.app);
+
+    const development = createApp(kiloFetch, { WORKER_ENV: 'development' });
+    await postPush(development.app);
+    expect(kiloFetch).toHaveBeenCalledTimes(2);
+
+    const otherAudience = createApp(kiloFetch, {
+      OIDC_AUDIENCE_BASE: 'https://other.example.test',
+    });
+    await postPush(otherAudience.app);
+    expect(kiloFetch).toHaveBeenCalledTimes(3);
+
+    await postPush(development.app);
+    expect(kiloFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('prevents an older in-flight lookup from replacing a newer cached entry', async () => {
+    mockValidateOidc.mockImplementation(async authHeader => {
+      if (authHeader === 'Bearer token-a') {
+        return { valid: true, email: TEST_SA_EMAIL };
+      }
+      return { valid: true, email: ROTATED_SA_EMAIL };
+    });
+    const resolvers: Array<(response: Response) => void> = [];
+    const kiloFetch = vi.fn(
+      () =>
+        new Promise<Response>(resolve => {
+          resolvers.push(resolve);
+        })
+    );
+    const { app, mockQueue } = createApp(kiloFetch);
+
+    async function waitForFetchCount(count: number) {
+      for (let attempt = 0; attempt < 100 && kiloFetch.mock.calls.length < count; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      expect(kiloFetch).toHaveBeenCalledTimes(count);
+    }
+
+    const olderRequest = postPush(app, 'Bearer token-a');
+    await waitForFetchCount(1);
+    const newerRequest = postPush(app, 'Bearer token-b');
+    await waitForFetchCount(2);
+
+    resolvers[1](emailResponse(ROTATED_SA_EMAIL));
+    expect((await newerRequest).status).toBe(200);
+    expect(mockQueue.send).toHaveBeenCalledOnce();
+
+    resolvers[0](emailResponse(TEST_SA_EMAIL));
+    expect((await olderRequest).status).toBe(200);
+    expect(mockQueue.send).toHaveBeenCalledTimes(2);
+
+    const cachedNewer = await postPush(app, 'Bearer token-b');
+    expect(cachedNewer.status).toBe(200);
+    expect(kiloFetch).toHaveBeenCalledTimes(2);
+    expect(mockQueue.send).toHaveBeenCalledTimes(3);
+
+    const freshRequest = postPush(app, 'Bearer token-a');
+    await waitForFetchCount(3);
+    resolvers[2](emailResponse(TEST_SA_EMAIL));
+    expect((await freshRequest).status).toBe(200);
+
+    const cachedOlder = await postPush(app, 'Bearer token-a');
+    expect(cachedOlder.status).toBe(200);
+    expect(kiloFetch).toHaveBeenCalledTimes(3);
+    expect(mockQueue.send).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe('GmailOidcEmailCache', () => {
+  function store(cache: GmailOidcEmailCache, key: string, email: string) {
+    const lookup = cache.beginLookup(key);
+    cache.commitLookup(key, lookup, email);
+  }
+
+  it('expires entries at the TTL from lookup start without extending on reads', () => {
+    let now = 0;
+    const cache = new GmailOidcEmailCache({ ttlMs: 5_000, now: () => now });
+    const key = gmailOidcEmailCacheKey('user', 'https://example.test', 'production');
+
+    const lookup = cache.beginLookup(key);
+    now = 4_000;
+    cache.commitLookup(key, lookup, TEST_SA_EMAIL);
+    now = 4_999;
+    expect(cache.get(key)).toBe(TEST_SA_EMAIL);
+    now = 5_000;
+    expect(cache.get(key)).toBeUndefined();
+  });
+
+  it('evicts the least recently used entry at capacity', () => {
+    const cache = new GmailOidcEmailCache({ maxEntries: 2 });
+    store(cache, 'a', 'a@example.test');
+    store(cache, 'b', 'b@example.test');
+    expect(cache.get('a')).toBe('a@example.test');
+    store(cache, 'c', 'c@example.test');
+
+    expect(cache.get('a')).toBe('a@example.test');
+    expect(cache.get('b')).toBeUndefined();
+    expect(cache.get('c')).toBe('c@example.test');
+  });
+
+  it('bounds pending lookups to the cache capacity and rejects evicted commits', () => {
+    const cache = new GmailOidcEmailCache({ maxEntries: 2 });
+    const first = cache.beginLookup('a');
+    const second = cache.beginLookup('b');
+    const third = cache.beginLookup('c');
+
+    cache.commitLookup('a', first, 'a@example.test');
+    expect(cache.get('a')).toBeUndefined();
+
+    cache.commitLookup('c', third, 'c@example.test');
+    cache.commitLookup('b', second, 'b@example.test');
+    expect(cache.get('c')).toBe('c@example.test');
+    expect(cache.get('b')).toBe('b@example.test');
+  });
+
+  it('rejects stale in-flight commits after invalidation or a newer lookup', () => {
+    const cache = new GmailOidcEmailCache();
+    store(cache, 'a', 'old@example.test');
+    const oldLookup = cache.beginLookup('a');
+    cache.invalidate('a');
+    cache.commitLookup('a', oldLookup, 'stale@example.test');
+    expect(cache.get('a')).toBeUndefined();
+
+    const firstLookup = cache.beginLookup('b');
+    const secondLookup = cache.beginLookup('b');
+    cache.commitLookup('b', firstLookup, 'older@example.test');
+    expect(cache.get('b')).toBeUndefined();
+    cache.commitLookup('b', secondLookup, 'newer@example.test');
+    expect(cache.get('b')).toBe('newer@example.test');
+  });
 });

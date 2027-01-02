@@ -141,10 +141,7 @@ void test(
         .map(line => JSON.parse(line));
       assert.deepEqual(
         calls.filter(call => call.type === 'fetch').map(call => `${call.method} ${call.url}`),
-        [
-          `GET https://cloud-agent.kiloapps.ai/v1/sandboxes/${sandboxId}`,
-          `DELETE https://cloud-agent.kiloapps.ai/v1/sandboxes/${sandboxId}/terminals/${terminalId}`,
-        ]
+        [`DELETE https://cloud-agent.kiloapps.ai/v1/sandboxes/${sandboxId}/terminals/${terminalId}`]
       );
       assert.deepEqual(
         calls.filter(call => call.type === 'socket').map(call => call.url),
@@ -219,25 +216,17 @@ void test('opening a terminal on a non-active sandbox still reports readiness fa
 
 void test('attaching to a terminal of a stopped sandbox sends no start and reports not_found', async () => {
   const sockets: ClosingSocket[] = [];
-  const { client, calls } = mock(
-    call => {
-      if (call.method === 'GET' && call.url.pathname === sandboxPath) {
-        return Response.json({ ...sandbox, status: 'stopped' });
-      }
-      return fail(400, 'unexpected');
+  const { client, calls } = mock(() => fail(400, 'unexpected'), {
+    webSocket: (url, headers) => {
+      const socket = new ClosingSocket(url, headers);
+      sockets.push(socket);
+      setTimeout(() => {
+        socket.open();
+        socket.receiveClose(4004, 'No such terminal');
+      }, 0);
+      return socket as unknown as WebSocketLike;
     },
-    {
-      webSocket: (url, headers) => {
-        const socket = new ClosingSocket(url, headers);
-        sockets.push(socket);
-        setTimeout(() => {
-          socket.open();
-          socket.receiveClose(4004, 'No such terminal');
-        }, 0);
-        return socket as unknown as WebSocketLike;
-      },
-    }
-  );
+  });
   let starting = false;
   const terminal = await openTerminal(client, {
     sandboxId,
@@ -250,10 +239,7 @@ void test('attaching to a terminal of a stopped sandbox sends no start and repor
   });
   assert.equal(terminal.id, terminalId);
   assert.equal(starting, false);
-  assert.deepEqual(
-    calls.map(call => `${call.method} ${call.url.pathname}`),
-    [`GET ${sandboxPath}`]
-  );
+  assert.deepEqual(calls, []);
   assert.equal(sockets.length, 0);
 
   const connection = await terminal.connect({ onData: () => undefined });
@@ -263,8 +249,5 @@ void test('attaching to a terminal of a stopped sandbox sends no start and repor
     sockets[0]?.url,
     `wss://sandbox.example.com${sandboxPath}/terminals/${terminalId}/connect`
   );
-  assert.deepEqual(
-    calls.map(call => `${call.method} ${call.url.pathname}`),
-    [`GET ${sandboxPath}`]
-  );
+  assert.deepEqual(calls, []);
 });

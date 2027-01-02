@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, skipToken } from '@tanstack/react-query';
@@ -7,6 +6,9 @@ import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 import type { PreviewPortDialog as PreviewPortDialogComponent } from './PreviewPortDialog';
 import type { useOpenPreview as UseOpenPreview } from './use-preview';
 import type { usePreviewController as UsePreviewController } from './use-preview-controller';
+import { installLinkedomDom } from './linkedom-test-utils';
+
+Object.assign(globalThis, { React });
 
 type PreviewResult = {
   services: Array<{ port: number; name: string; description?: string }>;
@@ -129,42 +131,6 @@ beforeAll(async () => {
   ({ usePreviewController } = await import('./use-preview-controller'));
 });
 
-type TestWindow = Window & typeof globalThis;
-
-function installDom(): { container: HTMLElement; window: TestWindow; cleanup: () => void } {
-  const requireFromHere = createRequire(__filename);
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  const { parseHTML } = requireFromNext('linkedom') as {
-    parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };
-  };
-  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const previous = new Map<string, unknown>();
-  const replacements = {
-    React,
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  for (const [name, value] of Object.entries(replacements)) {
-    previous.set(name, globals[name]);
-    globals[name] = value;
-  }
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    container,
-    window: window as unknown as TestWindow,
-    cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
-  };
-}
-
 type Popup = {
   opener: null;
   location: { href: string };
@@ -173,7 +139,7 @@ type Popup = {
 
 describe('PreviewPortDialog', () => {
   let root: Root;
-  let dom: ReturnType<typeof installDom>;
+  let dom: ReturnType<typeof installLinkedomDom>;
   let queryClient: QueryClient;
   let popup: Popup;
   let mockWindowOpen: jest.Mock;
@@ -280,7 +246,7 @@ describe('PreviewPortDialog', () => {
   }
 
   beforeEach(() => {
-    dom = installDom();
+    dom = installLinkedomDom();
     root = createRoot(dom.container);
     queryClient = new QueryClient({
       defaultOptions: { queries: { gcTime: Infinity, retryDelay: 0 } },

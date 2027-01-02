@@ -74,7 +74,8 @@ const GIT_PROGRESS_PATTERN =
  * Shared by the control-plane preparation.
  */
 export function createGitProgressReporter(
-  report: (progressText: string) => void
+  report: (progressText: string) => void,
+  onMatch?: (label: string) => void
 ): (stream: ProcessOutputStream, output: string) => void {
   let bufferedOutput = '';
   let lastReportedProgress = '';
@@ -85,6 +86,8 @@ export function createGitProgressReporter(
     const matches = [...bufferedOutput.matchAll(GIT_PROGRESS_PATTERN)];
     const latest = matches.at(-1);
     if (!latest) return;
+
+    onMatch?.(latest[1]);
 
     const progressText = `${latest[1]}: ${latest[2]}%`;
     if (progressText === lastReportedProgress) return;

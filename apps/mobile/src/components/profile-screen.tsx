@@ -54,7 +54,7 @@ import {
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { ConfigureRow } from '@/components/ui/configure-row';
-import { DirectionalLogOut } from '@/components/ui/directional-icons';
+import { DirectionalLogOut, DirectionalLogs } from '@/components/ui/directional-icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Section } from '@/components/ui/section';
@@ -140,6 +140,7 @@ const PROFILE_SETTING_SECTIONS = {
   usage: {
     settings: {
       usage: defineSetting('profile.usage', 'usage.title'),
+      requestLogs: defineSetting('profile.requestLogs', 'organization.settingsOnWeb.requestLogs'),
     },
   },
   agents: {
@@ -551,6 +552,17 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
                     hue="sage"
                     onPress={() => {
                       router.push('/(app)/usage' as Href);
+                    }}
+                  />
+                </SettingsTarget>
+                <SettingsTarget item={PROFILE_SETTINGS.requestLogs}>
+                  <ConfigureRow
+                    icon={DirectionalLogs}
+                    title={t(PROFILE_SETTINGS.requestLogs.label)}
+                    subtitle={t('personalRequestLogs.entrySubtitle')}
+                    hue="sage"
+                    onPress={() => {
+                      router.push('/(app)/(tabs)/(3_profile)/request-logs' as Href);
                     }}
                   />
                 </SettingsTarget>

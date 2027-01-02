@@ -250,7 +250,7 @@ export function createTurnCompletion(input: CompletionInput) {
           transportBudget === undefined &&
           !http &&
           !marker &&
-          input.runtime()?.liveTreeExecutions(turn.route.kiloSessionId)?.length === 0;
+          input.runtime()?.hasLiveTreeExecutions(turn.route.kiloSessionId) === false;
         if (!quiet) clearQuietTimer();
         else if (quietTimer === undefined)
           quietTimer = scheduler.setTimeout(
@@ -934,7 +934,7 @@ export function createTurnCompletion(input: CompletionInput) {
         // Native background jobs can outlive every foreground execution. Keep
         // their drain active, but let a live user-blocked tree retain its idle policy.
         (turn.completion?.waiter?.active === true &&
-          input.runtime()?.liveTreeExecutions(turn.route.kiloSessionId)?.length === 0) ||
+          input.runtime()?.hasLiveTreeExecutions(turn.route.kiloSessionId) === false) ||
         turn.completion?.pair?.timed() === true ||
         turn.completion?.waiter?.waitingToRetry === true
       );

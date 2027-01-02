@@ -5,7 +5,13 @@ import {
   PREVIEW_SERVICES_MAX_COUNT,
   type PreviewService,
 } from '../../../src/shared/preview-services.js';
-import { isKiloServerProcess, readProcessTable, type ProcessEntry } from '../tool-cgroup.js';
+import {
+  isKiloServerProcess,
+  parseTcpListeners,
+  readProcessEntries,
+  type ProcessEntry,
+  type TcpListenerSocket,
+} from '../tool-cgroup.js';
 
 /**
  * Live preview discovery inside one sandbox. It reads listening TCP sockets
@@ -15,7 +21,6 @@ import { isKiloServerProcess, readProcessTable, type ProcessEntry } from '../too
  * filesystem paths.
  */
 
-const TCP_LISTEN_STATE = '0A';
 const SOCKET_LINK = /^socket:\[(\d+)\]$/;
 const SAFE_LABEL = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 const SAFE_DIRECTORY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -84,8 +89,6 @@ const EXECUTABLE_LABELS: Record<string, string> = {
 const SHELL_BASENAMES = new Set(['bash', 'sh', 'zsh', 'fish', 'dash', 'ash']);
 
 const FALLBACK_SERVICE_NAME = 'HTTP server';
-
-type ListenerSocket = { inode: number; port: number };
 
 export type PreviewServiceScanOptions = {
   procRoot?: string;
@@ -167,30 +170,12 @@ function withDeadline<T>(
   });
 }
 
-function parseTcpFile(text: string): ListenerSocket[] {
-  const listeners: ListenerSocket[] = [];
-  for (const line of text.split('\n')) {
-    const fields = line.trim().split(/\s+/);
-    // sl local_address rem_address st ... uid timeout inode
-    if (fields.length < 10 || fields[3] !== TCP_LISTEN_STATE) continue;
-    const local = fields[1];
-    const separator = local.lastIndexOf(':');
-    if (separator === -1) continue;
-    const port = Number.parseInt(local.slice(separator + 1), 16);
-    const inode = Number.parseInt(fields[9], 10);
-    if (!Number.isInteger(port) || !Number.isInteger(inode) || inode <= 0) continue;
-    if (port < PREVIEW_PORT_MIN || port > PREVIEW_PORT_MAX) continue;
-    listeners.push({ inode, port });
-  }
-  return listeners;
-}
-
 async function readListenerSockets(
   procRoot: string,
   guard: ScanGuard,
   readFileHook: (path: string) => Promise<string>
-): Promise<ListenerSocket[]> {
-  const listeners: ListenerSocket[] = [];
+): Promise<TcpListenerSocket[]> {
+  const listeners: TcpListenerSocket[] = [];
   let readAnyTable = false;
   for (const name of ['tcp', 'tcp6']) {
     assertNotAborted(guard);
@@ -202,37 +187,61 @@ async function readListenerSockets(
       if (isPastDeadline(guard)) throw new PreviewServiceScanTimeoutError();
       continue;
     }
-    listeners.push(...parseTcpFile(text));
+    listeners.push(
+      ...parseTcpListeners(text).filter(
+        ({ port }) => port >= PREVIEW_PORT_MIN && port <= PREVIEW_PORT_MAX
+      )
+    );
   }
   if (!readAnyTable) throw new Error('The sandbox TCP listener tables are not readable');
   return listeners;
 }
 
-async function readOwners(
+async function readCandidatePids(
   procRoot: string,
-  table: Map<number, ProcessEntry>,
-  inodes: ReadonlySet<number>,
   maxProcesses: number,
   guard: ScanGuard,
-  readdirHook: (path: string) => Promise<string[]>,
-  readlinkHook: (path: string) => Promise<string>
-): Promise<Map<number, ProcessEntry>> {
-  const owners = new Map<number, ProcessEntry>();
-  if (inodes.size === 0) return owners;
-  const candidates = [...table.values()]
-    .sort((left, right) => left.pid - right.pid)
+  readdirHook: (path: string) => Promise<string[]>
+): Promise<number[]> {
+  assertNotAborted(guard);
+  let names: string[];
+  try {
+    names = await readdirHook(procRoot);
+  } catch {
+    if (isPastDeadline(guard)) throw new PreviewServiceScanTimeoutError();
+    return [];
+  }
+  assertNotAborted(guard);
+  return names
+    .filter(name => /^\d+$/.test(name))
+    .map(name => Number.parseInt(name, 10))
+    .sort((left, right) => left - right)
     .slice(0, maxProcesses);
+}
+
+async function readOwnerPids(
+  procRoot: string,
+  inodes: ReadonlySet<number>,
+  excludedPids: ReadonlySet<number>,
+  candidates: readonly number[],
+  guard: ScanGuard,
+  readdirHook: (path: string) => Promise<string[]>,
+  readlinkHook: (path: string) => Promise<string>,
+  scannedPids: Map<number, readonly number[]>
+): Promise<Map<number, number>> {
+  const owners = new Map<number, number>();
+  if (inodes.size === 0) return owners;
 
   let failure: unknown;
   let maxOwnerPid = -1;
   const canImprove = (pid: number): boolean => owners.size < inodes.size || pid < maxOwnerPid;
-  const recordOwner = (inode: number, entry: ProcessEntry): void => {
+  const recordOwner = (inode: number, pid: number): void => {
     const existing = owners.get(inode);
-    if (existing !== undefined && existing.pid <= entry.pid) return;
-    owners.set(inode, entry);
+    if (existing !== undefined && existing <= pid) return;
+    owners.set(inode, pid);
     maxOwnerPid = -1;
     for (const owner of owners.values()) {
-      if (owner.pid > maxOwnerPid) maxOwnerPid = owner.pid;
+      if (owner > maxOwnerPid) maxOwnerPid = owner;
     }
   };
 
@@ -256,52 +265,82 @@ async function readOwners(
       const index = next;
       next += 1;
       if (index >= candidates.length) return;
-      const entry = candidates[index];
-      if (!canImprove(entry.pid)) return;
+      const pid = candidates[index];
+      if (excludedPids.has(pid)) continue;
+      if (!canImprove(pid)) return;
+      const cachedMatches = scannedPids.get(pid);
+      if (cachedMatches !== undefined) {
+        for (const inode of cachedMatches) {
+          if (inodes.has(inode)) recordOwner(inode, pid);
+        }
+        continue;
+      }
       try {
         assertNotAborted(guard);
         let names: string[];
         try {
-          names = await readdirHook(join(procRoot, String(entry.pid), 'fd'));
+          names = await readdirHook(join(procRoot, String(pid), 'fd'));
         } catch {
           if (isPastDeadline(guard)) {
             throw new PreviewServiceScanTimeoutError();
           }
           continue;
         }
+        const matches = new Set<number>();
+        let complete = true;
         for (let start = 0; start < names.length; start += PREVIEW_SCAN_FD_CONCURRENCY) {
-          if (failure !== undefined) return;
-          if (!canImprove(entry.pid)) return;
+          if (failure !== undefined) {
+            complete = false;
+            return;
+          }
+          if (!canImprove(pid)) {
+            complete = false;
+            return;
+          }
           assertNotAborted(guard);
           const batch = names.slice(start, start + PREVIEW_SCAN_FD_CONCURRENCY);
           await Promise.all(
             batch.map(async name => {
-              if (failure !== undefined || !canImprove(entry.pid)) return;
+              if (failure !== undefined || !canImprove(pid)) {
+                complete = false;
+                return;
+              }
               assertNotAborted(guard);
               await acquireLink();
               try {
-                if (failure !== undefined || !canImprove(entry.pid)) return;
+                if (failure !== undefined || !canImprove(pid)) {
+                  complete = false;
+                  return;
+                }
                 assertNotAborted(guard);
                 let target: string;
                 try {
-                  target = await readlinkHook(join(procRoot, String(entry.pid), 'fd', name));
+                  target = await readlinkHook(join(procRoot, String(pid), 'fd', name));
                 } catch {
                   if (isPastDeadline(guard)) {
                     throw new PreviewServiceScanTimeoutError();
                   }
+                  complete = false;
                   return;
                 }
-                if (failure !== undefined) return;
+                if (failure !== undefined) {
+                  complete = false;
+                  return;
+                }
                 const match = SOCKET_LINK.exec(target);
                 if (match === null) return;
                 const inode = Number.parseInt(match[1], 10);
                 if (!inodes.has(inode)) return;
-                recordOwner(inode, entry);
+                matches.add(inode);
+                recordOwner(inode, pid);
               } finally {
                 releaseLink();
               }
             })
           );
+        }
+        if (complete && failure === undefined) {
+          scannedPids.set(pid, [...matches]);
         }
       } catch (error) {
         if (failure === undefined) failure = error;
@@ -399,31 +438,58 @@ export async function scanPreviewServices(
     if (listeners.length === 0) return [];
     assertNotAborted(guard);
 
-    const table = await readProcessTable(procRoot, {
-      readFile: readFileHook,
-      readLink: readlinkHook,
-      readDirectory: readdirHook,
-      check: () => assertNotAborted(guard),
-    });
-    assertNotAborted(guard);
     const inodes = new Set(listeners.map(listener => listener.inode));
-    const owners = await readOwners(
-      procRoot,
-      table,
-      inodes,
-      maxProcesses,
-      guard,
-      readdirHook,
-      readlinkHook
-    );
-    const kiloPids = new Set(
-      [...table.values()]
-        .filter(entry => isKiloServerProcess(entry.argv, entry.exe))
-        .map(entry => entry.pid)
-    );
+    const candidates = await readCandidatePids(procRoot, maxProcesses, guard, readdirHook);
+    const owners = new Map<number, ProcessEntry>();
+    const unresolved = new Set(inodes);
+    const excludedPids = new Set<number>();
+    const scannedPids = new Map<number, readonly number[]>();
+    const processEntries = new Map<number, ProcessEntry>();
+    while (unresolved.size > 0) {
+      const ownerPids = await readOwnerPids(
+        procRoot,
+        unresolved,
+        excludedPids,
+        candidates,
+        guard,
+        readdirHook,
+        readlinkHook,
+        scannedPids
+      );
+      if (ownerPids.size === 0) break;
+      const missingPids = new Set<number>();
+      for (const pid of ownerPids.values()) {
+        if (!processEntries.has(pid)) missingPids.add(pid);
+      }
+      if (missingPids.size > 0) {
+        assertNotAborted(guard);
+        const entries = await readProcessEntries(procRoot, missingPids, {
+          concurrency: PREVIEW_SCAN_PROCESS_CONCURRENCY,
+          readFile: readFileHook,
+          readLink: readlinkHook,
+          readDirectory: readdirHook,
+          check: () => assertNotAborted(guard),
+        });
+        assertNotAborted(guard);
+        for (const pid of missingPids) {
+          const entry = entries.get(pid);
+          if (entry === undefined) {
+            excludedPids.add(pid);
+          } else {
+            processEntries.set(pid, entry);
+          }
+        }
+      }
+      for (const [inode, pid] of ownerPids) {
+        const entry = processEntries.get(pid);
+        if (entry === undefined) continue;
+        owners.set(inode, entry);
+        unresolved.delete(inode);
+      }
+    }
     const discoverable = listeners.filter(listener => {
       const owner = owners.get(listener.inode);
-      return owner !== undefined && !kiloPids.has(owner.pid);
+      return owner !== undefined && !isKiloServerProcess(owner.argv, owner.exe);
     });
 
     const inodesByPort = new Map<number, number[]>();

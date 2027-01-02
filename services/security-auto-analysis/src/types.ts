@@ -29,6 +29,15 @@ export const AutoAnalysisFailureCodeSchema = z.enum(AUTO_ANALYSIS_FAILURE_CODES)
 export type AutoAnalysisFailureCode = z.infer<typeof AutoAnalysisFailureCodeSchema>;
 
 export type QueueOwner = { type: 'org'; id: string } | { type: 'user'; id: string };
+
+export function findingMatchesOwner(
+  finding: { owned_by_organization_id: string | null; owned_by_user_id: string | null },
+  owner: QueueOwner
+): boolean {
+  return owner.type === 'org'
+    ? finding.owned_by_organization_id === owner.id
+    : finding.owned_by_user_id === owner.id;
+}
 export type ActorResolutionMode = 'owner' | 'member_fallback';
 
 export const AutoAnalysisOwnerMessageSchema = z.object({

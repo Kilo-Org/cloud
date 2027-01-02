@@ -728,6 +728,20 @@ export async function startIsolatedEnvironment(input: {
       env,
     });
 
+    progress('seeding isolated reference data');
+    const seedRoot = join(plan.root, 'seed');
+    mkdirSync(seedRoot, { recursive: true, mode: 0o700 });
+    runSync(
+      process.execPath,
+      [
+        join(plan.worktreeRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
+        join(plan.worktreeRoot, 'dev', 'seed', 'index.ts'),
+        'cloud-agent:billing-skus',
+        '--json',
+      ],
+      { cwd: seedRoot, env }
+    );
+
     progress('starting identity database');
     runSync('bash', ['dev/local/auth/identity-db.sh'], { cwd: plan.worktreeRoot, env });
     await waitForTcp(plan.ports.identityDb, 60_000, 'identity database');
@@ -908,7 +922,18 @@ export async function startIsolatedEnvironment(input: {
     ];
     for (const worker of workerStarts) {
       progress(`starting ${worker.name}`);
-      startWorker(worker);
+      startWorker({
+        ...worker,
+        ...(worker.name === 'container-usage-meter'
+          ? {
+              extraEnv: {
+                KILO_DEV_VAR_OVERRIDES: JSON.stringify({
+                  CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '*',
+                }),
+              },
+            }
+          : {}),
+      });
       await waitForHttp(
         `${plan.origins[worker.originName]}/`,
         worker.name,

@@ -3,6 +3,7 @@ import { createElement, Fragment, type ReactElement, type ReactNode } from 'reac
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
+import { SEARCH_DEBOUNCE_MS } from '@/components/agents/session-search-state';
 import {
   changeSearch,
   findAll,
@@ -95,7 +96,18 @@ vi.mock('@shopify/flash-list', () => ({
 vi.mock('@/lib/hooks/use-repo-bindings', () => ({
   useRepoBindings: () => h.bindingsQuery,
   useRepoBindingMutations: () => h.mutations,
-  useRepoOptions: () => h.repoOptions,
+  useRepoOptions: (_organizationId?: string, _enabled?: boolean, options?: { search?: string }) => {
+    const search = options?.search?.trim().toLowerCase() ?? '';
+    if (search === '') {
+      return h.repoOptions;
+    }
+    return {
+      ...h.repoOptions,
+      repositories: h.repoOptions.repositories.filter(repo =>
+        repo.fullName.toLowerCase().includes(search)
+      ),
+    };
+  },
 }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn<(href: string) => void>() }) }));
 vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
@@ -479,6 +491,11 @@ describe('RepoBindingsScreen', () => {
       )
     ).toBe(true);
     await changeSearch(renderer.root, 'infra');
+    await act(async () => {
+      await new Promise(resolve => {
+        setTimeout(resolve, SEARCH_DEBOUNCE_MS);
+      });
+    });
     await waitFor(
       () =>
         !findAll(renderer.root, 'Pressable').some(

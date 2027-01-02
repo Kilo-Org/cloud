@@ -134,7 +134,7 @@ export type WireByteLimitHandle = {
  *
  * Tracks `tripped` explicitly in JS because `pg-cloudflare`'s `CloudflareSocket.destroy(reason)`
  * closes the socket without propagating `reason` to `pg.Client`, which otherwise surfaces a
- * generic connection-termination error instead of HTTP 413 `response_too_large`.
+ * generic connection-termination error instead of HTTP 502 `response_too_large`.
  */
 export function attachWireByteLimit(client: pg.Client, maxBytes: number): WireByteLimitHandle {
   // Ensure a mid-flight socket destroy only rejects the active query promise and never surfaces
@@ -633,6 +633,7 @@ async function executeReadOnlyQueryInternal(
       const done = Promise.withResolvers<void>();
       let settled = false;
       let queryDeadlineFired = false;
+      let queryDeadlineTimer: TimerHandle | undefined;
       const finishOk = () => {
         if (settled) return;
         settled = true;
@@ -645,15 +646,6 @@ async function executeReadOnlyQueryInternal(
         clearTimeout(queryDeadlineTimer);
         done.reject(err);
       };
-      // Enforce the exact read deadline for this statement (the server-side
-      // `statement_timeout` from the preamble is the backstop): destroy the socket and
-      // settle as a timeout instead of pg's `query_timeout`, whose callback wrap would
-      // force raw-row accumulation.
-      const queryDeadlineTimer: TimerHandle = setTimeout(() => {
-        queryDeadlineFired = true;
-        destroySocket();
-        finishErr(new Error('Query read timeout'));
-      }, deadlineBudgetMs);
       // Mark the response truncated once the JSON cap trips, then drain the already
       // wire-budgeted statement without retaining further rows (`_accumulateRows` is false)
       // so any genuine PostgreSQL error or `statement_timeout` arriving later still wins
@@ -755,8 +747,22 @@ async function executeReadOnlyQueryInternal(
         }
         lastRowHasMore = hasMore;
       });
-      client.query(queryObj);
-      await done.promise;
+      try {
+        // Enforce the exact read deadline for this statement (the server-side
+        // `statement_timeout` from the preamble is the backstop): destroy the socket and
+        // settle as a timeout instead of pg's `query_timeout`, whose callback wrap would
+        // force raw-row accumulation.
+        queryDeadlineTimer = setTimeout(() => {
+          queryDeadlineFired = true;
+          destroySocket();
+          finishErr(new Error('Query read timeout'));
+        }, deadlineBudgetMs);
+        client.query(queryObj);
+        await done.promise;
+      } finally {
+        settled = true;
+        clearTimeout(queryDeadlineTimer);
+      }
 
       if (earlyOutcome !== null) {
         return earlyOutcome;

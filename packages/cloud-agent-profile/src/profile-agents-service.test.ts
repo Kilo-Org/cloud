@@ -11,9 +11,9 @@ import { createLimitTestDb, TEST_PROFILE_ID } from './profile-limit-test-db';
 import {
   MAX_PROFILE_AGENTS,
   createAgent,
-  getAgentsForSession,
   getProfileAgents,
   listAgentsForProfile,
+  materializeAgentsForSession,
   type AgentCreateInput,
 } from './profile-agents-service';
 import type { ProfileOwner } from './types';
@@ -60,7 +60,7 @@ describe('createAgent cap enforcement', () => {
   });
 });
 
-describe('getAgentsForSession', () => {
+describe('materializeAgentsForSession', () => {
   // The limit fake models inserts and locks, not this read, so a fixed row list is enough here.
   const storedRow = (slug: string, name: string, config: Record<string, unknown> = {}) => ({
     id: `agent_${slug}`,
@@ -71,23 +71,23 @@ describe('getAgentsForSession', () => {
     created_at: '2026-01-01T00:00:00.000Z',
     updated_at: '2026-01-01T00:00:00.000Z',
   });
+  const rows = [
+    storedRow('reviewer', 'Reviewer'),
+    storedRow('explore', 'Explore', { prompt: 'x' }),
+    storedRow('general', 'General'),
+  ];
   const db = {
     select: () => ({
       from: () => ({
         where: () => ({
-          orderBy: () =>
-            Promise.resolve([
-              storedRow('reviewer', 'Reviewer'),
-              storedRow('explore', 'Explore', { prompt: 'x' }),
-              storedRow('general', 'General'),
-            ]),
+          orderBy: () => Promise.resolve(rows),
         }),
       }),
     }),
   } as unknown as WorkerDb;
 
-  test('omits stored agents whose id belongs to the CLI and names them', async () => {
-    await expect(getAgentsForSession(db, TEST_PROFILE_ID)).resolves.toEqual({
+  test('omits stored agents whose id belongs to the CLI and names them', () => {
+    expect(materializeAgentsForSession(rows)).toEqual({
       agents: [{ slug: 'reviewer', name: 'Reviewer', config: {} }],
       skippedSlugs: ['explore', 'general'],
     });
@@ -118,17 +118,18 @@ describe('getAgentsForSession', () => {
         ),
       },
     };
+    const legacyRows = [storedRow('legacy', 'Legacy', storedConfig)];
     const legacyDb = {
       select: () => ({
         from: () => ({
           where: () => ({
-            orderBy: () => Promise.resolve([storedRow('legacy', 'Legacy', storedConfig)]),
+            orderBy: () => Promise.resolve(legacyRows),
           }),
         }),
       }),
     } as unknown as WorkerDb;
 
-    await expect(getAgentsForSession(legacyDb, TEST_PROFILE_ID)).resolves.toEqual({
+    expect(materializeAgentsForSession(legacyRows)).toEqual({
       agents: [{ slug: 'legacy', name: 'Legacy', config: storedConfig }],
       skippedSlugs: [],
     });
@@ -301,5 +302,102 @@ describe('getProfileAgents', () => {
     expect(personalWhere.sql.toLowerCase()).not.toContain('"owned_by_organization_id"');
     expect(personalWhere.params).toEqual(expect.arrayContaining([TEST_PROFILE_ID, OWNER.id]));
     expect(personalWhere.params).not.toContain('user_other');
+  });
+
+  function storedAgentRow(slug: string, config: Record<string, unknown> = {}) {
+    return {
+      id: `agent_${slug}`,
+      profile_id: TEST_PROFILE_ID,
+      slug,
+      name: slug,
+      config,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+    };
+  }
+
+  test('resolves a personal default profile and its agents in one query', async () => {
+    const { db, queries } = createGetAgentsDb([
+      storedAgentRow('explore', { prompt: 'x' }),
+      storedAgentRow('reviewer'),
+    ]);
+
+    const agents = await getProfileAgents(db, undefined, OWNER);
+
+    expect(agents.map(agent => ({ slug: agent.slug, config: agent.config }))).toEqual([
+      { slug: 'explore', config: { prompt: 'x' } },
+      { slug: 'reviewer', config: {} },
+    ]);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].table).toBe(agent_environment_profile_agents);
+    expect(queries[0].joinTable).toBeUndefined();
+    expect((queries[0].orderBy as { name: string }).name).toBe('slug');
+    const where = renderSql(queries[0].where);
+    expect(where.sql.toLowerCase()).toContain('select');
+    expect(where.sql.toLowerCase()).toContain('"agent_environment_profiles"."id"');
+    expect(where.sql.toLowerCase()).toContain('"agent_environment_profiles"."is_default" =');
+    expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" =');
+    expect(where.sql.toLowerCase()).not.toContain('"owned_by_organization_id"');
+    expect(where.sql.toLowerCase()).toContain('limit 1');
+    expect(where.sql.toLowerCase()).not.toContain('case when');
+    expect(where.params).toEqual(expect.arrayContaining([OWNER.id]));
+  });
+
+  test('returns an empty list when no default profile exists', async () => {
+    const { db, queries } = createGetAgentsDb([]);
+
+    await expect(getProfileAgents(db, undefined, OWNER)).resolves.toEqual([]);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].table).toBe(agent_environment_profile_agents);
+  });
+
+  test('organization default lookup prefers the personal default in one scalar subquery', async () => {
+    const { db, queries } = createGetAgentsDb([storedAgentRow('reviewer')]);
+
+    const agents = await getProfileAgents(db, undefined, ORG_OWNER, {
+      personalUserId: 'user_personal',
+    });
+
+    expect(agents.map(agent => agent.slug)).toEqual(['reviewer']);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].table).toBe(agent_environment_profile_agents);
+    const where = renderSql(queries[0].where);
+    expect(where.sql.toLowerCase()).toContain('select');
+    expect(where.sql.toLowerCase()).toContain('"owned_by_organization_id" =');
+    expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" =');
+    expect(where.sql.toLowerCase()).toContain('case when');
+    expect(where.sql.toLowerCase()).toContain('then 0');
+    expect(where.sql.toLowerCase()).toContain('limit 1');
+    expect(where.params).toEqual(expect.arrayContaining([ORG_OWNER.id, 'user_personal']));
+  });
+
+  test('organization default lookup without personal access reads only the organization default', async () => {
+    const { db, queries } = createGetAgentsDb([storedAgentRow('reviewer')]);
+
+    await getProfileAgents(db, undefined, ORG_OWNER);
+
+    expect(queries).toHaveLength(1);
+    const where = renderSql(queries[0].where);
+    expect(where.sql.toLowerCase()).toContain('"owned_by_organization_id" =');
+    expect(where.sql.toLowerCase()).not.toContain('"owned_by_user_id"');
+    expect(where.sql.toLowerCase()).not.toContain('case when');
+    expect(where.params).toEqual(expect.arrayContaining([ORG_OWNER.id]));
+  });
+
+  test('organization-scoped access excludes the personal default when includePersonalDefault is false', async () => {
+    const { db, queries } = createGetAgentsDb([storedAgentRow('reviewer')]);
+
+    await getProfileAgents(db, undefined, ORG_OWNER, {
+      personalUserId: 'user_personal',
+      includePersonalDefault: false,
+    });
+
+    expect(queries).toHaveLength(1);
+    const where = renderSql(queries[0].where);
+    expect(where.sql.toLowerCase()).toContain('"owned_by_organization_id" =');
+    expect(where.sql.toLowerCase()).not.toContain('"owned_by_user_id"');
+    expect(where.sql.toLowerCase()).not.toContain('case when');
+    expect(where.params).toEqual(expect.arrayContaining([ORG_OWNER.id]));
+    expect(where.params).not.toContain('user_personal');
   });
 });

@@ -18,7 +18,14 @@ import {
   type ClaudeBillingOwner,
   type UnreferencedClaudeBillingPayer,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
-import { invalidateAllClaudeBillingPayerState } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-cache';
+import {
+  claudeBillingPayerStateOwnerKey,
+  invalidateAllClaudeBillingPayerState,
+} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-cache';
+import {
+  publishAllClaudeBillingPayerStateInvalidation,
+  publishClaudeBillingPayerStateInvalidation,
+} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-invalidation';
 import {
   ANTHROPIC_OAUTH_BETA,
   ANTHROPIC_VERSION,
@@ -120,6 +127,7 @@ export async function retireUnreferencedClaudeBillingPayer(
     )
   );
   invalidateAllClaudeBillingPayerState();
+  await publishAllClaudeBillingPayerStateInvalidation();
 }
 
 export type ClaudeBillingRemoval = {
@@ -160,6 +168,7 @@ export async function unlinkAndRemoveClaudeBillingGrant(
       const retiring = await findRetiringClaudeBillingPayer(owner, tx);
       if (!retiring) {
         const unreferencedPayer = await removeClaudeBillingGrant(owner, tx);
+        const invalidateAllGrantees = unlinkedPayer !== null;
         if (unlinkedPayer) {
           // A scope that shared this payer while the remote unlink was in flight
           // keeps its grant, but the payer's Anthropic link is already gone:
@@ -193,6 +202,7 @@ export async function unlinkAndRemoveClaudeBillingGrant(
         }
         return {
           kind: 'removed' as const,
+          invalidateAllGrantees,
           // A payer is only ever retired here after this scope's unlink.
           unreferencedPayer:
             unlinkedPayer &&
@@ -214,6 +224,7 @@ export async function unlinkAndRemoveClaudeBillingGrant(
       const unreferencedPayer = await removeClaudeBillingGrant(owner, tx);
       return {
         kind: 'removed' as const,
+        invalidateAllGrantees: false,
         // `unlinked` and `missing` both leave nothing to end at Anthropic.
         unreferencedPayer:
           unreferencedPayer &&
@@ -226,6 +237,11 @@ export async function unlinkAndRemoveClaudeBillingGrant(
 
     if (locked.kind === 'removed') {
       invalidateAllClaudeBillingPayerState();
+      if (locked.invalidateAllGrantees) {
+        await publishAllClaudeBillingPayerStateInvalidation();
+      } else {
+        await publishClaudeBillingPayerStateInvalidation([claudeBillingPayerStateOwnerKey(owner)]);
+      }
       return { unlink, unreferencedPayer: locked.unreferencedPayer };
     }
     if (unlinkAttempts >= MAX_CLAUDE_UNLINK_ATTEMPTS) {
@@ -374,6 +390,7 @@ export async function deleteUserClaudeProfiles(userId: string): Promise<void> {
         .set({ status: 'billing_unavailable' })
         .where(eq(claude_billing_connections.id, row.id));
       invalidateAllClaudeBillingPayerState();
+      await publishAllClaudeBillingPayerStateInvalidation();
     }
   }
 }

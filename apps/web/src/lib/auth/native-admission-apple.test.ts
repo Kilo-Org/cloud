@@ -4,16 +4,17 @@
  * The chain fixtures are real Apple App Attest material:
  * - `REAL_LEAF_DER` is a credential certificate (credCert) and
  *   `REAL_INTERMEDIATE_DER` is its issuer "Apple App Attestation CA 1",
- *   captured from a real attestation. `X509Certificate.verify()` does not
- *   check validity windows, so the short fixture lifetimes do not matter.
+ *   captured from a real attestation. The tests pass a timestamp inside the
+ *   fixture certificate's validity window.
  * - `REAL_ROOT_DER` is Apple's published "Apple App Attestation Root CA".
  * - `EVIL_ROOT_DER` / `EVIL_LEAF_DER` are a self-signed root and a leaf it
  *   signs; their signatures verify but they are not Apple's.
  */
-import { describe, test, expect } from '@jest/globals';
-import { createHash, createSign, generateKeyPairSync } from 'node:crypto';
+import { beforeAll, describe, expect, test } from '@jest/globals';
+import { createHash, createSign, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { decode as decodeCbor, decodeSequence } from 'cbor2';
+import type * as NativeAdmissionApple from './native-admission-apple';
 import {
   appAttestClientDataHash,
   verifyAppleAttestation,
@@ -56,6 +57,10 @@ const REAL_LEAF_NONCE = Buffer.from(
   '5cb9cf80a90f73502ec17f2a80e6476bd33402545d7077f24ba1cb52c227ea3b',
   'hex'
 );
+
+// REAL_LEAF_DER is valid 2026-07-08T20:49:50Z..2026-07-11T20:49:50Z.
+const REAL_NOW = new Date('2026-07-09T12:00:00Z');
+const EVIL_NOW = new Date('2026-09-01T00:00:00Z');
 
 // A self-signed "evil" root CA and a leaf it signs. The signatures verify,
 // but the chain does not terminate at Apple's pinned root.
@@ -175,13 +180,17 @@ function buildAuthData(opts: {
   coseKey: Buffer;
   /** Appended after the COSE key, as current iOS does. Omitted for legacy. */
   extensions?: Buffer;
+  signCount?: number;
+  credentialIdLength?: number;
 }): Buffer {
   const credIdLen = Buffer.alloc(2);
-  credIdLen.writeUInt16BE(opts.credentialId.length);
+  credIdLen.writeUInt16BE(opts.credentialIdLength ?? opts.credentialId.length);
+  const signCount = Buffer.alloc(4);
+  signCount.writeUInt32BE(opts.signCount ?? 0);
   return Buffer.concat([
     opts.rpIdHash,
     Buffer.from([0x40]), // AT flag set
-    Buffer.from([0, 0, 0, 0]), // signCount
+    signCount,
     Buffer.concat([Buffer.from('appattest'), Buffer.alloc(7)]), // production aaguid
     credIdLen,
     opts.credentialId,
@@ -244,7 +253,8 @@ describe('verifyAppleAttestation certificate chain', () => {
       attestationFor([REAL_LEAF_DER, REAL_INTERMEDIATE_DER]),
       challenge,
       keyId,
-      bundleId
+      bundleId,
+      REAL_NOW
     );
 
     // A real Apple chain must pass the certificate-chain, RP ID, flags, and
@@ -259,7 +269,8 @@ describe('verifyAppleAttestation certificate chain', () => {
       attestationFor([REAL_LEAF_DER, REAL_INTERMEDIATE_DER, REAL_ROOT_DER]),
       challenge,
       keyId,
-      bundleId
+      bundleId,
+      REAL_NOW
     );
     expect(result).toEqual({ ok: false, error: 'NONCE_MISMATCH' });
   });
@@ -269,7 +280,8 @@ describe('verifyAppleAttestation certificate chain', () => {
       attestationFor([EVIL_LEAF_DER, EVIL_ROOT_DER]),
       challenge,
       keyId,
-      bundleId
+      bundleId,
+      EVIL_NOW
     );
     expect(result).toEqual({ ok: false, error: 'CERT_CHAIN_INVALID' });
   });
@@ -284,7 +296,8 @@ describe('verifyAppleAttestation certificate chain', () => {
       attestationFor([REAL_LEAF_DER, REAL_INTERMEDIATE_DER]),
       challenge,
       keyId,
-      bundleId
+      bundleId,
+      REAL_NOW
     );
     expect(result).toEqual({ ok: false, error: 'NONCE_MISMATCH' });
   });
@@ -294,7 +307,8 @@ describe('verifyAppleAttestation certificate chain', () => {
       attestationFor([REAL_LEAF_DER, REAL_INTERMEDIATE_DER]),
       challenge,
       credentialId.toString('base64url'),
-      bundleId
+      bundleId,
+      REAL_NOW
     );
     expect(result).toEqual({ ok: false, error: 'NONCE_MISMATCH' });
   });
@@ -304,7 +318,8 @@ describe('verifyAppleAttestation certificate chain', () => {
       attestationFor([REAL_LEAF_DER, REAL_INTERMEDIATE_DER]),
       challenge,
       createHash('sha256').update('other-key').digest('base64'),
-      bundleId
+      bundleId,
+      REAL_NOW
     );
     expect(result).toEqual({ ok: false, error: 'KEY_ID_MISMATCH' });
   });
@@ -320,7 +335,8 @@ describe('verifyAppleAttestation certificate chain', () => {
         buildAttestation([REAL_LEAF_DER, REAL_INTERMEDIATE_DER], full.subarray(0, length)),
         challenge,
         keyId,
-        bundleId
+        bundleId,
+        REAL_NOW
       );
       expect(result).toEqual({ ok: false, error: 'INVALID_ATTEST_FORMAT' });
     }
@@ -332,7 +348,8 @@ describe('verifyAppleAttestation certificate chain', () => {
       attestationFor([REAL_LEAF_DER, REAL_ROOT_DER]),
       challenge,
       keyId,
-      bundleId
+      bundleId,
+      REAL_NOW
     );
     expect(result).toEqual({ ok: false, error: 'CERT_CHAIN_INVALID' });
   });
@@ -347,7 +364,8 @@ describe('verifyAppleAttestation certificate chain', () => {
         attestationFor(chain),
         challenge,
         keyId,
-        bundleId
+        bundleId,
+        REAL_NOW
       );
       expect(result).toEqual({ ok: false, error: 'INVALID_ATTEST_FORMAT' });
     }
@@ -360,7 +378,8 @@ describe('verifyAppleAttestation certificate chain', () => {
       buildAttestation([REAL_LEAF_DER, REAL_INTERMEDIATE_DER, REAL_ROOT_DER], authData),
       challenge,
       keyId,
-      bundleId
+      bundleId,
+      REAL_NOW
     );
     expect(result).toEqual({ ok: false, error: 'RP_ID_MISMATCH' });
   });
@@ -542,7 +561,8 @@ describe('verifyAppleAttestation with authenticator-data extensions', () => {
       attestationWith(authData),
       challenge,
       keyId,
-      bundleId
+      bundleId,
+      REAL_NOW
     );
     expect(result).toEqual({ ok: false, error: 'NONCE_MISMATCH' });
   });
@@ -553,7 +573,8 @@ describe('verifyAppleAttestation with authenticator-data extensions', () => {
       attestationWith(authData),
       challenge,
       keyId,
-      bundleId
+      bundleId,
+      REAL_NOW
     );
     expect(result).toEqual({ ok: false, error: 'NONCE_MISMATCH' });
   });
@@ -572,9 +593,535 @@ describe('verifyAppleAttestation with authenticator-data extensions', () => {
       attestationWith(authData),
       challenge,
       keyId,
-      bundleId
+      bundleId,
+      REAL_NOW
     );
     expect(result).toEqual({ ok: false, error: 'INVALID_ATTEST_FORMAT' });
+  });
+});
+
+// ── Synthetic-chain conformance tests ──────────────────────────────────────
+
+const TEST_ECDSA_SHA256_OID = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+const TEST_BASIC_CONSTRAINTS_OID = [0x55, 0x1d, 0x13];
+const TEST_NONCE_OID = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x63, 0x64, 0x08, 0x02];
+
+type TestKeyPair = { publicKey: KeyObject; privateKey: KeyObject };
+
+function generateTestKeyPair(): TestKeyPair {
+  return generateKeyPairSync('ec', { namedCurve: 'P-256' }) as TestKeyPair;
+}
+
+function testDerLength(length: number): Buffer {
+  if (length < 0x80) return Buffer.from([length]);
+  if (length < 0x100) return Buffer.from([0x81, length]);
+  const out = Buffer.alloc(3);
+  out[0] = 0x82;
+  out.writeUInt16BE(length, 1);
+  return out;
+}
+
+function testDerElement(tag: number, ...parts: Buffer[]): Buffer {
+  const body = Buffer.concat(parts);
+  return Buffer.concat([Buffer.from([tag]), testDerLength(body.length), body]);
+}
+
+function testDerOid(encoded: number[]): Buffer {
+  return testDerElement(0x06, Buffer.from(encoded));
+}
+
+function testDerInteger(value: number): Buffer {
+  if (value === 0) return testDerElement(0x02, Buffer.from([0x00]));
+  const bytes: number[] = [];
+  for (let remaining = value; remaining > 0; remaining = Math.floor(remaining / 0x100)) {
+    bytes.unshift(remaining & 0xff);
+  }
+  if ((bytes[0] & 0x80) !== 0) bytes.unshift(0x00);
+  return testDerElement(0x02, Buffer.from(bytes));
+}
+
+function testDerName(commonName: string): Buffer {
+  return testDerElement(
+    0x30,
+    testDerElement(
+      0x31,
+      testDerElement(
+        0x30,
+        testDerOid([0x55, 0x04, 0x03]),
+        testDerElement(0x0c, Buffer.from(commonName, 'utf8'))
+      )
+    )
+  );
+}
+
+function testDerUtcTime(date: Date): Buffer {
+  const iso = date.toISOString();
+  const value = [
+    iso.slice(2, 4),
+    iso.slice(5, 7),
+    iso.slice(8, 10),
+    iso.slice(11, 13),
+    iso.slice(14, 16),
+    iso.slice(17, 19),
+  ].join('');
+  return testDerElement(0x17, Buffer.from(`${value}Z`, 'ascii'));
+}
+
+function testExtension(oid: number[], value: Buffer): Buffer {
+  return testDerElement(0x30, testDerOid(oid), testDerElement(0x04, value));
+}
+
+function testBasicConstraints(cA: boolean): Buffer {
+  return testDerElement(0x30, testDerElement(0x01, Buffer.from([cA ? 0xff : 0x00])));
+}
+
+function buildTestCertificate(opts: {
+  serial: number;
+  subject: string;
+  issuer: string;
+  subjectPublicKey: KeyObject;
+  issuerPrivateKey: KeyObject;
+  notBefore: Date;
+  notAfter: Date;
+  extensions: Buffer[];
+}): Buffer {
+  const spki = opts.subjectPublicKey.export({ type: 'spki', format: 'der' }) as Buffer;
+  const algorithm = testDerElement(0x30, testDerOid(TEST_ECDSA_SHA256_OID));
+  const tbsFields = [
+    testDerElement(0xa0, testDerInteger(2)),
+    testDerInteger(opts.serial),
+    algorithm,
+    testDerName(opts.issuer),
+    testDerElement(0x30, testDerUtcTime(opts.notBefore), testDerUtcTime(opts.notAfter)),
+    testDerName(opts.subject),
+    spki,
+  ];
+  if (opts.extensions.length > 0) {
+    tbsFields.push(testDerElement(0xa3, testDerElement(0x30, ...opts.extensions)));
+  }
+  const tbs = testDerElement(0x30, ...tbsFields);
+  const signature = createSign('sha256').update(tbs).sign(opts.issuerPrivateKey);
+  return testDerElement(
+    0x30,
+    tbs,
+    algorithm,
+    testDerElement(0x03, Buffer.concat([Buffer.from([0x00]), signature]))
+  );
+}
+
+function testKeyPoint(publicKey: KeyObject): Buffer {
+  const jwk = publicKey.export({ format: 'jwk' }) as { x?: string; y?: string };
+  if (!jwk.x || !jwk.y) throw new Error('missing EC coordinates');
+  return Buffer.concat([
+    Buffer.from([0x04]),
+    Buffer.from(jwk.x, 'base64url'),
+    Buffer.from(jwk.y, 'base64url'),
+  ]);
+}
+
+function testCoseKeyForPoint(point: Buffer): Buffer {
+  return cborMap([
+    [cborInt(1), cborInt(2)],
+    [cborInt(-1), cborInt(1)],
+    [cborInt(-2), cborBytes(point.subarray(1, 33))],
+    [cborInt(-3), cborBytes(point.subarray(33, 65))],
+  ]);
+}
+
+describe('verifyAppleAttestation conformance', () => {
+  const teamId = 'WRPHYY66V6';
+  const bundleId = 'com.reelreel.app.dev';
+  const rpIdHash = createHash('sha256').update(`${teamId}.${bundleId}`).digest();
+  const challenge = 'c2VydmVyLWNoYWxsZW5nZQ';
+  const clientDataHash = appAttestClientDataHash(challenge);
+  const now = new Date('2026-07-09T12:00:00Z');
+  const validFrom = new Date('2026-07-08T00:00:00Z');
+  const validTo = new Date('2026-07-10T00:00:00Z');
+  const expiredFrom = new Date('2026-06-01T00:00:00Z');
+  const expiredTo = new Date('2026-06-02T00:00:00Z');
+  const futureFrom = new Date('2026-07-20T00:00:00Z');
+  const futureTo = new Date('2026-07-21T00:00:00Z');
+
+  const rootKey = generateTestKeyPair();
+  const intermediateKey = generateTestKeyPair();
+  const subrootKey = generateTestKeyPair();
+  const leafKey = generateTestKeyPair();
+  const otherKey = generateTestKeyPair();
+  const p384LeafKey = generateKeyPairSync('ec', { namedCurve: 'P-384' }) as TestKeyPair;
+
+  const leafPoint = testKeyPoint(leafKey.publicKey);
+  const leafKeyId = createHash('sha256').update(leafPoint).digest();
+
+  const rootDer = buildTestCertificate({
+    serial: 1,
+    subject: 'Test Root',
+    issuer: 'Test Root',
+    subjectPublicKey: rootKey.publicKey,
+    issuerPrivateKey: rootKey.privateKey,
+    notBefore: validFrom,
+    notAfter: validTo,
+    extensions: [testExtension(TEST_BASIC_CONSTRAINTS_OID, testBasicConstraints(true))],
+  });
+  const rootSha256 = createHash('sha256').update(rootDer).digest('hex');
+
+  function issueIntermediate(opts?: {
+    keyPair?: TestKeyPair;
+    issuerKeyPair?: TestKeyPair;
+    issuer?: string;
+    subject?: string;
+    notBefore?: Date;
+    notAfter?: Date;
+    extensions?: Buffer[];
+    serial?: number;
+  }): Buffer {
+    const keyPair = opts?.keyPair ?? intermediateKey;
+    const issuerKeyPair = opts?.issuerKeyPair ?? rootKey;
+    return buildTestCertificate({
+      serial: opts?.serial ?? 2,
+      subject: opts?.subject ?? 'Test Intermediate',
+      issuer: opts?.issuer ?? 'Test Root',
+      subjectPublicKey: keyPair.publicKey,
+      issuerPrivateKey: issuerKeyPair.privateKey,
+      notBefore: opts?.notBefore ?? validFrom,
+      notAfter: opts?.notAfter ?? validTo,
+      extensions: opts?.extensions ?? [
+        testExtension(TEST_BASIC_CONSTRAINTS_OID, testBasicConstraints(true)),
+      ],
+    });
+  }
+
+  const intermediateDer = issueIntermediate();
+
+  function issueLeaf(opts: {
+    authData: Buffer;
+    serial: number;
+    keyPair?: TestKeyPair;
+    issuerKeyPair?: TestKeyPair;
+    issuer?: string;
+    notBefore?: Date;
+    notAfter?: Date;
+    extensions?: Buffer[];
+  }): Buffer {
+    const nonce = createHash('sha256')
+      .update(Buffer.concat([opts.authData, clientDataHash]))
+      .digest();
+    const extensions = opts.extensions ?? [
+      testExtension(TEST_NONCE_OID, nonceExtensionValue(nonce)),
+    ];
+    return buildTestCertificate({
+      serial: opts.serial,
+      subject: 'Test Leaf',
+      issuer: opts.issuer ?? 'Test Intermediate',
+      subjectPublicKey: (opts.keyPair ?? leafKey).publicKey,
+      issuerPrivateKey: (opts.issuerKeyPair ?? intermediateKey).privateKey,
+      notBefore: opts.notBefore ?? validFrom,
+      notAfter: opts.notAfter ?? validTo,
+      extensions,
+    });
+  }
+
+  function validAuthData(opts?: {
+    credentialId?: Buffer;
+    credentialIdLength?: number;
+    coseKey?: Buffer;
+    signCount?: number;
+  }): Buffer {
+    return buildAuthData({
+      rpIdHash,
+      credentialId: opts?.credentialId ?? leafKeyId,
+      credentialIdLength: opts?.credentialIdLength,
+      coseKey: opts?.coseKey ?? testCoseKeyForPoint(leafPoint),
+      signCount: opts?.signCount,
+    });
+  }
+
+  function attestationFor(leaf: Buffer, intermediate: Buffer, authData: Buffer, third?: Buffer) {
+    return buildAttestation(third ? [leaf, intermediate, third] : [leaf, intermediate], authData);
+  }
+
+  function validAttestationParts(serial: number) {
+    const authData = validAuthData();
+    const leaf = issueLeaf({ authData, serial });
+    return { authData, leaf, keyId: leafKeyId.toString('base64') };
+  }
+
+  let verifier!: typeof NativeAdmissionApple;
+
+  beforeAll(async () => {
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('@kilocode/uts-contracts', () => ({
+        ...jest.requireActual<Record<string, unknown>>('@kilocode/uts-contracts'),
+        APPLE_APP_ATTEST_ROOT: Buffer.from(rootDer),
+        APPLE_APP_ATTEST_ROOT_SHA256: rootSha256,
+      }));
+      verifier = await import('./native-admission-apple');
+    });
+  });
+
+  test('verifies a valid end-to-end attestation', async () => {
+    const { authData, leaf, keyId } = validAttestationParts(10);
+    const result = await verifier.verifyAppleAttestation(
+      attestationFor(leaf, intermediateDer, authData),
+      challenge,
+      keyId,
+      bundleId,
+      now
+    );
+    expect(result).toEqual({
+      ok: true,
+      credentialId: leafKeyId,
+      publicKeySpkiBase64: leafKey.publicKey
+        .export({ type: 'spki', format: 'der' })
+        .toString('base64'),
+    });
+  });
+
+  test('rejects duplicate keys in the top-level attestation map', async () => {
+    const { authData, leaf, keyId } = validAttestationParts(11);
+    const attStmt = cborMap([
+      [cborText('x5c'), cborArray([cborBytes(leaf), cborBytes(intermediateDer)])],
+    ]);
+    const object = cborMap([
+      [cborText('fmt'), cborText('apple-appattest')],
+      [cborText('fmt'), cborText('apple-appattest')],
+      [cborText('attStmt'), attStmt],
+      [cborText('authData'), cborBytes(authData)],
+    ]);
+    const result = await verifier.verifyAppleAttestation(
+      object.toString('base64'),
+      challenge,
+      keyId,
+      bundleId,
+      now
+    );
+    expect(result).toEqual({ ok: false, error: 'INVALID_ATTEST_FORMAT' });
+  });
+
+  test('rejects duplicate keys in the nested attStmt map', async () => {
+    const { authData, leaf, keyId } = validAttestationParts(12);
+    const x5c = cborArray([cborBytes(leaf), cborBytes(intermediateDer)]);
+    const attStmt = cborMap([
+      [cborText('x5c'), x5c],
+      [cborText('x5c'), x5c],
+    ]);
+    const object = cborMap([
+      [cborText('fmt'), cborText('apple-appattest')],
+      [cborText('attStmt'), attStmt],
+      [cborText('authData'), cborBytes(authData)],
+    ]);
+    const result = await verifier.verifyAppleAttestation(
+      object.toString('base64'),
+      challenge,
+      keyId,
+      bundleId,
+      now
+    );
+    expect(result).toEqual({ ok: false, error: 'INVALID_ATTEST_FORMAT' });
+  });
+
+  test('rejects duplicate keys in the assertion map', async () => {
+    const counter = Buffer.alloc(4);
+    counter.writeUInt32BE(1);
+    const authData = Buffer.concat([rpIdHash, Buffer.from([0x00]), counter]);
+    const nonce = createHash('sha256')
+      .update(Buffer.concat([authData, clientDataHash]))
+      .digest();
+    const signature = createSign('sha256').update(nonce).sign(leafKey.privateKey);
+    const assertion = cborMap([
+      [cborText('signature'), cborBytes(signature)],
+      [cborText('signature'), cborBytes(signature)],
+      [cborText('authenticatorData'), cborBytes(authData)],
+    ]).toString('base64');
+    const publicKeySpkiBase64 = leafKey.publicKey
+      .export({ type: 'spki', format: 'der' })
+      .toString('base64');
+    const result = await verifyAppleAssertion(clientDataHash, assertion, publicKeySpkiBase64);
+    expect(result).toEqual({ ok: false, error: 'INVALID_ASSERTION' });
+  });
+
+  test('rejects expired and not-yet-valid leaf certificates', async () => {
+    for (const [notBefore, notAfter, serial] of [
+      [expiredFrom, expiredTo, 13],
+      [futureFrom, futureTo, 14],
+    ] as const) {
+      const authData = validAuthData();
+      const leaf = issueLeaf({ authData, serial: serial + 20, notBefore, notAfter });
+      const result = await verifier.verifyAppleAttestation(
+        attestationFor(leaf, intermediateDer, authData),
+        challenge,
+        leafKeyId.toString('base64'),
+        bundleId,
+        now
+      );
+      expect(result).toEqual({ ok: false, error: 'CERT_CHAIN_INVALID' });
+    }
+  });
+
+  test('rejects expired and not-yet-valid intermediate certificates', async () => {
+    for (const [notBefore, notAfter, serial] of [
+      [expiredFrom, expiredTo, 3],
+      [futureFrom, futureTo, 4],
+    ] as const) {
+      const intermediate = issueIntermediate({ serial, notBefore, notAfter });
+      const { authData, leaf, keyId } = validAttestationParts(serial + 20);
+      const result = await verifier.verifyAppleAttestation(
+        attestationFor(leaf, intermediate, authData),
+        challenge,
+        keyId,
+        bundleId,
+        now
+      );
+      expect(result).toEqual({ ok: false, error: 'CERT_CHAIN_INVALID' });
+    }
+  });
+
+  test('rejects an intermediate without CA basic constraints', async () => {
+    for (const extensions of [
+      [],
+      [testExtension(TEST_BASIC_CONSTRAINTS_OID, testBasicConstraints(false))],
+    ]) {
+      const intermediate = issueIntermediate({ serial: 5, extensions });
+      const { authData, leaf, keyId } = validAttestationParts(25);
+      const result = await verifier.verifyAppleAttestation(
+        attestationFor(leaf, intermediate, authData),
+        challenge,
+        keyId,
+        bundleId,
+        now
+      );
+      expect(result).toEqual({ ok: false, error: 'CERT_CHAIN_INVALID' });
+    }
+  });
+
+  test('rejects a three-certificate chain not ending at the pinned root', async () => {
+    const subroot = buildTestCertificate({
+      serial: 6,
+      subject: 'Test Subroot',
+      issuer: 'Test Root',
+      subjectPublicKey: subrootKey.publicKey,
+      issuerPrivateKey: rootKey.privateKey,
+      notBefore: validFrom,
+      notAfter: validTo,
+      extensions: [testExtension(TEST_BASIC_CONSTRAINTS_OID, testBasicConstraints(true))],
+    });
+    const intermediate = issueIntermediate({
+      serial: 7,
+      issuer: 'Test Subroot',
+      issuerKeyPair: subrootKey,
+    });
+    const { authData, leaf, keyId } = validAttestationParts(27);
+    const result = await verifier.verifyAppleAttestation(
+      attestationFor(leaf, intermediate, authData, subroot),
+      challenge,
+      keyId,
+      bundleId,
+      now
+    );
+    expect(result).toEqual({ ok: false, error: 'CERT_CHAIN_INVALID' });
+  });
+
+  test('rejects a non-zero attestation sign counter', async () => {
+    const authData = validAuthData({ signCount: 1 });
+    const leaf = issueLeaf({ authData, serial: 28 });
+    const result = await verifier.verifyAppleAttestation(
+      attestationFor(leaf, intermediateDer, authData),
+      challenge,
+      leafKeyId.toString('base64'),
+      bundleId,
+      now
+    );
+    expect(result).toEqual({ ok: false, error: 'INVALID_ATTEST_FORMAT' });
+  });
+
+  test('rejects a credential ID length other than 32', async () => {
+    const credentialId = Buffer.alloc(31, 0x11);
+    const authData = validAuthData({ credentialId });
+    const leaf = issueLeaf({ authData, serial: 29 });
+    const result = await verifier.verifyAppleAttestation(
+      attestationFor(leaf, intermediateDer, authData),
+      challenge,
+      credentialId.toString('base64'),
+      bundleId,
+      now
+    );
+    expect(result).toEqual({ ok: false, error: 'INVALID_ATTEST_FORMAT' });
+  });
+
+  test('rejects a credential ID that extends past authData', async () => {
+    const authData = buildAuthData({
+      rpIdHash,
+      credentialId: Buffer.alloc(0),
+      credentialIdLength: 32,
+      coseKey: Buffer.alloc(0),
+    });
+    const leaf = issueLeaf({ authData, serial: 30 });
+    const result = await verifier.verifyAppleAttestation(
+      attestationFor(leaf, intermediateDer, authData),
+      challenge,
+      Buffer.alloc(32, 0x11).toString('base64'),
+      bundleId,
+      now
+    );
+    expect(result).toEqual({ ok: false, error: 'INVALID_ATTEST_FORMAT' });
+  });
+
+  test('rejects a keyId that is not the SHA-256 of the leaf certificate key', async () => {
+    const credentialId = Buffer.alloc(32, 0x11);
+    const authData = validAuthData({ credentialId });
+    const leaf = issueLeaf({ authData, serial: 31 });
+    const result = await verifier.verifyAppleAttestation(
+      attestationFor(leaf, intermediateDer, authData),
+      challenge,
+      credentialId.toString('base64'),
+      bundleId,
+      now
+    );
+    expect(result).toEqual({ ok: false, error: 'KEY_ID_MISMATCH' });
+  });
+
+  test('rejects a COSE key that differs from the leaf certificate key', async () => {
+    const otherPoint = testKeyPoint(otherKey.publicKey);
+    const authData = validAuthData({ coseKey: testCoseKeyForPoint(otherPoint) });
+    const leaf = issueLeaf({ authData, serial: 32 });
+    const result = await verifier.verifyAppleAttestation(
+      attestationFor(leaf, intermediateDer, authData),
+      challenge,
+      leafKeyId.toString('base64'),
+      bundleId,
+      now
+    );
+    expect(result).toEqual({ ok: false, error: 'KEY_ID_MISMATCH' });
+  });
+
+  test('rejects a leaf certificate key that is not an uncompressed P-256 point', async () => {
+    const authData = validAuthData();
+    const leaf = issueLeaf({ authData, serial: 33, keyPair: p384LeafKey });
+    const result = await verifier.verifyAppleAttestation(
+      attestationFor(leaf, intermediateDer, authData),
+      challenge,
+      leafKeyId.toString('base64'),
+      bundleId,
+      now
+    );
+    expect(result).toEqual({ ok: false, error: 'CERT_CHAIN_INVALID' });
+  });
+
+  test('rejects a certificate carrying more than one nonce extension', () => {
+    const nonceExtension = testExtension(
+      TEST_NONCE_OID,
+      nonceExtensionValue(Buffer.alloc(32, 0xab))
+    );
+    const cert = buildTestCertificate({
+      serial: 34,
+      subject: 'Duplicate Nonce',
+      issuer: 'Test Intermediate',
+      subjectPublicKey: leafKey.publicKey,
+      issuerPrivateKey: intermediateKey.privateKey,
+      notBefore: validFrom,
+      notAfter: validTo,
+      extensions: [nonceExtension, nonceExtension],
+    });
+    expect(extractAppleAttestNonce(cert)).toBeNull();
   });
 });
 

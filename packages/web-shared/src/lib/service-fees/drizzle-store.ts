@@ -1,12 +1,17 @@
 import 'server-only';
 
+import type Stripe from 'stripe';
+
 import {
+  ServiceFeeAssessmentWriteConflictError,
   sanitizeServiceFeeAssessmentMetadata,
   type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
 } from '@kilocode/web-shared/lib/service-fees/assessments';
+import type { ServiceFeeCheckoutDependencies } from '@kilocode/web-shared/lib/service-fees/checkout';
 import {
   acquireOrganizationServiceFeeExemptionLock,
+  getEffectiveOrganizationServiceFeeExemption,
   type ActiveOrganizationRef,
   type OrganizationServiceFeeExemptionRecord,
   type OrganizationServiceFeeExemptionStore,
@@ -21,7 +26,7 @@ import {
   type OrganizationServiceFeeExemption,
   type StripeServiceFeeAssessment,
 } from '@kilocode/db/schema';
-import { and, desc, eq, isNull, lte, or } from 'drizzle-orm';
+import { and, desc, eq, isNull, lte, or, sql } from 'drizzle-orm';
 
 export type ServiceFeeDbOrTx = typeof db | DrizzleTransaction;
 
@@ -113,7 +118,7 @@ export function createServiceFeeAssessmentStore(
       return toAssessmentRecord(row);
     },
 
-    async update(assessmentKey, patch) {
+    async update(assessmentKey, patch, options) {
       const set = toAssessmentUpdate(patch);
       if (Object.keys(set).length === 0) {
         const existing = await store.findByAssessmentKey(assessmentKey);
@@ -123,13 +128,53 @@ export function createServiceFeeAssessmentStore(
         return existing;
       }
 
+      const guard = assessmentUpdateGuard(assessmentKey, patch);
+      const guardedConditions = [guard];
+      if (options?.expectedMetadata !== undefined) {
+        guardedConditions.push(
+          sql`${stripe_service_fee_assessments.metadata} = ${JSON.stringify(
+            sanitizeServiceFeeAssessmentMetadata(options.expectedMetadata)
+          )}::jsonb`
+        );
+      }
+      if (options?.expectedRefunds !== undefined) {
+        guardedConditions.push(
+          eq(
+            stripe_service_fee_assessments.refunded_product_minor,
+            options.expectedRefunds.refundedProductMinor
+          ),
+          eq(
+            stripe_service_fee_assessments.refunded_fee_minor,
+            options.expectedRefunds.refundedFeeMinor
+          ),
+          eq(
+            stripe_service_fee_assessments.refunded_gross_minor,
+            options.expectedRefunds.refundedGrossMinor
+          )
+        );
+      }
+      if (options?.expectedSettledAt !== undefined) {
+        guardedConditions.push(
+          options.expectedSettledAt === null
+            ? isNull(stripe_service_fee_assessments.settled_at)
+            : eq(stripe_service_fee_assessments.settled_at, options.expectedSettledAt)
+        );
+      }
+      const updateGuard = guardedConditions.length === 1 ? guard : and(...guardedConditions);
+      const hasExpectedState =
+        options?.expectedMetadata !== undefined ||
+        options?.expectedRefunds !== undefined ||
+        options?.expectedSettledAt !== undefined;
       const [row] = await dbOrTx
         .update(stripe_service_fee_assessments)
         .set(set)
-        .where(assessmentUpdateGuard(assessmentKey, patch))
+        .where(updateGuard)
         .returning();
 
       if (!row) {
+        if (hasExpectedState) {
+          throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
+        }
         throw new Error(`service fee assessment ${assessmentKey} was not updated`);
       }
 
@@ -251,6 +296,35 @@ export function createServiceFeeStores(dbOrTx: ServiceFeeDbOrTx = db): {
   return {
     assessments: createServiceFeeAssessmentStore(dbOrTx),
     exemptions: createOrganizationServiceFeeExemptionStore(dbOrTx),
+  };
+}
+
+export function createTopUpServiceFeeDependencies(client: Stripe): ServiceFeeCheckoutDependencies {
+  const stores = createServiceFeeStores();
+  return {
+    store: stores.assessments,
+    findEffectiveExemption: async (organizationId, at) =>
+      getEffectiveOrganizationServiceFeeExemption({
+        store: stores.exemptions,
+        organizationId,
+        at,
+      }),
+    stripe: client,
+    listCheckoutLineItems: (sessionId, params) =>
+      client.checkout.sessions.listLineItems(sessionId, params),
+    expireCheckoutSession: sessionId => client.checkout.sessions.expire(sessionId),
+    createInvoiceItem: itemParams => client.invoiceItems.create(itemParams),
+    retrieveCheckoutSessionCreated: async paymentIntentId => {
+      try {
+        const listed = await client.checkout.sessions.list({
+          payment_intent: paymentIntentId,
+          limit: 1,
+        });
+        return listed.data[0]?.created ?? null;
+      } catch {
+        return null;
+      }
+    },
   };
 }
 

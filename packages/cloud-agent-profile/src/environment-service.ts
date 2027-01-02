@@ -6,7 +6,7 @@ import {
   organizations,
   type CloudAgentEnvironment,
 } from '@kilocode/db/schema';
-import { and, asc, count, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   anyEncryptedEnvelopeSchema,
@@ -59,8 +59,7 @@ import {
   allowedDraftRunCondition,
   buildEnvironmentOwnershipCondition,
   environmentContainsRepository,
-  selectActiveEnvironments,
-  selectEnvironmentsContainingRepository,
+  setupRunOwnershipCondition,
   type EnvironmentSelection,
 } from './environment-lookup';
 import {
@@ -72,6 +71,7 @@ import {
   repositoryColumnsOfCreate,
   repositoryPathOf,
   sandboxRepositoriesOf,
+  type EnvironmentReferenceSource,
   type EnvironmentSandboxRepository,
 } from './environment-repositories';
 import {
@@ -258,7 +258,12 @@ function toBaseResponseColumns(environment: CloudAgentEnvironment): {
   };
 }
 
-function ownerOf(environment: CloudAgentEnvironment): EnvironmentOwner {
+type EnvironmentReferenceRow = EnvironmentReferenceSource &
+  Pick<CloudAgentEnvironment, 'owned_by_organization_id' | 'owned_by_user_id'>;
+
+function ownerOf(
+  environment: Pick<CloudAgentEnvironment, 'owned_by_organization_id' | 'owned_by_user_id'>
+): EnvironmentOwner {
   if (environment.owned_by_organization_id !== null) {
     return { type: 'organization', id: environment.owned_by_organization_id };
   }
@@ -268,7 +273,7 @@ function ownerOf(environment: CloudAgentEnvironment): EnvironmentOwner {
   throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Environment has no owner' });
 }
 
-function referenceOf(environment: CloudAgentEnvironment): EnvironmentReference {
+function referenceOf(environment: EnvironmentReferenceRow): EnvironmentReference {
   return referenceWithOwner(environment, ownerOf(environment));
 }
 
@@ -386,35 +391,27 @@ async function applySecretChanges(
   return changed;
 }
 
-async function countsFor(
-  db: WorkerDb,
-  environmentIds: string[]
-): Promise<{
-  plainVarCount: Map<string, number>;
-  secretCount: Map<string, number>;
-}> {
-  if (environmentIds.length === 0) {
-    return { plainVarCount: new Map(), secretCount: new Map() };
-  }
-
-  const varCounts = await db
+async function lockDraftSetupRun(
+  tx: EnvironmentTransaction,
+  environmentId: string,
+  owner: EnvironmentOwner
+) {
+  const [run] = await tx
     .select({
-      environmentId: cloud_agent_environment_vars.environment_id,
-      isSecret: cloud_agent_environment_vars.is_secret,
-      count: count(),
+      id: cloud_agent_environment_setup_runs.id,
+      data: cloud_agent_environment_setup_runs.data,
     })
-    .from(cloud_agent_environment_vars)
-    .where(inArray(cloud_agent_environment_vars.environment_id, environmentIds))
-    .groupBy(cloud_agent_environment_vars.environment_id, cloud_agent_environment_vars.is_secret);
-
-  const plainVarCount = new Map<string, number>();
-  const secretCount = new Map<string, number>();
-  for (const row of varCounts) {
-    const target = row.isSecret ? secretCount : plainVarCount;
-    target.set(row.environmentId, Number(row.count));
-  }
-
-  return { plainVarCount, secretCount };
+    .from(cloud_agent_environment_setup_runs)
+    .where(
+      and(
+        eq(cloud_agent_environment_setup_runs.draft_environment_id, environmentId),
+        inArray(cloud_agent_environment_setup_runs.status, [...OPEN_SETUP_RUN_STATUSES]),
+        setupRunOwnershipCondition(owner)
+      )
+    )
+    .for('update')
+    .limit(1);
+  return run;
 }
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -867,6 +864,7 @@ async function updateEnvironmentInternal(
   let environment: CloudAgentEnvironment;
   let state: ReturnType<typeof deriveUpdateState>;
   let networkRows: Awaited<ReturnType<typeof networkSecretRow>>[] = [];
+  let lockedSetupRun: Awaited<ReturnType<typeof lockDraftSetupRun>> | undefined;
 
   if (lockedEnvironment !== undefined) {
     environment = lockedEnvironment;
@@ -916,6 +914,9 @@ async function updateEnvironmentInternal(
     if (input.owner.type === 'organization') {
       await lockActiveOrganization(tx, input.owner.id);
     }
+    if (finalSecretChanges.size > 0) {
+      lockedSetupRun = await lockDraftSetupRun(tx, input.environmentId, input.owner);
+    }
     const [locked] = await tx
       .select()
       .from(cloud_agent_environments)
@@ -944,6 +945,9 @@ async function updateEnvironmentInternal(
   } else {
     if (input.owner.type === 'organization') {
       await lockActiveOrganization(tx, input.owner.id);
+    }
+    if (finalSecretChanges.size > 0) {
+      lockedSetupRun = await lockDraftSetupRun(tx, input.environmentId, input.owner);
     }
     const [locked] = await tx
       .select()
@@ -1015,21 +1019,27 @@ async function updateEnvironmentInternal(
     }
   }
 
+  if (lockedSetupRun !== undefined && environment.is_draft) {
+    const generatedKeys = Array.isArray(lockedSetupRun.data.generated_secret_keys)
+      ? lockedSetupRun.data.generated_secret_keys
+      : [];
+    const remainingKeys = generatedKeys.filter(key => !finalSecretChanges.has(key));
+    if (remainingKeys.length !== generatedKeys.length) {
+      await tx
+        .update(cloud_agent_environment_setup_runs)
+        .set({
+          data: sql`${cloud_agent_environment_setup_runs.data} || ${JSON.stringify({ generated_secret_keys: remainingKeys })}::jsonb`,
+        })
+        .where(eq(cloud_agent_environment_setup_runs.id, lockedSetupRun.id));
+    }
+  }
+
   if (plainVars !== undefined && state.plainVarsChanged) {
     await replacePlainVars(tx, input.environmentId, plainVars);
   }
 
-  // The cap is enforced above from the resulting set; this keeps the stored
-  // rows as the last word for a set that predates the limit.
-  if (changesVariables) {
-    const [row] = await tx
-      .select({ count: count() })
-      .from(cloud_agent_environment_vars)
-      .where(eq(cloud_agent_environment_vars.environment_id, input.environmentId));
-    validateEnvironmentVarCount(Number(row?.count ?? 0));
-  }
-
-  // Name, allocation and network policy are not build inputs; they never advance the revision.
+  // Name, allocation and network-policy columns are not build inputs; the derived
+  // egress_required_hosts set is, so a change to it advances configuration_revision.
   // All column changes go into one UPDATE (none for a no-op edit).
   const updateValues = {
     ...(name !== undefined && name !== environment.name ? { name } : {}),
@@ -1410,24 +1420,42 @@ export async function getEnvironmentNames(
   return new Map(environments.map(environment => [environment.id, environment.name]));
 }
 
-async function summarizeEnvironments(
-  db: WorkerDb,
-  environments: CloudAgentEnvironment[]
-): Promise<EnvironmentSummary[]> {
-  if (environments.length === 0) return [];
+type EnvironmentSummaryRow = {
+  environment: CloudAgentEnvironment;
+  plainVarCount: number | string | null;
+  secretCount: number | string | null;
+};
 
-  const { plainVarCount, secretCount } = await countsFor(
-    db,
-    environments.map(environment => environment.id)
-  );
+/**
+ * Per-environment variable counts joined in the same statement as the listing,
+ * so rows and counts share one MVCC snapshot. The aggregate is correlated to the
+ * outer environment and uses the environment_id index.
+ */
+function environmentVariableCountsLateral(db: Pick<WorkerDb, 'select'>) {
+  return db
+    .select({
+      plainVarCount:
+        sql<number>`(count(*) filter (where not ${cloud_agent_environment_vars.is_secret}))::int`.as(
+          'plain_var_count'
+        ),
+      secretCount:
+        sql<number>`(count(*) filter (where ${cloud_agent_environment_vars.is_secret}))::int`.as(
+          'secret_count'
+        ),
+    })
+    .from(cloud_agent_environment_vars)
+    .where(eq(cloud_agent_environment_vars.environment_id, cloud_agent_environments.id))
+    .as('environment_variable_counts');
+}
 
-  return environments.map(environment => ({
-    ...toBaseResponseColumns(environment),
-    ...identityResponseOf(environment),
-    plainVarCount: plainVarCount.get(environment.id) ?? 0,
-    secretCount: secretCount.get(environment.id) ?? 0,
-    commandCount: environment.commands.length,
-  }));
+function summaryOfRow(row: EnvironmentSummaryRow): EnvironmentSummary {
+  return {
+    ...toBaseResponseColumns(row.environment),
+    ...identityResponseOf(row.environment),
+    plainVarCount: Number(row.plainVarCount ?? 0),
+    secretCount: Number(row.secretCount ?? 0),
+    commandCount: row.environment.commands.length,
+  };
 }
 
 export async function listEnvironments(
@@ -1435,8 +1463,30 @@ export async function listEnvironments(
   owner: EnvironmentOwner,
   repository: EnvironmentRepositoryIdentity
 ): Promise<EnvironmentSummary[]> {
-  const environments = await selectEnvironmentsContainingRepository(db, owner, repository);
-  return summarizeEnvironments(db, environments);
+  const variableCounts = environmentVariableCountsLateral(db);
+  const rows = await db
+    .select({
+      environment: cloud_agent_environments,
+      plainVarCount: variableCounts.plainVarCount,
+      secretCount: variableCounts.secretCount,
+    })
+    .from(cloud_agent_environments)
+    .leftJoin(
+      organizations,
+      eq(cloud_agent_environments.owned_by_organization_id, organizations.id)
+    )
+    .leftJoinLateral(variableCounts, sql`true`)
+    .where(
+      and(
+        buildEnvironmentOwnershipCondition(owner),
+        environmentContainsRepository(repository),
+        eq(cloud_agent_environments.is_draft, false),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .orderBy(asc(cloud_agent_environments.name), asc(cloud_agent_environments.id));
+
+  return rows.map(summaryOfRow);
 }
 
 /** List every environment an owner has, across all repositories. */
@@ -1444,15 +1494,21 @@ export async function listEnvironmentsForOwner(
   db: WorkerDb,
   owner: EnvironmentOwner
 ): Promise<EnvironmentSummary[]> {
-  const environments = await db
-    .select()
+  const variableCounts = environmentVariableCountsLateral(db);
+  const rows = await db
+    .select({
+      environment: cloud_agent_environments,
+      plainVarCount: variableCounts.plainVarCount,
+      secretCount: variableCounts.secretCount,
+    })
     .from(cloud_agent_environments)
+    .leftJoinLateral(variableCounts, sql`true`)
     .where(
       and(buildEnvironmentOwnershipCondition(owner), eq(cloud_agent_environments.is_draft, false))
     )
-    .orderBy(cloud_agent_environments.name, cloud_agent_environments.id);
+    .orderBy(asc(cloud_agent_environments.name), asc(cloud_agent_environments.id));
 
-  return summarizeEnvironments(db, environments);
+  return rows.map(summaryOfRow);
 }
 
 export type HostedEnvironmentRepositorySummary = {
@@ -1606,6 +1662,17 @@ function environmentVariablesSql(options?: {
     : aggregated;
 }
 
+/**
+ * Variables for an implicit repository lookup. Aggregation only runs when the
+ * statement matched exactly one environment; a conflict needs names and ids
+ * only, so it must not read or serialize variable rows.
+ */
+function singleEnvironmentVariablesSql(): SQL<StoredEnvironmentVariableRow[]> {
+  return sql<
+    StoredEnvironmentVariableRow[]
+  >`case when count(*) over () = 1 then ${environmentVariablesSql()} else '[]'::json end`;
+}
+
 function sessionEnvironmentOf(
   environment: CloudAgentEnvironment,
   vars: readonly StoredEnvironmentVariableRow[]
@@ -1630,18 +1697,6 @@ function sessionEnvironmentOf(
     egressAllowlist: environment.egress_allowlist,
     egressRequiredHosts: environment.egress_required_hosts ?? [],
   };
-}
-
-/** The environment row with this id when its owning organization is active. */
-async function readActiveEnvironment(
-  db: Pick<WorkerDb, 'select'>,
-  environmentId: string
-): Promise<CloudAgentEnvironment | null> {
-  const [environment] = await selectActiveEnvironments(
-    db,
-    eq(cloud_agent_environments.id, environmentId)
-  );
-  return environment ?? null;
 }
 
 /**
@@ -1712,7 +1767,7 @@ export async function loadEnvironmentForSession(
   const rows = await db
     .select({
       environment: cloud_agent_environments,
-      vars: environmentVariablesSql(),
+      vars: singleEnvironmentVariablesSql(),
     })
     .from(cloud_agent_environments)
     .leftJoin(
@@ -1742,15 +1797,40 @@ export async function loadEnvironmentForSession(
 
 /**
  * The current owner, revision and repositories of an environment, or null when
- * it no longer exists or its owning organization is deleted. Build admission
- * and publication recheck this before acting.
+ * it no longer exists, is a draft, or its owning organization is deleted. Build
+ * admission and publication recheck this before acting.
  */
 export async function readEnvironmentReference(
-  db: WorkerDb,
+  db: Pick<WorkerDb, 'select'>,
   environmentId: string
 ): Promise<EnvironmentReference | null> {
-  const environment = await readActiveEnvironment(db, environmentId);
-  return environment === null ? null : referenceOf(environment);
+  const [environment] = await db
+    .select({
+      id: cloud_agent_environments.id,
+      owned_by_organization_id: cloud_agent_environments.owned_by_organization_id,
+      owned_by_user_id: cloud_agent_environments.owned_by_user_id,
+      configuration_revision: cloud_agent_environments.configuration_revision,
+      repositories: cloud_agent_environments.repositories,
+      platform: cloud_agent_environments.platform,
+      repo_full_name: cloud_agent_environments.repo_full_name,
+      gitlab_clone_url: cloud_agent_environments.gitlab_clone_url,
+      bitbucket_workspace_uuid: cloud_agent_environments.bitbucket_workspace_uuid,
+      bitbucket_repository_uuid: cloud_agent_environments.bitbucket_repository_uuid,
+    })
+    .from(cloud_agent_environments)
+    .leftJoin(
+      organizations,
+      eq(cloud_agent_environments.owned_by_organization_id, organizations.id)
+    )
+    .where(
+      and(
+        eq(cloud_agent_environments.id, environmentId),
+        eq(cloud_agent_environments.is_draft, false),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .limit(1);
+  return environment === undefined ? null : referenceOf(environment);
 }
 
 /**

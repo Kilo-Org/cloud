@@ -350,10 +350,7 @@
         "includePersonal": {
           "type": "boolean"
         }
-      },
-      "required": [
-        "profileId"
-      ]
+      }
     },
     "tags": [
       "agentprofiles",
@@ -585,11 +582,11 @@
               "key": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 256
+                "maxLength": 128
               },
               "value": {
                 "type": "string",
-                "maxLength": 10000
+                "maxLength": 8192
               },
               "isSecret": {
                 "type": "boolean"
@@ -633,7 +630,7 @@
           }
         },
         "commands": {
-          "maxItems": 21,
+          "maxItems": 40,
           "type": "array",
           "items": {
             "type": "string",
@@ -2477,7 +2474,7 @@
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         },
         "commands": {
-          "maxItems": 21,
+          "maxItems": 40,
           "type": "array",
           "items": {
             "type": "string",
@@ -2692,11 +2689,11 @@
         "key": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 256
+          "maxLength": 128
         },
         "value": {
           "type": "string",
-          "maxLength": 10000
+          "maxLength": 8192
         },
         "isSecret": {
           "type": "boolean"
@@ -10927,7 +10924,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -11025,7 +11022,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -11177,7 +11174,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -11282,7 +11279,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -11892,7 +11889,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -13655,7 +13652,8 @@
       "properties": {
         "cloudAgentSessionId": {
           "type": "string",
-          "pattern": "^workspace_[\\w-]+$"
+          "minLength": 1,
+          "maxLength": 256
         }
       },
       "required": [
@@ -13762,7 +13760,8 @@
       "properties": {
         "cloudAgentSessionId": {
           "type": "string",
-          "pattern": "^workspace_[\\w-]+$"
+          "minLength": 1,
+          "maxLength": 256
         }
       },
       "required": [
@@ -14628,15 +14627,32 @@
         "forceRefresh": {
           "default": false,
           "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       }
     },
     "tags": [
       "cloudagentnext",
       "listgithubrepositories",
-      "forcerefresh"
+      "forcerefresh",
+      "search",
+      "limit",
+      "offset"
     ],
-    "searchBlob": "cloudAgentNext.listGitHubRepositories List the user's GitHub repositories available for cloud agent use, with optional refresh. cloudagentnext listgithubrepositories forcerefresh forceRefresh"
+    "searchBlob": "cloudAgentNext.listGitHubRepositories List the user's GitHub repositories available for cloud agent use, with optional refresh. cloudagentnext listgithubrepositories forcerefresh search limit offset forceRefresh search limit offset"
   },
   "cloudAgentNext.listGitLabRepositories": {
     "path": "cloudAgentNext.listGitLabRepositories",
@@ -14649,15 +14665,32 @@
         "forceRefresh": {
           "default": false,
           "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       }
     },
     "tags": [
       "cloudagentnext",
       "listgitlabrepositories",
-      "forcerefresh"
+      "forcerefresh",
+      "search",
+      "limit",
+      "offset"
     ],
-    "searchBlob": "cloudAgentNext.listGitLabRepositories List the user's GitLab repositories available for cloud agent use, with optional refresh. cloudagentnext listgitlabrepositories forcerefresh forceRefresh"
+    "searchBlob": "cloudAgentNext.listGitLabRepositories List the user's GitLab repositories available for cloud agent use, with optional refresh. cloudagentnext listgitlabrepositories forcerefresh search limit offset forceRefresh search limit offset"
   },
   "cloudAgentNext.listHostedSessions": {
     "path": "cloudAgentNext.listHostedSessions",
@@ -19343,6 +19376,26 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "cursor": {
+          "type": "object",
+          "properties": {
+            "createdAt": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "createdAt",
+            "id"
+          ]
+        },
+        "includeTotal": {
+          "type": "boolean"
+        },
         "status": {
           "type": "string",
           "enum": [
@@ -19377,11 +19430,13 @@
       "organizationid",
       "limit",
       "offset",
+      "cursor",
+      "includetotal",
       "status",
       "repofullname",
       "platform"
     ],
-    "searchBlob": "codeReviews.listForOrganization List code reviews belonging to an organization with pagination and filtering by status, repository, and platform, redacting internal session IDs for non-admin members. codereviews listfororganization organizationid limit offset status repofullname platform organizationId limit offset status repoFullName platform"
+    "searchBlob": "codeReviews.listForOrganization List code reviews belonging to an organization with pagination and filtering by status, repository, and platform, redacting internal session IDs for non-admin members. codereviews listfororganization organizationid limit offset cursor includetotal status repofullname platform organizationId limit offset cursor includeTotal status repoFullName platform"
   },
   "codeReviews.listForUser": {
     "path": "codeReviews.listForUser",
@@ -19402,6 +19457,26 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "cursor": {
+          "type": "object",
+          "properties": {
+            "createdAt": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "createdAt",
+            "id"
+          ]
+        },
+        "includeTotal": {
+          "type": "boolean"
         },
         "status": {
           "type": "string",
@@ -19433,11 +19508,13 @@
       "listforuser",
       "limit",
       "offset",
+      "cursor",
+      "includetotal",
       "status",
       "repofullname",
       "platform"
     ],
-    "searchBlob": "codeReviews.listForUser List the signed-in user's own code reviews with pagination and filtering by status, repository, and platform. codereviews listforuser limit offset status repofullname platform limit offset status repoFullName platform"
+    "searchBlob": "codeReviews.listForUser List the signed-in user's own code reviews with pagination and filtering by status, repository, and platform. codereviews listforuser limit offset cursor includetotal status repofullname platform limit offset cursor includeTotal status repoFullName platform"
   },
   "codeReviews.retrigger": {
     "path": "codeReviews.retrigger",
@@ -28049,7 +28126,8 @@
           "properties": {
             "cloudAgentSessionId": {
               "type": "string",
-              "pattern": "^workspace_[\\w-]+$"
+              "minLength": 1,
+              "maxLength": 256
             },
             "organizationId": {
               "type": "string",
@@ -28158,7 +28236,8 @@
           "properties": {
             "cloudAgentSessionId": {
               "type": "string",
-              "pattern": "^workspace_[\\w-]+$"
+              "minLength": 1,
+              "maxLength": 256
             },
             "organizationId": {
               "type": "string",
@@ -29419,6 +29498,20 @@
         "forceRefresh": {
           "default": false,
           "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -29430,9 +29523,12 @@
       "cloudagentnext",
       "listgithubrepositories",
       "organizationid",
-      "forcerefresh"
+      "forcerefresh",
+      "search",
+      "limit",
+      "offset"
     ],
-    "searchBlob": "organizations.cloudAgentNext.listGitHubRepositories List GitHub repositories available to the organization for Cloud Agent, ordered by recent usage. organizations cloudagentnext listgithubrepositories organizationid forcerefresh organizationId forceRefresh"
+    "searchBlob": "organizations.cloudAgentNext.listGitHubRepositories List GitHub repositories available to the organization for Cloud Agent, ordered by recent usage. organizations cloudagentnext listgithubrepositories organizationid forcerefresh search limit offset organizationId forceRefresh search limit offset"
   },
   "organizations.cloudAgentNext.listGitLabRepositories": {
     "path": "organizations.cloudAgentNext.listGitLabRepositories",
@@ -29450,6 +29546,20 @@
         "forceRefresh": {
           "default": false,
           "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -29461,9 +29571,12 @@
       "cloudagentnext",
       "listgitlabrepositories",
       "organizationid",
-      "forcerefresh"
+      "forcerefresh",
+      "search",
+      "limit",
+      "offset"
     ],
-    "searchBlob": "organizations.cloudAgentNext.listGitLabRepositories List GitLab repositories available to the organization for Cloud Agent, ordered by recent usage. organizations cloudagentnext listgitlabrepositories organizationid forcerefresh organizationId forceRefresh"
+    "searchBlob": "organizations.cloudAgentNext.listGitLabRepositories List GitLab repositories available to the organization for Cloud Agent, ordered by recent usage. organizations cloudagentnext listgitlabrepositories organizationid forcerefresh search limit offset organizationId forceRefresh search limit offset"
   },
   "organizations.cloudAgentNext.listHostedSessions": {
     "path": "organizations.cloudAgentNext.listHostedSessions",
@@ -33962,6 +34075,11 @@
                       "type": {
                         "type": "string",
                         "const": "update"
+                      },
+                      "expectedPolicyRevision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
                       }
                     },
                     "required": [
@@ -36471,6 +36589,11 @@
                       "type": {
                         "type": "string",
                         "const": "update"
+                      },
+                      "expectedPolicyRevision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
                       }
                     },
                     "required": [
@@ -36483,6 +36606,11 @@
                   }
                 ]
               }
+            },
+            "expectedPolicyRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
             }
           },
           "required": [
@@ -36506,9 +36634,10 @@
       "userids",
       "modelpolicy",
       "namedpolicyassignments",
-      "namedpolicydrafts"
+      "namedpolicydrafts",
+      "expectedpolicyrevision"
     ],
-    "searchBlob": "organizations.groups.updateDetails Update a group's details including its members. Use to edit a group and its membership. organizations groups updatedetails organizationid groupid name description userids modelpolicy namedpolicyassignments namedpolicydrafts organizationId groupId name description userIds modelPolicy namedPolicyAssignments namedPolicyDrafts"
+    "searchBlob": "organizations.groups.updateDetails Update a group's details including its members. Use to edit a group and its membership. organizations groups updatedetails organizationid groupid name description userids modelpolicy namedpolicyassignments namedpolicydrafts expectedpolicyrevision organizationId groupId name description userIds modelPolicy namedPolicyAssignments namedPolicyDrafts expectedPolicyRevision"
   },
   "organizations.groups.updateMetadata": {
     "path": "organizations.groups.updateMetadata",
@@ -55369,6 +55498,14 @@
         "isActive": {
           "type": "boolean"
         },
+        "expectedUpdatedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "expectedIsActive": {
+          "type": "boolean"
+        },
         "webhookAuth": {
           "type": "object",
           "properties": {
@@ -55427,11 +55564,13 @@
       "condenseoncomplete",
       "skipifrunning",
       "isactive",
+      "expectedupdatedat",
+      "expectedisactive",
       "webhookauth",
       "cronexpression",
       "crontimezone"
     ],
-    "searchBlob": "webhookTriggers.update Update an existing trigger's settings, such as its model, prompt template, profile, active state, webhook authentication, or cron schedule. Use this to change or disable a trigger. webhooktriggers update triggerid organizationid cloudagentsessionid mode model variant sandboxallocation environmentid prompttemplate profileid bodyschema autocommit condenseoncomplete skipifrunning isactive webhookauth cronexpression crontimezone triggerId organizationId cloudAgentSessionId mode model variant sandboxAllocation environmentId promptTemplate profileId bodySchema autoCommit condenseOnComplete skipIfRunning isActive webhookAuth cronExpression cronTimezone"
+    "searchBlob": "webhookTriggers.update Update an existing trigger's settings, such as its model, prompt template, profile, active state, webhook authentication, or cron schedule. Use this to change or disable a trigger. webhooktriggers update triggerid organizationid cloudagentsessionid mode model variant sandboxallocation environmentid prompttemplate profileid bodyschema autocommit condenseoncomplete skipifrunning isactive expectedupdatedat expectedisactive webhookauth cronexpression crontimezone triggerId organizationId cloudAgentSessionId mode model variant sandboxAllocation environmentId promptTemplate profileId bodySchema autoCommit condenseOnComplete skipIfRunning isActive expectedUpdatedAt expectedIsActive webhookAuth cronExpression cronTimezone"
   },
   "workspaceFolders.create": {
     "path": "workspaceFolders.create",

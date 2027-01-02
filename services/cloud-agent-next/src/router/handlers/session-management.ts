@@ -43,7 +43,7 @@ import {
   isSandboxAllocationAvailable,
 } from '../../sandbox-selection.js';
 import { CODE_REVIEW_PLATFORM } from '../../session-identity.js';
-import { authorizeBotExecution } from './session-execution.js';
+import { prepareBotExecutionAuthorization } from './session-execution.js';
 import { getPgDb } from '../../db/pg.js';
 import { sessionIngest } from '../../session-ingest-auth.js';
 import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
@@ -418,26 +418,21 @@ export function createSessionManagementHandlers() {
             throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_STOP_RETRY_MESSAGE });
           }
 
-          const success = interruptResult !== undefined && interruptResult.state !== 'rejected';
-          const message =
-            interruptResult === undefined
-              ? 'No session work to interrupt'
-              : interruptResult.message;
+          const success = interruptResult !== undefined;
+          const message = success
+            ? 'Session interruption accepted'
+            : 'No session work to interrupt';
 
           if (!success) {
             logger
-              .withFields({
-                reason: message ?? 'No accepted current messages or pending queued messages',
-              })
+              .withFields({ reason: message })
               .info('No accepted current messages or pending queued messages to interrupt');
           }
 
           logger.info('Session interruption completed');
           return {
             success,
-            message: success
-              ? 'Session interruption accepted'
-              : (message ?? 'No session work to interrupt'),
+            message,
             processesFound: false,
           };
         });
@@ -754,10 +749,15 @@ export function createSessionManagementHandlers() {
             cloudAgentSessionId: sessionId,
             expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
-          const botMetadata = await authorizeBotExecution(ctx, sessionId, 'health');
+          const botAuthorization = await prepareBotExecutionAuthorization(ctx, sessionId, 'health');
+          const pendingAuthorization = botAuthorization.authorization;
+          const authorizationResult = pendingAuthorization.then(
+            () => ({ ok: true as const }),
+            (error: unknown) => ({ ok: false as const, error })
+          );
 
           const budget = createDOReplayBudget(signal);
-          let metadata: CloudAgentSessionState | null | undefined = botMetadata;
+          let metadata: CloudAgentSessionState | null | undefined = botAuthorization.metadata;
           if (metadata === undefined) {
             metadata = await readSessionDO(
               env,
@@ -770,6 +770,8 @@ export function createSessionManagementHandlers() {
           }
 
           if (!metadata) {
+            const authResult = await authorizationResult;
+            if (!authResult.ok) throw authResult.error;
             logger.info('Session not found');
             throw new TRPCError({
               code: 'NOT_FOUND',
@@ -785,7 +787,7 @@ export function createSessionManagementHandlers() {
 
           logger.setTags({ sandboxId, orgId: metadata.identity.orgId ?? '(personal)' });
 
-          const activeMessageWork = await (async (): Promise<{
+          const activeMessageWorkPromise = (async (): Promise<{
             messageId: string;
             status: 'pending' | 'running';
             health: 'healthy' | 'stale';
@@ -807,26 +809,24 @@ export function createSessionManagementHandlers() {
                 ? { messageId: queued.messageId, status: 'pending', health: 'healthy' }
                 : null;
           })();
-          const activeExecutionId = activeMessageWork?.messageId;
-          const activeExecutionStatus = activeMessageWork?.status;
-          const executionHealth = activeMessageWork?.health ?? 'none';
 
-          const sandboxStatus: 'healthy' | 'destroyed' | 'unreachable' | 'unknown' =
-            await (async (): Promise<'healthy' | 'destroyed' | 'unreachable' | 'unknown'> => {
-              try {
-                const snapshot = await getSandboxSessionStub(
-                  env,
-                  userId,
-                  sessionId
-                ).getSandboxStatus();
-                return sandboxStatusFromLifecycle(snapshot.status);
-              } catch (error) {
-                logger
-                  .withFields({ error: error instanceof Error ? error.message : String(error) })
-                  .warn('Sandbox status read failed');
-                return 'unknown';
-              }
-            })();
+          const sandboxStatusPromise = (async (): Promise<
+            'healthy' | 'destroyed' | 'unreachable' | 'unknown'
+          > => {
+            try {
+              const snapshot = await getSandboxSessionStub(
+                env,
+                userId,
+                sessionId
+              ).getSandboxStatus();
+              return sandboxStatusFromLifecycle(snapshot.status);
+            } catch (error) {
+              logger
+                .withFields({ error: error instanceof Error ? error.message : String(error) })
+                .warn('Sandbox status read failed');
+              return 'unknown';
+            }
+          })();
 
           const storedAllocation = metadata.workspace?.sandboxAllocation;
           // Continuation reuses only compute the owner can still select. The
@@ -835,42 +835,55 @@ export function createSessionManagementHandlers() {
           const isCodeReviewSession =
             metadata.identity.billingOrigin === CODE_REVIEW_PLATFORM ||
             metadata.identity.createdOnPlatform === CODE_REVIEW_PLATFORM;
-          let sandboxAllocationAuthorized: boolean | undefined;
-          if (isCodeReviewSession) {
-            if (storedAllocation === undefined) {
-              sandboxAllocationAuthorized = true;
-            } else {
-              try {
-                const owner = {
-                  userId: metadata.identity.userId,
-                  ...(metadata.identity.orgId === undefined
-                    ? {}
-                    : { orgId: metadata.identity.orgId }),
-                };
-                // Reuse needs an allocation the owner can use now.
-                const capabilities = await getSandboxSelectionCapabilities(env, owner, {
-                  capability: 'review',
-                  ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
-                });
-                sandboxAllocationAuthorized = isSandboxAllocationAvailable(
-                  capabilities,
-                  storedAllocation
-                );
-              } catch (error) {
-                // Keep authorization fail-closed, but make a failed lookup
-                // distinguishable from a revoked allocation in telemetry.
-                logger
-                  .withFields({
-                    logTag: 'sandbox_allocation_authorization_lookup_failed',
-                    orgId: metadata.identity.orgId ?? '(personal)',
-                    sandboxAllocation: storedAllocation,
-                    error: error instanceof Error ? error.message : String(error),
-                  })
-                  .warn('Sandbox allocation authorization lookup failed');
-                sandboxAllocationAuthorized = false;
-              }
+          const allocationPromise = (async (): Promise<boolean | undefined> => {
+            if (!isCodeReviewSession) return undefined;
+            if (storedAllocation === undefined) return true;
+            try {
+              const owner = {
+                userId: metadata.identity.userId,
+                ...(metadata.identity.orgId === undefined
+                  ? {}
+                  : { orgId: metadata.identity.orgId }),
+              };
+              // Reuse needs an allocation the owner can use now.
+              const capabilities = await getSandboxSelectionCapabilities(env, owner, {
+                capability: 'review',
+                ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
+              });
+              return isSandboxAllocationAvailable(capabilities, storedAllocation);
+            } catch (error) {
+              // Keep authorization fail-closed, but make a failed lookup
+              // distinguishable from a revoked allocation in telemetry.
+              logger
+                .withFields({
+                  logTag: 'sandbox_allocation_authorization_lookup_failed',
+                  orgId: metadata.identity.orgId ?? '(personal)',
+                  sandboxAllocation: storedAllocation,
+                  error: error instanceof Error ? error.message : String(error),
+                })
+                .warn('Sandbox allocation authorization lookup failed');
+              return false;
             }
-          }
+          })();
+
+          const [activeResult, sandboxResult, allocationResult, authResult] =
+            await Promise.allSettled([
+              activeMessageWorkPromise,
+              sandboxStatusPromise,
+              allocationPromise,
+              authorizationResult,
+            ]);
+          if (authResult.status === 'rejected') throw authResult.reason;
+          if (!authResult.value.ok) throw authResult.value.error;
+          if (activeResult.status === 'rejected') throw activeResult.reason;
+          const activeMessageWork = activeResult.value;
+          const activeExecutionId = activeMessageWork?.messageId;
+          const activeExecutionStatus = activeMessageWork?.status;
+          const executionHealth = activeMessageWork?.health ?? 'none';
+          const sandboxStatus =
+            sandboxResult.status === 'fulfilled' ? sandboxResult.value : ('unknown' as const);
+          const sandboxAllocationAuthorized =
+            allocationResult.status === 'fulfilled' ? allocationResult.value : false;
 
           return {
             cloudAgentSessionId: sessionId,

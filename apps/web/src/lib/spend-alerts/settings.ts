@@ -138,6 +138,55 @@ const DEFAULT_RULES: DefaultRulesByKind = {
 
 const RULE_KIND_ORDER: readonly SpendAlertRuleKind[] = SPEND_ALERT_RULE_KINDS;
 
+/** Shared select projection for a rule row left-joined with its live state. */
+export const spendAlertRuleColumns = {
+  kind: spend_alert_rules.kind,
+  ruleEnabled: spend_alert_rules.enabled,
+  thresholdMicrodollars: spend_alert_rules.threshold_microdollars,
+  windowHours: spend_alert_rules.window_hours,
+  multiplierBasisPoints: spend_alert_rules.multiplier_basis_points,
+  emailEnabled: spend_alert_rules.email_enabled,
+  pushEnabled: spend_alert_rules.push_enabled,
+  firing: spend_alert_rule_state.firing,
+  conditionStartedAt: spend_alert_rule_state.condition_started_at,
+  lastValueMicrodollars: spend_alert_rule_state.last_value_microdollars,
+};
+
+export type SpendAlertRuleJoinRow = {
+  kind: SpendAlertRuleKind | null;
+  ruleEnabled: boolean | null;
+  thresholdMicrodollars: number | null;
+  windowHours: number | null;
+  multiplierBasisPoints: number | null;
+  emailEnabled: boolean | null;
+  pushEnabled: boolean | null;
+  firing: boolean | null;
+  conditionStartedAt: string | null;
+  lastValueMicrodollars: number | null;
+};
+
+/**
+ * Maps a nullable left-joined rule/state row to a view, returning `null` when
+ * the settings row has no rule. The rule columns are NOT NULL once `kind` is
+ * present; the fallbacks only satisfy the left join's nullable type.
+ */
+export function mapSpendAlertRuleRow(row: SpendAlertRuleJoinRow): SpendAlertRuleView | null {
+  const kind = row.kind;
+  if (kind === null) return null;
+  return {
+    kind,
+    enabled: row.ruleEnabled ?? true,
+    thresholdMicrodollars: row.thresholdMicrodollars,
+    windowHours: row.windowHours,
+    multiplierBasisPoints: row.multiplierBasisPoints,
+    emailEnabled: row.emailEnabled ?? true,
+    pushEnabled: row.pushEnabled ?? false,
+    firing: row.firing ?? false,
+    conditionStartedAt: row.conditionStartedAt ?? null,
+    lastValueMicrodollars: row.lastValueMicrodollars ?? null,
+  };
+}
+
 export { effectivePushFor } from './push';
 
 function isDatabase(database: DbOrTx): database is Db {
@@ -182,16 +231,7 @@ export async function readSpendAlertSettings(
       .select({
         settingsEnabled: spend_alert_settings.enabled,
         ruleId: spend_alert_rules.id,
-        kind: spend_alert_rules.kind,
-        ruleEnabled: spend_alert_rules.enabled,
-        thresholdMicrodollars: spend_alert_rules.threshold_microdollars,
-        windowHours: spend_alert_rules.window_hours,
-        multiplierBasisPoints: spend_alert_rules.multiplier_basis_points,
-        emailEnabled: spend_alert_rules.email_enabled,
-        pushEnabled: spend_alert_rules.push_enabled,
-        firing: spend_alert_rule_state.firing,
-        conditionStartedAt: spend_alert_rule_state.condition_started_at,
-        lastValueMicrodollars: spend_alert_rule_state.last_value_microdollars,
+        ...spendAlertRuleColumns,
       })
       .from(spend_alert_settings)
       .leftJoin(spend_alert_rules, eq(spend_alert_rules.settings_id, spend_alert_settings.id))
@@ -203,22 +243,9 @@ export async function readSpendAlertSettings(
 
     const rulesByKind = new Map<SpendAlertRuleKind, SpendAlertRuleView>();
     for (const row of rows) {
-      const kind = row.kind;
-      if (kind === null) continue;
-      rulesByKind.set(kind, {
-        kind,
-        // The rule columns are NOT NULL once `kind` is present; the fallbacks
-        // only satisfy the left join's nullable type.
-        enabled: row.ruleEnabled ?? true,
-        thresholdMicrodollars: row.thresholdMicrodollars,
-        windowHours: row.windowHours,
-        multiplierBasisPoints: row.multiplierBasisPoints,
-        emailEnabled: row.emailEnabled ?? true,
-        pushEnabled: row.pushEnabled ?? false,
-        firing: row.firing ?? false,
-        conditionStartedAt: row.conditionStartedAt ?? null,
-        lastValueMicrodollars: row.lastValueMicrodollars ?? null,
-      });
+      const rule = mapSpendAlertRuleRow(row);
+      if (rule === null) continue;
+      rulesByKind.set(rule.kind, rule);
     }
 
     // Always return both kinds in a stable order, filling a missing rule with

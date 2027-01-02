@@ -43,6 +43,18 @@ const mockModeTemplates: ModeTemplate[] = [
       groups: ['read'],
     },
   },
+  {
+    id: 'template-builtin-collision',
+    name: 'Built-in Collision',
+    description: 'A template using a built-in slug',
+    config: {
+      name: 'Code',
+      slug: 'code',
+      roleDefinition: 'Template role',
+      description: 'Template description',
+      groups: ['read'],
+    },
+  },
 ];
 
 const mockUseModeTemplates = jest.fn(() => ({
@@ -622,6 +634,47 @@ describe('ModeForm slug derivation', () => {
 
       expect(inputByLabel(container, 'name').value).toBe('Template Mode');
       expect(inputByLabel(container, 'slug').value).toBe('template-slug');
+    });
+  });
+
+  it('derives a free slug when a template slug collides with a built-in mode', async () => {
+    await withModeForm({}, async container => {
+      await act(async () => {
+        clickSelectItem(container, 'template-builtin-collision');
+      });
+
+      expect(inputByLabel(container, 'name').value).toBe('Code');
+      expect(inputByLabel(container, 'slug').value).toBe('code-2');
+    });
+  });
+
+  it('derives a free slug when a name collides with a built-in mode', async () => {
+    await withModeForm({}, async container => {
+      await act(async () => {
+        setInputValue(inputByLabel(container, 'name'), 'Code');
+      });
+
+      expect(inputByLabel(container, 'slug').value).toBe('code-2');
+    });
+  });
+
+  it('rejects creating a custom mode with a built-in slug', async () => {
+    const onSubmit = jest.fn(async () => {});
+    await withModeForm({ onSubmit }, async container => {
+      await act(async () => {
+        setInputValue(inputByLabel(container, 'name'), 'My Custom Mode');
+      });
+      await act(async () => {
+        setInputValue(inputByLabel(container, 'slug'), 'code');
+      });
+      const form = container.querySelector('form');
+      if (!form) throw new Error('Missing form');
+      await act(async () => {
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      });
+
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('reserved for a built-in mode');
     });
   });
 

@@ -1,7 +1,8 @@
 import { TRPCError } from '@trpc/server';
+import { getWorkerDb } from '@kilocode/db/client';
 import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import { parseWorkspaceSessionCallbackTarget } from '@kilocode/worker-utils/cloud-agent-authority';
-import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { queryAccessibleCloudAgentSessionAndAccount } from '@kilocode/worker-utils/cloud-agent-session-access';
 import {
   CHILD_SESSION_CALLBACK_VERSION,
   formatChildQuestionCallbackMetadataPrompt,
@@ -9,7 +10,6 @@ import {
   stripChildCallbackFreeText,
   type ChildSessionCallbackPayload,
 } from '@kilocode/worker-utils/cloud-agent-child-callback';
-import { requireCurrentSessionAccess } from '../session-access.js';
 import { fetchSessionMetadata } from '../session/metadata.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { sameOrganizationId } from '../shared/organization-id.js';
@@ -112,6 +112,18 @@ export async function resolveCallbackWorkspace(
   };
 }
 
+export function hasValidWorkspaceCallbackJob(
+  job: CallbackQueueJob
+): job is CallbackQueueJob & { parentSession: { userId: string; messageId: string } } {
+  const source = job.parentSession;
+  return Boolean(
+    source?.userId &&
+    isCanonicalMessageId(source.messageId) &&
+    isControlPlaneSessionId(job.payload.cloudAgentSessionId) &&
+    ('type' in job || job.payload.sessionId === job.payload.cloudAgentSessionId)
+  );
+}
+
 /**
  * Delivers a child result to one existing chat in the child's parent workspace.
  * This path rechecks lineage, workspace, owner, organization and current
@@ -122,20 +134,31 @@ export async function deliverWorkspaceSessionCallback(
   job: CallbackQueueJob,
   attempts: number
 ): Promise<DeliveryResult> {
-  const source = job.parentSession;
-  const interaction = 'type' in job;
   const targetSessionId = parseWorkspaceSessionCallbackTarget(job.target.url);
-  if (
-    targetSessionId === null ||
-    !source?.userId ||
-    !isCanonicalMessageId(source.messageId) ||
-    !isControlPlaneSessionId(job.payload.cloudAgentSessionId) ||
-    (!interaction && job.payload.sessionId !== job.payload.cloudAgentSessionId)
-  ) {
+  if (targetSessionId === null || !hasValidWorkspaceCallbackJob(job)) {
     return { type: 'failed', error: 'Invalid workspace session callback' };
   }
+  const source = job.parentSession;
+  const interaction = 'type' in job;
 
   try {
+    // One client and one 3-branch query resolve both the account state and session access.
+    // Start it before the workspace reads so the Postgres round trip overlaps them.
+    const sessionAccessOutcome = (async () => {
+      try {
+        const db = getWorkerDb(env.HYPERDRIVE.connectionString, {
+          connectionTimeoutMillis: 2_000,
+          query_timeout: 2_000,
+        });
+        const result = await queryAccessibleCloudAgentSessionAndAccount(db, {
+          kiloUserId: source.userId,
+          cloudAgentSessionId: targetSessionId,
+        });
+        return { ok: true as const, ...result };
+      } catch (error) {
+        return { ok: false as const, error };
+      }
+    })();
     const [workspace, target] = await Promise.all([
       resolveCallbackWorkspace(env, source.userId, job.payload.cloudAgentSessionId),
       // The named chat only. A deleted target fails rather than moving to another chat.
@@ -152,24 +175,24 @@ export async function deliverWorkspaceSessionCallback(
     ) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace session callback denied' });
     }
-    await requireCurrentSessionAccess({
-      env,
-      kiloUserId: source.userId,
-      cloudAgentSessionId: targetSessionId,
-      expectedOrganizationId: target.identity.orgId ?? null,
-      expectedKiloSessionId: target.auth.kiloSessionId,
-    });
-    let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
-    try {
-      account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, source.userId);
-    } catch (error) {
+    // Only evaluate the database outcome after permanent workspace and target denials have
+    // passed, so a denied callback keeps precedence over a transient database failure.
+    const sessionAccess = await sessionAccessOutcome;
+    if (!sessionAccess.ok) {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
-        message: 'Account status is temporarily unavailable',
-        cause: error,
+        message: 'Session access is temporarily unavailable',
+        cause: sessionAccess.error,
       });
     }
-    if (!account || account.blocked) {
+    if (
+      !sessionAccess.session ||
+      !sameOrganizationId(sessionAccess.session.organizationId, target.identity.orgId ?? null) ||
+      sessionAccess.session.kiloSessionId !== target.auth.kiloSessionId
+    ) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    }
+    if (!sessionAccess.account || sessionAccess.account.blocked) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace session callback denied' });
     }
     await preflightAndQueuePromptMessage(

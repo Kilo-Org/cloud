@@ -5,42 +5,7 @@ import {
   hasSecurityReviewPermission,
   hasSecurityReviewPermissionSql,
 } from './github-permissions.js';
-
-function sqlToText(node: unknown): string {
-  const parts: string[] = [];
-  collectSqlParts(node, parts);
-  return parts.join('');
-}
-
-function collectSqlParts(node: unknown, parts: string[]): void {
-  if (node == null) return;
-  if (typeof node === 'string' || typeof node === 'number' || typeof node === 'boolean') {
-    parts.push(String(node));
-    return;
-  }
-  if (Array.isArray(node)) {
-    for (const item of node) collectSqlParts(item, parts);
-    return;
-  }
-  if (typeof node === 'object') {
-    const record = node as { queryChunks?: unknown; value?: unknown; name?: unknown };
-    if (Array.isArray(record.queryChunks)) {
-      collectSqlParts(record.queryChunks, parts);
-      return;
-    }
-    if (Array.isArray(record.value)) {
-      collectSqlParts(record.value, parts);
-      return;
-    }
-    if ('value' in record && (record.value == null || typeof record.value !== 'object')) {
-      parts.push(String(record.value));
-      return;
-    }
-    if (typeof record.name === 'string') {
-      parts.push(record.name);
-    }
-  }
-}
+import { sqlToText } from './sql-to-text-test-helpers.js';
 
 const permissionsColumn = sql`COALESCE(a.permissions, b.permissions)`;
 

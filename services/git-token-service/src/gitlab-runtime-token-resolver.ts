@@ -371,15 +371,10 @@ async function evaluateGitLabProjectTokenCandidate(
     }
   }
 
-  const integrationCredential = await resolver.getCredential(
-    params,
-    {
-      credential: 'integration',
-      integrationId: match.integrationId,
-    },
-    undefined,
-    { authorizedIntegration }
-  );
+  const integrationCredential = await resolver.getCredential(params, {
+    credential: 'integration',
+    integrationId: match.integrationId,
+  });
   if (integrationCredential.status !== 'available') {
     if (
       integrationCredential.status === 'reconnect_required' ||
@@ -403,16 +398,11 @@ async function evaluateGitLabProjectTokenCandidate(
   );
   if (projectId === null) return { status: 'lookup_failed' };
 
-  const projectCredential = await resolver.getCredential(
-    params,
-    {
-      credential: 'project-exact',
-      integrationId: match.integrationId,
-      projectId: String(projectId),
-    },
-    undefined,
-    { authorizedIntegration }
-  );
+  const projectCredential = await resolver.getCredential(params, {
+    credential: 'project-exact',
+    integrationId: match.integrationId,
+    projectId: String(projectId),
+  });
   if (projectCredential.status !== 'available') {
     return projectCredential.status === 'not_connected'
       ? { status: 'ruled_out' }
@@ -479,15 +469,10 @@ export async function resolveGitLabRuntimeToken(
     }
     const integration = await dependencies.lookupService.findGitLabIntegration(params);
     if (!integration.success) return integration;
-    const credential = await dependencies.credentialResolver.getCredential(
-      params,
-      {
-        credential: 'integration',
-        integrationId: integration.integrationId,
-      },
-      undefined,
-      { authorizedIntegration: toAuthorizedIntegration(integration) }
-    );
+    const credential = await dependencies.credentialResolver.getCredential(params, {
+      credential: 'integration',
+      integrationId: integration.integrationId,
+    });
     if (credential.status !== 'available') return mapCredentialFailure(credential.status);
     return {
       success: true,

@@ -102,10 +102,12 @@ function mapClaimRow(row: ClaimRow): ClaimResult {
 }
 
 /**
- * Fresh READ COMMITTED decision read used only when the single-statement claim waited on a code
- * lock or hit the conflicting upsert. All CTEs of one statement share a snapshot taken before
- * `locked_code` waits, so they cannot see an attestation inserted by the transaction that held
- * that lock; this second, unlocked statement takes its snapshot after that transaction committed.
+ * Fresh READ COMMITTED decision read used only when the single-statement claim flagged a recheck:
+ * `browser_verified`, `proof_required`, `unknown_key`, a conflicting upsert (`claimed` with no
+ * upserted row), or `invalid_grant` with `consumed_recheck`. All CTEs of one statement share a
+ * snapshot taken before `locked_code` waits, so they cannot see an attestation inserted by the
+ * transaction that held that lock; this second, unlocked statement takes its snapshot after that
+ * transaction committed.
  */
 async function readClaimDecision(
   tx: UtsDb,

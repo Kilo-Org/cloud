@@ -110,6 +110,31 @@ describe('resolveUsageDimensions', () => {
     expect(selectCalls).toHaveLength(1);
   });
 
+  it('re-queries only the still-missing key after a partial conflict-safe insert and caches all resolved keys', async () => {
+    const { executor, selectCalls, insertCalls } = fakeExecutor({
+      selectResults: [
+        [{ kind: 'usage_model', key: 'a-existing' }],
+        [{ kind: 'usage_model', key: 'c-concurrent' }],
+      ],
+      insertResults: [['b-inserted']],
+    });
+    await resolve(executor, { usage_model: ['c-concurrent', 'b-inserted', 'a-existing'] });
+    expect(selectCalls).toHaveLength(2);
+    expect(selectCalls[0].params).toContainEqual(['a-existing', 'b-inserted', 'c-concurrent']);
+    expect(insertCalls).toHaveLength(1);
+    expect(insertCalls[0].values).toEqual([
+      { usage_model: 'b-inserted' },
+      { usage_model: 'c-concurrent' },
+    ]);
+    expect(selectCalls[1].params).toContainEqual(['c-concurrent']);
+    expect(selectCalls[1].params).not.toContainEqual(['b-inserted']);
+    expect(selectCalls[1].params).not.toContainEqual(['a-existing']);
+
+    await resolve(executor, { usage_model: ['c-concurrent', 'b-inserted', 'a-existing'] });
+    expect(selectCalls).toHaveLength(2);
+    expect(insertCalls).toHaveLength(1);
+  });
+
   it('does not insert dimensions for an already-recorded usage id', async () => {
     const { executor, selectCalls, insertCalls } = fakeExecutor({
       selectResults: [[{ kind: 'usage_exists', key: '1' }]],
@@ -177,5 +202,62 @@ describe('resolveUsageDimensions', () => {
     await resolve(executor, { http_user_agent: ['cached-agent'] });
     expect(selectCalls).toHaveLength(1);
     expect(insertCalls).toHaveLength(0);
+  });
+
+  it('does not cache keys resolved from the initial SELECT when remember is false', async () => {
+    const { executor, selectCalls, insertCalls } = fakeExecutor({
+      selectResults: [
+        [{ kind: 'http_user_agent', key: 'read-only-agent' }],
+        [{ kind: 'http_user_agent', key: 'read-only-agent' }],
+      ],
+    });
+    await resolveUsageDimensions(
+      executor,
+      { http_user_agent: ['read-only-agent'] },
+      { remember: false }
+    );
+    expect(selectCalls).toHaveLength(1);
+    await resolveUsageDimensions(executor, { http_user_agent: ['read-only-agent'] });
+    expect(selectCalls).toHaveLength(2);
+    expect(insertCalls).toHaveLength(0);
+  });
+
+  it('does not cache keys returned by INSERT when remember is false', async () => {
+    const { executor, selectCalls, insertCalls } = fakeExecutor({
+      selectResults: [[], []],
+      insertResults: [['uncommitted-model'], ['uncommitted-model']],
+    });
+    await resolveUsageDimensions(
+      executor,
+      { usage_model: ['uncommitted-model'] },
+      { remember: false }
+    );
+    expect(selectCalls).toHaveLength(1);
+    expect(insertCalls).toHaveLength(1);
+    await resolveUsageDimensions(executor, { usage_model: ['uncommitted-model'] });
+    expect(selectCalls).toHaveLength(2);
+    expect(insertCalls).toHaveLength(2);
+  });
+
+  it('does not cache keys resolved from the fallback SELECT when remember is false', async () => {
+    const { executor, selectCalls, insertCalls } = fakeExecutor({
+      selectResults: [
+        [],
+        [{ kind: 'usage_model', key: 'concurrent-model' }],
+        [],
+        [{ kind: 'usage_model', key: 'concurrent-model' }],
+      ],
+      insertResults: [[], []],
+    });
+    await resolveUsageDimensions(
+      executor,
+      { usage_model: ['concurrent-model'] },
+      { remember: false }
+    );
+    expect(selectCalls).toHaveLength(2);
+    expect(insertCalls).toHaveLength(1);
+    await resolveUsageDimensions(executor, { usage_model: ['concurrent-model'] });
+    expect(selectCalls).toHaveLength(4);
+    expect(insertCalls).toHaveLength(2);
   });
 });

@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { toast } from 'sonner-native';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 
 import { CenteredState } from '@/components/centered-state';
 import { SheetHeader } from '@/components/sheet-header';
@@ -20,7 +20,11 @@ import { Text } from '@/components/ui/text';
 import { ICON_TARGET_BOX_CLASS, STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import { stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
+import {
+  estimateDataUrlByteLength,
+  MAX_INLINE_DATA_URL_BYTES,
+  stripDataUrlBase64Prefix,
+} from '@/lib/base64-data-url';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
@@ -31,6 +35,7 @@ import {
   getSafeCacheFilename,
   getShareFailureKind,
   shareLocalFile,
+  ShareRemoteFileError,
 } from '@/lib/share-remote-file';
 import { selectFilePartShareFailureMessage } from '@/lib/share-failure-message';
 import { registerTempFile } from '@/lib/temp-file-registry';
@@ -144,6 +149,9 @@ async function writeDataUrlToCache(
   if (!isCurrentAuthFence(epoch)) {
     throw new AuthEpochChangedError();
   }
+  if (estimateDataUrlByteLength(url, part.mime) > MAX_INLINE_DATA_URL_BYTES) {
+    throw new ShareRemoteFileError('download-too-large');
+  }
   const payload = stripDataUrlBase64Prefix(url, part.mime);
   if (payload === undefined) {
     throw new Error('decode-failed');
@@ -158,6 +166,14 @@ async function writeDataUrlToCache(
     throw new AuthEpochChangedError();
   }
   return result.file;
+}
+
+/** Test-only entry point for exercising the inline cache write path directly. */
+export function __writeDataUrlToCacheForTests(
+  url: string,
+  part: Pick<FilePart, 'id' | 'mime' | 'filename'>
+): Promise<File> {
+  return writeDataUrlToCache(url, part);
 }
 
 /** Resolve the file text for a preview, keeping the file for a later share. */
@@ -451,7 +467,7 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
       if (viewerVisibleRef.current || previewRef.current) {
         setShareError(message);
       } else {
-        toast.error(message);
+        announcingToast.error(message);
       }
     } finally {
       if (isCurrentAuthEpoch(epoch)) {
@@ -499,11 +515,11 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
       }
       if (outcome === 'unavailable') {
         setPreviewUnavailable(true);
-        toast.error(t('agentChat.filePart.previewUnavailable'));
+        announcingToast.error(t('agentChat.filePart.previewUnavailable'));
       } else if (outcome === 'file-unavailable') {
-        toast.error(t('common.fileUnavailable'));
+        announcingToast.error(t('common.fileUnavailable'));
       } else if (outcome === 'failed') {
-        toast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
+        announcingToast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
       }
     } catch (error) {
       if (!isCurrentAuthFence(epoch)) {
@@ -577,17 +593,17 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
     }
     if (resolved.status === 'error') {
       resolved.retry?.();
-      toast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
+      announcingToast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
       return;
     }
-    toast.error(t('agentChat.filePart.previewUnavailable'));
+    announcingToast.error(t('agentChat.filePart.previewUnavailable'));
   }
 
   // A markdown tap during the presign sets `preview` before the URL lands.
   // If the presign then fails, surface the failure instead of a silent no-op.
   useEffect(() => {
     if (preview !== null && resolved.status === 'error') {
-      toast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
+      announcingToast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
       closePreview();
     }
   }, [preview, resolved.status, t]);

@@ -7,10 +7,12 @@ import { pathToFileURL } from 'node:url';
 import {
   CONTROL_PLANE_COMMAND_FAILURE_OUTPUT_MAX_LENGTH,
   CONTROL_PLANE_SETUP_EVENTS,
+  CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH,
   controlPlaneSetupEventSchema,
   type ControlPlaneSetupEvent,
 } from '../../../src/shared/control-plane-protocol.js';
-import { git, type ExecResult } from '../utils.js';
+import { WrapperBootstrapError } from '../bootstrap-error.js';
+import { git, type ExecResult, type ProcessOptions } from '../utils.js';
 import {
   createRepositoryPreparation,
   SETUP_OUTPUT_COMMAND_MAX_CHARS,
@@ -90,6 +92,155 @@ describe('createRepositoryPreparation remote retry diagnostics', () => {
   });
 });
 
+describe('createRepositoryPreparation clone URL validation', () => {
+  const rejectedUrls = [
+    '',
+    ' https://github.com/acme/repo.git',
+    'https://github.com/acme/repo.git ',
+    '-u--upload-pack=sh',
+    '--upload-pack=sh',
+    'https://github.com/acme/repo.git\n',
+    'https://github.com/acme/repo\0.git',
+    'file:///tmp/repo',
+    'ext::sh -c id',
+    'fd::3',
+    'ssh://example.com/acme/repo.git',
+    'git://example.com/acme/repo.git',
+    '/tmp/repo',
+    'example.com:acme/repo.git',
+  ];
+
+  it('refuses unsupported and option-like URLs before invoking git', async () => {
+    for (const url of rejectedUrls) {
+      const gitCalls: string[][] = [];
+      let sleepCalls = 0;
+      const repository = createRepositoryPreparation({
+        runGit: async args => {
+          gitCalls.push(args);
+          return result(0);
+        },
+        runSetup: async () => result(0),
+        sleep: async () => {
+          sleepCalls += 1;
+        },
+        mkdir: async () => undefined,
+        hasGit: async () => false,
+        log: () => undefined,
+      });
+
+      const error = await repository
+        .cloneRepository({
+          git: { url, platform: 'github' },
+          directory: '/workspace/repo',
+          env: {},
+          redact: text => text,
+          signal: new AbortController().signal,
+          onProgress: () => undefined,
+        })
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(WrapperBootstrapError);
+      expect(error).toMatchObject({
+        code: 'WORKSPACE_SETUP_FAILED',
+        subtype: 'workspace_setup_unknown',
+        retryable: false,
+        message: 'Repository URL is not supported',
+      });
+      if (url.length > 0) expect((error as Error).message).not.toContain(url.trim());
+      expect(gitCalls).toEqual([]);
+      expect(sleepCalls).toBe(0);
+    }
+  });
+
+  it('allows file URLs only behind the explicit test opt-in and still refuses ext URLs', async () => {
+    const allowedCalls: Array<{ args: string[]; options?: ProcessOptions }> = [];
+    const allowed = createRepositoryPreparation({
+      runGit: async (args, options) => {
+        allowedCalls.push({ args, options });
+        return result(0);
+      },
+      runSetup: async () => result(0),
+      sleep: async () => undefined,
+      mkdir: async () => undefined,
+      hasGit: async () => false,
+      log: () => undefined,
+      allowFileProtocolForTest: true,
+    });
+    await allowed.cloneRepository({
+      git: { url: 'file:///tmp/fixture-origin.git' },
+      directory: '/workspace/repo',
+      env: {},
+      redact: text => text,
+      signal: new AbortController().signal,
+      onProgress: () => undefined,
+    });
+    expect(allowedCalls).toHaveLength(1);
+    expect(allowedCalls[0]?.args.slice(-3)).toEqual([
+      '--',
+      'file:///tmp/fixture-origin.git',
+      '/workspace/repo',
+    ]);
+    expect(allowedCalls[0]?.options?.env?.GIT_ALLOW_PROTOCOL).toBe('https:http:file');
+
+    const extError = await allowed
+      .cloneRepository({
+        git: { url: 'ext::sh -c id' },
+        directory: '/workspace/other',
+        env: {},
+        redact: text => text,
+        signal: new AbortController().signal,
+        onProgress: () => undefined,
+      })
+      .catch((caught: unknown) => caught);
+    expect(extError).toMatchObject({
+      code: 'WORKSPACE_SETUP_FAILED',
+      retryable: false,
+    });
+    expect(allowedCalls).toHaveLength(1);
+  });
+
+  it('clones http and https URLs after -- and enforces the protocol allowlist in clone and deepen envs', async () => {
+    const happyUrls = [
+      { url: 'https://example.com/acme/repo.git', cloneUrl: 'https://example.com/acme/repo.git' },
+      { url: 'http://example.com/acme/repo.git', cloneUrl: 'http://example.com/acme/repo.git' },
+    ];
+    for (const { url, cloneUrl } of happyUrls) {
+      const calls: Array<{ args: string[]; options?: ProcessOptions }> = [];
+      const repository = createRepositoryPreparation({
+        runGit: async (args, options) => {
+          calls.push({ args, options });
+          if (args.includes('--is-shallow-repository')) {
+            return { stdout: 'true\n', stderr: '', exitCode: 0 };
+          }
+          if (args[0] === 'config' && args[1] === '--unset') return result(5);
+          return result(0);
+        },
+        runSetup: async () => result(0),
+        sleep: async () => undefined,
+        mkdir: async () => undefined,
+        hasGit: async () => false,
+        log: () => undefined,
+      });
+
+      await repository.cloneRepository({
+        git: { url, platform: 'github' },
+        createdOnPlatform: 'webhook',
+        directory: '/workspace/repo',
+        env: {},
+        redact: text => text,
+        signal: new AbortController().signal,
+        onProgress: () => undefined,
+      });
+
+      const cloneCall = calls.find(call => call.args.includes('clone'));
+      expect(cloneCall?.args.slice(-3)).toEqual(['--', cloneUrl, '/workspace/repo']);
+      expect(cloneCall?.options?.env?.GIT_ALLOW_PROTOCOL).toBe('https:http');
+      const deepenCall = calls.find(call => call.args.includes('fetch'));
+      expect(deepenCall?.options?.env?.GIT_ALLOW_PROTOCOL).toBe('https:http');
+    }
+  });
+});
+
 describe('createRepositoryPreparation headCommit timeout subtype', () => {
   it('keeps the legacy subtype when the caller selects none', async () => {
     // The environment builder omits the option, so it must keep the legacy value.
@@ -150,6 +301,57 @@ describe('createRepositoryPreparation headCommit timeout subtype', () => {
 });
 
 describe('createRepositoryPreparation setup command output logging', () => {
+  it('shares the protocol setup-output limit and preserves the boundary', () => {
+    expect(SETUP_OUTPUT_EVENT_LIMIT).toBe(CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH);
+    const event = (output: string): ControlPlaneSetupEvent => ({
+      type: CONTROL_PLANE_SETUP_EVENTS.output,
+      properties: { command: 1, output },
+    });
+    expect(() =>
+      controlPlaneSetupEventSchema.parse(event('a'.repeat(CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH)))
+    ).not.toThrow();
+    expect(() =>
+      controlPlaneSetupEventSchema.parse(
+        event('a'.repeat(CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH + 1))
+      )
+    ).toThrow();
+  });
+
+  it('truncates wrapper output within the shared protocol bound with notice and newline', async () => {
+    const events: ControlPlaneSetupEvent[] = [];
+    const repository = createRepositoryPreparation({
+      runGit: async () => result(0),
+      runSetup: async () => result(0),
+      sleep: async () => undefined,
+      mkdir: async () => undefined,
+      hasGit: async () => true,
+      log: () => undefined,
+    });
+
+    await repository.runSetupCommands(
+      {
+        commands: ['noisy'],
+        kind: 'build',
+        directory: '/workspace/repo',
+        env: {},
+        redact: text => text,
+        signal: new AbortController().signal,
+        onEvent: event => events.push(event),
+        logContext: 'buildId=build',
+      },
+      async (_command, _directory, _env, onOutput) => {
+        onOutput?.('stdout', `${'b'.repeat(CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH + 100)}\n`);
+        return result(0);
+      }
+    );
+
+    const output = events.find(isSetupOutputEvent)?.properties.output ?? '';
+    expect(output.length).toBeLessThanOrEqual(SETUP_OUTPUT_EVENT_LIMIT);
+    expect(output.startsWith('[setup output truncated]\n')).toBe(true);
+    expect(output.endsWith('\n')).toBe(true);
+    expect(() => controlPlaneSetupEventSchema.parse(events.find(isSetupOutputEvent))).not.toThrow();
+  });
+
   it('logs output once per command and coalesces burst output into one event per command', async () => {
     const logs: string[] = [];
     const events: ControlPlaneSetupEvent[] = [];
@@ -509,6 +711,7 @@ describe('createRepositoryPreparation real-git single-branch refspec restoration
           }
         },
         log: () => undefined,
+        allowFileProtocolForTest: true,
       });
 
       const cloned = await repository.cloneRepository({
@@ -678,6 +881,7 @@ describe('createRepositoryPreparation real-git LFS filter disablement', () => {
       mkdir: dir => fs.mkdir(dir, { recursive: true }).then(() => undefined),
       hasGit: async () => false,
       log: () => undefined,
+      allowFileProtocolForTest: true,
     });
     try {
       const script = path.join(tmp, 'lfs-filter.sh');

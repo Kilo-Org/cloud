@@ -18,6 +18,10 @@ import {
 import { readCloudAgentNextSecret } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from './constants.js';
+import {
+  hasRuntimeAuthorizationClaim,
+  tokenHasRuntimeAuthorizationClaim,
+} from './session/runtime-authorization-persistence.js';
 import { logger } from './logger.js';
 import { modelValidationAudience } from './model-validation-audience.js';
 import { currentTraceContext, traceHeaders, traceLogFields } from './trace.js';
@@ -413,10 +417,10 @@ async function validateEndpoint(
     const response = fetched.response;
 
     const responseNow = Date.now();
-    const retryAfterHeader =
+    const retryAfterMs =
       response.status === 429 || response.status === 503
-        ? response.headers.get('retry-after')
-        : null;
+        ? parseRetryAfterMs(response.headers.get('retry-after'), responseNow)
+        : undefined;
 
     if (!response.ok) {
       logValidationAttemptFailure(source, attempt + 1, 'http-error', response.status);
@@ -436,28 +440,10 @@ async function validateEndpoint(
         return { type: 'http-error', status: response.status };
       }
 
-      const retryAfterMs =
-        response.status === 429 || response.status === 503
-          ? parseRetryAfterMs(retryAfterHeader, responseNow)
-          : undefined;
       let cooldownMs: number | undefined;
       let delayMs: number | undefined;
 
-      if (response.status === 429) {
-        if (retryAfterMs !== undefined) {
-          cooldownMs = retryAfterMs;
-          if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
-            if (retryAfterMs > remainingWaitBudgetMs) {
-              recordCooldown(cooldownMs, responseNow);
-              return { type: 'unavailable' };
-            }
-            delayMs = retryAfterMs + boundedPositiveJitterMs();
-          }
-        } else {
-          delayMs = boundedJitteredBackoffMs(attempt);
-          cooldownMs = delayMs;
-        }
-      } else if (response.status === 503 && retryAfterMs !== undefined) {
+      if (retryAfterMs !== undefined) {
         cooldownMs = retryAfterMs;
         if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
           if (retryAfterMs > remainingWaitBudgetMs) {
@@ -466,6 +452,9 @@ async function validateEndpoint(
           }
           delayMs = retryAfterMs + boundedPositiveJitterMs();
         }
+      } else if (response.status === 429) {
+        delayMs = boundedJitteredBackoffMs(attempt);
+        cooldownMs = delayMs;
       } else if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
         delayMs = boundedJitteredBackoffMs(attempt);
       }
@@ -616,7 +605,12 @@ function catalogBaseUrlEncodedInToken(token: string | undefined): string | undef
   }
 }
 
-// Decoding only selects the stricter path; every claim used to issue proof is verified below.
+function tokenWithoutCatalogBase(token: string): string {
+  const encodedBase = catalogBaseUrlEncodedInToken(token);
+  return encodedBase ? token.slice(token.lastIndexOf(':') + 1) : token;
+}
+
+// Every claim used to issue proof is verified here before the validation request is sent.
 async function attestCatalogContext(
   env: ModelValidationEnv,
   context: EffectiveCatalogContext,
@@ -629,8 +623,7 @@ async function attestCatalogContext(
   const token = encodedBase
     ? context.token.slice(context.token.lastIndexOf(':') + 1)
     : context.token;
-  const decoded = jwt.decode(token);
-  if (!decoded || typeof decoded === 'string' || !('runtimeAuthorization' in decoded)) return;
+  if (!hasRuntimeAuthorizationClaim(jwt.decode(token))) return;
   context.runtimeCredential = true;
   const deny = () =>
     new TRPCError({ code: 'FORBIDDEN', message: 'Model catalog authentication unavailable' });
@@ -687,10 +680,13 @@ export async function assertKiloModelAvailable(
       context.organizationId
     );
   }
-  await attestCatalogContext(input.env, context, selectedUrl, officialUrl, input.ctx);
+  context.runtimeCredential = tokenHasRuntimeAuthorizationClaim(
+    context.token ? tokenWithoutCatalogBase(context.token) : undefined
+  );
   const cacheKey = modelValidationCacheKey(selectedUrl, officialUrl, modelId, context);
   let result: ModelValidationResult | undefined = readModelValidationCache(cacheKey);
   if (!result) {
+    await attestCatalogContext(input.env, context, selectedUrl, officialUrl, input.ctx);
     result = await validateFromSource(selectedUrl, publicOfficialUrl, source, modelId, context);
     if (result.type === 'valid') {
       writeModelValidationCache(cacheKey, result);

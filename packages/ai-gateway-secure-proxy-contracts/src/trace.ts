@@ -110,6 +110,37 @@ export function toQueueTraceCarrier(context: TraceContext | undefined): QueueTra
   };
 }
 
+/** Options for {@link extractQueueTraceContext}. */
+export interface ExtractQueueTraceContextOptions {
+  /** Leave objects with an own `kind` property (tagged envelopes) untouched. */
+  skipTagged?: boolean;
+}
+
+/**
+ * Validate and strip an own top-level `trace_context` property from a queued message before
+ * strict schema parsing. Any other unknown key stays in place so strict schemas still reject it.
+ * Objects with an own `kind` property are left untouched when `skipTagged` is set.
+ */
+export function extractQueueTraceContext(
+  body: unknown,
+  options?: ExtractQueueTraceContextOptions
+): {
+  body: unknown;
+  trace: TraceContext | undefined;
+} {
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    Array.isArray(body) ||
+    (options?.skipTagged && Object.hasOwn(body, 'kind')) ||
+    !Object.hasOwn(body, 'trace_context')
+  ) {
+    return { body, trace: undefined };
+  }
+  const { trace_context: rawCarrier, ...rest } = body as Record<string, unknown>;
+  return { body: rest, trace: parseQueueTraceContext(rawCarrier) };
+}
+
 /** Validate a queued `trace_context` carrier into a trace context, or undefined. */
 export function parseQueueTraceContext(raw: unknown): TraceContext | undefined {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;

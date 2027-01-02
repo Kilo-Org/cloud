@@ -38,967 +38,411 @@ Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accep
   };
 }
 
+function architectureDesignCase(
+  slug: string,
+  manifest: string,
+  expected: Extract<DeciderCase['check'], { kind: 'json_equal' }>['value']
+): DeciderCase {
+  return {
+    id: `frontier-planning_design-architecture-design-${slug}`,
+    tier: 'frontier',
+    taskType: 'planning_design',
+    subtaskType: 'architecture_design',
+    systemPrompt: FRONTIER_SYSTEM,
+    userPrompt: `Design the ${slug} replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
+
+Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
+* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
+* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
+* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
+* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
+* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
+
+Service/resource manifest, placement constraints and traffic graph:
+${manifest}
+
+Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
+    check: { kind: 'json_equal', value: expected },
+  };
+}
+
+function technicalPlanningCase(
+  slug: string,
+  manifest: string,
+  expected: Extract<DeciderCase['check'], { kind: 'json_equal' }>['value']
+): DeciderCase {
+  return {
+    id: `frontier-planning_design-technical-planning-${slug}`,
+    tier: 'frontier',
+    taskType: 'planning_design',
+    subtaskType: 'technical_planning',
+    systemPrompt: FRONTIER_SYSTEM,
+    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for ${slug}. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
+
+Hard constraints:
+* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
+* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
+* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
+* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
+
+Specification priorities:
+* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
+* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
+
+Task, dependency, resource and calendar manifests:
+${manifest}
+
+Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
+    check: { kind: 'json_equal', value: expected },
+  };
+}
+
 export const PLANNING_DESIGN_FRONTIER_CASES: readonly DeciderCase[] = [
-  {
-    id: 'frontier-planning_design-architecture-design-stateful-api-zonal-failover',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'architecture_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the stateful-api-zonal-failover replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
-
-Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
-* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
-* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
-* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
-* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
-* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
-
-Service/resource manifest, placement constraints and traffic graph:
-{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[3,3,2,1,2,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[[3,5]],"pinned":[[0,0]],"edges":[[0,2,3],[1,4,2],[3,1,2],[6,3,1],[7,6,3],[1,2,1],[0,1,2],[2,1,5],[1,5,2]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":170,"priority":["cost","traffic"]}
-
-Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        pairs: [0, 3, 3, 3, 0, 3, 3, 3],
-        loads: [5, 10, 5, 10],
-        cost: 85,
-        traffic: 7,
-        imbalance: 5,
-        worstFailure: 49,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-architecture-design-cold-start-model-serving',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'architecture_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the cold-start-model-serving replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
-
-Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
-* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
-* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
-* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
-* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
-* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
-
-Service/resource manifest, placement constraints and traffic graph:
-{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,4,2,1,2,1,3,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,2,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,4],[1,4,3],[3,2,1],[2,0,2],[6,1,3],[7,5,6],[4,7,4],[4,3,6],[0,5,4],[3,1,3]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[4,2,5,1],"failoverLimit":185,"priority":["traffic","cost"]}
-
-Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        pairs: [0, 3, 3, 1, 0, 1, 3, 0],
-        loads: [7, 9, 5, 11],
-        cost: 82,
-        traffic: 13,
-        imbalance: 6,
-        worstFailure: 91,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-architecture-design-token-vault-primary-fencing',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'architecture_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the token-vault-primary-fencing replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
-
-Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
-* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
-* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
-* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
-* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
-* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
-
-Service/resource manifest, placement constraints and traffic graph:
-{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,3,1,2,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,5],[1,4,4],[0,6,5],[2,5,4],[4,6,1],[6,7,5],[5,6,1],[1,2,3],[3,4,3],[2,1,3],[7,4,1]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":200,"priority":["imbalance","cost","traffic"]}
-
-Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        pairs: [0, 2, 3, 0, 1, 2, 1, 1],
-        loads: [8, 7, 7, 8],
-        cost: 89,
-        traffic: 10,
-        imbalance: 1,
-        worstFailure: 70,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-architecture-design-journal-writer-rack-loss',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'architecture_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the journal-writer-rack-loss replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
-
-Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
-* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
-* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
-* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
-* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
-* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
-
-Service/resource manifest, placement constraints and traffic graph:
-{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,2,2,2,1,3,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,2,3]],"separate":[[0,2],[1,4]],"together":[[3,5]],"pinned":[[0,0]],"edges":[[0,2,6],[1,4,5],[7,2,3],[3,4,6],[3,5,3],[4,0,6],[7,6,1],[4,1,5],[7,0,2],[7,4,6],[5,4,4],[6,3,2]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[4,2,5,1],"failoverLimit":215,"priority":["cost","traffic"]}
-
-Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        pairs: [0, 1, 3, 3, 2, 3, 3, 3],
-        loads: [5, 11, 4, 12],
-        cost: 74,
-        traffic: 24,
-        imbalance: 8,
-        worstFailure: 152,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-architecture-design-search-shard-residency',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'architecture_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the search-shard-residency replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
-
-Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
-* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
-* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
-* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
-* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
-* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
-
-Service/resource manifest, placement constraints and traffic graph:
-{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,2,1,3,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,7],[1,4,2],[0,4,3],[3,5,4],[6,4,6],[2,3,2],[1,7,1],[7,3,4],[7,6,1],[4,5,2],[7,1,1],[6,3,1],[0,6,5]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":230,"priority":["traffic","cost"]}
-
-Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        pairs: [0, 3, 3, 1, 0, 1, 1, 1],
-        loads: [10, 5, 5, 10],
-        cost: 85,
-        traffic: 13,
-        imbalance: 5,
-        worstFailure: 91,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-architecture-design-policy-engine-trust-boundary',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'architecture_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the policy-engine-trust-boundary replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
-
-Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
-* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
-* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
-* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
-* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
-* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
-
-Service/resource manifest, placement constraints and traffic graph:
-{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,2,1,2,2,3,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,2,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,3],[1,4,3],[5,2,5],[4,2,5],[6,3,2],[3,2,1],[5,3,4],[7,0,3],[5,1,5]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[4,2,5,1],"failoverLimit":170,"priority":["imbalance","cost","traffic"]}
-
-Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        pairs: [0, 3, 3, 3, 0, 3, 0, 0],
-        loads: [8, 8, 8, 8],
-        cost: 96,
-        traffic: 13,
-        imbalance: 0,
-        worstFailure: 91,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-architecture-design-queue-consumer-anti-affinity',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'architecture_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the queue-consumer-anti-affinity replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
-
-Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
-* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
-* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
-* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
-* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
-* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
-
-Service/resource manifest, placement constraints and traffic graph:
-{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[3,3,2,1,2,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[[3,5]],"pinned":[[0,0]],"edges":[[0,2,4],[1,4,4],[4,5,4],[5,2,5],[7,1,4],[2,6,6],[0,5,5],[7,0,5],[0,7,5],[3,6,5]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":185,"priority":["cost","traffic"]}
-
-Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        pairs: [0, 1, 3, 3, 2, 3, 3, 1],
-        loads: [7, 8, 5, 10],
-        cost: 85,
-        traffic: 13,
-        imbalance: 5,
-        worstFailure: 87,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-architecture-design-compiler-cache-coherence',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'architecture_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the compiler-cache-coherence replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
-
-Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
-* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
-* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
-* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
-* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
-* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
-
-Service/resource manifest, placement constraints and traffic graph:
-{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,4,2,1,2,1,3,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,2,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,5],[1,4,5],[4,6,3],[1,7,5],[0,4,6],[5,2,6],[0,7,1],[1,2,4],[4,2,5],[2,1,3],[6,0,6]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[4,2,5,1],"failoverLimit":200,"priority":["traffic","cost"]}
-
-Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        pairs: [0, 3, 3, 3, 0, 3, 1, 3],
-        loads: [7, 9, 4, 12],
-        cost: 78,
-        traffic: 16,
-        imbalance: 8,
-        worstFailure: 112,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-architecture-design-vector-index-hot-standby',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'architecture_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the vector-index-hot-standby replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
-
-Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
-* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
-* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
-* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
-* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
-* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
-
-Service/resource manifest, placement constraints and traffic graph:
-{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,3,1,2,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,6],[1,4,2],[4,6,2],[7,0,6],[0,7,3],[0,5,3],[4,1,2],[7,1,4],[5,2,4],[0,4,6],[2,7,1],[3,2,5]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":215,"priority":["imbalance","cost","traffic"]}
-
-Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        pairs: [0, 2, 3, 2, 1, 2, 1, 1],
-        loads: [7, 8, 7, 8],
-        cost: 89,
-        traffic: 18,
-        imbalance: 1,
-        worstFailure: 113,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-architecture-design-edge-session-pinned-primary',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'architecture_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the edge-session-pinned-primary replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
-
-Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
-* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
-* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
-* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
-* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
-* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
-
-Service/resource manifest, placement constraints and traffic graph:
-{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,2,2,2,1,3,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,2,3]],"separate":[[0,2],[1,4]],"together":[[3,5]],"pinned":[[0,0]],"edges":[[0,2,7],[1,4,3],[5,7,1],[1,2,6],[7,2,1],[7,1,2],[4,7,1],[0,3,6],[3,4,3],[6,5,2],[3,2,2],[6,7,1],[6,3,4]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[4,2,5,1],"failoverLimit":230,"priority":["cost","traffic"]}
-
-Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        pairs: [0, 3, 3, 3, 0, 3, 3, 3],
-        loads: [4, 12, 4, 12],
-        cost: 72,
-        traffic: 20,
-        imbalance: 8,
-        worstFailure: 140,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-architecture-design-billing-replica-encryption',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'architecture_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the billing-replica-encryption replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
-
-Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
-* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
-* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
-* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
-* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
-* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
-
-Service/resource manifest, placement constraints and traffic graph:
-{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,2,1,3,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,3],[1,4,4],[5,0,1],[5,7,1],[6,5,2],[5,2,6],[4,7,2],[4,6,1],[1,3,2]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":170,"priority":["traffic","cost"]}
-
-Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        pairs: [0, 0, 3, 1, 3, 3, 3, 3],
-        loads: [6, 9, 5, 10],
-        cost: 85,
-        traffic: 8,
-        imbalance: 5,
-        worstFailure: 56,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-architecture-design-durable-timer-locality',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'architecture_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the durable-timer-locality replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
-
-Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
-* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
-* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
-* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
-* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
-* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
-
-Service/resource manifest, placement constraints and traffic graph:
-{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,2,1,2,2,3,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,2,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,4],[1,4,5],[5,0,6],[1,5,1],[2,3,4],[5,4,5],[1,6,4],[3,1,3],[6,0,5],[7,6,2]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[4,2,5,1],"failoverLimit":185,"priority":["imbalance","cost","traffic"]}
-
-Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        pairs: [0, 0, 3, 3, 3, 3, 0, 3],
-        loads: [8, 8, 8, 8],
-        cost: 96,
-        traffic: 21,
-        imbalance: 0,
-        worstFailure: 147,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-architecture-design-media-transcoder-bandwidth',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'architecture_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the media-transcoder-bandwidth replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
-
-Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
-* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
-* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
-* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
-* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
-* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
-
-Service/resource manifest, placement constraints and traffic graph:
-{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[3,3,2,1,2,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[[3,5]],"pinned":[[0,0]],"edges":[[0,2,5],[1,4,2],[5,1,5],[2,4,3],[3,2,1],[4,3,3],[6,0,2],[0,1,2],[6,1,1],[2,0,3],[7,3,1]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":200,"priority":["cost","traffic"]}
-
-Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        pairs: [0, 1, 3, 1, 2, 1, 1, 1],
-        loads: [11, 4, 5, 10],
-        cost: 85,
-        traffic: 14,
-        imbalance: 7,
-        worstFailure: 91,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-architecture-design-audit-log-cross-zone',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'architecture_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the audit-log-cross-zone replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
-
-Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
-* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
-* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
-* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
-* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
-* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
-
-Service/resource manifest, placement constraints and traffic graph:
-{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,4,2,1,2,1,3,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,2,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,6],[1,4,3],[5,1,4],[0,7,3],[3,6,3],[1,3,4],[7,2,1],[2,4,1],[1,5,1],[7,0,1],[6,7,1],[6,2,2]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[4,2,5,1],"failoverLimit":215,"priority":["traffic","cost"]}
-
-Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        pairs: [0, 3, 3, 3, 0, 3, 3, 0],
-        loads: [5, 11, 5, 11],
-        cost: 78,
-        traffic: 12,
-        imbalance: 6,
-        worstFailure: 84,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-architecture-design-tenant-router-noisy-neighbor',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'architecture_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the tenant-router-noisy-neighbor replicated deployment. The exact optimum is required; all numbers are integer costs, not estimates. Services, hosts and pair choices are indexed from zero in their manifest order.
-
-Normative design constraints, taking priority over the team's obsolete "place everything cheapest, then add failover" heuristic:
-* Every service gets exactly one pair from pairs, selected by its pair INDEX from allowed[service]. Both replicas consume size[service] on their hosts for the entire deployment. Host total load <= capacity. The pair contains hosts from different zone values; primary is the numerically lower host, regardless of price or distance.
-* A separate [a,b] pair must have DISJOINT replica-host sets. A together pair must select the SAME pair index. pinned [service,host] fixes that service's primary host, not just one replica. All constraints apply simultaneously.
-* Each communication edge [source,target,weight] contributes weight*distance[primary(source)][primary(target)] to nominal traffic. Count every edge.
-* Consider each SINGLE host failure independently, hosts 0 through 3, including a host with no load. Affected services activate their lowest-numbered surviving replica; unaffected services keep their existing primary. Recompute total weighted communication traffic under that failure. worstFailure is the maximum of these four totals and MUST be <= failoverLimit. Do not substitute a zone outage, minimize each edge independently, or choose alternate primaries opportunistically.
-* cost = sum over hosts(load*price). imbalance = maximum host load minus minimum host load, including empty hosts. All listed metrics in priority are minimized lexicographically in their given order, THEN minimize the pair-index vector lexicographically in services order. An unlisted metric must never precede this last tie-break.
-
-Service/resource manifest, placement constraints and traffic graph:
-{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,3,1,2,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,7],[1,4,4],[6,2,4],[3,2,2],[4,0,6],[0,3,3],[6,0,1],[4,7,6],[5,4,2],[1,3,1],[4,3,2],[1,7,1],[0,5,3]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":230,"priority":["imbalance","cost","traffic"]}
-
-Return ONLY JSON with exactly keys "pairs","loads","cost","traffic","imbalance","worstFailure" in that order. pairs is the chosen pair-INDEX vector, NOT an array of host pairs. loads is in hosts order. Supply the unique globally optimal design under the tie-break above.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        pairs: [0, 2, 3, 0, 1, 0, 3, 1],
-        loads: [7, 8, 7, 8],
-        cost: 89,
-        traffic: 16,
-        imbalance: 1,
-        worstFailure: 100,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-technical-planning-online-ledger-index-cutover',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'technical_planning',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for online-ledger-index-cutover. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
-
-Hard constraints:
-* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
-* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
-* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
-* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
-
-Specification priorities:
-* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
-* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
-
-Task, dependency, resource and calendar manifests:
-{"tasks":["snapshot","reader","shadow","backfill","verify","writer","drain","cutover"],"duration":[1,3,2,1,3,2,1,3],"deps":[[],[],[0,1],[1],[],[2,4],[3,4],[5,6]],"release":[0,1,0,0,0,0,0,0],"memory":[1,2,3,1,2,3,1,2],"io":[1,0,0,1,0,0,1,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[3,5,"io",0],[7,9,"worker",1]],"exclusive":[[3,4]],"deadline":[3,5,7,9,11,13,15,17],"weight":[1,4,2,5,3,1,4,2],"priority":["makespan","tardiness","weightedCompletion"]}
-
-Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        start: [0, 1, 4, 5, 0, 6, 6, 8],
-        finish: [1, 4, 6, 6, 3, 8, 7, 11],
-        makespan: 11,
-        tardiness: 0,
-        weightedCompletion: 126,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-technical-planning-cancel-safe-worker-rollout',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'technical_planning',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for cancel-safe-worker-rollout. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
-
-Hard constraints:
-* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
-* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
-* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
-* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
-
-Specification priorities:
-* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
-* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
-
-Task, dependency, resource and calendar manifests:
-{"tasks":["lease","worker","cancel","dual","probe","fence","drain","switch"],"duration":[2,1,3,2,1,3,2,1],"deps":[[],[],[],[0],[1],[2],[3,4],[5,6]],"release":[0,0,2,0,0,0,0,0],"memory":[2,3,1,2,3,1,2,3],"io":[0,0,1,0,0,1,0,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[4,6,"memory",3]],"exclusive":[[2,5],[1,4]],"deadline":[4,6,8,10,12,14,16,18],"weight":[2,5,3,1,4,2,5,3],"priority":["tardiness","makespan","weightedCompletion"]}
-
-Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        start: [0, 0, 2, 2, 1, 5, 4, 8],
-        finish: [2, 1, 5, 4, 2, 8, 6, 9],
-        makespan: 9,
-        tardiness: 0,
-        weightedCompletion: 109,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-technical-planning-encrypted-token-backfill',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'technical_planning',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for encrypted-token-backfill. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
-
-Hard constraints:
-* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
-* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
-* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
-* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
-
-Specification priorities:
-* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
-* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
-
-Task, dependency, resource and calendar manifests:
-{"tasks":["keys","schema","export","encrypt","verify","reader","writer","seal"],"duration":[3,2,1,3,2,1,3,2],"deps":[[],[],[0],[],[0,1],[2,3],[3,4],[5,6]],"release":[3,0,0,0,0,0,0,0],"memory":[3,1,2,3,1,2,3,1],"io":[0,1,0,0,1,0,0,1],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[2,4,"worker",1],[8,10,"io",0]],"exclusive":[[3,4]],"deadline":[5,7,9,11,13,15,17,19],"weight":[3,1,4,2,5,3,1,4],"priority":["weightedCompletion","makespan","tardiness"]}
-
-Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        start: [3, 0, 6, 0, 6, 7, 8, 11],
-        finish: [6, 2, 7, 3, 8, 8, 11, 13],
-        makespan: 13,
-        tardiness: 3,
-        weightedCompletion: 181,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-technical-planning-regional-cache-repartition',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'technical_planning',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for regional-cache-repartition. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
-
-Hard constraints:
-* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
-* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
-* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
-* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
-
-Specification priorities:
-* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
-* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
-
-Task, dependency, resource and calendar manifests:
-{"tasks":["map","replica","warm","copy","check","drain","route","retire"],"duration":[1,3,2,1,3,2,1,3],"deps":[[],[0],[],[],[1,2],[2],[3,4],[5,6]],"release":[0,1,0,0,0,0,0,0],"memory":[1,2,3,1,2,3,1,2],"io":[1,0,0,1,0,0,1,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[3,5,"io",0],[7,9,"worker",1]],"exclusive":[[2,5],[1,4]],"deadline":[3,5,7,9,11,13,15,17],"weight":[4,2,5,3,1,4,2,5],"priority":["makespan","tardiness","weightedCompletion"]}
-
-Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        start: [0, 1, 0, 2, 4, 3, 7, 8],
-        finish: [1, 4, 2, 3, 7, 5, 8, 11],
-        makespan: 11,
-        tardiness: 0,
-        weightedCompletion: 129,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-technical-planning-journal-checkpoint-upgrade',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'technical_planning',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for journal-checkpoint-upgrade. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
-
-Hard constraints:
-* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
-* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
-* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
-* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
-
-Specification priorities:
-* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
-* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
-
-Task, dependency, resource and calendar manifests:
-{"tasks":["reader","codec","snapshot","replay","compare","writer","fence","seal"],"duration":[2,1,3,2,1,3,2,1],"deps":[[],[],[],[0,1],[1],[1,2],[3,5],[4,6]],"release":[0,0,2,0,0,0,0,0],"memory":[2,3,1,2,3,1,2,3],"io":[0,0,1,0,0,1,0,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[4,6,"memory",3]],"exclusive":[[3,4]],"deadline":[4,6,8,10,12,14,16,18],"weight":[5,3,1,4,2,5,3,1],"priority":["tardiness","makespan","weightedCompletion"]}
-
-Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        start: [0, 0, 2, 2, 1, 5, 8, 10],
-        finish: [2, 1, 5, 4, 2, 8, 10, 11],
-        makespan: 11,
-        tardiness: 0,
-        weightedCompletion: 119,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-technical-planning-tensor-layout-live-migration',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'technical_planning',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for tensor-layout-live-migration. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
-
-Hard constraints:
-* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
-* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
-* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
-* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
-
-Specification priorities:
-* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
-* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
-
-Task, dependency, resource and calendar manifests:
-{"tasks":["layout","alloc","export","pack","check","kernel","drain","flip"],"duration":[3,2,1,3,2,1,3,2],"deps":[[],[],[0],[1],[],[2,3,4],[3,4],[5,6]],"release":[3,0,0,0,0,0,0,0],"memory":[3,1,2,3,1,2,3,1],"io":[0,1,0,0,1,0,0,1],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[2,4,"worker",1],[8,10,"io",0]],"exclusive":[[2,5],[1,4]],"deadline":[5,7,9,11,13,15,17,19],"weight":[1,4,2,5,3,1,4,2],"priority":["weightedCompletion","makespan","tardiness"]}
-
-Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        start: [5, 0, 8, 2, 4, 9, 8, 11],
-        finish: [8, 2, 9, 5, 6, 10, 11, 13],
-        makespan: 13,
-        tardiness: 3,
-        weightedCompletion: 157,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-technical-planning-plugin-permission-split',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'technical_planning',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for plugin-permission-split. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
-
-Hard constraints:
-* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
-* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
-* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
-* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
-
-Specification priorities:
-* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
-* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
-
-Task, dependency, resource and calendar manifests:
-{"tasks":["policy","host","scan","grant","audit","bridge","drain","seal"],"duration":[1,3,2,1,3,2,1,3],"deps":[[],[],[],[0],[1],[2],[0,3,4],[5,6]],"release":[0,1,0,0,0,0,0,0],"memory":[1,2,3,1,2,3,1,2],"io":[1,0,0,1,0,0,1,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[3,5,"io",0],[7,9,"worker",1]],"exclusive":[[3,4]],"deadline":[3,5,7,9,11,13,15,17],"weight":[2,5,3,1,4,2,5,3],"priority":["makespan","tardiness","weightedCompletion"]}
-
-Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        start: [0, 1, 0, 2, 4, 3, 7, 8],
-        finish: [1, 4, 2, 3, 7, 5, 8, 11],
-        makespan: 11,
-        tardiness: 0,
-        weightedCompletion: 142,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-technical-planning-compiler-abi-transition',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'technical_planning',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for compiler-abi-transition. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
-
-Hard constraints:
-* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
-* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
-* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
-* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
-
-Specification priorities:
-* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
-* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
-
-Task, dependency, resource and calendar manifests:
-{"tasks":["abi","parser","symbols","emit","link","plugin","drain","publish"],"duration":[2,1,3,2,1,3,2,1],"deps":[[],[],[0],[],[1],[2,3],[2,3,4],[5,6]],"release":[0,0,2,0,0,0,0,0],"memory":[2,3,1,2,3,1,2,3],"io":[0,0,1,0,0,1,0,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[4,6,"memory",3]],"exclusive":[[2,5],[1,4]],"deadline":[4,6,8,10,12,14,16,18],"weight":[3,1,4,2,5,3,1,4],"priority":["tardiness","makespan","weightedCompletion"]}
-
-Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        start: [0, 0, 2, 2, 1, 5, 5, 8],
-        finish: [2, 1, 5, 4, 2, 8, 7, 9],
-        makespan: 9,
-        tardiness: 0,
-        weightedCompletion: 112,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-technical-planning-tenant-quota-reconciliation',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'technical_planning',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for tenant-quota-reconciliation. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
-
-Hard constraints:
-* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
-* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
-* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
-* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
-
-Specification priorities:
-* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
-* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
-
-Task, dependency, resource and calendar manifests:
-{"tasks":["schema","cap","snapshot","ledger","reconcile","guard","drain","enforce"],"duration":[3,2,1,3,2,1,3,2],"deps":[[],[0],[],[],[1],[2],[3,4],[5,6]],"release":[3,0,0,0,0,0,0,0],"memory":[3,1,2,3,1,2,3,1],"io":[0,1,0,0,1,0,0,1],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[2,4,"worker",1],[8,10,"io",0]],"exclusive":[[3,4]],"deadline":[5,7,9,11,13,15,17,19],"weight":[4,2,5,3,1,4,2,5],"priority":["weightedCompletion","makespan","tardiness"]}
-
-Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        start: [3, 6, 0, 0, 10, 1, 12, 15],
-        finish: [6, 8, 1, 3, 12, 2, 15, 17],
-        makespan: 17,
-        tardiness: 6,
-        weightedCompletion: 189,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-technical-planning-exactly-once-queue-upgrade',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'technical_planning',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for exactly-once-queue-upgrade. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
-
-Hard constraints:
-* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
-* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
-* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
-* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
-
-Specification priorities:
-* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
-* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
-
-Task, dependency, resource and calendar manifests:
-{"tasks":["producer","reader","offset","replay","dedup","consumer","drain","commit"],"duration":[1,3,2,1,3,2,1,3],"deps":[[],[],[],[0,1,2],[1],[2],[3,5],[4,6]],"release":[0,1,0,0,0,0,0,0],"memory":[1,2,3,1,2,3,1,2],"io":[1,0,0,1,0,0,1,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[3,5,"io",0],[7,9,"worker",1]],"exclusive":[[2,5],[1,4]],"deadline":[3,5,7,9,11,13,15,17],"weight":[5,3,1,4,2,5,3,1],"priority":["makespan","tardiness","weightedCompletion"]}
-
-Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        start: [0, 1, 0, 5, 4, 2, 6, 7],
-        finish: [1, 4, 2, 6, 7, 4, 7, 10],
-        makespan: 10,
-        tardiness: 0,
-        weightedCompletion: 108,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-technical-planning-webhook-key-rotation',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'technical_planning',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for webhook-key-rotation. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
-
-Hard constraints:
-* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
-* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
-* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
-* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
-
-Specification priorities:
-* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
-* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
-
-Task, dependency, resource and calendar manifests:
-{"tasks":["newkey","reader","fetch","resign","verify","writer","drain","revoke"],"duration":[2,1,3,2,1,3,2,1],"deps":[[],[],[0],[1],[3],[2,4],[3,4],[5,6]],"release":[0,0,2,0,0,0,0,0],"memory":[2,3,1,2,3,1,2,3],"io":[0,0,1,0,0,1,0,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[4,6,"memory",3]],"exclusive":[[3,4]],"deadline":[4,6,8,10,12,14,16,18],"weight":[1,4,2,5,3,1,4,2],"priority":["tardiness","makespan","weightedCompletion"]}
-
-Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        start: [0, 0, 2, 1, 3, 5, 4, 8],
-        finish: [2, 1, 5, 3, 4, 8, 6, 9],
-        makespan: 9,
-        tardiness: 0,
-        weightedCompletion: 93,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-technical-planning-audit-schema-expansion',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'technical_planning',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for audit-schema-expansion. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
-
-Hard constraints:
-* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
-* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
-* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
-* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
-
-Specification priorities:
-* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
-* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
-
-Task, dependency, resource and calendar manifests:
-{"tasks":["schema","reader","archive","copy","verify","writer","replay","seal"],"duration":[3,2,1,3,2,1,3,2],"deps":[[],[],[],[0],[1],[0,2],[3,4],[5,6]],"release":[3,0,0,0,0,0,0,0],"memory":[3,1,2,3,1,2,3,1],"io":[0,1,0,0,1,0,0,1],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[2,4,"worker",1],[8,10,"io",0]],"exclusive":[[2,5],[1,4]],"deadline":[5,7,9,11,13,15,17,19],"weight":[2,5,3,1,4,2,5,3],"priority":["weightedCompletion","makespan","tardiness"]}
-
-Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        start: [3, 0, 0, 6, 4, 6, 9, 12],
-        finish: [6, 2, 1, 9, 6, 7, 12, 14],
-        makespan: 14,
-        tardiness: 2,
-        weightedCompletion: 174,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-technical-planning-search-tombstone-rebuild',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'technical_planning',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for search-tombstone-rebuild. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
-
-Hard constraints:
-* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
-* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
-* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
-* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
-
-Specification priorities:
-* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
-* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
-
-Task, dependency, resource and calendar manifests:
-{"tasks":["codec","reader","scan","index","compare","writer","drain","flip"],"duration":[1,3,2,1,3,2,1,3],"deps":[[],[],[0],[],[1],[2,3],[1,3,4],[5,6]],"release":[0,1,0,0,0,0,0,0],"memory":[1,2,3,1,2,3,1,2],"io":[1,0,0,1,0,0,1,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[3,5,"io",0],[7,9,"worker",1]],"exclusive":[[3,4]],"deadline":[3,5,7,9,11,13,15,17],"weight":[3,1,4,2,5,3,1,4],"priority":["makespan","tardiness","weightedCompletion"]}
-
-Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        start: [0, 1, 2, 1, 4, 4, 7, 8],
-        finish: [1, 4, 4, 2, 7, 6, 8, 11],
-        makespan: 11,
-        tardiness: 0,
-        weightedCompletion: 132,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-technical-planning-model-capacity-transfer',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'technical_planning',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for model-capacity-transfer. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
-
-Hard constraints:
-* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
-* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
-* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
-* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
-
-Specification priorities:
-* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
-* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
-
-Task, dependency, resource and calendar manifests:
-{"tasks":["reserve","router","load","warm","probe","weights","drain","release"],"duration":[2,1,3,2,1,3,2,1],"deps":[[],[0],[],[],[1],[2,4],[3,4],[5,6]],"release":[0,0,2,0,0,0,0,0],"memory":[2,3,1,2,3,1,2,3],"io":[0,0,1,0,0,1,0,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[4,6,"memory",3]],"exclusive":[[2,5],[1,4]],"deadline":[4,6,8,10,12,14,16,18],"weight":[4,2,5,3,1,4,2,5],"priority":["tardiness","makespan","weightedCompletion"]}
-
-Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        start: [0, 2, 2, 0, 3, 5, 4, 8],
-        finish: [2, 3, 5, 2, 4, 8, 6, 9],
-        makespan: 9,
-        tardiness: 0,
-        weightedCompletion: 138,
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-technical-planning-session-fencing-deployment',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'technical_planning',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Produce the exact optimal non-preemptive deployment schedule for session-fencing-deployment. These are tasks across distinct source modules, operations and compatibility probes; the listed dependencies are normative even if the task names suggest another order. Task indices follow tasks order.
-
-Hard constraints:
-* Start times are nonnegative integers and each task runs once for duration[i] consecutive units. It occupies the half-open interval [start,finish), so resources are released at finish and another task may start at that same instant. No preemption or partial execution.
-* Each executing task needs ONE worker, memory[i] units of memory, and io[i] units of IO capacity simultaneously for its ENTIRE interval. Totals must fit workerCapacity, memoryCapacity and ioCapacity at every integer time.
-* Each outage [begin,end,resource,reducedCapacity] changes that resource's capacity throughout [begin,end). If outages overlap, use the minimum applicable capacity, including the normal capacity. A task that spans an outage must satisfy the reduced capacity too; checking only at task start is wrong. resource is "worker", "memory", or "io".
-* start[i]>=release[i] and start[i]>=finish[parent] for every parent in deps[i]. Each exclusive [a,b] pair must have non-overlapping execution intervals even if aggregate capacities would permit overlap.
-
-Specification priorities:
-* Deadlines are SOFT; no schedule is rejected merely for missing one. tardiness = sum weight[i]*max(0,finish[i]-deadline[i]). weightedCompletion = sum weight[i]*finish[i]. makespan = max finish.
-* Minimize these metrics lexicographically in exactly the given priority order, then minimize the entire start-time vector lexicographically in tasks order. Do not let the old runbook's "earliest released task first" rule override this objective. Intentional idle time is permitted.
-
-Task, dependency, resource and calendar manifests:
-{"tasks":["epoch","reader","snapshot","sessions","verify","writer","drain","fence"],"duration":[3,2,1,3,2,1,3,2],"deps":[[],[],[],[0,1],[1],[2],[3,5],[4,6]],"release":[3,0,0,0,0,0,0,0],"memory":[3,1,2,3,1,2,3,1],"io":[0,1,0,0,1,0,0,1],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[2,4,"worker",1],[8,10,"io",0]],"exclusive":[[3,4]],"deadline":[5,7,9,11,13,15,17,19],"weight":[5,3,1,4,2,5,3,1],"priority":["weightedCompletion","makespan","tardiness"]}
-
-Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weightedCompletion" in that order. start and finish are arrays in tasks order, not chronological order. A legal greedy schedule is not sufficient: return the global optimum.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        start: [3, 0, 0, 6, 4, 1, 9, 12],
-        finish: [6, 2, 1, 9, 6, 2, 12, 14],
-        makespan: 14,
-        tardiness: 5,
-        weightedCompletion: 145,
-      },
-    },
-  },
+  architectureDesignCase(
+    'stateful-api-zonal-failover',
+    '{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[3,3,2,1,2,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[[3,5]],"pinned":[[0,0]],"edges":[[0,2,3],[1,4,2],[3,1,2],[6,3,1],[7,6,3],[1,2,1],[0,1,2],[2,1,5],[1,5,2]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":170,"priority":["cost","traffic"]}',
+    {
+      pairs: [0, 3, 3, 3, 0, 3, 3, 3],
+      loads: [5, 10, 5, 10],
+      cost: 85,
+      traffic: 7,
+      imbalance: 5,
+      worstFailure: 49,
+    }
+  ),
+  architectureDesignCase(
+    'cold-start-model-serving',
+    '{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,4,2,1,2,1,3,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,2,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,4],[1,4,3],[3,2,1],[2,0,2],[6,1,3],[7,5,6],[4,7,4],[4,3,6],[0,5,4],[3,1,3]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[4,2,5,1],"failoverLimit":185,"priority":["traffic","cost"]}',
+    {
+      pairs: [0, 3, 3, 1, 0, 1, 3, 0],
+      loads: [7, 9, 5, 11],
+      cost: 82,
+      traffic: 13,
+      imbalance: 6,
+      worstFailure: 91,
+    }
+  ),
+  architectureDesignCase(
+    'token-vault-primary-fencing',
+    '{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,3,1,2,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,5],[1,4,4],[0,6,5],[2,5,4],[4,6,1],[6,7,5],[5,6,1],[1,2,3],[3,4,3],[2,1,3],[7,4,1]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":200,"priority":["imbalance","cost","traffic"]}',
+    {
+      pairs: [0, 2, 3, 0, 1, 2, 1, 1],
+      loads: [8, 7, 7, 8],
+      cost: 89,
+      traffic: 10,
+      imbalance: 1,
+      worstFailure: 70,
+    }
+  ),
+  architectureDesignCase(
+    'journal-writer-rack-loss',
+    '{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,2,2,2,1,3,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,2,3]],"separate":[[0,2],[1,4]],"together":[[3,5]],"pinned":[[0,0]],"edges":[[0,2,6],[1,4,5],[7,2,3],[3,4,6],[3,5,3],[4,0,6],[7,6,1],[4,1,5],[7,0,2],[7,4,6],[5,4,4],[6,3,2]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[4,2,5,1],"failoverLimit":215,"priority":["cost","traffic"]}',
+    {
+      pairs: [0, 1, 3, 3, 2, 3, 3, 3],
+      loads: [5, 11, 4, 12],
+      cost: 74,
+      traffic: 24,
+      imbalance: 8,
+      worstFailure: 152,
+    }
+  ),
+  architectureDesignCase(
+    'search-shard-residency',
+    '{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,2,1,3,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,7],[1,4,2],[0,4,3],[3,5,4],[6,4,6],[2,3,2],[1,7,1],[7,3,4],[7,6,1],[4,5,2],[7,1,1],[6,3,1],[0,6,5]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":230,"priority":["traffic","cost"]}',
+    {
+      pairs: [0, 3, 3, 1, 0, 1, 1, 1],
+      loads: [10, 5, 5, 10],
+      cost: 85,
+      traffic: 13,
+      imbalance: 5,
+      worstFailure: 91,
+    }
+  ),
+  architectureDesignCase(
+    'policy-engine-trust-boundary',
+    '{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,2,1,2,2,3,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,2,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,3],[1,4,3],[5,2,5],[4,2,5],[6,3,2],[3,2,1],[5,3,4],[7,0,3],[5,1,5]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[4,2,5,1],"failoverLimit":170,"priority":["imbalance","cost","traffic"]}',
+    {
+      pairs: [0, 3, 3, 3, 0, 3, 0, 0],
+      loads: [8, 8, 8, 8],
+      cost: 96,
+      traffic: 13,
+      imbalance: 0,
+      worstFailure: 91,
+    }
+  ),
+  architectureDesignCase(
+    'queue-consumer-anti-affinity',
+    '{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[3,3,2,1,2,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[[3,5]],"pinned":[[0,0]],"edges":[[0,2,4],[1,4,4],[4,5,4],[5,2,5],[7,1,4],[2,6,6],[0,5,5],[7,0,5],[0,7,5],[3,6,5]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":185,"priority":["cost","traffic"]}',
+    {
+      pairs: [0, 1, 3, 3, 2, 3, 3, 1],
+      loads: [7, 8, 5, 10],
+      cost: 85,
+      traffic: 13,
+      imbalance: 5,
+      worstFailure: 87,
+    }
+  ),
+  architectureDesignCase(
+    'compiler-cache-coherence',
+    '{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,4,2,1,2,1,3,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,2,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,5],[1,4,5],[4,6,3],[1,7,5],[0,4,6],[5,2,6],[0,7,1],[1,2,4],[4,2,5],[2,1,3],[6,0,6]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[4,2,5,1],"failoverLimit":200,"priority":["traffic","cost"]}',
+    {
+      pairs: [0, 3, 3, 3, 0, 3, 1, 3],
+      loads: [7, 9, 4, 12],
+      cost: 78,
+      traffic: 16,
+      imbalance: 8,
+      worstFailure: 112,
+    }
+  ),
+  architectureDesignCase(
+    'vector-index-hot-standby',
+    '{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,3,1,2,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,6],[1,4,2],[4,6,2],[7,0,6],[0,7,3],[0,5,3],[4,1,2],[7,1,4],[5,2,4],[0,4,6],[2,7,1],[3,2,5]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":215,"priority":["imbalance","cost","traffic"]}',
+    {
+      pairs: [0, 2, 3, 2, 1, 2, 1, 1],
+      loads: [7, 8, 7, 8],
+      cost: 89,
+      traffic: 18,
+      imbalance: 1,
+      worstFailure: 113,
+    }
+  ),
+  architectureDesignCase(
+    'edge-session-pinned-primary',
+    '{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,2,2,2,1,3,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,2,3]],"separate":[[0,2],[1,4]],"together":[[3,5]],"pinned":[[0,0]],"edges":[[0,2,7],[1,4,3],[5,7,1],[1,2,6],[7,2,1],[7,1,2],[4,7,1],[0,3,6],[3,4,3],[6,5,2],[3,2,2],[6,7,1],[6,3,4]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[4,2,5,1],"failoverLimit":230,"priority":["cost","traffic"]}',
+    {
+      pairs: [0, 3, 3, 3, 0, 3, 3, 3],
+      loads: [4, 12, 4, 12],
+      cost: 72,
+      traffic: 20,
+      imbalance: 8,
+      worstFailure: 140,
+    }
+  ),
+  architectureDesignCase(
+    'billing-replica-encryption',
+    '{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,2,1,3,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,3],[1,4,4],[5,0,1],[5,7,1],[6,5,2],[5,2,6],[4,7,2],[4,6,1],[1,3,2]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":170,"priority":["traffic","cost"]}',
+    {
+      pairs: [0, 0, 3, 1, 3, 3, 3, 3],
+      loads: [6, 9, 5, 10],
+      cost: 85,
+      traffic: 8,
+      imbalance: 5,
+      worstFailure: 56,
+    }
+  ),
+  architectureDesignCase(
+    'durable-timer-locality',
+    '{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,2,1,2,2,3,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,2,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,4],[1,4,5],[5,0,6],[1,5,1],[2,3,4],[5,4,5],[1,6,4],[3,1,3],[6,0,5],[7,6,2]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[4,2,5,1],"failoverLimit":185,"priority":["imbalance","cost","traffic"]}',
+    {
+      pairs: [0, 0, 3, 3, 3, 3, 0, 3],
+      loads: [8, 8, 8, 8],
+      cost: 96,
+      traffic: 21,
+      imbalance: 0,
+      worstFailure: 147,
+    }
+  ),
+  architectureDesignCase(
+    'media-transcoder-bandwidth',
+    '{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[3,3,2,1,2,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[[3,5]],"pinned":[[0,0]],"edges":[[0,2,5],[1,4,2],[5,1,5],[2,4,3],[3,2,1],[4,3,3],[6,0,2],[0,1,2],[6,1,1],[2,0,3],[7,3,1]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":200,"priority":["cost","traffic"]}',
+    {
+      pairs: [0, 1, 3, 1, 2, 1, 1, 1],
+      loads: [11, 4, 5, 10],
+      cost: 85,
+      traffic: 14,
+      imbalance: 7,
+      worstFailure: 91,
+    }
+  ),
+  architectureDesignCase(
+    'audit-log-cross-zone',
+    '{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,4,2,1,2,1,3,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,2,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,6],[1,4,3],[5,1,4],[0,7,3],[3,6,3],[1,3,4],[7,2,1],[2,4,1],[1,5,1],[7,0,1],[6,7,1],[6,2,2]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[4,2,5,1],"failoverLimit":215,"priority":["traffic","cost"]}',
+    {
+      pairs: [0, 3, 3, 3, 0, 3, 3, 0],
+      loads: [5, 11, 5, 11],
+      cost: 78,
+      traffic: 12,
+      imbalance: 6,
+      worstFailure: 84,
+    }
+  ),
+  architectureDesignCase(
+    'tenant-router-noisy-neighbor',
+    '{"services":["gateway","auth","ledger","cache","worker","audit","index","observer"],"hosts":["west-a","west-b","east-a","east-b"],"zone":[0,0,1,1],"size":[2,3,3,1,2,1,2,1],"capacity":[12,13,13,12],"pairs":[[0,2],[0,3],[1,2],[1,3]],"allowed":[[0,1,2,3],[0,1,2,3],[0,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,2,3],[0,1,3]],"separate":[[0,2],[1,4]],"together":[],"pinned":[[0,0]],"edges":[[0,2,7],[1,4,4],[6,2,4],[3,2,2],[4,0,6],[0,3,3],[6,0,1],[4,7,6],[5,4,2],[1,3,1],[4,3,2],[1,7,1],[0,5,3]],"distance":[[0,1,5,7],[1,0,6,4],[5,6,0,1],[7,4,1,0]],"price":[3,3,4,2],"failoverLimit":230,"priority":["imbalance","cost","traffic"]}',
+    {
+      pairs: [0, 2, 3, 0, 1, 0, 3, 1],
+      loads: [7, 8, 7, 8],
+      cost: 89,
+      traffic: 16,
+      imbalance: 1,
+      worstFailure: 100,
+    }
+  ),
+  technicalPlanningCase(
+    'online-ledger-index-cutover',
+    '{"tasks":["snapshot","reader","shadow","backfill","verify","writer","drain","cutover"],"duration":[1,3,2,1,3,2,1,3],"deps":[[],[],[0,1],[1],[],[2,4],[3,4],[5,6]],"release":[0,1,0,0,0,0,0,0],"memory":[1,2,3,1,2,3,1,2],"io":[1,0,0,1,0,0,1,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[3,5,"io",0],[7,9,"worker",1]],"exclusive":[[3,4]],"deadline":[3,5,7,9,11,13,15,17],"weight":[1,4,2,5,3,1,4,2],"priority":["makespan","tardiness","weightedCompletion"]}',
+    {
+      start: [0, 1, 4, 5, 0, 6, 6, 8],
+      finish: [1, 4, 6, 6, 3, 8, 7, 11],
+      makespan: 11,
+      tardiness: 0,
+      weightedCompletion: 126,
+    }
+  ),
+  technicalPlanningCase(
+    'cancel-safe-worker-rollout',
+    '{"tasks":["lease","worker","cancel","dual","probe","fence","drain","switch"],"duration":[2,1,3,2,1,3,2,1],"deps":[[],[],[],[0],[1],[2],[3,4],[5,6]],"release":[0,0,2,0,0,0,0,0],"memory":[2,3,1,2,3,1,2,3],"io":[0,0,1,0,0,1,0,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[4,6,"memory",3]],"exclusive":[[2,5],[1,4]],"deadline":[4,6,8,10,12,14,16,18],"weight":[2,5,3,1,4,2,5,3],"priority":["tardiness","makespan","weightedCompletion"]}',
+    {
+      start: [0, 0, 2, 2, 1, 5, 4, 8],
+      finish: [2, 1, 5, 4, 2, 8, 6, 9],
+      makespan: 9,
+      tardiness: 0,
+      weightedCompletion: 109,
+    }
+  ),
+  technicalPlanningCase(
+    'encrypted-token-backfill',
+    '{"tasks":["keys","schema","export","encrypt","verify","reader","writer","seal"],"duration":[3,2,1,3,2,1,3,2],"deps":[[],[],[0],[],[0,1],[2,3],[3,4],[5,6]],"release":[3,0,0,0,0,0,0,0],"memory":[3,1,2,3,1,2,3,1],"io":[0,1,0,0,1,0,0,1],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[2,4,"worker",1],[8,10,"io",0]],"exclusive":[[3,4]],"deadline":[5,7,9,11,13,15,17,19],"weight":[3,1,4,2,5,3,1,4],"priority":["weightedCompletion","makespan","tardiness"]}',
+    {
+      start: [3, 0, 6, 0, 6, 7, 8, 11],
+      finish: [6, 2, 7, 3, 8, 8, 11, 13],
+      makespan: 13,
+      tardiness: 3,
+      weightedCompletion: 181,
+    }
+  ),
+  technicalPlanningCase(
+    'regional-cache-repartition',
+    '{"tasks":["map","replica","warm","copy","check","drain","route","retire"],"duration":[1,3,2,1,3,2,1,3],"deps":[[],[0],[],[],[1,2],[2],[3,4],[5,6]],"release":[0,1,0,0,0,0,0,0],"memory":[1,2,3,1,2,3,1,2],"io":[1,0,0,1,0,0,1,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[3,5,"io",0],[7,9,"worker",1]],"exclusive":[[2,5],[1,4]],"deadline":[3,5,7,9,11,13,15,17],"weight":[4,2,5,3,1,4,2,5],"priority":["makespan","tardiness","weightedCompletion"]}',
+    {
+      start: [0, 1, 0, 2, 4, 3, 7, 8],
+      finish: [1, 4, 2, 3, 7, 5, 8, 11],
+      makespan: 11,
+      tardiness: 0,
+      weightedCompletion: 129,
+    }
+  ),
+  technicalPlanningCase(
+    'journal-checkpoint-upgrade',
+    '{"tasks":["reader","codec","snapshot","replay","compare","writer","fence","seal"],"duration":[2,1,3,2,1,3,2,1],"deps":[[],[],[],[0,1],[1],[1,2],[3,5],[4,6]],"release":[0,0,2,0,0,0,0,0],"memory":[2,3,1,2,3,1,2,3],"io":[0,0,1,0,0,1,0,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[4,6,"memory",3]],"exclusive":[[3,4]],"deadline":[4,6,8,10,12,14,16,18],"weight":[5,3,1,4,2,5,3,1],"priority":["tardiness","makespan","weightedCompletion"]}',
+    {
+      start: [0, 0, 2, 2, 1, 5, 8, 10],
+      finish: [2, 1, 5, 4, 2, 8, 10, 11],
+      makespan: 11,
+      tardiness: 0,
+      weightedCompletion: 119,
+    }
+  ),
+  technicalPlanningCase(
+    'tensor-layout-live-migration',
+    '{"tasks":["layout","alloc","export","pack","check","kernel","drain","flip"],"duration":[3,2,1,3,2,1,3,2],"deps":[[],[],[0],[1],[],[2,3,4],[3,4],[5,6]],"release":[3,0,0,0,0,0,0,0],"memory":[3,1,2,3,1,2,3,1],"io":[0,1,0,0,1,0,0,1],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[2,4,"worker",1],[8,10,"io",0]],"exclusive":[[2,5],[1,4]],"deadline":[5,7,9,11,13,15,17,19],"weight":[1,4,2,5,3,1,4,2],"priority":["weightedCompletion","makespan","tardiness"]}',
+    {
+      start: [5, 0, 8, 2, 4, 9, 8, 11],
+      finish: [8, 2, 9, 5, 6, 10, 11, 13],
+      makespan: 13,
+      tardiness: 3,
+      weightedCompletion: 157,
+    }
+  ),
+  technicalPlanningCase(
+    'plugin-permission-split',
+    '{"tasks":["policy","host","scan","grant","audit","bridge","drain","seal"],"duration":[1,3,2,1,3,2,1,3],"deps":[[],[],[],[0],[1],[2],[0,3,4],[5,6]],"release":[0,1,0,0,0,0,0,0],"memory":[1,2,3,1,2,3,1,2],"io":[1,0,0,1,0,0,1,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[3,5,"io",0],[7,9,"worker",1]],"exclusive":[[3,4]],"deadline":[3,5,7,9,11,13,15,17],"weight":[2,5,3,1,4,2,5,3],"priority":["makespan","tardiness","weightedCompletion"]}',
+    {
+      start: [0, 1, 0, 2, 4, 3, 7, 8],
+      finish: [1, 4, 2, 3, 7, 5, 8, 11],
+      makespan: 11,
+      tardiness: 0,
+      weightedCompletion: 142,
+    }
+  ),
+  technicalPlanningCase(
+    'compiler-abi-transition',
+    '{"tasks":["abi","parser","symbols","emit","link","plugin","drain","publish"],"duration":[2,1,3,2,1,3,2,1],"deps":[[],[],[0],[],[1],[2,3],[2,3,4],[5,6]],"release":[0,0,2,0,0,0,0,0],"memory":[2,3,1,2,3,1,2,3],"io":[0,0,1,0,0,1,0,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[4,6,"memory",3]],"exclusive":[[2,5],[1,4]],"deadline":[4,6,8,10,12,14,16,18],"weight":[3,1,4,2,5,3,1,4],"priority":["tardiness","makespan","weightedCompletion"]}',
+    {
+      start: [0, 0, 2, 2, 1, 5, 5, 8],
+      finish: [2, 1, 5, 4, 2, 8, 7, 9],
+      makespan: 9,
+      tardiness: 0,
+      weightedCompletion: 112,
+    }
+  ),
+  technicalPlanningCase(
+    'tenant-quota-reconciliation',
+    '{"tasks":["schema","cap","snapshot","ledger","reconcile","guard","drain","enforce"],"duration":[3,2,1,3,2,1,3,2],"deps":[[],[0],[],[],[1],[2],[3,4],[5,6]],"release":[3,0,0,0,0,0,0,0],"memory":[3,1,2,3,1,2,3,1],"io":[0,1,0,0,1,0,0,1],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[2,4,"worker",1],[8,10,"io",0]],"exclusive":[[3,4]],"deadline":[5,7,9,11,13,15,17,19],"weight":[4,2,5,3,1,4,2,5],"priority":["weightedCompletion","makespan","tardiness"]}',
+    {
+      start: [3, 6, 0, 0, 10, 1, 12, 15],
+      finish: [6, 8, 1, 3, 12, 2, 15, 17],
+      makespan: 17,
+      tardiness: 6,
+      weightedCompletion: 189,
+    }
+  ),
+  technicalPlanningCase(
+    'exactly-once-queue-upgrade',
+    '{"tasks":["producer","reader","offset","replay","dedup","consumer","drain","commit"],"duration":[1,3,2,1,3,2,1,3],"deps":[[],[],[],[0,1,2],[1],[2],[3,5],[4,6]],"release":[0,1,0,0,0,0,0,0],"memory":[1,2,3,1,2,3,1,2],"io":[1,0,0,1,0,0,1,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[3,5,"io",0],[7,9,"worker",1]],"exclusive":[[2,5],[1,4]],"deadline":[3,5,7,9,11,13,15,17],"weight":[5,3,1,4,2,5,3,1],"priority":["makespan","tardiness","weightedCompletion"]}',
+    {
+      start: [0, 1, 0, 5, 4, 2, 6, 7],
+      finish: [1, 4, 2, 6, 7, 4, 7, 10],
+      makespan: 10,
+      tardiness: 0,
+      weightedCompletion: 108,
+    }
+  ),
+  technicalPlanningCase(
+    'webhook-key-rotation',
+    '{"tasks":["newkey","reader","fetch","resign","verify","writer","drain","revoke"],"duration":[2,1,3,2,1,3,2,1],"deps":[[],[],[0],[1],[3],[2,4],[3,4],[5,6]],"release":[0,0,2,0,0,0,0,0],"memory":[2,3,1,2,3,1,2,3],"io":[0,0,1,0,0,1,0,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[4,6,"memory",3]],"exclusive":[[3,4]],"deadline":[4,6,8,10,12,14,16,18],"weight":[1,4,2,5,3,1,4,2],"priority":["tardiness","makespan","weightedCompletion"]}',
+    {
+      start: [0, 0, 2, 1, 3, 5, 4, 8],
+      finish: [2, 1, 5, 3, 4, 8, 6, 9],
+      makespan: 9,
+      tardiness: 0,
+      weightedCompletion: 93,
+    }
+  ),
+  technicalPlanningCase(
+    'audit-schema-expansion',
+    '{"tasks":["schema","reader","archive","copy","verify","writer","replay","seal"],"duration":[3,2,1,3,2,1,3,2],"deps":[[],[],[],[0],[1],[0,2],[3,4],[5,6]],"release":[3,0,0,0,0,0,0,0],"memory":[3,1,2,3,1,2,3,1],"io":[0,1,0,0,1,0,0,1],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[2,4,"worker",1],[8,10,"io",0]],"exclusive":[[2,5],[1,4]],"deadline":[5,7,9,11,13,15,17,19],"weight":[2,5,3,1,4,2,5,3],"priority":["weightedCompletion","makespan","tardiness"]}',
+    {
+      start: [3, 0, 0, 6, 4, 6, 9, 12],
+      finish: [6, 2, 1, 9, 6, 7, 12, 14],
+      makespan: 14,
+      tardiness: 2,
+      weightedCompletion: 174,
+    }
+  ),
+  technicalPlanningCase(
+    'search-tombstone-rebuild',
+    '{"tasks":["codec","reader","scan","index","compare","writer","drain","flip"],"duration":[1,3,2,1,3,2,1,3],"deps":[[],[],[0],[],[1],[2,3],[1,3,4],[5,6]],"release":[0,1,0,0,0,0,0,0],"memory":[1,2,3,1,2,3,1,2],"io":[1,0,0,1,0,0,1,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[3,5,"io",0],[7,9,"worker",1]],"exclusive":[[3,4]],"deadline":[3,5,7,9,11,13,15,17],"weight":[3,1,4,2,5,3,1,4],"priority":["makespan","tardiness","weightedCompletion"]}',
+    {
+      start: [0, 1, 2, 1, 4, 4, 7, 8],
+      finish: [1, 4, 4, 2, 7, 6, 8, 11],
+      makespan: 11,
+      tardiness: 0,
+      weightedCompletion: 132,
+    }
+  ),
+  technicalPlanningCase(
+    'model-capacity-transfer',
+    '{"tasks":["reserve","router","load","warm","probe","weights","drain","release"],"duration":[2,1,3,2,1,3,2,1],"deps":[[],[0],[],[],[1],[2,4],[3,4],[5,6]],"release":[0,0,2,0,0,0,0,0],"memory":[2,3,1,2,3,1,2,3],"io":[0,0,1,0,0,1,0,0],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[4,6,"memory",3]],"exclusive":[[2,5],[1,4]],"deadline":[4,6,8,10,12,14,16,18],"weight":[4,2,5,3,1,4,2,5],"priority":["tardiness","makespan","weightedCompletion"]}',
+    {
+      start: [0, 2, 2, 0, 3, 5, 4, 8],
+      finish: [2, 3, 5, 2, 4, 8, 6, 9],
+      makespan: 9,
+      tardiness: 0,
+      weightedCompletion: 138,
+    }
+  ),
+  technicalPlanningCase(
+    'session-fencing-deployment',
+    '{"tasks":["epoch","reader","snapshot","sessions","verify","writer","drain","fence"],"duration":[3,2,1,3,2,1,3,2],"deps":[[],[],[],[0,1],[1],[2],[3,5],[4,6]],"release":[3,0,0,0,0,0,0,0],"memory":[3,1,2,3,1,2,3,1],"io":[0,1,0,0,1,0,0,1],"workerCapacity":2,"memoryCapacity":5,"ioCapacity":1,"outages":[[2,4,"worker",1],[8,10,"io",0]],"exclusive":[[3,4]],"deadline":[5,7,9,11,13,15,17,19],"weight":[5,3,1,4,2,5,3,1],"priority":["weightedCompletion","makespan","tardiness"]}',
+    {
+      start: [3, 0, 0, 6, 4, 1, 9, 12],
+      finish: [6, 2, 1, 9, 6, 2, 12, 14],
+      makespan: 14,
+      tardiness: 5,
+      weightedCompletion: 145,
+    }
+  ),
   systemDesignCase(
     'gpu-queue-deadline-admission',
     '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[0,1,2,0,1,2,0,1,2,0],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1]],"duration":[[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3]],"memory":[1,2,3,1,2,3,1,2,3,1],"capacity":[6,6,6],"release":[0,2,0,2,0,2,0,2,0,2],"deadline":[7,9,11,13,15,17,19,21,23,25],"utility":[3,10,4,11,5,12,6,13,7,14],"deps":[[],[],[],[],[0],[0,3],[0],[3],[3,5],[3,4]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,2,6],"separate":[[1,4],[3,7]],"together":[[4,7]],"priority":["utility","accepted","makespan","energy"]}',

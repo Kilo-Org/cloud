@@ -463,16 +463,15 @@ function stepNamed(job, name) {
 
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 
-const kwfMainEventsFastRunner =
-  "${{ (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}";
+const defaultRunner = "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}";
 
 test('the release jobs use expected runners and the pinned checkout', () => {
   const jobs = releaseWorkflow().jobs;
   for (const [name, count, expectedRunner] of [
-    ['prepare', 1, 'ubuntu-latest'],
+    ['prepare', 1, defaultRunner],
     // Candidate, STS action, and the trusted deploy-gate side checkout.
-    ['tag', 3, kwfMainEventsFastRunner],
-    ['publish', 3, kwfMainEventsFastRunner],
+    ['tag', 3, defaultRunner],
+    ['publish', 3, defaultRunner],
   ]) {
     assert.equal(jobs[name]['runs-on'], expectedRunner);
     assert.deepEqual(
@@ -481,7 +480,7 @@ test('the release jobs use expected runners and the pinned checkout', () => {
       name
     );
   }
-  assert.equal(jobs['open-pr']['runs-on'], kwfMainEventsFastRunner);
+  assert.equal(jobs['open-pr']['runs-on'], defaultRunner);
 });
 
 test('the release tag token is minted from STS only by the isolated tag job', () => {

@@ -261,6 +261,39 @@ describe('the /v1 UTS trust sources', () => {
     );
   });
 
+  it('refuses a read-only credential on full tool output reads while keeping passive reads available', async () => {
+    const token = await fixture.mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sandboxes.v1.read',
+    });
+    const toolRequest = new Request('https://example.test/v1/chats/chat-1/tools/part', {
+      headers: { authorization: `Bearer ${token}` },
+    });
+
+    const failure = await authenticateV1(env, toolRequest, 'GET /v1/chats/:id/tools/:ref').catch(
+      (error: unknown) => error
+    );
+    expect(failure).toBeInstanceOf(V1Failure);
+    if (!(failure instanceof V1Failure)) return;
+    expect(failure.status).toBe(403);
+    expect(failure.code).toBe('insufficient_scope');
+    const resourceOrigin = resourceOriginOf(fixture.environment, 'cloud-agent-next');
+    expect(resourceOrigin).not.toBeNull();
+    expect(failure.response().headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="cloud-agent-next:sandboxes.v1.use", resource_metadata="${resourceOrigin}${UTS_PROTECTED_RESOURCE_METADATA_PATH}"`
+    );
+
+    for (const routeId of [
+      'GET /v1/chats/:id/turns/:messageId/digest',
+      'GET /v1/chats/:id/events',
+    ] as const) {
+      const outcome = await authenticateV1(env, toolRequest, routeId).catch(
+        (error: unknown) => error
+      );
+      expect(outcome instanceof V1Failure && outcome.code === 'insufficient_scope').toBe(false);
+    }
+  });
+
   it('answers a retryable 503, not 401, for an incomplete signer of an unknown kid', async () => {
     const token = await fixture.mintWithUnknownKey({
       aud: 'cloud-agent-next',

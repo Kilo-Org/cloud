@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MINTING_FOLDER_PATH } from '@kilocode/sts-contracts';
 import { MINTING_FOLDER } from '../../src/constants';
 import type { ManagerConfig } from '../../src/env';
+import { readBoundedJson } from '../../src/http-json';
 import { InfisicalClient, type CrudEntry } from '../../src/infisical/client';
 import { valueReferencesSecret } from '../../src/secret-crud/gates';
 import { stubOfflineNetwork } from './manager';
@@ -54,6 +55,18 @@ function standInStep(
 function redirectTo(location: string): Response {
   return new Response(null, { status: 307, headers: { location } });
 }
+
+describe('readBoundedJson', () => {
+  it('reports every failure reason without returning a value', async () => {
+    const r = (body: BodyInit | null, headers?: HeadersInit) =>
+      readBoundedJson(new Response(body, { headers }), 8);
+    const broken = new ReadableStream({ pull: () => Promise.reject(new Error('broken')) });
+    expect(await r('{}', { 'content-length': '99' })).toEqual({ ok: false, reason: 'too_large' });
+    expect(await r(null)).toEqual({ ok: false, reason: 'missing_body' });
+    expect(await r('nope')).toEqual({ ok: false, reason: 'invalid_json' });
+    expect(await r(broken)).toEqual({ ok: false, reason: 'read_failed' });
+  });
+});
 
 describe('InfisicalClient redirects', () => {
   it('refuses an oversized login body instead of parsing it', async () => {
@@ -256,6 +269,331 @@ describe('InfisicalClient write outcomes and login deadlines', () => {
     // The first caller's own login fails; it neither joined nor stranded the second.
     held.resolve(new Response(null, { status: 500 }));
     await expect(first).resolves.toMatchObject({ status: 'unreachable' });
+  });
+});
+
+describe('InfisicalClient token invalidation', () => {
+  afterEach(stubOfflineNetwork);
+
+  const loginSequence = (counter: { logins: number }) => () => {
+    counter.logins += 1;
+    return Response.json({ accessToken: `token-${counter.logins}`, expiresIn: 600 });
+  };
+
+  it.each([401, 403])(
+    'keeps a newer token when a delayed %i response arrives for an older token',
+    async status => {
+      const stale = Promise.withResolvers<Response>();
+      const staleStarted = Promise.withResolvers<void>();
+      let staleSent = false;
+      const counter = { logins: 0 };
+      const calls = standInStep(call => {
+        if (call.url.pathname !== '/api/v4/secrets') {
+          return new Response(null, { status: 500 });
+        }
+        if (!staleSent) {
+          staleSent = true;
+          staleStarted.resolve();
+          return stale.promise as unknown as Response;
+        }
+        if (call.authorization === 'Bearer token-1') {
+          return new Response(null, { status: 401 });
+        }
+        return Response.json({ secrets: [] });
+      }, loginSequence(counter));
+      const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+
+      const staleRead = client.readFolder('/workloads', null);
+      await staleStarted.promise;
+      await expect(client.readFolder('/workloads', null)).resolves.toMatchObject({
+        status: 'unreachable',
+      });
+      await expect(client.readFolder('/workloads', null)).resolves.toMatchObject({
+        status: 'fresh',
+      });
+      expect(counter.logins).toBe(2);
+
+      stale.resolve(new Response(null, { status }));
+      await expect(staleRead).resolves.toMatchObject({ status: 'unreachable' });
+      await expect(client.readFolder('/workloads', null)).resolves.toMatchObject({
+        status: 'fresh',
+      });
+      expect(counter.logins).toBe(2);
+      expect(calls.at(-1)?.authorization).toBe('Bearer token-2');
+    }
+  );
+
+  it('does not evict a newer token when a delayed 403 arrives for a CRUD mutation', async () => {
+    const stale = Promise.withResolvers<Response>();
+    const staleStarted = Promise.withResolvers<void>();
+    let staleSent = false;
+    const counter = { logins: 0 };
+    standInStep(call => {
+      if (call.url.pathname.startsWith('/api/v4/secrets/')) {
+        if (!staleSent) {
+          staleSent = true;
+          staleStarted.resolve();
+          return stale.promise as unknown as Response;
+        }
+        return new Response(null, { status: 500 });
+      }
+      if (call.url.pathname !== '/api/v4/secrets') {
+        return new Response(null, { status: 500 });
+      }
+      if (call.authorization === 'Bearer token-1') {
+        return new Response(null, { status: 401 });
+      }
+      return Response.json({ secrets: [] });
+    }, loginSequence(counter));
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+
+    const staleMutation = client.writeSecretForCrud({
+      environmentSlug: 'production',
+      folder: '/workloads',
+      key: 'SOME_KEY',
+      value: 'v',
+      operation: 'update',
+    });
+    await staleStarted.promise;
+    await expect(client.readFolder('/workloads', null)).resolves.toMatchObject({
+      status: 'unreachable',
+    });
+    await expect(client.readFolder('/workloads', null)).resolves.toMatchObject({
+      status: 'fresh',
+    });
+    expect(counter.logins).toBe(2);
+
+    stale.resolve(new Response(null, { status: 403 }));
+    await expect(staleMutation).resolves.toMatchObject({
+      status: 'unreachable',
+      mutationOutcome: 'not_applied',
+    });
+    await expect(client.readFolder('/workloads', null)).resolves.toMatchObject({
+      status: 'fresh',
+    });
+    expect(counter.logins).toBe(2);
+  });
+
+  it('keeps a newer token for an in-flight delete scan when a delayed 403 arrives for an older token', async () => {
+    const staleRead = Promise.withResolvers<Response>();
+    const staleReadStarted = Promise.withResolvers<void>();
+    const rootListing = Promise.withResolvers<Response>();
+    const rootListingStarted = Promise.withResolvers<void>();
+    let staleSent = false;
+    let rootHeld = false;
+    const counter = { logins: 0 };
+    standInStep(call => {
+      const auth = call.authorization;
+      if (call.url.pathname === '/api/v4/secrets') {
+        if (!staleSent) {
+          staleSent = true;
+          staleReadStarted.resolve();
+          return staleRead.promise as unknown as Response;
+        }
+        if (auth === 'Bearer token-1') {
+          return new Response(null, { status: 401 });
+        }
+        return Response.json({ secrets: [] });
+      }
+      if (call.url.pathname === '/api/v1/projects/project-1') {
+        return Response.json({ project: { environments: [{ slug: 'production' }] } });
+      }
+      if (call.url.pathname === '/api/v1/folders') {
+        if (!rootHeld) {
+          rootHeld = true;
+          rootListingStarted.resolve();
+          return rootListing.promise as unknown as Response;
+        }
+        return Response.json({ folders: [] });
+      }
+      if (call.url.pathname === '/api/v2/secret-imports') {
+        return Response.json({ secretImports: [] });
+      }
+      return new Response(null, { status: 500 });
+    }, loginSequence(counter));
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+
+    const oldRead = client.readFolder('/workloads', null);
+    await staleReadStarted.promise;
+    await expect(client.readFolder('/workloads', null)).resolves.toMatchObject({
+      status: 'unreachable',
+    });
+
+    const scan = client.scanForDelete({
+      targetEnvironmentSlug: 'production',
+      targetFolder: '/shared',
+      isReference: () => false,
+      deadlineMs: Date.now() + 25_000,
+    });
+    await rootListingStarted.promise;
+    expect(counter.logins).toBe(2);
+
+    staleRead.resolve(new Response(null, { status: 403 }));
+    await expect(oldRead).resolves.toMatchObject({ status: 'unreachable' });
+    rootListing.resolve(Response.json({ folders: [] }));
+
+    await expect(scan).resolves.toEqual({
+      status: 'fresh',
+      referenced: false,
+      imported: false,
+      hidden: 0,
+    });
+    expect(counter.logins).toBe(2);
+  });
+
+  it('does not evict a newer token when two logins return the same token string', async () => {
+    const login1 = Promise.withResolvers<Response>();
+    const login2 = Promise.withResolvers<Response>();
+    const login1Started = Promise.withResolvers<void>();
+    const login2Started = Promise.withResolvers<void>();
+    const heldRead = Promise.withResolvers<Response>();
+    const heldReadStarted = Promise.withResolvers<void>();
+    let heldSent = false;
+    let loginCount = 0;
+    standInStep(
+      call => {
+        if (call.url.pathname !== '/api/v4/secrets') {
+          return new Response(null, { status: 500 });
+        }
+        if (call.url.searchParams.get('secretPath') === '/workloads' && !heldSent) {
+          heldSent = true;
+          heldReadStarted.resolve();
+          return heldRead.promise as unknown as Response;
+        }
+        return Response.json({ secrets: [] });
+      },
+      () => {
+        loginCount += 1;
+        if (loginCount === 1) {
+          login1Started.resolve();
+          return login1.promise as unknown as Response;
+        }
+        if (loginCount === 2) {
+          login2Started.resolve();
+          return login2.promise as unknown as Response;
+        }
+        return Response.json({ accessToken: `later-${loginCount}`, expiresIn: 600 });
+      }
+    );
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt', {
+      sharePendingLogin: false,
+    });
+
+    const requestA = client.readFolder('/workloads', null);
+    await login1Started.promise;
+    const requestB = client.readFolder('/ci', null);
+    await login2Started.promise;
+
+    login1.resolve(Response.json({ accessToken: 'same-token', expiresIn: 600 }));
+    await heldReadStarted.promise;
+    login2.resolve(Response.json({ accessToken: 'same-token', expiresIn: 600 }));
+    await expect(requestB).resolves.toMatchObject({ status: 'fresh' });
+    expect(loginCount).toBe(2);
+
+    heldRead.resolve(new Response(null, { status: 403 }));
+    await expect(requestA).resolves.toMatchObject({ status: 'unreachable' });
+    await expect(client.readFolder('/ci', null)).resolves.toMatchObject({ status: 'fresh' });
+    expect(loginCount).toBe(2);
+  });
+
+  it('refreshes an operation token rejected after another login replaced the shared cache', async () => {
+    const loginA = Promise.withResolvers<Response>();
+    const loginB = Promise.withResolvers<Response>();
+    const loginAStarted = Promise.withResolvers<void>();
+    const loginBStarted = Promise.withResolvers<void>();
+    const rootFolders = Promise.withResolvers<Response>();
+    const rootFoldersStarted = Promise.withResolvers<void>();
+    const projectRead = Promise.withResolvers<Response>();
+    const projectReadStarted = Promise.withResolvers<void>();
+    let loginCount = 0;
+    standInStep(
+      call => {
+        if (call.url.pathname === '/api/v4/secrets') {
+          if (
+            call.url.searchParams.get('recursive') === 'true' &&
+            call.authorization?.endsWith('token-a')
+          ) {
+            return new Response(new ReadableStream({ cancel: () => Promise.resolve() }), {
+              headers: { 'Content-Length': String(4 * 1024 * 1024 + 1) },
+            });
+          }
+          return call.authorization?.endsWith('token-b')
+            ? Response.json({ secrets: [] })
+            : new Response(null, { status: 401 });
+        }
+        if (call.url.pathname === '/api/v1/projects/project-1') {
+          projectReadStarted.resolve();
+          return projectRead.promise as unknown as Response;
+        }
+        if (call.url.pathname === '/api/v1/folders') {
+          const path = call.url.searchParams.get('path') ?? '/';
+          if (path === '/') {
+            rootFoldersStarted.resolve();
+            return rootFolders.promise as unknown as Response;
+          }
+          return call.authorization?.endsWith('token-b')
+            ? Response.json({ folders: [] })
+            : new Response(null, { status: 401 });
+        }
+        return new Response(null, { status: 500 });
+      },
+      () => {
+        loginCount += 1;
+        if (loginCount === 1) {
+          loginAStarted.resolve();
+          return loginA.promise as unknown as Response;
+        }
+        if (loginCount === 2) {
+          loginBStarted.resolve();
+          return loginB.promise as unknown as Response;
+        }
+        return Response.json({ accessToken: `token-${loginCount}`, expiresIn: 600 });
+      }
+    );
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt', {
+      sharePendingLogin: false,
+    });
+
+    const operation = client.listMetadataForCrud('development');
+    await loginAStarted.promise;
+    const other = client.readFolder('/workloads', null);
+    await loginBStarted.promise;
+
+    loginA.resolve(Response.json({ accessToken: 'token-a', expiresIn: 600 }));
+    await rootFoldersStarted.promise;
+    const project = client.listProjectEnvironmentsForCrud();
+    await projectReadStarted.promise;
+
+    loginB.resolve(Response.json({ accessToken: 'token-b', expiresIn: 600 }));
+    await expect(other).resolves.toMatchObject({ status: 'fresh' });
+
+    projectRead.resolve(new Response(null, { status: 401 }));
+    await expect(project).resolves.toMatchObject({ status: 'unreachable' });
+    rootFolders.resolve(Response.json({ folders: [{ name: 'workloads' }] }));
+
+    await expect(operation).resolves.toEqual({ status: 'fresh', secrets: [], hidden: 0 });
+  });
+
+  it('invalidates the active token on a 401 and logs in again', async () => {
+    const counter = { logins: 0 };
+    const calls = standInStep(call => {
+      if (call.url.pathname !== '/api/v4/secrets') {
+        return new Response(null, { status: 500 });
+      }
+      return call.authorization === 'Bearer token-1'
+        ? new Response(null, { status: 401 })
+        : Response.json({ secrets: [] });
+    }, loginSequence(counter));
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+
+    await expect(client.readFolder('/workloads', null)).resolves.toMatchObject({
+      status: 'unreachable',
+    });
+    await expect(client.readFolder('/workloads', null)).resolves.toMatchObject({
+      status: 'fresh',
+    });
+    expect(counter.logins).toBe(2);
+    expect(calls.length).toBeGreaterThan(0);
   });
 });
 

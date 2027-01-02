@@ -1,4 +1,5 @@
 import { Context, Data, type Effect, Stream } from 'effect';
+import type { CatalogError, ModelFacts } from './catalog.js';
 import type { Prompt } from './prompt.js';
 import type { ToolCall, ToolDefinition, ToolResult } from './tool.js';
 
@@ -134,6 +135,27 @@ const zeroUsage: ModelUsage = {
 };
 
 /**
+ * The cost of two parts together. A part that reported none adds nothing, and
+ * the sum stays absent only when neither reported one: a caller has to be able
+ * to tell a session nobody priced from a session that cost nothing.
+ */
+const costOf = (held: number | undefined, part: number | undefined): { readonly cost?: number } =>
+  held === undefined && part === undefined ? {} : { cost: (held ?? 0) + (part ?? 0) };
+
+const addUsage = (held: ModelUsage, part: ModelUsage): ModelUsage => ({
+  inputTokens: held.inputTokens + part.inputTokens,
+  outputTokens: held.outputTokens + part.outputTokens,
+  cacheReadTokens: held.cacheReadTokens + part.cacheReadTokens,
+  cacheWriteTokens: held.cacheWriteTokens + part.cacheWriteTokens,
+  ...costOf(held.cost, part.cost),
+});
+
+/** One catalog answer, success or failure, for a question. */
+type FactsOutcome =
+  | { readonly ok: true; readonly facts: ModelFacts }
+  | { readonly ok: false; readonly error: CatalogError };
+
+/**
  * Sends an assembled prompt and streams the reply. Transport only: a plugin
  * must not build or change the prompt, because a changed prefix drops the cache.
  *
@@ -142,7 +164,11 @@ const zeroUsage: ModelUsage = {
  * every shape, exercised by one caller and free to disagree with this one.
  */
 interface ModelClientService {
-  readonly stream: (request: ModelRequest) => Stream.Stream<ModelEvent, ModelError>;
+  readonly stream: (
+    request: ModelRequest,
+    /** Catalog facts already resolved for this question, when the caller has them. */
+    facts?: FactsOutcome
+  ) => Stream.Stream<ModelEvent, ModelError>;
 }
 
 class ModelClient extends Context.Service<ModelClient, ModelClientService>()(
@@ -173,6 +199,7 @@ const said = <E, R>(answer: Stream.Stream<ModelEvent, E, R>): Effect.Effect<stri
 export type {
   CompletionTokenField,
   Effort,
+  FactsOutcome,
   ModelClientService,
   ModelEvent,
   ModelRequest,
@@ -180,6 +207,7 @@ export type {
   StopReason,
 };
 export {
+  addUsage,
   completionTokenFields,
   defaultCompletionTokenField,
   EFFORTS,

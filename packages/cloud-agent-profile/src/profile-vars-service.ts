@@ -9,7 +9,11 @@ import {
 } from '@kilocode/encryption';
 import { sealSecret, sealsWithKms, type SecretEncryption } from './secret-sealing';
 import type { ProfileOwner, ProfileVarResponse } from './types';
-import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
+import {
+  buildProfileCollectionCondition,
+  lockProfileOwnership,
+  verifyProfileOwnership,
+} from './profile-utils';
 import { MAX_PROFILE_VARS } from '@kilocode/app-shared/agent-profile';
 import { assertValidEnvironmentKey } from './environment-contracts';
 import {
@@ -263,7 +267,8 @@ export async function listVars(
 
 export async function listVarsForProfile(
   db: WorkerDb,
-  profileId: string
+  profileId: string,
+  owner?: ProfileOwner
 ): Promise<ProfileVarResponse[]> {
   const vars = await db
     .select({
@@ -283,7 +288,9 @@ export async function listVarsForProfile(
       updatedAt: agent_environment_profile_vars.updated_at,
     })
     .from(agent_environment_profile_vars)
-    .where(eq(agent_environment_profile_vars.profile_id, profileId))
+    .where(
+      buildProfileCollectionCondition(agent_environment_profile_vars.profile_id, profileId, owner)
+    )
     .orderBy(agent_environment_profile_vars.key);
 
   return vars;
@@ -300,26 +307,3 @@ export type VarForSession = {
   allowedHosts?: string[] | null;
   locations?: string[] | null;
 };
-
-/**
- * Get all variables for a profile for session preparation.
- * Returns stored secret values undecrypted: the encryption-envelope JSON for
- * env secrets, and network-secret wrapper JSON (`{ network: envelope }` or
- * `{ aws: ref }`) for network secrets.
- * This is an internal function - no ownership check.
- */
-export async function getVarsForSession(db: WorkerDb, profileId: string): Promise<VarForSession[]> {
-  const vars = await db
-    .select({
-      key: agent_environment_profile_vars.key,
-      value: agent_environment_profile_vars.value,
-      isSecret: agent_environment_profile_vars.is_secret,
-      delivery: agent_environment_profile_vars.delivery,
-      allowedHosts: agent_environment_profile_vars.allowed_hosts,
-      locations: agent_environment_profile_vars.injection_locations,
-    })
-    .from(agent_environment_profile_vars)
-    .where(eq(agent_environment_profile_vars.profile_id, profileId));
-
-  return vars;
-}

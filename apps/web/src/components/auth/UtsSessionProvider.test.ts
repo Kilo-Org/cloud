@@ -1,5 +1,12 @@
 import { describe, expect, test } from '@jest/globals';
 import {
+  browserSessionAnswerSchema,
+  browserSessionSignedInSchema,
+  browserSessionUnavailableSchema,
+  browserSessionViewerAnswerSchema,
+  browserSessionViewerUserSchema,
+} from '@/lib/auth/browser-session-check';
+import {
   checkBrowserSession,
   checkBrowserSessionWithViewer,
   type BrowserSessionCheck,
@@ -61,6 +68,47 @@ describe('checkBrowserSession', () => {
       kind: 'unavailable',
       retryAfterSeconds: null,
       signedIn: null,
+    });
+  });
+});
+
+describe('browser-session response contract', () => {
+  test('accepts a signed-in answer and strips unknown properties', () => {
+    const parsed = browserSessionSignedInSchema.parse({ ...status, extra: 'dropped' });
+    expect(parsed).toEqual(status);
+    expect('extra' in parsed).toBe(false);
+  });
+
+  test('rejects retired nextauth family values', () => {
+    expect(browserSessionSignedInSchema.safeParse({ ...status, family: 'nextauth' }).success).toBe(
+      false
+    );
+    expect(browserSessionAnswerSchema.safeParse({ ...status, family: 'nextauth' }).success).toBe(
+      false
+    );
+  });
+
+  test.each(['signed_out', 'ended', 'refused'])('accepts the %s signed-out status', outcome => {
+    expect(browserSessionAnswerSchema.safeParse({ status: outcome }).success).toBe(true);
+    expect(browserSessionViewerAnswerSchema.safeParse({ status: outcome }).success).toBe(true);
+  });
+
+  test('rejects unknown statuses and unavailable in the answer union', () => {
+    expect(browserSessionAnswerSchema.safeParse({ status: 'unknown' }).success).toBe(false);
+    expect(browserSessionAnswerSchema.safeParse({ status: 'unavailable' }).success).toBe(false);
+    expect(browserSessionUnavailableSchema.safeParse({ status: 'unavailable' }).success).toBe(true);
+  });
+
+  test('passes through viewer users with a non-empty id', () => {
+    const user = { id: 'fixture-id', google_user_name: 'Fixture', is_admin: true };
+    expect(browserSessionViewerUserSchema.parse(user)).toEqual(user);
+    expect(browserSessionViewerUserSchema.safeParse({ id: '' }).success).toBe(false);
+    expect(browserSessionViewerUserSchema.safeParse({ google_user_name: 'Fixture' }).success).toBe(
+      false
+    );
+    expect(browserSessionViewerAnswerSchema.parse({ ...status, user })).toEqual({
+      ...status,
+      user,
     });
   });
 });

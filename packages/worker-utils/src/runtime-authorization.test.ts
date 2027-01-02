@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getWorkerDb } from '@kilocode/db';
 import { decodeJwt } from 'jose';
 import { signModernKiloToken, verifyKiloTokenForPolicy } from './kilo-token-policy.js';
 import {
+  assertRuntimeAdmissionActive,
   checkRuntimeAuthorization,
   createRuntimeAuthorization,
   createRuntimeAuthorizationForAdmission,
@@ -17,6 +19,16 @@ import type {
   RuntimeAuthorizationAdapters,
   RuntimeAuthorizationPrincipal,
 } from './runtime-authorization.js';
+
+vi.mock('@kilocode/db', async () => {
+  const schema = await import('@kilocode/db/schema');
+  return {
+    getWorkerDb: vi.fn(),
+    kilocode_users: schema.kilocode_users,
+    organization_memberships: schema.organization_memberships,
+    organizations: schema.organizations,
+  };
+});
 
 const secret = 'runtime-authorization-test-secret-at-least-32';
 const principals = new Map<string, RuntimeAuthorizationPrincipal>([
@@ -138,7 +150,10 @@ describe('runtime authorization', () => {
     });
     liveDeviceSessions.clear();
   });
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.mocked(getWorkerDb).mockReset();
+  });
   it('binds Factory runtime authority to the consenting user, never a bot or interactive admission', async () => {
     const factoryGrantId = crypto.randomUUID();
     const create = async (source: 'user' | 'automation', userId: string) => {
@@ -264,6 +279,80 @@ describe('runtime authorization', () => {
       await expect(
         createRuntimeAuthorizationForAdmission({ ...commonInput, admission: admissionInput })
       ).rejects.toThrow('Invalid runtime admission');
+    }
+  });
+
+  it('reuses a verified admission snapshot once and refuses forged, expired, or mismatched snapshots', async () => {
+    const adapter = adapters();
+    const input = {
+      ...commonInput,
+      adapters: adapter,
+      admission: {
+        userId: 'user',
+        pepper: 'user-pepper',
+        organizationId: 'org',
+        tokenSource: 'cloud-agent',
+      },
+    };
+    const snapshot = await assertRuntimeAdmissionActive(input);
+    expect(adapter.getPrincipal).toHaveBeenCalledTimes(1);
+
+    await expect(
+      createRuntimeAuthorizationForAdmission({ ...input, verifiedPrincipal: snapshot })
+    ).resolves.toMatchObject({ authorization: { userId: 'user', organizationId: 'org' } });
+    expect(adapter.getPrincipal).toHaveBeenCalledTimes(1);
+
+    // The snapshot is single-use.
+    await expect(
+      createRuntimeAuthorizationForAdmission({ ...input, verifiedPrincipal: snapshot })
+    ).rejects.toThrow('Invalid runtime admission');
+    expect(adapter.getPrincipal).toHaveBeenCalledTimes(1);
+
+    // A plain principal shape cannot forge the capability.
+    for (const forged of [
+      {},
+      {
+        id: 'user',
+        apiTokenPepper: 'user-pepper',
+        blockedAt: null,
+        blockedReason: null,
+        isBot: false,
+      },
+    ]) {
+      await expect(
+        createRuntimeAuthorizationForAdmission({
+          ...input,
+          verifiedPrincipal: forged as never,
+        })
+      ).rejects.toThrow('Invalid runtime admission');
+    }
+
+    // A snapshot minted for a different admission is refused.
+    await expect(
+      createRuntimeAuthorizationForAdmission({
+        ...input,
+        admission: { ...input.admission, userId: 'other' },
+        verifiedPrincipal: await assertRuntimeAdmissionActive(input),
+      })
+    ).rejects.toThrow('Invalid runtime admission');
+    await expect(
+      createRuntimeAuthorizationForAdmission({
+        ...input,
+        admission: { ...input.admission, tokenSource: 'other' },
+        verifiedPrincipal: await assertRuntimeAdmissionActive(input),
+      })
+    ).rejects.toThrow('Invalid runtime admission');
+
+    // The snapshot expires after its bounded freshness window.
+    const expired = await assertRuntimeAdmissionActive(input);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.now() + 60_000);
+      await expect(
+        createRuntimeAuthorizationForAdmission({ ...input, verifiedPrincipal: expired })
+      ).rejects.toThrow('Invalid runtime admission');
+    } finally {
+      vi.useRealTimers();
     }
   });
 
@@ -668,6 +757,91 @@ describe('runtime authorization', () => {
         adapters: adapters(),
       })
     ).rejects.toBeInstanceOf(RuntimeAuthorizationRevokedError);
+  });
+
+  it('reuses one WorkerDb client across binding lookups when no adapters intercept them', async () => {
+    const deviceSessionId = crypto.randomUUID();
+    liveDeviceSessions.add(`${deviceSessionId}:user`);
+    const created = await createRuntimeAuthorization({
+      secret,
+      connectionString: 'postgres://unused',
+      environment: 'production',
+      token: (await admission({ deviceSessionId })).token,
+      resourceKind: 'cloud-agent-next',
+      resourceId: 'session',
+      organizationId: 'org',
+      adapters: adapters(),
+    });
+    expect(getWorkerDb).not.toHaveBeenCalled();
+    const rows = [
+      [
+        {
+          id: 'user',
+          apiTokenPepper: 'user-pepper',
+          blockedAt: null,
+          blockedReason: null,
+          isBot: false,
+        },
+      ],
+      [{ id: 'membership-user', role: 'admin', organizationDeletedAt: null }],
+      [{ id: deviceSessionId }],
+    ];
+    const select = vi.fn(() => {
+      const result = rows.shift() ?? [];
+      const query = {
+        from: () => query,
+        innerJoin: () => query,
+        where: () => Promise.resolve(result),
+      };
+      return query;
+    });
+    vi.mocked(getWorkerDb).mockReset();
+    vi.mocked(getWorkerDb).mockReturnValue({ select } as unknown as ReturnType<typeof getWorkerDb>);
+
+    await expect(
+      renewRuntimeAuthorization({
+        secret,
+        connectionString: 'postgres://unused',
+        authorization: created.authorization,
+      })
+    ).resolves.toMatchObject({ expiresAt: expect.any(String) });
+
+    expect(getWorkerDb).toHaveBeenCalledExactlyOnceWith('postgres://unused');
+    expect(select).toHaveBeenCalledTimes(3);
+  });
+  it('does not create a WorkerDb client when adapters intercept every lookup', async () => {
+    const deviceSessionId = crypto.randomUUID();
+    liveDeviceSessions.add(`${deviceSessionId}:user`);
+    await createRuntimeAuthorization({
+      secret,
+      connectionString: 'postgres://unused',
+      environment: 'production',
+      token: (await admission({ deviceSessionId })).token,
+      resourceKind: 'cloud-agent-next',
+      resourceId: 'session',
+      organizationId: 'org',
+      adapters: adapters(),
+    });
+    expect(getWorkerDb).not.toHaveBeenCalled();
+  });
+
+  it('does not create a WorkerDb client for an invalid device session id', async () => {
+    const onBindingRejected = vi.fn();
+    await expect(
+      createRuntimeAuthorization({
+        secret,
+        connectionString: 'postgres://unused',
+        environment: 'production',
+        token: (await admission({ deviceSessionId: 'not-a-uuid' })).token,
+        resourceKind: 'cloud-agent-next',
+        resourceId: 'session',
+        organizationId: 'org',
+        adapters: adapters(),
+        onBindingRejected,
+      })
+    ).rejects.toBeInstanceOf(RuntimeAuthorizationRevokedError);
+    expect(onBindingRejected.mock.calls).toEqual([['device_session_inactive']]);
+    expect(getWorkerDb).not.toHaveBeenCalled();
   });
 
   it('binds a device-access delegation to its session and renews only while it is live', async () => {

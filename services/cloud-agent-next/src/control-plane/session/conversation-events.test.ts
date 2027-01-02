@@ -1,17 +1,22 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { jsonStringUtf8ByteLength } from '@kilocode/app-shared/cloud-agent';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { KILO2_IDENTIFIER_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import type { SandboxControlSessionEventInput } from '../../sandbox-session/sandbox-control-event.js';
-import { MAX_INGEST_EVENT_BYTES } from '../../shared/ingest-frame.js';
+import { MAX_INGEST_EVENT_BYTES, slimPersistedKilocodeEvent } from '../../shared/ingest-frame.js';
 import {
   materializePreparationEvent,
   readLatestPreparationAttemptForMessage,
 } from '../../session/preparation-history.js';
 import type { PreparingEventDataV2 } from '../../shared/protocol.js';
 import migrations from './drizzle/migrations.js';
-import { createSessionEventQueries } from './event-queries.js';
+import {
+  MATERIALIZED_REMOVAL_EVENT_TYPES,
+  MATERIALIZED_UPDATE_EVENT_TYPES,
+  createSessionEventQueries,
+} from './event-queries.js';
 import { persistSessionEvent } from './native-events.js';
 import { createPartTextBuffer } from './part-text-buffer.js';
 
@@ -31,6 +36,7 @@ async function fixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const statements: { sql: string; params: SQLInputValue[] }[] = [];
+  let transactions = 0;
   const storage = {
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
@@ -46,6 +52,7 @@ async function fixture() {
       },
     },
     transactionSync<T>(action: () => T): T {
+      transactions++;
       sqlite.exec('BEGIN');
       try {
         const result = action();
@@ -72,6 +79,10 @@ async function fixture() {
     sqlite,
     statements,
     partText,
+    transactionCount: () => transactions,
+    resetTransactionCount: () => {
+      transactions = 0;
+    },
     publish: (event: SandboxControlSessionEventInput, seed = false, onBuffered?: () => void) =>
       persistSessionEvent({ sessionId, queries, partText, event, seed, onBuffered }),
   };
@@ -85,6 +96,56 @@ function selectFrom(sql: string, table: string): boolean {
 
 function insertInto(sql: string, table: string): boolean {
   return new RegExp(`^\\s*insert\\s+into\\s+"?${table}"?\\b`, 'i').test(sql);
+}
+
+function countEnvelopeSerializations<T>(run: () => T): { result: T; count: number } {
+  const stringify = JSON.stringify;
+  let count = 0;
+  const spy = vi.spyOn(JSON, 'stringify').mockImplementation(value => {
+    if (
+      typeof value === 'object' &&
+      value !== null &&
+      'properties' in value &&
+      ('type' in value || 'event' in value)
+    ) {
+      count++;
+    }
+    return stringify(value);
+  });
+  try {
+    return { result: run(), count };
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+function conversationMessageEnvelopeBytes(properties: Record<string, unknown>): number {
+  return new TextEncoder().encode(
+    JSON.stringify({
+      type: 'conversation.message.updated',
+      event: 'conversation.message.updated',
+      properties,
+    })
+  ).byteLength;
+}
+
+function conversationDelta(
+  assistantMessageID: string,
+  eventId: string,
+  delta: string
+): SandboxControlSessionEventInput {
+  return {
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: eventId,
+        type: 'session.text.delta',
+        data: { sessionID: kiloSessionId, assistantMessageID, ordinal: 0, delta },
+      },
+    },
+  };
 }
 
 function assistantUpdate(id: string, text: string, parentID?: string, sessionID = kiloSessionId) {
@@ -103,6 +164,43 @@ function assistantUpdate(id: string, text: string, parentID?: string, sessionID 
     },
   };
 }
+
+it('snapshot materialized filters include every current session and message update type', async () => {
+  const { queries } = await fixture();
+  const updateTypes = [...MATERIALIZED_UPDATE_EVENT_TYPES];
+  const removalTypes = [...MATERIALIZED_REMOVAL_EVENT_TYPES];
+  for (const type of [...updateTypes, ...removalTypes, 'session.error']) {
+    queries.insert({
+      executionId: 'exec_materialized',
+      sessionId,
+      streamEventType: 'kilocode',
+      payload: JSON.stringify({ event: type, properties: {} }),
+      timestamp: 1,
+    });
+  }
+
+  const storedTypes = (materialized: 'updates' | 'removals') =>
+    queries
+      .findByFilters({ materialized })
+      .map(row => JSON.parse(row.payload).event as string)
+      .sort();
+
+  expect(updateTypes).toEqual(
+    expect.arrayContaining([
+      'session.created',
+      'session.updated',
+      'session.status',
+      'conversation.source',
+      'conversation.message.updated',
+      'message.updated',
+      'message.part.updated',
+      'autocommit_completed',
+    ])
+  );
+  expect(removalTypes).toEqual(expect.arrayContaining(['message.removed', 'message.part.removed']));
+  expect(storedTypes('updates')).toEqual([...updateTypes].sort());
+  expect(storedTypes('removals')).toEqual([...removalTypes].sort());
+});
 
 it('rejects a buffered text update whose row is missing and rolls back its batch', async () => {
   const { queries } = await fixture();
@@ -371,6 +469,43 @@ it('returns the persisted mutation cursor without reading event_mutation_cursor 
     statements.filter(statement => selectFrom(statement.sql, 'event_mutation_cursor'))
   ).toHaveLength(0);
   expect(done?.mutation_cursor).toBe(queries.getUpdateCursor());
+});
+
+it('writes a batch of entity upserts in one transaction with consecutive cursors', async () => {
+  const { queries, statements, transactionCount, resetTransactionCount } = await fixture();
+  statements.length = 0;
+  resetTransactionCount();
+
+  const written = queries.upsertManyWithCursor([
+    {
+      executionId: '',
+      sessionId,
+      streamEventType: 'preparing',
+      entityId: 'preparation/attempt/batch-test/step/one',
+      payload: '{"revision":1}',
+      timestamp: 100,
+    },
+    {
+      executionId: '',
+      sessionId,
+      streamEventType: 'preparing',
+      entityId: 'preparation/attempt/batch-test',
+      payload: '{"revision":1}',
+      timestamp: 100,
+    },
+  ]);
+
+  expect(transactionCount()).toBe(1);
+  expect(written.map(row => row.cursor)).toEqual([written[0]!.cursor, written[0]!.cursor + 1]);
+  expect(
+    statements.filter(statement => /\bevent_mutation_cursor\b/i.test(statement.sql))
+  ).toHaveLength(1);
+  expect(queries.findByEntityId('preparation/attempt/batch-test/step/one')?.mutation_cursor).toBe(
+    written[0]!.cursor
+  );
+  expect(queries.findByEntityId('preparation/attempt/batch-test')?.mutation_cursor).toBe(
+    written[1]!.cursor
+  );
 });
 
 it('writes a buffered conversation .done event once without flushing or reading the row back', async () => {
@@ -987,14 +1122,131 @@ it('keeps removed final answers and reads recent activity in one indexed query',
     ['2', '3', '4', '5', '6'].map(text => ({ text, tools: [] }))
   );
 
-  const selects = statements.filter(statement => /^\s*SELECT/i.test(statement.sql));
+  const selects = statements.filter(statement => /^\s*(?:SELECT|WITH)\b/i.test(statement.sql));
   expect(selects.length).toBeLessThanOrEqual(3);
+  const answerSelect = selects.find(
+    statement =>
+      statement.sql.includes("'message.removed'") && statement.sql.includes("'message.updated'")
+  );
+  expect(answerSelect).toBeDefined();
+  expect(answerSelect?.sql).toContain(`json_extract(e.payload, '$.event') = 'message.updated'`);
+  expect(answerSelect?.sql).toContain(
+    `json_extract(e.payload, '$.event') = 'conversation.message.updated'`
+  );
+  expect(answerSelect?.sql).not.toMatch(/\bentity_id"?\s+in\s*\(\s*select/i);
+  let answerUsesV1Index = false;
   for (const statement of selects) {
     const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).all(...statement.params);
-    expect(plan.map(row => String(row.detail)).some(detail => detail.includes('SCAN events'))).toBe(
-      false
-    );
+    const details = plan.map(row => String(row.detail));
+    expect(details.some(detail => /SCAN\s+(?:events|e)\b/i.test(detail))).toBe(false);
+    if (statement === answerSelect) {
+      answerUsesV1Index = details.some(detail => detail.includes('idx_events_v1_messages'));
+    }
   }
+  expect(answerUsesV1Index).toBe(true);
+});
+
+it('reads mixed v1 and native turn answers through both partial message indexes', async () => {
+  const { queries, publish, sqlite, statements } = await fixture();
+  publish({
+    type: 'message.updated',
+    timestamp: new Date(10).toISOString(),
+    properties: {
+      info: {
+        id: 'msg_turn_v1',
+        role: 'assistant',
+        sessionID: kiloSessionId,
+        parentID: userMessageId,
+        time: { created: 1 },
+      },
+    },
+  });
+  publish({
+    type: 'message.part.updated',
+    timestamp: new Date(11).toISOString(),
+    properties: {
+      part: {
+        id: 'prt_turn_v1',
+        messageID: 'msg_turn_v1',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'v1 answer',
+      },
+    },
+  });
+  publish(assistantUpdate('msg_turn_v2', 'native answer', userMessageId));
+
+  statements.length = 0;
+  const snapshot = queries.getTurnAssistantAnswersForUserMessage(
+    sessionId,
+    kiloSessionId,
+    userMessageId
+  );
+  expect(snapshot).toEqual({
+    finalAnswer: { text: 'native answer', tools: [] },
+    recentAnswers: [
+      { text: 'v1 answer', tools: [] },
+      { text: 'native answer', tools: [] },
+    ],
+  });
+
+  const selects = statements.filter(statement => /^\s*(?:SELECT|WITH)\b/i.test(statement.sql));
+  const answerSelect = selects.find(
+    statement =>
+      statement.sql.includes("'message.removed'") && statement.sql.includes("'message.updated'")
+  );
+  expect(answerSelect).toBeDefined();
+  expect(answerSelect?.sql).not.toMatch(/\bentity_id"?\s+in\s*\(\s*select/i);
+  const plan = sqlite
+    .prepare(`EXPLAIN QUERY PLAN ${answerSelect?.sql}`)
+    .all(...(answerSelect?.params ?? []));
+  const details = plan.map(row => String(row.detail));
+  expect(details.some(detail => /SCAN\s+(?:events|e)\b/i.test(detail))).toBe(false);
+  expect(details.some(detail => detail.includes('idx_events_v1_messages'))).toBe(true);
+  expect(details.some(detail => detail.includes('idx_events_kilo2_messages'))).toBe(true);
+});
+
+it('seeks prompt and per-shape parentID indexes when finding a turn start', async () => {
+  const { queries, publish, sqlite, statements } = await fixture();
+  publish({
+    type: 'message.updated',
+    timestamp: new Date(10).toISOString(),
+    properties: {
+      info: {
+        id: 'msg_turn_start_v1',
+        role: 'assistant',
+        sessionID: kiloSessionId,
+        parentID: userMessageId,
+        time: { created: 1 },
+      },
+    },
+  });
+  publish(assistantUpdate('msg_turn_start_v2', 'native answer', userMessageId));
+
+  statements.length = 0;
+  queries.getTurnAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId);
+
+  const turnStart = statements.find(statement => {
+    const { sql } = statement;
+    return (
+      sql.includes('e.entity_id = ?') &&
+      sql.includes(`'$.event') = 'message.updated'`) &&
+      sql.includes(`'$.event') = 'conversation.message.updated'`)
+    );
+  });
+  expect(turnStart).toBeDefined();
+  const details = sqlite
+    .prepare(`EXPLAIN QUERY PLAN ${turnStart?.sql}`)
+    .all(...(turnStart?.params ?? []))
+    .map(row => String((row as { detail: unknown }).detail));
+  expect(details.some(detail => detail.includes('events_entity_id_unique'))).toBe(true);
+  expect(details.some(detail => detail.includes('idx_events_v1_messages_parent_id'))).toBe(true);
+  expect(details.some(detail => detail.includes('idx_events_v1_messages_legacy_parent_id'))).toBe(
+    true
+  );
+  expect(details.some(detail => detail.includes('idx_events_messages_parent_id'))).toBe(true);
+  expect(details.some(detail => detail.includes('idx_events_messages_session_id'))).toBe(false);
+  expect(details.some(detail => /SCAN\s+(?:events|e)\b/i.test(detail))).toBe(false);
 });
 
 it('reconstructs v1 answers through indexed batched queries without N+1 part lookups', async () => {
@@ -1074,7 +1326,7 @@ it('reconstructs v1 answers through indexed batched queries without N+1 part loo
     { text: '5', tools: [] },
   ]);
 
-  const selects = statements.filter(statement => /^\s*SELECT/i.test(statement.sql));
+  const selects = statements.filter(statement => /^\s*(?:SELECT|WITH)\b/i.test(statement.sql));
   const partSelects = selects.filter(
     statement =>
       statement.sql.includes('message.part.updated') ||
@@ -1100,7 +1352,7 @@ it('reconstructs v1 answers through indexed batched queries without N+1 part loo
   for (const statement of selects) {
     const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).all(...statement.params);
     const details = plan.map(row => String(row.detail));
-    expect(details.some(detail => detail.includes('SCAN events'))).toBe(false);
+    expect(details.some(detail => /SCAN\s+(?:events|e)\b/i.test(detail))).toBe(false);
     expect(details.some(detail => detail.includes('idx_events_type'))).toBe(false);
     if (statement.sql === partSelects[0]?.sql) {
       expect(details.some(detail => detail.includes('events_entity_id_unique'))).toBe(true);
@@ -1158,6 +1410,9 @@ it('ignores malformed kilocode payloads across assistant answer reads', async ()
   );
   expect(queries.getAssistantAnswerByMessageId(sessionId, messageID)).toEqual(answer);
   expect(queries.getAssistantAnswerByMessageId(sessionId, 'msg_zzz_malformed')).toBeNull();
+  expect(
+    queries.getTurnAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId)
+  ).toEqual({ finalAnswer: answer, recentAnswers: [answer] });
 });
 
 it('reads legacy partial v1 answers by message id without string session IDs', async () => {
@@ -1519,6 +1774,76 @@ it('rejects oversized conversation source, live event, and identifiers but keeps
   expect(liveStored!.payload).not.toContain('"extraEvent"');
 });
 
+it('serializes a live-only native event once without building a persisted payload', async () => {
+  const { statements, publish } = await fixture();
+  statements.length = 0;
+  const event = {
+    type: 'session.progress',
+    properties: { sessionID: kiloSessionId, value: 'live' },
+  };
+  const expected = JSON.stringify({
+    type: event.type,
+    event: event.type,
+    properties: event.properties,
+  });
+  const { result, count } = countEnvelopeSerializations(() => publish(event));
+  expect(result).not.toBeNull();
+  expect(result!.id).toBe(0);
+  expect(result!.payload).toBe(expected);
+  expect(count).toBe(1);
+  expect(statements).toEqual([]);
+});
+
+it('serializes native live and persisted payloads at most once each', async () => {
+  const { queries, statements, publish } = await fixture();
+  statements.length = 0;
+  const event = {
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_work_count',
+        messageID: 'msg_work_count',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'hello',
+        snapshot: 'large snapshot',
+      },
+    },
+  };
+  const expectedLive = JSON.stringify({
+    type: event.type,
+    event: event.type,
+    properties: event.properties,
+  });
+  const { result, count } = countEnvelopeSerializations(() => publish(event));
+  expect(result).not.toBeNull();
+  expect(result!.payload).toBe(expectedLive);
+  expect(count).toBe(2);
+  const stored = JSON.parse(queries.findByEntityId('part/msg_work_count/prt_work_count')!.payload);
+  expect(stored.properties.part).toMatchObject({ id: 'prt_work_count', text: 'hello' });
+  expect(stored.properties.part.snapshot).toBeUndefined();
+});
+
+it('invalidates the cached live payload when session normalization rewrites properties', async () => {
+  const { publish } = await fixture();
+  const result = publish({
+    type: 'session.created',
+    properties: {
+      info: {
+        id: kiloSessionId,
+        parentID: kiloSessionId,
+        title: 'child',
+        time: { created: 1 },
+      },
+    },
+  });
+  expect(result).not.toBeNull();
+  const live = JSON.parse(result!.payload);
+  expect(live.type).toBe('session.created');
+  expect(live.properties.info.id).toBe(kiloSessionId);
+  expect(live.properties.info.parentID).toBeUndefined();
+});
+
 it('stops accumulated Kilo v2 deltas and .done updates at the byte limit without mutating state', async () => {
   const { queries, partText, publish } = await fixture();
   const baseText = 'a'.repeat(MAX_INGEST_EVENT_BYTES - 4096);
@@ -1650,4 +1975,487 @@ it('stops accumulated v1 part deltas at the byte limit without advancing the cur
       },
     })
   ).not.toBeNull();
+});
+
+it('updates buffered v1 part text, timestamp, cursor, and live payload on an accepted delta', async () => {
+  const { queries, partText, publish } = await fixture();
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_buffered_behavior',
+        messageID: 'msg_buffered_behavior',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'Hello',
+      },
+    },
+  });
+  const beforeCursor = queries.getUpdateCursor();
+  const timestamp = '2027-01-01T00:00:01.000Z';
+  const properties = {
+    messageID: 'msg_buffered_behavior',
+    sessionID: kiloSessionId,
+    partID: 'prt_buffered_behavior',
+    field: 'text' as const,
+    delta: ' world',
+  };
+  let buffered = 0;
+  const stored = publish({ type: 'message.part.delta', timestamp, properties }, false, () => {
+    buffered += 1;
+  });
+
+  expect(buffered).toBe(1);
+  expect(stored?.id).toBeGreaterThan(0);
+  expect(stored?.mutation_cursor).toBe(queries.getUpdateCursor());
+  expect(stored?.mutation_cursor).toBeGreaterThan(beforeCursor);
+  expect(stored?.timestamp).toBe(Date.parse(timestamp));
+  expect(stored?.payload).toBe(
+    JSON.stringify({ type: 'message.part.delta', event: 'message.part.delta', properties })
+  );
+  const row = partText.get('part/msg_buffered_behavior/prt_buffered_behavior', 'part');
+  expect(row?.text).toBe('Hello world');
+  expect(row?.timestamp).toBe(Date.parse(timestamp));
+});
+
+it('enforces the exact v1 part cap with escapes and a surrogate pair split across deltas', async () => {
+  const { queries, partText, publish } = await fixture();
+  const part = {
+    id: 'prt_exact_limit',
+    messageID: 'msg_exact_limit',
+    sessionID: kiloSessionId,
+    type: 'text',
+  };
+  const payloadBytes = (text: string) =>
+    new TextEncoder().encode(
+      JSON.stringify(
+        slimPersistedKilocodeEvent({
+          type: 'message.part.updated',
+          event: 'message.part.updated',
+          properties: { part: { ...part, text } },
+        })
+      )
+    ).byteLength;
+  const high = String.fromCharCode(0xd83d);
+  const low = String.fromCharCode(0xde00);
+  const special = 'é"\n\\';
+  const filler = 'a'.repeat(
+    MAX_INGEST_EVENT_BYTES -
+      (payloadBytes('') - 2) -
+      jsonStringUtf8ByteLength(`${high}${low}${special}`)
+  );
+  const baseText = `${filler}${high}`;
+  const nextText = `${filler}${high}${low}${special}`;
+  expect(payloadBytes(nextText)).toBe(MAX_INGEST_EVENT_BYTES);
+
+  expect(
+    publish({
+      type: 'message.part.updated',
+      properties: { part: { ...part, text: baseText } },
+    })
+  ).not.toBeNull();
+
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: 'msg_exact_limit',
+        sessionID: kiloSessionId,
+        partID: 'prt_exact_limit',
+        field: 'text',
+        delta: `${low}${special}`,
+      },
+    })
+  ).not.toBeNull();
+  expect(partText.get('part/msg_exact_limit/prt_exact_limit', 'part')?.text).toBe(nextText);
+
+  const beforeCursor = queries.getUpdateCursor();
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: 'msg_exact_limit',
+        sessionID: kiloSessionId,
+        partID: 'prt_exact_limit',
+        field: 'text',
+        delta: 'x',
+      },
+    })
+  ).toBeNull();
+  expect(queries.getUpdateCursor()).toBe(beforeCursor);
+  expect(partText.get('part/msg_exact_limit/prt_exact_limit', 'part')?.text).toBe(nextText);
+});
+
+it('keeps serialized work linear in streamed v1 delta length', async () => {
+  const { publish } = await fixture();
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_linear_work',
+        messageID: 'msg_linear_work',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'seed',
+      },
+    },
+  });
+  const chunks = 240;
+  const chunk = 'a'.repeat(64);
+  const totalTextBytes = chunks * chunk.length;
+  const originalStringify = JSON.stringify.bind(JSON) as (
+    value: unknown,
+    replacer?: unknown,
+    space?: unknown
+  ) => string | undefined;
+  let serializedChars = 0;
+  const spy = vi.spyOn(JSON, 'stringify').mockImplementation(((
+    value: unknown,
+    replacer?: unknown,
+    space?: unknown
+  ) => {
+    const result = originalStringify(value, replacer, space);
+    if (typeof result === 'string') serializedChars += result.length;
+    return result;
+  }) as typeof JSON.stringify);
+  let accepted = 0;
+  try {
+    for (let index = 0; index < chunks; index++) {
+      const stored = publish({
+        type: 'message.part.delta',
+        properties: {
+          messageID: 'msg_linear_work',
+          sessionID: kiloSessionId,
+          partID: 'prt_linear_work',
+          field: 'text',
+          delta: chunk,
+        },
+      });
+      if (stored !== null) accepted += 1;
+    }
+  } finally {
+    spy.mockRestore();
+  }
+
+  expect(accepted).toBe(chunks);
+  expect(serializedChars).toBeLessThan(totalTextBytes * 8);
+});
+
+it('tracks the exact Kilo v2 byte limit incrementally with absent content and split surrogate pairs', async () => {
+  const { queries, partText, publish } = await fixture();
+  const id = 'msg_v2_exact_content';
+  const high = String.fromCharCode(0xd83d);
+  const low = String.fromCharCode(0xde00);
+  const special = 'é"\n\\';
+  const messageProperties = (filler: string, content?: unknown[]) => ({
+    sessionID: kiloSessionId,
+    source: { ...source, session: { ...source.session, id: kiloSessionId } },
+    message: {
+      id,
+      type: 'assistant',
+      time: { created: 2 },
+      text: filler,
+      ...(content === undefined ? {} : { content }),
+    },
+  });
+  const finalCore = messageProperties('', [{ type: 'text', text: `${high}${low}${special}` }]);
+  const filler = 'a'.repeat(MAX_INGEST_EVENT_BYTES - conversationMessageEnvelopeBytes(finalCore));
+  expect(
+    conversationMessageEnvelopeBytes(
+      messageProperties(filler, [{ type: 'text', text: `${high}${low}${special}` }])
+    )
+  ).toBe(MAX_INGEST_EVENT_BYTES);
+
+  expect(
+    publish({
+      type: 'conversation.message.updated',
+      properties: messageProperties(filler),
+    })
+  ).not.toBeNull();
+  expect(publish(conversationDelta(id, 'evt_v2_exact_content_high', high))).not.toBeNull();
+  expect(
+    partText.get('message/msg_v2_exact_content', 'message')?.properties.message.content
+  ).toEqual([{ type: 'text', text: high }]);
+
+  let acceptedCallbacks = 0;
+  expect(
+    publish(conversationDelta(id, 'evt_v2_exact_content_low', `${low}${special}`), false, () => {
+      acceptedCallbacks += 1;
+    })
+  ).not.toBeNull();
+  expect(acceptedCallbacks).toBe(1);
+  const buffered = partText.get('message/msg_v2_exact_content', 'message');
+  expect(buffered?.properties.message.content).toEqual([
+    { type: 'text', text: `${high}${low}${special}` },
+  ]);
+  const beforeCursor = queries.getUpdateCursor();
+  let rejectedCallbacks = 0;
+  expect(
+    publish(conversationDelta(id, 'evt_v2_exact_content_extra', 'x'), false, () => {
+      rejectedCallbacks += 1;
+    })
+  ).toBeNull();
+  expect(queries.getUpdateCursor()).toBe(beforeCursor);
+  expect(partText.get('message/msg_v2_exact_content', 'message')).toBe(buffered);
+  expect(rejectedCallbacks).toBe(0);
+
+  partText.flush();
+  const stored = queries.findByEntityId('message/msg_v2_exact_content');
+  expect(stored).not.toBeNull();
+  expect(new TextEncoder().encode(stored!.payload).byteLength).toBe(MAX_INGEST_EVENT_BYTES);
+  expect(JSON.parse(stored!.payload).properties.message.content).toEqual([
+    { type: 'text', text: `${high}${low}${special}` },
+  ]);
+});
+
+it('tracks the exact Kilo v2 byte limit when a part text field is initially absent', async () => {
+  const { queries, partText, publish } = await fixture();
+  const id = 'msg_v2_exact_text_field';
+  const special = 'é"\n\\';
+  const messageProperties = (filler: string, content: unknown[]) => ({
+    sessionID: kiloSessionId,
+    source: { ...source, session: { ...source.session, id: kiloSessionId } },
+    message: {
+      id,
+      type: 'assistant',
+      time: { created: 2 },
+      text: filler,
+      content,
+    },
+  });
+  const finalCore = messageProperties('', [{ type: 'text', text: special }]);
+  const filler = 'a'.repeat(MAX_INGEST_EVENT_BYTES - conversationMessageEnvelopeBytes(finalCore));
+  expect(
+    conversationMessageEnvelopeBytes(messageProperties(filler, [{ type: 'text', text: special }]))
+  ).toBe(MAX_INGEST_EVENT_BYTES);
+
+  expect(
+    publish({
+      type: 'conversation.message.updated',
+      properties: messageProperties(filler, [{ type: 'text' }]),
+    })
+  ).not.toBeNull();
+  const beforeCursor = queries.getUpdateCursor();
+  let bufferedCallbacks = 0;
+  expect(
+    publish(conversationDelta(id, 'evt_v2_exact_field', special), false, () => {
+      bufferedCallbacks += 1;
+    })
+  ).not.toBeNull();
+  expect(bufferedCallbacks).toBe(1);
+  expect(queries.getUpdateCursor()).toBeGreaterThan(beforeCursor);
+  const buffered = partText.get('message/msg_v2_exact_text_field', 'message');
+  expect(buffered?.properties.message.content).toEqual([{ type: 'text', text: special }]);
+  const afterCursor = queries.getUpdateCursor();
+  let rejectedCallbacks = 0;
+  expect(
+    publish(conversationDelta(id, 'evt_v2_exact_field_extra', 'x'), false, () => {
+      rejectedCallbacks += 1;
+    })
+  ).toBeNull();
+  expect(queries.getUpdateCursor()).toBe(afterCursor);
+  expect(partText.get('message/msg_v2_exact_text_field', 'message')).toBe(buffered);
+  expect(rejectedCallbacks).toBe(0);
+
+  partText.flush();
+  const stored = queries.findByEntityId('message/msg_v2_exact_text_field');
+  expect(stored).not.toBeNull();
+  expect(new TextEncoder().encode(stored!.payload).byteLength).toBe(MAX_INGEST_EVENT_BYTES);
+  expect(JSON.parse(stored!.payload).properties.message.content).toEqual([
+    { type: 'text', text: special },
+  ]);
+});
+
+it('serializes conversation event envelopes once and shares identical live and persisted payloads', async () => {
+  const { publish } = await fixture();
+  const shared = assistantUpdate('msg_v2_shared', 'hello');
+  const sharedRun = countEnvelopeSerializations(() => publish(shared));
+  expect(sharedRun.result).not.toBeNull();
+  expect(sharedRun.count).toBe(1);
+  expect(sharedRun.result!.payload).toBe(
+    JSON.stringify({
+      type: shared.type,
+      event: shared.type,
+      properties: shared.properties,
+    })
+  );
+
+  const projectedBase = assistantUpdate('msg_v2_projected', 'hello');
+  const projected = {
+    type: projectedBase.type,
+    properties: {
+      ...projectedBase.properties,
+      message: {
+        ...projectedBase.properties.message,
+        error: { type: 'api', message: 'request failed' },
+      },
+    },
+  };
+  const projectedRun = countEnvelopeSerializations(() => publish(projected));
+  expect(projectedRun.result).not.toBeNull();
+  expect(projectedRun.count).toBe(2);
+
+  const liveEvent = {
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_v2_live_work',
+        type: 'session.status',
+        data: { sessionID: kiloSessionId },
+      },
+    },
+  };
+  const liveRun = countEnvelopeSerializations(() => publish(liveEvent));
+  expect(liveRun.result).not.toBeNull();
+  expect(liveRun.result!.id).toBe(0);
+  expect(liveRun.count).toBe(1);
+  expect(liveRun.result!.payload).toBe(
+    JSON.stringify({
+      type: liveEvent.type,
+      event: liveEvent.type,
+      properties: liveEvent.properties,
+    })
+  );
+
+  const doneId = 'msg_v2_done_work';
+  const doneBase = assistantUpdate(doneId, 'base');
+  publish({
+    ...doneBase,
+    properties: {
+      ...doneBase.properties,
+      message: { ...doneBase.properties.message, time: { created: 2 } },
+    },
+  });
+  const doneEvent = {
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_v2_done_work',
+        type: 'session.text.done',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: doneId,
+          ordinal: 0,
+          text: 'final',
+        },
+      },
+    },
+  };
+  const doneRun = countEnvelopeSerializations(() => publish(doneEvent));
+  expect(doneRun.result).not.toBeNull();
+  expect(doneRun.count).toBe(2);
+  expect(JSON.parse(doneRun.result!.payload).event).toBe('conversation.event');
+
+  const deltaId = 'msg_v2_delta_work';
+  const deltaBase = assistantUpdate(deltaId, 'base');
+  publish({
+    ...deltaBase,
+    properties: {
+      ...deltaBase.properties,
+      message: { ...deltaBase.properties.message, time: { created: 2 } },
+    },
+  });
+  expect(publish(conversationDelta(deltaId, 'evt_v2_delta_work_1', 'a'))).not.toBeNull();
+  const deltaRun = countEnvelopeSerializations(() =>
+    publish(conversationDelta(deltaId, 'evt_v2_delta_work_2', 'b'))
+  );
+  expect(deltaRun.result).not.toBeNull();
+  expect(deltaRun.count).toBe(1);
+});
+
+it('keeps serialized work linear in streamed v2 conversation delta length', async () => {
+  const { publish } = await fixture();
+  const id = 'msg_v2_linear_work';
+  const base = assistantUpdate(id, 'seed');
+  publish({
+    ...base,
+    properties: {
+      ...base.properties,
+      message: { ...base.properties.message, time: { created: 2 } },
+    },
+  });
+  const chunks = 200;
+  const chunk = 'a'.repeat(128);
+  const totalTextBytes = chunks * chunk.length;
+  const originalStringify = JSON.stringify.bind(JSON) as (
+    value: unknown,
+    replacer?: unknown,
+    space?: unknown
+  ) => string | undefined;
+  let serializedChars = 0;
+  const spy = vi.spyOn(JSON, 'stringify').mockImplementation(((
+    value: unknown,
+    replacer?: unknown,
+    space?: unknown
+  ) => {
+    const result = originalStringify(value, replacer, space);
+    if (typeof result === 'string') serializedChars += result.length;
+    return result;
+  }) as typeof JSON.stringify);
+  let accepted = 0;
+  try {
+    for (let index = 0; index < chunks; index++) {
+      const stored = publish(conversationDelta(id, `evt_v2_linear_${index}`, chunk));
+      if (stored !== null) accepted += 1;
+    }
+  } finally {
+    spy.mockRestore();
+  }
+
+  expect(accepted).toBe(chunks);
+  expect(serializedChars).toBeLessThan(totalTextBytes * 8);
+});
+
+it('invalidates a warm v1 buffered part on full updates and removals', async () => {
+  const { queries, partText, publish } = await fixture();
+  const part = (text: string) => ({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_invalidate_v1',
+        messageID: 'msg_invalidate_v1',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text,
+      },
+    },
+  });
+  const delta = (text: string) => ({
+    type: 'message.part.delta',
+    properties: {
+      messageID: 'msg_invalidate_v1',
+      sessionID: kiloSessionId,
+      partID: 'prt_invalidate_v1',
+      field: 'text',
+      delta: text,
+    },
+  });
+  publish(part('Hello'));
+  publish(delta(' stale'));
+  publish(part('Replacement'));
+  publish(delta(' extended'));
+  expect(partText.get('part/msg_invalidate_v1/prt_invalidate_v1', 'part')?.text).toBe(
+    'Replacement extended'
+  );
+
+  publish(delta('!'));
+  expect(
+    publish({
+      type: 'message.part.removed',
+      properties: {
+        messageID: 'msg_invalidate_v1',
+        sessionID: kiloSessionId,
+        partID: 'prt_invalidate_v1',
+      },
+    })
+  ).not.toBeNull();
+  expect(partText.get('part/msg_invalidate_v1/prt_invalidate_v1', 'part')).toBeUndefined();
+  expect(publish(delta(' after removal'))).toBeNull();
+  expect(queries.findByEntityId('part/msg_invalidate_v1/prt_invalidate_v1')?.payload).toContain(
+    'message.part.removed'
+  );
 });

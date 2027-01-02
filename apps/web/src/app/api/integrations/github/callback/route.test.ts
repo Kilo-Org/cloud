@@ -25,7 +25,6 @@ import {
   admin_action_audit_logs,
   github_install_states,
   kilocode_users,
-  platform_integrations,
   type GitHubInstallState,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -1470,64 +1469,34 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
     );
   });
 
-  test('does not block an install when a shared tenant already owns the installation', async () => {
-    const competitorId = `oauth/cb-shared-competitor-${randomUUID()}`;
-    await db.insert(kilocode_users).values({
-      id: competitorId,
-      google_user_email: `cb-shared-competitor-${randomUUID()}@example.com`,
-      google_user_name: 'Shared Competitor',
-      google_user_image_url: '',
-      stripe_customer_id: 'cus_cb_shared_competitor',
+  test('app-initiated shared_installation_disabled redirects to /github-app error', async () => {
+    mockConsumedInstallState({
+      token: DB_TOKEN,
+      kilo_user_id: USER_ID,
+      owner_type: 'user',
+      owner_id: USER_ID,
+      github_app_type: 'standard',
+      return_to: '/cloud/sessions',
+      expires_at: new Date(Date.now() + 300_000).toISOString(),
+      consumed_at: null,
+      created_at: new Date().toISOString(),
     });
-    const inserted = await db
-      .insert(platform_integrations)
-      .values({
-        owned_by_user_id: competitorId,
-        platform: 'github',
-        integration_type: 'app',
-        platform_installation_id: INSTALLATION_ID,
-        github_app_type: 'standard',
-        integration_status: 'active',
-        repository_access: 'all',
-      })
-      .returning();
-    const competitor = inserted[0];
-    if (!competitor) throw new Error('Expected the competing association');
+    mockedConnectVerifiedGitHubInstallation.mockResolvedValue({
+      ok: false,
+      reason: 'shared_installation_disabled',
+    });
 
-    try {
-      mockConsumedInstallState({
-        token: DB_TOKEN,
-        kilo_user_id: USER_ID,
-        owner_type: 'user',
-        owner_id: USER_ID,
-        github_app_type: 'standard',
-        return_to: '/github-app',
-        expires_at: new Date(Date.now() + 300_000).toISOString(),
-        consumed_at: null,
-        created_at: new Date().toISOString(),
-      });
-      mockedConnectVerifiedGitHubInstallation.mockResolvedValue({
-        ok: true,
-        integrationId: '00000000-0000-4000-8000-0000000000aa',
-      });
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest(
+        `/api/integrations/github/callback?installation_id=${INSTALLATION_ID}&setup_action=install&state=${DB_TOKEN}&code=abc`
+      ) as never
+    );
 
-      const { GET } = await import('./route');
-      const response = await GET(
-        makeRequest(
-          `/api/integrations/github/callback?installation_id=${INSTALLATION_ID}&setup_action=install&state=${DB_TOKEN}&code=abc`
-        ) as never
-      );
-
-      expect(response.status).toBe(307);
-      expectRedirectLocation(response, '/github-app?github_install=success');
-      expect(mockedConnectVerifiedGitHubInstallation).toHaveBeenCalledWith(
-        { type: 'user', id: USER_ID },
-        expect.objectContaining({ platformInstallationId: INSTALLATION_ID })
-      );
-    } finally {
-      await db.delete(platform_integrations).where(eq(platform_integrations.id, competitor.id));
-      await db.delete(kilocode_users).where(eq(kilocode_users.id, competitorId));
-    }
+    expect(response.status).toBe(307);
+    expectRedirectLocation(response, '/github-app?fromApp=1&error=shared_installation_disabled');
+    expect(mockedObserveGitHubInstallationLifecycle).not.toHaveBeenCalled();
+    expect(mockedBindGitHubIntegrationToCanonicalInstallation).not.toHaveBeenCalled();
   });
 });
 

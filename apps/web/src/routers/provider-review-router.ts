@@ -249,8 +249,8 @@ const SubmitReviewInput = providerRefInput({
   // submit_review fingerprint already folds `comments`, so a review with a
   // different batch can never replay under the same key.
   comments: z.array(providerInlineCommentInput).max(100).optional(),
-  // The revision the reviewer saw. GitLab refuses the review when the head moved;
-  // Bitbucket has no head fence for a review, so it is not applied there.
+  // The revision the reviewer saw. GitLab and Bitbucket both refuse a review
+  // when the head moved before the review state/summary write.
   expectedHeadSha: z.string().min(6).max(64).optional(),
   operationKey: operationKeySchema,
 });
@@ -336,6 +336,7 @@ async function bitbucketOwner(
   ctx: TRPCContext,
   input: { organizationId: string }
 ): Promise<BitbucketReviewOwner> {
+  assertSignedOrganizationScope(ctx, input.organizationId);
   await ensureOrganizationAccess(ctx, input.organizationId);
   return {
     type: 'organization',
@@ -518,6 +519,7 @@ async function runProviderMutation<T extends Record<string, unknown>>(args: {
   operationKey: string | undefined;
   write: () => Promise<T>;
   reconcileAmbiguous: boolean;
+  reconcile?: (base: ProviderLedgerBase, row: OperationLedgerRow) => Promise<T | ReplayedResult<T>>;
 }): Promise<T | ReplayedResult<T>> {
   const guarded = () => providerCall(args.write);
   if (args.operationKey === undefined) {
@@ -539,7 +541,9 @@ async function runProviderMutation<T extends Record<string, unknown>>(args: {
     operationKey: args.operationKey,
     resourceKey,
     execute,
-    reconcile: args.reconcileAmbiguous ? row => failProviderRowAmbiguous(base, row) : execute,
+    reconcile: row =>
+      args.reconcile?.(base, row) ??
+      (args.reconcileAmbiguous ? failProviderRowAmbiguous(base, row) : execute(row)),
   });
 }
 
@@ -923,7 +927,10 @@ export const providerReviewRouter = createTRPCRouter({
             event: input.event,
             body: input.body,
             comments: input.comments,
-            ...(input.expectedHeadSha ? { expectedHeadSha: input.expectedHeadSha } : {}),
+            // The shared submit_review field list folds the reviewed head SHA
+            // under `commitSha`; keep the frozen list unchanged while both
+            // sides rotate their key when the head moves.
+            ...(input.expectedHeadSha ? { commitSha: input.expectedHeadSha } : {}),
           }),
           operationKey: input.operationKey,
           write: () =>
@@ -948,6 +955,7 @@ export const providerReviewRouter = createTRPCRouter({
         fingerprintInput: providerFingerprintInput(providerRef(input), {
           event: input.event,
           body: input.body,
+          ...(input.expectedHeadSha ? { commitSha: input.expectedHeadSha } : {}),
           comments: input.comments,
         }),
         operationKey: input.operationKey,
@@ -960,6 +968,7 @@ export const providerReviewRouter = createTRPCRouter({
             event: input.event,
             body: input.body,
             ...(input.comments ? { comments: input.comments } : {}),
+            ...(input.expectedHeadSha ? { expectedHeadSha: input.expectedHeadSha } : {}),
           }),
         reconcileAmbiguous: true,
       });
@@ -1073,14 +1082,6 @@ export const providerReviewRouter = createTRPCRouter({
     .input(MergePullRequestInput)
     .mutation(async ({ ctx, input }) => {
       const ref = providerRef(input);
-      const base: ProviderLedgerBase = {
-        userId: ctx.user.id,
-        distinctId: ctx.user.id,
-        redactionSecrets: ctx.user.google_user_email ? [ctx.user.google_user_email] : [],
-        intent: 'merge',
-        startedAt: Date.now(),
-        platform: input.platform,
-      };
       const mergeFields = {
         expectedHeadSha: input.expectedHeadSha,
         deleteBranch: input.deleteBranch,
@@ -1157,17 +1158,15 @@ export const providerReviewRouter = createTRPCRouter({
               };
             })();
       const { write, readSummary } = mergeTarget;
-      if (input.operationKey === undefined) {
-        return providerCall(write);
-      }
-      const execute = (row: OperationLedgerRow) => executeProviderWrite(base, row, write);
-      return runPrLedgerMutation({
-        userId: base.userId,
-        intent: base.intent,
+      return runProviderMutation({
+        ctx,
+        ref,
+        intent: 'merge',
+        fingerprintInput,
         operationKey: input.operationKey,
-        resourceKey: providerLedgerResourceKey('merge', ref, fingerprintInput),
-        execute,
-        reconcile: row =>
+        write,
+        reconcileAmbiguous: false,
+        reconcile: (base, row) =>
           reconcileMergeProviderRow(base, row, {
             expectedHeadSha: input.expectedHeadSha,
             readSummary,

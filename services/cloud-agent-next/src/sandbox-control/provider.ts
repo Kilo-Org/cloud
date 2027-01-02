@@ -192,7 +192,11 @@ export type ProviderBillingProjection = {
 };
 
 /** The admitted billing generation a fresh meter admission opened, when the provider has one. */
-export type ProviderBillingAdmission = { billingGeneration?: string };
+export type ProviderBillingAdmission = {
+  billingGeneration?: string;
+  /** Identifies this admission so a later reuse of the same generation supersedes its settlement. */
+  billingAdmissionClaim?: string;
+};
 
 /** The first process that a provider runs in a new or restored sandbox. */
 export type ProviderStartupCommand = {
@@ -223,6 +227,8 @@ export type ProviderAdapter = {
   validateWrapperAdmission?(ref: string): Promise<void>;
   describeRuntime?(ref: string): CloudAgentRunContainer | undefined;
   admitStart?(billing?: SandboxBillingInput): Promise<ProviderBillingAdmission | void>;
+  /** Settle an admitted start that will not be consumed by a create, when an exact generation is known. */
+  settleAdmission?(billingGeneration: string, admissionClaim?: string): Promise<void>;
   ensureBillingAdmission(
     ref: string,
     billing?: SandboxBillingInput

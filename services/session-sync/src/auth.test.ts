@@ -530,12 +530,17 @@ describe('exchange', () => {
 
   it.each([undefined, ''])('fails closed when ENVIRONMENT is %s', async environment => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const limit = vi.fn(async () => ({ success: false }));
     const token = await legacyApiToken({ env: 'production' });
-    const response = await exchange(exchangeRequest(token), env({ ENVIRONMENT: environment }));
+    const response = await exchange(
+      exchangeRequest(token),
+      env({ ENVIRONMENT: environment, EXCHANGE_IP_LIMITER: { limit } })
+    );
     expect(await errorCode(response)).toEqual({ status: 503, code: 'auth_unavailable' });
     expect(log).toHaveBeenCalledWith('Session sync auth configuration error', {
       missing: 'ENVIRONMENT',
     });
+    expect(limit).not.toHaveBeenCalled();
   });
 
   it('refuses to issue grants with a weak grant secret', async () => {

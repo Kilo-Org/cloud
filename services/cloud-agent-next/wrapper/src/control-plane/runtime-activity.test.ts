@@ -1,6 +1,8 @@
 import { describe, expect, it, spyOn } from 'bun:test';
 import { CONTROL_PLANE_TIMERS } from '../../../src/shared/control-plane-timers.js';
 import type { Harness } from './harness.js';
+import { KILO_ACTIVITY_DIRECTORY_LIMIT } from '../kilo-api.js';
+import { readSessionSnapshot } from './session-snapshot.js';
 import {
   createRuntimeActivity,
   SESSION_CONTROL_REQUEST_MS,
@@ -254,6 +256,58 @@ describe('runtime activity observation', () => {
     h.activity.dispose();
   });
 
+  it('shares the activity directory limit between the tracker and snapshot reader', async () => {
+    const h = harness();
+    try {
+      for (let index = 1; index < KILO_ACTIVITY_DIRECTORY_LIMIT; index++) {
+        h.event(
+          'session.status',
+          { sessionID: `ses_${index}`, status: { type: 'idle' } },
+          `/dir-${index}`
+        );
+      }
+      expect(h.faults).toEqual([]);
+      h.event('session.status', { sessionID: 'ses_extra', status: { type: 'idle' } }, '/extra');
+      expect(h.faults).toEqual(['activity_capacity']);
+    } finally {
+      h.activity.dispose();
+    }
+
+    const emptyClient = {
+      listSessionMetadata: async () => [],
+      getSessionStatuses: async () => ({}),
+      getQuestions: async () => [],
+      getPermissions: async () => [],
+      getSuggestions: async () => [],
+      getSessionDetails: async () => {
+        throw new Error('unexpected session details read');
+      },
+      getRecentActivity: async () => [],
+      getMessageActivity: async () => {
+        throw new Error('unexpected message activity read');
+      },
+    } as never;
+    const observedDirectories = Array.from(
+      { length: KILO_ACTIVITY_DIRECTORY_LIMIT - 1 },
+      (_, index) => `/dir-${index}`
+    );
+    const input = {
+      client: emptyClient,
+      directory: '/workspace',
+      knownSessions: [],
+      signal: new AbortController().signal,
+    };
+    expect(await readSessionSnapshot({ ...input, observedDirectories })).toEqual([]);
+    const rejection = await readSessionSnapshot({
+      ...input,
+      observedDirectories: [...observedDirectories, '/extra'],
+    }).catch((error: unknown) => error);
+    expect(rejection).toBeInstanceOf(Error);
+    expect((rejection as Error).message).toBe(
+      'Activity directory discovery exceeded its bounded window'
+    );
+  });
+
   it('aborts an outstanding snapshot and ignores late results and other process events on disposal', async () => {
     const h = harness();
     const pending = Promise.withResolvers<SessionObservation[]>();
@@ -281,16 +335,21 @@ describe('execution tree observation readiness', () => {
   it('keeps initial, disconnected, and disposed observations unknown', async () => {
     const h = harness();
     expect(h.activity.liveTreeExecutions('root')).toBeUndefined();
+    expect(h.activity.hasLiveTreeExecutions('root')).toBeUndefined();
     h.activity.connected();
     await settle();
     expect(h.activity.liveTreeExecutions('root')).toEqual([]);
+    expect(h.activity.hasLiveTreeExecutions('root')).toBe(false);
     h.activity.lost();
     expect(h.activity.liveTreeExecutions('root')).toBeUndefined();
+    expect(h.activity.hasLiveTreeExecutions('root')).toBeUndefined();
     h.activity.connected();
     await settle();
     expect(h.activity.liveTreeExecutions('root')).toEqual([]);
+    expect(h.activity.hasLiveTreeExecutions('root')).toBe(false);
     h.activity.dispose();
     expect(h.activity.liveTreeExecutions('root')).toBeUndefined();
+    expect(h.activity.hasLiveTreeExecutions('root')).toBeUndefined();
   });
 
   it('keeps the tree but suspends native deadlines while a periodic snapshot fails on an open feed', async () => {
@@ -300,6 +359,7 @@ describe('execution tree observation readiness', () => {
     await h.activity.refresh();
     const tree = h.activity.liveTreeExecutions('ses_native');
     expect(tree).toHaveLength(1);
+    expect(h.activity.hasLiveTreeExecutions('ses_native')).toBe(true);
     h.read(async () => {
       throw new Error('Kilo activity request timed out');
     });

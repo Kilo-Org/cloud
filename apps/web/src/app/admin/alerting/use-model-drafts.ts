@@ -12,10 +12,18 @@ type UseModelDraftsParams<TConfig extends ModelConfig, TDraft> = {
   createDefaultDraft: (modelId: string) => TDraft;
 };
 
+/**
+ * Reads an own property only, so model IDs that collide with `Object.prototype`
+ * keys (such as `constructor` or `__proto__`) are not mistaken for stored drafts.
+ */
 function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
+/**
+ * Writes an own property, defining `__proto__` via `Object.defineProperty` so it
+ * is stored as an enumerable own data property instead of mutating the prototype.
+ */
 function setOwn<T>(record: Record<string, T>, key: string, value: T) {
   if (key === '__proto__') {
     Object.defineProperty(record, key, {
@@ -42,6 +50,11 @@ function withoutKeys<T>(drafts: Record<string, T>, keys: string[] | Set<string>)
   return changed ? next : drafts;
 }
 
+/**
+ * Manages editable model drafts over the server-provided configs: `dirtyDrafts`
+ * holds overrides for existing models, `addedDrafts` holds drafts for models not
+ * yet present on the server, and `drafts` merges both layers with `configs`.
+ */
 export function useModelDrafts<TConfig extends ModelConfig, TDraft>({
   configs,
   toDraft,
@@ -70,6 +83,9 @@ export function useModelDrafts<TConfig extends ModelConfig, TDraft>({
     }
     if (removedModels.size === 0) return;
 
+    // Models removed between consecutive non-null snapshots are pruned from both
+    // draft layers so stale overrides cannot resurrect if the model returns
+    // later. Pending added drafts not in the previous snapshot are preserved.
     setDirtyDrafts(prev => withoutKeys(prev, removedModels));
     setAddedDrafts(prev => withoutKeys(prev, removedModels));
   }, [configModels]);
@@ -88,6 +104,8 @@ export function useModelDrafts<TConfig extends ModelConfig, TDraft>({
     return next;
   }, [configs, configModels, dirtyDrafts, addedDrafts, toDraft]);
 
+  // Mirror the merged drafts after render so stable callbacks can read the
+  // latest clean draft without depending on `drafts`.
   useEffect(() => {
     draftsRef.current = drafts;
   }, [drafts]);
@@ -97,6 +115,9 @@ export function useModelDrafts<TConfig extends ModelConfig, TDraft>({
     [dirtyDrafts]
   );
 
+  // Intentionally has an empty dependency list so the callback identity is
+  // stable. It falls back to `draftsRef.current` (synced after render) so a
+  // callback captured before a refetch still merges onto the latest clean draft.
   const updateDraft = useCallback((modelId: string, partial: Partial<TDraft>) => {
     setDirtyDrafts(prev => {
       const existing = getOwn(prev, modelId) ?? getOwn(draftsRef.current, modelId);

@@ -1,4 +1,5 @@
 import { CONTROL_LOG_ARCHIVE_NAME } from '../../../src/shared/control-diagnostics.js';
+import { WORKSPACE_ARTIFACT_SHA256_HEADER } from '../../../src/shared/workspace-artifacts.js';
 
 export const SANDBOX_TRANSFER_DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_ATTEMPTS = 3;
@@ -119,7 +120,7 @@ function requestHeaders(
   const headers: Record<string, string> = { ...input.headers, Authorization: `Bearer ${grant}` };
   if (input.contentType !== undefined) headers['Content-Type'] = input.contentType;
   if (input.contentLength !== undefined) headers['Content-Length'] = String(input.contentLength);
-  if (input.sha256 !== undefined) headers['X-Content-SHA256'] = input.sha256;
+  if (input.sha256 !== undefined) headers[WORKSPACE_ARTIFACT_SHA256_HEADER] = input.sha256;
   return headers;
 }
 
@@ -315,12 +316,16 @@ export function createSandboxTransferClient(
     return baseDelay + Math.floor(random() * SHORT_RENEWAL_BACKOFF_BASE_MS);
   }
 
-  function scheduleRenewalAfterDelay(delay: number): void {
+  function triggerRenewal(): void {
+    void renew().then(renewed => {
+      if (!renewed && connected) scheduleRenewalRetry();
+    });
+  }
+
+  function scheduleRenewalTimer(delay: number): void {
     renewalTimer = setTimer(() => {
       renewalTimer = undefined;
-      void renew().then(renewed => {
-        if (!renewed && connected) scheduleRenewalRetry();
-      });
+      triggerRenewal();
     }, delay);
     renewalTimer.unref?.();
   }
@@ -331,13 +336,11 @@ export function createSandboxTransferClient(
     const activeGrant = current;
     if (activeGrant === undefined) {
       if (source === 'connect') {
-        void renew().then(renewed => {
-          if (!renewed && connected) scheduleRenewalRetry();
-        });
+        triggerRenewal();
         return;
       }
       shortRenewalBackoff = Math.min(shortRenewalBackoff + 1, MAX_SHORT_RENEWAL_BACKOFF_EXPONENT);
-      scheduleRenewalAfterDelay(shortRenewalBackoffDelay());
+      scheduleRenewalTimer(shortRenewalBackoffDelay());
       return;
     }
     const remaining = activeGrant.expiresAt - now();
@@ -345,31 +348,23 @@ export function createSandboxTransferClient(
     const healthy = Number.isFinite(remaining) && remaining > 0 && halfLife >= MIN_RENEWAL_DELAY_MS;
     if (healthy) {
       shortRenewalBackoff = 0;
-      scheduleRenewalAfterDelay(halfLife);
+      scheduleRenewalTimer(halfLife);
       return;
     }
     if (source === 'connect' && shortRenewalBackoff === 0 && remaining <= 0) {
-      void renew().then(renewed => {
-        if (!renewed && connected) scheduleRenewalRetry();
-      });
+      triggerRenewal();
       return;
     }
     if (source === 'renew' || shortRenewalBackoff === 0) {
       shortRenewalBackoff = Math.min(shortRenewalBackoff + 1, MAX_SHORT_RENEWAL_BACKOFF_EXPONENT);
     }
-    scheduleRenewalAfterDelay(shortRenewalBackoffDelay());
+    scheduleRenewalTimer(shortRenewalBackoffDelay());
   }
 
   function scheduleRenewalRetry(): void {
     clearRenewalTimer();
     if (stopped || !connected || options.renewGrant === undefined) return;
-    renewalTimer = setTimer(() => {
-      renewalTimer = undefined;
-      void renew().then(renewed => {
-        if (!renewed && connected) scheduleRenewalRetry();
-      });
-    }, REQUEST_GRANT_RETRY_DELAY_MS);
-    renewalTimer.unref?.();
+    scheduleRenewalTimer(REQUEST_GRANT_RETRY_DELAY_MS);
   }
 
   function renew(): Promise<boolean> {
@@ -526,6 +521,7 @@ export function createSandboxTransferClient(
     const requestPath = path.replace(/^\/+/, '');
     let attemptsUsed = 0;
     let renewed = false;
+    let skipNextBackoff = false;
     while (true) {
       if (isAborted(input.signal)) return { status: 'unavailable', reason: 'aborted' };
       let activeGrant: { grant: string } | undefined = current;
@@ -551,7 +547,9 @@ export function createSandboxTransferClient(
           return { status: 'unavailable', reason: 'network' };
         }
       }
-      if (attemptsUsed > 0) {
+      if (skipNextBackoff) {
+        skipNextBackoff = false;
+      } else if (attemptsUsed > 0) {
         const slept = await waitBackoff(backoff(attemptsUsed), input.signal);
         if (!slept) return { status: 'unavailable', reason: 'aborted' };
       }
@@ -601,7 +599,10 @@ export function createSandboxTransferClient(
         if (renewResult === CANCELLED) {
           return { status: 'unavailable', reason: 'aborted' };
         }
-        if (renewResult) continue;
+        if (renewResult) {
+          skipNextBackoff = true;
+          continue;
+        }
       }
       if (result.status === 'rejected') {
         const retryable = RETRYABLE_STATUS_CODES.has(result.statusCode) || result.statusCode >= 500;

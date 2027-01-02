@@ -40,10 +40,15 @@ export function stsProtectedResourceMetadata(config: StsConfig) {
   };
 }
 
-/** RFC 6750 §3 + RFC 9728 §5.1 Bearer challenge naming STS's protected-resource metadata. */
-export function stsBearerChallenge(config: StsConfig, error?: 'invalid_token'): string {
+/** RFC 6750 §3/§3.1 + RFC 9728 §5.1 Bearer challenge naming STS's protected-resource metadata. */
+export function stsBearerChallenge(
+  config: StsConfig,
+  error?: 'invalid_token' | 'insufficient_scope',
+  scope?: string
+): string {
   const parts = [`Bearer resource_metadata="${stsResourceMetadataUrl(config)}"`];
   if (error !== undefined) parts.push(`error="${error}"`);
+  if (scope !== undefined) parts.push(`scope="${scope}"`);
   return parts.join(', ');
 }
 

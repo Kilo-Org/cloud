@@ -46,7 +46,7 @@ const trpcMock = vi.hoisted(() => ({
 }));
 
 const notificationsMock = vi.hoisted(() => ({
-  getDevicePushTokenOutcome: vi.fn(),
+  getDevicePushTokenForCleanup: vi.fn(),
 }));
 
 /* eslint-disable import/first */
@@ -196,7 +196,7 @@ describe('attemptLogoutReconciliation', () => {
 
   it('re-reads the device token for the owner and retires its current row version', async () => {
     cleanupMock.readState.records = [makeRecord({ pushLookupPending: true })];
-    notificationsMock.getDevicePushTokenOutcome.mockResolvedValue({
+    notificationsMock.getDevicePushTokenForCleanup.mockResolvedValue({
       kind: 'token',
       token: 'push-9',
     });
@@ -228,7 +228,7 @@ describe('attemptLogoutReconciliation', () => {
     const outcome = await attemptLogoutReconciliation('u2');
 
     expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
-    expect(notificationsMock.getDevicePushTokenOutcome).not.toHaveBeenCalled();
+    expect(notificationsMock.getDevicePushTokenForCleanup).not.toHaveBeenCalled();
     expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
     expect(trpcMock.unregisterPushToken.mutate).not.toHaveBeenCalled();
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([]);
@@ -268,7 +268,7 @@ describe('attemptLogoutReconciliation', () => {
     expect(trpcMock.unregisterPushToken.mutate).toHaveBeenCalledWith({
       registration: { id: 'push-row', updatedAt: '5' },
     });
-    expect(notificationsMock.getDevicePushTokenOutcome).not.toHaveBeenCalled();
+    expect(notificationsMock.getDevicePushTokenForCleanup).not.toHaveBeenCalled();
   });
 
   it('treats a token the server no longer holds as retired', async () => {
@@ -286,7 +286,7 @@ describe('attemptLogoutReconciliation', () => {
 
   it('treats a re-read none outcome as terminal for the push part', async () => {
     cleanupMock.readState.records = [makeRecord({ pushLookupPending: true })];
-    notificationsMock.getDevicePushTokenOutcome.mockResolvedValue({ kind: 'none' });
+    notificationsMock.getDevicePushTokenForCleanup.mockResolvedValue({ kind: 'none' });
 
     const outcome = await attemptLogoutReconciliation('u1');
 
@@ -296,7 +296,7 @@ describe('attemptLogoutReconciliation', () => {
 
   it('keeps the lookup pending when the re-read lookup fails', async () => {
     cleanupMock.readState.records = [makeRecord({ pushLookupPending: true })];
-    notificationsMock.getDevicePushTokenOutcome.mockResolvedValue({ kind: 'lookup-failed' });
+    notificationsMock.getDevicePushTokenForCleanup.mockResolvedValue({ kind: 'lookup-failed' });
 
     const outcome = await attemptLogoutReconciliation('u1');
 
@@ -574,7 +574,7 @@ describe('attemptLogoutReconciliation', () => {
 
   it('reconciles the record of an unknown identity under the signed-in account', async () => {
     cleanupMock.readState.records = [makeRecord({ userId: null, pushLookupPending: true })];
-    notificationsMock.getDevicePushTokenOutcome.mockResolvedValue({ kind: 'none' });
+    notificationsMock.getDevicePushTokenForCleanup.mockResolvedValue({ kind: 'none' });
 
     const outcome = await attemptLogoutReconciliation('u1');
 
@@ -593,7 +593,7 @@ describe('attemptLogoutReconciliation', () => {
       }),
       makeRecord({ userId: 'u1', pushLookupPending: true }),
     ];
-    notificationsMock.getDevicePushTokenOutcome.mockResolvedValue({ kind: 'none' });
+    notificationsMock.getDevicePushTokenForCleanup.mockResolvedValue({ kind: 'none' });
 
     const outcome = await attemptLogoutReconciliation('u1');
 
@@ -614,7 +614,7 @@ describe('attemptLogoutReconciliation', () => {
   it('skips a second attempt within the 60 s spacing window', async () => {
     cleanupMock.readState.records = [makeRecord()];
     trpcMock.unregisterPushToken.mutate.mockResolvedValue({ success: true });
-    notificationsMock.getDevicePushTokenOutcome.mockResolvedValue({ kind: 'none' });
+    notificationsMock.getDevicePushTokenForCleanup.mockResolvedValue({ kind: 'none' });
 
     const first = await attemptLogoutReconciliation('u1');
     const second = await attemptLogoutReconciliation('u1');
@@ -630,7 +630,7 @@ describe('attemptLogoutReconciliation', () => {
       return { status: 'records' as const, records: [makeRecord()] };
     });
     trpcMock.unregisterPushToken.mutate.mockResolvedValue({ success: true });
-    notificationsMock.getDevicePushTokenOutcome.mockResolvedValue({ kind: 'none' });
+    notificationsMock.getDevicePushTokenForCleanup.mockResolvedValue({ kind: 'none' });
 
     const first = attemptLogoutReconciliation('u1');
     const second = attemptLogoutReconciliation('u1');
@@ -704,7 +704,7 @@ describe('attemptLogoutReconciliation', () => {
   it('regression: a record write rejection is retained and does not reject the attempt', async () => {
     cleanupMock.readState.records = [makeRecord()];
     trpcMock.unregisterPushToken.mutate.mockResolvedValue({ success: true });
-    notificationsMock.getDevicePushTokenOutcome.mockResolvedValue({ kind: 'none' });
+    notificationsMock.getDevicePushTokenForCleanup.mockResolvedValue({ kind: 'none' });
     cleanupMock.writeLogoutCleanupRecords.mockRejectedValueOnce(new Error('secure store down'));
 
     // Resolves (never rejects): the mount invokes the attempt with `void` and
@@ -1009,7 +1009,7 @@ describe('attemptLogoutReconciliation', () => {
 
   it('appends a newly discovered push token whose unregister fails', async () => {
     cleanupMock.readState.records = [makeRecord({ pushLookupPending: true })];
-    notificationsMock.getDevicePushTokenOutcome.mockResolvedValue({
+    notificationsMock.getDevicePushTokenForCleanup.mockResolvedValue({
       kind: 'token',
       token: 'push-discovered',
     });

@@ -8,6 +8,7 @@ import Animated from 'react-native-reanimated';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { StateSurface } from '@/components/centered-state-surface';
+import { ProviderDetailsSheet } from '@/components/organization/provider-details-sheet';
 import { ProviderFilterSheet } from '@/components/organization/provider-filter-sheet';
 import { ProviderPolicyBadges } from '@/components/organization/provider-policy-badges';
 import { Button } from '@/components/ui/button';
@@ -24,6 +25,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { selectionHaptic } from '@/lib/haptics';
 import { cn } from '@/lib/utils';
 import {
+  type CatalogModel,
   matchesPreparedSearch,
   type ModelAccessDraft,
   type ModelRow,
@@ -35,6 +37,7 @@ import {
   toggleModel,
   toggleProvider,
 } from '@/lib/organization/model-access';
+import { type ProviderDetailsPayload } from '@/lib/organization/provider-details';
 import {
   activeProviderFilterCount,
   clearProviderFilters,
@@ -158,6 +161,7 @@ function ProviderSwitchRow({
   value,
   disabled,
   onValueChange,
+  onOpenDetails,
   testID,
 }: Readonly<{
   title: string;
@@ -166,6 +170,7 @@ function ProviderSwitchRow({
   value: boolean;
   disabled: boolean;
   onValueChange: (next: boolean) => void;
+  onOpenDetails: () => void;
   testID?: string;
 }>) {
   const { t, i18n: activeI18n } = useTranslation();
@@ -189,18 +194,20 @@ function ProviderSwitchRow({
     [title, ...badgeLabels, ...(headquarters === undefined ? [] : [headquarters])],
     activeI18n.language
   );
+  const detailsLabel = t('organizationModelAccess.providerDetailsA11y', { provider: title });
   const flip = () => {
     onValueChange(!value);
   };
   const pressRow = () => {
     selectionHaptic();
-    flip();
+    onOpenDetails();
   };
   return (
     <RowFrame
       testID={testID}
       className="gap-2"
       pressTarget="content"
+      contentAccessibilityLabel={detailsLabel}
       trailing={{
         kind: 'switch',
         value,
@@ -243,6 +250,13 @@ export function ProviderAllowList({
   initialFilters = NO_PROVIDER_FILTERS,
   initialHeadquarters = [],
   initialFilterSheetVisible = false,
+  catalog = [],
+  modelRows = [],
+  providerDetails,
+  providerDetailsIsPending = false,
+  providerDetailsIsError = false,
+  providerDetailsIsFetching = false,
+  onRetryProviderDetails = () => undefined,
 }: Readonly<{
   providers: readonly string[];
   names: Readonly<Record<string, string>>;
@@ -255,10 +269,18 @@ export function ProviderAllowList({
   initialFilters?: ProviderFilters;
   initialHeadquarters?: readonly string[];
   initialFilterSheetVisible?: boolean;
+  catalog?: readonly CatalogModel[];
+  modelRows?: readonly ModelRow[];
+  providerDetails?: ProviderDetailsPayload;
+  providerDetailsIsPending?: boolean;
+  providerDetailsIsError?: boolean;
+  providerDetailsIsFetching?: boolean;
+  onRetryProviderDetails?: () => void;
 }>) {
   const { t, i18n: activeI18n } = useTranslation();
   const colors = useThemeColors();
   const [search, setSearch] = useState('');
+  const [selectedProvider, setSelectedProvider] = useState<string | null>(null);
   const [filters, setFilters] = useState<ProviderFilters>(initialFilters);
   const [headquarters, setHeadquarters] = useState<readonly string[]>(initialHeadquarters);
   const [filterSheetVisible, setFilterSheetVisible] = useState(initialFilterSheetVisible);
@@ -319,6 +341,9 @@ export function ProviderAllowList({
             value={draft.providerAllowList.includes(item)}
             disabled={disabled}
             testID={`provider-row-${item}`}
+            onOpenDetails={() => {
+              setSelectedProvider(item);
+            }}
             onValueChange={next => {
               onChange(toggleProvider(draft, item, next));
             }}
@@ -432,85 +457,110 @@ export function ProviderAllowList({
   const emptyAction = filterDrivenEmpty ? (
     <StateAction label={t('common.clearFilters')} icon={RotateCcw} onPress={clearFilters} />
   ) : undefined;
+  const selectedAnswer = selectedProvider === null ? undefined : names[selectedProvider];
+  const selectedName =
+    selectedAnswer === undefined || selectedAnswer.trim() === ''
+      ? (selectedProvider ?? undefined)
+      : selectedAnswer;
 
   return (
-    // The frame reserves the tab-bar band, or the IME band while the keyboard
-    // is up, so a filtered result's empty state stays above the keyboard. The
-    // IME band replaces the tab-bar band rather than stacking on it.
-    <Animated.View className="flex-1" style={frameStyle} onLayout={measureFrame}>
-      <FlashList
-        data={shown}
-        keyExtractor={provider => provider}
-        renderItem={renderItem}
-        style={listStyle}
-        contentContainerClassName="px-4"
-        contentContainerStyle={listContentStyle}
-        keyboardShouldPersistTaps="handled"
-        ListHeaderComponent={
-          <ListHeader
-            description={t('organizationModelAccess.providersDescription')}
-            searchPlaceholder={t('profile.providerKeys.searchProviders')}
-            search={search}
-            onSearchChange={setSearch}
-            showControls={showControls}
-            notice={metadataNotice}
-            activeFilters={activeFiltersNode}
-            filter={
-              <Button
-                variant="outline"
-                size="sm"
-                accessibilityLabel={t('organizationModelAccess.providerFiltersOpen')}
-                testID="provider-open-filters"
-                onPress={() => {
-                  setFilterSheetVisible(true);
-                }}
-              >
-                <SlidersHorizontal size={16} color={colors.foreground} />
-                <Text>{t('organizationModelAccess.providerFiltersOpen')}</Text>
-              </Button>
-            }
-            bulk={
-              <>
+    <>
+      {/* The frame reserves the tab-bar band, or the IME band while the keyboard
+          is up, so a filtered result's empty state stays above the keyboard. The
+          IME band replaces the tab-bar band rather than stacking on it. */}
+      <Animated.View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+        <FlashList
+          data={shown}
+          keyExtractor={provider => provider}
+          renderItem={renderItem}
+          style={listStyle}
+          contentContainerClassName="px-4"
+          contentContainerStyle={listContentStyle}
+          keyboardShouldPersistTaps="handled"
+          ListHeaderComponent={
+            <ListHeader
+              description={t('organizationModelAccess.providersDescription')}
+              searchPlaceholder={t('profile.providerKeys.searchProviders')}
+              search={search}
+              onSearchChange={setSearch}
+              showControls={showControls}
+              notice={metadataNotice}
+              activeFilters={activeFiltersNode}
+              filter={
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={disabled || shown.length === 0}
+                  accessibilityLabel={t('organizationModelAccess.providerFiltersOpen')}
+                  testID="provider-open-filters"
                   onPress={() => {
-                    onChange(setProvidersAllowed(draft, shown, true));
+                    setFilterSheetVisible(true);
                   }}
                 >
-                  <Text>{t('organizationModelAccess.allowAllShown')}</Text>
+                  <SlidersHorizontal size={16} color={colors.foreground} />
+                  <Text>{t('organizationModelAccess.providerFiltersOpen')}</Text>
                 </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled || shown.length === 0}
-                  onPress={() => {
-                    onChange(setProvidersAllowed(draft, shown, false));
-                  }}
-                >
-                  <Text>{t('organizationModelAccess.denyAllShown')}</Text>
-                </Button>
-              </>
-            }
-          />
-        }
-        ListEmptyComponent={<NoMatch label={emptyLabel} action={emptyAction} />}
-      />
-      <ProviderFilterSheet
-        visible={filterSheetVisible}
+              }
+              bulk={
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={disabled || shown.length === 0}
+                    onPress={() => {
+                      onChange(setProvidersAllowed(draft, shown, true));
+                    }}
+                  >
+                    <Text>{t('organizationModelAccess.allowAllShown')}</Text>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={disabled || shown.length === 0}
+                    onPress={() => {
+                      onChange(setProvidersAllowed(draft, shown, false));
+                    }}
+                  >
+                    <Text>{t('organizationModelAccess.denyAllShown')}</Text>
+                  </Button>
+                </>
+              }
+            />
+          }
+          ListEmptyComponent={<NoMatch label={emptyLabel} action={emptyAction} />}
+        />
+        <ProviderFilterSheet
+          visible={filterSheetVisible}
+          onClose={() => {
+            setFilterSheetVisible(false);
+          }}
+          filters={filters}
+          onFiltersChange={setFilters}
+          headquarters={headquarters}
+          onHeadquartersChange={setHeadquarters}
+          metadata={metadata}
+          onRetryMetadata={onRetryMetadata}
+          metadataIsFetching={metadataIsFetching}
+        />
+      </Animated.View>
+      <ProviderDetailsSheet
+        visible={selectedProvider !== null}
+        providerSlug={selectedProvider ?? ''}
+        providerName={selectedName}
+        details={providerDetails}
+        catalog={catalog}
+        modelRows={modelRows}
+        draft={draft}
+        onChange={onChange}
+        disabled={disabled}
+        isPending={providerDetailsIsPending}
+        isError={providerDetailsIsError}
+        isFetching={providerDetailsIsFetching}
+        onRetry={onRetryProviderDetails}
         onClose={() => {
-          setFilterSheetVisible(false);
+          setSelectedProvider(null);
         }}
-        filters={filters}
-        onFiltersChange={setFilters}
-        headquarters={headquarters}
-        onHeadquartersChange={setHeadquarters}
-        metadata={metadata}
-        onRetryMetadata={onRetryMetadata}
-        metadataIsFetching={metadataIsFetching}
       />
-    </Animated.View>
+    </>
   );
 }
 

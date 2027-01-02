@@ -44,9 +44,10 @@ Worker drops them from the keys it holds, also while their signer fails.
   `UTS_MINT` service binding. The binding carries this Worker's deployed name as `props.caller`;
   the mint Worker refuses any other caller. When the direct Worker secret `UTS_FEED_RPC_HMAC_KEY`
   is provisioned on `uts-feed`, every call to `UTS_MINT` (`SignerKeys/jwks`), `UTS_FEED_READS`
-  (`FeedReads/head`, `FeedReads/list`), and `UTS_WIDGET_GRANTS` (`WidgetGrantReads/status`)
-  attaches a fresh 30-second pairwise HMAC proof as a trailing argument; an unset key preserves the
-  legacy argument count, and a malformed key fails closed (`unavailable`) without contacting `uts`. Placement does not apply to a named entrypoint, so the
+  (`FeedReads/head`, `FeedReads/list`, `FeedReads/lists`), and `UTS_WIDGET_GRANTS`
+  (`WidgetGrantReads/status`) attaches a fresh 30-second pairwise HMAC proof as a trailing
+  argument; an unset key preserves the legacy argument count, and a malformed key fails closed
+  (`unavailable`) without contacting `uts`. Placement does not apply to a named entrypoint, so the
   entrypoint runs where this Worker runs and asks one of the mint Worker's 8 key-set shards in the
   EU (`services/uts/README.md`). The two active cohort shards each serve an in-memory copy for 5
   seconds with one read in flight, so the 16 signer objects normally see at most 2 reads per 5
@@ -111,12 +112,15 @@ this Worker's deployed name as `props.caller`) and serves (`src/revocation.ts`):
   `list_hash`. The head stays only in each isolate for 5 seconds, keyed by environment and cache
   segment, and its `iat` and hash are read from the head itself; a cached head past 20 seconds is
   not served. Both failing answers `unavailable`; both refusing to load answers `misconfigured`.
-- **List** by its hash: from the data center's cache (10 minutes) when its bytes still hash to the
+- **List** by its hash: from an isolate-local LRU cache of hash-verified bytes (at most 64 entries
+  and the inline-list byte cap in total; least-recently-used entries evicted first), otherwise
+  from the data center's cache (10 minutes) when its bytes still hash to the
   name, otherwise from the objects in the isolate's order; bytes that do not match the hash are
   refused and the other object is read; objects skipped after a failure are read last. `not_found`
-  only when every object holds no such list. A batched list read (`serveLists`) fetches all changed
-  shard hashes in one `FeedReads.lists` call per object (at most two object RPCs, one per object,
-  instead of one per shard), with the same per-hash hash verification, cache and `not_found` rules.
+  only when every object holds no such list. A batched list read (`serveLists`) checks the
+  isolate-local cache for each hash, then fetches all remaining changed shard hashes in one
+  `FeedReads.lists` call per object (at most two object RPCs, one per object, instead of one per
+  shard), with the same per-hash hash verification, cache and `not_found` rules.
 - **Bootstrap**: the key set, the head and the list it covers in one answer, whole or not at all.
 - **Key set over RPC** (`FeedReader.jwks()`): the held key set and its two ages, with no feed-object
   read; `unavailable` while no signer key is held.

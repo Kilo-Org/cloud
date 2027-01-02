@@ -1,6 +1,5 @@
 import type Stripe from 'stripe';
 import * as z from 'zod';
-import { capitalize } from '@/lib/utils';
 import { KILO_PASS_TIERS } from '@kilocode/app-shared/commerce';
 import { getKiloPassPriceMetadataFromInvoice } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
 
@@ -49,20 +48,6 @@ export const billingHistoryResponseSchema = z.object({
 export type StripeBillingHistoryEntry = z.infer<typeof stripeBillingHistoryEntrySchema>;
 export type CreditsBillingHistoryEntry = z.infer<typeof creditsBillingHistoryEntrySchema>;
 export type BillingHistoryEntry = z.infer<typeof billingHistoryEntrySchema>;
-
-export function formatStoredPaymentMethodSummary(
-  paymentMethod: {
-    brand: string | null;
-    last4: string | null;
-  } | null
-): string {
-  if (!paymentMethod?.last4) {
-    return 'Stripe';
-  }
-
-  const brand = paymentMethod.brand ? capitalize(paymentMethod.brand) : 'Card';
-  return `${brand} ending in ${paymentMethod.last4}`;
-}
 
 export function mapStripeInvoiceToBillingHistoryEntry(
   invoice: Stripe.Invoice

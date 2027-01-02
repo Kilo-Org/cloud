@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  RETHROW_UNTOUCHED,
   describeDbFailure,
   isConnectionFailure,
   isRetryableTransportFailure,
+  retryDbOperation,
   type DbFailureReason,
 } from './db-failure';
 
@@ -181,5 +183,52 @@ describe('isRetryableTransportFailure', () => {
     const error = drizzleFailure({ code: 'APP_ERROR', cause: { code: '58000' } });
     expect(isRetryableTransportFailure(error)).toBe(true);
     expect(describeDbFailure(error).sqlState).toBe('58000');
+  });
+});
+
+describe('retryDbOperation', () => {
+  it('hands a thrown null to onFinalFailure instead of treating it as untouched', async () => {
+    const onFinalFailure = vi.fn(() => 'fallback');
+    const result = await retryDbOperation('relay_lineage_read', {
+      attempts: 2,
+      run: async () => {
+        throw null;
+      },
+      onFinalFailure,
+    });
+
+    expect(result).toBe('fallback');
+    expect(onFinalFailure).toHaveBeenCalledWith(null, 1);
+  });
+
+  it('treats a mapped null failure as a failure rather than the untouched sentinel', async () => {
+    const onFinalFailure = vi.fn(() => 'fallback');
+    const result = await retryDbOperation('session_retirement_read', {
+      attempts: 2,
+      run: async () => {
+        throw new Error('masked by rollback');
+      },
+      failureOf: () => null,
+      onFinalFailure,
+    });
+
+    expect(result).toBe('fallback');
+    expect(onFinalFailure).toHaveBeenCalledWith(null, 1);
+  });
+
+  it('rethrows the thrown error untouched when failureOf returns the sentinel', async () => {
+    const original = new Error('transaction boundary failed');
+    const onFinalFailure = vi.fn();
+    await expect(
+      retryDbOperation('session_retirement_read', {
+        attempts: 2,
+        run: async () => {
+          throw original;
+        },
+        failureOf: () => RETHROW_UNTOUCHED,
+        onFinalFailure,
+      })
+    ).rejects.toBe(original);
+    expect(onFinalFailure).not.toHaveBeenCalled();
   });
 });

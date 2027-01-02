@@ -22,6 +22,7 @@ import type { RuntimeAgentInput, RuntimeSkillInput } from '@cloud-agent-shared/r
 export type { RuntimeAgentInput, RuntimeSkillInput };
 import type { TerminalPty } from '@cloud-agent-shared/sandbox-control-protocol';
 export type { TerminalPty };
+import type { CloudWakeup, CloudWakeupReply } from '@cloud-agent-shared/cloud-wakeup';
 import { CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/cloud-agent';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
@@ -785,27 +786,15 @@ function credentialUnavailableError(
  * Minimal TRPC client interface for cloud-agent-next API
  * Note: This uses only V2 procedures (WebSocket streaming)
  */
-type ChatWakeup = {
-  id: string;
-  dueAt: number;
-  prompt: string;
-  mode: 'stay-awake' | 'sleep';
-  state: 'pending' | 'fired' | 'cancelled' | 'failed';
-  failure: string | null;
-};
-
 type CloudAgentNextTRPCClient = {
   getWakeup: {
     query: (
       input: { sessionId: string },
       options?: { signal?: AbortSignal }
-    ) => Promise<ChatWakeup | null>;
+    ) => Promise<CloudWakeup | null>;
   };
   cancelWakeup: {
-    mutate: (input: {
-      sessionId: string;
-      id: string;
-    }) => Promise<{ ok: true; wakeup: ChatWakeup } | { ok: false; error: string }>;
+    mutate: (input: { sessionId: string; id: string }) => Promise<CloudWakeupReply>;
   };
   health: {
     query: () => Promise<HealthOutput>;

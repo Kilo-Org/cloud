@@ -9,7 +9,9 @@ import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { SignJWT } from 'jose';
 import { readCloudAgentStreamTicketSecret } from '../secrets.js';
 import { isReservedPreviewPort } from '../shared/reserved-ports.js';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import type { PreviewTargetResult } from '../control-plane/sandbox/preview-target.js';
 import type { Env } from '../types.js';
 import type { SandboxHandle } from './workspaces.js';
 import { V1Failure, invalid } from './errors.js';
@@ -27,18 +29,34 @@ export async function createPreview(
   env: Env,
   auth: V1Auth,
   handle: SandboxHandle,
-  input: { port: number; path?: string }
+  input: { port: number; path?: string; signal?: AbortSignal },
+  signal?: AbortSignal
 ): Promise<PreviewLink> {
+  const abortSignal = signal ?? input.signal;
   if (auth.factory)
     throw new V1Failure(403, 'insufficient_scope', 'Workflow previews are not permitted');
   requireRunning(handle);
-  await assertWorkspaceEntitled(env, auth.principal, handle.runtime?.workspace ?? null);
+  const entitlement = assertWorkspaceEntitled(
+    env,
+    auth.principal,
+    handle.runtime?.workspace ?? null
+  );
   const { sandboxId } = handle;
-  const target = await getSandboxControlStub(env, sandboxId).previewTarget({
-    ownerId: auth.principal.userId,
-    organizationId: auth.principal.orgId,
-    scopeId: handle.row.worktreeId,
-  });
+  const targetOutcome = lookupPreviewTarget(env, auth, handle, sandboxId, abortSignal).then(
+    value => ({ ok: true as const, value }),
+    (error: unknown) => ({ ok: false as const, error })
+  );
+  const secretOutcome = readCloudAgentStreamTicketSecret(env).then(
+    value => ({ ok: true as const, value }),
+    (error: unknown) => ({ ok: false as const, error })
+  );
+  await entitlement;
+  const targetResult = await targetOutcome;
+  if (!targetResult.ok) {
+    if (abortSignal?.aborted) throw requestAborted();
+    throw targetResult.error;
+  }
+  const { value: target } = targetResult;
   if (target.status !== 'ok' || target.allocationGeneration === undefined) {
     throw new V1Failure(409, 'sandbox_not_running', 'The sandbox is not ready for this preview');
   }
@@ -63,7 +81,9 @@ export async function createPreview(
       retryAfterSeconds: 2,
     });
   }
-  const secret = await readCloudAgentStreamTicketSecret(env);
+  const secretResult = await secretOutcome;
+  if (!secretResult.ok) throw secretResult.error;
+  const secret = secretResult.value;
   if (!secret) {
     throw new V1Failure(503, 'preview_unavailable', 'Previews are not configured', {
       retryable: true,
@@ -92,4 +112,50 @@ export async function createPreview(
   url.searchParams.set('ticket', ticket);
   if (input.path !== undefined) url.searchParams.set('path', input.path);
   return { url: url.toString(), expiresAt: new Date(expiresAt * 1000).toISOString() };
+}
+
+const PREVIEW_TARGET_TIMEOUT_MS = 5_000;
+
+function requestAborted(): V1Failure {
+  return new V1Failure(499, 'request_aborted', 'The request was aborted', { retryable: false });
+}
+
+/**
+ * Resolves the preview target through one bounded Durable Object call, so a stalled or evicted
+ * control plane cannot hold the request open and its transport detail never reaches the caller.
+ */
+async function lookupPreviewTarget(
+  env: Env,
+  auth: V1Auth,
+  handle: SandboxHandle,
+  sandboxId: string,
+  signal: AbortSignal | undefined
+): Promise<PreviewTargetResult> {
+  const deadlineAt = Date.now() + PREVIEW_TARGET_TIMEOUT_MS;
+  try {
+    return await withCallScope<PreviewTargetResult>({ deadlineAt, signal }, async () => {
+      const target = await getSandboxControlStub(env, sandboxId, {
+        retry: stubRetryForDeadline(deadlineAt),
+      }).previewTarget({
+        ownerId: auth.principal.userId,
+        organizationId: auth.principal.orgId,
+        scopeId: handle.row.worktreeId,
+      });
+      return target;
+    });
+  } catch (error) {
+    if (signal?.aborted) throw requestAborted();
+    if (error instanceof V1Failure) throw error;
+    logControlDiagnostic(
+      'cloud_agent_sandbox_v1_preview_unavailable',
+      { reason: 'target_lookup_failed', error: error instanceof Error ? error.name : typeof error },
+      'warn'
+    );
+    throw new V1Failure(
+      503,
+      'preview_unavailable',
+      'The preview is unavailable; retry the request',
+      { retryable: true, retryAfterSeconds: 1 }
+    );
+  }
 }

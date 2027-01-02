@@ -60,16 +60,15 @@ export const CONFIG_IMPORT_SOURCES: Array<{
 ];
 
 export function getConfigImportCommands(os: ConfigImportOs) {
-  return CONFIG_IMPORT_SOURCES.map(
-    ({ id, label, displayPath, unixPath, windowsPath, archive }) => ({
-      id,
-      label,
-      displayPath,
-      archive,
-      command:
-        os === 'windows'
-          ? `if (Test-Path -LiteralPath ${windowsPath} -PathType Container) { tar.exe -a -cf "$HOME\\${archive}" ${tarExclusions} -C ${windowsPath} . } else { Write-Error 'Config directory not found.' }`
-          : `(cd ${unixPath} && zip -r -FS "$HOME/${archive}" . -x ${zipExclusions})`,
-    })
-  );
+  return CONFIG_IMPORT_SOURCES.map(({ id, label, displayPath, unixPath, windowsPath, archive }) => {
+    const command =
+      os === 'windows'
+        ? id === 'project'
+          ? `if (Test-Path -LiteralPath ${windowsPath} -PathType Container) { if (-not ((Get-Item -LiteralPath ${windowsPath} -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { tar.exe -a -cf "$HOME\\${archive}" ${tarExclusions} -C ${windowsPath} . } else { Write-Error 'Refusing to archive symlinked .kilo directory.' } } else { Write-Error 'Config directory not found.' }`
+          : `if (Test-Path -LiteralPath ${windowsPath} -PathType Container) { tar.exe -a -cf "$HOME\\${archive}" ${tarExclusions} -C ${windowsPath} . } else { Write-Error 'Config directory not found.' }`
+        : id === 'project'
+          ? `if [ -L ${unixPath} ]; then echo 'Refusing to archive symlinked .kilo directory.' >&2; false; else (cd ${unixPath} && zip -r -y -FS "$HOME/${archive}" . -x ${zipExclusions}); fi`
+          : `(cd ${unixPath} && zip -r -FS "$HOME/${archive}" . -x ${zipExclusions})`;
+    return { id, label, displayPath, archive, command };
+  });
 }

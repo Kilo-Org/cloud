@@ -1,3 +1,5 @@
+import { agent_environment_profile_skills } from '@kilocode/db/schema';
+import { SKILL_SOURCE_TYPES } from '@kilocode/db/schema-types';
 import { describe, expect, test } from 'vitest';
 import {
   combinedProfileMetadataResultSchema,
@@ -8,6 +10,7 @@ import {
   profileMetadataWithOwnerSchema,
   profileResponseSchema,
   profileResponseWithOwnerSchema,
+  profileSkillResponseSchema,
   profileSummarySchema,
   profileSummaryWithOwnerSchema,
   profileVarResponseSchema,
@@ -170,6 +173,35 @@ describe('profileVarResponseSchema', () => {
     });
     expect(parsed.delivery).toBe('network');
     expect(parsed.allowedHosts).toEqual(['example.com']);
+  });
+});
+
+describe('profileSkillResponseSchema', () => {
+  const skill = {
+    id: ID,
+    name: 'deploy',
+    description: null,
+    sourceUrl: null,
+    rawMarkdown: '# Deploy',
+    files: {},
+    enabled: true,
+    createdAt: TIMESTAMP,
+    updatedAt: TIMESTAMP,
+  };
+
+  test('derives allowed source types from the single canonical tuple', () => {
+    expect(SKILL_SOURCE_TYPES).toEqual(['marketplace', 'custom', 'skills-sh']);
+    expect(agent_environment_profile_skills.source_type.enumValues).toEqual([
+      ...SKILL_SOURCE_TYPES,
+    ]);
+    expect(profileSkillResponseSchema.shape.sourceType.options).toEqual([...SKILL_SOURCE_TYPES]);
+
+    for (const sourceType of ['marketplace', 'custom', 'skills-sh']) {
+      expect(profileSkillResponseSchema.safeParse({ ...skill, sourceType }).success).toBe(true);
+    }
+    expect(profileSkillResponseSchema.safeParse({ ...skill, sourceType: 'unknown' }).success).toBe(
+      false
+    );
   });
 });
 

@@ -10,20 +10,63 @@ import {
 import { db, pool, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { KiloPassOrgBonusMode } from '@kilocode/db/schema-types';
 import {
+  isPromotionalGrantEligibleForExpiryEdit,
   lockCreditOwners,
   refundCreditTransaction,
   restoreCreditRefund,
   retireCreditBalance,
   transferCreditLots,
   transferCreditLotsBatch,
+  updatePromotionalCreditExpiry,
+  type PromotionalExpiryEligibilityRow,
 } from './creditAdjustments';
+import { getAdminCreditTransactionsForOrganization } from './creditTransactions';
 
-const { credit_transactions, kilocode_users, organizations } = schema;
+const {
+  credit_transactions,
+  kilo_pass_org_agreements,
+  kilo_pass_org_issuance_snapshots,
+  kilo_pass_org_term_versions,
+  kilocode_users,
+  organization_memberships,
+  organizations,
+} = schema;
 
 const beforeDeadline = new Date('2030-01-01T00:00:00.000Z');
 const deadline = '2030-06-01T00:00:00.000Z';
 const afterDeadline = new Date('2030-07-01T00:00:00.000Z');
+
+const promotionalTransferInLot: PromotionalExpiryEligibilityRow = {
+  amount_microdollars: 100,
+  is_free: true,
+  paid_credit_policy: null,
+  credit_source: 'promotion',
+  credit_category: 'parent_to_child_transfer_in',
+  stripe_payment_id: null,
+  coinbase_credit_block_id: null,
+  is_kilo_pass_base: false,
+};
+
+describe('isPromotionalGrantEligibleForExpiryEdit', () => {
+  it('allows promotion-sourced parent-to-child transfer-in lots', () => {
+    expect(isPromotionalGrantEligibleForExpiryEdit(promotionalTransferInLot)).toBe(true);
+  });
+
+  it.each([null, 'stripe', 'other'])(
+    'rejects parent-to-child transfer-in lots with credit_source %p',
+    creditSource => {
+      expect(
+        isPromotionalGrantEligibleForExpiryEdit({
+          ...promotionalTransferInLot,
+          credit_source: creditSource,
+        })
+      ).toBe(false);
+    }
+  );
+});
 
 function createQueryCountingDb() {
   const statements: string[] = [];
@@ -750,6 +793,57 @@ async function transfer(fromId: string, toId: string, amount: number, now = befo
 }
 
 describe('source-lot transfers', () => {
+  it('preserves promotional provenance when transferring and allows expiring the incoming lot', async () => {
+    const source = await insertTestUser({ total_microdollars_acquired: 100 });
+    const target = await insertTestUser();
+    const [promoLot] = await db
+      .insert(credit_transactions)
+      .values({
+        kilo_user_id: source.id,
+        amount_microdollars: 100,
+        is_free: true,
+        paid_credit_policy: null,
+        credit_source: 'promotion',
+        credit_category: 'organization_custom',
+        expiry_date: deadline,
+        original_baseline_microdollars_used: 0,
+        expiration_baseline_microdollars_used: 0,
+      })
+      .returning();
+    await transfer(source.id, target.id, 100);
+    const [incoming] = await db
+      .select()
+      .from(credit_transactions)
+      .where(
+        and(
+          eq(credit_transactions.kilo_user_id, target.id),
+          eq(credit_transactions.credit_category, 'parent_to_child_transfer_in')
+        )
+      );
+    expect(incoming).toMatchObject({
+      amount_microdollars: 100,
+      is_free: true,
+      paid_credit_policy: null,
+      credit_source: 'promotion',
+      credit_category: 'parent_to_child_transfer_in',
+      source_transaction_id: promoLot.id,
+    });
+    expect(incoming.expiry_date ? new Date(incoming.expiry_date).toISOString() : null).toBe(
+      deadline
+    );
+    expect(isPromotionalGrantEligibleForExpiryEdit(incoming)).toBe(true);
+    const updatedExpiry = '2030-08-01T00:00:00.000Z';
+    const result = await db.transaction(tx =>
+      updatePromotionalCreditExpiry(tx, {
+        owner: { type: 'user', id: target.id },
+        transactionId: incoming.id,
+        expiryDate: updatedExpiry,
+        now: beforeDeadline,
+      })
+    );
+    expect(result).toMatchObject({ ok: true, expiryDate: updatedExpiry });
+  });
+
   it('preserves a nonexpiring Apple lot after earlier expiry has claimed prior usage', async () => {
     const source = await insertTestUser({
       total_microdollars_acquired: 200,
@@ -2122,5 +2216,187 @@ describe('batched owner-locked credit adjustments', () => {
     expect(await balance(sourceOwner.id)).toBe(60);
     expect(await balance(target.id)).toBe(40);
     expect(statements.filter(statement => /for no key update/i.test(statement))).toHaveLength(1);
+  });
+});
+
+describe('promotional expiry eligibility for Kilo Pass base credits', () => {
+  function eligibleRow(
+    overrides: Partial<Parameters<typeof isPromotionalGrantEligibleForExpiryEdit>[0]>
+  ) {
+    return {
+      amount_microdollars: 100,
+      is_free: true,
+      paid_credit_policy: null,
+      credit_source: null,
+      credit_category: 'organization_custom',
+      stripe_payment_id: null,
+      coinbase_credit_block_id: null,
+      ...overrides,
+    };
+  }
+
+  it('excludes snapshot-referenced Kilo Pass base lots without a kpo base category prefix', () => {
+    expect(
+      isPromotionalGrantEligibleForExpiryEdit(
+        eligibleRow({ is_kilo_pass_base: true, credit_source: null })
+      )
+    ).toBe(false);
+    expect(
+      isPromotionalGrantEligibleForExpiryEdit(
+        eligibleRow({ is_kilo_pass_base: true, credit_source: 'promotion' })
+      )
+    ).toBe(false);
+  });
+
+  it('allows otherwise-eligible rows when is_kilo_pass_base is false or omitted', () => {
+    expect(isPromotionalGrantEligibleForExpiryEdit(eligibleRow({ is_kilo_pass_base: false }))).toBe(
+      true
+    );
+    expect(isPromotionalGrantEligibleForExpiryEdit(eligibleRow({}))).toBe(true);
+  });
+});
+
+describe('snapshot-referenced Kilo Pass base credit expiry exclusion', () => {
+  it('does not report or update expiry for a snapshot-referenced base lot', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Kilo Pass snapshot expiry exclusion', owner.id, 200);
+    const created = {
+      orgId: org.id,
+      transactionIds: [] as string[],
+      agreementIds: [] as string[],
+      termVersionIds: [] as string[],
+      snapshotIds: [] as string[],
+    };
+
+    try {
+      const [referenced, control] = await db
+        .insert(credit_transactions)
+        .values([
+          {
+            kilo_user_id: owner.id,
+            organization_id: org.id,
+            amount_microdollars: 100,
+            is_free: true,
+            paid_credit_policy: null,
+            credit_source: null,
+            credit_category: 'organization_custom',
+            expiry_date: null,
+            expiration_baseline_microdollars_used: 0,
+            original_baseline_microdollars_used: 0,
+          },
+          {
+            kilo_user_id: owner.id,
+            organization_id: org.id,
+            amount_microdollars: 100,
+            is_free: true,
+            paid_credit_policy: null,
+            credit_source: null,
+            credit_category: 'organization_custom',
+            expiry_date: null,
+            expiration_baseline_microdollars_used: 0,
+            original_baseline_microdollars_used: 0,
+          },
+        ])
+        .returning({ id: credit_transactions.id });
+      created.transactionIds.push(referenced.id, control.id);
+
+      const [termVersion] = await db
+        .insert(kilo_pass_org_term_versions)
+        .values({
+          version_key: crypto.randomUUID(),
+          tier: KiloPassTier.Tier19,
+          cadence: KiloPassCadence.Monthly,
+          billing_price_microdollars_per_pass: 1,
+          base_credit_microdollars_per_pass: 100,
+          bonus_credit_microdollars_per_pass: 0,
+          unlock_spend_microdollars_per_pass: 0,
+          bonus_mode: KiloPassOrgBonusMode.AfterBase,
+        })
+        .returning({ id: kilo_pass_org_term_versions.id });
+      created.termVersionIds.push(termVersion.id);
+
+      const [agreement] = await db
+        .insert(kilo_pass_org_agreements)
+        .values({
+          parent_organization_id: org.id,
+          term_version_id: termVersion.id,
+          state: 'active',
+          processing_condition: 'ready',
+          purchase_channel: 'manual',
+          cadence: KiloPassCadence.Monthly,
+          purchased_pass_capacity: 1,
+          issuance_anchor_at: new Date().toISOString(),
+        })
+        .returning({ id: kilo_pass_org_agreements.id });
+      created.agreementIds.push(agreement.id);
+
+      const windowStart = new Date().toISOString();
+      const windowEnd = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      const [snapshot] = await db
+        .insert(kilo_pass_org_issuance_snapshots)
+        .values({
+          agreement_id: agreement.id,
+          term_version_id: termVersion.id,
+          allocation_container_organization_id: org.id,
+          window_start: windowStart,
+          window_end: windowEnd,
+          qualifying_spend_starts_at: windowStart,
+          kind: 'regular',
+          tranche_key: crypto.randomUUID(),
+          allocated_pass_capacity: 1,
+          base_credit_microdollars: 100,
+          bonus_credit_microdollars: 0,
+          unlock_spend_microdollars: 0,
+          bonus_mode: KiloPassOrgBonusMode.AfterBase,
+          base_credit_transaction_id: referenced.id,
+        })
+        .returning({ id: kilo_pass_org_issuance_snapshots.id });
+      created.snapshotIds.push(snapshot.id);
+
+      const listed = await getAdminCreditTransactionsForOrganization(org.id);
+      const listedById = new Map(listed.transactions.map(row => [row.id, row]));
+      expect(listedById.get(referenced.id)?.can_edit_expiry).toBe(false);
+      expect(listedById.get(control.id)?.can_edit_expiry).toBe(true);
+
+      const futureExpiry = '2099-01-01T00:00:00.000Z';
+      const result = await db.transaction(tx =>
+        updatePromotionalCreditExpiry(tx as DrizzleTransaction, {
+          owner: { type: 'organization', id: org.id },
+          transactionId: referenced.id,
+          expiryDate: futureExpiry,
+        })
+      );
+      expect(result).toEqual({ ok: false, reason: 'not_promotional_grant' });
+
+      const persisted = await db.query.credit_transactions.findFirst({
+        where: eq(credit_transactions.id, referenced.id),
+      });
+      expect(persisted?.expiry_date).toBeNull();
+    } finally {
+      if (created.snapshotIds.length > 0) {
+        await db
+          .delete(kilo_pass_org_issuance_snapshots)
+          .where(inArray(kilo_pass_org_issuance_snapshots.id, created.snapshotIds));
+      }
+      if (created.agreementIds.length > 0) {
+        await db
+          .delete(kilo_pass_org_agreements)
+          .where(inArray(kilo_pass_org_agreements.id, created.agreementIds));
+      }
+      if (created.termVersionIds.length > 0) {
+        await db
+          .delete(kilo_pass_org_term_versions)
+          .where(inArray(kilo_pass_org_term_versions.id, created.termVersionIds));
+      }
+      if (created.transactionIds.length > 0) {
+        await db
+          .delete(credit_transactions)
+          .where(inArray(credit_transactions.id, created.transactionIds));
+      }
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, created.orgId));
+      await db.delete(organizations).where(eq(organizations.id, created.orgId));
+    }
   });
 });

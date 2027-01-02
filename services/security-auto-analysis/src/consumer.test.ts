@@ -16,6 +16,8 @@ import {
 } from './db/queries.js';
 import { InsufficientCreditsError, startSecurityAnalysis } from './launch.js';
 import { consumeOwnerBatch, settleScheduledLifecycleClaim } from './consumer.js';
+import { generateControlToken } from './token.js';
+import { readAnalysisCreditAdmission } from './credit-admission.js';
 import { classifyAnalysisFailureMessage } from './failure-classification.js';
 import { logger } from './logger.js';
 import { AUTO_ANALYSIS_MAX_ATTEMPTS } from './types.js';
@@ -40,6 +42,12 @@ vi.mock('./db/queries.js', () => ({
 vi.mock('./launch.js', () => ({
   InsufficientCreditsError: class InsufficientCreditsError extends Error {},
   startSecurityAnalysis: vi.fn(),
+}));
+vi.mock('./token.js', () => ({
+  generateControlToken: vi.fn(),
+}));
+vi.mock('./credit-admission.js', () => ({
+  readAnalysisCreditAdmission: vi.fn(),
 }));
 
 const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -98,6 +106,8 @@ beforeEach(() => {
   vi.mocked(updateQueueFromPending).mockResolvedValue({ updated: true, attemptCount: 1 });
   vi.mocked(transitionAnalysisStartLifecycle).mockResolvedValue({ transitioned: true });
   vi.mocked(startSecurityAnalysis).mockResolvedValue({ started: true, triageOnly: false });
+  vi.mocked(generateControlToken).mockResolvedValue('prefetched-control-token');
+  vi.mocked(readAnalysisCreditAdmission).mockResolvedValue({ outcome: 'admitted' });
   vi.stubGlobal('fetch', githubStandIn({ '4242': 'kilo/repo' }));
 });
 
@@ -279,6 +289,52 @@ describe('consumeOwnerBatch repository identity', () => {
     );
   });
 
+  it('terminates repository lookup failures on the final attempt', async () => {
+    vi.mocked(claimRowsForOwner).mockResolvedValue({
+      rows: [
+        {
+          id: queueRowId,
+          finding_id: findingId,
+          claim_token: 'scheduled-claim-token',
+          attempt_count: AUTO_ANALYSIS_MAX_ATTEMPTS - 1,
+          owned_by_organization_id: null,
+          owned_by_user_id: userId,
+        },
+      ],
+      config: {
+        analysis_mode: 'auto',
+        auto_analysis_enabled: true,
+        auto_analysis_min_severity: 'high',
+        auto_analysis_include_existing: true,
+      },
+      isAgentEnabled: true,
+      autoAnalysisEnabledAt: '2026-05-19T08:00:00.000Z',
+      blocked: false,
+    } as never);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('API rate limit exceeded', { status: 403 }))
+    );
+    const message = scheduledMessage();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'failed',
+        failureCode: 'TEMP_TOKEN_FAILURE',
+        incrementAttempt: true,
+        nextRetryAt: null,
+      })
+    );
+  });
+
   it.each([
     ['a finding without a repository ID', null],
     ['a repository ID the installation cannot see', '9999'],
@@ -316,6 +372,172 @@ describe('consumeOwnerBatch repository identity', () => {
       })
     );
     expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('consumeOwnerBatch credit admission prefetch', () => {
+  it('starts credit admission before repository resolution completes', async () => {
+    const admissionStarted = Promise.withResolvers<void>();
+    let githubResolved = false;
+    let admissionStartedWhileGithubPending = false;
+    vi.mocked(readAnalysisCreditAdmission).mockImplementation(async () => {
+      admissionStartedWhileGithubPending = !githubResolved;
+      admissionStarted.resolve();
+      return { outcome: 'admitted' };
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        await Promise.race([
+          admissionStarted.promise,
+          new Promise<void>(resolve => setTimeout(resolve, 250)),
+        ]);
+        githubResolved = true;
+        return Response.json({ id: 4242, full_name: 'kilo/repo' });
+      })
+    );
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [scheduledMessage()] } as never,
+      scheduledEnv()
+    );
+
+    expect(admissionStartedWhileGithubPending).toBe(true);
+    expect(generateControlToken).toHaveBeenCalledWith(
+      expect.objectContaining({ id: userId }),
+      'next-auth-secret',
+      'development',
+      undefined
+    );
+    expect(readAnalysisCreditAdmission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        authToken: 'prefetched-control-token',
+        organizationId: undefined,
+      })
+    );
+    expect(startSecurityAnalysis).toHaveBeenCalledWith(
+      expect.objectContaining({ prefetchedCreditAdmission: expect.any(Promise) })
+    );
+  });
+
+  it('prefetches with the finding organization id for both token and admission', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [
+          findingId,
+          {
+            id: findingId,
+            created_at: '2026-05-19T08:01:00.000Z',
+            status: 'open',
+            severity: 'high',
+            repo_full_name: 'kilo/repo',
+            provider_repository_id: '4242',
+            platform_integration_id: 'integration-a',
+            owned_by_organization_id: organizationId,
+          } as never,
+        ],
+      ])
+    );
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [scheduledMessage()] } as never,
+      scheduledEnv()
+    );
+
+    expect(generateControlToken).toHaveBeenCalledWith(
+      expect.objectContaining({ id: userId }),
+      'next-auth-secret',
+      'development',
+      organizationId
+    );
+    expect(readAnalysisCreditAdmission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        authToken: 'prefetched-control-token',
+        organizationId,
+      })
+    );
+  });
+
+  it.each([
+    [
+      'token generation',
+      () => vi.mocked(generateControlToken).mockRejectedValue(new Error('no token')),
+    ],
+    [
+      'admission read',
+      () => vi.mocked(readAnalysisCreditAdmission).mockRejectedValue(new Error('no admission')),
+    ],
+  ])('resolves the prefetched admission to undefined when %s fails', async (_label, fail) => {
+    fail();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [scheduledMessage()] } as never,
+      scheduledEnv()
+    );
+
+    const params = vi.mocked(startSecurityAnalysis).mock.calls[0]?.[0];
+    expect(params).toBeDefined();
+    await expect(params?.prefetchedCreditAdmission).resolves.toBeUndefined();
+  });
+
+  it('keeps repository failure precedence over a prefetched credit denial', async () => {
+    vi.mocked(readAnalysisCreditAdmission).mockResolvedValue({
+      outcome: 'insufficient_credits',
+      message: 'Insufficient credits',
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('Not Found', { status: 404 }))
+    );
+    const message = scheduledMessage();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'completed',
+        failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      })
+    );
+    expect(markOwnerCreditFailure).not.toHaveBeenCalled();
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps token failure precedence over a prefetched credit denial', async () => {
+    vi.mocked(readAnalysisCreditAdmission).mockResolvedValue({
+      outcome: 'insufficient_credits',
+      message: 'Insufficient credits',
+    });
+    const getTokenForRepositoryId = vi.fn(async () => ({
+      success: false as const,
+      reason: 'no_installation_found',
+    }));
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [scheduledMessage()] } as never,
+      {
+        ...scheduledEnv(),
+        GIT_TOKEN_SERVICE: { getTokenForRepositoryId },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(markOwnerCreditFailure).not.toHaveBeenCalled();
+    expect(markOwnerTokenFailure).toHaveBeenCalledTimes(1);
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        status: 'queued',
+        failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+      })
+    );
   });
 });
 
@@ -1900,6 +2122,47 @@ describe('consumeOwnerBatch batched processing', () => {
     expect(Date.parse(update?.nextRetryAt ?? '')).toBeGreaterThan(before + 5 * 60 * 60 * 1000);
     expect(startSecurityAnalysis).not.toHaveBeenCalled();
     expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('requeues the row at cooldown when marking the owner token failure rejects', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('unexpected repository lookup', { status: 500 }))
+    );
+    vi.mocked(markOwnerTokenFailure).mockRejectedValue(new Error('owner state write failed'));
+    const message = ownerMessage('dispatch-token-failure-write');
+    const before = Date.now();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      {
+        ...scheduledEnv(),
+        GIT_TOKEN_SERVICE: {
+          getTokenForRepositoryId: async () => ({
+            success: false,
+            reason: 'no_installation_found',
+          }),
+        },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(markOwnerTokenFailure).toHaveBeenCalledTimes(1);
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+        errorMessage: 'GitHub token unavailable: no_installation_found',
+        incrementAttempt: false,
+        nextRetryAt: expect.any(String),
+      })
+    );
+    const update = vi.mocked(updateQueueFromPending).mock.calls[0]?.[1];
+    expect(Date.parse(update?.nextRetryAt ?? '')).toBeGreaterThan(before + 5 * 60 * 60 * 1000);
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
   });
 
   it('short-circuits remaining rows in the batch once the owner is token-blocked', async () => {

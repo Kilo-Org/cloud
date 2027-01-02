@@ -8,9 +8,9 @@ import {
   CODE_REVIEW_TERMINAL_REASONS,
 } from '@kilocode/db/schema-types';
 import { CODE_REVIEW_STATUSES } from '@kilocode/app-shared/code-review';
-import { CodeReviewAgentConfigSchema } from '@/lib/agent-config/core/types';
 import { OwnerSchema, type Owner } from '@/lib/agent-config/core/owner';
 import { toSafeHttpUrl } from '@/lib/safe-http-url';
+import { isValidTimestamptz } from '@/lib/timestamp-cursor';
 import { DEFAULT_LIST_LIMIT, DEFAULT_LIST_OFFSET, MAX_LIST_LIMIT } from './constants';
 
 export const HttpUrlSchema = z
@@ -68,13 +68,10 @@ export const CreateReviewParamsSchema = z.object({
   triggerSource: CodeReviewTriggerSourceSchema.optional(),
 });
 
-export const UpdateReviewStatusParamsSchema = z.object({
-  reviewId: z.string().uuid(),
-  status: CodeReviewStatusSchema,
-  sessionId: z.string().optional(),
-  errorMessage: z.string().optional(),
-  startedAt: z.date().optional(),
-  completedAt: z.date().optional(),
+const ListCodeReviewsCursorSchema = z.object({
+  /** Raw Postgres timestamp string from the previous page's last row. */
+  createdAt: z.string().refine(isValidTimestamptz, { message: 'Invalid timestamp' }),
+  id: z.string().uuid(),
 });
 
 /**
@@ -84,6 +81,8 @@ export const ListReviewsParamsSchema = z.object({
   owner: OwnerSchema,
   limit: z.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT),
   offset: z.number().int().min(0).default(DEFAULT_LIST_OFFSET),
+  cursor: ListCodeReviewsCursorSchema.optional(),
+  includeTotal: z.boolean().optional(),
   status: CodeReviewStatusSchema.optional(),
   repoFullName: z.string().optional(),
   platform: CodeReviewPlatformSchema.optional(),
@@ -93,6 +92,8 @@ export const ListCodeReviewsInputSchema = z.object({
   organizationId: z.string().uuid(),
   limit: z.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT).optional(),
   offset: z.number().int().min(0).default(DEFAULT_LIST_OFFSET).optional(),
+  cursor: ListCodeReviewsCursorSchema.optional(),
+  includeTotal: z.boolean().optional(),
   status: CodeReviewStatusSchema.optional(),
   repoFullName: z.string().optional(),
   platform: CodeReviewPlatformSchema.optional(),
@@ -101,6 +102,8 @@ export const ListCodeReviewsInputSchema = z.object({
 export const ListCodeReviewsForUserInputSchema = z.object({
   limit: z.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT).optional(),
   offset: z.number().int().min(0).default(DEFAULT_LIST_OFFSET).optional(),
+  cursor: ListCodeReviewsCursorSchema.optional(),
+  includeTotal: z.boolean().optional(),
   status: CodeReviewStatusSchema.optional(),
   repoFullName: z.string().optional(),
   platform: CodeReviewPlatformSchema.optional(),
@@ -118,19 +121,7 @@ export const RetriggerCodeReviewInputSchema = z.object({
   reviewId: z.string().uuid(),
 });
 
-export const TriggerReviewParamsSchema = z.object({
-  reviewId: z.string().uuid(),
-  owner: OwnerSchema,
-  agentConfig: z
-    .object({
-      config: CodeReviewAgentConfigSchema,
-    })
-    .passthrough(),
-});
-
 export type CodeReviewStatus = z.infer<typeof CodeReviewStatusSchema>;
-export { OwnerSchema, type Owner };
+export type { Owner };
 export type CreateReviewParams = z.infer<typeof CreateReviewParamsSchema>;
-export type UpdateReviewStatusParams = z.infer<typeof UpdateReviewStatusParamsSchema>;
 export type ListReviewsParams = z.infer<typeof ListReviewsParamsSchema>;
-export type TriggerReviewParams = z.infer<typeof TriggerReviewParamsSchema>;

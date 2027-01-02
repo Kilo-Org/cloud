@@ -556,7 +556,7 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
   it('takes over a stalled discovery leader and preserves the new slot when the stale leader settles', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(100_000);
-    // The stale leader fails at fake time 102_000, arming a negative cache until 132_000.
+    // The stale leader fails at fake time 111_000, arming a negative cache until 141_000.
     // Takeover callers run on a cache clock past that window so they still exercise coalescing.
     const cacheNow = 200_000;
     const key = { kty: 'RSA', kid: 'k1' };
@@ -592,8 +592,8 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
       fetcher,
       now: () => cacheNow,
     });
-    // The follower takes over once the leader is two seconds old, before its own join deadline.
-    await vi.advanceTimersByTimeAsync(1_499);
+    // The follower takes over once the leader is eleven seconds old, before its own join deadline.
+    await vi.advanceTimersByTimeAsync(10_499);
     expect(discoveryCalls).toBe(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(discoveryCalls).toBe(2);
@@ -716,6 +716,300 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
     }
     expect(discoveryCalls).toBe(1);
     expect(jwksCalls).toBe(2);
+  });
+
+  it('keeps slow full discovery and JWKS refreshes coalesced past upstream fetch timeouts', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    const key = { kty: 'RSA', kid: 'k1' };
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    const discoveryStarted = Promise.withResolvers<void>();
+    const jwksStarted = Promise.withResolvers<void>();
+    const fetcher = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        discoveryStarted.resolve();
+        await new Promise<void>(resolve => setTimeout(resolve, 3_000));
+        return Response.json({
+          issuer: 'https://idp.example.com',
+          jwks_uri: 'https://idp.example.com/jwks.json',
+        });
+      }
+      jwksCalls += 1;
+      jwksStarted.resolve();
+      await new Promise<void>(resolve => setTimeout(resolve, 3_000));
+      return Response.json({ keys: [key] });
+    }) as typeof fetch;
+
+    const leader = fetchIssuerJwksWithStatus('https://idp.example.com', {
+      fetcher,
+      now: () => 1_000,
+    });
+    await discoveryStarted.promise;
+    const followers = Array.from({ length: 4 }, () =>
+      fetchIssuerJwksWithStatus('https://idp.example.com', { fetcher, now: () => 1_000 })
+    );
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect([discoveryCalls, jwksCalls]).toEqual([1, 0]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await jwksStarted.promise;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect([discoveryCalls, jwksCalls]).toEqual([1, 1]);
+    await vi.advanceTimersByTimeAsync(1_020);
+
+    const results = await Promise.all([leader, ...followers]);
+    for (const result of results) {
+      expect(result.jwks.keys).toEqual([key]);
+      expect(result.refreshed).toBe(true);
+    }
+    expect([discoveryCalls, jwksCalls]).toEqual([1, 1]);
+  });
+
+  it('keeps slow JWKS-only refreshes coalesced with cached discovery metadata past fetch timeout', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    const initialKey = { kty: 'RSA', kid: 'k1' };
+    const rotatedKey = { kty: 'RSA', kid: 'k2' };
+    let cacheNow = 1_000;
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    let slowRefresh = false;
+    const refreshStarted = Promise.withResolvers<void>();
+    const fetcher = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        return Response.json({
+          issuer: 'https://idp.example.com',
+          jwks_uri: 'https://idp.example.com/jwks.json',
+        });
+      }
+      jwksCalls += 1;
+      if (!slowRefresh) return Response.json({ keys: [initialKey] });
+      refreshStarted.resolve();
+      await new Promise<void>(resolve => setTimeout(resolve, 4_000));
+      return Response.json({ keys: [rotatedKey] });
+    }) as typeof fetch;
+
+    await fetchIssuerJwksWithStatus('https://idp.example.com', {
+      fetcher,
+      now: () => cacheNow,
+    });
+    expect([discoveryCalls, jwksCalls]).toEqual([1, 1]);
+    discoveryCalls = 0;
+    jwksCalls = 0;
+
+    cacheNow += 5 * 60 * 1000 + 1;
+    slowRefresh = true;
+    const leader = fetchIssuerJwksWithStatus('https://idp.example.com', {
+      fetcher,
+      now: () => cacheNow,
+    });
+    await refreshStarted.promise;
+    const followers = Array.from({ length: 4 }, () =>
+      fetchIssuerJwksWithStatus('https://idp.example.com', { fetcher, now: () => cacheNow })
+    );
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect([discoveryCalls, jwksCalls]).toEqual([0, 1]);
+    await vi.advanceTimersByTimeAsync(2_020);
+
+    const results = await Promise.all([leader, ...followers]);
+    for (const result of results) {
+      expect(result.jwks.keys).toEqual([rotatedKey]);
+      expect(result.refreshed).toBe(true);
+    }
+    expect([discoveryCalls, jwksCalls]).toEqual([0, 1]);
+  });
+
+  it('allows one full-discovery takeover for a stalled leader and fails excess waiters fast', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    const key = { kty: 'RSA', kid: 'k1' };
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    const staleStarted = Promise.withResolvers<void>();
+    const takeoverStarted = Promise.withResolvers<void>();
+    const takeoverDiscovery = Promise.withResolvers<Response>();
+    const fetcher = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        if (discoveryCalls === 1) {
+          staleStarted.resolve();
+          return await new Promise<Response>(() => undefined);
+        }
+        if (discoveryCalls === 2) {
+          takeoverStarted.resolve();
+          return await takeoverDiscovery.promise;
+        }
+        throw new Error('unexpected discovery refetch');
+      }
+      jwksCalls += 1;
+      return Response.json({ keys: [key] });
+    }) as typeof fetch;
+
+    const stalledLeader = fetchIssuerJwksWithStatus('https://idp.example.com', { fetcher });
+    await staleStarted.promise;
+    void stalledLeader.catch(() => undefined);
+
+    type WaiterState = {
+      settled: 'resolved' | 'rejected' | null;
+      result: Awaited<ReturnType<typeof fetchIssuerJwksWithStatus>> | null;
+      error?: unknown;
+    };
+    const track = () => {
+      const state: WaiterState = { settled: null, result: null };
+      const promise = fetchIssuerJwksWithStatus('https://idp.example.com', { fetcher });
+      const settlement = promise.then(
+        result => {
+          state.settled = 'resolved';
+          state.result = result;
+        },
+        error => {
+          state.settled = 'rejected';
+          state.error = error;
+        }
+      );
+      return { state, settlement };
+    };
+    const waiters = Array.from({ length: 4 }, track);
+
+    await vi.advanceTimersByTimeAsync(10_999);
+    expect(discoveryCalls).toBe(1);
+    expect(waiters.every(waiter => waiter.state.settled === null)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    await takeoverStarted.promise;
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(discoveryCalls).toBe(2);
+    const pending = waiters.filter(waiter => waiter.state.settled === null);
+    const rejected = waiters.filter(waiter => waiter.state.settled === 'rejected');
+    expect(pending).toHaveLength(1);
+    expect(rejected).toHaveLength(3);
+    for (const waiter of rejected) {
+      expect(waiter.state.error).toBeInstanceOf(Error);
+      expect((waiter.state.error as Error).message).toContain('in-flight refresh timed out');
+    }
+    const takeover = pending[0];
+
+    takeoverDiscovery.resolve(
+      Response.json({
+        issuer: 'https://idp.example.com',
+        jwks_uri: 'https://idp.example.com/jwks.json',
+      })
+    );
+    await vi.advanceTimersByTimeAsync(20);
+    await takeover.settlement;
+    expect(takeover.state.settled).toBe('resolved');
+    expect(takeover.state.result?.jwks.keys).toEqual([key]);
+    expect(takeover.state.result?.refreshed).toBe(true);
+    expect([discoveryCalls, jwksCalls]).toEqual([2, 1]);
+
+    const subsequent = await fetchIssuerJwksWithStatus('https://idp.example.com', { fetcher });
+    expect(subsequent.jwks.keys).toEqual([key]);
+    expect(subsequent.refreshed).toBe(false);
+    expect([discoveryCalls, jwksCalls]).toEqual([2, 1]);
+  });
+
+  it('allows one JWKS-only takeover for a stalled leader while remaining waiters stay coalesced', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    const initialKey = { kty: 'RSA', kid: 'k1' };
+    const rotatedKey = { kty: 'RSA', kid: 'k2' };
+    let cacheNow = 1_000;
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    let stalled = false;
+    const stalledStarted = Promise.withResolvers<void>();
+    const takeoverStarted = Promise.withResolvers<void>();
+    const takeoverJwks = Promise.withResolvers<Response>();
+    const fetcher = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        return Response.json({
+          issuer: 'https://idp.example.com',
+          jwks_uri: 'https://idp.example.com/jwks.json',
+        });
+      }
+      jwksCalls += 1;
+      if (!stalled) return Response.json({ keys: [initialKey] });
+      if (jwksCalls === 2) {
+        stalledStarted.resolve();
+        return await new Promise<Response>(() => undefined);
+      }
+      takeoverStarted.resolve();
+      return await takeoverJwks.promise;
+    }) as typeof fetch;
+
+    await fetchIssuerJwksWithStatus('https://idp.example.com', {
+      fetcher,
+      now: () => cacheNow,
+    });
+    expect([discoveryCalls, jwksCalls]).toEqual([1, 1]);
+    cacheNow += 5 * 60 * 1000 + 1;
+    stalled = true;
+
+    const stalledLeader = fetchIssuerJwksWithStatus('https://idp.example.com', {
+      fetcher,
+      now: () => cacheNow,
+    });
+    await stalledStarted.promise;
+    void stalledLeader.catch(() => undefined);
+
+    type WaiterState = {
+      settled: 'resolved' | 'rejected' | null;
+      result: Awaited<ReturnType<typeof fetchIssuerJwksWithStatus>> | null;
+      error?: unknown;
+    };
+    const track = () => {
+      const state: WaiterState = { settled: null, result: null };
+      const promise = fetchIssuerJwksWithStatus('https://idp.example.com', {
+        fetcher,
+        now: () => cacheNow,
+      });
+      const settlement = promise.then(
+        result => {
+          state.settled = 'resolved';
+          state.result = result;
+        },
+        error => {
+          state.settled = 'rejected';
+          state.error = error;
+        }
+      );
+      return { state, settlement };
+    };
+    const waiters = Array.from({ length: 3 }, track);
+
+    await vi.advanceTimersByTimeAsync(5_999);
+    expect(jwksCalls).toBe(2);
+    expect(waiters.every(waiter => waiter.state.settled === null)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    await takeoverStarted.promise;
+    expect([discoveryCalls, jwksCalls]).toEqual([1, 3]);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(jwksCalls).toBe(3);
+    expect(waiters.every(waiter => waiter.state.settled === null)).toBe(true);
+
+    takeoverJwks.resolve(Response.json({ keys: [rotatedKey] }));
+    await vi.advanceTimersByTimeAsync(20);
+    await Promise.all(waiters.map(waiter => waiter.settlement));
+    for (const waiter of waiters) {
+      expect(waiter.state.settled).toBe('resolved');
+      expect(waiter.state.result?.jwks.keys).toEqual([rotatedKey]);
+      expect(waiter.state.result?.refreshed).toBe(true);
+    }
+    expect([discoveryCalls, jwksCalls]).toEqual([1, 3]);
   });
 
   it('makes concurrent discovery followers observe the leader negative cache', async () => {

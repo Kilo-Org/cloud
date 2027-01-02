@@ -32,6 +32,11 @@ const organizationAccess = vi.hoisted(() => ({
 
 const organizationSso = vi.hoisted(() => ({
   admitsInteractiveOrganizationCredential: vi.fn(),
+  getWorkerDb: vi.fn(),
+}));
+
+vi.mock('@kilocode/db/client', () => ({
+  getWorkerDb: organizationSso.getWorkerDb,
 }));
 
 vi.mock('../../session-sync-root-sessions.js', () => ({
@@ -54,6 +59,37 @@ vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   admitsInteractiveOrganizationCredential: organizationSso.admitsInteractiveOrganizationCredential,
 }));
 
+function organizationRow(id: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    deletedAt: null,
+    domains: [] as string[],
+    parentOrganizationId: null,
+    parentId: null,
+    parentDeletedAt: null,
+    parentDomains: [] as string[],
+    parentParentOrganizationId: null,
+    workosOrganizationId: null,
+    parentWorkosOrganizationId: null,
+    domainAuthorities: [],
+    ...overrides,
+  };
+}
+
+/** A read client that answers every select with the provided organization rows. */
+function ssoDb(rows: unknown[]) {
+  const select = vi.fn(() => {
+    const chain: Record<string, unknown> = {};
+    chain.from = () => chain;
+    chain.leftJoin = () => chain;
+    chain.where = () => chain;
+    chain.then = (resolve: (value: unknown[]) => unknown, reject?: (error: unknown) => unknown) =>
+      Promise.resolve(rows).then(resolve, reject);
+    return chain;
+  });
+  return { db: { select }, select };
+}
+
 function fixture(
   options: {
     legacyTokenOrganizationId?: string;
@@ -70,6 +106,8 @@ function fixture(
   organizationAccess.hasOrganizationAccess.mockResolvedValue(true);
   organizationSso.admitsInteractiveOrganizationCredential.mockReset();
   organizationSso.admitsInteractiveOrganizationCredential.mockResolvedValue(true);
+  organizationSso.getWorkerDb.mockReset();
+  organizationSso.getWorkerDb.mockReturnValue({ select: vi.fn() });
   hostedRoots.page = {
     items: [
       {
@@ -97,6 +135,7 @@ function fixture(
   });
   const ctx = {
     env: {
+      HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
       SESSION_INGEST: { listCloudAgentRootSessions },
       CLOUD_AGENT_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess },
       SANDBOX_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess },
@@ -172,20 +211,31 @@ describe('listHostedSessions', () => {
         organizationId: openOrganization,
       },
     ];
-    organizationSso.admitsInteractiveOrganizationCredential.mockImplementation(
-      async (_db: unknown, params: { organizationId: string }) =>
-        params.organizationId !== refusedOrganization
-    );
+    const sso = ssoDb([
+      organizationRow(refusedOrganization, {
+        domains: ['refused.test'],
+        domainAuthorities: [
+          {
+            id: refusedOrganization,
+            domain: 'refused.test',
+            matchedDomain: 'refused.test',
+            parentOrganizationId: null,
+            workosOrganizationId: null,
+          },
+        ],
+      }),
+      organizationRow(openOrganization),
+    ]);
+    organizationSso.getWorkerDb.mockReturnValue(sso.db);
 
     const result = await withInteractiveSessionSso({ amr: undefined }, () =>
       test.caller.listHostedSessions({ limit: 25, cursor })
     );
 
     expect(result.items.map(item => item.organizationId)).toEqual([null, openOrganization]);
-    expect(organizationSso.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
-      expect.anything(),
-      { organizationId: refusedOrganization, amr: undefined }
-    );
+    expect(organizationSso.getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(sso.select).toHaveBeenCalledTimes(1);
+    expect(organizationSso.admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
   });
 
   it('refuses an organization-bound listing the live SSO policy denies', async () => {

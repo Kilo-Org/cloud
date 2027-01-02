@@ -10,6 +10,7 @@
  */
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as ModelPreflightModule from '../../session/model-preflight.js';
 
 import { t } from '../auth.js';
 import type { TRPCContext } from '../../types.js';
@@ -28,8 +29,9 @@ vi.mock('../../session/metadata.js', () => ({
   fetchSessionMetadata: fetchSessionMetadataMock,
 }));
 
-vi.mock('../../session/model-preflight.js', () => ({
-  preflightSessionRuntime: vi.fn(),
+vi.mock('../../session/model-preflight.js', async importOriginal => ({
+  ...(await importOriginal<typeof ModelPreflightModule>()),
+  preflightSessionRuntime: vi.fn(async () => undefined),
   preflightExistingPromptModel: vi.fn(),
 }));
 
@@ -63,7 +65,7 @@ function setup(scoped = false) {
       SANDBOX_SESSION: sandboxSessions,
     },
   } as unknown as TRPCContext;
-  return { stub, sandboxSessions, caller: router.createCaller(context) };
+  return { stub, sandboxSessions, context, caller: router.createCaller(context) };
 }
 
 describe('getPendingInteractions', () => {
@@ -113,6 +115,29 @@ describe('getPendingInteractions', () => {
         expectedOrganizationId: null,
       })
     );
+  });
+
+  it('forwards middleware-validated session access to the access gate', async () => {
+    const validatedSessionAccess = {
+      kiloUserId: 'user_owner',
+      cloudAgentSessionId: SESSION_ID,
+      kiloSessionId: 'kilo_root',
+      organizationId: 'org_managed',
+    };
+    const harness = setup();
+    harness.context.validatedSessionAccess = validatedSessionAccess;
+
+    await expect(
+      harness.caller.getPendingInteractions({ cloudAgentSessionId: SESSION_ID })
+    ).resolves.toEqual({ questions: [], permissions: [] });
+
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith({
+      env: expect.objectContaining({ SANDBOX_SESSION: harness.sandboxSessions }),
+      kiloUserId: 'user_owner',
+      cloudAgentSessionId: SESSION_ID,
+      validatedSessionAccess,
+    });
+    expect(harness.stub.getPendingInteractions).toHaveBeenCalledTimes(1);
   });
 
   it('does not resolve the target DO if the scoped owner check refuses access', async () => {

@@ -167,6 +167,8 @@ jest.mock('@/lib/cloud-agent/order-repositories', () => ({
   orderRepositoriesByUsage: async ({ repositories }: { repositories: unknown[] }) => repositories,
   sortRepositoriesByUsage: (params: { repositories: unknown[] }) =>
     mockSortRepositoriesByUsage(params),
+  REPOSITORY_SEARCH_MAX_LENGTH: 200,
+  REPOSITORY_PAGE_MAX_LIMIT: 100,
 }));
 
 jest.mock('@/lib/cloud-agent/stacked-workspace-preparation', () => ({

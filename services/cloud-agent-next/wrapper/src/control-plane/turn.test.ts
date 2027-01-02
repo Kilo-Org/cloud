@@ -325,6 +325,8 @@ function createHarness(
   const catalogRestarts: Array<{ key: string }> = [];
   const timeouts: Array<{ handler: () => void; ms: number; cancelled: boolean }> = [];
   const executionTrees = new Map<string, number[]>();
+  let liveTreeScans = 0;
+  let liveTreePresenceChecks = 0;
   const states = new Map<string, ReturnType<TurnKiloRuntime['sessionState']>>();
   let clock = 0;
   let materializeCalls = 0;
@@ -436,7 +438,15 @@ function createHarness(
       },
       ensure: async () => clients.get(key)!.client,
       sessionState: id => states.get(id),
-      liveTreeExecutions: root => executionTrees.get(root),
+      hasLiveTreeExecutions: root => {
+        liveTreePresenceChecks += 1;
+        const executions = executionTrees.get(root);
+        return executions === undefined ? undefined : executions.length > 0;
+      },
+      liveTreeExecutions: root => {
+        liveTreeScans += 1;
+        return executionTrees.get(root);
+      },
       refreshActivity: async () => undefined,
       isRetiredClient: client => retiredClients.has(client),
       isSuspected: () => flags.get(key)?.suspected ?? false,
@@ -468,6 +478,8 @@ function createHarness(
       if (executions === undefined) executionTrees.delete(root);
       else executionTrees.set(root, executions);
     },
+    liveTreeScans: () => liveTreeScans,
+    liveTreePresenceChecks: () => liveTreePresenceChecks,
     setState(id: string, state: ReturnType<TurnKiloRuntime['sessionState']>) {
       states.set(id, state);
     },
@@ -7299,6 +7311,11 @@ describe('completion ownership and transport bounds', () => {
       expect(h.manager.hasPendingWork()).toBe(executions?.length === 0);
       expect(h.timeouts.filter(timer => timer.ms === 10_000 && !timer.cancelled)).toEqual([]);
     }
+    const scans = h.liveTreeScans();
+    const presenceChecks = h.liveTreePresenceChecks();
+    for (let index = 0; index < 50; index += 1) h.manager.refreshActivity(DIRECTORY);
+    expect(h.liveTreeScans()).toBe(scans);
+    expect(h.liveTreePresenceChecks()).toBeGreaterThanOrEqual(presenceChecks + 50);
     http.resolve(true);
     await settle();
     const next = h.timeouts.find(timer => timer.ms === 10_000 && !timer.cancelled);
@@ -8435,6 +8452,7 @@ describe('Code Review startup catalog recovery', () => {
       isUnavailable: () => false,
       isRetiredClient: () => false,
       sessionState: () => undefined,
+      hasLiveTreeExecutions: () => false,
       liveTreeExecutions: () => [],
       refreshActivity: async () => undefined,
       restartIdleCatalog: async canRestart => {

@@ -1,4 +1,5 @@
 import { Effect, Option, Ref, Stream } from 'effect';
+import { factsOf, factsOutcome } from './facts.js';
 import { ModelError, type ModelUsage, type StopReason } from './model.js';
 import { sessionRequest } from './request.js';
 import { appendTurn } from './session.js';
@@ -58,7 +59,7 @@ const defaultCompactAt = 0.8;
  * compacts: guessing one could truncate a conversation that fit.
  */
 const windowOf = (wiring: Wiring): Effect.Effect<Option.Option<number>> =>
-  wiring.catalog.facts(wiring.model).pipe(
+  factsOf(wiring).pipe(
     Effect.map(facts => Option.fromNullishOr(facts.contextWindow)),
     Effect.orElseSucceed(() => Option.none())
   );
@@ -98,12 +99,14 @@ const checkedSummary = (said: string, stop: StopReason): Effect.Effect<string, M
  * compacted.
  */
 const summaryOf = (wiring: Wiring): Effect.Effect<string, ModelError> =>
-  Effect.flatMap(Ref.get(wiring.state), session => {
+  Effect.gen(function* () {
+    const facts = yield* factsOutcome(wiring);
+    const session = yield* Ref.get(wiring.state);
     const request = sessionRequest(wiring, session, {
       maxTokens: wiring.summaryTokens ?? defaultSummaryTokens,
       instruction,
     });
-    return wiring.client.stream(request).pipe(
+    return yield* wiring.client.stream(request, facts).pipe(
       Stream.tap(event => (event.kind === 'done' ? countUsage(wiring, event) : Effect.void)),
       Stream.runFold(
         (): { said: string; stop: StopReason } => ({ said: '', stop: 'unknown' }),
@@ -170,4 +173,5 @@ const compactSession = (wiring: Wiring): Effect.Effect<void, ModelError | StoreE
 const compactIfFull = (wiring: Wiring): Effect.Effect<void, ModelError | StoreError> =>
   Effect.flatMap(isFull(wiring), full => (full ? compactSession(wiring) : Effect.void));
 
+export { cachedFacts, factsOf, factsOutcome, resetFacts } from './facts.js';
 export { compactIfFull, compactSession, defaultCompactAt, isFull, promptedOf };

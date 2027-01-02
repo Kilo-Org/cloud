@@ -13,20 +13,27 @@ import { Skeleton } from '@/components/ui/skeleton';
  * The first two lines keep the short end-side bar their cost and provider fill,
  * and the third keeps the time and token bars beside it.
  */
-function RowSkeleton() {
+function RowSkeleton({ showUser }: Readonly<{ showUser: boolean }>) {
   return (
     <Card className="mx-4">
       <View className="h-5 flex-row items-center gap-3">
         <Skeleton className="h-4 flex-1 rounded bg-muted-soft" />
         <Skeleton className="h-4 w-16 shrink-0 rounded bg-muted-soft" />
       </View>
-      <View className="h-4 flex-row items-center gap-3">
-        <Skeleton className="h-3 flex-1 rounded bg-muted-soft" />
-        <Skeleton className="h-3 w-14 shrink-0 rounded bg-muted-soft" />
-      </View>
+      {showUser ? (
+        <View className="h-4 flex-row items-center gap-3">
+          <Skeleton className="h-3 flex-1 rounded bg-muted-soft" />
+          <Skeleton className="h-3 w-14 shrink-0 rounded bg-muted-soft" />
+        </View>
+      ) : (
+        <View className="h-4 flex-row items-center">
+          <Skeleton className="h-3 w-24 rounded bg-muted-soft" />
+        </View>
+      )}
       <View className="h-4 flex-row items-center gap-2">
         <Skeleton className="h-3 w-1/4 rounded bg-muted-soft" />
         <Skeleton className="h-3 w-32 rounded bg-muted-soft" />
+        <Skeleton className="ms-auto h-3 w-10 shrink-0 rounded bg-muted-soft" />
       </View>
     </Card>
   );
@@ -35,14 +42,15 @@ function RowSkeleton() {
 /**
  * Three placeholder cards on the loaded rows' own gutter and section gap. The
  * cards carry the page gutter themselves, exactly as `RequestLogRow` does;
- * adding one to the wrapper would inset every placeholder twice.
+ * adding one to the wrapper would inset every placeholder twice. Personal rows
+ * omit the requesting member line, so their second line is the provider alone.
  */
-export function RequestLogsSkeleton() {
+export function RequestLogsSkeleton({ showUser = true }: Readonly<{ showUser?: boolean }>) {
   return (
     <View className="gap-3 pt-3">
-      <RowSkeleton />
-      <RowSkeleton />
-      <RowSkeleton />
+      <RowSkeleton showUser={showUser} />
+      <RowSkeleton showUser={showUser} />
+      <RowSkeleton showUser={showUser} />
     </View>
   );
 }

@@ -7,6 +7,7 @@ import {
   FULL_COMMIT_SHA_PATTERN,
 } from '@kilocode/session-ingest-contracts';
 import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
+import { GATE_THRESHOLDS } from '@kilocode/app-shared/code-review';
 import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
 import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
@@ -633,7 +634,7 @@ const PrepareSessionSharedFields = {
       'Perform a shallow clone (depth: 1) for faster checkout and reduced disk usage. Useful when full git history is not needed.'
     ),
   gateThreshold: z
-    .enum(['off', 'all', 'warning', 'critical'])
+    .enum(GATE_THRESHOLDS)
     .optional()
     .describe(
       'PR gate threshold — when not "off", the agent should evaluate findings and report gateResult in its callback'
@@ -1060,7 +1061,7 @@ export const StartSessionInput = z
         autoCommit: z.boolean().optional(),
         autoBranch: z.boolean().optional(),
         condenseOnComplete: z.boolean().optional(),
-        gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+        gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
       })
       .optional(),
     repository: RepositoryInputSchema,

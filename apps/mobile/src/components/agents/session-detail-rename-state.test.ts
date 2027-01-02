@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { sessionDisplayTitle } from '@/lib/session-display-title';
 
 import {
-  displaySessionTitle,
   getSessionDetailRenameState,
   initialRenameState,
   titleFromSessionUpdatedEvent,
@@ -262,20 +262,20 @@ describe('getSessionDetailRenameState', () => {
   });
 });
 
-describe('displaySessionTitle', () => {
+describe('sessionDisplayTitle', () => {
   it('hides the auto-title placeholder so the header shows its fallback', () => {
-    expect(displaySessionTitle('New session - 2026-01-01T00:00:00.000Z')).toBeUndefined();
-    expect(displaySessionTitle('Child session - 2026-01-01T00:00:00.000Z')).toBeUndefined();
+    expect(sessionDisplayTitle('New session - 2026-01-01T00:00:00.000Z')).toBeUndefined();
+    expect(sessionDisplayTitle('Child session - 2026-01-01T00:00:00.000Z')).toBeUndefined();
   });
 
   it('keeps a real title untouched', () => {
-    expect(displaySessionTitle('Mobile layout refinement')).toBe('Mobile layout refinement');
+    expect(sessionDisplayTitle('Mobile layout refinement')).toBe('Mobile layout refinement');
   });
 
   it('treats null, undefined and blank titles as untitled', () => {
-    expect(displaySessionTitle(null)).toBeUndefined();
-    expect(displaySessionTitle(undefined)).toBeUndefined();
-    expect(displaySessionTitle('   ')).toBeUndefined();
+    expect(sessionDisplayTitle(null)).toBeUndefined();
+    expect(sessionDisplayTitle(undefined)).toBeUndefined();
+    expect(sessionDisplayTitle('   ')).toBeUndefined();
   });
 });
 

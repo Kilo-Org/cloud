@@ -10,7 +10,6 @@ import type * as ToolListModelModule from './tool-list-model';
 
 import {
   createPartByIdIndex,
-  findPartById,
   getPartDetailTitle,
   type PartDetailTitle,
   shouldAutoFollowPartDetail,
@@ -82,30 +81,6 @@ function makeMessage(parts: Part[]): StoredMessage {
     parts,
   };
 }
-
-describe('findPartById', () => {
-  beforeEach(() => {
-    getToolDisplay.mockReset();
-  });
-
-  it('finds a part across multiple messages', () => {
-    const messages = [
-      makeMessage([makeToolPart(), makeReasoningPart('r')]),
-      makeMessage([makeTextPart()]),
-    ];
-    expect(findPartById(messages, 'tool-1')?.id).toBe('tool-1');
-    expect(findPartById(messages, 'text-1')?.type).toBe('text');
-  });
-
-  it('returns null for an unknown id', () => {
-    const messages = [makeMessage([makeToolPart()])];
-    expect(findPartById(messages, 'nope')).toBeNull();
-  });
-
-  it('returns null for empty messages', () => {
-    expect(findPartById([], 'nope')).toBeNull();
-  });
-});
 
 describe('createPartByIdIndex', () => {
   it('tracks streaming, prepends, deletions, reorders and vanished parts', () => {

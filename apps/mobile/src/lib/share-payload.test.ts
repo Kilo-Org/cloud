@@ -1,4 +1,3 @@
-/* eslint-disable require-await, @typescript-eslint/require-await -- the fake KV factories settle without await because they resolve immediately */
 /* eslint-disable max-lines -- the compose, payload-store, eviction, and normalize suites share one module. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -41,6 +40,13 @@ import {
   saveDraft,
   SHARE_PAYLOADS_DRAFT_KEY,
 } from '@/lib/persist/drafts';
+import {
+  armInMemoryEncryptedKv,
+  kvMock,
+  inMemoryEncryptedKvStore as kvStore,
+  seedInMemoryEncryptedKv,
+  storageKey,
+} from '@/test/in-memory-encrypted-kv';
 
 vi.mock('expo-crypto', () => {
   let n = 0;
@@ -53,38 +59,11 @@ vi.mock('expo-crypto', () => {
 });
 
 // The drafts module (lazy-required by share-payload) imports the native
-// encrypted-kv chain; the fake below mirrors the real upsert/list semantics
-// (same harness as drafts.test.ts).
-const kvStore = vi.hoisted(
-  () => new Map<string, { scope: string; k: string; v: string; updatedAt: number }>()
-);
-const kvMock = vi.hoisted(() => ({
-  isStorageEnvironmentError: vi.fn(() => false),
-  getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
-  getItems: vi.fn(
-    async (_scope: string, _keys: readonly string[]): Promise<Map<string, string>> => new Map()
-  ),
-  setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
-  removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
-  removeItemIfValue: vi.fn(
-    async (_scope: string, _k: string, _v: string): Promise<boolean> => false
-  ),
-  removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
-  listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
-  countEntries: vi.fn(async (_scope: string): Promise<number> => 0),
-  listOldestKeys: vi.fn(
-    async (_scope: string, _limit: number): Promise<{ k: string; updatedAt: number }[]> => []
-  ),
-  listBlankStringCandidates: vi.fn(
-    async (
-      _scope: string,
-      _after: { k: string; updatedAt: number } | null,
-      _limit: number
-    ): Promise<{ k: string; v: string; updatedAt: number }[]> => []
-  ),
-}));
-
-vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
+// encrypted-kv chain; the shared fake mirrors the real upsert/list semantics.
+vi.mock('@/lib/persist/encrypted-kv', async () => {
+  const shared = await import('@/test/in-memory-encrypted-kv');
+  return shared.kvMock;
+});
 
 vi.mock('@sentry/react-native', () => ({
   captureException: vi.fn(),
@@ -122,12 +101,6 @@ vi.mock('expo-file-system', () => ({
   Paths: expoFileSystemMock.Paths,
 }));
 
-function storageKey(scope: string, k: string): string {
-  return `${scope}\u0000${k}`;
-}
-
-let nextUpdatedAt = 1;
-
 /** Drains pending microtasks and macrotasks so fire-and-forget async clears settle. */
 async function drainAsync(): Promise<void> {
   await new Promise<void>(resolve => {
@@ -149,91 +122,6 @@ async function withDeleteTracking(run: (deleted: string[]) => Promise<void>): Pr
   } finally {
     __resetSharePayloadStoreForTests();
   }
-}
-
-/**
- * Points the encrypted-KV mock at the in-memory store, so `saveDraft`,
- * `flushDraft` and `loadDraft` round-trip like the real storage layer.
- */
-function armDraftStorage(): void {
-  kvStore.clear();
-  nextUpdatedAt = 1;
-  kvMock.getItem.mockImplementation(
-    async (scope, k) => kvStore.get(storageKey(scope, k))?.v ?? null
-  );
-  kvMock.getItems.mockImplementation(async (scope, keys) => {
-    const found = new Map<string, string>();
-    for (const key of keys) {
-      const entry = kvStore.get(storageKey(scope, key));
-      if (entry) {
-        found.set(key, entry.v);
-      }
-    }
-    return found;
-  });
-  kvMock.setItem.mockImplementation(async (scope, k, v) => {
-    kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
-    nextUpdatedAt += 1;
-  });
-  kvMock.removeItem.mockImplementation(async (scope, k) => {
-    kvStore.delete(storageKey(scope, k));
-  });
-  kvMock.getItems.mockImplementation(async (scope, keys) => {
-    const found = new Map<string, string>();
-    for (const key of keys) {
-      const entry = kvStore.get(storageKey(scope, key));
-      if (entry) {
-        found.set(key, entry.v);
-      }
-    }
-    return found;
-  });
-  kvMock.removeItemIfValue.mockImplementation(async (scope, k, v) => {
-    const key = storageKey(scope, k);
-    const entry = kvStore.get(key);
-    if (entry?.v === v) {
-      kvStore.delete(key);
-      return true;
-    }
-    return false;
-  });
-  kvMock.removeItems.mockImplementation(async (scope, keys) => {
-    for (const key of keys) {
-      kvStore.delete(storageKey(scope, key));
-    }
-  });
-  const rowsForScope = (scope: string) =>
-    [...kvStore.values()]
-      .filter(entry => entry.scope === scope)
-      .toSorted((a, b) => a.updatedAt - b.updatedAt || (a.k < b.k ? -1 : Number(a.k > b.k)));
-  kvMock.listEntries.mockImplementation(async scope =>
-    rowsForScope(scope).map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
-  );
-  kvMock.countEntries.mockImplementation(async scope => rowsForScope(scope).length);
-  kvMock.listOldestKeys.mockImplementation(async (scope, limit) =>
-    rowsForScope(scope)
-      .slice(0, limit)
-      .map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
-  );
-  kvMock.listBlankStringCandidates.mockImplementation(async (scope, after, limit) =>
-    rowsForScope(scope)
-      .filter(entry => {
-        try {
-          const parsed: unknown = JSON.parse(entry.v);
-          return typeof parsed === 'string' && !/[!-~]/.test(parsed);
-        } catch {
-          return false;
-        }
-      })
-      .filter(
-        entry =>
-          after === null ||
-          entry.updatedAt > after.updatedAt ||
-          (entry.updatedAt === after.updatedAt && entry.k > after.k)
-      )
-      .slice(0, limit)
-      .map(entry => ({ k: entry.k, v: entry.v, updatedAt: entry.updatedAt }))
-  );
 }
 
 describe('composeShareText', () => {
@@ -463,7 +351,7 @@ describe('share payload store', () => {
   });
 
   it('keeps a failed delivery inside the account that staged it', async () => {
-    armDraftStorage();
+    armInMemoryEncryptedKv();
     const deleted: string[] = [];
     __setDeleteCachedFileForTests(uri => {
       deleted.push(uri);
@@ -606,7 +494,7 @@ describe('share payload durable persistence', () => {
   beforeEach(() => {
     __resetSharePayloadStoreForTests();
     vi.clearAllMocks();
-    armDraftStorage();
+    armInMemoryEncryptedKv();
   });
 
   it('put persists a single draft write and scope count', async () => {
@@ -702,7 +590,7 @@ describe('share payload durable persistence', () => {
   });
 
   it('revalidates the account scope after waiting behind an in-flight draft write', async () => {
-    armDraftStorage();
+    armInMemoryEncryptedKv();
     setSharePersistUserId('userA');
     const retained = putSharePayload({ text: 'retained', files: [], failedFiles: [] });
     await persistSharePayloadsNow();
@@ -739,7 +627,7 @@ describe('share payload durable persistence', () => {
   });
 
   it('keeps a pending removal until the snapshot write is confirmed', async () => {
-    armDraftStorage();
+    armInMemoryEncryptedKv();
     setSharePersistUserId('userA');
     const consumed = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
     await persistSharePayloadsNow();
@@ -765,7 +653,7 @@ describe('share payload durable persistence', () => {
   });
 
   it('keeps the persist barrier owed until a failed removal reconciliation is retried', async () => {
-    armDraftStorage();
+    armInMemoryEncryptedKv();
     setSharePersistUserId('userA');
     const consumed = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
     await persistSharePayloadsNow();
@@ -795,7 +683,7 @@ describe('share payload durable persistence', () => {
   });
 
   it('preserves a newer snapshot queued while a failing pass awaits storage', async () => {
-    armDraftStorage();
+    armInMemoryEncryptedKv();
     setSharePersistUserId('userA');
     const consumed = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
     await persistSharePayloadsNow();
@@ -835,7 +723,7 @@ describe('share payload durable persistence', () => {
   it('keeps the barrier owed and keeps retrying when a removal stays unreconcilable until storage recovers', async () => {
     vi.useFakeTimers();
     try {
-      armDraftStorage();
+      armInMemoryEncryptedKv();
       setSharePersistUserId('userA');
       const consumed = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
       await persistSharePayloadsNow();
@@ -885,7 +773,7 @@ describe('share payload durable persistence', () => {
   });
 
   it('settles an owed persist barrier when a boundary rewrite clears the pending removal out of band', async () => {
-    armDraftStorage();
+    armInMemoryEncryptedKv();
     setSharePersistUserId('userA');
     const consumed = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
     await persistSharePayloadsNow();
@@ -928,7 +816,7 @@ describe('share payload durable persistence', () => {
   });
 
   it('settles a barrier when a re-queued account succeeds after a failed write', async () => {
-    armDraftStorage();
+    armInMemoryEncryptedKv();
     setSharePersistUserId('userA');
     const consumed = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
     await persistSharePayloadsNow();
@@ -976,7 +864,7 @@ describe('share payload durable persistence', () => {
   });
 
   it('keeps a pending removal when the stored draft cannot be decoded', async () => {
-    armDraftStorage();
+    armInMemoryEncryptedKv();
     setSharePersistUserId('userA');
     const consumed = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
     await persistSharePayloadsNow();
@@ -1010,7 +898,7 @@ describe('share payload durable persistence', () => {
   });
 
   it('settles pending persist waiters when the store resets', async () => {
-    armDraftStorage();
+    armInMemoryEncryptedKv();
     setSharePersistUserId('userA');
     const baseSetItem = kvMock.setItem.getMockImplementation();
     const release = Promise.withResolvers<undefined>();
@@ -1637,7 +1525,7 @@ describe('share payload account boundary', () => {
   });
 
   it('rewrites the retained draft so a missing copy becomes a failed name', async () => {
-    armDraftStorage();
+    armInMemoryEncryptedKv();
     setSharePersistUserId('userA');
     const id = putSharePayload({
       text: 'retained text',
@@ -1664,7 +1552,7 @@ describe('share payload account boundary', () => {
   });
 
   it('leaves a surviving copy in the rewritten draft', async () => {
-    armDraftStorage();
+    armInMemoryEncryptedKv();
     setSharePersistUserId('userA');
     const id = putSharePayload({
       text: 'retained text',
@@ -1691,7 +1579,7 @@ describe('share payload account boundary', () => {
   });
 
   it('does not rewrite a draft for an account that is no longer the persist scope', async () => {
-    armDraftStorage();
+    armInMemoryEncryptedKv();
     setSharePersistUserId('userA');
     const id = putSharePayload({
       text: 'staged by a',
@@ -1741,74 +1629,7 @@ describe('pending share id draft helpers', () => {
   beforeEach(() => {
     __resetSharePayloadStoreForTests();
     vi.clearAllMocks();
-    kvStore.clear();
-    nextUpdatedAt = 1;
-    kvMock.getItem.mockImplementation(
-      async (scope, k) => kvStore.get(storageKey(scope, k))?.v ?? null
-    );
-    kvMock.setItem.mockImplementation(async (scope, k, v) => {
-      kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
-      nextUpdatedAt += 1;
-    });
-    kvMock.removeItem.mockImplementation(async (scope, k) => {
-      kvStore.delete(storageKey(scope, k));
-    });
-    kvMock.getItems.mockImplementation(async (scope, keys) => {
-      const found = new Map<string, string>();
-      for (const key of keys) {
-        const entry = kvStore.get(storageKey(scope, key));
-        if (entry) {
-          found.set(key, entry.v);
-        }
-      }
-      return found;
-    });
-    kvMock.removeItemIfValue.mockImplementation(async (scope, k, v) => {
-      const key = storageKey(scope, k);
-      const entry = kvStore.get(key);
-      if (entry?.v === v) {
-        kvStore.delete(key);
-        return true;
-      }
-      return false;
-    });
-    kvMock.removeItems.mockImplementation(async (scope, keys) => {
-      for (const key of keys) {
-        kvStore.delete(storageKey(scope, key));
-      }
-    });
-    const rowsForScope = (scope: string) =>
-      [...kvStore.values()]
-        .filter(entry => entry.scope === scope)
-        .toSorted((a, b) => a.updatedAt - b.updatedAt || (a.k < b.k ? -1 : Number(a.k > b.k)));
-    kvMock.listEntries.mockImplementation(async scope =>
-      rowsForScope(scope).map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
-    );
-    kvMock.countEntries.mockImplementation(async scope => rowsForScope(scope).length);
-    kvMock.listOldestKeys.mockImplementation(async (scope, limit) =>
-      rowsForScope(scope)
-        .slice(0, limit)
-        .map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
-    );
-    kvMock.listBlankStringCandidates.mockImplementation(async (scope, after, limit) =>
-      rowsForScope(scope)
-        .filter(entry => {
-          try {
-            const parsed: unknown = JSON.parse(entry.v);
-            return typeof parsed === 'string' && !/[!-~]/.test(parsed);
-          } catch {
-            return false;
-          }
-        })
-        .filter(
-          entry =>
-            after === null ||
-            entry.updatedAt > after.updatedAt ||
-            (entry.updatedAt === after.updatedAt && entry.k > after.k)
-        )
-        .slice(0, limit)
-        .map(entry => ({ k: entry.k, v: entry.v, updatedAt: entry.updatedAt }))
-    );
+    armInMemoryEncryptedKv();
   });
 
   it('persist then load returns the id', async () => {
@@ -1863,13 +1684,11 @@ describe('pending share id draft helpers', () => {
 
     // Seed the id again without going through the re-arm invalidator so the
     // TTL is what lets the next clear through.
-    kvStore.set(storageKey(draftScope('draft-u1'), PENDING_SHARE_ID_DRAFT_KEY), {
-      scope: draftScope('draft-u1'),
-      k: PENDING_SHARE_ID_DRAFT_KEY,
-      v: JSON.stringify('share-ttl'),
-      updatedAt: nextUpdatedAt,
-    });
-    nextUpdatedAt += 1;
+    seedInMemoryEncryptedKv(
+      draftScope('draft-u1'),
+      PENDING_SHARE_ID_DRAFT_KEY,
+      JSON.stringify('share-ttl')
+    );
     const nowSpy = vi
       .spyOn(Date, 'now')
       .mockReturnValue(Date.now() + PENDING_SHARE_ID_CLEAR_TTL_MS + 1);

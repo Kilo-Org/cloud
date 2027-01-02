@@ -14,8 +14,6 @@ import {
   parseReadOutputFallback,
   READ_DISPLAY_CACHE_MAX_ENTRIES,
   READ_DISPLAY_CACHE_TTL_MS,
-  resolveMarkdownBody,
-  resolveReadCodeBody,
   resolveReadFileDisplay,
 } from './read-tool-markdown';
 
@@ -68,6 +66,14 @@ function makeCompletedPart(overrides: {
       time: { start: 0, end: 1 },
     },
   };
+}
+
+function requireDisplay(part: ToolPart) {
+  const display = resolveReadFileDisplay(part);
+  if (!display) {
+    throw new Error('display not found');
+  }
+  return display;
 }
 
 describe('isMarkdownPath', () => {
@@ -337,7 +343,7 @@ describe('balanceCodeFences', () => {
   });
 });
 
-describe('resolveMarkdownBody', () => {
+describe('buildMarkdownBody', () => {
   it('prefers display text over output when both exist', () => {
     const part = makeCompletedPart({
       output: COMPLETE,
@@ -352,10 +358,10 @@ describe('resolveMarkdownBody', () => {
         },
       },
     });
-    const body = resolveMarkdownBody(part);
-    expect(body?.text).toBe('# From display');
-    expect(body?.text).not.toMatch(/^\d+: /m);
-    expect(body?.text).not.toContain('1: ');
+    const body = buildMarkdownBody(requireDisplay(part));
+    expect(body.text).toBe('# From display');
+    expect(body.text).not.toMatch(/^\d+: /m);
+    expect(body.text).not.toContain('1: ');
   });
 
   it('falls back to output when display.text is absent', () => {
@@ -363,8 +369,8 @@ describe('resolveMarkdownBody', () => {
       output: COMPLETE,
       metadata: {},
     });
-    const body = resolveMarkdownBody(part);
-    expect(body?.text).toBe('# Title\n\n- item');
+    const body = buildMarkdownBody(requireDisplay(part));
+    expect(body.text).toBe('# Title\n\n- item');
   });
 
   it('returns the raw display text unflagged for balancing on the capped visible text', () => {
@@ -381,10 +387,10 @@ describe('resolveMarkdownBody', () => {
         },
       },
     });
-    const body = resolveMarkdownBody(part);
-    expect(body?.text).toBe(text);
-    expect(body?.balanceFences).toBe(true);
-    expect(body?.text).not.toBe(balanceCodeFences(text));
+    const body = buildMarkdownBody(requireDisplay(part));
+    expect(body.text).toBe(text);
+    expect(body.balanceFences).toBe(true);
+    expect(body.text).not.toBe(balanceCodeFences(text));
   });
 
   it('builds markdown and code bodies from one resolved display', () => {
@@ -419,7 +425,6 @@ describe('resolveMarkdownBody', () => {
         time: { start: 0 },
       },
     };
-    expect(resolveMarkdownBody(part)).toBeUndefined();
     expect(resolveReadFileDisplay(part)).toBeUndefined();
   });
 
@@ -437,7 +442,7 @@ describe('resolveMarkdownBody', () => {
         },
       },
     });
-    expect(resolveMarkdownBody(part)?.footer).toBeUndefined();
+    expect(buildMarkdownBody(requireDisplay(part)).footer).toBeUndefined();
   });
 
   it('formats a windowed footer with en dash and thousands separator', () => {
@@ -455,7 +460,7 @@ describe('resolveMarkdownBody', () => {
         },
       },
     });
-    expect(resolveMarkdownBody(part)?.footer).toBe(
+    expect(buildMarkdownBody(requireDisplay(part)).footer).toBe(
       i18n.t('agentChat.readToolMarkdown.linesOf', { start: '201', end: '400', total: '1,450' })
     );
   });
@@ -465,7 +470,7 @@ describe('resolveMarkdownBody', () => {
       output: CAPPED,
       metadata: {},
     });
-    const footer = resolveMarkdownBody(part)?.footer;
+    const footer = buildMarkdownBody(requireDisplay(part)).footer;
     expect(footer).toBe(
       i18n.t('agentChat.readToolMarkdown.linesTruncated', { start: '1', end: '2' })
     );
@@ -486,8 +491,8 @@ describe('resolveMarkdownBody', () => {
         },
       },
     });
-    const body = resolveMarkdownBody(part);
-    expect(body?.text).toBe(balanceCodeFences(longText));
+    const body = buildMarkdownBody(requireDisplay(part));
+    expect(body.text).toBe(balanceCodeFences(longText));
   });
 
   it('returns empty text for an empty file display', () => {
@@ -504,13 +509,13 @@ describe('resolveMarkdownBody', () => {
         },
       },
     });
-    const body = resolveMarkdownBody(part);
-    expect(body?.text).toBe('');
-    expect(body?.footer).toBeUndefined();
+    const body = buildMarkdownBody(requireDisplay(part));
+    expect(body.text).toBe('');
+    expect(body.footer).toBeUndefined();
   });
 });
 
-describe('resolveReadCodeBody', () => {
+describe('buildReadCodeBody', () => {
   it('returns raw text with code fences untouched', () => {
     const part = makeCompletedPart({
       filePath: '/repo/notes.ts',
@@ -525,7 +530,7 @@ describe('resolveReadCodeBody', () => {
         },
       },
     });
-    expect(resolveReadCodeBody(part)).toEqual({
+    expect(buildReadCodeBody(requireDisplay(part))).toEqual({
       text: '```ts\nconst x = 1;\n```',
       path: '/repo/notes.ts',
       footer: undefined,
@@ -546,7 +551,7 @@ describe('resolveReadCodeBody', () => {
         },
       },
     });
-    expect(resolveReadCodeBody(part)?.path).toBe('/repo/actual.ts');
+    expect(buildReadCodeBody(requireDisplay(part)).path).toBe('/repo/actual.ts');
   });
 
   it('carries the footer for a windowed read', () => {
@@ -563,16 +568,16 @@ describe('resolveReadCodeBody', () => {
         },
       },
     });
-    expect(resolveReadCodeBody(part)?.footer).toBe(
+    expect(buildReadCodeBody(requireDisplay(part)).footer).toBe(
       i18n.t('agentChat.readToolMarkdown.linesOf', { start: '201', end: '400', total: '1,450' })
     );
   });
 
   it('falls back to the output envelope when the display is absent', () => {
     const part = makeCompletedPart({ output: COMPLETE, metadata: {} });
-    const body = resolveReadCodeBody(part);
-    expect(body?.text).toBe('# Title\n\n- item');
-    expect(body?.path).toBe('/repo/README.md');
+    const body = buildReadCodeBody(requireDisplay(part));
+    expect(body.text).toBe('# Title\n\n- item');
+    expect(body.path).toBe('/repo/README.md');
   });
 
   it('is undefined for a non-completed status', () => {
@@ -589,12 +594,12 @@ describe('resolveReadCodeBody', () => {
         time: { start: 0 },
       },
     };
-    expect(resolveReadCodeBody(part)).toBeUndefined();
+    expect(resolveReadFileDisplay(part)).toBeUndefined();
   });
 
   it('is undefined when no display parses', () => {
     const part = makeCompletedPart({ output: 'no content here', metadata: {} });
-    expect(resolveReadCodeBody(part)).toBeUndefined();
+    expect(resolveReadFileDisplay(part)).toBeUndefined();
   });
 });
 
@@ -631,17 +636,17 @@ describe('completed read display cache', () => {
     const reads = { count: 0 };
     const part = makeCountingPart(reads, validDisplay);
 
-    expect(resolveMarkdownBody(part)?.text).toBe('# Title');
+    expect(buildMarkdownBody(requireDisplay(part)).text).toBe('# Title');
     const readsAfterFirst = reads.count;
     expect(readsAfterFirst).toBeGreaterThan(0);
 
-    expect(resolveReadCodeBody(part)).toEqual({
+    expect(buildReadCodeBody(requireDisplay(part))).toEqual({
       text: '# Title',
       path: '/repo/README.md',
       footer: undefined,
     });
-    resolveMarkdownBody(part);
-    resolveReadCodeBody(part);
+    resolveReadFileDisplay(part);
+    resolveReadFileDisplay(part);
 
     expect(reads.count).toBe(readsAfterFirst);
   });
@@ -650,12 +655,12 @@ describe('completed read display cache', () => {
     const reads = { count: 0 };
     const part = makeCountingPart(reads, undefined, COMPLETE);
 
-    expect(resolveReadCodeBody(part)?.text).toBe('# Title\n\n- item');
+    expect(buildReadCodeBody(requireDisplay(part)).text).toBe('# Title\n\n- item');
     const readsAfterFirst = reads.count;
     expect(readsAfterFirst).toBeGreaterThan(0);
 
-    expect(resolveMarkdownBody(part)?.text).toBe('# Title\n\n- item');
-    resolveReadCodeBody(part);
+    expect(buildMarkdownBody(requireDisplay(part)).text).toBe('# Title\n\n- item');
+    resolveReadFileDisplay(part);
 
     expect(reads.count).toBe(readsAfterFirst);
   });
@@ -665,9 +670,9 @@ describe('completed read display cache', () => {
     const first = makeCountingPart(reads, validDisplay);
     const second = makeCountingPart(reads, validDisplay);
 
-    resolveReadCodeBody(first);
+    resolveReadFileDisplay(first);
     const readsAfterFirst = reads.count;
-    resolveReadCodeBody(second);
+    resolveReadFileDisplay(second);
 
     expect(reads.count).toBeGreaterThan(readsAfterFirst);
   });
@@ -684,16 +689,16 @@ describe('completed read display cache', () => {
     }
 
     for (const part of parts.slice(0, READ_DISPLAY_CACHE_MAX_ENTRIES)) {
-      resolveReadCodeBody(part);
+      resolveReadFileDisplay(part);
     }
-    resolveReadCodeBody(newest);
+    resolveReadFileDisplay(newest);
 
     const readsBefore = reads.count;
-    resolveReadCodeBody(oldest);
+    resolveReadFileDisplay(oldest);
     expect(reads.count).toBeGreaterThan(readsBefore);
 
     const cachedBefore = reads.count;
-    resolveReadCodeBody(newest);
+    resolveReadFileDisplay(newest);
     expect(reads.count).toBe(cachedBefore);
   });
 
@@ -704,13 +709,13 @@ describe('completed read display cache', () => {
       makeCountingPart(reads, validDisplay)
     );
     for (const part of parts) {
-      resolveReadCodeBody(part);
+      resolveReadFileDisplay(part);
     }
 
     now.mockReturnValue(1_000 + READ_DISPLAY_CACHE_TTL_MS);
     const deleteSpy = vi.spyOn(WeakMap.prototype, 'delete');
     const fresh = makeCountingPart(reads, validDisplay);
-    expect(resolveReadCodeBody(fresh)?.text).toBe('# Title');
+    expect(buildReadCodeBody(requireDisplay(fresh)).text).toBe('# Title');
     expect(deleteSpy.mock.calls.length).toBeGreaterThanOrEqual(READ_DISPLAY_CACHE_MAX_ENTRIES);
   });
 
@@ -719,10 +724,10 @@ describe('completed read display cache', () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
     const part = makeCountingPart(reads, validDisplay);
 
-    resolveReadCodeBody(part);
+    resolveReadFileDisplay(part);
     const readsAfterFirst = reads.count;
     now.mockReturnValue(1_000 + READ_DISPLAY_CACHE_TTL_MS);
-    resolveReadCodeBody(part);
+    resolveReadFileDisplay(part);
 
     expect(reads.count).toBeGreaterThan(readsAfterFirst);
   });
@@ -731,10 +736,10 @@ describe('completed read display cache', () => {
     const reads = { count: 0 };
     const part = makeCountingPart(reads, validDisplay);
 
-    resolveReadCodeBody(part);
+    resolveReadFileDisplay(part);
     const readsAfterFirst = reads.count;
     invalidateReadDisplayCache();
-    resolveReadCodeBody(part);
+    resolveReadFileDisplay(part);
 
     expect(reads.count).toBeGreaterThan(readsAfterFirst);
   });

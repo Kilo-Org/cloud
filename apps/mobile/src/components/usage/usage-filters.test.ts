@@ -17,6 +17,7 @@ import {
   hasActiveUsageFilters,
   removeUsageFilter,
   toUsageAnalyticsFilterInput,
+  usageDimensionLabelKey,
   type UsageFilters,
   usageFilterValueLabel,
   usageScopeKey,
@@ -93,6 +94,25 @@ describe('toUsageAnalyticsFilterInput', () => {
       providers: ['vercel'],
       excludedProviders: ['baseten'],
     });
+    expect(
+      toUsageAnalyticsFilterInput({
+        ...clearUsageFilters(),
+        providers: [],
+        excludedProviders: [],
+      })
+    ).toEqual({});
+    expect(
+      toUsageAnalyticsFilterInput({
+        ...clearUsageFilters(),
+        providers: ['vercel'],
+      })
+    ).toEqual({ providers: ['vercel'] });
+    expect(
+      toUsageAnalyticsFilterInput({
+        ...clearUsageFilters(),
+        excludedProviders: ['baseten'],
+      })
+    ).toEqual({ excludedProviders: ['baseten'] });
   });
 
   it('keeps only the populated lists and does not mutate the state', () => {
@@ -231,11 +251,62 @@ describe('filter state helpers', () => {
       { dimension: 'provider', direction: 'include', value: 'vercel' },
       { dimension: 'provider', direction: 'exclude', value: 'baseten' },
     ]);
+    expect(usageDimensionLabelKey('provider')).toBe(usageDimensionLabelKey('inferenceProvider'));
     expect(usageFilterValueLabel('provider', 'vercel', value => value)).toBe('vercel');
     const remaining = removeUsageFilter(filters, 'provider', 'include', 'vercel');
     expect(remaining.providers).toEqual([]);
     expect(remaining.excludedProviders).toEqual(['baseten']);
     expect(removeUsageFilter(remaining, 'provider', 'include', 'missing')).toBe(remaining);
+    const withoutExcluded = removeUsageFilter(remaining, 'provider', 'exclude', 'baseten');
+    expect(withoutExcluded.providers).toEqual([]);
+    expect(withoutExcluded.excludedProviders).toEqual([]);
+  });
+
+  it('treats excluded legacy gateway provider filters as active on their own', () => {
+    const filters: UsageFilters = {
+      ...clearUsageFilters(),
+      excludedProviders: ['baseten'],
+    };
+    expect(hasActiveUsageFilters(filters)).toBe(true);
+  });
+
+  it('ignores removing legacy gateway provider filters when the state has none', () => {
+    const filters = clearUsageFilters();
+    expect(removeUsageFilter(filters, 'provider', 'include', 'vercel')).toBe(filters);
+    expect(removeUsageFilter(filters, 'provider', 'exclude', 'baseten')).toBe(filters);
+    expect(filters).not.toHaveProperty('providers');
+    expect(filters).not.toHaveProperty('excludedProviders');
+  });
+
+  it('keeps legacy gateway and inference provider filters independent', () => {
+    const filters: UsageFilters = {
+      ...clearUsageFilters(),
+      providers: ['vercel'],
+      excludedProviders: ['baseten'],
+      inferenceProviders: ['bedrock'],
+      excludedInferenceProviders: ['openai'],
+    };
+    expect(activeUsageFilters(filters)).toEqual([
+      { dimension: 'provider', direction: 'include', value: 'vercel' },
+      { dimension: 'provider', direction: 'exclude', value: 'baseten' },
+      { dimension: 'inferenceProvider', direction: 'include', value: 'bedrock' },
+      { dimension: 'inferenceProvider', direction: 'exclude', value: 'openai' },
+    ]);
+    const withoutLegacy = removeUsageFilter(filters, 'provider', 'include', 'vercel');
+    expect(withoutLegacy.providers).toEqual([]);
+    expect(withoutLegacy.excludedProviders).toEqual(['baseten']);
+    expect(withoutLegacy.inferenceProviders).toEqual(['bedrock']);
+    expect(withoutLegacy.excludedInferenceProviders).toEqual(['openai']);
+    const withoutLegacyExcluded = removeUsageFilter(filters, 'provider', 'exclude', 'baseten');
+    expect(withoutLegacyExcluded.providers).toEqual(['vercel']);
+    expect(withoutLegacyExcluded.excludedProviders).toEqual([]);
+    expect(withoutLegacyExcluded.inferenceProviders).toEqual(['bedrock']);
+    expect(withoutLegacyExcluded.excludedInferenceProviders).toEqual(['openai']);
+    const withoutInference = removeUsageFilter(filters, 'inferenceProvider', 'exclude', 'openai');
+    expect(withoutInference.providers).toEqual(['vercel']);
+    expect(withoutInference.excludedProviders).toEqual(['baseten']);
+    expect(withoutInference.inferenceProviders).toEqual(['bedrock']);
+    expect(withoutInference.excludedInferenceProviders).toEqual([]);
   });
 
   it('clears to a fresh empty state', () => {

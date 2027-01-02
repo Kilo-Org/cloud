@@ -9,6 +9,7 @@ import { type ModelOption } from '@/lib/hooks/use-available-models';
 import { act, TestRenderer } from '@/test/renderer';
 
 import { type OverridableRepository, RepositoryModelOverrides } from './repository-model-overrides';
+import { RepositoryModelOverridesFixture } from './repository-model-overrides-fixture';
 
 const state = vi.hoisted(() => ({
   openModelPicker: vi.fn(),
@@ -58,6 +59,14 @@ vi.mock('@/components/agents/session-page-sheet', async () => {
   };
 });
 vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
+vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
+vi.mock('@/components/detail-screen', async () => {
+  const { createElement: create } = await import('react');
+  return {
+    DetailScreenScrollView: (props: { children?: ReactNode }) =>
+      create('DetailScreenScrollView', null, props.children),
+  };
+});
 vi.mock('@/components/ui/search-field', async () => {
   const { createElement: create } = await import('react');
   return {
@@ -367,6 +376,9 @@ describe('RepositoryModelOverrides', () => {
   it('shows the empty state and renders rows once overrides or repositories arrive', () => {
     const renderer = renderComponent({ repositories: [], overrides: [] });
     expect(textValues(renderer)).toContain(i18n.t('codeReviewer.repoModels.emptyTitle'));
+    // The add action is unavailable with no provider repositories, so the copy
+    // does not tell the reader to use the disabled Add button.
+    expect(textValues(renderer)).not.toContain(i18n.t('codeReviewer.repoModels.emptyDescription'));
     expect(addPressable(renderer)?.props.disabled).toBe(true);
 
     act(() => {
@@ -541,6 +553,15 @@ describe('RepositoryModelOverrides', () => {
     }
     press(reset);
     expect(defaultProps.onRemove).toHaveBeenCalledWith(1);
+
+    // Reset keeps the row as a session draft after the saved override leaves
+    // the props, so the reader can pick another model without re-adding it.
+    act(() => {
+      renderer.update(createElement(RepositoryModelOverrides, { ...defaultProps }));
+    });
+    expect(rowModelLine(renderer, 'acme/api')).toBe(i18n.t('codeReviewer.repoModels.defaultModel'));
+    expect(resetPressable(renderer, 'acme/api')).toBeUndefined();
+    expect(removePressable(renderer, 'acme/api')).toBeDefined();
   });
 
   it('adds a session draft from the searchable sheet and dismisses the keyboard', async () => {
@@ -555,6 +576,8 @@ describe('RepositoryModelOverrides', () => {
     expect(list?.props).toMatchObject({
       keyboardShouldPersistTaps: 'always',
       keyboardDismissMode: 'on-drag',
+      nestedScrollEnabled: true,
+      maintainVisibleContentPosition: { disabled: true },
     });
     expect(sheetData(renderer).map(repo => repo.id)).toEqual([1, '2', 3, 4]);
 
@@ -677,6 +700,22 @@ describe('RepositoryModelOverrides', () => {
     expect(
       renderer.root.findAllByType('Text').some(node => node.props.children === 'acme/docs')
     ).toBe(false);
+  });
+
+  it('opens the add sheet from the fixture add-picker state through the Add control handler', () => {
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      ref.current = TestRenderer.create(
+        createElement(RepositoryModelOverridesFixture, { state: 'add-picker' })
+      );
+    });
+    if (!ref.current) {
+      throw new Error('RepositoryModelOverridesFixture did not mount');
+    }
+    expect(ref.current.root.findAll(node => String(node.type) === 'SessionPageSheet')).toHaveLength(
+      1
+    );
+    act(() => ref.current?.unmount());
   });
 
   it('looks up overrides and model labels linearly in the number of entries', () => {

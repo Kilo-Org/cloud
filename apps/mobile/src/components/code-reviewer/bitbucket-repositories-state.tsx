@@ -21,12 +21,18 @@ export function BitbucketRepositoriesState({
   scope,
   connection,
   onRetry,
+  placement = 'screen',
 }: Readonly<{
   scope: string;
   /** The connection both reads decide. */
   connection: BitbucketConnection;
   /** A retry re-reads the repository snapshot with the connection. */
   onRetry: () => void;
+  /**
+   * `screen` centers the state in the full body; `header` renders it top-placed
+   * inside a list header, where a centered viewport would collapse.
+   */
+  placement?: 'screen' | 'header';
 }>) {
   const { t } = useTranslation();
   // The body names the organization the web page manages the connection for,
@@ -42,7 +48,7 @@ export function BitbucketRepositoriesState({
     return (
       <QueryError
         variant={connection.variant}
-        placement="center"
+        placement={placement === 'screen' ? 'center' : 'top'}
         onRetry={
           connection.permanent
             ? undefined
@@ -63,6 +69,7 @@ export function BitbucketRepositoriesState({
     // metrics and contrast as the screen's other states.
     return (
       <EmptyState
+        placement={placement === 'screen' ? 'center' : 'top'}
         icon={GitMerge}
         iconSize={28}
         title={t('codeReviewer.bitbucketConnect.managedOnWebTitle')}
@@ -81,25 +88,27 @@ export function BitbucketRepositoriesState({
     connection.kind === 'token-connected' || connection.kind === 'not-connected'
       ? connection.readiness
       : null;
-  return (
-    <CenteredState contentContainerClassName="px-4">
-      {readiness ? (
-        <BitbucketSetupRecovery
-          scope={scope}
-          readiness={readiness}
-          /* An unresolved membership read keeps the same generic stand-in the
-             overview header paints, so the role sentence still reads as one
-             claim about one organization. */
-          organizationName={organizationName ?? t('common.organization')}
-          message={t('common.couldNotLoadRepositories')}
-        />
-      ) : (
-        <View className="px-2">
-          <Text variant="muted" className="text-center text-xs">
-            {t('common.couldNotLoadRepositories')}
-          </Text>
-        </View>
-      )}
-    </CenteredState>
+  const content = readiness ? (
+    <BitbucketSetupRecovery
+      scope={scope}
+      readiness={readiness}
+      /* An unresolved membership read keeps the same generic stand-in the
+         overview header paints, so the role sentence still reads as one
+         claim about one organization. */
+      organizationName={organizationName ?? t('common.organization')}
+      message={t('common.couldNotLoadRepositories')}
+    />
+  ) : (
+    <View className="px-2">
+      <Text variant="muted" className="text-center text-xs">
+        {t('common.couldNotLoadRepositories')}
+      </Text>
+    </View>
   );
+
+  if (placement === 'header') {
+    return content;
+  }
+
+  return <CenteredState contentContainerClassName="px-4">{content}</CenteredState>;
 }

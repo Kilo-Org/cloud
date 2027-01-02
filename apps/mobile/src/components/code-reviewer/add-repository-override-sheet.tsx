@@ -123,6 +123,8 @@ export function AddRepositoryOverrideSheet({
         <FlashList<OverridableRepository>
           ref={listRef}
           style={LIST_STYLE}
+          nestedScrollEnabled
+          maintainVisibleContentPosition={{ disabled: true }}
           data={filtered}
           keyExtractor={(item: OverridableRepository | undefined, index) =>
             item ? repositoryIdKey(item.id) : String(index)

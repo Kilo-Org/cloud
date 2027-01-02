@@ -249,6 +249,23 @@ type IntegrationStatusRead = {
 };
 
 /**
+ * Turns the readiness cache into the rows the repository screen lists. A
+ * snapshot that is not available has no rows to show.
+ */
+export function bitbucketRepositoryRows(
+  repositoryCache: BitbucketReadiness['repositoryCache'] | undefined
+) {
+  if (repositoryCache?.status !== 'available') {
+    return [];
+  }
+  return repositoryCache.repositories.map(repo => ({
+    id: repo.id,
+    fullName: repo.fullName,
+    private: repo.private,
+  }));
+}
+
+/**
  * Turn the two Bitbucket reads into the one connection a surface renders.
  * Precedence: a token connection wins over a (possibly stale) OAuth status;
  * an OAuth answer wins over the readiness read's "no integration"; loading and

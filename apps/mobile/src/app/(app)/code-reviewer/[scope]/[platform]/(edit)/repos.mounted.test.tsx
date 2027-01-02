@@ -31,6 +31,7 @@ const state = vi.hoisted(() => ({
   repositories: [] as { id: number; fullName: string; private: boolean }[],
   syncedAt: null as string | null,
   githubAppInstalled: true as boolean | undefined,
+  gitlabIntegrationInstalled: true as boolean | undefined,
   reposLoading: false,
   reposUnanswered: false,
   reposError: false,
@@ -61,6 +62,7 @@ const state = vi.hoisted(() => ({
 vi.mock('expo-router', () => ({
   useNavigation: () => ({ isFocused: () => true }),
   useRouter: () => ({ push: vi.fn() }),
+  useFocusEffect: () => undefined,
 }));
 
 vi.mock('@/lib/hooks/use-reviewer-route-params', () => ({
@@ -271,6 +273,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
     data: {
       repositories: state.platform === 'gitlab' ? state.repositories : [],
       syncedAt: state.syncedAt,
+      integrationInstalled: state.gitlabIntegrationInstalled,
     },
   }),
   useBitbucketReadiness: (_scope: string, enabled = true) => {
@@ -395,6 +398,7 @@ beforeEach(() => {
   state.repositories = REPOSITORIES;
   state.syncedAt = '2026-10-20T06:04:13.436632+00';
   state.githubAppInstalled = true;
+  state.gitlabIntegrationInstalled = true;
   state.reposLoading = false;
   state.reposUnanswered = false;
   state.reposError = false;
@@ -717,6 +721,23 @@ describe('repository model overrides visibility', () => {
     unmount();
   });
 
+  it('does not mark saved overrides unavailable when the GitLab integration is missing', async () => {
+    state.platform = 'gitlab';
+    state.repositories = [];
+    state.gitlabIntegrationInstalled = false;
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+      repositoryModelOverrides: [SAVED_OVERRIDE],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => overlaysOrDefault(renderer) !== undefined);
+    const node = overridesNode(renderer);
+
+    expect(node.props).toMatchObject({ overrides: [SAVED_OVERRIDE], repositoriesLoaded: false });
+    unmount();
+  });
+
   it('keeps saved overrides visible when the provider list fails', async () => {
     state.platform = 'gitlab';
     state.repositories = [];
@@ -731,6 +752,33 @@ describe('repository model overrides visibility', () => {
     const node = overridesNode(renderer);
 
     expect(node.props).toMatchObject({ overrides: [SAVED_OVERRIDE], repositoriesLoaded: false });
+    unmount();
+  });
+
+  it('keeps the Bitbucket readiness state out of the list header when overrides exist', async () => {
+    state.platform = 'bitbucket';
+    state.manageAccess = undefined;
+    state.readiness = {
+      connected: false,
+      integrationId: null,
+      missingRequiredScopes: [],
+      repositoryCache: { status: 'not_connected', repositories: [] },
+    };
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+      repositoryModelOverrides: [SAVED_OVERRIDE],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => overlaysOrDefault(renderer) !== undefined);
+    const node = overridesNode(renderer);
+
+    expect(node.props).toMatchObject({ overrides: [SAVED_OVERRIDE], repositoriesLoaded: false });
+    // The header-safe variant draws the recovery content without a centered
+    // full-body viewport inside the list header.
+    expect(renderer.root.findAll(candidate => String(candidate.type) === 'CenteredState')).toEqual(
+      []
+    );
     unmount();
   });
 

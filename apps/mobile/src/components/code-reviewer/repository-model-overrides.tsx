@@ -1,6 +1,6 @@
 import { type RepositoryModelOverrideInput } from '@kilocode/app-shared/code-review';
 import { Portal } from '@rn-primitives/portal';
-import { useMemo, useState } from 'react';
+import { type Ref, useCallback, useImperativeHandle, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
@@ -31,6 +31,11 @@ import { AddRepositoryOverrideSheet } from './add-repository-override-sheet';
 
 export type { OverridableRepository } from '@/lib/code-reviewer-repo-models';
 
+/** Imperative control over the add sheet, sharing the Add button's open path. */
+export type RepositoryModelOverridesControl = Readonly<{
+  openAddSheet: () => void;
+}>;
+
 /**
  * Per-repository model + thinking effort (the web form's "Per-repository
  * model" block). The rows are the union of saved overrides and repositories
@@ -55,7 +60,7 @@ export function RepositoryModelOverrides({
   disabled,
   onSet,
   onRemove,
-  initialAddSheetOpen = false,
+  controlRef,
 }: Readonly<{
   repositories: readonly OverridableRepository[];
   overrides: readonly RepositoryModelOverrideInput[];
@@ -68,13 +73,16 @@ export function RepositoryModelOverrides({
   disabled: boolean;
   onSet: (override: RepositoryModelOverrideInput) => void;
   onRemove: (repositoryId: number | string) => void;
-  /** Opens the add picker on mount, for the dev-only design-gate fixture. */
-  initialAddSheetOpen?: boolean;
+  controlRef?: Ref<RepositoryModelOverridesControl>;
 }>) {
   const { t } = useTranslation();
   const pushOnce = useSinglePushRoute();
   const [drafts, setDrafts] = useState<OverridableRepository[]>([]);
-  const [addSheetVisible, setAddSheetVisible] = useState(initialAddSheetOpen);
+  const [addSheetVisible, setAddSheetVisible] = useState(false);
+  const openAddSheet = useCallback(() => {
+    setAddSheetVisible(true);
+  }, []);
+  useImperativeHandle(controlRef, () => ({ openAddSheet }), [openAddSheet]);
 
   const items = useMemo(
     () =>
@@ -156,6 +164,13 @@ export function RepositoryModelOverrides({
     }
   };
 
+  // Reset clears the saved override but keeps the row as a session draft, so
+  // the reader can pick another model without re-adding the repository.
+  const resetItem = (item: RepositoryModelOverrideItem) => {
+    addDraft({ id: item.repositoryId, fullName: item.repoFullName });
+    onRemove(item.repositoryId);
+  };
+
   return (
     <Section label={t('codeReviewer.repoModels.title')} className="mt-6">
       <Text variant="muted" className="text-xs">
@@ -164,9 +179,11 @@ export function RepositoryModelOverrides({
       {items.length === 0 ? (
         <Card className="gap-1">
           <Text className="text-sm font-medium">{t('codeReviewer.repoModels.emptyTitle')}</Text>
-          <Text variant="muted" className="text-xs">
-            {t('codeReviewer.repoModels.emptyDescription')}
-          </Text>
+          {addable.length > 0 ? (
+            <Text variant="muted" className="text-xs">
+              {t('codeReviewer.repoModels.emptyDescription')}
+            </Text>
+          ) : null}
         </Card>
       ) : (
         <RowGroup>
@@ -209,7 +226,7 @@ export function RepositoryModelOverrides({
                     })}
                     accessibilityState={{ disabled }}
                     onPress={() => {
-                      onRemove(item.repositoryId);
+                      resetItem(item);
                     }}
                   >
                     <Text variant="muted" className="text-xs underline">
@@ -277,9 +294,7 @@ export function RepositoryModelOverrides({
         size="action"
         disabled={disabled || addable.length === 0}
         accessibilityLabel={t('codeReviewer.repoModels.addButton')}
-        onPress={() => {
-          setAddSheetVisible(true);
-        }}
+        onPress={openAddSheet}
       >
         <Text className="text-sm font-medium">{t('codeReviewer.repoModels.addButton')}</Text>
       </Button>

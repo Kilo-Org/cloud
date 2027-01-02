@@ -1,10 +1,13 @@
 /* eslint-disable no-literal-copy/no-literal-copy -- Development-only fixture; its labels never ship. */
 import { type RepositoryModelOverrideInput } from '@kilocode/app-shared/code-review';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { RepositoryModelOverrides } from '@/components/code-reviewer/repository-model-overrides';
+import {
+  RepositoryModelOverrides,
+  type RepositoryModelOverridesControl,
+} from '@/components/code-reviewer/repository-model-overrides';
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { ScreenHeader } from '@/components/screen-header';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
@@ -134,9 +137,18 @@ export function RepositoryModelOverridesFixture({
   state,
 }: Readonly<{ state: RepositoryModelOverridesFixtureState }>) {
   const { t } = useTranslation();
+  const controlRef = useRef<RepositoryModelOverridesControl>(null);
   const [overrides, setOverrides] = useState<RepositoryModelOverrideInput[]>(() =>
     fixtureOverrides(state)
   );
+
+  // The add-picker link opens through the same handler its Add control uses,
+  // so the sheet still takes the real Portal presentation path.
+  useEffect(() => {
+    if (state === 'add-picker') {
+      controlRef.current?.openAddSheet();
+    }
+  }, [state]);
 
   const handleSet = (override: RepositoryModelOverrideInput) => {
     setOverrides(current => [
@@ -168,7 +180,7 @@ export function RepositoryModelOverridesFixture({
           disabled={false}
           onSet={handleSet}
           onRemove={handleRemove}
-          initialAddSheetOpen={state === 'add-picker'}
+          controlRef={controlRef}
         />
       </DetailScreenScrollView>
     </View>

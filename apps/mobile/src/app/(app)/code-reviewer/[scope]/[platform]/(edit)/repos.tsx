@@ -25,7 +25,10 @@ import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { TAB_SCREEN_TRAILING_GAP, useTabScreenFrame } from '@/components/tab-screen';
 import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
 import { BitbucketRepositoriesState } from '@/components/code-reviewer/bitbucket-repositories-state';
-import { classifyBitbucketConnection } from '@/lib/code-reviewer-bitbucket';
+import {
+  bitbucketRepositoryRows,
+  classifyBitbucketConnection,
+} from '@/lib/code-reviewer-bitbucket';
 import { repositoryModelOverrideHandlers } from '@/lib/code-reviewer-repo-models';
 import {
   isPersonal,
@@ -73,17 +76,9 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
   // The readiness read describes workspace access tokens only, so the
   // integration status beside it names a Bitbucket OAuth connection.
   const bitbucketStatus = useBitbucketIntegrationStatus(scope, platform === 'bitbucket');
-  const bitbucketRepositoryCache = bitbucketReadiness.data?.repositoryCache;
   const bitbucketRepos = useMemo(
-    () =>
-      bitbucketRepositoryCache?.status === 'available'
-        ? bitbucketRepositoryCache.repositories.map(repo => ({
-            id: repo.id,
-            fullName: repo.fullName,
-            private: repo.private,
-          }))
-        : EMPTY_REPOSITORY_ROWS,
-    [bitbucketRepositoryCache]
+    () => bitbucketRepositoryRows(bitbucketReadiness.data?.repositoryCache),
+    [bitbucketReadiness.data?.repositoryCache]
   );
   const reposByPlatform = {
     github: {
@@ -215,6 +210,7 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
       <BitbucketRepositoriesState
         scope={scope}
         connection={bitbucketConnection}
+        placement={showSavedOverridesFallback ? 'header' : 'screen'}
         onRetry={() => {
           void reposQuery.refetch();
         }}
@@ -306,7 +302,11 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
     [repoRows]
   );
   const repositoriesLoaded =
-    !reposLoading && !reposError && !bitbucketNotReady && !githubAppMissing;
+    !reposLoading &&
+    !reposError &&
+    !bitbucketNotReady &&
+    !githubAppMissing &&
+    !(platform === 'gitlab' && gitlabRepos.data?.integrationInstalled === false);
   const modelOverridesSection =
     data != null ? (
       <RepositoryModelOverrides

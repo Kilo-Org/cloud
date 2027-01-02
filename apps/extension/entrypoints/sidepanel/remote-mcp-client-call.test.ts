@@ -70,7 +70,11 @@ vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => {
 });
 
 // eslint-disable-next-line import/first
-import { callRemoteMcpTool, clearRemoteMcpSessionPool } from './remote-mcp-client';
+import {
+  callRemoteMcpTool,
+  clearRemoteMcpSessionPool,
+  invalidateRemoteMcpSession,
+} from './remote-mcp-client';
 
 // eslint-disable-next-line promise/prefer-await-to-then, @typescript-eslint/no-unsafe-type-assertion
 const noopFetch = (() => Promise.resolve(new Response('{}'))) as unknown as typeof fetch;
@@ -240,6 +244,26 @@ describe('remote MCP tool call', () => {
     // eslint-disable-next-line vitest/prefer-called-once -- explicit call count documents the connect count.
     expect(mocks.connect).toHaveBeenCalledTimes(1);
     expect(mocks.close).not.toHaveBeenCalled();
+  });
+
+  it('does not reconnect after a 404 when the session was invalidated in flight', async () => {
+    const result = { content: [{ text: 'ok', type: 'text' }], isError: false };
+    const stale = Promise.withResolvers<unknown>();
+    mocks.connect.mockResolvedValue();
+    mocks.callTool.mockResolvedValueOnce(result);
+    await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+
+    mocks.callTool.mockReturnValueOnce(stale.promise);
+    const pending = callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+    await vi.waitFor(() => {
+      expect(mocks.callTool).toHaveBeenCalledTimes(2);
+    });
+    invalidateRemoteMcpSession(server.id);
+    stale.reject(new StreamableHTTPError(404, 'Session not found'));
+
+    await expect(pending).resolves.toMatchObject({ isError: true });
+    // eslint-disable-next-line vitest/prefer-called-once -- explicit call count documents the connect count.
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
   });
 
   it('reconnects and retries once when a pooled session answers HTTP 404', async () => {

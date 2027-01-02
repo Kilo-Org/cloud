@@ -1254,7 +1254,11 @@ export const callRemoteMcpTool = async ({
     try {
       result = await invoke(acquired.client);
     } catch (error) {
-      if (!acquired.reused || !shouldReconnectOnStaleSession(error, combined)) {
+      if (
+        !acquired.reused ||
+        !shouldReconnectOnStaleSession(error, combined) ||
+        !isTokenCurrent(acquired.entry.key.serverId, acquired.entry.key, acquired.entry.token)
+      ) {
         throw error;
       }
       discardSession(acquired.entry);

@@ -1,8 +1,8 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { RemoteMcpToolCallEvent } from '@/src/shared/agent-conversation';
+import type { AgentMode, RemoteMcpToolCallEvent } from '@/src/shared/agent-conversation';
 import type { RemoteMcpServer } from '@/src/shared/remote-mcp';
 import type { RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
-import { loadRemoteMcpServer } from '@/src/shared/remote-mcp-storage';
+import { loadRemoteMcpServer, remoteMcpAuthChanged } from '@/src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '@/src/shared/remote-mcp-tools';
 import {
   capRemoteMcpToolResult,
@@ -25,6 +25,36 @@ const findAvailableServer = (
   return isAvailableServer(server) ? server : undefined;
 };
 
+const isSameServerConnection = (
+  snapshot: RemoteMcpServer,
+  persisted: RemoteMcpServer | undefined,
+  mode: AgentMode
+): persisted is RemoteMcpServer =>
+  persisted !== undefined &&
+  persisted.enabled &&
+  persisted.url === snapshot.url &&
+  !remoteMcpAuthChanged(snapshot.auth, persisted.auth) &&
+  (mode !== 'safe' || persisted.allowInSafeMode);
+
+export const selectVerifiedRemoteMcpServers = ({
+  initialServers,
+  liveServers,
+  mode,
+}: {
+  readonly initialServers: readonly RemoteMcpServer[];
+  readonly liveServers: readonly RemoteMcpServer[];
+  readonly mode: AgentMode;
+}): RemoteMcpServer[] =>
+  initialServers.flatMap(initial => {
+    const live = liveServers.find(current => current.id === initial.id);
+    return live !== undefined &&
+      live.url === initial.url &&
+      !remoteMcpAuthChanged(initial.auth, live.auth) &&
+      (mode !== 'safe' || live.allowInSafeMode)
+      ? [live]
+      : [];
+  });
+
 const getMcpErrorText = (result: CallToolResult): string => {
   const text = result.content
     .flatMap(part => (part.type === 'text' && part.text.length > 0 ? [part.text] : []))
@@ -42,6 +72,7 @@ const getMcpErrorText = (result: CallToolResult): string => {
 export const executeRemoteMcpToolCall = async ({
   event,
   fetch: fetchFn,
+  mode,
   routes,
   servers,
   signal,
@@ -49,6 +80,7 @@ export const executeRemoteMcpToolCall = async ({
 }: {
   readonly event: RemoteMcpToolCallEvent;
   readonly fetch: FetchLike;
+  readonly mode: AgentMode;
   readonly routes: ReadonlyMap<string, RemoteMcpToolRoute>;
   readonly servers: readonly RemoteMcpServer[];
   readonly signal?: AbortSignal | undefined;
@@ -63,17 +95,28 @@ export const executeRemoteMcpToolCall = async ({
   const unavailable = { error: `Remote MCP tool ${event.name} is no longer available.`, ok: false };
   const snapshotServer = findAvailableServer(servers, resolution.route.serverId);
 
-  if (snapshotServer === undefined) {
+  if (snapshotServer === undefined || (mode === 'safe' && !snapshotServer.allowInSafeMode)) {
     return unavailable;
   }
 
   let server = snapshotServer;
   if (storageArea !== undefined) {
-    const freshServer = await loadRemoteMcpServer(storageArea, resolution.route.serverId);
-    if (!isAvailableServer(freshServer)) {
+    let persisted: RemoteMcpServer | undefined = undefined;
+    try {
+      persisted = await loadRemoteMcpServer(storageArea, snapshotServer.id);
+    } catch {
       return unavailable;
     }
-    server = freshServer;
+    /*
+     * Connection status comes from the verified live snapshot. Mount refresh
+     * publishes a reconnected server before its batch storage write lands, so
+     * the persisted status can still be stale while the server is callable.
+     * Removal, disabling, URL changes and credential changes still block calls.
+     */
+    if (!isSameServerConnection(snapshotServer, persisted, mode)) {
+      return unavailable;
+    }
+    server = persisted;
   }
 
   const raw = await callRemoteMcpTool({

@@ -103,7 +103,10 @@ import { useGatewayModels } from './use-gateway-models';
 import { loadRemoteMcpStore } from '@/src/shared/remote-mcp-storage';
 import { buildRemoteMcpToolDefinitions } from '@/src/shared/remote-mcp-tools';
 import { refreshRemoteMcpServersOnMount } from './remote-mcp-client';
-import { executeRemoteMcpToolCall } from './agent-remote-mcp-tool-runtime';
+import {
+  executeRemoteMcpToolCall,
+  selectVerifiedRemoteMcpServers,
+} from './agent-remote-mcp-tool-runtime';
 import { useAgentMemories } from './use-agent-memories';
 import { useAgentWorkflows } from './use-agent-workflows';
 import type { AgentMemory } from '@/src/shared/agent-memories';
@@ -1145,15 +1148,22 @@ export const AgentChatPanel = ({
         appendEvents: runState.appendRunEvents,
         browserCaller,
         conversationEvents: conversationEventsForGateway,
-        executeRemoteMcpToolCall: event =>
-          executeRemoteMcpToolCall({
+        executeRemoteMcpToolCall: event => {
+          const verifiedServers = selectVerifiedRemoteMcpServers({
+            initialServers: remoteMcpServers,
+            liveServers: store.get(remoteMcpStoreAtom).servers,
+            mode: runMode,
+          });
+          return executeRemoteMcpToolCall({
             event,
             fetch: globalThis.fetch,
+            mode: runMode,
             routes: remoteMcpRoutes,
-            servers: store.get(remoteMcpStoreAtom).servers,
+            servers: verifiedServers,
             signal: runState.abort.signal,
             storageArea: storage,
-          }),
+          });
+        },
         fetch: fetchFromWindow,
         getGatewayToken: () => credential.tokenFor(EXTENSION_UTS_SCOPES.gatewayInference),
         getWebSearchToken: () => credential.tokenFor(EXTENSION_UTS_SCOPES.exaSearch),

@@ -930,7 +930,7 @@ const createUniqueSlug = (displayName: string, servers: readonly RemoteMcpServer
   return `${base}-${suffix}`;
 };
 
-const authChanged = (existing: RemoteMcpAuth, draft: RemoteMcpAuth): boolean => {
+export const remoteMcpAuthChanged = (existing: RemoteMcpAuth, draft: RemoteMcpAuth): boolean => {
   switch (draft.type) {
     case 'bearer': {
       if (existing.type !== 'bearer') {
@@ -972,7 +972,7 @@ export const upsertRemoteMcpServer = (
 
   const auth = toRemoteMcpAuth(authSchema.parse(draft.auth));
   const connectionChanged =
-    existing !== undefined && (existing.url !== url || authChanged(existing.auth, auth));
+    existing !== undefined && (existing.url !== url || remoteMcpAuthChanged(existing.auth, auth));
   const draftCachedTools = draft.cachedTools ?? existing?.cachedTools ?? [];
   const cachedTools = connectionChanged
     ? emptyCachedTools()

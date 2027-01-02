@@ -1,23 +1,26 @@
+/* eslint-disable max-lines -- executor availability, credential freshness, and safe-mode routing cases share one mocked client and fixture. */
 import { describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServer } from '@/src/shared/remote-mcp';
+import {
+  REMOTE_MCP_STORAGE_KEY,
+  REMOTE_MCP_TOOLS_STORAGE_KEY,
+} from '@/src/shared/remote-mcp-storage';
+import type { RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '@/src/shared/remote-mcp-tools';
 import type { KiloGatewayToolCallRequest } from '@/src/shared/kilo-api-client';
 
 const mocks = vi.hoisted(() => ({
   callRemoteMcpTool: vi.fn<(args: unknown) => Promise<unknown>>(),
-  loadRemoteMcpServer: vi.fn(),
 }));
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('./remote-mcp-client', () => ({ callRemoteMcpTool: mocks.callRemoteMcpTool }));
 
-// eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
-vi.mock('../../src/shared/remote-mcp-storage', () => ({
-  loadRemoteMcpServer: mocks.loadRemoteMcpServer,
-}));
-
 // eslint-disable-next-line import/first
-import { executeRemoteMcpToolCall } from './agent-remote-mcp-tool-runtime';
+import {
+  executeRemoteMcpToolCall,
+  selectVerifiedRemoteMcpServers,
+} from './agent-remote-mcp-tool-runtime';
 // eslint-disable-next-line import/first
 import { toToolCallEvents } from './agent-tool-call-events';
 // eslint-disable-next-line import/first
@@ -34,7 +37,7 @@ const connectedServer = (overrides: Partial<RemoteMcpServer> = {}): RemoteMcpSer
   id: 'server-1',
   slug: 'acme',
   status: 'connected',
-  url: 'https://mcp.example.com/',
+  url: 'https://mcp.example.com',
   ...overrides,
 });
 
@@ -54,6 +57,29 @@ const searchEvent = (
     serverId: 'server-1',
     serverName: 'Acme',
   });
+
+const createStorage = (
+  servers: readonly RemoteMcpServer[],
+  readError?: Error
+): { readonly reads: string[]; readonly storage: RemoteMcpStorageArea } => {
+  const values = new Map<string, unknown>([[REMOTE_MCP_STORAGE_KEY, { servers }]]);
+  const reads: string[] = [];
+  return {
+    reads,
+    storage: {
+      getItem: key => {
+        reads.push(key);
+        if (readError !== undefined) {
+          throw readError;
+        }
+        return values.get(key);
+      },
+      setItem: (key, value) => {
+        values.set(key, value);
+      },
+    },
+  };
+};
 
 const remoteMcpRouting = (routes: ReadonlyMap<string, RemoteMcpToolRoute>) => ({
   mode: 'dangerous' as const,
@@ -118,6 +144,7 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
     });
@@ -133,6 +160,7 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
     });
@@ -148,6 +176,7 @@ describe('remote MCP tool executor', () => {
     await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
     });
@@ -163,6 +192,7 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent('mcp_gone_tool'),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: new Map(),
       servers: [],
     });
@@ -178,50 +208,13 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [{ ...server, enabled: false }],
     });
 
     expect(result.ok).toBe(false);
     expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
-  });
-
-  it('returns a tool error when a stale snapshot server is disabled in storage', async () => {
-    mocks.callRemoteMcpTool.mockClear();
-    const server = connectedServer();
-    mocks.loadRemoteMcpServer.mockResolvedValueOnce({ ...server, enabled: false });
-
-    const result = await executeRemoteMcpToolCall({
-      event: searchEvent(),
-      fetch: plainFetch,
-      routes: routesFor([server]),
-      servers: [server],
-      storageArea: { getItem: () => null, setItem: () => {} },
-    });
-
-    expect(result.ok).toBe(false);
-    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
-  });
-
-  it('uses the fresh server from storage when still enabled and connected', async () => {
-    mocks.callRemoteMcpTool.mockClear();
-    mocks.callRemoteMcpTool.mockResolvedValueOnce({ content: [{ text: 'ok', type: 'text' }] });
-    const server = connectedServer();
-    const freshServer = connectedServer({ lastConnectedAt: '2027-01-01T00:00:00.000Z' });
-    mocks.loadRemoteMcpServer.mockResolvedValueOnce(freshServer);
-
-    const result = await executeRemoteMcpToolCall({
-      event: searchEvent(),
-      fetch: plainFetch,
-      routes: routesFor([server]),
-      servers: [server],
-      storageArea: { getItem: () => null, setItem: () => {} },
-    });
-
-    expect(result.ok).toBe(true);
-    expect(mocks.callRemoteMcpTool).toHaveBeenCalledWith(
-      expect.objectContaining({ server: freshServer })
-    );
   });
 
   it('maps an isError MCP result to a tool error', async () => {
@@ -235,11 +228,220 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
     });
 
     expect(result).toStrictEqual({ error: 'boom', ok: false });
+  });
+
+  it('calls the tool with the fresh persisted server and reads only the server key', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    mocks.callRemoteMcpTool.mockResolvedValueOnce({ content: [{ text: 'ok', type: 'text' }] });
+    const server = connectedServer();
+    const freshServer = connectedServer({ lastConnectedAt: '2027-01-01T00:00:00.000Z' });
+    const { reads, storage } = createStorage([freshServer]);
+
+    const result = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      mode: 'dangerous' as const,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: storage,
+    });
+
+    expect(result).toStrictEqual({ ok: true, value: { content: [{ text: 'ok', type: 'text' }] } });
+    expect(mocks.callRemoteMcpTool.mock.calls[0]?.[0]).toMatchObject({
+      server: { lastConnectedAt: freshServer.lastConnectedAt, url: freshServer.url },
+    });
+    expect(reads).toStrictEqual([REMOTE_MCP_STORAGE_KEY]);
+    expect(reads).not.toContain(REMOTE_MCP_TOOLS_STORAGE_KEY);
+  });
+
+  it('refuses a tool call after the server is removed from storage', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer();
+    const { storage } = createStorage([]);
+
+    const result = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      mode: 'dangerous' as const,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: storage,
+    });
+
+    expect(result).toStrictEqual({
+      error: 'Remote MCP tool mcp_acme_search is no longer available.',
+      ok: false,
+    });
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('refuses a tool call after the persisted server is disabled', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer();
+    const disabled = createStorage([{ ...server, enabled: false }]).storage;
+
+    const disabledResult = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      mode: 'dangerous' as const,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: disabled,
+    });
+
+    expect(disabledResult.ok).toBe(false);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('allows a live connected server whose persisted status lags a mount reconnect', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    mocks.callRemoteMcpTool.mockResolvedValueOnce({ content: [{ text: 'ok', type: 'text' }] });
+    const server = connectedServer();
+    const { storage } = createStorage([{ ...server, status: 'needs_auth' }]);
+
+    const result = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      mode: 'dangerous' as const,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: storage,
+    });
+
+    expect(result.ok).toBe(true);
+  });
+
+  it('refuses a safe-mode tool call after the persisted server disables safe mode', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer({ allowInSafeMode: true });
+    const { storage } = createStorage([{ ...server, allowInSafeMode: false }]);
+
+    const result = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      mode: 'safe',
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: storage,
+    });
+
+    expect(result).toStrictEqual({
+      error: 'Remote MCP tool mcp_acme_search is no longer available.',
+      ok: false,
+    });
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('refuses a safe-mode tool call when the live server does not allow safe mode', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer({ allowInSafeMode: false });
+
+    const result = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      mode: 'safe',
+      routes: routesFor([server]),
+      servers: [server],
+    });
+
+    expect(result.ok).toBe(false);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('refuses a tool call after the persisted URL or non-OAuth credentials change', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer({
+      auth: { headerName: 'X-Key', headerValue: 'old-value', type: 'header' },
+    });
+
+    const urlStorage = createStorage([{ ...server, url: 'https://other.example.com/' }]).storage;
+    const urlResult = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      mode: 'dangerous' as const,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: urlStorage,
+    });
+
+    const authStorage = createStorage([
+      { ...server, auth: { headerName: 'X-Key', headerValue: 'new-value', type: 'header' } },
+    ]).storage;
+    const authResult = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      mode: 'dangerous' as const,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: authStorage,
+    });
+
+    expect(urlResult.ok).toBe(false);
+    expect(authResult.ok).toBe(false);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when reading the persisted server fails', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer();
+    const { storage } = createStorage([server], new Error('storage unavailable'));
+
+    const result = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      mode: 'dangerous' as const,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: storage,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('drops live servers whose URL or credentials changed or that left safe mode', () => {
+    const safeServer = connectedServer({ allowInSafeMode: true });
+    const reauth = connectedServer({
+      auth: { headerName: 'X-Key', headerValue: 'new-value', type: 'header' },
+    });
+    const initial = [safeServer];
+    const urlChanged = [{ ...safeServer, url: 'https://other.example.com' }];
+    const modeDisabled = [{ ...safeServer, allowInSafeMode: false }];
+
+    expect(
+      selectVerifiedRemoteMcpServers({
+        initialServers: initial,
+        liveServers: [reauth],
+        mode: 'dangerous',
+      })
+    ).toStrictEqual([]);
+    expect(
+      selectVerifiedRemoteMcpServers({
+        initialServers: initial,
+        liveServers: urlChanged,
+        mode: 'dangerous',
+      })
+    ).toStrictEqual([]);
+    expect(
+      selectVerifiedRemoteMcpServers({
+        initialServers: initial,
+        liveServers: modeDisabled,
+        mode: 'safe',
+      })
+    ).toStrictEqual([]);
+    expect(
+      selectVerifiedRemoteMcpServers({
+        initialServers: initial,
+        liveServers: modeDisabled,
+        mode: 'dangerous',
+      })
+    ).toStrictEqual(modeDisabled);
   });
 
   it('caps an oversized isError message', async () => {
@@ -253,6 +455,7 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
     });

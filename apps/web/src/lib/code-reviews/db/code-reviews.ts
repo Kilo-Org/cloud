@@ -3815,7 +3815,7 @@ async function cancelActiveCodeReviewsForIntegrationWithDatabase(
  * cancellation itself.
  */
 export async function settleCancelledReviews(
-  cancelled: CancelledReviewRow[],
+  cancelled: Pick<CancelledReviewRow, 'id' | 'triggerSource'>[],
   terminalReason: 'superseded' | 'user_cancelled' | 'pull_request_closed'
 ): Promise<void> {
   if (cancelled.length === 0) return;

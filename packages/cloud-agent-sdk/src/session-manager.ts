@@ -26,10 +26,7 @@ import type {
   TransportSendPayload,
 } from './transport';
 import { modelRefsEqual } from './remote-model-catalog';
-import {
-  FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS,
-  SPAWNED_NOT_FOUND_MAX_ATTEMPTS,
-} from './session-fetch';
+import { FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS } from './session-fetch';
 import type {
   ModelRef,
   ModelSelection,
@@ -888,6 +885,13 @@ export type SpawnedSessionOpenOptions = {
   /** Cap on NOT_FOUND retries per spawned session, so a missing row still surfaces. */
   maxAttempts?: number;
 };
+
+/**
+ * Default spawned-session NOT_FOUND retry cap. Kept at 10 for backward
+ * compatibility with callers that configure `spawnedSessionOpen` without
+ * `maxAttempts`; `fetchSessionWithNotFoundRetry` has its own 8-attempt default.
+ */
+const DEFAULT_SPAWNED_MAX_ATTEMPTS = 10;
 
 /**
  * Terminal not-available text for a session the backend answered 404, used by
@@ -3115,7 +3119,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
       spawnedSessions.delete(kiloSessionId);
       return false;
     }
-    const maxAttempts = options.maxAttempts ?? SPAWNED_NOT_FOUND_MAX_ATTEMPTS;
+    const maxAttempts = options.maxAttempts ?? DEFAULT_SPAWNED_MAX_ATTEMPTS;
     if (spawned.attempts >= maxAttempts) {
       spawnedSessions.delete(kiloSessionId);
       return false;

@@ -13391,4 +13391,22 @@ describe('createSessionManager — spawned session open', () => {
       'child-session-not-found'
     );
   });
+
+  it('keeps the default retry cap at 10 when maxAttempts is omitted', async () => {
+    const fetchSession = jest.fn().mockRejectedValue(notFound);
+    const config = createMockConfig({
+      fetchSession,
+      spawnedSessionOpen: { graceMs: 10_000, retryDelayMs: 1 },
+    });
+    const mgr = createSessionManager(config);
+    mgr.noteSpawnedSession(kiloId('ses-1'));
+
+    await mgr.switchSession(kiloId('ses-1'));
+    for (let attempt = 0; attempt < 20; attempt += 1) await settle();
+
+    expect(fetchSession).toHaveBeenCalledTimes(11);
+    expect(atomValue<{ code?: string } | null>(config.store, mgr.atoms.statusIndicator)?.code).toBe(
+      'child-session-not-found'
+    );
+  });
 });

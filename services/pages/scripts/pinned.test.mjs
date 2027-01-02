@@ -113,6 +113,23 @@ test('refuses a package whose output shell lacks its configuration', async () =>
   );
 });
 
+test('rejects missing required members before creating a staging directory', async t => {
+  const dir = serviceDir(t);
+  const archive = archiveOf(members.filter(([name]) => name !== 'output/wrangler.json'));
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = dir;
+  try {
+    await assert.rejects(
+      openPackage(archive, pin(archive), () => {}),
+      /^Error: The package has no output\/wrangler\.json$/
+    );
+    assert.deepEqual(readdirSync(dir), []);
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  }
+});
+
 test('refuses a package from another build', async () => {
   const archive = archiveOf(members);
   const source = { ...pin(archive), tag: 'pages-ba9876543210' };

@@ -382,6 +382,37 @@ function cancelPendingStart(): void {
   pendingStartAt = 0;
 }
 
+/** Queue a start behind a card dismissal, dropping it if cancellation wins. */
+function deferStartAfterDismissal(
+  dismissal: Promise<void>,
+  contentState: GlanceableLiveActivityProps,
+  options: { snapshot: GlanceableAgentsSnapshot; revision: number; ctx: GlanceableSinkContext }
+): void {
+  pendingStartInput = { contentState, snapshot: options.snapshot, ctx: options.ctx };
+  pendingStartAt = options.revision;
+  const generation = pendingStartGeneration;
+  pendingStart = (async () => {
+    await dismissal;
+    try {
+      if (
+        generation !== pendingStartGeneration ||
+        !getLiveActivityEnabled() ||
+        isActivityKitDenied()
+      ) {
+        return;
+      }
+      const input = pendingStartInput;
+      startCard(input.contentState, input.snapshot, { ctx: input.ctx });
+    } finally {
+      if (generation === pendingStartGeneration) {
+        pendingStart = null;
+        pendingStartInput = null;
+        pendingStartAt = 0;
+      }
+    }
+  })();
+}
+
 /** Raise the card. Shared by the immediate start and the one deferred behind a dismissal. */
 function startCard(
   contentState: GlanceableLiveActivityProps,
@@ -1022,29 +1053,11 @@ function startOrUpdateCard(
     if (dismissal !== null) {
       // ActivityKit keeps the ended card on screen until the dismissal lands.
       // Starting before then puts two cards up, so the replacement waits.
-      pendingStartInput = { contentState, snapshot, ctx };
-      pendingStartAt = snapshot.revision;
-      const generation = pendingStartGeneration;
-      pendingStart = (async () => {
-        await dismissal;
-        try {
-          if (
-            generation !== pendingStartGeneration ||
-            !getLiveActivityEnabled() ||
-            isActivityKitDenied()
-          ) {
-            return;
-          }
-          const input = pendingStartInput;
-          startCard(input.contentState, input.snapshot, { ctx: input.ctx });
-        } finally {
-          if (generation === pendingStartGeneration) {
-            pendingStart = null;
-            pendingStartInput = null;
-            pendingStartAt = 0;
-          }
-        }
-      })();
+      deferStartAfterDismissal(dismissal, contentState, {
+        snapshot,
+        revision: snapshot.revision,
+        ctx,
+      });
       return;
     }
     startCard(contentState, snapshot, { ctx, prefetched: refreshed });
@@ -1139,29 +1152,11 @@ function reconcileLiveActivityFrame(
   }
   const dismissal = endNow(null, null, { reachEnded: true, prefetched: instances });
   if (dismissal !== null) {
-    pendingStartInput = { contentState, snapshot: card, ctx };
-    pendingStartAt = rawSnapshot.revision;
-    const generation = pendingStartGeneration;
-    pendingStart = (async () => {
-      await dismissal;
-      try {
-        if (
-          generation !== pendingStartGeneration ||
-          !getLiveActivityEnabled() ||
-          isActivityKitDenied()
-        ) {
-          return;
-        }
-        const input = pendingStartInput;
-        startCard(input.contentState, input.snapshot, { ctx: input.ctx });
-      } finally {
-        if (generation === pendingStartGeneration) {
-          pendingStart = null;
-          pendingStartInput = null;
-          pendingStartAt = 0;
-        }
-      }
-    })();
+    deferStartAfterDismissal(dismissal, contentState, {
+      snapshot: card,
+      revision: rawSnapshot.revision,
+      ctx,
+    });
     return true;
   }
   return startCard(contentState, card, { ctx, prefetched: instances });

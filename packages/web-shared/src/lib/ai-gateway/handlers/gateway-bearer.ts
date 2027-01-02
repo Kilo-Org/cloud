@@ -387,11 +387,14 @@ async function authorizePresentedBearer(
   headers: Headers
 ) {
   if (bearer.kind === 'refused') return bearer.auth;
-  if (bearer.kind === 'uts-watch' || bearer.kind === 'uts-internal-bot') {
-    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, WATCH_BOT_REFUSAL);
-  }
-  if (bearer.kind === 'uts-ci-bot') {
-    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, CI_BOT_REFUSAL);
+  switch (bearer.kind) {
+    case 'uts-watch':
+    case 'uts-internal-bot':
+      return getGatewayUtsAccount(bearer.subject, bearer.organizationId, WATCH_BOT_REFUSAL);
+    case 'uts-ci-bot':
+      return getGatewayUtsAccount(bearer.subject, bearer.organizationId, CI_BOT_REFUSAL);
+    case 'uts-benchmark':
+      return getGatewayUtsAccount(bearer.subject, bearer.organizationId, BENCHMARK_BOT_REFUSAL);
   }
   if (bearer.kind === 'uts-bot') {
     const live = await validateGatewayBotLink(bearer);
@@ -451,9 +454,6 @@ async function authorizePresentedBearer(
           ...(bearer.purpose === 'discord-bot' ? { botId: 'discord-bot' } : {}),
         }
       : account;
-  }
-  if (bearer.kind === 'uts-benchmark') {
-    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, BENCHMARK_BOT_REFUSAL);
   }
   if (bearer.kind === 'uts-cimd') {
     const requested = requestedOrganizationId(headers);
@@ -521,12 +521,8 @@ async function authorizePresentedBearer(
             }
     );
   }
-  const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });
-  if (!auth.user) {
-    auth.authFailedResponse.headers.set('cache-control', 'no-store');
-    return { ...auth, authorizationRefused: true };
-  }
-  return auth;
+  const exhaustiveCheck: never = bearer;
+  return exhaustiveCheck;
 }
 
 /**

@@ -263,6 +263,22 @@ public class TerminalEmulatorSecurityTest {
     }
 
     @Test
+    public void decdcClearsColumnsAtCursorColumnWithoutUsingCursorRowAsColumn() {
+        TerminalEmulator lowerRow = new TerminalEmulator(new StubOutput(), 10, 4, 100, new StubClient());
+        feed(lowerRow, "\u001b[1;1HABCDEFGHIJ");
+        feed(lowerRow, "\u001b[3;1H\u001b[2'~");
+        assertEquals("CDEFGHIJ", lowerRow.getScreen().getTranscriptText());
+
+        TerminalEmulator upperRow = new TerminalEmulator(new StubOutput(), 10, 4, 100, new StubClient());
+        feed(upperRow, "\u001b[1;1HABCDEFGHIJ\u001b[1;3H\u001b[2'~");
+        assertEquals("ABEFGHIJ", upperRow.getScreen().getTranscriptText());
+
+        TerminalEmulator margins = new TerminalEmulator(new StubOutput(), 10, 4, 100, new StubClient());
+        feed(margins, "\u001b[3;1H0123456789\u001b[?69h\u001b[2;8s\u001b[3;4H\u001b[2'~");
+        assertEquals("012567  89", margins.getScreen().getTranscriptText());
+    }
+
+    @Test
     public void decCaraAndDecRaraClampCoordinatesWithinMargins() {
         StubOutput output = new StubOutput();
         TerminalEmulator emulator = new TerminalEmulator(output, 6, 5, 100, new StubClient());

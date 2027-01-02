@@ -173,7 +173,7 @@ describe('usage view and session/budget Supabase roles migration', () => {
     expect(revokeMatch).not.toBeNull();
 
     const grantIndex = grantMatch?.index ?? -1;
-    const includeIndex = script.indexOf('printf \'\\\\i /migrations/%s.sql\\n\' "$tag"');
+    const includeIndex = script.indexOf('printf \'\\\\i %s/%s.sql\\n\' "$migrations_dir" "$tag"');
     const revokeIndex = revokeMatch?.index ?? -1;
     expect(grantIndex).toBeGreaterThanOrEqual(0);
     expect(includeIndex).toBeGreaterThan(grantIndex);

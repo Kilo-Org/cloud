@@ -89,12 +89,11 @@ const AFFECTED_STRING_FIELDS = [
 const AFFECTED_KEYS = new Set(['base', 'base_valid', 'full', ...AFFECTED_STRING_FIELDS]);
 
 const KIND_REASONS = Object.freeze({
-  'browser-acl': 'requires a Docker-backed privileged PostgreSQL proof',
   'vercel-firewall-rules': 'requires a hosted reusable workflow and OIDC credentials',
   'mobile-ssh-rust': 'requires a hosted Rust toolchain',
   'mobile-ssh-rust-integration': 'requires Docker networks and a privileged hosted runner',
   'mobile-diagram-host': 'requires a hosted Chromium runner',
-  'sts-db-lease-postgres': 'requires sudo and a Docker PostgreSQL wrapper',
+  'sts-db-lease-postgres': 'requires PostgreSQL 15 and 17 services plus a Docker psql wrapper',
   'extension-e2e-shard': 'requires a hosted Chromium/xvfb runner',
   'catalog-main': 'requires production catalog and Vectorize credentials',
 });
@@ -103,12 +102,7 @@ const TYPE_CHECK_GROUPS = new Set(['web', 'storybook', 'trpc', ...PACKAGE_TYPECH
 const LINT_GROUP_SET = new Set(LINT_GROUPS);
 // Base-pinned in-flight plans may still name the legacy unsharded suite.
 const ACCEPTED_DB_SUITES = new Set([...DB_SUITES, 'session-ingest-do']);
-const NO_INSTALL_KINDS = new Set([
-  'repo-guards',
-  'browser-acl',
-  'vercel-firewall-rules',
-  'extension-e2e-shard',
-]);
+const NO_INSTALL_KINDS = new Set(['repo-guards', 'vercel-firewall-rules', 'extension-e2e-shard']);
 const SEED_MANIFEST_ENV = 'KWF_SEED_MANIFEST_PATH';
 const SEED_STORE_ENV = 'KWF_SEED_STORE_DIR';
 const DEFAULT_SEED_MANIFEST_PATH = '/run/kwf-seed/manifest.json';
@@ -732,6 +726,8 @@ function installPlanFor(kind, input) {
     case 'test-scripts-shard':
     case 'sts-db-lease-postgres':
       return { filters: [], ignoreScripts: true };
+    case 'browser-acl':
+      return { filters: ['@kilocode/db...'], ignoreScripts: true };
     case 'mobile-i18n-leftover':
       return { filters: MOBILE_INSTALL_FILTERS, ignoreScripts: true };
     case 'mobile-check-unused':
@@ -1353,7 +1349,8 @@ function buildCommands(kind, input, options = {}) {
       if (suite === 'migration-gate') {
         return {
           steps: [],
-          reason: 'migration gate installs a sudo symlink and requires privileged host paths',
+          reason:
+            'migration gate requires sudo, mount namespaces and TLS host resolution unavailable to the postgres sidecar',
         };
       }
       const identity = /^identity-store-([1-4])$/.exec(suite);
@@ -1771,7 +1768,11 @@ function buildCommands(kind, input, options = {}) {
     case 'browser-acl':
       validateInputFields(input, []);
       return {
-        steps: [step('bash', ['services/sts/sql/browser-acl/check-browser-acl.sh'])],
+        steps: [
+          step('bash', ['services/sts/sql/browser-acl/check-browser-acl.sh'], {
+            env: { KWF_NATIVE_POSTGRES: '1', DATABASE_URL: POSTGRES_BASE_URL },
+          }),
+        ],
       };
     case 'vercel-firewall-rules':
       validateInputFields(input, []);

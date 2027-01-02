@@ -12,7 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { SYSTEM_GIT_CONFIG_ENV } from '../../src/shared/runtime-environment';
@@ -61,16 +61,25 @@ export function reviewExecutable(program: string) {
   }
   throw new ReviewProcessError(`Review executable not found in trusted directories: ${program}`);
 }
-function checkedPath(root: string, cwd: string, path: string) {
+function checkedPath(root: string, cwd: string, path: string, kind: 'cwd' | 'operand') {
   const full = resolve(cwd, path);
   if (
     (full !== root && !full.startsWith(root + '/')) ||
-    full.slice(root.length).split('/').includes('.git') ||
-    realpathSync(full) !== full
+    full.slice(root.length).split('/').includes('.git')
   )
     throw new Error('Outside review workspace');
-  const stat = lstatSync(full);
-  if (!stat.isDirectory() && !stat.isFile()) throw new Error('Not a review file');
+
+  // Let tools report missing operands, but never walk past a dangling symlink.
+  let existing = full;
+  let stat = lstatSync(existing, { throwIfNoEntry: false });
+  while (!stat && kind === 'operand' && existing !== root) {
+    existing = dirname(existing);
+    stat = lstatSync(existing, { throwIfNoEntry: false });
+  }
+  if (!stat || stat.isSymbolicLink() || realpathSync(existing) !== existing)
+    throw new Error('Outside review workspace');
+  if (!stat.isDirectory() && !(kind === 'operand' && existing === full && stat.isFile()))
+    throw new Error('Not a review file');
   return full;
 }
 function run(
@@ -251,14 +260,13 @@ async function request(
   });
   if (forge.authorization) headers.set('Authorization', forge.authorization);
   const paged = op.kind === 'read' && op.paginate;
-  const signal = AbortSignal.timeout(20000);
   const chunks: Buffer[] = [];
   let size = 0;
   for (let page = 1; page <= 50; page++) {
     const url = forge.origin + prefix + op.endpoint + (paged ? `?per_page=100&page=${page}` : '');
     const response = await fetch(url, {
       headers,
-      signal,
+      signal: AbortSignal.timeout(20_000),
       redirect: 'error',
       method: op.kind === 'read' ? 'GET' : op.kind === 'inline' ? 'POST' : op.method,
       body: op.kind === 'read' ? undefined : JSON.stringify(op.body),
@@ -296,9 +304,10 @@ async function request(
 export async function executeReview(command: string, context: Context): Promise<Result> {
   const operations = parseReviewOperations(command, context.target);
   const root = realpathSync(context.root);
-  const cwd = checkedPath(root, root, context.cwd ?? '.');
+  const cwd = checkedPath(root, root, context.cwd ?? '.', 'cwd');
   for (const op of operations)
-    if (op.kind === 'workspace') for (const path of op.paths) checkedPath(root, cwd, path);
+    if (op.kind === 'workspace')
+      for (const path of op.paths) checkedPath(root, cwd, path, 'operand');
   let result: Result = { stdout: '', stderr: '', code: 0 };
   for (const op of operations) {
     switch (op.kind) {

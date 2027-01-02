@@ -1,4 +1,4 @@
-import { it, expect, afterEach } from 'bun:test';
+import { it, expect, afterEach, spyOn } from 'bun:test';
 import { rejects } from 'node:assert/strict';
 import {
   mkdirSync,
@@ -97,6 +97,35 @@ it('runs direct argv, pipes only validated reads and isolates Git config', async
   writeFileSync(root + '/large', 'a'.repeat(1100000));
   await rejects(executeReview('cat large', { root }), /limit/);
 });
+it('filters only upstream lines with piped grep, even with -rn', async () => {
+  const root = workspace();
+  writeFileSync(root + '/other', 'one more match\n');
+  expect((await executeReview('cat file | grep one', { root })).stdout).toBe('one\n');
+  expect((await executeReview('cat file | grep -rn one', { root })).stdout).toBe('2:one\n');
+  await rejects(executeReview('cat file | grep one other', { root }));
+  await rejects(executeReview('cat file | grep -r one', { root }));
+});
+it('returns normal tool errors for missing workspace operands', async () => {
+  const root = workspace();
+  for (const [command, code, missing] of [
+    ['cat missing.txt', 1, 'missing.txt'],
+    ['grep foo missing-dir', 2, 'missing-dir'],
+    ['cat absent/dir/file', 1, 'absent/dir/file'],
+  ] as const) {
+    const result = await executeReview(command, { root });
+    expect(result.code).toBe(code);
+    expect(result.stderr).toContain(`${missing}: No such file or directory`);
+  }
+});
+it('refuses missing operands beyond the workspace and through links', async () => {
+  const root = workspace();
+  const outside = workspace();
+  symlinkSync(outside, root + '/link');
+  symlinkSync(outside + '/absent', root + '/dangling');
+  for (const path of ['link/absent', 'dangling', 'dangling/missing', '../outside', '.git/missing'])
+    await rejects(executeReview(`cat ${path}`, { root }));
+  await rejects(executeReview('cat file', { root, cwd: 'absent' }), /Outside review workspace/);
+});
 it.if(Bun.which('rg', { PATH: '/usr/bin:/bin:/usr/local/bin' }) !== null)(
   'searches with ripgrep when installed in a trusted directory',
   async () => {
@@ -183,6 +212,32 @@ it('refuses non-HTTPS and credential-bearing promisor URLs', async () => {
   ]) {
     git(root, 'config', 'remote.origin.url', url);
     await rejects(executeReview('git status', { root }), /Invalid review promisor URL/);
+  }
+});
+it('keeps the next page readable when the first page deadline expires', async () => {
+  const first = new AbortController();
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      if (new URL(req.url).searchParams.get('page') === '1')
+        return Response.json([1], { headers: { 'x-next-page': '2' } });
+      first.abort();
+      return Response.json([2]);
+    },
+  });
+  const timeout = spyOn(AbortSignal, 'timeout').mockReturnValueOnce(first.signal);
+  try {
+    const result = await executeReview(`${reviews} --paginate`, {
+      root: workspace(),
+      target: gh,
+      forge: { origin: server.url.origin },
+    });
+    expect(result.stdout).toBe('[1]\n[2]');
+    expect(timeout.mock.calls).toEqual([[20_000], [20_000]]);
+  } finally {
+    timeout.mockRestore();
+    await server.stop(true);
   }
 });
 it('binds reads and writes to one trusted target before any request', async () => {

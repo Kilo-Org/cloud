@@ -167,8 +167,12 @@ function workspace([exe, ...args]: string[], pipe: boolean): ReviewOperation {
     return { kind: 'workspace', program, argv, paths: [root] };
   }
   if (program === 'grep') {
-    requireAllowed(take() === '-rn');
-    argv.push('-rn', '--exclude-dir=.git', '-e', take());
+    if (args[0] === '-rn') {
+      take();
+      if (pipe) argv.push('-n');
+      else argv.push('-rn', '--exclude-dir=.git');
+    } else requireAllowed(!args[0]?.startsWith('-'));
+    argv.push('-e', take());
   } else if (program === 'cut') {
     requireAllowed(take() === '-d,' && take() === '-f1');
     argv.push('-d,', '-f1');

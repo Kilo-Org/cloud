@@ -399,7 +399,9 @@ describe('UTS CLI relay authorization', () => {
     const db = drizzle(async () => ({ rows: [] }));
     vi.mocked(getWorkerDb).mockReturnValue(
       Object.assign(db, {
-        execute: async () => ({ rows: [{ id: 'personal', parent: null, root: 'personal' }] }),
+        execute: async () => ({
+          rows: [{ id: 'personal', parent: null, root: 'personal', path: ['personal'] }],
+        }),
       }) as never
     );
     addCliSocket(mockCtx, 'legacy', [makeSession('organization')]);
@@ -475,7 +477,9 @@ describe('UTS CLI relay authorization', () => {
     const db = drizzle(async () => ({ rows: [] }));
     vi.mocked(getWorkerDb).mockReturnValue(
       Object.assign(db, {
-        execute: async () => ({ rows: [{ id: 'eligible', parent: null, root: 'eligible' }] }),
+        execute: async () => ({
+          rows: [{ id: 'eligible', parent: null, root: 'eligible', path: ['eligible'] }],
+        }),
       }) as never
     );
     const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
@@ -527,7 +531,7 @@ describe('UTS CLI relay authorization', () => {
         execute: async () => {
           reads += 1;
           if (reads === 1) throw new Error('Connection terminated unexpectedly');
-          return { rows: [{ id: 'personal', parent: null, root: 'personal' }] };
+          return { rows: [{ id: 'personal', parent: null, root: 'personal', path: ['personal'] }] };
         },
       }) as never
     );
@@ -696,7 +700,7 @@ describe('UTS CLI relay authorization', () => {
 
   it('delivers a same-session burst larger than one relay batch', async () => {
     const { doInstance, mockCtx } = setup(databaseEnv());
-    const personalRow = { id: 'personal', parent: null, root: 'personal' };
+    const personalRow = { id: 'personal', parent: null, root: 'personal', path: ['personal'] };
     let reads = 0;
     const db = drizzle(async () => ({ rows: [] }));
     vi.mocked(getWorkerDb).mockReturnValue(
@@ -753,12 +757,7 @@ describe('UTS CLI relay authorization', () => {
 
   it('normalizes an oversized part update across a relay batch boundary without dropping it', async () => {
     const { doInstance, mockCtx } = setup(databaseEnv());
-    const personalRow = {
-      id: 'personal',
-      parent: null,
-      root: 'personal',
-      path: ['personal'],
-    };
+    const personalRow = { id: 'personal', parent: null, root: 'personal', path: ['personal'] };
     const db = drizzle(async () => ({ rows: [] }));
     vi.mocked(getWorkerDb).mockReturnValue(
       Object.assign(db, {
@@ -831,12 +830,7 @@ describe('UTS CLI relay authorization', () => {
 
   it('bounds the relay overflow queue and resyncs viewers instead of buffering without limit', async () => {
     const { doInstance, mockCtx } = setup(databaseEnv());
-    const personalRow = {
-      id: 'personal',
-      parent: null,
-      root: 'personal',
-      path: ['personal'],
-    };
+    const personalRow = { id: 'personal', parent: null, root: 'personal', path: ['personal'] };
     const db = drizzle(async () => ({ rows: [] }));
     vi.mocked(getWorkerDb).mockReturnValue(
       Object.assign(db, {
@@ -933,7 +927,7 @@ describe('UTS CLI relay authorization', () => {
 
   it('shares one personal lineage read across concurrent outbound subscription notices', async () => {
     const { doInstance, mockCtx } = setup(databaseEnv());
-    const personalRow = { id: 'personal', parent: null, root: 'personal' };
+    const personalRow = { id: 'personal', parent: null, root: 'personal', path: ['personal'] };
     const lineage = Promise.withResolvers<{ rows: (typeof personalRow)[] }>();
     let reads = 0;
     const db = drizzle(async () => ({ rows: [] }));
@@ -994,7 +988,7 @@ describe('UTS CLI relay authorization', () => {
 
   it('drops a stale unsubscribe that a new viewer overtakes during the lineage retry', async () => {
     const { doInstance, mockCtx } = setup(databaseEnv());
-    const personalRow = { id: 'personal', parent: null, root: 'personal' };
+    const personalRow = { id: 'personal', parent: null, root: 'personal', path: ['personal'] };
     const repeatStarted = Promise.withResolvers<void>();
     const repeatFinish = Promise.withResolvers<{ rows: (typeof personalRow)[] }>();
     let reads = 0;
@@ -1141,9 +1135,14 @@ describe('UTS CLI relay authorization', () => {
         execute: async () => ({
           rows: personal
             ? [
-                { id: 'root', parent: null, root: 'root' },
-                { id: 'child', parent: 'root', root: 'root' },
-                { id: 'grandchild', parent: 'child', root: 'root' },
+                { id: 'root', parent: null, root: 'root', path: ['root'] },
+                { id: 'child', parent: 'root', root: 'root', path: ['child', 'root'] },
+                {
+                  id: 'grandchild',
+                  parent: 'child',
+                  root: 'root',
+                  path: ['grandchild', 'child', 'root'],
+                },
               ]
             : [],
         }),
@@ -1689,9 +1688,7 @@ describe('UTS CLI relay authorization', () => {
           reads += 1;
           if (reads === 1) return firstAttempt.promise;
           if (reads === 2) throw new Error('Connection terminated unexpectedly');
-          return {
-            rows: [{ id: 'personal', parent: null, root: 'personal', path: ['personal'] }],
-          };
+          return { rows: [{ id: 'personal', parent: null, root: 'personal', path: ['personal'] }] };
         },
       }) as never
     );

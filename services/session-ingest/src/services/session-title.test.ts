@@ -74,13 +74,13 @@ function makeDb(
     if (normalized.startsWith('select')) {
       const existing = options.existing ?? null;
       if (!existing) return { rows: [] };
-      if (sql.includes('"organization_id"')) {
+      if (normalized.startsWith('select "session_id"')) {
+        return { rows: [[RETURNED_ROW.session_id]] };
+      }
+      if (normalized.startsWith('select "title", "updated_at", "organization_id"')) {
         return {
           rows: [[existing.title, existing.updated_at, existing.organization_id ?? null]],
         };
-      }
-      if (normalized.startsWith('select "session_id"')) {
-        return { rows: [[RETURNED_ROW.session_id]] };
       }
       return { rows: [[existing.title, existing.updated_at]] };
     }

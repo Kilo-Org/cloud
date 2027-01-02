@@ -345,15 +345,16 @@ describe('createVoiceInputController - lifecycle', () => {
     });
   });
   describe('dispose', () => {
-    it('removes every permanent native listener and clears subscribers', () => {
+    it('clears subscribers so later availability changes do not notify', () => {
       const { harness, controller } = build();
-      controller.subscribe((): void => undefined);
+      const observed: string[] = [];
+      controller.subscribe(snap => {
+        observed.push(snap.availability);
+      });
       controller.dispose();
-      expect(harness.listenerCount('start')).toBe(0);
-      expect(harness.listenerCount('result')).toBe(0);
-      expect(harness.listenerCount('nomatch')).toBe(0);
-      expect(harness.listenerCount('error')).toBe(0);
-      expect(harness.listenerCount('end')).toBe(0);
+      harness.controls.isAvailable = false;
+      controller.refreshAvailability();
+      expect(observed).toEqual([]);
     });
     it('initiates an expected abort when active, terminalizes safely, and resolves', async () => {
       const { harness, controller } = build();

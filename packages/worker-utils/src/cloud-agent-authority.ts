@@ -541,6 +541,55 @@ export const cloudAgentManagementProcedures = Object.fromEntries([
   ...collectManagementProcedures(environmentSetupChildOperations),
 ]) as Record<CloudAgentManagementPath, CloudAgentManagementProcedure>;
 
+function managementOperation(base: string): { readonly schema: z.ZodObject } {
+  if (Object.hasOwn(scopedChildOperations, base)) {
+    return scopedChildOperations[base as keyof typeof scopedChildOperations];
+  }
+  if (Object.hasOwn(environmentSetupChildOperations, base)) {
+    return environmentSetupChildOperations[base as keyof typeof environmentSetupChildOperations];
+  }
+  throw new Error('Cloud Agent management procedure has no operation schema');
+}
+
+/**
+ * Extracts the child target from a management request using the canonical
+ * operation schema fields and validators, so target routing and ID validation
+ * cannot drift from the authority registries.
+ */
+export function parseCloudAgentManagementTarget(
+  path: CloudAgentManagementPath,
+  rawInput: unknown
+): { childSessionId: string; expectedWorktreeId?: string } | undefined {
+  const spec = cloudAgentManagementProcedures[path];
+  const shape = managementOperation(spec.base).schema.shape as Record<string, z.ZodType>;
+  const sessionField =
+    'sessionId' in shape
+      ? { name: 'sessionId' as const, schema: shape['sessionId'] }
+      : 'cloudAgentSessionId' in shape
+        ? { name: 'cloudAgentSessionId' as const, schema: shape['cloudAgentSessionId'] }
+        : null;
+  if (sessionField === null) return undefined;
+  const expectedWorktreeSchema = shape['expectedWorktreeId'];
+  const parsed = z
+    .object({
+      [sessionField.name]: sessionField.schema,
+      ...(expectedWorktreeSchema === undefined
+        ? {}
+        : { expectedWorktreeId: expectedWorktreeSchema }),
+    })
+    .passthrough()
+    .safeParse(rawInput);
+  if (!parsed.success) return undefined;
+  const data = parsed.data as Record<string, unknown>;
+  const childSessionId = data[sessionField.name];
+  if (typeof childSessionId !== 'string') return undefined;
+  const expectedWorktreeId = data['expectedWorktreeId'];
+  return {
+    childSessionId,
+    ...(typeof expectedWorktreeId === 'string' ? { expectedWorktreeId } : {}),
+  };
+}
+
 function isModelsListProcedure(procedure: string): boolean {
   return procedure === MODELS_LIST_PROCEDURE;
 }

@@ -303,6 +303,36 @@ describe('assertCloudAgentManagementRequest', () => {
     expect(getSandboxSessionStubMock).not.toHaveBeenCalled();
   });
 
+  it('rejects non-canonical target IDs before child verification', async () => {
+    mockDirectChild();
+    await expectForbidden(
+      managementRequest({
+        env: {} as never,
+        authority: authority(),
+        path: 'getSession',
+        rawInput: { cloudAgentSessionId: 'not-a-session' },
+      })
+    );
+    expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-canonical expected worktree ID before child verification', async () => {
+    mockDirectChild();
+    await expectForbidden(
+      managementRequest({
+        env: {} as never,
+        authority: authority(),
+        path: 'getMessageResult',
+        rawInput: {
+          cloudAgentSessionId: CHILD_ID,
+          messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+          expectedWorktreeId: 'not-a-worktree',
+        },
+      })
+    );
+    expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['missing', () => Promise.reject(new Error('Cloud Agent parent authority denied'))],
     ['revoked', () => Promise.reject(new Error('Cloud Agent parent authority denied'))],

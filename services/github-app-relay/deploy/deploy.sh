@@ -482,7 +482,7 @@ REMOTE_STAGE="github-app-relay-deploy-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 ARCHIVE_NAME="${REMOTE_STAGE}.tar.gz"
 ARCHIVE_FILE="$TMP_DIR/${ARCHIVE_NAME}"
 cleanup_remote_stage() {
-  gcloud_ssh "rm -rf -- \"\$HOME/${REMOTE_STAGE}\" \"\$HOME/${ARCHIVE_NAME}\"" 1 < /dev/null || true
+  gcloud_ssh "sudo rm -rf -- \"\$HOME/${REMOTE_STAGE}\" \"\$HOME/${ARCHIVE_NAME}\"" 1 < /dev/null || true
 }
 mkdir -p "$TMP_DIR/package"
 cp "$SERVER_FILE" "$TMP_DIR/package/server.mjs"
@@ -645,23 +645,21 @@ EOF
 
 REMOTE_APPLY_SCRIPT=$(cat <<EOF
 set -euo pipefail
+remote_user="\$(id -un)"
 outer_home="\$HOME"
 outer_stage_dir="\$outer_home/${REMOTE_STAGE}"
 outer_stage_archive="\$outer_home/${ARCHIVE_NAME}"
 sudo install -d -m 0755 "${RELAY_OPT_DIR}"
-lock_rc=0
-sudo flock -n -E 75 "${RELAY_OPT_DIR}/.deploy.lock" \
-  bash -s -- "\$outer_stage_dir" "\$outer_stage_archive" \
-  "${RELAY_OPT_DIR}" "${RELAY_SYSTEMD_DIR}" "${RELAY_CADDY_DIR}" \
-  "${RELAY_HEALTH_ATTEMPTS}" "${RELAY_HEALTH_SLEEP_SECONDS}" "${RELAY_CURL_CONNECT_TIMEOUT}" \
-  <<'DEPLOY_LOCKED' || lock_rc=\$?
+locked_script="\$(mktemp "\${TMPDIR:-/tmp}/github-app-relay-locked.XXXXXX")"
+trap 'rm -f -- "\$locked_script"' EXIT
+cat > "\$locked_script" <<'DEPLOY_LOCKED'
 set -euo pipefail
 $REMOTE_COMMON_PREAMBLE
 $REMOTE_PRESERVE_STAGE_TRAP
 
 rm -rf -- "\$STAGE_DIR"
 mkdir -m 0700 -- "\$STAGE_DIR"
-tar -xzf "\$STAGE_ARCHIVE" -C "\$STAGE_DIR"
+tar --no-same-owner -xzf "\$STAGE_ARCHIVE" -C "\$STAGE_DIR"
 cd "\$STAGE_DIR"
 sha256sum --check --strict - <<'SHA256SUMS'
 ${SUMS}
@@ -708,6 +706,8 @@ install_atomic() {
 caddy_unit="\${SYSTEMD_DIR}/caddy.service"
 caddy_backup="\${OPT_DIR}/caddy.service.previous"
 absent="\${OPT_DIR}/caddy.service.was-absent"
+caddyfile_backup="\${OPT_DIR}/Caddyfile.previous"
+caddyfile_absent="\${OPT_DIR}/Caddyfile.was-absent"
 write_snapshot_marker() {
   printf '%s\n' "\$DEPLOY_ID" | sudo tee "\${SNAPSHOT_MARKER}.tmp" >/dev/null
   sudo mv -f "\${SNAPSHOT_MARKER}.tmp" "\$SNAPSHOT_MARKER"
@@ -731,7 +731,9 @@ elif [[ "\$snapshot_marker_present" == "true" ]]; then
   sudo test -f "\$caddy_backup" && caddy_prev=true
   sudo test -f "\$absent" && caddy_absent=true
   caddyfile_prev=false
-  sudo test -f "\${OPT_DIR}/Caddyfile.previous" && caddyfile_prev=true
+  caddyfile_absent_marker=false
+  sudo test -f "\$caddyfile_backup" && caddyfile_prev=true
+  sudo test -f "\$caddyfile_absent" && caddyfile_absent_marker=true
   server_prev=false
   sudo test -f "\${OPT_DIR}/server.mjs.previous" && server_prev=true
   relay_unit_prev=false
@@ -742,7 +744,7 @@ elif [[ "\$snapshot_marker_present" == "true" ]]; then
   if [[ "\$caddy_prev" == "\$caddy_absent" ]]; then
     foreign_snapshot_valid=false
   fi
-  if [[ "\$caddyfile_prev" != "true" ]]; then
+  if [[ "\$caddyfile_prev" == "\$caddyfile_absent_marker" ]]; then
     foreign_snapshot_valid=false
   fi
   if [[ "\$server_prev" != "\$relay_unit_prev" ]]; then
@@ -770,7 +772,13 @@ if [[ "\$resumed_snapshot" != "true" ]]; then
     sudo rm -f "\$caddy_backup"
     sudo touch "\$absent"
   fi
-  backup_if_present "\${CADDY_DIR}/Caddyfile" "\${OPT_DIR}/Caddyfile.previous"
+  if sudo test -f "\${CADDY_DIR}/Caddyfile"; then
+    backup_if_present "\${CADDY_DIR}/Caddyfile" "\$caddyfile_backup"
+    sudo rm -f "\$caddyfile_absent"
+  else
+    sudo rm -f "\$caddyfile_backup"
+    sudo touch "\$caddyfile_absent"
+  fi
   backup_if_present "\${OPT_DIR}/server.mjs" "\${OPT_DIR}/server.mjs.previous"
   backup_if_present "\${SYSTEMD_DIR}/github-app-relay.service" "\${OPT_DIR}/github-app-relay.service.previous"
   if sudo test -f "\$LEGACY_UNIT"; then
@@ -778,7 +786,7 @@ if [[ "\$resumed_snapshot" != "true" ]]; then
   fi
   write_snapshot_marker
 fi
-if ! sudo bash startup.sh --prepare-caddy || ! caddy validate --config Caddyfile --adapter caddyfile >/dev/null; then
+if ! sudo bash startup.sh --prepare-caddy < /dev/null || ! caddy validate --config Caddyfile --adapter caddyfile >/dev/null; then
   if [[ "\$resumed_snapshot" == "true" ]] && snapshot_marker_owned; then
     set +e
     rollback
@@ -793,7 +801,7 @@ fi
 # Reload cannot apply unit settings, replace the binary or evict a cached leaf.
 caddy_action=restart
 if sudo cmp -s "\$caddy_unit" "\$caddy_backup" &&
-  sudo cmp -s Caddyfile "\${OPT_DIR}/Caddyfile.previous" &&
+  sudo cmp -s Caddyfile "\$caddyfile_backup" &&
   pid="\$(systemctl show -p MainPID --value caddy)" &&
   sudo test "/proc/\$pid/exe" -ef /usr/local/bin/caddy; then
   caddy_action=reload
@@ -819,22 +827,32 @@ fi
 
 echo "Loopback health check passed on ${RELAY_GCP_INSTANCE}."
 DEPLOY_LOCKED
+lock_rc=0
+sudo flock -n -E 75 "${RELAY_OPT_DIR}/.deploy.lock" \
+  sudo -H -u "\$remote_user" bash "\$locked_script" "\$outer_stage_dir" "\$outer_stage_archive" \
+  "${RELAY_OPT_DIR}" "${RELAY_SYSTEMD_DIR}" "${RELAY_CADDY_DIR}" \
+  "${RELAY_HEALTH_ATTEMPTS}" "${RELAY_HEALTH_SLEEP_SECONDS}" "${RELAY_CURL_CONNECT_TIMEOUT}" \
+  < /dev/null || lock_rc=\$?
+if [[ "\$lock_rc" -eq 75 ]]; then
+  if [[ ! -e "\$outer_stage_dir" ]]; then
+    rm -f -- "\$outer_stage_archive"
+  fi
+  echo "::error::VM deploy lock is held by another deploy; no changes applied (exit 75)." >&2
+fi
 exit "\$lock_rc"
 EOF
 )
 
 REMOTE_ROLLBACK_SCRIPT=$(cat <<EOF
 set -euo pipefail
+remote_user="\$(id -un)"
 outer_home="\$HOME"
 outer_stage_dir="\$outer_home/${REMOTE_STAGE}"
 outer_stage_archive="\$outer_home/${ARCHIVE_NAME}"
 sudo install -d -m 0755 "${RELAY_OPT_DIR}"
-lock_rc=0
-sudo flock -n -E 75 "${RELAY_OPT_DIR}/.deploy.lock" \
-  bash -s -- "\$outer_stage_dir" "\$outer_stage_archive" \
-  "${RELAY_OPT_DIR}" "${RELAY_SYSTEMD_DIR}" "${RELAY_CADDY_DIR}" \
-  "${RELAY_HEALTH_ATTEMPTS}" "${RELAY_HEALTH_SLEEP_SECONDS}" "${RELAY_CURL_CONNECT_TIMEOUT}" \
-  <<'DEPLOY_LOCKED' || lock_rc=\$?
+locked_script="\$(mktemp "\${TMPDIR:-/tmp}/github-app-relay-locked.XXXXXX")"
+trap 'rm -f -- "\$locked_script"' EXIT
+cat > "\$locked_script" <<'DEPLOY_LOCKED'
 set -euo pipefail
 $REMOTE_COMMON_PREAMBLE
 $REMOTE_PRESERVE_STAGE_TRAP
@@ -864,22 +882,32 @@ fi
 cleanup_terminal
 exit 1
 DEPLOY_LOCKED
+lock_rc=0
+sudo flock -n -E 75 "${RELAY_OPT_DIR}/.deploy.lock" \
+  sudo -H -u "\$remote_user" bash "\$locked_script" "\$outer_stage_dir" "\$outer_stage_archive" \
+  "${RELAY_OPT_DIR}" "${RELAY_SYSTEMD_DIR}" "${RELAY_CADDY_DIR}" \
+  "${RELAY_HEALTH_ATTEMPTS}" "${RELAY_HEALTH_SLEEP_SECONDS}" "${RELAY_CURL_CONNECT_TIMEOUT}" \
+  < /dev/null || lock_rc=\$?
+if [[ "\$lock_rc" -eq 75 ]]; then
+  if [[ ! -e "\$outer_stage_dir" ]]; then
+    rm -f -- "\$outer_stage_archive"
+  fi
+  echo "::error::VM deploy lock is held by another deploy; rollback not run (exit 75)." >&2
+fi
 exit "\$lock_rc"
 EOF
 )
 
 REMOTE_FINALIZE_LEGACY_SCRIPT=$(cat <<EOF
 set -euo pipefail
+remote_user="\$(id -un)"
 outer_home="\$HOME"
 outer_stage_dir="\$outer_home/${REMOTE_STAGE}"
 outer_stage_archive="\$outer_home/${ARCHIVE_NAME}"
 sudo install -d -m 0755 "${RELAY_OPT_DIR}"
-lock_rc=0
-sudo flock -n -E 75 "${RELAY_OPT_DIR}/.deploy.lock" \
-  bash -s -- "\$outer_stage_dir" "\$outer_stage_archive" \
-  "${RELAY_OPT_DIR}" "${RELAY_SYSTEMD_DIR}" "${RELAY_CADDY_DIR}" \
-  "${RELAY_HEALTH_ATTEMPTS}" "${RELAY_HEALTH_SLEEP_SECONDS}" "${RELAY_CURL_CONNECT_TIMEOUT}" \
-  <<'DEPLOY_LOCKED' || lock_rc=\$?
+locked_script="\$(mktemp "\${TMPDIR:-/tmp}/github-app-relay-locked.XXXXXX")"
+trap 'rm -f -- "\$locked_script"' EXIT
+cat > "\$locked_script" <<'DEPLOY_LOCKED'
 set -euo pipefail
 $REMOTE_COMMON_PREAMBLE
 trap cleanup_stage EXIT
@@ -896,6 +924,9 @@ if sudo test -f "\$LEGACY_UNIT"; then
   sudo rm -f "\$LEGACY_UNIT"
   removed=true
 fi
+if snapshot_marker_owned; then
+  sudo rm -f "\$SNAPSHOT_MARKER"
+fi
 if sudo test -f "\$LEGACY_BACKUP"; then
   sudo rm -f "\$LEGACY_BACKUP"
 fi
@@ -903,11 +934,20 @@ if [[ "\$removed" == "true" ]]; then
   sudo systemctl daemon-reload
   echo "Removed retired legacy github-relay.service unit."
 fi
-if snapshot_marker_owned; then
-  sudo rm -f "\$SNAPSHOT_MARKER"
-fi
 cleanup_stage
 DEPLOY_LOCKED
+lock_rc=0
+sudo flock -n -E 75 "${RELAY_OPT_DIR}/.deploy.lock" \
+  sudo -H -u "\$remote_user" bash "\$locked_script" "\$outer_stage_dir" "\$outer_stage_archive" \
+  "${RELAY_OPT_DIR}" "${RELAY_SYSTEMD_DIR}" "${RELAY_CADDY_DIR}" \
+  "${RELAY_HEALTH_ATTEMPTS}" "${RELAY_HEALTH_SLEEP_SECONDS}" "${RELAY_CURL_CONNECT_TIMEOUT}" \
+  < /dev/null || lock_rc=\$?
+if [[ "\$lock_rc" -eq 75 ]]; then
+  if [[ ! -e "\$outer_stage_dir" ]]; then
+    rm -f -- "\$outer_stage_archive"
+  fi
+  echo "::error::VM deploy lock is held by another deploy; legacy cleanup skipped (exit 75)." >&2
+fi
 exit "\$lock_rc"
 EOF
 )

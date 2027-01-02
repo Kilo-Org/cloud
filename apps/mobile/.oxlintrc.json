@@ -841,11 +841,9 @@
       // screen readers hear the outcome.
       "files": [
         "src/components/account-settings-screen.tsx",
-        "src/components/account/blocked-people-screen.tsx",
         "src/components/account/byok-kilo-credits-fallback-card.tsx",
         "src/components/account/profile-edit-screen.tsx",
         "src/components/agent-briefing/briefing-notification-toggle.tsx",
-        "src/components/agent-briefing/briefing-sync-mount.tsx",
         "src/components/agents/advanced-config-panel.tsx",
         "src/components/agents/chat-link-actions.ts",
         "src/components/agents/environment-build-detail.tsx",

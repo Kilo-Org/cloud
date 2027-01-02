@@ -29,13 +29,6 @@ export type NativeSignInProof =
   | { method: 'email_otp'; email: string; code: string }
   | { method: 'passkey'; response: Record<string, unknown> };
 
-/**
- * The platform's `AuthenticationResponseJSON`, normalized to the WebAuthn shape the issuer
- * verifies. The canonical schema lives in `@kilocode/uts-contracts` and is shared with the web
- * sign-in routes; iOS `react-native-passkeys` absent-field normalization stays there.
- */
-export const passkeyResponseSchema = passkeyAuthenticationResponseSchema;
-
 const endpointDeadlineMs = 15_000;
 
 async function postJson<T>(path: string, body: unknown, parse: (value: unknown) => T): Promise<T> {
@@ -244,7 +237,7 @@ function nativeTokenRequest(
   }
 ): UtsNativeTokenRequest {
   if (proof.method === 'passkey') {
-    const parsed = passkeyResponseSchema.safeParse(proof.response);
+    const parsed = passkeyAuthenticationResponseSchema.safeParse(proof.response);
     if (!parsed.success) {
       throw new MobileUtsError('invalid_response');
     }

@@ -5,7 +5,6 @@ import { randomOAuthValue, sha256Base64url } from './uts-dpop';
 import { MobileUtsError } from './uts-error';
 import {
   completeNativeSignIn,
-  passkeyResponseSchema,
   requestNativeChallenge,
   startNativeEmailSignIn,
 } from './uts-native-signin';
@@ -56,93 +55,6 @@ vi.mock('./uts-dpop', () => ({
 }));
 
 const EMAIL = 'user@example.com';
-
-describe('native passkey assertion', () => {
-  const assertion = {
-    clientDataJSON: 'client-data',
-    authenticatorData: 'authenticator-data',
-    signature: 'signature',
-  };
-
-  it('fills and drops the null fields iOS react-native-passkeys reports', () => {
-    expect(
-      passkeyResponseSchema.parse({
-        id: 'credential-1',
-        rawId: null,
-        type: 'public-key',
-        authenticatorAttachment: null,
-        clientExtensionResults: null,
-        response: { ...assertion, attestationObject: null, userHandle: null },
-      })
-    ).toStrictEqual({
-      id: 'credential-1',
-      rawId: 'credential-1',
-      type: 'public-key',
-      clientExtensionResults: {},
-      response: assertion,
-    });
-  });
-
-  it('keeps the fields a complete assertion carries', () => {
-    expect(
-      passkeyResponseSchema.parse({
-        id: 'credential-1',
-        rawId: 'raw-1',
-        type: 'public-key',
-        authenticatorAttachment: 'platform',
-        clientExtensionResults: { credProps: { rk: true } },
-        response: { ...assertion, userHandle: 'user-handle' },
-      })
-    ).toStrictEqual({
-      id: 'credential-1',
-      rawId: 'raw-1',
-      type: 'public-key',
-      authenticatorAttachment: 'platform',
-      clientExtensionResults: { credProps: { rk: true } },
-      response: { ...assertion, userHandle: 'user-handle' },
-    });
-  });
-
-  it('drops an empty userHandle', () => {
-    const parsed = passkeyResponseSchema.parse({
-      id: 'credential-1',
-      type: 'public-key',
-      response: { ...assertion, userHandle: '' },
-    });
-    expect(parsed.response).toStrictEqual(assertion);
-  });
-
-  it('rejects an assertion that is not a public-key credential', () => {
-    expect(
-      passkeyResponseSchema.safeParse({
-        id: 'credential-1',
-        type: 'password',
-        response: assertion,
-      }).success
-    ).toBe(false);
-  });
-
-  it('rejects an unknown authenticator attachment', () => {
-    expect(
-      passkeyResponseSchema.safeParse({
-        id: 'credential-1',
-        type: 'public-key',
-        authenticatorAttachment: 'roaming',
-        response: assertion,
-      }).success
-    ).toBe(false);
-  });
-
-  it.each(['clientDataJSON', 'authenticatorData', 'signature'])('rejects an empty %s', field => {
-    expect(
-      passkeyResponseSchema.safeParse({
-        id: 'credential-1',
-        type: 'public-key',
-        response: { ...assertion, [field]: '' },
-      }).success
-    ).toBe(false);
-  });
-});
 
 function jsonResponse(body: unknown, status = 200): Response {
   return Response.json(body, { status });

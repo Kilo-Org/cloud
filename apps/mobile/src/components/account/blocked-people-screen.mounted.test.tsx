@@ -97,7 +97,8 @@ describe('BlockedPeopleScreen', () => {
       state.mutations.unblock?.onSettled?.();
     });
 
-    expect(state.toastError).toHaveBeenCalledWith('That account is no longer hidden');
+    expect(state.toastError).toHaveBeenCalledWith('That account is no longer hidden', undefined);
+    expect(state.announceForA11y).toHaveBeenCalledWith('That account is no longer hidden');
     expect(state.client.invalidateQueries).not.toHaveBeenCalled();
   });
 
@@ -292,7 +293,8 @@ describe('BlockedPeopleScreen', () => {
       unmute.onSettled?.();
     });
     expect(state.queryData).toEqual({ blockedLogins: ['spammer'], mutedLogins: ['loudmouth'] });
-    expect(state.toastError).toHaveBeenCalledWith('That account is no longer muted');
+    expect(state.toastError).toHaveBeenCalledWith('That account is no longer muted', undefined);
+    expect(state.announceForA11y).toHaveBeenCalledWith('That account is no longer muted');
     expect(state.client.invalidateQueries).not.toHaveBeenCalled();
   });
 
@@ -577,7 +579,8 @@ describe('BlockedPeopleScreen', () => {
 
     expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
     expect(state.client.setQueryData).not.toHaveBeenCalled();
-    expect(state.toastError).toHaveBeenCalledWith('reveal failed');
+    expect(state.toastError).toHaveBeenCalledWith('reveal failed', undefined);
+    expect(state.announceForA11y).toHaveBeenCalledWith('reveal failed');
     expect(state.queryData).toEqual({
       blockedLogins: ['spammer'],
       mutedLogins: ['loudmouth'],

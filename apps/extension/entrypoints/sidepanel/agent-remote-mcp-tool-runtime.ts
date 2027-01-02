@@ -27,12 +27,14 @@ const findAvailableServer = (
 
 const isSameServerConnection = (
   snapshot: RemoteMcpServer,
-  persisted: RemoteMcpServer | undefined
+  persisted: RemoteMcpServer | undefined,
+  mode: AgentMode
 ): persisted is RemoteMcpServer =>
   persisted !== undefined &&
   persisted.enabled &&
   persisted.url === snapshot.url &&
-  !remoteMcpAuthChanged(snapshot.auth, persisted.auth);
+  !remoteMcpAuthChanged(snapshot.auth, persisted.auth) &&
+  (mode !== 'safe' || persisted.allowInSafeMode);
 
 export const selectVerifiedRemoteMcpServers = ({
   initialServers,
@@ -70,6 +72,7 @@ const getMcpErrorText = (result: CallToolResult): string => {
 export const executeRemoteMcpToolCall = async ({
   event,
   fetch: fetchFn,
+  mode,
   routes,
   servers,
   signal,
@@ -77,6 +80,7 @@ export const executeRemoteMcpToolCall = async ({
 }: {
   readonly event: RemoteMcpToolCallEvent;
   readonly fetch: FetchLike;
+  readonly mode: AgentMode;
   readonly routes: ReadonlyMap<string, RemoteMcpToolRoute>;
   readonly servers: readonly RemoteMcpServer[];
   readonly signal?: AbortSignal | undefined;
@@ -91,7 +95,7 @@ export const executeRemoteMcpToolCall = async ({
   const unavailable = { error: `Remote MCP tool ${event.name} is no longer available.`, ok: false };
   const snapshotServer = findAvailableServer(servers, resolution.route.serverId);
 
-  if (snapshotServer === undefined) {
+  if (snapshotServer === undefined || (mode === 'safe' && !snapshotServer.allowInSafeMode)) {
     return unavailable;
   }
 
@@ -109,7 +113,7 @@ export const executeRemoteMcpToolCall = async ({
      * the persisted status can still be stale while the server is callable.
      * Removal, disabling, URL changes and credential changes still block calls.
      */
-    if (!isSameServerConnection(snapshotServer, persisted)) {
+    if (!isSameServerConnection(snapshotServer, persisted, mode)) {
       return unavailable;
     }
     server = persisted;

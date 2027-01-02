@@ -144,6 +144,7 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
     });
@@ -159,6 +160,7 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
     });
@@ -174,6 +176,7 @@ describe('remote MCP tool executor', () => {
     await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
     });
@@ -189,6 +192,7 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent('mcp_gone_tool'),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: new Map(),
       servers: [],
     });
@@ -204,6 +208,7 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [{ ...server, enabled: false }],
     });
@@ -223,6 +228,7 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
     });
@@ -240,6 +246,7 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
       storageArea: storage,
@@ -261,6 +268,7 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
       storageArea: storage,
@@ -281,6 +289,7 @@ describe('remote MCP tool executor', () => {
     const disabledResult = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
       storageArea: disabled,
@@ -299,12 +308,50 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
       storageArea: storage,
     });
 
     expect(result.ok).toBe(true);
+  });
+
+  it('refuses a safe-mode tool call after the persisted server disables safe mode', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer({ allowInSafeMode: true });
+    const { storage } = createStorage([{ ...server, allowInSafeMode: false }]);
+
+    const result = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      mode: 'safe',
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: storage,
+    });
+
+    expect(result).toStrictEqual({
+      error: 'Remote MCP tool mcp_acme_search is no longer available.',
+      ok: false,
+    });
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('refuses a safe-mode tool call when the live server does not allow safe mode', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer({ allowInSafeMode: false });
+
+    const result = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      mode: 'safe',
+      routes: routesFor([server]),
+      servers: [server],
+    });
+
+    expect(result.ok).toBe(false);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
   });
 
   it('refuses a tool call after the persisted URL or non-OAuth credentials change', async () => {
@@ -317,6 +364,7 @@ describe('remote MCP tool executor', () => {
     const urlResult = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
       storageArea: urlStorage,
@@ -328,6 +376,7 @@ describe('remote MCP tool executor', () => {
     const authResult = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
       storageArea: authStorage,
@@ -346,6 +395,7 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
       storageArea: storage,
@@ -405,6 +455,7 @@ describe('remote MCP tool executor', () => {
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
+      mode: 'dangerous' as const,
       routes: routesFor([server]),
       servers: [server],
     });

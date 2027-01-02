@@ -135,8 +135,7 @@ export const WorkflowSettings = (): JSX.Element => {
   let view: WorkflowSettingsView = pendingView;
   if (pendingView.kind === 'list') {
     // Avoid flashing every workflow as unapproved while approvals resolve.
-    const cachedView = resolvedView?.workflows === workflows ? resolvedView.view : undefined;
-    view = cachedView ?? { kind: 'loading' };
+    view = resolvedView?.workflows === workflows ? resolvedView.view : { kind: 'loading' };
   }
   const runningConversationIds = useAtomValue(runningConversationIdsAtom);
   const mode = useAtomValue(conversationModeAtom);

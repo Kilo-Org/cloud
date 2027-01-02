@@ -1,8 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
-import { asc, inArray, lte, sql } from 'drizzle-orm';
+import { asc, eq, inArray, lte, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
+import { isStalePastAlarm, shouldReplaceAlarm, withCallScope } from '@kilocode/worker-utils';
 import { UTS_TICKET_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
 import type { Env } from '../types.js';
 import migrations from './stream-ticket-nonce/drizzle/migrations';
@@ -28,6 +28,9 @@ export const STREAM_TICKET_NONCE_SHARD_COUNT = 32;
  * layout may still be serving traffic during a global rollout.
  */
 export const STREAM_TICKET_NONCE_LEGACY_ROLLOUT_WINDOW_MS = 10 * 60_000;
+
+/** Deadline for the single legacy per-nonce mirror RPC during the rollout window. */
+export const STREAM_TICKET_NONCE_LEGACY_MIRROR_TIMEOUT_MS = 5_000;
 
 /** Total time a shard must mirror consumes into legacy per-nonce objects. */
 const STREAM_TICKET_NONCE_LEGACY_COEXISTENCE_MS =
@@ -98,6 +101,10 @@ function createPreparedStatements(db: DrizzleSqliteDODatabase) {
       })
       .onConflictDoNothing()
       .returning({ nonce: streamTicketNonces.nonce })
+      .prepare(),
+    deleteNonce: db
+      .delete(streamTicketNonces)
+      .where(eq(streamTicketNonces.nonce, sql.placeholder('nonce')))
       .prepare(),
     deleteExpired: db
       .delete(streamTicketNonces)
@@ -204,6 +211,14 @@ export class StreamTicketNonceDO extends DurableObject<Env> {
     };
   }
 
+  async release(nonce: string): Promise<void> {
+    if (typeof nonce !== 'string' || nonce.length === 0) return;
+    if (!this.ready) {
+      await this.ensureShardInitialized();
+    }
+    this.statements.deleteNonce.run({ nonce });
+  }
+
   async alarm(): Promise<void> {
     // An alarm that fails part-way must not leave the warm cache claiming an
     // alarm is still pending: clear it before any storage work or re-arming.
@@ -271,10 +286,8 @@ export async function consumeStreamTicketNonce(
   if (typeof nonce !== 'string' || nonce.length === 0) return false;
   const now = Date.now();
   if (purgeAtMsFor(expiresAtMs, now) === null) return false;
-  const { consumed, legacyRolloutDeadlineMs } = await getStreamTicketNonceDOStub(
-    env,
-    nonce
-  ).consume(nonce, expiresAtMs);
+  const shardStub = getStreamTicketNonceDOStub(env, nonce);
+  const { consumed, legacyRolloutDeadlineMs } = await shardStub.consume(nonce, expiresAtMs);
   if (!consumed) return false;
 
   // During the bounded one-time rollout window, mirror the shard claim into the
@@ -288,5 +301,20 @@ export async function consumeStreamTicketNonce(
   const legacyStub = env.STREAM_TICKET_NONCE_DO.get(
     env.STREAM_TICKET_NONCE_DO.idFromName(nonce)
   ) as unknown as { consume(expiresAtMs: number): Promise<boolean> };
-  return legacyStub.consume(expiresAtMs);
+  try {
+    return await withCallScope(
+      { deadlineAt: Date.now() + STREAM_TICKET_NONCE_LEGACY_MIRROR_TIMEOUT_MS },
+      () => legacyStub.consume(expiresAtMs)
+    );
+  } catch (error) {
+    try {
+      await withCallScope(
+        { deadlineAt: Date.now() + STREAM_TICKET_NONCE_LEGACY_MIRROR_TIMEOUT_MS },
+        () => shardStub.release(nonce)
+      );
+    } catch {
+      // Preserve the original legacy mirror failure; rollback is best-effort.
+    }
+    throw error;
+  }
 }

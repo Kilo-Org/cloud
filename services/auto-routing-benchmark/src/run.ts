@@ -609,18 +609,7 @@ export async function sweepStaleRunsAndDrain(
     computeEngineIdentity('decider', router),
     10
   );
-  const recoveryMessages = recoveries.map(key => ({
-    body: {
-      runId: key.run_id,
-      kind: 'decider',
-      model: key.model,
-      variant: variantFromStorage(key.variant),
-      rep: key.rep,
-      caseIds: [key.case_id],
-      recoverOutput: true,
-    } satisfies BenchmarkJobMessage,
-  }));
-  if (recoveryMessages.length > 0) await env.BENCH_QUEUE.sendBatch(recoveryMessages);
+  await sendRecoveryMessages(env, recoveries);
   // Each platform drain reconciles the catalog before claiming entries.
   const drained = await drainQueues(env, 'both', undefined, router, { ctx });
   if (!options.skipSchedulerDispatch) await dispatchScheduler(env, ctx);
@@ -2203,18 +2192,7 @@ export async function dispatchScheduler(env: Env, ctx?: SecretsExecutionContext)
       const eligible = await listNeededPendingOutputRecoveryKeys(env.BENCH_DB, recoveryKeys);
       if (eligible.length > 0) {
         if (!(await keepLease())) return;
-        await sendRecoveryMessages(
-          env,
-          eligible.map(key => ({
-            runId: key.run_id,
-            kind: 'decider' as const,
-            model: key.model,
-            variant: variantFromStorage(key.variant),
-            rep: key.rep,
-            caseIds: [key.case_id],
-            recoverOutput: true,
-          }))
-        );
+        await sendRecoveryMessages(env, eligible);
       }
       const settledRunIds = new Set<string>();
       for (const runId of new Set(failed.map(claim => claim.run_id))) {
@@ -2654,15 +2632,7 @@ async function queueOutputRecovery(env: Env, execution: OutputRecoveryKey): Prom
     case_id: execution.caseId,
   };
   if (!(await needsPendingOutputRecovery(env.BENCH_DB, key))) return;
-  await env.BENCH_QUEUE.send({
-    runId: execution.runId,
-    kind: 'decider',
-    model: execution.model,
-    variant: variantFromStorage(execution.variant),
-    rep: execution.rep,
-    caseIds: [execution.caseId],
-    recoverOutput: true,
-  } satisfies BenchmarkJobMessage);
+  await sendRecoveryMessages(env, [key]);
 }
 
 /**
@@ -2672,9 +2642,21 @@ async function queueOutputRecovery(env: Env, execution: OutputRecoveryKey): Prom
  */
 async function sendRecoveryMessages(
   env: Env,
-  messages: readonly BenchmarkJobMessage[]
+  keys: readonly PendingDeciderOutputKey[]
 ): Promise<void> {
-  if (messages.length === 0) return;
+  if (keys.length === 0) return;
+  const messages = keys.map(
+    key =>
+      ({
+        runId: key.run_id,
+        kind: 'decider',
+        model: key.model,
+        variant: variantFromStorage(key.variant),
+        rep: key.rep,
+        caseIds: [key.case_id],
+        recoverOutput: true,
+      }) satisfies BenchmarkJobMessage
+  );
   const sendBatch = (env.BENCH_QUEUE as Partial<Pick<Queue<BenchmarkJobMessage>, 'sendBatch'>>)
     .sendBatch;
   if (typeof sendBatch === 'function') {

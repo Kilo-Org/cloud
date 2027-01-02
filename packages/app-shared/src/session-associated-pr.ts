@@ -1,7 +1,7 @@
 import * as z from 'zod';
 import {
   cloudAgentWorktreeIdSchema,
-  hostedWorkspacePullRequestRefreshStatusSchema,
+  hostedWorkspacePullRequestRefreshResultSchema,
 } from '@kilocode/session-ingest-contracts';
 import {
   getPrObservationSummary,
@@ -180,12 +180,7 @@ export const refreshHostedWorkspacePullRequestOutputSchema = z
   .object({
     workspaceId: cloudAgentWorktreeIdSchema,
     pullRequest: workspacePullRequestSummarySchema.nullable(),
-    refresh: z
-      .object({
-        status: hostedWorkspacePullRequestRefreshStatusSchema,
-        retryAt: z.string().nullable(),
-      })
-      .strict(),
+    refresh: hostedWorkspacePullRequestRefreshResultSchema,
   })
   .strict();
 

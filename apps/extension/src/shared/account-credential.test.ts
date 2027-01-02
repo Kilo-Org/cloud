@@ -40,6 +40,15 @@ describe('account credential', () => {
     );
   });
 
+  it('refreshes worktree changes with the write scope in both variants', () => {
+    for (const path of [
+      'cloudAgentNext.refreshWorktreeChanges',
+      'organizations.cloudAgentNext.refreshWorktreeChanges',
+    ]) {
+      expect(trpcScopeFor(path)).toBe('kilo-api:cloud-agent.sessions.write');
+    }
+  });
+
   it('routes preferences to their own scopes', () => {
     expect(trpcScopeFor('modelPreferences.get')).toBe('kilo-api:model-preferences.read');
     expect(trpcScopeFor('modelPreferences.addFavorite')).toBe('kilo-api:model-preferences.write');
@@ -96,6 +105,7 @@ describe('account credential', () => {
       'organizations.cloudAgentNext.getSessionMessagesPage',
       'kilo-api:cloud-agent.org-session-history.hydrate',
     ],
+    ['organizations.cloudAgentNext.refreshWorktreeChanges', 'kilo-api:cloud-agent.sessions.write'],
     ['activeSessions.list', 'kilo-api:cloud-agent.sessions.read'],
     ['cliSessionsV2.list', 'kilo-api:cloud-agent.sessions.read'],
     ['cliSessionsV2.search', 'kilo-api:cloud-agent.sessions.read'],
@@ -133,6 +143,7 @@ describe('account credential', () => {
     'cliSessionsV2.delete',
     'cliSessionsV2.getSharedSession',
     'cloudAgentNext.getSession',
+    'cloudAgentNext.refreshWorktreeChanges',
     'modelPreferences.get',
     'modelPreferences.setFavorites',
   ])('keeps the personal grant for the personal-only %s', async path => {

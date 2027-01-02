@@ -4,6 +4,7 @@ import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  KILO_TRPC_PROCEDURE_POLICIES,
   MCP_DELEGATED_READ_PATHS,
   isGuardedMcpTarget,
   utsScopeEntry,
@@ -916,6 +917,27 @@ describe('mobile organization usage-details and Kilo Pass procedures', () => {
 
 describe('policy table against the router', () => {
   const leaves = new Map(collectCatalogLeaves(rootRouter).map(leaf => [leaf.path, leaf]));
+
+  const routerProcedures = (
+    rootRouter._def as unknown as {
+      procedures: Record<string, { _def: { meta?: Record<string, unknown> } }>;
+    }
+  ).procedures;
+
+  test.each(Object.entries(KILO_TRPC_PROCEDURE_POLICIES))(
+    '%s matches the live router UTS metadata',
+    (path, policy) => {
+      const meta = routerProcedures[path]?._def.meta;
+      expect(meta).toBeDefined();
+      expect(policy).toEqual({
+        uts: meta?.uts,
+        ...(meta?.utsAlternate === undefined ? {} : { utsAlternate: meta.utsAlternate }),
+        ...(meta?.utsOrganizationBound === undefined
+          ? {}
+          : { utsOrganizationBound: meta.utsOrganizationBound }),
+      });
+    }
+  );
   test.each(Object.entries(FIRST_PARTY_UTS_PROCEDURES))(
     '%s has declarations and can obtain their scopes',
     (client, scopes) => {

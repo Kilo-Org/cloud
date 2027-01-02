@@ -58,5 +58,6 @@ export * from './selected-organization';
 export * from './authority-holds';
 export * from './authority-heartbeat';
 export * from './token';
+export * from './trpc-procedure-policies';
 export * from './work-grants';
 export * from './workflow-grants';

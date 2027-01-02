@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  OUTBOUND_CREDENTIAL_RPC_TIMEOUT_MS,
   readRecordedContainerTarget,
   resolveOutboundCredential,
   resolveOutboundCredentials,
@@ -1170,5 +1171,339 @@ describe('readRecordedContainerTarget', () => {
         'container'
       )
     ).rejects.toMatchObject({ message: 'record unavailable', retryable: true });
+  });
+});
+
+describe('outbound credential RPC deadlines and abort propagation', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  function never<T>(): Promise<T> {
+    return new Promise<T>(() => {});
+  }
+
+  it('bounds a never-resolving container target lookup with the retryable deadline', async () => {
+    const f = fixture();
+    f.containers.outboundCredentialTarget.mockReturnValueOnce(never());
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+
+    const pending = resolveOutboundCredential(
+      f.env,
+      requestFor(credential, `container:${SANDBOX_ID}`)
+    );
+    const rejection = expect(pending).rejects.toMatchObject({
+      message: 'Control-plane authorization unavailable',
+      retryable: true,
+    });
+    await vi.advanceTimersByTimeAsync(OUTBOUND_CREDENTIAL_RPC_TIMEOUT_MS);
+    await rejection;
+    expect(f.containers.get).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+      retry: { timeoutMs: OUTBOUND_CREDENTIAL_RPC_TIMEOUT_MS },
+    });
+    expect(f.sandboxGetByName).not.toHaveBeenCalled();
+  });
+
+  it('bounds a never-resolving single resolveCredential RPC for sandbox and builder targets', async () => {
+    const f = fixture();
+    f.resolveCredential.mockReturnValueOnce(never());
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+
+    const sandboxPending = resolveOutboundCredential(f.env, {
+      ...requestFor(credential, `container:${SANDBOX_ID}`),
+      credentialTarget: 'sandbox',
+    });
+    const sandboxRejection = expect(sandboxPending).rejects.toMatchObject({
+      message: 'Control-plane authorization unavailable',
+      retryable: true,
+    });
+    await vi.advanceTimersByTimeAsync(OUTBOUND_CREDENTIAL_RPC_TIMEOUT_MS);
+    await sandboxRejection;
+    expect(f.sandboxGetByName).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID);
+
+    vi.spyOn(crypto.subtle, 'digest').mockResolvedValue(
+      new Uint8Array(32).fill(7).buffer as ArrayBuffer
+    );
+    const physicalBuilderId = await builderSandboxId(ENVIRONMENT_ID);
+    const builderCredential = createControlPlaneCredential(
+      builderCredentialScope(ENVIRONMENT_ID),
+      'github'
+    );
+    f.buildResolveCredential.mockReturnValueOnce(never());
+    const builderPending = resolveOutboundCredential(f.env, {
+      ...requestFor(builderCredential, `container:${physicalBuilderId}`),
+      credentialTarget: 'environment-build',
+    });
+    const builderRejection = expect(builderPending).rejects.toMatchObject({
+      message: 'Control-plane authorization unavailable',
+      retryable: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.buildGetByName).toHaveBeenCalledExactlyOnceWith(ENVIRONMENT_ID);
+    await vi.advanceTimersByTimeAsync(OUTBOUND_CREDENTIAL_RPC_TIMEOUT_MS);
+    await builderRejection;
+  });
+
+  it('bounds a never-resolving batch RPC without falling back to per-alias resolveCredential', async () => {
+    const f = fixture();
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const resolveNetworkSecrets = vi.fn(() => never());
+    const resolveCredential = vi.fn(async () => ({ credential: 'fallback' }));
+
+    const pending = resolveOutboundCredentials(
+      {
+        ...f.env,
+        SANDBOX_CONTROL: { getByName: () => ({ resolveNetworkSecrets, resolveCredential }) },
+      } as unknown as Cloudflare.Env,
+      {
+        credentials: [credential],
+        outboundContainerId: `container:${SANDBOX_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+        credentialTarget: 'sandbox',
+      }
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(OUTBOUND_CREDENTIAL_RPC_TIMEOUT_MS);
+
+    await expect(pending).resolves.toEqual([{ ok: false, retryable: true }]);
+    expect(resolveNetworkSecrets).toHaveBeenCalledOnce();
+    expect(resolveCredential).not.toHaveBeenCalled();
+  });
+
+  it('bounds a never-resolving per-alias fallback resolveCredential RPC', async () => {
+    const f = fixture();
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const resolveNetworkSecrets = vi.fn(async () => {
+      throw new TypeError('The RPC receiver does not implement the method "resolveNetworkSecrets"');
+    });
+    const resolveCredential = vi.fn(() => never());
+
+    const pending = resolveOutboundCredentials(
+      {
+        ...f.env,
+        SANDBOX_CONTROL: { getByName: () => ({ resolveNetworkSecrets, resolveCredential }) },
+      } as unknown as Cloudflare.Env,
+      {
+        credentials: [credential],
+        outboundContainerId: `container:${SANDBOX_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+        credentialTarget: 'sandbox',
+      }
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(OUTBOUND_CREDENTIAL_RPC_TIMEOUT_MS);
+
+    await expect(pending).resolves.toEqual([{ ok: false, retryable: true }]);
+    expect(resolveCredential).toHaveBeenCalledOnce();
+  });
+
+  it('runs hanging non-secret aliases concurrently with healthy secret groups', async () => {
+    const f = fixture();
+    const secret = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const github = createControlPlaneCredential(SANDBOX_ID, 'github');
+    const resolveNetworkSecrets = vi.fn(async () => [
+      { ok: true as const, result: { batch: true } },
+    ]);
+    const resolveCredential = vi.fn(() => never());
+
+    const pending = resolveOutboundCredentials(
+      {
+        ...f.env,
+        SANDBOX_CONTROL: { getByName: () => ({ resolveNetworkSecrets, resolveCredential }) },
+      } as unknown as Cloudflare.Env,
+      {
+        credentials: [secret, github],
+        outboundContainerId: `container:${SANDBOX_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+        credentialTarget: 'sandbox',
+      }
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(OUTBOUND_CREDENTIAL_RPC_TIMEOUT_MS);
+
+    await expect(pending).resolves.toEqual([
+      { ok: true, result: { batch: true } },
+      { ok: false, retryable: true },
+    ]);
+    expect(resolveNetworkSecrets).toHaveBeenCalledOnce();
+    expect(resolveCredential).toHaveBeenCalledOnce();
+  });
+
+  it('isolates a hanging target DO group from a healthy sibling group', async () => {
+    const f = fixture(id =>
+      id === SANDBOX_ID || id === SENDER_ID ? 'container:shared' : `container:${id}`
+    );
+    const hanging = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const healthy = createControlPlaneCredential(SENDER_ID, 'secret');
+    const hangingBatch = vi.fn(() => never());
+    const hangingFallback = vi.fn(async () => ({ credential: 'fallback' }));
+    const healthyBatch = vi.fn(async () => [{ ok: true as const, result: { healthy: true } }]);
+
+    const pending = resolveOutboundCredentials(
+      {
+        ...f.env,
+        SANDBOX_CONTROL: {
+          getByName: (name: string) =>
+            name === SANDBOX_ID
+              ? { resolveNetworkSecrets: hangingBatch, resolveCredential: hangingFallback }
+              : { resolveNetworkSecrets: healthyBatch },
+        },
+      } as unknown as Cloudflare.Env,
+      {
+        credentials: [hanging, healthy],
+        outboundContainerId: 'container:shared',
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+        credentialTarget: 'sandbox',
+      }
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(OUTBOUND_CREDENTIAL_RPC_TIMEOUT_MS);
+
+    await expect(pending).resolves.toEqual([
+      { ok: false, retryable: true },
+      { ok: true, result: { healthy: true } },
+    ]);
+    expect(healthyBatch).toHaveBeenCalledOnce();
+    expect(hangingFallback).not.toHaveBeenCalled();
+  });
+
+  it('shares one deadline across the container target lookup and resolution RPC', async () => {
+    const f = fixture();
+    f.containers.outboundCredentialTarget.mockReturnValueOnce(
+      new Promise<OutboundCredentialTarget | null>(resolve => {
+        setTimeout(() => resolve('sandbox'), 4_000);
+      })
+    );
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const resolveNetworkSecrets = vi.fn(() => never());
+
+    const pending = resolveOutboundCredentials(
+      {
+        ...f.env,
+        SANDBOX_CONTROL: { getByName: () => ({ resolveNetworkSecrets }) },
+      } as unknown as Cloudflare.Env,
+      {
+        credentials: [credential],
+        outboundContainerId: `container:${SANDBOX_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+      }
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(resolveNetworkSecrets).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(OUTBOUND_CREDENTIAL_RPC_TIMEOUT_MS - 4_000);
+    await expect(pending).resolves.toEqual([{ ok: false, retryable: true }]);
+  });
+
+  it('stops waiting immediately on caller abort and preserves non-retryable aborts', async () => {
+    const f = fixture();
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const resolveNetworkSecrets = vi.fn(() => never());
+    const controller = new AbortController();
+
+    const pending = resolveOutboundCredentials(
+      {
+        ...f.env,
+        SANDBOX_CONTROL: { getByName: () => ({ resolveNetworkSecrets }) },
+      } as unknown as Cloudflare.Env,
+      {
+        credentials: [credential],
+        outboundContainerId: `container:${SANDBOX_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+        credentialTarget: 'sandbox',
+      },
+      { deadlineAt: Date.now() + OUTBOUND_CREDENTIAL_RPC_TIMEOUT_MS, signal: controller.signal }
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resolveNetworkSecrets).toHaveBeenCalledOnce();
+    controller.abort(new DOMException('cancelled', 'AbortError'));
+
+    await expect(pending).resolves.toEqual([{ ok: false, retryable: false }]);
+  });
+
+  it('classifies a retryable caller abort reason as retryable', async () => {
+    const f = fixture();
+    f.containers.outboundCredentialTarget.mockReturnValueOnce(never());
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const controller = new AbortController();
+
+    const pending = resolveOutboundCredential(
+      f.env,
+      requestFor(credential, `container:${SANDBOX_ID}`),
+      { signal: controller.signal }
+    );
+    const rejection = expect(pending).rejects.toMatchObject({
+      message: 'Control-plane authorization unavailable',
+      retryable: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort(new DOMException('upstream timeout', 'TimeoutError'));
+    await rejection;
+  });
+
+  it('short-circuits a pre-aborted signal without issuing any RPC', async () => {
+    const f = fixture();
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const resolveNetworkSecrets = vi.fn(async () => []);
+    const controller = new AbortController();
+    controller.abort(new DOMException('cancelled', 'AbortError'));
+
+    await expect(
+      resolveOutboundCredentials(
+        {
+          ...f.env,
+          SANDBOX_CONTROL: { getByName: () => ({ resolveNetworkSecrets }) },
+        } as unknown as Cloudflare.Env,
+        {
+          credentials: [credential],
+          outboundContainerId: `container:${SANDBOX_ID}`,
+          url: 'https://api.example.com/resource',
+          method: 'GET',
+          credentialTarget: 'sandbox',
+        },
+        { signal: controller.signal }
+      )
+    ).resolves.toEqual([{ ok: false, retryable: false }]);
+    expect(resolveNetworkSecrets).not.toHaveBeenCalled();
+  });
+
+  it('throws RangeError for non-finite deadlines instead of swallowing them', async () => {
+    const f = fixture();
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const request = requestFor(credential, `container:${SANDBOX_ID}`);
+
+    await expect(
+      resolveOutboundCredential(f.env, request, { deadlineAt: Number.NaN })
+    ).rejects.toBeInstanceOf(RangeError);
+    await expect(
+      resolveOutboundCredential(f.env, request, { deadlineAt: Number.POSITIVE_INFINITY })
+    ).rejects.toBeInstanceOf(RangeError);
+    await expect(
+      resolveOutboundCredentials(
+        f.env,
+        { ...request, credentials: [credential] },
+        { deadlineAt: Number.NaN }
+      )
+    ).rejects.toBeInstanceOf(RangeError);
+    f.containers.get.mockImplementationOnce(() => {
+      throw new Error('stub unavailable');
+    });
+    await expect(
+      readRecordedContainerTarget(f.env.SANDBOX_CONTAINERS, `container:${SANDBOX_ID}`, {
+        deadlineAt: Number.NaN,
+      })
+    ).rejects.toBeInstanceOf(RangeError);
   });
 });

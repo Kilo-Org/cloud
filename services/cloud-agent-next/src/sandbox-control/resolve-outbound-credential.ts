@@ -1,3 +1,8 @@
+import {
+  isDurableObjectRetryDeadline,
+  stubRetryForDeadline,
+  withCallScope,
+} from '@kilocode/worker-utils';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
 import { getSandboxControlStub } from './stub.js';
 import { builderCredentialEnvironmentId } from '../network-secrets/builder-scope.js';
@@ -6,6 +11,32 @@ import type { NetworkSecretBatchResolution } from '../network-secrets/contract.j
 import type { SandboxContainers } from '../sandbox-containers/SandboxContainers.js';
 
 export type OutboundCredentialTarget = 'sandbox' | 'environment-build';
+
+/** Bounds a single outbound credential resolution across all of its Durable Object RPCs. */
+export const OUTBOUND_CREDENTIAL_RPC_TIMEOUT_MS = 5_000;
+
+export type OutboundCredentialCallOptions = {
+  deadlineAt?: number;
+  signal?: AbortSignal;
+};
+
+function callScopeFor(options: OutboundCredentialCallOptions | undefined): {
+  deadlineAt: number;
+  signal?: AbortSignal;
+} {
+  const deadlineAt = options?.deadlineAt ?? Date.now() + OUTBOUND_CREDENTIAL_RPC_TIMEOUT_MS;
+  if (!Number.isFinite(deadlineAt)) {
+    throw new RangeError('Durable Object call deadlineAt must be finite');
+  }
+  return options?.signal === undefined ? { deadlineAt } : { deadlineAt, signal: options.signal };
+}
+
+function isRetryableFailure(error: unknown): boolean {
+  return (
+    isDurableObjectRetryDeadline(error) ||
+    (typeof error === 'object' && error !== null && Reflect.get(error, 'retryable') === true)
+  );
+}
 
 type ResolveOutboundCredentialInput = {
   credential: string;
@@ -42,26 +73,37 @@ type ResolveCredentialStub = OutboundCredentialStub & {
   resolveCredential: NonNullable<OutboundCredentialStub['resolveCredential']>;
 };
 
+type ResolveNetworkSecretsStub = OutboundCredentialStub & {
+  resolveNetworkSecrets: NonNullable<OutboundCredentialStub['resolveNetworkSecrets']>;
+};
+
 function batchFailure(error: unknown): NetworkSecretBatchResolution {
   return {
     ok: false,
-    retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
+    retryable: isRetryableFailure(error),
   };
 }
 
 /** A receiver that predates an RPC method appears callable through a Workers RPC stub. */
 function isRpcMethodUnavailable(error: unknown, method: string): boolean {
   return (
+    !isDurableObjectRetryDeadline(error) &&
     error instanceof Error &&
     error.message.includes('does not implement the method') &&
     error.message.includes(method)
   );
 }
 
+function hasResolveNetworkSecrets(stub: OutboundCredentialStub): stub is ResolveNetworkSecretsStub {
+  return typeof stub.resolveNetworkSecrets === 'function';
+}
+
 export async function readRecordedContainerTarget(
   containers: Cloudflare.Env['SANDBOX_CONTAINERS'] | undefined,
-  outboundContainerId: string
+  outboundContainerId: string,
+  options?: OutboundCredentialCallOptions
 ): Promise<OutboundCredentialTarget | null> {
+  const scope = callScopeFor(options);
   if (
     !containers ||
     typeof containers.idFromString !== 'function' ||
@@ -71,13 +113,15 @@ export async function readRecordedContainerTarget(
   }
   let stub: DurableObjectStub<SandboxContainers>;
   try {
-    stub = containers.get(containers.idFromString(outboundContainerId));
+    stub = containers.get(containers.idFromString(outboundContainerId), {
+      retry: stubRetryForDeadline(scope.deadlineAt),
+    });
   } catch {
     return null;
   }
   if (typeof stub.outboundCredentialTarget !== 'function') return null;
   try {
-    const target = await stub.outboundCredentialTarget();
+    const target = await withCallScope(scope, () => stub.outboundCredentialTarget());
     return target === 'sandbox' || target === 'environment-build' ? target : null;
   } catch (error) {
     if (isRpcMethodUnavailable(error, 'outboundCredentialTarget')) return null;
@@ -111,15 +155,17 @@ function normalizeBatchResponse(
 
 export async function resolveOutboundCredential(
   env: Cloudflare.Env,
-  input: ResolveOutboundCredentialInput
+  input: ResolveOutboundCredentialInput,
+  options?: OutboundCredentialCallOptions
 ): Promise<unknown> {
+  const scope = callScopeFor(options);
   const parsed = parseControlPlaneCredential(input.credential);
   if (!parsed) return null;
   if (parsed.purpose === 'kilo') return null;
   if (!input.outboundContainerId) return null;
   const sanitize = (error: unknown) =>
     Object.assign(new Error('Control-plane authorization unavailable'), {
-      retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
+      retryable: isRetryableFailure(error),
     });
   const containers = env.SANDBOX_CONTAINERS;
   if (!containers?.idFromName) throw sanitize(undefined);
@@ -127,7 +173,7 @@ export async function resolveOutboundCredential(
     containers.idFromName(logicalId).toString() === input.outboundContainerId;
   const recordedContainerTarget = async (): Promise<OutboundCredentialTarget | null> => {
     try {
-      return await readRecordedContainerTarget(containers, input.outboundContainerId);
+      return await readRecordedContainerTarget(containers, input.outboundContainerId, scope);
     } catch (error) {
       throw sanitize(error);
     }
@@ -147,8 +193,8 @@ export async function resolveOutboundCredential(
     if (!matchesContainer(await builderSandboxId(builderEnvironmentId))) return null;
     if (!env.ENVIRONMENT_BUILD) throw sanitize(undefined);
     try {
-      return await env.ENVIRONMENT_BUILD.getByName(builderEnvironmentId).resolveCredential(
-        rpcInput
+      return await withCallScope<unknown>(scope, () =>
+        env.ENVIRONMENT_BUILD.getByName(builderEnvironmentId).resolveCredential(rpcInput)
       );
     } catch (error) {
       throw sanitize(error);
@@ -162,7 +208,9 @@ export async function resolveOutboundCredential(
   if (target === undefined && (await recordedContainerTarget()) !== 'sandbox') return null;
   if (!env.SANDBOX_CONTROL) throw sanitize(undefined);
   try {
-    return await getSandboxControlStub(env, parsed.sandboxId).resolveCredential(rpcInput);
+    return await withCallScope<unknown>(scope, () =>
+      getSandboxControlStub(env, parsed.sandboxId).resolveCredential(rpcInput)
+    );
   } catch (error) {
     throw sanitize(error);
   }
@@ -175,8 +223,10 @@ export async function resolveOutboundCredential(
  */
 export async function resolveOutboundCredentials(
   env: Cloudflare.Env,
-  input: ResolveOutboundCredentialsInput
+  input: ResolveOutboundCredentialsInput,
+  options?: OutboundCredentialCallOptions
 ): Promise<NetworkSecretBatchResolution[]> {
+  const scope = callScopeFor(options);
   const count = input.credentials.length;
   const outcomes: (NetworkSecretBatchResolution | undefined)[] = new Array<
     NetworkSecretBatchResolution | undefined
@@ -280,7 +330,7 @@ export async function resolveOutboundCredentials(
     try {
       recorded = {
         ok: true,
-        target: await readRecordedContainerTarget(containers, input.outboundContainerId),
+        target: await readRecordedContainerTarget(containers, input.outboundContainerId, scope),
       };
     } catch (error) {
       recorded = { ok: false, error };
@@ -342,26 +392,28 @@ export async function resolveOutboundCredentials(
       credential: candidate.credential,
     });
   }
-  await Promise.all(
-    otherCandidates.map(async candidate => {
+  await Promise.all([
+    ...otherCandidates.map(async candidate => {
       try {
         outcomes[candidate.index] = {
           ok: true,
-          result: await resolveOutboundCredential(env, {
-            credential: candidate.credential,
-            outboundContainerId: input.outboundContainerId,
-            url: input.url,
-            method: input.method,
-            ...(target === undefined ? {} : { credentialTarget: target }),
-          }),
+          result: await resolveOutboundCredential(
+            env,
+            {
+              credential: candidate.credential,
+              outboundContainerId: input.outboundContainerId,
+              url: input.url,
+              method: input.method,
+              ...(target === undefined ? {} : { credentialTarget: target }),
+            },
+            scope
+          ),
         };
       } catch (error) {
         outcomes[candidate.index] = batchFailure(error);
       }
-    })
-  );
-  await Promise.all(
-    [...groups.values()].map(async group => {
+    }),
+    ...[...groups.values()].map(async group => {
       const assign = (outcome: NetworkSecretBatchResolution): void => {
         for (const entry of group.entries) outcomes[entry.index] = outcome;
       };
@@ -384,16 +436,19 @@ export async function resolveOutboundCredentials(
         assign(batchFailure(error));
         return;
       }
-      if (typeof stub.resolveNetworkSecrets === 'function') {
+      if (hasResolveNetworkSecrets(stub)) {
+        const batchStub = stub;
         let batchResponse: { response: unknown } | null = null;
         try {
           batchResponse = {
-            response: await stub.resolveNetworkSecrets({
-              credentials: group.entries.map(entry => entry.credential),
-              outboundContainerId: input.outboundContainerId,
-              url: input.url,
-              method: input.method,
-            }),
+            response: await withCallScope(scope, () =>
+              batchStub.resolveNetworkSecrets({
+                credentials: group.entries.map(entry => entry.credential),
+                outboundContainerId: input.outboundContainerId,
+                url: input.url,
+                method: input.method,
+              })
+            ),
           };
         } catch (error) {
           if (!isRpcMethodUnavailable(error, 'resolveNetworkSecrets')) {
@@ -419,19 +474,21 @@ export async function resolveOutboundCredentials(
           try {
             outcomes[entry.index] = {
               ok: true,
-              result: await credentialStub.resolveCredential({
-                credential: entry.credential,
-                outboundContainerId: input.outboundContainerId,
-                url: input.url,
-                method: input.method,
-              }),
+              result: await withCallScope(scope, () =>
+                credentialStub.resolveCredential({
+                  credential: entry.credential,
+                  outboundContainerId: input.outboundContainerId,
+                  url: input.url,
+                  method: input.method,
+                })
+              ),
             };
           } catch (error) {
             outcomes[entry.index] = batchFailure(error);
           }
         })
       );
-    })
-  );
+    }),
+  ]);
   return outcomes as NetworkSecretBatchResolution[];
 }

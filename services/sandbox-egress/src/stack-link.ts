@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import { AWS_EGRESS_CONTROL_TIMEOUT_MS } from '@kilocode/worker-utils/aws-egress';
 import {
+  AWS_STACK_PROXY_FRESHNESS_MS,
   AWS_STACK_PROXY_HEARTBEAT_MS,
   AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
   AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES,
@@ -56,6 +57,8 @@ type LinkFailureReason =
   | 'handshake_timeout';
 const FAILURE_LOG_COOLDOWN_MS = 60_000;
 const FAILURE_DETAIL_MAX_CHARS = 200;
+/** A link must stay ready with fresh grants this long before its drop resets reconnect backoff. */
+const RECONNECT_BACKOFF_RESET_UPTIME_MS = AWS_STACK_PROXY_FRESHNESS_MS;
 
 /** Collapses an error into one line, strips token-like values, and caps its length. */
 function sanitizeFailureDetail(value: unknown): string | undefined {
@@ -114,6 +117,7 @@ type StackLinkState =
   | {
       kind: 'ready';
       socket: LinkSocket;
+      readyAt: number;
       closeStale: () => void;
       heartbeat: ReturnType<typeof setInterval>;
     };
@@ -581,7 +585,7 @@ export function createStackLink(input: {
           }
           pendingHeartbeats.push(now());
         }, AWS_STACK_PROXY_HEARTBEAT_MS);
-        linkState = { kind: 'ready', socket, closeStale, heartbeat };
+        linkState = { kind: 'ready', socket, readyAt: now(), closeStale, heartbeat };
         failureWindows.clear();
         flushPendingEgressDiagnostics(socket);
         input.onReady?.();
@@ -642,6 +646,11 @@ export function createStackLink(input: {
       finished = true;
       const current = linkState;
       const reachedReady = current.kind === 'ready' && current.socket === socket;
+      const healthy =
+        reachedReady &&
+        current.kind === 'ready' &&
+        now() - current.readyAt >= RECONNECT_BACKOFF_RESET_UPTIME_MS &&
+        grants.fresh();
       clearTimeout(handshakeTimeout);
       if (current.kind !== 'idle' && current.socket === socket) {
         if (current.kind === 'ready') clearInterval(current.heartbeat);
@@ -655,7 +664,7 @@ export function createStackLink(input: {
       }
       if (reachedReady) input.onDisconnected?.();
       for (const entry of pending.values()) entry.reject(new ControlPlaneUnavailable());
-      closed.resolve(reachedReady);
+      closed.resolve(healthy);
     };
     /** Closes the socket best-effort, then always tears down the session even on a half-open link. */
     function closeAndFinish(code?: number, reason?: string) {
@@ -703,11 +712,11 @@ export function createStackLink(input: {
       let attempt = 0;
       while (!signal.aborted) {
         // Only an abort ends the loop: without a link every grant expires and the stack has no egress.
-        const reachedReady = await session(signal).catch(error => {
+        const healthy = await session(signal).catch(error => {
           if (!signal.aborted) logLinkFailure('session_error', error);
           return false;
         });
-        attempt = reachedReady ? 0 : attempt + 1;
+        attempt = healthy ? 0 : attempt + 1;
         await wait(reconnectDelay(attempt), undefined, { signal }).catch(() => {});
       }
     },

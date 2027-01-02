@@ -285,3 +285,30 @@ export async function tryCancelFirstStatementFallsThrough() {
   if (flag) return { ok: false };
   return response;
 }
+
+export async function webClientRetryAndNonOkEarlyReturnAfterCancel() {
+  let response: Response;
+  try {
+    response = await fetch(url);
+  } catch {
+    return { ok: false };
+  }
+  if (response.status === 429 || response.status >= 500) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  return response;
+}
+
+export async function injectedFetchImplEarlyThrowAfterCancel(fetchImpl: typeof fetch) {
+  const response = await fetchImpl(url);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error('request failed');
+  }
+  return response;
+}

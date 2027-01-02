@@ -1,4 +1,6 @@
 import { Hono } from 'hono';
+import type { Hono as HonoType } from 'hono';
+import * as honoTypes from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { bodyLimit as enforceBodyLimit } from 'hono/body-limit';
 import * as honoBodyLimit from 'hono/body-limit';
@@ -275,3 +277,43 @@ function setUnsafeHandler() {
 functionOverwrittenHandler = async c => c.json({ ok: true });
 setUnsafeHandler();
 app.post('/function-write-before-dominating', functionOverwrittenHandler);
+
+function registerTypedRoutes(app: Hono<{ Variables: { userId: string } }>) {
+  app.post('/typed-hono', async c => {
+    const body = await c.req.json(); // reported
+    return c.json(body);
+  });
+}
+
+function registerTypeOnlyAliasRoutes(app: HonoType) {
+  app.put('/typed-type-only-alias', async c => {
+    const body = await c.req.json(); // reported
+    return c.json(body);
+  });
+}
+
+function registerNamespaceTypedRoutes(app: honoTypes.Hono<{ Variables: { userId: string } }>) {
+  app.on(
+    'POST',
+    '/typed-namespace-on',
+    zodJsonValidator(jsonSchema), // reported
+    async c => {
+      const body = c.req.valid('json'); // reported
+      return c.json(body);
+    }
+  );
+}
+
+function registerDefaultedTypedRoutes(
+  app: Hono<{ Variables: { userId: string } }> = new Hono<{ Variables: { userId: string } }>()
+) {
+  app.patch('/defaulted-typed-hono', async c => {
+    const body = await c.req.json(); // reported
+    return c.json(body);
+  });
+}
+
+void registerTypedRoutes;
+void registerTypeOnlyAliasRoutes;
+void registerNamespaceTypedRoutes;
+void registerDefaultedTypedRoutes;

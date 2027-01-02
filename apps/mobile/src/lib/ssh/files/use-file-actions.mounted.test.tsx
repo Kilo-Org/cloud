@@ -85,6 +85,8 @@ function previewFiles(): string[] {
 let actions: {
   preview: FilePreview | null;
   openPreview: (entry: typeof image) => Promise<void>;
+  sharePreview: () => Promise<void>;
+  shareFile: (name: string) => void;
   closePreview: () => void;
   retryPreview: () => void;
   showPreview: (preview: FilePreview) => void;
@@ -92,6 +94,8 @@ let actions: {
 } = {
   preview: null,
   openPreview: () => Promise.resolve(),
+  sharePreview: () => Promise.resolve(),
+  shareFile: vi.fn<(name: string) => void>(),
   closePreview: vi.fn<() => void>(),
   retryPreview: vi.fn<() => void>(),
   showPreview: vi.fn<(preview: FilePreview) => void>(),
@@ -153,6 +157,7 @@ beforeEach(() => {
   transferStore.reset();
   transferStore.subscribe.mockClear();
   vi.mocked(shareLocalFile).mockReset();
+  vi.mocked(startDownload).mockReset();
   native.download.mockReset();
   native.download.mockImplementation((_channel, _remote, local) => {
     fakeFs.files.set(local, 'bytes');
@@ -577,4 +582,170 @@ it('reduces picker names before joining them onto the remote directory', async (
   expect(startUpload).toHaveBeenCalledWith(
     expect.objectContaining({ remotePath: '/notes.txt', name: 'notes.txt' })
   );
+});
+
+it('shares a loaded image preview from the cached copy without re-downloading', async () => {
+  await mountProbe();
+  const uri = await openPreviewCopy();
+
+  await act(async () => {
+    await actions.sharePreview();
+  });
+
+  expect(startDownload).not.toHaveBeenCalled();
+  expect(shareLocalFile).toHaveBeenCalledWith(uri);
+  expect(isTempFileRegistered(uri)).toBe(true);
+
+  act(() => {
+    actions.closePreview();
+  });
+  expect(fakeFs.files.has(uri)).toBe(true);
+});
+
+it('keeps the cache URI on a loaded text preview and shares that copy', async () => {
+  native.download.mockImplementationOnce((_channel, _remote, local) => {
+    fakeFs.files.set(local, 'hello world');
+    return Promise.resolve(11);
+  });
+  await mountProbe();
+  await act(async () => {
+    await actions.openPreview({ ...image, name: 'notes.txt' });
+  });
+  const uri = actions.preview?.uri;
+  if (uri === null || uri === undefined) {
+    throw new Error('expected a loaded text preview URI');
+  }
+  expect(actions.preview?.text).toBe('hello world');
+
+  await act(async () => {
+    await actions.sharePreview();
+  });
+
+  expect(startDownload).not.toHaveBeenCalled();
+  expect(shareLocalFile).toHaveBeenCalledWith(uri);
+  expect(isTempFileRegistered(uri)).toBe(true);
+});
+
+it('shares nothing for a stale preview tap after the preview closes', async () => {
+  await mountProbe();
+  await openPreviewCopy();
+  const staleShare = actions.sharePreview;
+
+  act(() => {
+    actions.closePreview();
+  });
+  await act(async () => {
+    await staleShare();
+  });
+
+  expect(shareLocalFile).not.toHaveBeenCalled();
+  expect(startDownload).not.toHaveBeenCalled();
+});
+
+it('shares nothing for a fixture preview without a cached file', async () => {
+  await mountProbe();
+  act(() => {
+    actions.showPreview({
+      name: 'fixture.log',
+      kind: 'text',
+      loading: false,
+      code: null,
+      uri: null,
+      text: 'fixture',
+    });
+  });
+
+  await act(async () => {
+    await actions.sharePreview();
+  });
+
+  expect(shareLocalFile).not.toHaveBeenCalled();
+  expect(startDownload).not.toHaveBeenCalled();
+});
+
+it('falls back to downloading the original path when the preview is too large', async () => {
+  native.download.mockImplementationOnce((...args) => {
+    const local = args[2];
+    const options = args[3];
+    fakeFs.files.set(local, 'partial');
+    options?.onProgress?.({ transferred: MAX_IMAGE_PREVIEW_BYTES + 1, total: 1 });
+    return Promise.reject(new Error('cancelled'));
+  });
+  vi.mocked(startDownload).mockReturnValueOnce('transfer-large');
+  await mountProbe();
+  await act(async () => {
+    await actions.openPreview(image);
+  });
+  expect(actions.preview?.code).toBe('TooLarge');
+
+  await act(async () => {
+    await actions.sharePreview();
+  });
+
+  expect(startDownload).toHaveBeenCalledWith({
+    sessionId: 'session',
+    sftpId: 'channel',
+    remotePath: '/image.png',
+    name: 'image.png',
+  });
+  expect(shareLocalFile).not.toHaveBeenCalled();
+});
+
+it('shares nothing for a non-oversized preview error', async () => {
+  native.download.mockImplementationOnce(() => Promise.reject(new Error('boom')));
+  await mountProbe();
+  await act(async () => {
+    await actions.openPreview(image);
+  });
+  expect(actions.preview?.code).toBe('Protocol');
+
+  await act(async () => {
+    await actions.sharePreview();
+  });
+
+  expect(startDownload).not.toHaveBeenCalled();
+  expect(shareLocalFile).not.toHaveBeenCalled();
+});
+
+async function openTooLargePreview(): Promise<void> {
+  native.download.mockImplementationOnce((...args) => {
+    const local = args[2];
+    const options = args[3];
+    fakeFs.files.set(local, 'partial');
+    options?.onProgress?.({ transferred: MAX_IMAGE_PREVIEW_BYTES + 1, total: 1 });
+    return Promise.reject(new Error('cancelled'));
+  });
+  await mountProbe();
+  await act(async () => {
+    await actions.openPreview(image);
+  });
+  expect(actions.preview?.code).toBe('TooLarge');
+}
+
+it('shares nothing for a stale too-large fallback tap after the preview closes', async () => {
+  await openTooLargePreview();
+  const staleShare = actions.sharePreview;
+
+  act(() => {
+    actions.closePreview();
+  });
+  await act(async () => {
+    await staleShare();
+  });
+
+  expect(startDownload).not.toHaveBeenCalled();
+});
+
+it('shares nothing for a stale too-large fallback tap after another preview opens', async () => {
+  await openTooLargePreview();
+  const staleShare = actions.sharePreview;
+
+  await act(async () => {
+    await actions.openPreview({ ...image, name: 'other.png' });
+  });
+  await act(async () => {
+    await staleShare();
+  });
+
+  expect(startDownload).not.toHaveBeenCalled();
 });

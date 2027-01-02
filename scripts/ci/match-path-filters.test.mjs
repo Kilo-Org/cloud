@@ -42,9 +42,9 @@ test('explicit full forces every filter even when main was reused', () => {
   assert.equal(out.web_test_mode, 'full');
   assert.equal(
     out.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96]'
   );
-  assert.equal(out.web_test_shard_count, '72');
+  assert.equal(out.web_test_shard_count, '96');
   assert.equal(JSON.parse(out.uts_postgres_suites).length, 6);
 });
 
@@ -69,7 +69,7 @@ test('invalid base fails closed by enabling every filter and full web tests', ()
   assert.equal(out.web_test_mode, 'full');
   assert.equal(
     out.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96]'
   );
 });
 
@@ -188,7 +188,7 @@ test('web-test from test_only files requires a Jest test under apps/web', () => 
   );
 });
 
-test('scoped PR and merge_group web source changes select related web test mode while push selects full 72 shards', () => {
+test('scoped PR and merge_group web source changes select related web test mode while push selects full 96 shards', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['apps/web/src/routers/user-router.ts'],
@@ -218,26 +218,77 @@ test('scoped PR and merge_group web source changes select related web test mode 
   assert.equal(push.web_test_mode, 'full');
   assert.equal(
     push.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96]'
   );
-  assert.equal(push.web_test_shard_count, '72');
+  assert.equal(push.web_test_shard_count, '96');
 });
 
-test('related web-test shard count follows the predicted single-job test time', () => {
+test('related web-test shard count uses the six-worker estimate with narrow fast paths', () => {
   const components = count =>
     Array.from({ length: count }, (_, index) => `apps/web/src/components/C${index}.tsx`);
+  const componentTests = count =>
+    Array.from({ length: count }, (_, index) => `apps/web/src/components/C${index}.test.tsx`);
   const select = changedFiles =>
     evaluateFilters({ changedFiles, baseValid: true, eventName: 'merge_group' });
 
-  const three = select(components(3));
-  assert.equal(three.web_test_mode, 'related');
-  assert.equal(three.web_test_shards, '[1]');
-  assert.equal(three.web_test_shard_count, '1');
+  // 1-3 non-heavy test files split the 21 guards across two shards (no 1/1 bypass).
+  for (const count of [1, 2, 3]) {
+    const out = select(componentTests(count));
+    assert.equal(out.web_test_mode, 'related-sharded');
+    assert.equal(out.web_test_shards, '[1,2]');
+    assert.equal(out.web_test_shard_count, '2');
+  }
 
-  const testOnly = select(['apps/web/src/routers/user-router.test.ts']);
-  assert.equal(testOnly.web_test_mode, 'related');
-  assert.equal(testOnly.web_test_shards, '[1]');
-  assert.equal(testOnly.web_test_shard_count, '1');
+  // A single heavy test file misses the two-shard fast path and uses the estimate.
+  for (const heavyFile of [
+    'apps/web/src/routers/user-router.test.ts',
+    'apps/web/src/lib/kilo-pass-org/consumption.test.ts',
+    'apps/web/src/lib/providers/openrouter/sync-alias-pins.test.ts',
+    'packages/web-shared/src/lib/trpc/init.test.ts',
+  ]) {
+    const singleHeavyTest = select([heavyFile]);
+    assert.equal(singleHeavyTest.web_test_mode, 'related-sharded', heavyFile);
+    assert.equal(singleHeavyTest.web_test_shard_count, '6', heavyFile);
+  }
+
+  // A single `.tsx` component leaf runs across two shards, while `.ts`
+  // helpers/hooks under `components/` use the full estimator.
+  const singleLeaf = select(['apps/web/src/components/C0.tsx']);
+  assert.equal(singleLeaf.web_test_mode, 'related-sharded');
+  assert.equal(singleLeaf.web_test_shards, '[1,2]');
+  assert.equal(singleLeaf.web_test_shard_count, '2');
+
+  // `.test.js` files share the same extension set as heavy test classification.
+  const singleJsTest = select(['apps/web/src/components/C0.test.js']);
+  assert.equal(singleJsTest.web_test_mode, 'related-sharded');
+  assert.equal(singleJsTest.web_test_shards, '[1,2]');
+  assert.equal(singleJsTest.web_test_shard_count, '2');
+
+  // Every other source change, 2-3 sources, and mixed batches use the estimate.
+  for (const changedFiles of [
+    ['apps/web/src/components/helper.ts'],
+    ['apps/web/src/hooks/use-a.ts'],
+    components(2),
+    components(3),
+    ['apps/web/src/hooks/use-a.ts', 'apps/web/src/hooks/use-b.ts'],
+    [...components(2), componentTests(1)[0]],
+  ]) {
+    const out = select(changedFiles);
+    assert.equal(out.web_test_mode, 'related-sharded', changedFiles.join(','));
+    assert.ok(Number(out.web_test_shard_count) >= 6, changedFiles.join(','));
+    assert.equal(out.web_test_shard_count, '6', changedFiles.join(','));
+  }
+
+  // API/middleware/gateway sources use the same calculated estimate.
+  for (const file of [
+    'apps/web/src/app/api/foo/route.ts',
+    'apps/web/src/middleware.ts',
+    'apps/ai-gateway/src/index.ts',
+  ]) {
+    const out = select([file]);
+    assert.equal(out.web_test_mode, 'related-sharded', file);
+    assert.equal(out.web_test_shard_count, '6', file);
+  }
 
   const testPlusSource = select([
     'apps/web/src/routers/user-router.test.ts',
@@ -250,10 +301,29 @@ test('related web-test shard count follows the predicted single-job test time', 
   );
   assert.equal(testPlusSource.web_test_shard_count, '20');
 
+  // Larger or heavy DB/integration test-only batches honor the calculated count.
+  const mixedHeavyTests = select([
+    componentTests(1)[0],
+    'apps/web/src/lib/one.integration.test.ts',
+  ]);
+  assert.equal(mixedHeavyTests.web_test_mode, 'related-sharded');
+  assert.equal(mixedHeavyTests.web_test_shard_count, '6');
+
+  const fourTests = select(componentTests(4));
+  assert.equal(fourTests.web_test_mode, 'related-sharded');
+  assert.equal(fourTests.web_test_shard_count, '8');
+
+  const twoIntegrationTests = select([
+    'apps/web/src/lib/one.integration.test.ts',
+    'apps/web/src/lib/two.integration.test.ts',
+  ]);
+  assert.equal(twoIntegrationTests.web_test_mode, 'related-sharded');
+  assert.equal(twoIntegrationTests.web_test_shard_count, '6');
+
   const four = select(components(4));
   assert.equal(four.web_test_mode, 'related-sharded');
-  assert.equal(four.web_test_shards, '[1,2,3,4,5,6]');
-  assert.equal(four.web_test_shard_count, '6');
+  assert.equal(four.web_test_shards, '[1,2,3,4,5,6,7,8]');
+  assert.equal(four.web_test_shard_count, '8');
 
   const capped = select(
     Array.from({ length: 20 }, (_, index) => `apps/web/src/lib/module-${index}.ts`)
@@ -303,7 +373,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
     assert.equal(out.web_test_mode, 'full', label);
     assert.equal(
       out.web_test_shards,
-      '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72]',
+      '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96]',
       label
     );
     assert.deepEqual(JSON.parse(out.web_test_files), [], label);
@@ -317,7 +387,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
   assert.equal(invalidBase.web_test_mode, 'full');
   assert.equal(
     invalidBase.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96]'
   );
 
   const empty = evaluateFilters({
@@ -411,7 +481,8 @@ test('a neutral file outside the web test filter keeps related web tests', () =>
       baseValid: true,
       eventName,
     });
-    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.equal(out.web_test_mode, 'related-sharded', eventName);
+    assert.equal(out.web_test_shards, '[1,2]', eventName);
     assert.deepEqual(JSON.parse(out.web_test_files), [
       'apps/web/src/components/X.tsx',
       ...WEB_SOURCE_GUARD_TESTS,
@@ -498,7 +569,7 @@ test('a neutral file beside a web source is full whenever it alone starts web te
   ];
   for (const file of neutralPaths) {
     assert.equal(isNeutral(file), true, file);
-    const expected = startsWebTestsAlone(file) ? 'full' : 'related';
+    const expected = startsWebTestsAlone(file) ? 'full' : 'related-sharded';
     for (const eventName of ['pull_request', 'merge_group']) {
       const out = evaluateFilters({
         changedFiles: [file, 'apps/web/src/components/X.tsx'],
@@ -1209,7 +1280,7 @@ test('the --full command line selects every filter without a diff', () => {
       })
   );
   assert.equal(outputs.web_test_mode, 'full');
-  assert.equal(outputs.web_test_shard_count, '72');
+  assert.equal(outputs.web_test_shard_count, '96');
   assert.equal(outputs.web_test_files, '[]');
   assert.equal(outputs.test_scripts, 'true');
   assert.equal(outputs.test_scripts_db, 'true');
@@ -1255,7 +1326,7 @@ test('WEB_SOURCE_GUARD_TESTS covers every readdirSync-based Jest test under web,
   assert.deepEqual(nonexistent, [], 'Every WEB_SOURCE_GUARD_TESTS path must exist on disk');
 });
 
-test('PR touching both web source and another workspace falls back to full 72-shard web-test', () => {
+test('PR touching both web source and another workspace falls back to full 96-shard web-test', () => {
   const mixed = evaluateFilters({
     changedFiles: [
       'apps/web/src/routers/user-router.ts',
@@ -1268,7 +1339,7 @@ test('PR touching both web source and another workspace falls back to full 72-sh
   assert.equal(mixed.web_test_mode, 'full');
   assert.equal(
     mixed.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96]'
   );
 
   const withDocs = evaluateFilters({

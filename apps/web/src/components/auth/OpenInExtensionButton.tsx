@@ -18,7 +18,12 @@ export const OpenInExtensionButton = ({
 
   return (
     <Button asChild variant="outline" className={className}>
-      <a target="_blank" href={interstitialUrl} className="inline-flex items-center gap-4">
+      <a
+        target="_blank"
+        rel="noopener noreferrer"
+        href={interstitialUrl}
+        className="inline-flex items-center gap-4"
+      >
         {logoSrc && (
           <Image
             src={logoSrc}

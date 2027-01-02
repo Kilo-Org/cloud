@@ -662,9 +662,6 @@ export function createKilo2Harness(options: {
     },
     terminals,
     worktree: {
-      async listSessionIds(directory) {
-        return (await list(directory)).map(info => info.id);
-      },
       async listSessions(directory) {
         return (await list(directory)).map(info => ({
           id: info.id,

@@ -41,6 +41,7 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { OrganizationGroupsDrawerRef } from './types';
 
@@ -154,6 +155,7 @@ export function GroupDetailsPanel({
     ? `${modelCountLabel}, ${providerCount} ${providerCount === 1 ? 'provider' : 'providers'} enabled`
     : `${modelCountLabel} enabled`;
   const initializedGroupIdRef = useRef<string | null>(null);
+  const expectedPolicyRevisionRef = useRef<number | undefined>(undefined);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -170,6 +172,7 @@ export function GroupDetailsPanel({
     )
       return;
     initializedGroupIdRef.current = groupQuery.data.group.id;
+    expectedPolicyRevisionRef.current = groupQuery.data.policyRevision;
     setName(groupQuery.data.group.name);
     setDescription(groupQuery.data.group.description ?? '');
     setMemberIds(groupQuery.data.group.memberIds);
@@ -335,11 +338,17 @@ export function GroupDetailsPanel({
           ...details,
           groupId: entry.groupId,
           modelPolicy: modelPolicyChanged ? modelPolicy : undefined,
+          ...(expectedPolicyRevisionRef.current === undefined
+            ? {}
+            : { expectedPolicyRevision: expectedPolicyRevisionRef.current }),
         });
         toast.success('Group updated');
       }
       helpers.pop();
     } catch (error) {
+      if (getQueryErrorCode(error) === 'CONFLICT') {
+        void queryClient.invalidateQueries({ queryKey: trpc.organizations.groups.pathKey() });
+      }
       toast.error(
         error instanceof Error
           ? error.message

@@ -15,7 +15,7 @@ import type * as ReactQuery from '@tanstack/react-query';
 import { type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import '@/i18n';
+import { i18n } from '@/i18n';
 import { PrReviewMergeScreen } from './pr-review-merge-screen';
 import { type ProviderPrScope, ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
@@ -152,7 +152,11 @@ const overviewData = {
 const autoMergeUnsupported = { supported: false, reason: 'Workspace has no auto-merge' };
 
 function gitlabMergeParams() {
-  mock.params = { platform: 'gitlab', identity: ['group', 'repo', '12'] };
+  mock.params = {
+    platform: 'gitlab',
+    identity: ['group', 'repo', '12'],
+    expectedHeadSha: overviewData.headSha,
+  };
   mock.scope = {
     ref: { platform: 'gitlab', projectPath: 'group/repo', mrIid: 12 },
     organizationId: null,
@@ -160,7 +164,12 @@ function gitlabMergeParams() {
 }
 
 function bitbucketAutoMergeParams() {
-  mock.params = { platform: 'bitbucket', identity: ['ws', 'repo', '7'], mode: 'enable-auto-merge' };
+  mock.params = {
+    platform: 'bitbucket',
+    identity: ['ws', 'repo', '7'],
+    mode: 'enable-auto-merge',
+    expectedHeadSha: overviewData.headSha,
+  };
   mock.scope = {
     ref: { platform: 'bitbucket', workspace: 'ws', repoSlug: 'repo', prId: 7 },
     organizationId: 'org-1',
@@ -256,6 +265,7 @@ describe('PrReviewMergeScreen provider-read gating', () => {
     const sheet = oneSheet(renderer);
     expect(sheet.props.mergeState).toEqual({ ...gitlabMergeState, canMerge: true });
     expect(sheet.props.autoMergeCapability).toEqual(autoMergeUnsupported);
+    expect(sheet.props.headSha).toBe(overviewData.headSha);
     expect(sheet.props).not.toHaveProperty('onRefetch');
     expect(findError(renderer)).toHaveLength(0);
     unmount();
@@ -313,6 +323,7 @@ describe('PrReviewMergeScreen provider-read gating', () => {
       owner: 'spoofed',
       repo: 'wrong',
       number: '99',
+      expectedHeadSha: overviewData.headSha,
     };
     mock.scope = {
       ref: { platform: 'gitlab', projectPath: 'group/repo', mrIid: 12 },
@@ -328,35 +339,18 @@ describe('PrReviewMergeScreen provider-read gating', () => {
   });
 
   it('keeps the GitHub owner/repo#number eyebrow and enables the overview for a valid route', async () => {
-    mock.params = { owner: 'org', repo: 'repo', number: '42' };
+    mock.params = {
+      owner: 'org',
+      repo: 'repo',
+      number: '42',
+      expectedHeadSha: overviewData.headSha,
+    };
     mock.results.overview = mockResult({ data: undefined, isSuccess: false, isError: true });
     const { renderer, unmount } = await renderWithProviders(<PrReviewMergeScreen />);
     const header = renderer.root.find(node => String(node.type) === 'PrFormSheetHeader');
     expect(header.props.eyebrow).toBe('org/repo#42');
     const overview = mock.queryOptions.findLast(options => options.queryKey[0] === 'overview');
     expect(overview?.enabled).toBe(true);
-    unmount();
-  });
-
-  it('forwards a valid expectedHeadSha as reviewedHeadSha even when the overview head moved', async () => {
-    gitlabMergeParams();
-    mock.params = { ...mock.params, expectedHeadSha: 'a'.repeat(40) };
-    mock.results.overview = mockResult({
-      data: { ...overviewData, headSha: 'b'.repeat(40) },
-    });
-    const { renderer, unmount } = await renderScreen();
-    const sheet = oneSheet(renderer);
-    expect(sheet.props.reviewedHeadSha).toBe('a'.repeat(40));
-    expect(sheet.props.headSha).toBe('b'.repeat(40));
-    unmount();
-  });
-
-  it('mounts the sheet with the loaded head when expectedHeadSha is omitted', async () => {
-    gitlabMergeParams();
-    const { renderer, unmount } = await renderScreen();
-    const sheet = oneSheet(renderer);
-    expect(sheet.props.headSha).toBe(overviewData.headSha);
-    expect(sheet.props.reviewedHeadSha).toBeUndefined();
     unmount();
   });
 
@@ -387,17 +381,6 @@ describe('PrReviewMergeScreen provider-read gating', () => {
     unmount();
   });
 
-  it.each(['short', 'zzzzzz', 'a'.repeat(65)])(
-    'ignores a malformed expectedHeadSha param (%s)',
-    async expectedHeadSha => {
-      gitlabMergeParams();
-      mock.params = { ...mock.params, expectedHeadSha };
-      const { renderer, unmount } = await renderScreen();
-      expect(oneSheet(renderer).props.reviewedHeadSha).toBeUndefined();
-      unmount();
-    }
-  );
-
   it('keeps the open Bitbucket auto-merge sheet mounted when a refresh refetch of getCapabilities fails on retained data', async () => {
     bitbucketAutoMergeParams();
     mock.results.mergeState = mockResult({ data: { ...gitlabMergeState, canMerge: true } });
@@ -412,6 +395,69 @@ describe('PrReviewMergeScreen provider-read gating', () => {
     const sheet = oneSheet(renderer);
     expect(sheet.props.autoMergeCapability).toEqual(autoMergeUnsupported);
     expect(findError(renderer)).toHaveLength(0);
+    unmount();
+  });
+});
+
+describe('PrReviewMergeScreen reviewed-head fencing', () => {
+  const rejectedHeadShas: [string, string | string[] | undefined][] = [
+    ['missing', undefined],
+    ['empty', ''],
+    ['repeated', [overviewData.headSha, overviewData.headSha]],
+    ['malformed', 'not-a-sha'],
+  ];
+  it.each(rejectedHeadShas)(
+    'keeps the sheet unmounted without a retry when expectedHeadSha is %s',
+    async (_label, headSha) => {
+      gitlabMergeParams();
+      if (headSha === undefined) {
+        delete mock.params.expectedHeadSha;
+      } else {
+        mock.params.expectedHeadSha = headSha;
+      }
+      const { renderer, unmount } = await renderScreen();
+      expect(findSheet(renderer)).toHaveLength(0);
+      const error = oneError(renderer);
+      expect(error.props.onRetry).toBeUndefined();
+      expect(error.props.title).toBe(i18n.t('prReview.merge.loadFailedTitle'));
+      expect(error.props.message).toBe(i18n.t('prReview.mutationError.conflict'));
+      expect(
+        mock.queryOptions.findLast(options => options.queryKey[0] === 'overview')?.enabled
+      ).toBe(false);
+      expect(
+        mock.queryOptions.findLast(options => options.queryKey[0] === 'mergeState')?.enabled
+      ).toBe(false);
+      unmount();
+    }
+  );
+
+  it('keeps the sheet unmounted without a retry when expectedHeadSha is mismatched', async () => {
+    gitlabMergeParams();
+    mock.params.expectedHeadSha = 'def456';
+    const { renderer, unmount } = await renderScreen();
+    expect(findSheet(renderer)).toHaveLength(0);
+    const error = oneError(renderer);
+    expect(error.props.onRetry).toBeUndefined();
+    expect(error.props.title).toBe(i18n.t('prReview.merge.loadFailedTitle'));
+    expect(error.props.message).toBe(i18n.t('prReview.mutationError.conflict'));
+    unmount();
+  });
+
+  it('refuses the sheet when a refresh advances the head away from expectedHeadSha', async () => {
+    gitlabMergeParams();
+    const { renderer, unmount } = await renderScreen();
+    expect(oneSheet(renderer).props.headSha).toBe(overviewData.headSha);
+
+    mock.results.overview = mockResult({
+      data: { ...overviewData, headSha: 'fedcba' },
+    });
+    act(() => {
+      renderer.update(<PrReviewMergeScreen />);
+    });
+    expect(findSheet(renderer)).toHaveLength(0);
+    const error = oneError(renderer);
+    expect(error.props.onRetry).toBeUndefined();
+    expect(error.props.message).toBe(i18n.t('prReview.mutationError.conflict'));
     unmount();
   });
 });

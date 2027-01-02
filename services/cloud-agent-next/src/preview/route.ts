@@ -59,7 +59,7 @@ import {
   PREVIEW_UNAVAILABLE_TEXT,
 } from './container-port-fetch.js';
 import { isPreviewReservedPath, previewReturnPath } from './return-path.js';
-import { previewUpstreamHost, previewUpstreamUrl } from './upstream.js';
+import { applyPreviewUpstreamHeaders, previewUpstreamUrl } from '../shared/preview-headers.js';
 import { fetchPreviewUpstream } from './upstreams.js';
 import { resolveWorkspacePreviewTarget } from './workspace-target.js';
 import {
@@ -873,9 +873,7 @@ function upstreamRequest(
   for (const { name, value } of forwarded) {
     headers.append(name, value);
   }
-  headers.delete('Origin');
-  headers.set('Origin', `http://localhost:${port}`);
-  headers.set('Host', previewUpstreamHost(port));
+  applyPreviewUpstreamHeaders(headers, port, 'always');
   // Every upstream reads or strips the markers before the request leaves the Worker.
   headers.set(PREVIEW_MARKER_PORT_HEADER, String(port));
   headers.set(PREVIEW_MARKER_ALLOCATION_HEADER, coordinates.allocationRef);

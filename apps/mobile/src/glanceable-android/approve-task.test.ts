@@ -74,7 +74,7 @@ const mocks = vi.hoisted(() => {
       await Promise.resolve();
       order.push('approve');
     }),
-    registerHeadlessTask: vi.fn(),
+    registerHeadlessTask: vi.fn<(taskKey: string, provider: () => () => Promise<void>) => void>(),
     readAppUnlockPreference: vi.fn<() => Promise<'enabled' | 'disabled' | 'unreadable'>>(),
   };
 });
@@ -561,6 +561,26 @@ describe('handleApproveTask', () => {
 const approveThatResolves = (): ApproveRunner => vi.fn().mockResolvedValue(undefined);
 
 describe('runApproveTask', () => {
+  it('fails closed without a runner and skips every side effect', async () => {
+    await expect(runApproveTask()).resolves.toBeUndefined();
+
+    expect(mocks.approveFrontAgent).not.toHaveBeenCalled();
+    expect(mocks.readAppUnlockPreference).not.toHaveBeenCalled();
+    expect(mocks.applyStoredLanguage).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the registered headless task runs', async () => {
+    registerApproveTask();
+    const provider = mocks.registerHeadlessTask.mock.calls.at(-1)?.[1];
+    const task = provider?.();
+    expect(task).toBeTypeOf('function');
+
+    await expect(task?.()).resolves.toBeUndefined();
+
+    expect(mocks.approveFrontAgent).not.toHaveBeenCalled();
+    expect(mocks.applyStoredLanguage).not.toHaveBeenCalled();
+  });
+
   it('applies the stored language before it approves', async () => {
     const approve = vi.fn(async () => {
       await Promise.resolve();

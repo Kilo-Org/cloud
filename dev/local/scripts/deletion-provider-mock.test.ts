@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { USER_DELETION_KILOCODE_APP_EMAIL } from '../../../packages/web-shared/src/lib/user/deletion-queue/deletion-constants';
 import {
   emailForIssue,
   scenarioFromEmail,
@@ -54,13 +55,25 @@ test('GET /issues/1 has no requester email', async () => {
   });
 });
 
-test('GET /issues/1001 requester is ok@local.test', async () => {
+test('GET /issues/1001 uses the app-relay requester and message reply-to', async () => {
   await withMock(async origin => {
     const { status, body } = await requestJson(origin, '/issues/1001');
     assert.equal(status, 200);
     assert.ok(body && typeof body === 'object');
     const data = (body as { data?: { requester?: { email?: string } } }).data;
-    assert.equal(data?.requester?.email, 'ok@local.test');
+    assert.equal(data?.requester?.email, USER_DELETION_KILOCODE_APP_EMAIL);
+
+    const messages = await requestJson(origin, '/issues/1001/messages');
+    assert.equal(messages.status, 200);
+    const first = (messages.body as { data?: Array<Record<string, unknown>> }).data?.[0];
+    const emailInfo = first?.email_info as
+      | { from_email?: string; to_emails?: string[]; reply_to_email?: string }
+      | undefined;
+    assert.equal(emailInfo?.from_email, USER_DELETION_KILOCODE_APP_EMAIL);
+    assert.deepEqual(emailInfo?.to_emails, [USER_DELETION_KILOCODE_APP_EMAIL]);
+    assert.equal(emailInfo?.reply_to_email, emailForIssue(1001));
+    const author = first?.author as { contact?: { email?: string } } | undefined;
+    assert.equal(author?.contact?.email, emailForIssue(1001));
   });
 });
 
@@ -406,7 +419,15 @@ test('unknown numeric tickets map to ok+<number>@local.test', async () => {
     const { status, body } = await requestJson(origin, '/issues/9999');
     assert.equal(status, 200);
     const data = (body as { data?: { requester?: { email?: string } } }).data;
-    assert.equal(data?.requester?.email, 'ok+9999@local.test');
+    assert.equal(data?.requester?.email, USER_DELETION_KILOCODE_APP_EMAIL);
+
+    const messages = await requestJson(origin, '/issues/9999/messages');
+    assert.equal(messages.status, 200);
+    const first = (messages.body as { data?: Array<Record<string, unknown>> }).data?.[0];
+    const emailInfo = first?.email_info as { reply_to_email?: string } | undefined;
+    assert.equal(emailInfo?.reply_to_email, emailForIssue(9999));
+    const author = first?.author as { contact?: { email?: string } } | undefined;
+    assert.equal(author?.contact?.email, emailForIssue(9999));
   });
 });
 

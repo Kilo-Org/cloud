@@ -9,7 +9,7 @@ import {
   mintControlLogUploadGrant,
   mintSandboxTransferGrant,
   validateControlLogUploadGrant,
-  validateSandboxTransferGrant,
+  validateSandboxTransferAuthorization,
 } from './sandbox-transfer-grant.js';
 
 const secret = 'transfer-test-secret';
@@ -32,7 +32,7 @@ describe('sandbox transfer grants', () => {
     expect(Number(payload.exp) - Number(payload.iat)).toBe(SANDBOX_TRANSFER_GRANT_SECONDS);
     expect(minted.expiresAt).toBeGreaterThan(Date.now());
 
-    expect(validateSandboxTransferGrant(`Bearer ${minted.grant}`, secret)).toEqual({
+    expect(validateSandboxTransferAuthorization(`Bearer ${minted.grant}`, secret)).toEqual({
       identity,
       scopes: ['logs', 'workspace_artifacts'],
       expiresAt: Number(payload.exp) * 1000,
@@ -41,7 +41,7 @@ describe('sandbox transfer grants', () => {
 
   it('keeps scopes separate', () => {
     const minted = mintSandboxTransferGrant(identity, ['workspace_artifacts'], secret);
-    expect(validateSandboxTransferGrant(`Bearer ${minted.grant}`, secret)?.scopes).toEqual([
+    expect(validateSandboxTransferAuthorization(`Bearer ${minted.grant}`, secret)?.scopes).toEqual([
       'workspace_artifacts',
     ]);
   });
@@ -49,7 +49,7 @@ describe('sandbox transfer grants', () => {
   it('rejects a mismatched identity, audience, or type', () => {
     const minted = mintSandboxTransferGrant(identity, ['logs'], secret);
     expect(
-      validateSandboxTransferGrant(
+      validateSandboxTransferAuthorization(
         `Bearer ${minted.grant}`,
         'a different secret that must not verify the signature'
       )
@@ -60,14 +60,14 @@ describe('sandbox transfer grants', () => {
       secret,
       { algorithm: 'HS256', audience: 'another-audience', expiresIn: 60 }
     );
-    expect(validateSandboxTransferGrant(`Bearer ${wrongAudience}`, secret)).toBeUndefined();
+    expect(validateSandboxTransferAuthorization(`Bearer ${wrongAudience}`, secret)).toBeUndefined();
 
     const oldType = jwt.sign({ type: 'control_log_upload', identity }, secret, {
       algorithm: 'HS256',
       audience: SANDBOX_TRANSFER_GRANT_AUDIENCE,
       expiresIn: 60,
     });
-    expect(validateSandboxTransferGrant(`Bearer ${oldType}`, secret)).toBeUndefined();
+    expect(validateSandboxTransferAuthorization(`Bearer ${oldType}`, secret)).toBeUndefined();
   });
 
   it('rejects a grant whose declared lifetime exceeds the transfer bound', () => {
@@ -83,13 +83,15 @@ describe('sandbox transfer grants', () => {
       secret,
       { algorithm: 'HS256', audience: SANDBOX_TRANSFER_GRANT_AUDIENCE }
     );
-    expect(validateSandboxTransferGrant(`Bearer ${overlong}`, secret)).toBeUndefined();
+    expect(validateSandboxTransferAuthorization(`Bearer ${overlong}`, secret)).toBeUndefined();
   });
 
   it('rejects an overlong authorization header', () => {
     const minted = mintSandboxTransferGrant(identity, ['logs'], secret);
-    expect(validateSandboxTransferGrant(`Bearer ${'a'.repeat(4097)}`, secret)).toBeUndefined();
-    expect(validateSandboxTransferGrant(`Bearer ${minted.grant}`, secret)).toBeDefined();
+    expect(
+      validateSandboxTransferAuthorization(`Bearer ${'a'.repeat(4097)}`, secret)
+    ).toBeUndefined();
+    expect(validateSandboxTransferAuthorization(`Bearer ${minted.grant}`, secret)).toBeDefined();
   });
 
   it('validates legacy control log grants only through the legacy validator', () => {
@@ -98,6 +100,6 @@ describe('sandbox transfer grants', () => {
     expect(payload).toMatchObject({ type: 'control_log_upload', identity });
     expect(Number(payload.exp) - Number(payload.iat)).toBe(CONTROL_LOG_GRANT_SECONDS);
     expect(validateControlLogUploadGrant(`Bearer ${legacy}`, secret)).toEqual(identity);
-    expect(validateSandboxTransferGrant(`Bearer ${legacy}`, secret)).toBeUndefined();
+    expect(validateSandboxTransferAuthorization(`Bearer ${legacy}`, secret)).toBeUndefined();
   });
 });

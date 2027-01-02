@@ -38,12 +38,12 @@ const paid = vi.hoisted(() => ({
   fetchQuery: vi.fn(),
   alert: vi.fn(),
   announceForAccessibility: vi.fn(),
+  announceError: vi.fn(),
   estimate: { value: undefined as unknown },
   estimateCalls: [] as { key: string; enabled: boolean; staleTime: number | undefined }[],
   read: { offline: false, isError: false, isFetching: false },
   catalog: { isError: false, refetch: vi.fn() },
   appState: { currentState: 'active' },
-  announceError: vi.fn(),
   // The locale every formatter was handed, in call order. The card's copy is
   // written in the tag whose catalog loaded, so the numbers beside it must be
   // formatted in that tag and not in the requested regional one.
@@ -596,7 +596,7 @@ it('settles the confirm flow when the dialog is dismissed', async () => {
   });
 });
 
-it('announces a failed save through the announcing toast adapter', () => {
+it('routes a failed save through the announcing error toast', () => {
   const mounted = mount(true);
   const onError = paid.mutationOptions?.onError;
   if (!onError) {
@@ -606,6 +606,7 @@ it('announces a failed save through the announcing toast adapter', () => {
     onError(new Error('save failed'), {}, undefined);
   });
   expect(paid.announceError).toHaveBeenCalledWith('Could not save setting.');
+  expect(toast.error).not.toHaveBeenCalled();
   act(() => {
     mounted.unmount();
   });
@@ -665,7 +666,7 @@ it('declines a confirm press after the account changed', async () => {
   });
 });
 
-it('announces the invalid-safeguards refusal without a raw toast', () => {
+it('routes the invalid-safeguards refusal through the announcing toast', () => {
   const mounted = mount(true);
   const [durationField] = mounted.root.findAll(node => (node.type as string) === 'FormField');
   if (!durationField) {

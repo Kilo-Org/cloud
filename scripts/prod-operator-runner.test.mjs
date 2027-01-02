@@ -185,7 +185,7 @@ test('only the 72-hour manual HTTP operator lanes stay on Blacksmith runners', (
   ]) {
     assert.equal(
       workflow.jobs[jobName]['runs-on'],
-      "${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}",
+      "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}",
       jobName
     );
     assert.equal(workflow.jobs[jobName]['timeout-minutes'], timeout, jobName);

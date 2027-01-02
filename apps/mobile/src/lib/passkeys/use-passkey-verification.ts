@@ -18,10 +18,13 @@ import {
   type SsoApprovalFailure,
   startPasskeyManagementSso,
 } from '@/lib/auth/passkey-management';
+import { PASSKEY_APPROVAL_PATH } from '@/lib/auth/passkey-routes';
+import { WEB_BASE_URL } from '@/lib/config';
 import {
   type PasskeyVerification,
   type PasskeyVerificationState,
 } from '@/lib/passkeys/passkey-verification-state';
+import { isSameOriginPathUrl } from '@/lib/url-authority';
 
 /** The catalog key that explains each refusal, in the active language. */
 const FAILURE_KEYS = {
@@ -471,6 +474,10 @@ export function usePasskeyVerification(options: {
           showSsoError(attempt, started.failure, '');
           return;
         }
+        if (!isSameOriginPathUrl(started.approvalUrl, WEB_BASE_URL, PASSKEY_APPROVAL_PATH)) {
+          showSsoError(attempt, 'retryable', '');
+          return;
+        }
         setState({
           phase: 'sso-approval',
           approvalUrl: started.approvalUrl,
@@ -512,6 +519,9 @@ export function usePasskeyVerification(options: {
       return;
     }
     const approvalUrl = state.approvalUrl;
+    if (!isSameOriginPathUrl(approvalUrl, WEB_BASE_URL, PASSKEY_APPROVAL_PATH)) {
+      return;
+    }
     const attempt = activeRef.current;
     if (attempt) {
       attempt.browser = resolveAuthBrowserKind(approvalUrl);

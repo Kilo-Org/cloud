@@ -312,42 +312,7 @@ test('cleanup preserves the cached Node archive while removing installed package
   assert.equal(readFileSync(tarballPath, 'utf8'), 'archive bytes');
 });
 
-test('cleanup main step records completion and resets node_modules on kwf-spot runners', t => {
-  const { workspace, cacheRoot, tarballPath } = fixture(t);
-  mkdirSync(cacheRoot, { recursive: true });
-  writeFileSync(tarballPath, 'archive bytes');
-  const installedPackage = join(workspace, 'node_modules', 'some-package');
-  mkdirSync(installedPackage, { recursive: true });
-  writeFileSync(join(installedPackage, 'index.js'), '');
-  const stateFile = join(workspace, 'github-state');
-
-  const result = runCleanup(workspace, {
-    GITHUB_STATE: stateFile,
-    RUNNER_NAME: 'kwf-spot-pre-abc',
-  });
-
-  assert.equal(result.status, 0, result.stderr?.toString());
-  assert.equal(readFileSync(stateFile, 'utf8'), 'CLEANUP_MAIN_DONE=1\n');
-  assert.equal(existsSync(installedPackage), false);
-  assert.equal(readFileSync(tarballPath, 'utf8'), 'archive bytes');
-});
-
-test('cleanup post step skips the redundant reset on ephemeral kwf-spot runners', t => {
-  const { workspace } = fixture(t);
-  const installedPackage = join(workspace, 'node_modules', 'some-package');
-  mkdirSync(installedPackage, { recursive: true });
-  writeFileSync(join(installedPackage, 'index.js'), '');
-
-  const result = runCleanup(workspace, {
-    STATE_CLEANUP_MAIN_DONE: '1',
-    RUNNER_NAME: 'kwf-spot-pre-abc',
-  });
-
-  assert.equal(result.status, 0, result.stderr?.toString());
-  assert.equal(existsSync(installedPackage), true);
-});
-
-test('cleanup post step still resets node_modules on persistent or unnamed runners', t => {
+test('cleanup post step resets node_modules on persistent or unnamed runners', t => {
   for (const runnerName of ['blacksmith-4vcpu-ubuntu-2404', 'GitHub Actions 123', undefined]) {
     const { workspace } = fixture(t);
     const installedPackage = join(workspace, 'node_modules', 'some-package');

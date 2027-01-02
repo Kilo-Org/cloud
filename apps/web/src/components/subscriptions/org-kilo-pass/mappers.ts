@@ -5,13 +5,7 @@ import {
 } from '@kilocode/app-shared/commerce';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import type { RootRouter } from '@/routers/root-router';
-import type {
-  OrgKiloPassAllocation,
-  OrgKiloPassCadence,
-  OrgKiloPassCondition,
-  OrgKiloPassTerms,
-  OrgKiloPassTier,
-} from './types';
+import type { OrgKiloPassAllocation, OrgKiloPassCondition } from './types';
 
 type RouterOutputs = inferRouterOutputs<RootRouter>;
 type ProcessingCondition =
@@ -73,40 +67,6 @@ export function toCurrentAllocations(
   allocations: CurrentAllocationResult[]
 ): OrgKiloPassAllocation[] {
   return allocations.map(toCurrentAllocation);
-}
-
-/**
- * Resolves the display terms for one tier. Prefers the versioned `terms`
- * payload the summary, setup, and detail API outputs carry.
- */
-export function toOrgKiloPassTerms(source: {
-  tier: OrgKiloPassTier;
-  terms: OrgKiloPassTerms;
-}): OrgKiloPassTerms {
-  return source.terms;
-}
-
-/** Resolves the selectable terms for setup from the API's `terms` array. */
-export function toSetupTerms(setup: {
-  paidSeatCount: number;
-  terms: OrgKiloPassTerms[];
-}): OrgKiloPassTerms[] {
-  return setup.terms;
-}
-
-/**
- * Resolves the detail view's display terms and cadence. Reads the versioned
- * `terms` and `cadence` fields the detail API output carries.
- */
-export function toDetailPresentation(detail: {
-  tier: OrgKiloPassTier;
-  terms: OrgKiloPassTerms;
-  cadence: 'monthly' | 'yearly';
-}): { terms: OrgKiloPassTerms; cadence: OrgKiloPassCadence } {
-  return {
-    terms: toOrgKiloPassTerms(detail),
-    cadence: detail.cadence,
-  };
 }
 
 export function toSetupAllocations(

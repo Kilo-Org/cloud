@@ -140,12 +140,16 @@ export function redactWidgetPropsForKeyguard(props: AndroidWidgetProps): Android
       title: null,
       waitingAgents: [],
       scheduledAgents: [],
-      accessibilityLabel: props.accessibilityLabel,
+      actionLine: null,
+      approveFailed: '',
+      accessibilityLabel: props.homeCopy.keyguardAccessibilityLabel,
     },
+    actionFeedback: null,
     actions: {
       ...props.actions,
       approve: false,
     },
+    accessibilityLabel: props.homeCopy.keyguardAccessibilityLabel,
   };
 }
 

@@ -163,9 +163,9 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
     expect(block).toContain('Function("isKeyguardWidget") {');
     expect(block).not.toContain('AsyncFunction("isKeyguardWidget")');
     expect(block).not.toContain('.runOnQueue(');
-    expect(MODULE_SOURCE).toContain('AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY');
-    expect(MODULE_SOURCE).toContain('AppWidgetProviderInfo.WIDGET_CATEGORY_KEYGUARD');
-    expect(block).toContain('catch (error: RuntimeException)');
+    expect(block).toContain('AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY');
+    expect(block).toContain('AppWidgetProviderInfo.WIDGET_CATEGORY_KEYGUARD');
+    expect(block).toMatch(/catch \(error: RuntimeException\) \{\s*true\s*\}/);
   });
 
   /**

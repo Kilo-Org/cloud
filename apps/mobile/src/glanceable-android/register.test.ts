@@ -482,8 +482,6 @@ describe('WorkManager Home-only refresh', () => {
   it('redacts keyguard titles while preserving Home titles in one refresh', async () => {
     const data = buildHomeWidgetData({
       sessions: [
-        { status: 'permission', title: 'Private permission' },
-        { status: 'question', title: 'Private question' },
         {
           status: 'scheduled',
           title: 'Private scheduled',
@@ -521,14 +519,13 @@ describe('WorkManager Home-only refresh', () => {
 
     const homeText = collectText(rendered.get(1)?.light);
     const keyguardText = collectText(rendered.get(2)?.light);
-    expect(homeText).toContain('Private permission');
-    expect(keyguardText).not.toContain('Private permission');
-    expect(keyguardText).not.toContain('Private question');
-    expect(keyguardText).not.toContain('Private scheduled');
-    expect(keyguardText).toEqual(expect.arrayContaining(['2', 'Needs input']));
+    expect(homeText.join('\n')).toContain('Private scheduled');
+    expect(keyguardText.join('\n')).not.toContain('Private');
+    expect(JSON.stringify(rendered.get(2)?.light)).not.toContain('Private');
+    expect(keyguardText).toEqual(expect.arrayContaining(['1', 'Scheduled']));
     const keyguardLabel = rootAccessibilityLabel(rendered.get(2)?.light);
     expect(keyguardLabel).not.toContain('Private');
-    expect(keyguardLabel).toContain('Needs input');
+    expect(keyguardLabel).toContain('Scheduled');
   });
 
   it('draws a neutral privacy refusal with no server response or private counts', async () => {
@@ -575,14 +572,13 @@ it('redacts private titles for a keyguard widget task while preserving Home titl
 
   mocks.native.isKeyguardWidget.mockReturnValue(false);
   const homeRendered = await runWidgetTask(handleWidgetTask, 172);
-  expect(collectText(homeRendered.light)).toContain('Private permission');
+  expect(collectText(homeRendered.light).join('\n')).toContain('Private permission');
 
   mocks.native.isKeyguardWidget.mockReturnValue(true);
   const keyguardRendered = await runWidgetTask(handleWidgetTask, 172);
   const keyguardText = collectText(keyguardRendered.light);
-  expect(keyguardText).not.toContain('Private permission');
-  expect(keyguardText).not.toContain('Private question');
-  expect(keyguardText).not.toContain('Private scheduled');
+  expect(keyguardText.join('\n')).not.toContain('Private');
+  expect(JSON.stringify(keyguardRendered.light)).not.toContain('Private');
   expect(keyguardText).toEqual(expect.arrayContaining(['2', 'Needs input']));
   expect(collectControls(keyguardRendered.light)).toEqual(['New agent']);
   const keyguardLabel = rootAccessibilityLabel(keyguardRendered.light);
@@ -591,7 +587,33 @@ it('redacts private titles for a keyguard widget task while preserving Home titl
 
   mocks.native.isKeyguardWidget.mockReturnValue(false);
   const homeAgain = await runWidgetTask(handleWidgetTask, 172);
-  expect(collectText(homeAgain.light)).toContain('Private permission');
+  expect(collectText(homeAgain.light).join('\n')).toContain('Private permission');
+
+  home.rememberHomeWidgetData(
+    buildHomeWidgetData({
+      sessions: [
+        {
+          status: 'scheduled',
+          title: 'Private scheduled',
+          scheduledAt: new Date(NOW + 30 * 60_000).toISOString(),
+        },
+      ],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    })
+  );
+  const scheduledHome = await runWidgetTask(handleWidgetTask, 172);
+  expect(collectText(scheduledHome.light).join('\n')).toContain('Private scheduled');
+
+  mocks.native.isKeyguardWidget.mockReturnValue(true);
+  const scheduledKeyguard = await runWidgetTask(handleWidgetTask, 172);
+  expect(collectText(scheduledKeyguard.light).join('\n')).not.toContain('Private');
+  expect(JSON.stringify(scheduledKeyguard.light)).not.toContain('Private');
+  const scheduledLabel = rootAccessibilityLabel(scheduledKeyguard.light);
+  expect(scheduledLabel).not.toContain('Private');
+  expect(scheduledLabel).toContain('Scheduled');
+  expect(collectControls(scheduledKeyguard.light)).toEqual(['New agent']);
 });
 
 it('renders an authorized native/Home-only record even without any activity snapshot', async () => {

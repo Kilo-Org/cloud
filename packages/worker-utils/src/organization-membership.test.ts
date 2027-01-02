@@ -40,19 +40,14 @@ function expectServiceAccountExclusion(sql: string, membershipTable: string): vo
   expect(sql).toContain(`"organization_service_accounts"."deleted_at" IS NOT NULL`);
 }
 
-type MembershipFixture = { kind: 'member' } | { kind: 'non-member' } | { kind: 'soft-deleted' };
+type MembershipFixture = { kind: 'member' } | { kind: 'non-member' };
 
 function createMembershipDb(fixture: MembershipFixture) {
-  const rows =
-    fixture.kind === 'member'
-      ? [{ id: 'mem_1' }]
-      : // non-member and soft-deleted org both yield no row: the join requires
-        // membership + organizations.deleted_at IS NULL.
-        [];
+  const rows = fixture.kind === 'member' ? [{ id: 'mem_1' }] : [];
 
   const limit = vi.fn(async () => rows);
   const where = vi.fn((_condition?: unknown) => ({ limit }));
-  const innerJoin = vi.fn(() => ({ where }));
+  const innerJoin = vi.fn((_table: unknown, _condition?: unknown) => ({ where }));
   const from = vi.fn(() => ({ innerJoin }));
   const select = vi.fn(() => ({ from }));
 
@@ -105,9 +100,7 @@ describe('hasOrganizationAccess', () => {
   });
 
   it('returns false when the user is a member of a soft-deleted org', async () => {
-    // Soft-deleted orgs are filtered by isNull(organizations.deleted_at) on the
-    // join, so the query returns no row — same as non-membership to the caller.
-    const db = createMembershipDb({ kind: 'soft-deleted' });
+    const db = createMembershipDb({ kind: 'non-member' });
 
     await expect(
       hasOrganizationAccess(db as never, {
@@ -115,6 +108,14 @@ describe('hasOrganizationAccess', () => {
         organizationId: 'org_deleted',
       })
     ).resolves.toBe(false);
+
+    const [joinedTable, joinCondition] = db.innerJoin.mock.calls[0] ?? [];
+    expect(joinedTable).toBe(organizations);
+    const joinSql = renderSql(joinCondition);
+    expect(joinSql).toContain(
+      '"organizations"."id" = "organization_memberships"."organization_id"'
+    );
+    expect(joinSql).toContain('"organizations"."deleted_at" is null');
   });
 
   it('excludes suspended or soft-deleted service accounts in the direct lookup', async () => {

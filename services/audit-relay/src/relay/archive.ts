@@ -58,8 +58,12 @@ async function pipeThrough(
   return new Uint8Array(await new Response(source.pipeThrough(transform)).arrayBuffer());
 }
 
+export function gzipBytes(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  return pipeThrough(bytes, new CompressionStream('gzip'));
+}
+
 export function gzipText(text: string): Promise<Uint8Array<ArrayBuffer>> {
-  return pipeThrough(new TextEncoder().encode(text), new CompressionStream('gzip'));
+  return gzipBytes(new TextEncoder().encode(text));
 }
 
 export function gzipJson(value: unknown): Promise<Uint8Array<ArrayBuffer>> {

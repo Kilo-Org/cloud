@@ -13,7 +13,10 @@ import { MAX_ENV_VARS, MAX_MCP_SERVERS } from './shared/prepare-session-limits.j
  * `config.variant` — so the stored length bound is the only rule here: the
  * catalog, not this schema, decides which keys exist.
  */
-export const AgentVariantSchema = z.string().min(1).max(50);
+export const AgentVariantSchema = z
+  .string()
+  .min(1)
+  .max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_VARIANT_LENGTH);
 
 // === Limits ===
 export const Limits = {

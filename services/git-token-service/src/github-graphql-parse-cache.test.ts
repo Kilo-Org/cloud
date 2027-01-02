@@ -127,7 +127,7 @@ describe('GitHub GraphQL parse cache', () => {
     expect(parseGitHubGraphqlDocument(QUERY)).toBe(second);
   });
 
-  it('keeps authorization decisions identical for reused queries with different variables', () => {
+  it('keeps authorization decisions and cached parse identity across reused queries with different variables', () => {
     const run = (owner: string, name: string) =>
       authorizeLegacyGitHubGraphql(
         {
@@ -137,7 +137,19 @@ describe('GitHub GraphQL parse cache', () => {
         { owner: 'acme', repo: 'repo' }
       );
 
-    expect(run('acme', 'repo')).toEqual(run('acme', 'repo'));
+    const cachedDocument = parseGitHubGraphqlDocument(QUERY);
+    expect(githubGraphqlParseCache.size).toBe(1);
+
+    expect(run('acme', 'repo')).toEqual({ allowed: true, repositoryNodeIds: [] });
+    expect(githubGraphqlParseCache.size).toBe(1);
+    expect(parseGitHubGraphqlDocument(QUERY)).toBe(cachedDocument);
+
     expect(run('other', 'repo')).toEqual({ allowed: false, reason: 'repository_mismatch' });
+    expect(githubGraphqlParseCache.size).toBe(1);
+    expect(parseGitHubGraphqlDocument(QUERY)).toBe(cachedDocument);
+
+    expect(run('acme', 'repo')).toEqual({ allowed: true, repositoryNodeIds: [] });
+    expect(githubGraphqlParseCache.size).toBe(1);
+    expect(parseGitHubGraphqlDocument(QUERY)).toBe(cachedDocument);
   });
 });

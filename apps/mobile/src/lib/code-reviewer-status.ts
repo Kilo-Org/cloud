@@ -67,7 +67,7 @@ type ProviderState =
       isRetrying: boolean;
       /** A terminal tRPC code — a retry can't fix it, so hide retry. */
       permanent: boolean;
-      variant: TrpcErrorCodeVariant;
+      variant: TrpcErrorVariant;
     }
   | { status: 'connected' }
   | { status: 'disconnected' };
@@ -89,9 +89,7 @@ export function classifyProviderState(input: {
   // out an already-connected screen — only an initial-load failure (no
   // cached data yet) is a hard error.
   if (input.isError && !input.hasData) {
-    const { permanent, variant } = classifyProviderErrorCode(
-      readTrpcErrorField(input.error, 'code')
-    );
+    const { permanent, variant } = classifyProviderError(input.error);
     return {
       status: 'error',
       refetch: input.refetch,

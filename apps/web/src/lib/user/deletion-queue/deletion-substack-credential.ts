@@ -291,15 +291,10 @@ export async function getSubstackCredentialMeta(): Promise<{
     };
   }
 
-  let totpConfigured = false;
-  try {
-    const parsed = parseSubstackCredential(await decryptDeletionCredential(row.encrypted_material));
-    totpConfigured = parsed.ok
-      ? parsed.credential.totpSecret !== null
-      : parsed.reason === 'invalid_totp';
-  } catch {
-    totpConfigured = false;
-  }
+  const parsed = parseSubstackCredential(await decryptDeletionCredential(row.encrypted_material));
+  const totpConfigured = parsed.ok
+    ? parsed.credential.totpSecret !== null
+    : parsed.reason === 'invalid_totp';
 
   return {
     configured: true,

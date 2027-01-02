@@ -22,7 +22,6 @@ import {
 } from './session-sync-summaries';
 import {
   findManifestWorkspaceForCloudAgentSession,
-  findManifestWorkspaceForSession,
   readAccessibleOrganizationIds,
   readLatestSessionRuns,
   readManifestWorkspacesForSessions,
@@ -405,4 +404,4 @@ export async function readHostedSessionRow(
 }
 
 /** The manifest membership helper the access paths share. */
-export { findManifestWorkspaceForSession, findManifestWorkspaceForCloudAgentSession };
+export { findManifestWorkspaceForCloudAgentSession };

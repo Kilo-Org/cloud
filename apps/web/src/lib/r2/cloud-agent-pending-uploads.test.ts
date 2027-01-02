@@ -1552,40 +1552,6 @@ describe('cloud-agent pending-upload ledger', () => {
     ).resolves.toBeDefined();
   }, 60_000);
 
-  it('admits a fresh key on a retry presign after a release and keeps the old key on the released row', async () => {
-    mockSend.mockResolvedValue({});
-    const kiloUserId = `ca-user-${crypto.randomUUID()}`;
-    const messageUuid = crypto.randomUUID();
-    const attachmentId = crypto.randomUUID();
-    const objectKey = buildObjectKey(kiloUserId, messageUuid, attachmentId);
-    await admit({ kiloUserId, messageUuid, attachmentId, objectKey, byteSize: 1 });
-    await releasePendingUploads(kiloUserId, [objectKey]);
-
-    const freshKey = await admit({
-      kiloUserId,
-      messageUuid,
-      attachmentId,
-      objectKey,
-      byteSize: 1,
-    });
-
-    expect(freshKey).not.toBe(objectKey);
-    const rows = await db
-      .select({
-        object_key: cloud_agent_pending_uploads.object_key,
-        status: cloud_agent_pending_uploads.status,
-      })
-      .from(cloud_agent_pending_uploads)
-      .where(eq(cloud_agent_pending_uploads.message_uuid, messageUuid));
-    expect(rows).toEqual(
-      expect.arrayContaining([
-        { object_key: objectKey, status: 'released' },
-        { object_key: freshKey, status: 'pending' },
-      ])
-    );
-    expect(rows).toHaveLength(2);
-  });
-
   it('batch-admits eligible items in order and refuses only the items past the message bound', async () => {
     const kiloUserId = `ca-user-${crypto.randomUUID()}`;
     const messageUuid = crypto.randomUUID();

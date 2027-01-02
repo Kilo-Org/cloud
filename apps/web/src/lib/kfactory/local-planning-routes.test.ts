@@ -2,15 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { device_sessions, kilocode_users } from '@kilocode/db/schema';
+import { kilocode_users } from '@kilocode/db/schema';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import { kfactoryBlobStore } from '@/lib/kfactory/blob';
-import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
 import { KFACTORY_STARTER_PROMPT } from '@/lib/kfactory/configurations';
 import { openKFactoryDatabase } from '@/lib/kfactory/database';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
+import { createDeviceToken, memoryStore } from '@/tests/helpers/kfactory.helper';
 import type { KFactoryWorkflowDefinition } from '@/lib/kfactory/workflows';
 import {
   maximumSafeParallelWorkflow,
@@ -27,32 +26,6 @@ jest.mock('@/lib/kfactory/database', () => ({
 }));
 
 const KF_ORIGIN = 'https://app.kilo.ai';
-
-function memoryStore() {
-  const objects = new Map<string, string>();
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      objects.set(key, text);
-    },
-    get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
-    },
-    delete: async key => {
-      objects.delete(key);
-    },
-  };
-  return { objects, store };
-}
-
-async function createDeviceToken(user: Parameters<typeof generateApiToken>[0]) {
-  const [session] = await cloudDb
-    .insert(device_sessions)
-    .values({ kilo_user_id: user.id })
-    .returning({ id: device_sessions.id });
-  if (!session) throw new Error('Expected a device session');
-  return generateApiToken(user, { deviceSessionId: session.id }, { expiresIn: 3600 });
-}
 
 function kfUrl(pathname: string) {
   return `${KF_ORIGIN}/api/kfactory${pathname}`;

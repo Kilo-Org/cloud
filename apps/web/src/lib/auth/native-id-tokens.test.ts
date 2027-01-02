@@ -139,18 +139,31 @@ describe('verifyNativeAppleIdToken', () => {
 
   it('throws when email is missing', async () => {
     mockVerifyAppleJwtWithJwks.mockResolvedValue(
-      applePayload({ sub: 'apple-sub-1', email_verified: true })
+      applePayload({
+        sub: 'apple-sub-1',
+        email_verified: true,
+        nonce: createHash('sha256').update('missing-email-nonce').digest('hex'),
+      })
     );
 
-    await expect(verifyNativeAppleIdToken('a-token', 'missing-email-nonce')).rejects.toThrow();
+    await expect(verifyNativeAppleIdToken('a-token', 'missing-email-nonce')).rejects.toThrow(
+      new NativeIdTokenError('Apple ID token missing email')
+    );
   });
 
   it('throws when email_verified is not true', async () => {
     mockVerifyAppleJwtWithJwks.mockResolvedValue(
-      applePayload({ sub: 'apple-sub-1', email: 'user@example.com', email_verified: false })
+      applePayload({
+        sub: 'apple-sub-1',
+        email: 'user@example.com',
+        email_verified: false,
+        nonce: createHash('sha256').update('unverified-email-nonce').digest('hex'),
+      })
     );
 
-    await expect(verifyNativeAppleIdToken('a-token', 'unverified-email-nonce')).rejects.toThrow();
+    await expect(verifyNativeAppleIdToken('a-token', 'unverified-email-nonce')).rejects.toThrow(
+      new NativeIdTokenError('Apple email not verified')
+    );
   });
 
   it('propagates AppleJwtClientError from the underlying jwks verifier', async () => {

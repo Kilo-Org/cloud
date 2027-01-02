@@ -1597,6 +1597,7 @@ test('seed publish prepare has exact least-privilege steps and no secret or cach
   assert.deepEqual(WORKFLOW.permissions, { contents: 'read' });
   assert.deepEqual(prepare.permissions, { contents: 'read' });
   assert.equal(/secrets/i.test(JSON.stringify(WORKFLOW)), false);
+  assert.deepEqual(prepare.env, { TTSC_SEED_BUILD_IMAGE: T.BUILD_IMAGE });
   assert.deepEqual(
     prepare.steps.map(step => step.name),
     [
@@ -1604,6 +1605,7 @@ test('seed publish prepare has exact least-privilege steps and no secret or cach
       'Setup pnpm',
       'Setup Node',
       'Verify seed toolchain',
+      'Prepare offline pnpm corepack cache',
       'Fetch clean pnpm store',
       'Pack verified seed archive and manifest',
       'Validate completeness with offline frozen installs',
@@ -1611,6 +1613,7 @@ test('seed publish prepare has exact least-privilege steps and no secret or cach
       'Verify compiler plugin toolchain',
       'Build compiled ttsc compiler plugins',
       'Pack ttsc compiler plugin seed and manifest',
+      'Verify cold-consumer replay of ttsc compiler plugin seed',
       'Name seed artifact',
       'Upload verified seed artifact',
     ]
@@ -1630,29 +1633,73 @@ test('seed publish prepare has exact least-privilege steps and no secret or cach
       null,
       null,
       null,
+      null,
+      null,
       UPLOAD_ARTIFACT,
     ]
   );
   assert.deepEqual(prepare.outputs, { artifact_name: ARTIFACT_OUTPUT });
-  assert.equal(prepare.steps[11].id, 'artifact_name');
-  assert.equal(prepare.steps[11].run.trim(), ARTIFACT_NAME_COMMAND);
+  assert.equal(prepare.steps[13].id, 'artifact_name');
+  assert.equal(prepare.steps[13].run.trim(), ARTIFACT_NAME_COMMAND);
+  const corepack = prepare.steps[4].run.trim();
   assert.ok(
-    prepare.steps[7].run.includes('pnpm install --frozen-lockfile --offline --ignore-scripts')
+    corepack.includes('COREPACK_HOME="$RUNNER_TEMP/corepack" COREPACK_ENABLE_DOWNLOAD_PROMPT=0')
   );
-  assert.ok(prepare.steps[7].run.includes("--filter '@kilocode/harness-sdk...'"));
-  assert.equal(
-    prepare.steps[8].run.trim(),
-    'set -euo pipefail\nnode scripts/ci/ttsc-seed.mjs check-toolchain --repo-root "$GITHUB_WORKSPACE"'
+  assert.ok(corepack.includes('corepack prepare pnpm@11.1.2 --activate'));
+  assert.ok(
+    prepare.steps[8].run.includes('pnpm install --frozen-lockfile --offline --ignore-scripts')
   );
+  assert.ok(prepare.steps[8].run.includes("--filter '@kilocode/harness-sdk...'"));
   assert.equal(
     prepare.steps[9].run.trim(),
-    'set -euo pipefail\npnpm --filter @kilocode/harness-sdk run build'
+    'set -euo pipefail\nnode scripts/ci/ttsc-seed.mjs check-toolchain --repo-root "$GITHUB_WORKSPACE"'
   );
-  assert.deepEqual(prepare.steps[9].env, { pnpm_config_verify_deps_before_run: 'false' });
+  const build = prepare.steps[10].run.trim();
   assert.ok(
-    prepare.steps[10].run.includes(
+    build.startsWith('set -euo pipefail\ndocker run --rm --init --name kwf-ttsc-seed-build \\\n')
+  );
+  for (const fragment of [
+    '--user "$(id -u):$(id -g)"',
+    '--cap-drop=ALL',
+    '--security-opt=no-new-privileges:true',
+    '--tmpfs=/tmp:rw,exec,nosuid,nodev,mode=1777,size=6g',
+    '-v "$GITHUB_WORKSPACE:/work"',
+    '-v "$RUNNER_TEMP/corepack:/opt/corepack:ro"',
+    '-v /etc/ssl/certs:/etc/ssl/certs:ro',
+    '--workdir /work',
+    '-e HOME=/tmp',
+    '-e TMPDIR=/tmp',
+    '-e CI=true',
+    '-e GOCACHE=/tmp/go-build',
+    '-e CGO_ENABLED=0',
+    '-e COREPACK_ENABLE_DOWNLOAD_PROMPT=0',
+    '-e COREPACK_ENABLE_STRICT=0',
+    '-e COREPACK_HOME=/opt/corepack',
+    '-e pnpm_config_verify_deps_before_run=false',
+    '--entrypoint bash "$TTSC_SEED_BUILD_IMAGE" -c',
+    'set -euo pipefail; corepack pnpm --filter @kilocode/harness-sdk run build',
+  ]) {
+    assert.ok(build.includes(fragment), fragment);
+  }
+  assert.equal(build.includes('--env-file'), false);
+  assert.equal(/(?:^|\s)-e (?:CC|CXX|AR|PKG_CONFIG|CGO_CFLAGS|CGO_LDFLAGS)=/.test(build), false);
+  assert.ok(
+    prepare.steps[11].run.includes(
       'sha256sum archive.tar.zst manifest.json ttsc-archive.tar.zst ttsc-manifest.json > SHA256SUMS'
     )
+  );
+  assert.equal(
+    prepare.steps[12].run.trim(),
+    'set -euo pipefail\n' +
+      'node scripts/ci/ttsc-seed.mjs replay \\\n' +
+      '  --repo-root "$GITHUB_WORKSPACE" \\\n' +
+      '  --source-sha "$GITHUB_SHA" \\\n' +
+      '  --archive "$RUNNER_TEMP/seed/ttsc-archive.tar.zst" \\\n' +
+      '  --manifest "$RUNNER_TEMP/seed/ttsc-manifest.json" \\\n' +
+      '  --store "$RUNNER_TEMP/seed-store" \\\n' +
+      '  --corepack "$RUNNER_TEMP/corepack" \\\n' +
+      '  --scratch "$RUNNER_TEMP/ttsc-replay" \\\n' +
+      '  --image "$TTSC_SEED_BUILD_IMAGE"'
   );
   assert.deepEqual(prepare.steps[0].env, { BLACKSMITH_VM_ID: '' });
   assert.deepEqual(prepare.steps[0].with, { 'persist-credentials': false });
@@ -1660,7 +1707,7 @@ test('seed publish prepare has exact least-privilege steps and no secret or cach
     'node-version-file': '.nvmrc',
     'package-manager-cache': false,
   });
-  assert.deepEqual(prepare.steps[12].with, {
+  assert.deepEqual(prepare.steps[14].with, {
     name: ARTIFACT_OUTPUT,
     path: '${{ runner.temp }}/seed',
     'retention-days': 1,
@@ -1776,6 +1823,12 @@ test('toolchain literals match .nvmrc and the root packageManager pin', () => {
   assert.equal(T.NODE_VERSION, nodeVersion);
   assert.equal(T.GO_VERSION, 'go1.27.4');
   assert.equal(P.PNPM_VERSION, pnpmVersion);
+  assert.equal(
+    WORKFLOW.jobs.prepare.env.TTSC_SEED_BUILD_IMAGE,
+    'node:24.24.0-trixie-slim@sha256:b44e0a7ec392495ac86efbc9de372f1924e45c4921257ff8692af039930cd2bb'
+  );
+  assert.equal(WORKFLOW.jobs.prepare.env.TTSC_SEED_BUILD_IMAGE, T.BUILD_IMAGE);
+  assert.ok(T.BUILD_IMAGE.startsWith(`node:${nodeVersion}-`));
   const verify = WORKFLOW.jobs.prepare.steps.find(step => step.name === 'Verify seed toolchain');
   assert.ok(verify);
   assert.ok(verify.run.includes(`test "$(node -p 'process.versions.node')" = '${nodeVersion}'`));
@@ -1791,6 +1844,7 @@ test('seed publish triggers and job gates are exactly main only', () => {
   assert.deepEqual(WORKFLOW.concurrency, {
     group: 'publish-ci-pnpm-seed',
     'cancel-in-progress': false,
+    queue: 'max',
   });
   const conditions = {
     prepare:

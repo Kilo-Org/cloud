@@ -22,6 +22,7 @@ import { load } from 'js-yaml';
 
 import { afterSuite, concurrentSuite, registerTest } from './ci/worker-test-harness.mjs';
 
+import { MIGRATION_RECEIPT_JOB_NAMES } from './ci/check-uts-migrations-needed.mjs';
 import externalWorkloads from '../services/sts/test/repo/external-workloads.json' with { type: 'json' };
 import { jsoncToJson } from './jsonc.mjs';
 
@@ -81,12 +82,137 @@ function test(name, fn) {
   tests.push({ name, fn });
 }
 
-test('UTS migration calls queue without replacing pending CI receipts', () => {
-  assert.deepEqual(workflow('uts-production-migrations').concurrency, {
+test('UTS migration writes queue without serializing read-only detection or no-op receipts', () => {
+  const uts = workflow('uts-production-migrations');
+  assert.equal(uts.concurrency, undefined, 'the workflow carries no write lock');
+  assert.deepEqual(Object.keys(uts.jobs).sort(), ['build', 'migrate', 'noop']);
+  assert.equal(uts.jobs.build.concurrency, undefined, 'detection runs without the write lock');
+  assert.equal(uts.jobs.noop.concurrency, undefined, 'no-op receipts run without the write lock');
+  assert.deepEqual(uts.jobs.migrate.concurrency, {
     group: 'uts-production-migrations',
     'cancel-in-progress': false,
     queue: 'max',
   });
+  assert.deepEqual(uts.jobs.build.needs, undefined);
+  assert.deepEqual(uts.jobs.noop.needs, ['build']);
+  assert.deepEqual(uts.jobs.migrate.needs, ['build']);
+  assert.equal(uts.jobs.migrate.environment.name, 'uts-production-migrations');
+  assert.equal(uts.jobs.noop.environment, undefined);
+  assert.deepEqual(
+    MIGRATION_RECEIPT_JOB_NAMES,
+    ['migrate', 'noop'].map(id => `uts-migrations / ${uts.jobs[id].name ?? id}`),
+    'the detector verifies the exact receipt jobs the reusable workflow produces'
+  );
+  const runs = (name, runMigrate, repository = 'Kilo-Org/cloud', ref = 'refs/heads/main') =>
+    evaluateExpression(uts.jobs[name].if, {
+      github: { repository, ref },
+      needs: { build: { outputs: { run_migrate: runMigrate } } },
+    });
+  for (const [name, runMigrate, expected] of [
+    ['build', 'false', true],
+    ['noop', 'false', true],
+    ['migrate', 'false', false],
+    ['noop', 'true', false],
+    ['migrate', 'true', true],
+    ['noop', '', false],
+    ['migrate', '', true],
+  ]) {
+    assert.equal(
+      runs(name, runMigrate),
+      expected,
+      `${name}: run_migrate=${JSON.stringify(runMigrate)}`
+    );
+  }
+  for (const name of ['build', 'migrate', 'noop']) {
+    const runMigrate = name === 'noop' ? 'false' : 'true';
+    assert.equal(runs(name, runMigrate, 'Fork/cloud'), false, `${name} on a fork`);
+    assert.equal(
+      runs(name, runMigrate, 'Kilo-Org/cloud', 'refs/heads/topic'),
+      false,
+      `${name} off main`
+    );
+  }
+});
+
+// Main pushes must not spend runner minutes warming caches every consumer
+// already builds on a miss, and manual or scheduled main runs must never
+// cancel or displace one another.
+test('push cache warming is manual only and non-PR runs never cancel each other', () => {
+  const warm = workflow('warm-main-caches');
+  assert.deepEqual(Object.keys(warm.on), ['workflow_dispatch']);
+  assert.equal(warm.on.push, undefined, 'no push trigger warms caches on main');
+  assert.equal(warm.concurrency, undefined, 'manual cache warming takes no shared slot');
+
+  const seed = workflow('publish-ci-pnpm-seed');
+  assert.deepEqual(Object.keys(seed.on).sort(), ['push', 'schedule', 'workflow_dispatch']);
+  assert.equal(seed.concurrency['cancel-in-progress'], false);
+  assert.equal(
+    seed.concurrency.queue,
+    'max',
+    'pending seed publishes queue instead of being replaced by a newer run'
+  );
+
+  const evaluate = (template, context) => {
+    const match = /^\$\{\{([\s\S]*)\}\}$/.exec(String(template).trim());
+    assert.ok(match, `expected an expression: ${template}`);
+    return evaluateExpression(match[1].trim(), context);
+  };
+  const render = (template, context) =>
+    String(template).replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expression) =>
+      String(evaluateExpression(expression.trim(), context))
+    );
+
+  const codeql = workflow('codeql');
+  assert.deepEqual(Object.keys(codeql.on), ['workflow_dispatch']);
+  const codeqlRun = runId => ({
+    github: {
+      workflow: 'CodeQL',
+      event_name: 'workflow_dispatch',
+      run_id: runId,
+      ref: 'refs/heads/main',
+    },
+  });
+  assert.equal(codeql.concurrency['cancel-in-progress'], false);
+  assert.notEqual(
+    render(codeql.concurrency.group, codeqlRun(100)),
+    render(codeql.concurrency.group, codeqlRun(101)),
+    'each manual CodeQL dispatch takes a unique run group'
+  );
+
+  const setupSmoke = workflow('setup-smoke');
+  assert.deepEqual(Object.keys(setupSmoke.on).sort(), [
+    'pull_request',
+    'schedule',
+    'workflow_dispatch',
+  ]);
+  const setupRun = (event_name, runId, ref = 'refs/heads/main') => ({
+    github: { workflow: 'Setup Smoke', event_name, run_id: runId, ref },
+  });
+  for (const event_name of ['schedule', 'workflow_dispatch']) {
+    const first = setupRun(event_name, 200);
+    const second = setupRun(event_name, 201);
+    assert.notEqual(
+      render(setupSmoke.concurrency.group, first),
+      render(setupSmoke.concurrency.group, second),
+      `${event_name} runs take unique run groups`
+    );
+    assert.equal(
+      evaluate(setupSmoke.concurrency['cancel-in-progress'], first),
+      false,
+      `${event_name} never cancels an in-progress run`
+    );
+  }
+  const pullRequest = setupRun('pull_request', 202, 'refs/pull/7/merge');
+  assert.equal(
+    evaluate(setupSmoke.concurrency['cancel-in-progress'], pullRequest),
+    true,
+    'a new PR commit still supersedes its in-progress smoke run'
+  );
+  assert.equal(
+    render(setupSmoke.concurrency.group, pullRequest),
+    render(setupSmoke.concurrency.group, setupRun('pull_request', 203, 'refs/pull/7/merge')),
+    'pull request runs share one slot per PR ref'
+  );
 });
 
 test('either manual Worker deploy refuses UTS without the exact SHA migration result', () => {
@@ -130,6 +256,7 @@ jq -r "$2" <<< "$response"
       conclusion: 'success',
       head_sha: sha,
     };
+    const noopMigration = { ...migration, name: 'uts-migrations / noop' };
 
     for (const [jobName, worker] of [['deploy-manual-sts', 'services/uts-feed']]) {
       const { steps, permissions } = workers.jobs[jobName];
@@ -168,15 +295,26 @@ jq -r "$2" <<< "$response"
         [[run], [{ ...migration, conclusion: 'skipped' }]],
         [[run], [{ ...migration, head_sha: '0'.repeat(40) }]],
         [[run], [{ ...migration, name: 'other / migrate' }]],
+        [[run], [{ ...noopMigration, status: 'in_progress' }]],
+        [[run], [{ ...noopMigration, conclusion: 'skipped' }]],
+        [[run], [{ ...noopMigration, head_sha: '0'.repeat(40) }]],
+        [[run], [{ ...noopMigration, name: 'other / noop' }]],
       ]) {
         const denied = dispatch(runs, jobs);
         assert.equal(denied.status, 1, denied.stderr);
         assert.match(denied.stderr, /requires a successful uts-migrations/);
       }
 
-      const allowed = dispatch([run], [migration]);
-      assert.equal(allowed.status, 0, allowed.stderr);
-      assert.match(allowed.stdout, /Verified UTS migrations/);
+      for (const jobs of [
+        [migration],
+        [noopMigration],
+        [{ ...migration, conclusion: 'skipped' }, noopMigration],
+        [migration, { ...noopMigration, conclusion: 'skipped' }],
+      ]) {
+        const allowed = dispatch([run], jobs);
+        assert.equal(allowed.status, 0, allowed.stderr);
+        assert.match(allowed.stdout, /Verified UTS migrations/);
+      }
       for (const descendant of [
         'services/uts/src/../package.json',
         join(cwd, 'services/uts-feed/src/child'),
@@ -12901,9 +13039,19 @@ fi
       `#!/usr/bin/env bash
 if [[ "$*" == "test /proc/123/exe -ef /usr/local/bin/caddy" ]]; then
   test -f "$VM_STATE_DIR/pinned-caddy"
-else
+  exit $?
+fi
+if [[ "\${1:-}" == "-H" || "\${1:-}" == "-u" || "\${1:-}" == "-E" ]]; then
+  while [[ "\${1:-}" == -* ]]; do
+    case "$1" in
+      -u) shift 2 ;;
+      -H|-E) shift ;;
+      *) break ;;
+    esac
+  done
   exec "$@"
 fi
+exec "$@"
 `,
       { mode: 0o755 }
     );
@@ -13278,13 +13426,15 @@ test('the BYOC image release keeps baking and publication in separate roles', ()
   assert.deepEqual(resources.BakeSecurityGroup.Properties.SecurityGroupIngress, undefined);
   const bakeStatement = sid => statements('BakeRole').find(statement => statement.Sid === sid);
   assert.deepEqual(bakeStatement('LaunchInBakeNetwork').Resource, [
-    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:us-east-1::image/*' },
-    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:subnet/${BakeSubnet}' },
+    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:${AWS::Region}::image/*' },
+    {
+      'Fn::Sub': 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${BakeSubnet}',
+    },
     {
       'Fn::Sub':
-        'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:security-group/${BakeSecurityGroup}',
+        'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/${BakeSecurityGroup}',
     },
-    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:network-interface/*' },
+    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*' },
   ]);
   assert.deepEqual(bakeStatement('LaunchTaggedBuilder').Condition, {
     StringEquals: { 'aws:RequestTag/kilo:purpose': 'image-bake' },

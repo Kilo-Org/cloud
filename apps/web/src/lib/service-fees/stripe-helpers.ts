@@ -1,6 +1,7 @@
 import 'server-only';
 
 import type Stripe from 'stripe';
+import { captureException } from '@sentry/nextjs';
 
 import {
   sendMissedServiceFeeAlert,
@@ -17,6 +18,15 @@ export type StripeSubscriptionRetrieveClient = {
   };
 };
 
+function isStripeResourceMissing(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'resource_missing'
+  );
+}
+
 export async function loadSubscription(
   invoice: Stripe.Invoice,
   stripe: StripeSubscriptionRetrieveClient
@@ -27,7 +37,16 @@ export async function loadSubscription(
   if (!stripe.subscriptions?.retrieve) return null;
   try {
     return await stripe.subscriptions.retrieve(reference);
-  } catch {
+  } catch (error) {
+    if (!isStripeResourceMissing(error)) {
+      captureException(error, {
+        tags: { source: 'service_fee_load_subscription' },
+        extra: {
+          stripeInvoiceId: invoice.id ?? null,
+          stripeSubscriptionId: reference,
+        },
+      });
+    }
     return null;
   }
 }

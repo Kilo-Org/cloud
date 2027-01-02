@@ -23,16 +23,16 @@ describe('resolveLiveInstance', () => {
     expect(resolveLiveInstance(SELECTED, [live])).toBe(live);
   });
 
-  it('returns the instance with the same name and projectName when the id differs', () => {
-    const live: InstancePickerInstance = {
+  it('returns null when another instance shares name and projectName but has a different connectionId', () => {
+    const sameNamedPeer: InstancePickerInstance = {
       ...SELECTED,
       connectionId: 'conn-live',
     };
 
-    expect(resolveLiveInstance(SELECTED, [live])).toBe(live);
+    expect(resolveLiveInstance(SELECTED, [sameNamedPeer])).toBeNull();
   });
 
-  it('returns null when no instance matches the id or the name/project pair', () => {
+  it('returns null when no instance matches the connectionId', () => {
     const unrelated: InstancePickerInstance = {
       ...SELECTED,
       connectionId: 'conn-other',

@@ -374,6 +374,35 @@ export async function collectSystemSearchDocuments(
           document =>
             !systemSearchSourceKeysOfId(document.id).some(source => deniedSources.has(source))
         );
+  const hasOpenableSettledScope = settledSessionScopes.some(
+    organizationId =>
+      organizationId === null ||
+      accessibleOrganizations === null ||
+      accessibleOrganizations.has(organizationId)
+  );
+  // A settled read of a scope that a settled membership list no longer names is
+  // evidence that the only sessions this run saw belong to a scope the account
+  // cannot open. Publishing an empty catalog there clears the device's stored
+  // titles instead of leaving the revoked scope's sessions offered. Without any
+  // such revocation — a cold launch before the history loads — the catalog
+  // stays null so the stored titles are preserved.
+  const hasRevokedSettledScope =
+    accessibleOrganizations !== null &&
+    settledSessionScopes.some(
+      organizationId => organizationId !== null && !accessibleOrganizations.has(organizationId)
+    );
+  const hasRevokedSessionCandidate =
+    accessibleOrganizations !== null &&
+    sessions.some(
+      session =>
+        session.organizationId !== null && !accessibleOrganizations.has(session.organizationId)
+    );
+  let sessionCatalog: SessionCatalogEntry[] | null = null;
+  if (hasOpenableSettledScope) {
+    sessionCatalog = catalogEntries(sessions, accessibleOrganizations);
+  } else if (hasRevokedSettledScope || hasRevokedSessionCandidate) {
+    sessionCatalog = [];
+  }
   return {
     documents: visibleDocuments,
     observedSources,
@@ -384,14 +413,7 @@ export async function collectSystemSearchDocuments(
     // scope the account can still open as well: a read from any other scope
     // carries only that scope's rows, so it must not replace titles the run has
     // not re-read.
-    sessions: settledSessionScopes.some(
-      organizationId =>
-        organizationId === null ||
-        accessibleOrganizations === null ||
-        accessibleOrganizations.has(organizationId)
-    )
-      ? catalogEntries(sessions, accessibleOrganizations)
-      : null,
+    sessions: sessionCatalog,
   };
 }
 
@@ -610,8 +632,11 @@ function documentsFromQuery(query: Query, memo: QueryCollectionMemo): QueryDocum
     const seenSessionIds = new Set<string>();
     const documents: SystemSearchDocument[] = [];
     const sessions: SessionCatalogCandidate[] = [];
+    const queryOrganizationId = sessionListOrganizationId(queryKey);
     for (const page of pages) {
-      const decoded = memoizedPage(memo.storedSessionPages, page, storedSessionPage);
+      const decoded = memoizedPage(memo.storedSessionPages, page, pageValue =>
+        storedSessionPage(pageValue, queryOrganizationId)
+      );
       if (decoded === null) {
         return NOT_ENUMERATED;
       }
@@ -873,7 +898,10 @@ function findingsHasMore(pages: readonly FindingsPage[]): boolean {
 }
 
 /** Decode one stored-session page, dropping malformed rows alone. */
-function storedSessionPage(page: unknown): StoredSessionPage | null {
+function storedSessionPage(
+  page: unknown,
+  queryOrganizationId: string | null
+): StoredSessionPage | null {
   const parsed = storedSessionsPageSchema.safeParse(page);
   if (!parsed.success) {
     return null;
@@ -881,14 +909,17 @@ function storedSessionPage(page: unknown): StoredSessionPage | null {
   return {
     entries: decodedRows(parsed.data.cliSessions, storedSessionRowSchema).map(row => ({
       sessionId: row.session_id,
-      document: storedSessionSearchDocument(row),
+      document: storedSessionSearchDocument(row, queryOrganizationId),
       session:
         namedSessions([
           {
             id: row.session_id,
             title: row.title,
             updatedAt: row.updated_at,
-            organizationId: row.organization_id ?? null,
+            // A row without its own attribution belongs to the scope its list
+            // query ran under, so a row from a revoked organization's query
+            // cannot pass as a personal session.
+            organizationId: row.organization_id ?? queryOrganizationId,
           },
         ])[0] ?? null,
     })),

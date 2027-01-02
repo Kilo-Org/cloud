@@ -11,6 +11,11 @@ import { verifyProfileOwnership } from './profile-utils';
 
 export { MAX_PROFILE_COMMAND_LENGTH, MAX_PROFILE_COMMANDS };
 
+/** Strips whitespace-only command rows. Shared by write validation and input schemas. */
+export function filterWritableCommands(commands: readonly string[]): string[] {
+  return commands.filter(command => command.trim().length > 0);
+}
+
 /**
  * The commands a write stores: whitespace-only rows never reach the table, and
  * the list and length bounds are checked on what is left, so a stored list and a
@@ -20,7 +25,7 @@ export { MAX_PROFILE_COMMAND_LENGTH, MAX_PROFILE_COMMANDS };
  * store a list the other refuses.
  */
 export function writableCommands(commands: readonly string[]): string[] {
-  const kept = commands.filter(command => command.trim().length > 0);
+  const kept = filterWritableCommands(commands);
 
   if (kept.length > MAX_PROFILE_COMMANDS) {
     throw new TRPCError({
@@ -95,21 +100,4 @@ export async function listCommands(
     .orderBy(agent_environment_profile_commands.sequence);
 
   return commands;
-}
-
-/**
- * Get commands for a profile for session preparation.
- * Returns just the command strings in order.
- * This is an internal function - no ownership check.
- */
-export async function getCommandsForSession(db: WorkerDb, profileId: string): Promise<string[]> {
-  const commands = await db
-    .select({
-      command: agent_environment_profile_commands.command,
-    })
-    .from(agent_environment_profile_commands)
-    .where(eq(agent_environment_profile_commands.profile_id, profileId))
-    .orderBy(agent_environment_profile_commands.sequence);
-
-  return commands.map(c => c.command);
 }

@@ -29,6 +29,7 @@ import {
 } from './task-context';
 import { stableIdSchema } from './tasks';
 import { kfactoryWorkflowNameSchema } from './workflows';
+import { isSupportedKFactoryText, readKFactoryTextStream } from './text';
 
 export const MAX_KFACTORY_DOCUMENT_REQUEST_BYTES = 2 * 1024 * 1024;
 export const MAX_KFACTORY_DOCUMENT_CONTENT_CHARS = 1_000_000;
@@ -57,23 +58,6 @@ function isValidDocumentName(value: string) {
   );
 }
 
-const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-
-function isSupportedDocumentContent(value: string) {
-  if (value.includes('\u0000')) return false;
-  try {
-    return utf8Decoder.decode(utf8Encoder.encode(value)) === value;
-  } catch {
-    return false;
-  }
-}
-
-async function readDocumentTextStream(stream: ReadableStream<Uint8Array>) {
-  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
-  return utf8Decoder.decode(bytes);
-}
-
 const documentNameSchema = z
   .string()
   .refine(isValidDocumentName, 'Document names must be safe logical paths');
@@ -87,7 +71,7 @@ const documentContentSchema = z
   .string()
   .min(1)
   .max(MAX_KFACTORY_DOCUMENT_CONTENT_CHARS)
-  .refine(isSupportedDocumentContent, 'Document content must be UTF-8 text without NUL bytes');
+  .refine(isSupportedKFactoryText, 'Document content must be UTF-8 text without NUL bytes');
 
 export const kfactoryDocumentListStatusSchema = z.enum(['active', 'retired', 'all']);
 export type KFactoryDocumentListStatus = z.infer<typeof kfactoryDocumentListStatusSchema>;
@@ -660,7 +644,7 @@ export async function getKFactoryDocument(
     throw error;
   }
   if (!stream) throw new Error('KFactory document content is unavailable');
-  const content = await readDocumentTextStream(stream);
+  const content = await readKFactoryTextStream(stream);
   return {
     ...current.summary,
     revisions: revisionRows.map(mapRevisionSummary),
@@ -710,7 +694,7 @@ export async function readKFactoryDocumentRevision(
   if (!row) return null;
   const stream = await readKFactoryContent(db, store, ownerId, row.contentId);
   if (!stream) throw new Error('KFactory document content is unavailable');
-  const content = await readDocumentTextStream(stream);
+  const content = await readKFactoryTextStream(stream);
   return {
     id: row.id,
     documentId: row.documentId,

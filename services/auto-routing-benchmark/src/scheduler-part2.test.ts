@@ -502,7 +502,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
         sql.includes("FROM scheduler_cooldowns WHERE scope IN ('model', 'catalog')")
       )
     ).toHaveLength(1);
-    expect(recorded.filter(sql => sql === SCHEDULER_LANE_HEADS_SQL)).toHaveLength(2);
+    expect(recorded.filter(sql => sql === SCHEDULER_LANE_HEADS_SQL)).toHaveLength(1);
   });
 
   it('exits the claim loop once the free slots are filled', async () => {

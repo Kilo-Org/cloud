@@ -6,8 +6,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   activeSessionSearchDocument,
+  documentsContainClosedOrganization,
   findingSearchDocument,
   inboxPrSearchDocument,
+  organizationIdsOfDocuments,
+  planRemovesClosedOrganizationDocument,
   planSystemSearchUpdate,
   providerInboxSourceScope,
   providerPrSearchDocument,
@@ -84,6 +87,25 @@ describe('session documents', () => {
     expect(document?.id).toBe('/(app)/agent-chat/sess-2');
     expect(document?.description).toBe('');
     expect(document?.route).toBe('kiloapp://agent-chat/sess-2');
+  });
+
+  it('uses the list query scope when a stored session row omits its organization', () => {
+    const document = storedSessionSearchDocument(
+      { session_id: 'sess-3', title: 'Scoped work' },
+      'org-1'
+    );
+
+    expect(document?.id).toBe('/(app)/agent-chat/sess-3?organizationId=org-1');
+    expect(document?.route).toBe('kiloapp://agent-chat/sess-3?organizationId=org-1');
+  });
+
+  it('prefers the row organization over the list query scope', () => {
+    const document = storedSessionSearchDocument(
+      { session_id: 'sess-4', title: 'Explicit scope', organization_id: 'org-2' },
+      'org-1'
+    );
+
+    expect(document?.id).toBe('/(app)/agent-chat/sess-4?organizationId=org-2');
   });
 
   it('decodes a stored percent-encoded branch into the description', () => {
@@ -506,6 +528,124 @@ describe('planSystemSearchUpdate', () => {
     });
 
     expect(plan.remove).toEqual([]);
+  });
+
+  it('flags a closed-organization removal only for indexed entries it removes', () => {
+    const organizationSession = storedSessionSearchDocument({
+      session_id: 'b',
+      title: 'Beta',
+      organization_id: 'org-1',
+    });
+    const providerPullRequest = providerPrSearchDocument(
+      { platform: 'gitlab', projectPath: 'group/sub/repo', mrIid: 12 },
+      'Nested MR',
+      providerInboxSourceScope('gitlab', 'org-1')
+    );
+    if (organizationSession === null) {
+      throw new Error('expected an organization session document');
+    }
+    const personalSession = sessionDocument('a', 'Alpha');
+    const indexed = [personalSession, organizationSession, providerPullRequest];
+
+    expect(
+      planRemovesClosedOrganizationDocument({
+        indexed,
+        remove: [organizationSession.id],
+        accessibleOrganizations: new Set(['org-2']),
+      })
+    ).toBe(true);
+    expect(
+      planRemovesClosedOrganizationDocument({
+        indexed,
+        remove: [providerPullRequest.id],
+        accessibleOrganizations: new Set(['org-2']),
+      })
+    ).toBe(true);
+
+    expect(
+      planRemovesClosedOrganizationDocument({
+        indexed,
+        remove: [personalSession.id],
+        accessibleOrganizations: new Set(),
+      })
+    ).toBe(false);
+    expect(
+      planRemovesClosedOrganizationDocument({
+        indexed,
+        remove: [organizationSession.id],
+        accessibleOrganizations: new Set(['org-1']),
+      })
+    ).toBe(false);
+    expect(
+      planRemovesClosedOrganizationDocument({
+        indexed,
+        remove: [organizationSession.id],
+        accessibleOrganizations: null,
+      })
+    ).toBe(false);
+    expect(
+      planRemovesClosedOrganizationDocument({
+        indexed,
+        remove: [organizationSession.id],
+        accessibleOrganizations: undefined,
+      })
+    ).toBe(false);
+    expect(
+      planRemovesClosedOrganizationDocument({
+        indexed,
+        remove: [],
+        accessibleOrganizations: new Set(['org-2']),
+      })
+    ).toBe(false);
+    expect(
+      planRemovesClosedOrganizationDocument({
+        indexed: [personalSession],
+        remove: [organizationSession.id],
+        accessibleOrganizations: new Set(['org-2']),
+      })
+    ).toBe(false);
+    expect(
+      planRemovesClosedOrganizationDocument({
+        indexed: [organizationSession],
+        remove: [personalSession.id],
+        accessibleOrganizations: new Set(['org-2']),
+      })
+    ).toBe(false);
+  });
+
+  it('collects the organization ids referenced by documents and detects closed ones', () => {
+    const organizationSession = storedSessionSearchDocument({
+      session_id: 'b',
+      title: 'Beta',
+      organization_id: 'org-1',
+    });
+    const personalSession = sessionDocument('a', 'Alpha');
+    if (organizationSession === null) {
+      throw new Error('expected an organization session document');
+    }
+
+    expect(organizationIdsOfDocuments([personalSession, organizationSession])).toEqual(
+      new Set(['org-1'])
+    );
+    expect(organizationIdsOfDocuments([personalSession])).toEqual(new Set());
+    expect(
+      documentsContainClosedOrganization({
+        documents: [personalSession, organizationSession],
+        accessibleOrganizations: new Set(['org-2']),
+      })
+    ).toBe(true);
+    expect(
+      documentsContainClosedOrganization({
+        documents: [personalSession, organizationSession],
+        accessibleOrganizations: new Set(['org-1']),
+      })
+    ).toBe(false);
+    expect(
+      documentsContainClosedOrganization({
+        documents: [organizationSession],
+        accessibleOrganizations: null,
+      })
+    ).toBe(false);
   });
 
   it('removes a provider inbox entry whose organization the list dropped', () => {

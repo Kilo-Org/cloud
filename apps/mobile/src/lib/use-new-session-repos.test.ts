@@ -952,6 +952,17 @@ describe('useRepositoryBranches', () => {
     expect(result.isRetryableError).toBe(false);
   });
 
+  it('classifies a server-shaped error envelope', () => {
+    mocks.branchQueryResult = {
+      isError: true,
+      error: { shape: { data: { code: 'FORBIDDEN' } } },
+    };
+    const result = mountBranches(githubRepo);
+
+    expect(result.isPermanentError).toBe(true);
+    expect(result.isRetryableError).toBe(false);
+  });
+
   it('reports a refused provider connection as permanent, not retryable', () => {
     // The selector has no reconnect control, so a refused connection takes the
     // same note as a permission refusal instead of a retry that cannot work.

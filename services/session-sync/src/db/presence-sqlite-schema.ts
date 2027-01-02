@@ -25,6 +25,20 @@ export const presenceCommandRoutes = sqliteTable(
   ]
 );
 
+/** Metadata-only receipts for commands that left the active route table. */
+export const presenceCommandReceipts = sqliteTable(
+  'presence_command_receipts',
+  {
+    command_id: text('command_id').primaryKey(),
+    tenant_type: text('tenant_type', { enum: ['user', 'organization'] }).notNull(),
+    tenant_id: text('tenant_id').notNull(),
+    instance_id: text('instance_id').notNull(),
+    status: text('status', { enum: ['replied', 'unknown'] }).notNull(),
+    expires_at: integer('expires_at').notNull(),
+  },
+  table => [index('presence_command_receipt_expiry_idx').on(table.expires_at)]
+);
+
 /** Shared HTTP/socket admission per controller principal and tenant. */
 export const presenceCommandRates = sqliteTable('presence_command_rates', {
   key: text('key').primaryKey(),

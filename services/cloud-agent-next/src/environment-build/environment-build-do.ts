@@ -19,7 +19,7 @@ import { cloud_agent_environments } from '@kilocode/db/schema';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { timingSafeEqual } from '@kilocode/encryption';
-import { shouldReplaceAlarm } from '@kilocode/worker-utils';
+import { scheduleAlarmAt } from '@kilocode/worker-utils';
 import {
   loadEnvironmentBuildInput,
   readEnvironmentReference,
@@ -241,8 +241,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
 
   /** One alarm slot: an earlier reminder wins, and a later one never replaces it. */
   private async armAlarm(at: number): Promise<void> {
-    const current = await this.ctx.storage.getAlarm();
-    if (shouldReplaceAlarm(current, at)) await this.ctx.storage.setAlarm(at);
+    await scheduleAlarmAt(this.ctx.storage, at);
   }
 
   private createDeps(sandboxId: SandboxId, nativeScm: NativeBuildScm): CoordinatorDeps {

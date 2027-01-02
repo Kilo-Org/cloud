@@ -1,116 +1,30 @@
 /* eslint-disable max-lines -- one mounted chip suite: the share contract, the pending placeholder frame, and the failure toasts share one harness */
 import '@/i18n';
-import { type FilePart, type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { createElement } from 'react';
-import { act, TestRenderer } from '@/test/renderer';
+import {
+  expoFileSystemMock,
+  fileInstances,
+  flushCacheWrites,
+  flushMicrotasks,
+  makeAttachment,
+  makeToolPart,
+  mount,
+  TEST_SESSION,
+  texts,
+  unmount,
+} from './tool-card-attachments.mounted.test-helpers';
+import { type FilePart } from '@kilocode/cloud-agent-sdk';
+import { act, type TestRenderer } from '@/test/renderer';
 import { toast } from 'sonner-native';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { announceForA11y } from '@/lib/a11y/announce';
 import { getShareFailureKind, shareLocalFile } from '@/lib/share-remote-file';
-
 import { ToolCardFileAttachments } from './tool-card-file-attachments';
 import { __resetToolCardImageCacheForTests, cacheToolAttachment } from './tool-card-image-cache';
 
-type FileInstance = {
-  exists: boolean;
-  uri: string;
-  write: (content: string) => Promise<void>;
-  move: (destination: unknown, options?: { overwrite?: boolean }) => Promise<void>;
-  delete?: () => void;
-  filename: string;
-  directory?: { name?: string };
-};
-
-const fileInstances: FileInstance[] = [];
-
-const expoFileSystemMock = vi.hoisted(() => {
-  const directoryCreate = vi.fn();
-  const Directory = vi.fn(function DirectoryMock(_base: unknown, name: string) {
-    return {
-      name,
-      create: directoryCreate,
-    };
-  });
-  const File = vi.fn(function FileMock(
-    directory: { name?: string },
-    filename: string
-  ): FileInstance {
-    const instance: FileInstance = {
-      exists: false,
-      uri: `file:///cache/tool-card-images/${filename}`,
-      write: vi.fn(() => Promise.resolve()),
-      move: vi.fn(() => Promise.resolve()),
-      delete: vi.fn(() => undefined),
-      filename,
-      directory,
-    };
-    fileInstances.push(instance);
-    return instance;
-  });
-  return {
-    Directory,
-    File,
-    Paths: { cache: 'file:///cache' },
-    directoryCreate,
-    /** Queue the final-name + `<final>.tmp-<n>` pair a write attempt builds;
-     *  the awaited write runs on the temp instance. */
-    mockPendingWrite(write: () => Promise<void>): void {
-      const factory = File.getMockImplementation();
-      File.mockImplementationOnce(function FilePending(
-        directory: { name?: string },
-        filename: string
-      ) {
-        const existing = factory?.(directory, filename) as FileInstance;
-        File.mockImplementationOnce(function FileTemp(dir: { name?: string }, name: string) {
-          const instance: FileInstance = {
-            ...(factory?.(dir, name) as FileInstance),
-            write: vi.fn(() => write()),
-          };
-          fileInstances.push(instance);
-          return instance;
-        });
-        return existing;
-      });
-    },
-  };
-});
-
-vi.mock('expo-file-system', () => ({
-  Directory: expoFileSystemMock.Directory,
-  File: expoFileSystemMock.File,
-  Paths: expoFileSystemMock.Paths,
-}));
-
-vi.mock('@/lib/share-remote-file', () => ({
-  SHARE_DOWNLOAD_MAX_BYTES: 25 * 1024 * 1024,
-  shareLocalFile: vi.fn(async () => {
-    await Promise.resolve();
-  }),
-  getShareFailureKind: vi.fn(() => 'general'),
-  getSafeCacheFilename: ({ id, filename }: { id: string; filename: string }) =>
-    `${id}-${filename.replaceAll(/[^a-zA-Z0-9._-]/g, '_')}`,
-}));
-
-vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
 vi.mock('@/components/ui/icons', () => ({ FileIcon: 'FileIcon', Share2: 'Share2' }));
-vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ mutedForeground: '#666666' }),
-}));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/lib/a11y/announce', () => ({ announceForA11y: vi.fn() }));
-
-function makeAttachment(id: string, mime: string, url: string): FilePart {
-  return {
-    id,
-    sessionID: 'session-1',
-    messageID: 'message-1',
-    type: 'file',
-    mime,
-    url,
-  };
-}
 
 const reportPdf: FilePart = {
   ...makeAttachment('att-1', 'application/pdf', ''),
@@ -121,48 +35,8 @@ const notesTxt: FilePart = {
   filename: 'notes.txt',
 };
 
-function makeToolPart(tool: string, attachments: FilePart[]): ToolPart {
-  return {
-    id: 'part-1',
-    sessionID: 'session-1',
-    messageID: 'message-1',
-    type: 'tool',
-    callID: 'call-1',
-    tool,
-    state: {
-      status: 'completed',
-      input: { filePath: '/repo' },
-      output: 'ok',
-      title: tool,
-      metadata: {},
-      time: { start: 0, end: 1 },
-      attachments,
-    },
-  };
-}
-
-async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-}
-
-async function flushCacheWrites(): Promise<void> {
-  await new Promise<void>(resolve => {
-    setTimeout(() => {
-      resolve();
-    }, 0);
-  });
-  await flushMicrotasks();
-}
-
-async function seedFileCache(): Promise<void> {
-  cacheToolAttachment('part-1', {
+async function seedFileCache(sessionId = TEST_SESSION): Promise<void> {
+  cacheToolAttachment(sessionId, 'part-1', {
     mime: 'application/pdf',
     dataUrl: 'data:application/pdf;base64,QUJD',
     filename: 'report.pdf',
@@ -176,28 +50,6 @@ beforeEach(() => {
   __resetToolCardImageCacheForTests();
 });
 
-async function mount(part: ToolPart): Promise<TestRenderer.ReactTestRenderer> {
-  const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
-    current: undefined,
-  };
-  await act(async () => {
-    await Promise.resolve();
-    rendererRef.current = TestRenderer.create(createElement(ToolCardFileAttachments, { part }));
-  });
-  const renderer = rendererRef.current;
-  if (!renderer) {
-    throw new Error('renderer was not created');
-  }
-  return renderer;
-}
-
-async function unmount(renderer: TestRenderer.ReactTestRenderer): Promise<void> {
-  await act(async () => {
-    await Promise.resolve();
-    renderer.unmount();
-  });
-}
-
 function shareButtons(root: TestRenderer.ReactTestInstance): TestRenderer.ReactTestInstance[] {
   return root.findAll(
     node =>
@@ -205,18 +57,6 @@ function shareButtons(root: TestRenderer.ReactTestInstance): TestRenderer.ReactT
       (node.type as string) === 'Pressable' &&
       node.props.accessibilityLabel === 'Share report.pdf'
   );
-}
-
-function texts(root: TestRenderer.ReactTestInstance): string[] {
-  return root
-    .findAll(node => typeof node.type === 'string' && (node.type as string) === 'Text')
-    .map(node => {
-      const children = node.props.children;
-      if (Array.isArray(children)) {
-        return children.join('');
-      }
-      return String(children ?? '');
-    });
 }
 
 function frameClasses(node: TestRenderer.ReactTestInstance | undefined): string[] {
@@ -244,7 +84,10 @@ describe('ToolCardFileAttachments mounted', () => {
     await act(async () => {
       await seedFileCache();
     });
-    const renderer = await mount(makeToolPart('send_file', [reportPdf, notesTxt]));
+    const renderer = await mount(
+      ToolCardFileAttachments,
+      makeToolPart([reportPdf, notesTxt], { tool: 'send_file' })
+    );
     const root = renderer.root;
 
     expect(texts(root).filter(text => text === 'report.pdf')).toHaveLength(1);
@@ -265,7 +108,7 @@ describe('ToolCardFileAttachments mounted', () => {
   });
 
   it('shares the file attachment URI when the same part also has an image attachment', async () => {
-    cacheToolAttachment('part-1', {
+    cacheToolAttachment(TEST_SESSION, 'part-1', {
       mime: 'image/png',
       dataUrl: 'data:image/png;base64,QUFB',
     });
@@ -273,7 +116,10 @@ describe('ToolCardFileAttachments mounted', () => {
     await seedFileCache();
 
     const imageAttachment = makeAttachment('att-image', 'image/png', '');
-    const renderer = await mount(makeToolPart('send_file', [imageAttachment, reportPdf]));
+    const renderer = await mount(
+      ToolCardFileAttachments,
+      makeToolPart([imageAttachment, reportPdf], { tool: 'send_file' })
+    );
     const root = renderer.root;
 
     expect(shareButtons(root)).toHaveLength(1);
@@ -291,7 +137,10 @@ describe('ToolCardFileAttachments mounted', () => {
     await act(async () => {
       await seedFileCache();
     });
-    const renderer = await mount(makeToolPart('send_file', [reportPdf]));
+    const renderer = await mount(
+      ToolCardFileAttachments,
+      makeToolPart([reportPdf], { tool: 'send_file' })
+    );
     const root = renderer.root;
 
     const button = shareButtons(root)[0];
@@ -313,7 +162,10 @@ describe('ToolCardFileAttachments mounted', () => {
     const write = Promise.withResolvers<undefined>();
     expoFileSystemMock.mockPendingWrite(() => write.promise);
     await seedFileCache();
-    const renderer = await mount(makeToolPart('send_file', [reportPdf]));
+    const renderer = await mount(
+      ToolCardFileAttachments,
+      makeToolPart([reportPdf], { tool: 'send_file' })
+    );
     const root = renderer.root;
 
     expect(texts(root)).toContain('report.pdf');
@@ -355,7 +207,10 @@ describe('ToolCardFileAttachments mounted', () => {
   });
 
   it('shows one unavailable row and no share action when the cache is empty', async () => {
-    const renderer = await mount(makeToolPart('send_file', [reportPdf, notesTxt]));
+    const renderer = await mount(
+      ToolCardFileAttachments,
+      makeToolPart([reportPdf, notesTxt], { tool: 'send_file' })
+    );
     const root = renderer.root;
 
     expect(shareButtons(root)).toHaveLength(0);
@@ -374,8 +229,27 @@ describe('ToolCardFileAttachments mounted', () => {
     await unmount(renderer);
   });
 
+  it('does not expose another session cached file', async () => {
+    await act(async () => {
+      await seedFileCache('session-other');
+    });
+    const renderer = await mount(
+      ToolCardFileAttachments,
+      makeToolPart([reportPdf], { tool: 'send_file' })
+    );
+    const root = renderer.root;
+
+    expect(shareButtons(root)).toHaveLength(0);
+    expect(texts(root)).toContain('File unavailable in this session.');
+
+    await unmount(renderer);
+  });
+
   it('renders nothing for a read part with a non-image attachment', async () => {
-    const renderer = await mount(makeToolPart('read', [reportPdf]));
+    const renderer = await mount(
+      ToolCardFileAttachments,
+      makeToolPart([reportPdf], { tool: 'read' })
+    );
 
     expect(renderer.toJSON()).toBeNull();
 
@@ -383,7 +257,10 @@ describe('ToolCardFileAttachments mounted', () => {
   });
 
   it('flips the unavailable row to a chip when the cache write lands after mount', async () => {
-    const renderer = await mount(makeToolPart('send_file', [reportPdf]));
+    const renderer = await mount(
+      ToolCardFileAttachments,
+      makeToolPart([reportPdf], { tool: 'send_file' })
+    );
     const root = renderer.root;
 
     expect(texts(root)).toContain('File unavailable in this session.');
@@ -403,7 +280,10 @@ describe('ToolCardFileAttachments mounted', () => {
     await act(async () => {
       await seedFileCache();
     });
-    const renderer = await mount(makeToolPart('send_file', [reportPdf]));
+    const renderer = await mount(
+      ToolCardFileAttachments,
+      makeToolPart([reportPdf], { tool: 'send_file' })
+    );
     const root = renderer.root;
 
     vi.mocked(shareLocalFile).mockRejectedValueOnce(new Error('network down'));
@@ -421,7 +301,10 @@ describe('ToolCardFileAttachments mounted', () => {
     await act(async () => {
       await seedFileCache();
     });
-    const renderer = await mount(makeToolPart('send_file', [reportPdf]));
+    const renderer = await mount(
+      ToolCardFileAttachments,
+      makeToolPart([reportPdf], { tool: 'send_file' })
+    );
     const root = renderer.root;
 
     vi.mocked(shareLocalFile).mockRejectedValueOnce(new Error('boom'));
@@ -442,7 +325,10 @@ describe('ToolCardFileAttachments mounted', () => {
     await act(async () => {
       await seedFileCache();
     });
-    const renderer = await mount(makeToolPart('send_file', [reportPdf]));
+    const renderer = await mount(
+      ToolCardFileAttachments,
+      makeToolPart([reportPdf], { tool: 'send_file' })
+    );
     const root = renderer.root;
 
     vi.mocked(shareLocalFile).mockRejectedValueOnce(new Error('boom'));
@@ -463,7 +349,10 @@ describe('ToolCardFileAttachments mounted', () => {
     await act(async () => {
       await seedFileCache();
     });
-    const renderer = await mount(makeToolPart('send_file', [reportPdf]));
+    const renderer = await mount(
+      ToolCardFileAttachments,
+      makeToolPart([reportPdf], { tool: 'send_file' })
+    );
     const root = renderer.root;
 
     vi.mocked(shareLocalFile).mockRejectedValueOnce(new Error('boom'));

@@ -5,7 +5,8 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 
 import {
-  getCreditTransactionsSummaryByUserId,
+  getAdminCreditTransactionsForOrganization,
+  getCreditTransactionsSummaryForOrganization,
   summarizeUserPayments,
 } from '@kilocode/web-shared/lib/creditTransactions';
 import { db } from './drizzle';
@@ -25,12 +26,18 @@ import { retireCreditBalance, transferCreditLots } from './creditAdjustments';
 import { PAID_CREDIT_TERMS } from './paidCreditPolicy';
 
 describe('Credit Transactions', () => {
-  describe('getCreditTransactionsSummaryByUserId', () => {
+  describe('getCreditTransactionsSummaryForOrganization', () => {
     test('should calculate correct summary for mixed transaction types', async () => {
       const user = await insertTestUser();
+      const organization = await createTestOrganization(
+        `Credit summary ${crypto.randomUUID()}`,
+        user.id,
+        0
+      );
 
       await db.insert(credit_transactions).values({
         kilo_user_id: user.id,
+        organization_id: organization.id,
         is_free: true,
         amount_microdollars: 5000000, // 5.0 USD in microdollars
         description: 'Promo 1',
@@ -39,6 +46,7 @@ describe('Credit Transactions', () => {
 
       await db.insert(credit_transactions).values({
         kilo_user_id: user.id,
+        organization_id: organization.id,
         is_free: true,
         amount_microdollars: 15500000, // 15.5 USD in microdollars
         description: 'Promo 2',
@@ -48,6 +56,7 @@ describe('Credit Transactions', () => {
       // Create purchased transactions
       await db.insert(credit_transactions).values({
         kilo_user_id: user.id,
+        organization_id: organization.id,
         is_free: false,
         amount_microdollars: 25000000, // 25.0 USD in microdollars
         description: 'Purchase 1',
@@ -56,13 +65,14 @@ describe('Credit Transactions', () => {
 
       await db.insert(credit_transactions).values({
         kilo_user_id: user.id,
+        organization_id: organization.id,
         is_free: false,
         amount_microdollars: 10750000, // 10.75 USD in microdollars
         description: 'Purchase 2',
         original_baseline_microdollars_used: user.microdollars_used,
       });
 
-      const summary = await getCreditTransactionsSummaryByUserId(user.id);
+      const summary = await getCreditTransactionsSummaryForOrganization(organization.id);
 
       expect(summary.total_promotional_musd).toBe(20500000); // 5.00 + 15.50
       expect(summary.total_purchased_musd).toBe(35750000); // 25.00 + 10.75
@@ -71,20 +81,28 @@ describe('Credit Transactions', () => {
 
     test('reports refund principal without counting expiration or internal movements as payments', async () => {
       const user = await insertTestUser();
+      const organization = await createTestOrganization(
+        `Refund summary ${crypto.randomUUID()}`,
+        user.id,
+        0
+      );
       await db.insert(credit_transactions).values([
         {
           kilo_user_id: user.id,
+          organization_id: organization.id,
           is_free: false,
           amount_microdollars: 100_000_000,
         },
         {
           kilo_user_id: user.id,
+          organization_id: organization.id,
           is_free: false,
           amount_microdollars: -60_000_000,
           credit_category: 'credits_expired',
         },
         {
           kilo_user_id: user.id,
+          organization_id: organization.id,
           is_free: false,
           amount_microdollars: 0,
           refund_principal_microdollars: -10_000_000,
@@ -93,12 +111,14 @@ describe('Credit Transactions', () => {
         },
         {
           kilo_user_id: user.id,
+          organization_id: organization.id,
           is_free: false,
           amount_microdollars: 100_000_000,
           paid_credit_policy: 'settlement',
         },
         {
           kilo_user_id: user.id,
+          organization_id: organization.id,
           is_free: true,
           amount_microdollars: 100_000_000,
           paid_credit_policy: 'one_year',
@@ -107,7 +127,7 @@ describe('Credit Transactions', () => {
         },
       ]);
 
-      const summary = await getCreditTransactionsSummaryByUserId(user.id);
+      const summary = await getCreditTransactionsSummaryForOrganization(organization.id);
       expect(summary.total_purchased_musd).toBe(90_000_000);
       expect(summary.total_promotional_musd).toBe(0);
       expect(summary.credit_transaction_count).toBe(5);
@@ -115,35 +135,52 @@ describe('Credit Transactions', () => {
 
     test('reports every supported paid-credit term while excluding settlement', async () => {
       const user = await insertTestUser();
+      const organization = await createTestOrganization(
+        `Paid terms summary ${crypto.randomUUID()}`,
+        user.id,
+        0
+      );
       const amountPerTerm = 10_000_000;
       await db.insert(credit_transactions).values([
         ...PAID_CREDIT_TERMS.map(term => ({
           kilo_user_id: user.id,
+          organization_id: organization.id,
           is_free: true,
           amount_microdollars: amountPerTerm,
           paid_credit_policy: term,
         })),
         {
           kilo_user_id: user.id,
+          organization_id: organization.id,
           is_free: false,
           amount_microdollars: 99_000_000,
           paid_credit_policy: 'settlement' as const,
         },
       ]);
 
-      const summary = await getCreditTransactionsSummaryByUserId(user.id);
+      const summary = await getCreditTransactionsSummaryForOrganization(organization.id);
       expect(summary.total_purchased_musd).toBe(PAID_CREDIT_TERMS.length * amountPerTerm);
       expect(summary.credit_transaction_count).toBe(PAID_CREDIT_TERMS.length + 1);
     });
 
     test('does not report untracked legacy balance movements as negative purchases', async () => {
-      const source = await insertTestUser({ total_microdollars_acquired: 100_000_000 });
-      const target = await insertTestUser();
+      const sourceUser = await insertTestUser();
+      const targetUser = await insertTestUser();
+      const source = await createTestOrganization(
+        `Legacy source ${crypto.randomUUID()}`,
+        sourceUser.id,
+        100_000_000
+      );
+      const target = await createTestOrganization(
+        `Legacy target ${crypto.randomUUID()}`,
+        targetUser.id,
+        0
+      );
       await db.transaction(tx =>
         transferCreditLots(tx, {
-          from: { type: 'user', id: source.id },
-          to: { type: 'user', id: target.id },
-          actorId: source.id,
+          from: { type: 'organization', id: source.id },
+          to: { type: 'organization', id: target.id },
+          actorId: sourceUser.id,
           amountMicrodollars: 40_000_000,
           incomingCategory: 'parent_to_child_transfer_in',
           outgoingCategory: 'parent_to_child_transfer_out',
@@ -153,56 +190,77 @@ describe('Credit Transactions', () => {
       );
       await db.transaction(tx =>
         retireCreditBalance(tx, {
-          owner: { type: 'user', id: source.id },
-          actorId: source.id,
+          owner: { type: 'organization', id: source.id },
+          actorId: sourceUser.id,
           creditCategory: 'organization_custom',
           description: 'Retire remaining legacy credit',
         })
       );
-      expect((await getCreditTransactionsSummaryByUserId(source.id)).total_purchased_musd).toBe(0);
-      expect((await getCreditTransactionsSummaryByUserId(target.id)).total_purchased_musd).toBe(0);
+      expect(
+        (await getCreditTransactionsSummaryForOrganization(source.id)).total_purchased_musd
+      ).toBe(0);
+      expect(
+        (await getCreditTransactionsSummaryForOrganization(target.id)).total_purchased_musd
+      ).toBe(0);
     });
 
-    test('should return zeros for user with no transactions', async () => {
+    test('should return zeros for organization with no transactions', async () => {
       const user = await insertTestUser();
+      const organization = await createTestOrganization(
+        `Empty summary ${crypto.randomUUID()}`,
+        user.id,
+        0
+      );
 
-      const summary = await getCreditTransactionsSummaryByUserId(user.id);
+      const summary = await getCreditTransactionsSummaryForOrganization(organization.id);
 
       expect(summary.total_promotional_musd).toBe(0);
       expect(summary.total_purchased_musd).toBe(0);
       expect(summary.credit_transaction_count).toBe(0);
     });
 
-    test('should only include transactions for specified user', async () => {
+    test('should only include transactions for specified organization', async () => {
       const user1 = await insertTestUser();
       const user2 = await insertTestUser();
+      const organization1 = await createTestOrganization(
+        `Tenant one ${crypto.randomUUID()}`,
+        user1.id,
+        0
+      );
+      const organization2 = await createTestOrganization(
+        `Tenant two ${crypto.randomUUID()}`,
+        user2.id,
+        0
+      );
 
       await db.insert(credit_transactions).values({
         kilo_user_id: user1.id,
+        organization_id: organization1.id,
         is_free: true,
         amount_microdollars: 10000000, // 10.0 USD in microdollars
-        description: 'User 1 promo',
+        description: 'Organization 1 promo',
         original_baseline_microdollars_used: user1.microdollars_used,
       });
 
       await db.insert(credit_transactions).values({
         kilo_user_id: user2.id,
+        organization_id: organization2.id,
         is_free: false,
         amount_microdollars: 20000000, // 20.0 USD in microdollars
-        description: 'User 2 purchase',
+        description: 'Organization 2 purchase',
         original_baseline_microdollars_used: user2.microdollars_used,
       });
 
-      const user1Summary = await getCreditTransactionsSummaryByUserId(user1.id);
-      const user2Summary = await getCreditTransactionsSummaryByUserId(user2.id);
+      const org1Summary = await getCreditTransactionsSummaryForOrganization(organization1.id);
+      const org2Summary = await getCreditTransactionsSummaryForOrganization(organization2.id);
 
-      expect(user1Summary.total_promotional_musd).toBe(10000000);
-      expect(user1Summary.total_purchased_musd).toBe(0);
-      expect(user1Summary.credit_transaction_count).toBe(1);
+      expect(org1Summary.total_promotional_musd).toBe(10000000);
+      expect(org1Summary.total_purchased_musd).toBe(0);
+      expect(org1Summary.credit_transaction_count).toBe(1);
 
-      expect(user2Summary.total_promotional_musd).toBe(0);
-      expect(user2Summary.total_purchased_musd).toBe(20000000);
-      expect(user2Summary.credit_transaction_count).toBe(1);
+      expect(org2Summary.total_promotional_musd).toBe(0);
+      expect(org2Summary.total_purchased_musd).toBe(20000000);
+      expect(org2Summary.credit_transaction_count).toBe(1);
     });
   });
 
@@ -318,6 +376,50 @@ describe('Credit Transactions', () => {
     });
   });
 
+  describe('getAdminCreditTransactionsForOrganization', () => {
+    test('tracks expiry editability for unspent promotional grants', async () => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization(
+        `Admin credit expiry ${crypto.randomUUID()}`,
+        user.id,
+        0
+      );
+      const dayInMs = 24 * 60 * 60 * 1000;
+      const futureExpiry = new Date(Date.now() + dayInMs).toISOString();
+      const pastExpiry = new Date(Date.now() - dayInMs).toISOString();
+      const baseGrant = {
+        organization_id: organization.id,
+        kilo_user_id: user.id,
+        amount_microdollars: 1_000_000,
+        is_free: true,
+        credit_source: 'promotion',
+        credit_category: 'organization_custom',
+        original_baseline_microdollars_used: 0,
+        expiration_baseline_microdollars_used: 0,
+      };
+
+      const [noExpiryGrant, futureExpiryGrant, pastExpiryGrant] = await db
+        .insert(credit_transactions)
+        .values([
+          { ...baseGrant, description: 'No expiry', expiry_date: null },
+          { ...baseGrant, description: 'Future expiry', expiry_date: futureExpiry },
+          { ...baseGrant, description: 'Past expiry', expiry_date: pastExpiry },
+        ])
+        .returning({ id: credit_transactions.id });
+
+      if (!noExpiryGrant || !futureExpiryGrant || !pastExpiryGrant) {
+        throw new Error('Failed to create promotional grants');
+      }
+
+      const result = await getAdminCreditTransactionsForOrganization(organization.id);
+      const byId = new Map(result.transactions.map(tx => [tx.id, tx]));
+
+      expect(byId.get(noExpiryGrant.id)?.can_edit_expiry).toBe(true);
+      expect(byId.get(futureExpiryGrant.id)?.can_edit_expiry).toBe(true);
+      expect(byId.get(pastExpiryGrant.id)?.can_edit_expiry).toBe(false);
+    });
+  });
+
   describe('personal payment scope', () => {
     async function insertOrganizationCredits(
       ownerId: string,
@@ -340,7 +442,7 @@ describe('Credit Transactions', () => {
       );
     }
 
-    test('ignores organization-funded rows in personal payments and credit totals', async () => {
+    test('ignores organization-funded rows in personal payments', async () => {
       const user = await insertTestUser();
       await insertOrganizationCredits(user.id, [
         { amount_microdollars: 50000000, is_free: false },
@@ -350,11 +452,6 @@ describe('Credit Transactions', () => {
       const payments = await summarizeUserPayments(user.id);
       expect(payments.payments_count).toBe(0);
       expect(payments.payments_total_microdollars).toBe(0);
-
-      const summary = await getCreditTransactionsSummaryByUserId(user.id);
-      expect(summary.total_purchased_musd).toBe(0);
-      expect(summary.total_promotional_musd).toBe(0);
-      expect(summary.credit_transaction_count).toBe(0);
     });
 
     test('counts only personal rows when the user also funded an organization', async () => {
@@ -372,11 +469,6 @@ describe('Credit Transactions', () => {
       const payments = await summarizeUserPayments(user.id);
       expect(payments.payments_count).toBe(1);
       expect(payments.payments_total_microdollars).toBe(20000000);
-
-      const summary = await getCreditTransactionsSummaryByUserId(user.id);
-      expect(summary.total_purchased_musd).toBe(20000000);
-      expect(summary.total_promotional_musd).toBe(0);
-      expect(summary.credit_transaction_count).toBe(1);
     });
   });
 });

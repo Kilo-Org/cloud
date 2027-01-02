@@ -5,8 +5,10 @@ import {
   normalizeDeletionEmail,
 } from '@/lib/user/deletion-queue/deletion-intake';
 import {
+  extractPylonExternalEmail,
   fetchPylonIssueForPreflight,
   fetchPylonIssueMessagesForPreflight,
+  type PylonExternalEmailResult,
   type PylonMessageForPreflight,
 } from '@/lib/user/deletion-queue/handlers/pylon-client';
 
@@ -56,14 +58,15 @@ export function customerEmailFromPylonIssue(
   const appRelay = firstMessageAppRelayReplyToEmail(requester, messages);
   if (appRelay.kind !== 'absent') return appRelay;
 
-  const messageEmail: ExternalEmailResult =
-    requester && !isInternalOrRelayEmail(requester)
-      ? { kind: 'resolved', email: requester }
-      : requesterEmailFromMessages(messages);
-  if (messageEmail.kind !== 'resolved') {
-    return { kind: 'attention', code: 'ticket_unresolved' };
+  if (requester && !isInternalOrRelayEmail(requester)) {
+    return { kind: 'attention', code: 'ticket_requester_unverified' };
   }
-  return { kind: 'resolved', email: normalizeDeletionEmail(messageEmail.email) };
+
+  const messageEmail = requesterEmailFromMessages(messages);
+  if (messageEmail.kind === 'resolved') {
+    return { kind: 'attention', code: 'ticket_requester_unverified' };
+  }
+  return { kind: 'attention', code: 'ticket_unresolved' };
 }
 
 function firstMessageAppRelayReplyToEmail(
@@ -119,47 +122,21 @@ function replyToEmailsFromMessage(message: PylonMessageForPreflight): string[] {
   ];
 }
 
-type ExternalEmailResult =
-  | { kind: 'resolved'; email: string }
-  | { kind: 'absent' }
-  | { kind: 'unresolved' };
-
-function requesterEmailFromMessages(messages: PylonMessageForPreflight[]): ExternalEmailResult {
+function requesterEmailFromMessages(
+  messages: PylonMessageForPreflight[]
+): PylonExternalEmailResult {
   for (const message of messages) {
-    const result = externalEmailFromMessage(message);
+    const result = extractPylonExternalEmail(
+      {
+        fromEmail: message.emailInfo?.from_email,
+        toEmails: message.emailInfo?.to_emails,
+        contactEmail: message.authorContactEmail,
+        authorUserEmail: message.authorUserEmail,
+      },
+      { normalizeEmail: bareEmailValue, relayRecipients: 'unique' }
+    );
     if (result.kind === 'resolved') return result;
     if (result.kind === 'unresolved') return result;
-  }
-  return { kind: 'absent' };
-}
-
-function externalEmailFromMessage(message: PylonMessageForPreflight): ExternalEmailResult {
-  const fromEmail = bareEmailValue(message.emailInfo?.from_email);
-  if (fromEmail && isInternalOrRelayEmail(fromEmail)) {
-    const rawToEmails = message.emailInfo?.to_emails;
-    if (Array.isArray(rawToEmails)) {
-      const externalEmails = new Set<string>();
-      for (const entry of rawToEmails) {
-        const email = bareEmailValue(entry);
-        if (!email) return { kind: 'unresolved' };
-        if (!isInternalOrRelayEmail(email)) externalEmails.add(email);
-      }
-      if (externalEmails.size > 1) return { kind: 'unresolved' };
-      if (externalEmails.size === 1) {
-        return { kind: 'resolved', email: [...externalEmails][0] };
-      }
-    } else if (rawToEmails !== undefined && rawToEmails !== null) {
-      return { kind: 'unresolved' };
-    }
-  }
-
-  for (const value of [
-    message.authorContactEmail,
-    message.emailInfo?.from_email,
-    message.authorUserEmail,
-  ]) {
-    const email = bareEmailValue(value);
-    if (email && !isInternalOrRelayEmail(email)) return { kind: 'resolved', email };
   }
   return { kind: 'absent' };
 }

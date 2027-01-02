@@ -25,12 +25,15 @@ export const cloudWakeupCommandSchema = z.discriminatedUnion('action', [
 ]);
 export type CloudWakeupCommand = z.infer<typeof cloudWakeupCommandSchema>;
 
+export const CLOUD_WAKEUP_MODES = ['stay-awake', 'sleep'] as const;
+export const CLOUD_WAKEUP_STATES = ['pending', 'fired', 'cancelled', 'failed'] as const;
+
 export const cloudWakeupSchema = z.object({
   id: z.string(),
   dueAt: z.number().int(),
   prompt: z.string(),
-  mode: z.enum(['stay-awake', 'sleep']),
-  state: z.enum(['pending', 'fired', 'cancelled', 'failed']),
+  mode: z.enum(CLOUD_WAKEUP_MODES),
+  state: z.enum(CLOUD_WAKEUP_STATES),
   failure: z.string().nullable(),
 });
 export type CloudWakeup = z.infer<typeof cloudWakeupSchema>;
@@ -48,7 +51,7 @@ export type CloudWakeupReply = z.infer<typeof cloudWakeupReplySchema>;
 export const cloudWakeupStateSchema = z
   .object({
     id: z.string().min(1).max(128),
-    state: z.enum(['pending', 'fired', 'cancelled', 'failed']),
+    state: z.enum(CLOUD_WAKEUP_STATES),
   })
   .strict();
 export type CloudWakeupState = z.infer<typeof cloudWakeupStateSchema>;

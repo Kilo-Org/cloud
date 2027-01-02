@@ -123,6 +123,38 @@ it('stops a deleted forward on every live session for its host', async () => {
   expect(forwardsSnapshot().get('b')?.get('row')?.kind).toBe('stopped');
 });
 
+it('does not auto-start a forward stopped while the session reset is pending', async () => {
+  const releaseStop = Promise.withResolvers<undefined>();
+  native.stopForwardById.mockReturnValueOnce(releaseStop.promise);
+  native.startLocalForward.mockResolvedValue({
+    forwardId: 'listener',
+    port: 8081,
+    stop: vi.fn().mockResolvedValue(undefined),
+  });
+  adoptForwards('a', 'native-a', [
+    { forwardId: 'old', nativeForwardId: 'listener-old', port: 8080 },
+  ]);
+
+  const autoStart = autoStartForwards('a', 'native-a', [
+    { ...localForward('row'), autoStart: true },
+    { ...localForward('unaffected'), autoStart: true, bindPort: 8081 },
+  ]);
+  await vi.waitFor(() => {
+    expect(native.stopForwardById).toHaveBeenCalledWith('listener-old');
+  });
+  await stopForwardEverywhere('row');
+  releaseStop.resolve(undefined);
+  await autoStart;
+
+  expect(native.startLocalForward).toHaveBeenCalledTimes(1);
+  expect(native.startLocalForward).toHaveBeenCalledWith(
+    'native-a',
+    expect.objectContaining({ bindPort: 8081 })
+  );
+  expect(forwardsSnapshot().get('a')?.get('row')).toBeUndefined();
+  expect(forwardsSnapshot().get('a')?.get('unaffected')?.kind).toBe('listening');
+});
+
 it('stops a listener that finishes starting after its row was deleted', async () => {
   const opening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
   native.startLocalForward.mockReturnValueOnce(opening.promise);

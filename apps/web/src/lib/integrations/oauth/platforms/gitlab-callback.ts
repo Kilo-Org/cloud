@@ -13,14 +13,12 @@ import { normalizeGitLabInstanceUrl } from '@/lib/integrations/platforms/gitlab/
 import { resetCodeReviewConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { repairGitLabForgeGrantEnrollment } from '@/lib/integrations/gitlab-service';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import {
-  type VerifiedGitLabOAuthState,
-  verifyGitLabOAuthState,
-} from '@/lib/integrations/platforms/gitlab/oauth-state';
+import { verifyGitLabOAuthState } from '@/lib/integrations/platforms/gitlab/oauth-state';
 import { getGitLabOAuthCredentials } from '@/lib/integrations/platforms/gitlab/oauth-credentials';
 import {
   appendIntegrationOAuthRedirectQuery,
   assertOAuthOrganizationSso,
+  buildIntegrationOAuthRedirectPath,
   oauthCallbackActorSsoContext,
   oauthCallbackRedirectPath,
   organizationAccessDenialErrorCode,
@@ -32,25 +30,6 @@ import { oauthStateHash } from '@/lib/integrations/oauth/callback-safety';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
-
-function buildGitLabRedirectPath(
-  state: Pick<VerifiedGitLabOAuthState, 'owner' | 'returnTo'> | null | undefined,
-  queryParams: string
-): string {
-  if (state?.returnTo) {
-    return appendIntegrationOAuthRedirectQuery(state.returnTo, queryParams);
-  }
-
-  if (state?.owner.type === 'org') {
-    return `/organizations/${state.owner.id}/integrations/gitlab?${queryParams}`;
-  }
-
-  if (state?.owner.type === 'user') {
-    return `/integrations/gitlab?${queryParams}`;
-  }
-
-  return `/integrations?${queryParams}`;
-}
 
 function gitLabOAuthSentryContext(searchParams: URLSearchParams): {
   hasCode: boolean;
@@ -152,9 +131,11 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
         extra: gitLabOAuthSentryContext(searchParams),
       });
 
-      const redirectPath = buildGitLabRedirectPath(
-        verifiedState,
-        `error=${encodeURIComponent(error)}`
+      const redirectPath = buildIntegrationOAuthRedirectPath(
+        PLATFORM.GITLAB,
+        verifiedState.owner,
+        `error=${encodeURIComponent(error)}`,
+        verifiedState.returnTo
       );
       return NextResponse.redirect(new URL(redirectPath, APP_URL));
     }
@@ -166,7 +147,12 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
         extra: gitLabOAuthSentryContext(searchParams),
       });
 
-      const redirectPath = buildGitLabRedirectPath(verifiedState, 'error=missing_code');
+      const redirectPath = buildIntegrationOAuthRedirectPath(
+        PLATFORM.GITLAB,
+        verifiedState.owner,
+        'error=missing_code',
+        verifiedState.returnTo
+      );
       return NextResponse.redirect(new URL(redirectPath, APP_URL));
     }
 
@@ -181,7 +167,12 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
         extra: gitLabOAuthSentryContext(searchParams),
       });
 
-      const redirectPath = buildGitLabRedirectPath(verifiedState, 'error=connection_failed');
+      const redirectPath = buildIntegrationOAuthRedirectPath(
+        PLATFORM.GITLAB,
+        verifiedState.owner,
+        'error=connection_failed',
+        verifiedState.returnTo
+      );
       return NextResponse.redirect(new URL(redirectPath, APP_URL));
     }
 
@@ -253,9 +244,12 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
       );
     }
 
-    const redirectPath = buildGitLabRedirectPath(
-      await verifyGitLabOAuthState(state),
-      denialCode ? `error=${denialCode}` : 'error=connection_failed'
+    const verified = await verifyGitLabOAuthState(state);
+    const redirectPath = buildIntegrationOAuthRedirectPath(
+      PLATFORM.GITLAB,
+      verified?.owner,
+      denialCode ? `error=${denialCode}` : 'error=connection_failed',
+      verified?.returnTo
     );
     return NextResponse.redirect(new URL(redirectPath, APP_URL));
   }

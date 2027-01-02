@@ -256,47 +256,6 @@ export function parseModelIndex(text: string | null): ParsedModelIndex {
 }
 
 /**
- * The saved list, which is file input: an entry this build cannot read is
- * dropped and the others are kept. Dropping all of them would delete every
- * downloaded model on the next cleanup, which no user action can undo.
- */
-export function readModelIndex(text: string | null): readonly GgufModelRecord[] {
-  return parseModelIndex(text).records;
-}
-
-/**
- * Whether the saved list could be read at all. A list that cannot be read is
- * not evidence that nothing is downloaded, so cleanup must not run on it.
- */
-export function modelIndexIsReadable(text: string | null): boolean {
-  return parseModelIndex(text).readable;
-}
-
-/**
- * Every model and projector file the saved list names, read without trusting
- * its shape.
- *
- * An entry this build cannot parse is still an entry that describes a
- * downloaded model, so its files are protected from cleanup. Reading the list
- * strictly and then deleting whatever it does not name would destroy downloads
- * the moment a record shape changed.
- */
-export function modelIndexMentionedNames(text: string | null): ReadonlySet<string> {
-  return parseModelIndex(text).mentionedNames;
-}
-
-/**
- * Whether the saved list parsed in full, entry by entry.
- *
- * Only then is writing it back lossless. A list that does not parse, or that
- * holds an entry this build cannot read, is left as it is: rewriting it would
- * drop that entry, and the next launch would then delete the file it names.
- */
-export function modelIndexFullyParsed(text: string | null): boolean {
-  return parseModelIndex(text).fullyParsed;
-}
-
-/**
  * The model files cleanup may delete: the ones the saved list never names.
  *
  * A list that could not be read is not a list of nothing, so it deletes
@@ -317,21 +276,6 @@ function orphanedFiles(input: {
   return names.filter(
     name => name.includes('.gguf') && !keep.has(name) && !parsed.mentionedNames.has(name)
   );
-}
-
-export function orphanedModelFiles(input: {
-  readonly names: readonly string[];
-  readonly index: string | null;
-  readonly kept: readonly GgufModelRecord[];
-  /** The partial files of the download in progress, which survive the cleanup. */
-  readonly partialNames: readonly string[];
-}): readonly string[] {
-  return orphanedFiles({
-    names: input.names,
-    parsed: parseModelIndex(input.index),
-    kept: input.kept,
-    partialNames: input.partialNames,
-  });
 }
 
 /**

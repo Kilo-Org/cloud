@@ -12,11 +12,38 @@ import {
 } from '@/lib/system-search-entries';
 
 // The recents reader is the only storage read in the collector graph; an empty
-// list keeps every document in this suite cache-derived.
+// list keeps every document in this suite cache-derived. The same State also
+// backs the durable organization evidence used by the relaunch cases.
+const secureStoreMock = vi.hoisted(() => {
+  const items = new Map<string, string>();
+  const state = { failNextGets: 0, failNextSets: 0 };
+  return {
+    items,
+    state,
+    getItemAsync: async (key: string) => {
+      if (state.failNextGets > 0) {
+        state.failNextGets -= 1;
+        throw new Error('the keychain is unavailable');
+      }
+      return items.get(key) ?? null;
+    },
+    setItemAsync: async (key: string, value: string) => {
+      if (state.failNextSets > 0) {
+        state.failNextSets -= 1;
+        throw new Error('the keychain is unavailable');
+      }
+      items.set(key, value);
+    },
+    deleteItemAsync: async (key: string) => {
+      items.delete(key);
+    },
+  };
+});
+
 vi.mock('expo-secure-store', () => ({
-  getItemAsync: async () => null,
-  setItemAsync: async () => undefined,
-  deleteItemAsync: async () => undefined,
+  getItemAsync: secureStoreMock.getItemAsync,
+  setItemAsync: secureStoreMock.setItemAsync,
+  deleteItemAsync: secureStoreMock.deleteItemAsync,
 }));
 
 // Recents live in the encrypted KV store; an empty stateless double keeps
@@ -34,6 +61,13 @@ const SESSION_LIST_KEY = [
   ['cliSessionsV2', 'list'],
   { type: 'infinite', input: { organizationId: 'org-1' } },
 ];
+
+const PERSONAL_SESSION_LIST_KEY = [
+  ['cliSessionsV2', 'list'],
+  { type: 'infinite', input: { organizationId: null } },
+];
+
+const ORGANIZATIONS_KEY = [['organizations', 'list'], { type: 'query' }];
 
 const SESSION_ROW = {
   session_id: 'sess-1',
@@ -57,6 +91,11 @@ function storedSessions(title: string) {
 const EMPTY_SESSIONS = { pages: [{ cliSessions: [], nextCursor: null }] };
 
 const FINDINGS_KEY = [['securityAgent', 'listFindings'], { type: 'query' }, {}];
+
+const ORG_FINDINGS_KEY = [
+  ['organizations', 'securityAgent', 'listFindings'],
+  { type: 'infinite', input: { organizationId: 'org-1', limit: 50, offset: 0 } },
+];
 
 function findingsPayload(id: string) {
   return { pages: [{ findings: [{ id, title: `Finding ${id}` }], totalCount: 1 }] };
@@ -127,7 +166,7 @@ function createBridge(options: { available?: boolean; failFirstApply?: boolean }
   // changed.
   let catalog: { id: string; title: string }[] = [];
   const replaceSessions =
-    vi.fn<(entries: readonly { id: string; title: string }[]) => Promise<boolean>>();
+    vi.fn<(entries: readonly { id: string; title: string }[]) => Promise<boolean | 'refused'>>();
   replaceSessions.mockImplementation(async entries => {
     const next = entries.map(entry => ({ id: entry.id, title: entry.title }));
     const changed = JSON.stringify(next) !== JSON.stringify(catalog);
@@ -204,6 +243,9 @@ function createSync(harness: Harness, bridge: Bridge, queryClient: QueryClient) 
 
 afterEach(() => {
   vi.useRealTimers();
+  secureStoreMock.items.clear();
+  secureStoreMock.state.failNextGets = 0;
+  secureStoreMock.state.failNextSets = 0;
 });
 
 describe('SystemSearchIndexSync', () => {
@@ -307,6 +349,59 @@ describe('SystemSearchIndexSync', () => {
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
     await sync.getRunQueue();
 
+    expect(bridge.index.has(finding.id)).toBe(false);
+    detach();
+  });
+
+  it('evicts indexed findings from a refusal while the denied query stays cached', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const finding = findingSearchDocument({ id: 'f-1', title: 'SQL injection' }, 'personal');
+    bridge.index.set(finding.id, finding);
+    const { sync } = createSync(harness, bridge, queryClient);
+    const detach = sync.attach();
+
+    denyFindingsQuery(queryClient, FINDINGS_KEY);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+
+    expect(bridge.index.has(finding.id)).toBe(false);
+    detach();
+  });
+
+  it('keeps a new-epoch findings denial when an older sync settles stale', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const finding = findingSearchDocument({ id: 'f-1', title: 'SQL injection' }, 'personal');
+    bridge.index.set(finding.id, finding);
+    const authEpoch = await import('@/lib/auth/auth-epoch');
+    let bumped = false;
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect: async () => {
+        if (!bumped) {
+          bumped = true;
+          authEpoch.bumpAuthEpoch();
+          denyFindingsQuery(queryClient, FINDINGS_KEY);
+          queryClient.removeQueries({ queryKey: FINDINGS_KEY, exact: true });
+        }
+        return harness.collectSystemSearchDocuments(queryClient);
+      },
+      fingerprints: bridge.indexedSystemSearchFingerprints,
+      apply: async update => {
+        await bridge.applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
+      },
+      report: vi.fn<(error: unknown) => void>(),
+      isEnabled: harness.isSystemSearchSyncEnabled,
+    });
+    const detach = sync.attach();
+
+    await expect(sync.syncNow()).resolves.toBe('skipped');
+    await expect(sync.syncNow()).resolves.toBe('applied');
     expect(bridge.index.has(finding.id)).toBe(false);
     detach();
   });
@@ -821,14 +916,23 @@ describe('the App Intents session catalog a run publishes', () => {
   async function syncWithCatalog(
     bridge: Bridge,
     queryClient: QueryClient,
-    duringCollect: () => void | Promise<void> = () => undefined
+    options: {
+      duringCollect?: () => void | Promise<void>;
+      isIndexEnabled?: () => boolean;
+      persistKnownOrganizations?: boolean;
+      loadKnownCatalogOrganizations?: () => Promise<readonly string[]>;
+      saveKnownCatalogOrganizations?: (organizationIds: readonly string[]) => Promise<void>;
+    } = {}
   ) {
     const harness = await loadHarness(bridge);
+    const knownOrganizationsStore = options.persistKnownOrganizations
+      ? await import('@/lib/system-search-known-organizations')
+      : null;
     const report = vi.fn<(error: unknown) => void>();
     const sync = new harness.SystemSearchIndexSync({
       queryClient,
       collect: async () => {
-        await duringCollect();
+        await options.duringCollect?.();
         return harness.collectSystemSearchDocuments(queryClient);
       },
       fingerprints: bridge.indexedSystemSearchFingerprints,
@@ -836,8 +940,15 @@ describe('the App Intents session catalog a run publishes', () => {
         await bridge.applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
       },
       applySessions: bridge.replaceSessions,
+      loadKnownCatalogOrganizations:
+        options.loadKnownCatalogOrganizations ??
+        knownOrganizationsStore?.loadKnownSystemSearchOrganizations,
+      saveKnownCatalogOrganizations:
+        options.saveKnownCatalogOrganizations ??
+        knownOrganizationsStore?.saveKnownSystemSearchOrganizations,
       report,
       isEnabled: harness.isSystemSearchSyncEnabled,
+      isIndexEnabled: options.isIndexEnabled ?? (() => true),
     });
     return { sync, report };
   }
@@ -880,12 +991,14 @@ describe('the App Intents session catalog a run publishes', () => {
     const bridge = createBridge();
     const queryClient = new QueryClient();
     queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
-    const { sync } = await syncWithCatalog(bridge, queryClient, async () => {
-      // Imported inside the collect, after the harness reset the module
-      // registry: a static import would bind the pre-reset sign-out flag and
-      // the fence would never move.
-      const signOut = await import('@/lib/auth/sign-out-state');
-      signOut.setSignOutActive(true);
+    const { sync } = await syncWithCatalog(bridge, queryClient, {
+      duringCollect: async () => {
+        // Imported inside the collect, after the harness reset the module
+        // registry: a static import would bind the pre-reset sign-out flag and
+        // the fence would never move.
+        const signOut = await import('@/lib/auth/sign-out-state');
+        signOut.setSignOutActive(true);
+      },
     });
 
     try {
@@ -902,9 +1015,11 @@ describe('the App Intents session catalog a run publishes', () => {
     const bridge = createBridge();
     const queryClient = new QueryClient();
     queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
-    const { sync } = await syncWithCatalog(bridge, queryClient, async () => {
-      const authEpoch = await import('@/lib/auth/auth-epoch');
-      authEpoch.bumpAuthEpoch();
+    const { sync } = await syncWithCatalog(bridge, queryClient, {
+      duringCollect: async () => {
+        const authEpoch = await import('@/lib/auth/auth-epoch');
+        authEpoch.bumpAuthEpoch();
+      },
     });
 
     await expect(sync.syncNow()).resolves.toBe('skipped');
@@ -946,6 +1061,553 @@ describe('the App Intents session catalog a run publishes', () => {
     await sync.syncNow();
 
     expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('clears the stored titles when a revoked organization’s session list is cached', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+    expect(bridge.index.size).toBe(0);
+
+    // A later settled openable read republishes normally after the clear.
+    queryClient.setQueryData(PERSONAL_SESSION_LIST_KEY, {
+      pages: [
+        { cliSessions: [{ session_id: 'personal', title: 'Personal session' }], nextCursor: null },
+      ],
+    });
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.catalog).toEqual([{ id: 'personal', title: 'Personal session' }]);
+  });
+
+  it('clears the stored titles when revoked organization entries are removed without its session query', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+
+    // The session query is gone from the cache (a cold launch hydrates only a
+    // subset), while the membership list settled without its organization.
+    queryClient.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+    expect(bridge.index.size).toBe(0);
+  });
+
+  it('clears the stored titles for a cached organization finding on a fresh sync', async () => {
+    const bridge = createBridge();
+    await bridge.replaceSessions([{ id: 'old', title: 'Org session' }]);
+    bridge.replaceSessions.mockClear();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(ORG_FINDINGS_KEY, findingsPayload('f-1'));
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    const { sync } = await syncWithCatalog(bridge, queryClient, { isIndexEnabled: () => false });
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('retries a failed non-empty catalog replacement after the revoked organization leaves the cache', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    const { sync, report } = await syncWithCatalog(bridge, queryClient);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+
+    queryClient.setQueryData(PERSONAL_SESSION_LIST_KEY, {
+      pages: [
+        { cliSessions: [{ session_id: 'personal', title: 'Personal session' }], nextCursor: null },
+      ],
+    });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockRejectedValueOnce(new Error('the catalog store refused'));
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('failed');
+    expect(report).toHaveBeenCalledOnce();
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+    expect(bridge.index.has(sessionDocument('Org session').id)).toBe(false);
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'personal', title: 'Personal session' },
+    ]);
+
+    queryClient.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    queryClient.removeQueries({ queryKey: PERSONAL_SESSION_LIST_KEY, exact: true });
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('keeps observed organization evidence after a failed publish so membership loss still clears the catalog', async () => {
+    const bridge = createBridge();
+    await bridge.replaceSessions([{ id: 'sess-1', title: 'Org session' }]);
+    bridge.replaceSessions.mockClear();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-1' }]);
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+
+    bridge.replaceSessions.mockRejectedValueOnce(new Error('the catalog store refused'));
+    await expect(sync.syncNow()).resolves.toBe('failed');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'sess-1', title: 'Org session' },
+    ]);
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+
+    bridge.index.clear();
+    queryClient.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('keeps observed organization evidence when a catalog publish is refused', async () => {
+    const bridge = createBridge();
+    await bridge.replaceSessions([{ id: 'old', title: 'Org session' }]);
+    bridge.replaceSessions.mockClear();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-1' }]);
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+
+    bridge.replaceSessions.mockResolvedValueOnce('refused');
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'sess-1', title: 'Org session' },
+    ]);
+    expect(bridge.catalog).toEqual([{ id: 'old', title: 'Org session' }]);
+
+    bridge.index.clear();
+    queryClient.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('merges document organization ids into evidence when a catalog publish fails', async () => {
+    const bridge = createBridge();
+    await bridge.replaceSessions([{ id: 'old', title: 'Org session' }]);
+    bridge.replaceSessions.mockClear();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(ORG_FINDINGS_KEY, findingsPayload('f-1'));
+    queryClient.setQueryData(PERSONAL_SESSION_LIST_KEY, {
+      pages: [
+        { cliSessions: [{ session_id: 'personal', title: 'Personal session' }], nextCursor: null },
+      ],
+    });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    const { sync } = await syncWithCatalog(bridge, queryClient, {
+      persistKnownOrganizations: true,
+    });
+
+    bridge.replaceSessions.mockRejectedValueOnce(new Error('the catalog store refused'));
+    await expect(sync.syncNow()).resolves.toBe('failed');
+    expect(bridge.catalog).toEqual([{ id: 'old', title: 'Org session' }]);
+
+    const store = await import('@/lib/system-search-known-organizations');
+    await expect(store.loadKnownSystemSearchOrganizations()).resolves.toEqual(
+      expect.arrayContaining(['org-1', 'org-2'])
+    );
+
+    bridge.index.clear();
+    bridge.replaceSessions.mockClear();
+    const relaunchQueryClient = new QueryClient();
+    relaunchQueryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    const relaunch = await syncWithCatalog(bridge, relaunchQueryClient, {
+      persistKnownOrganizations: true,
+    });
+
+    await expect(relaunch.sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('does not carry organization evidence across an account change on one instance', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-1' }]);
+    const { sync } = await syncWithCatalog(bridge, queryClient, {
+      persistKnownOrganizations: true,
+    });
+    await expect(sync.syncNow()).resolves.toBe('applied');
+
+    const [authEpoch, store] = await Promise.all([
+      import('@/lib/auth/auth-epoch'),
+      import('@/lib/system-search-known-organizations'),
+    ]);
+    secureStoreMock.items.clear();
+    authEpoch.bumpAuthEpoch();
+    queryClient.clear();
+    queryClient.setQueryData(PERSONAL_SESSION_LIST_KEY, {
+      pages: [
+        { cliSessions: [{ session_id: 'personal', title: 'Personal session' }], nextCursor: null },
+      ],
+    });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockRejectedValueOnce(new Error('the catalog store refused'));
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('failed');
+    await expect(store.loadKnownSystemSearchOrganizations()).resolves.toEqual(['org-2']);
+  });
+
+  it('waits for stored organization evidence before a failed run returns', async () => {
+    const bridge = createBridge();
+    await bridge.replaceSessions([{ id: 'old', title: 'Org session' }]);
+    bridge.replaceSessions.mockClear();
+    const deferredLoad: { resolve?: (organizations: readonly string[]) => void } = {};
+    const load = vi.fn(
+      () =>
+        new Promise<readonly string[]>(resolve => {
+          deferredLoad.resolve = resolve;
+        })
+    );
+    const queryClient = new QueryClient();
+    let failCollect = true;
+    const { sync, report } = await syncWithCatalog(bridge, queryClient, {
+      duringCollect: () => {
+        if (failCollect) {
+          throw new Error('collection failed');
+        }
+      },
+      loadKnownCatalogOrganizations: load,
+    });
+
+    const outcome: { result?: string } = {};
+    const failedRun = (async () => {
+      outcome.result = await sync.syncNow();
+    })();
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(load).toHaveBeenCalledOnce();
+    expect(outcome.result).toBeUndefined();
+
+    deferredLoad.resolve?.(['org-1']);
+    await failedRun;
+    expect(outcome.result).toBe('failed');
+    expect(report).toHaveBeenCalledOnce();
+
+    failCollect = false;
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(load).toHaveBeenCalledOnce();
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('retries storing organization evidence after a failed write', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-1' }]);
+    const { sync } = await syncWithCatalog(bridge, queryClient, {
+      persistKnownOrganizations: true,
+    });
+    const { SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY: key } = await import('@/lib/storage-keys');
+
+    secureStoreMock.state.failNextSets = 1;
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(secureStoreMock.items.has(key)).toBe(false);
+
+    await expect(sync.syncNow()).resolves.toBe('skipped');
+    expect(secureStoreMock.items.has(key)).toBe(true);
+
+    const store = await import('@/lib/system-search-known-organizations');
+    await expect(store.loadKnownSystemSearchOrganizations()).resolves.toEqual(['org-1']);
+  });
+
+  it('skips rewriting unchanged organization evidence', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-1' }]);
+    const save = vi.fn<(organizationIds: readonly string[]) => Promise<void>>(
+      async () => undefined
+    );
+    const { sync } = await syncWithCatalog(bridge, queryClient, {
+      loadKnownCatalogOrganizations: async () => ['org-1'],
+      saveKnownCatalogOrganizations: save,
+    });
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(save).not.toHaveBeenCalled();
+
+    queryClient.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(save).toHaveBeenCalledExactlyOnceWith(['org-2']);
+
+    await expect(sync.syncNow()).resolves.toBe('skipped');
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it('preserves stored organization evidence when loading it fails', async () => {
+    const { SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY: key } = await import('@/lib/storage-keys');
+    const stored = JSON.stringify({ version: 1, organizations: ['org-1'] });
+    secureStoreMock.items.set(key, stored);
+    const bridge = createBridge();
+    await bridge.replaceSessions([{ id: 'old', title: 'Org session' }]);
+    bridge.replaceSessions.mockClear();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(PERSONAL_SESSION_LIST_KEY, {
+      pages: [
+        { cliSessions: [{ session_id: 'personal', title: 'Personal session' }], nextCursor: null },
+      ],
+    });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    secureStoreMock.state.failNextGets = 1;
+    const { sync } = await syncWithCatalog(bridge, queryClient, {
+      persistKnownOrganizations: true,
+    });
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(secureStoreMock.items.get(key)).toBe(stored);
+  });
+
+  it('keeps observed document organizations in memory when stored evidence cannot be loaded', async () => {
+    const bridge = createBridge();
+    await bridge.replaceSessions([{ id: 'old', title: 'Org session' }]);
+    bridge.replaceSessions.mockClear();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(ORG_FINDINGS_KEY, findingsPayload('f-1'));
+    secureStoreMock.state.failNextGets = 1;
+    const { sync } = await syncWithCatalog(bridge, queryClient, {
+      persistKnownOrganizations: true,
+    });
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+
+    queryClient.clear();
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('treats corrupt or invalid stored organization evidence as empty', async () => {
+    const [store, { SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY: key }] = await Promise.all([
+      import('@/lib/system-search-known-organizations'),
+      import('@/lib/storage-keys'),
+    ]);
+    secureStoreMock.items.set(key, 'not json');
+    await expect(store.loadKnownSystemSearchOrganizations()).resolves.toEqual([]);
+    secureStoreMock.items.set(key, JSON.stringify({ version: 1, organizations: [42] }));
+    await expect(store.loadKnownSystemSearchOrganizations()).resolves.toEqual([]);
+    secureStoreMock.items.set(key, JSON.stringify({ version: 2, organizations: ['org-1'] }));
+    await expect(store.loadKnownSystemSearchOrganizations()).resolves.toEqual([]);
+    secureStoreMock.items.set(key, JSON.stringify({ version: 1, organizations: ['org-1'] }));
+    await expect(store.loadKnownSystemSearchOrganizations()).resolves.toEqual(['org-1']);
+  });
+
+  it('clears the stored titles on a relaunch from the persisted organization evidence', async () => {
+    const bridge = createBridge();
+    await bridge.replaceSessions([{ id: 'sess-1', title: 'Org session' }]);
+    bridge.replaceSessions.mockClear();
+    const firstQueryClient = new QueryClient();
+    firstQueryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    firstQueryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-1' }]);
+    const first = await syncWithCatalog(bridge, firstQueryClient, {
+      persistKnownOrganizations: true,
+    });
+
+    await expect(first.sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+
+    bridge.index.clear();
+    bridge.replaceSessions.mockClear();
+    const relaunchQueryClient = new QueryClient();
+    relaunchQueryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    const relaunch = await syncWithCatalog(bridge, relaunchQueryClient, {
+      persistKnownOrganizations: true,
+    });
+
+    await expect(relaunch.sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('clears the stored titles after membership loss while the OS index is disabled', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    const { sync } = await syncWithCatalog(bridge, queryClient, { isIndexEnabled: () => false });
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+
+    queryClient.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('clears the stored titles after membership loss when the OS index ledger is empty', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+
+    bridge.index.clear();
+    queryClient.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('retries a failed catalog clear after the revoked organization leaves the cache', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    const { sync, report } = await syncWithCatalog(bridge, queryClient);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+
+    bridge.index.clear();
+    queryClient.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockRejectedValueOnce(new Error('the catalog store refused'));
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('failed');
+    expect(report).toHaveBeenCalledOnce();
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+
+    queryClient.clear();
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('publishes only openable sessions after a revocation without an empty catalog write', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+
+    queryClient.setQueryData(PERSONAL_SESSION_LIST_KEY, {
+      pages: [
+        { cliSessions: [{ session_id: 'personal', title: 'Personal session' }], nextCursor: null },
+      ],
+    });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'personal', title: 'Personal session' },
+    ]);
+    expect(bridge.catalog).toEqual([{ id: 'personal', title: 'Personal session' }]);
+  });
+
+  it('retries a failed catalog clear after a revocation', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    const { sync, report } = await syncWithCatalog(bridge, queryClient);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+
+    queryClient.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockRejectedValueOnce(new Error('the catalog store refused'));
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('failed');
+    expect(report).toHaveBeenCalledOnce();
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+
+    // The next run has no index delta left, but still retries the clear.
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('retries an empty catalog clear after the settled session list leaves the cache', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    const { sync, report } = await syncWithCatalog(bridge, queryClient);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+
+    // The membership list settled without the session query's organization,
+    // so the collector's catalog is an authoritative empty list.
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockClear();
+    bridge.replaceSessions.mockRejectedValueOnce(new Error('the catalog store refused'));
+
+    await expect(sync.syncNow()).resolves.toBe('failed');
+    expect(report).toHaveBeenCalledOnce();
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+    expect(bridge.index.size).toBe(0);
+
+    // The session query leaves the cache before the retry, so the next run has
+    // no settled sessions read and no index delta to carry the clear.
+    queryClient.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('keeps retrying an empty catalog clear when the publish is refused', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+
+    queryClient.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockClear();
+    bridge.replaceSessions.mockResolvedValueOnce('refused');
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+
+    // The refused clear is not cached as published; the next run still has no
+    // index delta, but hands the device the empty catalog again.
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledTimes(2);
     expect(bridge.catalog).toEqual([]);
   });
 
@@ -1241,5 +1903,128 @@ describe('the App Intents session catalog a run publishes', () => {
     expect(bridge.applyUpdate).toHaveBeenCalledOnce();
     expect(report).toHaveBeenCalledOnce();
     expect(bridge.catalog).toEqual([]);
+  });
+});
+
+describe('gating the OS index independently of the App Intents catalog', () => {
+  it('skips fingerprint reads and collection when the index is disabled without a catalog dep', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const collect = vi.fn(async () => harness.collectSystemSearchDocuments(queryClient));
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect,
+      fingerprints: bridge.indexedFingerprints,
+      apply: async update => {
+        await bridge.applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
+      },
+      report: vi.fn<(error: unknown) => void>(),
+      isEnabled: () => true,
+      isIndexEnabled: () => false,
+    });
+
+    await expect(sync.syncNow()).resolves.toBe('skipped');
+    expect(collect).not.toHaveBeenCalled();
+    expect(bridge.indexedFingerprints).not.toHaveBeenCalled();
+    expect(bridge.applyUpdate).not.toHaveBeenCalled();
+  });
+
+  it('publishes the session catalog while withholding the OS index', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect: async () => harness.collectSystemSearchDocuments(queryClient),
+      fingerprints: bridge.indexedFingerprints,
+      apply: async update => {
+        await bridge.applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
+      },
+      applySessions: bridge.replaceSessions,
+      report: vi.fn<(error: unknown) => void>(),
+      isEnabled: () => true,
+      isIndexEnabled: () => false,
+    });
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.indexedFingerprints).not.toHaveBeenCalled();
+    expect(bridge.applyUpdate).not.toHaveBeenCalled();
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'sess-1', title: 'Fix login bug' },
+    ]);
+  });
+
+  it('withholds an index write whose collection spanned the index being disabled, and retries next run', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    let indexEnabled = true;
+    let disableDuringCollect = true;
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect: async () => {
+        if (disableDuringCollect) {
+          indexEnabled = false;
+        }
+        return harness.collectSystemSearchDocuments(queryClient);
+      },
+      fingerprints: bridge.indexedFingerprints,
+      apply: async update => {
+        await bridge.applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
+      },
+      report: vi.fn<(error: unknown) => void>(),
+      isEnabled: () => true,
+      isIndexEnabled: () => indexEnabled,
+    });
+
+    await expect(sync.syncOnResume()).resolves.toBe('skipped');
+    expect(bridge.applyUpdate).not.toHaveBeenCalled();
+
+    indexEnabled = true;
+    disableDuringCollect = false;
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
+    expect(bridge.applyUpdate).toHaveBeenCalledOnce();
+  });
+
+  it('publishes the session catalog for a withheld plan and indexes on a later resume', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    let indexEnabled = true;
+    let disableDuringCollect = true;
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect: async () => {
+        if (disableDuringCollect) {
+          indexEnabled = false;
+        }
+        return harness.collectSystemSearchDocuments(queryClient);
+      },
+      fingerprints: bridge.indexedFingerprints,
+      apply: async update => {
+        await bridge.applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
+      },
+      applySessions: bridge.replaceSessions,
+      report: vi.fn<(error: unknown) => void>(),
+      isEnabled: () => true,
+      isIndexEnabled: () => indexEnabled,
+    });
+
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
+    expect(bridge.applyUpdate).not.toHaveBeenCalled();
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'sess-1', title: 'Fix login bug' },
+    ]);
+
+    indexEnabled = true;
+    disableDuringCollect = false;
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
+    expect(bridge.applyUpdate).toHaveBeenCalledOnce();
+    expect(bridge.replaceSessions).toHaveBeenCalledOnce();
   });
 });

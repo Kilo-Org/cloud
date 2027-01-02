@@ -1,5 +1,5 @@
 import { defineRule } from '@oxlint/plugins';
-import type { ESTree } from '@oxlint/plugins';
+import type { ESTree, Scope, SourceCode, Variable } from '@oxlint/plugins';
 
 const EQUALITY_OPERATORS = new Set(['===', '!==', '==', '!=']);
 
@@ -56,13 +56,55 @@ function isJsonStringifyCallee(callee: ESTree.Expression): boolean {
   );
 }
 
-function isJsonStringifyCall(expression: ESTree.Expression): boolean {
+function resolveVariable(
+  sourceCode: SourceCode,
+  identifier: ESTree.IdentifierReference
+): Variable | null {
+  let scope: Scope | null = sourceCode.getScope(identifier);
+  while (scope !== null) {
+    const variable = scope.set.get(identifier.name);
+    if (variable !== undefined) return variable;
+    scope = scope.upper;
+  }
+  return null;
+}
+
+function variableDeclarator(variable: Variable): ESTree.VariableDeclarator | null {
+  if (variable.defs.length !== 1) return null;
+  const [definition] = variable.defs;
+  if (definition?.type !== 'Variable' || definition.node.type !== 'VariableDeclarator') {
+    return null;
+  }
+  const declarator = definition.node;
+  if (declarator.id.type !== 'Identifier' || declarator.init === null) return null;
+  return declarator;
+}
+
+function isSingleAssignment(variable: Variable): boolean {
+  return variable.references.every(reference => reference.init || !reference.isWrite());
+}
+
+function isJsonStringifyExpression(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  visited = new Set<Variable>()
+): boolean {
   const target = unwrap(expression);
-  return target.type === 'CallExpression' && isJsonStringifyCallee(target.callee);
+  if (target.type === 'CallExpression') {
+    return isJsonStringifyCallee(target.callee);
+  }
+  if (target.type !== 'Identifier') return false;
+  const variable = resolveVariable(sourceCode, target);
+  if (variable === null || visited.has(variable)) return false;
+  const declarator = variableDeclarator(variable);
+  if (declarator === null || !isSingleAssignment(variable)) return false;
+  visited.add(variable);
+  return isJsonStringifyExpression(sourceCode, declarator.init as ESTree.Expression, visited);
 }
 
 /**
- * Disallow equality comparisons between two JSON.stringify() calls; serializing
+ * Disallow equality comparisons between two JSON.stringify() expressions,
+ * including single-assignment aliases of serialized snapshots; serializing
  * both operands ties equality to object key order and drops non-JSON values.
  */
 export const noJsonStringifyEqualityRule = defineRule({
@@ -81,7 +123,12 @@ export const noJsonStringifyEqualityRule = defineRule({
     return {
       BinaryExpression(node) {
         if (!EQUALITY_OPERATORS.has(node.operator)) return;
-        if (!isJsonStringifyCall(node.left) || !isJsonStringifyCall(node.right)) return;
+        if (
+          !isJsonStringifyExpression(context.sourceCode, node.left) ||
+          !isJsonStringifyExpression(context.sourceCode, node.right)
+        ) {
+          return;
+        }
         context.report({ node, messageId: 'pairedJsonStringifyEquality' });
       },
     };

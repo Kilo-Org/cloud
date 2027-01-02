@@ -46,6 +46,10 @@ import {
   refreshHostedWorkspaceChangesOutput as baseRefreshHostedWorkspaceChangesNextOutputSchema,
 } from '@cloud-agent-shared/hosted-workspace-changes';
 import { canonicalOrganizationUuidSchema } from '@cloud-agent-shared/organization-id';
+import {
+  listHostedWorkspaceRepositoriesInput as baseListHostedWorkspaceRepositoriesNextSchema,
+  listHostedWorkspaceRepositoriesOutput as baseListHostedWorkspaceRepositoriesNextOutputSchema,
+} from '@cloud-agent-shared/hosted-workspace-repositories';
 import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import {
   terminalPtyIdSchema,
@@ -100,6 +104,10 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-attachments';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
+export {
+  previewOptionsInputSchema as basePreviewOptionsNextSchema,
+  workerPreviewOptionsSchema,
+} from '@cloud-agent-shared/preview-target';
 import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
 import {
   CloudAgentExecutionStatusProjectionSchema,
@@ -831,13 +839,6 @@ export const baseCreatePreviewNextOutputSchema = z.object({
   expiresAt: z.number().int().positive(),
 });
 
-export const basePreviewOptionsNextSchema = z.intersection(
-  previewTargetSchema,
-  z.object({
-    organizationId: z.uuid().optional(),
-  })
-);
-
 /**
  * The target from a parsed preview input. The shared schema guarantees exactly
  * one field; this narrows the union for the ownership check and ticket payload.
@@ -852,12 +853,6 @@ export function previewTargetFromInput(input: {
   }
   return null;
 }
-
-/** The Worker's answer: its preview hostname with a `{port}` placeholder. */
-export const workerPreviewOptionsSchema = z.discriminatedUnion('enabled', [
-  z.object({ enabled: z.literal(false) }),
-  z.object({ enabled: z.literal(true), hostTemplate: z.string().min(1) }),
-]);
 
 /** The browser's answer: the full preview URL with a `{port}` placeholder. */
 export const basePreviewOptionsNextOutputSchema = z.discriminatedUnion('enabled', [
@@ -927,8 +922,6 @@ export {
 const hostedWorkspaceOrganizationField = {
   organizationId: canonicalOrganizationUuidSchema,
 };
-
-const hostedWorkspaceGitHubRepositorySchema = githubRepoPathSchema;
 
 const hostedWorkspacePullRequestCountSchema = z.number().int().nonnegative();
 
@@ -1171,32 +1164,10 @@ export const baseGetHostedTurnResultNextOutputSchema = z
   })
   .strict();
 
-export const baseListHostedWorkspaceRepositoriesNextSchema = z
-  .object({
-    organizationId: canonicalOrganizationUuidSchema,
-    integrationId: z.uuid(),
-    primaryRepo: hostedWorkspaceGitHubRepositorySchema,
-    page: z.int().min(1).max(100).optional(),
-  })
-  .strict();
-
-export const baseListHostedWorkspaceRepositoriesNextOutputSchema = z
-  .object({
-    hostedAdditionalRepositoriesVersion: z.literal(1),
-    repositories: z
-      .array(
-        z
-          .object({
-            id: z.int().positive(),
-            fullName: hostedWorkspaceGitHubRepositorySchema,
-            private: z.boolean(),
-          })
-          .strict()
-      )
-      .max(100),
-    nextPage: z.int().min(1).max(100).optional(),
-  })
-  .strict();
+export {
+  baseListHostedWorkspaceRepositoriesNextSchema,
+  baseListHostedWorkspaceRepositoriesNextOutputSchema,
+};
 
 export type ListHostedWorkspacesInput = z.input<typeof baseListHostedWorkspacesNextSchema>;
 export type ListHostedWorkspacesOutput = z.infer<typeof baseListHostedWorkspacesNextOutputSchema>;

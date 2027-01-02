@@ -10,7 +10,6 @@ import { z } from 'zod';
 import type { ProviderAdapter, RetainedWorkspaceTarget } from '../../sandbox-control/provider.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { SANDBOX_INTERACTION_POLICIES } from '../../shared/control-plane-permission.js';
-import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import type { ControlPlaneWrapperFrame } from '../../shared/control-plane-protocol.js';
 import {
   SANDBOX_CONTROL_ATTACH_TIMEOUT_MS,
@@ -1183,21 +1182,6 @@ export function recordRetainedWorkspaceDeletion(
     retryAt: Date.now(),
   });
   return true;
-}
-
-/** Records the retained provider disk for the alarm to destroy, unless one is already recorded. */
-export async function scheduleRetainedWorkspaceDeletion(
-  owners: TeardownOwners,
-  _state: AllocationState,
-  timeoutMs: number = CONTROL_PLANE_TIMERS.sandbox.providerStopAttemptMs
-): Promise<void> {
-  if (!canScheduleRetainedWorkspaceDeletion(owners)) return;
-  const disk = await boundedRetainedWorkspaceTarget(
-    owners.provider.adapter().retainedWorkspace,
-    timeoutMs
-  );
-  if (!disk) return;
-  recordRetainedWorkspaceDeletion(owners, disk);
 }
 
 /** Persists a durable retry for an immediate retained-disk deletion that could not be scheduled. */

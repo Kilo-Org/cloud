@@ -8,6 +8,10 @@ import {
 } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
 import { sql, eq, isNull, or, inArray } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
+import {
+  createTtlSingleFlightCache,
+  type TtlSingleFlightCacheEntry,
+} from './ttl-single-flight-cache';
 
 // Virtual category sentinel for paid credits (credit_transactions.credit_category IS NULL).
 export const PAID_CREDIT_CATEGORY_KEY = '<null:paid>';
@@ -65,23 +69,26 @@ export const CREDIT_CATEGORY_STATS_CACHE_MAX_ENTRIES = 100;
 const ALL_CATEGORIES_CACHE_KEY = 'all';
 const EXPIRATION_CATEGORY_KEY = 'credits_expired';
 
-type CacheEntry = {
-  value: CreditCategoryAggregateStats[];
-  expiresAt: number;
+type CreditCategoryStatsCacheMeta = {
   defaultLoader: boolean;
 };
 
-type InFlightEntry = {
-  generation: number;
-  promise: Promise<CreditCategoryAggregateStats[]>;
-};
-
-const cache = new Map<string, CacheEntry>();
-const inFlight = new Map<string, InFlightEntry>();
 // Categories invalidated while a default-loader all-categories entry stayed warm.
 // null represents the paid-credits sentinel (credit_category IS NULL).
 const dirtyCategories = new Set<string | null>();
-let cacheGeneration = 0;
+
+const statsCache = createTtlSingleFlightCache<
+  CreditCategoryAggregateStats[],
+  CreditCategoryStatsCacheMeta
+>({
+  ttlMs: CREDIT_CATEGORY_STATS_CACHE_TTL_MS,
+  maxEntries: CREDIT_CATEGORY_STATS_CACHE_MAX_ENTRIES,
+  onExpire: key => {
+    if (key === ALL_CATEGORIES_CACHE_KEY) {
+      dirtyCategories.clear();
+    }
+  },
+});
 
 function cacheKeyFor(key: string | null): string {
   return key === null ? ALL_CATEGORIES_CACHE_KEY : `key:${key}`;
@@ -178,44 +185,33 @@ function mergeCategoryStats(
 }
 
 function refreshDirtyAllCategories(
-  fallbackEntry: CacheEntry | undefined
+  fallbackEntry:
+    | TtlSingleFlightCacheEntry<CreditCategoryAggregateStats[], CreditCategoryStatsCacheMeta>
+    | undefined
 ): Promise<CreditCategoryAggregateStats[]> {
-  const pending = inFlight.get(ALL_CATEGORIES_CACHE_KEY);
-  if (pending && pending.generation === cacheGeneration) {
-    return pending.promise;
-  }
+  const pending = statsCache.getPending(ALL_CATEGORIES_CACHE_KEY);
+  if (pending) return pending;
 
-  const startGeneration = cacheGeneration;
   const categoriesToRefresh = new Set(dirtyCategories);
-  const promise = Promise.resolve()
-    .then(() => queryCreditCategoryStats(categoriesToRefresh))
-    .then(refreshed => {
-      const currentEntry = cache.get(ALL_CATEGORIES_CACHE_KEY) ?? fallbackEntry;
+  return statsCache.runSingleFlight(
+    ALL_CATEGORIES_CACHE_KEY,
+    () => queryCreditCategoryStats(categoriesToRefresh),
+    (refreshed, isCurrent) => {
+      const currentEntry = statsCache.getEntry(ALL_CATEGORIES_CACHE_KEY) ?? fallbackEntry;
       const merged = currentEntry
         ? mergeCategoryStats(currentEntry.value, categoriesToRefresh, refreshed)
         : refreshed;
 
-      if (startGeneration === cacheGeneration && currentEntry?.defaultLoader) {
-        const latestEntry = cache.get(ALL_CATEGORIES_CACHE_KEY);
+      if (isCurrent && currentEntry?.meta.defaultLoader) {
+        const latestEntry = statsCache.getEntry(ALL_CATEGORIES_CACHE_KEY);
         if (latestEntry) {
-          latestEntry.value = merged;
-          cache.delete(ALL_CATEGORIES_CACHE_KEY);
-          cache.set(ALL_CATEGORIES_CACHE_KEY, latestEntry);
+          statsCache.set(ALL_CATEGORIES_CACHE_KEY, merged, latestEntry.meta, true);
         }
-        for (const category of categoriesToRefresh) {
-          dirtyCategories.delete(category);
-        }
+        for (const category of categoriesToRefresh) dirtyCategories.delete(category);
       }
       return merged;
-    })
-    .finally(() => {
-      if (inFlight.get(ALL_CATEGORIES_CACHE_KEY)?.promise === promise) {
-        inFlight.delete(ALL_CATEGORIES_CACHE_KEY);
-      }
-    });
-
-  inFlight.set(ALL_CATEGORIES_CACHE_KEY, { generation: startGeneration, promise });
-  return promise;
+    }
+  );
 }
 
 export async function getCachedCreditCategoryStats(
@@ -223,119 +219,60 @@ export async function getCachedCreditCategoryStats(
   loader?: () => Promise<CreditCategoryAggregateStats[]>
 ): Promise<CreditCategoryAggregateStats[]> {
   const cacheKey = cacheKeyFor(key);
-  const now = Date.now();
 
-  const cached = cache.get(cacheKey);
+  const cached = statsCache.getFresh(cacheKey);
   if (cached) {
-    if (cached.expiresAt > now) {
-      if (key === null && dirtyCategories.size > 0) {
-        if (loader === undefined) {
-          // Refresh LRU position.
-          cache.delete(cacheKey);
-          cache.set(cacheKey, cached);
-          return refreshDirtyAllCategories(cached);
-        }
-        // Custom loaders must not observe a snapshot with pending invalidations.
-        cache.delete(cacheKey);
-        dirtyCategories.clear();
-        inFlight.delete(cacheKey);
-      } else {
-        // Refresh LRU position.
-        cache.delete(cacheKey);
-        cache.set(cacheKey, cached);
-        return cached.value;
-      }
+    if (key === null && dirtyCategories.size > 0) {
+      if (loader === undefined) return refreshDirtyAllCategories(cached);
+      // Custom loaders must not observe a snapshot with pending invalidations.
+      statsCache.remove(cacheKey);
+      dirtyCategories.clear();
     } else {
-      cache.delete(cacheKey);
-      if (cacheKey === ALL_CATEGORIES_CACHE_KEY) {
-        dirtyCategories.clear();
-      }
+      return cached.value;
     }
   }
 
-  const pending = inFlight.get(cacheKey);
-  if (pending && pending.generation === cacheGeneration) {
-    return pending.promise;
-  }
+  const pending = statsCache.getPending(cacheKey);
+  if (pending) return pending;
 
   // Reuse a fresh all-categories entry for default keyed reads instead of paying for a
   // second aggregation query. Custom loaders keep their existing keyed-cache semantics.
   if (loader === undefined && key !== null) {
-    const allCached = cache.get(ALL_CATEGORIES_CACHE_KEY);
+    const allCached = statsCache.getFresh(ALL_CATEGORIES_CACHE_KEY, false);
     if (allCached) {
-      if (allCached.expiresAt > now) {
-        const allValue =
-          dirtyCategories.size > 0 ? await refreshDirtyAllCategories(allCached) : allCached.value;
-        const targetCategory = categoryForInvalidation(key);
-        return allValue.filter(stats => stats.credit_category === targetCategory);
-      }
-      cache.delete(ALL_CATEGORIES_CACHE_KEY);
-      dirtyCategories.clear();
+      const allValue =
+        dirtyCategories.size > 0 ? await refreshDirtyAllCategories(allCached) : allCached.value;
+      return allValue.filter(stats => stats.credit_category === categoryForInvalidation(key));
     }
   }
 
   const resolvedLoader = loader ?? defaultLoaderFor(key);
-  const startGeneration = cacheGeneration;
-  const promise = Promise.resolve()
-    .then(resolvedLoader)
-    .then(value => {
-      if (startGeneration === cacheGeneration) {
-        cache.delete(cacheKey);
-        cache.set(cacheKey, {
-          value,
-          expiresAt: Date.now() + CREDIT_CATEGORY_STATS_CACHE_TTL_MS,
-          defaultLoader: loader === undefined,
-        });
-        if (cacheKey === ALL_CATEGORIES_CACHE_KEY) {
-          dirtyCategories.clear();
-        }
-        while (cache.size > CREDIT_CATEGORY_STATS_CACHE_MAX_ENTRIES) {
-          const oldestKey = cache.keys().next().value;
-          if (oldestKey === undefined) break;
-          cache.delete(oldestKey);
-        }
-      }
-      return value;
-    })
-    .finally(() => {
-      if (inFlight.get(cacheKey)?.promise === promise) {
-        inFlight.delete(cacheKey);
-      }
-    });
-
-  inFlight.set(cacheKey, { generation: startGeneration, promise });
-  return promise;
+  return statsCache.runSingleFlight(cacheKey, resolvedLoader, (value, isCurrent) => {
+    if (isCurrent) {
+      statsCache.set(cacheKey, value, { defaultLoader: loader === undefined });
+      if (cacheKey === ALL_CATEGORIES_CACHE_KEY) dirtyCategories.clear();
+    }
+    return value;
+  });
 }
 
 export function invalidateCreditCategoryStatsCache(key?: string): void {
-  cacheGeneration += 1;
-
   if (key === undefined) {
-    cache.clear();
-    inFlight.clear();
+    statsCache.invalidate();
     dirtyCategories.clear();
     return;
   }
 
   const allCategoriesKey = cacheKeyFor(null);
-  const categoryKey = cacheKeyFor(key);
-  const expirationCategoriesKey = cacheKeyFor(EXPIRATION_CATEGORY_KEY);
-  cache.delete(categoryKey);
-  cache.delete(expirationCategoriesKey);
-  inFlight.delete(allCategoriesKey);
-  inFlight.delete(categoryKey);
-  inFlight.delete(expirationCategoriesKey);
+  statsCache.invalidate([cacheKeyFor(key), cacheKeyFor(EXPIRATION_CATEGORY_KEY)]);
+  statsCache.remove(allCategoriesKey, 'inFlight');
 
-  const allEntry = cache.get(allCategoriesKey);
-  if (allEntry?.defaultLoader) {
+  const allEntry = statsCache.getEntry(allCategoriesKey);
+  if (allEntry?.meta.defaultLoader) {
     dirtyCategories.add(categoryForInvalidation(key));
     dirtyCategories.add(EXPIRATION_CATEGORY_KEY);
-    if (dirtyCategories.size > CREDIT_CATEGORY_STATS_CACHE_MAX_ENTRIES) {
-      dirtyCategories.clear();
-      cache.delete(allCategoriesKey);
-    }
-  } else {
-    dirtyCategories.clear();
-    cache.delete(allCategoriesKey);
+    if (dirtyCategories.size <= CREDIT_CATEGORY_STATS_CACHE_MAX_ENTRIES) return;
   }
+  dirtyCategories.clear();
+  statsCache.remove(allCategoriesKey, 'cache');
 }

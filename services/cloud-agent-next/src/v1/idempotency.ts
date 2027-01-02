@@ -1,3 +1,4 @@
+import { utf8ByteLength } from '@kilocode/app-shared/cloud-agent';
 import {
   admitOperation,
   formatSandboxV1OperationKey,
@@ -12,9 +13,9 @@ import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import { V1Failure, conflict } from './errors.js';
+import { IDEMPOTENCY_WINDOW_MS } from '../constants.js';
 
-/** The published replay window: one key answers replays for 24 hours. */
-export const IDEMPOTENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
+export { IDEMPOTENCY_WINDOW_MS };
 
 const STALE_CLAIM_MS = 2 * 60_000;
 const KEY_PATTERN = /^[\x20-\x7e]{1,255}$/;
@@ -133,30 +134,6 @@ export function canonicalJson(value: unknown): string {
 
 export async function requestHash(intent: unknown): Promise<string> {
   return sha256(canonicalJson(intent));
-}
-
-/** UTF-8 byte length without allocating a buffer; matches TextEncoder for well-formed input. */
-function utf8ByteLength(text: string): number {
-  let bytes = 0;
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
-      const next = text.charCodeAt(index + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        index++;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
 }
 
 const textEncoder = new TextEncoder();

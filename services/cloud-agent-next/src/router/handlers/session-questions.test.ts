@@ -10,6 +10,7 @@
  */
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as ModelPreflightModule from '../../session/model-preflight.js';
 
 import { t } from '../auth.js';
 import type { TRPCContext } from '../../types.js';
@@ -28,8 +29,9 @@ vi.mock('../../session/metadata.js', () => ({
   fetchSessionMetadata: fetchSessionMetadataMock,
 }));
 
-vi.mock('../../session/model-preflight.js', () => ({
-  preflightSessionRuntime: vi.fn(),
+vi.mock('../../session/model-preflight.js', async importOriginal => ({
+  ...(await importOriginal<typeof ModelPreflightModule>()),
+  preflightSessionRuntime: vi.fn(async () => undefined),
   preflightExistingPromptModel: vi.fn(),
 }));
 

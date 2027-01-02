@@ -3,6 +3,7 @@ import type { BillingPolicyAdmission, ComputeBillingPolicy } from '@kilocode/con
 import {
   CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION,
   CLOUDFLARE_CONTAINERS_INSTANCES,
+  getSandboxAllocation,
   getSandboxAllocationInstance,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -780,12 +781,13 @@ async function checkWorkspacePlacement(
     return { ok: false, reason: 'factory_managed_compute_required' };
   }
   if (binding.kind === 'cloudflare-containers') {
+    const allocation =
+      input.allocation === null ? undefined : getSandboxAllocation(input.allocation);
+    if (input.allocation !== null && allocation === undefined) {
+      return { ok: false, reason: 'workspace_binding_invalid' };
+    }
     if (input.recordedAdmission?.admitted) return { ok: true };
-    const admission = await managedComputeAdmission(
-      env,
-      principal,
-      input.allocation as SandboxAllocation | undefined
-    );
+    const admission = await managedComputeAdmission(env, principal, allocation);
     if (!admission.admitted) return { ok: false, reason: 'managed_compute_not_paid' };
     return {
       ok: true,
@@ -844,11 +846,11 @@ export type EnvironmentBuildTargetAdmission = {
 function builderAllocationForTarget(
   target: Extract<EnvironmentBuildTarget, { provider: 'cloudflare-containers' }>
 ): SandboxAllocation {
-  const allocation = allocationForProviderSize(
-    'kilo-managed',
-    target.instance === 'standard-4' ? 'large' : 'small'
-  );
-  if (allocation === null) {
+  const allocation = getSandboxAllocation({
+    provider: { id: 'cloudflare-containers', account: 'kilo' },
+    instanceType: target.instance,
+  });
+  if (allocation === undefined) {
     throw new Error(`No kilo-managed allocation serves builder instance ${target.instance}`);
   }
   return allocation;

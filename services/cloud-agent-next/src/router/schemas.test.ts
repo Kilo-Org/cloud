@@ -18,7 +18,6 @@ import {
   StartSessionOutput,
   StartSessionInput,
   SyncWorktreeBranchInput,
-  TransientErrorResponse,
   branchNameSchema,
   PtyIdSchema,
   TerminalSizeSchema,
@@ -30,7 +29,6 @@ import {
   CloseTerminalInput,
   CloseTerminalOutput,
 } from './schemas.js';
-import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import { parseCanonicalBitbucketCloneUrl } from '../types.js';
 import { SAFE_FAILURE_MESSAGE_MAX_LENGTH } from '../session/safe-failure-projection.js';
 import {
@@ -1524,6 +1522,10 @@ describe('legacy V2 output schema keeps executionId compatibility', () => {
     });
 
     expect(result.success).toBe(true);
+    if (!result.success) {
+      throw result.error;
+    }
+    expect(result.data.executionId).toBe(validMessageId);
   });
 });
 
@@ -1597,51 +1599,6 @@ describe('stacked workspace inputs', () => {
       }).success
     ).toBe(false);
   });
-});
-
-describe('TransientErrorResponse', () => {
-  it('accepts WRAPPER_FINALIZING as a retryable transient error code', () => {
-    expect(
-      TransientErrorResponse.parse({
-        error: 'WRAPPER_FINALIZING',
-        message: 'finalizing',
-        retryable: true,
-      })
-    ).toEqual({ error: 'WRAPPER_FINALIZING', message: 'finalizing', retryable: true });
-  });
-
-  it.each(RETRYABLE_RESULT_CODES.map(code => [code] as const))(
-    'accepts every canonical retryable code %s',
-    code => {
-      expect(
-        TransientErrorResponse.safeParse({ error: code, message: 'transient', retryable: true })
-          .success
-      ).toBe(true);
-    }
-  );
-
-  it.each([
-    'SANDBOX_CONNECT_FAILED',
-    'WORKSPACE_SETUP_FAILED',
-    'KILO_SERVER_FAILED',
-    'WRAPPER_START_FAILED',
-    'WRAPPER_FINALIZING',
-  ] as const)('accepts canonical literal retryable code %s', code => {
-    expect(
-      TransientErrorResponse.safeParse({ error: code, message: 'transient', retryable: true })
-        .success
-    ).toBe(true);
-  });
-
-  it.each(['INTERNAL', 'PENDING_QUEUE_FULL', 'NOT_A_RETRYABLE_CODE'])(
-    'rejects non-retryable or unknown error code %s',
-    code => {
-      expect(
-        TransientErrorResponse.safeParse({ error: code, message: 'transient', retryable: true })
-          .success
-      ).toBe(false);
-    }
-  );
 });
 
 describe('worktree branch operation additions', () => {

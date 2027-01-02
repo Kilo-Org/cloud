@@ -789,6 +789,214 @@ describe('v1 idempotency bounded artifact I/O', () => {
     });
   });
 
+  it('bounds a stalled replay artifact digest and ignores its late completion', async () => {
+    const requestSha256 = await requestHash(baseRequest.intent);
+    const body = { ok: 'artifact' };
+    const bodyJson = JSON.stringify(body);
+    const responseArtifactSha256 = createHash('sha256').update(bodyJson).digest('hex');
+    const artifactDigest = Uint8Array.from(Buffer.from(responseArtifactSha256, 'hex'))
+      .buffer as ArrayBuffer;
+    const digestStarted = Promise.withResolvers<void>();
+    const stalledDigest = Promise.withResolvers<ArrayBuffer>();
+    mocks.getOperation.mockImplementationOnce(async () => {
+      vi.spyOn(crypto.subtle, 'digest').mockImplementation(() => {
+        digestStarted.resolve();
+        return stalledDigest.promise;
+      });
+      return ledgerRow(requestSha256, {
+        canonical_result: {
+          requestSha256,
+          resourceId: 'resource-1',
+          responseStatus: 200,
+          responseResourceId: 'resource-1',
+          responseArtifactKey: 'artifact-key',
+          responseArtifactSha256,
+        },
+      });
+    });
+    mocks.get.mockResolvedValue({ text: async () => bodyJson });
+
+    const pending = claimIdempotency(env, baseRequest);
+    await digestStarted.promise;
+    const outcome = await outcomeWithin(pending, 11_000);
+
+    expectReplayUnavailable(outcome);
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+    expect(mocks.admit).not.toHaveBeenCalled();
+
+    stalledDigest.resolve(artifactDigest);
+    await vi.advanceTimersByTimeAsync(LATE_MS);
+    await expect(pending).rejects.toMatchObject({
+      status: 503,
+      code: 'idempotency_replay_unavailable',
+    });
+    expect(mocks.admit).not.toHaveBeenCalled();
+  });
+
+  it('removes a completed spill write on digest timeout without touching a retry', async () => {
+    const artifacts = new Map<string, Uint8Array>();
+    mocks.put.mockImplementation(async (key: string, value: Uint8Array) => {
+      artifacts.set(key, value);
+    });
+    mocks.delete.mockImplementation(async (key: string) => {
+      artifacts.delete(key);
+    });
+    mocks.queue.mockResolvedValueOnce('stale-key');
+    mocks.settle.mockResolvedValue({ settled: true });
+    const { claim: stale } = await acquire();
+    const digestStarted = Promise.withResolvers<void>();
+    const stalledDigest = Promise.withResolvers<ArrayBuffer>();
+    const digestSpy = vi.spyOn(crypto.subtle, 'digest').mockImplementation(() => {
+      digestStarted.resolve();
+      return stalledDigest.promise;
+    });
+
+    const pending = stale.complete({ status: 200, body: OVERSIZED_BODY });
+    await digestStarted.promise;
+    await vi.advanceTimersByTimeAsync(0);
+    const outcome = await outcomeWithin(pending, 11_000);
+
+    expectReplayUnavailable(outcome);
+    expect(mocks.put).toHaveBeenCalledTimes(1);
+    expect(mocks.settle).not.toHaveBeenCalled();
+    expect(mocks.delete).toHaveBeenCalledWith('stale-key');
+    expect([...artifacts.keys()]).toEqual([]);
+
+    digestSpy.mockRestore();
+    mocks.queue.mockResolvedValueOnce('winner-key');
+    const { claim: retry } = await acquire();
+    await retry.complete({ status: 200, body: OVERSIZED_BODY });
+
+    expect(mocks.settle).toHaveBeenCalledTimes(1);
+    expect([...artifacts.keys()]).toEqual(['winner-key']);
+
+    stalledDigest.resolve(new ArrayBuffer(32));
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(mocks.delete).toHaveBeenCalledTimes(1);
+    expect(mocks.delete).not.toHaveBeenCalledWith('winner-key');
+    expect([...artifacts.keys()]).toEqual(['winner-key']);
+    expect(mocks.settle).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one deadline across replay fetch, body read, and digest stages', async () => {
+    const requestSha256 = await requestHash(baseRequest.intent);
+    const body = { ok: 'artifact' };
+    const bodyJson = JSON.stringify(body);
+    const responseArtifactSha256 = createHash('sha256').update(bodyJson).digest('hex');
+    const artifactDigest = Uint8Array.from(Buffer.from(responseArtifactSha256, 'hex'))
+      .buffer as ArrayBuffer;
+    const stageDelayMs = 4_000;
+    const cancel = vi.fn(async () => {});
+    const fetching = Promise.withResolvers<void>();
+    const digest = vi.fn(
+      () =>
+        new Promise<ArrayBuffer>(resolve => {
+          setTimeout(() => resolve(artifactDigest), stageDelayMs);
+        })
+    );
+    mocks.getOperation.mockImplementationOnce(async () => {
+      vi.spyOn(crypto.subtle, 'digest').mockImplementation(digest);
+      return ledgerRow(requestSha256, {
+        canonical_result: {
+          requestSha256,
+          resourceId: 'resource-1',
+          responseStatus: 200,
+          responseResourceId: 'resource-1',
+          responseArtifactKey: 'artifact-key',
+          responseArtifactSha256,
+        },
+      });
+    });
+    mocks.get.mockImplementation(() => {
+      fetching.resolve();
+      return new Promise(resolve => {
+        setTimeout(
+          () =>
+            resolve({
+              body: { cancel },
+              text: () =>
+                new Promise<string>(textResolve => {
+                  setTimeout(() => textResolve(bodyJson), stageDelayMs);
+                }),
+            }),
+          stageDelayMs
+        );
+      });
+    });
+
+    const pending = claimIdempotency(env, baseRequest);
+    await fetching.promise;
+    const outcome = await outcomeWithin(pending, WATCHDOG_MS);
+
+    expectReplayUnavailable(outcome);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(digest).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays a response whose fetch, body read, and digest finish within the shared deadline', async () => {
+    const requestSha256 = await requestHash(baseRequest.intent);
+    const body = { ok: 'artifact' };
+    const bodyJson = JSON.stringify(body);
+    const responseArtifactSha256 = createHash('sha256').update(bodyJson).digest('hex');
+    const artifactDigest = Uint8Array.from(Buffer.from(responseArtifactSha256, 'hex'))
+      .buffer as ArrayBuffer;
+    const stageDelayMs = 2_000;
+    const cancel = vi.fn(async () => {});
+    const fetching = Promise.withResolvers<void>();
+    const digest = vi.fn(
+      () =>
+        new Promise<ArrayBuffer>(resolve => {
+          setTimeout(() => resolve(artifactDigest), stageDelayMs);
+        })
+    );
+    mocks.getOperation.mockImplementationOnce(async () => {
+      vi.spyOn(crypto.subtle, 'digest').mockImplementation(digest);
+      return ledgerRow(requestSha256, {
+        canonical_result: {
+          requestSha256,
+          resourceId: 'resource-1',
+          responseStatus: 200,
+          responseResourceId: 'resource-1',
+          responseArtifactKey: 'artifact-key',
+          responseArtifactSha256,
+        },
+      });
+    });
+    mocks.get.mockImplementation(() => {
+      fetching.resolve();
+      return new Promise(resolve => {
+        setTimeout(
+          () =>
+            resolve({
+              body: { cancel },
+              text: () =>
+                new Promise<string>(textResolve => {
+                  setTimeout(() => textResolve(bodyJson), stageDelayMs);
+                }),
+            }),
+          stageDelayMs
+        );
+      });
+    });
+
+    const pending = claimIdempotency(env, baseRequest);
+    await fetching.promise;
+    const outcome = await outcomeWithin(pending, 7_000);
+
+    expect(outcome).toEqual({
+      kind: 'resolved',
+      value: {
+        kind: 'replay',
+        status: 200,
+        body,
+        resourceId: 'resource-1',
+      },
+    });
+    expect(digest).toHaveBeenCalledTimes(1);
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
   it('bounds a stalled artifact body read and cancels the pending stream', async () => {
     const requestSha256 = await requestHash(baseRequest.intent);
     const bodyJson = JSON.stringify({ ok: 'artifact' });

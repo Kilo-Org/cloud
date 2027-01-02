@@ -28,8 +28,14 @@ import {
   emailStartProofIsWellFormed,
   secondsUntilPacificMidnight,
 } from '../../attest/gate';
+import {
+  CONNECT_DEADLINE_MS,
+  OPERATION_DEADLINE_MS,
+  SHARED_OPERATION_DEADLINE_MS,
+} from '../../db/client';
 import type { UtsConfig } from '../../env';
 import type { GrantsAccess } from '../../grants/store';
+import { PROVIDER_TIMEOUT_MS } from '../../notices/transports';
 import { classifyFailure } from '../../oauth/errors';
 import { audiencesOfResources, resourceTargetMismatch, targetMismatch } from '../../oauth/params';
 import { jktOfParameter } from '../../oauth/dpop';
@@ -47,6 +53,7 @@ import {
   orgScopeRefusal,
   type ScopeRegistry,
 } from '../../scopes/policy';
+import { AUTHORITY_CALL_DEADLINE_MS } from '../../sso-authority/ports';
 import { base64url, randomCredential, sha256 } from '../../token/credentials';
 import type { SignInMethods } from '../flows';
 import { emailHashes, newCode } from '../email/codes';
@@ -673,11 +680,72 @@ async function passkeyOptions(deps: NativeSignInDeps): Promise<Response> {
   }
 }
 
+/** At most this many native challenges may hold an isolate's in-flight lease at once. */
+const MAX_NATIVE_CHALLENGES_IN_FLIGHT = 4_096;
+
+/**
+ * How long an email start holds its in-flight lease at most: the route store statement, the
+ * attestation store phases and Play Integrity decode, the provider's start statement, and the
+ * mail provider's bounded call.
+ */
+export const NATIVE_EMAIL_START_IN_FLIGHT_LEASE_MS =
+  SHARED_OPERATION_DEADLINE_MS +
+  2 * CONNECT_DEADLINE_MS +
+  (CONNECT_DEADLINE_MS + OPERATION_DEADLINE_MS) +
+  PROVIDER_TIMEOUT_MS;
+
+/**
+ * How long a native OIDC challenge settlement holds its in-flight lease at most: the flow read,
+ * the provider verifier and Web's resolver calls, the flow settlement statement.
+ */
+export const NATIVE_SETTLING_CHALLENGE_LEASE_MS =
+  3 * (CONNECT_DEADLINE_MS + OPERATION_DEADLINE_MS) +
+  PROVIDER_TIMEOUT_MS +
+  AUTHORITY_CALL_DEADLINE_MS;
+
+type InFlightChallenges = {
+  entries: Map<string, { lease: number; startedAt: number }>;
+  nextLease: number;
+  leaseMs: number;
+};
+
+function createInFlightChallenges(leaseMs: number): InFlightChallenges {
+  return { entries: new Map(), nextLease: 0, leaseMs };
+}
+
+function pruneInFlight(pool: InFlightChallenges, now = Date.now()): void {
+  for (const [key, entry] of pool.entries) {
+    if (now - entry.startedAt >= pool.leaseMs) pool.entries.delete(key);
+  }
+}
+
+type InFlightAdmission = { release: () => void } | 'duplicate' | 'full' | 'aborted';
+
+function acquireInFlight(
+  pool: InFlightChallenges,
+  key: string,
+  signal: AbortSignal
+): InFlightAdmission {
+  pruneInFlight(pool);
+  if (signal.aborted) return 'aborted';
+  if (pool.entries.has(key)) return 'duplicate';
+  if (pool.entries.size >= MAX_NATIVE_CHALLENGES_IN_FLIGHT) return 'full';
+  const lease = pool.nextLease;
+  pool.nextLease += 1;
+  pool.entries.set(key, { lease, startedAt: Date.now() });
+  const drop = () => {
+    signal.removeEventListener('abort', drop);
+    if (pool.entries.get(key)?.lease === lease) pool.entries.delete(key);
+  };
+  signal.addEventListener('abort', drop, { once: true });
+  return { release: drop };
+}
+
 /**
  * The challenge ids whose email start this isolate verifies now: a second request for the same
  * challenge answers a retryable 503 before its first await, exactly as the code exchange does.
  */
-const emailStartsInFlight = new Set<string>();
+const emailStartsInFlight = createInFlightChallenges(NATIVE_EMAIL_START_IN_FLIGHT_LEASE_MS);
 
 /** POST /signin/native/email/start: sends the sign-in email with the six-digit code. */
 export async function handleNativeEmailStart(
@@ -715,10 +783,13 @@ export async function handleNativeEmailStart(
       { 'Retry-After': String(limited) }
     );
   }
-  if (emailStartsInFlight.has(read.challenge_id)) return retryLater();
-  emailStartsInFlight.add(read.challenge_id);
+  const admission = acquireInFlight(emailStartsInFlight, read.challenge_id, request.signal);
+  if (admission === 'duplicate' || admission === 'aborted' || admission === 'full') {
+    return retryLater();
+  }
   try {
     return await withStoreScope(deps, async () => {
+      if (request.signal.aborted) return retryLater();
       // The challenge is consumed before the proof is verified or mail is sent: a replayed pair
       // never reaches Apple, Google or Mailgun, and a refused proof cannot retry its challenge.
       const stateHash = await sha256(read.challenge_id);
@@ -733,6 +804,7 @@ export async function handleNativeEmailStart(
           ? retryLater()
           : refusal('temporarily_unavailable', 'the challenge could not be read');
       }
+      if (request.signal.aborted) return retryLater();
       if (!consumed) {
         return refusal('invalid_grant', 'the challenge is unknown, used or expired');
       }
@@ -825,6 +897,7 @@ export async function handleNativeEmailStart(
         email,
         code
       );
+      if (request.signal.aborted) return retryLater();
       let stored;
       try {
         stored = await deps.methods.store(async store =>
@@ -862,6 +935,7 @@ export async function handleNativeEmailStart(
       }
       // No database connection stays held across the mail delivery; settlement reacquires one.
       deps.releaseStore?.();
+      if (request.signal.aborted) return retryLater();
       const sent = await sendSignInEmail(
         deps.methods.store,
         setting.delivery.mailer,
@@ -898,7 +972,7 @@ export async function handleNativeEmailStart(
       );
     });
   } finally {
-    emailStartsInFlight.delete(read.challenge_id);
+    admission.release();
   }
 }
 
@@ -944,7 +1018,7 @@ type SettledSession = {
 };
 
 /** Challenges whose native token completion is in flight in this isolate, by state hash. */
-const settlingChallenges = new Set<string>();
+const settlingChallenges = createInFlightChallenges(NATIVE_SETTLING_CHALLENGE_LEASE_MS);
 
 /**
  * The browser session one method's sign-in starts, through the pages' own statements: the flow
@@ -967,14 +1041,16 @@ async function settleIdentity(
     const key = base64url(stateHash);
     // One completion per challenge in this isolate: a concurrent replay of the same challenge
     // never reaches the provider's keys or Web's resolver beside the first.
-    if (settlingChallenges.has(key)) {
+    const admission = acquireInFlight(settlingChallenges, key, request.signal);
+    if (admission === 'aborted' || admission === 'full') return retryLater();
+    if (admission === 'duplicate') {
       return refusal('invalid_grant', 'the challenge is unknown, used or expired');
     }
-    settlingChallenges.add(key);
     try {
       // The challenge is read before the ID token is verified: a used or unknown challenge never
       // reaches the provider's keys or Web's resolver.
       const live = await deps.methods.store(store => store.readFlow(stateHash, binderHash, method));
+      if (request.signal.aborted) return retryLater();
       if (live === null) {
         return refusal('invalid_grant', 'the challenge is unknown, used or expired');
       }
@@ -986,6 +1062,7 @@ async function settleIdentity(
         await nonceOf(challenge),
         deps.releaseStore
       );
+      if (request.signal.aborted) return retryLater();
       if (identity instanceof Response) return identity;
       const sessionToken = randomCredential();
       const sessionTokenHash = await sha256(sessionToken);
@@ -998,6 +1075,7 @@ async function settleIdentity(
         identity.profile?.clientId,
         new Date().toISOString()
       );
+      if (request.signal.aborted) return retryLater();
       if (resolved !== undefined && 'refusal' in resolved) {
         // A refusal no retry of this proof can change spends the challenge, so one challenge
         // cannot ask the resolver again.
@@ -1027,7 +1105,7 @@ async function settleIdentity(
       if (result.outcome !== 'signed_in') return flowRefusal(result.outcome);
       return settledSessionOf(result.signedIn);
     } finally {
-      settlingChallenges.delete(key);
+      admission.release();
     }
   }
   if (method === 'email_otp') {

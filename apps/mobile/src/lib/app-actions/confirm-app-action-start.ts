@@ -11,6 +11,8 @@ import { Alert, AppState, type AppStateStatus } from 'react-native';
 
 import { i18n } from '@/i18n';
 import { isAppUnlocked, whenAppUnlocked } from '@/lib/app-lock-state';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
 /** How long a backgrounded request waits for the app to reach an activity. */
 const ACTIVATION_TIMEOUT_MS = 10_000;
@@ -96,7 +98,15 @@ function displayRepository(repository: string | undefined): string {
  * confirmed run is the one the person agreed to.
  */
 export async function confirmAppActionStart(input: StartConfirmationInput): Promise<boolean> {
-  if (!(await waitUntilActive()) || !(await whenAppUnlocked(UNLOCK_TIMEOUT_MS))) {
+  const authEpoch = currentAuthEpoch();
+  const isStale = (): boolean => !isCurrentAuthEpoch(authEpoch) || isSignOutActive();
+  if (isStale()) {
+    return false;
+  }
+  if (!(await waitUntilActive()) || isStale()) {
+    return false;
+  }
+  if (!(await whenAppUnlocked(UNLOCK_TIMEOUT_MS)) || isStale()) {
     return false;
   }
   const { promise, resolve } = Promise.withResolvers<boolean>();
@@ -122,7 +132,7 @@ export async function confirmAppActionStart(input: StartConfirmationInput): Prom
       {
         text: i18n.t('common.continue'),
         onPress: () => {
-          resolve(isAppUnlocked());
+          resolve(isAppUnlocked() && !isStale());
         },
       },
     ],

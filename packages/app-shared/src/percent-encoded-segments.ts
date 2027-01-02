@@ -1,3 +1,24 @@
+/** Replaces unpaired UTF-16 surrogates so `encodeURIComponent` cannot throw `URIError`. */
+function toWellFormed(value: string): string {
+  return value.replaceAll(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, match =>
+    match.length === 1 ? '\uFFFD' : match
+  );
+}
+
+/**
+ * Percent-encodes one URL path segment, replacing unpaired UTF-16 surrogates
+ * with U+FFFD and also escaping the characters RFC 3986 reserves (`!`, `'`,
+ * `(`, `)`, `*`) that `encodeURIComponent` leaves literal.
+ */
+export function encodeWellFormedPathSegment(value: string): string {
+  return encodeURIComponent(toWellFormed(value))
+    .replaceAll('!', '%21')
+    .replaceAll("'", '%27')
+    .replaceAll('(', '%28')
+    .replaceAll(')', '%29')
+    .replaceAll('*', '%2A');
+}
+
 /**
  * Decode a stored percent-encoded value one `/`-separated segment at a time.
  *

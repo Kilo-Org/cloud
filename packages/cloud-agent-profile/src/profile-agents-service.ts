@@ -11,8 +11,8 @@ import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileAgentResponse } from './types';
 import {
   buildEffectiveDefaultLookup,
-  buildOwnershipCondition,
   buildProfileCollectionCondition,
+  buildViewerOwnershipCondition,
   lockProfileOwnership,
   verifyProfileOwnership,
 } from './profile-utils';
@@ -148,14 +148,11 @@ export async function getProfileAgents(
 ): Promise<ProfileAgentResponse[]> {
   const personalUserId =
     owner.type === 'organization' &&
-    options.personalUserId !== undefined &&
+    options.personalUserId &&
     options.includePersonalDefault !== false
       ? options.personalUserId
       : undefined;
-  const ownership =
-    personalUserId !== undefined
-      ? sql`(${agent_environment_profiles.owned_by_organization_id} = ${owner.id} OR ${agent_environment_profiles.owned_by_user_id} = ${personalUserId})`
-      : buildOwnershipCondition(owner);
+  const ownership = buildViewerOwnershipCondition(owner, personalUserId);
 
   if (profileId === undefined) {
     const lookup = buildEffectiveDefaultLookup({

@@ -65,6 +65,8 @@ export {
 // Utilities
 export {
   buildEffectiveDefaultLookup,
+  buildOwnerColumns,
+  buildOwnerCondition,
   buildOwnershipCondition,
   profileExistsForOwner,
   verifyProfileOwnership,
@@ -488,6 +490,10 @@ export {
   sandboxRepositoriesOf,
   type EnvironmentSandboxRepository,
 } from './environment-repositories';
+export {
+  buildEnvironmentOwnershipCondition,
+  setupRunOwnershipCondition,
+} from './environment-lookup';
 export {
   networkSecretWrites,
   type AwsNetworkSecretStore,

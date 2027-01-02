@@ -1,17 +1,69 @@
 import { agent_environment_profiles } from '@kilocode/db/schema';
-import { count, eq, and, or, sql, type SQL } from 'drizzle-orm';
+import { count, eq, and, isNull, or, sql, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { TRPCError } from '@trpc/server';
 import { MAX_OWNER_PROFILES } from './contracts/profiles';
 import type { ProfileDatabase, ProfileOwner, ProfileTransaction } from './types';
 
+type OwnerScopedTable = {
+  owned_by_user_id: AnyPgColumn;
+  owned_by_organization_id: AnyPgColumn;
+};
+
+/**
+ * Build the owner-scoped predicate shared by every owner-scoped table: the
+ * active owner column matches and the opposite owner column is null.
+ */
+export function buildOwnerCondition(table: OwnerScopedTable, owner: ProfileOwner): SQL {
+  if (owner.type === 'user') {
+    return and(eq(table.owned_by_user_id, owner.id), isNull(table.owned_by_organization_id)) as SQL;
+  }
+  return and(eq(table.owned_by_organization_id, owner.id), isNull(table.owned_by_user_id)) as SQL;
+}
+
+/**
+ * Build the owner columns for an owner-scoped insert, setting the active owner
+ * column and explicitly nulling the opposite one.
+ */
+export function buildOwnerColumns(owner: ProfileOwner) {
+  return owner.type === 'user'
+    ? { owned_by_user_id: owner.id, owned_by_organization_id: null }
+    : { owned_by_organization_id: owner.id, owned_by_user_id: null };
+}
+
 /**
  * Build ownership condition for profile queries.
  */
 export function buildOwnershipCondition(owner: ProfileOwner) {
-  return owner.type === 'user'
-    ? eq(agent_environment_profiles.owned_by_user_id, owner.id)
-    : eq(agent_environment_profiles.owned_by_organization_id, owner.id);
+  return buildOwnerCondition(agent_environment_profiles, owner);
+}
+
+/**
+ * Build the ownership predicate for a viewer who may also access their own
+ * personal profile in an organization context. An empty personal user id is
+ * treated as absent so it never becomes an invalid UUID predicate.
+ */
+export function buildViewerOwnershipCondition(owner: ProfileOwner, personalUserId?: string): SQL {
+  if (owner.type !== 'organization' || !personalUserId) {
+    return buildOwnershipCondition(owner);
+  }
+  const ownerCondition = buildOwnershipCondition(owner);
+  return (
+    or(ownerCondition, buildOwnershipCondition({ type: 'user', id: personalUserId })) ??
+    ownerCondition
+  );
+}
+
+/**
+ * Test whether an owner-scoped row belongs exclusively to the given owner.
+ */
+export function rowBelongsToOwner(
+  row: { owned_by_organization_id: string | null; owned_by_user_id: string | null },
+  owner: ProfileOwner
+): boolean {
+  return owner.type === 'organization'
+    ? row.owned_by_organization_id === owner.id && row.owned_by_user_id === null
+    : row.owned_by_user_id === owner.id && row.owned_by_organization_id === null;
 }
 
 export type EffectiveDefaultLookupOptions = {
@@ -40,7 +92,7 @@ export function buildEffectiveDefaultLookup(
   const { owner } = options;
   const personalUserId =
     owner.type === 'organization' &&
-    options.personalUserId !== undefined &&
+    options.personalUserId &&
     options.includePersonalDefault !== false
       ? options.personalUserId
       : undefined;
@@ -59,8 +111,8 @@ export function buildEffectiveDefaultLookup(
     condition: and(
       eq(agent_environment_profiles.is_default, true),
       or(
-        eq(agent_environment_profiles.owned_by_user_id, personalUserId),
-        eq(agent_environment_profiles.owned_by_organization_id, owner.id)
+        buildOwnershipCondition({ type: 'user', id: personalUserId }),
+        buildOwnershipCondition(owner)
       )
     ) as SQL,
     orderBy: sql`case when ${agent_environment_profiles.owned_by_user_id} = ${personalUserId} then 0 else 1 end`,

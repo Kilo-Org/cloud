@@ -1,5 +1,6 @@
 import { cloud_agent_sandbox_allocation_settings } from '@kilocode/db/schema';
-import { and, count, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, count, eq, isNotNull, isNull, or } from 'drizzle-orm';
+import { buildOwnerColumns, buildOwnerCondition } from './profile-utils';
 import type { ProfileDatabase, ProfileOwner, RepositoryPlatform } from './types';
 
 export type SandboxAllocationSettingRow = {
@@ -10,18 +11,6 @@ export type SandboxAllocationSettingRow = {
 };
 
 const t = cloud_agent_sandbox_allocation_settings;
-
-function ownerCondition(owner: ProfileOwner) {
-  return owner.type === 'user'
-    ? and(eq(t.owned_by_user_id, owner.id), sql`${t.owned_by_organization_id} IS NULL`)
-    : and(eq(t.owned_by_organization_id, owner.id), sql`${t.owned_by_user_id} IS NULL`);
-}
-
-function ownerColumns(owner: ProfileOwner) {
-  return owner.type === 'user'
-    ? { owned_by_user_id: owner.id, owned_by_organization_id: null }
-    : { owned_by_organization_id: owner.id, owned_by_user_id: null };
-}
 
 export async function selectAllocationSettings(
   db: ProfileDatabase,
@@ -35,7 +24,7 @@ export async function selectAllocationSettings(
       allocation: t.allocation,
     })
     .from(t)
-    .where(ownerCondition(owner));
+    .where(buildOwnerCondition(t, owner));
 }
 
 export async function selectRepoAllocation(
@@ -54,7 +43,7 @@ export async function selectRepoAllocation(
     .from(t)
     .where(
       and(
-        ownerCondition(owner),
+        buildOwnerCondition(t, owner),
         eq(t.repository_full_name, repositoryFullName),
         eq(t.repository_platform, repositoryPlatform)
       )
@@ -70,7 +59,7 @@ export async function countRepoAllocations(
   const [row] = await db
     .select({ n: count() })
     .from(t)
-    .where(and(ownerCondition(owner), isNotNull(t.repository_full_name)));
+    .where(and(buildOwnerCondition(t, owner), isNotNull(t.repository_full_name)));
   return Number(row.n);
 }
 
@@ -101,7 +90,7 @@ export async function selectAllocationCandidates(
       allocation: t.allocation,
     })
     .from(t)
-    .where(and(ownerCondition(owner), candidate));
+    .where(and(buildOwnerCondition(t, owner), candidate));
 }
 
 export async function upsertContextAllocation(
@@ -112,7 +101,7 @@ export async function upsertContextAllocation(
   if (owner.type === 'user') {
     await db
       .insert(t)
-      .values({ ...ownerColumns(owner), allocation })
+      .values({ ...buildOwnerColumns(owner), allocation })
       .onConflictDoUpdate({
         target: [t.owned_by_user_id],
         targetWhere: and(isNotNull(t.owned_by_user_id), isNull(t.repository_full_name)),
@@ -122,7 +111,7 @@ export async function upsertContextAllocation(
   }
   await db
     .insert(t)
-    .values({ ...ownerColumns(owner), allocation })
+    .values({ ...buildOwnerColumns(owner), allocation })
     .onConflictDoUpdate({
       target: [t.owned_by_organization_id],
       targetWhere: and(isNotNull(t.owned_by_organization_id), isNull(t.repository_full_name)),
@@ -138,7 +127,7 @@ export async function upsertRepoAllocation(
   allocation: string
 ): Promise<void> {
   const values = {
-    ...ownerColumns(owner),
+    ...buildOwnerColumns(owner),
     repository_full_name: repositoryFullName,
     repository_platform: repositoryPlatform,
     allocation,
@@ -168,7 +157,7 @@ export async function deleteContextAllocation(
   db: ProfileDatabase,
   owner: ProfileOwner
 ): Promise<void> {
-  await db.delete(t).where(and(ownerCondition(owner), isNull(t.repository_full_name)));
+  await db.delete(t).where(and(buildOwnerCondition(t, owner), isNull(t.repository_full_name)));
 }
 
 export async function deleteRepoAllocation(
@@ -181,7 +170,7 @@ export async function deleteRepoAllocation(
     .delete(t)
     .where(
       and(
-        ownerCondition(owner),
+        buildOwnerCondition(t, owner),
         eq(t.repository_full_name, repositoryFullName),
         eq(t.repository_platform, repositoryPlatform)
       )

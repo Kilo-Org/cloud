@@ -64,10 +64,12 @@ function flattenQueryTokens(node: unknown, tokens: Token[] = []): Token[] {
 type ParsedCondition = {
   equals: Array<{ column: string; value: unknown }>;
   in: Array<{ column: string; values: unknown[] }>;
+  isNull: string[];
+  isNotNull: string[];
 };
 
 function parseCondition(condition: unknown): ParsedCondition {
-  const parsed: ParsedCondition = { equals: [], in: [] };
+  const parsed: ParsedCondition = { equals: [], in: [], isNull: [], isNotNull: [] };
   if (condition === undefined) return parsed;
   const tokens = flattenQueryTokens(condition);
   if (tokens.some(token => token.kind === 'text' && token.value.trim() === 'false')) return parsed;
@@ -110,6 +112,16 @@ function parseCondition(condition: unknown): ParsedCondition {
       index = cursor;
       continue;
     }
+    if (/^\s+is\s+null\s*$/i.test(operator.value)) {
+      parsed.isNull.push(token.name);
+      index += 2;
+      continue;
+    }
+    if (/^\s+is\s+not\s+null\s*$/i.test(operator.value)) {
+      parsed.isNotNull.push(token.name);
+      index += 2;
+      continue;
+    }
     throw new Error(`Unsupported condition operator ${operator.value} for column ${token.name}`);
   }
   return parsed;
@@ -118,7 +130,9 @@ function parseCondition(condition: unknown): ParsedCondition {
 function rowMatches(row: Record<string, unknown>, condition: ParsedCondition): boolean {
   return (
     condition.equals.every(item => row[item.column] === item.value) &&
-    condition.in.every(item => item.values.includes(row[item.column]))
+    condition.in.every(item => item.values.includes(row[item.column])) &&
+    condition.isNull.every(column => row[column] === null) &&
+    condition.isNotNull.every(column => row[column] !== null)
   );
 }
 

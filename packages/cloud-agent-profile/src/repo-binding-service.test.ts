@@ -11,6 +11,7 @@ const OWNER: ProfileOwner = { type: 'user', id: 'user-1' };
 /** An open transaction whose owner holds `count` bindings, one of them for `existing`. */
 function createDatabase(count: number, existing: boolean) {
   const inserted: unknown[] = [];
+  const whereConditions: SQL[] = [];
   const db = {
     execute: async () => [],
     select: (selection?: Record<string, unknown>) => {
@@ -25,7 +26,10 @@ function createDatabase(count: number, existing: boolean) {
           table = value;
           return query;
         },
-        where: () => query,
+        where: (condition: SQL) => {
+          whereConditions.push(condition);
+          return query;
+        },
         limit: () => query,
         for: () => query,
         then: (resolve: (value: unknown[]) => unknown) => Promise.resolve(rows()).then(resolve),
@@ -40,7 +44,7 @@ function createDatabase(count: number, existing: boolean) {
       }),
     }),
   };
-  return { db: db as unknown as ProfileDatabase, inserted };
+  return { db: db as unknown as ProfileDatabase, inserted, whereConditions };
 }
 
 function createListDatabase() {
@@ -72,8 +76,10 @@ describe('listBindings', () => {
     await listBindings(db, OWNER);
 
     const rendered = renderedWhere();
-    expect(rendered.sql.toLowerCase()).toContain('owned_by_user_id');
-    expect(rendered.sql.toLowerCase()).not.toContain('profile_id');
+    const sql = rendered.sql.toLowerCase();
+    expect(sql).toContain('"owned_by_user_id" =');
+    expect(sql).toContain('"owned_by_organization_id" is null');
+    expect(sql).not.toContain('profile_id');
     expect(rendered.params).toEqual([OWNER.id]);
   });
 
@@ -83,8 +89,10 @@ describe('listBindings', () => {
     await listBindings(db, OWNER, 'profile-1');
 
     const rendered = renderedWhere();
-    expect(rendered.sql.toLowerCase()).toContain('owned_by_user_id');
-    expect(rendered.sql.toLowerCase()).toContain('profile_id');
+    const sql = rendered.sql.toLowerCase();
+    expect(sql).toContain('"owned_by_user_id" =');
+    expect(sql).toContain('"owned_by_organization_id" is null');
+    expect(sql).toContain('profile_id');
     expect(rendered.params).toEqual(expect.arrayContaining([OWNER.id, 'profile-1']));
     expect(rendered.params).toHaveLength(2);
   });
@@ -96,9 +104,24 @@ describe('listBindings', () => {
     await listBindings(db, organization, 'profile-2');
 
     const rendered = renderedWhere();
-    expect(rendered.sql.toLowerCase()).toContain('owned_by_organization_id');
-    expect(rendered.sql.toLowerCase()).toContain('profile_id');
+    const sql = rendered.sql.toLowerCase();
+    expect(sql).toContain('"owned_by_organization_id" =');
+    expect(sql).toContain('"owned_by_user_id" is null');
+    expect(sql).toContain('profile_id');
     expect(rendered.params).toEqual(expect.arrayContaining(['org-1', 'profile-2']));
+  });
+
+  test('scopes binding counts and existing lookups to the exclusive owner predicate', async () => {
+    const { db, whereConditions } = createDatabase(0, false);
+
+    await bindProfileToRepo(db, OWNER, 'acme/web', 'github', 'profile-1');
+
+    expect(whereConditions.length).toBeGreaterThanOrEqual(3);
+    for (const condition of whereConditions) {
+      const sql = new PgDialect().sqlToQuery(condition).sql.toLowerCase();
+      expect(sql).toContain('"owned_by_user_id" =');
+      expect(sql).toContain('"owned_by_organization_id" is null');
+    }
   });
 });
 

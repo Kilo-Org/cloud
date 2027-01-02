@@ -16,6 +16,11 @@ import {
 } from '@kilocode/db/schema';
 import { watchPrPolicySchema } from '@kilocode/db/schema-types';
 import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
+import {
+  buildOwnerCondition,
+  buildOwnershipCondition,
+  type ProfileOwner,
+} from '@kilocode/cloud-agent-profile';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   assertSignedOrganizationScope,
@@ -40,6 +45,15 @@ import { replayWatchPrCiEvents } from './watch-pr-ci-inbox';
 import { readWorkspacePullRequest } from '@/lib/session-associated-pr';
 
 type WatchContext = Parameters<typeof ensureOrganizationAccess>[0];
+
+function watchOwner(
+  ctx: WatchContext,
+  session: Pick<CliSessionV2, 'organization_id'>
+): ProfileOwner {
+  return session.organization_id
+    ? { type: 'organization', id: session.organization_id }
+    : { type: 'user', id: ctx.user.id };
+}
 
 export const watchPrQuerySchema = z.object({
   sessionId: z.string().min(1),
@@ -219,17 +233,10 @@ async function verifySource(
   ) {
     throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Source worktree is unavailable' });
   }
+  const owner = watchOwner(ctx, session);
   if (profileId !== null) {
     const profile = await db.query.agent_environment_profiles.findFirst({
-      where: and(
-        eq(agent_environment_profiles.id, profileId),
-        session.organization_id
-          ? eq(agent_environment_profiles.owned_by_organization_id, session.organization_id)
-          : and(
-              eq(agent_environment_profiles.owned_by_user_id, ctx.user.id),
-              isNull(agent_environment_profiles.owned_by_organization_id)
-            )
-      ),
+      where: and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)),
     });
     if (!profile)
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Selected profile is unavailable' });
@@ -238,15 +245,7 @@ async function verifySource(
     where: and(
       eq(platform_integrations.id, integrationId),
       eq(platform_integrations.platform, 'github'),
-      session.organization_id
-        ? and(
-            eq(platform_integrations.owned_by_organization_id, session.organization_id),
-            isNull(platform_integrations.owned_by_user_id)
-          )
-        : and(
-            eq(platform_integrations.owned_by_user_id, ctx.user.id),
-            isNull(platform_integrations.owned_by_organization_id)
-          )
+      buildOwnerCondition(platform_integrations, owner)
     ),
   });
   if (!integration?.platform_installation_id)
@@ -384,15 +383,7 @@ export async function getPrWatchOptions(
       const integrations = await db.query.platform_integrations.findMany({
         where: and(
           eq(platform_integrations.platform, 'github'),
-          session.organization_id
-            ? and(
-                eq(platform_integrations.owned_by_organization_id, session.organization_id),
-                isNull(platform_integrations.owned_by_user_id)
-              )
-            : and(
-                eq(platform_integrations.owned_by_user_id, ctx.user.id),
-                isNull(platform_integrations.owned_by_organization_id)
-              )
+          buildOwnerCondition(platform_integrations, watchOwner(ctx, session))
         ),
         orderBy: platform_integrations.id,
       });

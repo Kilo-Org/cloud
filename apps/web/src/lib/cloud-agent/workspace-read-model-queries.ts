@@ -8,7 +8,8 @@ import {
   workspacePullRequestPriorityOrderSql,
   workspacePullRequestTenantSql,
 } from '@kilocode/db';
-import { cloud_agent_worktrees } from '@kilocode/db/schema';
+import { cloud_agent_worktrees, github_branch_pull_requests } from '@kilocode/db/schema';
+import { buildOwnerCondition } from '@kilocode/cloud-agent-profile';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import { encodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
@@ -154,6 +155,12 @@ function directoryCtes(scope: WorkspaceReadScope, worktreeIds?: readonly string[
   if (!worktreeIds)
     return sql`scoped_workspaces AS (${scopedDirectory(scope)}),
     workspace_directory AS (SELECT ${scopedDirectoryColumns} FROM scoped_workspaces)`;
+  const ownerCondition = buildOwnerCondition(
+    github_branch_pull_requests,
+    scope.organizationId === null
+      ? { type: 'user', id: scope.userId }
+      : { type: 'organization', id: scope.organizationId }
+  );
   return sql`scoped_workspaces AS MATERIALIZED (${scopedDirectory(scope)}),
     workspace_seeds AS (
       SELECT w.worktree_id, coalesce(w.git_url, visible.git_url) AS git_url
@@ -193,13 +200,13 @@ function directoryCtes(scope: WorkspaceReadScope, worktreeIds?: readonly string[
     workspace_pr_base_refs AS (
       SELECT git_url, pr_base_ref AS branch FROM github_branch_pull_requests
       WHERE pr_number IS NOT NULL AND pr_base_ref IS NOT NULL
-        AND ${scope.organizationId === null ? sql`owned_by_user_id = ${scope.userId}` : sql`owned_by_organization_id = ${scope.organizationId}::uuid`}
+        AND ${ownerCondition}
         AND git_url IN (SELECT git_url FROM workspace_seeds)
     ),
     workspace_inferred_branches AS (
       SELECT git_url, git_branch AS branch FROM github_branch_pull_requests
       WHERE pr_number IS NOT NULL
-        AND ${scope.organizationId === null ? sql`owned_by_user_id = ${scope.userId}` : sql`owned_by_organization_id = ${scope.organizationId}::uuid`}
+        AND ${ownerCondition}
         AND git_url IN (SELECT git_url FROM workspace_seeds)
       UNION
       SELECT git_url, branch FROM workspace_pr_base_refs

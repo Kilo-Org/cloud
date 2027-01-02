@@ -77,6 +77,7 @@ import { redeemDiscordRunStream } from './bot-work-grant.js';
 import type { DiscordStreamTarget } from '@kilocode/uts-contracts';
 import { parseBearerCredential } from './sandbox-control/credential.js';
 import { SANDBOX_TERMINAL_PATH_PREFIX } from './shared/sandbox-terminal-protocol.js';
+import { SANDBOX_CONTROL_ROUTE_PATTERN } from './sandbox-control/control-url.js';
 import {
   admitSandboxTerminalUpgrade,
   admitSandboxWrapperUpgrade,
@@ -478,7 +479,7 @@ app.get('/internal/containers/billing/:type/:id/:instance', async (c: Context<Ho
   );
 });
 
-app.get('/sandbox-control/:sandboxId', async (c: Context<HonoContext>) => {
+app.get(SANDBOX_CONTROL_ROUTE_PATTERN, async (c: Context<HonoContext>) => {
   return admitSandboxWrapperUpgrade(
     c.req.raw,
     c.env,

@@ -1,11 +1,13 @@
-/* eslint-disable jest/no-hooks, jest/require-top-level-describe -- Global RTL cleanup must run afterEach; vitest globals are off so RTL cannot self-register. */
+/* eslint-disable import/no-nodejs-modules, jest/no-hooks, jest/require-top-level-describe -- Node's webcrypto backs SubtleCrypto in jsdom tests; global RTL cleanup must run afterEach because vitest globals are off. */
 import { webcrypto } from 'node:crypto';
 import { afterEach } from 'vitest';
 
-// jsdom's Crypto omits SubtleCrypto, so keep the Node implementation available to tests that hash.
-if (globalThis.crypto?.subtle === undefined) {
-  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto });
-}
+// The jsdom Crypto can omit or stub SubtleCrypto, so always use Node's webcrypto in tests.
+Object.defineProperty(globalThis, 'crypto', {
+  configurable: true,
+  value: webcrypto,
+  writable: true,
+});
 
 // With globals disabled, @testing-library/react cannot register its own cleanup. Renders would accumulate across tests.
 afterEach(async () => {

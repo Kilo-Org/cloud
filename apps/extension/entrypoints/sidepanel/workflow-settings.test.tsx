@@ -634,6 +634,7 @@ describe('workflow settings', () => {
         expect(changesToggle.disabled).toBe(false);
         expect(changesToggle.getAttribute('aria-checked')).toBe('true');
       }
+      expect(getByLabelText('Delete workflow "Order pizza"')).toBeDefined();
     });
 
     const deleteButton = getByLabelText('Delete workflow "Order pizza"');

@@ -9,7 +9,7 @@
 import { ISO_DATE_RE, isoDateVariants } from './agent-workflow-bench-scenarios';
 import type { BenchScenario } from './agent-workflow-bench-scenarios';
 import { coerceWorkflowRunInput } from './agent-workflow-runner';
-import { hashWorkflowScript, matchesWorkflowScope } from './agent-workflows';
+import { isWorkflowApproved, matchesWorkflowScope } from './agent-workflows';
 import { z } from 'zod';
 
 export const BENCH_SPEED_LIMIT_SECONDS = 180;
@@ -234,10 +234,7 @@ const scoreStoredWorkflowPredicates = async (
     workflow !== undefined && workflow.scopeOrigin === scenario.scopeOrigin;
   const scopeCoversStart =
     workflow !== undefined && matchesWorkflowScope(workflow, scenario.startUrl);
-  const approvedHashValid =
-    workflow !== undefined &&
-    workflow.approvedScriptHash !== undefined &&
-    workflow.approvedScriptHash === (await hashWorkflowScript(workflow.script));
+  const approvedHashValid = workflow !== undefined && (await isWorkflowApproved(workflow));
 
   const params = workflow?.params ?? [];
   const missingParams = scenario.expectedParams

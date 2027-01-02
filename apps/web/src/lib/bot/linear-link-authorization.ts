@@ -6,6 +6,7 @@ import type { PlatformIntegration, User } from '@kilocode/db';
 import { botIdentityRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { browserSessionPepperBinding } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { getPlatformIntegrationById, isBotUserAccountAvailable } from '@/lib/bot/platform-helpers';
 import {
   COMPARE_AND_DELETE_SCRIPT,
@@ -76,11 +77,7 @@ function pepperHashMatches(
       .digest('base64url'),
   ]);
   if (kind === 'web') {
-    candidates.add(
-      createHash('sha256')
-        .update(`kilo-web session pepper v1:${normalized ?? ''}`)
-        .digest('base64url')
-    );
+    candidates.add(browserSessionPepperBinding(normalized));
   }
   if (normalized === null) {
     candidates.add('none');

@@ -910,79 +910,16 @@ export async function lookupCustomRouterStatuses(
   context: CustomRouterStatusRequest,
   source: CatalogSource & { now?: Date }
 ): Promise<CustomRouterStatusResponse> {
-  // Read-only: the cutover and router summaries depend only on the request, so start them
-  // alongside resolution. Rejection handlers attach immediately so a resolution failure cannot
-  // leave a rejected speculative read unhandled.
-  const routerId = context.routerId;
-  const cutoverOutcome = readBenchmarkCutover(db).then(
-    cutoverAt => ({ ok: true as const, cutoverAt }),
-    (error: unknown) => ({ ok: false as const, error })
-  );
-  const benchmarkSummariesOutcome = routerId
-    ? listLatestBenchmarkSummariesForRouters(db, {
-        ownerType: context.ownerType,
-        ownerId: context.ownerId,
-        routerIds: [routerId],
-      }).then(
-        benchmarkSummaries => ({ ok: true as const, benchmarkSummaries }),
-        (error: unknown) => ({ ok: false as const, error })
-      )
-    : Promise.resolve({ ok: true as const, benchmarkSummaries: undefined });
-  const { current, resolved, catalogIndex } = await resolveCustomRouterMeasurementContext(
+  const [result] = await lookupCustomRouterStatusesBatch(
     db,
-    config,
-    context,
+    [context],
+    new Map<AutoRouter, PolicySettingSource>([[context.baseRouter, config]]),
     source
   );
-  const cutoverResult = await cutoverOutcome;
-  if (!cutoverResult.ok) throw cutoverResult.error;
-  const benchmarkSummariesResult = await benchmarkSummariesOutcome;
-  if (!benchmarkSummariesResult.ok) throw benchmarkSummariesResult.error;
-  const cutoverAt = cutoverResult.cutoverAt;
-  const benchmarkSummaries = benchmarkSummariesResult.benchmarkSummaries;
-  // Read-only: this owner's live paid requests fence inert pending rows out of the platform
-  // status predicates below. After resolution the profile and owner reads are independent, so
-  // they overlap in one phase like the batch path; linked and dirty client profiles stay on the
-  // overlay loader's own dependent reads.
-  const [platformRows, clientRows, paidRequestedPairs, legacy] = await Promise.all([
-    loadProfileRowsForPairs(db, context.baseRouter, platformPairs(resolved)).then(
-      groupPlatformRows
-    ),
-    resolved.some(entry => entry.measuredBy === 'client')
-      ? listOwnerClientProfilesWithRollups(db, context, context.baseRouter).then(
-          groupClientProfilesByPair
-        )
-      : Promise.resolve(new Map<string, ClientProfileRow[]>()),
-    listPaidRequestedPairs(db, {
-      ownerType: context.ownerType,
-      ownerId: context.ownerId,
-      router: context.baseRouter,
-      engineIdentity: current.engineIdentity,
-      models: [...new Set(platformPairs(resolved).map(pair => pair.model))],
-    }),
-    readLegacyServingTargets(
-      db,
-      context,
-      context.baseRouter,
-      resolved
-        .filter(item => item.measuredBy === 'platform' && item.servingPin === null)
-        .map(item => item.entry.model)
-    ),
-  ]);
-  return statusResponseFromMeasurements(context, {
-    current,
-    resolved,
-    catalogIndex,
-    platformRows,
-    clientRows,
-    cutoverAt,
-    paidRequestedPairs,
-    legacy,
-    pausedBenchmark:
-      routerId === undefined ? undefined : (benchmarkSummaries?.paused.get(routerId) ?? null),
-    activeBenchmark:
-      routerId === undefined ? undefined : (benchmarkSummaries?.active.get(routerId) ?? null),
-  });
+  if (!result) throw new Error('missing custom-router status result');
+  if (!result.ok) throw new Error(result.error);
+  const { ok: _ok, ...response } = result;
+  return response;
 }
 
 type CustomRouterStatusMeasurements = {
@@ -1227,6 +1164,55 @@ export async function lookupCustomRouterStatusesBatch(
     );
     linkedSpeculations.set(baseRouter, { models, outcome });
   }
+  // Start one deduplicated router-summary read per owner and base router alongside the catalog,
+  // cutover and linked-pair reads. Rejection handlers attach immediately so a later catalog
+  // failure cannot orphan a speculative read.
+  const summaryOwnerKey = (ownerType: 'user' | 'org', ownerId: string, baseRouter: AutoRouter) =>
+    `${baseRouter}\u0000${ownerType}\u0000${ownerId}`;
+  const summaryInputs = new Map<
+    string,
+    {
+      ownerType: 'user' | 'org';
+      ownerId: string;
+      routerIds: Set<string>;
+    }
+  >();
+  for (const { context } of active) {
+    if (context.routerId === undefined) continue;
+    const key = summaryOwnerKey(context.ownerType, context.ownerId, context.baseRouter);
+    const input = summaryInputs.get(key);
+    if (input) input.routerIds.add(context.routerId);
+    else
+      summaryInputs.set(key, {
+        ownerType: context.ownerType,
+        ownerId: context.ownerId,
+        routerIds: new Set([context.routerId]),
+      });
+  }
+  const summarySpeculations = new Map<
+    string,
+    {
+      routerIds: Set<string>;
+      outcome: Promise<
+        | {
+            ok: true;
+            benchmarkSummaries: Awaited<ReturnType<typeof listLatestBenchmarkSummariesForRouters>>;
+          }
+        | { ok: false; error: unknown }
+      >;
+    }
+  >();
+  for (const [key, input] of summaryInputs) {
+    const outcome = listLatestBenchmarkSummariesForRouters(db, {
+      ownerType: input.ownerType,
+      ownerId: input.ownerId,
+      routerIds: [...input.routerIds],
+    }).then(
+      benchmarkSummaries => ({ ok: true as const, benchmarkSummaries }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+    summarySpeculations.set(key, { routerIds: input.routerIds, outcome });
+  }
   const [catalogResult, cutoverResult] = await Promise.all([catalogOutcome, cutoverOutcome]);
   const catalog = catalogResult.ok ? catalogResult.catalog : null;
   const cutoverAt = cutoverResult.ok ? cutoverResult.cutoverAt : null;
@@ -1343,6 +1329,33 @@ export async function lookupCustomRouterStatusesBatch(
               .filter((routerId): routerId is string => routerId !== undefined)
           ),
         ];
+        const readBenchmarkSummaries = async () => {
+          const speculation = summarySpeculations.get(
+            summaryOwnerKey(group.ownerType, group.ownerId, baseRouter)
+          );
+          if (!speculation || routerIds.length === 0) {
+            return {
+              paused: new Map<string, CustomRouterPausedBenchmark>(),
+              active: new Map<string, CustomRouterActiveBenchmark>(),
+            };
+          }
+          const speculated = await speculation.outcome;
+          if (speculated.ok) return speculated.benchmarkSummaries;
+          const survivingRouterIds = new Set(routerIds);
+          const excludedRouterIds = [...speculation.routerIds].some(
+            routerId => !survivingRouterIds.has(routerId)
+          );
+          if (excludedRouterIds) {
+            // A failed catalog or resolution step removed items whose router ids the speculative
+            // read covered; retry only for the ids the surviving items still need.
+            return listLatestBenchmarkSummariesForRouters(db, {
+              ownerType: group.ownerType,
+              ownerId: group.ownerId,
+              routerIds,
+            });
+          }
+          throw speculated.error;
+        };
         try {
           const [clientRows, paidRequestedPairs, legacy, benchmarkSummaries] = await Promise.all([
             needClientRows
@@ -1371,16 +1384,7 @@ export async function lookupCustomRouterStatusesBatch(
                   .map(entry => entry.entry.model)
               )
             ),
-            routerIds.length > 0
-              ? listLatestBenchmarkSummariesForRouters(db, {
-                  ownerType: group.ownerType,
-                  ownerId: group.ownerId,
-                  routerIds,
-                })
-              : Promise.resolve({
-                  paused: new Map<string, CustomRouterPausedBenchmark>(),
-                  active: new Map<string, CustomRouterActiveBenchmark>(),
-                }),
+            readBenchmarkSummaries(),
           ]);
           return {
             ok: true as const,
@@ -1513,20 +1517,22 @@ export async function lookupCustomRouterBlockers(
   request: CustomRouterBlockedModelsRequest,
   source: CatalogSource
 ): Promise<CustomRouterBlockedModelsResponse> {
-  const catalog = await fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl);
-  const catalogIndex = createBenchmarkModelCatalogIndex(catalog);
   const current = currentProfileContextFromConfig(config);
-  const rows = await drizzle(db)
-    .select()
-    .from(benchmarkProfiles)
-    .where(
-      and(
-        inArray(benchmarkProfiles.status, ['failed', 'unavailable']),
-        eq(benchmarkProfiles.router, current.router ?? 'efficient'),
-        eq(benchmarkProfiles.engine_identity, current.engineIdentity)
+  const [catalog, rows] = await Promise.all([
+    fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl),
+    drizzle(db)
+      .select()
+      .from(benchmarkProfiles)
+      .where(
+        and(
+          inArray(benchmarkProfiles.status, ['failed', 'unavailable']),
+          eq(benchmarkProfiles.router, current.router ?? 'efficient'),
+          eq(benchmarkProfiles.engine_identity, current.engineIdentity)
+        )
       )
-    )
-    .orderBy(asc(benchmarkProfiles.model), asc(benchmarkProfiles.variant));
+      .orderBy(asc(benchmarkProfiles.model), asc(benchmarkProfiles.variant)),
+  ]);
+  const catalogIndex = createBenchmarkModelCatalogIndex(catalog);
   const permanent = new Map<
     string,
     { model: string; variant: string | null; failure: BenchmarkProfileFailure }

@@ -94,6 +94,20 @@ export const GIT_COMMITTER_EMAIL_ENV = 'GIT_COMMITTER_EMAIL';
 export const KILO_GIT_SIGN_URL_ENV = 'KILO_GIT_SIGN_URL';
 
 /**
+ * Git configuration keys the prepared runtime environment may set for the
+ * worktree Git executor. Enumerated `GIT_CONFIG_*` entries with any other key
+ * are dropped instead of being re-applied to a worktree Git command.
+ */
+export const PLATFORM_GIT_CONFIG_KEYS = [
+  'credential.helper',
+  'credential.useHttpPath',
+  'gpg.format',
+  'user.signingkey',
+  'commit.gpgsign',
+  'gpg.ssh.program',
+] as const;
+
+/**
  * The pinned Git configuration of one runtime. Without personal signing it is
  * the platform credential helper alone. With it, Git signs every commit through
  * `GIT_SIGNING_HELPER`, using the identity the Worker authorized for this

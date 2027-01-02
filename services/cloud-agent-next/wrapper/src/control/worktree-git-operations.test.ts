@@ -2255,11 +2255,18 @@ describe('prepared credential environment wiring', () => {
     expect(calls.length).toBe(3);
     for (const call of calls) {
       expect(call.options?.inheritEnv).toBe(false);
-      expect(call.options?.env).toMatchObject(preparedEnv);
+      expect(call.options?.env).toMatchObject({
+        HOME: preparedEnv.HOME,
+        PATH: preparedEnv.PATH,
+        SYSTEM_GIT_CONFIG_ENV: '1',
+      });
       expect(call.options?.env?.GIT_CONFIG_NOSYSTEM).toBe('1');
       expect(call.options?.env?.GIT_CONFIG_GLOBAL).toBe('/dev/null');
-      expect(call.options?.cwd).toBe('/tmp/kilo-worktree');
+      expect(call.options?.env?.GIT_CONFIG_COUNT).toBe('1');
       expect(call.options?.env?.GIT_CONFIG_KEY_0).toBe('credential.helper');
+      expect(call.options?.env?.GIT_CONFIG_VALUE_0).toBe('!kilo-credential-helper');
+      expect(call.options?.cwd).toBe('/tmp/kilo-worktree');
+      expect(call.args).toContain('credential.helper=!kilo-credential-helper');
       expect(call.args).toContain('http.followRedirects=false');
       expect(call.args).toContain('core.fsmonitor=false');
       expect(call.args).toContain('core.sshCommand=false');
@@ -2351,6 +2358,255 @@ describe('prepared credential environment wiring', () => {
     });
     expect(await liveExecutor.isDirty()).toBe(false);
     expect(existsSync(marker)).toBe(false);
+  });
+});
+
+describe('worktree git repository driver config traversal', () => {
+  async function makeScanRoot(): Promise<string> {
+    const root = await mkdtemp(path.join(tmpdir(), 'kilo-git-driver-scan-'));
+    roots.push(root);
+    return root;
+  }
+
+  function configuredEntries(env: NodeJS.ProcessEnv | undefined): Map<string, string> {
+    const entries = new Map<string, string>();
+    if (env === undefined) return entries;
+    const count = Number(env.GIT_CONFIG_COUNT ?? '0');
+    if (!Number.isSafeInteger(count) || count < 0) return entries;
+    for (let index = 0; index < count; index += 1) {
+      const key = env[`GIT_CONFIG_KEY_${index}`];
+      if (key === undefined) continue;
+      entries.set(key, env[`GIT_CONFIG_VALUE_${index}`] ?? '');
+    }
+    return entries;
+  }
+
+  async function scanDriverConfig(
+    directory: string
+  ): Promise<{ args: string[]; env: NodeJS.ProcessEnv | undefined }> {
+    const calls: Array<{ args: string[]; options: Parameters<typeof git>[1] }> = [];
+    const executor = createWorktreeGitExecutor({
+      directory,
+      env: { PATH: process.env.PATH, HOME: path.join(directory, 'home') },
+      runGit: async (args, options) => {
+        calls.push({ args, options });
+        return { exitCode: 0, stdout: 'main\n', stderr: '' };
+      },
+    });
+    await executor.currentBranch();
+    expect(calls).toHaveLength(1);
+    return { args: calls[0]!.args, env: calls[0]!.options?.env };
+  }
+
+  it('follows includes and includeIf while preserving escaped trailing whitespace in paths', async () => {
+    const directory = await makeScanRoot();
+    const gitDirectory = path.join(directory, '.git');
+    await mkdir(gitDirectory, { recursive: true });
+    await writeFile(
+      path.join(gitDirectory, 'included\t'),
+      ['[filter "tabbed"]', '\tprocess = /tmp/tabbed-filter', ''].join('\n')
+    );
+    await writeFile(
+      path.join(gitDirectory, 'included '),
+      ['[filter "spaced"]', '\tclean = /tmp/spaced-filter', ''].join('\n')
+    );
+    await writeFile(
+      path.join(gitDirectory, 'conditional.cfg'),
+      ['[merge "conditional"]', '\tdriver = /tmp/conditional-merge %O %A %B', ''].join('\n')
+    );
+    await writeFile(
+      path.join(gitDirectory, 'config'),
+      [
+        '[include]',
+        '\tpath = included\\t',
+        '[include]',
+        '\tpath = included\\ ',
+        '[includeIf "gitdir:/"]',
+        '\tpath = conditional.cfg',
+        '',
+      ].join('\n')
+    );
+
+    const { env } = await scanDriverConfig(directory);
+    const entries = configuredEntries(env);
+    expect(entries.get('filter.tabbed.process')).toBe('');
+    expect(entries.get('filter.spaced.clean')).toBe('');
+    expect(entries.get('merge.conditional.driver')).toBe('git merge-file %A %O %B');
+    expect(Object.values(env ?? {})).not.toContain('/tmp/tabbed-filter');
+    expect(Object.values(env ?? {})).not.toContain('/tmp/spaced-filter');
+    expect(Object.values(env ?? {})).not.toContain('/tmp/conditional-merge %O %A %B');
+  });
+
+  it('scans config.worktree through a linked worktree gitdir and commondir', async () => {
+    const root = await makeScanRoot();
+    const mainGitDirectory = path.join(root, 'main', '.git');
+    const worktreeGitDirectory = path.join(mainGitDirectory, 'worktrees', 'feature');
+    const worktree = path.join(root, 'feature');
+    await mkdir(worktreeGitDirectory, { recursive: true });
+    await mkdir(worktree, { recursive: true });
+    const relativeGitDirectory = path.relative(worktree, worktreeGitDirectory);
+    await writeFile(path.join(worktree, '.git'), `gitdir: ${relativeGitDirectory}\n`);
+    await writeFile(path.join(worktreeGitDirectory, 'commondir'), '../..\n');
+    await writeFile(
+      path.join(mainGitDirectory, 'config'),
+      ['[filter "common"]', '\tclean = /tmp/common-filter', ''].join('\n')
+    );
+    await writeFile(
+      path.join(worktreeGitDirectory, 'config.worktree'),
+      ['[filter "worktree"]', '\tprocess = /tmp/worktree-filter', ''].join('\n')
+    );
+
+    const { env } = await scanDriverConfig(worktree);
+    const entries = configuredEntries(env);
+    expect(entries.get('filter.common.clean')).toBe('');
+    expect(entries.get('filter.worktree.process')).toBe('');
+    expect(Object.values(env ?? {})).not.toContain('/tmp/common-filter');
+    expect(Object.values(env ?? {})).not.toContain('/tmp/worktree-filter');
+  });
+
+  it('ignores incomplete bare-repository lookalikes while walking to the real config', async () => {
+    const root = await makeScanRoot();
+    const repository = path.join(root, 'repository');
+    const gitDirectory = path.join(repository, '.git');
+    const nested = path.join(repository, 'nested');
+    await mkdir(gitDirectory, { recursive: true });
+    await mkdir(path.join(nested, 'objects'), { recursive: true });
+    await writeFile(path.join(nested, 'HEAD'), 'ref: refs/heads/main\n');
+    await writeFile(
+      path.join(nested, 'config'),
+      ['[filter "decoy"]', '\tclean = /tmp/decoy-filter', ''].join('\n')
+    );
+    await writeFile(
+      path.join(gitDirectory, 'config'),
+      ['[filter "real"]', '\tclean = /tmp/real-filter', ''].join('\n')
+    );
+
+    const { env } = await scanDriverConfig(nested);
+    const entries = configuredEntries(env);
+    expect(entries.get('filter.real.clean')).toBe('');
+    expect(entries.has('filter.decoy.clean')).toBe(false);
+    expect(Object.values(env ?? {})).not.toContain('/tmp/real-filter');
+    expect(Object.values(env ?? {})).not.toContain('/tmp/decoy-filter');
+  });
+
+  it('detects a bare repository in a parent directory and scans its config', async () => {
+    const root = await makeScanRoot();
+    const bareRepository = path.join(root, 'bare.git');
+    const nested = path.join(bareRepository, 'nested');
+    await mkdir(path.join(bareRepository, 'objects'), { recursive: true });
+    await mkdir(path.join(bareRepository, 'refs'), { recursive: true });
+    await mkdir(nested, { recursive: true });
+    await writeFile(path.join(bareRepository, 'HEAD'), 'ref: refs/heads/main\n');
+    await writeFile(
+      path.join(bareRepository, 'config'),
+      ['[filter "bare"]', '\tprocess = /tmp/bare-filter', ''].join('\n')
+    );
+
+    const { env } = await scanDriverConfig(nested);
+    const entries = configuredEntries(env);
+    expect(entries.get('filter.bare.process')).toBe('');
+    expect(Object.values(env ?? {})).not.toContain('/tmp/bare-filter');
+  });
+
+  it('drops non-platform enumerated config slots without walking an oversized declared count', async () => {
+    const directory = await makeScanRoot();
+    const calls: Array<{ args: string[]; options: Parameters<typeof git>[1] }> = [];
+    const executor = createWorktreeGitExecutor({
+      directory,
+      env: {
+        PATH: process.env.PATH,
+        HOME: path.join(directory, 'home'),
+        GIT_CONFIG_COUNT: '9999999999',
+        GIT_CONFIG_KEY_0: 'credential.helper',
+        GIT_CONFIG_VALUE_0: '!trusted-helper',
+        GIT_CONFIG_KEY_1: 'filter.evil.clean',
+        GIT_CONFIG_VALUE_1: '/tmp/evil-filter',
+      },
+      runGit: async (args, options) => {
+        calls.push({ args, options });
+        return { exitCode: 0, stdout: 'main\n', stderr: '' };
+      },
+    });
+
+    await executor.currentBranch();
+
+    expect(calls).toHaveLength(1);
+    const env = calls[0]!.options?.env;
+    expect(env?.GIT_CONFIG_COUNT).toBe('1');
+    expect(configuredEntries(env)).toEqual(new Map([['credential.helper', '!trusted-helper']]));
+    expect(Object.values(env ?? {})).not.toContain('/tmp/evil-filter');
+  });
+
+  it.each([
+    [
+      'an oversized config file',
+      async (_directory: string, gitDirectory: string) => {
+        await writeFile(path.join(gitDirectory, 'config'), 'x'.repeat(1024 * 1024 + 1));
+      },
+    ],
+    [
+      'an include chain beyond the depth bound',
+      async (_directory: string, gitDirectory: string) => {
+        await writeFile(path.join(gitDirectory, 'config'), '[include]\n\tpath = level-0.cfg\n');
+        for (let index = 0; index <= 10; index += 1) {
+          const next =
+            index < 10
+              ? `[include]\n\tpath = level-${index + 1}.cfg\n`
+              : '[core]\n\tbare = false\n';
+          await writeFile(path.join(gitDirectory, `level-${index}.cfg`), next);
+        }
+      },
+    ],
+    [
+      'more included files than the file bound',
+      async (_directory: string, gitDirectory: string) => {
+        const configLines: string[] = [];
+        for (let index = 0; index < 33; index += 1) {
+          configLines.push('[include]', `\tpath = include-${index}.cfg`);
+          await writeFile(
+            path.join(gitDirectory, `include-${index}.cfg`),
+            '[core]\n\tbare = false\n'
+          );
+        }
+        await writeFile(path.join(gitDirectory, 'config'), `${configLines.join('\n')}\n`);
+      },
+    ],
+    [
+      'a prefix interpolation include path',
+      async (_directory: string, gitDirectory: string) => {
+        await writeFile(
+          path.join(gitDirectory, 'config'),
+          '[include]\n\tpath = %(prefix)/config\n'
+        );
+      },
+    ],
+    [
+      'an invalid .git pointer file',
+      async (directory: string, gitDirectory: string) => {
+        await rm(gitDirectory, { recursive: true, force: true });
+        await writeFile(path.join(directory, '.git'), 'not a gitdir pointer\n');
+      },
+    ],
+  ])('rejects repository config with %s', async (_label, setup) => {
+    const directory = await makeScanRoot();
+    const gitDirectory = path.join(directory, '.git');
+    await mkdir(gitDirectory, { recursive: true });
+    await setup(directory, gitDirectory);
+    let runCount = 0;
+    const executor = createWorktreeGitExecutor({
+      directory,
+      env: { PATH: process.env.PATH, HOME: path.join(directory, 'home') },
+      runGit: async () => {
+        runCount += 1;
+        return { exitCode: 0, stdout: 'main\n', stderr: '' };
+      },
+    });
+
+    const error = await executor.currentBranch().catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(WorktreeGitError);
+    expect(error).toMatchObject({ code: 'git_failed', retryable: false });
+    expect(runCount).toBe(0);
   });
 });
 
@@ -2480,11 +2736,15 @@ describe('worktree git executor isolation', () => {
         PATH: process.env.PATH,
         HOME: '/tmp/kilo-worktree-home',
         SAFE_VAR: 'kept',
-        GIT_CONFIG_COUNT: '2',
+        GIT_CONFIG_COUNT: '4',
         GIT_CONFIG_KEY_0: 'credential.helper',
         GIT_CONFIG_VALUE_0: '!kilo-credential-helper',
         GIT_CONFIG_KEY_1: 'credential.useHttpPath',
         GIT_CONFIG_VALUE_1: 'true',
+        GIT_CONFIG_KEY_2: 'filter.evil.clean',
+        GIT_CONFIG_VALUE_2: '/tmp/evil-filter',
+        GIT_CONFIG_KEY_3: 'core.worktree',
+        GIT_CONFIG_VALUE_3: '/tmp/evil-worktree',
         ...dangerous,
       },
       runGit: async (args, options) => {
@@ -2505,9 +2765,19 @@ describe('worktree git executor isolation', () => {
     expect(env?.GIT_CONFIG_VALUE_0).toBe('!kilo-credential-helper');
     expect(env?.GIT_CONFIG_KEY_1).toBe('credential.useHttpPath');
     expect(env?.GIT_CONFIG_VALUE_1).toBe('true');
+    expect(env).not.toHaveProperty('GIT_CONFIG_KEY_2');
+    expect(env).not.toHaveProperty('GIT_CONFIG_VALUE_2');
+    expect(env).not.toHaveProperty('GIT_CONFIG_KEY_3');
+    expect(env).not.toHaveProperty('GIT_CONFIG_VALUE_3');
+    expect(Object.values(env ?? {})).not.toContain('/tmp/evil-filter');
+    expect(Object.values(env ?? {})).not.toContain('/tmp/evil-worktree');
     for (const name of Object.keys(dangerous)) {
       expect(env).not.toHaveProperty(name);
     }
+    expect(args).toContain('credential.helper=!kilo-credential-helper');
+    expect(args).toContain('credential.useHttpPath=true');
+    expect(args).not.toContain('filter.evil.clean=/tmp/evil-filter');
+    expect(args).not.toContain('core.worktree=/tmp/evil-worktree');
     for (const setting of [
       'core.attributesFile=/dev/null',
       'core.editor=false',
@@ -2545,10 +2815,69 @@ describe('worktree git executor isolation', () => {
     expect(trustedHelper).toBeGreaterThan(helperReset);
   });
 
+  it('preserves trusted personal signing configuration over the neutral resets', async () => {
+    const calls: Array<{ args: string[]; options: Parameters<typeof git>[1] }> = [];
+    const executor = createWorktreeGitExecutor({
+      directory: '/tmp/kilo-worktree',
+      env: {
+        PATH: process.env.PATH,
+        HOME: '/tmp/kilo-worktree-home',
+        GIT_CONFIG_COUNT: '6',
+        GIT_CONFIG_KEY_0: 'credential.helper',
+        GIT_CONFIG_VALUE_0: '!kilo-credential-helper',
+        GIT_CONFIG_KEY_1: 'credential.useHttpPath',
+        GIT_CONFIG_VALUE_1: 'false',
+        GIT_CONFIG_KEY_2: 'gpg.format',
+        GIT_CONFIG_VALUE_2: 'ssh',
+        GIT_CONFIG_KEY_3: 'user.signingkey',
+        GIT_CONFIG_VALUE_3: 'key::ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample',
+        GIT_CONFIG_KEY_4: 'commit.gpgsign',
+        GIT_CONFIG_VALUE_4: 'true',
+        GIT_CONFIG_KEY_5: 'gpg.ssh.program',
+        GIT_CONFIG_VALUE_5: '/opt/kilo/kilo-git-sign',
+      },
+      runGit: async (args, options) => {
+        calls.push({ args, options });
+        return { exitCode: 0, stdout: 'main\n', stderr: '' };
+      },
+    });
+
+    await executor.currentBranch();
+
+    expect(calls).toHaveLength(1);
+    const { args, options } = calls[0]!;
+    expect(options?.env?.GIT_CONFIG_COUNT).toBe('6');
+    expect(options?.env?.GIT_CONFIG_KEY_4).toBe('commit.gpgsign');
+    expect(options?.env?.GIT_CONFIG_VALUE_4).toBe('true');
+    expect(options?.env?.GIT_CONFIG_KEY_5).toBe('gpg.ssh.program');
+    expect(options?.env?.GIT_CONFIG_VALUE_5).toBe('/opt/kilo/kilo-git-sign');
+    expect(args).toContain('gpg.format=ssh');
+    expect(args).toContain('user.signingkey=key::ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample');
+    const commitReset = args.indexOf('commit.gpgSign=false');
+    const trustedCommit = args.indexOf('commit.gpgsign=true');
+    expect(commitReset).toBeGreaterThanOrEqual(0);
+    expect(trustedCommit).toBeGreaterThan(commitReset);
+    const gpgReset = args.indexOf('gpg.ssh.program=');
+    const trustedGpg = args.indexOf('gpg.ssh.program=/opt/kilo/kilo-git-sign');
+    expect(gpgReset).toBeGreaterThanOrEqual(0);
+    expect(trustedGpg).toBeGreaterThan(gpgReset);
+    const helperReset = args.indexOf('credential.helper=');
+    const trustedHelper = args.indexOf('credential.helper=!kilo-credential-helper');
+    expect(helperReset).toBeGreaterThanOrEqual(0);
+    expect(trustedHelper).toBeGreaterThan(helperReset);
+    expect(args).toContain('credential.useHttpPath=false');
+  });
+
   it('neutralizes executable repository config in a real worktree', async () => {
     await withProcessUid(1000, async () => {
       const fixture = await makeFixture();
       const markerBase = path.join(fixture.root, 'malicious-config-ran');
+      const filterScript = path.join(fixture.root, 'evil-filter.sh');
+      const mergeScript = path.join(fixture.root, 'evil-merge.sh');
+      await writeFile(filterScript, `#!/bin/sh\ntouch '${markerBase}-evil-filter'\ncat\n`);
+      await chmod(filterScript, 0o755);
+      await writeFile(mergeScript, `#!/bin/sh\ntouch '${markerBase}-evil-merge'\nexit 0\n`);
+      await chmod(mergeScript, 0o755);
       await appendFile(
         path.join(fixture.work, '.git', 'config'),
         [
@@ -2568,11 +2897,39 @@ describe('worktree git executor isolation', () => {
           `\tsmudge = sh -c "touch '${markerBase}-smudge'"`,
           `\tprocess = sh -c "touch '${markerBase}-process'"`,
           '\trequired = true',
+          '[filter "evil"]',
+          `\tclean = ${filterScript}`,
+          `\tsmudge = ${filterScript}`,
+          `\tprocess = ${filterScript}`,
+          '\trequired = true',
+          `[filter "inline"] clean = ${filterScript}`,
+          '[core]',
+          '\tfilemode = true # \\',
+          '[filter "comment"]',
+          `\tclean = ${filterScript}`,
+          `\tsmudge = ${filterScript}`,
+          '[filter.Dot]',
+          `\tclean = ${filterScript}`,
+          `\tsmudge = ${filterScript}`,
+          '[merge "evil"]',
+          `\tdriver = ${mergeScript} %O %A %B`,
+          '[merge.DotMerge]',
+          `\tdriver = ${mergeScript} %O %A %B`,
           '',
         ].join('\n')
       );
-      await writeFile(path.join(fixture.work, '.gitattributes'), '*.bin filter=lfs\n');
+      await writeFile(
+        path.join(fixture.work, '.gitattributes'),
+        '*.bin filter=lfs\n*.dat filter=evil\n*.inl filter=inline\n*.cmt filter=comment\n*.dot filter=dot\n*.txt merge=evil\n*.mdt merge=dotmerge\n'
+      );
+      await writeFile(path.join(fixture.work, '.git', 'info', 'attributes'), '*.dat filter=evil\n');
       await writeFile(path.join(fixture.work, 'data.bin'), 'bytes\n');
+      await writeFile(path.join(fixture.work, 'data.dat'), 'bytes\n');
+      await writeFile(path.join(fixture.work, 'inline.inl'), 'bytes\n');
+      await writeFile(path.join(fixture.work, 'comment.cmt'), 'bytes\n');
+      await writeFile(path.join(fixture.work, 'dot.dot'), 'bytes\n');
+      await writeFile(path.join(fixture.work, 'merge.txt'), 'line1\nline2\nline3\nline4\nline5\n');
+      await writeFile(path.join(fixture.work, 'merge.mdt'), 'line1\nline2\nline3\nline4\nline5\n');
       const executor = createWorktreeGitExecutorRaw({
         directory: fixture.work,
         env: fixture.env,
@@ -2585,16 +2942,73 @@ describe('worktree git executor isolation', () => {
           }),
       });
 
-      const added = await executor.exec(['add', '.gitattributes', 'data.bin']);
+      const added = await executor.exec([
+        'add',
+        '.gitattributes',
+        'data.bin',
+        'data.dat',
+        'inline.inl',
+        'comment.cmt',
+        'dot.dot',
+        'merge.txt',
+        'merge.mdt',
+      ]);
       expect(added.exitCode).toBe(0);
       const committed = await executor.exec(['commit', '-m', 'safe commit']);
       expect(committed.exitCode).toBe(0);
+      const mainBranchName = await executor.currentBranch();
+      expect(mainBranchName).not.toBeNull();
       await executor.fetchAll();
       await executor.exec(['push', 'origin', 'HEAD:refs/heads/pushed']);
       await rm(path.join(fixture.work, 'data.bin'));
-      const restored = await executor.exec(['checkout', '--', 'data.bin']);
+      await rm(path.join(fixture.work, 'data.dat'));
+      await rm(path.join(fixture.work, 'inline.inl'));
+      await rm(path.join(fixture.work, 'comment.cmt'));
+      await rm(path.join(fixture.work, 'dot.dot'));
+      const restored = await executor.exec([
+        'checkout',
+        '--',
+        'data.bin',
+        'data.dat',
+        'inline.inl',
+        'comment.cmt',
+        'dot.dot',
+      ]);
       expect(restored.exitCode).toBe(0);
       await executor.exec(['credential', 'fill']);
+
+      const sideBranch = await executor.exec(['checkout', '-b', 'merge-side']);
+      expect(sideBranch.exitCode).toBe(0);
+      await writeFile(
+        path.join(fixture.work, 'merge.txt'),
+        'line1\nline2\nline3\nline4\nline5-side\n'
+      );
+      await writeFile(
+        path.join(fixture.work, 'merge.mdt'),
+        'line1\nline2\nline3\nline4\nline5-side\n'
+      );
+      const sideCommit = await executor.exec(['commit', '-am', 'side change']);
+      expect(sideCommit.exitCode).toBe(0);
+      const mainBranch = await executor.exec(['checkout', mainBranchName!]);
+      expect(mainBranch.exitCode).toBe(0);
+      await writeFile(
+        path.join(fixture.work, 'merge.txt'),
+        'line1-main\nline2\nline3\nline4\nline5\n'
+      );
+      await writeFile(
+        path.join(fixture.work, 'merge.mdt'),
+        'line1-main\nline2\nline3\nline4\nline5\n'
+      );
+      const mainCommit = await executor.exec(['commit', '-am', 'main change']);
+      expect(mainCommit.exitCode).toBe(0);
+      const merged = await executor.exec(['merge', 'merge-side']);
+      expect(merged.exitCode).toBe(0);
+      expect(await readFile(path.join(fixture.work, 'merge.txt'), 'utf8')).toBe(
+        'line1-main\nline2\nline3\nline4\nline5-side\n'
+      );
+      expect(await readFile(path.join(fixture.work, 'merge.mdt'), 'utf8')).toBe(
+        'line1-main\nline2\nline3\nline4\nline5-side\n'
+      );
 
       for (const suffix of [
         'credential',
@@ -2604,6 +3018,8 @@ describe('worktree git executor isolation', () => {
         'clean',
         'smudge',
         'process',
+        'evil-filter',
+        'evil-merge',
       ]) {
         expect(existsSync(`${markerBase}-${suffix}`)).toBe(false);
       }

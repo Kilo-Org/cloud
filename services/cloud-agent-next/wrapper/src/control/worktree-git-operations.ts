@@ -1,5 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, fstatSync, lstatSync, readSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  fstatSync,
+  lstatSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+  type Stats,
+} from 'node:fs';
+import { userInfo } from 'node:os';
 import path from 'node:path';
 import type {
   WorktreeBranchOperation,
@@ -14,7 +25,10 @@ import {
   type WorkloadIdentity,
 } from '../control-plane/workload-identity.js';
 import { isMissingRemoteRef } from '../git-errors.js';
-import { isStrippedRepositorySelectionGitEnvVar } from '../../../src/shared/runtime-environment.js';
+import {
+  PLATFORM_GIT_CONFIG_KEYS,
+  isStrippedRepositorySelectionGitEnvVar,
+} from '../../../src/shared/runtime-environment.js';
 import { MAX_GIT_BRANCH_LENGTH, isValidGitBranchName } from '../../../src/shared/git-branch.js';
 import {
   closePinnedDescriptor,
@@ -54,6 +68,27 @@ const STRIPPED_GIT_ENV_VARS = [
   'GIT_ATTR_SYSTEM',
   'GIT_REPLACE_REF_BASE',
 ] as const;
+
+const MAX_GIT_CONFIG_BYTES = 1024 * 1024;
+const MAX_GIT_CONFIG_INCLUDE_DEPTH = 10;
+const MAX_GIT_CONFIG_INCLUDE_FILES = 32;
+const FILTER_DRIVER_VARIABLES = new Set(['clean', 'smudge', 'process', 'required']);
+const SAFE_MERGE_DRIVER = 'git merge-file %A %O %B';
+const PLATFORM_GIT_CONFIG_KEY_SET: ReadonlySet<string> = new Set(
+  PLATFORM_GIT_CONFIG_KEYS.map(key => key.toLowerCase())
+);
+
+type ParsedGitConfigEntry = {
+  section: string;
+  subsection: string | undefined;
+  variable: string;
+  value: string;
+};
+
+type LocalGitDriverConfig = {
+  filterDrivers: string[];
+  mergeDrivers: string[];
+};
 
 const WORKTREE_HARDENED_GIT_CONFIG_ARGS = [
   '-c',
@@ -149,6 +184,7 @@ function sanitizeGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   for (const name of Object.keys(sanitized)) {
     if (
       isStrippedRepositorySelectionGitEnvVar(name) ||
+      name.startsWith('GIT_CONFIG_') ||
       (STRIPPED_GIT_ENV_VARS as readonly string[]).includes(name)
     ) {
       delete sanitized[name];
@@ -157,18 +193,456 @@ function sanitizeGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return sanitized;
 }
 
-function trustedCredentialHelpers(env: NodeJS.ProcessEnv | undefined): string[] {
+function trustedGitConfigEntries(
+  env: NodeJS.ProcessEnv | undefined
+): Array<{ key: string; value: string }> {
   if (env === undefined) return [];
   const rawCount = env.GIT_CONFIG_COUNT;
   const parsedCount = rawCount !== undefined && /^\d+$/.test(rawCount) ? Number(rawCount) : 0;
   const count = Number.isSafeInteger(parsedCount) ? parsedCount : 0;
-  const helpers: string[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const key = env[`GIT_CONFIG_KEY_${index}`];
-    if (key === undefined || key.toLowerCase() !== 'credential.helper') continue;
-    helpers.push(env[`GIT_CONFIG_VALUE_${index}`] ?? '');
+  const entries: Array<{ index: number; key: string; value: string }> = [];
+  for (const name of Object.keys(env)) {
+    if (!name.startsWith('GIT_CONFIG_KEY_')) continue;
+    const suffix = name.slice('GIT_CONFIG_KEY_'.length);
+    if (!/^\d+$/.test(suffix)) continue;
+    const index = Number(suffix);
+    if (!Number.isSafeInteger(index) || index >= count) continue;
+    const key = env[name];
+    if (key === undefined || !PLATFORM_GIT_CONFIG_KEY_SET.has(key.toLowerCase())) continue;
+    entries.push({ index, key, value: env[`GIT_CONFIG_VALUE_${index}`] ?? '' });
   }
-  return helpers;
+  entries.sort((left, right) => left.index - right.index);
+  return entries.map(({ key, value }) => ({ key, value }));
+}
+
+function hasLineContinuation(line: string): boolean {
+  let trailingBackslashes = 0;
+  for (let index = line.length - 1; index >= 0 && line[index] === '\\'; index -= 1) {
+    trailingBackslashes += 1;
+  }
+  if (trailingBackslashes % 2 === 0) return false;
+  const trimmedStart = line.trimStart();
+  let index = line.length - trimmedStart.length;
+  if (trimmedStart.startsWith('[')) {
+    index += 1;
+    let quoted = false;
+    let closed = false;
+    while (index < line.length) {
+      const char = line.charAt(index);
+      if (char === '\\' && index + 1 < line.length) {
+        index += 2;
+        continue;
+      }
+      if (char === '"') {
+        quoted = !quoted;
+        index += 1;
+        continue;
+      }
+      if (char === ']' && !quoted) {
+        index += 1;
+        closed = true;
+        break;
+      }
+      index += 1;
+    }
+    if (!closed) return false;
+  }
+  let quoted = false;
+  let comment = false;
+  for (; index < line.length; index += 1) {
+    const char = line.charAt(index);
+    if (comment) continue;
+    if (char === '\\' && index + 1 < line.length) {
+      index += 1;
+      continue;
+    }
+    if (char === '"') {
+      quoted = !quoted;
+      continue;
+    }
+    if (!quoted && (char === '#' || char === ';')) comment = true;
+  }
+  return !comment;
+}
+
+function splitGitConfigLines(text: string): string[] {
+  const physical = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n');
+  const logical: string[] = [];
+  let pending = '';
+  for (const line of physical) {
+    if (pending.length === 0 && line.trim().length === 0) {
+      logical.push(line);
+      continue;
+    }
+    pending += line;
+    if (hasLineContinuation(pending)) {
+      pending = pending.slice(0, -1);
+      continue;
+    }
+    logical.push(pending);
+    pending = '';
+  }
+  if (pending.length > 0) logical.push(pending);
+  return logical;
+}
+
+function parseGitConfigSectionHeader(
+  header: string
+): { section: string; subsection: string | undefined; remainder: string } | null {
+  let index = 1;
+  let quoted = false;
+  let content = '';
+  let closed = false;
+  while (index < header.length) {
+    const char = header.charAt(index);
+    if (char === '\\' && index + 1 < header.length) {
+      content += char + header.charAt(index + 1);
+      index += 2;
+      continue;
+    }
+    if (char === '"') {
+      quoted = !quoted;
+      content += char;
+      index += 1;
+      continue;
+    }
+    if (char === ']' && !quoted) {
+      closed = true;
+      break;
+    }
+    content += char;
+    index += 1;
+  }
+  if (!closed) return null;
+  const remainder = header.slice(index + 1);
+  const trimmed = content.trim();
+  if (trimmed.length === 0) return null;
+  const spaced = /^([^\s]+)\s+(.+)$/.exec(trimmed);
+  if (spaced !== null) {
+    const sectionToken = spaced[1];
+    const restToken = spaced[2];
+    if (sectionToken === undefined || restToken === undefined) return null;
+    const section = sectionToken.toLowerCase();
+    let rest = restToken.trim();
+    if (!rest.startsWith('"') || !rest.endsWith('"') || rest.length < 2) return null;
+    rest = rest.slice(1, -1);
+    let subsection = '';
+    for (let i = 0; i < rest.length; i += 1) {
+      const char = rest.charAt(i);
+      if (char === '\\' && i + 1 < rest.length) {
+        const next = rest.charAt((i += 1));
+        if (next === 'n') subsection += '\n';
+        else if (next === 't') subsection += '\t';
+        else if (next === 'b') subsection += '\b';
+        else if (next === '\\') subsection += '\\';
+        else if (next === '"') subsection += '"';
+        else subsection += next;
+      } else {
+        subsection += char;
+      }
+    }
+    return { section, subsection, remainder };
+  }
+  const dot = trimmed.indexOf('.');
+  if (dot >= 0) {
+    return {
+      section: trimmed.slice(0, dot).toLowerCase(),
+      subsection: trimmed.slice(dot + 1).toLowerCase(),
+      remainder,
+    };
+  }
+  return { section: trimmed.toLowerCase(), subsection: undefined, remainder };
+}
+
+function parseGitConfigValue(raw: string): string {
+  let index = 0;
+  while (index < raw.length && (raw[index] === ' ' || raw[index] === '\t')) index += 1;
+  const output: string[] = [];
+  let quoted = false;
+  let trailingWhitespace = 0;
+  for (; index < raw.length; index += 1) {
+    const char = raw.charAt(index);
+    if (!quoted && (char === '#' || char === ';')) break;
+    if (char === '"') {
+      quoted = !quoted;
+      trailingWhitespace = 0;
+      continue;
+    }
+    if (char === '\\' && index + 1 < raw.length) {
+      const next = raw.charAt((index += 1));
+      let unescaped = next;
+      if (next === 'n') unescaped = '\n';
+      else if (next === 't') unescaped = '\t';
+      else if (next === 'b') unescaped = '\b';
+      else if (next === '\\') unescaped = '\\';
+      else if (next === '"') unescaped = '"';
+      output.push(unescaped);
+      trailingWhitespace = 0;
+      continue;
+    }
+    output.push(char);
+    if (!quoted && (char === ' ' || char === '\t')) trailingWhitespace += 1;
+    else trailingWhitespace = 0;
+  }
+  return output.slice(0, output.length - trailingWhitespace).join('');
+}
+
+function parseGitConfigEntries(text: string): ParsedGitConfigEntry[] {
+  const entries: ParsedGitConfigEntry[] = [];
+  let section: string | undefined;
+  let subsection: string | undefined;
+  for (const rawLine of splitGitConfigLines(text)) {
+    let rest = rawLine;
+    for (;;) {
+      const line = rest.trimStart();
+      if (line.length === 0 || line.startsWith('#') || line.startsWith(';')) break;
+      if (line.startsWith('[')) {
+        const header = parseGitConfigSectionHeader(line);
+        if (header === null) break;
+        section = header.section;
+        subsection = header.subsection;
+        rest = header.remainder;
+        continue;
+      }
+      if (section === undefined) break;
+      const equals = line.indexOf('=');
+      const name = (equals === -1 ? line : line.slice(0, equals)).trim().toLowerCase();
+      if (!/^[a-z][a-z0-9-]*$/.test(name)) break;
+      entries.push({
+        section,
+        subsection,
+        variable: name,
+        value: equals === -1 ? 'true' : parseGitConfigValue(line.slice(equals + 1)),
+      });
+      break;
+    }
+  }
+  return entries;
+}
+
+type GitConfigFileRead = { ok: true; content: string } | { ok: false; missing: boolean };
+
+function readBoundedGitConfigFile(filePath: string): GitConfigFileRead {
+  let info;
+  try {
+    info = statSync(filePath);
+  } catch (error) {
+    return { ok: false, missing: (error as NodeJS.ErrnoException).code === 'ENOENT' };
+  }
+  if (!info.isFile() || info.size > MAX_GIT_CONFIG_BYTES) return { ok: false, missing: false };
+  try {
+    return { ok: true, content: readFileSync(filePath, 'utf8') };
+  } catch {
+    return { ok: false, missing: false };
+  }
+}
+
+function inspectOptionalPath(target: string): { ok: true; info: Stats | null } | { ok: false } {
+  try {
+    return { ok: true, info: statSync(target) };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { ok: true, info: null };
+    return { ok: false };
+  }
+}
+
+function resolveCommonGitDirectory(
+  gitDirectory: string
+): { ok: true; commonDir: string } | { ok: false } {
+  const commonDirFile = path.join(gitDirectory, 'commondir');
+  const inspected = inspectOptionalPath(commonDirFile);
+  if (!inspected.ok) return { ok: false };
+  if (inspected.info === null) return { ok: true, commonDir: gitDirectory };
+  if (!inspected.info.isFile() || inspected.info.size > 4096) return { ok: false };
+  let value: string;
+  try {
+    value = readFileSync(commonDirFile, 'utf8').trim();
+  } catch {
+    return { ok: false };
+  }
+  if (value.length === 0) return { ok: false };
+  return { ok: true, commonDir: path.resolve(gitDirectory, value) };
+}
+
+function isBareGitDirectory(candidate: string): { ok: true; bare: boolean } | { ok: false } {
+  const head = inspectOptionalPath(path.join(candidate, 'HEAD'));
+  if (!head.ok) return { ok: false };
+  if (head.info === null || !head.info.isFile()) return { ok: true, bare: false };
+  const config = inspectOptionalPath(path.join(candidate, 'config'));
+  if (!config.ok) return { ok: false };
+  if (config.info === null || !config.info.isFile()) return { ok: true, bare: false };
+  const objects = inspectOptionalPath(path.join(candidate, 'objects'));
+  if (!objects.ok) return { ok: false };
+  if (objects.info === null || !objects.info.isDirectory()) return { ok: true, bare: false };
+  const refs = inspectOptionalPath(path.join(candidate, 'refs'));
+  if (!refs.ok) return { ok: false };
+  if (refs.info === null || !refs.info.isDirectory()) return { ok: true, bare: false };
+  return { ok: true, bare: true };
+}
+
+type GitDirectoriesLookup =
+  | { ok: true; directories: { gitDir: string; commonDir: string } | null }
+  | { ok: false };
+
+function findGitDirectories(directory: string): GitDirectoriesLookup {
+  const start = path.resolve(directory);
+  let current = start;
+  for (;;) {
+    const dotGit = path.join(current, '.git');
+    const inspected = inspectOptionalPath(dotGit);
+    if (!inspected.ok) return { ok: false };
+    if (inspected.info !== null) {
+      if (inspected.info.isDirectory()) {
+        const common = resolveCommonGitDirectory(dotGit);
+        if (!common.ok) return { ok: false };
+        return {
+          ok: true,
+          directories: { gitDir: dotGit, commonDir: common.commonDir },
+        };
+      }
+      if (!inspected.info.isFile() || inspected.info.size > 4096) return { ok: false };
+      let content: string;
+      try {
+        content = readFileSync(dotGit, 'utf8');
+      } catch {
+        return { ok: false };
+      }
+      const match = /^gitdir:\s*([^\r\n]+?)\s*$/.exec(content.trim());
+      if (match?.[1] === undefined) return { ok: false };
+      const gitDir = path.resolve(current, match[1]);
+      const common = resolveCommonGitDirectory(gitDir);
+      if (!common.ok) return { ok: false };
+      return { ok: true, directories: { gitDir, commonDir: common.commonDir } };
+    }
+    const bare = isBareGitDirectory(current);
+    if (!bare.ok) return { ok: false };
+    if (bare.bare) {
+      return { ok: true, directories: { gitDir: current, commonDir: current } };
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return { ok: true, directories: null };
+    current = parent;
+  }
+}
+
+function resolveGitConfigIncludePath(
+  value: string,
+  configDirectory: string,
+  home: string | undefined
+): { ok: true; path: string | null } | { ok: false } {
+  if (value.length === 0) return { ok: true, path: null };
+  let target = value;
+  if (target === '~' || target.startsWith('~/')) {
+    let resolvedHome = home;
+    if (resolvedHome === undefined) {
+      try {
+        resolvedHome = userInfo().homedir;
+      } catch {
+        return { ok: false };
+      }
+    }
+    if (resolvedHome.length === 0) return { ok: false };
+    target = target === '~' ? resolvedHome : path.join(resolvedHome, target.slice(2));
+  }
+  if (target.startsWith('%(')) return { ok: false };
+  if (!path.isAbsolute(target)) target = path.resolve(configDirectory, target);
+  return { ok: true, path: path.resolve(target) };
+}
+
+function scanLocalGitDriverConfig(
+  directory: string,
+  env: NodeJS.ProcessEnv
+): { ok: true; config: LocalGitDriverConfig } | { ok: false } {
+  const lookedUp = findGitDirectories(directory);
+  if (!lookedUp.ok) return { ok: false };
+  if (lookedUp.directories === null) {
+    return { ok: true, config: { filterDrivers: [], mergeDrivers: [] } };
+  }
+  const gitDirectories = lookedUp.directories;
+  const filterDrivers = new Set<string>();
+  const mergeDrivers = new Set<string>();
+  const visited = new Set<string>();
+  const home = env.HOME;
+  const queue: Array<{ file: string; depth: number }> = [
+    { file: path.join(gitDirectories.commonDir, 'config'), depth: 0 },
+    { file: path.join(gitDirectories.gitDir, 'config.worktree'), depth: 0 },
+  ];
+  let inspected = 0;
+  while (queue.length > 0) {
+    const next = queue.shift();
+    if (next === undefined) break;
+    const file = path.resolve(next.file);
+    if (visited.has(file)) continue;
+    visited.add(file);
+    const content = readBoundedGitConfigFile(file);
+    if (!content.ok) {
+      if (content.missing) continue;
+      return { ok: false };
+    }
+    inspected += 1;
+    if (inspected > MAX_GIT_CONFIG_INCLUDE_FILES) return { ok: false };
+    for (const entry of parseGitConfigEntries(content.content)) {
+      if (
+        entry.section === 'filter' &&
+        entry.subsection !== undefined &&
+        FILTER_DRIVER_VARIABLES.has(entry.variable)
+      ) {
+        filterDrivers.add(entry.subsection);
+      } else if (
+        entry.section === 'merge' &&
+        entry.subsection !== undefined &&
+        entry.variable === 'driver'
+      ) {
+        mergeDrivers.add(entry.subsection);
+      } else if (
+        entry.variable === 'path' &&
+        ((entry.section === 'include' && entry.subsection === undefined) ||
+          entry.section === 'includeif')
+      ) {
+        if (next.depth >= MAX_GIT_CONFIG_INCLUDE_DEPTH) return { ok: false };
+        const includePath = resolveGitConfigIncludePath(entry.value, path.dirname(file), home);
+        if (!includePath.ok) return { ok: false };
+        if (includePath.path !== null) {
+          queue.push({ file: includePath.path, depth: next.depth + 1 });
+        }
+      }
+    }
+  }
+  return {
+    ok: true,
+    config: { filterDrivers: [...filterDrivers], mergeDrivers: [...mergeDrivers] },
+  };
+}
+
+function driverNeutralizationEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  config: LocalGitDriverConfig
+): NodeJS.ProcessEnv {
+  const entries: Array<[string, string]> = [];
+  for (const driver of config.filterDrivers) {
+    entries.push(
+      [`filter.${driver}.smudge`, ''],
+      [`filter.${driver}.clean`, ''],
+      [`filter.${driver}.process`, ''],
+      [`filter.${driver}.required`, 'false']
+    );
+  }
+  for (const driver of config.mergeDrivers) {
+    entries.push([`merge.${driver}.driver`, SAFE_MERGE_DRIVER]);
+  }
+  if (entries.length === 0) return baseEnv;
+  const rawCount = baseEnv.GIT_CONFIG_COUNT;
+  const parsedCount = rawCount !== undefined && /^\d+$/.test(rawCount) ? Number(rawCount) : 0;
+  const baseCount = Number.isSafeInteger(parsedCount) ? parsedCount : 0;
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  entries.forEach(([key, value], offset) => {
+    const index = baseCount + offset;
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  env.GIT_CONFIG_COUNT = String(baseCount + entries.length);
+  return env;
 }
 
 function hardenedGitEnv(
@@ -185,7 +659,7 @@ function hardenedGitEnv(
           ...sanitizeGitEnv(baseEnv),
           ...(baseEnv.HOME === undefined && workload !== undefined ? { HOME: workload.home } : {}),
         };
-  return {
+  const env: NodeJS.ProcessEnv = {
     ...source,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
@@ -194,6 +668,15 @@ function hardenedGitEnv(
     GIT_NO_REPLACE_OBJECTS: '1',
     GIT_LFS_SKIP_SMUDGE: '1',
   };
+  const trustedEntries = trustedGitConfigEntries(baseEnv);
+  if (trustedEntries.length > 0) {
+    env.GIT_CONFIG_COUNT = String(trustedEntries.length);
+    trustedEntries.forEach((entry, index) => {
+      env[`GIT_CONFIG_KEY_${index}`] = entry.key;
+      env[`GIT_CONFIG_VALUE_${index}`] = entry.value;
+    });
+  }
+  return env;
 }
 
 function isStrictlyInsideDirectory(directory: string, candidate: string): boolean {
@@ -459,7 +942,7 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
       ? options.workload
       : undefined;
   const workloadSpawn = workload === undefined ? undefined : createWorkloadSpawn(workload);
-  const credentialHelpers = trustedCredentialHelpers(options.env);
+  const trustedConfigEntries = trustedGitConfigEntries(options.env);
   const prefix = [
     '--no-pager',
     '-c',
@@ -467,7 +950,7 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     ...WORKTREE_HARDENED_GIT_CONFIG_ARGS,
     '-c',
     'credential.helper=',
-    ...credentialHelpers.flatMap(helper => ['-c', `credential.helper=${helper}`]),
+    ...trustedConfigEntries.flatMap(entry => ['-c', `${entry.key}=${entry.value}`]),
     ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
     ...(workload === undefined ? [] : ['-c', 'safe.directory=*']),
     ...(options.configArgs ?? []),
@@ -585,10 +1068,14 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
   }
 
   async function exec(args: string[], limitMs = DEFAULT_GIT_TIMEOUT_MS): Promise<ExecResult> {
+    const scanned = scanLocalGitDriverConfig(directory, hardenedEnv);
+    if (!scanned.ok) {
+      throw new WorktreeGitError('Unable to inspect repository configuration', 'git_failed', false);
+    }
     return runGit([...prefix, ...args], {
       cwd: options.directory,
       ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
-      env: hardenedEnv,
+      env: driverNeutralizationEnv(hardenedEnv, scanned.config),
       inheritEnv: false,
       timeoutMs: limitMs,
       signal: options.signal,

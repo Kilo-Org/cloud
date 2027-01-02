@@ -11,6 +11,7 @@ import {
   EXECUTION_RESERVED_ENV_VARS,
   GIT_COMMITTER_EMAIL_ENV,
   KILO_GIT_SIGN_URL_ENV,
+  PLATFORM_GIT_CONFIG_KEYS,
   SYSTEM_GIT_CONFIG_ENV,
   buildSystemGitConfigEnv,
   commitReadTimeoutSubtypeEnabled,
@@ -155,6 +156,18 @@ describe('personal commit signing Git environment', () => {
     for (const key of Object.keys(SYSTEM_GIT_CONFIG_ENV)) {
       expect(isStrippedGitConfigEnvVar(key), key).toBe(false);
     }
+  });
+
+  it('allows exactly the Git config keys the platform environment can set', () => {
+    const platformKeys = new Set<string>();
+    for (const env of [buildSystemGitConfigEnv(undefined), buildSystemGitConfigEnv(signing)]) {
+      const count = Number(env.GIT_CONFIG_COUNT);
+      for (let index = 0; index < count; index += 1) {
+        const key = env[`GIT_CONFIG_KEY_${index}`];
+        if (key !== undefined) platformKeys.add(key.toLowerCase());
+      }
+    }
+    expect(new Set(PLATFORM_GIT_CONFIG_KEYS.map(key => key.toLowerCase()))).toEqual(platformKeys);
   });
 
   it('pins signing last with the verified identity and the facade endpoint', () => {

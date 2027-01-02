@@ -17,6 +17,7 @@ import type { BrowserCaller } from '@/src/shared/browser-caller';
 import type { KiloGatewayToolDefinition } from '@/src/shared/kilo-api-client';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 import type { RemoteMcpToolRoute } from '@/src/shared/remote-mcp-tools';
+import { DEFAULT_WEB_MCP_SETTINGS } from '@/src/shared/web-mcp-settings';
 import { buildWebMcpToolDefinitions } from '@/src/shared/web-mcp-tools';
 import type { WebMcpToolRoute } from '@/src/shared/web-mcp-tools';
 import { executeSafeToolCall } from './agent-safe-tool-runtime';
@@ -138,7 +139,7 @@ const isReadOnlyToolCall = (toolCall: RunToolCallEvent): boolean => {
 };
 
 export const runAgentLlmTurn = ({
-  allowWebMcpInSafeMode = false,
+  allowWebMcpInSafeMode = DEFAULT_WEB_MCP_SETTINGS.allowWebMcpInSafeMode,
   browserCaller,
   executeRemoteMcpToolCall,
   maxToolRounds = maxAgentToolRounds,

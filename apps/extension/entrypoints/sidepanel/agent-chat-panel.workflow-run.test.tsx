@@ -30,7 +30,7 @@ const fixture = vi.hoisted(() => ({
   inspectableTabs: [] as InspectableTab[],
   modelCatalogLoaded: true,
   modelLoadError: undefined as string | undefined,
-  loadWebMcpSettings: vi.fn(async () => ({ allowWebMcpInSafeMode: false })),
+  loadWebMcpSettings: vi.fn<() => Promise<WebMcpSettingsModule.WebMcpSettings>>(),
   loadWorkflowSettings: vi.fn(async () => ({
     allowWorkflowsInSafeMode: true,
     autoApproveWorkflowChanges: true,
@@ -244,6 +244,7 @@ vi.mock('@/src/shared/remote-mcp-storage', () => ({
 
 vi.mock('@/src/shared/web-mcp-settings', async importOriginal => {
   const actual = await importOriginal<typeof WebMcpSettingsModule>();
+  fixture.loadWebMcpSettings.mockImplementation(async () => actual.DEFAULT_WEB_MCP_SETTINGS);
   return {
     ...actual,
     loadWebMcpSettings: () => fixture.loadWebMcpSettings(),

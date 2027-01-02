@@ -443,7 +443,9 @@ it('stores every canonical turn role and part kind', async () => {
       case 'reasoning': {
         return { id, kind, body: 'thought' };
       }
-      default: {
+      case 'text':
+      case 'summary':
+      case 'redacted': {
         return { id, kind, body: 'said' };
       }
     }
@@ -529,22 +531,22 @@ it('refuses a row the schema cannot explain rather than handing it back', async 
 });
 
 it('refuses a part row whose session identifier is not a string', () => {
+  // oxlint-disable-next-line unicorn/no-null -- SQLite rows spell absent columns as null
+  const empty = null;
   const row = {
     id: 'prt_1',
     turnId: 'trn_1',
     sessionId: 42,
     kind: 'text',
     body: 'hello',
-    media: null,
-    signature: null,
-    callId: null,
-    name: null,
-    failed: null,
+    media: empty,
+    signature: empty,
+    callId: empty,
+    name: empty,
+    failed: empty,
   };
 
-  expect(() => assertParts([row] as unknown as Parameters<typeof assertParts>[0])).toThrow(
-    'invalid type on $input[0].sessionId'
-  );
+  expect(() => assertParts([row])).toThrow('invalid type on $input[0].sessionId');
 });
 
 it('keeps two sessions apart', async () => {

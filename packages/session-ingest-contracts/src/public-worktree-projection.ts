@@ -295,10 +295,145 @@ function foldCodeUnit(code: number): number {
   return mapped < 128 ? code : mapped;
 }
 
+export const PUBLIC_WORKSPACE_PROJECTOR_CACHE_MAX_ENTRIES = 64;
+export const PUBLIC_WORKSPACE_PROJECTOR_CACHE_MAX_KEY_CHARS = 64 * 1024;
+export const PUBLIC_WORKSPACE_PROJECTOR_CACHE_TTL_MS = 5 * 60 * 1000;
+
+export interface PublicWorkspaceProjectorWorkStats {
+  entries: number;
+  retainedChars: number;
+  hits: number;
+  misses: number;
+  evictions: number;
+  expirations: number;
+  bypasses: number;
+  matcherConstructions: number;
+}
+
+interface CachedWorkspaceTextProjector {
+  projector: (text: string) => string;
+  createdAt: number;
+  retainedChars: number;
+}
+
+const cachedWorkspaceTextProjectors = new Map<string, CachedWorkspaceTextProjector>();
+let cachedWorkspaceTextProjectorChars = 0;
+const workspaceProjectorWorkStats = {
+  hits: 0,
+  misses: 0,
+  evictions: 0,
+  expirations: 0,
+  bypasses: 0,
+  matcherConstructions: 0,
+};
+
+function invalidateCachedWorkspaceTextProjector(key: string): void {
+  const entry = cachedWorkspaceTextProjectors.get(key);
+  if (entry === undefined) return;
+  cachedWorkspaceTextProjectors.delete(key);
+  cachedWorkspaceTextProjectorChars -= entry.retainedChars;
+}
+
+function evictOldestCachedWorkspaceTextProjector(): void {
+  const oldest = cachedWorkspaceTextProjectors.keys().next();
+  if (oldest.done) return;
+  invalidateCachedWorkspaceTextProjector(oldest.value);
+  workspaceProjectorWorkStats.evictions += 1;
+}
+
+export function clearPublicWorkspaceProjectorCache(): void {
+  for (const key of cachedWorkspaceTextProjectors.keys()) {
+    invalidateCachedWorkspaceTextProjector(key);
+  }
+  cachedWorkspaceTextProjectorChars = 0;
+}
+
+export function getPublicWorkspaceProjectorWorkStats(): PublicWorkspaceProjectorWorkStats {
+  return {
+    ...workspaceProjectorWorkStats,
+    entries: cachedWorkspaceTextProjectors.size,
+    retainedChars: cachedWorkspaceTextProjectorChars,
+  };
+}
+
+function snapshotWorkspaceProjectorInputs(
+  directories: readonly string[],
+  publicDirectory: string
+): { snapshot: string[]; cacheKey: string } {
+  const length = directories.length;
+  const snapshot = new Array<string>(length);
+  let cacheKey = `${publicDirectory.length}:${publicDirectory}`;
+  for (let index = 0; index < length; index += 1) {
+    const directory = directories[index];
+    if (directory === undefined) {
+      throw new TypeError('Workspace directory at index is missing');
+    }
+    snapshot[index] = directory;
+    cacheKey += `|${directory.length}:${directory}`;
+  }
+  return { snapshot, cacheKey };
+}
+
+function buildPrivateWorkspaceTextProjector(
+  directories: readonly string[],
+  publicDirectory: string
+): (text: string) => string {
+  const replace = createPrivateWorktreeMatcher(directories, publicDirectory);
+  let replaceEncoded: ((text: string) => string) | undefined;
+  const getReplaceEncoded = (): ((text: string) => string) => {
+    if (replaceEncoded === undefined) {
+      replaceEncoded = createPrivateWorktreeMatcher(
+        directories.map(directory => directory.replaceAll('/', '%2F')),
+        publicDirectory.replaceAll('/', '%2F')
+      );
+    }
+    return replaceEncoded;
+  };
+  let minimumLength = Number.POSITIVE_INFINITY;
+  let hasWorktree = false;
+  let hasSession = false;
+  for (const directory of directories) {
+    if (directory.length < minimumLength) minimumLength = directory.length;
+    if (WORKTREE_MARKER_PATTERN.test(directory)) hasWorktree = true;
+    if (SESSION_MARKER_PATTERN.test(directory)) hasSession = true;
+  }
+  const namePattern =
+    hasWorktree && hasSession
+      ? BOTH_NAMES_PATTERN
+      : hasSession
+        ? SESSION_NAME_PATTERN
+        : WORKTREE_NAME_PATTERN;
+  const markerPattern =
+    hasWorktree && hasSession
+      ? BOTH_MARKERS_PATTERN
+      : hasSession
+        ? SESSION_MARKER_PATTERN
+        : WORKTREE_MARKER_PATTERN;
+
+  return text => {
+    // Every spelling is at least as long as the directory and names its workspace kind.
+    if (text.length < minimumLength || !hasPrivateMarker(text, namePattern)) return text;
+    let projected = markerPattern.test(text) ? replace(text) : text;
+    if (projected.includes('%')) projected = getReplaceEncoded()(projected);
+    if (!hasPrivateMarker(projected, namePattern)) return projected;
+    if (NON_CANONICAL_SEPARATOR_PATTERN.test(projected)) {
+      projected = projected.replace(PATH_TOKEN_PATTERN, token =>
+        replacePathToken(token, candidate => hasPrivateMarker(candidate, namePattern), replace)
+      );
+    }
+    if (!ENCODED_PATH_PATTERN.test(projected)) return projected;
+    return projected.replace(ENCODED_PATH_TOKEN_PATTERN, token => {
+      if (!ENCODED_PATH_PATTERN.test(token)) return token;
+      return replaceEncodedPathToken(token, replace);
+    });
+  };
+}
+
 function createPrivateWorktreeMatcher(
   directories: readonly string[],
   publicDirectory: string
 ): (text: string) => string {
+  workspaceProjectorWorkStats.matcherConstructions += 1;
   // Build a case-folded Aho-Corasick automaton over reversed directories.
   // Scanning the text backwards gives the longest directory starting at each
   // position, so the forward pass can choose leftmost-longest matches without
@@ -447,64 +582,58 @@ export function createPrivateWorkspaceTextProjector(
   directories: readonly string[],
   publicDirectory: string
 ): (text: string) => string {
-  const replace = createPrivateWorktreeMatcher(directories, publicDirectory);
-  const replaceEncoded = createPrivateWorktreeMatcher(
-    directories.map(directory => directory.replaceAll('/', '%2F')),
-    publicDirectory.replaceAll('/', '%2F')
-  );
-  let minimumLength = Number.POSITIVE_INFINITY;
-  let hasWorktree = false;
-  let hasSession = false;
-  for (const directory of directories) {
-    if (directory.length < minimumLength) minimumLength = directory.length;
-    if (WORKTREE_MARKER_PATTERN.test(directory)) hasWorktree = true;
-    if (SESSION_MARKER_PATTERN.test(directory)) hasSession = true;
-  }
-  const namePattern =
-    hasWorktree && hasSession
-      ? BOTH_NAMES_PATTERN
-      : hasSession
-        ? SESSION_NAME_PATTERN
-        : WORKTREE_NAME_PATTERN;
-  const markerPattern =
-    hasWorktree && hasSession
-      ? BOTH_MARKERS_PATTERN
-      : hasSession
-        ? SESSION_MARKER_PATTERN
-        : WORKTREE_MARKER_PATTERN;
-
-  return text => {
-    // Every spelling is at least as long as the directory and names its workspace kind.
-    if (text.length < minimumLength || !hasPrivateMarker(text, namePattern)) return text;
-    let projected = markerPattern.test(text) ? replace(text) : text;
-    if (projected.includes('%')) projected = replaceEncoded(projected);
-    if (!hasPrivateMarker(projected, namePattern)) return projected;
-    if (NON_CANONICAL_SEPARATOR_PATTERN.test(projected)) {
-      projected = projected.replace(PATH_TOKEN_PATTERN, token =>
-        replacePathToken(token, candidate => hasPrivateMarker(candidate, namePattern), replace)
-      );
+  const { snapshot, cacheKey } = snapshotWorkspaceProjectorInputs(directories, publicDirectory);
+  const now = Date.now();
+  const cached = cachedWorkspaceTextProjectors.get(cacheKey);
+  if (cached !== undefined) {
+    if (now - cached.createdAt < PUBLIC_WORKSPACE_PROJECTOR_CACHE_TTL_MS) {
+      workspaceProjectorWorkStats.hits += 1;
+      return cached.projector;
     }
-    if (!ENCODED_PATH_PATTERN.test(projected)) return projected;
-    return projected.replace(ENCODED_PATH_TOKEN_PATTERN, token => {
-      if (!ENCODED_PATH_PATTERN.test(token)) return token;
-      return replaceEncodedPathToken(token, replace);
-    });
-  };
+    invalidateCachedWorkspaceTextProjector(cacheKey);
+    workspaceProjectorWorkStats.expirations += 1;
+  }
+  workspaceProjectorWorkStats.misses += 1;
+  const projector = buildPrivateWorkspaceTextProjector(snapshot, publicDirectory);
+  if (cacheKey.length > PUBLIC_WORKSPACE_PROJECTOR_CACHE_MAX_KEY_CHARS) {
+    workspaceProjectorWorkStats.bypasses += 1;
+    return projector;
+  }
+  while (cachedWorkspaceTextProjectors.size >= PUBLIC_WORKSPACE_PROJECTOR_CACHE_MAX_ENTRIES) {
+    evictOldestCachedWorkspaceTextProjector();
+  }
+  while (
+    cachedWorkspaceTextProjectorChars + cacheKey.length >
+      PUBLIC_WORKSPACE_PROJECTOR_CACHE_MAX_KEY_CHARS &&
+    cachedWorkspaceTextProjectors.size > 0
+  ) {
+    evictOldestCachedWorkspaceTextProjector();
+  }
+  if (
+    cachedWorkspaceTextProjectorChars + cacheKey.length >
+    PUBLIC_WORKSPACE_PROJECTOR_CACHE_MAX_KEY_CHARS
+  ) {
+    workspaceProjectorWorkStats.bypasses += 1;
+    return projector;
+  }
+  cachedWorkspaceTextProjectors.set(cacheKey, {
+    projector,
+    createdAt: now,
+    retainedChars: cacheKey.length,
+  });
+  cachedWorkspaceTextProjectorChars += cacheKey.length;
+  return projector;
 }
 
-/** Renames own keys in place, keeping their order. A name that is already taken gets a suffix. */
-function renameKeys(target: object, keys: readonly string[], replace: (text: string) => string) {
-  const entries = keys.map(key => ({
-    key,
-    name: replace(key),
-    value: Reflect.get(target, key) as unknown,
-  }));
-  if (entries.every(entry => entry.name === entry.key)) return;
+/** Resolves renamed own keys in order, giving a name that is already taken a suffix. */
+function resolveRenamedKeys(
+  entries: readonly { key: string; name: string }[]
+): string[] | undefined {
+  if (entries.every(entry => entry.name === entry.key)) return undefined;
   const taken = new Set<string>();
   for (const { key, name } of entries) if (key === name) taken.add(key);
   const suffixes = new Map<string, number>();
-  for (const key of keys) Reflect.deleteProperty(target, key);
-  for (const { key, name, value } of entries) {
+  return entries.map(({ key, name }) => {
     let unique = name;
     if (key !== name) {
       let suffix = suffixes.get(name) ?? 1;
@@ -515,9 +644,26 @@ function renameKeys(target: object, keys: readonly string[], replace: (text: str
       suffixes.set(name, suffix);
       taken.add(unique);
     }
+    return unique;
+  });
+}
+
+/** Renames own keys in place, keeping their order. A name that is already taken gets a suffix. */
+function renameKeys(target: object, keys: readonly string[], replace: (text: string) => string) {
+  const entries = keys.map(key => ({
+    key,
+    name: replace(key),
+    value: Reflect.get(target, key) as unknown,
+  }));
+  const names = resolveRenamedKeys(entries);
+  if (names === undefined) return;
+  for (const key of keys) Reflect.deleteProperty(target, key);
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (entry === undefined) continue;
     // Defined, not assigned: `__proto__` can be an own key.
-    Object.defineProperty(target, unique, {
-      value,
+    Object.defineProperty(target, names[index] ?? entry.key, {
+      value: entry.value,
       writable: true,
       enumerable: true,
       configurable: true,
@@ -551,6 +697,71 @@ function projectStrings(target: object, replace: (text: string) => string): void
     }
   }
   renameKeys(target, keys, replace);
+}
+
+function isPlainJsonObject(value: object): boolean {
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function projectValueCopyOnWrite(current: unknown, replace: (text: string) => string): unknown {
+  if (typeof current === 'string') return replace(current);
+  if (typeof current === 'symbol' || typeof current === 'function') {
+    // Preserve structuredClone's error for values that cannot be cloned as JSON.
+    return structuredClone(current);
+  }
+  if (current === null || typeof current !== 'object') return current;
+  if (Array.isArray(current)) {
+    const items: readonly unknown[] = current;
+    const length = items.length;
+    let projected: unknown[] | undefined;
+    for (let index = 0; index < length; index += 1) {
+      const item = items[index];
+      const next = projectValueCopyOnWrite(item, replace);
+      if (next !== item) {
+        if (projected === undefined) projected = current.slice();
+        projected[index] = next;
+      }
+    }
+    return projected ?? current;
+  }
+  if (!isPlainJsonObject(current)) {
+    const cloned = structuredClone(current);
+    projectStrings(cloned, replace);
+    return cloned;
+  }
+  const record = current as Record<string, unknown>;
+  const keys = Object.keys(record);
+  const entries = keys.map(key => ({
+    key,
+    name: replace(key),
+    value: projectValueCopyOnWrite(record[key], replace),
+  }));
+  const names = resolveRenamedKeys(entries);
+  let changed = names !== undefined;
+  if (!changed) {
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
+      if (entry !== undefined && !Object.is(entry.value, record[entry.key])) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!changed) return current;
+  const projected: Record<string, unknown> = {};
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (entry === undefined) continue;
+    // Defined, not assigned: `__proto__` can be an own key.
+    Object.defineProperty(projected, names?.[index] ?? entry.key, {
+      value: entry.value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return projected;
 }
 
 function collectDirectoriesByPredicate(
@@ -591,9 +802,7 @@ export function projectPrivateWorkspaceObject<T extends object>(
   value: T,
   replace: (text: string) => string
 ): T {
-  const projected = structuredClone(value);
-  projectStrings(projected, replace);
-  return projected;
+  return projectValueCopyOnWrite(value, replace) as T;
 }
 
 export function projectPrivateWorktreePaths<T extends object>(
@@ -707,10 +916,9 @@ export function projectPublicSharedSnapshot<
     ...(snapshot.messages ?? []).map(message => message.info),
   ];
   const privateDirectories = collectPublicShareWorkspaceDirectories(metadata);
-  const projected = structuredClone(snapshot);
-  projectStrings(
-    projected,
-    createPublicShareTextProjector([...privateDirectories], PUBLIC_SHARED_WORKSPACE_DIRECTORY)
+  const replace = createPublicShareTextProjector(
+    [...privateDirectories],
+    PUBLIC_SHARED_WORKSPACE_DIRECTORY
   );
-  return projected;
+  return projectValueCopyOnWrite(snapshot, replace) as T;
 }

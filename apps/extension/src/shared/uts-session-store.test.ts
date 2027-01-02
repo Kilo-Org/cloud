@@ -1,3 +1,4 @@
+/* eslint-disable vitest/no-hooks -- each test stubs globals and restores them after the case. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeIndexedDB } from './uts-fake-indexeddb';
 import {

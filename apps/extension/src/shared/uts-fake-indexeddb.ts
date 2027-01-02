@@ -2,9 +2,11 @@
 
 export class FakeRequest extends EventTarget {
   result: unknown;
-  error: unknown = null;
+  error: Error | null = null;
+  // oxlint-disable-next-line anti-slop/no-unknown-returns -- fake IndexedDB mirrors the browser API, which stores arbitrary values and returns them untyped.
   private readonly run: () => unknown;
   private readonly tx: FakeTransaction | undefined;
+  // oxlint-disable-next-line anti-slop/no-unknown-returns -- fake IndexedDB mirrors the browser API, which stores arbitrary values and returns them untyped.
   constructor(run: () => unknown, tx?: FakeTransaction) {
     super();
     this.run = run;
@@ -17,7 +19,7 @@ export class FakeRequest extends EventTarget {
         this.result = this.run();
         this.dispatchEvent(new Event('success'));
       } catch (error) {
-        this.error = error;
+        this.error = error instanceof Error ? error : new Error(String(error));
         this.dispatchEvent(new Event('error'));
       }
       this.tx?.end();
@@ -62,7 +64,7 @@ export class FakeObjectStore {
 }
 
 export class FakeTransaction extends EventTarget {
-  error: unknown = null;
+  error: DOMException | null = null;
   private readonly store: FakeObjectStore;
   private done = false;
   private pending = 0;
@@ -147,7 +149,7 @@ export class FakeDatabase extends EventTarget {
 
 export class FakeOpenRequest extends EventTarget {
   result!: FakeDatabase;
-  error: unknown = null;
+  error: DOMException | null = null;
   private readonly db: FakeDatabase;
   private readonly upgrade: boolean;
   private readonly fail: boolean;

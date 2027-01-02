@@ -14,6 +14,11 @@ import { gitSigningEnvironmentActive } from '../../src/shared/runtime-environmen
 import { createSecretRedactor } from './redact-output.js';
 import { publishSignedCommit } from './github-signed-commit.js';
 import { credentialFreeGitUrl } from './control/git-credentials.js';
+import {
+  assertDirectoryActive,
+  runDirectoryAutoCommit,
+  WorktreeDeletingError,
+} from './control/worktree-operations.js';
 
 /** Timeout for local git operations (status, add, commit) */
 const GIT_LOCAL_TIMEOUT_MS = 30_000;
@@ -21,7 +26,6 @@ const GIT_LOCAL_TIMEOUT_MS = 30_000;
 const GIT_PUSH_TIMEOUT_MS = 60_000;
 /** Timeout for commit message generation API call */
 const COMMIT_MESSAGE_TIMEOUT_MS = 30_000;
-const worktreeAutoCommits = new Map<string, Promise<void>>();
 const COMMIT_EVIDENCE_TIMEOUT_MS = 5_000;
 
 /** The shim marks every refusal with this prefix, so a signing failure stays identifiable. */
@@ -354,7 +358,16 @@ function emitCompleted(
   });
 }
 
-export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommitResult> {
+export function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommitResult> {
+  return runDirectoryAutoCommit(opts.workspacePath, previous =>
+    runAutoCommitInDirectory(opts, previous)
+  );
+}
+
+async function runAutoCommitInDirectory(
+  opts: AutoCommitOptions,
+  previous: Promise<void>
+): Promise<AutoCommitResult> {
   const { workspacePath, onEvent, kiloClient, messageId, userMessageId, signal, env } = opts;
   const runGitImpl = opts.runGit ?? git;
   const {
@@ -419,15 +432,6 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
   let pushStatus: PushStatus = 'not_attempted';
   const redact = createSecretRedactor(process.env, env ? [env] : [], opts.secretEnvKeys ?? []);
   const logToFile = (message: string): void => writeLog(redact(message));
-  const released = Promise.withResolvers<void>();
-  const previous = worktreeAutoCommits.get(workspacePath) ?? Promise.resolve();
-  const current = previous
-    .then(() => released.promise)
-    .finally(() => {
-      if (worktreeAutoCommits.get(workspacePath) === current)
-        worktreeAutoCommits.delete(workspacePath);
-    });
-  worktreeAutoCommits.set(workspacePath, current);
 
   logToFile(`auto-commit: starting workspacePath=${workspacePath}`);
 
@@ -662,6 +666,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       signal?.removeEventListener('abort', onAbort);
     }
     signal?.throwIfAborted();
+    assertDirectoryActive(workspacePath);
     // Read branch, worktree state, and tracking target in a single call: a
     // clean worktree needs no separate branch lookup and skips after one Git
     // subprocess.
@@ -1046,6 +1051,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     logToFile('auto-commit: completed successfully');
     return completeLocalCommit('Changes committed; push command completed');
   } catch (error) {
+    if (error instanceof WorktreeDeletingError) throw error;
     const errorMsg = redact(error instanceof Error ? error.message : String(error));
     logToFile(`auto-commit: error - ${errorMsg}`);
     if (locallyCommitted) return completeLocalCommit(`Changes committed (${errorMsg})`);
@@ -1055,7 +1061,5 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       messageId
     );
     return { success: false, error: errorMsg };
-  } finally {
-    released.resolve();
   }
 }

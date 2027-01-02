@@ -1,4 +1,20 @@
-import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
+import { createElement, type ElementType, type ReactElement } from 'react';
+import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
+
+export function mountElement(element: ReactElement): ReactTestRenderer {
+  const ref: { current: ReactTestRenderer | undefined } = { current: undefined };
+  act(() => {
+    ref.current = TestRenderer.create(element);
+  });
+  if (!ref.current) {
+    throw new Error('element did not render');
+  }
+  return ref.current;
+}
+
+export function mountComponent(component: ElementType): ReactTestRenderer {
+  return mountElement(createElement(component));
+}
 
 export function collectText(node: ReactTestInstance): string {
   const texts: string[] = [];

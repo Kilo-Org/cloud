@@ -285,3 +285,66 @@ export async function tryCancelFirstStatementFallsThrough() {
   if (flag) return { ok: false };
   return response;
 }
+
+type GitHubEgressFetch = typeof fetch;
+
+declare const githubFetch: GitHubEgressFetch | null;
+declare const repository: { githubFetch: typeof fetch };
+declare const env: { CLOUD_AGENT_NEXT: { fetch: typeof fetch } };
+
+async function rejectResponse(response: Response): Promise<never> {
+  await response.body?.cancel().catch(() => undefined);
+  throw new Error('rejected');
+}
+
+function wrapResponse(response: Response): Response {
+  return new Response(response.body, { status: response.status });
+}
+
+export async function canceledFallbackFetch() {
+  const response = await (githubFetch ?? fetch)(url);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  return response;
+}
+
+export async function canceledConditionalFetch() {
+  const response = await (flag ? githubFetch : fetch)(url);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  return response;
+}
+
+export async function canceledServiceBindingFetch() {
+  const response = await env.CLOUD_AGENT_NEXT.fetch(url);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  return response;
+}
+
+export async function canceledInjectedGitHubFetch(githubFetch: GitHubEgressFetch) {
+  const response = await githubFetch(url);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  return response;
+}
+
+export async function cancelingHelperBeforeThrow() {
+  const response = await fetch(url);
+  if (!response.ok) return rejectResponse(response);
+  return response;
+}
+
+export async function wrappingHelperReturnsResponse() {
+  const response = await fetch(url);
+  if (flag) return wrapResponse(response);
+  return response;
+}

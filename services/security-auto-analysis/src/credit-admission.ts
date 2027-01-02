@@ -95,6 +95,7 @@ export async function readAnalysisCreditAdmission(params: {
   }
 
   if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     // The status is never part of the message. A 403 refuses the token's
     // authority scope and is decided here; a 401 is left unreadable because the
     // peer's credential verdict can change with its deployment.

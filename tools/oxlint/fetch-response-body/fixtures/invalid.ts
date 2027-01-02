@@ -197,3 +197,80 @@ export async function shadowedResponseOwnerDoesNotAliasOuterResponse() {
   if (flag) return { ok: false }; // reported
   return response;
 }
+
+type GitHubEgressFetch = typeof fetch;
+
+declare const githubFetch: GitHubEgressFetch | null;
+declare const repository: { githubFetch: typeof fetch };
+declare const env: { CLOUD_AGENT_NEXT: { fetch: typeof fetch } };
+declare const c: { env: { KILOCLAW: { fetch: typeof fetch } } };
+declare const params: { env: { CLOUD_AGENT_NEXT: { fetch: typeof fetch } } };
+
+export async function nullishFallbackFetchEarlyThrow() {
+  const response = await (githubFetch ?? fetch)(url);
+  if (flag) throw new Error('flagged'); // reported
+  return response;
+}
+
+export async function memberNullishFallbackFetchEarlyReturn() {
+  const response = await (repository.githubFetch ?? fetch)(url);
+  if (flag) return { ok: false }; // reported
+  return response;
+}
+
+export async function conditionalFetchEarlyThrow() {
+  const response = await (flag ? githubFetch : fetch)(url);
+  if (flag) throw new Error('flagged'); // reported
+  return response;
+}
+
+export async function envServiceBindingFetchEarlyReturn() {
+  const response = await env.CLOUD_AGENT_NEXT.fetch(url);
+  if (flag) return { ok: false }; // reported
+  return response;
+}
+
+export async function contextEnvServiceBindingFetchEarlyThrow() {
+  const response = await c.env.KILOCLAW.fetch(url);
+  if (flag) throw new Error('flagged'); // reported
+  return response;
+}
+
+export async function paramsEnvServiceBindingFetchEarlyReturn() {
+  const response = await params.env.CLOUD_AGENT_NEXT.fetch(url);
+  if (flag) return { ok: false }; // reported
+  return response;
+}
+
+export async function injectedGitHubEgressFetchEarlyThrow(githubFetch: GitHubEgressFetch) {
+  const response = await githubFetch(url);
+  if (flag) throw new Error('flagged'); // reported
+  return response;
+}
+
+export async function injectedFetchImplementationEarlyReturn(fetchImplementation: typeof fetch) {
+  const response = await fetchImplementation(url);
+  if (flag) return { ok: false }; // reported
+  return response;
+}
+
+function nonConsumingHelper(response: Response): boolean {
+  return response.ok;
+}
+
+export async function nonConsumingHelperEarlyThrow() {
+  const response = await fetch(url);
+  if (nonConsumingHelper(response)) throw new Error('status'); // reported
+  return response;
+}
+
+function cloneReadsResponse(response: Response): Promise<string> {
+  if (flag) return Promise.resolve('');
+  return response.clone().text();
+}
+
+export async function cloneReadsHelperEarlyThrow() {
+  const response = await fetch(url);
+  if (await cloneReadsResponse(response)) throw new Error('body'); // reported
+  return response;
+}

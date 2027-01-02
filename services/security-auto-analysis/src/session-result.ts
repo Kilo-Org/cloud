@@ -56,8 +56,12 @@ export async function fetchLatestAssistantText(params: {
     `${params.sessionIngestWorkerUrl}/api/session/${encodeURIComponent(params.sessionId)}/export`,
     { headers: { Authorization: `Bearer ${token}` }, redirect: 'manual' }
   );
-  if (response.status === 404) return null;
+  if (response.status === 404) {
+    await response.body?.cancel().catch(() => undefined);
+    return null;
+  }
   if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     throw new SessionIngestHttpError(
       `Session ingest export failed with ${response.status}`,
       response.status
@@ -116,16 +120,21 @@ async function fetchScopedAnalysisResult(
       signal: AbortSignal.timeout(10_000),
     }
   );
-  if (response.status === 413) return { kind: 'too_large' };
+  if (response.status === 413) {
+    await response.body?.cancel().catch(() => undefined);
+    return { kind: 'too_large' };
+  }
   if (
     response.status >= 400 &&
     response.status < 500 &&
     response.status !== 408 &&
     response.status !== 429
   ) {
+    await response.body?.cancel().catch(() => undefined);
     return { kind: 'refused' };
   }
   if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     throw new SessionIngestHttpError(
       `Session ingest result read failed with ${response.status}`,
       response.status

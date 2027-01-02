@@ -122,9 +122,18 @@ export async function resolveFindingRepository(params: {
       redirect: 'manual',
     }
   );
-  if (await isRateLimited(response)) throw new RetryableGitHubRepositoryError(response.status);
-  if (response.status === 404 || response.status === 403) return { status: 'missing' };
-  if (!response.ok) throw new RetryableGitHubRepositoryError(response.status);
+  if (await isRateLimited(response)) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new RetryableGitHubRepositoryError(response.status);
+  }
+  if (response.status === 404 || response.status === 403) {
+    await response.body?.cancel().catch(() => undefined);
+    return { status: 'missing' };
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new RetryableGitHubRepositoryError(response.status);
+  }
   const repository = githubRepositorySchema.parse(await response.json());
   if (repository.id !== repositoryId) return { status: 'missing' };
   return {

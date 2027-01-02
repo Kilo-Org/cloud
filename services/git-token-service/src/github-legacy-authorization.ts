@@ -59,6 +59,7 @@ export async function verifyLegacyGitHubRepositoryId(
     if (!response.body) return 'source_unavailable';
     body = await readBoundedJsonBody(response.body, GITHUB_REPOSITORY_METADATA_MAX_BYTES);
   } catch {
+    await response.body?.cancel().catch(() => undefined);
     return 'source_unavailable';
   }
 

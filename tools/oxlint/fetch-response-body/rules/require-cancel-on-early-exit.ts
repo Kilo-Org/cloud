@@ -42,6 +42,12 @@ type TryEntry = {
   frame: Frame;
 };
 
+type HelperFunctions = {
+  defined: Set<string>;
+  consuming: Map<string, Set<number>>;
+  wrapping: Map<string, Set<number>>;
+};
+
 const BODY_METHODS = new Set(['json', 'text', 'arrayBuffer', 'bytes', 'blob', 'formData']);
 
 const BODY_STREAM_METHODS = new Set(['cancel']);
@@ -49,6 +55,8 @@ const BODY_STREAM_METHODS = new Set(['cancel']);
 const NON_CONSUMING_METHODS = new Set(['clone', 'getReader', 'pipeThrough', 'tee', 'values']);
 
 const CONSUMING_HELPER_PATTERN = /(cancel|consume|discard|drain|read|bytes)/iu;
+
+const EXPLICIT_CONSUMING_HELPER_PATTERN = /(cancel|consume|discard|drain|bytes)/iu;
 
 const LOCAL_DEFINITION_TYPES = new Set([
   'Variable',
@@ -58,9 +66,22 @@ const LOCAL_DEFINITION_TYPES = new Set([
   'CatchClause',
 ]);
 
-const INJECTED_FETCH_NAMES = new Set(['fetcher', 'fetchImpl']);
+const INJECTED_FETCH_NAMES = new Set([
+  'fetcher',
+  'fetchImpl',
+  'fetchImplementation',
+  'githubFetch',
+  'githubEgress',
+]);
 
-const FETCH_REFERENCE_MEMBERS = new Set(['fetch', 'fetchImpl', 'fetcher']);
+const FETCH_REFERENCE_MEMBERS = new Set([
+  'fetch',
+  'fetchImpl',
+  'fetcher',
+  'fetchImplementation',
+  'githubFetch',
+  'githubEgress',
+]);
 
 function isNode(value: unknown): value is Node {
   return (
@@ -210,6 +231,86 @@ function isResponseTypeAnnotation(identifier: ESTree.Identifier): boolean {
   return isNode(typeNode) && isResponseTypeNode(typeNode);
 }
 
+function isInjectedFetchTypeNode(node: Node): boolean {
+  const typed = node as {
+    type?: unknown;
+    exprName?: unknown;
+    typeName?: unknown;
+    types?: unknown;
+  };
+  if (typed.type === 'TSTypeQuery') {
+    const exprName = typed.exprName;
+    if (!isNode(exprName)) return false;
+    const name = exprName as { type?: unknown; name?: unknown; right?: unknown };
+    if (name.type === 'Identifier') return name.name === 'fetch';
+    if (name.type === 'TSQualifiedName') {
+      const right = name.right;
+      return isNode(right) && (right as { name?: unknown }).name === 'fetch';
+    }
+    return false;
+  }
+  if (typed.type === 'TSTypeReference') {
+    const typeName = typed.typeName;
+    if (!isNode(typeName)) return false;
+    const name = typeName as { type?: unknown; name?: unknown; right?: unknown };
+    if (name.type === 'Identifier') return name.name === 'GitHubEgressFetch';
+    if (name.type === 'TSQualifiedName') {
+      const right = name.right;
+      return isNode(right) && (right as { name?: unknown }).name === 'GitHubEgressFetch';
+    }
+    return false;
+  }
+  if (typed.type === 'TSUnionType') {
+    return (
+      Array.isArray(typed.types) &&
+      typed.types.some(item => isNode(item) && isInjectedFetchTypeNode(item))
+    );
+  }
+  return false;
+}
+
+function isInjectedFetchTypeAnnotation(identifier: ESTree.Identifier): boolean {
+  const annotation = (identifier as { typeAnnotation?: unknown }).typeAnnotation;
+  if (!isNode(annotation)) return false;
+  const typeNode = (annotation as { typeAnnotation?: unknown }).typeAnnotation;
+  return isNode(typeNode) && isInjectedFetchTypeNode(typeNode);
+}
+
+function variableHasInjectedFetchType(variable: Variable): boolean {
+  for (const identifier of variable.identifiers) {
+    if (isInjectedFetchTypeAnnotation(identifier)) return true;
+  }
+  for (const definition of variable.defs) {
+    const name = (definition as { name?: unknown }).name;
+    if (isNode(name) && isInjectedFetchTypeAnnotation(name as ESTree.Identifier)) return true;
+    const node = (definition as { node?: unknown }).node;
+    if (!isNode(node)) continue;
+    if (isInjectedFetchTypeAnnotation(node as ESTree.Identifier)) return true;
+    const id = (node as { id?: unknown }).id;
+    if (isNode(id) && isInjectedFetchTypeAnnotation(id as ESTree.Identifier)) return true;
+    const left = (node as { left?: unknown }).left;
+    if (isNode(left) && isInjectedFetchTypeAnnotation(left as ESTree.Identifier)) return true;
+  }
+  return false;
+}
+
+function isEnvReference(expression: ESTree.Expression): boolean {
+  const value = unwrap(expression);
+  if (value.type === 'Identifier') return value.name === 'env';
+  if (value.type === 'MemberExpression' && memberPropertyName(value) === 'env') {
+    const object = unwrap(value.object as ESTree.Expression);
+    return object.type === 'Identifier' || object.type === 'ThisExpression';
+  }
+  return false;
+}
+
+function isServiceBindingObject(expression: ESTree.Expression): boolean {
+  const value = unwrap(expression);
+  if (value.type !== 'MemberExpression') return false;
+  if (memberPropertyName(value) === null) return false;
+  return isEnvReference(value.object as ESTree.Expression);
+}
+
 function isFetchLikeValueExpression(
   sourceCode: SourceCode,
   expression: ESTree.Expression
@@ -219,7 +320,7 @@ function isFetchLikeValueExpression(
     if (target.name === 'fetch' || target.name === 'fetchWithTimeout') {
       return !isLocallyDefined(sourceCode, target);
     }
-    return INJECTED_FETCH_NAMES.has(target.name);
+    return INJECTED_FETCH_NAMES.has(target.name) || isInjectedFetchTypeAnnotation(target);
   }
   if (target.type === 'MemberExpression') {
     return FETCH_REFERENCE_MEMBERS.has(memberPropertyName(target) ?? '');
@@ -240,8 +341,10 @@ function isFetchLikeValueExpression(
 }
 
 function isInjectedFetchIdentifier(sourceCode: SourceCode, identifier: ESTree.Identifier): boolean {
-  if (!INJECTED_FETCH_NAMES.has(identifier.name)) return false;
+  if (isInjectedFetchTypeAnnotation(identifier)) return true;
   const variable = resolveVariable(sourceCode, identifier as unknown as ESTree.IdentifierReference);
+  if (variable !== null && variableHasInjectedFetchType(variable)) return true;
+  if (!INJECTED_FETCH_NAMES.has(identifier.name)) return false;
   if (variable === null || variable.defs.length === 0) return true;
   return variable.defs.some(definition => {
     const definitionType = (definition as { type: string }).type;
@@ -267,12 +370,29 @@ function isFetchCallee(
     return isInjectedFetchIdentifier(sourceCode, target);
   }
   if (target.type === 'MemberExpression') {
-    if (memberPropertyName(target) !== 'fetch') return false;
-    const object = unwrap(target.object as ESTree.Expression);
-    if (allowMemberFetch) {
-      return object.type === 'Identifier' || object.type === 'MemberExpression';
+    const property = memberPropertyName(target);
+    if (property === null) return false;
+    if (property === 'fetch') {
+      const object = unwrap(target.object as ESTree.Expression);
+      if (isServiceBindingObject(object)) return true;
+      if (allowMemberFetch) {
+        return object.type === 'Identifier' || object.type === 'MemberExpression';
+      }
+      return object.type === 'Identifier' && object.name === 'globalThis';
     }
-    return object.type === 'Identifier' && object.name === 'globalThis';
+    return FETCH_REFERENCE_MEMBERS.has(property);
+  }
+  if (target.type === 'LogicalExpression') {
+    return (
+      isFetchCallee(sourceCode, target.left as ESTree.Expression, allowMemberFetch) ||
+      isFetchCallee(sourceCode, target.right as ESTree.Expression, allowMemberFetch)
+    );
+  }
+  if (target.type === 'ConditionalExpression') {
+    return (
+      isFetchCallee(sourceCode, target.consequent, allowMemberFetch) ||
+      isFetchCallee(sourceCode, target.alternate, allowMemberFetch)
+    );
   }
   return false;
 }
@@ -387,7 +507,28 @@ function argumentConsumesResponse(
   return isResponseRef(expression, target) || isResponseBodyRef(expression, target);
 }
 
-function isConsumeOrCancelCall(call: ESTree.CallExpression, target: RefTarget): boolean {
+function helperArgumentMatches(
+  call: ESTree.CallExpression,
+  target: RefTarget,
+  parameterIndices: ReadonlyMap<string, Set<number>> | undefined
+): boolean {
+  if (parameterIndices === undefined) return false;
+  const callee = unwrap(call.callee);
+  if (callee.type !== 'Identifier') return false;
+  const indices = parameterIndices.get(callee.name);
+  if (indices === undefined) return false;
+  for (const index of indices) {
+    const argument = call.arguments[index];
+    if (argument !== undefined && argumentConsumesResponse(argument, target)) return true;
+  }
+  return false;
+}
+
+function isConsumeOrCancelCall(
+  call: ESTree.CallExpression,
+  target: RefTarget,
+  helpers?: HelperFunctions
+): boolean {
   const callee = unwrap(call.callee);
   if (callee.type === 'MemberExpression') {
     const method = memberPropertyName(callee);
@@ -408,8 +549,20 @@ function isConsumeOrCancelCall(call: ESTree.CallExpression, target: RefTarget): 
     }
     return false;
   }
-  if (callee.type === 'Identifier' && CONSUMING_HELPER_PATTERN.test(callee.name)) {
-    return call.arguments.some(argument => argumentConsumesResponse(argument, target));
+  if (callee.type === 'Identifier') {
+    if (helpers?.defined.has(callee.name)) {
+      if (
+        EXPLICIT_CONSUMING_HELPER_PATTERN.test(callee.name) &&
+        call.arguments.some(argument => argumentConsumesResponse(argument, target))
+      ) {
+        return true;
+      }
+      return helperArgumentMatches(call, target, helpers.consuming);
+    }
+    if (CONSUMING_HELPER_PATTERN.test(callee.name)) {
+      return call.arguments.some(argument => argumentConsumesResponse(argument, target));
+    }
+    return helperArgumentMatches(call, target, helpers?.consuming);
   }
   return false;
 }
@@ -422,12 +575,16 @@ function functionBoundary(node: Node): boolean {
   );
 }
 
-function containsConsumeOrCancel(root: Node, target: RefTarget): boolean {
+function containsConsumeOrCancel(
+  root: Node,
+  target: RefTarget,
+  helpers?: HelperFunctions
+): boolean {
   let found = false;
   const visit = (node: Node) => {
     if (found || !isNode(node)) return;
     if (node !== root && functionBoundary(node)) return;
-    if (node.type === 'CallExpression' && isConsumeOrCancelCall(node, target)) {
+    if (node.type === 'CallExpression' && isConsumeOrCancelCall(node, target, helpers)) {
       found = true;
       return;
     }
@@ -464,89 +621,103 @@ function catchFallsThrough(handler: ESTree.CatchClause): boolean {
   return !blockAlwaysExits(handler.body);
 }
 
-function guaranteedConsumeOrCancel(node: Node, target: RefTarget): boolean {
+function guaranteedConsumeOrCancel(
+  node: Node,
+  target: RefTarget,
+  helpers?: HelperFunctions
+): boolean {
   switch (node.type) {
     case 'CallExpression': {
-      if (isConsumeOrCancelCall(node, target)) return true;
+      if (isConsumeOrCancelCall(node, target, helpers)) return true;
       const callee = unwrap(node.callee);
       if (callee.type === 'MemberExpression') {
-        if (guaranteedConsumeOrCancel(callee.object as Node, target)) return true;
-      } else if (guaranteedConsumeOrCancel(callee, target)) {
+        if (guaranteedConsumeOrCancel(callee.object as Node, target, helpers)) return true;
+      } else if (guaranteedConsumeOrCancel(callee, target, helpers)) {
         return true;
       }
       return node.arguments.some(argument => {
         if (argument.type === 'SpreadElement') {
-          return guaranteedConsumeOrCancel(argument.argument, target);
+          return guaranteedConsumeOrCancel(argument.argument, target, helpers);
         }
-        return guaranteedConsumeOrCancel(argument, target);
+        return guaranteedConsumeOrCancel(argument, target, helpers);
       });
     }
     case 'ChainExpression':
     case 'ParenthesizedExpression':
-      return guaranteedConsumeOrCancel(node.expression, target);
+      return guaranteedConsumeOrCancel(node.expression, target, helpers);
     case 'AwaitExpression':
-      return guaranteedConsumeOrCancel(node.argument, target);
+      return guaranteedConsumeOrCancel(node.argument, target, helpers);
     case 'UnaryExpression':
       return node.operator === 'void' || node.operator === '!'
-        ? guaranteedConsumeOrCancel(node.argument, target)
+        ? guaranteedConsumeOrCancel(node.argument, target, helpers)
         : false;
     case 'AssignmentExpression':
-      return guaranteedConsumeOrCancel(node.right, target);
+      return guaranteedConsumeOrCancel(node.right, target, helpers);
     case 'SequenceExpression':
-      return node.expressions.some(expression => guaranteedConsumeOrCancel(expression, target));
+      return node.expressions.some(expression =>
+        guaranteedConsumeOrCancel(expression, target, helpers)
+      );
     case 'ConditionalExpression':
       return (
-        guaranteedConsumeOrCancel(node.consequent, target) &&
-        guaranteedConsumeOrCancel(node.alternate, target)
+        guaranteedConsumeOrCancel(node.consequent, target, helpers) &&
+        guaranteedConsumeOrCancel(node.alternate, target, helpers)
       );
     case 'LogicalExpression':
       if (node.operator === '&&' && isResponseBodyRef(node.left as ESTree.Expression, target)) {
-        return guaranteedConsumeOrCancel(node.right, target);
+        return guaranteedConsumeOrCancel(node.right, target, helpers);
       }
-      return guaranteedConsumeOrCancel(node.left, target);
+      return guaranteedConsumeOrCancel(node.left, target, helpers);
     case 'TSAsExpression':
     case 'TSTypeAssertion':
     case 'TSNonNullExpression':
     case 'TSSatisfiesExpression':
       return guaranteedConsumeOrCancel(
         (node as { expression: ESTree.Expression }).expression,
-        target
+        target,
+        helpers
       );
     case 'ExpressionStatement':
-      return guaranteedConsumeOrCancel(node.expression, target);
+      return guaranteedConsumeOrCancel(node.expression, target, helpers);
     case 'VariableDeclaration':
       return node.declarations.some(declaration =>
-        declaration.init === null ? false : guaranteedConsumeOrCancel(declaration.init, target)
+        declaration.init === null
+          ? false
+          : guaranteedConsumeOrCancel(declaration.init, target, helpers)
       );
     case 'BlockStatement':
     case 'Program':
     case 'StaticBlock':
-      return node.body.some(statement => guaranteedConsumeOrCancel(statement, target));
+      return node.body.some(statement => guaranteedConsumeOrCancel(statement, target, helpers));
     case 'IfStatement': {
       if (
         node.alternate === null &&
         isResponsePresenceCheck(node.test, target) &&
-        guaranteedConsumeOrCancel(node.consequent, target)
+        guaranteedConsumeOrCancel(node.consequent, target, helpers)
       ) {
         return true;
       }
       return (
-        guaranteedConsumeOrCancel(node.consequent, target) &&
+        guaranteedConsumeOrCancel(node.consequent, target, helpers) &&
         node.alternate !== null &&
-        guaranteedConsumeOrCancel(node.alternate, target)
+        guaranteedConsumeOrCancel(node.alternate, target, helpers)
       );
     }
+    case 'ReturnStatement':
+      return node.argument !== null && guaranteedConsumeOrCancel(node.argument, target, helpers);
     case 'TryStatement': {
-      if (node.finalizer !== null && guaranteedConsumeOrCancel(node.finalizer, target)) {
+      if (node.finalizer !== null && guaranteedConsumeOrCancel(node.finalizer, target, helpers)) {
         return true;
       }
       const firstStatement = node.block.body[0];
-      if (firstStatement !== undefined && guaranteedConsumeOrCancel(firstStatement, target)) {
+      if (
+        firstStatement !== undefined &&
+        guaranteedConsumeOrCancel(firstStatement, target, helpers)
+      ) {
         return true;
       }
-      if (!guaranteedConsumeOrCancel(node.block, target)) return false;
+      if (!guaranteedConsumeOrCancel(node.block, target, helpers)) return false;
       if (node.handler === null) return true;
-      if (guaranteedConsumeOrCancel(node.handler.body, target)) return true;
+      if (guaranteedConsumeOrCancel(node.handler.body, target, helpers)) return true;
       return !catchFallsThrough(node.handler);
     }
     default:
@@ -556,7 +727,8 @@ function guaranteedConsumeOrCancel(node: Node, target: RefTarget): boolean {
 
 function returnsResponse(
   argument: ESTree.Expression | ESTree.SpreadElement | null,
-  target: RefTarget
+  target: RefTarget,
+  helpers?: HelperFunctions
 ): boolean {
   if (argument === null || argument.type === 'SpreadElement') return false;
   const value = unwrap(argument);
@@ -591,7 +763,120 @@ function returnsResponse(
       );
     });
   }
+  if (value.type === 'CallExpression') {
+    return helperArgumentMatches(value, target, helpers?.wrapping);
+  }
   return false;
+}
+
+function helperParameterIdentifier(parameter: Node | undefined): ESTree.Identifier | null {
+  if (parameter === undefined) return null;
+  if (parameter.type === 'Identifier') return parameter;
+  if (parameter.type === 'AssignmentPattern' && parameter.left.type === 'Identifier') {
+    return parameter.left;
+  }
+  return null;
+}
+
+function everyReturnWrapsResponse(node: Node, target: RefTarget): boolean {
+  let returnCount = 0;
+  let allWrapResponse = true;
+  const visit = (current: Node) => {
+    if (!allWrapResponse || !isNode(current)) return;
+    if (current !== node && functionBoundary(current)) return;
+    if (current.type === 'ReturnStatement') {
+      returnCount += 1;
+      if (!returnsResponse(current.argument, target)) allWrapResponse = false;
+      return;
+    }
+    for (const child of childNodes(current)) visit(child);
+  };
+  visit(node);
+  return returnCount > 0 && allWrapResponse;
+}
+
+function collectHelperFunctions(program: Node, sourceCode: SourceCode): HelperFunctions {
+  const helpers: HelperFunctions = {
+    defined: new Set(),
+    consuming: new Map(),
+    wrapping: new Map(),
+  };
+  const candidates: { name: string; node: Node }[] = [];
+
+  const addCandidate = (name: string, node: Node) => {
+    if (!functionBoundary(node)) return;
+    helpers.defined.add(name);
+    candidates.push({ name, node });
+  };
+
+  const programBody = (program as { body?: unknown }).body;
+  if (!Array.isArray(programBody)) return helpers;
+
+  for (const statement of programBody) {
+    if (!isNode(statement)) continue;
+    if (statement.type === 'FunctionDeclaration') {
+      const id = (statement as { id?: unknown }).id;
+      if (isNode(id) && id.type === 'Identifier') addCandidate(id.name, statement);
+      continue;
+    }
+    if (
+      (statement.type === 'ExportNamedDeclaration' ||
+        statement.type === 'ExportDefaultDeclaration') &&
+      isNode((statement as { declaration?: unknown }).declaration)
+    ) {
+      const declaration = (statement as { declaration: Node }).declaration;
+      if (declaration.type === 'FunctionDeclaration') {
+        const id = (declaration as { id?: unknown }).id;
+        if (isNode(id) && id.type === 'Identifier') addCandidate(id.name, declaration);
+      }
+      continue;
+    }
+    if (statement.type === 'VariableDeclaration') {
+      for (const declaration of statement.declarations) {
+        if (declaration.id.type !== 'Identifier' || declaration.init === null) continue;
+        const init = unwrap(declaration.init);
+        if (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression') {
+          addCandidate(declaration.id.name, init);
+        }
+      }
+    }
+  }
+
+  for (const candidate of candidates) {
+    const body = (candidate.node as { body?: unknown }).body;
+    if (!isNode(body)) continue;
+    const params = (candidate.node as { params?: unknown }).params;
+    if (!Array.isArray(params)) continue;
+    for (let index = 0; index < params.length; index += 1) {
+      const parameter = params[index];
+      if (!isNode(parameter)) continue;
+      const identifier = helperParameterIdentifier(parameter);
+      if (identifier === null) continue;
+      const target: RefTarget = {
+        sourceCode,
+        response: bindingFromIdentifier(sourceCode, identifier),
+        bodyAliases: [],
+      };
+      if (guaranteedConsumeOrCancel(body, target)) {
+        let indices = helpers.consuming.get(candidate.name);
+        if (indices === undefined) {
+          indices = new Set();
+          helpers.consuming.set(candidate.name, indices);
+        }
+        indices.add(index);
+      }
+      if (everyReturnWrapsResponse(body, target)) {
+        let indices = helpers.wrapping.get(candidate.name);
+        if (indices === undefined) {
+          indices = new Set();
+          helpers.wrapping.set(candidate.name, indices);
+        }
+        indices.add(index);
+      }
+    }
+  }
+
+  return helpers;
 }
 
 function isResponseStatusRef(expression: ESTree.Expression, target: RefTarget): boolean {
@@ -667,7 +952,8 @@ function isBodyNullCheck(expression: ESTree.Expression, target: RefTarget): bool
 function hasFinalizerGuard(
   record: FetchRecord,
   ancestors: readonly Node[],
-  tryStack: readonly TryEntry[]
+  tryStack: readonly TryEntry[],
+  helpers: HelperFunctions
 ): boolean {
   const target = targetForRecord(record);
   for (const entry of tryStack) {
@@ -677,7 +963,7 @@ function hasFinalizerGuard(
     const handler = entry.node.handler;
     const insideHandler = handler !== null && ancestors.includes(handler);
     if (!insideTryBody && !insideHandler) continue;
-    if (containsConsumeOrCancel(entry.node.finalizer, target)) {
+    if (containsConsumeOrCancel(entry.node.finalizer, target, helpers)) {
       return true;
     }
   }
@@ -712,7 +998,8 @@ function is204Exempt(record: FetchRecord, exitNode: Node, ancestors: readonly No
 function hasDominatingGuard(
   record: FetchRecord,
   exitNode: Node,
-  ancestors: readonly Node[]
+  ancestors: readonly Node[],
+  helpers: HelperFunctions
 ): boolean {
   const target = targetForRecord(record);
   const chain = [...ancestors, exitNode];
@@ -731,7 +1018,7 @@ function hasDominatingGuard(
       if (position <= 0) continue;
       for (let sibling = 0; sibling < position; sibling += 1) {
         const statement = body[sibling];
-        if (statement !== undefined && guaranteedConsumeOrCancel(statement, target)) {
+        if (statement !== undefined && guaranteedConsumeOrCancel(statement, target, helpers)) {
           return true;
         }
       }
@@ -743,14 +1030,14 @@ function hasDominatingGuard(
       if (position <= 0) continue;
       for (let sibling = 0; sibling < position; sibling += 1) {
         const statement = consequent[sibling];
-        if (statement !== undefined && guaranteedConsumeOrCancel(statement, target)) {
+        if (statement !== undefined && guaranteedConsumeOrCancel(statement, target, helpers)) {
           return true;
         }
       }
       continue;
     }
     if (parent.type === 'IfStatement' && current === parent.consequent) {
-      if (guaranteedConsumeOrCancel(parent.test, target)) {
+      if (guaranteedConsumeOrCancel(parent.test, target, helpers)) {
         return true;
       }
     }
@@ -761,7 +1048,8 @@ function hasDominatingGuard(
 function hasCatchConsumptionGuard(
   record: FetchRecord,
   ancestors: readonly Node[],
-  tryStack: readonly TryEntry[]
+  tryStack: readonly TryEntry[],
+  helpers: HelperFunctions
 ): boolean {
   const target = targetForRecord(record);
   for (const entry of tryStack) {
@@ -769,7 +1057,10 @@ function hasCatchConsumptionGuard(
     const handler = entry.node.handler;
     if (handler === null || !ancestors.includes(handler)) continue;
     const firstStatement = entry.node.block.body[0];
-    if (firstStatement !== undefined && guaranteedConsumeOrCancel(firstStatement, target)) {
+    if (
+      firstStatement !== undefined &&
+      guaranteedConsumeOrCancel(firstStatement, target, helpers)
+    ) {
       return true;
     }
   }
@@ -822,20 +1113,21 @@ function isExitProtected(
   record: FetchRecord,
   exitNode: Node,
   ancestors: readonly Node[],
-  tryStack: readonly TryEntry[]
+  tryStack: readonly TryEntry[],
+  helpers: HelperFunctions
 ): boolean {
   const target = targetForRecord(record);
   if (exitNode.type === 'ReturnStatement') {
-    if (returnsResponse(exitNode.argument, target)) return true;
+    if (returnsResponse(exitNode.argument, target, helpers)) return true;
   }
   if (exitNode.type === 'ReturnStatement' || exitNode.type === 'ThrowStatement') {
-    if (exitNode.argument !== null && containsConsumeOrCancel(exitNode.argument, target)) {
+    if (exitNode.argument !== null && containsConsumeOrCancel(exitNode.argument, target, helpers)) {
       return true;
     }
   }
-  if (hasDominatingGuard(record, exitNode, ancestors)) return true;
-  if (hasFinalizerGuard(record, ancestors, tryStack)) return true;
-  if (hasCatchConsumptionGuard(record, ancestors, tryStack)) return true;
+  if (hasDominatingGuard(record, exitNode, ancestors, helpers)) return true;
+  if (hasFinalizerGuard(record, ancestors, tryStack, helpers)) return true;
+  if (hasCatchConsumptionGuard(record, ancestors, tryStack, helpers)) return true;
   if (is204Exempt(record, exitNode, ancestors)) return true;
   return false;
 }
@@ -861,6 +1153,7 @@ function analyzeProgram(
   const scopes: Node[] = [];
   const tryStack: TryEntry[] = [];
   const ancestors: Node[] = [];
+  const helpers = collectHelperFunctions(program, sourceCode);
 
   const currentFrame = (): Frame => frames[frames.length - 1]!;
   const currentScope = (): Node => scopes[scopes.length - 1]!;
@@ -940,7 +1233,7 @@ function analyzeProgram(
         if (target === undefined || !record.loops.includes(target)) continue;
       }
       if (record.catchHandlers.some(handler => ancestors.includes(handler))) continue;
-      if (isExitProtected(record, node, ancestors, tryStack)) continue;
+      if (isExitProtected(record, node, ancestors, tryStack, helpers)) continue;
       report(node, record.binding.name);
       break;
     }

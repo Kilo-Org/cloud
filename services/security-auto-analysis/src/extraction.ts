@@ -70,6 +70,7 @@ export async function extractSandboxAnalysis(params: {
         status: response.status,
         finding_id: params.finding.id,
       });
+      await response.body?.cancel().catch(() => undefined);
       return createFallbackExtraction(params.rawMarkdown, `API error: ${response.status}`);
     }
     const parsedResponse = ExtractionResponseSchema.safeParse(await response.json());

@@ -1732,7 +1732,7 @@ export const AgentChatPanel = ({
       runStatesRef.current.get(conversationId)?.abort.abort();
       // The finally in startTurn still detects the owed lease via runOwesTabLease (a missing run
       // Counts as owed), but release eagerly so a closed or deleted turn does not keep the tab
-      // until its last command unwinds; another conversation would queue on it with no timeout.
+      // Until its last command unwinds; another conversation would queue on it with no timeout.
       void releaseBrowserCaller({ conversationId, kind: 'panel', panelId });
       // Required: deleting run-state makes the run's later finally see isCurrentRun() === false
       // And skip cleanup; without this, close/delete mid-stream leaks a stale streaming id.

@@ -23,7 +23,10 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { containerBillingModeSchema } from '@kilocode/worker-utils/cloud-agent-compute';
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
-import { cloudAgentPromptSchema } from '@kilocode/worker-utils/cloud-agent-authority';
+import {
+  cloudAgentPromptSchema,
+  requestedEnvironmentSchema,
+} from '@kilocode/worker-utils/cloud-agent-authority';
 import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import {
   terminalPtyIdSchema,
@@ -434,31 +437,6 @@ export const CloseTerminalInput = z.object({
 });
 
 /**
- * The environment the client selected: its id, and the branch of each
- * additional repository of a multi-repository environment. The server checks
- * both against the owner and the launch repository.
- */
-const requestedEnvironmentSchema = z
-  .object({
-    id: z.string().uuid(),
-    repositories: z
-      .array(
-        z
-          .object({
-            repoFullName: z.string().min(1).max(500),
-            branch: branchNameSchema.optional(),
-          })
-          .strict()
-      )
-      .max(100)
-      .optional(),
-  })
-  .strict()
-  .describe(
-    'Repository environment the client selected. The server verifies it belongs to the owner and contains the launch repository.'
-  );
-
-/**
  * Input schema for prepareSession endpoint.
  * Creates a session in "prepared" state for later initiation.
  * Used by backend-to-backend flows.
@@ -478,7 +456,11 @@ export const PrepareSessionSharedFields = {
     .describe(
       'Allow resolving GitHub credentials with the session user’s own authorization when available'
     ),
-  requestedEnvironment: requestedEnvironmentSchema.optional(),
+  requestedEnvironment: requestedEnvironmentSchema
+    .describe(
+      'Repository environment the client selected. The server verifies it belongs to the owner and contains the launch repository.'
+    )
+    .optional(),
   environmentSetupRunId: z.uuid().optional(),
   verificationOf: z.object({ runId: z.uuid() }).strict().optional(),
   requireEnvironmentChoice: z

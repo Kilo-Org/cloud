@@ -1,9 +1,11 @@
 import { z } from 'zod';
 
 /**
- * Mirrors `MAX_GIT_BRANCH_LENGTH` from `@kilocode/session-ingest-contracts` for
- * the isolated wrapper build, which cannot resolve that package.
- * `git-branch-max-length.parity.test.ts` keeps the two values equal.
+ * Mirrors `MAX_GIT_BRANCH_LENGTH` from `@kilocode/session-ingest-contracts`
+ * and `isValidGitBranchName` / `branchNameSchema` from
+ * `@kilocode/worker-utils/cloud-agent-authority` for the isolated wrapper build,
+ * which cannot resolve workspace packages. `git-branch-max-length.parity.test.ts`
+ * keeps the mirrored values and validation rules equal to the canonical contracts.
  */
 export const MAX_GIT_BRANCH_LENGTH = 256;
 
@@ -53,10 +55,17 @@ export function isValidGitBranchName(
     .every(segment => segment.length > 0 && !segment.startsWith('.') && !segment.endsWith('.lock'));
 }
 
+/**
+ * Mirrors the canonical schema's bound. It intentionally differs from
+ * `MAX_GIT_BRANCH_LENGTH`: validated branch inputs keep their historical
+ * 255-code-unit limit while display-only branch values truncate to 256.
+ */
+const BRANCH_NAME_SCHEMA_MAX_LENGTH = 255;
+
 export const branchNameSchema = z
   .string()
   .min(1, 'Branch name cannot be empty')
-  .max(255, 'Branch name too long')
+  .max(BRANCH_NAME_SCHEMA_MAX_LENGTH, 'Branch name too long')
   .refine(
     value => isValidGitBranchName(value, { rejectApostrophe: true }),
     'Branch name must be a valid shell-safe Git branch or review ref'

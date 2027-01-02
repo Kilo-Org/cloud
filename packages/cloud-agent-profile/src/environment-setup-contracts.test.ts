@@ -168,8 +168,23 @@ describe('environment setup run statuses', () => {
           : status === 'publish_conflict' || status === 'failed'
             ? 'force'
             : null;
+      expect(ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status].publishRequirement).toBe(expected);
       expect(publishSetupRunRequirement(status)).toBe(expected);
     }
+  });
+
+  it('reads publish requirements from the canonical metadata at runtime', () => {
+    const metadata = ENVIRONMENT_SETUP_RUN_STATUS_METADATA as {
+      running: { publishRequirement: 'owner' | 'force' | null };
+    };
+    const original = metadata.running.publishRequirement;
+    metadata.running.publishRequirement = 'force';
+    try {
+      expect(publishSetupRunRequirement('running')).toBe('force');
+    } finally {
+      metadata.running.publishRequirement = original;
+    }
+    expect(publishSetupRunRequirement('running')).toBe('owner');
   });
 
   it('treats unrecognized runtime statuses as non-matching instead of throwing', () => {

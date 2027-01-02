@@ -24,6 +24,8 @@ export interface EnvironmentSetupRunStatusMetadata {
   staleDraftEligible: boolean;
   /** Explicit ordering for the stale-draft partial-index predicate, kept stable for SQL parity. */
   staleDraftOrder: number | null;
+  /** Minimum publish gate requirement for this status, or null when it cannot be published. */
+  publishRequirement: 'owner' | 'force' | null;
 }
 
 function setupRunStatusMetadata(
@@ -33,7 +35,8 @@ function setupRunStatusMetadata(
   agentActive: boolean,
   resumable: boolean,
   staleDraftEligible: boolean,
-  staleDraftOrder: number | null
+  staleDraftOrder: number | null,
+  publishRequirement: 'owner' | 'force' | null
 ): EnvironmentSetupRunStatusMetadata {
   return {
     lifecycle,
@@ -43,6 +46,7 @@ function setupRunStatusMetadata(
     resumable,
     staleDraftEligible,
     staleDraftOrder,
+    publishRequirement,
   };
 }
 
@@ -51,18 +55,18 @@ function setupRunStatusMetadata(
  * exhaustive `satisfies` check makes adding or removing a status in
  * `ENVIRONMENT_SETUP_RUN_STATUSES` a compile error until it is classified here.
  * Columns: lifecycle, abandonable, agentWritable, agentActive, resumable,
- * staleDraftEligible, staleDraftOrder.
+ * staleDraftEligible, staleDraftOrder, publishRequirement.
  */
 export const ENVIRONMENT_SETUP_RUN_STATUS_METADATA = {
-  starting: setupRunStatusMetadata('open', true, false, true, false, false, null),
-  running: setupRunStatusMetadata('open', true, true, true, true, false, null),
-  needs_input: setupRunStatusMetadata('open', true, true, true, false, false, null),
-  verifying: setupRunStatusMetadata('open', true, true, true, false, false, null),
-  publish_conflict: setupRunStatusMetadata('open', true, false, false, false, false, null),
-  failed: setupRunStatusMetadata('open', false, false, false, true, true, 2),
-  published: setupRunStatusMetadata('terminal', false, false, false, false, false, null),
-  reverted: setupRunStatusMetadata('terminal', false, false, false, false, true, 3),
-  cancelled: setupRunStatusMetadata('terminal', false, false, false, false, true, 1),
+  starting: setupRunStatusMetadata('open', true, false, true, false, false, null, null),
+  running: setupRunStatusMetadata('open', true, true, true, true, false, null, 'owner'),
+  needs_input: setupRunStatusMetadata('open', true, true, true, false, false, null, null),
+  verifying: setupRunStatusMetadata('open', true, true, true, false, false, null, 'owner'),
+  publish_conflict: setupRunStatusMetadata('open', true, false, false, false, false, null, 'force'),
+  failed: setupRunStatusMetadata('open', false, false, false, true, true, 2, 'force'),
+  published: setupRunStatusMetadata('terminal', false, false, false, false, false, null, null),
+  reverted: setupRunStatusMetadata('terminal', false, false, false, false, true, 3, null),
+  cancelled: setupRunStatusMetadata('terminal', false, false, false, false, true, 1, null),
 } as const satisfies Record<EnvironmentSetupRunStatus, EnvironmentSetupRunStatusMetadata>;
 
 function statusesWhere(

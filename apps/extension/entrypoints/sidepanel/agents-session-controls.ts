@@ -8,14 +8,12 @@ import type {
   RemoteModelState,
   SessionConfig,
 } from '@kilocode/cloud-agent-sdk';
+import {
+  buildContextLengthByModelId,
+  resolveContextWindow,
+} from '@kilocode/cloud-agent-sdk/model-context-lengths';
 import { CLI_CATALOG_ID_PREFIX } from '@/src/shared/model-picker-rows';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
-
-/** Provider id the gateway reports for its own catalog. Remote CLIs report their own. */
-const GATEWAY_PROVIDER_ID = 'kilo';
-
-const isPositive = (value: number | undefined): value is number =>
-  value !== undefined && Number.isFinite(value) && value > 0;
 
 /**
  * Context window of the model that produced the latest assistant message.
@@ -25,20 +23,13 @@ const isPositive = (value: number | undefined): value is number =>
 export const resolveSessionContextWindow = (
   contextUsage: ContextUsage | undefined,
   modelOptions: readonly KiloGatewayModelOption[]
-): number | undefined => {
-  if (contextUsage === undefined || contextUsage.providerID !== GATEWAY_PROVIDER_ID) {
-    return undefined;
-  }
-
-  const windows = new Set<number>();
-  for (const option of modelOptions) {
-    if (option.id === contextUsage.modelID && isPositive(option.contextLength)) {
-      windows.add(option.contextLength);
-    }
-  }
-
-  return windows.size === 1 ? [...windows].at(0) : undefined;
-};
+): number | undefined =>
+  resolveContextWindow(
+    contextUsage,
+    buildContextLengthByModelId(
+      modelOptions.map(option => ({ id: option.id, context_length: option.contextLength ?? null }))
+    )
+  );
 
 /**
  * Canonical session spend in USD. Session cost only grows, so the persisted

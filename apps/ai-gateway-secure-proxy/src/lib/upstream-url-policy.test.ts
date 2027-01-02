@@ -1,7 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import type { ClientRequest, OutgoingHttpHeaders, RequestListener } from 'node:http';
+import type {
+  ClientRequest,
+  IncomingHttpHeaders,
+  OutgoingHttpHeaders,
+  RequestListener,
+} from 'node:http';
 import {
   Agent as HttpsAgent,
   createServer as createHttpsServer,
@@ -316,6 +321,7 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
     observed: {
       servername?: string;
       hostHeader?: string;
+      headers?: OutgoingHttpHeaders;
       lookupReturned?: unknown;
       agent?: unknown;
     }
@@ -327,6 +333,7 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
         options.headers && !Array.isArray(options.headers)
           ? (options.headers as OutgoingHttpHeaders)
           : undefined;
+      observed.headers = headerMap;
       observed.hostHeader = headerMap?.host !== undefined ? String(headerMap.host) : undefined;
       expect(typeof options.lookup).toBe('function');
 
@@ -391,6 +398,7 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
       const observed: {
         servername?: string;
         hostHeader?: string;
+        headers?: OutgoingHttpHeaders;
         lookupReturned?: unknown;
         agent?: unknown;
       } = {};
@@ -439,6 +447,85 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
         model: 'test-model',
         messages: [{ role: 'user', content: 'hello' }],
       });
+    } finally {
+      await upstream.close();
+    }
+  });
+
+  it('strips hop-by-hop and Connection-nominated request headers over the real TLS wire', async () => {
+    const receivedHeaders: IncomingHttpHeaders = {};
+    const upstream = await startHttpsServer((req, res) => {
+      Object.assign(receivedHeaders, req.headers);
+      res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+    });
+
+    try {
+      const observed: {
+        headers?: OutgoingHttpHeaders;
+      } = {};
+      const handler = createSecureProxyHandler({
+        waitUntil: () => {},
+        resolveHostAddresses: vi.fn<ResolveHostAddresses>().mockResolvedValue([PUBLIC_IPV4]),
+        sendUpstreamRequest: req =>
+          pinnedHttpsRequest(req, loopbackTlsFactory(PUBLIC_IPV4, observed)),
+      });
+
+      const response = await handler(
+        new Request('https://secure-proxy.example.com/api/proxy', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            kilo_secure_proxy: {
+              url: `https://${TLS_HOST}:${upstream.port}/v1/chat/completions`,
+              headers: {
+                authorization: 'Bearer upstream-key',
+                'content-type': 'application/json',
+                'x-end-to-end': 'keep-me',
+                connection: 'keep-alive, X-Nominated, x-blank,',
+                'x-nominated': 'drop-me',
+                'keep-alive': 'timeout=5',
+                'proxy-authenticate': 'Basic realm="drop"',
+                'proxy-authorization': 'Basic drop',
+                'proxy-connection': 'keep-alive',
+                te: 'trailers',
+                trailer: 'x-checksum',
+                upgrade: 'websocket',
+              },
+            },
+            prompt: 'hello',
+          }),
+        })
+      );
+
+      expect(response.status).toBe(200);
+      const serialized = observed.headers ?? {};
+      const strippedHeaders = [
+        'connection',
+        'keep-alive',
+        'proxy-authenticate',
+        'proxy-authorization',
+        'proxy-connection',
+        'te',
+        'trailer',
+        'transfer-encoding',
+        'upgrade',
+        'x-nominated',
+      ];
+      for (const stripped of strippedHeaders) {
+        expect(serialized[stripped], stripped).toBeUndefined();
+      }
+      // Node's keep-alive agent adds its own `connection` header on the wire.
+      for (const stripped of strippedHeaders.filter(name => name !== 'connection')) {
+        expect(receivedHeaders[stripped], stripped).toBeUndefined();
+      }
+      expect(serialized.authorization).toBe('Bearer upstream-key');
+      expect(serialized['content-type']).toBe('application/json');
+      expect(serialized['x-end-to-end']).toBe('keep-me');
+      expect(serialized.host).toBe(`${TLS_HOST}:${upstream.port}`);
+      expect(receivedHeaders.authorization).toBe('Bearer upstream-key');
+      expect(receivedHeaders['content-type']).toBe('application/json');
+      expect(receivedHeaders['x-end-to-end']).toBe('keep-me');
+      expect(Number(serialized['content-length'])).toBeGreaterThan(0);
     } finally {
       await upstream.close();
     }

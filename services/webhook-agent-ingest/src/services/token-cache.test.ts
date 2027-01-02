@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as TokenMintingModule from './token-minting-service.js';
 import type { TriggerConfig } from '../dos/TriggerDO';
+import { logger } from '../util/logger';
 import { evictCachedToken, getCachedToken, getOrMintToken, mintAndCacheToken } from './token-cache';
 
 const mockMintToken = vi.hoisted(() => vi.fn());
@@ -23,8 +24,11 @@ function makeConfig(overrides: Record<string, unknown> = {}): TriggerConfig {
 function makeBinding() {
   return {
     get: vi.fn(async (_key: string): Promise<string | null> => null),
-    put: vi.fn(async () => undefined),
-    delete: vi.fn(async () => undefined),
+    put: vi.fn(
+      async (_key: string, _value: string, _options?: { expirationTtl?: number }): Promise<void> =>
+        undefined
+    ),
+    delete: vi.fn(async (_key: string): Promise<void> => undefined),
   };
 }
 
@@ -295,16 +299,143 @@ describe('webhook token cache', () => {
     mockMintToken.mockReturnValueOnce(mint.promise);
     const env = makeEnv(binding);
     const config = makeConfig();
+    const waitUntil = vi.fn();
 
-    const pendingMint = mintAndCacheToken(env, config);
+    const pendingMint = mintAndCacheToken(env, config, { waitUntil });
     await evictCachedToken(env, config);
     mint.resolve({ token: 'stale-token', userId: 'user-1', isBot: false });
     expect(await pendingMint).toEqual({ token: 'stale-token', cached: false });
     expect(binding.put).not.toHaveBeenCalled();
+    expect(waitUntil).not.toHaveBeenCalled();
 
     binding.get.mockResolvedValueOnce('fresh-token');
     expect(await getCachedToken(env, config)).toBe('fresh-token');
     expect(binding.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('populates the local cache and returns without waiting for a pending KV put', async () => {
+    const binding = makeBinding();
+    const putGate = Promise.withResolvers<void>();
+    binding.put.mockReturnValueOnce(putGate.promise);
+    const env = makeEnv(binding);
+    const config = makeConfig();
+    const waitUntil = vi.fn();
+
+    const result = await mintAndCacheToken(env, config, { waitUntil });
+
+    expect(result).toEqual({ token: 'minted-1', cached: false });
+    expect(binding.put).toHaveBeenCalledWith('webhook-token:modern:user-1', 'minted-1', {
+      expirationTtl: 30 * 60,
+    });
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    expect(await getOrMintToken(env, config)).toEqual({ token: 'minted-1', cached: true });
+    expect(binding.get).not.toHaveBeenCalled();
+    expect(mockMintToken).toHaveBeenCalledTimes(1);
+
+    putGate.resolve();
+    await waitUntil.mock.calls[0]![0];
+  });
+
+  it('forwards waitUntil through getOrMintToken without waiting for the KV put', async () => {
+    const binding = makeBinding();
+    const putGate = Promise.withResolvers<void>();
+    binding.put.mockReturnValueOnce(putGate.promise);
+    const env = makeEnv(binding);
+    const config = makeConfig();
+    const waitUntil = vi.fn();
+
+    const result = await getOrMintToken(env, config, { waitUntil });
+
+    expect(result).toEqual({ token: 'minted-1', cached: false });
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    expect(binding.put).toHaveBeenCalledTimes(1);
+
+    putGate.resolve();
+    await waitUntil.mock.calls[0]![0];
+  });
+
+  it('tolerates a rejected background KV put and logs without token material', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    try {
+      const binding = makeBinding();
+      const putGate = Promise.withResolvers<void>();
+      binding.put.mockReturnValueOnce(putGate.promise);
+      const env = makeEnv(binding);
+      const config = makeConfig();
+      const waitUntil = vi.fn();
+
+      const result = await mintAndCacheToken(env, config, { waitUntil });
+      putGate.reject(new Error('kv unavailable'));
+      await waitUntil.mock.calls[0]![0];
+
+      expect(result).toEqual({ token: 'minted-1', cached: false });
+      expect(warn).toHaveBeenCalledWith('Failed to cache token in KV', {
+        triggerId: 'trigger-1',
+        errorType: 'Error',
+      });
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('minted-1');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('tolerates a synchronous throw from the background KV put', async () => {
+    const binding = makeBinding();
+    binding.put.mockImplementationOnce(() => {
+      throw new TypeError('kv unavailable');
+    });
+    const env = makeEnv(binding);
+    const config = makeConfig();
+    const waitUntil = vi.fn();
+
+    const result = await mintAndCacheToken(env, config, { waitUntil });
+    await waitUntil.mock.calls[0]![0];
+
+    expect(result).toEqual({ token: 'minted-1', cached: false });
+    expect(await getOrMintToken(env, config)).toEqual({ token: 'minted-1', cached: true });
+  });
+
+  it('does not block eviction on an in-flight KV put and compensates a stale write', async () => {
+    const binding = makeBinding();
+    const putGate = Promise.withResolvers<void>();
+    binding.put.mockReturnValueOnce(putGate.promise);
+    const env = makeEnv(binding);
+    const config = makeConfig();
+    const waitUntil = vi.fn();
+
+    await mintAndCacheToken(env, config, { waitUntil });
+    expect(binding.put).toHaveBeenCalledTimes(1);
+
+    await evictCachedToken(env, config);
+    expect(binding.delete).toHaveBeenCalledTimes(1);
+    expect(binding.delete).toHaveBeenCalledWith('webhook-token:modern:user-1');
+
+    putGate.resolve();
+    await waitUntil.mock.calls[0]![0];
+    expect(binding.delete).toHaveBeenCalledTimes(2);
+    expect(binding.delete).toHaveBeenLastCalledWith('webhook-token:modern:user-1');
+  });
+
+  it('skips the stale-write delete when the background KV put fails', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    try {
+      const binding = makeBinding();
+      const putGate = Promise.withResolvers<void>();
+      binding.put.mockReturnValueOnce(putGate.promise);
+      const env = makeEnv(binding);
+      const config = makeConfig();
+      const waitUntil = vi.fn();
+
+      await mintAndCacheToken(env, config, { waitUntil });
+      await evictCachedToken(env, config);
+      expect(binding.delete).toHaveBeenCalledTimes(1);
+
+      putGate.reject(new Error('kv unavailable'));
+      await waitUntil.mock.calls[0]![0];
+      expect(binding.delete).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('isolates caches per KV binding and bypasses caching for creator execution', async () => {

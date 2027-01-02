@@ -1,9 +1,14 @@
+import {
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
+} from '@kilocode/app-shared/agent-profile';
 import { describe, expect, it } from 'vitest';
 
 import {
   skillContentErrorKey,
   skillErrorField,
   skillErrorKey,
+  skillErrorMax,
   skillNameErrorShown,
   skillRowSubtitle,
 } from '@/components/profiles/skill-markdown';
@@ -14,6 +19,8 @@ describe('skillErrorKey', () => {
     expect(skillErrorKey('empty')).toBe('profiles.skillNameRequired');
     expect(skillErrorKey('bad-name')).toBe('profiles.skillNameInvalid');
     expect(skillErrorKey('no-content')).toBe('profiles.skillContentRequired');
+    expect(skillErrorKey('content-too-long')).toBe('profiles.tooLong');
+    expect(skillErrorKey('description-too-long')).toBe('profiles.tooLong');
   });
 
   it('maps an uppercase name to the invalid-name copy', () => {
@@ -35,6 +42,8 @@ describe('skill field routing', () => {
     expect(skillErrorField('too-long')).toBe('name');
     expect(skillErrorField('bad-name')).toBe('name');
     expect(skillErrorField('no-content')).toBe('content');
+    expect(skillErrorField('content-too-long')).toBe('content');
+    expect(skillErrorField('description-too-long')).toBe('content');
 
     expect(skillNameErrorShown('empty')).toBe(true);
     expect(skillNameErrorShown('too-long')).toBe(true);
@@ -43,10 +52,16 @@ describe('skill field routing', () => {
     expect(skillNameErrorShown(null)).toBe(false);
 
     expect(skillContentErrorKey('no-content')).toBe('profiles.skillContentRequired');
+    expect(skillContentErrorKey('content-too-long')).toBe('profiles.tooLong');
+    expect(skillContentErrorKey('description-too-long')).toBe('profiles.tooLong');
     expect(skillContentErrorKey('empty')).toBeNull();
     expect(skillContentErrorKey('too-long')).toBeNull();
     expect(skillContentErrorKey('bad-name')).toBeNull();
     expect(skillContentErrorKey(null)).toBeNull();
+
+    expect(skillErrorMax('content-too-long')).toBe(MAX_SKILL_MARKDOWN_LENGTH);
+    expect(skillErrorMax('description-too-long')).toBe(MAX_SKILL_DESCRIPTION_LENGTH);
+    expect(skillErrorMax('empty')).toBeUndefined();
   });
 });
 

@@ -7,6 +7,10 @@
  * copy key plus the row subtitle's copy key.
  */
 
+import {
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
+} from '@kilocode/app-shared/agent-profile';
 import { type SkillInputError } from '@/lib/agent-profile-forms';
 
 /** The `profiles.*` copy key for each `validateSkillInput` error code. */
@@ -15,6 +19,8 @@ const SKILL_ERROR_KEYS = {
   'too-long': 'profiles.skillNameTooLong',
   'bad-name': 'profiles.skillNameInvalid',
   'no-content': 'profiles.skillContentRequired',
+  'content-too-long': 'profiles.tooLong',
+  'description-too-long': 'profiles.tooLong',
 } satisfies Record<SkillInputError, string>;
 
 /**
@@ -31,7 +37,23 @@ const SKILL_ERROR_FIELDS = {
   'too-long': 'name',
   'bad-name': 'name',
   'no-content': 'content',
+  'content-too-long': 'content',
+  'description-too-long': 'content',
 } satisfies Record<SkillInputError, 'name' | 'content'>;
+
+const SKILL_ERROR_MAX = {
+  empty: undefined,
+  'too-long': undefined,
+  'bad-name': undefined,
+  'no-content': undefined,
+  'content-too-long': MAX_SKILL_MARKDOWN_LENGTH,
+  'description-too-long': MAX_SKILL_DESCRIPTION_LENGTH,
+} satisfies Record<SkillInputError, number | undefined>;
+
+/** The shared bound a length error reports, or `undefined` for other errors. */
+export function skillErrorMax(error: SkillInputError): number | undefined {
+  return SKILL_ERROR_MAX[error];
+}
 
 /** The field a refused skill input's error belongs under. */
 export function skillErrorField(error: SkillInputError): 'name' | 'content' {

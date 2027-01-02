@@ -8,6 +8,7 @@ import {
   skillContentErrorKey,
   skillErrorField,
   skillErrorKey,
+  skillErrorMax,
   skillNameErrorShown,
 } from '@/components/profiles/skill-markdown';
 import { SheetHeader } from '@/components/sheet-header';
@@ -106,7 +107,13 @@ export function SkillFormSheet({
     ? t(skillErrorKey(error as SkillInputError), { max: SKILL_NAME_MAX_LENGTH })
     : undefined;
   const contentErrorKey = skillContentErrorKey(error);
-  const contentError = contentErrorKey === null ? undefined : t(contentErrorKey);
+  const contentError = (() => {
+    if (contentErrorKey === null) {
+      return undefined;
+    }
+    const max = error === null ? undefined : skillErrorMax(error);
+    return max === undefined ? t(contentErrorKey) : t(contentErrorKey, { max });
+  })();
 
   // One save per Save press burst; see `instruction-form-sheet.tsx`. Its
   // pending admission closes the burst window the lagging `isSaving` leaves

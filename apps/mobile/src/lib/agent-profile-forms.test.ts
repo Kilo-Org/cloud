@@ -14,6 +14,8 @@ import {
   MAX_PROFILE_SKILLS as SHARED_MAX_PROFILE_SKILLS,
   MAX_PROFILE_VARS as SHARED_MAX_PROFILE_VARS,
   MAX_SESSION_ENV_VAR_VALUE_LENGTH as SHARED_MAX_SESSION_ENV_VAR_VALUE_LENGTH,
+  MAX_SKILL_DESCRIPTION_LENGTH as SHARED_MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH as SHARED_MAX_SKILL_MARKDOWN_LENGTH,
   MAX_SKILL_NAME_LENGTH as SHARED_MAX_SKILL_NAME_LENGTH,
 } from '@kilocode/app-shared/agent-profile';
 
@@ -183,6 +185,38 @@ describe('validateSkillInput', () => {
   it('reports empty content', () => {
     expect(validateSkillInput({ name: 'my-skill', content: '   ' })).toEqual({
       error: 'no-content',
+    });
+  });
+
+  it('reports markdown over the shared length bound', () => {
+    expect(
+      validateSkillInput({
+        name: 'my-skill',
+        content: 'a'.repeat(SHARED_MAX_SKILL_MARKDOWN_LENGTH + 1),
+      })
+    ).toEqual({ error: 'content-too-long' });
+    expect(
+      validateSkillInput({
+        name: 'my-skill',
+        content: 'a'.repeat(SHARED_MAX_SKILL_MARKDOWN_LENGTH),
+      })
+    ).toEqual({ error: null });
+  });
+
+  it('reports an extracted description over the shared length bound', () => {
+    const description = 'd'.repeat(SHARED_MAX_SKILL_DESCRIPTION_LENGTH);
+    const atLimit = ['---', 'name: my-skill', `description: ${description}`, '---', 'Body'].join(
+      '\n'
+    );
+    expect(validateSkillInput({ name: 'my-skill', content: atLimit })).toEqual({
+      error: null,
+      description,
+    });
+    const overLimit = ['---', 'name: my-skill', `description: ${description}d`, '---', 'Body'].join(
+      '\n'
+    );
+    expect(validateSkillInput({ name: 'my-skill', content: overLimit })).toEqual({
+      error: 'description-too-long',
     });
   });
 });

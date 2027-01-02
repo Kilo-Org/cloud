@@ -1,4 +1,4 @@
-import { Effect, Ref } from 'effect';
+import { type Effect, Ref } from 'effect';
 import { createIs, type tags } from 'typia';
 import { type ModelUsage, zeroUsage } from './model.js';
 import type { Wiring } from './wiring.js';
@@ -80,13 +80,10 @@ const countUsage = (
   wiring: Wiring,
   call: { readonly usage: ModelUsage; readonly model?: string }
 ): Effect.Effect<void> =>
-  Effect.andThen(
-    Ref.update(wiring.totals, held => addUsage(held, call.usage)),
-    Ref.update(wiring.modelTotals, held => {
-      const model = call.model ?? wiring.model;
-      return new Map(held).set(model, addUsage(held.get(model) ?? zeroUsage, call.usage));
-    })
-  );
+  Ref.update(wiring.modelTotals, held => {
+    const model = call.model ?? wiring.model;
+    return new Map(held).set(model, addUsage(held.get(model) ?? zeroUsage, call.usage));
+  });
 
 /**
  * Folds one frame's counts into what this reply has reported so far.

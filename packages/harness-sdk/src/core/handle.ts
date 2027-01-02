@@ -2,11 +2,12 @@ import { Effect, Ref, type Stream } from 'effect';
 import { type AskOptions, askWith, type SessionBusyError, whileFree } from './ask.js';
 import { continuedOf, drivePending } from './background.js';
 import { compactSession, resetFacts } from './compact.js';
-import type { ModelError, ModelEvent, ModelUsage } from './model.js';
+import { type ModelError, type ModelEvent, type ModelUsage, zeroUsage } from './model.js';
 import { cancelQueued, type Continued, enqueueMessage, type Waiting } from './queue.js';
 import type { StoreError } from './storage.js';
 import { backgroundNow, type RunningCall, runningIn } from './waiting.js';
 import type { PartDraft, Turn } from './turn.js';
+import { addUsage } from './usage.js';
 import type { Wiring } from './wiring.js';
 
 /** A live session. It owns the turns, so a caller cannot lose one. */
@@ -114,7 +115,9 @@ const handleOf = (wiring: Wiring): Effect.Effect<SessionHandle> =>
     running: runningIn(wiring),
     background: (callId: string) => backgroundNow(wiring, callId),
     history: Effect.map(Ref.get(wiring.state), session => session.turns),
-    usage: Ref.get(wiring.totals),
+    usage: Effect.map(Ref.get(wiring.modelTotals), totals =>
+      Array.from(totals.values()).reduce(addUsage, zeroUsage)
+    ),
     usageByModel: Ref.get(wiring.modelTotals),
     compact: whileFree(wiring, Effect.andThen(resetFacts(wiring), compactSession(wiring))),
     continued: continuedOf(wiring),

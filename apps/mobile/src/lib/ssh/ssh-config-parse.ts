@@ -7,6 +7,8 @@
  * maps and keeps no Node dependency.
  */
 
+import { findSegment } from './wildcard-match';
+
 export type SshConfigEntry = Readonly<{ key: string; value: string }>;
 
 type SshConfigBlockBase = Readonly<{ entries: SshConfigEntry[] }>;
@@ -76,39 +78,57 @@ export type SshConfigDirectiveRule = Readonly<{
   value: string;
 }>;
 
+function segmentMatchesAt(segment: string, value: string, valueStart: number): boolean {
+  for (let index = 0; index < segment.length; index += 1) {
+    const patternCode = segment.codePointAt(index);
+    if (patternCode !== 63 && patternCode !== value.codePointAt(valueStart + index)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Whether `pattern` matches `value` using OpenSSH `*` and `?` wildcards only. */
 function wildcardMatches(pattern: string, value: string): boolean {
   const lowerPattern = pattern.toLowerCase();
   const lowerValue = value.toLowerCase();
-  let patternIndex = 0;
-  let valueIndex = 0;
-  let starIndex = -1;
-  let starValueIndex = 0;
-  while (valueIndex < lowerValue.length) {
-    const patternCode =
-      patternIndex < lowerPattern.length ? (lowerPattern.codePointAt(patternIndex) ?? -1) : -1;
-    if (
-      patternIndex < lowerPattern.length &&
-      (patternCode === 63 || patternCode === lowerValue.codePointAt(valueIndex))
-    ) {
-      patternIndex += 1;
-      valueIndex += 1;
-    } else if (patternIndex < lowerPattern.length && patternCode === 42) {
-      starIndex = patternIndex;
-      patternIndex += 1;
-      starValueIndex = valueIndex;
-    } else if (starIndex !== -1) {
-      patternIndex = starIndex + 1;
-      valueIndex = starValueIndex + 1;
-      starValueIndex = valueIndex;
-    } else {
-      return false;
+  const segments = lowerPattern.split('*');
+  if (segments.length === 1) {
+    const segment = segments.at(0) ?? '';
+    return segment.length === lowerValue.length && segmentMatchesAt(segment, lowerValue, 0);
+  }
+  const first = segments.at(0) ?? '';
+  if (
+    first.length > 0 &&
+    (lowerValue.length < first.length || !segmentMatchesAt(first, lowerValue, 0))
+  ) {
+    return false;
+  }
+  const last = segments.at(-1) ?? '';
+  const lastStart = lowerValue.length - last.length;
+  if (
+    lastStart < first.length ||
+    (last.length > 0 && !segmentMatchesAt(last, lowerValue, lastStart))
+  ) {
+    return false;
+  }
+  let valueIndex = first.length;
+  for (let index = 1; index < segments.length - 1; index += 1) {
+    const segment = segments.at(index) ?? '';
+    if (segment.length > 0) {
+      const found = findSegment({
+        segment,
+        value: lowerValue,
+        from: valueIndex,
+        maxStart: lastStart - segment.length,
+      });
+      if (found === -1) {
+        return false;
+      }
+      valueIndex = found + segment.length;
     }
   }
-  while (patternIndex < lowerPattern.length && lowerPattern.codePointAt(patternIndex) === 42) {
-    patternIndex += 1;
-  }
-  return patternIndex === lowerPattern.length;
+  return true;
 }
 
 function hostLineMatches(patterns: readonly string[], alias: string): boolean {

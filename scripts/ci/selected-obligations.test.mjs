@@ -2586,7 +2586,7 @@ test('full mode ignores caller-supplied narrow plans', () => {
   );
   assert.equal(doc.event.full, true);
   assert.equal(rowsByFamily(doc, 'web-test').length, 72);
-  assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 69);
+  assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 85);
   assert.ok(rowsByFamily(doc, 'typecheck').length > 0);
 });
 
@@ -2601,7 +2601,7 @@ test('unknown event emits the full set and ignores narrow plans', () => {
   );
   assert.equal(doc.event.full, true);
   assert.equal(rowsByFamily(doc, 'web-test').length, 72);
-  assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 69);
+  assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 85);
   assert.deepEqual(validateSelectedObligations(doc), { ok: true, problems: [] });
 });
 
@@ -2614,7 +2614,7 @@ test('invalid base ignores caller-supplied narrow plans', () => {
       workspaceRows: [{ name: 'leaf', dir: 'services/leaf' }],
     })
   );
-  assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 69);
+  assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 85);
   assert.equal(rowsByFamily(doc, 'web-test').length, 72);
 });
 
@@ -3109,7 +3109,7 @@ test('union drops web file rows when all 72 shards survive and targeted rows whe
   assert.ok(agent.includes('cloud-agent-next/unit-1'), 'earlier full parts survive');
   assert.ok(
     !agent.includes('cloud-agent-next/unit-targeted'),
-    'targeted rows drop when all 69 parts are present'
+    'targeted rows drop when all 85 parts are present'
   );
 });
 

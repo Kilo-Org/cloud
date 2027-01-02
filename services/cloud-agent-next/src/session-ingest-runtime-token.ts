@@ -246,11 +246,11 @@ async function mintFromParent(
   // `invalid_grant`: the parent is ended, expired or bound elsewhere. Every other failure is
   // retryable and never falls back to another credential.
   if (response.status === 400) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     return { status: 'denied' };
   }
   if (!response.ok || !response.body) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     throw new Error(`Session Ingest runtime token mint answered ${response.status}`);
   }
   const read = await readBoundedStream(response.body, MAX_RESPONSE_BYTES);

@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { type Href } from 'expo-router';
+import { COMMAND_TIMEOUT_MS } from '@kilocode/cloud-agent-sdk';
 
 import {
   type RemoteSpawnController,
@@ -29,7 +30,10 @@ import { useHoistedOperationKey } from '@/lib/operation-key';
 import { resolveFreshLiveInstance, resolveLiveInstance } from '@/lib/resolve-live-instance';
 import { remoteSpawnRetryableToast, resolveRemoteSpawnFailure } from '@/lib/remote-submit-outcome';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
-import { resolveRemoteSpawnAdmission } from '@/lib/remote-spawn-admission';
+import {
+  resolveLiveRemoteSpawnRefusal,
+  resolveRemoteSpawnAdmission,
+} from '@/lib/remote-spawn-admission';
 import { withComposerHandoff } from '@/lib/share-navigation';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
 
@@ -37,11 +41,10 @@ export type { RemoteSpawnFailure, UseRemoteSpawnDispatchArgs, UseRemoteSpawnDisp
 
 /**
  * Budget for a remote spawn attempt to settle before the form stops showing
- * the busy button and offers the retry. Matches the SDK's own command
- * timeout (`COMMAND_TIMEOUT_MS` in `@kilocode/cloud-agent-sdk`), so the
- * watchdog fires only once the transport timeout has also run out.
+ * the busy button and offers the retry. Reuses the SDK's own command timeout
+ * so the watchdog fires only once the transport timeout has also run out.
  */
-export const REMOTE_SPAWN_START_DEADLINE_MS = 30_000;
+export const REMOTE_SPAWN_START_DEADLINE_MS = COMMAND_TIMEOUT_MS;
 
 /**
  * Wires `useRemoteInstanceSpawn` into the route's existing state and
@@ -261,20 +264,14 @@ export function useRemoteSpawnDispatch({
         // clone source is never spawned on an instance that now refuses it. The
         // attempt was already admitted at press time, so a refusal here fails
         // it and re-arms the abandon guard.
-        const liveAdmission = resolveRemoteSpawnAdmission({
-          instance: live,
-          payload: submitPayload,
-        });
-        if (!liveAdmission.allowed) {
+        const liveRefusal = resolveLiveRemoteSpawnRefusal(fields, live, submitPayload);
+        if (liveRefusal !== null) {
           settle();
-          setRemoteSpawnFailure({ retryable: false, message: liveAdmission.toast });
-          onSpawnFailedRef.current?.();
-          return;
-        }
-        const liveCloneRefusal = resolveCloneCapabilityRefusal(fields, live);
-        if (liveCloneRefusal !== null) {
-          settle();
-          onCloneImportFailureRef.current?.(liveCloneRefusal);
+          if (liveRefusal.kind === 'admission') {
+            setRemoteSpawnFailure({ retryable: false, message: liveRefusal.toast });
+          } else {
+            onCloneImportFailureRef.current?.(liveRefusal.key);
+          }
           onSpawnFailedRef.current?.();
           return;
         }

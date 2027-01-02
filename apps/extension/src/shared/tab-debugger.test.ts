@@ -859,8 +859,142 @@ describe('tab debugger helpers', () => {
       { name: 'update', tabId: 7, updateProperties: { active: true } },
       { name: 'query', queryInfo: { active: true, windowId: 3 } },
       { name: 'captureVisibleTab', options: { format: 'png' }, windowId: 3 },
+      { name: 'query', queryInfo: { active: true, windowId: 3 } },
       { name: 'update', tabId: 1, updateProperties: { active: true } },
     ]);
+  });
+
+  it('refuses a screenshot when the active tab changes during capture', async () => {
+    let activeTabId = 1;
+    const tabsApi: BrowserTabsApi = {
+      captureVisibleTab: () => {
+        activeTabId = 9;
+        return restoreFailingPngDataUrl;
+      },
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/', windowId: 3 }),
+      query: () => [{ id: activeTabId, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }],
+      update: tabId => {
+        activeTabId = tabId;
+        return { id: tabId, title: 'Tab', url: 'https://example.com/', windowId: 3 };
+      },
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).resolves.toStrictEqual({
+      error: 'The selected tab was not active at capture time.',
+      ok: false,
+    });
+  });
+
+  it('refuses a screenshot after a transient tab switch reported by onActivated and removes the listener before restoring', async () => {
+    const events: string[] = [];
+    let activeTabId = 1;
+    let activatedListener:
+      | ((activeInfo: { readonly tabId: number; readonly windowId: number }) => void)
+      | null = null;
+    const tabsApi: BrowserTabsApi = {
+      captureVisibleTab: () => {
+        activatedListener?.({ tabId: 9, windowId: 3 });
+        activatedListener?.({ tabId: 7, windowId: 3 });
+        activeTabId = 7;
+        return restoreFailingPngDataUrl;
+      },
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/', windowId: 3 }),
+      onActivated: {
+        addListener: listener => {
+          activatedListener = listener;
+          events.push('addListener');
+        },
+        removeListener: () => {
+          activatedListener = null;
+          events.push('removeListener');
+        },
+      },
+      query: () => [{ id: activeTabId, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }],
+      update: tabId => {
+        events.push(`update:${tabId}`);
+        activeTabId = tabId;
+        return { id: tabId, title: 'Tab', url: 'https://example.com/', windowId: 3 };
+      },
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).resolves.toStrictEqual({
+      error: 'The selected tab was not active at capture time.',
+      ok: false,
+    });
+    expect(events).toStrictEqual(['update:7', 'addListener', 'removeListener', 'update:1']);
+    expect(activatedListener).toBeNull();
+  });
+
+  it('ignores onActivated events for other windows', async () => {
+    let activeTabId = 1;
+    let activatedListener:
+      | ((activeInfo: { readonly tabId: number; readonly windowId: number }) => void)
+      | null = null;
+    const tabsApi: BrowserTabsApi = {
+      captureVisibleTab: () => {
+        activatedListener?.({ tabId: 9, windowId: 4 });
+        return restoreFailingPngDataUrl;
+      },
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/', windowId: 3 }),
+      onActivated: {
+        addListener: listener => {
+          activatedListener = listener;
+        },
+        removeListener: () => {
+          activatedListener = null;
+        },
+      },
+      query: () => [{ id: activeTabId, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }],
+      update: tabId => {
+        activeTabId = tabId;
+        return { id: tabId, title: 'Tab', url: 'https://example.com/', windowId: 3 };
+      },
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).resolves.toStrictEqual({
+      ok: true,
+      value: {
+        dataUrl: restoreFailingPngDataUrl,
+        devicePixelRatio: 1,
+        height: 1,
+        mediaType: 'image/png',
+        width: 1,
+      },
+    });
+    expect(activatedListener).toBeNull();
+  });
+
+  it('treats onActivated events in any window as a switch when the target window is unknown', async () => {
+    let activeTabId = 1;
+    let activatedListener:
+      | ((activeInfo: { readonly tabId: number; readonly windowId: number }) => void)
+      | null = null;
+    const tabsApi: BrowserTabsApi = {
+      captureVisibleTab: () => {
+        activatedListener?.({ tabId: 9, windowId: 4 });
+        return restoreFailingPngDataUrl;
+      },
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/' }),
+      onActivated: {
+        addListener: listener => {
+          activatedListener = listener;
+        },
+        removeListener: () => {
+          activatedListener = null;
+        },
+      },
+      query: () => [{ id: activeTabId, title: 'Active', url: 'https://kilo.ai/' }],
+      update: tabId => {
+        activeTabId = tabId;
+        return { id: tabId, title: 'Tab', url: 'https://example.com/' };
+      },
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).resolves.toStrictEqual({
+      error: 'The selected tab was not active at capture time.',
+      ok: false,
+    });
+    expect(activatedListener).toBeNull();
   });
 
   it('decodes only the PNG header when reading viewport screenshot dimensions', async () => {

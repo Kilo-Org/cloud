@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   ATTRIBUTION_WAIT_MS,
+  boundOwedReports,
   createDownloadHold,
+  MAX_OWED_REPORTS_PER_SESSION,
   SETTLE_QUIET_MS,
   targetOf,
   TRIPWIRE_MS,
@@ -1225,6 +1227,154 @@ describe('the recorded state', () => {
       secondHold.drain('session-1').map(report => `${String(report.kept)}:${report.filename}`)
     ).toEqual(['false:other.pdf']);
     expect(secondHold.drain('session-1')).toEqual([]);
+  });
+
+  it('bounds the live hold queue and the storage mirror to the newest reports', async () => {
+    const storage = makeStorage({});
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+    hold.tab(agentTab());
+
+    const total = MAX_OWED_REPORTS_PER_SESSION + 6;
+    const filenameOf = (index: number): string => `report-${String(index).padStart(3, '0')}.pdf`;
+
+    for (let index = 0; index < total; index += 1) {
+      hold.handle(
+        {
+          id: index + 1,
+          referrer: page,
+          url: `https://app.example/reports/${filenameOf(index)}`,
+        },
+        () => {
+          downloads.order.push('suggest');
+        }
+      );
+    }
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    const expected = Array.from({ length: MAX_OWED_REPORTS_PER_SESSION }, (_, index) =>
+      filenameOf(total - MAX_OWED_REPORTS_PER_SESSION + index)
+    );
+    const stored = storage.store() as
+      | Record<string, { readonly owed: readonly { readonly filename: string }[] }>
+      | undefined;
+    const serialized = JSON.stringify(stored);
+
+    expect(stored?.['session-1']?.owed.map(report => report.filename)).toEqual(expected);
+    expect(serialized).not.toContain(filenameOf(0));
+    expect(serialized).toContain(filenameOf(total - 1));
+    expect(hold.drain('session-1').map(report => report.filename)).toEqual(expected);
+  });
+
+  it('trims an oversized stored report queue during hydration and writes the trimmed record back', async () => {
+    const total = MAX_OWED_REPORTS_PER_SESSION + 5;
+    const filenameOf = (index: number): string => `report-${String(index).padStart(3, '0')}.pdf`;
+    const storedReport = (index: number) => ({
+      filename: filenameOf(index),
+      kept: false,
+      since: index,
+      step,
+      tabId: 9,
+      url: `https://app.example/reports/${filenameOf(index)}`,
+    });
+    const attachment = 'https://app.example/reports/q4.pdf';
+    const storage = makeStorage({
+      initial: {
+        'session-1': {
+          need: armedNeed({ url: attachment }),
+          owed: Array.from({ length: total }, (_, index) => storedReport(index)),
+          tabs: [{ page, session: 'session-1', step, tabId: 7 }],
+        },
+      },
+    });
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    const expected = Array.from({ length: MAX_OWED_REPORTS_PER_SESSION }, (_, index) =>
+      filenameOf(total - MAX_OWED_REPORTS_PER_SESSION + index)
+    );
+    const persisted = storage.store() as
+      | Record<
+          string,
+          {
+            readonly need?: { readonly kind: string };
+            readonly owed: readonly { readonly filename: string }[];
+            readonly tabs: readonly { readonly tabId: number }[];
+          }
+        >
+      | undefined;
+    const record = persisted?.['session-1'];
+
+    expect(record?.owed.map(report => report.filename)).toEqual(expected);
+    expect(record?.need?.kind).toBe('armed');
+    expect(record?.tabs.map(tab => tab.tabId)).toContain(7);
+    expect(hold.needOf('session-1')?.kind).toBe('armed');
+    expect(hold.drain('session-1').map(report => report.filename)).toEqual(expected);
+
+    expect(
+      hold.handle({ id: 1, referrer: page, url: 'https://app.example/reports/other.pdf' }, () => {
+        downloads.order.push('suggest');
+      })
+    ).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(downloads.order).toContain('cancel');
+  });
+
+  it('does not write when the bounded mirror drops a duplicate report', async () => {
+    const existingReport = {
+      filename: 'report-000.pdf',
+      kept: false,
+      since: 1,
+      step,
+      tabId: 7,
+      url: 'https://app.example/reports/report-000.pdf',
+    };
+    const storage = makeStorage({
+      initial: {
+        'session-1': {
+          owed: [existingReport],
+          tabs: [{ page, session: 'session-1', step, tabId: 7 }],
+        },
+      },
+    });
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writeCount()).toBe(0);
+
+    const writes = storage.writeCount();
+
+    hold.handle({ id: 1, referrer: page, url: existingReport.url }, () => {
+      downloads.order.push('suggest');
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(downloads.order).toContain('cancel');
+    expect(storage.writeCount()).toBe(writes);
+  });
+
+  it('keeps only the newest reports when bounding a queue directly', () => {
+    const report = (index: number, kept = false) => ({
+      filename: `report-${String(index).padStart(3, '0')}.pdf`,
+      kept,
+      since: index,
+      step,
+      tabId: 7,
+      url: `https://app.example/reports/report-${String(index).padStart(3, '0')}.pdf`,
+    });
+    const reports = Array.from({ length: MAX_OWED_REPORTS_PER_SESSION + 3 }, (_, index) =>
+      report(index)
+    );
+    const bounded = boundOwedReports(reports);
+
+    expect(bounded).toEqual(reports.slice(3));
+    expect(boundOwedReports([report(0), report(0, true)])).toEqual([report(0, true)]);
   });
 
   it('preserves optional step, target, and report fields in a JSON-serialized record', async () => {

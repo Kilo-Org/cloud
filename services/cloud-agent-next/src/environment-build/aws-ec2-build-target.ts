@@ -79,22 +79,24 @@ function pruneExpiredOwnerInvalidationEpochs(now: number) {
   }
 }
 
-function bumpOwnerInvalidationEpoch(ownerKey: string) {
-  const now = Date.now();
+function bumpOwnerInvalidationEpoch(ownerKey: string, now: number) {
   pruneExpiredOwnerInvalidationEpochs(now);
   const epoch = ++invalidationSequence;
   ownerInvalidationEpochs.delete(ownerKey);
   ownerInvalidationEpochs.set(ownerKey, { epoch, invalidatedAt: now });
 }
 
-function currentInvalidationToken(ownerKey: string) {
-  pruneExpiredOwnerInvalidationEpochs(Date.now());
+function currentInvalidationToken(ownerKey: string, now: number) {
+  pruneExpiredOwnerInvalidationEpochs(now);
   return `${globalInvalidationEpoch}:${ownerInvalidationEpochs.get(ownerKey)?.epoch ?? 0}`;
 }
 
 /** Bounded, owner-scoped token that changes whenever the shared AWS target caches are invalidated. */
-export function awsEc2BuildTargetInvalidationToken(owner: ByocOwner): string {
-  return currentInvalidationToken(byocOwnerKey(owner));
+export function awsEc2BuildTargetInvalidationToken(
+  owner: ByocOwner,
+  now: number = Date.now()
+): string {
+  return currentInvalidationToken(byocOwnerKey(owner), now);
 }
 
 function runtimeAccessCacheKey(ownerKey: string, credentialId: string) {
@@ -255,10 +257,13 @@ function invalidateConnectionEntriesForOwner(
   }
 }
 
-export function invalidateAwsEc2BuildTargetRuntimeCache(target?: {
-  owner: ByocOwner;
-  credentialId?: string;
-}) {
+export function invalidateAwsEc2BuildTargetRuntimeCache(
+  target?: {
+    owner: ByocOwner;
+    credentialId?: string;
+  },
+  now: number = Date.now()
+) {
   if (target === undefined) {
     runtimeAccessCache.clear();
     connectionCache.clear();
@@ -270,7 +275,7 @@ export function invalidateAwsEc2BuildTargetRuntimeCache(target?: {
   const ownerKey = byocOwnerKey(target.owner);
   invalidateRuntimeAccessEntries(ownerKey, target.credentialId);
   invalidateConnectionEntriesForOwner(ownerKey, target.credentialId);
-  bumpOwnerInvalidationEpoch(ownerKey);
+  bumpOwnerInvalidationEpoch(ownerKey, now);
 }
 
 export async function resolveAwsEc2EnvironmentBuildTarget(
@@ -295,7 +300,8 @@ export async function resolveAwsEc2EnvironmentBuildTarget(
   }
   const cacheConnection = options?.cacheConnection === true && preloadedConnection === undefined;
   const ownerKey = byocOwnerKey(owner);
-  const startedInvalidationToken = currentInvalidationToken(ownerKey);
+  const startedAt = Date.now();
+  const startedInvalidationToken = currentInvalidationToken(ownerKey, startedAt);
   let resolutionToken: number | undefined;
   let cacheTarget: { owner: ByocOwner; credentialId: string } | undefined;
   try {
@@ -330,7 +336,7 @@ export async function resolveAwsEc2EnvironmentBuildTarget(
           // configuration and the runtime access derived from the old credential.
           if (connectionCache.get(key) === cachedEntry) connectionCache.delete(key);
           invalidateRuntimeAccessEntries(ownerKey, cachedEntry.connection.credentialId);
-          bumpOwnerInvalidationEpoch(ownerKey);
+          bumpOwnerInvalidationEpoch(ownerKey, Date.now());
         }
       }
       cacheTarget = { owner, credentialId: connection.credentialId };
@@ -352,8 +358,12 @@ export async function resolveAwsEc2EnvironmentBuildTarget(
       resolutionToken !== undefined &&
       connectionResolutionTokens.get(connectionCacheKey(ownerKey, connectionBackendKey(env))) !==
         resolutionToken;
+    const finishedAt = Date.now();
     const cacheRuntime =
-      currentInvalidationToken(ownerKey) === startedInvalidationToken && !resolutionSuperseded;
+      finishedAt >= startedAt &&
+      finishedAt - startedAt < AWS_BYOC_CONFIGURATION_CACHE_TTL_MS &&
+      currentInvalidationToken(ownerKey, finishedAt) === startedInvalidationToken &&
+      !resolutionSuperseded;
     const runtime = cacheRuntime
       ? cachedRuntimeAccess(owner, connection.credentialId)
       : createAwsEc2RuntimeAccess(undefined, undefined, { coalesceInFlight: false });

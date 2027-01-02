@@ -594,6 +594,36 @@ describe('resolveAwsEc2EnvironmentBuildTarget', () => {
     expect(decryptConnection).toHaveBeenCalledTimes(2);
   });
 
+  it('does not reuse runtime access cached by a resolution that outlived its invalidation epoch', async () => {
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const gate = Promise.withResolvers<void>();
+    const fetchStarted = Promise.withResolvers<void>();
+    fetchConnection.mockImplementationOnce(async () => {
+      fetchStarted.resolve();
+      await gate.promise;
+      return connectionFor();
+    });
+    const aws = installAwsFetch();
+    const { env } = bundleEnv();
+
+    const pending = resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    await fetchStarted.promise;
+    invalidateAwsEc2BuildTargetRuntimeCache({ owner: { organizationId: OWNER_ID } });
+    now += 15_000;
+    gate.resolve();
+    await expect(pending).resolves.toEqual(expectedTarget());
+
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+        cacheConnection: true,
+      })
+    ).resolves.toEqual(expectedTarget());
+    expect(aws.stsCalls()).toBe(3);
+  });
+
   it('invalidates cached connection data on observed change and runtime failure', async () => {
     let now = 1_700_000_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now);

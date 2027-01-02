@@ -56,20 +56,23 @@ export function createAwsByocConfigurationCache(input: {
   const inflight = new Map<string, { promise: Promise<AwsEc2ByocConfiguration>; token: string }>();
   const key = (source: ByocSource) => `${byocOwnerKey(source)}:${source.credentialId}`;
   const currentToken = (source: ByocSource) =>
-    awsEc2BuildTargetInvalidationToken(byocOwnerFields(source));
+    awsEc2BuildTargetInvalidationToken(byocOwnerFields(source), input.now());
   function invalidate(source: ByocSource): void {
     const sourceKey = key(source);
     values.delete(sourceKey);
     inflight.delete(sourceKey);
-    invalidateAwsEc2BuildTargetRuntimeCache({
-      owner: byocOwnerFields(source),
-      credentialId: source.credentialId,
-    });
+    invalidateAwsEc2BuildTargetRuntimeCache(
+      {
+        owner: byocOwnerFields(source),
+        credentialId: source.credentialId,
+      },
+      input.now()
+    );
   }
   function invalidateAll(): void {
     values.clear();
     inflight.clear();
-    invalidateAwsEc2BuildTargetRuntimeCache();
+    invalidateAwsEc2BuildTargetRuntimeCache(undefined, input.now());
   }
   function resolve(source: ByocSource): Promise<AwsEc2ByocConfiguration> {
     const sourceKey = key(source);
@@ -93,10 +96,13 @@ export function createAwsByocConfigurationCache(input: {
         try {
           value = await input.resolve(source);
         } catch (error) {
-          invalidateAwsEc2BuildTargetRuntimeCache({
-            owner: byocOwnerFields(source),
-            credentialId: source.credentialId,
-          });
+          invalidateAwsEc2BuildTargetRuntimeCache(
+            {
+              owner: byocOwnerFields(source),
+              credentialId: source.credentialId,
+            },
+            input.now()
+          );
           throw error;
         }
         const finishedAt = input.now();

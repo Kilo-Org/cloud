@@ -34,7 +34,6 @@ import { refreshCurrentProfiles } from './profile-refresh';
 import { computeEngineIdentity, dispatchScheduler } from './run';
 import {
   claimScheduledChunks,
-  cooldownCatalog,
   deferCatalogChunk,
   scheduleRunChunks,
   schedulerConfig,
@@ -1233,8 +1232,17 @@ describe('catalog load deferrals (production migrations and real SQLite)', () =>
     if (!claim) throw new Error('Expected a claim');
     expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
 
-    await deferCatalogChunk(db, claim.id, claim.token, NOW + 15_000);
-    await cooldownCatalog(db, NOW + 15_000);
+    let batches = 0;
+    const tracked = {
+      prepare: (sql: string) => db.prepare(sql),
+      batch: (list: D1PreparedStatement[]) => {
+        batches += 1;
+        return db.batch(list);
+      },
+      exec: (sql: string) => db.exec(sql),
+    } as D1Database;
+    await deferCatalogChunk(tracked, claim.id, claim.token, NOW + 15_000);
+    expect(batches).toBe(1);
 
     expect(
       sqlite
@@ -1243,6 +1251,13 @@ describe('catalog load deferrals (production migrations and real SQLite)', () =>
         )
         .get(claim.id)
     ).toEqual({ status: 'pending', attempts: 0, catalog_deferrals: 1, available_at: NOW + 15_000 });
+    expect(
+      sqlite
+        .prepare(
+          "SELECT until FROM scheduler_cooldowns WHERE scope = 'catalog' AND key = 'catalog'"
+        )
+        .get()
+    ).toEqual({ until: NOW + 15_000 });
     expect(await claimScheduledChunks(db, config, NOW + 1_000, 'cooling')).toEqual([]);
     expect(await claimScheduledChunks(db, config, NOW + 15_000, 'after')).toHaveLength(1);
     sqlite.close();

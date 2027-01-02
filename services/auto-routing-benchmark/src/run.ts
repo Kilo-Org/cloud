@@ -235,8 +235,6 @@ import {
   claimScheduledChunks,
   clearUnbilledCase,
   getPaidCasePromptRevision,
-  cooldownCatalog,
-  cooldownModel,
   deferCatalogChunk,
   deferChunk,
   deferNoModelCallChunk,
@@ -3398,8 +3396,13 @@ async function processScheduledChunk(
       claim.throttle_deferrals < SCHEDULER_MAX_THROTTLE_DEFERRALS
     ) {
       const delaySeconds = schedulerBackoffSeconds(claim.throttle_deferrals + 1);
-      await deferThrottledChunk(env.BENCH_DB, id, token, Date.now() + delaySeconds * 1000);
-      await cooldownModel(env.BENCH_DB, claim.model, Date.now() + delaySeconds * 1000);
+      await deferThrottledChunk(
+        env.BENCH_DB,
+        id,
+        token,
+        Date.now() + delaySeconds * 1000,
+        claim.model
+      );
       await env.BENCH_QUEUE.send(
         { runId: claim.run_id, kind: 'decider', model: claim.model, schedulerWake: true },
         { delaySeconds }
@@ -3411,7 +3414,6 @@ async function processScheduledChunk(
     ) {
       const delaySeconds = schedulerBackoffSeconds(claim.catalog_deferrals + 1);
       await deferCatalogChunk(env.BENCH_DB, id, token, Date.now() + delaySeconds * 1000);
-      await cooldownCatalog(env.BENCH_DB, Date.now() + delaySeconds * 1000);
       await env.BENCH_QUEUE.send(
         { runId: claim.run_id, kind: 'decider', model: claim.model, schedulerWake: true },
         { delaySeconds }
@@ -3436,17 +3438,18 @@ async function processScheduledChunk(
       // The block's fate is decided from the row's own counter inside the statement, so a
       // platform block whose last automatic attempt just happened fails here instead of
       // being deferred again, and the manual CTA is what admits it after that.
-      const outcome = await deferChunk(
+      const deferralArgs = [
         env.BENCH_DB,
         id,
         token,
         Date.now() + delaySeconds * 1000,
         false,
-        LANE_FAILURE_CLASS_BY_WAIT_REASON[reason]
-      );
-      if (error instanceof BenchmarkThrottleError) {
-        await cooldownModel(env.BENCH_DB, claim.model, Date.now() + delaySeconds * 1000);
-      }
+        LANE_FAILURE_CLASS_BY_WAIT_REASON[reason],
+      ] as const;
+      const outcome =
+        error instanceof BenchmarkThrottleError
+          ? await deferChunk(...deferralArgs, claim.model)
+          : await deferChunk(...deferralArgs);
       if (outcome === 'failed') {
         await queueChunkOutputRecovery(env, claim);
       } else {

@@ -1603,7 +1603,7 @@ describe('processJob — scheduler-owned execution', () => {
         'token-1',
         expect.any(Number)
       );
-      expect(cooldownCatalog).toHaveBeenCalledWith(env.BENCH_DB, expect.any(Number));
+      expect(cooldownCatalog).not.toHaveBeenCalled();
       expect(deferChunk).not.toHaveBeenCalled();
       expect(failChunk).not.toHaveBeenCalled();
       expect(upsertCaseResult).not.toHaveBeenCalled();
@@ -2829,7 +2829,7 @@ describe('processJob — scheduler waits and paid-call safety', () => {
         claim.token,
         expect.any(Number)
       );
-      expect(cooldownCatalog).toHaveBeenCalledWith(env.BENCH_DB, expect.any(Number));
+      expect(cooldownCatalog).not.toHaveBeenCalled();
       expect(queueSend).toHaveBeenCalledWith(
         { runId, kind: 'decider', model, schedulerWake: true },
         { delaySeconds: 15 }
@@ -2854,12 +2854,13 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     expect(releasedUnbilledGeneration()).toBe(true);
     expect(cooldownCatalog).not.toHaveBeenCalled();
     expect(deferCatalogChunk).not.toHaveBeenCalled();
-    expect(cooldownModel).toHaveBeenCalledWith(env.BENCH_DB, claim.model, expect.any(Number));
+    expect(cooldownModel).not.toHaveBeenCalled();
     expect(deferThrottledChunk).toHaveBeenCalledWith(
       env.BENCH_DB,
       claim.id,
       claim.token,
-      expect.any(Number)
+      expect.any(Number),
+      claim.model
     );
   });
 
@@ -3663,12 +3664,13 @@ describe('processJob — scheduler waits and paid-call safety', () => {
       expect(releasedUnbilledGeneration()).toBe(true);
       expect(deletePendingDeciderOutput).toHaveBeenCalledTimes(persisted ? 1 : 0);
       expect(runDeciderCaseViaCli).toHaveBeenCalledTimes(persisted ? 0 : 1);
-      expect(cooldownModel).toHaveBeenCalledWith(env.BENCH_DB, claim.model, expect.any(Number));
+      expect(cooldownModel).not.toHaveBeenCalled();
       expect(deferThrottledChunk).toHaveBeenCalledWith(
         env.BENCH_DB,
         'chunk-1',
         'token-1',
-        expect.any(Number)
+        expect.any(Number),
+        claim.model
       );
       expect(deferChunk).not.toHaveBeenCalled();
       expect(failChunk).not.toHaveBeenCalled();
@@ -3710,7 +3712,8 @@ describe('processJob — scheduler waits and paid-call safety', () => {
       'token-1',
       expect.any(Number),
       false,
-      'provider_unavailable'
+      'provider_unavailable',
+      model
     );
   });
 
@@ -4050,10 +4053,11 @@ describe('processJob — scheduler waits and paid-call safety', () => {
           env.BENCH_DB,
           claim.id,
           claim.token,
-          expect.any(Number)
+          expect.any(Number),
+          claim.model
         );
         expect(deferCatalogChunk).not.toHaveBeenCalled();
-        expect(cooldownModel).toHaveBeenCalledWith(env.BENCH_DB, claim.model, expect.any(Number));
+        expect(cooldownModel).not.toHaveBeenCalled();
       } else {
         expect(deferCatalogChunk).toHaveBeenCalledWith(
           env.BENCH_DB,
@@ -4062,7 +4066,7 @@ describe('processJob — scheduler waits and paid-call safety', () => {
           expect.any(Number)
         );
         expect(deferThrottledChunk).not.toHaveBeenCalled();
-        expect(cooldownCatalog).toHaveBeenCalledWith(env.BENCH_DB, expect.any(Number));
+        expect(cooldownCatalog).not.toHaveBeenCalled();
       }
       // The block is re-admitted through its own budget; it does not fail and does not spend
       // the billed attempt.

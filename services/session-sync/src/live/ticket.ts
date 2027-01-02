@@ -435,6 +435,23 @@ export type AuthorizedSocketTicket = {
   request: Request;
 };
 
+type PostRedemptionOutcome =
+  | { ok: true; value: Response | undefined }
+  | { ok: false; error: unknown };
+
+function startPostRedemptionCheck(
+  run: () => Promise<Response | undefined>
+): Promise<PostRedemptionOutcome> {
+  try {
+    return Promise.resolve(run()).then(
+      (value): PostRedemptionOutcome => ({ ok: true, value }),
+      (error: unknown): PostRedemptionOutcome => ({ ok: false, error })
+    );
+  } catch (error) {
+    return Promise.resolve({ ok: false as const, error });
+  }
+}
+
 function socketTicketError(code: string, message: string, status: number): Response {
   return Response.json(
     { error: { code, message } },
@@ -488,11 +505,17 @@ export async function authorizeSocketTicket(
     const ticket = redeemed.ticket;
     const metrics = requestMetrics(request);
     if (metrics) metrics.tenant = ticket.tenant.type;
-    const denied =
-      (await rateLimit(env.USER_REQUEST_LIMITER, ticket.userID)) ??
-      (await authorizeUtsAccount(env, ticket)) ??
-      (options.authorize ? await options.authorize(ticket) : undefined);
-    if (denied) return denied;
+    const routeAuthorize = options.authorize;
+    const checks = [
+      startPostRedemptionCheck(() => rateLimit(env.USER_REQUEST_LIMITER, ticket.userID)),
+      startPostRedemptionCheck(() => authorizeUtsAccount(env, ticket)),
+      ...(routeAuthorize ? [startPostRedemptionCheck(() => routeAuthorize(ticket))] : []),
+    ];
+    for (const check of checks) {
+      const outcome = await check;
+      if (!outcome.ok) throw outcome.error;
+      if (outcome.value) return outcome.value;
+    }
     return {
       ticket,
       request: await forwardLiveTicket(request, env, ticket, options.ctx),

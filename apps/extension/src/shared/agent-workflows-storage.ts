@@ -1326,15 +1326,6 @@ const writeWorkflowStoreNow = async (
   await finishWrite();
 };
 
-// eslint-disable-next-line max-params -- The store, metadata index, record delta, and captured write scope are separate inputs.
-const writeWorkflowStore = (
-  storageArea: AgentWorkflowsStorageArea,
-  metadata: AgentWorkflowMetadata[],
-  change: WorkflowWriteChange,
-  scope: WorkflowWriteScope = captureWorkflowWriteScope()
-): Promise<void> =>
-  enqueueWrite(storageArea, () => writeWorkflowStoreNow(storageArea, metadata, change, scope));
-
 const mutateWorkflowStore = <Result>(
   storageArea: AgentWorkflowsStorageArea,
   scope: WorkflowWriteScope,
@@ -1353,28 +1344,30 @@ const mutateWorkflowStore = <Result>(
     return result;
   });
 
-export const saveAgentWorkflows = async (
+export const saveAgentWorkflows = (
   storageArea: AgentWorkflowsStorageArea,
   workflows: readonly AgentWorkflow[]
 ): Promise<void> => {
   const scope = captureWorkflowWriteScope();
   const nextWorkflows = normalizeAgentWorkflows(workflows);
-  const previousWorkflows = await loadAgentWorkflows(storageArea);
-  if (!isScopeCurrent(scope)) {
-    return;
-  }
-  const nextIds = new Set(nextWorkflows.map(workflow => workflow.id));
-  await writeWorkflowStore(
-    storageArea,
-    nextWorkflows.map(workflow => toAgentWorkflowMetadata(workflow)),
-    {
-      changed: !areWorkflowListsEqual(previousWorkflows, nextWorkflows),
-      put: nextWorkflows,
-      removeIds: previousWorkflows.map(workflow => workflow.id).filter(id => !nextIds.has(id)),
-      workflows: nextWorkflows,
-    },
-    scope
-  );
+  return enqueueWrite(storageArea, async () => {
+    const previousWorkflows = await loadAgentWorkflows(storageArea);
+    if (!isScopeCurrent(scope)) {
+      return;
+    }
+    const nextIds = new Set(nextWorkflows.map(workflow => workflow.id));
+    await writeWorkflowStoreNow(
+      storageArea,
+      nextWorkflows.map(workflow => toAgentWorkflowMetadata(workflow)),
+      {
+        changed: !areWorkflowListsEqual(previousWorkflows, nextWorkflows),
+        put: nextWorkflows,
+        removeIds: previousWorkflows.map(workflow => workflow.id).filter(id => !nextIds.has(id)),
+        workflows: nextWorkflows,
+      },
+      scope
+    );
+  });
 };
 
 export const addAgentWorkflow = (

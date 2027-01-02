@@ -2299,4 +2299,29 @@ describe('workflow metadata index and cache', () => {
     expect(storage.values.has(itemKey(first.id))).toBe(false);
     expect(storage.values.has(itemKey(second.id))).toBe(false);
   });
+
+  it('serializes a workflow save with a concurrent addition', async () => {
+    const storage = createStorage();
+    const seeded: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-seeded',
+      updatedAt: 1,
+    };
+
+    const save = saveAgentWorkflows(storage, [seeded]);
+    const added = await baseCreate(storage, { name: 'Added' });
+    await save;
+
+    const ids = [seeded.id, added.id].toSorted((left, right) => left.localeCompare(right));
+    const metadata = await loadAgentWorkflowMetadata(storage);
+    expect(
+      metadata.map(item => item.id).toSorted((left, right) => left.localeCompare(right))
+    ).toStrictEqual(ids);
+    const loaded = await loadAgentWorkflows(storage);
+    expect(
+      loaded.map(workflow => workflow.id).toSorted((left, right) => left.localeCompare(right))
+    ).toStrictEqual(ids);
+  });
 });

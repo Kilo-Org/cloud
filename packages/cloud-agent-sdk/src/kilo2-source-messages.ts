@@ -89,7 +89,7 @@ export function nativeContentOffset(message: Kilo2Message): 0 | 1 {
   return message.type === 'compaction' ? 1 : 0;
 }
 
-type Kilo2NativeContent = NonNullable<Kilo2Message['content']>[number];
+export type Kilo2ContentItem = NonNullable<Kilo2Message['content']>[number];
 
 /** The fields of one native tool-result file that display needs. */
 type Kilo2ToolFile = { uri: string; mime: string; name: string | undefined };
@@ -100,7 +100,7 @@ type Kilo2ToolFile = { uri: string; mime: string; name: string | undefined };
  * not an attachment.
  */
 function kilo2ToolContentFiles(
-  part: Kilo2NativeContent
+  part: Kilo2ContentItem
 ): { fileIndex: number; file: Kilo2ToolFile }[] {
   if (
     part.type !== 'tool' ||
@@ -138,6 +138,22 @@ export type Kilo2MessageAssetClassification = Kilo2ReferenceClassification & {
   references: Kilo2FileReference[];
 };
 
+/** Authoritative attachment references produced by one native content item. */
+export function parseKilo2ContentItemFileReferences(
+  messageID: string,
+  contentIndex: number,
+  part: Kilo2ContentItem,
+  offset: 0 | 1
+): Kilo2FileReference[] {
+  return kilo2ToolContentFiles(part).map(({ fileIndex, file }) => ({
+    id: kilo2ToolFileId(messageID, contentIndex + offset, fileIndex),
+    uri: file.uri,
+    mime: file.mime,
+    fileIndex,
+    contentIndex,
+  }));
+}
+
 /** Authoritative native attachment positions, never lookalike tool input/metadata. */
 export function parseKilo2FileReferences(message: Kilo2Message): Kilo2FileReference[] {
   const result: Kilo2FileReference[] = [];
@@ -158,15 +174,7 @@ export function parseKilo2FileReferences(message: Kilo2Message): Kilo2FileRefere
   }
   const offset = nativeContentOffset(message);
   for (const [contentIndex, part] of (message.content ?? []).entries()) {
-    for (const { fileIndex, file } of kilo2ToolContentFiles(part)) {
-      result.push({
-        id: kilo2ToolFileId(message.id, contentIndex + offset, fileIndex),
-        uri: file.uri,
-        mime: file.mime,
-        fileIndex,
-        contentIndex,
-      });
-    }
+    result.push(...parseKilo2ContentItemFileReferences(message.id, contentIndex, part, offset));
   }
   return result;
 }
@@ -343,6 +351,216 @@ function groupToolReferences(
   return grouped;
 }
 
+export type Kilo2ContentItemProjection = {
+  message: Kilo2Message;
+  base: { id: string; sessionID: string };
+  info: ProjectedKilo2Message['info'];
+  /** Parts outside native content items, such as the compaction marker/summary. */
+  leadingParts: Part[];
+  offset: 0 | 1;
+};
+
+function prepareNormalizedContentItemProjection(
+  session: Kilo2Session,
+  message: Kilo2Message,
+  parentID: string
+): Kilo2ContentItemProjection | undefined {
+  const compaction = message.type === 'compaction';
+  if (message.type !== 'assistant' && !compaction) return undefined;
+  const base = { id: message.id, sessionID: session.id };
+  const model = message.model ?? session.model;
+  const agent = message.agent ?? session.agent ?? 'build';
+  const compactionEnded =
+    compaction && (message.status === 'completed' || message.status === 'failed');
+  const error =
+    message.error ??
+    (compaction && message.status === 'failed'
+      ? { type: 'unknown', message: 'Context compaction failed' }
+      : undefined);
+  const info: SessionSnapshot['messages'][number]['info'] = {
+    ...base,
+    role: 'assistant',
+    time: {
+      created: message.time.created,
+      ...(compactionEnded || message.time.completed !== undefined
+        ? { completed: message.time.completed ?? message.time.created }
+        : {}),
+    },
+    parentID,
+    agent,
+    mode: agent,
+    modelID: model?.id ?? '',
+    providerID: model?.providerID ?? 'kilo',
+    ...(model?.variant === undefined ? {} : { variant: model.variant }),
+    path: { cwd: session.location.directory, root: session.location.directory },
+    cost: message.cost ?? 0,
+    tokens: message.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    ...(message.finish ? { finish: message.finish } : {}),
+    ...(compaction ? { summary: true } : {}),
+    // A stopped turn is an interruption, not a failure, as v1 reports it.
+    ...(error
+      ? {
+          error: {
+            name: error.type === 'aborted' ? 'MessageAbortedError' : 'UnknownError',
+            data: { message: error.message },
+          } as const,
+        }
+      : {}),
+  };
+  const leadingParts: Part[] = [];
+  if (compaction) {
+    leadingParts.push({
+      id: kilo2PartId(message.id, 0),
+      messageID: message.id,
+      sessionID: session.id,
+      type: 'compaction',
+      auto: message['reason'] === 'auto',
+    });
+    // The summary is outside native content; do not shift streamed content IDs.
+    // Use the same completion signal as the transcript's completed state.
+    if (info.time.completed !== undefined && !error && message.summary?.trim())
+      leadingParts.push({
+        id: kilo2SummaryPartId(message.id),
+        messageID: message.id,
+        sessionID: session.id,
+        type: 'text',
+        text: message.summary,
+        metadata: { compactionSummary: true },
+      });
+  }
+  return {
+    message,
+    base,
+    info,
+    leadingParts,
+    offset: nativeContentOffset(message),
+  };
+}
+
+/** Prepare a native assistant/compaction message for per-content-item live projection. */
+export function prepareKilo2ContentItemProjection(
+  session: Kilo2Session,
+  nativeMessage: Kilo2Message,
+  parentID = ''
+): Kilo2ContentItemProjection | undefined {
+  const message = projectKilo2Notification(nativeMessage);
+  return prepareNormalizedContentItemProjection(session, message, parentID);
+}
+
+/** Project one native content item; shared by live and full message projection. */
+export function projectKilo2ContentItem(
+  base: { id: string; sessionID: string },
+  message: Kilo2Message,
+  item: Kilo2ContentItem,
+  index: number,
+  offset: 0 | 1,
+  options: Kilo2ProjectionOptions,
+  references: readonly Kilo2FileReference[] = []
+): Part[] {
+  const identity = {
+    id: kilo2PartId(message.id, index + offset),
+    messageID: message.id,
+    sessionID: base.sessionID,
+  };
+  if (item.type === 'text') return [{ ...identity, type: 'text', text: item.text ?? '' }];
+  if (item.type === 'reasoning')
+    return [
+      {
+        ...identity,
+        type: 'reasoning',
+        text: item.text ?? '',
+        time: {
+          start: item.time?.created ?? message.time.created,
+          ...(item.time?.completed === undefined ? {} : { end: item.time.completed }),
+        },
+      },
+    ];
+  if (item.type !== 'tool' || !item.id || !item.name || !item.state) return [];
+  const parts: Part[] = [];
+  const state = item.state;
+  const start = item.time?.ran ?? item.time?.created ?? message.time.created;
+  const nativeInput = typeof state.input === 'string' ? {} : state.input;
+  const nativeMetadata = state.metadata ?? {};
+  // The shared task card uses v1 field names. Keep these aliases in the
+  // display model so native messages remain intact for history and replay.
+  const input =
+    item.name === 'subagent' && typeof nativeInput['agent'] === 'string'
+      ? { ...nativeInput, subagent_type: nativeInput['agent'] }
+      : nativeInput;
+  const metadata =
+    item.name === 'subagent' && typeof nativeMetadata['sessionID'] === 'string'
+      ? { ...nativeMetadata, sessionId: nativeMetadata['sessionID'] }
+      : nativeMetadata;
+  const tool = {
+    ...identity,
+    type: 'tool' as const,
+    callID: item.id,
+    tool: item.name === 'shell' ? 'bash' : item.name === 'subagent' ? 'task' : item.name,
+  };
+  const attachments = references.flatMap(reference => {
+    const url = kilo2FileURL(reference, options);
+    // The tool card keeps its state and output; only the unusable file is withheld.
+    if (url === undefined) return [];
+    const name = readToolFileName((state.content ?? [])[reference.fileIndex]);
+    return [
+      {
+        ...base,
+        id: reference.id,
+        messageID: message.id,
+        type: 'file' as const,
+        mime: reference.mime,
+        url,
+        ...(name === undefined ? {} : { filename: name }),
+      },
+    ];
+  });
+  if (state.status === 'streaming')
+    parts.push({
+      ...tool,
+      state: {
+        status: 'pending',
+        input,
+        raw: typeof state.input === 'string' ? state.input : '',
+      },
+    });
+  else if (state.status === 'running')
+    parts.push({ ...tool, state: { status: 'running', input, metadata, time: { start } } });
+  else if (state.status === 'completed')
+    parts.push({
+      ...tool,
+      // A Cloud preview marks its shortened native entry; keep the marker on
+      // the display part so the complete call can be read on expansion.
+      ...(item[TOOL_DETAIL_MARKER_FIELD] === undefined
+        ? {}
+        : { [TOOL_DETAIL_MARKER_FIELD]: item[TOOL_DETAIL_MARKER_FIELD] }),
+      state: {
+        status: 'completed',
+        input,
+        metadata,
+        title: item.name,
+        output: (state.content ?? [])
+          .flatMap(part => (part.text === undefined ? [] : [part.text]))
+          .join('\n'),
+        time: { start, end: item.time?.completed ?? start },
+      },
+    });
+  else
+    parts.push({
+      ...tool,
+      state: {
+        status: 'error',
+        input,
+        metadata,
+        error: state.error?.message ?? 'Tool failed',
+        time: { start, end: item.time?.completed ?? start },
+      },
+    });
+  // One display authority for native files: specialized tool cards need
+  // not handle attachments, and ordinary FileParts avoid duplicate images.
+  parts.push(...attachments);
+  return parts;
+}
+
 /** Project one native message without the cross-message guards. */
 export function projectSingleKilo2Message(
   session: Kilo2Session,
@@ -417,172 +635,26 @@ export function projectSingleKilo2Message(
       ],
     };
   }
-  const compaction = message.type === 'compaction';
-  if (message.type !== 'assistant' && !compaction) return undefined;
-  const compactionEnded =
-    compaction && (message.status === 'completed' || message.status === 'failed');
-  const error =
-    message.error ??
-    (compaction && message.status === 'failed'
-      ? { type: 'unknown', message: 'Context compaction failed' }
-      : undefined);
-  const info: SessionSnapshot['messages'][number]['info'] = {
-    ...base,
-    role: 'assistant',
-    time: {
-      created: message.time.created,
-      ...(compactionEnded || message.time.completed !== undefined
-        ? { completed: message.time.completed ?? message.time.created }
-        : {}),
-    },
-    parentID,
-    agent,
-    mode: agent,
-    modelID: model?.id ?? '',
-    providerID: model?.providerID ?? 'kilo',
-    ...(model?.variant === undefined ? {} : { variant: model.variant }),
-    path: { cwd: session.location.directory, root: session.location.directory },
-    cost: message.cost ?? 0,
-    tokens: message.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-    ...(message.finish ? { finish: message.finish } : {}),
-    ...(compaction ? { summary: true } : {}),
-    // A stopped turn is an interruption, not a failure, as v1 reports it.
-    ...(error
-      ? {
-          error: {
-            name: error.type === 'aborted' ? 'MessageAbortedError' : 'UnknownError',
-            data: { message: error.message },
-          } as const,
-        }
-      : {}),
-  };
-  const parts: Part[] = [];
-  if (compaction) {
-    parts.push({
-      id: kilo2PartId(message.id, 0),
-      messageID: message.id,
-      sessionID: session.id,
-      type: 'compaction',
-      auto: message['reason'] === 'auto',
-    });
-    // The summary is outside native content; do not shift streamed content IDs.
-    // Use the same completion signal as the transcript's completed state.
-    if (info.time.completed !== undefined && !error && message.summary?.trim())
-      parts.push({
-        id: kilo2SummaryPartId(message.id),
-        messageID: message.id,
-        sessionID: session.id,
-        type: 'text',
-        text: message.summary,
-        metadata: { compactionSummary: true },
-      });
-  }
-  const offset = nativeContentOffset(message);
+  const shell = prepareNormalizedContentItemProjection(session, message, parentID);
+  if (!shell) return undefined;
   const parsedReferences =
     references && message === nativeMessage ? references : parseKilo2FileReferences(message);
   const referencesByContent = groupToolReferences(parsedReferences);
+  const parts: Part[] = [...shell.leadingParts];
   for (const [index, item] of (message.content ?? []).entries()) {
-    const identity = {
-      id: kilo2PartId(message.id, index + offset),
-      messageID: message.id,
-      sessionID: session.id,
-    };
-    if (item.type === 'text') parts.push({ ...identity, type: 'text', text: item.text ?? '' });
-    else if (item.type === 'reasoning')
-      parts.push({
-        ...identity,
-        type: 'reasoning',
-        text: item.text ?? '',
-        time: {
-          start: item.time?.created ?? message.time.created,
-          ...(item.time?.completed === undefined ? {} : { end: item.time.completed }),
-        },
-      });
-    else if (item.type === 'tool' && item.id && item.name && item.state) {
-      const state = item.state;
-      const start = item.time?.ran ?? item.time?.created ?? message.time.created;
-      const nativeInput = typeof state.input === 'string' ? {} : state.input;
-      const nativeMetadata = state.metadata ?? {};
-      // The shared task card uses v1 field names. Keep these aliases in the
-      // display model so native messages remain intact for history and replay.
-      const input =
-        item.name === 'subagent' && typeof nativeInput['agent'] === 'string'
-          ? { ...nativeInput, subagent_type: nativeInput['agent'] }
-          : nativeInput;
-      const metadata =
-        item.name === 'subagent' && typeof nativeMetadata['sessionID'] === 'string'
-          ? { ...nativeMetadata, sessionId: nativeMetadata['sessionID'] }
-          : nativeMetadata;
-      const tool = {
-        ...identity,
-        type: 'tool' as const,
-        callID: item.id,
-        tool: item.name === 'shell' ? 'bash' : item.name === 'subagent' ? 'task' : item.name,
-      };
-      const attachments = (referencesByContent?.get(index) ?? []).flatMap(reference => {
-        const url = kilo2FileURL(reference, options);
-        // The tool card keeps its state and output; only the unusable file is withheld.
-        if (url === undefined) return [];
-        const name = readToolFileName((state.content ?? [])[reference.fileIndex]);
-        return [
-          {
-            ...base,
-            id: reference.id,
-            messageID: message.id,
-            type: 'file' as const,
-            mime: reference.mime,
-            url,
-            ...(name === undefined ? {} : { filename: name }),
-          },
-        ];
-      });
-      if (state.status === 'streaming')
-        parts.push({
-          ...tool,
-          state: {
-            status: 'pending',
-            input,
-            raw: typeof state.input === 'string' ? state.input : '',
-          },
-        });
-      else if (state.status === 'running')
-        parts.push({ ...tool, state: { status: 'running', input, metadata, time: { start } } });
-      else if (state.status === 'completed')
-        parts.push({
-          ...tool,
-          // A Cloud preview marks its shortened native entry; keep the marker on
-          // the display part so the complete call can be read on expansion.
-          ...(item[TOOL_DETAIL_MARKER_FIELD] === undefined
-            ? {}
-            : { [TOOL_DETAIL_MARKER_FIELD]: item[TOOL_DETAIL_MARKER_FIELD] }),
-          state: {
-            status: 'completed',
-            input,
-            metadata,
-            title: item.name,
-            output: (state.content ?? [])
-              .flatMap(part => (part.text === undefined ? [] : [part.text]))
-              .join('\n'),
-            time: { start, end: item.time?.completed ?? start },
-          },
-        });
-      else
-        parts.push({
-          ...tool,
-          state: {
-            status: 'error',
-            input,
-            metadata,
-            error: state.error?.message ?? 'Tool failed',
-            time: { start, end: item.time?.completed ?? start },
-          },
-        });
-      // One display authority for native files: specialized tool cards need
-      // not handle attachments, and ordinary FileParts avoid duplicate images.
-      parts.push(...attachments);
-    }
+    parts.push(
+      ...projectKilo2ContentItem(
+        shell.base,
+        message,
+        item,
+        index,
+        shell.offset,
+        options,
+        referencesByContent?.get(index)
+      )
+    );
   }
-  return { info, parts };
+  return { info: shell.info, parts };
 }
 
 /** Project native v2 messages once, for both Cloud history and live observation. */

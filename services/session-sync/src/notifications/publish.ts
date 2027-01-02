@@ -1,6 +1,6 @@
 import { getSessionNotificationsDOStub } from '../dos/SessionNotificationsDO';
 import type { Env } from '../env';
-import type { SessionNotification } from './protocol';
+import { MAX_NOTIFICATION_BATCH_EVENTS, type SessionNotification } from './protocol';
 
 /** Bounds per-binding coalesced notification entries. */
 export const MAX_COALESCE_KEYS = 256;
@@ -22,7 +22,13 @@ type CoalesceEntry = {
   expiresAt: number;
 };
 
-type Coalescer = { entries: Map<string, CoalesceEntry> };
+type BatchItem = { entry: CoalesceEntry; event: SessionNotification; waiters: Resolve[] };
+type BatchGroup = { userID: string; env: Env; items: BatchItem[] };
+type Coalescer = {
+  entries: Map<string, CoalesceEntry>;
+  scheduled: Set<CoalesceEntry>;
+  flushQueued: boolean;
+};
 
 const coalescers = new WeakMap<object, Coalescer>();
 
@@ -36,7 +42,7 @@ function coalescerFor(env: Pick<Env, 'SESSION_NOTIFICATIONS_DO'>): Coalescer | u
   if (!binding) return undefined;
   let coalescer = coalescers.get(binding);
   if (!coalescer) {
-    coalescer = { entries: new Map() };
+    coalescer = { entries: new Map(), scheduled: new Set(), flushQueued: false };
     coalescers.set(binding, coalescer);
   }
   return coalescer;
@@ -81,6 +87,7 @@ function sweepExpired(coalescer: Coalescer, now: number): void {
   for (const [key, entry] of coalescer.entries) {
     if (entry.expiresAt > now) continue;
     coalescer.entries.delete(key);
+    coalescer.scheduled.delete(entry);
     entry.cancelled = true;
     const pending = entry.latest;
     entry.latest = undefined;
@@ -100,6 +107,7 @@ function evictForCapacity(coalescer: Coalescer): void {
     const entry = coalescer.entries.get(oldest);
     coalescer.entries.delete(oldest);
     if (!entry) continue;
+    coalescer.scheduled.delete(entry);
     entry.cancelled = true;
     const pending = entry.latest;
     entry.latest = undefined;
@@ -115,40 +123,85 @@ function evictForCapacity(coalescer: Coalescer): void {
 function scheduleFlush(coalescer: Coalescer, entry: CoalesceEntry): void {
   if (entry.scheduled || entry.cancelled) return;
   entry.scheduled = true;
+  coalescer.scheduled.add(entry);
+  if (coalescer.flushQueued) return;
+  coalescer.flushQueued = true;
   queueMicrotask(() => {
-    void flush(coalescer, entry);
+    coalescer.flushQueued = false;
+    flushScheduled(coalescer);
   });
 }
 
-async function flush(coalescer: Coalescer, entry: CoalesceEntry): Promise<void> {
-  entry.scheduled = false;
-  if (entry.cancelled || coalescer.entries.get(entry.key) !== entry) return;
-  if (entry.inFlight) return;
-  const event = entry.latest;
-  if (!event) {
-    const waiters = entry.waiters.splice(0);
-    if (coalescer.entries.get(entry.key) === entry) coalescer.entries.delete(entry.key);
-    resolveAll(waiters);
+function finishEntry(coalescer: Coalescer, entry: CoalesceEntry, waiters: Resolve[]): void {
+  entry.inFlight = false;
+  resolveAll(waiters);
+  if (!entry.cancelled && coalescer.entries.get(entry.key) === entry) {
+    if (entry.latest) {
+      entry.expiresAt = Math.max(entry.expiresAt, Date.now() + NOTIFICATION_COALESCE_TTL_MS);
+      scheduleFlush(coalescer, entry);
+    } else {
+      const remaining = entry.waiters.splice(0);
+      coalescer.entries.delete(entry.key);
+      resolveAll(remaining);
+    }
+  }
+}
+
+async function deliverGroup(coalescer: Coalescer, group: BatchGroup): Promise<void> {
+  let stub: ReturnType<typeof getSessionNotificationsDOStub>;
+  try {
+    stub = getSessionNotificationsDOStub(group.env, group.userID);
+  } catch (error) {
+    for (const item of group.items) logDeliveryFailure(item.event.type, error);
+    for (const item of group.items) finishEntry(coalescer, item.entry, item.waiters);
     return;
   }
-  entry.latest = undefined;
-  entry.inFlight = true;
-  const waiters = entry.waiters.splice(0);
-  try {
-    await deliver(entry.env, entry.userID, event);
-  } finally {
-    entry.inFlight = false;
-    resolveAll(waiters);
-    if (!entry.cancelled && coalescer.entries.get(entry.key) === entry) {
-      if (entry.latest) {
-        entry.expiresAt = Math.max(entry.expiresAt, Date.now() + NOTIFICATION_COALESCE_TTL_MS);
-        scheduleFlush(coalescer, entry);
+  for (let offset = 0; offset < group.items.length; offset += MAX_NOTIFICATION_BATCH_EVENTS) {
+    const chunk = group.items.slice(offset, offset + MAX_NOTIFICATION_BATCH_EVENTS);
+    try {
+      const [only] = chunk;
+      if (chunk.length === 1 && only) {
+        await stub.publish({ userID: group.userID, event: only.event });
       } else {
-        const remaining = entry.waiters.splice(0);
-        coalescer.entries.delete(entry.key);
-        resolveAll(remaining);
+        await stub.publishBatch({
+          userID: group.userID,
+          events: chunk.map(item => item.event),
+        });
       }
+    } catch (error) {
+      for (const item of chunk) logDeliveryFailure(item.event.type, error);
     }
+    for (const item of chunk) finishEntry(coalescer, item.entry, item.waiters);
+  }
+}
+
+function flushScheduled(coalescer: Coalescer): void {
+  const entries = [...coalescer.scheduled];
+  coalescer.scheduled.clear();
+  const groups = new Map<string, BatchGroup>();
+  for (const entry of entries) {
+    entry.scheduled = false;
+    if (entry.cancelled || coalescer.entries.get(entry.key) !== entry) continue;
+    if (entry.inFlight) continue;
+    const event = entry.latest;
+    if (!event) {
+      const waiters = entry.waiters.splice(0);
+      if (coalescer.entries.get(entry.key) === entry) coalescer.entries.delete(entry.key);
+      resolveAll(waiters);
+      continue;
+    }
+    entry.latest = undefined;
+    entry.inFlight = true;
+    const waiters = entry.waiters.splice(0);
+    let group = groups.get(entry.userID);
+    if (!group) {
+      group = { userID: entry.userID, env: entry.env, items: [] };
+      groups.set(entry.userID, group);
+    }
+    group.items.push({ entry, event, waiters });
+  }
+  for (const group of groups.values()) {
+    void deliverGroup(coalescer, group);
   }
 }
 
@@ -203,6 +256,7 @@ export async function publishNotification(
       const entry = coalescer.entries.get(key);
       if (entry) {
         coalescer.entries.delete(key);
+        coalescer.scheduled.delete(entry);
         entry.cancelled = true;
         entry.latest = undefined;
         resolveAll(entry.waiters);

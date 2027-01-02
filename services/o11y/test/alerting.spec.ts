@@ -14,8 +14,13 @@ function makeKvMock() {
     store.set(key, { value, expiration: opts?.expirationTtl });
   });
   const kv = {
-    get: vi.fn(async (key: string) => {
-      const entry = store.get(key);
+    get: vi.fn(async (keyOrKeys: string | string[]) => {
+      if (Array.isArray(keyOrKeys)) {
+        const result = new Map<string, string | null>();
+        for (const key of keyOrKeys) result.set(key, store.get(key)?.value ?? null);
+        return result;
+      }
+      const entry = store.get(keyOrKeys);
       if (!entry) return null;
       return entry.value;
     }),
@@ -254,16 +259,24 @@ describe('dedup', () => {
     );
   });
 
-  it('prefers the canonical marker over the legacy marker when both exist', async () => {
+  it('prefers the canonical marker over the legacy marker and treats an empty canonical as false', async () => {
     const store = new Map<string, string>([
       ['o11y:alert:page:error_rate:a%3Ab:c:d', 'legacy'],
       ['o11y:v2:alert:page:error_rate:a%253Ab:c:d', 'canonical'],
     ]);
-    const get = vi.fn(async (key: string) => store.get(key) ?? null);
+    const calls: string[][] = [];
+    const get = vi.fn(async (keys: string[]) => {
+      calls.push(keys);
+      return new Map(keys.map(key => [key, store.get(key) ?? null]));
+    });
     const kv = { get } as unknown as KVNamespace;
     await expect(shouldSuppress(kv, 'page', 'error_rate', 'a%3Ab', 'c', 'd')).resolves.toBe(true);
-    expect(get).toHaveBeenCalledTimes(1);
-    expect(get).toHaveBeenCalledWith('o11y:v2:alert:page:error_rate:a%253Ab:c:d');
+    expect(calls).toEqual([
+      ['o11y:v2:alert:page:error_rate:a%253Ab:c:d', 'o11y:alert:page:error_rate:a%3Ab:c:d'],
+    ]);
+
+    store.set('o11y:v2:alert:page:error_rate:a%253Ab:c:d', '');
+    await expect(shouldSuppress(kv, 'page', 'error_rate', 'a%3Ab', 'c', 'd')).resolves.toBe(false);
   });
 
   it('reads ticket suppression markers in bounded bulk chunks with canonical precedence', async () => {
@@ -388,14 +401,19 @@ describe('dedup', () => {
     expect(result).toBe(false);
   });
 
-  it('short-circuits without higher-severity lookups when the same-severity marker exists', async () => {
-    const get = vi.fn(async (key: string) =>
-      key === 'o11y:alert:info:error_rate:openai:gpt-4:kilo-gateway' ? 'marker' : null
-    );
-    const shortCircuitKv = { get } as unknown as KVNamespace;
+  it('fetches current and higher severity markers in one bounded multi-get', async () => {
+    const store = new Map<string, string | null>([
+      ['o11y:alert:page:error_rate:openai:gpt-4:kilo-gateway', 'page-marker'],
+    ]);
+    const calls: string[][] = [];
+    const get = vi.fn(async (keys: string[]) => {
+      calls.push(keys);
+      return new Map(keys.map(key => [key, store.get(key) ?? null]));
+    });
+    const batchKv = { get } as unknown as KVNamespace;
 
     const result = await shouldSuppress(
-      shortCircuitKv,
+      batchKv,
       'info',
       'error_rate',
       'openai',
@@ -404,43 +422,185 @@ describe('dedup', () => {
     );
 
     expect(result).toBe(true);
-    expect(get).toHaveBeenCalledTimes(1);
-    expect(get).toHaveBeenCalledWith('o11y:alert:info:error_rate:openai:gpt-4:kilo-gateway');
+    expect(calls).toEqual([
+      [
+        'o11y:alert:info:error_rate:openai:gpt-4:kilo-gateway',
+        'o11y:alert:page:error_rate:openai:gpt-4:kilo-gateway',
+        'o11y:alert:ticket:error_rate:openai:gpt-4:kilo-gateway',
+      ],
+    ]);
+    expect(calls.every(keys => keys.length <= 100)).toBe(true);
   });
 
-  it('looks up higher severities sequentially and stops at the first marker', async () => {
-    const pending: Array<{ key: string; resolve: (value: string | null) => void }> = [];
-    const get = vi.fn(
-      (key: string) =>
-        new Promise<string | null>(resolve => {
-          pending.push({ key, resolve });
-        })
-    );
-    const sequentialKv = { get } as unknown as KVNamespace;
-
-    const suppression = shouldSuppress(
-      sequentialKv,
-      'info',
-      'error_rate',
-      'openai',
-      'gpt-4',
-      'kilo-gateway'
-    );
-
-    expect(get).toHaveBeenCalledTimes(1);
-    expect(pending.map(entry => entry.key)).toEqual([
-      'o11y:alert:info:error_rate:openai:gpt-4:kilo-gateway',
+  it('batches canonical and unambiguous legacy keys for all checked severities', async () => {
+    const calls: string[][] = [];
+    const store = new Map<string, string | null>([
+      ['o11y:alert:page:error_rate:a%3Ab:c:d', 'legacy-page-marker'],
     ]);
+    const get = vi.fn(async (keys: string[]) => {
+      calls.push(keys);
+      return new Map(keys.map(key => [key, store.get(key) ?? null]));
+    });
+    const batchKv = { get } as unknown as KVNamespace;
 
-    pending[0].resolve(null);
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
-    expect(pending.map(entry => entry.key)).toEqual([
-      'o11y:alert:info:error_rate:openai:gpt-4:kilo-gateway',
-      'o11y:alert:page:error_rate:openai:gpt-4:kilo-gateway',
+    const result = await shouldSuppress(batchKv, 'info', 'error_rate', 'a%3Ab', 'c', 'd');
+
+    expect(result).toBe(true);
+    expect(calls).toEqual([
+      [
+        'o11y:v2:alert:info:error_rate:a%253Ab:c:d',
+        'o11y:alert:info:error_rate:a%3Ab:c:d',
+        'o11y:v2:alert:page:error_rate:a%253Ab:c:d',
+        'o11y:alert:page:error_rate:a%3Ab:c:d',
+        'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
+        'o11y:alert:ticket:error_rate:a%3Ab:c:d',
+      ],
     ]);
+  });
 
-    pending[1].resolve('page-marker');
-    await expect(suppression).resolves.toBe(true);
-    expect(get).toHaveBeenCalledTimes(2);
+  it('does not query ambiguous legacy keys when batching severities', async () => {
+    const calls: string[][] = [];
+    const store = new Map<string, string | null>([
+      ['o11y:alert:page:error_rate:a:b:c:d', 'ambiguous-legacy-marker'],
+    ]);
+    const get = vi.fn(async (keys: string[]) => {
+      calls.push(keys);
+      return new Map(keys.map(key => [key, store.get(key) ?? null]));
+    });
+    const batchKv = { get } as unknown as KVNamespace;
+
+    const result = await shouldSuppress(batchKv, 'info', 'error_rate', 'a:b', 'c', 'd');
+
+    expect(result).toBe(false);
+    expect(calls).toEqual([
+      [
+        'o11y:v2:alert:info:error_rate:a%3Ab:c:d',
+        'o11y:v2:alert:page:error_rate:a%3Ab:c:d',
+        'o11y:v2:alert:ticket:error_rate:a%3Ab:c:d',
+      ],
+    ]);
+  });
+
+  it('keeps ticket cooldown checks on isolated single-key reads', async () => {
+    const store = new Map<string, string | null>([
+      ['o11y:alert:page:error_rate:a%3Ab:c:d', 'legacy-page-marker'],
+    ]);
+    const calls: string[] = [];
+    const kv = {
+      get: async (key: string) => {
+        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
+        calls.push(key);
+        return store.get(key) ?? null;
+      },
+    } as unknown as KVNamespace;
+
+    await expect(shouldSuppress(kv, 'ticket', 'error_rate', 'a%3Ab', 'c', 'd')).resolves.toBe(true);
+    expect(calls).toEqual([
+      'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
+      'o11y:alert:ticket:error_rate:a%3Ab:c:d',
+      'o11y:v2:alert:page:error_rate:a%253Ab:c:d',
+      'o11y:alert:page:error_rate:a%3Ab:c:d',
+    ]);
+  });
+
+  it('stops ticket cooldown checks at the first live marker', async () => {
+    const store = new Map<string, string | null>([
+      ['o11y:alert:ticket:error_rate:openai:gpt-4:kilo-gateway', 'ticket-marker'],
+    ]);
+    const calls: string[] = [];
+    const kv = {
+      get: async (key: string) => {
+        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
+        calls.push(key);
+        return store.get(key) ?? null;
+      },
+    } as unknown as KVNamespace;
+
+    await expect(
+      shouldSuppress(kv, 'ticket', 'error_rate', 'openai', 'gpt-4', 'kilo-gateway')
+    ).resolves.toBe(true);
+    expect(calls).toEqual(['o11y:alert:ticket:error_rate:openai:gpt-4:kilo-gateway']);
+  });
+
+  it('does not suppress when all ticket cooldown keys miss without a multi-get', async () => {
+    const calls: string[] = [];
+    const kv = {
+      get: async (key: string) => {
+        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
+        calls.push(key);
+        return null;
+      },
+    } as unknown as KVNamespace;
+
+    await expect(shouldSuppress(kv, 'ticket', 'error_rate', 'a%3Ab', 'c', 'd')).resolves.toBe(
+      false
+    );
+    expect(calls).toEqual([
+      'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
+      'o11y:alert:ticket:error_rate:a%3Ab:c:d',
+      'o11y:v2:alert:page:error_rate:a%253Ab:c:d',
+      'o11y:alert:page:error_rate:a%3Ab:c:d',
+    ]);
+  });
+
+  it('falls back to the legacy ticket marker when the canonical read is undefined', async () => {
+    const entries = new Map<string, string | null | undefined>([
+      ['o11y:v2:alert:ticket:error_rate:a%253Ab:c:d', undefined],
+      ['o11y:alert:ticket:error_rate:a%3Ab:c:d', 'legacy-ticket-marker'],
+    ]);
+    const calls: string[] = [];
+    const kv = {
+      get: async (key: string) => {
+        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
+        calls.push(key);
+        return entries.get(key);
+      },
+    } as unknown as KVNamespace;
+
+    await expect(shouldSuppress(kv, 'ticket', 'error_rate', 'a%3Ab', 'c', 'd')).resolves.toBe(true);
+    expect(calls).toEqual([
+      'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
+      'o11y:alert:ticket:error_rate:a%3Ab:c:d',
+    ]);
+  });
+
+  it('treats an empty canonical ticket marker as shadowing a live legacy marker', async () => {
+    const entries = new Map<string, string | null>([
+      ['o11y:v2:alert:ticket:error_rate:a%253Ab:c:d', ''],
+      ['o11y:alert:ticket:error_rate:a%3Ab:c:d', 'legacy-ticket-marker'],
+    ]);
+    const calls: string[] = [];
+    const kv = {
+      get: async (key: string) => {
+        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
+        calls.push(key);
+        return entries.get(key) ?? null;
+      },
+    } as unknown as KVNamespace;
+
+    await expect(shouldSuppress(kv, 'ticket', 'error_rate', 'a%3Ab', 'c', 'd')).resolves.toBe(
+      false
+    );
+    expect(calls).toEqual([
+      'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
+      'o11y:v2:alert:page:error_rate:a%253Ab:c:d',
+      'o11y:alert:page:error_rate:a%3Ab:c:d',
+    ]);
+  });
+
+  it('propagates single-key read failures from the ticket cooldown path', async () => {
+    const calls: string[] = [];
+    const kv = {
+      get: async (key: string) => {
+        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
+        calls.push(key);
+        throw new Error('kv read failed');
+      },
+    } as unknown as KVNamespace;
+
+    await expect(
+      shouldSuppress(kv, 'ticket', 'error_rate', 'openai', 'gpt-4', 'kilo-gateway')
+    ).rejects.toThrow('kv read failed');
+    expect(calls).toEqual(['o11y:alert:ticket:error_rate:openai:gpt-4:kilo-gateway']);
   });
 });

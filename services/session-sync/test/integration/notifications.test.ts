@@ -731,6 +731,47 @@ describe('session notifications', () => {
     }
   );
 
+  it('delivers a batch of update events in order and isolates tenants', async () => {
+    const userID = `batch-${crypto.randomUUID()}`;
+    const organizationID = crypto.randomUUID();
+    const personalStream = await connect(personal(userID));
+    const orgStream = await connect(member(userID, organizationID));
+    const otherOrgStream = await connect(member(userID, crypto.randomUUID()));
+    const otherUserStream = await connect(personal(`other-${crypto.randomUUID()}`));
+    const stub = getSessionNotificationsDOStub(testEnv, userID);
+    const sessionID = newSessionID();
+    const event = (tenant: Principal['tenant'], revision: number): SessionNotification => ({
+      version: 1,
+      type: 'session.updated',
+      session: {
+        sessionID,
+        tenant,
+        revision,
+        position: revision,
+        status: null,
+        createdAt: 1,
+        updatedAt: revision,
+        deletedAt: null,
+      },
+      changedAt: revision,
+    });
+    const events = [
+      event({ type: 'user', id: userID }, 1),
+      event({ type: 'organization', id: organizationID }, 10),
+      event({ type: 'user', id: userID }, 2),
+    ];
+    expect(await stub.publishBatch({ userID, events })).toEqual({ delivered: 3 });
+    await personalStream.next('session.updated');
+    await personalStream.next('session.updated');
+    await orgStream.next('session.updated');
+    await otherOrgStream.barrier();
+    await otherUserStream.barrier();
+    expect(personalStream.events.map(item => item.session.revision)).toEqual([1, 2]);
+    expect(orgStream.events.map(item => item.session.revision)).toEqual([10]);
+    expect(otherOrgStream.events).toEqual([]);
+    expect(otherUserStream.events).toEqual([]);
+  });
+
   it('isolates users and tenants, including two creators in the same organization', async () => {
     const userID = `owner-${crypto.randomUUID()}`;
     const org = crypto.randomUUID();

@@ -571,8 +571,7 @@ async function handleV2Create(
       kiloUserId,
       sessionId: body.sessionId,
       organizationId: result.row.organization_id,
-      accessScopeId: result.scopeId,
-      childScopeId: result.scopeId,
+      cloudAgentSessionScopeId: result.scopeId,
       cloudAgentWorktreeId: assertion.worktreeId,
       memberRootKiloSessionId: result.memberRootSessionId,
     },
@@ -632,39 +631,6 @@ async function writeScopedSessionAccessCache(
   }
 }
 
-async function writeScopedChildSessionCache(
-  cache: SessionAccessCacheStub,
-  params: {
-    kiloUserId: string;
-    sessionId: string;
-    organizationId: string | null;
-    cloudAgentSessionScopeId: string;
-    cloudAgentWorktreeId: string;
-    memberRootKiloSessionId: string;
-  },
-  expectedEpoch?: number
-): Promise<void> {
-  if (expectedEpoch === undefined) return;
-  try {
-    await cache.putScopedChildValidated(
-      {
-        sessionId: params.sessionId,
-        organizationId: params.organizationId,
-        cloudAgentSessionScopeId: params.cloudAgentSessionScopeId,
-        cloudAgentWorktreeId: params.cloudAgentWorktreeId,
-        memberRootKiloSessionId: params.memberRootKiloSessionId,
-      },
-      expectedEpoch
-    );
-  } catch (error) {
-    console.error('Failed to warm scoped child session cache after scoped session creation', {
-      kiloUserId: params.kiloUserId,
-      sessionId: params.sessionId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
 async function warmScopedSessionAccessCache(
   c: Context<ApiContext>,
   params: {
@@ -696,8 +662,7 @@ async function warmScopedCreateCaches(
     kiloUserId: string;
     sessionId: string;
     organizationId: string | null;
-    accessScopeId: string | null;
-    childScopeId: string;
+    cloudAgentSessionScopeId: string;
     cloudAgentWorktreeId: string;
     memberRootKiloSessionId: string;
   },
@@ -715,30 +680,26 @@ async function warmScopedCreateCaches(
     });
     return;
   }
-  const warm = Promise.all([
-    writeScopedSessionAccessCache(
-      cache,
-      {
+  const warm = (async () => {
+    try {
+      await cache.putScopedChildWithAccessValidated(
+        {
+          sessionId: params.sessionId,
+          organizationId: params.organizationId,
+          cloudAgentSessionScopeId: params.cloudAgentSessionScopeId,
+          cloudAgentWorktreeId: params.cloudAgentWorktreeId,
+          memberRootKiloSessionId: params.memberRootKiloSessionId,
+        },
+        expectedEpoch
+      );
+    } catch (error) {
+      console.error('Failed to warm scoped child session cache after scoped session creation', {
         kiloUserId: params.kiloUserId,
         sessionId: params.sessionId,
-        organizationId: params.organizationId,
-        cloudAgentSessionScopeId: params.accessScopeId,
-      },
-      expectedEpoch
-    ),
-    writeScopedChildSessionCache(
-      cache,
-      {
-        kiloUserId: params.kiloUserId,
-        sessionId: params.sessionId,
-        organizationId: params.organizationId,
-        cloudAgentSessionScopeId: params.childScopeId,
-        cloudAgentWorktreeId: params.cloudAgentWorktreeId,
-        memberRootKiloSessionId: params.memberRootKiloSessionId,
-      },
-      expectedEpoch
-    ),
-  ]).then(() => undefined);
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  })();
   const executionContext = getOptionalExecutionContext(c);
   if (executionContext) executionContext.waitUntil(warm);
   else await warm;

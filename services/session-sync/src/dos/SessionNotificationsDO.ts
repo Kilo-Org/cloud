@@ -12,7 +12,12 @@ import {
   verifyTicket,
   type LiveTicket,
 } from '../live/ticket';
-import { NOTIFICATION_SOCKET_CONTRACT, sessionNotificationSchema } from '../notifications/protocol';
+import {
+  NOTIFICATION_SOCKET_CONTRACT,
+  sessionNotificationBatchSchema,
+  sessionNotificationSchema,
+  type SessionNotification,
+} from '../notifications/protocol';
 import { userIDSchema } from '../protocol';
 
 const attachmentSchema = z.object({
@@ -31,6 +36,10 @@ const frameSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('ping') }),
 ]);
 const publishSchema = z.strictObject({ userID: userIDSchema, event: sessionNotificationSchema });
+const publishBatchSchema = z.strictObject({
+  userID: userIDSchema,
+  events: sessionNotificationBatchSchema,
+});
 const encoder = new TextEncoder();
 
 function name(userID: string): string {
@@ -125,15 +134,29 @@ export class SessionNotificationsDO extends DurableObject<Env> {
   publish(input: unknown): { delivered: number } {
     const { userID, event } = publishSchema.parse(input);
     if (!this.matches(userID)) throw new Error('Notification user does not match');
+    return { delivered: this.broadcast([event]) };
+  }
+
+  publishBatch(input: unknown): { delivered: number } {
+    const { userID, events } = publishBatchSchema.parse(input);
+    if (!this.matches(userID)) throw new Error('Notification user does not match');
+    return { delivered: this.broadcast(events) };
+  }
+
+  private broadcast(events: SessionNotification[]): number {
+    const connections = this.connections();
     let delivered = 0;
-    for (const [ws, state] of this.connections()) {
-      const tenant = state.ticket.tenant;
-      if (tenant.type !== event.session.tenant.type || tenant.id !== event.session.tenant.id)
-        continue;
-      if (send(ws, event)) delivered++;
-      else this.close(ws, state, 1011, 'Notification delivery failed');
+    for (const event of events) {
+      for (const [ws, state] of connections) {
+        if (state.closed) continue;
+        const tenant = state.ticket.tenant;
+        if (tenant.type !== event.session.tenant.type || tenant.id !== event.session.tenant.id)
+          continue;
+        if (send(ws, event)) delivered++;
+        else this.close(ws, state, 1011, 'Notification delivery failed');
+      }
     }
-    return { delivered };
+    return delivered;
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {

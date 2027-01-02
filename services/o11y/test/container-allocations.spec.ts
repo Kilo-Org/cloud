@@ -26,7 +26,14 @@ function instance(id: string, state: string) {
 
 function makeEnv(token = 'test-token') {
   const store = new Map<string, string>();
-  const get = vi.fn(async (key: string) => store.get(key) ?? null);
+  const get = vi.fn(async (keyOrKeys: string | string[]) => {
+    if (Array.isArray(keyOrKeys)) {
+      const result = new Map<string, string | null>();
+      for (const key of keyOrKeys) result.set(key, store.get(key) ?? null);
+      return result;
+    }
+    return store.get(keyOrKeys) ?? null;
+  });
   const put = vi.fn(async (key: string, value: string, _options?: KVNamespacePutOptions) => {
     store.set(key, value);
   });

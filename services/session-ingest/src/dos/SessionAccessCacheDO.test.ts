@@ -214,6 +214,143 @@ describe('SessionAccessCacheDO tombstone pruning', () => {
   });
 });
 
+const scopedChildAccess = {
+  sessionId: 'ses_scoped_combined',
+  organizationId: 'org_1',
+  cloudAgentSessionScopeId: 'scope_1',
+  cloudAgentWorktreeId: 'worktree_1',
+  memberRootKiloSessionId: 'ses_member_root',
+};
+
+describe('SessionAccessCacheDO scoped combined write', () => {
+  it('writes fence, scoped child, and access row with one fence scan and one fence write', async () => {
+    const { instance, store, listCalls, insertedRows } = makeDO();
+    const now = Date.now();
+    store.set('cloudAgentScope/ses_existing', {
+      identity: JSON.stringify(['scope_old', 'org_old']),
+      expiresAt: now + 60_000,
+    });
+    store.set('deletedSession/ses_lapsed', now - 1);
+    store.set('invalidationEpoch', 2);
+
+    await instance.putScopedChildWithAccessValidated(scopedChildAccess, 2);
+
+    expect(listCalls.filter(call => call.prefix === 'cloudAgentScope/')).toHaveLength(1);
+    expect(listCalls.filter(call => call.prefix === 'scopedChild/')).toHaveLength(1);
+    expect(store.has(`cloudAgentScope/${scopedChildAccess.sessionId}`)).toBe(false);
+    expect(store.has(`scopedChild/${scopedChildAccess.sessionId}`)).toBe(false);
+    expect(store.has('deletedSession/ses_lapsed')).toBe(false);
+    const rows = insertedRows as Array<Record<string, unknown>>;
+    expect(rows).toHaveLength(4);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          session_id: 'ses_existing',
+          identity: JSON.stringify(['scope_old', 'org_old']),
+        }),
+        expect.objectContaining({
+          session_id: scopedChildAccess.sessionId,
+          identity: JSON.stringify(['scope_1', 'org_1']),
+        }),
+        expect.objectContaining({
+          session_id: scopedChildAccess.sessionId,
+          organization_id: 'org_1',
+          cloud_agent_session_scope_id: 'scope_1',
+          cloud_agent_worktree_id: 'worktree_1',
+          member_root_kilo_session_id: 'ses_member_root',
+        }),
+        expect.objectContaining({
+          session_id: scopedChildAccess.sessionId,
+          organization_id: 'org_1',
+          cloud_agent_session_scope_id: 'scope_1',
+          authorization_expires_at: expect.any(Number),
+        }),
+      ])
+    );
+    expect(
+      rows.filter(
+        row =>
+          'identity' in row &&
+          row.identity === JSON.stringify(['scope_1', 'org_1']) &&
+          row.session_id === scopedChildAccess.sessionId
+      )
+    ).toHaveLength(1);
+  });
+
+  it('writes nothing when the expected epoch is stale', async () => {
+    const { instance, store, listCalls, insertedRows } = makeDO();
+    store.set('invalidationEpoch', 3);
+
+    await instance.putScopedChildWithAccessValidated(scopedChildAccess, 2);
+
+    expect(store.has(`cloudAgentScope/${scopedChildAccess.sessionId}`)).toBe(false);
+    expect(store.has(`scopedChild/${scopedChildAccess.sessionId}`)).toBe(false);
+    expect(listCalls).toHaveLength(0);
+    expect(insertedRows).toHaveLength(0);
+  });
+
+  it('writes nothing when a tombstone, conflicting fence, or conflicting child blocks the write', async () => {
+    {
+      const { instance, store, insertedRows } = makeDO();
+      store.set(`deletedSession/${scopedChildAccess.sessionId}`, Date.now() + 60_000);
+      await instance.putScopedChildWithAccessValidated(scopedChildAccess, 0);
+      expect(store.has(`cloudAgentScope/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(store.has(`scopedChild/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(insertedRows).toHaveLength(0);
+    }
+    {
+      const { instance, store, insertedRows } = makeDO();
+      store.set(`cloudAgentScope/${scopedChildAccess.sessionId}`, {
+        identity: JSON.stringify(['scope_other', 'org_1']),
+        expiresAt: Date.now() + 60_000,
+      });
+      await instance.putScopedChildWithAccessValidated(scopedChildAccess, 0);
+      expect(store.has(`scopedChild/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(insertedRows).toHaveLength(0);
+    }
+    {
+      const { instance, store, insertedRows } = makeDO();
+      store.set(`scopedChild/${scopedChildAccess.sessionId}`, {
+        organizationId: 'org_1',
+        cloudAgentSessionScopeId: 'scope_1',
+        cloudAgentWorktreeId: 'worktree_other',
+        memberRootKiloSessionId: 'ses_member_root',
+        expiresAt: Date.now() + 60_000,
+      });
+      await instance.putScopedChildWithAccessValidated(scopedChildAccess, 0);
+      expect(store.has(`cloudAgentScope/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(insertedRows).toHaveLength(0);
+    }
+  });
+
+  it('writes nothing when validation fails or invalidation occurs during lazy migration', async () => {
+    {
+      const { instance, store, insertedRows } = makeDO();
+      cacheMocks.migrate.mockImplementationOnce(() =>
+        Promise.reject(new Error('migration failed'))
+      );
+      await expect(instance.putScopedChildWithAccessValidated(scopedChildAccess)).rejects.toThrow(
+        'migration failed'
+      );
+      expect(store.has(`cloudAgentScope/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(store.has(`scopedChild/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(insertedRows).toHaveLength(0);
+    }
+    {
+      const { instance, store, insertedRows } = makeDO();
+      const pending = Promise.withResolvers<void>();
+      cacheMocks.migrate.mockImplementationOnce(() => pending.promise);
+      const write = instance.putScopedChildWithAccessValidated(scopedChildAccess, 0);
+      await instance.invalidateOrganization('org_1');
+      pending.resolve();
+      await write;
+      expect(store.has(`cloudAgentScope/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(store.has(`scopedChild/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(insertedRows).toHaveLength(0);
+    }
+  });
+});
+
 describe('SessionAccessCacheDO lazy migration', () => {
   it('coalesces concurrent validations onto one in-flight migration', async () => {
     const { instance, insertedRows } = makeDO();

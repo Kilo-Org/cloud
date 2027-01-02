@@ -130,6 +130,14 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     return this.schemaReady || hasStoredTable(this.db, getTableName(sessions));
   }
 
+  private hasStoredAccessCacheTables(): boolean {
+    return (
+      this.schemaReady ||
+      (hasStoredTable(this.db, getTableName(scopeIdentityFences)) &&
+        hasStoredTable(this.db, getTableName(scopedChildAccess)))
+    );
+  }
+
   private async ensureMigrated(): Promise<void> {
     if (this.schemaReady) return;
     this.migration ??= (async () => {
@@ -144,6 +152,19 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
       throw error;
     });
     await this.migration;
+  }
+
+  /** Deletes pre-migration KV scoped child entries, optionally only those matching a predicate. */
+  private deleteLegacyScopedChildEntries(
+    predicate?: (entry: StoredScopedChildAccess) => boolean
+  ): void {
+    for (const [key, value] of this.ctx.storage.kv.list<unknown>({
+      prefix: SCOPED_CHILD_KEY_PREFIX,
+    })) {
+      if (predicate === undefined || (isStoredScopedChildAccess(value) && predicate(value))) {
+        this.ctx.storage.kv.delete(key);
+      }
+    }
   }
 
   /** Moves pre-existing KV fences and scoped child entries into the indexed SQLite tables. */
@@ -256,7 +277,7 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
 
   async getScopedChildAccess(sessionId: string): Promise<CachedScopedChildAccess | null> {
     if (this.tombstoneExpiresAt(sessionId) !== null) return null;
-    if (!this.hasStoredSchema()) {
+    if (!this.hasStoredAccessCacheTables()) {
       const key = scopedChildKey(sessionId);
       const stored = this.ctx.storage.kv.get<unknown>(key);
       if (stored === undefined) return null;
@@ -333,30 +354,39 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     if (existingScope !== null && existingScope !== expectedScope) return;
     if (this.scopedChildEntryConflictsWith(access, now)) return;
 
-    this.pruneScopedChildEntries(now, access.sessionId);
     this.writeScopeIdentity(access.sessionId, expectedScope, now);
-    const expiresAt = now + SESSION_ACCESS_CACHE_TTL_MS;
-    this.db
-      .insert(scopedChildAccess)
-      .values({
-        session_id: access.sessionId,
-        organization_id: access.organizationId,
-        cloud_agent_session_scope_id: access.cloudAgentSessionScopeId,
-        cloud_agent_worktree_id: access.cloudAgentWorktreeId,
-        member_root_kilo_session_id: access.memberRootKiloSessionId,
-        expires_at: expiresAt,
-      })
-      .onConflictDoUpdate({
-        target: scopedChildAccess.session_id,
-        set: {
-          organization_id: access.organizationId,
-          cloud_agent_session_scope_id: access.cloudAgentSessionScopeId,
-          cloud_agent_worktree_id: access.cloudAgentWorktreeId,
-          member_root_kilo_session_id: access.memberRootKiloSessionId,
-          expires_at: expiresAt,
-        },
-      })
-      .run();
+    this.writeScopedChildEntry(access, now);
+  }
+
+  /**
+   * Warms both the access row and scoped-child resolution for a V2 scoped create in one RPC,
+   * sharing epoch, tombstone, fence, and conflict validation while writing the fence once.
+   */
+  async putScopedChildWithAccessValidated(
+    access: CachedScopedChildAccess,
+    expectedEpoch?: number
+  ): Promise<void> {
+    const startEpoch = this.currentInvalidationEpoch();
+    if (expectedEpoch !== undefined && expectedEpoch !== startEpoch) return;
+    if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
+    const scopeKey = scopeIdentityKey(access.sessionId);
+    const expectedScope = scopeIdentity(access.cloudAgentSessionScopeId, access.organizationId);
+    if (!this.schemaReady) {
+      const fenceNow = Date.now();
+      const existingScope = this.liveScopeIdentity(scopeKey, fenceNow);
+      if (existingScope !== null && existingScope !== expectedScope) return;
+      if (this.legacyScopedChildEntryConflictsWith(access, fenceNow)) return;
+      await this.ensureMigrated();
+      if (this.currentInvalidationEpoch() !== startEpoch) return;
+      if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
+    }
+    const now = Date.now();
+    const existingScope = this.liveScopeIdentityFromDb(access.sessionId, now);
+    if (existingScope !== null && existingScope !== expectedScope) return;
+    if (this.scopedChildEntryConflictsWith(access, now)) return;
+    this.writeScopeIdentity(access.sessionId, expectedScope, now);
+    this.writeScopedChildEntry(access, now);
+    this.writeAccessRow(access, now);
   }
 
   async putValidated(access: CachedSessionAccess, expectedEpoch?: number): Promise<void> {
@@ -384,6 +414,10 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     if (access.cloudAgentSessionScopeId != null) {
       this.writeScopeIdentity(access.sessionId, expectedScope, now);
     }
+    this.writeAccessRow(access, now);
+  }
+
+  private writeAccessRow(access: CachedSessionAccess, now: number): void {
     const authorizationExpiresAt = now + SESSION_ACCESS_CACHE_TTL_MS;
     // Expired rows are unreadable but would otherwise accumulate forever;
     // purging on write keeps per-user storage bounded without a schedule.
@@ -418,6 +452,8 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     this.ctx.storage.kv.delete(scopedChildKey(sessionId));
     if (this.hasStoredSchema()) {
       this.db.delete(sessions).where(eq(sessions.session_id, sessionId)).run();
+    }
+    if (this.hasStoredAccessCacheTables()) {
       this.db
         .delete(scopeIdentityFences)
         .where(eq(scopeIdentityFences.session_id, sessionId))
@@ -431,6 +467,8 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     this.ctx.storage.kv.delete(scopedChildKey(sessionId));
     if (this.hasStoredSchema()) {
       this.db.delete(sessions).where(eq(sessions.session_id, sessionId)).run();
+    }
+    if (this.hasStoredAccessCacheTables()) {
       this.db.delete(scopedChildAccess).where(eq(scopedChildAccess.session_id, sessionId)).run();
     }
   }
@@ -439,20 +477,30 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     this.bumpInvalidationEpoch();
     // Scope-identity fences survive invalidation so a late unscoped write cannot replace an
     // adopted child scope; only the cached resolutions and access rows are evicted.
+    if (!this.schemaReady) {
+      this.deleteLegacyScopedChildEntries(entry => entry.organizationId === organizationId);
+    }
     if (this.hasStoredSchema()) {
+      this.db.delete(sessions).where(eq(sessions.organization_id, organizationId)).run();
+    }
+    if (this.hasStoredAccessCacheTables()) {
       this.db
         .delete(scopedChildAccess)
         .where(eq(scopedChildAccess.organization_id, organizationId))
         .run();
-      this.db.delete(sessions).where(eq(sessions.organization_id, organizationId)).run();
     }
   }
 
   async invalidateAll(): Promise<void> {
     this.bumpInvalidationEpoch();
+    if (!this.schemaReady) {
+      this.deleteLegacyScopedChildEntries();
+    }
     if (this.hasStoredSchema()) {
-      this.db.delete(scopedChildAccess).run();
       this.db.delete(sessions).run();
+    }
+    if (this.hasStoredAccessCacheTables()) {
+      this.db.delete(scopedChildAccess).run();
     }
   }
 
@@ -619,6 +667,32 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
       stored.cloudAgentWorktreeId !== access.cloudAgentWorktreeId ||
       stored.memberRootKiloSessionId !== access.memberRootKiloSessionId
     );
+  }
+
+  private writeScopedChildEntry(access: CachedScopedChildAccess, now: number): void {
+    this.pruneScopedChildEntries(now, access.sessionId);
+    const expiresAt = now + SESSION_ACCESS_CACHE_TTL_MS;
+    this.db
+      .insert(scopedChildAccess)
+      .values({
+        session_id: access.sessionId,
+        organization_id: access.organizationId,
+        cloud_agent_session_scope_id: access.cloudAgentSessionScopeId,
+        cloud_agent_worktree_id: access.cloudAgentWorktreeId,
+        member_root_kilo_session_id: access.memberRootKiloSessionId,
+        expires_at: expiresAt,
+      })
+      .onConflictDoUpdate({
+        target: scopedChildAccess.session_id,
+        set: {
+          organization_id: access.organizationId,
+          cloud_agent_session_scope_id: access.cloudAgentSessionScopeId,
+          cloud_agent_worktree_id: access.cloudAgentWorktreeId,
+          member_root_kilo_session_id: access.memberRootKiloSessionId,
+          expires_at: expiresAt,
+        },
+      })
+      .run();
   }
 
   /**

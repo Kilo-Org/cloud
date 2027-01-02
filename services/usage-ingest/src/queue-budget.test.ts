@@ -46,7 +46,7 @@ it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 wi
     {
       queue: USAGE_INGEST_QUEUES.eu.source,
       max_batch_size: MAX_LLM_USAGE_BATCH_SIZE,
-      max_batch_timeout: 0,
+      max_batch_timeout: 1,
       max_concurrency: 225,
       max_retries: QUEUE_MAX_RETRIES,
       retry_delay: 60,

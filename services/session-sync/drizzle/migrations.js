@@ -8,6 +8,7 @@ import m0005 from './0005_session_status.sql';
 import m0006 from './0006_strong_excalibur.sql';
 import m0007 from './0007_lonely_nemesis.sql';
 import m0008 from './0008_generated_title.sql';
+import m0009 from './0009_blobs_pending_epoch_idx.sql';
 
 export default {
   journal,
@@ -21,5 +22,6 @@ export default {
     m0006,
     m0007,
     m0008,
+    m0009,
   },
 };

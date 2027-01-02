@@ -45,6 +45,11 @@ const staleMigrations = {
   migrations: migrations.migrations,
 };
 
+const preSessionAccessCacheMigrations = {
+  journal: { entries: migrations.journal.entries.slice(0, 11) },
+  migrations: migrations.migrations,
+};
+
 type SqlRecorder = {
   statements: string[];
   restore: () => void;
@@ -613,6 +618,115 @@ describe('SessionAccessCacheDO lazy migrations', () => {
           cloud_agent_session_scope_id: 'scope_stale',
         },
       ]);
+    });
+  });
+
+  it('handles pre-0011 reads, deletes, and invalidations before any write', async () => {
+    const suffix = crypto.randomUUID().replaceAll('-', '');
+    const stub = cacheStub(`usr_cache_pre_0011_${suffix}`);
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const otherOrganizationId = '22222222-2222-4222-8222-222222222222';
+    const sessionId = 'ses_pre_0011_session_00000001';
+    const removedSessionId = 'ses_pre_0011_removed_00000002';
+    const childSessionId = 'ses_pre_0011_child_0000000003';
+    const otherChildSessionId = 'ses_pre_0011_other_0000000004';
+    const now = Date.now();
+    const childEntry = {
+      organizationId,
+      cloudAgentSessionScopeId: 'scope_pre_0011',
+      cloudAgentWorktreeId: 'worktree_pre_0011',
+      memberRootKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+      expiresAt: now + 60_000,
+    };
+
+    await runInDurableObject(stub, async (instance, state) => {
+      await migrate(drizzle(state.storage, { logger: false }), preSessionAccessCacheMigrations);
+      state.storage.sql.exec(
+        'INSERT INTO sessions (session_id, organization_id, cloud_agent_session_scope_id, authorization_expires_at) VALUES (?, ?, ?, ?)',
+        sessionId,
+        organizationId,
+        'scope_pre_0011',
+        now + 60_000
+      );
+      state.storage.sql.exec(
+        'INSERT INTO sessions (session_id, organization_id, cloud_agent_session_scope_id, authorization_expires_at) VALUES (?, ?, ?, ?)',
+        removedSessionId,
+        organizationId,
+        'scope_pre_0011',
+        now + 60_000
+      );
+      state.storage.kv.put(
+        `cloudAgentScope/${sessionId}`,
+        JSON.stringify(['scope_pre_0011', organizationId])
+      );
+      state.storage.kv.put(`scopedChild/${sessionId}`, childEntry);
+      state.storage.kv.put(`scopedChild/${childSessionId}`, childEntry);
+      state.storage.kv.put(`scopedChild/${otherChildSessionId}`, {
+        ...childEntry,
+        organizationId: otherOrganizationId,
+      });
+
+      await expect(instance.getAccess(sessionId)).resolves.toEqual({
+        sessionId,
+        organizationId,
+        cloudAgentSessionScopeId: 'scope_pre_0011',
+      });
+      await expect(instance.getScopedChildAccess(childSessionId)).resolves.toEqual({
+        sessionId: childSessionId,
+        organizationId: childEntry.organizationId,
+        cloudAgentSessionScopeId: childEntry.cloudAgentSessionScopeId,
+        cloudAgentWorktreeId: childEntry.cloudAgentWorktreeId,
+        memberRootKiloSessionId: childEntry.memberRootKiloSessionId,
+      });
+
+      await expect(instance.deleteSession(sessionId)).resolves.toBeUndefined();
+      expect(state.storage.kv.get(`cloudAgentScope/${sessionId}`)).toBeUndefined();
+      expect(state.storage.kv.get(`scopedChild/${sessionId}`)).toBeUndefined();
+
+      await expect(instance.remove(removedSessionId)).resolves.toBeUndefined();
+
+      await expect(instance.invalidateOrganization(organizationId)).resolves.toBeUndefined();
+      expect(state.storage.kv.get(`scopedChild/${otherChildSessionId}`)).toBeDefined();
+
+      await expect(instance.invalidateAll()).resolves.toBeUndefined();
+      const remainingKeys = [...state.storage.kv.list()]
+        .map(([key]) => key)
+        .filter(key => key.startsWith('scopedChild/'));
+      expect(remainingKeys).toEqual([]);
+      expect(userTables(state)).not.toContain('scoped_child_access');
+      expect(userTables(state)).not.toContain('scope_identity_fences');
+    });
+  });
+
+  it('clears legacy KV scoped child entries on invalidation of a brand-new object', async () => {
+    const suffix = crypto.randomUUID().replaceAll('-', '');
+    const stub = cacheStub(`usr_cache_kv_invalidation_${suffix}`);
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const childSessionId = 'ses_kv_child_00000000000000001';
+
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.kv.put(`scopedChild/${childSessionId}`, {
+        organizationId,
+        cloudAgentSessionScopeId: 'scope_kv',
+        cloudAgentWorktreeId: 'worktree_kv',
+        memberRootKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+        expiresAt: Date.now() + 60_000,
+      });
+      await instance.invalidateOrganization(organizationId);
+      expect(state.storage.kv.get(`scopedChild/${childSessionId}`)).toBeUndefined();
+    });
+
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.kv.put(`scopedChild/${childSessionId}`, {
+        organizationId,
+        cloudAgentSessionScopeId: 'scope_kv',
+        cloudAgentWorktreeId: 'worktree_kv',
+        memberRootKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+        expiresAt: Date.now() + 60_000,
+      });
+      await instance.invalidateAll();
+      expect(state.storage.kv.get(`scopedChild/${childSessionId}`)).toBeUndefined();
+      expect(userTables(state)).toEqual([]);
     });
   });
 });

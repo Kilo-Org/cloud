@@ -36,10 +36,9 @@ import {
 /** The clean public vocabulary of the `/v1` API. No internal provider or harness names leak. */
 export const sandboxProviderSchema = z.enum(PUBLIC_SANDBOX_PROVIDERS);
 /** A sandbox read can still report a workspace placed on the retired Vercel compute. */
+const storedSandboxProviderSchema = z.enum(STORED_SANDBOX_PROVIDERS);
 /** Public HTTP directory listing page cap; the internal protocol allows up to 1000. */
 const PUBLIC_FILE_LIST_LIMIT_MAX = 200;
-
-const storedSandboxProviderSchema = z.enum(STORED_SANDBOX_PROVIDERS);
 export const sandboxSizeSchema = z.enum(SANDBOX_SIZES);
 export const sandboxStatusSchema = z.enum([
   'starting',

@@ -63,6 +63,7 @@ describe('sandbox file protocol contracts', () => {
     expect(sandboxFileListSchema.safeParse({ entries: [entry], nextCursor: null }).success).toBe(
       true
     );
+    expect(sandboxFileListSchema.safeParse({ entries: [entry] }).success).toBe(false);
     expect(
       sandboxFileListSchema.safeParse({ entries: [entry], nextCursor: null, extra: true }).success
     ).toBe(false);

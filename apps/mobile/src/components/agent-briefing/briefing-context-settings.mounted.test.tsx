@@ -601,7 +601,9 @@ it('announces a failed save to screen readers while keeping the error toast', ()
   act(() => {
     onError(new Error('save failed'), {}, undefined);
   });
+  expect(toast.error).toHaveBeenCalledTimes(1);
   expect(toast.error).toHaveBeenCalledWith('Could not save setting.', undefined);
+  expect(paid.announceForAccessibility).toHaveBeenCalledTimes(1);
   expect(paid.announceForAccessibility).toHaveBeenCalledWith('Could not save setting.');
   act(() => {
     mounted.unmount();

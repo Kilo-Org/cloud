@@ -707,16 +707,15 @@ export const createLocalAgentControllerRegistry = ({
 
           for (const [handle, tabs] of Object.entries(nextTabs)) {
             const previous = previousTabs[handle];
+            // Absent tab entries mean unknown while the dedicated key is
+            // Unreadable; ending a session materializes [] without a tab change.
+            const changedTabs =
+              previous === undefined ? tabs.length > 0 : !sameNumbers(previous, tabs);
 
-            if (
-              overrideHandles.has(handle) ||
-              (previous !== undefined && sameNumbers(previous, tabs))
-            ) {
-              continue;
+            if (!overrideHandles.has(handle) && changedTabs) {
+              overrides.push(handle);
+              overrideHandles.add(handle);
             }
-
-            overrides.push(handle);
-            overrideHandles.add(handle);
           }
 
           nextState = { ...next, inlineTabOverrides: overrides };

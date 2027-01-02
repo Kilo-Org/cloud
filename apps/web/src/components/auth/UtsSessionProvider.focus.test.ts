@@ -23,6 +23,7 @@ import React, { act, createElement, useState } from 'react';
 import {
   QueryClient,
   QueryClientProvider,
+  QueryObserver,
   environmentManager,
   focusManager,
   useQuery,
@@ -31,7 +32,12 @@ import {
 import type { Root } from 'react-dom/client';
 import { useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import { useUser } from '@/hooks/useUser';
-import { UtsSessionProvider, useBrowserViewer, useUtsBrowserStatus } from './UtsSessionProvider';
+import {
+  UtsSessionProvider,
+  clearOrganizationAuditLogQueries,
+  useBrowserViewer,
+  useUtsBrowserStatus,
+} from './UtsSessionProvider';
 import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 const START = new Date('2026-11-28T12:00:00.000Z');
@@ -93,6 +99,60 @@ const PEER_SIGN_OUT = JSON.stringify({
   data: { trigger: 'signout' },
   timestamp: 1764331200,
 });
+
+const ORGANIZATION_AUDIT_LOGS_QUERY_KEYS = [
+  [['organizations', 'auditLogs', 'list'], { input: { organizationId: 'org-1' }, type: 'query' }],
+  [
+    ['organizations', 'auditLogs', 'getSummary'],
+    { input: { organizationId: 'org-1' }, type: 'query' },
+  ],
+] as const;
+
+const ORGANIZATION_WITH_MEMBERS_QUERY_KEY = [
+  ['organizations', 'withMembers'],
+  { input: { organizationId: 'org-1' }, type: 'query' },
+] as const;
+
+const ORGANIZATION_QUERY_KEYS = [
+  ...ORGANIZATION_AUDIT_LOGS_QUERY_KEYS,
+  ORGANIZATION_WITH_MEMBERS_QUERY_KEY,
+] as const;
+
+const ORGANIZATION_ROOT_QUERY_KEYS = [
+  [['organizations', 'auditLogs']],
+  [['organizations', 'withMembers']],
+] as const;
+
+function seedOrganizationQueries(queryClient: QueryClient) {
+  for (const key of ORGANIZATION_QUERY_KEYS) {
+    queryClient.setQueryData(key, { marker: 'organization-query' });
+  }
+}
+
+function expectOrganizationQueriesPreserved(queryClient: QueryClient | undefined) {
+  for (const key of ORGANIZATION_QUERY_KEYS) {
+    expect(queryClient?.getQueryData(key)).toEqual({ marker: 'organization-query' });
+  }
+}
+
+function expectOrganizationQueriesCleared(queryClient: QueryClient | undefined) {
+  for (const key of ORGANIZATION_QUERY_KEYS) {
+    expect(queryClient?.getQueryData(key)).toBeUndefined();
+  }
+}
+
+function spyOrganizationCacheCleanup(queryClient: QueryClient) {
+  const cancel = jest.spyOn(queryClient, 'cancelQueries');
+  const remove = jest.spyOn(queryClient, 'removeQueries');
+  return () => {
+    for (const queryKey of ORGANIZATION_ROOT_QUERY_KEYS) {
+      expect(cancel).toHaveBeenCalledWith({ queryKey });
+      expect(remove).toHaveBeenCalledWith({ queryKey });
+    }
+    cancel.mockRestore();
+    remove.mockRestore();
+  };
+}
 
 function SessionProbe() {
   const viewer = useBrowserViewer();
@@ -678,6 +738,8 @@ describe('UtsSessionProvider revalidation', () => {
     }
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    seedOrganizationQueries(client!);
+    const expectOrganizationCacheCleanup = spyOrganizationCacheCleanup(client!);
 
     await act(async () => {
       dispatchStorage('nextauth.message', PEER_SIGN_OUT);
@@ -700,6 +762,8 @@ describe('UtsSessionProvider revalidation', () => {
       expect(client?.getQueryState(key)?.isInvalidated).toBe(true);
     }
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expectOrganizationQueriesCleared(client);
+    expectOrganizationCacheCleanup();
   });
 
   test('a back-forward cache restore drops cached device lists while no card is mounted', async () => {
@@ -714,6 +778,7 @@ describe('UtsSessionProvider revalidation', () => {
       { viewer: 'u1', reset: 0 },
     ] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    seedOrganizationQueries(client!);
     client?.setQueryData(profileKey, []);
     client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
     client?.setQueryData(ORGANIZATION_KILO_PASS_KEY, { usage: 1 });
@@ -722,13 +787,17 @@ describe('UtsSessionProvider revalidation', () => {
       dispatchPageShow(false);
     });
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expectOrganizationQueriesPreserved(client);
     expect(client?.getQueryData(profileKey)).toEqual([]);
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
 
+    const expectOrganizationCacheCleanup = spyOrganizationCacheCleanup(client!);
     await act(async () => {
       dispatchPageShow(true);
     });
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expectOrganizationQueriesCleared(client);
+    expectOrganizationCacheCleanup();
     expect(client?.getQueryData(profileKey)).toBeUndefined();
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
     expect(client?.getQueryData(ORGANIZATION_KILO_PASS_KEY)).toEqual({ usage: 1 });
@@ -937,6 +1006,8 @@ describe('UtsSessionProvider revalidation', () => {
       { viewer: null, reset: 0 },
     ] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    seedOrganizationQueries(client!);
+    const expectOrganizationCacheCleanup = spyOrganizationCacheCleanup(client!);
     client?.setQueryData(profileKey, []);
     client?.setQueryData(unscopedProfileKey, []);
     client?.setQueryData(nullViewerProfileKey, []);
@@ -953,10 +1024,38 @@ describe('UtsSessionProvider revalidation', () => {
     });
     await settle(() => probe().status === 'unauthenticated', 'the ended session answer');
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expectOrganizationQueriesCleared(client);
+    expectOrganizationCacheCleanup();
     expect(client?.getQueryData(profileKey)).toBeUndefined();
     expect(client?.getQueryData(unscopedProfileKey)).toBeUndefined();
     expect(client?.getQueryData(nullViewerProfileKey)).toBeUndefined();
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
+  });
+
+  test('clears mounted organization observers before removing cached entries', () => {
+    const queryClient = new QueryClient();
+    client = queryClient;
+    for (const key of ORGANIZATION_QUERY_KEYS) {
+      queryClient.setQueryData(key, { marker: 'organization-query' });
+      let fetches = 0;
+      const observer = new QueryObserver(queryClient, {
+        queryKey: key,
+        queryFn: () => {
+          fetches += 1;
+          return { marker: 'fetched' };
+        },
+        staleTime: Infinity,
+      });
+      const unsubscribe = observer.subscribe(() => {});
+      expect(observer.getCurrentResult().data).toEqual({ marker: 'organization-query' });
+
+      clearOrganizationAuditLogQueries(queryClient);
+
+      expect(observer.getCurrentResult().data).toBeUndefined();
+      expect(queryClient.getQueryData(key)).toBeUndefined();
+      expect(fetches).toBe(0);
+      unsubscribe();
+    }
   });
 
   test('initial session resolution preserves a hydrated device list', async () => {
@@ -967,6 +1066,7 @@ describe('UtsSessionProvider revalidation', () => {
     await render();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    seedOrganizationQueries(client!);
     client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
 
     await act(async () => {
@@ -977,6 +1077,7 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
 
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expectOrganizationQueriesPreserved(client);
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
   });
 
@@ -988,6 +1089,7 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    seedOrganizationQueries(client!);
     client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
 
     await act(async () => {
@@ -1008,6 +1110,7 @@ describe('UtsSessionProvider revalidation', () => {
     );
     await flush();
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expectOrganizationQueriesPreserved(client);
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
 
     await act(async () => {
@@ -1017,6 +1120,7 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => probe().text === 'person@example.com', 'the recovered viewer answer');
     await flush();
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expectOrganizationQueriesPreserved(client);
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
   });
 
@@ -1035,6 +1139,8 @@ describe('UtsSessionProvider revalidation', () => {
       { viewer: 'u1', reset: 0 },
     ] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    seedOrganizationQueries(client!);
+    const expectOrganizationCacheCleanup = spyOrganizationCacheCleanup(client!);
     client?.setQueryData(profileKey, []);
     client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
 
@@ -1064,6 +1170,8 @@ describe('UtsSessionProvider revalidation', () => {
     await flush();
 
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expectOrganizationQueriesCleared(client);
+    expectOrganizationCacheCleanup();
     expect(client?.getQueryData(profileKey)).toBeUndefined();
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
     expect(dom.document.querySelector('[data-testid="probe"]')?.getAttribute('data-reset')).toBe(

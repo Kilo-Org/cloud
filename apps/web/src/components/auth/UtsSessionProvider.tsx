@@ -10,7 +10,7 @@ import {
   useState,
   type PropsWithChildren,
 } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useUser } from '@/hooks/useUser';
 import type { ClientUser } from '@/lib/user/client-user';
 import {
@@ -35,6 +35,24 @@ import {
 } from './uts-browser-status-context';
 
 export { UtsBrowserStatusContext, useUtsBrowserStatus };
+
+export const ORGANIZATION_AUDIT_LOGS_ROOT_QUERY_KEY = [['organizations', 'auditLogs']] as const;
+export const ORGANIZATION_WITH_MEMBERS_ROOT_QUERY_KEY = [['organizations', 'withMembers']] as const;
+
+export function clearOrganizationAuditLogQueries(queryClient: QueryClient) {
+  for (const queryKey of [
+    ORGANIZATION_AUDIT_LOGS_ROOT_QUERY_KEY,
+    ORGANIZATION_WITH_MEMBERS_ROOT_QUERY_KEY,
+  ]) {
+    void queryClient.cancelQueries({ queryKey });
+    // Reset before removing so mounted observers immediately drop the previous viewer's data
+    // instead of retaining the detached query's result until their next render.
+    for (const query of queryClient.getQueryCache().findAll({ queryKey })) {
+      query.reset();
+    }
+    queryClient.removeQueries({ queryKey });
+  }
+}
 
 const SESSION_PATH = '/api/auth/uts/session';
 const SESSION_VIEWER_PATH = '/api/auth/uts/session/viewer';
@@ -255,6 +273,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea && event.storageArea !== window.localStorage) return;
       if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      clearOrganizationAuditLogQueries(queryClient);
       clearSignedInDevices();
       clearAgentProfileQueries(queryClient);
       clearKiloPassQueries();
@@ -288,6 +307,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     };
     const onPageShow = (event: PageTransitionEvent) => {
       if (event.persisted) {
+        clearOrganizationAuditLogQueries(queryClient);
         clearSignedInDevices();
         clearAgentProfileQueries(queryClient);
         clearKiloPassQueries();
@@ -366,6 +386,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     const signedOut = check?.kind === 'signed_out';
     if (signedOut && !previouslySignedOutRef.current) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
+      clearOrganizationAuditLogQueries(queryClient);
       clearSignedInDevices();
       clearAgentProfileQueries(queryClient);
       clearKiloPassQueries();
@@ -385,6 +406,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       const currentViewerId = viewerUser?.id ?? null;
       const lastSignedIn = lastSignedInViewerSessionRef.current;
       if (lastSignedIn !== null && lastSignedIn !== viewerSession) {
+        clearOrganizationAuditLogQueries(queryClient);
         const previousViewerId = lastSignedInViewerIdRef.current;
         const sameViewer =
           previousViewerId !== null &&

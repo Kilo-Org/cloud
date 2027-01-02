@@ -378,32 +378,19 @@ function ownerScopePredicate(scope: keyof typeof SCOPE_COLUMNS): ScopePredicate 
  * A keyset page over a table whose own `id` is unique, defined once so a change to the
  * predicate cannot reach some sources and miss others.
  *
- * The cursor column is fixed at `id` rather than parameterised: every source that once
- * needed a different key now has its own builder, because each turned out to need a
- * composite cursor rather than a differently named single one.
- *
- * `table`, `columns` and `scope` are module constants below, never caller input; `scope`
- * in particular is indexed out of `SCOPE_COLUMNS` rather than passed as a string, so no
- * call site can name a column of its own. The subject id and the cursor are always bind
- * parameters, so nothing user-supplied is interpolated.
+ * The cursor column is fixed at `id`; delegates to `textKeyPageQuery`. `scope` is either
+ * indexed out of `SCOPE_COLUMNS` or a member of the closed `ScopePredicate` union, so no
+ * call site can name a predicate of its own. `selectColumns` defaults to `columns`, and
+ * `dependencies` is forwarded when present so probe metadata stays exact.
  */
 function singleKeyPageQuery(input: {
   table: string;
   columns: readonly string[];
-  scope: keyof typeof SCOPE_COLUMNS;
+  scope: keyof typeof SCOPE_COLUMNS | ScopePredicate;
+  selectColumns?: readonly string[];
+  dependencies?: SourceQueryDefinition['dependencies'];
 }): SourceQueryDefinition {
-  const columns = input.columns.join(', ');
-  return {
-    query: `SELECT ${columns}
-FROM ${input.table}
-WHERE ${SCOPE_COLUMNS[input.scope]} = $1
-  AND ($2::text IS NULL OR id > $2::text)
-ORDER BY id
-LIMIT $3`,
-    scope: ownerScopePredicate(input.scope),
-    table: input.table,
-    columns: input.columns,
-  };
+  return textKeyPageQuery({ ...input, keyExpression: 'id' });
 }
 
 /**
@@ -512,26 +499,36 @@ function compositeTextQueries(input: {
 /**
  * A single-key text page over a table whose key is a text identifier rather than a
  * UUID `id`. Used by tables whose primary key is a text id, optionally cast through
- * `id::text` for ordering. `keyExpression` and `columns` are module constants, never
- * caller input; the subject id, cursor and limit are bind parameters.
+ * `id::text` for ordering. `keyExpression`, `columns`, `selectColumns`, `scope` and
+ * `dependencies` are module constants, never caller input; `scope` is either indexed out
+ * of `SCOPE_COLUMNS` or a member of the closed `ScopePredicate` union, and
+ * `selectColumns` defaults to `columns`. The subject id, cursor and limit are bind
+ * parameters.
  */
 function textKeyPageQuery(input: {
   table: string;
   keyExpression: string;
   columns: readonly string[];
-  scope: keyof typeof SCOPE_COLUMNS;
+  scope: keyof typeof SCOPE_COLUMNS | ScopePredicate;
+  selectColumns?: readonly string[];
+  dependencies?: SourceQueryDefinition['dependencies'];
 }): SourceQueryDefinition {
-  const columns = input.columns.join(', ');
+  const columns = (input.selectColumns ?? input.columns).join(', ');
+  const predicate =
+    input.scope === 'user' || input.scope === 'organization'
+      ? ownerScopePredicate(input.scope)
+      : input.scope;
   return {
     query: `SELECT ${columns}
 FROM ${input.table}
-WHERE ${SCOPE_COLUMNS[input.scope]} = $1
+WHERE ${predicate}
   AND ($2::text IS NULL OR ${input.keyExpression} > $2::text)
 ORDER BY ${input.keyExpression}
 LIMIT $3`,
-    scope: ownerScopePredicate(input.scope),
+    scope: predicate,
     table: input.table,
     columns: input.columns,
+    ...(input.dependencies === undefined ? {} : { dependencies: input.dependencies }),
   };
 }
 
@@ -912,17 +909,12 @@ const APP_REPORTED_MESSAGE_FIELDS: Record<
 
 const APP_REPORTED_MESSAGE_COLUMNS = ['report_id', ...Object.keys(APP_REPORTED_MESSAGE_FIELDS)];
 
-const appReportedMessageQuery = {
-  query: `SELECT ${APP_REPORTED_MESSAGE_COLUMNS.join(', ')}
-FROM app_reported_messages
-WHERE kilo_user_id = $1
-  AND ($2::text IS NULL OR report_id::text > $2::text)
-ORDER BY report_id::text
-LIMIT $3`,
-  scope: ownerScopePredicate('user'),
+const appReportedMessageQuery = textKeyPageQuery({
   table: 'app_reported_messages',
+  keyExpression: 'report_id::text',
   columns: APP_REPORTED_MESSAGE_COLUMNS,
-} as const satisfies SourceQueryDefinition;
+  scope: 'user',
+});
 
 /**
  * User-authored to-do lists. User-only: a list may name an organization workspace as
@@ -942,17 +934,12 @@ const TODO_LISTS_FIELDS = {
 
 const TODO_LISTS_COLUMNS = ['id', ...Object.keys(TODO_LISTS_FIELDS)];
 
-const todoListQuery = {
-  query: `SELECT ${TODO_LISTS_COLUMNS.join(', ')}
-FROM todo_lists
-WHERE kilo_user_id = $1
-  AND ($2::text IS NULL OR id::text > $2::text)
-ORDER BY id::text
-LIMIT $3`,
-  scope: ownerScopePredicate('user'),
+const todoListQuery = textKeyPageQuery({
   table: 'todo_lists',
+  keyExpression: 'id::text',
   columns: TODO_LISTS_COLUMNS,
-} as const satisfies SourceQueryDefinition;
+  scope: 'user',
+});
 
 /**
  * User-authored to-do items, including their bounded free-form notes. User-only: the
@@ -968,17 +955,12 @@ const TODO_ITEMS_FIELDS = {
 
 const TODO_ITEMS_COLUMNS = ['id', ...Object.keys(TODO_ITEMS_FIELDS)];
 
-const todoItemQuery = {
-  query: `SELECT ${TODO_ITEMS_COLUMNS.join(', ')}
-FROM todo_items
-WHERE kilo_user_id = $1
-  AND ($2::text IS NULL OR id::text > $2::text)
-ORDER BY id::text
-LIMIT $3`,
-  scope: ownerScopePredicate('user'),
+const todoItemQuery = textKeyPageQuery({
   table: 'todo_items',
+  keyExpression: 'id::text',
   columns: TODO_ITEMS_COLUMNS,
-} as const satisfies SourceQueryDefinition;
+  scope: 'user',
+});
 
 /**
  * Links between a user's to-do items and their Cloud Agent sessions. User-only: the
@@ -1042,17 +1024,13 @@ const BOT_REQUEST_FIELDS = {
 const BOT_REQUEST_COLUMNS = ['id', ...Object.keys(BOT_REQUEST_FIELDS)];
 const BOT_REQUEST_QUERY_COLUMNS = [...BOT_REQUEST_COLUMNS, 'created_by'];
 
-const botRequestUserQuery = {
-  query: `SELECT ${BOT_REQUEST_COLUMNS.join(', ')}
-FROM bot_requests
-WHERE created_by = $1
-  AND ($2::text IS NULL OR id::text > $2::text)
-ORDER BY id::text
-LIMIT $3`,
-  scope: BOT_REQUEST_USER_SCOPE,
+const botRequestUserQuery = textKeyPageQuery({
   table: 'bot_requests',
+  keyExpression: 'id::text',
   columns: BOT_REQUEST_QUERY_COLUMNS,
-} as const satisfies SourceQueryDefinition;
+  selectColumns: BOT_REQUEST_COLUMNS,
+  scope: BOT_REQUEST_USER_SCOPE,
+});
 
 /**
  * Cloud agent sessions spawned by a person's bot requests, including their final
@@ -1118,18 +1096,13 @@ const BOT_REQUEST_CLOUD_AGENT_SESSION_COLUMNS = [
   ...Object.keys(BOT_REQUEST_CLOUD_AGENT_SESSION_FIELDS),
 ];
 
-const botRequestCloudAgentSessionUserQuery = {
-  query: `SELECT ${BOT_REQUEST_CLOUD_AGENT_SESSION_COLUMNS.join(', ')}
-FROM bot_request_cloud_agent_sessions
-WHERE ${BOT_REQUEST_CLOUD_AGENT_SESSION_SCOPE}
-  AND ($2::text IS NULL OR id::text > $2::text)
-ORDER BY id::text
-LIMIT $3`,
-  scope: BOT_REQUEST_CLOUD_AGENT_SESSION_SCOPE,
+const botRequestCloudAgentSessionUserQuery = textKeyPageQuery({
   table: 'bot_request_cloud_agent_sessions',
+  keyExpression: 'id::text',
   columns: BOT_REQUEST_CLOUD_AGENT_SESSION_COLUMNS,
+  scope: BOT_REQUEST_CLOUD_AGENT_SESSION_SCOPE,
   dependencies: [{ table: 'bot_requests', columns: ['id', 'created_by'] }],
-} as const satisfies SourceQueryDefinition;
+});
 
 /**
  * Morning briefing snapshots generated for a person, including their facts and
@@ -1156,17 +1129,12 @@ const AGENT_BRIEFING_SNAPSHOT_FIELDS = {
 
 const AGENT_BRIEFING_SNAPSHOT_COLUMNS = ['id', ...Object.keys(AGENT_BRIEFING_SNAPSHOT_FIELDS)];
 
-const agentBriefingSnapshotUserQuery = {
-  query: `SELECT ${AGENT_BRIEFING_SNAPSHOT_COLUMNS.join(', ')}
-FROM agent_briefing_snapshots
-WHERE kilo_user_id = $1
-  AND ($2::text IS NULL OR id::text > $2::text)
-ORDER BY id::text
-LIMIT $3`,
-  scope: ownerScopePredicate('user'),
+const agentBriefingSnapshotUserQuery = textKeyPageQuery({
   table: 'agent_briefing_snapshots',
+  keyExpression: 'id::text',
   columns: AGENT_BRIEFING_SNAPSHOT_COLUMNS,
-} as const satisfies SourceQueryDefinition;
+  scope: 'user',
+});
 
 /**
  * A person's briefing schedule and notification preferences. User-only: the table's
@@ -1228,17 +1196,12 @@ const AGENT_BRIEFING_CONTEXT_PREFERENCE_COLUMNS = Object.keys(
   AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELDS
 );
 
-const agentBriefingContextPreferencesUserQuery = {
-  query: `SELECT ${AGENT_BRIEFING_CONTEXT_PREFERENCE_COLUMNS.join(', ')}
-FROM agent_briefing_context_preferences
-WHERE kilo_user_id = $1
-  AND ($2::text IS NULL OR context_key > $2::text)
-ORDER BY context_key
-LIMIT $3`,
-  scope: ownerScopePredicate('user'),
+const agentBriefingContextPreferencesUserQuery = textKeyPageQuery({
   table: 'agent_briefing_context_preferences',
+  keyExpression: 'context_key',
   columns: AGENT_BRIEFING_CONTEXT_PREFERENCE_COLUMNS,
-} as const satisfies SourceQueryDefinition;
+  scope: 'user',
+});
 
 /**
  * Every stored contributor-champion field relevant to the person, paired with its reader.
@@ -1291,16 +1254,10 @@ const CONTRIBUTOR_CHAMPION_MEMBERSHIP_FIELDS: Record<
  * Each query resolves the requesting person against the warehouse `users` row and the
  * memberships table rather than the live primary. See `USER_ONLY_SOURCES`.
  */
-const contributorChampionContributorQuery = {
-  query: `SELECT id, ${Object.keys(CONTRIBUTOR_CHAMPION_CONTRIBUTOR_FIELDS).join(', ')}
-FROM contributor_champion_contributors
-WHERE ${CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE}
-  AND ($2::text IS NULL OR id > $2::text)
-ORDER BY id
-LIMIT $3`,
-  scope: CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
+const contributorChampionContributorQuery = singleKeyPageQuery({
   table: 'contributor_champion_contributors',
   columns: ['id', ...Object.keys(CONTRIBUTOR_CHAMPION_CONTRIBUTOR_FIELDS)],
+  scope: CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
   dependencies: [
     {
       table: 'contributor_champion_memberships',
@@ -1312,18 +1269,12 @@ LIMIT $3`,
     },
     { table: 'users', columns: ['user_id', 'email'] },
   ],
-} as const satisfies SourceQueryDefinition;
+});
 
-const contributorChampionEventQuery = {
-  query: `SELECT id, ${Object.keys(CONTRIBUTOR_CHAMPION_EVENT_FIELDS).join(', ')}
-FROM contributor_champion_events
-WHERE ${CONTRIBUTOR_CHAMPION_EVENT_SCOPE}
-  AND ($2::text IS NULL OR id > $2::text)
-ORDER BY id
-LIMIT $3`,
-  scope: CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
+const contributorChampionEventQuery = singleKeyPageQuery({
   table: 'contributor_champion_events',
   columns: ['id', ...Object.keys(CONTRIBUTOR_CHAMPION_EVENT_FIELDS)],
+  scope: CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
   dependencies: [
     {
       table: 'contributor_champion_memberships',
@@ -1331,18 +1282,13 @@ LIMIT $3`,
     },
     { table: 'users', columns: ['user_id', 'email'] },
   ],
-} as const satisfies SourceQueryDefinition;
+});
 
-const contributorChampionMembershipQuery = {
-  query: `SELECT id, ${Object.keys(CONTRIBUTOR_CHAMPION_MEMBERSHIP_FIELDS).join(', ')}
-FROM contributor_champion_memberships
-WHERE ${CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE}
-  AND ($2::text IS NULL OR id > $2::text)
-ORDER BY id
-LIMIT $3`,
-  scope: CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
+const contributorChampionMembershipQuery = singleKeyPageQuery({
   table: 'contributor_champion_memberships',
   columns: ['id', 'linked_kilo_user_id', ...Object.keys(CONTRIBUTOR_CHAMPION_MEMBERSHIP_FIELDS)],
+  selectColumns: ['id', ...Object.keys(CONTRIBUTOR_CHAMPION_MEMBERSHIP_FIELDS)],
+  scope: CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
   dependencies: [
     {
       table: 'contributor_champion_contributors',
@@ -1354,7 +1300,7 @@ LIMIT $3`,
     },
     { table: 'users', columns: ['user_id', 'email'] },
   ],
-} as const satisfies SourceQueryDefinition;
+});
 
 /**
  * System prompts and user prompts ship as two independent sets.
@@ -1804,17 +1750,11 @@ const IMPACT_ADVOCATE_REWARD_REDEMPTION_COLUMNS = [
  * for it. See `USER_ONLY_SOURCES`. Keyset-paginated by `id` like every other single-key
  * source.
  */
-const impactAdvocateRewardRedemptionQuery = {
-  query: `SELECT ${IMPACT_ADVOCATE_REWARD_REDEMPTION_COLUMNS.join(', ')}
-FROM impact_advocate_reward_redemptions
-WHERE ${IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE}
-  AND ($2::text IS NULL OR id > $2::text)
-ORDER BY id
-LIMIT $3`,
-  scope: IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE,
+const impactAdvocateRewardRedemptionQuery = singleKeyPageQuery({
   table: 'impact_advocate_reward_redemptions',
   columns: IMPACT_ADVOCATE_REWARD_REDEMPTION_COLUMNS,
-} as const satisfies SourceQueryDefinition;
+  scope: IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE,
+});
 
 /**
  * The owner column lives on the parent participant row, so registration attempts are
@@ -1857,18 +1797,13 @@ const IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_COLUMNS = [
  * for it. See `USER_ONLY_SOURCES`. Keyset-paginated by `id::text` like other uuid-keyed
  * sources.
  */
-const impactAdvocateRegistrationAttemptQuery = {
-  query: `SELECT ${IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_COLUMNS.join(', ')}
-FROM impact_advocate_registration_attempts
-WHERE ${IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE}
-  AND ($2::text IS NULL OR id::text > $2::text)
-ORDER BY id::text
-LIMIT $3`,
-  scope: IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE,
+const impactAdvocateRegistrationAttemptQuery = textKeyPageQuery({
   table: 'impact_advocate_registration_attempts',
+  keyExpression: 'id::text',
   columns: IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_COLUMNS,
+  scope: IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE,
   dependencies: [{ table: 'impact_advocate_participants', columns: ['id', 'kilo_user_id'] }],
-} as const satisfies SourceQueryDefinition;
+});
 
 /**
  * The marketing view's copy of a person's email. Two columns in the table, one of which is

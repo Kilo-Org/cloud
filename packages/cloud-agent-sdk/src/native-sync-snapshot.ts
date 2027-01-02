@@ -24,7 +24,6 @@ import type { SessionSnapshot } from './types';
 // The intersection merges validated contract fields with the full JSON tree,
 // retaining nested metadata stripped from the display-facing contract schema.
 const nativeJsonObjectSchema = z.record(z.string(), z.json());
-const nativeMessageSchema = z.intersection(kilo2MessageSchema, nativeJsonObjectSchema);
 // Sync deliberately excludes local location/project bindings. Origin is display-only.
 const portableSessionSchema = kilo2SessionSchema
   .omit({ location: true })
@@ -104,16 +103,14 @@ const pageSchema = z.strictObject({
   entities: z.array(entitySchema).max(100),
   next: z.string().min(1).max(4096).nullable(),
 });
-const messageSchema = z.looseObject({
-  seq: positionSchema,
-  message: nativeMessageSchema,
-});
 const partsSchema = z.strictObject({ count: positionSchema, through: positionSchema });
 const partSchema = z.strictObject({
   messageID: idSchema,
   ordinal: positionSchema,
   position: positionSchema,
-  part: z.record(z.string(), z.json()),
+  // Resolved entity values are validated JSON at their boundary, so the part
+  // only needs to be an object here; the contract schema validates its shape.
+  part: z.custom<Record<string, unknown>>(value => record(value)),
 });
 const assetMappingSchema = z
   .object({
@@ -216,6 +213,132 @@ export function projectNativeSnapshot(snapshot: NativeSnapshot): NativeSnapshotP
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!record(value)) return false;
+  // Match Zod's cross-realm plain-object check so objects decoded in another
+  // realm (such as a Response body) remain valid JSON records.
+  const ctor = value.constructor;
+  if (ctor === undefined || typeof ctor !== 'function') return true;
+  const prototype = ctor.prototype;
+  return record(prototype) && Object.prototype.hasOwnProperty.call(prototype, 'isPrototypeOf');
+}
+
+/** Check that `value` is a JSON tree without cloning any of it. */
+function isJsonValue(value: unknown): boolean {
+  const active = new WeakSet<object>();
+  const check = (candidate: unknown): boolean => {
+    if (candidate === null) return true;
+    if (typeof candidate === 'string' || typeof candidate === 'boolean') return true;
+    if (typeof candidate === 'number') return Number.isFinite(candidate);
+    if (typeof candidate !== 'object') return false;
+    if (active.has(candidate)) return false;
+    active.add(candidate);
+    try {
+      if (Array.isArray(candidate)) {
+        for (let index = 0; index < candidate.length; index++) {
+          if (!Object.hasOwn(candidate, index) || !check(candidate[index])) return false;
+        }
+        return true;
+      }
+      if (!isPlainRecord(candidate)) return false;
+      for (const key of Object.keys(candidate)) {
+        if (!check(candidate[key])) return false;
+      }
+      return true;
+    } finally {
+      active.delete(candidate);
+    }
+  };
+  return check(value);
+}
+
+const jsonValueSchema = z.custom<unknown>(isJsonValue, { message: 'Expected a valid JSON value' });
+
+type NativeMergeResult = { valid: true; value: unknown } | { valid: false };
+
+/**
+ * Match Zod's intersection merge of a contract-parsed value with its full
+ * native JSON source, returning the source unchanged whenever the merge cannot
+ * change it. This preserves stripped nested metadata and transformed values
+ * without cloning the validated tree.
+ */
+function mergeNativeJson(contract: unknown, source: unknown): NativeMergeResult {
+  if (contract === source) return { valid: true, value: source };
+  if (isPlainRecord(contract) && isPlainRecord(source)) {
+    let needsMerge = false;
+    for (const key of Object.keys(contract)) {
+      if (!Object.hasOwn(source, key)) {
+        needsMerge = true;
+        continue;
+      }
+      const child = mergeNativeJson(contract[key], source[key]);
+      if (!child.valid) return child;
+      if (child.value !== source[key]) needsMerge = true;
+    }
+    if (!needsMerge) return { valid: true, value: source };
+    const merged: Record<string, unknown> = {};
+    for (const key of Object.keys(contract)) {
+      if (!Object.hasOwn(source, key)) {
+        merged[key] = contract[key];
+        continue;
+      }
+      const child = mergeNativeJson(contract[key], source[key]);
+      if (!child.valid) return child;
+      merged[key] = child.value;
+    }
+    for (const key of Object.keys(source)) {
+      if (!Object.hasOwn(contract, key)) merged[key] = source[key];
+    }
+    return { valid: true, value: merged };
+  }
+  if (Array.isArray(contract) && Array.isArray(source)) {
+    if (contract.length !== source.length) return { valid: false };
+    let needsMerge = false;
+    for (let index = 0; index < contract.length; index++) {
+      const child = mergeNativeJson(contract[index], source[index]);
+      if (!child.valid) return child;
+      if (child.value !== source[index]) needsMerge = true;
+    }
+    if (!needsMerge) return { valid: true, value: source };
+    const merged: unknown[] = [];
+    for (let index = 0; index < contract.length; index++) {
+      const child = mergeNativeJson(contract[index], source[index]);
+      if (!child.valid) return child;
+      merged[index] = child.value;
+    }
+    return { valid: true, value: merged };
+  }
+  return { valid: false };
+}
+
+function tryParseNativeMessage(value: unknown): Kilo2Message | undefined {
+  const parsed = kilo2MessageSchema.safeParse(value);
+  if (!parsed.success) return undefined;
+  const merged = mergeNativeJson(parsed.data, value);
+  return merged.valid ? (merged.value as Kilo2Message) : undefined;
+}
+
+function parseNativeMessage(value: unknown): Kilo2Message {
+  const parsed = kilo2MessageSchema.safeParse(value);
+  if (!parsed.success) throw parsed.error;
+  const merged = mergeNativeJson(parsed.data, value);
+  if (!merged.valid) throw new Error('Native message failed contract validation');
+  return merged.value as Kilo2Message;
+}
+
+function parseMessageEnvelope(value: unknown): {
+  seq: number;
+  message: Kilo2Message;
+  parts: unknown;
+} {
+  if (!record(value)) throw new Error('Native snapshot message envelope must be an object');
+  return {
+    seq: positionSchema.parse(value['seq']),
+    message: parseNativeMessage(value['message']),
+    parts: Object.hasOwn(value, 'parts') ? value['parts'] : undefined,
+  };
 }
 
 /** Maximum simultaneous snapshot JSON blob reads. */
@@ -426,6 +549,103 @@ async function resolveSnapshotAssets(
   return { assetURLs, unavailable };
 }
 
+/**
+ * Start entity blob reads as validated pages arrive, with a bounded in-flight
+ * window. Queued work stops on the first failure, active results from a failed
+ * attempt are fenced, and every in-flight rejection is handled.
+ */
+function createSnapshotBlobReader(
+  request: Request,
+  path: string,
+  resolvedEntities: Map<string, unknown>
+) {
+  const queue: string[] = [];
+  const scheduled = new Set<string>();
+  const failureListeners = new Set<(failure: SnapshotBlobFailure) => void>();
+  let active = 0;
+  let closed = false;
+  let failure: SnapshotBlobFailure | undefined;
+  let idleResolve: (() => void) | undefined;
+
+  const settled = (): boolean => failure !== undefined || (queue.length === 0 && active === 0);
+  const notifySettled = (): void => {
+    if (!settled()) return;
+    const resolve = idleResolve;
+    idleResolve = undefined;
+    resolve?.();
+  };
+  const stop = (error: unknown): void => {
+    if (closed) return;
+    closed = true;
+    failure = { error };
+    queue.length = 0;
+    for (const listener of failureListeners) listener(failure);
+    failureListeners.clear();
+    notifySettled();
+  };
+  const pump = (): void => {
+    while (!closed && active < SNAPSHOT_READ_CONCURRENCY && queue.length > 0) {
+      const hash = queue.shift();
+      if (hash === undefined) break;
+      active++;
+      void (async () => {
+        try {
+          const raw = await request<unknown>(`${path}/blobs/${hash}`);
+          if (closed) return;
+          // Decoded blob bodies are an unknown boundary; validate JSON
+          // without cloning the already parsed tree.
+          const value = jsonValueSchema.parse(raw);
+          if (closed) return;
+          resolvedEntities.set(hash, value);
+        } catch (error) {
+          stop(error);
+        } finally {
+          active--;
+          if (!closed) {
+            pump();
+            notifySettled();
+          }
+        }
+      })();
+    }
+  };
+
+  return {
+    add(hash: string): void {
+      if (closed || resolvedEntities.has(hash) || scheduled.has(hash)) return;
+      scheduled.add(hash);
+      queue.push(hash);
+      pump();
+    },
+    failure: (): SnapshotBlobFailure | undefined => failure,
+    addFailureListener(listener: (failure: SnapshotBlobFailure) => void): () => void {
+      if (failure !== undefined) {
+        listener(failure);
+        return () => {};
+      }
+      failureListeners.add(listener);
+      return () => {
+        failureListeners.delete(listener);
+      };
+    },
+    waitForIdle(): Promise<void> {
+      if (settled()) return Promise.resolve();
+      return new Promise<void>(resolve => {
+        idleResolve = resolve;
+      });
+    },
+    fence(): void {
+      if (closed) return;
+      closed = true;
+      queue.length = 0;
+      failureListeners.clear();
+      notifySettled();
+    },
+  };
+}
+
+type SnapshotBlobFailure = { error: unknown };
+
 function reconstructMessages(
   entities: ResolvedEntity[],
   position: number
@@ -447,12 +667,12 @@ function reconstructMessages(
   const messages: NativeSnapshotMessage[] = [];
   for (const item of entities) {
     if (item.entity.kind !== 'message') continue;
-    const envelope = messageSchema.parse(item.value);
+    const envelope = parseMessageEnvelope(item.value);
     const message = envelope.message;
     if (message.id !== item.entity.id) throw new Error('Native message entity identity mismatch');
     const output: NativeSnapshotMessage = { message, seq: envelope.seq };
-    if (envelope['parts'] !== undefined) {
-      const frontier = partsSchema.safeParse(envelope['parts']);
+    if (envelope.parts !== undefined) {
+      const frontier = partsSchema.safeParse(envelope.parts);
       const matching = parts.get(message.id) ?? [];
       const ordered: { ordinal: number; part: unknown }[] = [];
       const ordinals = new Set<number>();
@@ -482,9 +702,9 @@ function reconstructMessages(
       if (complete) {
         ordered.sort((a, b) => a.ordinal - b.ordinal);
         const reconstructed = { ...message, content: ordered.map(part => part.part) };
-        const parsed = nativeMessageSchema.safeParse(reconstructed);
-        if (parsed.success) {
-          output.message = parsed.data;
+        const parsed = tryParseNativeMessage(reconstructed);
+        if (parsed !== undefined) {
+          output.message = parsed;
           output.partOrdinals = ordered.map(part => part.ordinal);
         } else {
           output.incomplete = true;
@@ -518,76 +738,96 @@ async function readSnapshot(
     });
   }
 
-  const entities: NativeEntity[] = [];
+  const maxRevision = options.maxRevision;
+  const included: NativeEntity[] = [];
   const identities = new Set<string>();
   const cursors = new Set<string>();
+  const blobReader = createSnapshotBlobReader(request, path, resolvedEntities);
   let cursor: string | null = null;
-  do {
-    const query = `revision=${state.revision}&limit=100${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
-    const page = pageSchema.parse(await request<unknown>(`${path}/entities?${query}`));
-    if (page.sessionID !== sessionID)
-      throw new Error('Native entity page session identity mismatch');
-    if (page.revision !== state.revision) throw snapshotChanged();
-    if (page.position !== state.position)
-      throw new Error('Native snapshot source position mismatch');
-    for (const entity of page.entities) {
-      const identity = `${entity.kind}/${entity.id}`;
-      if (identities.has(identity) || entity.revision > state.revision) {
-        throw new Error('Native snapshot contains inconsistent entities');
+  let entityCount = 0;
+  const waitForPage = <T>(page: Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      let done = false;
+      const cancel = blobReader.addFailureListener(failure => {
+        if (done) return;
+        done = true;
+        reject(failure.error);
+      });
+      void page.then(
+        value => {
+          if (done) return;
+          done = true;
+          cancel();
+          resolve(value);
+        },
+        error => {
+          if (done) return;
+          done = true;
+          cancel();
+          reject(error);
+        }
+      );
+    });
+  try {
+    do {
+      const failure = blobReader.failure();
+      if (failure !== undefined) throw failure.error;
+      const query = `revision=${state.revision}&limit=100${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
+      const page = pageSchema.parse(
+        await waitForPage(request<unknown>(`${path}/entities?${query}`))
+      );
+      if (page.sessionID !== sessionID)
+        throw new Error('Native entity page session identity mismatch');
+      if (page.revision !== state.revision) throw snapshotChanged();
+      if (page.position !== state.position)
+        throw new Error('Native snapshot source position mismatch');
+      for (const entity of page.entities) {
+        const identity = `${entity.kind}/${entity.id}`;
+        if (identities.has(identity) || entity.revision > state.revision) {
+          throw new Error('Native snapshot contains inconsistent entities');
+        }
+        identities.add(identity);
       }
-      identities.add(identity);
-      entities.push(entity);
-    }
-    if (entities.length > 100_000) throw new Error('Native snapshot exceeds the entity limit');
-    cursor = page.next;
-    if (cursor !== null) {
-      if (cursors.has(cursor) || page.entities.length === 0) {
-        throw new Error('Native snapshot entity cursor did not advance');
+      entityCount += page.entities.length;
+      if (entityCount > 100_000) throw new Error('Native snapshot exceeds the entity limit');
+      cursor = page.next;
+      if (cursor !== null) {
+        if (cursors.has(cursor) || page.entities.length === 0) {
+          throw new Error('Native snapshot entity cursor did not advance');
+        }
+        cursors.add(cursor);
       }
-      cursors.add(cursor);
-    }
-  } while (cursor !== null);
-
-  // A frozen publication reads the current snapshot and then drops everything committed after its
-  // publication revision. Filtering here, before reconstruction, keeps every post-publication
-  // message, part, attachment and metadata update out regardless of the producer's own timestamps.
-  const maxRevision = options.maxRevision;
-  const included =
-    maxRevision === undefined
-      ? entities
-      : entities.filter(entity => entity.revision <= maxRevision);
+      // A frozen publication reads the current snapshot and then drops everything committed
+      // after its publication revision. Filter before scheduling so excluded entities are
+      // never fetched, and start each page's distinct blobs as soon as the page validates.
+      for (const entity of page.entities) {
+        if (maxRevision !== undefined && entity.revision > maxRevision) continue;
+        included.push(entity);
+        if ('value' in entity) continue;
+        // Bare asset blob references are raw bytes, not entity JSON. Resolve only
+        // explicit inline mappings bound to authoritative native attachment positions.
+        if (entity.kind === 'asset') continue;
+        blobReader.add(entity.blob.hash);
+      }
+    } while (cursor !== null);
+  } catch (error) {
+    blobReader.fence();
+    throw error;
+  }
+  await blobReader.waitForIdle();
+  const blobFailure = blobReader.failure();
+  if (blobFailure !== undefined) throw blobFailure.error;
 
   const resolved: ResolvedEntity[] = [];
-  // Collect blob-backed entities in appearance order and read each distinct
-  // body once, concurrently within the bounded window. Content-addressed
-  // entries cached from a previous retry attempt are reused as-is.
-  const pending: { entity: NativeEntity; hash: string }[] = [];
-  const hashes = new Set<string>();
   for (const entity of included) {
     if ('value' in entity) {
       resolved.push({ entity, value: entity.value });
       continue;
     }
-    // Bare asset blob references are raw bytes, not entity JSON. Resolve only
-    // explicit inline mappings bound to authoritative native attachment positions.
     if (entity.kind === 'asset') continue;
-    pending.push({ entity, hash: entity.blob.hash });
-    hashes.add(entity.blob.hash);
-  }
-  await readWithBoundedConcurrency(
-    SNAPSHOT_READ_CONCURRENCY,
-    [...hashes]
-      .filter(hash => !resolvedEntities.has(hash))
-      .map(hash => async () => {
-        // Non-asset entity bodies are canonical JSON.
-        const value = z.json().parse(await request<unknown>(`${path}/blobs/${hash}`));
-        resolvedEntities.set(hash, value);
-      })
-  );
-  for (const item of pending) {
-    const value = resolvedEntities.get(item.hash);
+    const value = resolvedEntities.get(entity.blob.hash);
     if (value === undefined) throw new Error('Native snapshot blob read was skipped');
-    resolved.push({ entity: item.entity, value });
+    resolved.push({ entity, value });
   }
   let session: NativeSnapshotSession | undefined;
   for (const item of resolved) {

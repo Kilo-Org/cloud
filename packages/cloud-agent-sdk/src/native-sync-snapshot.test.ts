@@ -128,6 +128,7 @@ function gatedBlobFetch(options: {
   blobs: { hash: string; body?: unknown; failWith?: { code: string; message: string } }[];
   onBlobAsked?: (path: string) => void;
   entities?: unknown[];
+  pages?: { path: string; body: unknown }[];
 }) {
   const waiting = new Map<string, () => void>();
   const asked = new Set<string>();
@@ -141,6 +142,11 @@ function gatedBlobFetch(options: {
     const blob = options.blobs.find(entry => path === `${sessionPath}/blobs/${entry.hash}`);
     if (!blob) {
       if (path === sessionPath) return { body: state(), ok: true };
+      if (options.pages) {
+        const match = options.pages.find(item => item.path === path);
+        if (!match) throw new Error(`Unexpected fetch ${path}`);
+        return { body: match.body, ok: true };
+      }
       return { body: page(options.entities ?? defaultBlobEntities(options.blobs)), ok: true };
     }
     options.onBlobAsked?.(path);
@@ -197,6 +203,20 @@ function defaultBlobEntities(blobs: { hash: string; bytes?: number }[]) {
 function hashOf(index: number): string {
   // Blob hashes must be lowercase hex per the wire schema.
   return (index % 16).toString(16).repeat(64);
+}
+
+function blobEntity(id: string, blobHash: string, revision = 4) {
+  return { kind: 'instruction-blob', id, revision, blob: { hash: blobHash, bytes: 8 } };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 /** Yield microtasks until `done()` holds or the effort bound is reached. */
@@ -700,6 +720,264 @@ describe('fetchNativeSnapshot', () => {
     ]);
     await expect(fetchNativeSnapshot(request, sessionID)).rejects.toThrow('cursor did not advance');
     expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('starts entity blob reads while the next page is still in flight', async () => {
+    const firstHash = hashOf(0);
+    const secondHash = hashOf(1);
+    let firstBlobAsked = false;
+    const pageAsked = deferred<void>();
+    const releasePage = deferred<void>();
+    const request: Parameters<typeof fetchNativeSnapshot>[0] = async <T>(
+      path: string
+    ): Promise<T> => {
+      if (path === sessionPath) return state() as T;
+      if (path === pagePath()) {
+        return page([blobEntity('first', firstHash)], 'next') as T;
+      }
+      if (path === pagePath(4, 'next')) {
+        pageAsked.resolve();
+        await releasePage.promise;
+        return page([blobEntity('second', secondHash)], null) as T;
+      }
+      if (path === `${sessionPath}/blobs/${firstHash}`) {
+        firstBlobAsked = true;
+        return { text: 'first' } as T;
+      }
+      if (path === `${sessionPath}/blobs/${secondHash}`) return { text: 'second' } as T;
+      throw new Error(`Unexpected fetch ${path}`);
+    };
+    const pending = fetchNativeSnapshot(request, sessionID);
+    await pageAsked.promise;
+    await until(() => firstBlobAsked);
+    try {
+      expect(firstBlobAsked).toBe(true);
+    } finally {
+      releasePage.resolve();
+    }
+    const snapshot = await pending;
+    expect(snapshot.entities).toHaveLength(2);
+  });
+
+  it('bounds and deduplicates entity blobs across pages in first-appearance order', async () => {
+    const hashes = Array.from({ length: 6 }, (_, index) => hashOf(index));
+    const blobs = hashes.map(hash => ({ hash, body: { text: hash } }));
+    const gated = gatedBlobFetch({
+      blobs,
+      pages: [
+        {
+          path: pagePath(),
+          body: page([blobEntity('p1-a', hashes[0]!), blobEntity('p1-b', hashes[1]!)], 'page-2'),
+        },
+        {
+          path: pagePath(4, 'page-2'),
+          body: page(
+            [
+              blobEntity('p2-a', hashes[2]!),
+              blobEntity('p2-b', hashes[0]!),
+              blobEntity('p2-c', hashes[3]!),
+            ],
+            'page-3'
+          ),
+        },
+        {
+          path: pagePath(4, 'page-3'),
+          body: page([blobEntity('p3-a', hashes[4]!), blobEntity('p3-b', hashes[5]!)], null),
+        },
+      ],
+    });
+    const pending = fetchNativeSnapshot(gated.request, sessionID);
+    await until(() => gated.inFlight() === 4);
+    expect(gated.inFlight()).toBe(4);
+    await gated.drainAll();
+    const snapshot = await pending;
+    expect(gated.peak()).toBe(4);
+    expect(snapshot.entities).toHaveLength(7);
+    const blobCalls = gated.fetch.mock.calls.filter(([path]) =>
+      path.startsWith(`${sessionPath}/blobs/`)
+    );
+    expect(blobCalls.map(([path]) => path)).toEqual(
+      hashes.map(hash => `${sessionPath}/blobs/${hash}`)
+    );
+  });
+
+  it('does not fetch entity blobs excluded by a frozen publication revision', async () => {
+    const includedHash = hashOf(0);
+    const excludedHash = hashOf(1);
+    const { request, fetch } = fakeFetch([
+      { path: sessionPath, body: state(6, 20) },
+      {
+        path: pagePath(6),
+        body: page(
+          [blobEntity('included', includedHash, 4), blobEntity('excluded', excludedHash, 6)],
+          null,
+          6,
+          20
+        ),
+      },
+      { path: `${sessionPath}/blobs/${includedHash}`, body: { text: 'included' } },
+    ]);
+    const snapshot = await fetchNativeSnapshot(
+      request,
+      sessionID,
+      undefined,
+      undefined,
+      undefined,
+      { maxRevision: 4 }
+    );
+    expect(snapshot.entities.map(item => item.id)).toEqual(['included']);
+    expect(fetch.mock.calls.map(([path]) => path)).not.toContain(
+      `${sessionPath}/blobs/${excludedHash}`
+    );
+  });
+
+  it('fences a late entity blob settlement from a failed attempt', async () => {
+    const lateHash = hashOf(0);
+    const staleGate = deferred<unknown>();
+    const freshGate = deferred<unknown>();
+    const attempt2PageEntered = deferred<void>();
+    const releaseAttempt2Page = deferred<void>();
+    let stateCalls = 0;
+    let blobCalls = 0;
+    const messageBlob = {
+      kind: 'message',
+      id: 'msg_fenced',
+      revision: 4,
+      blob: { hash: lateHash, bytes: 100 },
+    };
+    const request: Parameters<typeof fetchNativeSnapshot>[0] = async <T>(
+      path: string
+    ): Promise<T> => {
+      if (path === sessionPath) {
+        stateCalls++;
+        return state(stateCalls === 1 ? 4 : 5) as T;
+      }
+      if (path === pagePath()) {
+        return page([messageBlob], 'next', 4) as T;
+      }
+      if (path === pagePath(4, 'next')) {
+        throw Object.assign(new Error('Restart the read'), { code: 'revision_changed' });
+      }
+      if (path === pagePath(5)) {
+        attempt2PageEntered.resolve();
+        await releaseAttempt2Page.promise;
+        return page([messageBlob], null, 5) as T;
+      }
+      if (path === `${sessionPath}/blobs/${lateHash}`) {
+        blobCalls++;
+        return (blobCalls === 1 ? staleGate.promise : freshGate.promise) as Promise<T>;
+      }
+      throw new Error(`Unexpected fetch ${path}`);
+    };
+    const pending = fetchNativeSnapshot(request, sessionID);
+    await attempt2PageEntered.promise;
+    staleGate.resolve({
+      seq: 0,
+      message: native('msg_fenced', 'user', { text: 'stale' }),
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    releaseAttempt2Page.resolve();
+    await until(() => blobCalls === 2);
+    freshGate.resolve({
+      seq: 0,
+      message: native('msg_fenced', 'user', { text: 'fresh' }),
+    });
+    const snapshot = await pending;
+    expect(blobCalls).toBe(2);
+    expect(snapshot.revision).toBe(5);
+    expect(snapshot.messages).toEqual([
+      { message: native('msg_fenced', 'user', { text: 'fresh' }), seq: 0 },
+    ]);
+  });
+
+  it('handles in-flight entity blob failures after a fenced attempt', async () => {
+    const stale = [deferred<unknown>(), deferred<unknown>()];
+    let stateCalls = 0;
+    let blobCalls = 0;
+    const request: Parameters<typeof fetchNativeSnapshot>[0] = async <T>(
+      path: string
+    ): Promise<T> => {
+      if (path === sessionPath) {
+        stateCalls++;
+        return state(stateCalls === 1 ? 4 : 5) as T;
+      }
+      if (path === pagePath()) {
+        return page([blobEntity('one', hashOf(0)), blobEntity('two', hashOf(1))], 'next', 4) as T;
+      }
+      if (path === pagePath(4, 'next')) {
+        throw Object.assign(new Error('Restart the read'), { code: 'revision_changed' });
+      }
+      if (path === pagePath(5)) return page([], null, 5) as T;
+      if (path.startsWith(`${sessionPath}/blobs/`))
+        return stale[blobCalls++]!.promise as Promise<T>;
+      throw new Error(`Unexpected fetch ${path}`);
+    };
+    const pending = fetchNativeSnapshot(request, sessionID);
+    await until(() => blobCalls === 2);
+    const snapshot = await pending;
+    expect(snapshot.revision).toBe(5);
+    stale[0]!.reject(new Error('late blob failure one'));
+    stale[1]!.reject(new Error('late blob failure two'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  it('rejects a non-finite JSON value in a decoded entity blob', async () => {
+    const badHash = hashOf(0);
+    const request: Parameters<typeof fetchNativeSnapshot>[0] = async <T>(
+      path: string
+    ): Promise<T> => {
+      if (path === sessionPath) return state() as T;
+      if (path === pagePath()) {
+        return page([
+          {
+            kind: 'message',
+            id: 'msg_invalid',
+            revision: 4,
+            blob: { hash: badHash, bytes: 100 },
+          },
+        ]) as T;
+      }
+      if (path === `${sessionPath}/blobs/${badHash}`) {
+        return {
+          seq: 0,
+          message: native('msg_invalid', 'user', { text: 'x', metadata: { value: Infinity } }),
+        } as T;
+      }
+      throw new Error(`Unexpected fetch ${path}`);
+    };
+    await expect(fetchNativeSnapshot(request, sessionID)).rejects.toThrow();
+  });
+
+  it('retains stripped nested metadata and rejects transformed content parts', async () => {
+    const toolPart = (body: string) => ({
+      type: 'tool',
+      id: 'tool_read',
+      name: 'read',
+      state: {
+        status: 'error',
+        input: { path: 'missing' },
+        error: {
+          type: 'missing',
+          message: 'Not found',
+          response: { body, extra: 'kept' },
+          extra: 'kept',
+        },
+      },
+    });
+    const valid = await fetchNativeSnapshot(
+      snapshotFetch([envelope(1), part(0, 19, toolPart('ok'))]).request,
+      sessionID
+    );
+    expect(valid.messages[0]?.incomplete).toBeUndefined();
+    expect(valid.messages[0]?.message.content).toEqual([toolPart('ok')]);
+
+    const transformed = await fetchNativeSnapshot(
+      snapshotFetch([envelope(1), part(0, 19, toolPart('x'.repeat(4097)))]).request,
+      sessionID
+    );
+    expect(transformed.messages[0]).toMatchObject({ incomplete: true });
   });
 
   it('reads distinct entity blobs concurrently within the bounded window', async () => {

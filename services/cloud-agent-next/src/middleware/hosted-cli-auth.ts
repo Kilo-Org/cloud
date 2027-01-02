@@ -1,6 +1,5 @@
 import type { Context } from 'hono';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
-import { z } from 'zod';
 import { FEED_REFRESH_AFTER_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import {
   CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
@@ -25,6 +24,7 @@ import {
   interactiveOrganizationSsoDb,
   interactiveOrganizationSsoProof,
 } from '../interactive-session-sso.js';
+import * as orgId from '../shared/organization-id.js';
 import {
   authCacheKey,
   createSingleFlightTtlCache,
@@ -207,7 +207,6 @@ function operation(
 
 const headers = { 'Cache-Control': 'no-store' };
 const refusal = (status: number, message: string) => new Response(message, { status, headers });
-const organization = z.uuid();
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /** Starts a lookup immediately while turning a synchronous throw into a rejection. */
@@ -262,7 +261,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
   }
   const rawOrg = c.req.header('x-kilocode-organizationid');
   const requestOrg =
-    rawOrg === undefined ? undefined : organization.safeParse(rawOrg.toLowerCase()).data;
+    rawOrg === undefined ? undefined : orgId.canonicalOrganizationUuidSchema.safeParse(rawOrg).data;
   if (rawOrg !== undefined && requestOrg === undefined) {
     return refusal(400, 'Invalid organization id');
   }
@@ -327,7 +326,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
         interactive ? 'interactive' : 'membership',
         connectionString,
         userId,
-        organizationId.toLowerCase(),
+        orgId.canonicalOrganizationId(organizationId),
         ...(interactive
           ? [
               sortedUniqueAmrOrNull(ssoProof.amr),

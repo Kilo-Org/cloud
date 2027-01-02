@@ -1,20 +1,17 @@
 import * as z from 'zod';
+import { normalizeOrganizationId } from '@kilocode/app-shared/organizations';
 
 /** Canonical organization ids are lowercase. */
-export function canonicalOrganizationId(organizationId: string): string {
-  return organizationId.toLowerCase();
-}
+export const canonicalOrganizationId = normalizeOrganizationId;
 
 export function sameOrganizationId(
   left: string | null | undefined,
   right: string | null | undefined
 ): boolean {
-  const leftId = left ?? null;
-  const rightId = right ?? null;
-  if (leftId === null || rightId === null) return leftId === rightId;
-  return leftId.toLowerCase() === rightId.toLowerCase();
+  if (left == null || right == null) return (left ?? null) === (right ?? null);
+  return canonicalOrganizationId(left) === canonicalOrganizationId(right);
 }
 
 export const canonicalOrganizationIdSchema = z.string().transform(canonicalOrganizationId);
 
-export const canonicalOrganizationUuidSchema = z.uuid().transform(canonicalOrganizationId);
+export { canonicalOrganizationIdSchema as canonicalOrganizationUuidSchema } from '@kilocode/app-shared/organizations';

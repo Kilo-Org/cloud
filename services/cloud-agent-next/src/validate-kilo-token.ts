@@ -1,4 +1,4 @@
-import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
+import * as organizations from '@kilocode/app-shared/organizations';
 import { DeviceSessionLookupError } from '@kilocode/worker-utils/device-session-auth';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { verifyKiloBearerAgainstCurrentPepper } from '@kilocode/worker-utils/kilo-token-auth';
@@ -127,7 +127,7 @@ export async function validateKiloToken(
         }
         if (
           payload.organizationId !== undefined &&
-          !canonicalOrganizationIdSchema.safeParse(payload.organizationId).success
+          !organizations.canonicalOrganizationIdSchema.safeParse(payload.organizationId).success
         ) {
           preLookupRefusal = 'malformed_organization_id';
           return false;
@@ -164,7 +164,7 @@ export async function validateKiloToken(
   }
   let organizationId: string | undefined;
   if (auth.organizationId !== undefined) {
-    const normalizedOrganizationId = auth.organizationId.toLowerCase();
+    const normalizedOrganizationId = organizations.normalizeOrganizationId(auth.organizationId);
     organizationId = normalizedOrganizationId;
     const cacheKey = organizationMembershipCacheKey(
       connectionString,

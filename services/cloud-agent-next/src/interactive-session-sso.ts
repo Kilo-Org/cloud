@@ -5,6 +5,7 @@ import {
   admitsInteractiveOrganizationCredential,
   admitsInteractiveOrganizationCredentials,
 } from '@kilocode/worker-utils/organization-sso';
+import * as orgId from './shared/organization-id.js';
 import type { Env } from './types.js';
 
 /**
@@ -94,7 +95,7 @@ function isInteractiveOrganizationAdmitted(
   const { sso } = state;
   return (
     (sso.admittedOrganizationId !== undefined &&
-      sso.admittedOrganizationId.toLowerCase() === canonicalOrganizationId) ||
+      orgId.sameOrganizationId(sso.admittedOrganizationId, canonicalOrganizationId)) ||
     state.admittedOrganizationIds.has(canonicalOrganizationId)
   );
 }
@@ -146,7 +147,7 @@ export async function requireInteractiveSessionSso(
 ): Promise<void> {
   const state = interactiveSso.getStore();
   if (state === undefined || organizationId === null || organizationId === undefined) return;
-  const canonicalOrganizationId = organizationId.toLowerCase();
+  const canonicalOrganizationId = orgId.canonicalOrganizationId(organizationId);
   if (isInteractiveOrganizationAdmitted(state, canonicalOrganizationId)) return;
   const inFlight = state.inFlightChecks.get(canonicalOrganizationId);
   if (inFlight !== undefined) {
@@ -179,7 +180,7 @@ export async function filterInteractiveSessionSso<T>(
     const organizationId = organizationIdOf(item);
     return organizationId === null || organizationId === undefined
       ? null
-      : organizationId.toLowerCase();
+      : orgId.canonicalOrganizationId(organizationId);
   });
   const organizationIds = [
     ...new Set(canonicalOrganizationIds.filter((id): id is string => id !== null)),

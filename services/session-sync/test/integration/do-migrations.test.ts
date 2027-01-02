@@ -267,15 +267,82 @@ describe('SessionSyncTenantDO migration', () => {
           'created_sessions_activity',
           'created_sessions_cloud_agent',
           'created_sessions_active',
+          'created_sessions_session_id',
+          'created_sessions_tenant_newest',
+          'created_sessions_cloud_agent_activity',
         ])
       );
       const row = db.get<{ session_id: string; created_at: number; updated_at: number }>(
         sql`SELECT session_id, created_at, updated_at FROM created_sessions WHERE target = ${target}`
       );
       expect(row).toMatchObject({ session_id: 'ses_old', created_at: 42, updated_at: 0 });
+
+      const plan = (query: string) =>
+        db
+          .all<{ detail: string }>(sql.raw(`EXPLAIN QUERY PLAN ${query}`))
+          .map(row => row.detail)
+          .join('\n');
+
+      const summary = plan(
+        `SELECT * FROM created_sessions WHERE deleted_at IS NULL AND session_id IN ('ses_old')`
+      );
+      expect(summary).toContain('created_sessions_session_id');
+
+      const lookupBySessionID = plan(
+        `SELECT * FROM created_sessions WHERE deleted_at IS NULL AND session_id = 'ses_old' ORDER BY last_activity_at DESC, target DESC LIMIT 1`
+      );
+      expect(lookupBySessionID).toContain('created_sessions_session_id');
+      expect(lookupBySessionID).not.toContain('SCAN created_sessions');
+
+      const tenantNewest = plan(
+        `SELECT * FROM created_sessions WHERE deleted_at IS NULL AND tenant_type = 'user' AND tenant_id = '${principal.userID}' ORDER BY created_at DESC, target DESC LIMIT 21`
+      );
+      expect(tenantNewest).toContain('created_sessions_tenant_newest');
+      expect(tenantNewest).not.toMatch(/TEMP B-TREE/i);
+
+      const cloudAgentActivity = plan(
+        `SELECT * FROM created_sessions WHERE tenant_type = 'user' AND tenant_id = '${principal.userID}' AND deleted_at IS NULL AND cloud_agent_session_id IS NOT NULL ORDER BY last_activity_at DESC, target DESC LIMIT 21`
+      );
+      expect(cloudAgentActivity).toContain('created_sessions_cloud_agent_activity');
+      expect(cloudAgentActivity).not.toMatch(/TEMP B-TREE/i);
       return true;
     });
     expect(result).toBe(true);
+  });
+
+  it('keeps the partial summary indexes aligned with their migration predicates', () => {
+    const config = getTableConfig(createdSessions);
+    const expectations = [
+      {
+        name: 'created_sessions_session_id',
+        where: '"created_sessions"."deleted_at" IS NULL',
+        sql: 'CREATE INDEX `created_sessions_session_id` ON `created_sessions` (`session_id`) WHERE "created_sessions"."deleted_at" IS NULL;',
+      },
+      {
+        name: 'created_sessions_tenant_newest',
+        where: '"created_sessions"."deleted_at" IS NULL',
+        sql: 'CREATE INDEX `created_sessions_tenant_newest` ON `created_sessions` (`tenant_type`,`tenant_id`,"created_at" desc,"target" desc) WHERE "created_sessions"."deleted_at" IS NULL;',
+      },
+      {
+        name: 'created_sessions_cloud_agent_activity',
+        where:
+          '"created_sessions"."cloud_agent_session_id" IS NOT NULL AND "created_sessions"."deleted_at" IS NULL',
+        sql: 'CREATE INDEX `created_sessions_cloud_agent_activity` ON `created_sessions` (`tenant_type`,`tenant_id`,"last_activity_at" desc,"target" desc) WHERE "created_sessions"."cloud_agent_session_id" IS NOT NULL AND "created_sessions"."deleted_at" IS NULL;',
+      },
+    ];
+
+    for (const expected of expectations) {
+      const index = config.indexes.find(candidate => candidate.config.name === expected.name);
+      expect(index, expected.name).toBeDefined();
+      const where = index?.config.where;
+      expect(where, expected.name).toBeDefined();
+      if (where === undefined) throw new Error(`Missing ${expected.name} predicate`);
+
+      const serialized = new SQLiteSyncDialect().sqlToQuery(where);
+      expect(serialized.params).toEqual([]);
+      expect(serialized.sql).toBe(expected.where);
+      expect(tenantMigrations.migrations.m0004).toContain(expected.sql);
+    }
   });
 
   it('keeps the created_sessions_active index predicate aligned with ACTIVE_SESSION_STATUSES and migration 0003', () => {

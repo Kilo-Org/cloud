@@ -50,6 +50,15 @@ export const createdSessions = sqliteTable(
     index('created_sessions_active')
       .on(table.tenant_type, table.tenant_id, table.status)
       .where(sql`${table.status} IN (${sql.raw(`'${ACTIVE_SESSION_STATUSES.join("', '")}'`)})`),
+    index('created_sessions_session_id')
+      .on(table.session_id)
+      .where(sql`${table.deleted_at} IS NULL`),
+    index('created_sessions_tenant_newest')
+      .on(table.tenant_type, table.tenant_id, desc(table.created_at), desc(table.target))
+      .where(sql`${table.deleted_at} IS NULL`),
+    index('created_sessions_cloud_agent_activity')
+      .on(table.tenant_type, table.tenant_id, desc(table.last_activity_at), desc(table.target))
+      .where(sql`${table.cloud_agent_session_id} IS NOT NULL AND ${table.deleted_at} IS NULL`),
   ]
 );
 

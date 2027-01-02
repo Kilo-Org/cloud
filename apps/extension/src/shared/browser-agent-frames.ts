@@ -23,7 +23,10 @@ import type { ScreenshotBox } from './browser-screenshot-masking';
 import {
   MAX_BROWSER_TOOL_NAME_LENGTH,
   MAX_BROWSER_TOOL_SNAPSHOT_LINES,
+  UNCHECKED_TEXT_NOTE,
 } from './browser-tool-snapshot';
+
+export { UNCHECKED_TEXT_NOTE } from './browser-tool-snapshot';
 
 /**
  * Frame scoping for agent callers (SPEC "Frame scoping"): an agent reads the
@@ -1910,10 +1913,6 @@ export const filterAgentNetworkRequests = <Request extends Pick<BrowserNetworkRe
     request => request.frameId !== undefined && allowedIds.has(request.frameId)
   );
 };
-
-/** Tells the agent why a snapshot is missing its text, so it does not take the page for an empty one. */
-export const UNCHECKED_TEXT_NOTE =
-  '... (text left out: the page is too large to check for text it hides from the user)';
 
 export interface AgentSnapshotView extends AgentSnapshotCapture {
   /** True when the caller may not read at least one frame, so the bridge can say so. */

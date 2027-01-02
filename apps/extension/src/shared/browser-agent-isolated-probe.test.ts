@@ -523,6 +523,7 @@ describe('isolated agent probe in the page', () => {
 
     expect(
       runInPage(page, 'hidden-text', {
+        chrome: { dom: { openOrClosedShadowRoot: () => null } },
         selector: JSON.stringify(['Visible', 'Invisible', 'Gone', 'Aria hidden', 'Unseen']),
         setup: window => {
           window.Element.prototype.getClientRects = function getClientRects() {
@@ -539,6 +540,32 @@ describe('isolated agent probe in the page', () => {
     });
   });
 
+  it('fails closed when closed shadow roots cannot be read on a built-in shadow host', () => {
+    const answer = runInPage(
+      '<body><div id="host">Slotted text</div><p>Visible</p></body>',
+      'hidden-text',
+      {
+        selector: JSON.stringify(['Slotted text', 'Visible']),
+        setup: window => {
+          const rect = { height: 20, left: 10, top: 10, width: 100 };
+
+          window.Element.prototype.getClientRects = () =>
+            [rect] as unknown as ReturnType<Element['getClientRects']>;
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'closed' });
+
+          root.innerHTML = '<div style="opacity: 0"><slot></slot></div>';
+        },
+      }
+    );
+
+    expect(answer).toStrictEqual({
+      hidden: ['Slotted text', 'Visible'],
+      truncated: true,
+      unproven: false,
+    });
+  });
+
   it('fails closed when closed shadow roots cannot be read on a custom-element host', () => {
     const answer = runInPage('<body><p>Visible</p><x-card></x-card></body>', 'hidden-text', {
       selector: JSON.stringify(['Visible', 'Could be closed']),
@@ -552,9 +579,9 @@ describe('isolated agent probe in the page', () => {
     });
 
     expect(answer).toStrictEqual({
-      hidden: ['Could be closed'],
+      hidden: ['Visible', 'Could be closed'],
       truncated: true,
-      unproven: true,
+      unproven: false,
     });
   });
 

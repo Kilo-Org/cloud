@@ -611,12 +611,16 @@ export const runIsolatedAgentProbe = (
 
     const candidateSet = new Set(candidates);
     const maxHiddenTextNodes = probeRules?.maxHiddenTextNodes;
+    const shadowHostableTags = probeRules?.shadowHostableHtmlTags;
 
     if (
       // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected probe rules at the world boundary
       typeof maxHiddenTextNodes !== 'number' ||
       !Number.isInteger(maxHiddenTextNodes) ||
-      maxHiddenTextNodes < 0
+      maxHiddenTextNodes < 0 ||
+      !Array.isArray(shadowHostableTags) ||
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected probe rules at the world boundary
+      !shadowHostableTags.every(tag => typeof tag === 'string')
     ) {
       const hidden = [...candidateSet].filter(candidate => candidate !== '');
       return JSON.stringify(
@@ -625,6 +629,8 @@ export const runIsolatedAgentProbe = (
           : { hidden, truncated: true, unproven: false }
       );
     }
+
+    const shadowHostableNames = new Set(shadowHostableTags);
 
     let maxTextNodes = maxHiddenTextNodes;
     let closedRootsManaged = false;
@@ -657,14 +663,15 @@ export const runIsolatedAgentProbe = (
           readonly closedRootsManaged?: unknown;
           readonly maxTextNodes?: unknown;
         };
+        const { maxTextNodes: configuredMaxTextNodes } = record;
 
         if (
           // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the configured node cap at the probe boundary
-          typeof record.maxTextNodes === 'number' &&
-          Number.isFinite(record.maxTextNodes) &&
-          record.maxTextNodes > 0
+          typeof configuredMaxTextNodes === 'number' &&
+          Number.isFinite(configuredMaxTextNodes) &&
+          configuredMaxTextNodes > 0
         ) {
-          maxTextNodes = record.maxTextNodes;
+          maxTextNodes = configuredMaxTextNodes;
         }
 
         if (record.closedRootsManaged === true) {
@@ -982,6 +989,10 @@ export const runIsolatedAgentProbe = (
     const nonRendered = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD']);
     let scannedTextNodes = 0;
     let truncated = false;
+    let closedRootsUnreadableHost = false;
+    const closedRootsAccessible = closedRootsManaged ? true : closedRootsReadable();
+    const closedRootsUnreadable = (): boolean =>
+      !closedRootsManaged && (closedRootReadFailed || !closedRootsAccessible);
     const visible = new Set<string>();
     const hiddenLabels = new Set<string>();
     const roots: Node[] = [root];
@@ -993,12 +1004,14 @@ export const runIsolatedAgentProbe = (
 
       if (shadow !== null) {
         roots.push(shadow);
-      } else if (
-        !closedRootsManaged &&
-        htmlNameOf(element).includes('-') &&
-        !closedRootsReadable()
-      ) {
-        truncated = true;
+      } else if (!closedRootsManaged && closedRootsUnreadable()) {
+        const name = htmlNameOf(element);
+
+        // Every built-in shadow host and custom element may carry a closed root this world cannot open, which can hide light-DOM text slotted into it.
+        if (name.includes('-') || shadowHostableNames.has(name)) {
+          closedRootsUnreadableHost = true;
+          truncated = true;
+        }
       }
 
       for (const attribute of ['aria-label', 'alt', 'title', 'placeholder']) {
@@ -1097,9 +1110,13 @@ export const runIsolatedAgentProbe = (
 
     const found = HIDDEN.length;
 
-    if (truncated) {
+    if (truncated || closedRootsUnreadableHost) {
       for (const candidate of candidateSet) {
-        if (candidate !== '' && !seen.has(candidate) && !visible.has(candidate)) {
+        if (
+          candidate !== '' &&
+          !seen.has(candidate) &&
+          (closedRootsUnreadableHost || !visible.has(candidate))
+        ) {
           seen.add(candidate);
           HIDDEN.push(candidate);
         }

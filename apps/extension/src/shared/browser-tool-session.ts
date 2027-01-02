@@ -34,7 +34,6 @@ import {
   readIsolatedSnapshotProbes,
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedFrameTree } from './browser-agent-isolated-probe';
-import { UNCHECKED_TEXT_NOTE } from './browser-agent-frames';
 import type { AgentFrameInventory } from './browser-agent-frames';
 import { spliceScriptingFrames } from './browser-tool-scripting-frames';
 import { KILO_BROWSER_TOOL_PREFIX, toKiloBrowserToolName } from './browser-tool-contract';
@@ -51,6 +50,7 @@ import {
   MAX_BROWSER_TOOL_FIND_LINES,
   MAX_BROWSER_TOOL_SNAPSHOT_LINES,
   renderBrowserAriaSnapshotLine,
+  UNCHECKED_TEXT_NOTE,
 } from './browser-tool-snapshot';
 import type { BrowserAriaSnapshotLine } from './browser-tool-snapshot';
 import {
@@ -3857,13 +3857,10 @@ export const createBrowserToolSession = ({
     {
       mask,
       truncatedAt,
-      unchecked,
     }: {
       readonly mask?: ((text: string) => string) | undefined;
       /** The line cap the snapshot was cut at, when it was cut. */
       readonly truncatedAt: number | undefined;
-      /** Whether some text could not be checked for being hidden. */
-      readonly unchecked?: boolean | undefined;
     }
   ): readonly string[] => {
     const rendered = lines.map(line =>
@@ -3871,10 +3868,6 @@ export const createBrowserToolSession = ({
         mask === undefined ? line : maskRenderedScriptingLine(line, mask)
       )
     );
-
-    if (unchecked === true) {
-      rendered.push(UNCHECKED_TEXT_NOTE);
-    }
 
     if (truncatedAt !== undefined) {
       rendered.push(`... (snapshot truncated at ${String(truncatedAt)} lines)`);
@@ -4044,7 +4037,12 @@ export const createBrowserToolSession = ({
     },
     call: ScriptingCallContext
   ): Promise<
-    | { readonly lines: readonly string[]; readonly ok: true }
+    | {
+        readonly lines: readonly string[];
+        readonly ok: true;
+        /** `UNCHECKED_TEXT_NOTE` when `lines` miss text that could not be checked. */
+        readonly uncheckedTextNote?: string;
+      }
     | { readonly error: string; readonly ok: false }
   > => {
     const { boxes, depth, frameId, maxLines, merge, targetSelector } = options;
@@ -4181,11 +4179,10 @@ export const createBrowserToolSession = ({
       probes.sensitiveValues.length === 0
         ? undefined
         : createSensitiveValueMasker(probes.sensitiveValues);
-    const unchecked = 'hiddenTextUnchecked' in probes && probes.hiddenTextUnchecked === true;
+    const unchecked = 'hiddenTextUnchecked' in probes && Boolean(probes.hiddenTextUnchecked);
     const lines = renderScriptingLines(kept, {
       mask,
       truncatedAt: spliced.truncated ? MAX_BROWSER_TOOL_SNAPSHOT_LINES : undefined,
-      unchecked,
     });
     const dropped = new Set(spliced.readableFrameRefs);
 
@@ -4198,7 +4195,11 @@ export const createBrowserToolSession = ({
       { merge }
     );
 
-    return { lines, ok: true };
+    return {
+      lines,
+      ok: true,
+      ...(unchecked ? { uncheckedTextNote: UNCHECKED_TEXT_NOTE } : {}),
+    };
   };
 
   const resolveTargetArg = (
@@ -4743,19 +4744,22 @@ export const createBrowserToolSession = ({
             : []
         );
 
+        const uncheckedNote =
+          captured.uncheckedTextNote === undefined ? '' : `\n${captured.uncheckedTextNote}`;
+
         if (blocks.length === 0) {
           return {
             ok: true,
             value:
-              parsed.data.text === undefined
+              (parsed.data.text === undefined
                 ? `No matches for /${parsed.data.regex ?? ''}/.`
-                : `No matches for "${parsed.data.text}".`,
+                : `No matches for "${parsed.data.text}".`) + uncheckedNote,
           };
         }
 
         return {
           ok: true,
-          value: `Found ${String(blocks.length)} matching line(s):\n\n${blocks.join('\n--\n')}`,
+          value: `Found ${String(blocks.length)} matching line(s):${uncheckedNote}\n\n${blocks.join('\n--\n')}`,
         };
       }
 
@@ -4902,8 +4906,10 @@ export const createBrowserToolSession = ({
           parsed.data.filename === undefined
             ? ''
             : `\nFilename "${parsed.data.filename}" was not written: this extension has no workspace root, so the snapshot is returned inline.`;
+        const uncheckedNote =
+          captured.uncheckedTextNote === undefined ? '' : `\n${captured.uncheckedTextNote}`;
 
-        return { ok: true, value: `${captured.lines.join('\n')}${note}` };
+        return { ok: true, value: `${captured.lines.join('\n')}${uncheckedNote}${note}` };
       }
 
       case 'browser_take_screenshot': {

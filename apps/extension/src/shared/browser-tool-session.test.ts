@@ -20,8 +20,7 @@ import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { STALE_REF_ERROR } from './browser-agent-checks';
 import { frameExecutionContext } from './browser-agent-probes';
 import { TAB_TAKEN_ERROR } from './browser-caller';
-import { MAX_BROWSER_TOOL_SNAPSHOT_LINES } from './browser-tool-snapshot';
-import { UNCHECKED_TEXT_NOTE } from './browser-agent-frames';
+import { MAX_BROWSER_TOOL_SNAPSHOT_LINES, UNCHECKED_TEXT_NOTE } from './browser-tool-snapshot';
 import type {
   BrowserScriptingApi,
   BrowserScriptingInjectionResult,
@@ -3858,6 +3857,24 @@ describe('browser tool session scripting backend', () => {
         '- textbox "Code" [ref=e3]',
         UNCHECKED_TEXT_NOTE,
       ].join('\n'),
+    });
+  });
+
+  it('keeps the unchecked-text note out of searchable scripting find lines', async () => {
+    const { session } = createRedactingScriptingSession({ truncated: true });
+    const scope = { readableOrigins: [SHOP_ORIGIN] };
+
+    await expect(
+      session.callTool('browser_find', { text: 'left out' }, scope)
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: `No matches for "left out".\n${UNCHECKED_TEXT_NOTE}`,
+    });
+    await expect(session.callTool('browser_find', { text: 'Go' }, scope)).resolves.toMatchObject({
+      ok: true,
+      value: expect.stringContaining(
+        `Found 1 matching line(s):\n${UNCHECKED_TEXT_NOTE}`
+      ) as unknown,
     });
   });
 

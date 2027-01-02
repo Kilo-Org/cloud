@@ -36,6 +36,8 @@ const registerTokenOptions = vi.hoisted(() => vi.fn());
 const setPreferenceOptions = vi.hoisted(() => vi.fn());
 const requestPermissionsAsync = vi.hoisted(() => vi.fn());
 const registerForPushNotifications = vi.hoisted(() => vi.fn());
+const emitNotificationPermissionResponded = vi.hoisted(() => vi.fn());
+const emitNotificationTokenUpdated = vi.hoisted(() => vi.fn());
 
 // The suite runs on iOS so the live-activity copy stays covered.
 // Tests that need Android paint restore this afterwards.
@@ -232,6 +234,8 @@ vi.mock('@/lib/notifications', () => ({
   getDevicePushToken,
   getPlatform: () => 'android',
   registerForPushNotifications,
+  emitNotificationPermissionResponded,
+  emitNotificationTokenUpdated,
 }));
 vi.mock('@/lib/auth/logout-reconciliation', () => ({
   awaitLogoutReconciliationSettled: () => Promise.resolve(),
@@ -1423,6 +1427,23 @@ describe('NotificationsScreen enable flow', () => {
       await waitFor(() => registerForPushNotifications.mock.calls.length > 0, 200);
       expect(requestPermissionsAsync).toHaveBeenCalledTimes(1);
       expect(registerForPushNotifications).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('emits the token update once the registration succeeds', async () => {
+    const { renderer, unmount } = await renderScreen();
+    try {
+      await waitFor(() => enableCta(renderer.root) !== undefined, 200);
+      const onPress = enableCta(renderer.root)?.props.onPress as (() => void) | undefined;
+
+      act(() => {
+        onPress?.();
+      });
+
+      await waitFor(() => emitNotificationTokenUpdated.mock.calls.length > 0, 200);
+      expect(emitNotificationTokenUpdated).toHaveBeenCalledWith('registered');
     } finally {
       unmount();
     }

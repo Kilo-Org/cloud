@@ -54,6 +54,7 @@ export const appShellProceduresRouter = createTRPCRouter({
   },
   models: {
     selectorList: modelsRouter.selectorList,
+    aliasTargets: modelsRouter.aliasTargets,
     preferred: modelsRouter.preferred,
   },
   user: {

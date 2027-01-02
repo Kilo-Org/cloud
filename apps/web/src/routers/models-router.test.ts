@@ -16,6 +16,7 @@ const mockLoadAvailableModelsForOrganization = jest.fn();
 const mockResolveOrganizationAccess = jest.fn();
 const mockAddAutoRoutingModels = jest.fn();
 const mockGetModelsByProviderSnapshot = jest.fn();
+const mockGetLatestAliasTargets = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getEnhancedOpenRouterModels: (...args: unknown[]) => mockGetEnhancedOpenRouterModels(...args),
@@ -52,6 +53,9 @@ jest.mock(
     getModelsByProviderSnapshot: (...args: unknown[]) => mockGetModelsByProviderSnapshot(...args),
   })
 );
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets', () => ({
+  getLatestAliasTargets: (...args: unknown[]) => mockGetLatestAliasTargets(...args),
+}));
 
 let modelsRouter: typeof ModelsRouter;
 let createCallerFactory: typeof CreateCallerFactory;
@@ -66,6 +70,7 @@ beforeAll(async () => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockGetPreferredModels.mockResolvedValue([]);
+  mockGetLatestAliasTargets.mockResolvedValue(new Map());
   mockGetCustomPricingConfig.mockReturnValue({ free_models: [], expensive_models: [] });
   mockRequestCountryCode.mockReturnValue(null);
   mockAddAutoRoutingModels.mockImplementation(async (data: unknown[]) => data);
@@ -276,6 +281,41 @@ describe('modelsRouter.byProvider', () => {
         },
       ],
     });
+  });
+});
+
+describe('modelsRouter.aliasTargets', () => {
+  it('returns only the cached alias-to-target entries', async () => {
+    mockGetLatestAliasTargets.mockResolvedValue(
+      new Map([
+        [
+          '~vendor/model-latest',
+          {
+            alias: '~vendor/model-latest',
+            target: 'vendor/model-3',
+            pending: { target: 'vendor/model-4', effective_at: '2027-01-01T00:00:00.000Z' },
+          },
+        ],
+        ['~vendor/other-latest', { alias: '~vendor/other-latest', target: 'vendor/model-5' }],
+      ])
+    );
+
+    await expect(caller().aliasTargets()).resolves.toEqual([
+      { alias: '~vendor/model-latest', target: 'vendor/model-3' },
+      { alias: '~vendor/other-latest', target: 'vendor/model-5' },
+    ]);
+    expect(mockGetLatestAliasTargets).toHaveBeenCalledTimes(1);
+    expect(mockGetPersonalModelList).not.toHaveBeenCalled();
+    expect(mockLoadAvailableModelsForOrganization).not.toHaveBeenCalled();
+    expect(mockResolveOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it('is withheld from the MCP catalog', () => {
+    const procedures = modelsRouter._def.procedures as Record<
+      string,
+      { _def?: { meta?: unknown } } | undefined
+    >;
+    expect(procedures.aliasTargets?._def?.meta).toMatchObject({ mcpExcluded: true });
   });
 });
 

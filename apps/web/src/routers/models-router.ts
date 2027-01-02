@@ -11,6 +11,7 @@ import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gatew
 import { getPreferredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { getPersonalModelList } from '@kilocode/web-shared/lib/ai-gateway/handlers/models';
 import { loadOrganizationModelCatalog } from '@kilocode/web-shared/lib/ai-gateway/handlers/organization-model-catalog';
+import { getLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { providerDisplayNames } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/provider-display-names';
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
@@ -160,6 +161,21 @@ export const modelsRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.modelsRead, mcpExcluded: true })
     .output(ModelProviderDetailsOutput)
     .query(async () => modelProviderDetails(await getModelsByProviderSnapshot())),
+
+  /**
+   * The current alias-to-target mappings used to resolve gateway `~` model
+   * aliases. Backed by the cached gateway alias config, so resolving an alias
+   * does not load an organization's full model catalog, policies, BYOK keys,
+   * or eligibility checks. Withheld from the MCP catalog: it serves in-app
+   * status rendering, not agent tool calls.
+   */
+  aliasTargets: baseProcedure
+    .meta({ mcpExcluded: true })
+    .output(z.array(z.object({ alias: z.string(), target: z.string() })))
+    .query(async () => {
+      const targets = await getLatestAliasTargets();
+      return [...targets.values()].map(({ alias, target }) => ({ alias, target }));
+    }),
 
   /**
    * The list a model picker offers: the personal catalog, or an organization's

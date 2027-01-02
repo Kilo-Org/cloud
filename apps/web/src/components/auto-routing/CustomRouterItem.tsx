@@ -6,13 +6,13 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import { cn } from '@/lib/utils';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { useAliasTargets } from '@/lib/hooks/use-openrouter-models';
 import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
 import {
   BASE_ROUTER_OPTIONS,
   EMPTY_ALIAS_TARGETS,
   MODE_OPTIONS,
-  aliasTargetsFromModels,
+  aliasTargetsFromEntries,
   entryLabel,
   entryRoutingStatus,
 } from './custom-router-display';
@@ -29,7 +29,6 @@ type Props = {
 
 export function CustomRouterItem({
   router,
-  organizationId,
   canDelete,
   deleting,
   deleteDisabled = false,
@@ -48,21 +47,19 @@ export function CustomRouterItem({
     : null;
 
   // The status response carries the resolved alias target, which distinguishes "still serving the
-  // benchmarked target" from "must re-benchmark". Load the full catalog only for an alias entry
-  // whose status omitted the field (an older Worker); concrete pools never load it.
-  const needsCatalogAliasTargets = router.entries.some(
+  // benchmarked target" from "must re-benchmark". Read the narrow alias-target config only for an
+  // alias entry whose status omitted the field (an older Worker); concrete pools never load it.
+  const needsAliasTargets = router.entries.some(
     entry =>
       entry.entry.kind === 'gateway' &&
       entry.entry.model.startsWith('~') &&
       entry.aliasTarget === undefined
   );
-  const modelsQuery = useModelSelectorList(organizationId, needsCatalogAliasTargets);
+  const aliasTargetsQuery = useAliasTargets(needsAliasTargets);
   const aliasTargets = useMemo(
     () =>
-      needsCatalogAliasTargets
-        ? aliasTargetsFromModels(modelsQuery.data?.data)
-        : EMPTY_ALIAS_TARGETS,
-    [needsCatalogAliasTargets, modelsQuery.data]
+      needsAliasTargets ? aliasTargetsFromEntries(aliasTargetsQuery.data) : EMPTY_ALIAS_TARGETS,
+    [needsAliasTargets, aliasTargetsQuery.data]
   );
 
   return (

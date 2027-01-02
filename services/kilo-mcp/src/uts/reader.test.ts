@@ -9,9 +9,23 @@ import {
   WORKLOAD_OIDC_CLIENT_ID,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { FEED_HEAD_TYPE, UTS_FEED_KID_PREFIX } from '@kilocode/verify';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createKiloMcpUts, type KiloMcpUtsDeployment } from './reader';
+
+const utsContractsCalls = vi.hoisted(() => ({ grantScopeScans: 0 }));
+
+vi.mock('@kilocode/uts-contracts', async importOriginal => {
+  const actual = await importOriginal<typeof UtsContracts>();
+  return {
+    ...actual,
+    utsGrantScopesForAudience: (audience: string) => {
+      utsContractsCalls.grantScopeScans += 1;
+      return actual.utsGrantScopesForAudience(audience);
+    },
+  };
+});
 
 const unavailable = async (): Promise<never> => {
   throw new Error('must not be called');
@@ -105,83 +119,83 @@ describe('UTS reader deployment resource', () => {
 });
 
 describe('UTS reader workload-oidc service account admission', () => {
-  it('admits org-bound bot-sa-* workload-oidc tokens and refuses personal or non-bot subjects', async () => {
-    const issuer = 'http://localhost:8790';
-    const tokenKeys = generateKeyPairSync('ed25519');
-    const feedKeys = generateKeyPairSync('ed25519');
-    const tokenKid = 'uts-token-00-k1';
-    const feedKid = `${UTS_FEED_KID_PREFIX}1`;
-    const tokenJwk = {
-      ...(tokenKeys.publicKey.export({ format: 'jwk' }) as Record<string, unknown>),
-      kid: tokenKid,
-      alg: 'EdDSA',
-      use: 'sig',
-    };
-    const feedJwk = {
-      ...(feedKeys.publicKey.export({ format: 'jwk' }) as Record<string, unknown>),
-      kid: feedKid,
-      alg: 'EdDSA',
-      use: 'sig',
-    };
-    const now = Math.floor(Date.now() / 1000);
-    const listBytes = new Uint8Array(
-      new TextEncoder().encode(
-        JSON.stringify({
-          revoked_before: {},
-          revoked_sids: [],
-          revoked_kids: [],
-          revoked_pat_ids: [],
-          blocked_accounts: [],
-        })
-      )
-    );
-    const listHash = createHash('sha256').update(listBytes).digest('base64url');
-    const headJws = signEd25519Jwt(
-      feedKeys.privateKey,
-      { alg: 'EdDSA', kid: feedKid, typ: FEED_HEAD_TYPE },
-      { iat: now, list_hash: listHash }
-    );
+  const issuer = 'https://issuer.example.test';
+  const tokenKeys = generateKeyPairSync('ed25519');
+  const feedKeys = generateKeyPairSync('ed25519');
+  const tokenKid = 'uts-token-00-k1';
+  const feedKid = `${UTS_FEED_KID_PREFIX}1`;
+  const tokenJwk = {
+    ...(tokenKeys.publicKey.export({ format: 'jwk' }) as Record<string, unknown>),
+    kid: tokenKid,
+    alg: 'EdDSA',
+    use: 'sig',
+  };
+  const feedJwk = {
+    ...(feedKeys.publicKey.export({ format: 'jwk' }) as Record<string, unknown>),
+    kid: feedKid,
+    alg: 'EdDSA',
+    use: 'sig',
+  };
+  const now = Math.floor(Date.now() / 1000);
+  const listBytes = new Uint8Array(
+    new TextEncoder().encode(
+      JSON.stringify({
+        revoked_before: {},
+        revoked_sids: [],
+        revoked_kids: [],
+        revoked_pat_ids: [],
+        blocked_accounts: [],
+      })
+    )
+  );
+  const listHash = createHash('sha256').update(listBytes).digest('base64url');
+  const headJws = signEd25519Jwt(
+    feedKeys.privateKey,
+    { alg: 'EdDSA', kid: feedKid, typ: FEED_HEAD_TYPE },
+    { iat: now, list_hash: listHash }
+  );
 
-    const signedDeployment: KiloMcpUtsDeployment = {
-      environment: 'development',
-      issuer,
-      resource: developmentResource,
-      sources: {
-        jwks: async () => ({
-          body: { keys: [tokenJwk, feedJwk] },
-          age: 0,
-          oldestAge: 0,
-        }),
-        revocation: {
-          head: async () => ({ head: headJws, list: listBytes }),
-          list: async () => listBytes,
-          lists: unavailable,
-        },
+  const signedDeployment: KiloMcpUtsDeployment = {
+    environment: 'development',
+    issuer,
+    resource: developmentResource,
+    sources: {
+      jwks: async () => ({
+        body: { keys: [tokenJwk, feedJwk] },
+        age: 0,
+        oldestAge: 0,
+      }),
+      revocation: {
+        head: async () => ({ head: headJws, list: listBytes }),
+        list: async () => listBytes,
+        lists: unavailable,
       },
-      scopeRegistry: scope => UTS_SCOPE_REGISTRY[scope] ?? null,
-      delegation: unavailable,
-    };
-    const signedReader = createKiloMcpUts();
+    },
+    scopeRegistry: scope => UTS_SCOPE_REGISTRY[scope] ?? null,
+    delegation: unavailable,
+  };
+  const signedReader = createKiloMcpUts();
 
-    const mint = (claims: Record<string, unknown>) =>
-      signEd25519Jwt(
-        tokenKeys.privateKey,
-        { alg: 'EdDSA', kid: tokenKid, typ: UTS_ACCESS_TOKEN_TYPE },
-        {
-          iss: issuer,
-          env: 'development',
-          aud: KILO_MCP_AUDIENCE,
-          scope: KILO_MCP_CATALOG_READ_SCOPE,
-          client_id: WORKLOAD_OIDC_CLIENT_ID,
-          sid: '11111111-1111-4111-8111-111111111112',
-          iat: now,
-          exp: now + 300,
-          jti: crypto.randomUUID(),
-          amr: ['oidc'],
-          ...claims,
-        }
-      );
+  const mint = (claims: Record<string, unknown>) =>
+    signEd25519Jwt(
+      tokenKeys.privateKey,
+      { alg: 'EdDSA', kid: tokenKid, typ: UTS_ACCESS_TOKEN_TYPE },
+      {
+        iss: issuer,
+        env: 'development',
+        aud: KILO_MCP_AUDIENCE,
+        scope: KILO_MCP_CATALOG_READ_SCOPE,
+        client_id: WORKLOAD_OIDC_CLIENT_ID,
+        sid: '11111111-1111-4111-8111-111111111112',
+        iat: now,
+        exp: now + 300,
+        jti: crypto.randomUUID(),
+        amr: ['oidc'],
+        ...claims,
+      }
+    );
 
+  it('admits org-bound bot-sa-* workload-oidc tokens and refuses personal or non-bot subjects', async () => {
     const orgId = '11111111-1111-4111-8111-111111111111';
     const botSub = 'bot-sa-22222222-2222-4222-8222-222222222222';
     const validRead = await signedReader.read(
@@ -290,5 +304,29 @@ describe('UTS reader workload-oidc service account admission', () => {
       kind: 'refused',
       reason: 'organization_required',
     });
+  });
+
+  it('decodes the bearer once and scans the grant-scope registry only at module load', async () => {
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const botSub = 'bot-sa-22222222-2222-4222-8222-222222222222';
+    const warm = await signedReader.read(
+      mint({ sub: botSub, org: orgId }),
+      new Request(signedDeployment.resource, { method: 'POST' }),
+      signedDeployment,
+      () => {}
+    );
+    expect(warm.kind).toBe('accepted');
+
+    const token = mint({ sub: botSub, org: orgId });
+    const request = new Request(signedDeployment.resource, { method: 'POST' });
+    const scansBefore = utsContractsCalls.grantScopeScans;
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const decision = await signedReader.read(token, request, signedDeployment, () => {});
+    const parseCount = parseSpy.mock.calls.length;
+    parseSpy.mockRestore();
+
+    expect(decision.kind).toBe('accepted');
+    expect(parseCount).toBe(2);
+    expect(utsContractsCalls.grantScopeScans - scansBefore).toBe(0);
   });
 });

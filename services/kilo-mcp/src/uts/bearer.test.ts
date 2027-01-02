@@ -1,6 +1,6 @@
-import { MAX_AUTHORIZATION_LENGTH, MAX_ENCODED_HEADER_LENGTH } from '@kilocode/verify';
+import { MAX_ENCODED_HEADER_LENGTH } from '@kilocode/verify';
 import { describe, expect, it } from 'vitest';
-import { isUtsBearer, utsTokenScope } from './bearer';
+import { isUtsBearer } from './bearer';
 
 function encode(value: unknown): string {
   return btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -53,38 +53,5 @@ describe('isUtsBearer', () => {
     ['empty token', ''],
   ])('keeps %s on the legacy path', (_label, token) => {
     expect(isUtsBearer(token)).toBe(false);
-  });
-});
-
-describe('utsTokenScope', () => {
-  const header = { alg: 'EdDSA', typ: 'at+jwt' };
-
-  it('reads an unverified scope from a valid UTS compact JWS', () => {
-    expect(utsTokenScope(compact(header, { scope: 'catalog:read' }))).toBe('catalog:read');
-    expect(
-      utsTokenScope(compact({ alg: 'ML-DSA-87', typ: 'APPLICATION/AT+JWT' }, { scope: 's' }))
-    ).toBe('s');
-  });
-
-  it('rejects non-UTS headers and non-strings', () => {
-    expect(utsTokenScope(compact({ alg: 'HS256', typ: 'at+jwt' }, { scope: 's' }))).toBeNull();
-    expect(utsTokenScope(compact({ alg: 'EdDSA', typ: 'JWT' }, { scope: 's' }))).toBeNull();
-    expect(utsTokenScope(compact({ typ: 'at+jwt' }, { scope: 's' }))).toBeNull();
-    expect(utsTokenScope(compact(header, { scope: 42 }))).toBeNull();
-    expect(utsTokenScope(compact(header, {}))).toBeNull();
-    expect(utsTokenScope(`${encode(header)}.${encode({ scope: 's' })}`)).toBeNull();
-  });
-
-  it('enforces the authorization length bound and the header bound', () => {
-    const payload = encode({ scope: 's' });
-    const valid = `${encode(header)}.${payload}.c2ln`;
-    expect(
-      utsTokenScope(`${valid.slice(0, -4)}${'a'.repeat(MAX_AUTHORIZATION_LENGTH)}`)
-    ).toBeNull();
-    expect(
-      utsTokenScope(
-        compact({ ...header, kid: 'k'.repeat(MAX_ENCODED_HEADER_LENGTH) }, { scope: 's' })
-      )
-    ).toBeNull();
   });
 });

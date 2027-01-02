@@ -16,8 +16,13 @@ import {
   utsVerifierScopeRegistry,
 } from '@kilocode/uts-contracts';
 import {
+  MAX_AUTHORIZATION_LENGTH,
+  MAX_ENCODED_HEADER_LENGTH,
   createVerifier,
+  decodeBase64UrlJsonSegment,
   failureResponse,
+  inspectBearerScope,
+  isUtsProtectedHeader,
   type JwksSource,
   type RevocationFeedSource,
   type UtsBootstrapSource,
@@ -28,7 +33,6 @@ import {
 import { ORGANIZATION_ID_HEADER } from '../auth';
 import { AUTH_PATHS } from '../auth/http';
 import type { UtsForwardedAuth, UtsGrantProps } from '../types';
-import { utsTokenScope } from './bearer';
 import { createKiloApiAuthorizer, delegatedApiScope, type KiloApiDelegation } from './delegation';
 
 /** RFC 9728 metadata URL of a resource with a path (`/.well-known/...` inserted before it). */
@@ -68,6 +72,10 @@ type KiloMcpUts = {
 
 const NO_STORE = { 'cache-control': 'no-store' };
 
+const KILO_MCP_GRANT_SCOPES: ReadonlySet<string> = new Set(
+  utsGrantScopesForAudience(KILO_MCP_AUDIENCE)
+);
+
 type UtsRefusal = Extract<UtsReadDecision, { kind: 'refused' }>;
 
 function refused(
@@ -100,6 +108,29 @@ function clientAllowed(entry: UtsScopeEntry, clientId: string): boolean {
     entry.allowedClients.includes(THIRD_PARTY_CLIENTS) &&
     isClientIdMetadataDocumentUrl(clientId)
   );
+}
+
+/**
+ * Reads the route scope when the Authorization header exceeds the verifier's length bound. The
+ * verifier must still own that refusal, so only this boundary falls back to reading the token.
+ */
+function oversizedAuthorizationScope(token: string): string | null {
+  if (token.length > MAX_AUTHORIZATION_LENGTH) return null;
+  const segments = token.split('.');
+  if (segments.length !== 3) return null;
+  const headerSegment = segments[0];
+  const payloadSegment = segments[1];
+  if (
+    headerSegment === undefined ||
+    payloadSegment === undefined ||
+    headerSegment.length > MAX_ENCODED_HEADER_LENGTH ||
+    !isUtsProtectedHeader(decodeBase64UrlJsonSegment(headerSegment))
+  ) {
+    return null;
+  }
+  const payload = decodeBase64UrlJsonSegment(payloadSegment);
+  if (typeof payload !== 'object' || payload === null || !('scope' in payload)) return null;
+  return typeof payload.scope === 'string' ? payload.scope : null;
 }
 
 /**
@@ -164,10 +195,22 @@ export function createKiloMcpUts(): KiloMcpUts {
       // The presented consent scope decides which exchange the caller may use: the read token
       // reaches only the two model reads, the invoke token the ordinary catalog. The value is
       // read without its signature only to pick the route scope; the verifier re-checks it.
-      const presentedScope = utsTokenScope(token);
-      const grantScopes = utsGrantScopesForAudience(KILO_MCP_AUDIENCE);
+      const authorization = `Bearer ${token}`;
+      const overAuthorizationLimit = authorization.length > MAX_AUTHORIZATION_LENGTH;
+      const inspection = overAuthorizationLimit ? null : inspectBearerScope(authorization);
+      const headerEnd = token.indexOf('.');
+      const presentedScope = overAuthorizationLimit
+        ? oversizedAuthorizationScope(token)
+        : inspection !== null &&
+            inspection.header !== undefined &&
+            inspection.header !== null &&
+            headerEnd > 0 &&
+            headerEnd <= MAX_ENCODED_HEADER_LENGTH &&
+            isUtsProtectedHeader(inspection.header)
+          ? inspection.scopeHint
+          : null;
       const catalogScope =
-        presentedScope !== null && grantScopes.includes(presentedScope)
+        presentedScope !== null && KILO_MCP_GRANT_SCOPES.has(presentedScope)
           ? (presentedScope as UtsGrantProps['catalogScope'])
           : null;
       if (catalogScope === null) return challenged(401, 'invalid_token', 'scope_unregistered');
@@ -175,7 +218,7 @@ export function createKiloMcpUts(): KiloMcpUts {
       // The organization header picks the context; the token's `org` claim must equal it.
       const requestOrg = request.headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
       const result = await verifierFor(deployment, KILO_MCP_AUDIENCE, resource).verify(
-        `Bearer ${token}`,
+        authorization,
         {
           issuer: 'uts',
           scope: catalogScope,
@@ -184,7 +227,8 @@ export function createKiloMcpUts(): KiloMcpUts {
           requiresSession: true,
           ...(requestOrg !== undefined && { org: requestOrg }),
         },
-        { waitUntil }
+        { waitUntil },
+        inspection ?? undefined
       );
       if (!result.ok) {
         return { kind: 'refused', reason: result.reason, response: failureResponse(result) };

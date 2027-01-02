@@ -67,6 +67,7 @@ let nextConnectionResolutionToken = 0;
 
 /** Admission cache entries never outlive this TTL, so invalidation versions can be pruned after it. */
 export const AWS_BYOC_CONFIGURATION_CACHE_TTL_MS = 15_000;
+const MAX_OWNER_INVALIDATION_EPOCHS = 1024;
 let invalidationSequence = 0;
 let globalInvalidationEpoch = 0;
 const ownerInvalidationEpochs = new Map<string, { epoch: number; invalidatedAt: number }>();
@@ -79,16 +80,38 @@ function pruneExpiredOwnerInvalidationEpochs(now: number) {
   }
 }
 
-function bumpOwnerInvalidationEpoch(ownerKey: string, now: number) {
-  pruneExpiredOwnerInvalidationEpochs(now);
-  const epoch = ++invalidationSequence;
-  ownerInvalidationEpochs.delete(ownerKey);
+function storeOwnerInvalidationEpoch(ownerKey: string, epoch: number, now: number) {
+  if (ownerInvalidationEpochs.has(ownerKey)) {
+    ownerInvalidationEpochs.delete(ownerKey);
+  } else if (ownerInvalidationEpochs.size >= MAX_OWNER_INVALIDATION_EPOCHS) {
+    pruneExpiredOwnerInvalidationEpochs(now);
+    while (ownerInvalidationEpochs.size >= MAX_OWNER_INVALIDATION_EPOCHS) {
+      const oldest = ownerInvalidationEpochs.keys().next().value;
+      if (oldest === undefined) break;
+      ownerInvalidationEpochs.delete(oldest);
+    }
+  }
   ownerInvalidationEpochs.set(ownerKey, { epoch, invalidatedAt: now });
 }
 
+function bumpOwnerInvalidationEpoch(ownerKey: string, now: number) {
+  storeOwnerInvalidationEpoch(ownerKey, ++invalidationSequence, now);
+}
+
 function currentInvalidationToken(ownerKey: string, now: number) {
-  pruneExpiredOwnerInvalidationEpochs(now);
-  return `${globalInvalidationEpoch}:${ownerInvalidationEpochs.get(ownerKey)?.epoch ?? 0}`;
+  const existing = ownerInvalidationEpochs.get(ownerKey);
+  if (
+    existing !== undefined &&
+    now - existing.invalidatedAt < AWS_BYOC_CONFIGURATION_CACHE_TTL_MS
+  ) {
+    ownerInvalidationEpochs.delete(ownerKey);
+    ownerInvalidationEpochs.set(ownerKey, existing);
+    return `${globalInvalidationEpoch}:${existing.epoch}`;
+  }
+  // Fresh epochs ensure an evicted or expired entry never reverts to a previously issued token.
+  const epoch = ++invalidationSequence;
+  storeOwnerInvalidationEpoch(ownerKey, epoch, now);
+  return `${globalInvalidationEpoch}:${epoch}`;
 }
 
 /** Bounded, owner-scoped token that changes whenever the shared AWS target caches are invalidated. */

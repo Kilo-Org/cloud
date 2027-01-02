@@ -53,10 +53,13 @@ export function createAwsByocConfigurationCache(input: {
     string,
     { value: AwsEc2ByocConfiguration; expiresAt: number; token: string }
   >();
-  const inflight = new Map<string, { promise: Promise<AwsEc2ByocConfiguration>; token: string }>();
+  const inflight = new Map<
+    string,
+    { promise: Promise<AwsEc2ByocConfiguration>; token: string; startedAt: number }
+  >();
   const key = (source: ByocSource) => `${byocOwnerKey(source)}:${source.credentialId}`;
-  const currentToken = (source: ByocSource) =>
-    awsEc2BuildTargetInvalidationToken(byocOwnerFields(source), input.now());
+  const currentToken = (source: ByocSource, now: number = input.now()) =>
+    awsEc2BuildTargetInvalidationToken(byocOwnerFields(source), now);
   function invalidate(source: ByocSource): void {
     const sourceKey = key(source);
     values.delete(sourceKey);
@@ -76,10 +79,11 @@ export function createAwsByocConfigurationCache(input: {
   }
   function resolve(source: ByocSource): Promise<AwsEc2ByocConfiguration> {
     const sourceKey = key(source);
-    const token = currentToken(source);
+    const now = input.now();
+    const token = currentToken(source, now);
     const cached = values.get(sourceKey);
     if (cached) {
-      if (cached.token === token && cached.expiresAt > input.now()) {
+      if (cached.token === token && cached.expiresAt > now) {
         values.delete(sourceKey);
         values.set(sourceKey, cached);
         return Promise.resolve(cached.value);
@@ -87,9 +91,16 @@ export function createAwsByocConfigurationCache(input: {
       values.delete(sourceKey);
     }
     const running = inflight.get(sourceKey);
-    if (running && running.token === token) return running.promise;
+    if (
+      running &&
+      running.token === token &&
+      now >= running.startedAt &&
+      now - running.startedAt < BYOC_CONFIGURATION_TTL_MS
+    ) {
+      return running.promise;
+    }
     if (running) inflight.delete(sourceKey);
-    const startedAt = input.now();
+    const startedAt = now;
     const started = Promise.resolve().then(async () => {
       try {
         let value: AwsEc2ByocConfiguration;
@@ -127,7 +138,7 @@ export function createAwsByocConfigurationCache(input: {
         if (inflight.get(sourceKey)?.promise === started) inflight.delete(sourceKey);
       }
     });
-    inflight.set(sourceKey, { promise: started, token });
+    inflight.set(sourceKey, { promise: started, token, startedAt });
     return started;
   }
   return { resolve, invalidate, invalidateAll };

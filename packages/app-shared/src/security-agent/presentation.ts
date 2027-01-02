@@ -183,111 +183,106 @@ const ANALYSIS_STATE_VISUALS: Record<SecurityFindingAnalysisState, AnalysisState
   'not-analyzed': { icon: 'brain', tone: 'neutral' },
 };
 
+/** Dynamic copy fields that can replace a state's fallback label tooltip. */
+export type SecurityAnalysisDynamicText = {
+  analysisError?: string | null | undefined;
+  sandboxSummary?: string | null | undefined;
+  sandboxReasoning?: string | null | undefined;
+  triageReasoning?: string | null | undefined;
+};
+
+/**
+ * Single source of the analysis-state dynamic text precedence. Shared by the
+ * web/mobile presentation tooltip and mobile's localized detail description.
+ */
+export function resolveSecurityAnalysisDynamicText(
+  state: SecurityFindingAnalysisState,
+  dynamic: SecurityAnalysisDynamicText = {}
+): string {
+  switch (state) {
+    case 'failed':
+      return firstNonEmpty(dynamic.analysisError);
+    case 'exploitable':
+    case 'not-exploitable':
+    case 'unknown':
+      return firstNonEmpty(dynamic.sandboxSummary, dynamic.sandboxReasoning);
+    case 'safe-to-dismiss':
+    case 'manual-review':
+    case 'analysis-required':
+      return firstNonEmpty(dynamic.triageReasoning);
+    case 'queued':
+    case 'analyzing':
+    case 'extraction-failed':
+    case 'completed':
+    case 'not-analyzed':
+      return '';
+    default: {
+      const exhaustiveCheck: never = state;
+      throw new Error(`Unhandled security finding analysis state: ${String(exhaustiveCheck)}`);
+    }
+  }
+}
+
+const ANALYSIS_STATE_FALLBACK_COPY: Record<
+  SecurityFindingAnalysisState,
+  { label: string; tooltip?: string }
+> = {
+  queued: { label: 'Analysis queued', tooltip: 'Analysis is queued' },
+  analyzing: { label: 'Analyzing', tooltip: 'Analysis is running' },
+  failed: {
+    label: 'Analysis failed',
+    tooltip: 'Analysis failed. Retry to run it again.',
+  },
+  'extraction-failed': {
+    label: 'Needs review',
+    tooltip: 'Structured analysis result is unavailable. Review the technical report.',
+  },
+  exploitable: {
+    label: 'Exploitable',
+    tooltip: 'Codebase analysis confirmed this vulnerability is exploitable',
+  },
+  'not-exploitable': {
+    label: 'Unreachable',
+    tooltip: 'Codebase analysis found no reachable vulnerable path',
+  },
+  unknown: {
+    label: 'Needs review',
+    tooltip: 'Analysis could not confirm whether the vulnerable feature is reachable',
+  },
+  'safe-to-dismiss': {
+    label: 'Safe to dismiss',
+    tooltip: 'Triage determined this can be safely dismissed',
+  },
+  'manual-review': {
+    label: 'Needs review',
+    tooltip: 'Triage flagged this for manual review',
+  },
+  'analysis-required': {
+    label: 'Analysis required',
+    tooltip: 'Codebase analysis is required',
+  },
+  completed: { label: 'Analyzed' },
+  'not-analyzed': { label: 'Not analyzed' },
+};
+
 export function getSecurityAnalysisPresentation(
   finding: SecurityFinding
 ): FindingStatusPresentation {
   const analysisState = getSecurityFindingAnalysisState(finding.analysis_status, finding.analysis);
   const sandbox = finding.analysis?.sandboxAnalysis;
-  const triage = finding.analysis?.triage;
-
-  switch (analysisState) {
-    case 'queued': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.queued,
-        label: 'Analysis queued',
-        tooltip: 'Analysis is queued',
-      };
-    }
-    case 'analyzing': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.analyzing,
-        label: 'Analyzing',
-        tooltip: 'Analysis is running',
-      };
-    }
-    case 'failed': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.failed,
-        label: 'Analysis failed',
-        tooltip: firstNonEmpty(finding.analysis_error, 'Analysis failed. Retry to run it again.'),
-      };
-    }
-    case 'extraction-failed': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['extraction-failed'],
-        label: 'Needs review',
-        tooltip: 'Structured analysis result is unavailable. Review the technical report.',
-      };
-    }
-    case 'exploitable': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.exploitable,
-        label: 'Exploitable',
-        tooltip: firstNonEmpty(
-          sandbox?.summary,
-          'Codebase analysis confirmed this vulnerability is exploitable'
-        ),
-      };
-    }
-    case 'not-exploitable': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['not-exploitable'],
-        label: 'Unreachable',
-        tooltip: firstNonEmpty(
-          sandbox?.summary,
-          'Codebase analysis found no reachable vulnerable path'
-        ),
-      };
-    }
-    case 'unknown': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.unknown,
-        label: 'Needs review',
-        tooltip: firstNonEmpty(
-          sandbox?.summary,
-          sandbox?.exploitabilityReasoning,
-          'Analysis could not confirm whether the vulnerable feature is reachable'
-        ),
-      };
-    }
-    case 'safe-to-dismiss': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['safe-to-dismiss'],
-        label: 'Safe to dismiss',
-        tooltip: firstNonEmpty(
-          triage?.needsSandboxReasoning,
-          'Triage determined this can be safely dismissed'
-        ),
-      };
-    }
-    case 'manual-review': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['manual-review'],
-        label: 'Needs review',
-        tooltip: firstNonEmpty(
-          triage?.needsSandboxReasoning,
-          'Triage flagged this for manual review'
-        ),
-      };
-    }
-    case 'analysis-required': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['analysis-required'],
-        label: 'Analysis required',
-        tooltip: firstNonEmpty(triage?.needsSandboxReasoning, 'Codebase analysis is required'),
-      };
-    }
-    case 'completed': {
-      return { ...ANALYSIS_STATE_VISUALS.completed, label: 'Analyzed' };
-    }
-    case 'not-analyzed': {
-      return { ...ANALYSIS_STATE_VISUALS['not-analyzed'], label: 'Not analyzed' };
-    }
-    default: {
-      const exhaustiveCheck: never = analysisState;
-      throw new Error(`Unhandled security finding analysis state: ${String(exhaustiveCheck)}`);
-    }
-  }
+  const { label, tooltip } = ANALYSIS_STATE_FALLBACK_COPY[analysisState];
+  const dynamic = resolveSecurityAnalysisDynamicText(analysisState, {
+    analysisError: finding.analysis_error,
+    sandboxSummary: sandbox?.summary,
+    sandboxReasoning: sandbox?.exploitabilityReasoning,
+    triageReasoning: finding.analysis?.triage?.needsSandboxReasoning,
+  });
+  const resolvedTooltip = tooltip === undefined ? undefined : firstNonEmpty(dynamic, tooltip);
+  return {
+    ...ANALYSIS_STATE_VISUALS[analysisState],
+    label,
+    ...(resolvedTooltip === undefined ? {} : { tooltip: resolvedTooltip }),
+  };
 }
 
 // Ported from FindingDetailDialog.tsx:272 (getSupersedingFindingId).

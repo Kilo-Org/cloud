@@ -13,7 +13,7 @@ import {
 } from '@/lib/impact/advocate';
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { mapWithConcurrency } from '@/lib/concurrency';
-import { normalizeEmailVariants } from '@kilocode/web-shared/lib/email-address';
+import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
 import {
   IMPACT_REFERRAL_TOUCH_VALIDITY_MS,
@@ -829,14 +829,14 @@ export async function createDeletedUserEmailTombstone(params: {
   }
 
   const database = getDatabaseClient(params.database);
-  const hashes = [
-    ...new Set(
-      normalizeEmailVariants(params.normalizedEmail).map(hashNormalizedEmailForDeletionTombstone)
-    ),
-  ];
+  // Lookups expand equivalent spellings, so one canonical hash covers every stored spelling.
   await database
     .insert(deleted_user_email_tombstones)
-    .values(hashes.map(normalized_email_hash => ({ normalized_email_hash })))
+    .values({
+      normalized_email_hash: hashNormalizedEmailForDeletionTombstone(
+        normalizeEmail(params.normalizedEmail)
+      ),
+    })
     .onConflictDoNothing({ target: [deleted_user_email_tombstones.normalized_email_hash] });
 }
 

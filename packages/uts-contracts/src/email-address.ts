@@ -142,7 +142,7 @@ function compatibilityPriority(value: string): number {
  * A-label form, the raw lower-case form written by earlier releases, the Unicode (NFC and NFD)
  * spellings of IDN domains (including mixed Punycode/Unicode labels), compatibility spellings
  * such as partial fullwidth or ligature domain labels, and Gmail local-part spellings that
- * earlier releases kept when a compatibility-spelled Gmail domain bypassed dot stripping.
+ * earlier releases kept when a compatibility-spelled Gmail domain did not strip dots.
  * Lookups compare against all of them so rows written under the earlier rule still match.
  */
 export function normalizeEmailVariants(email: string): string[] {

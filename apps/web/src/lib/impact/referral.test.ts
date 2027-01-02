@@ -7,6 +7,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  deleted_user_email_tombstones,
   impact_advocate_participants,
   impact_advocate_registration_attempts,
   impact_attribution_touches,
@@ -69,11 +70,27 @@ describe('impact referral participant registration dispatch', () => {
 
   afterEach(async () => {
     jest.restoreAllMocks();
+    await db.delete(deleted_user_email_tombstones).where(sql`true`);
     await db.delete(impact_advocate_registration_attempts).where(sql`true`);
     await db.delete(impact_advocate_participants).where(sql`true`);
     await db.delete(impact_attribution_touches).where(sql`true`);
     await db.delete(referral_codes).where(sql`true`);
     await db.delete(kilocode_users).where(sql`true`);
+  });
+
+  it('stores one canonical tombstone for a legacy Unicode address', async () => {
+    const { createDeletedUserEmailTombstone, hashNormalizedEmailForDeletionTombstone } =
+      await import('@/lib/impact/referral');
+
+    await createDeletedUserEmailTombstone({
+      normalizedEmail: 'User@münchen.example.test',
+    });
+
+    const rows = await db.select().from(deleted_user_email_tombstones);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.normalized_email_hash).toBe(
+      hashNormalizedEmailForDeletionTombstone('user@xn--mnchen-3ya.example.test')
+    );
   });
 
   it('delivers queued participant registrations and marks the participant registered', async () => {

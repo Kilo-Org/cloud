@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "no-unguarded-date-parse", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "no-unguarded-date-parse/no-unguarded-date-parse": "error"
+  }
+}

@@ -543,7 +543,10 @@ export class NativeSyncClient {
     const existing = this.grants.get(key);
     if (existing) {
       const grant = await existing;
-      if (Date.parse(grant.expiresAt) > Date.now() + 30_000) return { entry: existing, grant };
+      const expiresAt = Date.parse(grant.expiresAt);
+      if (Number.isFinite(expiresAt) && expiresAt > Date.now() + 30_000) {
+        return { entry: existing, grant };
+      }
     }
     const pending = (async () => {
       const credential = await this.credential();
@@ -630,11 +633,17 @@ export class NativeSyncClient {
         );
         const error = record(body['error']);
         const retry = response.headers.get('Retry-After');
-        const retryAfterMs = retry
-          ? /^\d+$/.test(retry)
-            ? Number(retry) * 1000
-            : Math.max(0, Date.parse(retry) - Date.now())
-          : 0;
+        let retryAfterMs = 0;
+        if (retry) {
+          if (/^\d+$/.test(retry)) {
+            retryAfterMs = Number(retry) * 1000;
+          } else {
+            const retryAt = Date.parse(retry);
+            if (Number.isFinite(retryAt)) {
+              retryAfterMs = Math.max(0, retryAt - Date.now());
+            }
+          }
+        }
         throw new NativeSyncError(
           typeof error['code'] === 'string' ? error['code'] : `HTTP ${response.status}`,
           response.status,
@@ -794,12 +803,13 @@ export class NativeSyncClient {
     };
     const scheduleRenewal = (body: Record<string, unknown>) => {
       clearTimeout(renewalTimer);
-      const deadline =
-        typeof body['reauthAt'] === 'string'
-          ? Date.parse(body['reauthAt'])
-          : typeof body['expiresAt'] === 'string'
-            ? Date.parse(body['expiresAt']) - 30_000
-            : NaN;
+      let deadline = NaN;
+      if (typeof body['reauthAt'] === 'string') {
+        deadline = Date.parse(body['reauthAt']);
+      } else if (typeof body['expiresAt'] === 'string') {
+        const expiresAt = Date.parse(body['expiresAt']);
+        deadline = Number.isFinite(expiresAt) ? expiresAt - 30_000 : NaN;
+      }
       if (!Number.isFinite(deadline)) return;
       const current = generation;
       renewalTimer = setTimeout(

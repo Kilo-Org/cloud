@@ -1309,8 +1309,11 @@ export async function reserveVerification(
   }
 
   const pending = run.data.pending_verification;
-  if (pending !== null && Date.now() - Date.parse(pending.startedAt) < VERIFICATION_LOCK_MS) {
-    throw conflict('A verification is already running. Wait for its result message.');
+  if (pending !== null) {
+    const startedAt = Date.parse(pending.startedAt);
+    if (!Number.isFinite(startedAt) || Date.now() - startedAt < VERIFICATION_LOCK_MS) {
+      throw conflict('A verification is already running. Wait for its result message.');
+    }
   }
 
   if (run.verification_count >= run.verification_limit) {

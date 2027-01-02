@@ -247,7 +247,7 @@ describe('provider PR-review pending review boundary', () => {
     expect(providerState.captured.at(-1)?.draftEntityKey).toBeUndefined();
   });
 
-  it('remounts the provider when the organization, user, or resolved instance changes', () => {
+  it('updates identity props in place so status and identity changes preserve the Stack', () => {
     route.query = {};
     providerState.resolvedInstanceUrl = 'https://gitlab.example.com';
     const queryClient = new QueryClient();
@@ -255,38 +255,38 @@ describe('provider PR-review pending review boundary', () => {
     const initial = providerState.captured.at(-1);
     expect(initial?.mountId).toBe(1);
 
+    const rerender = () => {
+      act(() => {
+        renderer.update(
+          <QueryClientProvider client={queryClient}>
+            <ProviderPrReviewLayout />
+          </QueryClientProvider>
+        );
+      });
+      return providerState.captured.at(-1);
+    };
+
     providerState.organizationId = 'org-2';
-    act(() => {
-      renderer.update(
-        <QueryClientProvider client={queryClient}>
-          <ProviderPrReviewLayout />
-        </QueryClientProvider>
-      );
-    });
-    const organizationChanged = providerState.captured.at(-1);
-    expect(organizationChanged?.mountId).toBeGreaterThan(initial?.mountId ?? 0);
+    const organizationChanged = rerender();
     expect(organizationChanged?.draftEntityKey).not.toBe(initial?.draftEntityKey);
+    expect(organizationChanged?.mountId).toBe(initial?.mountId);
+
+    // A connection-status refresh can drop the resolved instance back to
+    // unresolved; the provider must stay mounted so an open form sheet keeps
+    // its non-persisted state while the queue resets in place.
+    providerState.resolvedInstanceUrl = null;
+    const instanceCleared = rerender();
+    expect(instanceCleared?.draftEntityKey).toBeUndefined();
+    expect(instanceCleared?.mountId).toBe(initial?.mountId);
 
     providerState.resolvedInstanceUrl = 'https://gitlab-other.example.com';
-    act(() => {
-      renderer.update(
-        <QueryClientProvider client={queryClient}>
-          <ProviderPrReviewLayout />
-        </QueryClientProvider>
-      );
-    });
-    const instanceChanged = providerState.captured.at(-1);
-    expect(instanceChanged?.mountId).toBeGreaterThan(organizationChanged?.mountId ?? 0);
+    const instanceChanged = rerender();
+    expect(instanceChanged?.mountId).toBe(initial?.mountId);
 
     providerState.userId = 'user-2';
-    act(() => {
-      renderer.update(
-        <QueryClientProvider client={queryClient}>
-          <ProviderPrReviewLayout />
-        </QueryClientProvider>
-      );
-    });
-    expect(providerState.captured.at(-1)?.mountId).toBeGreaterThan(instanceChanged?.mountId ?? 0);
+    const userChanged = rerender();
+    expect(userChanged?.userId).toBe('user-2');
+    expect(userChanged?.mountId).toBe(initial?.mountId);
   });
 });
 

@@ -70,12 +70,12 @@ function ProviderPendingReviewBoundary({
     organizationId: normalizedOrgId,
     resolvedInstanceUrl,
   });
+  // No status-derived key here: the provider resets its queue in place when
+  // its identity changes, so a status transition that flips `draftEntityKey`
+  // (for example while the connection check is reloading) must not remount the
+  // Stack and tear down a presented form sheet with unsaved input.
   return (
-    <PendingReviewProvider
-      key={JSON.stringify([draftEntityKey ?? '', userId ?? '', normalizedOrgId ?? ''])}
-      userId={userId}
-      draftEntityKey={draftEntityKey}
-    >
+    <PendingReviewProvider userId={userId} draftEntityKey={draftEntityKey}>
       {children}
     </PendingReviewProvider>
   );

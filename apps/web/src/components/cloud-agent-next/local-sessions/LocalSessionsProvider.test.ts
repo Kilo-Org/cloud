@@ -141,6 +141,45 @@ describe('LocalSessionsProvider discard ownership', () => {
     return id;
   }
 
+  it('drops a discarded prompt when another tab announces sign-out', async () => {
+    mount(async () => {
+      throw definitiveError;
+    });
+    const id = await create();
+    act(() => sessions.discardLocalSession(id));
+    expect(sessions.discardedPrompt).toBe('Fix this');
+
+    const dispatchStorage = (
+      key: string | null,
+      newValue: string | null,
+      storageArea: unknown = null
+    ) => {
+      act(() => {
+        const event = new window.Event('storage');
+        Object.assign(event, { key, newValue, storageArea });
+        window.dispatchEvent(event);
+      });
+    };
+
+    dispatchStorage('unrelated-key', 'changed');
+    dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signin' } })
+    );
+    dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+      {}
+    );
+    expect(sessions.discardedPrompt).toBe('Fix this');
+
+    dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' } })
+    );
+    expect(sessions.discardedPrompt).toBeNull();
+  });
+
   it('cleans up a definitively failed session once and restores its prompt', async () => {
     mount(async () => {
       throw definitiveError;

@@ -85,7 +85,10 @@ const mockQueryClient = {
   query: jest.fn(async () => ({ status: 'unavailable', repositories: [] })),
 };
 const mockCreateLocalSession = jest.fn((_draft: unknown) => 'local-session-1');
+const mockClearDiscardedPrompt = jest.fn();
 const mockReleaseMutate = jest.fn(async (_input: unknown) => undefined);
+let mockBrowserViewer: { status: string; kiloUserId?: string } = { status: 'loading' };
+let mockUtsStatus: { viewerSession: string | null } | null = null;
 let mockEligibility: { isEligible: boolean; accessLevel: 'full' | 'limited'; balance: number } = {
   isEligible: true,
   accessLevel: 'full',
@@ -271,9 +274,13 @@ jest.mock('./local-sessions/LocalSessionsProvider', () => ({
     retryLocalSession: () => null,
     discardLocalSession: () => {},
     discardedPrompt: 'Fix the upload handoff',
-    clearDiscardedPrompt: () => {},
+    clearDiscardedPrompt: mockClearDiscardedPrompt,
     settleLocalSessions: () => {},
   }),
+}));
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => mockBrowserViewer,
+  useUtsBrowserStatus: () => mockUtsStatus,
 }));
 
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
@@ -1909,6 +1916,206 @@ describe.each(scenarios)('$label NewSessionPanel repository work', scenario => {
       expect(dom.container.textContent).toContain('acme/first');
       expect(mockCreateRepositoryLookup).toHaveBeenCalledTimes(lookupBuilds);
       expect(mockFindUniqueRepository.mock.calls.length).toBeGreaterThanOrEqual(3);
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
+});
+
+describe('NewSessionPanel draft retirement', () => {
+  const peerSignOutNotice = JSON.stringify({
+    event: 'session',
+    data: { trigger: 'signout' },
+  });
+
+  function dispatchStorage(
+    key: string | null,
+    newValue: string | null,
+    storageArea: unknown = null
+  ) {
+    act(() => {
+      const event = new window.Event('storage');
+      Object.assign(event, { key, newValue, storageArea });
+      window.dispatchEvent(event);
+    });
+  }
+
+  function textareaValue(container: HTMLElement): unknown {
+    let value: unknown;
+    walkFiber(rootFiber(container), fiber => {
+      if (fiber.type === 'textarea') value = fiber.memoizedProps?.value;
+    });
+    return value;
+  }
+
+  function invokeStartHandler(container: HTMLElement) {
+    let onClick: (() => void) | undefined;
+    walkFiber(rootFiber(container), fiber => {
+      if (
+        fiber.type === 'button' &&
+        fiber.memoizedProps?.['aria-label'] === 'Start session' &&
+        typeof fiber.memoizedProps.onClick === 'function'
+      ) {
+        onClick = fiber.memoizedProps.onClick as () => void;
+      }
+    });
+    if (!onClick) throw new Error('Start session handler not found');
+    act(() => onClick?.());
+  }
+
+  function expectComposerRetired(container: HTMLElement) {
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea');
+    const startButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Start session"]'
+    );
+    const attachButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Attach files"]'
+    );
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!textarea || !startButton || !attachButton || !fileInput) {
+      throw new Error('Composer controls missing');
+    }
+    expect(textareaValue(container)).toBe('');
+    expect(textarea.hasAttribute('disabled')).toBe(true);
+    expect(startButton.hasAttribute('disabled')).toBe(true);
+    expect(attachButton.hasAttribute('disabled')).toBe(true);
+    expect(fileInput.hasAttribute('disabled')).toBe(true);
+    let dragHandlers = 0;
+    walkFiber(rootFiber(container), fiber => {
+      if (typeof fiber.memoizedProps?.onDragEnter === 'function') dragHandlers += 1;
+    });
+    expect(dragHandlers).toBe(0);
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockBrowserViewer = { status: 'loading' };
+    mockUtsStatus = null;
+    mockRepositories = [mockRepository];
+    mockGithubIntegrationInstalled = true;
+    mockGitlabIntegrationInstalled = true;
+    mockEnvironments = [];
+    mockEnvironmentListFailed = false;
+    mockUploadUrlRequest = undefined;
+  });
+
+  afterEach(() => {
+    mockBrowserViewer = { status: 'loading' };
+    mockUtsStatus = null;
+    delete (globalThis as { XMLHttpRequest?: typeof XMLHttpRequest }).XMLHttpRequest;
+  });
+
+  it('retires the draft on a peer sign-out notice and blocks submission', async () => {
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-a' };
+    mockUtsStatus = { viewerSession: 'session-a' };
+    const dom = installLinkedomDom();
+    installMockWindowStorage();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel, { userId: 'user-a' })));
+      const startButton = await waitForStartButton(dom.container);
+      expect(textareaValue(dom.container)).toBe('Fix the upload handoff');
+
+      dispatchStorage('unrelated-key', 'changed', window.localStorage);
+      dispatchStorage(
+        'nextauth.message',
+        JSON.stringify({ event: 'session', data: { trigger: 'signin' } }),
+        window.localStorage
+      );
+      dispatchStorage('nextauth.message', peerSignOutNotice, {});
+      expect(startButton.hasAttribute('disabled')).toBe(false);
+      expect(textareaValue(dom.container)).toBe('Fix the upload handoff');
+
+      dispatchStorage('nextauth.message', peerSignOutNotice, window.localStorage);
+
+      expectComposerRetired(dom.container);
+      expect(mockClearDiscardedPrompt).toHaveBeenCalled();
+      act(() => changeTextareaValue(dom.container, 'attempted after retirement'));
+      expect(textareaValue(dom.container)).toBe('');
+      act(() => startButton.click());
+      invokeStartHandler(dom.container);
+      expect(mockCreateLocalSession).not.toHaveBeenCalled();
+      expect(mockRouterPush).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('retires the draft when the browser viewer changes account', async () => {
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-a' };
+    mockUtsStatus = { viewerSession: 'session-a' };
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel, { userId: 'user-a' })));
+      await waitForStartButton(dom.container);
+      expect(textareaValue(dom.container)).toBe('Fix the upload handoff');
+
+      mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-b' };
+      mockUtsStatus = { viewerSession: 'session-b' };
+      act(() => root.render(createElement(NewSessionPanel, { userId: 'user-a' })));
+
+      expectComposerRetired(dom.container);
+      const startButton = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Start session"]'
+      );
+      act(() => startButton?.click());
+      invokeStartHandler(dom.container);
+      expect(mockCreateLocalSession).not.toHaveBeenCalled();
+      expect(mockRouterPush).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('retires the draft when the initial viewer differs from the server-rendered user', async () => {
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-b' };
+    mockUtsStatus = { viewerSession: 'session-b' };
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel, { userId: 'user-a' })));
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+
+      expectComposerRetired(dom.container);
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('drops retired attachments without asking the next session to release them', async () => {
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-a' };
+    mockUtsStatus = { viewerSession: 'session-a' };
+    Object.assign(globalThis, { XMLHttpRequest: MockXMLHttpRequest });
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel, { userId: 'user-a' })));
+      await waitForStartButton(dom.container);
+      act(() => {
+        changeFileInput(dom.container, [
+          new File(['handoff'], 'handoff.txt', { type: 'text/plain' }),
+        ]);
+      });
+      await waitForStartButton(dom.container);
+      expect(mockUploadUrlRequest).toBeDefined();
+
+      mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-b' };
+      mockUtsStatus = { viewerSession: 'session-b' };
+      act(() => root.render(createElement(NewSessionPanel, { userId: 'user-a' })));
+
+      expectComposerRetired(dom.container);
+      expect(mockReleaseMutate).not.toHaveBeenCalled();
     } finally {
       act(() => root.unmount());
       dom.cleanup();

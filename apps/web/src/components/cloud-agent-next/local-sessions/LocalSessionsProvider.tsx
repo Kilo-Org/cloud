@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from 'react';
 import { v4 as uuidv4 } from 'uuid';
+import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
 import { formatSessionError, parseCustomerBillingFailure } from '@kilocode/cloud-agent-sdk';
 import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
 import { generateKiloSessionId } from '@kilocode/session-ingest-contracts';
@@ -280,6 +281,7 @@ export function LocalSessionsProvider({
   );
 
   const clearDiscardedPrompt = useCallback(() => setDiscardedPrompt(null), []);
+  useRetireSecretDrafts(clearDiscardedPrompt, { skipInitial: true });
 
   const settleLocalSessions = useCallback(
     (listedIds: ReadonlySet<string>, openSessionId: string | null) => {

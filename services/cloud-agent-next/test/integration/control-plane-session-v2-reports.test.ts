@@ -7,6 +7,7 @@ import { CloudAgentQueueReportSchema } from '@kilocode/worker-utils/cloud-agent-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CallbackJob } from '../../src/callbacks/types.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
+import { CALLBACK_QUEUE_SEND_TIMEOUT_MS } from '../../src/control-plane/session/callbacks.js';
 import { controlPlaneMessages } from '../../src/control-plane/session/sqlite-schema.js';
 import { logger } from '../../src/logger.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
@@ -1239,6 +1240,111 @@ describe('SandboxSessionV2 reports and callbacks', () => {
 
     expect(attempts).toBeGreaterThanOrEqual(2);
     expect(callbacks).toHaveLength(1);
+  });
+
+  it('releases the alarm and a queued RPC after a stalled callback send (callback-queue-timeout)', async () => {
+    const { sessionId, stub } = await setup();
+    const callbacks: CallbackJob[] = [];
+    let callbackCalls = 0;
+    let stallSends = true;
+    let stalled = Promise.withResolvers<never>();
+    let sendStarted = Promise.withResolvers<void>();
+    let alarmSettled = false;
+    await installQueues(
+      stub,
+      async () => {},
+      async job => {
+        callbackCalls += 1;
+        if (stallSends) {
+          sendStarted.resolve();
+          await stalled.promise;
+        }
+        callbacks.push(job);
+      }
+    );
+
+    await stub.send(promptPayload('m1'));
+    await waitFor(async () => expect(await messageStatus(stub, 'm1')).toBe('running'));
+
+    // Settle under fake timers so the immediate delivery attempt times out
+    // within controlled time and leaves a retry entry in the outbox.
+    await runInDurableObject(stub, async instance => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      try {
+        const outcome = instance.onOutcome({
+          sessionId,
+          status: 'completed',
+          lastMessageId: 'm1',
+        });
+        await sendStarted.promise;
+        await vi.advanceTimersByTimeAsync(CALLBACK_QUEUE_SEND_TIMEOUT_MS);
+        await outcome;
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+    expect(callbackCalls).toBe(1);
+
+    // Make the retry due and arm the next send to stall inside the alarm.
+    stalled = Promise.withResolvers<never>();
+    sendStarted = Promise.withResolvers<void>();
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (const [key, value] of state.storage.kv.list({ prefix: 'callback_outbox:' })) {
+        const entry = value as { job: CallbackJob; attempts: number; dueAt: number };
+        state.storage.kv.put(key, { ...entry, dueAt: Date.now() - 1 });
+      }
+    });
+
+    await runInDurableObject(stub, async instance => {
+      const realSetTimeout = setTimeout;
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      try {
+        const alarm = instance.alarm().then(() => {
+          alarmSettled = true;
+        });
+        await sendStarted.promise;
+        let queuedSettled = false;
+        const queued = instance.cancelQueuedMessage('m1').then(result => {
+          queuedSettled = true;
+          return result;
+        });
+        await new Promise(resolve => realSetTimeout(resolve, 10));
+        expect(queuedSettled).toBe(false);
+        expect(alarmSettled).toBe(false);
+        await vi.advanceTimersByTimeAsync(CALLBACK_QUEUE_SEND_TIMEOUT_MS);
+        await alarm;
+        await expect(queued).resolves.toEqual({ dropped: false });
+        await expect(instance.getMessageResult('m1')).resolves.toMatchObject({
+          type: 'found',
+          result: { status: 'completed' },
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    expect(alarmSettled).toBe(true);
+    expect(callbackCalls).toBe(2);
+    expect(await readAlarm(stub)).not.toBeNull();
+
+    stallSends = false;
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (const [key, value] of state.storage.kv.list({ prefix: 'callback_outbox:' })) {
+        const entry = value as { job: CallbackJob; attempts: number; dueAt: number };
+        state.storage.kv.put(key, { ...entry, dueAt: Date.now() - 1 });
+      }
+    });
+    await flush(stub);
+
+    expect(callbackCalls).toBe(3);
+    expect(callbacks).toHaveLength(1);
+    expect(
+      await runInDurableObject(stub, async (_instance, state) => {
+        let count = 0;
+        for (const _entry of state.storage.kv.list({ prefix: 'callback_outbox:' })) count += 1;
+        return count;
+      })
+    ).toBe(0);
   });
 
   it('matches each completed turn to its callback after a mid-turn synthetic message and a follow-up', async () => {

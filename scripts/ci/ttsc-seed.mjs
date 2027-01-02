@@ -1,12 +1,22 @@
 #!/usr/bin/env node
-// Prepare and validate the immutable ttsc compiler plugin seed. The compiled
-// plugin tree is archived relative to the repository root with GNU tar and
-// zstd; a missing tool fails with a named error.
-import { execFileSync, spawn } from 'node:child_process';
+// Prepare, replay and validate the immutable ttsc compiler plugin seed. The
+// compiled plugin tree is archived relative to the repository root with GNU
+// tar and zstd; a missing tool fails with a named error.
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { zstdDecompressSync } from 'node:zlib';
 import { computeTtscPluginKeyDetails } from './kwf-task.mjs';
@@ -18,11 +28,33 @@ const ARCH = 'x64';
 const LIBC = 'glibc';
 export const NODE_VERSION = '24.24.0';
 export const GO_VERSION = 'go1.27.4';
-export const MAX_COMPRESSED_BYTES = 1024 * 1024 * 1024;
-export const MAX_UNPACKED_BYTES = 8 * 1024 * 1024 * 1024;
-export const MAX_FILE_COUNT = 200_000;
+// Producer bounds mirror native-worker-ttsc-gcs-seed.ts in Kilo-Org/kilo-workflow
+// so a published seed is always accepted by the KWF GCS seed consumer.
+export const MAX_COMPRESSED_BYTES = 512 * 1024 * 1024;
+export const MAX_UNPACKED_BYTES = 2 * 1024 * 1024 * 1024;
+export const MAX_FILE_COUNT = 10_000;
 export const MAX_TAR_BYTES = MAX_UNPACKED_BYTES + (MAX_FILE_COUNT + 4) * 4096;
 export const PLUGINS_RELATIVE_PATH = 'node_modules/.cache/ttsc/plugins';
+// KWF builds the compiler plugins inside its runner image: the Ubuntu 24.04
+// base and node:24.24.0-trixie-slim both resolve no C compiler toolchain
+// (gcc/g++/ar/pkg-config are absent), so ttsc's hashPluginBuildEnvironment
+// records the same CGO_ENABLED=0, bundled Go SDK identity and missing command
+// identities on both sides. Keep this digest in sync with the workflow env.
+export const BUILD_IMAGE =
+  'node:24.24.0-trixie-slim@sha256:b44e0a7ec392495ac86efbc9de372f1924e45c4921257ff8692af039930cd2bb';
+export const REPLAY_USER = '1001:1001';
+export const SCRATCH_MARKER = '.kwf-ttsc-replay-scratch';
+export const BUILD_ENVIRONMENT = Object.freeze({
+  CGO_ENABLED: '0',
+  CI: 'true',
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
+  COREPACK_ENABLE_STRICT: '0',
+  COREPACK_HOME: '/opt/corepack',
+  GOCACHE: '/tmp/go-build',
+  HOME: '/tmp',
+  TMPDIR: '/tmp',
+  pnpm_config_verify_deps_before_run: 'false',
+});
 const MANIFEST_FIELDS = (
   'version repository sourceSha generation pnpmKey closureKey fallbackKey platform arch libc ' +
   'nodeVersion goVersion archiveSha256 compressedBytes unpackedBytes fileCount'
@@ -541,6 +573,379 @@ export async function prepareTtscSeed(options) {
   return { manifest, archive };
 }
 
+const REPLAY_IMAGE_PATTERN = /^[^\s@]+@sha256:[0-9a-f]{64}$/;
+const REPLAY_OK = 'kwf-ttsc-replay-ok';
+const RECOMPILE_PATTERN = /ttsc: building\b/;
+const MAX_TOOL_OUTPUT = 64 * 1024 * 1024;
+const MAX_DETAIL = 2048;
+
+const runToolSync = (command, args, options = {}) => {
+  const result = spawnSync(command, args, {
+    encoding: 'utf8',
+    maxBuffer: MAX_TOOL_OUTPUT,
+    ...options,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    const detail = String(result.stderr || result.stdout || '').trim();
+    const suffix = detail.length > MAX_DETAIL ? detail.slice(-MAX_DETAIL) : detail;
+    throw ttscError('replay_setup_failed', `${command} failed${suffix ? `: ${suffix}` : ''}`);
+  }
+  return result;
+};
+
+const replayScript = closureKey =>
+  [
+    'set -euo pipefail',
+    'prewarm_store_dir=/run/kwf-seed/store',
+    `corepack pnpm --filter kilocode-monorepo --filter '@kilocode/harness-sdk...' install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --offline --store-dir "$prewarm_store_dir"`,
+    'cache_dir=/run/kwf-ttsc-cache',
+    'plugin_key="$(node scripts/ttsc-plugin-key.mjs | sed -n "s/^key=//p")"',
+    `test "$plugin_key" = '${closureKey}'`,
+    'test ! -e node_modules/.cache/ttsc/go-build',
+    'test ! -e /tmp/go-build',
+    'copied=0',
+    'for candidate in "$plugin_key" $KWF_TTSC_SEED_PLUGIN_KEYS; do',
+    '  if [[ "$candidate" =~ ^[0-9a-f]{64}$ ]] && [ -f "$cache_dir/$candidate/.ready" ] && [ -d "$cache_dir/$candidate/plugins" ]; then',
+    '    mkdir -p node_modules/.cache/ttsc',
+    '    rm -rf node_modules/.cache/ttsc/plugins',
+    '    cp -r --no-preserve=ownership "$cache_dir/$candidate/plugins" node_modules/.cache/ttsc/plugins',
+    '    copied=1',
+    '    break',
+    '  fi',
+    'done',
+    'test "$copied" = 1',
+    'corepack pnpm --filter @kilocode/harness-sdk run build',
+    'test -s packages/harness-sdk/dist/index.js',
+    'test -s packages/harness-sdk/dist/index.d.ts',
+    `printf "%s\\n" "${REPLAY_OK}"`,
+  ].join('\n');
+
+const replayOwnershipScript = [
+  'set -euo pipefail',
+  'test "$(stat -c %u /work)" = 1001 || chown -R 1001:1001 /work',
+  'test "$(stat -c %u /store)" = 1001 || chown -R 1001:1001 /store',
+  'test "$(stat -c %u /store/v11 2>/dev/null || echo 1001)" = 1001 || chown -R 1001:1001 /store/v11',
+  'test "$(stat -c %u /cache)" = 1001 || chown -R 1001:1001 /cache',
+  'chmod -R a+rX /cache /corepack',
+].join('\n');
+
+export function buildReplayDockerArgs(options) {
+  const {
+    image = BUILD_IMAGE,
+    workDir,
+    storeDir,
+    cacheDir,
+    corepackDir,
+    closureKey,
+    fallbackKey,
+  } = options ?? {};
+  if (!isText(image, REPLAY_IMAGE_PATTERN)) {
+    throw ttscError('invalid_image', 'replay image must be digest pinned');
+  }
+  if (!isText(closureKey, HEX64) || !isText(fallbackKey, HEX64)) {
+    throw ttscError('invalid_manifest', 'invalid compiler plugin keys');
+  }
+  for (const [name, directory] of Object.entries({ workDir, storeDir, cacheDir, corepackDir })) {
+    if (!isText(directory, /^\//)) {
+      throw ttscError('invalid_arguments', `--${name} must be an absolute path`);
+    }
+  }
+  const args = [
+    'run',
+    '--rm',
+    '--init',
+    '--name',
+    'kwf-ttsc-replay',
+    '--network',
+    'none',
+    '--pull=never',
+    '--user',
+    REPLAY_USER,
+    '--cap-drop=ALL',
+    '--security-opt=no-new-privileges:true',
+    '--tmpfs=/tmp:rw,exec,nosuid,nodev,mode=1777,size=6g',
+    '-v',
+    `${workDir}:/work`,
+    '-v',
+    `${storeDir}:/run/kwf-seed/store`,
+    '-v',
+    `${cacheDir}:/run/kwf-ttsc-cache:ro`,
+    '-v',
+    `${corepackDir}:/opt/corepack:ro`,
+    '--workdir',
+    '/work',
+  ];
+  for (const [key, value] of Object.entries(BUILD_ENVIRONMENT)) {
+    args.push('-e', `${key}=${value}`);
+  }
+  args.push('-e', `KWF_TTSC_SEED_PLUGIN_KEYS=${closureKey} ${fallbackKey}`);
+  args.push('--entrypoint', 'bash', image, '-c', replayScript(closureKey));
+  return args;
+}
+
+const allowedScratchParents = () => {
+  const parents = [resolve(tmpdir())];
+  if (process.env.RUNNER_TEMP) parents.push(resolve(process.env.RUNNER_TEMP));
+  const home = resolve(homedir());
+  const allowed = [];
+  for (const parent of new Set(parents)) {
+    if (parent === '/' || parent === home) continue;
+    allowed.push(parent);
+    try {
+      const realParent = realpathSync(parent);
+      if (realParent !== parent && realParent !== '/' && realParent !== home) {
+        allowed.push(realParent);
+      }
+    } catch {
+      // A missing allowed parent cannot contain this existing ancestor.
+    }
+  }
+  return allowed;
+};
+
+const nearestExistingRealPath = directory => {
+  const tail = [];
+  let current = directory;
+  for (;;) {
+    if (lstatOrNull(current) !== null) {
+      const base = realpathSync(current);
+      return tail.length === 0 ? base : join(base, ...tail);
+    }
+    const parent = dirname(current);
+    if (parent === current) return directory;
+    tail.unshift(basename(current));
+    current = parent;
+  }
+};
+
+const assertAllowedReplayPath = (directory, repoRoot, code, label) => {
+  if (typeof directory !== 'string' || !directory.trim()) {
+    throw ttscError(code, `${label} required`);
+  }
+  const resolved = resolve(directory);
+  let real;
+  try {
+    real = nearestExistingRealPath(resolved);
+  } catch {
+    throw ttscError(code, `${label} cannot be resolved`);
+  }
+  const repo = resolve(repoRoot);
+  let repoReal = repo;
+  try {
+    repoReal = nearestExistingRealPath(repo);
+  } catch {
+    repoReal = repo;
+  }
+  const reserved = new Set([resolve('/'), resolve(homedir())]);
+  if (process.env.RUNNER_TEMP) {
+    reserved.add(resolve(process.env.RUNNER_TEMP));
+    try {
+      reserved.add(nearestExistingRealPath(resolve(process.env.RUNNER_TEMP)));
+    } catch {
+      // The lexical RUNNER_TEMP remains reserved.
+    }
+  }
+  const repoRoots = new Set([repo, repoReal]);
+  const isReservedOrRepo = candidate =>
+    reserved.has(candidate) ||
+    [...repoRoots].some(root => candidate === root || candidate.startsWith(`${root}${sep}`));
+  if (isReservedOrRepo(resolved) || isReservedOrRepo(real)) {
+    throw ttscError(code, `${label} is reserved`);
+  }
+  const allowedParents = allowedScratchParents();
+  const withinAllowed = candidate =>
+    allowedParents.some(parent => candidate !== parent && candidate.startsWith(`${parent}${sep}`));
+  if (!withinAllowed(resolved) || !withinAllowed(real)) {
+    throw ttscError(code, `${label} outside allowed parent`);
+  }
+  return resolved;
+};
+
+export function assertSafeScratchDir(scratchDir, repoRoot) {
+  const resolved = assertAllowedReplayPath(
+    scratchDir,
+    repoRoot,
+    'invalid_scratch',
+    'scratch directory'
+  );
+  const stat = lstatOrNull(resolved);
+  if (stat) {
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw ttscError('invalid_scratch', 'scratch path is not a directory');
+    }
+    const marker = lstatOrNull(join(resolved, SCRATCH_MARKER));
+    if (!marker || marker.isSymbolicLink() || !marker.isFile()) {
+      throw ttscError('invalid_scratch', 'refusing to remove a non-scratch directory');
+    }
+  }
+  return resolved;
+}
+
+export function assertSafeReplayDir(directory, repoRoot, label) {
+  const name = typeof label === 'string' && label ? label : 'replay';
+  const resolved = assertAllowedReplayPath(
+    directory,
+    repoRoot,
+    'invalid_arguments',
+    `${name} directory`
+  );
+  const stat = lstatOrNull(resolved);
+  if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw ttscError('invalid_arguments', `${name} directory required`);
+  }
+  return resolved;
+}
+
+export function buildReplayOwnershipDockerArgs(options) {
+  const { image = BUILD_IMAGE, workDir, storeDir, cacheDir, corepackDir } = options ?? {};
+  if (!isText(image, REPLAY_IMAGE_PATTERN)) {
+    throw ttscError('invalid_image', 'replay image must be digest pinned');
+  }
+  for (const [name, directory] of Object.entries({ workDir, storeDir, cacheDir, corepackDir })) {
+    if (!isText(directory, /^\//)) {
+      throw ttscError('invalid_arguments', `--${name} must be an absolute path`);
+    }
+  }
+  return [
+    'run',
+    '--rm',
+    '--network',
+    'none',
+    '--user',
+    '0:0',
+    '--cap-drop=ALL',
+    '--cap-add=CHOWN',
+    '--cap-add=FOWNER',
+    '--cap-add=DAC_OVERRIDE',
+    '--security-opt=no-new-privileges:true',
+    '-v',
+    `${workDir}:/work`,
+    '-v',
+    `${storeDir}:/store`,
+    '-v',
+    `${cacheDir}:/cache`,
+    '-v',
+    `${corepackDir}:/corepack`,
+    '--entrypoint',
+    'bash',
+    image,
+    '-c',
+    replayOwnershipScript,
+  ];
+}
+
+export function verifyReplayResult(result) {
+  const output = String(result?.output ?? '');
+  if (RECOMPILE_PATTERN.test(output)) {
+    throw ttscError('replay_recompiled', 'ttsc attempted to recompile compiler plugins');
+  }
+  if (result?.status !== 0) {
+    const detail = output.trim();
+    const suffix = detail.length > MAX_DETAIL ? detail.slice(-MAX_DETAIL) : detail;
+    throw ttscError('replay_failed', `offline harness build failed${suffix ? `: ${suffix}` : ''}`);
+  }
+  if (!output.includes(REPLAY_OK)) {
+    throw ttscError('replay_incomplete', 'offline harness build did not finish');
+  }
+}
+
+export function replayTtscSeed(options = {}) {
+  const {
+    repositoryRoot = process.cwd(),
+    sourceSha,
+    archive,
+    manifest,
+    store,
+    corepack,
+    scratch,
+    image = BUILD_IMAGE,
+  } = options;
+  const validated = validateTtscSeedManifest(manifest);
+  if (!isText(sourceSha, SOURCE_SHA) || validated.sourceSha !== sourceSha) {
+    throw ttscError('invalid_source_sha', 'sourceSha differs from manifest');
+  }
+  if (!isText(image, REPLAY_IMAGE_PATTERN)) {
+    throw ttscError('invalid_image', 'replay image must be digest pinned');
+  }
+  const root = resolve(repositoryRoot);
+  const scratchDir = assertSafeScratchDir(scratch, root);
+  const storeDir = assertSafeReplayDir(store, root, 'store');
+  const corepackDir = assertSafeReplayDir(corepack, root, 'corepack');
+  const bytes = Buffer.isBuffer(archive) ? archive : Buffer.from(archive ?? '');
+  validateTtscArchive(bytes, validated);
+  const { closureKey, fallbackKey } = computeTtscPluginKeyDetails(root);
+  if (closureKey !== validated.closureKey || fallbackKey !== validated.fallbackKey) {
+    throw ttscError('replay_key_mismatch', 'producer keys differ from consumer keys');
+  }
+  rmSync(scratchDir, { recursive: true, force: true });
+  mkdirSync(scratchDir, { recursive: true });
+  writeFileSync(join(scratchDir, SCRATCH_MARKER), '');
+  const workDir = join(scratchDir, 'work');
+  const cacheDir = join(scratchDir, 'cache');
+  const extractDir = join(scratchDir, 'extract');
+  for (const directory of [workDir, cacheDir, extractDir]) {
+    mkdirSync(directory, { recursive: true });
+  }
+  const archiveFile = join(scratchDir, 'ttsc-archive.tar.zst');
+  writeFileSync(archiveFile, bytes);
+  runToolSync('tar', [
+    '--zstd',
+    '-xf',
+    archiveFile,
+    '-C',
+    extractDir,
+    '--no-same-owner',
+    '--no-same-permissions',
+  ]);
+  const extractedPlugins = join(extractDir, ...PLUGINS_RELATIVE_PATH.split('/'));
+  const closureEntry = join(cacheDir, validated.closureKey);
+  mkdirSync(closureEntry, { recursive: true });
+  renameSync(extractedPlugins, join(closureEntry, 'plugins'));
+  writeFileSync(join(closureEntry, '.ready'), '');
+  if (validated.fallbackKey !== validated.closureKey) {
+    runToolSync('cp', ['-al', closureEntry, join(cacheDir, validated.fallbackKey)]);
+  }
+  const repoArchive = join(scratchDir, 'repo.tar');
+  runToolSync('git', ['-C', root, 'archive', '--format=tar', `--output=${repoArchive}`, sourceSha]);
+  runToolSync('tar', ['-xf', repoArchive, '-C', workDir]);
+  runToolSync(
+    'docker',
+    buildReplayOwnershipDockerArgs({ image, workDir, storeDir, cacheDir, corepackDir })
+  );
+  const run = spawnSync(
+    'docker',
+    buildReplayDockerArgs({
+      image,
+      workDir,
+      storeDir,
+      cacheDir,
+      corepackDir,
+      closureKey: validated.closureKey,
+      fallbackKey: validated.fallbackKey,
+    }),
+    { encoding: 'utf8', maxBuffer: MAX_TOOL_OUTPUT }
+  );
+  if (run.error) throw run.error;
+  verifyReplayResult({
+    status: run.status ?? 1,
+    output: `${run.stdout ?? ''}${run.stderr ?? ''}`,
+  });
+  const files = ['packages/harness-sdk/dist/index.js', 'packages/harness-sdk/dist/index.d.ts'];
+  for (const relative of files) {
+    const stat = lstatOrNull(join(workDir, ...relative.split('/')));
+    if (!stat || stat.isSymbolicLink() || !stat.isFile() || stat.size === 0) {
+      throw ttscError('replay_dist_invalid', `missing or empty ${relative}`);
+    }
+  }
+  return {
+    closureKey: validated.closureKey,
+    fallbackKey: validated.fallbackKey,
+    archiveSha256: validated.archiveSha256,
+    files,
+  };
+}
+
 export function checkTtscToolchain(repositoryRoot) {
   if (process.versions.node !== NODE_VERSION) {
     throw ttscError(
@@ -655,10 +1060,32 @@ function runCheckToolchainCli(values) {
   process.stdout.write(`${JSON.stringify(checkTtscToolchain(values['repo-root']))}\n`);
 }
 
+function runReplayCli(values) {
+  requireFlags(
+    values,
+    ['repo-root', 'source-sha', 'archive', 'manifest', 'store', 'corepack', 'scratch'],
+    ['repo-root', 'source-sha', 'archive', 'manifest', 'store', 'corepack', 'scratch', 'image']
+  );
+  const archive = readFileSync(resolve(values.archive));
+  const manifest = JSON.parse(readFileSync(resolve(values.manifest), 'utf8'));
+  const summary = replayTtscSeed({
+    repositoryRoot: values['repo-root'],
+    sourceSha: values['source-sha'],
+    archive,
+    manifest,
+    store: values.store,
+    corepack: values.corepack,
+    scratch: values.scratch,
+    image: values.image ?? process.env.TTSC_SEED_BUILD_IMAGE ?? BUILD_IMAGE,
+  });
+  process.stdout.write(`${JSON.stringify(summary)}\n`);
+}
+
 async function main(argv) {
   const { command, values } = parseCliArgs(argv);
   if (command === 'prepare') return runPrepareCli(values);
   if (command === 'check-toolchain') return runCheckToolchainCli(values);
+  if (command === 'replay') return runReplayCli(values);
   throw ttscError('invalid_arguments', `unknown command: ${command}`);
 }
 

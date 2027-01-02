@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Check, Lock, RotateCcw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -9,8 +9,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { catalogModelToOption } from '@/components/shared/model-option';
 import { VariantCombobox } from '@/components/shared/VariantCombobox';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
-import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
+import { useDeferredModelCatalog } from './useDeferredModelCatalog';
 import { cn } from '@/lib/utils';
 import {
   useSetBuiltinAgentsMutation,
@@ -24,11 +23,6 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import { SettingHint } from './SettingHint';
 
-const MODEL_CATALOG_CACHE_OPTIONS = {
-  staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
-  gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
-};
-
 type BuiltinAgentsSectionProps = {
   organizationId?: string;
   settings: CloudAgentSettingsData;
@@ -37,44 +31,18 @@ type BuiltinAgentsSectionProps = {
 export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgentsSectionProps) {
   const setBuiltinAgents = useSetBuiltinAgentsMutation(organizationId);
   const [agents, setAgents] = useState<BuiltinAgentSettings>(settings.builtinAgents);
-  const [modelCatalogRequested, setModelCatalogRequested] = useState(false);
-  const cachedCatalogErrorRef = useRef<unknown>(undefined);
   const hasSavedModelOverride = CLOUD_AGENT_BUILTIN_AGENTS.some(agent => {
     const override = agents[agent.slug];
     return override?.model !== undefined || override?.variant !== undefined;
   });
-  const modelCatalogEnabled = modelCatalogRequested || hasSavedModelOverride;
   const {
-    data: modelsData,
-    isLoading: modelsLoading,
-    isFetching: modelsFetching,
-    error: modelsError,
-    refetch: refetchModelCatalog,
-  } = useModelSelectorList(undefined, modelCatalogEnabled, 'member', MODEL_CATALOG_CACHE_OPTIONS);
-  const requestModelCatalog = useCallback(() => {
-    // The shared query entry can hold an error from another surface. Only show
-    // an error produced by an attempt made after picker intent.
-    cachedCatalogErrorRef.current = modelsError;
-    if (!modelCatalogRequested) setModelCatalogRequested(true);
-    // If the query was already enabled (saved override) or failed on an earlier
-    // attempt, enabling it again does not start a fetch. Retry on intent so the
-    // error can surface and the user can recover.
-    if (modelCatalogEnabled && modelsError && !modelsFetching) {
-      void refetchModelCatalog();
-    }
-  }, [
+    modelsData,
     modelCatalogEnabled,
-    modelCatalogRequested,
-    modelsError,
-    modelsFetching,
-    refetchModelCatalog,
-  ]);
-
-  useEffect(() => {
-    // Once a fetch starts, any previous error is stale. Whatever settles is
-    // produced by the attempt that followed picker intent.
-    if (modelsFetching) cachedCatalogErrorRef.current = undefined;
-  }, [modelsFetching]);
+    requestModelCatalog,
+    catalogError,
+    catalogLoading,
+    catalogLoaded,
+  } = useDeferredModelCatalog(hasSavedModelOverride);
 
   useEffect(() => {
     if (!setBuiltinAgents.isPending) setAgents(settings.builtinAgents);
@@ -85,25 +53,7 @@ export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgents
     return (modelsData?.data ?? []).map(catalogModelToOption);
   }, [modelsData, modelCatalogEnabled]);
 
-  // Only a successful catalog response proves a saved model is gone. While the
-  // list loads, or a refresh fails while React Query keeps the last response,
-  // the saved override may still be usable.
-  const catalogLoaded = modelsData !== undefined && !modelsError;
   const modelIds = useMemo(() => new Set(modelOptions.map(model => model.id)), [modelOptions]);
-  const intentCatalogError =
-    modelCatalogRequested && modelsError !== cachedCatalogErrorRef.current ? modelsError : null;
-  const catalogError =
-    !modelsFetching && intentCatalogError
-      ? 'Models could not be loaded. Reload the page to try again.'
-      : undefined;
-  // On the commit that flips the query to enabled, React Query has not started
-  // fetching yet, so isLoading still reflects the disabled query. Clear loading
-  // once a fetch settles in an error state.
-  const catalogLoading = modelCatalogRequested
-    ? !catalogError && (!modelsData || modelsFetching)
-    : modelCatalogEnabled
-      ? modelsFetching || (!modelsError && !modelsData)
-      : modelsLoading;
 
   // A variant saved by the v1 picker must not reach the v2 agent config: keep a key the saved
   // model still lists, migrate legacy `instant` to `none`, and drop anything else. While the

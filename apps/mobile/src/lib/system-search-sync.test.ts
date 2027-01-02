@@ -35,6 +35,13 @@ const SESSION_LIST_KEY = [
   { type: 'infinite', input: { organizationId: 'org-1' } },
 ];
 
+const PERSONAL_SESSION_LIST_KEY = [
+  ['cliSessionsV2', 'list'],
+  { type: 'infinite', input: { organizationId: null } },
+];
+
+const ORGANIZATIONS_KEY = [['organizations', 'list'], { type: 'query' }];
+
 const SESSION_ROW = {
   session_id: 'sess-1',
   organization_id: 'org-1',
@@ -109,7 +116,7 @@ function createBridge(options: { available?: boolean; failFirstApply?: boolean }
   // changed.
   let catalog: { id: string; title: string }[] = [];
   const replaceSessions =
-    vi.fn<(entries: readonly { id: string; title: string }[]) => Promise<boolean>>();
+    vi.fn<(entries: readonly { id: string; title: string }[]) => Promise<boolean | 'refused'>>();
   replaceSessions.mockImplementation(async entries => {
     const next = entries.map(entry => ({ id: entry.id, title: entry.title }));
     const changed = JSON.stringify(next) !== JSON.stringify(catalog);
@@ -798,6 +805,125 @@ describe('the App Intents session catalog a run publishes', () => {
     await sync.syncNow();
 
     expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('clears the stored titles when a revoked organization’s session list is cached', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+    expect(bridge.index.size).toBe(0);
+
+    // A later settled openable read republishes normally after the clear.
+    queryClient.setQueryData(PERSONAL_SESSION_LIST_KEY, {
+      pages: [
+        { cliSessions: [{ session_id: 'personal', title: 'Personal session' }], nextCursor: null },
+      ],
+    });
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.catalog).toEqual([{ id: 'personal', title: 'Personal session' }]);
+  });
+
+  it('clears the stored titles when revoked organization entries are removed without its session query', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+
+    // The session query is gone from the cache (a cold launch hydrates only a
+    // subset), while the membership list settled without its organization.
+    queryClient.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+    expect(bridge.index.size).toBe(0);
+  });
+
+  it('retries a failed catalog clear after a revocation', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    const { sync, report } = await syncWithCatalog(bridge, queryClient);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+
+    queryClient.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockRejectedValueOnce(new Error('the catalog store refused'));
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('failed');
+    expect(report).toHaveBeenCalledOnce();
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+
+    // The next run has no index delta left, but still retries the clear.
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('retries an empty catalog clear after the settled session list leaves the cache', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    const { sync, report } = await syncWithCatalog(bridge, queryClient);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+
+    // The membership list settled without the session query's organization,
+    // so the collector's catalog is an authoritative empty list.
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockClear();
+    bridge.replaceSessions.mockRejectedValueOnce(new Error('the catalog store refused'));
+
+    await expect(sync.syncNow()).resolves.toBe('failed');
+    expect(report).toHaveBeenCalledOnce();
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+    expect(bridge.index.size).toBe(0);
+
+    // The session query leaves the cache before the retry, so the next run has
+    // no settled sessions read and no index delta to carry the clear.
+    queryClient.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    expect(bridge.catalog).toEqual([]);
+  });
+
+  it('keeps retrying an empty catalog clear when the publish is refused', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    await expect(sync.syncNow()).resolves.toBe('applied');
+
+    queryClient.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+    bridge.replaceSessions.mockClear();
+    bridge.replaceSessions.mockResolvedValueOnce('refused');
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Org session' }]);
+
+    // The refused clear is not cached as published; the next run still has no
+    // index delta, but hands the device the empty catalog again.
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledTimes(2);
     expect(bridge.catalog).toEqual([]);
   });
 

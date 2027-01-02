@@ -17,7 +17,7 @@ import {
   WRAPPER_BUNDLES,
   runtimeInstallPath,
 } from '../shared/runtime-distribution.js';
-import { CONTROL_SUPERVISOR_PATH, ENVIRONMENT_BUILDER_PATH } from './container-paths.js';
+import { NATIVE_MAIN_PROCESS_ARGV } from '../sandbox-containers/main-process.js';
 import type { ProviderStartupCommand } from './provider.js';
 import { RUNTIME_ARCHIVE_SCANNER_SOURCE } from './runtime-archive.js';
 import {
@@ -485,14 +485,9 @@ export function renderRuntimeBootstrap(input: {
   )
     throw new Error('Invalid runtime startup URLs');
   if (!Number.isSafeInteger(input.deadlineAt)) throw new Error('Invalid runtime deadline');
-  const mainPath =
-    input.mainProcess === 'environment-builder'
-      ? ENVIRONMENT_BUILDER_PATH
-      : CONTROL_SUPERVISOR_PATH;
-  const mainArgv =
-    input.mainProcess === 'environment-builder'
-      ? `${RUNTIME_BUN_PATH} ${shellQuote(mainPath)}`
-      : `/bin/sh ${shellQuote(mainPath)}`;
+  const mainArgv = NATIVE_MAIN_PROCESS_ARGV[input.mainProcess ?? 'supervisor'];
+  const mainPath = mainArgv[1];
+  const mainCommand = mainArgv.map((arg, index) => (index === 0 ? arg : shellQuote(arg))).join(' ');
   const config = JSON.stringify({
     ...input,
     descriptor,
@@ -580,7 +575,7 @@ export function renderRuntimeBootstrap(input: {
     'stage=probe',
     `${node} ${shellQuote(PROBE)} "$cli_path" ${shellQuote(descriptor.cliVersion)} ${shellQuote(String(input.deadlineAt))}`,
     'trap - 0',
-    `exec ${environment} KILO_RUNTIME_CLI_PATH="$cli_path" KILO_RUNTIME_HARNESS=${shellQuote(runtimeReleaseHarness(descriptor))} ${mainArgv}`,
+    `exec ${environment} KILO_RUNTIME_CLI_PATH="$cli_path" KILO_RUNTIME_HARNESS=${shellQuote(runtimeReleaseHarness(descriptor))} ${mainCommand}`,
   ].join('\n');
   return { argv: ['/bin/sh', '-c', script], deadlineAt: input.deadlineAt };
 }

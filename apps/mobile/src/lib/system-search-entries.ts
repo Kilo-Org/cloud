@@ -179,14 +179,18 @@ export type SystemSearchActiveSessionRow = {
  * `agents.sessionRow.untitled` for a title-less session, so indexing it would
  * add one identical label per untitled row — and, without the placeholder
  * check, one identical machine string per fresh session.
+ *
+ * `fallbackOrganizationId` is the scope the list query ran under: a row that
+ * omits its own attribution belongs to that scope rather than to the account.
  */
 export function storedSessionSearchDocument(
-  row: SystemSearchStoredSessionRow
+  row: SystemSearchStoredSessionRow,
+  fallbackOrganizationId?: string | null
 ): SystemSearchDocument | null {
   return sessionSearchDocument({
     sessionId: row.session_id,
     title: row.title,
-    organizationId: row.organization_id,
+    organizationId: row.organization_id ?? fallbackOrganizationId,
     gitBranch: row.git_branch,
   });
 }
@@ -580,6 +584,25 @@ export function planSystemSearchUpdate(input: {
     })
     .map(document => document.id);
   return { add, remove };
+}
+
+/**
+ * Whether a removal plan removes an indexed document whose source belongs to
+ * an organization the account's settled membership read no longer names.
+ */
+export function planRemovesClosedOrganizationDocument(input: {
+  indexed: readonly SystemSearchDocument[];
+  remove: readonly string[];
+  accessibleOrganizations: ReadonlySet<string> | null | undefined;
+}): boolean {
+  const removed = new Set(input.remove);
+  return input.indexed.some(
+    document =>
+      removed.has(document.id) &&
+      sourceKeysOfIndexedDocument(document).some(source =>
+        isClosedOrganizationScope(source, input.accessibleOrganizations)
+      )
+  );
 }
 
 /**

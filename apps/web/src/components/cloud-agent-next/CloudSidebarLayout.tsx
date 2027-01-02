@@ -257,6 +257,7 @@ export function CloudSidebarLayout(props: CloudSidebarLayoutProps) {
     <LocalSessionsProvider
       key={`${currentUserId}:${organizationId ?? 'personal'}`}
       storageKey={localSessionsStorageKey(currentUserId, organizationId ?? null)}
+      currentUserId={currentUserId}
       send={send}
       onAdopted={followServerSession}
       onDiscard={releaseDiscardedUploads}
@@ -975,6 +976,7 @@ function CloudSidebarLayoutContent({
             : null),
         firstMessage: null,
       });
+      if (!kiloSessionId) return false;
       if (placement === 'replace' && worktreeId === selectedWorktreeId) {
         replaceChatTab(
           worktreeId,

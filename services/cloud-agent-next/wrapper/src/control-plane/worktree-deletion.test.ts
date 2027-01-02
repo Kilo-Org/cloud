@@ -30,7 +30,6 @@ import {
   readSessionObligations,
   rememberSessionObligations,
 } from '../kilo-api.js';
-import { resetSessionDirectoryState } from '../control/session-directories.js';
 import {
   resetDirectoryOperationState,
   runDirectoryOperation,
@@ -64,7 +63,6 @@ function deletionRequest(
 
 afterEach(() => {
   resetDirectoryOperationState();
-  resetSessionDirectoryState();
   invalidateChangesRemoteRefreshCache(directory);
 });
 

@@ -9,6 +9,7 @@ import {
   text,
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
+import { CLOUD_WAKEUP_MODES, CLOUD_WAKEUP_STATES } from '../../shared/cloud-wakeup.js';
 import { SESSION_MESSAGE_STATES } from './messages.js';
 
 export const events = sqliteTable(
@@ -29,6 +30,11 @@ export const events = sqliteTable(
     index('idx_events_timestamp').on(table.timestamp),
     index('idx_events_id_execution').on(table.id, table.execution_id),
     index('idx_events_mutation_cursor').on(table.mutation_cursor),
+    index('idx_events_preparation_attempt_mutation_cursor')
+      .on(table.stream_event_type, table.mutation_cursor, table.id)
+      .where(
+        sql`${table.stream_event_type} = 'preparing' AND ${table.entity_id} >= 'preparation/attempt/' AND ${table.entity_id} < 'preparation/attempt0'`
+      ),
     index('idx_events_prunable_mutation_cursor')
       .on(table.mutation_cursor, table.entity_id)
       .where(
@@ -183,8 +189,8 @@ export const cloudWakeups = sqliteTable(
     dueAt: integer('due_at').notNull(),
     nextAttemptAt: integer('next_attempt_at').notNull(),
     prompt: text('prompt').notNull(),
-    mode: text('mode', { enum: ['stay-awake', 'sleep'] }).notNull(),
-    state: text('state', { enum: ['pending', 'fired', 'cancelled', 'failed'] }).notNull(),
+    mode: text('mode', { enum: CLOUD_WAKEUP_MODES }).notNull(),
+    state: text('state', { enum: CLOUD_WAKEUP_STATES }).notNull(),
     failure: text('failure'),
   },
   table => [

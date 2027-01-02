@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
+import { runAutoCommit, type AutoCommitOptions } from '../auto-commit.js';
 import {
   assertDirectoryActive,
   fenceDirectoryOperations,
@@ -69,6 +70,44 @@ describe('per-directory rewrite lock', () => {
     );
     expect(rejection).toBeInstanceOf(WorktreeDeletingError);
     expect(rejection).toMatchObject({ message: 'worktree_deleting' });
+  });
+
+  it('waits for an active auto-commit and rejects a queued auto-commit after fencing', async () => {
+    const directory = '/worktree';
+    const gitStarted = Promise.withResolvers<void>();
+    const releaseGit = Promise.withResolvers<void>();
+    const gitCalls: string[][] = [];
+    const runGit = (async (args: string[]) => {
+      gitCalls.push(args);
+      if (gitCalls.length === 1) {
+        gitStarted.resolve();
+        await releaseGit.promise;
+      }
+      return { stdout: '# branch.head (detached)\n', stderr: '', exitCode: 0 };
+    }) as unknown as NonNullable<AutoCommitOptions['runGit']>;
+    const options = (): AutoCommitOptions => ({
+      workspacePath: directory,
+      onEvent: () => {},
+      kiloClient: { generateCommitMessage: async () => ({ message: 'update' }) },
+      runGit,
+    });
+
+    const active = runAutoCommit(options());
+    await gitStarted.promise;
+    const queued = runAutoCommit(options()).catch((error: unknown) => error);
+    const fencing = fenceDirectoryOperations(directory);
+    let fenceDone = false;
+    void fencing.then(() => {
+      fenceDone = true;
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(fenceDone).toBe(false);
+
+    releaseGit.resolve();
+    await fencing;
+    expect(await queued).toBeInstanceOf(WorktreeDeletingError);
+    expect(gitCalls).toHaveLength(1);
+    expect(await active).toMatchObject({ success: true, skipped: true });
   });
 
   it('releases the directory when the rewrite fails', async () => {

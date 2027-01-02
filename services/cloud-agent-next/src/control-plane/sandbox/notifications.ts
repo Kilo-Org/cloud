@@ -1,3 +1,4 @@
+import { jsonStringUtf8ByteLength, jsonUtf8ByteLength } from '@kilocode/app-shared/cloud-agent';
 import {
   CONTROL_PLANE_MAX_BATCH_EVENTS,
   type ControlPlaneEventsNotification,
@@ -116,75 +117,13 @@ type ReadyList = { head: SessionQueue | null; tail: SessionQueue | null };
 
 const SAFE_SESSION = /^workspace_[a-f0-9-]{36}$/;
 
-const JSON_KEY_SESSION_ID = jsonStringBytes('sessionId');
-const JSON_KEY_KIND = jsonStringBytes('kind');
-const JSON_KEY_PAYLOAD = jsonStringBytes('payload');
-const JSON_KEY_EVENTS = jsonStringBytes('events');
-const JSON_KEY_DELIVERY = jsonStringBytes('delivery');
-const JSON_KEY_ID = jsonStringBytes('id');
-const JSON_KEY_EXPIRES_AT = jsonStringBytes('expiresAt');
-
-function jsonStringBytes(value: string): number {
-  let bytes = 2;
-  const length = value.length;
-  for (let index = 0; index < length; index++) {
-    const code = value.charCodeAt(index);
-    if (code === 0x22 || code === 0x5c) {
-      bytes += 2;
-    } else if (code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d) {
-      bytes += 2;
-    } else if (code < 0x20) {
-      bytes += 6;
-    } else if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff) {
-      if (index + 1 < length) {
-        const next = value.charCodeAt(index + 1);
-        if (next >= 0xdc00 && next <= 0xdfff) {
-          bytes += 4;
-          index++;
-          continue;
-        }
-      }
-      bytes += 6;
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      bytes += 6;
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
-function jsonNumberBytes(value: number): number {
-  if (!Number.isFinite(value)) return 4;
-  return String(value).length;
-}
-
-function isArrayValue(value: unknown): value is readonly unknown[] {
-  return Array.isArray(value);
-}
-
-function jsonValueBytes(value: unknown): number {
-  if (value === null) return 4;
-  if (typeof value === 'string') return jsonStringBytes(value);
-  if (typeof value === 'number') return jsonNumberBytes(value);
-  if (typeof value === 'boolean') return value ? 4 : 5;
-  if (typeof value === 'bigint') throw new TypeError('Do not know how to serialize a BigInt');
-  if (typeof value !== 'object') return 4;
-  if (isArrayValue(value)) {
-    let bytes = 2;
-    const length = value.length;
-    for (let index = 0; index < length; index++) {
-      if (index > 0) bytes += 1;
-      bytes += jsonValueBytes(value[index]);
-    }
-    return bytes;
-  }
-  return jsonObjectBytes(value as Record<string, unknown>);
-}
+const JSON_KEY_SESSION_ID = jsonStringUtf8ByteLength('sessionId');
+const JSON_KEY_KIND = jsonStringUtf8ByteLength('kind');
+const JSON_KEY_PAYLOAD = jsonStringUtf8ByteLength('payload');
+const JSON_KEY_EVENTS = jsonStringUtf8ByteLength('events');
+const JSON_KEY_DELIVERY = jsonStringUtf8ByteLength('delivery');
+const JSON_KEY_ID = jsonStringUtf8ByteLength('id');
+const JSON_KEY_EXPIRES_AT = jsonStringUtf8ByteLength('expiresAt');
 
 function jsonObjectBytes(value: Record<string, unknown>, fallbackSessionId?: string): number {
   let bytes = 2;
@@ -195,7 +134,7 @@ function jsonObjectBytes(value: Record<string, unknown>, fallbackSessionId?: str
       : fallbackSessionId;
     const sessionType = typeof sessionValue;
     if (sessionValue !== undefined && sessionType !== 'function' && sessionType !== 'symbol') {
-      bytes += JSON_KEY_SESSION_ID + 1 + jsonValueBytes(sessionValue);
+      bytes += JSON_KEY_SESSION_ID + 1 + jsonUtf8ByteLength(sessionValue);
       properties++;
     }
   }
@@ -206,7 +145,7 @@ function jsonObjectBytes(value: Record<string, unknown>, fallbackSessionId?: str
     const type = typeof item;
     if (item === undefined || type === 'function' || type === 'symbol') continue;
     if (properties > 0) bytes += 1;
-    bytes += jsonStringBytes(key) + 1 + jsonValueBytes(item);
+    bytes += jsonStringUtf8ByteLength(key) + 1 + jsonUtf8ByteLength(item);
     properties++;
   }
   return bytes;
@@ -217,11 +156,11 @@ function eventsEnvelopeBytes(sessionId: string, delivery: { id: string; expiresA
     2 + // top-level object
     JSON_KEY_SESSION_ID +
     1 +
-    jsonStringBytes(sessionId) +
+    jsonStringUtf8ByteLength(sessionId) +
     1 + // ,
     JSON_KEY_KIND +
     1 +
-    jsonStringBytes('events') +
+    jsonStringUtf8ByteLength('events') +
     1 + // ,
     JSON_KEY_PAYLOAD +
     1 +
@@ -235,22 +174,16 @@ function eventsEnvelopeBytes(sessionId: string, delivery: { id: string; expiresA
     2 + // delivery object
     JSON_KEY_ID +
     1 +
-    jsonStringBytes(delivery.id) +
+    jsonStringUtf8ByteLength(delivery.id) +
     1 + // ,
     JSON_KEY_EXPIRES_AT +
     1 +
-    jsonNumberBytes(delivery.expiresAt)
+    jsonUtf8ByteLength(delivery.expiresAt)
   );
 }
 
 function eventsContentBytes(events: readonly unknown[]): number {
-  let bytes = 0;
-  const length = events.length;
-  for (let index = 0; index < length; index++) {
-    if (index > 0) bytes += 1;
-    bytes += jsonValueBytes(events[index]);
-  }
-  return bytes;
+  return jsonUtf8ByteLength(events) - 2;
 }
 
 export function createSandboxNotificationDispatcher(options: {

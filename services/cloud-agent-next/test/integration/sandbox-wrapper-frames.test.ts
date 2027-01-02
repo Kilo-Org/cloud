@@ -509,7 +509,8 @@ describe('wrapper frames on the current socket', () => {
       holdQueue(instance, sandbox.adapter)
     );
     try {
-      await deliverFrame(sandbox.stub, 'bound', output(0), 'none');
+      // A coalesced output mark holds its flush with waitUntil until it persists.
+      await deliverFrame(sandbox.stub, 'bound', output(0), 'some');
       expect(await lastSeq()).toBe(1);
     } finally {
       await runInDurableObject(sandbox.stub, () => release());

@@ -16,7 +16,7 @@ import {
   clearSandboxProcessSignal,
   countLiveSandboxProcesses,
   deleteSandboxProcess,
-  listSandboxProcesses,
+  listSandboxProcessSummaries,
   markSandboxProcessRunning,
   nextRunningSandboxProcessSignalExpiry,
   pendingSandboxProcessSignals,
@@ -26,9 +26,9 @@ import {
   recordSandboxProcessSignal,
   recordSandboxProcessStart,
   type SandboxProcessDatabase,
-  type SandboxProcessListRecord,
   type SandboxProcessRecord,
   type SandboxProcessStatus,
+  type SandboxProcessSummaryRecord,
 } from './sandbox-processes.js';
 import { workspaceCwd } from './workspace-placement.js';
 import { readWorkspaceSpec, workspaceMutable } from './workspace-spec.js';
@@ -341,8 +341,8 @@ export class WorkspaceProcesses {
     return readSandboxProcess(this.db, processId);
   }
 
-  list(): SandboxProcessListRecord[] {
-    return listSandboxProcesses(this.db);
+  list(): SandboxProcessSummaryRecord[] {
+    return listSandboxProcessSummaries(this.db);
   }
 
   async readOutput(input: { processId: string; fromSeq: number; maxBytes?: number }): Promise<

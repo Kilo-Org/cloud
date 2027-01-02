@@ -30,6 +30,15 @@ export type {
 
 const ROOT_STATUS_ATTEMPTS = 3;
 
+/** A receiver that predates an RPC method appears callable through a Workers RPC stub. */
+function isRpcMethodUnavailable(error: unknown, method: string): boolean {
+  return (
+    error instanceof Error &&
+    error.message.includes('does not implement the method') &&
+    error.message.includes(method)
+  );
+}
+
 /**
  * Passive, workspace-keyed status and billing projection.
  *
@@ -100,6 +109,21 @@ export const getHostedWorkspaceStatus = protectedProcedure
     });
   });
 
+async function readSandboxRuntimeDirect(
+  stub: ControlPlaneSandboxPeer
+): Promise<WorkspaceRuntimeStatus> {
+  if (typeof stub.getWorkspaceSandboxRuntime === 'function') {
+    try {
+      return (await stub.getWorkspaceSandboxRuntime()).runtime;
+    } catch (error) {
+      // Older Sandbox DOs do not implement the runtime-only RPC; fall back to
+      // the status RPC that predates it instead of treating the DO as down.
+      if (!isRpcMethodUnavailable(error, 'getWorkspaceSandboxRuntime')) throw error;
+    }
+  }
+  return (await stub.getWorkspaceSandboxStatus()).runtime;
+}
+
 async function readWorkspaceRuntime(
   ctx: TRPCContext,
   workspace: { sessions: ReadonlyArray<{ cloudAgentSessionId: string }> },
@@ -110,8 +134,7 @@ async function readWorkspaceRuntime(
   if (sandboxId !== null) {
     try {
       const stub = getSandboxControlStub(ctx.env, sandboxId) as unknown as ControlPlaneSandboxPeer;
-      const direct = await stub.getWorkspaceSandboxStatus();
-      return direct.runtime;
+      return await readSandboxRuntimeDirect(stub);
     } catch {
       // Fall through to the session projection; a transient DO error must not
       // turn a legible workspace into an error page.

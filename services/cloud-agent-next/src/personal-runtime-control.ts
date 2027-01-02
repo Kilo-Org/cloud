@@ -3,7 +3,6 @@ import type { BalanceOnlyResult } from './balance-validation.js';
 import { getWorkerDb } from '@kilocode/db/client';
 import { queryPersonalRuntimeControlAccountAndTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
-import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   isPersonalRuntimeControlAdmitted,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
@@ -17,18 +16,9 @@ import type { HonoContext } from './hono-context.js';
 import { buildTrpcErrorResponse } from './trpc-error.js';
 import { sessionIdSchema, type Env, type ValidatedSessionAccess } from './types.js';
 import { fetchSessionMetadata } from './session/metadata.js';
+import { cloudAgentGate } from './uts/cloud-agent-gate.js';
+export { personalRuntimeControlRoutes } from './uts/cloud-agent-gate.js';
 import { cloudAgentFeedEnv } from './uts/feed-auth.js';
-
-export const personalRuntimeControlRoutes = Object.fromEntries(
-  Object.entries(PERSONAL_RUNTIME_CONTROL_SCOPES).map(([operation, scope]) => [
-    operation,
-    { scope, requiresSession: true, org: 'forbidden' } as const,
-  ])
-);
-const gate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: personalRuntimeControlRoutes,
-});
 
 export type PersonalRuntimeControlTarget = {
   kiloSessionId: string;
@@ -62,8 +52,11 @@ export async function admitPersonalRuntimeControl(
   )
     return null;
 
-  const decision = await gate.decide(bearer, cloudAgentFeedEnv(c.env), operation, promise =>
-    ctx?.waitUntil(promise)
+  const decision = await cloudAgentGate.decide(
+    bearer,
+    cloudAgentFeedEnv(c.env),
+    operation,
+    promise => ctx?.waitUntil(promise)
   );
   if (decision.kind === 'legacy') return null;
   if (decision.kind === 'refused') {

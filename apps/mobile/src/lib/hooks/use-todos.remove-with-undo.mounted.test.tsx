@@ -49,6 +49,9 @@ const { queryKeyCalls, toastMock, trpcMock } = vi.hoisted(() => {
         candidatesForSession: {
           pathFilter: () => ({ queryKey: [['todos', 'items', 'candidatesForSession']] }),
         },
+        sessionCandidates: {
+          pathFilter: () => ({ queryKey: [['todos', 'items', 'sessionCandidates']] }),
+        },
         create: {
           mutationOptions: (options: MutationOptions) => ({
             ...options,

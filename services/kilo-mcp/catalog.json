@@ -51279,6 +51279,32 @@
     ],
     "searchBlob": "todos.items.move Reorder a to-do item within its list by placing it before or after another item. todos items move id beforeid afterid id beforeId afterId"
   },
+  "todos.items.sessionCandidates": {
+    "path": "todos.items.sessionCandidates",
+    "kind": "query",
+    "summary": "List linkable agent sessions for a to-do item, narrowed to the list's repository and excluding sessions already linked to it.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "todoId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "todoId"
+      ]
+    },
+    "tags": [
+      "todos",
+      "items",
+      "sessioncandidates",
+      "todoid"
+    ],
+    "searchBlob": "todos.items.sessionCandidates List linkable agent sessions for a to-do item, narrowed to the list's repository and excluding sessions already linked to it. todos items sessioncandidates todoid todoId"
+  },
   "todos.items.unlinkSession": {
     "path": "todos.items.unlinkSession",
     "kind": "mutation",

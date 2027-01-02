@@ -51,8 +51,6 @@ const paidBillingConfig: BillingConfig = {
   orgIds: new Set([organizationId]),
   cloudAgentOrgIds: new Set(['*']),
   cloudAgentExemptOrgIds: new Set(),
-  cloudAgentShadowUserIds: new Set(),
-  cloudAgentShadowOrgIds: new Set(),
   cloudAgentConfigValid: true,
   warnRemainingMicrodollars: 10_000_000,
   enabled: true,

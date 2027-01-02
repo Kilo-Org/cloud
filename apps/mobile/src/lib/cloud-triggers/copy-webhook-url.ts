@@ -7,7 +7,6 @@
  */
 
 import * as Clipboard from 'expo-clipboard';
-import { toast } from 'sonner-native';
 
 import { COPY_TOAST_DURATION_MS } from '@/components/agents/copy-toast-duration';
 import { i18n } from '@/i18n';
@@ -23,6 +22,6 @@ export async function copyWebhookUrl(url: string): Promise<void> {
       duration: COPY_TOAST_DURATION_MS,
     });
   } catch {
-    toast.error(i18n.t('common.couldNotCopyToClipboard'));
+    announcingToast.error(i18n.t('common.couldNotCopyToClipboard'));
   }
 }

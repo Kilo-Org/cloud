@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Không thể tải chi tiết nhà cung cấp.",
     "providerMetadataErrorDescription": "Thử lại để xem huy hiệu chính sách và bộ lọc trụ sở chính.",
     "providerBadgeSafetyOnly": "Chỉ an toàn",
-    "providerBadgeByokRequired": "Yêu cầu BYOK"
+    "providerBadgeByokRequired": "Yêu cầu BYOK",
+    "providerDetails": "Chi tiết nhà cung cấp",
+    "providerDetailsA11y": "Mở chi tiết {{provider}}",
+    "providerDetailsEmpty": "Không có mô hình cho nhà cung cấp này",
+    "providerDetailsEmptyDescription": "Nhà cung cấp này không có mô hình nào trong danh mục cổng kết nối.",
+    "providerEnabled": "Đã bật cho tổ chức",
+    "providerToggleA11y": "Cho phép {{provider}} trong tổ chức này",
+    "providerModelsDescription": "Bật hoặc tắt một mô hình tại đây sẽ áp dụng cho mọi nhà cung cấp cung cấp mô hình đó. Hãy đóng trang này và chọn Lưu để áp dụng.",
+    "badgeZdr": "ZDR (không lưu trữ dữ liệu)",
+    "byokOnly": "Chỉ BYOK",
+    "byokOnlyDescription": "Cần khóa API riêng của tổ chức bạn cho nhà cung cấp. Thỏa thuận của bạn với nhà cung cấp quyết định cách họ xử lý dữ liệu của bạn.",
+    "inferenceRegions": "Khu vực suy luận",
+    "selectAll": "Chọn tất cả",
+    "deselectAll": "Bỏ chọn tất cả",
+    "modelToggleA11y": "Cho phép {{model}}",
+    "pendingAutoEnable": "Sẽ tự động bật"
   },
   "settingsSearch": {
     "placeholder": "Tìm tùy chọn",
@@ -5969,5 +5984,20 @@
     "jetbrainsSubtitle": "Cài đặt plugin Kilo Code cho các IDE JetBrains.",
     "cliSubtitle": "Cài đặt Kilo CLI.",
     "allOptions": "Xem tất cả tùy chọn cài đặt"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Không thể tải nhật ký yêu cầu.",
+    "entrySubtitle": "Các yêu cầu gateway cá nhân của bạn",
+    "loadErrorTitle": "Không thể tải nhật ký yêu cầu",
+    "permissionDenied": "Bạn không có quyền đọc nhật ký yêu cầu của mình.",
+    "detailTitle": "Chi tiết yêu cầu",
+    "detail": {
+      "cacheHitTokens": "Token đọc bộ nhớ đệm",
+      "latency": "Độ trễ",
+      "generationTime": "Thời gian tạo",
+      "userAgent": "Tác nhân người dùng",
+      "timestamp": "Dấu thời gian",
+      "requestId": "ID yêu cầu"
+    }
   }
 }

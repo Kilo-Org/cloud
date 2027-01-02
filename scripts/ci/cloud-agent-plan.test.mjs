@@ -107,9 +107,6 @@ const fullRows = [
 ];
 const logicalPartsFromRows = rows => rows.flatMap(row => row.split(/[+|]/));
 
-const cloudAgentLanesExpression =
-  "${{ vars.CI_PACK_AGENT_LANES == 'on' && (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) }}";
-
 function expectedRows(parts) {
   if (parts.length === CLOUD_AGENT_FULL_PARTS.length) return fullRows;
   if (
@@ -692,9 +689,6 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
     if (/^\$\{\{\s*steps\.pr_labels\.outputs\.labels\s*\}\}$/.test(expression)) {
       return JSON.stringify(labels);
     }
-    if (expression === cloudAgentLanesExpression) {
-      return 'false';
-    }
     throw new Error(`unsupported planner env expression: ${expression}`);
   };
 
@@ -1141,10 +1135,9 @@ test('full expansion is unchanged', () => {
   assert.ok(runner, 'one shared row runner step exists');
   assert.equal(runner.run, 'exec bash scripts/ci/run-cloud-agent-parts.sh');
   assert.equal(runner.env.ROW, '${{ matrix.part }}');
-  assert.equal(runner.env.CLOUD_AGENT_LANES_ACTIVE, "${{ startsWith(runner.name, 'kwf-spot-') }}");
   const plannerStep = workflow.jobs.changes.steps.find(step => step.id === 'cloud_agent');
   assert.ok(plannerStep, 'planner step exists');
-  assert.equal(plannerStep.env.CLOUD_AGENT_LANES, cloudAgentLanesExpression);
+  assert.equal(plannerStep.env.CLOUD_AGENT_LANES, undefined);
   assert.equal(
     runner.env.TARGETED_FILES,
     '${{ needs.changes.outputs.cloud_agent_next_targeted_files }}'
@@ -1515,8 +1508,8 @@ test('duration packing covers each part once within the cap and its family', () 
 
   assert.deepEqual([...CLOUD_AGENT_FULL_ROWS], fullRows);
   // The pairing target bounds multi-part rows; the longest single part
-  // (workers-47, 66s) runs alone and sets the full-plan ceiling.
-  assert.equal(Math.max(...fullRows.map(row => cloudAgentRowSeconds(row))), 66);
+  // (other, 50s) runs alone and sets the full-plan ceiling.
+  assert.equal(Math.max(...fullRows.map(row => cloudAgentRowSeconds(row))), 50);
   assert.ok(
     fullRows.every(row => {
       const members = row.split('+');
@@ -1591,7 +1584,10 @@ test('laned packing partitions worker shards into two capped lanes', () => {
     'workers-1|',
   ])
     assert.equal(isValidCloudAgentRows([row]), false, row);
-  assert.equal(cloudAgentRowSeconds('workers-47|workers-42'), 66);
+  assert.equal(
+    cloudAgentRowSeconds('workers-47|workers-42'),
+    Math.max(CLOUD_AGENT_PART_SECONDS['workers-47'], CLOUD_AGENT_PART_SECONDS['workers-42'])
+  );
 });
 
 // A pid file can exist before its content lands; only a positive integer
@@ -1670,6 +1666,60 @@ test('the workers vitest config honors the per-lane cache suffix', () => {
   assert.match(config, /vite-cloud-agent-next\$\{process\.env\.CLOUD_AGENT_VITE_CACHE_SUFFIX/);
   assert.match(config, /join\(tmpdir\(\), `vite-cloud-agent-next\$\{viteCacheSuffix\}`\)/);
   assert.match(config, /cacheDir: lanedCacheDir/);
+});
+
+test('the workers vitest config routes native KWF transforms to the mounted cache', () => {
+  const config = readFileSync(
+    new URL('../../services/cloud-agent-next/vitest.workers.config.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(
+    config,
+    /import \{ resolveNativeTransformCacheDir \} from '\.\.\/\.\.\/scripts\/ci\/native-transform-cache\.mjs';/
+  );
+  assert.match(config, /const nativeCacheDir = resolveNativeTransformCacheDir\(/);
+  assert.match(config, /'vite-cloud-agent-next'/);
+  assert.match(config, /suffix: process\.env\.CLOUD_AGENT_VITE_CACHE_SUFFIX \?\? ''/);
+  assert.match(config, /if \(nativeCacheDir\) return nativeCacheDir/);
+});
+
+test('the web jest config routes native KWF transforms to the mounted cache', () => {
+  const config = readFileSync(new URL('../../apps/web/jest.config.ts', import.meta.url), 'utf8');
+  assert.match(
+    config,
+    /import \{ resolveNativeTransformCacheDir \} from '\.\.\/\.\.\/scripts\/ci\/native-transform-cache\.mjs';/
+  );
+  assert.match(config, /const kwfTransformCacheDir = resolveNativeTransformCacheDir\('jest'\)/);
+  assert.match(config, /cacheDirectory: kwfTransformCacheDir/);
+});
+
+test('the mobile vitest config routes native KWF transforms to the mounted cache', () => {
+  const config = readFileSync(
+    new URL('../../apps/mobile/vitest.config.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(
+    config,
+    /import \{ resolveNativeTransformCacheDir \} from '\.\.\/\.\.\/scripts\/ci\/native-transform-cache\.mjs';/
+  );
+  assert.match(config, /const kwfTransformCacheDir = resolveNativeTransformCacheDir\('mobile'\)/);
+  assert.match(config, /fsModuleCachePath: kwfTransformCacheDir/);
+});
+
+test('the shared native transform cache resolver guards activation, symlinks, writability and free space', () => {
+  const resolver = readFileSync(
+    new URL('../../scripts/ci/native-transform-cache.mjs', import.meta.url),
+    'utf8'
+  );
+  assert.match(resolver, /process\.env\.KWF_NATIVE !== '1'/);
+  assert.match(resolver, /const KWF_TRANSFORM_CACHE_ROOT = '\/cache\/kwf-transforms'/);
+  assert.match(resolver, /process\.env\.KWF_TRANSFORM_CACHE_DIR \?\? KWF_TRANSFORM_CACHE_ROOT/);
+  assert.match(resolver, /const familyDir = join\(root, familyName\)/);
+  assert.match(resolver, /rootStats\.isSymbolicLink\(\)/);
+  assert.match(resolver, /accessSync\(root, constants\.W_OK \| constants\.X_OK\)/);
+  assert.match(resolver, /statfsSync\(root\)/);
+  assert.match(resolver, /fsStats\.bavail \/ fsStats\.blocks <= 0\.2/);
+  assert.match(resolver, /isWritableDirectoryIfPresent\(familyDir\)/);
 });
 
 test('laned runner runs both lanes at once with separate caches and scratch dirs', async t => {
@@ -1842,7 +1892,14 @@ function multiPartLanedRunnerFixture(t) {
 test('laned runner runs multi-part lanes concurrently and sequentially', async t => {
   const f = multiPartLanedRunnerFixture(t);
   assert.equal(isValidCloudAgentRows([f.row]), true);
-  assert.equal(cloudAgentRowSeconds(f.row), CLOUD_AGENT_ROW_CAP_SECONDS);
+  assert.equal(
+    cloudAgentRowSeconds(f.row),
+    Math.max(
+      CLOUD_AGENT_PART_SECONDS['workers-2'] + CLOUD_AGENT_PART_SECONDS['workers-44'],
+      CLOUD_AGENT_PART_SECONDS['workers-12'] + CLOUD_AGENT_PART_SECONDS['workers-42']
+    )
+  );
+  assert.ok(cloudAgentRowSeconds(f.row) <= CLOUD_AGENT_ROW_CAP_SECONDS);
   const result = spawnSync('bash', [f.script], {
     cwd: f.repoRoot,
     encoding: 'utf8',
@@ -2030,7 +2087,7 @@ test('laned rows sort by their lowest canonical part', () => {
       lanes: true,
     }
   );
-  assert.deepEqual(rows, ['workers-1', 'workers-47|workers-21', 'workers-25|workers-32']);
+  assert.deepEqual(rows, ['workers-1|workers-47', 'workers-25|workers-21', 'workers-32']);
 });
 
 test('a termination signal during lane launch still stops every lane', async t => {

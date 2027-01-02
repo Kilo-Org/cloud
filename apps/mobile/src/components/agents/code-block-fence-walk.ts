@@ -463,9 +463,12 @@ type FenceWalkEntry =
  *   a cache key: its fence length narrows to a handful of ids whose source is
  *   then compared directly.
  * - `byHead` groups walks whose source is at least `FENCE_WALK_HEAD_LENGTH`
- *   characters by their first `FENCE_WALK_HEAD_LENGTH` characters, longest
- *   first, so an extension probe only checks fences with the same head.
- * - `shortWalks` holds walks shorter than the head length, longest first.
+ *   characters by their first `FENCE_WALK_HEAD_LENGTH` characters, ordered
+ *   shortest-to-longest, so an extension probe only checks fences with the
+ *   same head and, probing from the end, checks the longest candidates first.
+ * - `shortWalks` holds walks shorter than the head length, ordered
+ *   shortest-to-longest, so probing from the end checks the longest candidates
+ *   first.
  */
 type LanguageFenceIndex = {
   byLength: Map<number, Set<string>>;

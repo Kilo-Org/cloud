@@ -349,7 +349,10 @@ export type StsConfig = {
   jwksSnapshotPublicKey: string | undefined;
   /** Optional second snapshot public key pin for ML-DSA-87 → ML-DSA-87 rotation. */
   jwksSnapshotPublicKeyNext: string | undefined;
-  /** Which Worker version, and which git commit when its deploy tag carried one, wrote a row. */
+  /**
+   * Which Worker version wrote a row, with the explicit git commit from `STS_BUILD_GIT_SHA` when
+   * set and the deploy tag as a bundle fingerprint.
+   */
   buildAttribution: BuildAttribution;
 };
 
@@ -359,7 +362,10 @@ export type Env = z.input<typeof EnvVarsSchema> & {
   CF_VERSION_METADATA?: unknown;
   /** The deployed commit, set explicitly by the deploy workflow; `--tag` is a bundle fingerprint. */
   STS_BUILD_GIT_SHA?: string;
-  /** Bootstrap the pinned Ed25519 signing key into private key-set DO storage. */
+  /**
+   * Bootstrap the pinned snapshot signing key into private key-set DO storage: Ed25519 as
+   * PKCS#8 PEM or an OKP JWK, or ML-DSA-87 as an AKP JWK.
+   */
   JWKS_SNAPSHOT_SIGNING_KEY_PKCS8?: string;
   /**
    * STS's own Worker secret keying internal Durable Object RPC capability tokens

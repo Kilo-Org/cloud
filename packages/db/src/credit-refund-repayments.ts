@@ -38,17 +38,6 @@ export type OutstandingRefundDebt = {
   amount: number;
 };
 
-type RefundDebtReversal = Pick<
-  CreditTransaction,
-  'source_transaction_id' | 'kilo_user_id' | 'organization_id'
->;
-
-export type RefundDebtPartition = {
-  refunds: CreditTransaction[];
-  allocations: CreditTransaction[];
-  reversals: RefundDebtReversal[];
-};
-
 async function loadOutstandingRefundDebts(
   tx: DrizzleTransaction,
   scope: SQL | undefined
@@ -93,49 +82,6 @@ async function loadOutstandingRefundDebts(
     refund,
     amount: outstanding_microdollars,
   }));
-}
-
-export function computeOutstandingRefundDebtsByOwner(
-  partition: RefundDebtPartition
-): Map<string, OutstandingRefundDebt[]> {
-  const { refunds, allocations, reversals } = partition;
-  const debtsByOwner = new Map<string, OutstandingRefundDebt[]>();
-  if (refunds.length === 0) return debtsByOwner;
-
-  const allocationTotals = new Map<string, number>();
-  for (const allocation of allocations) {
-    if (!allocation.credit_category) continue;
-    const key = `${creditTransactionOwnerKey(allocation)}\n${allocation.credit_category}`;
-    allocationTotals.set(
-      key,
-      (allocationTotals.get(key) ?? 0) +
-        allocation.retired_microdollars +
-        allocation.consumed_microdollars
-    );
-  }
-  const restored = new Map<string, Set<string>>();
-  for (const reversal of reversals) {
-    if (!reversal.source_transaction_id) continue;
-    const key = creditTransactionOwnerKey(reversal);
-    const restoredForOwner = restored.get(key) ?? new Set<string>();
-    restoredForOwner.add(reversal.source_transaction_id);
-    restored.set(key, restoredForOwner);
-  }
-
-  for (const refund of refunds) {
-    const key = creditTransactionOwnerKey(refund);
-    if (restored.get(key)?.has(refund.id)) continue;
-    const allocated =
-      allocationTotals.get(`${key}\n${refundDebtAllocationCategory(refund.id)}`) ?? 0;
-    const debt = {
-      refund,
-      amount: Math.max(0, -refund.amount_microdollars - refund.retired_microdollars - allocated),
-    };
-    const debts = debtsByOwner.get(key);
-    if (debts) debts.push(debt);
-    else debtsByOwner.set(key, [debt]);
-  }
-  return debtsByOwner;
 }
 
 /** Unreversed refunds with spent principal not yet repaid, oldest first; repayments settle them in this order. */

@@ -42,6 +42,7 @@ import {
   resolvePolicySettings,
   resolveEffectivePolicy,
   StartBenchmarkRunRequestSchema,
+  resolveBenchmarkRunRouter,
   type BenchmarkRun,
   type BenchmarkRunAdminResponseRun,
   type BenchmarkRunsResponse,
@@ -618,10 +619,11 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     zodJsonValidator(StartBenchmarkRunRequestSchema, { errorMessage: 'Invalid run request' }),
     async c => {
       const { kind, force, queue } = c.req.valid('json');
-      const router =
+      const requestedRouter =
         kind === 'classifier'
-          ? DEFAULT_AUTO_ROUTER
+          ? c.req.valid('json').router
           : AutoRouterSchema.parse(c.req.query('router') ?? c.req.valid('json').router);
+      const router = resolveBenchmarkRunRouter(kind, requestedRouter);
       const config = await getBenchmarkConfig(c.env.BENCH_DB, router);
       if (!config) {
         return c.json(

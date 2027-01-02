@@ -26,6 +26,13 @@ const creditTransactionsQueryKeySentinel = vi.hoisted(
 vi.mock('@/lib/credit-transactions-query-key', () => ({
   CREDIT_TRANSACTIONS_QUERY_KEY: creditTransactionsQueryKeySentinel,
 }));
+const creditHistoryForegroundRefreshKeysSentinel = vi.hoisted(() => [
+  [['user', 'getCreditDeductionHistorySentinel']] as const,
+  [['user', 'getCreditPurchaseHistorySentinel']] as const,
+]);
+vi.mock('@/lib/credit-history-query-key', () => ({
+  CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS: creditHistoryForegroundRefreshKeysSentinel,
+}));
 const triggerRouteSentinel = vi.hoisted(() => 'triggers/sentinel-route');
 vi.mock('@/lib/profile-route-stack', async importOriginal => {
   const actual = (await importOriginal()) as typeof ProfileRouteStackModule;
@@ -188,8 +195,8 @@ it('foreground-refreshes its prefixes except infinite and security-owned reads',
   ];
   const excludedKeys: readonly (readonly unknown[])[] = [
     trpcQueryKey(['user', 'getNotificationHistory']),
-    trpcQueryKey(['user', 'getCreditDeductionHistory']),
-    trpcQueryKey(['user', 'getCreditPurchaseHistory']),
+    trpcQueryKey(['user', 'getCreditDeductionHistorySentinel']),
+    trpcQueryKey(['user', 'getCreditPurchaseHistorySentinel']),
     trpcQueryKey(['user', 'invoicesPageSentinel']),
     trpcQueryKey(['organizations', 'creditTransactionsPageSentinel']),
     trpcQueryKey(['organizations', 'invoicesPageSentinel']),

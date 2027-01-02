@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the sheet owns its local and server-side search modes, empty/error states, and virtualized list in one surface */
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { type Href, useRouter } from 'expo-router';
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
@@ -54,6 +55,16 @@ type RepoPickerSheetProps = Readonly<{
   selectedKey: string | null;
   onSelect: (repo: RepoOption) => void;
   onClose: () => void;
+  /**
+   * Server-side mode: when `onSearchChange` is provided the caller filters and
+   * paginates the provider snapshot, so the sheet renders `repositories`
+   * directly instead of copying and filtering them in JavaScript.
+   */
+  search?: string;
+  onSearchChange?: (search: string) => void;
+  hasMore?: boolean;
+  isFetchingMore?: boolean;
+  onLoadMore?: () => void;
   /**
    * Where the empty state sends the reader to connect a repository service: the
    * Connected services screen for this scope, so a person with no repository to
@@ -140,18 +151,41 @@ export function RepoPickerSheet({
   selectedKey,
   onSelect,
   onClose,
+  search,
+  onSearchChange,
+  hasMore,
+  isFetchingMore,
+  onLoadMore,
   connectedServicesHref,
 }: Readonly<RepoPickerSheetProps>) {
   const { t } = useTranslation();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const connectivity = useCommittedConnectivityStatus();
-  const [search, setSearch] = useState('');
-  const deferredSearch = useDeferredValue(search);
+  const [localSearch, setLocalSearch] = useState('');
+  const serverSide = onSearchChange !== undefined;
+  const searchText = serverSide ? (search ?? localSearch) : localSearch;
+  const deferredSearch = useDeferredValue(searchText);
   const visibleRepos = useMemo(
-    () => filterRepositoryOptions(repositories, deferredSearch),
-    [repositories, deferredSearch]
+    () => (serverSide ? repositories : filterRepositoryOptions(repositories, deferredSearch)),
+    [serverSide, repositories, deferredSearch]
   );
+  const handleSearchChange = useCallback(
+    (text: string) => {
+      if (onSearchChange !== undefined) {
+        onSearchChange(text);
+      } else {
+        setLocalSearch(text);
+      }
+    },
+    [onSearchChange]
+  );
+  const handleEndReached = useCallback(() => {
+    if (!serverSide || hasMore !== true || isFetchingMore === true) {
+      return;
+    }
+    onLoadMore?.();
+  }, [hasMore, isFetchingMore, onLoadMore, serverSide]);
   const providerView = providers === undefined ? null : selectRepoPickerView(providers);
   // A succeeded provider with no matching rows must not show the empty state
   // while its sibling is still pending: there may be matching rows on the way.
@@ -200,7 +234,7 @@ export function RepoPickerSheet({
       router.push(then);
     }
   };
-  const isSearching = deferredSearch.trim().length > 0;
+  const isSearching = (serverSide ? searchText : deferredSearch).trim().length > 0;
   const handleSelect = useCallback(
     (repo: RepoOption) => {
       dismissSearchPickerKeyboard();
@@ -303,8 +337,8 @@ export function RepoPickerSheet({
       <SearchField
         className="mx-4 my-3"
         placeholder={t('profiles.repoBindings.search')}
-        hasText={search !== ''}
-        onChangeText={setSearch}
+        hasText={searchText !== ''}
+        onChangeText={handleSearchChange}
       />
       {providers === undefined ? null : (
         // The slot stays mounted at the height of its row and Retry, so a
@@ -346,6 +380,7 @@ export function RepoPickerSheet({
           maintainVisibleContentPosition={{ disabled: true }}
           keyExtractor={keyExtractor}
           renderItem={renderItem}
+          onEndReached={handleEndReached}
         />
       ) : (
         <ScrollView

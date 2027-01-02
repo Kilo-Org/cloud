@@ -1687,6 +1687,74 @@ describe('organization admin router', () => {
         })
       ).rejects.toThrow('Credit management access required');
 
+      // Fully retired promotional lot
+      const [retiredPromo] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 3_000_000,
+          retired_microdollars: 3_000_000,
+          is_free: true,
+          credit_source: 'promotion',
+          credit_category: 'organization_custom',
+          description: 'Retired bonus',
+          expiry_date: futureExpiry,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      // Promotional lot exhausted by combined consumption and retirement
+      const [combinedPromo] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 4_000_000,
+          consumed_microdollars: 1_500_000,
+          retired_microdollars: 2_500_000,
+          is_free: true,
+          credit_source: 'promotion',
+          credit_category: 'organization_custom',
+          description: 'Combined spent and retired bonus',
+          expiry_date: futureExpiry,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      // Eligible promotional lot with one microdollar remaining
+      const [remainingPromo] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 3_000_000,
+          consumed_microdollars: 1_000_000,
+          retired_microdollars: 1_999_999,
+          is_free: true,
+          credit_source: 'promotion',
+          credit_category: 'organization_custom',
+          description: 'Nearly spent bonus',
+          expiry_date: futureExpiry,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      const expiryEligibilityList = await caller.organizations.admin.creditTransactions({
+        organizationId: testOrganization.id,
+        limit: 100,
+      });
+      const canEditByTransactionId = new Map(
+        expiryEligibilityList.transactions.map(tx => [tx.id, tx.can_edit_expiry])
+      );
+      expect(canEditByTransactionId.get(spentPromo.id)).toBe(false);
+      expect(canEditByTransactionId.get(retiredPromo.id)).toBe(false);
+      expect(canEditByTransactionId.get(combinedPromo.id)).toBe(false);
+      expect(canEditByTransactionId.get(remainingPromo.id)).toBe(true);
+
       // Pre-policy purchased Kilo Pass base lot (is_free=true, null policy/source) rejected
       const [legacyKpoBase] = await db
         .insert(credit_transactions)

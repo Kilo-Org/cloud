@@ -1,32 +1,11 @@
-import { createRequire } from 'node:module';
-
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
-
-function fixPgCjsDependencies() {
-  return {
-    name: 'fix-pg-cjs-dependencies',
-    enforce: 'pre' as const,
-    resolveId(source: string, importer?: string) {
-      if (importer === undefined) return undefined;
-
-      if (source === 'pg-protocol') {
-        return createRequire(importer).resolve('pg-protocol/dist/index.js');
-      }
-
-      if (source === 'pg-pool') {
-        return createRequire(importer).resolve(source);
-      }
-
-      return undefined;
-    },
-  };
-}
+import { pgCjsDependenciesPlugin } from '../cloud-agent-next/test/helpers/pg-cjs-plugin.js';
 
 // Integration tests - run in Cloudflare Workers runtime via Miniflare
 export default defineConfig({
   plugins: [
-    fixPgCjsDependencies(),
+    pgCjsDependenciesPlugin(),
     cloudflareTest({
       wrangler: {
         configPath: './wrangler.test.jsonc',

@@ -12,6 +12,11 @@ import {
 import { CreditGate, pumpBody } from '../shared/preview-tunnel-stream.js';
 import type { TunnelPort } from './tunnel-state.js';
 import { StreamSlots } from './stream-slots.js';
+import {
+  UTS_SOCKET_MAX_UNCHECKED_MS,
+  UTS_SOCKET_RECHECK_INTERVAL_MS,
+  type UtsSocketRecord,
+} from '../uts-socket-revocation.js';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -37,6 +42,17 @@ const head = (status: number, headers: [string, string][] = []): PreviewTunnelFr
   stream: 1,
   head: { status, headers },
 });
+const UTS_SID = '00000000-0000-4000-8000-000000000001';
+const UTS_BASE_MS = 1_900_000_000_000;
+
+function utsRecord(overrides: Partial<UtsSocketRecord> = {}): UtsSocketRecord {
+  return {
+    sub: 'user_1',
+    sid: UTS_SID,
+    issuedAt: Math.floor(UTS_BASE_MS / 1000),
+    ...overrides,
+  };
+}
 
 async function flush(): Promise<void> {
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -483,6 +499,26 @@ describe('HttpTunnelStream', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('checks expiry synchronously before delivering buffered response bytes', async () => {
+    vi.useFakeTimers();
+    const { port, sent, finished } = fakePort();
+    const release = vi.fn();
+    const stream = new HttpTunnelStream(1, port, 'GET', { expiresAtMs: Date.now() + 1_000 });
+    stream.adoptSlot(release);
+    stream.onFrame(head(200));
+    const result = await stream.headResult();
+    if (!result.ok) throw new Error('expected a response');
+    stream.onFrame({ type: 'data', stream: 1, bytes: new Uint8Array([97]) });
+    vi.setSystemTime(Date.now() + 1_000);
+    await expect(result.response.body!.getReader().read()).rejects.toThrow(
+      'Preview session expired'
+    );
+    expect(sent).toEqual([{ type: 'reset', stream: 1, code: 'cancelled' }]);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(finished).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('aborts the request body pipeline when the session expires', async () => {
     vi.useFakeTimers();
     const cancel = vi.fn();
@@ -516,6 +552,295 @@ describe('HttpTunnelStream', () => {
     stream.onFrame(head(304));
     expect(finished).toEqual([1]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps one expiry timer before the response head and adds only the recheck timer', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(UTS_BASE_MS);
+    const { port } = fakePort();
+    const expiryOnly = new HttpTunnelStream(1, port, 'GET', {
+      expiresAtMs: UTS_BASE_MS + 100_000,
+    });
+    expect(vi.getTimerCount()).toBe(1);
+    const withAuth = new HttpTunnelStream(2, port, 'GET', {
+      expiresAtMs: UTS_BASE_MS + 100_000,
+      authorization: { record: utsRecord(), check: vi.fn().mockResolvedValue('live') },
+    });
+    expect(vi.getTimerCount()).toBe(2);
+    const timersBeforeHead = vi.getTimerCount();
+    withAuth.onFrame({ type: 'head', stream: 2, head: { status: 200, headers: [] } });
+    expect(vi.getTimerCount()).toBe(timersBeforeHead + 1);
+    expect(expiryOnly.finished).toBe(false);
+    expect(withAuth.finished).toBe(false);
+  });
+
+  it('delivers authorized response bytes without async gate work during the recheck interval', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(UTS_BASE_MS);
+    const { port, finished } = fakePort();
+    const release = vi.fn();
+    const check = vi.fn().mockResolvedValue('live');
+    const stream = new HttpTunnelStream(1, port, 'GET', {
+      expiresAtMs: UTS_BASE_MS + 100_000,
+      authorization: { record: utsRecord(), check },
+    });
+    stream.adoptSlot(release);
+    stream.onFrame(head(200));
+    const result = await stream.headResult();
+    if (!result.ok) throw new Error('expected a response');
+    const reader = result.response.body!.getReader();
+    for (let index = 0; index < 4; index += 1) {
+      stream.onFrame({ type: 'data', stream: 1, bytes: new Uint8Array([index]) });
+      expect((await reader.read()).value).toEqual(new Uint8Array([index]));
+      expect(check).not.toHaveBeenCalled();
+    }
+    stream.onFrame({ type: 'end', stream: 1 });
+    expect((await reader.read()).done).toBe(true);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(finished).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('awaits a due or pending authorization check before delivering bytes', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(UTS_BASE_MS);
+    const { port, finished } = fakePort();
+    const check = vi.fn();
+    const deferred = Promise.withResolvers<'live'>();
+    check.mockReturnValue(deferred.promise);
+    const stream = new HttpTunnelStream(1, port, 'GET', {
+      authorization: { record: utsRecord(), check },
+    });
+    stream.onFrame(head(200));
+    const result = await stream.headResult();
+    if (!result.ok) throw new Error('expected a response');
+    const reader = result.response.body!.getReader();
+    stream.onFrame({ type: 'data', stream: 1, bytes: new Uint8Array([97]) });
+    vi.setSystemTime(UTS_BASE_MS + UTS_SOCKET_RECHECK_INTERVAL_MS);
+    const read = reader.read();
+    let delivered = false;
+    void read.then(() => {
+      delivered = true;
+    });
+    await settleMicrotasks();
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(delivered).toBe(false);
+
+    deferred.resolve('live');
+    expect((await read).value).toEqual(new Uint8Array([97]));
+    stream.onFrame({ type: 'end', stream: 1 });
+    expect((await reader.read()).done).toBe(true);
+    expect(finished).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('fails closed when an authorization check is unavailable', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(UTS_BASE_MS);
+    const { port, sent, finished } = fakePort();
+    const release = vi.fn();
+    const check = vi.fn().mockRejectedValue(new Error('feed down'));
+    const stream = new HttpTunnelStream(1, port, 'GET', {
+      authorization: { record: utsRecord(), check },
+    });
+    stream.adoptSlot(release);
+    stream.onFrame(head(200));
+    const result = await stream.headResult();
+    if (!result.ok) throw new Error('expected a response');
+    const reader = result.response.body!.getReader();
+    stream.onFrame({ type: 'data', stream: 1, bytes: new Uint8Array([97]) });
+    vi.setSystemTime(UTS_BASE_MS + UTS_SOCKET_RECHECK_INTERVAL_MS);
+    await expect(reader.read()).rejects.toThrow('Session check unavailable');
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(sent).toContainEqual({ type: 'reset', stream: 1, code: 'cancelled' });
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(finished).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('revokes an idle authorized response on the recheck timer', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(UTS_BASE_MS);
+    const { port, sent, finished } = fakePort();
+    const release = vi.fn();
+    const check = vi.fn().mockResolvedValue('revoked');
+    const stream = new HttpTunnelStream(1, port, 'GET', {
+      authorization: { record: utsRecord(), check },
+    });
+    stream.adoptSlot(release);
+    stream.onFrame(head(200));
+    const result = await stream.headResult();
+    if (!result.ok) throw new Error('expected a response');
+    stream.onFrame({ type: 'data', stream: 1, bytes: new Uint8Array([97]) });
+    await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(sent).toContainEqual({ type: 'reset', stream: 1, code: 'cancelled' });
+    await expect(result.response.body!.getReader().read()).rejects.toThrow('Session revoked');
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(finished).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('discards buffered response bytes after end when authorization is revoked', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(UTS_BASE_MS);
+    const { port, finished } = fakePort();
+    const release = vi.fn();
+    const check = vi.fn().mockResolvedValue('revoked');
+    const stream = new HttpTunnelStream(1, port, 'GET', {
+      authorization: { record: utsRecord(), check },
+    });
+    stream.adoptSlot(release);
+    stream.onFrame(head(200));
+    const result = await stream.headResult();
+    if (!result.ok) throw new Error('expected a response');
+    stream.onFrame({ type: 'data', stream: 1, bytes: new Uint8Array([97]) });
+    stream.onFrame({ type: 'end', stream: 1 });
+    await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+    await expect(result.response.body!.getReader().read()).rejects.toThrow('Session revoked');
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(finished).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('discards buffered response bytes after end when the session expires', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(UTS_BASE_MS);
+    const { port, finished } = fakePort();
+    const release = vi.fn();
+    const stream = new HttpTunnelStream(1, port, 'GET', {
+      expiresAtMs: UTS_BASE_MS + 1_000,
+    });
+    stream.adoptSlot(release);
+    stream.onFrame(head(200));
+    const result = await stream.headResult();
+    if (!result.ok) throw new Error('expected a response');
+    stream.onFrame({ type: 'data', stream: 1, bytes: new Uint8Array([97]) });
+    stream.onFrame({ type: 'end', stream: 1 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(result.response.body!.getReader().read()).rejects.toThrow(
+      'Preview session expired'
+    );
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(finished).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('enforces the authorization deadline without a revocation check', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(UTS_BASE_MS);
+    const { port, finished } = fakePort();
+    const release = vi.fn();
+    const check = vi.fn().mockResolvedValue('live');
+    const stream = new HttpTunnelStream(1, port, 'GET', {
+      authorization: {
+        record: utsRecord({ expiresAt: Math.floor(UTS_BASE_MS / 1000) + 2 }),
+        check,
+      },
+    });
+    stream.adoptSlot(release);
+    stream.onFrame(head(200));
+    const result = await stream.headResult();
+    if (!result.ok) throw new Error('expected a response');
+    stream.onFrame({ type: 'data', stream: 1, bytes: new Uint8Array([97]) });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(check).not.toHaveBeenCalled();
+    await expect(result.response.body!.getReader().read()).rejects.toThrow('Session expired');
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(finished).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rejects a live check that completes past the maximum unchecked gap', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(UTS_BASE_MS);
+    const { port, finished } = fakePort();
+    const check = vi.fn();
+    const deferred = Promise.withResolvers<'live'>();
+    check.mockReturnValue(deferred.promise);
+    const stream = new HttpTunnelStream(1, port, 'GET', {
+      authorization: { record: utsRecord(), check },
+    });
+    stream.onFrame(head(200));
+    const result = await stream.headResult();
+    if (!result.ok) throw new Error('expected a response');
+    const reader = result.response.body!.getReader();
+    stream.onFrame({ type: 'data', stream: 1, bytes: new Uint8Array([97]) });
+    vi.setSystemTime(UTS_BASE_MS + UTS_SOCKET_RECHECK_INTERVAL_MS);
+    const read = reader.read();
+    await settleMicrotasks();
+    expect(check).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(UTS_BASE_MS + UTS_SOCKET_MAX_UNCHECKED_MS + 1);
+    deferred.resolve('live');
+    await expect(read).rejects.toThrow('Session revalidation required');
+    expect(finished).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('handles cancellation while an authorization check is pending without late bytes or timers', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(UTS_BASE_MS);
+    const { port, finished } = fakePort();
+    const release = vi.fn();
+    const check = vi.fn();
+    const deferred = Promise.withResolvers<'live'>();
+    check.mockReturnValue(deferred.promise);
+    const stream = new HttpTunnelStream(1, port, 'GET', {
+      authorization: { record: utsRecord(), check },
+    });
+    stream.adoptSlot(release);
+    stream.onFrame(head(200));
+    const result = await stream.headResult();
+    if (!result.ok) throw new Error('expected a response');
+    const reader = result.response.body!.getReader();
+    stream.onFrame({ type: 'data', stream: 1, bytes: new Uint8Array([97]) });
+    vi.setSystemTime(UTS_BASE_MS + UTS_SOCKET_RECHECK_INTERVAL_MS);
+    const read = reader.read();
+    await settleMicrotasks();
+    expect(check).toHaveBeenCalledTimes(1);
+    await reader.cancel();
+    deferred.resolve('live');
+    await settleMicrotasks();
+    const settled = await read.then(
+      next => (next.done ? 'done' : 'value'),
+      () => 'rejected'
+    );
+    expect(settled).not.toBe('value');
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(finished).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps response credit accounting with integrated authorization', async () => {
+    const { port, sent, finished } = fakePort();
+    const release = vi.fn();
+    const check = vi.fn().mockResolvedValue('live');
+    const stream = new HttpTunnelStream(1, port, 'GET', {
+      authorization: { record: utsRecord(), check },
+    });
+    stream.adoptSlot(release);
+    stream.onFrame(head(200));
+    const result = await stream.headResult();
+    if (!result.ok) throw new Error('expected a response');
+    const reader = result.response.body!.getReader();
+    const halfWindowFrames =
+      PREVIEW_TUNNEL_RESPONSE_CREDIT_THRESHOLD_BYTES / PREVIEW_TUNNEL_DATA_MAX_BYTES;
+    for (let index = 0; index < halfWindowFrames; index += 1) {
+      stream.onFrame({ type: 'data', stream: 1, bytes: chunk });
+      await reader.read();
+    }
+    expect(sent).toContainEqual({
+      type: 'credit',
+      stream: 1,
+      bytes: PREVIEW_TUNNEL_RESPONSE_CREDIT_THRESHOLD_BYTES,
+    });
+    expect(check).not.toHaveBeenCalled();
+    stream.onFrame({ type: 'end', stream: 1 });
+    while (!(await reader.read()).done) {
+      // Drain the rest of the response.
+    }
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(finished).toEqual([1]);
   });
 });
 

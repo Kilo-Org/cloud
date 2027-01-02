@@ -148,7 +148,22 @@ function toSsoProof(proof: Exclude<UtsAuthOrgProof, { kind: 'workflow' }>) {
   });
 }
 
-async function authorizeOrganization(
+async function readLiveOrganizationAccess(
+  gateEnv: GateEnv,
+  input: { userId: string; orgId: string },
+  proof: Exclude<UtsAuthOrgProof, { kind: 'workflow' }>
+): Promise<UtsAuthOrgDecision> {
+  const db = getWorkerDb(gateEnv.workerEnv.HYPERDRIVE.connectionString, {
+    statement_timeout: 2_000,
+  });
+  return await readOrganizationCredentialAccess(db, {
+    kiloUserId: input.userId,
+    organizationId: input.orgId,
+    proof: toSsoProof(proof),
+  });
+}
+
+async function authorizeLiveOrganization(
   gateEnv: GateEnv,
   input: { userId: string; orgId: string; proof: UtsAuthOrgProof }
 ): Promise<UtsAuthOrgDecision> {
@@ -170,17 +185,20 @@ async function authorizeOrganization(
       gateEnv.factory = { ...binding, grantId };
       return 'admitted';
     }
-    const db = getWorkerDb(gateEnv.workerEnv.HYPERDRIVE.connectionString, {
-      statement_timeout: 2_000,
-    });
-    return await readOrganizationCredentialAccess(db, {
-      kiloUserId: input.userId,
-      organizationId: input.orgId,
-      proof: toSsoProof(input.proof),
-    });
+    return await readLiveOrganizationAccess(gateEnv, input, input.proof);
   } catch {
     return 'unavailable';
   }
+}
+
+async function authorizeOrganization(
+  gateEnv: GateEnv,
+  input: { userId: string; orgId: string; proof: UtsAuthOrgProof }
+): Promise<UtsAuthOrgDecision> {
+  if (input.proof.kind === 'workflow') {
+    return authorizeLiveOrganization(gateEnv, input);
+  }
+  return authorizeCachedOrganization(gateEnv, input, { fresh: false, expiresAtMs: undefined });
 }
 
 type PatLookupFailureReason =
@@ -524,9 +542,9 @@ async function workerTokenFor(
   ctx?: HonoExecutionContext,
   factoryGrantId?: string
 ): Promise<string> {
-  const account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
-  if (!account || account.pepper === null) throw unauthorized('Invalid or expired token');
-  if (account.blocked && !V1_ENTITLEMENT_EXEMPT_ROUTES.has(routeId)) {
+  const account = await readCachedAccount(env, userId, ctx);
+  if (account.status === 'missing') throw unauthorized('Invalid or expired token');
+  if (account.status === 'blocked' && !V1_ENTITLEMENT_EXEMPT_ROUTES.has(routeId)) {
     throw forbidden('account_blocked', 'The account cannot use sandbox compute');
   }
   const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
@@ -697,15 +715,15 @@ class KeyedLookupGenerations {
   }
 }
 
-type AccountRevalidation = 'ok' | 'blocked' | 'missing';
+type CachedAccount = { status: 'missing' } | { status: 'ok' | 'blocked'; pepper: string };
 
 type CachedAccountRevalidation = {
-  result: AccountRevalidation;
+  result: CachedAccount;
   expiresAt: number;
 };
 
 const accountRevalidationCache = new Map<string, CachedAccountRevalidation>();
-const accountRevalidationInflight = new ContextInflightLookups<AccountRevalidation>();
+const accountRevalidationInflight = new ContextInflightLookups<CachedAccount>();
 const accountRevalidationGenerations = new KeyedLookupGenerations();
 
 export function clearAccountRevalidationCache(): void {
@@ -718,7 +736,7 @@ function accountRevalidationKey(env: Env, userId: string): string {
   return JSON.stringify([env.HYPERDRIVE.connectionString, userId]);
 }
 
-function readCachedAccountRevalidation(key: string): AccountRevalidation | undefined {
+function readCachedAccountEntry(key: string): CachedAccount | undefined {
   const entry = accountRevalidationCache.get(key);
   if (entry === undefined) return undefined;
   if (entry.expiresAt <= Date.now()) {
@@ -730,7 +748,7 @@ function readCachedAccountRevalidation(key: string): AccountRevalidation | undef
   return entry.result;
 }
 
-function writeCachedAccountRevalidation(key: string, result: AccountRevalidation): void {
+function writeCachedAccount(key: string, result: CachedAccount): void {
   const now = Date.now();
   accountRevalidationCache.delete(key);
   while (accountRevalidationCache.size >= ACCOUNT_REVALIDATION_CACHE_MAX_ENTRIES) {
@@ -744,28 +762,30 @@ function writeCachedAccountRevalidation(key: string, result: AccountRevalidation
   });
 }
 
-async function revalidateAccount(
+async function readCachedAccount(
   env: Env,
   userId: string,
   ctx?: HonoExecutionContext
-): Promise<AccountRevalidation> {
+): Promise<CachedAccount> {
   const key = accountRevalidationKey(env, userId);
-  const cached = readCachedAccountRevalidation(key);
+  const cached = readCachedAccountEntry(key);
   if (cached !== undefined) return cached;
   const inflight = accountRevalidationInflight.get(ctx, key);
   if (inflight !== undefined) return inflight;
   const generation = accountRevalidationGenerations.begin(key);
-  const lookup = (async (): Promise<AccountRevalidation> => {
+  const lookup = (async (): Promise<CachedAccount> => {
     let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
     try {
       account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
     } catch {
       throw authenticationUnavailable();
     }
-    const result: AccountRevalidation =
-      !account || account.pepper === null ? 'missing' : account.blocked ? 'blocked' : 'ok';
+    const result: CachedAccount =
+      !account || account.pepper === null
+        ? { status: 'missing' }
+        : { status: account.blocked ? 'blocked' : 'ok', pepper: account.pepper };
     if (accountRevalidationGenerations.isCurrent(key, generation)) {
-      writeCachedAccountRevalidation(key, result);
+      writeCachedAccount(key, result);
     }
     return result;
   })();
@@ -779,8 +799,11 @@ async function accountAllowsRevalidation(
   routeId: V1RouteId,
   ctx?: HonoExecutionContext
 ): Promise<boolean> {
-  const account = await revalidateAccount(env, userId, ctx);
-  return account === 'ok' || (account === 'blocked' && V1_ENTITLEMENT_EXEMPT_ROUTES.has(routeId));
+  const account = await readCachedAccount(env, userId, ctx);
+  return (
+    account.status === 'ok' ||
+    (account.status === 'blocked' && V1_ENTITLEMENT_EXEMPT_ROUTES.has(routeId))
+  );
 }
 
 /**
@@ -967,13 +990,29 @@ export function clearOrgRevalidationCache(): void {
   orgRevalidationInflight.clear();
 }
 
+function orgRevalidationProofKey(proof: UtsAuthOrgProof): readonly unknown[] {
+  switch (proof.kind) {
+    case 'pat':
+      return ['pat', proof.tokenOrganizationId, proof.ssoOrganizationId];
+    case 'interactive':
+      return ['interactive', proof.amr ?? null, proof.tokenOrganizationId, proof.ssoOrganizationId];
+    case 'workflow':
+      return ['workflow', proof.grantId, proof.workload, proof.tokenOrganizationId];
+  }
+}
+
 function orgRevalidationKey(
   gateEnv: GateEnv,
   userId: string,
   orgId: string,
   proof: UtsAuthOrgProof
 ): string {
-  return JSON.stringify([gateEnv.workerEnv.HYPERDRIVE.connectionString, userId, orgId, proof]);
+  return JSON.stringify([
+    gateEnv.workerEnv.HYPERDRIVE.connectionString,
+    userId,
+    orgId,
+    orgRevalidationProofKey(proof),
+  ]);
 }
 
 function readCachedOrgRevalidation(key: string, expiresAtMs: number): boolean {
@@ -1002,7 +1041,7 @@ function writeCachedOrgRevalidation(key: string, expiresAtMs: number | undefined
   orgRevalidationCache.set(key, { expiresAt });
 }
 
-async function authorizePreviewOrganization(
+async function authorizeCachedOrganization(
   gateEnv: GateEnv,
   input: { userId: string; orgId: string; proof: UtsAuthOrgProof },
   options: { fresh: boolean; expiresAtMs: number | undefined }
@@ -1015,7 +1054,7 @@ async function authorizePreviewOrganization(
   }
   const generation = orgRevalidationGenerations.begin(key);
   const lookup = (async (): Promise<UtsAuthOrgDecision> => {
-    const decision = await authorizeOrganization(gateEnv, input);
+    const decision = await authorizeLiveOrganization(gateEnv, input);
     if (decision !== 'admitted') {
       orgRevalidationCache.delete(key);
       // Any denial invalidates older in-flight lookups for this key across contexts so they
@@ -1073,9 +1112,9 @@ export async function revalidatePreviewCredential(
     throw authenticationUnavailable();
   }
   if (!checked.ok) return false;
-  const account = await revalidateAccount(env, principal.userId, ctx);
-  if (account === 'missing') return false;
-  if (account === 'blocked') {
+  const account = await readCachedAccount(env, principal.userId, ctx);
+  if (account.status === 'missing') return false;
+  if (account.status === 'blocked') {
     throw forbidden('account_blocked', 'The account cannot use sandbox compute');
   }
   if (principal.orgId !== null) {
@@ -1089,10 +1128,10 @@ export async function revalidatePreviewCredential(
         : {
             kind: 'interactive',
             amr: credential.amr,
-            tokenOrganizationId: credential.org ?? null,
+            tokenOrganizationId: credential.org?.toLowerCase() ?? null,
             ssoOrganizationId: credential.sso_org ?? null,
           };
-    const orgDecision = await authorizePreviewOrganization(
+    const orgDecision = await authorizeCachedOrganization(
       gateEnv,
       {
         userId: principal.userId,

@@ -4384,29 +4384,6 @@ export function releasePlatformRequestedStatement(
 }
 
 /**
- * Drop `platform_requested` across the current-engine registry, so a reconcile
- * can re-set it per desired pair. Exported for the reconcile-vs-reaper test.
- *
- * Leaves `updated_at` alone for the reason given on the claim above.
- */
-export function clearPlatformRequestedStatement(
-  orm: ReturnType<typeof drizzle>,
-  current: { router?: AutoRouter; engineIdentity: string; repetitions: number }
-) {
-  return orm
-    .update(benchmarkProfiles)
-    .set({ platform_requested: false })
-    .where(
-      and(
-        eq(benchmarkProfiles.router, current.router ?? 'efficient'),
-        eq(benchmarkProfiles.engine_identity, current.engineIdentity),
-        eq(benchmarkProfiles.repetitions, current.repetitions),
-        eq(benchmarkProfiles.platform_requested, true)
-      )
-    );
-}
-
-/**
  * Ready current-engine profiles for the given exact pairs (for custom table assembly).
  */
 export async function listReadyCurrentProfilesForEntries(

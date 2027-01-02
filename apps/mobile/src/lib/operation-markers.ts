@@ -30,3 +30,11 @@ export {
 export function isOperationInProgress(error: unknown): boolean {
   return error instanceof Error && error.message === OPERATION_IN_PROGRESS_MESSAGE;
 }
+
+/**
+ * True when the ledger rejected a reused operation key whose stored row belongs
+ * to a different intent. The key can never be replayed, so it must be retired.
+ */
+export function isOperationKeyReuseMismatch(error: unknown): boolean {
+  return error instanceof Error && error.message === OPERATION_KEY_REUSE_MISMATCH_MESSAGE;
+}

@@ -93,6 +93,8 @@ jest.mock('@/lib/cloud-agent/order-repositories', () => ({
   fetchRepositoryUsageByKey: jest.fn(async () => null),
   orderRepositoriesByUsage: jest.fn(async ({ repositories }: any) => repositories),
   sortRepositoriesByUsage: jest.fn(({ repositories }: any) => repositories),
+  REPOSITORY_SEARCH_MAX_LENGTH: 200,
+  REPOSITORY_PAGE_MAX_LIMIT: 100,
 }));
 jest.mock('@/lib/cloud-agent/session-ownership', () => ({
   verifyOrgOwnsSessionV2ByCloudAgentId: jest.fn(),

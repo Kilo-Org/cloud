@@ -217,6 +217,14 @@ describe('UserSessionDO', () => {
     ws.send(JSON.stringify({ type: 'ack', seq: 2 }));
     await new Promise(r => setTimeout(r, 100));
 
+    const ackState = await runInDurableObject(stub, async (_instance, state) => {
+      const server = state.getWebSockets()[0]!;
+      return server.deserializeAttachment() as Record<string, unknown>;
+    });
+    expect(ackState.seq).toBe(2);
+    expect(ackState.acked).toBe(2);
+    expect(ackState.ackReceived).toBe(true);
+
     // Push one more event — socket should still be open (gap is 1)
     const msg3Promise = nextMessage(ws, 2000);
     await stub.pushEvent('project:ack', 'e3', {});
@@ -836,6 +844,39 @@ describe('UserSessionDO UTS socket liveness', () => {
         expect(await closed).toBe(1008);
       } finally {
         ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
+  it('arms the UTS alarm once per sweep across multiple open sockets', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-alarm-single-arm';
+      const first = await connectUtsWs(userId);
+      const second = await connectUtsWs(userId);
+      try {
+        await runInDurableObject(first.stub, async instance => {
+          const target = instance as unknown as { armUtsAlarm: () => Promise<void> };
+          const arm = target.armUtsAlarm.bind(instance);
+          let calls = 0;
+          target.armUtsAlarm = async () => {
+            calls += 1;
+            await arm();
+          };
+          await instance.alarm();
+          expect(calls).toBe(1);
+        });
+        const alarm = await runInDurableObject(first.stub, (_instance, state) =>
+          state.storage.getAlarm()
+        );
+        expect(alarm).toBeTypeOf('number');
+      } finally {
+        first.ws.close();
+        second.ws.close();
       }
     } finally {
       restoreUtsFeed();

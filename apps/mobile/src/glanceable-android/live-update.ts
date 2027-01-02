@@ -13,6 +13,7 @@ import { LAUNCHER_SESSION_URL_PREFIX, launcherSessionUrl } from '@/lib/launcher-
 import { parseTimestamp } from '@/lib/utils';
 
 import { widgetRedrawBoundaries } from './widget-boundaries';
+import type LIVE_UPDATE_CARD_CONTRACT from './live-update-contract.json';
 
 /**
  * JS wrapper over the local `ActiveAgentsLiveUpdate` native module. The native
@@ -23,27 +24,22 @@ import { widgetRedrawBoundaries } from './widget-boundaries';
  * importance, and Do Not Disturb override.
  */
 
+type LiveUpdateStringField = keyof typeof LIVE_UPDATE_CARD_CONTRACT.stringFields;
+type LiveUpdateBooleanField = keyof typeof LIVE_UPDATE_CARD_CONTRACT.booleanFields;
+type LiveUpdateNullableField = keyof typeof LIVE_UPDATE_CARD_CONTRACT.nullableFields;
+
 /**
  * One card: the system-template content plus its actions. A single record keeps
  * both native entry points within Expo's eight-argument `Function` limit.
  * `approveLabel` and `newAgentLabel` are null when the card omits that action.
  * `needsInput` carries the canonical notification kind so native does not infer
- * it from the channel id alone.
+ * it from the channel id alone. Field names, kinds, and nullability come from
+ * `live-update-contract.json`, which the Kotlin `LiveUpdateCard` record mirrors.
  */
 export type LiveUpdateCard = {
-  title: string;
-  text: string;
-  textIsError: boolean;
-  needsInput: boolean;
-  subText: string | null;
-  compactText: string | null;
-  openLabel: string;
-  openUrl: string;
-  approveLabel: string | null;
-  approveSessionId: string | null;
-  approvePermissionId: string | null;
-  newAgentLabel: string | null;
-  newAgentUrl: string;
+  [K in LiveUpdateStringField]: K extends LiveUpdateNullableField ? string | null : string;
+} & {
+  [K in LiveUpdateBooleanField]: K extends LiveUpdateNullableField ? boolean | null : boolean;
 };
 
 type LiveUpdateNativeModule = {

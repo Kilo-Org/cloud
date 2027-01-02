@@ -24,7 +24,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/support-access';
 
 import { userIsSuperadmin } from '@/lib/admin/admin-permissions';
-import { getPostgresErrorCode } from '@/lib/db-errors';
+import { isUniqueViolation } from '@/lib/db-errors';
 
 type GrantActorRow = typeof kilocode_users.$inferSelect;
 
@@ -236,6 +236,7 @@ export type SupportGrantSummary = {
   reason: string;
   ticketReference: string | null;
   requestedAt: string;
+  requestedDurationSeconds: number;
   requestExpiresAt: string | null;
   issuedAt: string | null;
   expiresAt: string | null;
@@ -269,6 +270,7 @@ export function toSupportGrantSummary(
     reason: grant.reason,
     ticketReference: grant.ticket_reference,
     requestedAt: grant.requested_at,
+    requestedDurationSeconds: grant.requested_duration_seconds,
     requestExpiresAt: grant.request_expires_at,
     issuedAt: grant.issued_at,
     expiresAt: grant.expires_at,
@@ -789,8 +791,4 @@ export async function getActiveSupportGrantsForOrganization(
       )
     )
     .orderBy(asc(support_access_grants.expires_at));
-}
-
-function isUniqueViolation(error: unknown): boolean {
-  return getPostgresErrorCode(error) === '23505';
 }

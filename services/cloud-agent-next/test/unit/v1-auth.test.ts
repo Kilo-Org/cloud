@@ -23,7 +23,7 @@ import type * as ChatsModule from '../../src/v1/chats.js';
 import type { V1RouteId } from '../../src/v1/scopes.js';
 import { registerV1Routes } from '../../src/v1/routes.js';
 import { conflict, notFound, unavailable } from '../../src/v1/errors.js';
-import { admitWorkspaceCompute } from '../../src/v1/admission.js';
+import { admitWorkspaceCompute, clearBillingPolicyCache } from '../../src/v1/admission.js';
 import * as containersProvider from '../../src/sandbox-control/cloudflare-containers-provider.js';
 import * as workspaceScm from '../../src/control-plane/sandbox/workspace-scm.js';
 import type { WorkspaceSpecPayload } from '../../src/control-plane/sandbox/workspace-spec.js';
@@ -214,6 +214,7 @@ beforeEach(async () => {
   records.clear();
   clearAccountRevalidationCache();
   clearOrgRevalidationCache();
+  clearBillingPolicyCache();
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.billing.mockResolvedValue('paid');
   mocks.balance.mockResolvedValue({ success: true });
@@ -255,14 +256,17 @@ it.each(['UTS', 'organization PAT'] as const)(
           : { kind: 'pat', tokenOrganizationId: ORG_ID, workosOrganizationId: 'workos-own' },
     });
     mocks.access.mockResolvedValue('not_member');
+    clearOrgRevalidationCache();
     expect(await admitted?.revalidate()).toBe(false);
     await expect(admit(bearer, ORG_ID)).rejects.toMatchObject({
       status: 403,
       code: 'organization_not_admitted',
     });
     mocks.access.mockResolvedValue('admitted');
+    clearOrgRevalidationCache();
     expect(await admitted?.revalidate()).toBe(true);
     mocks.access.mockResolvedValue('sso_required');
+    clearOrgRevalidationCache();
     expect(await admitted?.revalidate()).toBe(false);
     await expect(admit(bearer, ORG_ID)).rejects.toMatchObject({
       status: 403,
@@ -303,6 +307,7 @@ it.each(['UTS', 'organization PAT'] as const)(
         : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
     const admitted = await admit(bearer, ORG_ID);
     mocks.access.mockRejectedValue(new Error('database unavailable'));
+    clearOrgRevalidationCache();
     await expect(admitted?.revalidate()).rejects.toMatchObject({
       status: 503,
       code: 'authentication_unavailable',
@@ -480,6 +485,7 @@ it.each(['UTS', 'PAT'] as const)(
     const bearer = kind === 'UTS' ? await interactive() : (await personalAccessToken()).token;
     const auth = await admit(bearer);
     mocks.pepper.mockResolvedValue(null);
+    clearAccountRevalidationCache();
     expect(await auth?.revalidate()).toBe(false);
     clearAccountRevalidationCache();
     mocks.pepper.mockResolvedValue({ pepper: null, blocked: false });
@@ -494,6 +500,7 @@ it.each(['UTS', 'PAT'] as const)(
     const auth = await admit(bearer);
     if (!auth) throw new Error('Missing authorization');
     mocks.pepper.mockRejectedValue(new Error('database unavailable'));
+    clearAccountRevalidationCache();
     await expect(auth.revalidate()).rejects.toMatchObject({
       status: 503,
       code: 'authentication_unavailable',
@@ -513,6 +520,7 @@ it.each(['UTS', 'PAT'] as const)(
     const preview = () =>
       revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx);
     mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+    clearAccountRevalidationCache();
     await expect(preview()).rejects.toMatchObject({ status: 403, code: 'account_blocked' });
     clearAccountRevalidationCache();
     mocks.pepper.mockResolvedValue(null);
@@ -524,7 +532,7 @@ it.each(['UTS', 'PAT'] as const)(
 );
 
 it.each(['UTS', 'PAT'] as const)(
-  'caches %s account status across repeated revalidation within the TTL',
+  'reuses cached %s account status across admission and revalidation within the TTL',
   async kind => {
     const input = await credentialFor(kind);
     const auth = await admit(input);
@@ -533,11 +541,12 @@ it.each(['UTS', 'PAT'] as const)(
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
     try {
       expect(await auth.revalidate()).toBe(true);
+      expect(await admit(input)).toMatchObject({ principal: { userId: USER } });
       expect(await auth.revalidate()).toBe(true);
       expect(
         await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
       ).toBe(true);
-      expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1);
+      expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission);
     } finally {
       clock.mockRestore();
     }
@@ -566,6 +575,7 @@ it.each(['UTS', 'PAT'] as const)('does not cache a failed %s account lookup', as
   const auth = await admit(input);
   if (!auth) throw new Error('Missing authorization');
   const callsAfterAdmission = mocks.pepper.mock.calls.length;
+  clearAccountRevalidationCache();
   mocks.pepper.mockRejectedValueOnce(new Error('database unavailable'));
   await expect(auth.revalidate()).rejects.toMatchObject({
     status: 503,
@@ -580,6 +590,7 @@ it.each(['UTS', 'PAT'] as const)('coalesces concurrent %s account lookups', asyn
   const auth = await admit(input);
   if (!auth) throw new Error('Missing authorization');
   const callsAfterAdmission = mocks.pepper.mock.calls.length;
+  clearAccountRevalidationCache();
   let release!: () => void;
   const gate = new Promise<void>(resolve => {
     release = resolve;
@@ -599,12 +610,63 @@ it.each(['UTS', 'PAT'] as const)('coalesces concurrent %s account lookups', asyn
 });
 
 it.each(['UTS', 'PAT'] as const)(
+  'coalesces concurrent %s /v1 admissions within one execution context',
+  async kind => {
+    const input = await organizationCredential(kind);
+    let releaseAccess!: () => void;
+    let releaseAccount!: () => void;
+    const accessGate = new Promise<void>(resolve => {
+      releaseAccess = resolve;
+    });
+    const accountGate = new Promise<void>(resolve => {
+      releaseAccount = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await accessGate;
+      return 'admitted';
+    });
+    mocks.pepper.mockImplementationOnce(async () => {
+      await accountGate;
+      return { pepper: 'fixture-pepper', blocked: false };
+    });
+    const first = admit(input, ORG_ID);
+    const second = admit(input, ORG_ID);
+    await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(1));
+    releaseAccess();
+    await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(1));
+    releaseAccount();
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      expect.objectContaining({ principal: { userId: USER, orgId: ORG_ID } }),
+      expect.objectContaining({ principal: { userId: USER, orgId: ORG_ID } }),
+    ]);
+    expect(mocks.access).toHaveBeenCalledTimes(1);
+    expect(mocks.pepper).toHaveBeenCalledTimes(1);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not cache a failed %s account lookup during /v1 admission',
+  async kind => {
+    const input = await credentialFor(kind);
+    mocks.pepper.mockRejectedValueOnce(new Error('database unavailable'));
+    await expect(admit(input)).rejects.toMatchObject({
+      status: 503,
+      code: 'authentication_unavailable',
+    });
+    expect(mocks.pepper).toHaveBeenCalledTimes(1);
+    await expect(admit(input)).resolves.toMatchObject({ principal: { userId: USER } });
+    expect(mocks.pepper).toHaveBeenCalledTimes(2);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
   'does not share concurrent %s account lookups across execution contexts',
   async kind => {
     const input = await credentialFor(kind);
     const auth = await admit(input);
     if (!auth) throw new Error('Missing authorization');
     const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    clearAccountRevalidationCache();
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
       release = resolve;
@@ -635,6 +697,7 @@ it.each(['UTS', 'PAT'] as const)(
     const auth = await admit(input);
     if (!auth) throw new Error('Missing authorization');
     const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    clearAccountRevalidationCache();
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
       release = resolve;
@@ -670,6 +733,7 @@ it.each(['UTS', 'PAT'] as const)(
     const auth = await admit(input);
     if (!auth) throw new Error('Missing authorization');
     const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    clearAccountRevalidationCache();
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
       release = resolve;
@@ -698,6 +762,7 @@ it.each(['UTS', 'PAT'] as const)(
     const auth = await admit(input);
     if (!auth) throw new Error('Missing authorization');
     const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    clearAccountRevalidationCache();
     const start = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
     let release!: () => void;
@@ -853,7 +918,7 @@ it.each(['UTS', 'PAT'] as const)(
 );
 
 it.each(['UTS', 'PAT'] as const)(
-  'caches admitted %s organization SSO for non-fresh preview revalidation within TTL',
+  'reuses cached admitted %s organization SSO across admission and preview revalidation within TTL',
   async kind => {
     const input = await organizationCredential(kind);
     const auth = await admit(input, ORG_ID);
@@ -862,6 +927,10 @@ it.each(['UTS', 'PAT'] as const)(
     const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
     try {
       const afterAdmit = mocks.access.mock.calls.length;
+      const pepperAfterAdmit = mocks.pepper.mock.calls.length;
+      expect(await admit(input, ORG_ID)).toMatchObject({
+        principal: { userId: USER, orgId: ORG_ID },
+      });
       expect(
         await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
           fresh: false,
@@ -872,19 +941,46 @@ it.each(['UTS', 'PAT'] as const)(
           fresh: false,
         })
       ).toBe(true);
-      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit);
+      expect(mocks.pepper).toHaveBeenCalledTimes(pepperAfterAdmit);
       clock.mockReturnValue(start + ORG_REVALIDATION_CACHE_TTL_MS);
       expect(
         await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
           fresh: false,
         })
       ).toBe(true);
-      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
     } finally {
       clock.mockRestore();
     }
   }
 );
+
+it('canonicalizes uppercase token organization claims in preview revalidation cache keys', async () => {
+  const input = await interactive(ORG_ID.toUpperCase());
+  const auth = await admit(input, ORG_ID);
+  if (!auth) throw new Error('Missing authorization');
+  expect(auth.principal.orgId).toBe(ORG_ID);
+  expect(auth.previewCredential).toMatchObject({ org: ORG_ID.toUpperCase() });
+  const afterAdmit = mocks.access.mock.calls.length;
+  expect(
+    await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      fresh: false,
+    })
+  ).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmit);
+  mocks.access.mockResolvedValueOnce('not_member');
+  await expect(
+    revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
+  ).rejects.toMatchObject({ status: 403 });
+  mocks.access.mockResolvedValueOnce('admitted');
+  expect(
+    await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      fresh: false,
+    })
+  ).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+});
 
 it.each(['UTS', 'PAT'] as const)(
   'bypasses cached %s organization SSO on fresh preview revalidation and evicts on denial',
@@ -902,7 +998,7 @@ it.each(['UTS', 'PAT'] as const)(
     expect(
       await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
     ).toBe(true);
-    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
     mocks.access.mockResolvedValueOnce('not_member');
     await expect(
       revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
@@ -913,7 +1009,7 @@ it.each(['UTS', 'PAT'] as const)(
         fresh: false,
       })
     ).toBe(true);
-    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 4);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 3);
   }
 );
 
@@ -924,6 +1020,7 @@ it.each(['UTS', 'PAT'] as const)(
     const auth = await admit(input, ORG_ID);
     if (!auth) throw new Error('Missing authorization');
     const afterAdmit = mocks.access.mock.calls.length;
+    clearOrgRevalidationCache();
     mocks.access.mockResolvedValueOnce('not_member');
     await expect(
       revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
@@ -953,6 +1050,7 @@ it.each(['UTS', 'PAT'] as const)(
     const auth = await admit(input, ORG_ID);
     if (!auth) throw new Error('Missing authorization');
     const afterAdmit = mocks.access.mock.calls.length;
+    clearOrgRevalidationCache();
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
       release = resolve;
@@ -982,6 +1080,7 @@ it.each(['UTS', 'PAT'] as const)(
     const auth = await admit(input, ORG_ID);
     if (!auth) throw new Error('Missing authorization');
     const afterAdmit = mocks.access.mock.calls.length;
+    clearOrgRevalidationCache();
     const start = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
     let release!: () => void;
@@ -1036,6 +1135,7 @@ it.each(['UTS', 'PAT'] as const)(
     const auth = await admit(input, ORG_ID);
     if (!auth) throw new Error('Missing authorization');
     const afterAdmit = mocks.access.mock.calls.length;
+    clearOrgRevalidationCache();
     let releaseDenial!: () => void;
     let releaseAdmission!: () => void;
     const denialGate = new Promise<void>(resolve => {
@@ -1091,6 +1191,7 @@ it.each(['UTS', 'PAT'] as const)(
     const auth = await admit(input, ORG_ID);
     if (!auth) throw new Error('Missing authorization');
     const afterAdmit = mocks.access.mock.calls.length;
+    clearOrgRevalidationCache();
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
       release = resolve;
@@ -1127,6 +1228,7 @@ it.each(['UTS', 'PAT'] as const)(
     const auth = await admit(input, ORG_ID);
     if (!auth) throw new Error('Missing authorization');
     const afterAdmit = mocks.access.mock.calls.length;
+    clearOrgRevalidationCache();
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
       release = resolve;
@@ -1164,6 +1266,7 @@ it.each(['UTS', 'PAT'] as const)(
     const auth = await admit(input, ORG_ID);
     if (!auth) throw new Error('Missing authorization');
     const afterAdmit = mocks.access.mock.calls.length;
+    clearOrgRevalidationCache();
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
       release = resolve;
@@ -1198,6 +1301,7 @@ it.each(['UTS', 'PAT'] as const)(
     const auth = await admit(input, ORG_ID);
     if (!auth) throw new Error('Missing authorization');
     const afterAdmit = mocks.access.mock.calls.length;
+    clearOrgRevalidationCache();
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
       release = resolve;
@@ -1276,6 +1380,7 @@ it.each(['UTS', 'PAT'] as const)(
       return 'admitted';
     });
     try {
+      clearOrgRevalidationCache();
       const bPending = revalidatePreviewCredential(
         env,
         authB.principal,
@@ -1450,6 +1555,16 @@ it('admits only org-bound Factory calls on the selected routes, without interact
   await expect(admit(token, ORG_ID)).rejects.toMatchObject({ status: 403 });
   verify.mockResolvedValue(Response.json({}));
   await expect(admit(token, ORG_ID)).rejects.toMatchObject({ status: 503 });
+});
+
+it('does not cache workflow organization proofs across /v1 admissions', async () => {
+  const verify = liveGrant();
+  const token = await workflow();
+  await expect(admit(token, ORG_ID)).resolves.toMatchObject({ credential: 'workflow' });
+  await expect(admit(token, ORG_ID)).resolves.toMatchObject({ credential: 'workflow' });
+  expect(verify).toHaveBeenCalledTimes(2);
+  expect(mocks.access).not.toHaveBeenCalled();
+  expect(mocks.pepper).toHaveBeenCalledTimes(1);
 });
 
 it('preflights the live Factory grant without claiming an operation or starting a workspace', async () => {
@@ -2041,6 +2156,7 @@ it('routes renewed Factory tokens through exact chat claims and the questions-on
   expect(answerFactoryQuestion).toHaveBeenCalledTimes(2);
 
   mocks.billing.mockResolvedValue('shadow');
+  clearBillingPolicyCache();
   const notEntitled = await http(fresh, 'POST', replyPath, requestBody, key('new-answer'));
   expect(notEntitled.status).toBe(403);
   await expect(notEntitled.json()).resolves.toMatchObject({
@@ -2266,6 +2382,7 @@ it('replays a settled chat turn without re-running the balance or compute gates'
   mocks.getTurn.mockResolvedValue({ messageId: 'message-1', status: 'completed' });
   mocks.balance.mockResolvedValue({ success: false, status: 402 });
   mocks.billing.mockResolvedValue('shadow');
+  clearBillingPolicyCache();
 
   const response = await http(token, 'POST', `${CHAT}/messages`, TURN, {
     'idempotency-key': 'replay-1',
@@ -2510,6 +2627,7 @@ it('checks live compute and balance before use, and permits cleanup after a bloc
   expect(mocks.createChat).not.toHaveBeenCalled();
 
   mocks.billing.mockResolvedValue('shadow');
+  clearBillingPolicyCache();
   for (const [path, body] of [
     [`${SANDBOX}/start`, {}],
     [`${SANDBOX}/exec`, COMMAND],
@@ -2527,6 +2645,7 @@ it('checks live compute and balance before use, and permits cleanup after a bloc
   expect(control.wakeWorkspaceSandbox).not.toHaveBeenCalled();
   expect(control.execWorkspaceCommand).not.toHaveBeenCalled();
   mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+  clearAccountRevalidationCache();
   mocks.interrupt.mockResolvedValue({ interrupted: true });
   mocks.stop.mockResolvedValue({ interrupted: true });
   for (const [method, path, body, status] of [
@@ -2743,6 +2862,7 @@ it('rechecks a downgrade, preserves the managed allowlist, and treats billing fa
     freshAdmission: { policy: 'charged', admitted: true },
   });
   mocks.billing.mockResolvedValue('shadow');
+  clearBillingPolicyCache();
   await expect(admitWorkspaceCompute(options)).resolves.toEqual({
     ok: false,
     reason: 'managed_compute_not_paid',
@@ -2757,6 +2877,7 @@ it('rechecks a downgrade, preserves the managed allowlist, and treats billing fa
     freshAdmission: { policy: 'shadow', admitted: true },
   });
   mocks.billing.mockRejectedValue(new Error('Billing unavailable'));
+  clearBillingPolicyCache();
   await expect(admitWorkspaceCompute(options)).resolves.toEqual({
     ok: false,
     reason: 'billing_policy_unavailable',
@@ -2796,6 +2917,7 @@ it('refuses a streamed exec replay after the workspace loses its compute entitle
   const { token } = await personalAccessToken();
   const { control } = installWorkspace();
   mocks.billing.mockResolvedValue('shadow');
+  clearBillingPolicyCache();
   mocks.claim.mockResolvedValueOnce({
     kind: 'replay',
     status: 200,

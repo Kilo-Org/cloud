@@ -193,15 +193,12 @@ export const CLOUD_AGENT_CANDIDATE_LIMIT = 500;
  * per candidate row, and each scope keeps its tenant index usable.
  */
 const joinedUserSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'user',
 });
 const joinedOrganizationSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'organization',
 });
 const joinedMixedSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'mixed',
 });
 
@@ -294,10 +291,12 @@ function associatedPrFromRow(row: EnrichmentRow): z.infer<typeof associatedPrSch
  * asynchronously and reads `idle` (or null) while the agent works, so the
  * open run — the tray's own liveness proof (`cloud_agent_session_runs.
  * terminal_at IS NULL`) — wins: a non-attention stored status reports `busy`
- * while the run is open. Attention statuses pass through unchanged (a run
- * open while the agent waits on the user must still show needs-input), and a
- * row without an open run keeps its stored status, so the finished state
- * (terminal run + fresh idle) still reads idle in the warm-idle window.
+ * while the run is open. Attention statuses and `retry` pass through unchanged
+ * (a run open while the agent waits on the user must still show needs-input,
+ * and a retrying session with an open run must still show retry rather than
+ * busy), and a row without an open run keeps its stored status, so the
+ * finished state (terminal run + fresh idle) still reads idle in the
+ * warm-idle window.
  */
 export function resolveCloudCandidateStatus(
   storedStatus: string | null | undefined,

@@ -526,4 +526,125 @@ describe('OrganizationAdminCreditTransactions expiry dialog', () => {
       act(() => root.unmount());
     }
   });
+
+  it.each(['FORBIDDEN', 'NOT_FOUND', 'UNAUTHORIZED', 'UNPROCESSABLE_CONTENT'])(
+    'disables submission and shows non-retryable guidance for %s',
+    async code => {
+      const error = Object.assign(new Error(`Rejected: ${code}`), { data: { code } });
+      mockUpdateCreditExpiryMutateAsync.mockRejectedValue(error);
+      const root = await openExpiryDialog();
+      try {
+        await act(async () => {
+          setInputValue(getDateInput(), '2028-01-15');
+        });
+        await submitDialog();
+
+        const alert = dom.container.querySelector('[role="alert"]');
+        expect(alert?.textContent).toContain(`Rejected: ${code}`);
+        expect(alert?.textContent).toContain(
+          'Fix the date or close this dialog and refresh transactions.'
+        );
+        expect(alert?.textContent).not.toContain('Temporary error');
+        expect(findButton('Save expiration')).toHaveProperty('disabled', true);
+      } finally {
+        act(() => root.unmount());
+      }
+    }
+  );
+
+  it.each(['INTERNAL_SERVER_ERROR', 'TOO_MANY_REQUESTS', 'toString'])(
+    'enables Try again and shows retryable guidance for %s',
+    async code => {
+      const error = Object.assign(new Error(`Rejected: ${code}`), { data: { code } });
+      mockUpdateCreditExpiryMutateAsync.mockRejectedValue(error);
+      const root = await openExpiryDialog();
+      try {
+        await act(async () => {
+          setInputValue(getDateInput(), '2028-01-15');
+        });
+        await submitDialog();
+
+        const alert = dom.container.querySelector('[role="alert"]');
+        expect(alert?.textContent).toContain(`Rejected: ${code}`);
+        expect(alert?.textContent).toContain('Temporary error — you can safely try again.');
+        expect(findButton('Try again')).toHaveProperty('disabled', false);
+      } finally {
+        act(() => root.unmount());
+      }
+    }
+  );
+
+  it('falls back to the default message for blank-message errors while preserving non-retryable classification', async () => {
+    const error = Object.assign(new Error('   '), { data: { code: 'BAD_REQUEST' } });
+    mockUpdateCreditExpiryMutateAsync.mockRejectedValue(error);
+    const root = await openExpiryDialog();
+    try {
+      await act(async () => {
+        setInputValue(getDateInput(), '2028-01-15');
+      });
+      await submitDialog();
+
+      const alert = dom.container.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain('Failed to update expiration date');
+      expect(alert?.textContent).toContain(
+        'Fix the date or close this dialog and refresh transactions.'
+      );
+      expect(findButton('Save expiration')).toHaveProperty('disabled', true);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('falls back to the default message for non-Error rejections while preserving retryable classification', async () => {
+    mockUpdateCreditExpiryMutateAsync.mockRejectedValue({
+      data: { code: 'INTERNAL_SERVER_ERROR' },
+    });
+    const root = await openExpiryDialog();
+    try {
+      await act(async () => {
+        setInputValue(getDateInput(), '2028-01-15');
+      });
+      await submitDialog();
+
+      const alert = dom.container.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain('Failed to update expiration date');
+      expect(alert?.textContent).toContain('Temporary error — you can safely try again.');
+      expect(findButton('Try again')).toHaveProperty('disabled', false);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('clears a non-retryable error when toggling Never expire but keeps it when editing only the reason', async () => {
+    const nonRetryable = Object.assign(new Error('Invalid expiration date'), {
+      data: { code: 'BAD_REQUEST' },
+    });
+    mockUpdateCreditExpiryMutateAsync.mockRejectedValue(nonRetryable);
+    const root = await openExpiryDialog();
+    try {
+      await act(async () => {
+        setInputValue(getDateInput(), '2028-01-15');
+      });
+      await submitDialog();
+
+      expect(dom.container.querySelector('[role="alert"]')).not.toBeNull();
+      expect(findButton('Save expiration')).toHaveProperty('disabled', true);
+
+      await act(async () => {
+        setInputValue(getReasonInput(), 'corrected promo date');
+      });
+      expect(dom.container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Invalid expiration date'
+      );
+      expect(findButton('Save expiration')).toHaveProperty('disabled', true);
+
+      await act(async () => {
+        setCheckboxChecked(getNeverExpireCheckbox(), true);
+      });
+      expect(dom.container.querySelector('[role="alert"]')).toBeNull();
+      expect(findButton('Save expiration')).toHaveProperty('disabled', false);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
 });

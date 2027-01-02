@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Չհաջողվեց բեռնել մատակարարի մանրամասները։",
     "providerMetadataErrorDescription": "Կրկին փորձեք՝ քաղաքականության պիտակները և գլխամասային գրասենյակի զտիչները տեսնելու համար։",
     "providerBadgeSafetyOnly": "Միայն անվտանգության համար",
-    "providerBadgeByokRequired": "BYOK-ն պարտադիր է"
+    "providerBadgeByokRequired": "BYOK-ն պարտադիր է",
+    "providerDetails": "Մատակարարի մանրամասներ",
+    "providerDetailsA11y": "Բացել {{provider}}-ի մանրամասները",
+    "providerDetailsEmpty": "Այս մատակարարի համար մոդելներ չկան",
+    "providerDetailsEmptyDescription": "Այս մատակարարը դարպասների կատալոգում մոդելներ չունի։",
+    "providerEnabled": "Միացված է կազմակերպության համար",
+    "providerToggleA11y": "Թույլատրել {{provider}} այս կազմակերպությունում",
+    "providerModelsDescription": "Այստեղ մոդելը միացնելը կամ անջատելը կիրառվում է յուրաքանչյուր մատակարարի համար, որն առաջարկում է այն։ Փակեք այս թերթիկը և ընտրեք «Պահել»՝ կիրառելու համար։",
+    "badgeZdr": "ZDR (տվյալների զրոյական պահպանում)",
+    "byokOnly": "Միայն BYOK",
+    "byokOnlyDescription": "Պահանջում է ձեր կազմակերպության սեփական API բանալին մատակարարի համար։ Ձեր պայմանագիրը մատակարարի հետ որոշում է, թե ինչպես է այն մշակում ձեր տվյալները։",
+    "inferenceRegions": "Եզրակացման տարածաշրջաններ",
+    "selectAll": "Ընտրել բոլորը",
+    "deselectAll": "Հանել բոլորի ընտրությունը",
+    "modelToggleA11y": "Թույլատրել {{model}}",
+    "pendingAutoEnable": "Ավտոմատ կմիանա"
   },
   "settingsSearch": {
     "placeholder": "Նախապատվությունների որոնում",
@@ -5969,5 +5984,20 @@
     "jetbrainsSubtitle": "Տեղադրեք Kilo Code փլագինը JetBrains IDE-ների համար։",
     "cliSubtitle": "Տեղադրեք Kilo CLI-ն։",
     "allOptions": "Դիտել տեղադրման բոլոր տարբերակները"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Հարցումների մատյանները չհաջողվեց բեռնել։",
+    "entrySubtitle": "Ձեր անձնական դարպասի հարցումները",
+    "loadErrorTitle": "Չհաջողվեց բեռնել հարցումների մատյանները",
+    "permissionDenied": "Դուք չունեք ձեր հարցումների մատյանները կարդալու թույլտվություն։",
+    "detailTitle": "Հարցման մանրամասները",
+    "detail": {
+      "cacheHitTokens": "Քեշի ընթերցման թոքեններ",
+      "latency": "Ուշացում",
+      "generationTime": "Գեներացման ժամանակ",
+      "userAgent": "Օգտատիրոջ գործակալ",
+      "timestamp": "Ժամանակի դրոշմ",
+      "requestId": "Հարցման ID"
+    }
   }
 }

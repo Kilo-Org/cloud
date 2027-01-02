@@ -1,6 +1,6 @@
 /* eslint-disable require-await -- the mocks settle without awaiting because they resolve immediately */
 import { QueryClient } from '@tanstack/react-query';
-import { createElement, Fragment, type ReactElement } from 'react';
+import { createElement, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,12 +21,14 @@ vi.mock('@/lib/app-unlock-context', () => ({
 
 const nativeSearch = vi.hoisted(() => ({
   applySystemSearchUpdate: vi.fn(async () => undefined),
+  clearSystemSearchIndex: vi.fn(async () => undefined),
   indexedSystemSearchFingerprints: vi.fn<() => Promise<Record<string, string>>>(async () => ({})),
 }));
 
 vi.mock('@/lib/native-system-search', () => ({
   isSystemSearchAvailable: true,
   applySystemSearchUpdate: nativeSearch.applySystemSearchUpdate,
+  clearSystemSearchIndex: nativeSearch.clearSystemSearchIndex,
   indexedSystemSearchFingerprints: nativeSearch.indexedSystemSearchFingerprints,
 }));
 
@@ -127,15 +129,10 @@ let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
 async function mountSync(): Promise<Mounted> {
   vi.resetModules();
   const { SystemSearchIndexMount } = await import('@/lib/system-search-index-mount');
-  const { AppLockStatusPublisher } = await import('@/components/app-lock-status-publisher');
-  // The app root publishes the lock status before the signed-in shell's effects.
-  const tree = (): ReactElement =>
-    createElement(
-      Fragment,
-      null,
-      createElement(AppLockStatusPublisher),
-      createElement(SystemSearchIndexMount)
-    );
+  const { setAppLockStatus } = await import('@/lib/app-lock-state');
+  // The provider publishes its status synchronously before React's effect flush.
+  setAppLockStatus(unlock.status);
+  const tree = (): ReactElement => createElement(SystemSearchIndexMount);
   act(() => {
     renderer = TestRenderer.create(tree());
   });
@@ -152,7 +149,11 @@ async function mountSync(): Promise<Mounted> {
   return {
     update: async status => {
       unlock.status = status;
-      await rerender();
+      await act(async () => {
+        setAppLockStatus(status);
+        renderer?.update(tree());
+        await Promise.resolve();
+      });
     },
     setLock: async enabled => {
       unlock.enabled = enabled;
@@ -357,6 +358,104 @@ describe('the App Intents catalog and the privacy lock', () => {
     await mounted.setLock(true);
 
     expect(nativeBridge.setNativeSessionCatalogLock).toHaveBeenLastCalledWith(true, 1_234);
+    mounted.unmount();
+  });
+});
+
+describe('the OS search index and the privacy lock', () => {
+  it('writes and clears nothing while the launch is still reading the lock preference', async () => {
+    seedSession('Protected title');
+    unlock.status = 'preference-loading';
+
+    const mounted = await mountSync();
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await Promise.resolve();
+    });
+
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+    expect(nativeSearch.clearSystemSearchIndex).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
+  it('clears the OS search index and refuses writes while the lock stands', async () => {
+    seedSession('Protected title');
+    unlock.status = 'locked';
+    unlock.enabled = true;
+
+    const mounted = await mountSync();
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await Promise.resolve();
+    });
+
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+    expect(nativeBridge.replaceNativeSessionCatalog).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
+  it('refuses OS index writes while unlocked with App Lock enabled but still publishes the App Intents catalog', async () => {
+    seedSession('Protected title');
+    unlock.status = 'unlocked';
+    unlock.enabled = true;
+
+    const mounted = await mountSync();
+    await vi.waitFor(() => {
+      expect(nativeBridge.replaceNativeSessionCatalog).toHaveBeenCalledWith([
+        { id: 'sess-1', title: 'Protected title' },
+      ]);
+    });
+
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
+  it('clears the OS search index when App Lock is enabled while unlocked', async () => {
+    seedSession('Protected title');
+    const mounted = await mountSync();
+
+    expect(nativeSearch.clearSystemSearchIndex).not.toHaveBeenCalled();
+    await mounted.setLock(true);
+
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+    mounted.unmount();
+  });
+
+  it('re-indexes once an in-flight clear settles after App Lock is turned off', async () => {
+    seedSession('Protected title');
+    unlock.status = 'unlocked';
+    unlock.enabled = true;
+    const clear = Promise.withResolvers<undefined>();
+    nativeSearch.clearSystemSearchIndex.mockReturnValueOnce(clear.promise);
+
+    const mounted = await mountSync();
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+    nativeSearch.applySystemSearchUpdate.mockClear();
+    nativeSearch.indexedSystemSearchFingerprints.mockClear();
+
+    await mounted.setLock(false);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      clear.resolve(undefined);
+      await vi.waitFor(() => {
+        expect(nativeSearch.applySystemSearchUpdate).toHaveBeenCalledWith(
+          expect.objectContaining({
+            add: expect.arrayContaining([expect.objectContaining({ title: 'Protected title' })]),
+          })
+        );
+      });
+    });
     mounted.unmount();
   });
 });

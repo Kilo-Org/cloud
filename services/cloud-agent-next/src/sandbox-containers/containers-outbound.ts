@@ -11,6 +11,7 @@ import { egressAuditStore, proxySandboxEgress } from '../egress/sandbox-egress.j
 import { substituteNetworkSecrets } from '../network-secrets/substitution.js';
 import {
   resolveOutboundCredential,
+  resolveOutboundCredentials,
   type OutboundCredentialTarget,
 } from '../sandbox-control/resolve-outbound-credential.js';
 import type { CloudAgentNextSecretsEnv } from '../secrets.js';
@@ -144,7 +145,8 @@ export class ContainersOutbound extends WorkerEntrypoint<
           substituteNetworkSecrets(
             request,
             credentialTarget === undefined ? { containerId } : { containerId, credentialTarget },
-            input => resolveOutboundCredential(this.env, input)
+            input => resolveOutboundCredential(this.env, input),
+            input => resolveOutboundCredentials(this.env, input)
           ),
         ...(egressAudit === true && allocationRef !== undefined
           ? {

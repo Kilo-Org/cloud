@@ -624,10 +624,33 @@ describe('native client admission', () => {
   it.each(cases)(
     'refuses the %s endpoint where the environment cannot attest the mobile client',
     async (_name, path, body) => {
-      const result = await call(nativeDeps({ attestation: refusedAttestation }), path, body);
-      expect(result).toMatchObject(refusal);
+      const response = await handleNativeSignInRequest(
+        jsonRequest(path, body),
+        path,
+        nativeDeps({ attestation: refusedAttestation })
+      );
+      expect(response).not.toBeNull();
+      if (response === null) throw new Error(`no native handler for ${path}`);
+      expect(response.status).toBe(refusal.status);
+      expect(response.headers.get('WWW-Authenticate')).toBe(
+        'OAuth-Client-Attestation realm="uts", error="invalid_client"'
+      );
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(await response.json()).toEqual(refusal.body);
     }
   );
+
+  it('leaves non-401 refusals without a WWW-Authenticate challenge', async () => {
+    const invalid = await handleNativeSignInRequest(
+      jsonRequest(UTS_NATIVE_SIGNIN_CHALLENGE_PATH, { client_id: KILO_MOBILE_CLIENT_ID }),
+      UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
+      nativeDeps({})
+    );
+    expect(invalid).not.toBeNull();
+    if (invalid === null) throw new Error('no native handler for the challenge path');
+    expect(invalid.status).toBe(400);
+    expect(invalid.headers.get('WWW-Authenticate')).toBeNull();
+  });
 });
 
 describe('native email sign-in', () => {

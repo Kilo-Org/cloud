@@ -1060,25 +1060,216 @@ describe('preview signing secret read failure diagnostics', () => {
     expect(serialized).not.toContain(DEDICATED_PREVIEW_SECRET);
   });
 
-  it('still verifies with the legacy proxy key when the optional dedicated read fails', async () => {
+  it('fails closed when the optional dedicated proxy secret binding rejects', async () => {
     const logs = captureLogs();
     const { deps, fetchUpstream } = fixture();
     const token = sessionToken();
-    const optionalFailureEnv = {
+    const failingDedicatedEnv = {
       NEXTAUTH_SECRET: SECRET,
       CLOUD_AGENT_PREVIEW_SESSION_SECRET: throwingSecret(new Error(RAW_ERROR)),
       PREVIEW_HOST_SUFFIX: SUFFIX,
     } as unknown as Env;
 
-    const response = await handlePreviewRequest(proxyRequest(token), optionalFailureEnv, deps);
+    const response = await handlePreviewRequest(proxyRequest(token), failingDedicatedEnv, deps);
+
+    expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe(PREVIEW_SESSION_MISSING_TEXT);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+    expect(secretFailures(logs)).toEqual([
+      expect.objectContaining({
+        route: 'proxy',
+        stage: 'secret_read',
+        secretReason: 'unclassified',
+        retryable: false,
+      }),
+    ]);
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain(RAW_ERROR);
+    expect(serialized).not.toContain(token);
+    expect(serialized).not.toContain(SECRET);
+  });
+
+  it('fails closed at entry when the dedicated preview session secret binding rejects', async () => {
+    const logs = captureLogs();
+    const { deps, validateAccess } = fixture();
+    const ticket = streamTicket();
+    const failingEnv = {
+      NEXTAUTH_SECRET: SECRET,
+      CLOUD_AGENT_STREAM_TICKET_SECRET: STREAM_SECRET,
+      CLOUD_AGENT_PREVIEW_SESSION_SECRET: throwingSecret(new Error(RAW_ERROR)),
+      PREVIEW_HOST_SUFFIX: SUFFIX,
+    } as unknown as Env;
+
+    const response = await handlePreviewRequest(entryRequest(ticket), failingEnv, deps);
+
+    expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe('Preview ticket is missing or invalid');
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(validateAccess).not.toHaveBeenCalled();
+    expect(secretFailures(logs)).toEqual([
+      expect.objectContaining({
+        route: 'entry',
+        stage: 'secret_read',
+        secretReason: 'unclassified',
+        retryable: false,
+      }),
+    ]);
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain(RAW_ERROR);
+    expect(serialized).not.toContain(ticket);
+    expect(serialized).not.toContain(STREAM_SECRET);
+    expect(serialized).not.toContain(SECRET);
+  });
+
+  function stsEnvFor(result: unknown) {
+    const getBundle = vi.fn(async () => result);
+    const stsEnv = {
+      ENVIRONMENT: 'development',
+      SECRETS_SOURCE: 'sts',
+      STS: { getBundle },
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      PREVIEW_HOST_SUFFIX: SUFFIX,
+    } as unknown as Env;
+    return { getBundle, stsEnv };
+  }
+
+  function stsBundle(secrets: Record<string, string>, missing: string[] = []) {
+    return {
+      status: 'ok' as const,
+      workload: 'cloud-agent-next',
+      environment: 'production' as const,
+      etag: '"0123456789abcdef"',
+      stale: false,
+      fetchedAt: '2026-12-23T00:00:00.000Z',
+      secrets: Object.fromEntries(
+        Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
+      ),
+      missing,
+    };
+  }
+
+  const STS_BASE_SECRETS = {
+    CLOUD_AGENT_STREAM_TICKET_SECRET: STREAM_SECRET,
+    NEXTAUTH_SECRET: SECRET,
+  };
+
+  it('falls back to the legacy entry secret when STS marks the dedicated preview secret missing', async () => {
+    const logs = captureLogs();
+    const { deps, validateAccess } = fixture();
+    const { stsEnv } = stsEnvFor(
+      stsBundle(STS_BASE_SECRETS, ['CLOUD_AGENT_PREVIEW_SESSION_SECRET'])
+    );
+
+    const response = await handlePreviewRequest(entryRequest(streamTicket()), stsEnv, deps);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get('set-cookie')).toContain(PREVIEW_HOST_COOKIE_NAME);
+    expect(validateAccess).toHaveBeenCalled();
+    expect(secretFailures(logs)).toEqual([]);
+  });
+
+  it('fails closed at entry when STS refuses to grant the dedicated preview secret', async () => {
+    const logs = captureLogs();
+    const { deps, validateAccess } = fixture();
+    const { stsEnv } = stsEnvFor(stsBundle(STS_BASE_SECRETS));
+
+    const response = await handlePreviewRequest(entryRequest(streamTicket()), stsEnv, deps);
+
+    expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe('Preview ticket is missing or invalid');
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(validateAccess).not.toHaveBeenCalled();
+    expect(secretFailures(logs)).toEqual([
+      expect.objectContaining({
+        route: 'entry',
+        stage: 'secret_read',
+        secretReason: 'not_granted',
+        retryable: false,
+      }),
+    ]);
+  });
+
+  it.each([
+    ['denied', { status: 'denied', reason: 'unknown_workload' }],
+    ['unavailable', { status: 'unavailable', reason: 'internal', retryAfterSeconds: 30 }],
+  ] as const)('fails closed at entry when STS answers %s', async (_kind, result) => {
+    const { deps, validateAccess } = fixture();
+    const { stsEnv } = stsEnvFor(result);
+
+    const response = await handlePreviewRequest(entryRequest(streamTicket()), stsEnv, deps);
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(validateAccess).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the legacy proxy secret when STS marks the dedicated preview secret missing', async () => {
+    const logs = captureLogs();
+    const { deps, fetchUpstream } = fixture();
+    const { stsEnv } = stsEnvFor(
+      stsBundle(STS_BASE_SECRETS, ['CLOUD_AGENT_PREVIEW_SESSION_SECRET'])
+    );
+
+    const response = await handlePreviewRequest(proxyRequest(sessionToken()), stsEnv, deps);
 
     expect(response.status).toBe(200);
     expect(fetchUpstream).toHaveBeenCalledTimes(1);
     expect(secretFailures(logs)).toEqual([]);
-    const serialized = JSON.stringify(logs);
-    expect(serialized).not.toContain(RAW_ERROR);
-    expect(serialized).not.toContain(token);
   });
+
+  it('fails closed at proxy when STS refuses to grant the dedicated preview secret', async () => {
+    const logs = captureLogs();
+    const { deps, fetchUpstream } = fixture();
+    const { stsEnv } = stsEnvFor(stsBundle(STS_BASE_SECRETS));
+
+    const response = await handlePreviewRequest(proxyRequest(sessionToken()), stsEnv, deps);
+
+    expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe(PREVIEW_SESSION_MISSING_TEXT);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+    expect(secretFailures(logs)).toEqual([
+      expect.objectContaining({
+        route: 'proxy',
+        stage: 'secret_read',
+        secretReason: 'not_granted',
+        retryable: false,
+      }),
+    ]);
+  });
+
+  it.each([
+    ['denied', { status: 'denied', reason: 'unknown_workload' }, 'denied', false],
+    [
+      'unavailable',
+      { status: 'unavailable', reason: 'internal', retryAfterSeconds: 30 },
+      'unavailable',
+      true,
+    ],
+  ] as const)(
+    'fails closed at proxy when STS answers %s',
+    async (_kind, result, secretReason, retryable) => {
+      const logs = captureLogs();
+      const { deps, fetchUpstream } = fixture();
+      const { stsEnv } = stsEnvFor(result);
+
+      const response = await handlePreviewRequest(proxyRequest(sessionToken()), stsEnv, deps);
+
+      expect(response.status).toBe(401);
+      await expect(response.text()).resolves.toBe(PREVIEW_SESSION_MISSING_TEXT);
+      expect(fetchUpstream).not.toHaveBeenCalled();
+      expect(secretFailures(logs)).toContainEqual(
+        expect.objectContaining({
+          route: 'proxy',
+          stage: 'secret_read',
+          secretReason,
+          retryable,
+        })
+      );
+      const serialized = JSON.stringify(logs);
+      expect(serialized).not.toContain(SECRET);
+      expect(serialized).not.toContain(STREAM_SECRET);
+    }
+  );
 
   it('emits no secret read failure diagnostic for ordinary invalid credentials', async () => {
     const logs = captureLogs();

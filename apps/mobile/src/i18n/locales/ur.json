@@ -5555,7 +5555,22 @@
     "providerMetadataError": "پرووائیڈر کی تفصیلات لوڈ نہیں ہو سکیں۔",
     "providerMetadataErrorDescription": "پالیسی بیجز اور صدر دفتر کے فلٹرز دیکھنے کے لیے دوبارہ کوشش کریں۔",
     "providerBadgeSafetyOnly": "صرف سیفٹی",
-    "providerBadgeByokRequired": "BYOK درکار ہے"
+    "providerBadgeByokRequired": "BYOK درکار ہے",
+    "providerDetails": "پرووائیڈر کی تفصیلات",
+    "providerDetailsA11y": "{{provider}} کی تفصیلات کھولیں",
+    "providerDetailsEmpty": "اس پرووائیڈر کے لیے کوئی ماڈل نہیں",
+    "providerDetailsEmptyDescription": "اس پرووائیڈر کے گیٹ وے کیٹلاگ میں کوئی ماڈل نہیں ہیں۔",
+    "providerEnabled": "تنظیم کے لیے فعال",
+    "providerToggleA11y": "اس تنظیم میں {{provider}} کی اجازت دیں",
+    "providerModelsDescription": "یہاں کسی ماڈل کو فعال یا غیر فعال کرنا ہر اس پرووائیڈر پر لاگو ہوتا ہے جو اسے پیش کرتا ہے۔ اس شیٹ کو بند کریں اور لاگو کرنے کے لیے محفوظ کریں کو منتخب کریں۔",
+    "badgeZdr": "ZDR (زیرو ڈیٹا ریٹینشن)",
+    "byokOnly": "صرف BYOK",
+    "byokOnlyDescription": "اس پرووائیڈر کے لیے آپ کی تنظیم کی اپنی API key درکار ہے۔ آپ کا پرووائیڈر کے ساتھ معاہدہ طے کرتا ہے کہ وہ آپ کے ڈیٹا کو کیسے سنبھالتا ہے۔",
+    "inferenceRegions": "انفرنس کے خطے",
+    "selectAll": "سب منتخب کریں",
+    "deselectAll": "سب غیر منتخب کریں",
+    "modelToggleA11y": "{{model}} کی اجازت دیں",
+    "pendingAutoEnable": "خود بخود آن ہو جائے گا"
   },
   "settingsSearch": {
     "placeholder": "ترجیحات کی تلاش",
@@ -5969,5 +5984,20 @@
     "jetbrainsSubtitle": "JetBrains IDEs کے لیے Kilo Code پلگ ان انسٹال کریں۔",
     "cliSubtitle": "Kilo CLI انسٹال کریں۔",
     "allOptions": "تمام انسٹال آپشنز دیکھیں"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "درخواست کے لاگز لوڈ نہیں ہو سکے۔",
+    "entrySubtitle": "آپ کی ذاتی گیٹ وے کی درخواستیں",
+    "loadErrorTitle": "درخواست کے لاگز لوڈ نہیں ہو سکے",
+    "permissionDenied": "آپ کو اپنی درخواست لاگز پڑھنے کی اجازت نہیں ہے۔",
+    "detailTitle": "درخواست کی تفصیلات",
+    "detail": {
+      "cacheHitTokens": "کیش پڑھنے کے ٹوکنز",
+      "latency": "تاخیر",
+      "generationTime": "تولید کا وقت",
+      "userAgent": "یوزر ایجنٹ",
+      "timestamp": "ٹائم اسٹیمپ",
+      "requestId": "درخواست ID"
+    }
   }
 }

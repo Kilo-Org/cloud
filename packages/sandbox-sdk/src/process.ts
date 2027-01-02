@@ -124,10 +124,44 @@ export type Process = ReturnType<typeof processHandle>;
 
 const emptyBytes = new Uint8Array(0);
 
+function base64DecodedLength(data: string): number {
+  let length = 0;
+  let padding = 0;
+  for (let index = 0; index < data.length; index++) {
+    const code = data.charCodeAt(index);
+    if (code === 9 || code === 10 || code === 12 || code === 13 || code === 32) continue;
+    if (code === 61) {
+      padding++;
+      if (padding > 2) throw new Error('Invalid base64 input.');
+      continue;
+    }
+    if (padding > 0) throw new Error('Invalid base64 input.');
+    const valid =
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      (code >= 48 && code <= 57) ||
+      code === 43 ||
+      code === 47;
+    if (!valid) throw new Error('Invalid base64 input.');
+    length++;
+  }
+  if (padding > 0) {
+    if ((length + padding) % 4 !== 0) throw new Error('Invalid base64 input.');
+  } else if (length % 4 === 1) {
+    throw new Error('Invalid base64 input.');
+  }
+  return Math.floor((length * 3) / 4);
+}
+
 function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
   const fromBase64 = (Uint8Array as unknown as { fromBase64?: (value: string) => Uint8Array })
     .fromBase64;
   if (fromBase64) return fromBase64.call(Uint8Array, data) as Uint8Array<ArrayBuffer>;
+  if (typeof Buffer !== 'undefined') {
+    base64DecodedLength(data);
+    // Copy into a standalone array so the result does not retain Node's shared Buffer pool.
+    return new Uint8Array(Buffer.from(data, 'base64'));
+  }
   const binary = atob(data);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
@@ -236,6 +270,18 @@ function outputAccumulator(onOutput: ExecOptions['onOutput']) {
     if (record.data.length > maxEncodedChunkLength) {
       throw invalidResponse('The process output chunk is too large.');
     }
+    const channel = channels[record.stream];
+    if (!onOutput && channel.bytes >= maxOutputBytes) {
+      let decodedLength: number;
+      try {
+        decodedLength = base64DecodedLength(record.data);
+      } catch {
+        throw invalidResponse('The sandbox API returned invalid process output.');
+      }
+      next = record.seq + 1;
+      if (decodedLength > 0) truncated = true;
+      return;
+    }
     let bytes: Uint8Array<ArrayBuffer>;
     try {
       bytes = decodeBase64(record.data);
@@ -244,7 +290,6 @@ function outputAccumulator(onOutput: ExecOptions['onOutput']) {
     }
     next = record.seq + 1;
     if (!bytes.length) return;
-    const channel = channels[record.stream];
     const kept = bytes.subarray(0, maxOutputBytes - channel.bytes);
     if (kept.length !== bytes.length) truncated = true;
     if (kept.length) {

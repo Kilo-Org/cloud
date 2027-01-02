@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Pack the expanded workspace-test matrix into bounded physical jobs.
 // Input is the final expanded logical matrix (never regenerated here).
-// Fixed budget: at most 48 bins, 9 members per bin, 2 concurrent commands
+// Fixed budget: at most 96 bins, 9 members per bin, 2 concurrent commands
 // per bin on warm runners (1 on vendor fallback). Concurrency is a fixed
 // constant, never derived from the host CPU count: a bin budgets 8 GiB per
 // active workspace process tree (2 x 8 GiB + 5 GiB parent/pnpm overhead
@@ -11,9 +11,10 @@
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// 48 bins: every packed cloudflare-sts/cloudflare-uts suite takes a bin of
-// its own (29 at the broad selection), leaving 19 bins for other work.
-export const MAX_BINS = 48;
+// 96 bins ceiling: every packed cloudflare-sts/cloudflare-uts suite takes a
+// solo bin of its own (56 at the broad selection), leaving 40 bins for other
+// work. Demand-based allocation still uses only the bins a selection needs.
+export const MAX_BINS = 96;
 export const MAX_MEMBERS_PER_BIN = 9;
 export const PACKED_CONCURRENCY = 2;
 export const VENDOR_CONCURRENCY = 1;
@@ -29,13 +30,28 @@ export const PACKED_TIMEOUT_MINUTES = 30;
 export const MEMBER_TIMEOUT_MINUTES = 8;
 
 export const SPECIAL_SUITES = {
-  'cloudflare-sts': ['mint', ...range('rest-', 12), ...range('node-', 4)],
+  'cloudflare-sts': [
+    'mint-core',
+    'mint-policy',
+    'mint-ci',
+    'mint-refusals',
+    ...range('rest-', 24),
+    ...range('node-', 4),
+  ],
   'cloudflare-internal-read-proxy': range('shard-', 2),
-  'cloudflare-uts': [...range('shard-', 12), 'repo-script'],
-  'auto-routing-benchmark': [...range('vitest-', 4), 'deploy', 'python'],
-  'kilo-chat': range('shard-', 3),
+  'cloudflare-uts': [...range('shard-', 24), ...range('repo-script-', 4)],
+  'auto-routing-benchmark': [
+    ...range('vitest-', 8),
+    'deploy-1',
+    'deploy-2',
+    'legacy-cancel-1',
+    'legacy-cancel-2',
+    'python',
+  ],
+  'kilo-chat': range('shard-', 6),
   'kilo-extension': range('shard-', 2),
-  'cloudflare-session-sync': ['shard-1', 'shard-2', 'scripts'],
+  'cloudflare-session-sync': [...range('shard-', 8), 'scripts'],
+  notifications: [...range('workers-', 4), 'node'],
 };
 function range(prefix, count) {
   return Array.from({ length: count }, (_, i) => `${prefix}${i + 1}`);
@@ -44,6 +60,7 @@ function range(prefix, count) {
 const ALWAYS_ISOLATED = new Set([
   '@kilocode/harness-sdk',
   '@kilocode/github-egress',
+  'cloudflare-latency-ingest',
   'kilo-mcp',
   'kilo-extension',
 ]);
@@ -53,13 +70,14 @@ const ALWAYS_ISOLATED = new Set([
 // on the runner's vCPUs (cloudflare-sts#rest-6 + cloudflare-uts#shard-11
 // took 58s in packed-03), so every member runs in a bin of its own.
 export const HEAVY_WORKERD_SUITES = new Set(['cloudflare-sts', 'cloudflare-uts']);
-
-// Rows whose measured wall time at the packed worker cap exceeds the lane
-// target stay in their own legacy job. Measured at cap 4 on a 16-vCPU
-// merge-pool-shaped host: cloudflare-uts#repo-script 90s (cap 2: 174s).
-// Every other packed row runs at cap 4; rows heavier than the lane
-// target get a lane of their own in packMatrix instead of stacking.
-export const UNPACKED_CAPPED = new Set(['cloudflare-uts#repo-script']);
+// UTS repo/script shards run the Node vitest projects (not workerd), so they
+// pack as heavy rows instead of taking a Workerd solo bin.
+export function isHeavyWorkerdSuite(member) {
+  return (
+    HEAVY_WORKERD_SUITES.has(member.name) &&
+    !(member.name === 'cloudflare-uts' && member.suite?.startsWith('repo-script-'))
+  );
+}
 
 // Measured successful command-step durations (seconds) from the broad run.
 // Measured on 2026-12-30 post-#25922/#25992/#26317/#26340 (rescaled to the
@@ -68,20 +86,34 @@ export const UNPACKED_CAPPED = new Set(['cloudflare-uts#repo-script']);
 export const WEIGHTS = {};
 {
   const put = (name, suite, seconds) => (WEIGHTS[suite ? `${name}#${suite}` : name] = seconds);
-  put('cloudflare-sts', 'mint', 61);
-  [29, 58, 68, 36, 52, 60, 59, 31, 33, 39, 59, 22].forEach((s, i) =>
-    put('cloudflare-sts', `rest-${i + 1}`, s)
-  );
+  put('cloudflare-sts', 'mint-core', 24);
+  put('cloudflare-sts', 'mint-policy', 25);
+  put('cloudflare-sts', 'mint-ci', 15);
+  put('cloudflare-sts', 'mint-refusals', 16);
+  [
+    15, 18, 29, 15, 18, 14, 24, 25, 18, 20, 17, 22, 25, 24, 20, 18, 17, 25, 34, 13, 23, 14, 14, 13,
+  ].forEach((s, i) => put('cloudflare-sts', `rest-${i + 1}`, s));
   [22, 22, 22, 22].forEach((s, i) => put('cloudflare-sts', `node-${i + 1}`, s));
-  [53, 27, 40, 40, 34, 61, 32, 40, 32, 44, 49, 23].forEach((s, i) =>
-    put('cloudflare-uts', `shard-${i + 1}`, s)
+  [
+    26, 30, 25, 24, 28, 25, 23, 30, 29, 28, 26, 23, 21, 26, 24, 26, 16, 24, 23, 27, 28, 29, 30, 31,
+  ].forEach((s, i) => put('cloudflare-uts', `shard-${i + 1}`, s));
+  [30, 30, 30, 30].forEach((s, i) => put('cloudflare-uts', `repo-script-${i + 1}`, s));
+  [24, 16, 13, 25, 13, 18, 12, 13].forEach((s, i) =>
+    put('auto-routing-benchmark', `vitest-${i + 1}`, s)
   );
-  put('cloudflare-uts', 'repo-script', 90);
-  [54, 48, 63, 30].forEach((s, i) => put('auto-routing-benchmark', `vitest-${i + 1}`, s));
-  put('auto-routing-benchmark', 'deploy', 59);
-  [50, 55, 34].forEach((s, i) => put('kilo-chat', `shard-${i + 1}`, s));
-  put('cloudflare-session-sync', 'shard-1', 48);
-  put('cloudflare-session-sync', 'shard-2', 49);
+  put('auto-routing-benchmark', 'deploy-1', 24);
+  put('auto-routing-benchmark', 'deploy-2', 20);
+  put('auto-routing-benchmark', 'legacy-cancel-1', 4);
+  put('auto-routing-benchmark', 'legacy-cancel-2', 20);
+  [24, 19, 20, 18, 19, 21].forEach((s, i) => put('kilo-chat', `shard-${i + 1}`, s));
+  put('notifications', 'workers-1', 19);
+  put('notifications', 'workers-2', 22);
+  put('notifications', 'workers-3', 21);
+  put('notifications', 'workers-4', 17);
+  put('notifications', 'node', 3);
+  [21, 18, 16, 23, 15, 23, 15, 14].forEach((s, i) =>
+    put('cloudflare-session-sync', `shard-${i + 1}`, s)
+  );
   put('cloudflare-session-sync', 'scripts', 14);
   for (const [name, s] of Object.entries({
     '@kilocode/db': 35,
@@ -101,7 +133,6 @@ export const WEIGHTS = {};
     'cloudflare-model-eval-ingest': 6,
     kiloclaw: 24,
     'cloudflare-o11y': 35,
-    notifications: 48,
     'github-app-relay': 24,
     '@kilocode/sandbox-egress': 10,
     'cloudflare-security-auto-analysis': 18,
@@ -166,18 +197,8 @@ export function commandFor(member, scriptsFiles = null) {
   const { name, suite } = member;
   const shard = prefix => Number(suite.slice(prefix.length));
   if (name === 'cloudflare-sts') {
-    if (suite === 'mint')
-      return [
-        'pnpm',
-        '--filter',
-        name,
-        'run',
-        'test:workers',
-        'test/worker/mint-core.test.ts',
-        'test/worker/mint-policy.test.ts',
-        'test/worker/mint-ci.test.ts',
-        'test/worker/mint-refusals.test.ts',
-      ];
+    if (suite?.startsWith('mint-'))
+      return ['pnpm', '--filter', name, 'run', 'test:workers', `test/worker/${suite}.test.ts`];
     if (suite?.startsWith('rest-'))
       return [
         'pnpm',
@@ -187,7 +208,7 @@ export function commandFor(member, scriptsFiles = null) {
         'test:workers',
         '--exclude',
         'test/worker/mint-*.test.ts',
-        `--shard=${shard('rest-')}/12`,
+        `--shard=${shard('rest-')}/24`,
       ];
     if (suite?.startsWith('node-'))
       return ['pnpm', '--filter', name, 'run', 'test:node', `--shard=${shard('node-')}/4`];
@@ -196,8 +217,8 @@ export function commandFor(member, scriptsFiles = null) {
     return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/2`];
   if (name === 'cloudflare-uts') {
     if (suite?.startsWith('shard-'))
-      return ['pnpm', '--filter', name, 'run', 'test:workers', `--shard=${shard('shard-')}/12`];
-    if (suite === 'repo-script')
+      return ['pnpm', '--filter', name, 'run', 'test:workers', `--shard=${shard('shard-')}/24`];
+    if (suite?.startsWith('repo-script-'))
       return [
         'pnpm',
         '--filter',
@@ -213,18 +234,40 @@ export function commandFor(member, scriptsFiles = null) {
         'repo',
         '--project',
         'script',
+        `--shard=${shard('repo-script-')}/4`,
       ];
   }
   if (name === 'auto-routing-benchmark') {
     if (suite?.startsWith('vitest-'))
-      return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('vitest-')}/4`];
-    if (suite === 'deploy') return ['pnpm', '--filter', name, 'run', 'test:deploy'];
+      return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('vitest-')}/8`];
+    const deployFile = {
+      'deploy-1': 'scripts/deploy.test.mjs',
+      'deploy-2': 'scripts/deploy-recovery.test.mjs',
+      'legacy-cancel-1': 'scripts/legacy-cancel.test.mjs',
+      'legacy-cancel-2': 'scripts/legacy-cancel-apply.test.mjs',
+    }[suite];
+    if (deployFile) return ['pnpm', '--filter', name, 'exec', 'node', '--test', deployFile];
   }
   if (name === 'kilo-chat' && suite?.startsWith('shard-'))
-    return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/3`];
+    return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/6`];
+  if (name === 'notifications') {
+    if (suite?.startsWith('workers-'))
+      return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('workers-')}/4`];
+    if (suite === 'node')
+      return [
+        'pnpm',
+        '--filter',
+        name,
+        'exec',
+        'vitest',
+        'run',
+        '--config',
+        'vitest.node.config.ts',
+      ];
+  }
   if (name === 'cloudflare-session-sync') {
     if (suite?.startsWith('shard-'))
-      return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/2`];
+      return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/8`];
     if (suite === 'scripts') {
       const files = scriptsFiles ?? defaultSessionSyncScripts();
       if (files.length === 0)
@@ -281,7 +324,6 @@ export function isPackable(member, ctx = {}) {
   if (member.suite === 'python') return false;
   if (ALWAYS_ISOLATED.has(member.name)) return false;
   if (member.name === 'cloudflare-session-ingest' && ctx.heartbeatResponsible) return false;
-  if (UNPACKED_CAPPED.has(logicalId(member))) return false;
   const suites = SPECIAL_SUITES[member.name];
   if (suites) {
     if (!member.suite || !suites.includes(member.suite)) return false;
@@ -345,8 +387,8 @@ export function packMatrix(
   // Small selections keep their parallel legacy jobs: below this many
   // eligible rows the saved registrations rarely repay the longer lane.
   if (eligible.length < minPackedRows) return { matrix: rows, expected: {} };
-  const solo = eligible.filter(m => HEAVY_WORKERD_SUITES.has(m.name));
-  const rest = eligible.filter(m => !HEAVY_WORKERD_SUITES.has(m.name));
+  const solo = eligible.filter(isHeavyWorkerdSuite);
+  const rest = eligible.filter(m => !isHeavyWorkerdSuite(m));
   if (solo.length > MAX_BINS) throw new Error('heavy workerd suites exceed packed bin capacity');
   // Heavy rows (>TARGET_LANE_SECONDS) occupy a lane of their own; their
   // solo-lane seconds are not packable, so the exact lane demand is heavy
@@ -465,12 +507,18 @@ export function packMatrix(
         ({ bi, lane }) => hardInvariants({ bi, lane }) && !bins[bi].laneHeavy[lane]
       );
     }
-    // When MAX_BINS is saturated with heavy lanes (for example a run of
-    // unknown-weight workspaces), the alone-in-lane preference yields to
-    // the hard invariants instead of failing planning.
-    choice ??= lanes.find(hardInvariants);
-    if (!choice)
-      throw new Error(`no lane can take ${logicalId(member)} without same-workspace parallelism`);
+    // Demand planning normally reserves every lane before placement. When a
+    // lane invariant still blocks placement (for example a same-workspace
+    // cluster), open another bin while the ceiling allows it; never stack a
+    // heavy lane or silently drop an obligation.
+    if (!choice) {
+      if (solo.length + bins.length >= MAX_BINS)
+        throw new Error(
+          `packed bin capacity of ${MAX_BINS} cannot place ${logicalId(member)} without stacking`
+        );
+      bins.push({ members: [], loads: [0, 0], laneCounts: [0, 0], laneHeavy: [false, false] });
+      choice = { bi: bins.length - 1, lane: 0 };
+    }
     const bin = bins[choice.bi];
     bin.members.push({ ...member, lane: choice.lane });
     bin.loads[choice.lane] += weight;

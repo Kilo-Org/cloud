@@ -618,6 +618,106 @@ describe('readChatEventPage', () => {
     }
   });
 
+  it('sizes escaped, non-ASCII, and lone-surrogate items exactly with native UTF-8 sizing', () => {
+    const payloads = [
+      JSON.stringify('quote " slash \\ newline \n tab \t control \u0001'),
+      JSON.stringify('héllo😀'),
+      JSON.stringify('lone \ud800 surrogate'),
+      JSON.stringify('literal \\ud83d\\ude00 escapes'),
+      JSON.stringify({ nested: ['a', 'é', '😀', 1, true, null] }),
+    ];
+    for (const [index, payload] of payloads.entries()) {
+      const cursor = index * 2 + 1;
+      const row = pageRow(cursor, payload);
+      const rows = [row, { ...row, mutation_cursor: cursor + 1 }];
+      const item: ChatEventItem = {
+        entityId: row.entity_id,
+        type: row.stream_event_type,
+        timestamp: new Date(row.timestamp).toISOString(),
+        data: JSON.parse(payload),
+      };
+      const size = itemBytes(item);
+      const exact = fakePageInput(rows);
+      const fits = readChatEventPage(exact.db, exact.storage, {
+        after: 0,
+        limit: 2,
+        maxBytes: size * 2,
+      });
+      expect(fits.items).toHaveLength(2);
+      expect(fits).toMatchObject({ lastCursor: cursor + 1, hasMore: false });
+      const under = fakePageInput(rows);
+      const overflow = readChatEventPage(under.db, under.storage, {
+        after: 0,
+        limit: 2,
+        maxBytes: size * 2 - 1,
+      });
+      expect(overflow).toMatchObject({ items: [item], lastCursor: cursor, hasMore: true });
+    }
+  });
+
+  it('measures non-canonical stored JSON from the serialized item', () => {
+    const payloads = [
+      '{ "nested": [ "a", 1 ] }',
+      '"a\\/b"',
+      '"\\u0041"',
+      '"\\ud83d\\ude00"',
+      '"\ud800"',
+      '[1.0,1e2,-0]',
+    ];
+    for (const [index, payload] of payloads.entries()) {
+      const cursor = index * 2 + 1;
+      const row = pageRow(cursor, payload);
+      const rows = [row, { ...row, mutation_cursor: cursor + 1 }];
+      const item: ChatEventItem = {
+        entityId: row.entity_id,
+        type: row.stream_event_type,
+        timestamp: new Date(row.timestamp).toISOString(),
+        data: JSON.parse(payload),
+      };
+      const size = itemBytes(item);
+      const exact = fakePageInput(rows);
+      const fits = readChatEventPage(exact.db, exact.storage, {
+        after: 0,
+        limit: 2,
+        maxBytes: size * 2,
+      });
+      expect(fits.items).toHaveLength(2);
+      expect(fits).toMatchObject({ lastCursor: cursor + 1, hasMore: false });
+      const under = fakePageInput(rows);
+      const overflow = readChatEventPage(under.db, under.storage, {
+        after: 0,
+        limit: 2,
+        maxBytes: size * 2 - 1,
+      });
+      expect(overflow).toMatchObject({ items: [item], lastCursor: cursor, hasMore: true });
+    }
+  });
+
+  it('sizes stored payloads natively with no JavaScript character walk', () => {
+    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+    const byteLength = vi.spyOn(Buffer, 'byteLength');
+    const firstPayload = JSON.stringify('héllo😀'.repeat(100));
+    const secondPayload = JSON.stringify('second');
+    try {
+      const rows = [pageRow(1, firstPayload), pageRow(2, secondPayload)];
+      const input = fakePageInput(rows);
+      const page = readChatEventPage(input.db, input.storage, {
+        after: 0,
+        limit: 2,
+        maxBytes: 1024 * 1024,
+      });
+      expect(page.items).toHaveLength(2);
+      expect(charCodeAt).not.toHaveBeenCalled();
+      const payloadSizes = byteLength.mock.calls.filter(
+        ([value]) => value === firstPayload || value === secondPayload
+      );
+      expect(payloadSizes).toHaveLength(2);
+    } finally {
+      byteLength.mockRestore();
+      charCodeAt.mockRestore();
+    }
+  });
+
   it('returns a single oversized row alone so the feed moves forward', () => {
     const firstInput = fakePageInput([pageRow(1, '"huge"'), pageRow(2, '"next"')]);
     const first = readChatEventPage(firstInput.db, firstInput.storage, {

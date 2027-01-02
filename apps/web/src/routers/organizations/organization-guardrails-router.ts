@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { hasEnabledConfigurableInputDetector } from '@kilocode/app-shared/organizations';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
@@ -65,7 +66,33 @@ const OrganizationGuardrailsConfigSchema = z.object({
 const OrganizationGuardrailsUpdateSchema = OrganizationGuardrailsConfigSchema.extend({
   group_id: z.uuid().nullable().optional(),
   output: z.object({ enabled: z.boolean(), detectors: z.unknown() }).optional(),
+  expected_version: z.string().length(64).optional(),
 });
+
+const STALE_CONFIG_MESSAGE =
+  'AI Guardrails changed since you loaded them. Reload the latest settings and try again.';
+
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value !== null && typeof value === 'object') {
+    const entries: [string, unknown][] = [];
+    const sortedKeys = Object.keys(value).sort((left, right) =>
+      left < right ? -1 : left > right ? 1 : 0
+    );
+    for (const key of sortedKeys) {
+      const entry = (value as Record<string, unknown>)[key];
+      if (entry !== undefined) entries.push([key, canonicalize(entry)]);
+    }
+    return Object.fromEntries(entries);
+  }
+  return value;
+}
+
+function guardrailsVersion(settings: OrganizationSettings): string {
+  return createHash('sha256')
+    .update(JSON.stringify(canonicalize(settings.enkrypt?.input_guardrail ?? null)))
+    .digest('hex');
+}
 
 export type OrganizationGuardrailsConfig = z.infer<typeof OrganizationGuardrailsConfigSchema>;
 
@@ -82,6 +109,7 @@ type GuardrailGroup = z.infer<typeof GuardrailGroupSchema>;
  */
 const OrganizationGuardrailsResponseSchema = OrganizationGuardrailsConfigSchema.extend({
   groups: z.array(GuardrailGroupSchema),
+  version: z.string().length(64),
   output_available: z.literal(false),
   invalid_saved_detectors: z.boolean(),
   invalid_saved_output_detectors: z.boolean(),
@@ -198,6 +226,7 @@ export const organizationGuardrailsRouter = createTRPCRouter({
         groups: await listGuardrailGroups(input.organizationId),
         ...savedInputGuardrail(input.organizationId, organization.settings),
         output: disabledOutputGuardrail(),
+        version: guardrailsVersion(organization.settings),
         invalid_saved_output_detectors: false,
       };
     }),
@@ -211,6 +240,7 @@ export const organizationGuardrailsRouter = createTRPCRouter({
         organizationId,
         output: requestedOutput,
         group_id: requestedGroupId,
+        expected_version: expectedVersion,
         ...detectorSettings
       } = input;
       const { settings } = await requireGuardrailsOrganization(organizationId);
@@ -244,13 +274,20 @@ export const organizationGuardrailsRouter = createTRPCRouter({
         detectors: EnkryptInputDetectorsSchema.parse(storedDetectors),
         output: disabledOutputGuardrail(),
       };
+      let version = guardrailsVersion(settings);
       await db.transaction(async tx => {
         const group = inputGuardrail.group_id
           ? await lockGuardrailGroup(tx, organizationId, inputGuardrail.group_id)
           : null;
-        await mutateOrganizationSettings(
+        const updatedSettings = await mutateOrganizationSettings(
           organizationId,
           organization => {
+            if (
+              expectedVersion !== undefined &&
+              guardrailsVersion(organization.settings) !== expectedVersion
+            ) {
+              throw new TRPCError({ code: 'CONFLICT', message: STALE_CONFIG_MESSAGE });
+            }
             const { output_guardrail: _removed, ...enkrypt } = organization.settings.enkrypt ?? {};
             return {
               ...organization.settings,
@@ -265,6 +302,7 @@ export const organizationGuardrailsRouter = createTRPCRouter({
           },
           tx
         );
+        version = guardrailsVersion(updatedSettings);
         await createAuditLog({
           action: 'organization.settings.change',
           actor_email: ctx.user.google_user_email,
@@ -283,6 +321,7 @@ export const organizationGuardrailsRouter = createTRPCRouter({
       return {
         ...config,
         groups: await listGuardrailGroups(organizationId),
+        version,
         output_available: false as const,
         invalid_saved_detectors: false,
         invalid_saved_output_detectors: false,

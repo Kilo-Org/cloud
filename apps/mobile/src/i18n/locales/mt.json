@@ -5852,7 +5852,22 @@
     "providerMetadataError": "Id-dettalji tal-fornitur ma setgħux jitgħabbew.",
     "providerMetadataErrorDescription": "Erġa' pprova biex tara t-tikketti tal-politika u l-filtri tal-kwartieri ġenerali.",
     "providerBadgeSafetyOnly": "Sikurezza biss",
-    "providerBadgeByokRequired": "BYOK meħtieġ"
+    "providerBadgeByokRequired": "BYOK meħtieġ",
+    "providerDetails": "Dettalji tal-fornitur",
+    "providerDetailsA11y": "Iftaħ id-dettalji ta' {{provider}}",
+    "providerDetailsEmpty": "Ebda mudell għal dan il-fornitur",
+    "providerDetailsEmptyDescription": "Dan il-fornitur m'għandux mudelli fil-katalgu tal-portali.",
+    "providerEnabled": "Attivat għall-organizzazzjoni",
+    "providerToggleA11y": "Ħalli lil {{provider}} f'din l-organizzazzjoni",
+    "providerModelsDescription": "L-attivar jew l-itfi ta' mudell hawn japplika għal kull fornitur li joffrih. Agħlaq din il-folja u agħżel Salva biex tapplika.",
+    "badgeZdr": "ZDR (żamma ta' data żero)",
+    "byokOnly": "BYOK biss",
+    "byokOnlyDescription": "Jeħtieġ iċ-ċavetta API tal-organizzazzjoni tiegħek stess għall-fornitur. Il-ftehim tiegħek mal-fornitur jiddeċiedi kif jimmaniġġja d-data tiegħek.",
+    "inferenceRegions": "Reġjuni tal-inferenza",
+    "selectAll": "Agħżel kollha",
+    "deselectAll": "Neħħi l-għażla kollha",
+    "modelToggleA11y": "Ippermetti {{model}}",
+    "pendingAutoEnable": "Se jixgħel awtomatikament"
   },
   "settingsSearch": {
     "placeholder": "Tfittxija tal-preferenzi",
@@ -6266,5 +6281,20 @@
     "jetbrainsSubtitle": "Installa l-plugin Kilo Code għall-IDEs ta' JetBrains.",
     "cliSubtitle": "Installa l-Kilo CLI.",
     "allOptions": "Ara l-għażliet kollha tal-installazzjoni"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Ir-reġistri tat-talbiet ma setgħux jiġu mgħobbija.",
+    "entrySubtitle": "It-talbiet personali tiegħek tal-gateway",
+    "loadErrorTitle": "Ma nistax nitgħabba r-reġistri tat-talbiet",
+    "permissionDenied": "M'għandekx permess taqra r-reġistri tat-talbiet tiegħek.",
+    "detailTitle": "Dettalji tat-talba",
+    "detail": {
+      "cacheHitTokens": "Tokens ta' qari tal-cache",
+      "latency": "Latenza",
+      "generationTime": "Ħin tal-ġenerazzjoni",
+      "userAgent": "Aġent tal-utent",
+      "timestamp": "Marka tal-ħin",
+      "requestId": "ID tat-talba"
+    }
   }
 }

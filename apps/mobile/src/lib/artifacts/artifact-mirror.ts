@@ -103,10 +103,14 @@ export function isMirrorEntryName(id: string): boolean {
   return mirrorEntryNameSchema.safeParse(id).success;
 }
 
+/** The on-disk index together with the exact bytes it was parsed from. */
+export type ArtifactMirrorReadSnapshot = { bytes: string; manifest: ArtifactMirrorManifest };
+
 /**
- * The mirror's index, or `null` when there is none (or it cannot be read).
+ * The mirror's index and its bytes, or `null` when there is none (or it cannot
+ * be read). Reads `manifest.json` once.
  */
-export function readArtifactMirror(): ArtifactMirrorManifest | null {
+export function readArtifactMirrorSnapshot(): ArtifactMirrorReadSnapshot | null {
   const root = artifactMirrorRoot();
   if (root === null) {
     return null;
@@ -116,10 +120,38 @@ export function readArtifactMirror(): ArtifactMirrorManifest | null {
     if (!manifestFile.exists) {
       return null;
     }
-    return parseArtifactMirrorManifest(manifestFile.textSync());
+    const bytes = manifestFile.textSync();
+    const manifest = parseArtifactMirrorManifest(bytes);
+    return manifest === null ? null : { bytes, manifest };
   } catch {
     return null;
   }
+}
+
+/**
+ * The mirror's index, or `null` when there is none (or it cannot be read).
+ */
+export function readArtifactMirror(): ArtifactMirrorManifest | null {
+  return readArtifactMirrorSnapshot()?.manifest ?? null;
+}
+
+/**
+ * The snapshot with every session and file that cannot name a mirror entry
+ * filtered out, so the index never lists an entry the tree cannot hold.
+ */
+export function safeArtifactMirrorManifest(
+  manifest: ArtifactMirrorManifest
+): ArtifactMirrorManifest {
+  const isSafe = (id: string) => isSafeMirrorPathSegment(id) && isMirrorEntryName(id);
+  const sessions = manifest.sessions
+    .filter(session => isSafe(session.id))
+    .map(({ id, title, updatedAt, files }) => ({
+      id,
+      title,
+      updatedAt,
+      files: files.filter(file => isSafe(file.id)),
+    }));
+  return { ...manifest, sessions };
 }
 
 /**
@@ -130,17 +162,10 @@ export function readArtifactMirror(): ArtifactMirrorManifest | null {
  * own folder.
  */
 export function isSafeMirrorPathSegment(value: string): boolean {
-  return (
-    value.length > 0 &&
-    value !== '.' &&
-    value !== '..' &&
-    !value.includes('/') &&
-    !value.includes('\\') &&
-    !value.includes('\0') &&
-    !value.includes('%') &&
-    !value.includes('?') &&
-    !value.includes('#')
-  );
+  if (value.length === 0 || value === '.' || value === '..') {
+    return false;
+  }
+  return !/[/\\\0%?#]/u.test(value);
 }
 
 /**
@@ -158,6 +183,14 @@ export function mirrorSessionDir(sessionId: string): Directory | null {
   }
   return new Directory(root, ARTIFACT_MIRROR_SESSIONS_DIR_NAME, sessionId);
 }
+
+export type ArtifactMirrorApplyOptions = {
+  forceRepair?: boolean;
+  /** Canonical serialized bytes of the safe manifest, when already built. */
+  bytes?: string;
+  /** Bytes already read from `manifest.json`, or `null` when absent/unreadable. */
+  currentBytes?: string | null;
+};
 
 /**
  * Bring the mirror in line with `manifest`: create a folder for every session,
@@ -181,7 +214,7 @@ export function mirrorSessionDir(sessionId: string): Directory | null {
  */
 export function applyArtifactSnapshot(
   manifest: ArtifactMirrorManifest,
-  options: { forceRepair?: boolean } = {}
+  options: ArtifactMirrorApplyOptions = {}
 ): boolean {
   const root = artifactMirrorRoot();
   if (root === null) {
@@ -190,21 +223,8 @@ export function applyArtifactSnapshot(
   let rootUri: string | null = null;
   try {
     rootUri = root.uri;
-    const safeSessions: ArtifactMirrorSession[] = [];
-    for (const session of manifest.sessions) {
-      if (isSafeMirrorPathSegment(session.id) && isMirrorEntryName(session.id)) {
-        safeSessions.push({
-          id: session.id,
-          title: session.title,
-          updatedAt: session.updatedAt,
-          files: session.files.filter(
-            file => isSafeMirrorPathSegment(file.id) && isMirrorEntryName(file.id)
-          ),
-        });
-      }
-    }
-    const safeManifest: ArtifactMirrorManifest = { ...manifest, sessions: safeSessions };
-    const bytes = serializeArtifactMirrorManifest(safeManifest);
+    const safeManifest = safeArtifactMirrorManifest(manifest);
+    const bytes = options.bytes ?? serializeArtifactMirrorManifest(safeManifest);
     const sessionsDirectory = new Directory(root, ARTIFACT_MIRROR_SESSIONS_DIR_NAME);
     const manifestFile = new File(root, ARTIFACT_MIRROR_MANIFEST_FILE_NAME);
     const now = Date.now();
@@ -257,7 +277,7 @@ export function applyArtifactSnapshot(
         }
       }
 
-      writeManifest(root, bytes);
+      writeManifest(root, bytes, options.currentBytes);
       if (complete) {
         mirrorVerifications.set(rootUri, {
           bytes,
@@ -298,7 +318,7 @@ export function applyArtifactSnapshot(
     const prunedSessions = pruneStaleEntries(sessionsDirectory, liveSessionIds);
     repaired = prunedSessions.pruned || repaired;
     complete = complete && prunedSessions.complete;
-    writeManifest(root, bytes);
+    writeManifest(root, bytes, options.currentBytes);
     if (complete) {
       rememberVerification(rootUri, { bytes, verifiedAt: now, sessionFiles });
     } else {
@@ -345,9 +365,13 @@ export function clearArtifactMirror(): void {
  * reader holding `manifest.json` never sees a half-written document. An
  * unchanged index is left alone, keeping the bytes (and the mtime) identical.
  */
-function writeManifest(root: Directory, bytes: string): void {
+function writeManifest(root: Directory, bytes: string, currentBytes?: string | null): void {
   const target = new File(root, ARTIFACT_MIRROR_MANIFEST_FILE_NAME);
-  if (target.exists && target.textSync() === bytes) {
+  const unchanged =
+    currentBytes === undefined
+      ? target.exists && target.textSync() === bytes
+      : currentBytes === bytes && target.exists;
+  if (unchanged) {
     return;
   }
 
@@ -356,10 +380,7 @@ function writeManifest(root: Directory, bytes: string): void {
   part.moveSync(target, { overwrite: true });
 }
 
-type RemovedSessionOutcome = {
-  complete: boolean;
-  repaired: boolean;
-};
+type RemovedSessionOutcome = { complete: boolean; repaired: boolean };
 
 function removeSessionDirectory(
   sessionsDirectory: Directory,
@@ -377,10 +398,7 @@ function removeSessionDirectory(
   }
 }
 
-type PruneOutcome = {
-  complete: boolean;
-  pruned: boolean;
-};
+type PruneOutcome = { complete: boolean; pruned: boolean };
 
 function pruneStaleEntries(directory: Directory, liveNames: ReadonlySet<string>): PruneOutcome {
   let complete = true;

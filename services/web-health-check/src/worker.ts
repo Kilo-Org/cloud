@@ -10,9 +10,11 @@ import {
   STS_WEB_UPTIME_READ,
   WEB_HEALTH_OUTCOME_HEADER,
   brokerProofFromEnv,
+  classifyWebHealthResponse,
   type BrokerProofEnv,
   type WebHealthOutcome,
 } from '@kilocode/sts-contracts';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { isWebProductionOrigin } from '@kilocode/worker-utils/web-internal-credential';
 
 type Env = BrokerProofEnv & {
@@ -83,11 +85,12 @@ async function probe(
       brokerProof: brokerProofFromEnv(env, 'web-health-check', 'production'),
     }).get(token, ctx);
     stage = 'fetch';
-    response = await fetch(new URL(path, env.WEB_APP_ORIGIN), {
-      headers: { Authorization: `Bearer ${bearer}` },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(30_000),
-    });
+    response = await fetchWithTimeout(
+      fetch,
+      new URL(path, env.WEB_APP_ORIGIN),
+      { headers: { Authorization: `Bearer ${bearer}` }, redirect: 'manual' },
+      30_000
+    );
   } catch (error) {
     const fields =
       stage === 'mint'
@@ -108,13 +111,11 @@ async function probe(
     console.log(JSON.stringify(fields));
     return 'probe_error';
   }
-  const verdict = response.headers.get(WEB_HEALTH_OUTCOME_HEADER);
   // The route states its verdict beside the status it has always answered with, so a 503 an earlier
   // layer produced and a 200 that completed without a verdict are never read as healthy.
-  let outcome: ProbeOutcome = 'probe_error';
-  if (verdict === 'healthy' && response.status === 200) outcome = 'healthy';
-  else if (verdict === 'unhealthy' && response.status === 503) outcome = 'unhealthy';
-  else if (verdict === 'indeterminate' && response.status === 200) outcome = 'indeterminate';
+  const outcome: ProbeOutcome =
+    classifyWebHealthResponse(response.status, response.headers.get(WEB_HEALTH_OUTCOME_HEADER)) ??
+    'probe_error';
   console.log(
     JSON.stringify({ event: 'web_health_probe', probe: name, status: response.status, outcome })
   );

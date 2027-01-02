@@ -151,3 +151,113 @@ describe('substituteNetworkSecrets resolution concurrency', () => {
     else expect(resolve).toHaveBeenCalledTimes(count);
   });
 });
+
+describe('substituteNetworkSecrets batch resolution', () => {
+  it('dispatches every distinct presented alias through resolveBatch once', async () => {
+    const resolve = vi.fn(async () => resolution('A'));
+    const resolveBatch = vi.fn(async (aliases: readonly string[]) =>
+      aliases.map(alias => ({
+        ok: true as const,
+        result: resolution(alias === aliasA ? 'A' : 'B'),
+      }))
+    );
+    const result = await substituteNetworkSecrets(
+      new Request('https://api.example.com/', {
+        headers: { 'x-keys': `${aliasA} ${aliasB}` },
+      }),
+      { ...deps(resolve), resolveBatch }
+    );
+
+    expect(result.type).toBe('rewritten');
+    expect(resolveBatch).toHaveBeenCalledExactlyOnceWith([aliasA, aliasB]);
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('keeps single-alias resolution on resolve even when resolveBatch is available', async () => {
+    const resolve = vi.fn(async () => resolution('A'));
+    const resolveBatch = vi.fn();
+    const result = await substituteNetworkSecrets(
+      new Request('https://api.example.com/', { headers: { 'x-key': aliasA } }),
+      { ...deps(resolve), resolveBatch }
+    );
+
+    expect(result.type).toBe('rewritten');
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(aliasA);
+    expect(resolveBatch).not.toHaveBeenCalled();
+  });
+
+  it('reports an unmasked batch failure with its retryable flag', async () => {
+    const resolveBatch = vi.fn(async () => [
+      { ok: true as const, result: resolution('A') },
+      { ok: false as const, retryable: true },
+    ]);
+    const result = await substituteNetworkSecrets(
+      new Request('https://api.example.com/', {
+        headers: { 'x-keys': `${aliasA} ${aliasB}` },
+      }),
+      { ...deps(vi.fn()), resolveBatch }
+    );
+
+    expect(result.type).toBe('denied');
+    if (result.type !== 'denied') throw new Error('Expected denial');
+    expect(result.response.status).toBe(503);
+    expect(await result.response.json()).toMatchObject({
+      error: 'network_secret_unavailable',
+      retryable: true,
+    });
+  });
+
+  it('evaluates batch outcomes in presented order', async () => {
+    const resolveBatch = vi.fn(async () => [
+      {
+        ok: true as const,
+        result: { type: 'network-denied' as const, key: 'A', reason: 'host_mismatch' as const },
+      },
+      { ok: false as const, retryable: true },
+    ]);
+    const result = await substituteNetworkSecrets(
+      new Request('https://api.example.com/', {
+        headers: { 'x-keys': `${aliasA} ${aliasB}` },
+      }),
+      { ...deps(vi.fn()), resolveBatch }
+    );
+
+    expect(result.type).toBe('denied');
+    if (result.type !== 'denied') throw new Error('Expected denial');
+    expect(result.response.status).toBe(403);
+    expect(await result.response.json()).toMatchObject({
+      error: 'network_secret_host_mismatch',
+      key: 'A',
+    });
+  });
+
+  it.each([
+    ['shorter than requested', [{ ok: true as const, result: resolution('A') }]],
+    [
+      'longer than requested',
+      [
+        { ok: true as const, result: resolution('A') },
+        { ok: true as const, result: resolution('B') },
+        { ok: true as const, result: resolution('C') },
+      ],
+    ],
+  ])('fails closed non-retryably on a %s batch result', async (_label, batch) => {
+    const resolve = vi.fn();
+    const resolveBatch = vi.fn(async () => batch);
+    const result = await substituteNetworkSecrets(
+      new Request('https://api.example.com/', {
+        headers: { 'x-keys': `${aliasA} ${aliasB}` },
+      }),
+      { ...deps(resolve), resolveBatch }
+    );
+
+    expect(result.type).toBe('denied');
+    if (result.type !== 'denied') throw new Error('Expected denial');
+    expect(result.response.status).toBe(503);
+    expect(await result.response.json()).toMatchObject({
+      error: 'network_secret_unavailable',
+      retryable: false,
+    });
+    expect(resolve).not.toHaveBeenCalled();
+  });
+});

@@ -1,4 +1,5 @@
-import fs from 'node:fs/promises';
+import { openSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { createKiloClient } from '@kilocode/sdk/v2';
 import { z } from 'zod';
@@ -15,16 +16,28 @@ import {
   type ControlDiagnosticReporter,
 } from '../../../src/shared/control-diagnostics.js';
 import { fenceDirectoryOperations } from './worktree-operations';
-import { directoryForSession, forgetAttachedRoot } from './session-directories';
 import { sessionChildSchema, type SessionChild } from './session-child-schema';
 import { invalidateChangesRemoteRefreshCache } from './worktree-git-operations';
+import {
+  closePinnedDescriptor,
+  openPinnedDirectoryAtResult,
+  pinnedDescriptorPath,
+  pinnedDirectoryOpenFlags,
+  unlinkPinnedEntryAt,
+} from '../control-plane/sandbox-files.js';
 
 type CleanupSession = SessionChild;
+export type CleanupListedSession = CleanupSession & { parentID?: string };
 
 export type WorktreeKiloCleanupClient = {
   listSessionIds(directory: string): Promise<string[]>;
+  listSessions?(directory: string): Promise<CleanupListedSession[]>;
   getSession(directory: string, sessionId: string): Promise<CleanupSession | null>;
-  children(directory: string, sessionId: string): Promise<CleanupSession[]>;
+  children(
+    directory: string,
+    sessionId: string,
+    listing?: readonly CleanupListedSession[]
+  ): Promise<CleanupSession[]>;
   abortSession(directory: string, sessionId: string): Promise<void>;
   stopSessionProcesses(directory: string, sessionId: string): Promise<void>;
   deleteSession(directory: string, sessionId: string): Promise<void>;
@@ -51,23 +64,41 @@ function requireTrue(result: { data?: boolean; error?: unknown; response?: Respo
 export function createWorktreeKiloCleanupClient(server: KiloServer): WorktreeKiloCleanupClient {
   const client = createKiloClient(kiloClientConfig(server));
   const options = () => ({ signal: AbortSignal.timeout(60_000) });
+  const listedSessionSchema = z.object({
+    id: z.string(),
+    location: z.object({ directory: z.string() }),
+    parentID: z.string().optional(),
+  });
+  async function listSessions(directory: string): Promise<CleanupListedSession[]> {
+    const sessions: CleanupListedSession[] = [];
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = requireData(
+        await client.v2.session.list({ directory, limit: 100, cursor }, options())
+      );
+      for (const raw of page.data) {
+        const session = listedSessionSchema.parse(raw);
+        const child = sessionChildSchema.parse({
+          id: session.id,
+          directory: session.location.directory,
+        });
+        sessions.push({
+          ...child,
+          ...(session.parentID !== undefined ? { parentID: session.parentID } : {}),
+        });
+      }
+      cursor = page.cursor.next;
+      if (cursor && cursors.has(cursor)) throw new Error('Kilo session pagination did not advance');
+      if (cursor) cursors.add(cursor);
+    } while (cursor);
+    return sessions;
+  }
   return {
     async listSessionIds(directory) {
-      const ids = new Set<string>();
-      const cursors = new Set<string>();
-      let cursor: string | undefined;
-      do {
-        const page = requireData(
-          await client.v2.session.list({ directory, limit: 100, cursor }, options())
-        );
-        for (const session of page.data) ids.add(session.id);
-        cursor = page.cursor.next;
-        if (cursor && cursors.has(cursor))
-          throw new Error('Kilo session pagination did not advance');
-        if (cursor) cursors.add(cursor);
-      } while (cursor);
-      return [...ids];
+      return [...new Set((await listSessions(directory)).map(session => session.id))];
     },
+    listSessions,
     async getSession(directory, sessionId) {
       const result = await client.session.get({ sessionID: sessionId, directory }, options());
       if (result.response?.status === 404) return null;
@@ -133,18 +164,122 @@ export function validateWorktreeDirectory(input: WorktreeDeletePayload): void {
   }
 }
 
-async function assertNoSymlinks(directory: string): Promise<void> {
-  let current = '/';
-  for (const segment of directory.split('/').filter(Boolean)) {
-    current = path.join(current, segment);
-    try {
-      const stat = await fs.lstat(current);
-      if (stat.isSymbolicLink() || !stat.isDirectory())
-        throw new Error('Invalid worktree directory');
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return;
-      throw error;
+const MAX_WORKTREE_REMOVAL_DEPTH = 64;
+
+type PinnedWorktreeDirectory = {
+  parentFd: number;
+  dirFd: number;
+  name: string;
+};
+
+function pinnedTraversalUnavailable(): Error {
+  return new Error('Pinned directory traversal is unavailable');
+}
+
+function worktreeOpenError(code: string | null): Error {
+  if (code === 'ELOOP' || code === 'ENOTDIR') return new Error('Invalid worktree directory');
+  if (code === null) return pinnedTraversalUnavailable();
+  return new Error('Unable to access worktree directory');
+}
+
+function openPinnedParentAndTarget(directory: string): PinnedWorktreeDirectory | null {
+  const segments = directory.split('/').filter(Boolean);
+  if (segments.length === 0) throw new Error('Invalid worktree directory');
+  let currentFd = openSync('/', pinnedDirectoryOpenFlags());
+  try {
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index];
+      const opened = openPinnedDirectoryAtResult(currentFd, segment);
+      if (!opened.ok) {
+        if (opened.code === 'ENOENT') {
+          closePinnedDescriptor(currentFd);
+          currentFd = -1;
+          return null;
+        }
+        throw worktreeOpenError(opened.code);
+      }
+      if (index === segments.length - 1) {
+        const parentFd = currentFd;
+        currentFd = -1;
+        return { parentFd, dirFd: opened.fd, name: segment };
+      }
+      closePinnedDescriptor(currentFd);
+      currentFd = opened.fd;
     }
+    throw new Error('Invalid worktree directory');
+  } catch (error) {
+    if (currentFd >= 0) closePinnedDescriptor(currentFd);
+    throw error;
+  }
+}
+
+async function removePinnedDirectoryContents(dirFd: number, depth: number): Promise<void> {
+  if (depth > MAX_WORKTREE_REMOVAL_DEPTH) {
+    throw new Error('Worktree directory nesting is too deep');
+  }
+  const names = await readdir(pinnedDescriptorPath(dirFd));
+  for (const name of names) {
+    await removePinnedChildAt(dirFd, name, depth);
+  }
+}
+
+async function removePinnedChildAt(dirFd: number, name: string, depth: number): Promise<void> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const opened = openPinnedDirectoryAtResult(dirFd, name);
+    if (opened.ok) {
+      try {
+        await removePinnedDirectoryContents(opened.fd, depth + 1);
+      } finally {
+        closePinnedDescriptor(opened.fd);
+      }
+      const removed = unlinkPinnedEntryAt(dirFd, name, { directory: true });
+      if (removed.ok || removed.code === 'ENOENT') return;
+      if (removed.code === null) throw pinnedTraversalUnavailable();
+      if (removed.code === 'ENOTDIR' || removed.code === 'ELOOP') continue;
+      throw new Error('Unable to remove worktree contents');
+    }
+    if (opened.code === null) throw pinnedTraversalUnavailable();
+    if (opened.code === 'ENOENT') return;
+    if (opened.code === 'ELOOP' || opened.code === 'ENOTDIR') {
+      const removed = unlinkPinnedEntryAt(dirFd, name);
+      if (removed.ok || removed.code === 'ENOENT') return;
+      if (removed.code === null) throw pinnedTraversalUnavailable();
+      if (removed.code === 'EISDIR' || removed.code === 'EPERM') continue;
+      throw new Error('Unable to remove worktree contents');
+    }
+    throw new Error('Unable to remove worktree contents');
+  }
+  throw new Error('Unable to remove worktree contents');
+}
+
+export async function assertNoSymlinks(directory: string): Promise<void> {
+  const pinned = openPinnedParentAndTarget(directory);
+  if (pinned === null) return;
+  try {
+    closePinnedDescriptor(pinned.dirFd);
+  } finally {
+    closePinnedDescriptor(pinned.parentFd);
+  }
+}
+
+export async function removeWorktreeDirectory(directory: string): Promise<void> {
+  const pinned = openPinnedParentAndTarget(directory);
+  if (pinned === null) return;
+  try {
+    try {
+      await removePinnedDirectoryContents(pinned.dirFd, 0);
+    } finally {
+      closePinnedDescriptor(pinned.dirFd);
+    }
+    const removed = unlinkPinnedEntryAt(pinned.parentFd, pinned.name, { directory: true });
+    if (removed.ok || removed.code === 'ENOENT') return;
+    if (removed.code === null) throw pinnedTraversalUnavailable();
+    if (removed.code === 'ENOTDIR' || removed.code === 'ELOOP') {
+      throw new Error('Invalid worktree directory');
+    }
+    throw new Error('Unable to remove worktree directory');
+  } finally {
+    closePinnedDescriptor(pinned.parentFd);
   }
 }
 
@@ -156,6 +291,7 @@ export type WorktreeCleanupDeps = {
   removeDirectory?: (directory: string) => Promise<void>;
   detachRoot?: (sessionId: string) => void;
   detachTerminals?: (directory: string) => Promise<void>;
+  directoryForSession?: (kiloSessionId: string) => string | undefined;
 };
 
 function uniqueClients(clients: readonly WorktreeKiloCleanupClient[]): WorktreeKiloCleanupClient[] {
@@ -179,24 +315,21 @@ async function cleanupInBatches<T>(
   }
 }
 
-async function ownersForSession(
-  clients: readonly WorktreeKiloCleanupClient[],
-  directory: string,
-  sessionId: string
-): Promise<Array<{ client: WorktreeKiloCleanupClient; session: CleanupSession }>> {
-  const sessions = await awaitCleanup(
-    clients.map(async client => ({
-      client,
-      session: await client.getSession(directory, sessionId),
-    }))
-  );
-  return sessions.flatMap(({ client, session }) => (session ? [{ client, session }] : []));
-}
-
 type CleanupStage = Exclude<
   ControlDiagnosticRecord,
   { event: 'control.terminal' }
 >['fields']['stage'];
+
+const timingFieldNames = new Map<NonNullable<CleanupStage>, string>();
+
+function timingFieldName(stage: NonNullable<CleanupStage>): string {
+  let field = timingFieldNames.get(stage);
+  if (field === undefined) {
+    field = `${stage.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())}Ms`;
+    timingFieldNames.set(stage, field);
+  }
+  return field;
+}
 
 function cleanupTiming(initialStage: CleanupStage) {
   let stage = initialStage;
@@ -206,7 +339,7 @@ function cleanupTiming(initialStage: CleanupStage) {
     setStage(next: CleanupStage) {
       const now = Date.now();
       if (stage) {
-        const field = `${stage.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())}Ms`;
+        const field = timingFieldName(stage);
         durations[field] = (durations[field] ?? 0) + Math.max(0, now - startedAt);
       }
       stage = next;
@@ -244,51 +377,141 @@ async function discoverWorktreeSessions(
   await (deps.assertDirectory ?? assertNoSymlinks)(input.directory);
   const clients = uniqueClients(deps.clients);
   timing.setStage('manifest_discovery');
-  const discovered = new Set([
-    ...input.sessionIds,
-    ...(await awaitCleanup(clients.map(client => client.listSessionIds(input.directory)))).flat(),
-  ]);
-  setSessionCount(discovered.size);
+  const discovered = new Set(input.sessionIds);
   const ownersBySession = new Map<string, SessionOwners>();
   const childrenByParent = new Map<string, Set<string>>();
+  const listings = new Map<WorktreeKiloCleanupClient, Map<string, CleanupListedSession>>();
+  const listingSnapshots = new Map<WorktreeKiloCleanupClient, readonly CleanupListedSession[]>();
+  const clientDiscoveries = await awaitCleanup(
+    clients.map(async client => {
+      if (client.listSessions) {
+        return { client, sessions: await client.listSessions(input.directory), legacyIds: null };
+      }
+      return {
+        client,
+        sessions: null,
+        legacyIds: await client.listSessionIds(input.directory),
+      };
+    })
+  );
+  for (const { client, sessions, legacyIds } of clientDiscoveries) {
+    if (sessions) {
+      const listed = new Map<string, CleanupListedSession>();
+      const snapshot: CleanupListedSession[] = [];
+      for (const session of sessions) {
+        if (session.directory !== input.directory)
+          throw new Error('Worktree session directory conflict');
+        if (!listed.has(session.id)) {
+          const entry: CleanupListedSession = {
+            id: session.id,
+            directory: session.directory,
+            ...(session.parentID !== undefined ? { parentID: session.parentID } : {}),
+          };
+          listed.set(session.id, entry);
+          snapshot.push(entry);
+        }
+        discovered.add(session.id);
+        if (session.parentID !== undefined) {
+          let edges = childrenByParent.get(session.parentID);
+          if (!edges) {
+            edges = new Set();
+            childrenByParent.set(session.parentID, edges);
+          }
+          edges.add(session.id);
+        }
+      }
+      listings.set(client, listed);
+      listingSnapshots.set(client, snapshot);
+    } else {
+      for (const sessionId of legacyIds ?? []) discovered.add(sessionId);
+    }
+  }
+  for (const sessionId of discovered) {
+    const rememberedDirectory = deps.directoryForSession?.(sessionId);
+    if (rememberedDirectory && rememberedDirectory !== input.directory)
+      throw new Error('Worktree session directory conflict');
+  }
+  setSessionCount(discovered.size);
+  const singleClient = clients.length === 1 ? clients[0] : undefined;
+  const singleListing = singleClient ? listings.get(singleClient) : undefined;
   let frontier = [...discovered];
   while (frontier.length > 0) {
     const nextFrontier: string[] = [];
     for (let offset = 0; offset < frontier.length; offset += 8) {
       const batch = frontier.slice(offset, offset + 8);
-      timing.setStage('manifest_discovery');
-      for (const sessionId of batch) {
-        const rememberedDirectory = directoryForSession(sessionId);
-        if (rememberedDirectory && rememberedDirectory !== input.directory)
-          throw new Error('Worktree session directory conflict');
-      }
-      const batchOwners = await awaitCleanup(
-        batch.map(sessionId => ownersForSession(clients, input.directory, sessionId))
-      );
-      for (let index = 0; index < batch.length; index++) {
-        const sessionId = batch[index];
-        const owners = batchOwners[index];
-        if (owners.some(({ session }) => session.directory !== input.directory))
-          throw new Error('Worktree session directory conflict');
-        ownersBySession.set(sessionId, owners);
+      let batchOwners: SessionOwners[];
+      if (singleClient && singleListing) {
+        batchOwners = await awaitCleanup(
+          batch.map(async sessionId => {
+            const listed = singleListing.get(sessionId);
+            if (listed) return [{ client: singleClient, session: listed }];
+            const session = await singleClient.getSession(input.directory, sessionId);
+            if (!session) return [];
+            if (session.directory !== input.directory)
+              throw new Error('Worktree session directory conflict');
+            return [{ client: singleClient, session }];
+          })
+        );
+      } else if (singleClient) {
+        batchOwners = await awaitCleanup(
+          batch.map(async sessionId => {
+            const session = await singleClient.getSession(input.directory, sessionId);
+            if (!session) return [];
+            if (session.directory !== input.directory)
+              throw new Error('Worktree session directory conflict');
+            return [{ client: singleClient, session }];
+          })
+        );
+      } else {
+        batchOwners = await awaitCleanup(
+          batch.map(async sessionId => {
+            const ownerResults = await awaitCleanup(
+              clients.map(async client => {
+                const listed = listings.get(client)?.get(sessionId);
+                if (listed) return { client, session: listed };
+                const session = await client.getSession(input.directory, sessionId);
+                if (!session) return null;
+                if (session.directory !== input.directory)
+                  throw new Error('Worktree session directory conflict');
+                return { client, session };
+              })
+            );
+            const owners: SessionOwners = [];
+            for (const owner of ownerResults) {
+              if (owner) owners.push(owner);
+            }
+            return owners;
+          })
+        );
       }
       timing.setStage('session_abort');
-      await awaitCleanup(
-        batch.flatMap(sessionId =>
-          (ownersBySession.get(sessionId) ?? []).map(({ client }) =>
-            client.abortSession(input.directory, sessionId)
-          )
-        )
-      );
+      const aborts: Promise<void>[] = [];
+      for (let index = 0; index < batch.length; index++) {
+        const sessionId = batch[index];
+        for (const { client } of batchOwners[index]) {
+          aborts.push(client.abortSession(input.directory, sessionId));
+        }
+      }
+      await awaitCleanup(aborts);
       timing.setStage('manifest_discovery');
-      const childResults = await awaitCleanup(
-        batch.flatMap(sessionId =>
-          (ownersBySession.get(sessionId) ?? []).map(async ({ client }) => ({
-            parentId: sessionId,
-            children: await client.children(input.directory, sessionId),
-          }))
-        )
-      );
+      for (let index = 0; index < batch.length; index++) {
+        ownersBySession.set(batch[index], batchOwners[index]);
+      }
+      const childRequests: Promise<{ parentId: string; children: CleanupSession[] }>[] = [];
+      for (let index = 0; index < batch.length; index++) {
+        const sessionId = batch[index];
+        for (const { client } of batchOwners[index]) {
+          childRequests.push(
+            client
+              .children(input.directory, sessionId, listingSnapshots.get(client))
+              .then(children => ({
+                parentId: sessionId,
+                children,
+              }))
+          );
+        }
+      }
+      const childResults = await awaitCleanup(childRequests);
       for (const { parentId, children } of childResults) {
         let edges = childrenByParent.get(parentId);
         if (!edges) {
@@ -300,6 +523,9 @@ async function discoverWorktreeSessions(
             throw new Error('Worktree child directory conflict');
           edges.add(child.id);
           if (!discovered.has(child.id)) {
+            const rememberedDirectory = deps.directoryForSession?.(child.id);
+            if (rememberedDirectory && rememberedDirectory !== input.directory)
+              throw new Error('Worktree session directory conflict');
             discovered.add(child.id);
             nextFrontier.push(child.id);
             setSessionCount(discovered.size);
@@ -450,12 +676,9 @@ export async function deleteWorktree(
     timing.setStage('directory_validation');
     await (deps.assertDirectory ?? assertNoSymlinks)(input.directory);
     timing.setStage('directory_removal');
-    await (
-      deps.removeDirectory ?? (directory => fs.rm(directory, { recursive: true, force: true }))
-    )(input.directory);
+    await (deps.removeDirectory ?? removeWorktreeDirectory)(input.directory);
     timing.setStage('root_detach');
     for (const sessionId of sessionIds) {
-      forgetAttachedRoot(sessionId, input.directory);
       deps.detachRoot?.(sessionId);
     }
     diagnostic('completed');

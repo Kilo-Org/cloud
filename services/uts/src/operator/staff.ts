@@ -69,6 +69,8 @@ export function staffAdmission(params: {
     if (check.status === 'missing') return { status: 'missing' };
     if (check.status === 'unavailable') return { status: 'unavailable' };
     if (check.status !== 'ok') return { status: 'invalid' };
+    // Staff routes do not record a bound token's proof yet, so refuse one instead of accepting it.
+    if (check.dpop !== undefined) return { status: 'unavailable' };
     if (!params.config.staffAccountIds?.has(check.caller.accountId)) return { status: 'not_staff' };
 
     let session: StaffSession | null;

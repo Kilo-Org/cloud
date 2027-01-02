@@ -327,8 +327,9 @@ describe('PrefetchedGitHubIntegrationDetails', () => {
       const skippedBeforeQuery = await PrefetchedGitHubIntegrationDetails({
         organizationId: ORG_ID,
       });
-      expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledTimes(1);
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
       expect(mockListOrganizationInstallationsOptions).not.toHaveBeenCalled();
+      expect(mockListOrganizationInstallations).not.toHaveBeenCalled();
       expect(
         hydratedQueryData(skippedBeforeQuery, [
           'githubApps',
@@ -336,6 +337,11 @@ describe('PrefetchedGitHubIntegrationDetails', () => {
           { organizationId: ORG_ID },
         ])
       ).toBeUndefined();
+      expect(
+        collectElements(skippedBeforeQuery).some(
+          element => element.type === mockGitHubIntegrationDetails
+        )
+      ).toBe(true);
     } finally {
       nowSpy.mockRestore();
     }

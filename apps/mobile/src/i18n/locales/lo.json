@@ -5467,7 +5467,22 @@
     "providerMetadataError": "ບໍ່ສາມາດໂຫຼດລາຍລະອຽດຜູ້ໃຫ້ບໍລິການໄດ້.",
     "providerMetadataErrorDescription": "ລອງໃໝ່ເພື່ອເບິ່ງປ້າຍນະໂຍບາຍ ແລະ ຕົວກັ່ນຕອງສຳນັກງານໃຫຍ່.",
     "providerBadgeSafetyOnly": "ຄວາມປອດໄພເທົ່ານັ້ນ",
-    "providerBadgeByokRequired": "ຕ້ອງມີ BYOK"
+    "providerBadgeByokRequired": "ຕ້ອງມີ BYOK",
+    "providerDetails": "ລາຍລະອຽດຜູ້ໃຫ້ບໍລິການ",
+    "providerDetailsA11y": "ເປີດລາຍລະອຽດຂອງ {{provider}}",
+    "providerDetailsEmpty": "ບໍ່ມີຕົວແບບສຳລັບຜູ້ໃຫ້ບໍລິການນີ້",
+    "providerDetailsEmptyDescription": "ຜູ້ໃຫ້ບໍລິການນີ້ບໍ່ມີຕົວແບບໃນລາຍການປະຕູເຊື່ອມຕໍ່.",
+    "providerEnabled": "ເປີດໃຊ້ງານສຳລັບອົງກອນ",
+    "providerToggleA11y": "ອະນຸຍາດ {{provider}} ໃນອົງກອນນີ້",
+    "providerModelsDescription": "ການເປີດ ຫຼື ປິດຕົວແບບຢູ່ນີ້ຈະນຳໃຊ້ກັບທຸກຜູ້ໃຫ້ບໍລິການທີ່ສະໜອງຕົວແບບນັ້ນ. ປິດແຜ່ນນີ້ ແລະ ເລືອກ ບັນທຶກ ເພື່ອນຳໃຊ້.",
+    "badgeZdr": "ZDR (ບໍ່ເກັບຮັກສາຂໍ້ມູນ)",
+    "byokOnly": "BYOK ເທົ່ານັ້ນ",
+    "byokOnlyDescription": "ຕ້ອງການກະແຈ API ຂອງອົງກອນທ່ານເອງສຳລັບຜູ້ໃຫ້ບໍລິການ. ຂໍ້ຕົກລົງຂອງທ່ານກັບຜູ້ໃຫ້ບໍລິການຈະກຳນົດວິທີທີ່ພວກເຂົາຈັດການຂໍ້ມູນຂອງທ່ານ.",
+    "inferenceRegions": "ພູມິພາກການອະນຸມານ",
+    "selectAll": "ເລືອກທັງໝົດ",
+    "deselectAll": "ຍົກເລີກການເລືອກທັງໝົດ",
+    "modelToggleA11y": "ອະນຸຍາດ {{model}}",
+    "pendingAutoEnable": "ຈະເປີດໂດຍອັດຕະໂນມັດ"
   },
   "settingsSearch": {
     "placeholder": "ຄົ້ນຫາການຕັ້ງຄ່າສ່ວນຕົວ",
@@ -5881,5 +5896,20 @@
     "jetbrainsSubtitle": "ຕິດຕັ້ງປລັກອິນ Kilo Code ສຳລັບ JetBrains IDEs.",
     "cliSubtitle": "ຕິດຕັ້ງ Kilo CLI.",
     "allOptions": "ເບິ່ງຕົວເລືອກການຕິດຕັ້ງທັງໝົດ"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "ບໍ່ສາມາດໂຫຼດບັນທຶກການຮ້ອງຂໍໄດ້.",
+    "entrySubtitle": "ຄຳຂໍ gateway ສ່ວນຕົວຂອງທ່ານ",
+    "loadErrorTitle": "ບໍ່ສາມາດໂຫຼດບັນທຶກຄຳຮ້ອງຂໍໄດ້",
+    "permissionDenied": "ທ່ານບໍ່ມີສິດອ່ານບັນທຶກຄຳຂໍຂອງທ່ານ.",
+    "detailTitle": "ລາຍລະອຽດຄຳຂໍ",
+    "detail": {
+      "cacheHitTokens": "ໂທເຄັນການອ່ານ cache",
+      "latency": "ຄວາມໜ່ວງຊ້າ",
+      "generationTime": "ເວລາການສ້າງ",
+      "userAgent": "ຢູເຊີເອເຈນ",
+      "timestamp": "ເວລາແສດຕຳປ໌",
+      "requestId": "ID ຄຳຂໍ"
+    }
   }
 }

@@ -107,38 +107,6 @@ export async function removeDeletedSessionsFromManifests(
 }
 
 /**
- * The hosted binding behind a Kilo session: the workspace's Cloud Agent runtime id and tenant.
- * `null` means the session is a local CLI session (or its workspace row predates the registry).
- */
-export async function findHostedSessionBinding(
-  db: Pick<WorkerDb, 'select'>,
-  params: { kiloUserId: string; kiloSessionId: string }
-): Promise<{ cloudAgentSessionId: string; organizationId: string | null } | null> {
-  const [row] = await db
-    .select({
-      organizationId: cloud_agent_worktrees.organization_id,
-      sessionManifest: cloud_agent_worktrees.session_manifest,
-    })
-    .from(cloud_agent_worktrees)
-    .where(
-      and(
-        eq(cloud_agent_worktrees.kilo_user_id, params.kiloUserId),
-        isNull(cloud_agent_worktrees.deletion_started_at),
-        isNull(cloud_agent_worktrees.deletion_completed_at),
-        sessionManifestContainsSession('sessionId', params.kiloSessionId)
-      )
-    )
-    .limit(1);
-  if (row === undefined) return null;
-  const entry = readWorktreeSessionManifest(row.sessionManifest).entries.find(
-    item => item.sessionId === params.kiloSessionId
-  );
-  return entry === undefined
-    ? null
-    : { cloudAgentSessionId: entry.cloudAgentSessionId, organizationId: row.organizationId };
-}
-
-/**
  * The hosted identity of a chat, for the share routes. The workspace manifest is the authority; a
  * chat the manifest does not carry (a standalone hosted chat, or a workspace row that predates the
  * registry) keeps its Cloud Agent runtime id from the legacy row.

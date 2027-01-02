@@ -169,14 +169,14 @@ function bodyTooLarge(): never {
   );
 }
 
-export async function readBytes(
+async function readStreamBody<T>(
   op: Operation,
-  body: ReadableStream<Uint8Array> | null,
-  limit: number
-): Promise<Uint8Array<ArrayBuffer>> {
-  if (!body) return new Uint8Array(0);
+  body: ReadableStream<Uint8Array>,
+  limit: number,
+  onChunk: (chunk: Uint8Array) => void,
+  finish: (bytes: number) => T
+): Promise<T> {
   const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
   let bytes = 0;
   let completed = false;
   try {
@@ -190,8 +190,29 @@ export async function readBytes(
         }
         bytes += part.value.byteLength;
         if (bytes > limit) bodyTooLarge();
-        chunks.push(part.value);
+        onChunk(part.value);
       }
+      return finish(bytes);
+    });
+  } finally {
+    if (!completed) void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+export async function readBytes(
+  op: Operation,
+  body: ReadableStream<Uint8Array> | null,
+  limit: number
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (!body) return new Uint8Array(0);
+  const chunks: Uint8Array[] = [];
+  return readStreamBody(
+    op,
+    body,
+    limit,
+    chunk => chunks.push(chunk),
+    bytes => {
       if (chunks.length === 0) return new Uint8Array(0);
       if (chunks.length === 1) {
         const only = chunks[0];
@@ -211,11 +232,8 @@ export async function readBytes(
         offset += chunk.byteLength;
       }
       return result;
-    });
-  } finally {
-    if (!completed) void reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  }
+    }
+  );
 }
 
 export async function bufferBody(
@@ -233,31 +251,18 @@ export async function readText(
   limit: number
 ): Promise<string> {
   if (!body) return '';
-  const reader = body.getReader();
   const decoder = new TextDecoder();
   const parts: string[] = [];
-  let bytes = 0;
-  let completed = false;
-  try {
-    return await op.run(async () => {
-      for (;;) {
-        const part = await reader.read();
-        op.signal.throwIfAborted();
-        if (part.done) {
-          completed = true;
-          break;
-        }
-        bytes += part.value.byteLength;
-        if (bytes > limit) bodyTooLarge();
-        parts.push(decoder.decode(part.value, { stream: true }));
-      }
+  return readStreamBody(
+    op,
+    body,
+    limit,
+    chunk => parts.push(decoder.decode(chunk, { stream: true })),
+    () => {
       parts.push(decoder.decode());
       return parts.join('');
-    });
-  } finally {
-    if (!completed) void reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  }
+    }
+  );
 }
 
 export function pollInterval(value = 1_000): number {

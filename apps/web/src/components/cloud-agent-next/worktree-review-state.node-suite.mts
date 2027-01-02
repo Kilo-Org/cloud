@@ -11,7 +11,6 @@ import type {
 const require = createRequire(import.meta.url);
 const {
   createWorktreeReviewStore,
-  currentWorktreeReviewCapture,
   getWorktreeReviewSourceSessionIds,
   hasPendingWorktreeReview,
   snapshotWorktreeReviewConfiguration,
@@ -29,6 +28,7 @@ const {
   QueryObserver,
 }: typeof import('@tanstack/react-query') = require('@tanstack/react-query');
 const {
+  createWorktreeReviewCapture,
   getWorktreeReviewFreshness,
   serializeWorktreeReview,
 }: typeof import('./worktree-review') = require('./worktree-review');
@@ -157,42 +157,6 @@ function setup() {
 }
 
 describe('review saved capture reads', () => {
-  it('uses the exact file scope and entry revision for current captures without guessing legacy layers', () => {
-    const snapshot = savedCapture(9).snapshot;
-    assert.ok(snapshot);
-    const entry = {
-      path: anchor.path,
-      revision: 3,
-      status: 'modified' as const,
-      additions: 1,
-      deletions: 1,
-      tracked: true,
-      binary: false,
-      countsComplete: true,
-    };
-    snapshot.files = [
-      { ...entry, scope: 'uncommitted', revision: 7 },
-      { ...entry, scope: 'against-base-branch' },
-    ];
-    const current = currentWorktreeReviewCapture(scope, 'workspace_source', snapshot, {
-      path: anchor.path,
-      scope: 'against-base-branch',
-    });
-    assert.equal(current?.scope, 'against-base-branch');
-    assert.equal(current?.revision, 3);
-    assert.equal(
-      currentWorktreeReviewCapture(scope, 'workspace_source', snapshot, { path: anchor.path }),
-      null
-    );
-    assert.equal(
-      currentWorktreeReviewCapture(scope, 'workspace_source', snapshot, {
-        path: 'missing.ts',
-        scope: 'uncommitted',
-      }),
-      null
-    );
-    assert.equal(currentWorktreeReviewCapture(scope, 'workspace_source', snapshot)?.revision, 9);
-  });
   it('keeps late inactive sibling reads behind newer revisions', async () => {
     const context = setup();
     const sibling = 'workspace_inactive_sibling';
@@ -230,8 +194,12 @@ describe('review saved capture reads', () => {
           return (
             getWorktreeReviewFreshness(
               comment,
-              read?.isSuccess
-                ? currentWorktreeReviewCapture(scope, source, read.data?.snapshot)
+              read?.isSuccess && read.data?.snapshot
+                ? createWorktreeReviewCapture({
+                    scope,
+                    sourceCloudAgentSessionId: source,
+                    snapshot: read.data.snapshot,
+                  })
                 : null
             ) !== 'current'
           );
@@ -274,8 +242,12 @@ describe('review saved capture reads', () => {
       assert.equal(
         getWorktreeReviewFreshness(
           anchor.capture,
-          result.isSuccess
-            ? currentWorktreeReviewCapture(scope, source, result.data?.snapshot)
+          result.isSuccess && result.data?.snapshot
+            ? createWorktreeReviewCapture({
+                scope,
+                sourceCloudAgentSessionId: source,
+                snapshot: result.data.snapshot,
+              })
             : null
         ),
         'unknown'

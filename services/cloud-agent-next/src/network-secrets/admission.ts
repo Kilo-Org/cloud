@@ -7,6 +7,7 @@ import {
   EncryptionConfigurationError,
   EncryptionFormatError,
   GcpKmsFormatError,
+  mapWithKmsConcurrency,
   timingSafeEqual,
   type EncryptedEnvelope,
 } from '@kilocode/encryption';
@@ -17,16 +18,28 @@ import {
 } from '@kilocode/worker-utils/network-secrets';
 import { ZodError } from 'zod';
 import {
-  withCredentialAdmission,
-  type CredentialAuthority,
+  activeCredentialGrants,
+  isCredentialAdmissionLive,
+  sameCredentialAdmissionAllocation,
   type CredentialAdmissionContext,
+  type CredentialAdmissionDenial,
   type CredentialAdmissionDependencies,
+  type CredentialAuthority,
+  type CredentialIdentityVerification,
 } from '../sandbox-control/credential-admission.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
 import type { SessionCredentialGrant } from '../sandbox-control/session-credentials.js';
 import type { NetworkSecretGrant } from './grants.js';
-import { resolvedNetworkSecretSchema, type NetworkSecretResolution } from './contract.js';
-import { openStoredEnvelope, type EnvelopeKeys } from '../kms-envelope.js';
+import {
+  resolvedNetworkSecretSchema,
+  type NetworkSecretBatchResolution,
+  type NetworkSecretResolution,
+} from './contract.js';
+import {
+  invalidateCloudAgentKmsDekCacheScope,
+  openStoredEnvelope,
+  type EnvelopeKeys,
+} from '../kms-envelope.js';
 
 export type NetworkSecretAuthority = CredentialAuthority & {
   networkSecrets?: NetworkSecretGrant[];
@@ -36,6 +49,13 @@ export type NetworkSecretAuthority = CredentialAuthority & {
 };
 
 type NetworkSecretDenial = Extract<NetworkSecretResolution, { type: 'network-denied' }>;
+
+export function networkSecretBatchFailure(error: unknown): NetworkSecretBatchResolution {
+  return {
+    ok: false,
+    retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
+  };
+}
 
 export const NETWORK_SECRET_DECRYPT_KEY_CACHE_MAX = 8;
 export const NETWORK_SECRET_DECRYPT_DEK_CACHE_MAX = 64;
@@ -116,10 +136,12 @@ export function clearNetworkSecretDecryptCache(): void {
   dekCache.clear();
   privateKeyCache.clear();
   kmsValueCache.clear();
+  invalidateCloudAgentKmsDekCacheScope('cloud-agent-env');
 }
 
 type KmsGrantEnvelope = Extract<NetworkSecretGrantEnvelope, { scheme: string }>;
 type NetworkSecretGrantEnvelope = Extract<NetworkSecretGrant, { envelope: unknown }>['envelope'];
+type EnvelopeNetworkSecretGrant = Extract<NetworkSecretGrant, { envelope: unknown }>;
 
 function kmsValueCacheKey(envelope: KmsGrantEnvelope): string {
   return createHash('sha256')
@@ -276,10 +298,52 @@ export function matchNetworkSecret<G extends NetworkSecretAuthority>(
   return null;
 }
 
+type VerifiedCredentialAdmission<
+  G extends CredentialAuthority,
+  C extends CredentialAdmissionContext<G>,
+> = {
+  context: C;
+  identity: Extract<CredentialIdentityVerification, { ok: true }>;
+};
+
+async function beginCredentialAdmission<
+  G extends CredentialAuthority,
+  C extends CredentialAdmissionContext<G>,
+>(
+  deps: CredentialAdmissionDependencies<G, C>
+): Promise<VerifiedCredentialAdmission<G, C> | CredentialAdmissionDenial> {
+  const context = await deps.serial(deps.readContext);
+  if (!isCredentialAdmissionLive(context))
+    return { ok: false, status: 403, code: 'allocation_unavailable' };
+  const identity = await deps.authenticate(context);
+  if (!identity.ok) return identity;
+  return { context, identity };
+}
+
+async function confirmCredentialAdmission<
+  G extends CredentialAuthority,
+  C extends CredentialAdmissionContext<G>,
+>(
+  deps: CredentialAdmissionDependencies<G, C>,
+  admission: VerifiedCredentialAdmission<G, C>
+): Promise<G[] | null> {
+  return deps.serial(async () => {
+    const current = await deps.readContext();
+    if (
+      !sameCredentialAdmissionAllocation(current, admission.context) ||
+      !admission.identity.isCurrent()
+    ) {
+      return null;
+    }
+    return activeCredentialGrants(current, (deps.now ?? Date.now)(), deps.grantAdmitted);
+  });
+}
+
 /**
  * The Cloudflare container path: the Worker decrypts the envelope for one outbound request. Both
- * legacy RSA and KMS envelopes open after the admission queue releases, then a second admission
- * confirms the same live grant still holds the same envelope before the value is released.
+ * legacy RSA and KMS envelopes open after an initial admission read, then a serialized
+ * confirmation re-reads and confirms the same live grant still holds the same envelope before the
+ * value is released.
  */
 export async function admitNetworkSecretCredential<
   G extends NetworkSecretAuthority,
@@ -294,51 +358,176 @@ export async function admitNetworkSecretCredential<
   const alias = parseControlPlaneCredential(credential);
   if (alias?.purpose !== 'secret') return null;
   const now = deps.now ?? Date.now;
-  const matchLive = async (
+  const matchLive = (
     context: C,
-    currentGrants: () => Promise<G[] | null>
-  ): Promise<{ secret: NetworkSecretGrant } | NetworkSecretDenial | null> => {
+    grants: G[]
+  ): { secret: NetworkSecretGrant } | NetworkSecretDenial | null => {
     if (context.provider !== 'cloudflare-containers' || alias.sandboxId !== context.sandboxId)
       return null;
-    const match = matchNetworkSecret(
-      (await currentGrants()) ?? [],
-      credential,
-      excludedUrls,
-      targetUrl
-    );
+    const match = matchNetworkSecret(grants, credential, excludedUrls, targetUrl);
     if (match === null || 'type' in match) return match;
     return 'envelope' in match.secret ? { secret: match.secret } : null;
   };
-  const first = await withCredentialAdmission(
-    deps,
-    async (
-      context,
-      currentGrants
-    ): Promise<NetworkSecretResolution | { pending: NetworkSecretGrant } | null> => {
-      const match = await matchLive(context, currentGrants);
-      if (match === null || 'type' in match) return match;
-      const { secret } = match;
-      if (!('envelope' in secret)) return null;
-      return { pending: secret };
-    }
+  const admission = await beginCredentialAdmission(deps);
+  if (!('context' in admission)) return null;
+  const match = matchLive(
+    admission.context,
+    activeCredentialGrants(admission.context, now(), deps.grantAdmitted)
   );
-  if (first === null || !('pending' in first)) return first && 'type' in first ? first : null;
-
-  const pending = first.pending;
+  if (match === null || 'type' in match) return match;
+  const pending = match.secret;
   if (!('envelope' in pending)) return null;
   const value = await openNetworkSecretEnvelope(pending.envelope, keys, now());
   // The grant may have expired, been revoked or been replaced while the envelope opened.
-  const confirmed = await withCredentialAdmission(
-    deps,
-    async (context, currentGrants): Promise<NetworkSecretResolution | null> => {
-      const match = await matchLive(context, currentGrants);
-      if (match === null || 'type' in match) return match;
-      return 'envelope' in match.secret &&
-        match.secret.key === pending.key &&
-        JSON.stringify(match.secret.envelope) === JSON.stringify(pending.envelope)
-        ? resolvedFrom(match.secret, value)
-        : null;
+  const currentGrants = await confirmCredentialAdmission(deps, admission);
+  if (currentGrants === null) return null;
+  const confirmed = matchLive(admission.context, currentGrants);
+  if (confirmed === null || 'type' in confirmed) return confirmed;
+  return 'envelope' in confirmed.secret &&
+    confirmed.secret.key === pending.key &&
+    JSON.stringify(confirmed.secret.envelope) === JSON.stringify(pending.envelope)
+    ? resolvedFrom(confirmed.secret, value)
+    : null;
+}
+
+/**
+ * The batched Cloudflare container path: one admission pair resolves every presented alias
+ * against the same live grants, opens matched envelopes concurrently outside the serial queue,
+ * and confirms each pending grant still holds the same envelope before release.
+ */
+export async function admitNetworkSecretCredentials<
+  G extends NetworkSecretAuthority,
+  C extends CredentialAdmissionContext<G>,
+>(
+  credentials: readonly string[],
+  deps: CredentialAdmissionDependencies<G, C>,
+  keys: EnvelopeKeys,
+  excludedUrls: readonly string[],
+  targetUrl: string
+): Promise<NetworkSecretBatchResolution[]> {
+  const outcomes: (NetworkSecretBatchResolution | undefined)[] = new Array<
+    NetworkSecretBatchResolution | undefined
+  >(credentials.length);
+  const candidates: { index: number; credential: string; sandboxId: string }[] = [];
+  for (const [index, credential] of credentials.entries()) {
+    const alias = parseControlPlaneCredential(credential);
+    if (alias?.purpose !== 'secret') {
+      outcomes[index] = { ok: true, result: null };
+      continue;
     }
-  );
-  return confirmed && 'type' in confirmed ? confirmed : null;
+    candidates.push({ index, credential, sandboxId: alias.sandboxId });
+  }
+  if (candidates.length === 0) return outcomes as NetworkSecretBatchResolution[];
+  type FirstMatchOutcome =
+    | { type: 'final'; result: NetworkSecretResolution | null }
+    | { type: 'pending'; secret: EnvelopeNetworkSecretGrant }
+    | { type: 'error'; error: unknown };
+  type ConfirmMatchOutcome =
+    | { ok: true; result: NetworkSecretResolution | null }
+    | { ok: false; error: unknown };
+  const now = deps.now ?? Date.now;
+  const matchLive = (
+    context: C,
+    grants: G[] | null,
+    candidate: { credential: string; sandboxId: string }
+  ):
+    | { type: 'final'; result: NetworkSecretResolution | null }
+    | { type: 'pending'; secret: EnvelopeNetworkSecretGrant } => {
+    if (context.provider !== 'cloudflare-containers' || candidate.sandboxId !== context.sandboxId) {
+      return { type: 'final', result: null };
+    }
+    const match = matchNetworkSecret(grants ?? [], candidate.credential, excludedUrls, targetUrl);
+    if (match === null || 'type' in match) return { type: 'final', result: match };
+    if (!('envelope' in match.secret)) return { type: 'final', result: null };
+    return { type: 'pending', secret: match.secret };
+  };
+  const admission = await beginCredentialAdmission(deps);
+  if (!('context' in admission)) {
+    for (const candidate of candidates) {
+      outcomes[candidate.index] = { ok: true, result: null };
+    }
+    return outcomes as NetworkSecretBatchResolution[];
+  }
+  const grants = activeCredentialGrants(admission.context, now(), deps.grantAdmitted);
+  const first = candidates.map((candidate): FirstMatchOutcome => {
+    try {
+      return matchLive(admission.context, grants, candidate);
+    } catch (error) {
+      return { type: 'error', error };
+    }
+  });
+  const pending: {
+    index: number;
+    credential: string;
+    sandboxId: string;
+    secret: EnvelopeNetworkSecretGrant;
+  }[] = [];
+  for (const [offset, candidate] of candidates.entries()) {
+    const outcome = first[offset];
+    if (outcome === undefined) {
+      outcomes[candidate.index] = { ok: false, retryable: false };
+    } else if (outcome.type === 'error') {
+      outcomes[candidate.index] = networkSecretBatchFailure(outcome.error);
+    } else if (outcome.type === 'final') {
+      outcomes[candidate.index] = { ok: true, result: outcome.result };
+    } else {
+      pending.push({ ...candidate, secret: outcome.secret });
+    }
+  }
+  if (pending.length === 0) return outcomes as NetworkSecretBatchResolution[];
+  const opened = await mapWithKmsConcurrency(pending, async entry => {
+    try {
+      return {
+        entry,
+        ok: true as const,
+        value: await openNetworkSecretEnvelope(entry.secret.envelope, keys, now()),
+      };
+    } catch (error) {
+      return { entry, ok: false as const, error };
+    }
+  });
+  const toConfirm: { entry: (typeof pending)[number]; value: string }[] = [];
+  for (const outcome of opened) {
+    if (!outcome.ok) {
+      outcomes[outcome.entry.index] = networkSecretBatchFailure(outcome.error);
+      continue;
+    }
+    toConfirm.push({ entry: outcome.entry, value: outcome.value });
+  }
+  if (toConfirm.length === 0) return outcomes as NetworkSecretBatchResolution[];
+  const currentGrants = await confirmCredentialAdmission(deps, admission);
+  if (currentGrants === null) {
+    for (const { entry } of toConfirm) {
+      outcomes[entry.index] = { ok: true, result: null };
+    }
+    return outcomes as NetworkSecretBatchResolution[];
+  }
+  const confirmed = toConfirm.map(({ entry, value }): ConfirmMatchOutcome => {
+    try {
+      const live = matchLive(admission.context, currentGrants, entry);
+      if (live.type === 'final') return { ok: true, result: live.result };
+      return {
+        ok: true,
+        result:
+          'envelope' in live.secret &&
+          live.secret.key === entry.secret.key &&
+          JSON.stringify(live.secret.envelope) === JSON.stringify(entry.secret.envelope)
+            ? resolvedFrom(live.secret, value)
+            : null,
+      };
+    } catch (error) {
+      return { ok: false, error };
+    }
+  });
+  for (const [offset, { entry }] of toConfirm.entries()) {
+    const outcome = confirmed[offset];
+    if (outcome === undefined || !outcome.ok) {
+      outcomes[entry.index] = networkSecretBatchFailure(
+        outcome === undefined ? undefined : outcome.error
+      );
+    } else {
+      outcomes[entry.index] = { ok: true, result: outcome.result ?? null };
+    }
+  }
+  return outcomes as NetworkSecretBatchResolution[];
 }

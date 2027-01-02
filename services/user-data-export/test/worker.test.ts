@@ -1,7 +1,7 @@
 import { env, SELF } from 'cloudflare:test';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { STS_ISSUERS, STS_USER_DATA_EXPORT_DISPATCH } from '@kilocode/sts-contracts';
+import { STS_USER_DATA_EXPORT_DISPATCH } from '@kilocode/sts-contracts';
+import { stsJwks, stsServiceToken } from '@kilocode/sts-contracts/testing';
 import { USER_DATA_EXPORT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
@@ -14,39 +14,21 @@ const SERVICE_HEADER = INTERNAL_SERVICE_AUTHORIZATION_HEADER;
 
 describe('user-data-export worker', () => {
   const { NEXTAUTH_SECRET: nextAuthSecret } = workerTestSecrets;
-  let signingKey: CryptoKey;
-  let kid: string;
 
   /** A Web STS service token for the dispatch route by default. */
   async function serviceToken(scope = STS_USER_DATA_EXPORT_DISPATCH.scope): Promise<string> {
-    const now = Math.floor(Date.now() / 1000);
-    return new SignJWT({
-      iss: STS_ISSUERS.production,
-      aud: STS_USER_DATA_EXPORT_DISPATCH.audience,
-      sub: 'service:web',
-      client_id: 'web',
-      exp: now + 300,
-      iat: now,
-      jti: crypto.randomUUID(),
+    return await stsServiceToken({
+      workload: 'web',
+      audience: STS_USER_DATA_EXPORT_DISPATCH.audience,
       scope,
-      req: 'web',
-      env: 'production',
-    })
-      .setProtectedHeader({ typ: 'at+jwt', kid, alg: 'EdDSA' })
-      .sign(signingKey);
+    });
   }
 
   beforeAll(async () => {
-    const pair = await generateKeyPair('EdDSA', { extractable: true });
-    signingKey = pair.privateKey;
-    const key = await exportJWK(pair.publicKey);
-    kid = await calculateJwkThumbprint(key);
-    const keySet = { keys: [{ ...key, kid, alg: 'EdDSA', use: 'sig' }] };
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const response = await stsJwks(input);
+      if (response) return response;
       const url = input instanceof Request ? input.url : String(input);
-      if (url === `${STS_ISSUERS.production}/.well-known/jwks.json`) {
-        return Response.json(keySet);
-      }
       throw new Error(`unexpected fetch: ${url}`);
     });
   });

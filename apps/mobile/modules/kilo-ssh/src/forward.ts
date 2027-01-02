@@ -8,7 +8,11 @@ import { guard } from './errors';
 
 export type { ForwardConfig };
 
-/** A running forward. `stop` ends the listener and its open connections. */
+/**
+ * A running forward. `stop` closes the listener: a local forward also aborts
+ * its already-accepted connections, while a remote forward withdraws the
+ * server listener and leaves already-accepted connections running.
+ */
 export type Forward = {
   /** The native listener id, which matches the registry entry across runtimes. */
   readonly forwardId: string;

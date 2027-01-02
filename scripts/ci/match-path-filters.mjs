@@ -65,17 +65,17 @@ const HIGH_FANOUT_RELATED_WEB_PATTERNS = [
 ];
 // Stays <= WEB_SOURCE_GUARD_TESTS.length (21) so every related shard runs at
 // least one test file even if --findRelatedTests adds zero extra files.
-const MAX_RELATED_WEB_SHARDS = 20;
-// Shard wall fits 11 + 1.06 * (summed file seconds) / 8 workers, with the
-// longest shard about 1.5x the balanced mean. Estimator inputs, in summed
-// related-file seconds: the guard tests below, a saturated high-fanout set
-// (about 220 files) plus a smaller increment per extra high-fanout file, and
-// a per-file increment for every other web source. One job must stay at or
-// under a 30 s test step; above that, add shards until the longest predicted
-// shard fits, then double that count so the measured related job stays well
-// under the 50 s CI budget instead of landing near 30 s. Changes that touch at
-// most three low-fanout web files stay on one fast shard so tiny web PRs do
-// not spend extra runner slots.
+export const MAX_RELATED_WEB_SHARDS = 20;
+// Native web-test shards run Jest with 6 workers in the 8-vCPU container. Shard
+// wall fits 11 + 1.06 * (summed file seconds) / 6 workers, with the longest
+// shard about 1.5x the balanced mean. Estimator inputs, in summed related-file
+// seconds: the guard tests below, a saturated high-fanout set (about 220 files)
+// plus a smaller increment per extra high-fanout file, and a per-file increment
+// for every other changed web file. One job must stay at or under a 30 s test
+// step; above that, add shards until the longest predicted shard fits, then
+// double that count so the measured related job stays well under the 50 s CI
+// budget instead of landing near 30 s.
+const RELATED_WEB_WORKERS = 6;
 const RELATED_WEB_TARGET_SECONDS = 30;
 const RELATED_WEB_FIXED_SECONDS = 11;
 const RELATED_WEB_GUARD_SECONDS = 133;
@@ -83,26 +83,26 @@ const RELATED_WEB_HIGH_FANOUT_SECONDS = 1300;
 const RELATED_WEB_EXTRA_HIGH_FANOUT_SECONDS = 150;
 const RELATED_WEB_PER_SOURCE_SECONDS = 25;
 const RELATED_WEB_IMBALANCE = 1.5;
+// A single `.tsx` component leaf is a proven low-risk selection (excluding
+// `.ts` hooks, helpers, and shared state under `components/`): it runs the 21
+// guards across two shards instead of collapsing them onto one runner.
+const RELATED_WEB_LOW_RISK_LEAF_RE = /^apps\/web\/src\/components\/.*\.tsx$/;
+const RELATED_WEB_SMALL_TEST_BATCH_MAX = 3;
+// Test-only batches fan out once they are large or span heavy DB or
+// integration suites. Path categories mirror web-test-timing-shards.cjs, except
+// lib/kfactory/** test paths are treated as heavy conservatively here; that
+// sequencer weights them as heavy only when DB or own-Postgres use is detected.
+const RELATED_WEB_HEAVY_TEST_RE =
+  /(?:\.integration(?:\.test)?\.[cm]?[jt]sx?$|(?:^|\/)(?:app\/api|routers)\/|(?:^|\/)lib\/(?:deletion-queue|integrations|kilo-pass|stripe|auto-routing-analytics|kfactory)\/)/;
 
 // Test files have no importers, so --findRelatedTests returns the file itself
-// and they never saturate a high-fanout root. Suffixes mirror testMatch in
-// apps/web/jest.config.ts (`**/src/**/*.test.ts(x)` plus its `.test.mts` files).
-const RELATED_WEB_TEST_FILE_RE = /\.test\.(?:ts|tsx|mts)$/;
+// and they never saturate a high-fanout root. Extension set matches
+// `RELATED_WEB_HEAVY_TEST_RE` so `.test.{ts,tsx,mts,cts,js,jsx,mjs,cjs}` stay
+// classified consistently as test files.
+const RELATED_WEB_TEST_FILE_RE = /\.test\.[cm]?[jt]sx?$/;
 
-const relatedWebShardCount = webSourceFiles => {
-  const highFanout = webSourceFiles.filter(
-    file =>
-      !RELATED_WEB_TEST_FILE_RE.test(file) &&
-      HIGH_FANOUT_RELATED_WEB_PATTERNS.some(pattern => matchesFilterPattern(file, pattern))
-  ).length;
-  if (highFanout === 0 && webSourceFiles.length <= 3) return 1;
-  const summedSeconds =
-    RELATED_WEB_GUARD_SECONDS +
-    (highFanout > 0
-      ? RELATED_WEB_HIGH_FANOUT_SECONDS + (highFanout - 1) * RELATED_WEB_EXTRA_HIGH_FANOUT_SECONDS
-      : 0) +
-    (webSourceFiles.length - highFanout) * RELATED_WEB_PER_SOURCE_SECONDS;
-  const singleJobSeconds = RELATED_WEB_FIXED_SECONDS + (1.06 * summedSeconds) / 8;
+const relatedWebCalculatedShards = summedSeconds => {
+  const singleJobSeconds = RELATED_WEB_FIXED_SECONDS + (1.06 * summedSeconds) / RELATED_WEB_WORKERS;
   const baseShards =
     singleJobSeconds <= RELATED_WEB_TARGET_SECONDS
       ? 1
@@ -117,6 +117,38 @@ const relatedWebShardCount = webSourceFiles => {
           )
         );
   return Math.min(MAX_RELATED_WEB_SHARDS, baseShards * 2);
+};
+
+const relatedWebShardCount = webSourceFiles => {
+  const testFiles = webSourceFiles.filter(file => RELATED_WEB_TEST_FILE_RE.test(file));
+  const sourceFiles = webSourceFiles.filter(file => !RELATED_WEB_TEST_FILE_RE.test(file));
+  const highFanout = sourceFiles.filter(file =>
+    HIGH_FANOUT_RELATED_WEB_PATTERNS.some(pattern => matchesFilterPattern(file, pattern))
+  ).length;
+  if (sourceFiles.length === 0) {
+    const heavyTests = testFiles.filter(file => RELATED_WEB_HEAVY_TEST_RE.test(file)).length;
+    if (
+      testFiles.length >= 1 &&
+      testFiles.length <= RELATED_WEB_SMALL_TEST_BATCH_MAX &&
+      heavyTests === 0
+    ) {
+      return 2;
+    }
+  } else if (
+    sourceFiles.length === 1 &&
+    testFiles.length === 0 &&
+    highFanout === 0 &&
+    RELATED_WEB_LOW_RISK_LEAF_RE.test(sourceFiles[0])
+  ) {
+    return 2;
+  }
+  const summedSeconds =
+    RELATED_WEB_GUARD_SECONDS +
+    (highFanout > 0
+      ? RELATED_WEB_HIGH_FANOUT_SECONDS + (highFanout - 1) * RELATED_WEB_EXTRA_HIGH_FANOUT_SECONDS
+      : 0) +
+    (webSourceFiles.length - highFanout) * RELATED_WEB_PER_SOURCE_SECONDS;
+  return Math.max(1, Math.min(MAX_RELATED_WEB_SHARDS, relatedWebCalculatedShards(summedSeconds)));
 };
 
 const shardList = count => Array.from({ length: count }, (_, index) => index + 1);

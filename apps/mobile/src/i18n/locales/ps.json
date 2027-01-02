@@ -5555,7 +5555,22 @@
     "providerMetadataError": "د عرضه کوونکي توضیحات پورته نشول.",
     "providerMetadataErrorDescription": "د پالیسۍ نښانو او د مرکزي دفتر فلټرونو لیدلو لپاره بیا هڅه وکړئ.",
     "providerBadgeSafetyOnly": "یوازې خوندیتوب",
-    "providerBadgeByokRequired": "BYOK اړین دی"
+    "providerBadgeByokRequired": "BYOK اړین دی",
+    "providerDetails": "د عرضه کوونکي توضیحات",
+    "providerDetailsA11y": "د {{provider}} توضیحات خلاص کړئ",
+    "providerDetailsEmpty": "د دې عرضه کوونکي لپاره هیڅ ماډل نشته",
+    "providerDetailsEmptyDescription": "دا عرضه کوونکی د دروازې په کتلاګ کې هیڅ ماډل نه لري.",
+    "providerEnabled": "د سازمان لپاره فعال شوی",
+    "providerToggleA11y": "په دې سازمان کې {{provider}} ته اجازه ورکړئ",
+    "providerModelsDescription": "دلته د یو ماډل فعالول یا غیر فعالول پر هر هغه عرضه کوونکي پلي کېږي چې دا ماډل وړاندې کوي. دا شیټ بند کړئ او د پلي کولو لپاره د خوندي کولو تڼۍ وټاکئ.",
+    "badgeZdr": "ZDR (د معلوماتو صفر ساتنه)",
+    "byokOnly": "یوازې BYOK",
+    "byokOnlyDescription": "د عرضه کوونکي لپاره ستاسو د سازمان خپله API کیلي ته اړتیا ده. له عرضه کوونکي سره ستاسو تړون ټاکي چې هغه ستاسو ډاټا څنګه اداره کوي.",
+    "inferenceRegions": "د استنباط سیمې",
+    "selectAll": "ټول وټاکئ",
+    "deselectAll": "ټول له ټاکلو لرې کړئ",
+    "modelToggleA11y": "{{model}} ته اجازه ورکړه",
+    "pendingAutoEnable": "په اتوماتیک ډول به فعال شي"
   },
   "settingsSearch": {
     "placeholder": "د غوره توبونو لټون",
@@ -5969,5 +5984,20 @@
     "jetbrainsSubtitle": "د JetBrains IDEs لپاره د Kilo Code پلاګین نصب کړئ.",
     "cliSubtitle": "Kilo CLI نصب کړئ.",
     "allOptions": "د نصب ټول اختیارونه وګورئ"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "د غوښتنې لاګونه نشو کولی پورته شي.",
+    "entrySubtitle": "ستاسو شخصي ګیټوې غوښتنې",
+    "loadErrorTitle": "د غوښتنو لاګونه پورته نشول",
+    "permissionDenied": "تاسو د خپلو غوښتنو لاګونو لوستلو اجازه نه لرئ.",
+    "detailTitle": "د غوښتنې تفصیلات",
+    "detail": {
+      "cacheHitTokens": "د کیچ لوستلو ټوکنونه",
+      "latency": "ځنډ",
+      "generationTime": "د تولید وخت",
+      "userAgent": "کارن اجنټ",
+      "timestamp": "د وخت نښه",
+      "requestId": "د غوښتنې ID"
+    }
   }
 }

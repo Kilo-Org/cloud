@@ -35,6 +35,10 @@ const legacyGrantSchema = z
   })
   .strict();
 
+const grantSchema = z.union([transferGrantSchema, legacyGrantSchema]);
+
+type VerifiedGrant = z.infer<typeof grantSchema>;
+
 export type SandboxTransferGrant = {
   identity: ControlLogIdentity;
   scopes: readonly SandboxTransferScope[];
@@ -76,30 +80,60 @@ export function mintSandboxTransferGrant(
   return { grant, expiresAt };
 }
 
-export function validateSandboxTransferGrant(
+function verifyGrant(
   authorization: string | null,
   secret: string | null
-): SandboxTransferGrant | undefined {
+): VerifiedGrant | undefined {
   if (!secret || !authorization || authorization.length > maximumAuthorizationLength)
     return undefined;
   const match = /^Bearer (\S+)$/.exec(authorization);
   if (!match) return undefined;
   try {
-    const parsed = transferGrantSchema.safeParse(
-      jwt.verify(match[1], secret, {
-        algorithms: ['HS384', 'HS256'],
-        audience: SANDBOX_TRANSFER_GRANT_AUDIENCE,
-      })
+    const parsed = grantSchema.safeParse(
+      jwt.verify(match[1], secret, { algorithms: ['HS384', 'HS256'] })
     );
     if (!parsed.success) return undefined;
-    const { iat, exp, identity, scopes } = parsed.data;
-    if (exp <= iat || exp - iat > SANDBOX_TRANSFER_GRANT_SECONDS || iat > Date.now() / 1000 + 30) {
+    const { iat, exp } = parsed.data;
+    const maximumLifetime =
+      parsed.data.type === 'sandbox_transfer'
+        ? SANDBOX_TRANSFER_GRANT_SECONDS
+        : CONTROL_LOG_GRANT_SECONDS;
+    if (exp <= iat || exp - iat > maximumLifetime || iat > Date.now() / 1000 + 30) {
       return undefined;
     }
-    return { identity, scopes, expiresAt: exp * 1000 };
+    return parsed.data;
   } catch {
     return undefined;
   }
+}
+
+function toTransferGrant(grant: VerifiedGrant): SandboxTransferGrant | undefined {
+  if (grant.type !== 'sandbox_transfer') return undefined;
+  return { identity: grant.identity, scopes: grant.scopes, expiresAt: grant.exp * 1000 };
+}
+
+export function validateSandboxTransferGrant(
+  authorization: string | null,
+  secret: string | null
+): SandboxTransferGrant | undefined {
+  const grant = verifyGrant(authorization, secret);
+  return grant ? toTransferGrant(grant) : undefined;
+}
+
+/**
+ * Validates a transfer grant, or a legacy control log grant when explicitly
+ * opted in, in a single verification pass.
+ */
+export function validateSandboxTransferAuthorization(
+  authorization: string | null,
+  secret: string | null,
+  options: { allowLegacyControlLogGrant?: boolean } = {}
+): SandboxTransferGrant | undefined {
+  const grant = verifyGrant(authorization, secret);
+  if (!grant) return undefined;
+  if (grant.type === 'sandbox_transfer') return toTransferGrant(grant);
+  if (!options.allowLegacyControlLogGrant) return undefined;
+  return { identity: grant.identity, scopes: ['logs'], expiresAt: grant.exp * 1000 };
 }
 
 /**
@@ -122,24 +156,6 @@ export function validateControlLogUploadGrant(
   authorization: string | null,
   secret: string | null
 ): ControlLogIdentity | undefined {
-  if (!secret || !authorization || authorization.length > maximumAuthorizationLength)
-    return undefined;
-  const match = /^Bearer (\S+)$/.exec(authorization);
-  if (!match) return undefined;
-  try {
-    const parsed = legacyGrantSchema.safeParse(
-      jwt.verify(match[1], secret, {
-        algorithms: ['HS384', 'HS256'],
-        audience: CONTROL_LOG_GRANT_AUDIENCE,
-      })
-    );
-    if (!parsed.success) return undefined;
-    const { iat, exp, identity } = parsed.data;
-    if (exp <= iat || exp - iat > CONTROL_LOG_GRANT_SECONDS || iat > Date.now() / 1000 + 30) {
-      return undefined;
-    }
-    return identity;
-  } catch {
-    return undefined;
-  }
+  const grant = verifyGrant(authorization, secret);
+  return grant?.type === 'control_log_upload' ? grant.identity : undefined;
 }

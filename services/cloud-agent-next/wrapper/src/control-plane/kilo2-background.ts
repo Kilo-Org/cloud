@@ -4,13 +4,20 @@ import {
   backgroundJobSchema,
   backgroundActivityInventorySchema,
 } from '../../../src/shared/background-activity.js';
-import type { Kilo2Api } from './kilo2-api.js';
+import { kilo2SessionSchema, type Kilo2Api } from './kilo2-api.js';
 import { createKilo2Reads, kilo2LocationQuery } from './kilo2-reads.js';
 
 const LIMIT = BACKGROUND_ACTIVITY_INVENTORY_LIMIT;
 const MAX_OWNERSHIP_DEPTH = 32;
 const SESSION_LOOKUP_CHUNK = 8;
+const SESSION_LIST_PAGE_SIZE = 100;
+const MAX_SESSION_LIST_PAGES = 3;
+const SESSION_LIST_TTL_MS = 5_000;
 const shellListSchema = z.array(z.object({ id: z.string(), status: z.string() }));
+const sessionListPageSchema = z.object({
+  data: z.array(kilo2SessionSchema),
+  cursor: z.object({ next: z.string().nullish() }),
+});
 
 export async function readKilo2BackgroundActivity(
   api: Kilo2Api,
@@ -59,7 +66,55 @@ export async function readKilo2BackgroundActivity(
   const sessions = new Map<string, SessionInfo>([[sessionID, root]]);
   const sessionOrder = [sessionID];
   const inflight = new Map<string, Promise<SessionInfo>>();
+  const prefetchedSessions = new Map<string, SessionInfo>();
+  let prefetchedExpiresAt = 0;
+  let prefetch: Promise<void> | null = null;
   let fetched = 1;
+
+  function clearPrefetchedSessions() {
+    prefetchedSessions.clear();
+    prefetchedExpiresAt = 0;
+  }
+
+  function readPrefetchedSession(id: string): SessionInfo | undefined {
+    if (prefetch === null || prefetchedExpiresAt === 0) return undefined;
+    if (Date.now() >= prefetchedExpiresAt) {
+      clearPrefetchedSessions();
+      prefetch = null;
+      return undefined;
+    }
+    return prefetchedSessions.get(id);
+  }
+
+  function ensureSessionPrefetch(): Promise<void> {
+    if (prefetch) return prefetch;
+    prefetch = (async () => {
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      for (let pageIndex = 0; pageIndex < MAX_SESSION_LIST_PAGES; pageIndex++) {
+        const query = new URLSearchParams({
+          limit: String(SESSION_LIST_PAGE_SIZE),
+          directory,
+          ...(cursor ? { cursor } : {}),
+        });
+        const page = sessionListPageSchema.parse(
+          await api.request(`/api/session?${query}`, { signal })
+        );
+        signal.throwIfAborted();
+        for (const info of page.data.slice(0, SESSION_LIST_PAGE_SIZE)) {
+          if (!prefetchedSessions.has(info.id)) prefetchedSessions.set(info.id, info);
+        }
+        cursor = page.cursor.next ?? undefined;
+        if (!cursor || seenCursors.has(cursor)) break;
+        seenCursors.add(cursor);
+      }
+      prefetchedExpiresAt = Date.now() + SESSION_LIST_TTL_MS;
+    })().catch(() => {
+      clearPrefetchedSessions();
+      signal.throwIfAborted();
+    });
+    return prefetch;
+  }
 
   function fetchSession(id: string): Promise<SessionInfo | null> {
     const existing = sessions.get(id);
@@ -69,7 +124,13 @@ export async function readKilo2BackgroundActivity(
     if (fetched >= LIMIT) return Promise.resolve(null);
     fetched += 1;
     sessionOrder.push(id);
-    const request = session(id, signal).then(
+    const request = (async (): Promise<SessionInfo> => {
+      await ensureSessionPrefetch();
+      signal.throwIfAborted();
+      const prefetched = readPrefetchedSession(id);
+      if (prefetched) return prefetched;
+      return session(id, signal);
+    })().then(
       info => {
         inflight.delete(id);
         sessions.set(id, info);
@@ -145,53 +206,61 @@ export async function readKilo2BackgroundActivity(
     return items.slice(start, start + size);
   }
 
-  const jobs: typeof readable = [];
-  for (let index = 0; index < readable.length && jobs.length < LIMIT;) {
-    const chunk = takeChunk(readable, index, LIMIT - jobs.length);
-    index += chunk.length;
-    const accepted = await Promise.all(
-      chunk.map(async job => {
-        if (!(await owns(job.sessionID))) return false;
-        if (job.kind !== 'subagent') return true;
-        if (!(await owns(job.childSessionID))) return false;
-        return sessions.get(job.childSessionID)?.parentID === job.sessionID;
-      })
-    );
-    for (let offset = 0; offset < chunk.length && jobs.length < LIMIT; offset++) {
-      if (accepted[offset]) jobs.push(chunk[offset]);
+  async function takeOwned<T>(
+    items: readonly T[],
+    isOwned: (item: T) => Promise<boolean>
+  ): Promise<T[]> {
+    const acceptedItems: T[] = [];
+    for (let index = 0; index < items.length && acceptedItems.length < LIMIT;) {
+      const chunk = takeChunk(items, index, LIMIT - acceptedItems.length);
+      index += chunk.length;
+      const accepted = await Promise.all(chunk.map(isOwned));
+      for (let offset = 0; offset < chunk.length && acceptedItems.length < LIMIT; offset++) {
+        if (accepted[offset]) acceptedItems.push(chunk[offset]);
+      }
     }
+    return acceptedItems;
   }
 
-  const waitRequests = [
-    ...questions.map(request => ({ sessionID: request.sessionID, kind: 'question' as const })),
-    ...permissions.map(request => ({ sessionID: request.sessionID, kind: 'permission' as const })),
-  ];
-  const waits: Array<{ sessionID: string; kind: 'question' | 'permission' }> = [];
-  for (let index = 0; index < waitRequests.length && waits.length < LIMIT;) {
-    const chunk = takeChunk(waitRequests, index, LIMIT - waits.length);
-    index += chunk.length;
-    const accepted = await Promise.all(chunk.map(request => owns(request.sessionID)));
-    for (let offset = 0; offset < chunk.length && waits.length < LIMIT; offset++) {
-      if (accepted[offset]) waits.push(chunk[offset]);
-    }
-  }
-
-  const owned: Array<{ id: string; parentID?: string; title?: string }> = [];
-  for (const id of sessionOrder) {
-    if (owned.length >= LIMIT) break;
-    if ((await resolveOwnershipDepth(id)) === null) continue;
-    const info = sessions.get(id);
-    if (!info) continue;
-    owned.push({
-      id: info.id,
-      ...(info.parentID ? { parentID: info.parentID } : {}),
-      ...(info.title ? { title: info.title } : {}),
+  const clearOnAbort = () => clearPrefetchedSessions();
+  signal.addEventListener('abort', clearOnAbort, { once: true });
+  try {
+    const jobs = await takeOwned(readable, async job => {
+      if (!(await owns(job.sessionID))) return false;
+      if (job.kind !== 'subagent') return true;
+      if (!(await owns(job.childSessionID))) return false;
+      return sessions.get(job.childSessionID)?.parentID === job.sessionID;
     });
+
+    const waitRequests = [
+      ...questions.map(request => ({ sessionID: request.sessionID, kind: 'question' as const })),
+      ...permissions.map(request => ({
+        sessionID: request.sessionID,
+        kind: 'permission' as const,
+      })),
+    ];
+    const waits = await takeOwned(waitRequests, request => owns(request.sessionID));
+
+    const owned: Array<{ id: string; parentID?: string; title?: string }> = [];
+    for (const id of sessionOrder) {
+      if (owned.length >= LIMIT) break;
+      if ((await resolveOwnershipDepth(id)) === null) continue;
+      const info = sessions.get(id);
+      if (!info) continue;
+      owned.push({
+        id: info.id,
+        ...(info.parentID ? { parentID: info.parentID } : {}),
+        ...(info.title ? { title: info.title } : {}),
+      });
+    }
+    return backgroundActivityInventorySchema.parse({
+      sessionID,
+      jobs,
+      sessions: owned,
+      waits,
+    });
+  } finally {
+    signal.removeEventListener('abort', clearOnAbort);
+    clearPrefetchedSessions();
   }
-  return backgroundActivityInventorySchema.parse({
-    sessionID,
-    jobs,
-    sessions: owned,
-    waits,
-  });
 }

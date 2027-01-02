@@ -23,7 +23,7 @@ import {
   FACTORY_EVIDENCE_ENABLED,
   listFactoryAllocationEvidence,
 } from './factory-allocation-evidence.js';
-import { admitScmRequest } from '../../scm-broker/admission.js';
+import { admitScmRequest, type ScmAdmissionContext } from '../../scm-broker/admission.js';
 import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
 import { resolveAwsEc2ByocConfiguration } from '../../byoc/aws-credential-resolver.js';
 import type { ByocSource } from '../../byoc/owner.js';
@@ -97,16 +97,24 @@ import {
   type NetworkSecretGrant,
 } from '../../network-secrets/grants.js';
 
-import { admitNetworkSecretCredential } from '../../network-secrets/admission.js';
 import {
-  resolvedNetworkSecretSchema,
-  type NetworkSecretResolution,
-} from '../../network-secrets/contract.js';
-import {
+  admitNetworkSecretCredential,
+  admitNetworkSecretCredentials,
   matchNetworkSecret,
+  networkSecretBatchFailure,
   openNetworkSecretEnvelope,
   type NetworkSecretAuthority,
 } from '../../network-secrets/admission.js';
+import {
+  beginNetworkSecretBatch,
+  expandNetworkSecretBatchOutcomes,
+} from '../../network-secrets/batch.js';
+import { mapWithKmsConcurrency } from '@kilocode/encryption';
+import {
+  resolvedNetworkSecretSchema,
+  type NetworkSecretBatchResolution,
+  type NetworkSecretResolution,
+} from '../../network-secrets/contract.js';
 import { parseControlPlaneCredential } from '../../shared/control-plane-credential.js';
 import {
   grantGitSigning,
@@ -198,6 +206,7 @@ import { type AllocationState, type AllocationView, type SandboxTimers } from '.
 import {
   deleteRoute,
   failReadyRoutesForScope,
+  hasAnyRoute,
   listRoutes,
   readRoute,
   rememberInteractiveOrigin,
@@ -305,8 +314,8 @@ import {
   adoptWorkspaceSpec,
   isSandboxV1Workspace,
   readWorkspaceSpec,
+  readWorkspaceSpecPolicy,
   requiresExactWorkspaceStop,
-  workspaceIdleTimeoutMs,
   workspaceEnvironmentId,
   requiresSandboxV1,
   workspaceMutable,
@@ -315,7 +324,11 @@ import {
   type WorkspaceSpecPayload,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
-import { listSandboxProcesses, type SandboxProcessRecord } from './sandbox-processes.js';
+import {
+  listSandboxProcesses,
+  type SandboxProcessListRecord,
+  type SandboxProcessRecord,
+} from './sandbox-processes.js';
 import { V1Terminals } from './v1-terminals.js';
 import { networkSecretEnvironment } from '../../network-secrets/grants.js';
 import { WorkspaceIo } from './workspace-io.js';
@@ -347,10 +360,13 @@ import {
 import type {
   GetWorktreeChangesOutput,
   GetWorktreeFileOutput,
-  RefreshWorktreeChangesOutput,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import type { WorktreeRecovery } from '../../shared/worktree-changes-wire.js';
-import type { WorktreeChangeStates } from '../session/worktree-changes.js';
+import type {
+  WorktreeChangeStates,
+  WorktreeChangesRefreshRequest,
+  WorktreeChangesRefreshResult,
+} from '../session/worktree-changes.js';
 import type { WorktreeChangesContext } from '../../sandbox-session/worktree-changes.js';
 
 import { createProviderAdapter, type StoredProviderPin } from './provider-adapters.js';
@@ -420,6 +436,34 @@ function isSandboxDataFrameMessage(decoded: DecodedWrapperMessage): boolean {
   return (
     decoded.value.type === 'sandbox.process.output' || decoded.value.type === 'sandbox.file.data'
   );
+}
+
+type WorkspaceNetworkSecretBatchOutcome = NetworkSecretBatchResolution | { fallback: true };
+
+type SessionAdmissionBase = {
+  serial: <T>(operation: () => Promise<T>) => Promise<T>;
+};
+
+type SessionAdmissionContext = Omit<ScmAdmissionContext, 'available' | 'identityBinding'>;
+
+function sessionNetworkSecretAdmissionDependencies(
+  base: SessionAdmissionBase,
+  readContext: () => Promise<SessionAdmissionContext>,
+  outboundContainerId: string
+) {
+  return {
+    serial: base.serial,
+    grantAdmitted: hasRuntimeCredentialProxy,
+    readContext: async () => ({
+      ...(await readContext()),
+      available: true,
+      identityBinding: '',
+    }),
+    authenticate: async (context: ScmAdmissionContext) =>
+      context.outboundContainerId === outboundContainerId
+        ? { ok: true as const, isCurrent: () => true }
+        : { ok: false as const, status: 403 as const, code: 'invalid_identity' },
+  };
 }
 
 export class SandboxControlV2 extends DurableObject<Env> {
@@ -1272,7 +1316,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       deleteNetworkSecretSnapshot(this.db, parsed.sessionId);
       const sandboxClass = classifySandboxId(this.sandboxId);
       if (sandboxClass === 'shared' || sandboxClass === 'legacy-shared') return null;
-      if ((await listRoutes(this.db)).length !== 0) return null;
+      if (hasAnyRoute(this.db)) return null;
       const allocation = await this.owners.allocation.read();
       return {
         allocation: { kind: allocation.kind, allocationId: allocation.allocationId },
@@ -1580,11 +1624,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   async refreshWorktreeChanges(
-    input: SharedWorktreeChangesInput
-  ): Promise<RefreshWorktreeChangesOutput> {
+    input: SharedWorktreeChangesInput,
+    request?: WorktreeChangesRefreshRequest
+  ): Promise<WorktreeChangesRefreshResult> {
     await this.initialized;
     this.subscribeToWorktreeChanges(input.context);
-    return this.worktreeChanges.refresh(input);
+    return this.worktreeChanges.refresh(input, request);
   }
 
   async getWorktreeRecovery(
@@ -1803,19 +1848,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
         if (workspace !== null) return workspace;
         return await admitNetworkSecretCredential(
           input.credential,
-          {
-            ...this.scmAdmissionDependencies(),
-            grantAdmitted: hasRuntimeCredentialProxy,
-            readContext: async () => ({
-              ...(await this.readScmAdmissionContext()),
-              available: true,
-              identityBinding: '',
-            }),
-            authenticate: async context =>
-              context.outboundContainerId === input.outboundContainerId
-                ? { ok: true, isCurrent: () => true }
-                : { ok: false, status: 403, code: 'invalid_identity' },
-          },
+          sessionNetworkSecretAdmissionDependencies(
+            this.scmAdmissionDependencies(),
+            () => this.readScmAdmissionContext(),
+            input.outboundContainerId
+          ),
           this.envelopeKeys(),
           networkSecretInfrastructureUrls(this.env),
           input.url
@@ -1869,6 +1906,96 @@ export class SandboxControlV2 extends DurableObject<Env> {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Batched network secret resolution for one outbound request: workspace grants resolve in one
+   * match/confirm pair, then remaining aliases share one session admission pair.
+   */
+  async resolveNetworkSecrets(input: {
+    credentials: readonly string[];
+    outboundContainerId: string;
+    url: string;
+    method: string;
+  }): Promise<NetworkSecretBatchResolution[]> {
+    await this.initialized;
+    const batch = beginNetworkSecretBatch(input.credentials);
+    if (Array.isArray(batch)) return batch;
+    const { plan, credentials, outcomes } = batch;
+    const candidates: { index: number; credential: string }[] = [];
+    for (const [index, credential] of credentials.entries()) {
+      if (parseControlPlaneCredential(credential)?.purpose !== 'secret') {
+        outcomes[index] = { ok: true, result: null };
+        continue;
+      }
+      candidates.push({ index, credential });
+    }
+    if (candidates.length === 0) {
+      return expandNetworkSecretBatchOutcomes(
+        plan.sources,
+        outcomes as NetworkSecretBatchResolution[],
+        input.credentials.length
+      );
+    }
+    let workspaceOutcomes: WorkspaceNetworkSecretBatchOutcome[];
+    try {
+      workspaceOutcomes = await this.resolveWorkspaceNetworkSecrets({
+        credentials: candidates,
+        outboundContainerId: input.outboundContainerId,
+        url: input.url,
+      });
+    } catch (error) {
+      const failure = networkSecretBatchFailure(error);
+      for (const candidate of candidates) outcomes[candidate.index] = failure;
+      return expandNetworkSecretBatchOutcomes(
+        plan.sources,
+        outcomes as NetworkSecretBatchResolution[],
+        input.credentials.length
+      );
+    }
+    const fallback: { index: number; credential: string }[] = [];
+    for (const [offset, candidate] of candidates.entries()) {
+      const outcome = workspaceOutcomes[offset];
+      if (outcome === undefined || 'fallback' in outcome) fallback.push(candidate);
+      else outcomes[candidate.index] = outcome;
+    }
+    if (fallback.length === 0) {
+      return expandNetworkSecretBatchOutcomes(
+        plan.sources,
+        outcomes as NetworkSecretBatchResolution[],
+        input.credentials.length
+      );
+    }
+    try {
+      const sessionOutcomes = await admitNetworkSecretCredentials(
+        fallback.map(candidate => candidate.credential),
+        sessionNetworkSecretAdmissionDependencies(
+          this.scmAdmissionDependencies(),
+          () => this.readScmAdmissionContext(),
+          input.outboundContainerId
+        ),
+        this.envelopeKeys(),
+        networkSecretInfrastructureUrls(this.env),
+        input.url
+      );
+      if (sessionOutcomes.length !== fallback.length) {
+        const failure = networkSecretBatchFailure(undefined);
+        for (const candidate of fallback) outcomes[candidate.index] = failure;
+      } else {
+        for (const [offset, candidate] of fallback.entries()) {
+          outcomes[candidate.index] =
+            sessionOutcomes[offset] ?? networkSecretBatchFailure(undefined);
+        }
+      }
+    } catch (error) {
+      const failure = networkSecretBatchFailure(error);
+      for (const candidate of fallback) outcomes[candidate.index] = failure;
+    }
+    return expandNetworkSecretBatchOutcomes(
+      plan.sources,
+      outcomes as NetworkSecretBatchResolution[],
+      input.credentials.length
+    );
   }
 
   private readonly awsEgressAdmission = createAwsSandboxEgress({
@@ -2147,6 +2274,192 @@ export class SandboxControlV2 extends DurableObject<Env> {
         allocationId: allocation.allocationId,
       };
     });
+  }
+
+  private async resolveWorkspaceNetworkSecrets(input: {
+    credentials: readonly { index: number; credential: string }[];
+    outboundContainerId: string;
+    url: string;
+  }): Promise<WorkspaceNetworkSecretBatchOutcome[]> {
+    type MatchOutcome =
+      | { kind: 'fallback' }
+      | { kind: 'final'; outcome: NetworkSecretBatchResolution }
+      | {
+          kind: 'pending';
+          pending: {
+            credential: string;
+            offset: number;
+            secret: Extract<NetworkSecretGrant, { envelope: unknown }>;
+            grants: string;
+            workspaceId: string;
+            allocationId: string;
+          };
+        };
+    type PendingMatch = Extract<MatchOutcome, { kind: 'pending' }>;
+    type ConfirmResult =
+      | { ok: true; result: NetworkSecretResolution | null }
+      | { ok: false; error: unknown };
+    const matches = await this.enqueue<MatchOutcome[]>(async () => {
+      const providerKind = this.owners.provider.kind();
+      if (providerKind !== 'cloudflare-containers') {
+        return input.credentials.map(() => ({ kind: 'fallback' as const }));
+      }
+      const authority = this.workspaceNetworkSecretAuthority();
+      if (authority === null) {
+        return input.credentials.map(() => ({ kind: 'fallback' as const }));
+      }
+      const allocation = await this.owners.allocation.read();
+      const allocationId = allocation.allocationId;
+      if (
+        allocation.kind === 'stopped' ||
+        allocation.kind === 'stopping' ||
+        allocationId === null ||
+        this.owners.credentials.outboundContainerId() !== input.outboundContainerId
+      ) {
+        return input.credentials.map(() => ({ kind: 'fallback' as const }));
+      }
+      const grantAuthority: NetworkSecretAuthority = {
+        userId: authority.ownerId,
+        sandboxId: this.sandboxId,
+        provider: providerKind,
+        outboundContainerId: input.outboundContainerId,
+        preparedAt: 0,
+        expiresAt: Number.MAX_SAFE_INTEGER,
+        members: [{ sessionId: authority.memberId }],
+        networkSecrets: authority.grants,
+      };
+      let excludedUrls: readonly string[];
+      try {
+        excludedUrls = networkSecretInfrastructureUrls(this.env);
+      } catch (error) {
+        const failure = networkSecretBatchFailure(error);
+        return input.credentials.map(() => ({ kind: 'final' as const, outcome: failure }));
+      }
+      return input.credentials.map((candidate, offset): MatchOutcome => {
+        const alias = parseControlPlaneCredential(candidate.credential);
+        if (alias?.purpose !== 'secret' || alias.sandboxId !== this.sandboxId) {
+          return { kind: 'fallback' };
+        }
+        try {
+          const match = matchNetworkSecret(
+            [grantAuthority],
+            candidate.credential,
+            excludedUrls,
+            input.url
+          );
+          if (match === null) return { kind: 'fallback' };
+          if ('type' in match) {
+            return { kind: 'final', outcome: { ok: true, result: match } };
+          }
+          if (!('envelope' in match.secret)) return { kind: 'fallback' };
+          return {
+            kind: 'pending',
+            pending: {
+              credential: candidate.credential,
+              offset,
+              secret: match.secret,
+              grants: JSON.stringify(authority.grants),
+              workspaceId: authority.workspaceId,
+              allocationId,
+            },
+          };
+        } catch (error) {
+          return { kind: 'final', outcome: networkSecretBatchFailure(error) };
+        }
+      });
+    });
+    const results = matches.map((match): WorkspaceNetworkSecretBatchOutcome => {
+      if (match.kind === 'final') return match.outcome;
+      return { fallback: true };
+    });
+    const pending = matches.filter((match): match is PendingMatch => match.kind === 'pending');
+    if (pending.length === 0) return results;
+    const opened = await mapWithKmsConcurrency(pending, async match => {
+      try {
+        return {
+          match,
+          ok: true as const,
+          value: await openNetworkSecretEnvelope(
+            match.pending.secret.envelope,
+            this.envelopeKeys(),
+            Date.now()
+          ),
+        };
+      } catch (error) {
+        return { match, ok: false as const, error };
+      }
+    });
+    const confirmedInputs: { match: PendingMatch; value: string }[] = [];
+    for (const entry of opened) {
+      if (!entry.ok) {
+        results[entry.match.pending.offset] = networkSecretBatchFailure(entry.error);
+      } else {
+        confirmedInputs.push({ match: entry.match, value: entry.value });
+      }
+    }
+    if (confirmedInputs.length === 0) return results;
+    let confirmed: ConfirmResult[];
+    try {
+      confirmed = await this.enqueue(async () => {
+        const latest = this.workspaceNetworkSecretAuthority();
+        if (latest === null) {
+          return confirmedInputs.map((): ConfirmResult => ({ ok: true, result: null }));
+        }
+        const allocation = await this.owners.allocation.read();
+        return confirmedInputs.map(({ match, value }): ConfirmResult => {
+          const pendingMatch = match.pending;
+          if (latest.workspaceId !== pendingMatch.workspaceId) {
+            return { ok: true, result: null };
+          }
+          if (JSON.stringify(latest.grants) !== pendingMatch.grants) {
+            return { ok: true, result: null };
+          }
+          if (
+            allocation.kind === 'stopped' ||
+            allocation.kind === 'stopping' ||
+            allocation.allocationId !== pendingMatch.allocationId ||
+            this.owners.credentials.outboundContainerId() !== input.outboundContainerId
+          ) {
+            return { ok: true, result: null };
+          }
+          try {
+            return {
+              ok: true,
+              result: resolvedNetworkSecretSchema.parse({
+                type: 'network',
+                key: pendingMatch.secret.key,
+                allowedHosts: pendingMatch.secret.allowedHosts,
+                locations: pendingMatch.secret.locations,
+                value,
+              }),
+            };
+          } catch (error) {
+            return { ok: false, error };
+          }
+        });
+      });
+    } catch (error) {
+      const failure = networkSecretBatchFailure(error);
+      for (const { match } of confirmedInputs) results[match.pending.offset] = failure;
+      return results;
+    }
+    for (const [offset, { match }] of confirmedInputs.entries()) {
+      if (offset >= confirmed.length) {
+        results[match.pending.offset] = networkSecretBatchFailure(undefined);
+        continue;
+      }
+      const outcome = confirmed[offset];
+      if (outcome === undefined || !outcome.ok) {
+        results[match.pending.offset] = networkSecretBatchFailure(
+          outcome === undefined ? undefined : outcome.error
+        );
+      } else if (outcome.result === null) {
+        results[match.pending.offset] = { fallback: true };
+      } else {
+        results[match.pending.offset] = { ok: true, result: outcome.result };
+      }
+    }
+    return results;
   }
 
   private envelopeKeys(): EnvelopeKeys {
@@ -3003,7 +3316,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.processes.get(processId);
   }
 
-  async getWorkspaceProcesses(): Promise<SandboxProcessRecord[]> {
+  async getWorkspaceProcesses(): Promise<SandboxProcessListRecord[]> {
     await this.initialized;
     return this.processes.list();
   }
@@ -3123,7 +3436,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     runtime: WorkspaceRuntimeStatus;
     workspace: WorkspaceSpecRecord | null;
     persistence: 'durable' | 'ephemeral';
-    processes: SandboxProcessRecord[];
+    processes: SandboxProcessListRecord[];
   }> {
     await this.initialized;
     const snapshot = await this.getStatusSnapshot(null);
@@ -3140,10 +3453,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const timers = this.sandboxTimers();
     // The workspace's own timeout wins over every origin-derived default, down
     // to the stopped state: a caller that asked for 30 minutes keeps it.
-    const configured = workspaceIdleTimeoutMs(readWorkspaceSpec(this.db));
+    const configured = readWorkspaceSpecPolicy(this.db)?.idleTimeoutMs ?? null;
     if (state?.kind !== 'connected') return configured ?? timers.idleMs;
-    const interactive = routesKeepInteractiveIdle(this.db);
-    const normal = configured ?? (interactive ? timers.idleMs : timers.unattendedIdleMs);
+    const normal =
+      configured ?? (routesKeepInteractiveIdle(this.db) ? timers.idleMs : timers.unattendedIdleMs);
     return Math.max(
       normal,
       this.wakeupPolicy().read(Date.now()).holdUntil - (state.lastActivityAt ?? Date.now())

@@ -3,12 +3,14 @@
 import { withBlacksmith } from '@useblacksmith/jest';
 import type { Config } from 'jest';
 
+import { resolveNativeTransformCacheDir } from '../../scripts/ci/native-transform-cache.mjs';
 import databaseBackedSuitePaths from '../../packages/db/database-backed-suites.json' with { type: 'json' };
 
 const useBlacksmithTestSelection =
   process.env.BLACKSMITH_TEST_SELECTION === '1' ||
   (process.env.GITHUB_ACTIONS === 'true' && process.env.BLACKSMITH_TEST_SELECTION !== '0');
 const isDevLocalTestRun = process.argv.some(arg => arg.includes('/dev/local/'));
+const kwfTransformCacheDir = resolveNativeTransformCacheDir('jest');
 // Only node:test files that use the subset emulated by the Jest node:test mock.
 const devLocalJestCompatibleTests = [
   '<rootDir>/../../dev/local/env-sync/parse.test.ts',
@@ -19,6 +21,7 @@ const devLocalJestCompatibleTests = [
 ];
 
 const config: Config = {
+  ...(kwfTransformCacheDir ? { cacheDirectory: kwfTransformCacheDir } : {}),
   testEnvironment: 'node',
   transform: {
     '^.+\\.[cm]?[jt]sx?$': [

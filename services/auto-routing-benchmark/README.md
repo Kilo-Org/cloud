@@ -16,12 +16,20 @@ design, invariants, and rollout/rollback.
   gets a weighted per-field score and a route hit (predicted
   `taskType/subtaskType` equals the golden route key — the only axes the
   decision engine reads); run summaries report both `accuracy` and
-  `routeAccuracy`. The classifier winner is the cheapest model whose weighted
-  `accuracy` meets `minAccuracy`. A failed call scores 0 and counts as a route
-  miss; there is no fallback classification.
-- **Decider benchmark** — runs the selected router's golden tasks per candidate through the real
-  `kilo` CLI inside a Cloudflare Container and grades mechanically. Efficient uses `DECIDER_CASES`;
-  frontier uses only `FRONTIER_CASES`, including its harder long-context tasks, tagged `frontier`.
+  `routeAccuracy`. Among graded summaries, the classifier winner is the cheapest
+  candidate whose weighted `accuracy` meets `minAccuracy` and, when
+  `classifierMaxP95LatencyMs` is set, whose measured p95 latency is within that
+  budget (ties prefer higher accuracy). If accuracy is met but no candidate meets the
+  latency budget, the lowest p95 wins (tie: lowest cost); if no candidate meets
+  `minAccuracy`, the most accurate wins (tie: lowest cost). No graded summaries
+  yields no winner. A failed call scores 0 and counts as a route miss; there is no
+  fallback classification.
+- **Decider benchmark** — runs the selected router's golden tasks per candidate and grades
+  mechanically. CLI cases run through the real `kilo` CLI inside a Cloudflare Container.
+  Active revision-3 Efficient runs measure `DECIDER_CASES` with the revised
+  `supp-agent-term-pwd-base` grading plus the 21 probe cuts (597 cases per repetition);
+  probe cases call the gateway directly rather than through the CLI. Frontier uses only
+  `FRONTIER_CASES` (294 cases), including its harder long-context tasks, tagged `frontier`.
   Results land in the decider registry (`benchmark_profiles`), keyed by
   `(router, model, variant, engine identity, repetitions)`. Engine identity includes the router
   and a hash of all selected dataset inputs. Each router's platform list and owner requests share
@@ -390,8 +398,10 @@ are read-only; step 2 cancels legacy work under the hold before the deploy, as d
    Verify no run is `running` and no chunk is `pending`, `queued` or `active` before enqueueing.
    Migration 0038 creates the paid request table. Check paid requests after the deploy.
 3. After the deploy and before release: run the late read-only checks with
-   `scripts/legacy-cancel.mjs --legacy-residue --remote` — the only mode defined for the
-   post-cutover schema. It reports legacy work (a run with `benchmark_runs.admission_marker IS
+   `scripts/legacy-cancel.mjs --legacy-residue --remote --expect-token <operator-pause-...> --min-remaining-ms <n>`
+   — the only mode defined for the post-cutover schema. The parser requires both flags in every
+   mode, and this mode still verifies the held pause token and lease before reporting. It reports
+   legacy work (a run with `benchmark_runs.admission_marker IS
    NULL`, the same predicate the paid Worker uses) separately from paid work, is read-only, and
    exits `4` if any legacy run is `running` or any legacy chunk is `pending`/`queued`/`active`.
    `--dry-run`, `--apply` and `--verify` all refuse on a post-cutover database (exit `4`, no
@@ -655,7 +665,9 @@ table's `productionTokenProfile`, or just the benchmark cost when that is absent
 
 For held-out measurement without deploying, set `OPENROUTER_API_KEY` and save pairs
 as `[{"model":"provider/model","variant":null}]`. `--suite efficient` (default) selects
-`DECIDER_CASES`; `--suite frontier` selects only `FRONTIER_CASES`, including its own
+the 576 `DECIDER_CASES` CLI cases; active revision-3 efficient decider runs add the 21
+probe cuts for 597 cases per repetition (probe cases call the gateway directly).
+`--suite frontier` selects only `FRONTIER_CASES` (294 cases), including its own
 harder long-context cases. Long-context prompts are materialized deterministically
 from each case's generator, seed, and target size. Efficient long-context cases target
 32k, 96k, and 160k tokens; frontier cases target 160k. These are deterministic size
@@ -1205,8 +1217,9 @@ The client eval routes (`/v1/eval/*`, below) require their own `auto-routing-ben
 ## Owner benchmark requests
 
 Custom routers (ADR 0005) name gateway models of either base router. A pool save validates the
-pool and records a registry row with both demand flags off: it never registers a benchmark, never
-drains a queue, and never charges. Each selected model expands through the live catalog into every
+pool and records a registry row with `user_requested` set and `platform_requested` off: it never
+registers a benchmark, never drains a queue, and never charges. Each selected model expands
+through the live catalog into every
 supported reasoning effort, or one default pair when there are no reasoning controls, and the
 worker measures exact model-effort pairs globally under the current engine identity and
 repetitions. Custom router tables rank every measured pair; the router, not the owner, chooses
@@ -1558,12 +1571,13 @@ Measured on the local stack with synthetic case results standing in for inferenc
 | 6 initialization | 22 s for 294 chunks / one lane; a 4426-chunk run took about 4 min of passes | 30–40 s before the first case on small platform runs; minutes on a 100-entry batch |
 | 7 → 8 first case started | 3 s after the run row | 13–40 s |
 | 8 first case result | 1–12 s (seeded) | 13–37 s |
-| 8 whole run | seeded instantly; not representative | p50 ≈ 38 min for 10 frontier pairs × 294 cases; ≈ 94 min for one efficient model × 576 cases × 3 reps |
+| 8 whole run | seeded instantly; not representative | p50 ≈ 38 min for 10 frontier pairs × 294 cases; ≈ 94 min for one efficient model × 597 cases (576 CLI cases + 21 probe cuts) × 3 reps |
 | 9–11 ready + published | 0.1 s (seeded → one dispatch tick) | 0.2–5 s after the run completes |
 
 End to end for one model through the admin path with a real measurement: allow **15 min to
-2 h** for an efficient model (576 cases × 3 reps at the current caps) and **10–50 min** for a
-frontier model, plus at most a minute of drain and a minute of initialization. Production
+2 h** for an efficient model (597 cases: 576 CLI cases plus 21 probe cuts, × 3 reps at the
+current caps) and **10–50 min** for a frontier model, plus at most a minute of drain and a
+minute of initialization. Production
 before the 2026-11-20 fixes took hours longer: p50 admit→ready was 2.9 h (platform) and
 5.8 h (owner), and admit→published 46 h; after them the same measurements are 38 min
 (platform) and 56–94 min (owner), and publish lands within seconds of run completion.

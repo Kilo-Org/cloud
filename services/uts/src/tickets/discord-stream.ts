@@ -21,7 +21,7 @@ import {
   ssoAuthorityForConnection,
   type AuthorityPorts,
 } from '../sso-authority/ports';
-import type { ServiceTokenVerifier } from '../subjects/service-tokens';
+import { admitServiceCaller, type ServiceTokenVerifier } from '../subjects/service-tokens';
 import { randomCredential, sha256 } from '../token/credentials';
 import {
   issueDiscordStreamTicket,
@@ -41,10 +41,13 @@ export async function handleDiscordStream(
   ports: AuthorityPorts
 ): Promise<Response> {
   if (request.method !== 'POST') return oauthError('invalid_request', 405);
-  const caller = await verify(request.headers.get('Authorization'), DISCORD_RUN_STREAM_PATHS[path]);
-  if (caller.status === 'unavailable') return temporarilyUnavailable();
-  if (caller.status !== 'verified' || caller.workload !== DISCORD_RUN_STREAM_WORKLOADS[path])
-    return oauthError('invalid_client', 401);
+  const caller = await admitServiceCaller(
+    request,
+    verify,
+    DISCORD_RUN_STREAM_PATHS[path],
+    workload => workload === DISCORD_RUN_STREAM_WORKLOADS[path]
+  );
+  if (caller instanceof Response) return caller;
   const environment = config.environment;
   const invalid = () => oauthError('invalid_grant', 403);
   const session = createIdentityStoreSession(connection, ctx);

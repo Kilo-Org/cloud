@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Подробностите за доставчика не можаха да се заредят.",
     "providerMetadataErrorDescription": "Опитайте отново, за да видите значките за политики и филтрите за седалище.",
     "providerBadgeSafetyOnly": "Само безопасност",
-    "providerBadgeByokRequired": "Изисква се BYOK"
+    "providerBadgeByokRequired": "Изисква се BYOK",
+    "providerDetails": "Детайли за доставчика",
+    "providerDetailsA11y": "Отвори подробности за {{provider}}",
+    "providerDetailsEmpty": "Няма модели за този доставчик",
+    "providerDetailsEmptyDescription": "Този доставчик няма модели в каталога на шлюза.",
+    "providerEnabled": "Включен за организацията",
+    "providerToggleA11y": "Разреши {{provider}} в тази организация",
+    "providerModelsDescription": "Включването или изключването на модел тук се отнася за всеки доставчик, който го предлага. Затворете този панел и изберете Запази, за да приложите.",
+    "badgeZdr": "ZDR (нулево задържане на данни)",
+    "byokOnly": "Само BYOK",
+    "byokOnlyDescription": "Изисква собствен API ключ на вашата организация за доставчика. Споразумението ви с доставчика определя как се обработват данните ви.",
+    "inferenceRegions": "Региони за инференция",
+    "selectAll": "Избери всички",
+    "deselectAll": "Отмени избора на всички",
+    "modelToggleA11y": "Разреши {{model}}",
+    "pendingAutoEnable": "Ще се включи автоматично"
   },
   "settingsSearch": {
     "placeholder": "Търсене в предпочитанията",
@@ -5969,5 +5984,20 @@
     "jetbrainsSubtitle": "Инсталирайте плъгина Kilo Code за JetBrains IDE.",
     "cliSubtitle": "Инсталирайте Kilo CLI.",
     "allOptions": "Преглед на всички опции за инсталиране"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Регистрите на заявките не можаха да бъдат заредени.",
+    "entrySubtitle": "Вашите лични заявки през шлюза",
+    "loadErrorTitle": "Неуспешно зареждане на логовете на заявките",
+    "permissionDenied": "Нямате разрешение да четете журнала на вашите заявки.",
+    "detailTitle": "Подробности за заявката",
+    "detail": {
+      "cacheHitTokens": "Токени за четене от кеша",
+      "latency": "Латентност",
+      "generationTime": "Време за генериране",
+      "userAgent": "Потребителски агент",
+      "timestamp": "Времева марка",
+      "requestId": "ID на заявката"
+    }
   }
 }

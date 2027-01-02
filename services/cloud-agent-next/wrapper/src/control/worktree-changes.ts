@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import fs, { type Stats } from 'node:fs';
+import type { Stats } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, dirname, join } from 'path';
@@ -43,6 +43,7 @@ import {
 import { git, withTimeoutAndAbort } from '../utils.js';
 import {
   WorktreeFileCaptureError,
+  canonicalWorktreeFileState,
   decodeWorktreeUtf8,
   fileOmissionReason,
   inspectWorktreeFile,
@@ -79,7 +80,9 @@ const REUSABLE_DISPLAY_OMISSIONS = new Set<FileOmissionReason>([
 const PATCH_FIELD_PREFIX_BYTES = Buffer.byteLength(',"patch":');
 const MIN_RECOVERY_PATCH_BYTES = PATCH_FIELD_PREFIX_BYTES + 2;
 const MAX_BLOB_CACHE_BYTES = 8 * 1024 * 1024;
-const MAX_BLOB_PREFETCH_BYTES = 8 * 1024 * 1024;
+const MAX_BLOB_CACHE_ENTRIES = 2_048;
+const MAX_BLOB_BATCH_BYTES = 8 * 1024 * 1024;
+const MAX_RETAINED_CONTENT_BYTES = 8 * 1024 * 1024;
 const RAW_HEADER =
   /^:([0-7]{6}) ([0-7]{6}) (?:[0-9a-f]{40}|[0-9a-f]{64}) (?:[0-9a-f]{40}|[0-9a-f]{64}) ([AMDTU])$/;
 
@@ -104,6 +107,12 @@ function parseCount(value: string): number {
 
 type FileModes = { before: string; after: string };
 type CapturedUntrackedFile = { bytes: Buffer; state: WorktreeFileState };
+type ContentInput = {
+  state?: WorktreeFileState;
+  bytes?: Buffer;
+  verifiedBytes?: boolean;
+  retainedBytes?: boolean;
+};
 type SnapshotGit = (
   args: string[],
   options?: {
@@ -166,10 +175,6 @@ export function parseWorktreeDiff(
   return result;
 }
 
-function sameDirectory(before: Stats, after: Stats): boolean {
-  return before.dev === after.dev && before.ino === after.ino && before.mode === after.mode;
-}
-
 function currentChildMatches(
   parents: WorktreeFileState['parents'],
   name: string,
@@ -198,18 +203,13 @@ async function readUntracked(
   captured?: Map<string, CapturedUntrackedFile>
 ): Promise<WorktreeChangesFile> {
   checkDeadline();
-  const fullPath = join(directory, path);
-  const parentPath = dirname(fullPath);
-  if ((await realpath(parentPath)) !== parentPath) {
-    throw new WorktreeFileCaptureError('unsupported');
-  }
   if (loadLibc() === null) throw new WorktreeFileCaptureError('capture_failed');
   const relativeParent = dirname(path);
   const parentInput = relativeParent === '.' ? '' : relativeParent;
   const pinned = openPinnedDirectoryPath(directory, parentInput, 'inconsistent');
   const parentFd = pinned.fd;
   try {
-    const name = basename(fullPath);
+    const name = basename(path);
     if (
       name.length === 0 ||
       name === '.' ||
@@ -252,17 +252,9 @@ async function readUntracked(
       return { ...file, additions: lineCount(target), countsComplete: true };
     }
     if (!before.isFile()) throw new WorktreeFileCaptureError('unsupported');
-    const state = captured ? await inspectWorktreeFile(directory, path) : undefined;
-    if (state) {
-      const stateParent = state.parents[state.parents.length - 1];
-      if (
-        !sameFile(state.stat, before) ||
-        !stateParent?.stat ||
-        !sameDirectory(stateParent.stat, fs.fstatSync(parentFd))
-      ) {
-        throw new Error(CAPTURE_FAILED);
-      }
-    }
+    const state = captured
+      ? canonicalWorktreeFileState(join(directory, path), pinned.parents, before)
+      : undefined;
     const opened = openPinnedFileAtResult(parentFd, name);
     if (!opened.ok) {
       if (opened.code === null) throw new WorktreeFileCaptureError('capture_failed');
@@ -305,11 +297,8 @@ async function readUntracked(
       ) {
         throw new Error(CAPTURE_FAILED);
       }
-      if (state) {
-        await verifyWorktreeFile(state);
-        if (complete && !file.binary && bytes.length <= MAX_WORKTREE_FILE_BYTES) {
-          captured?.set(path, { bytes, state });
-        }
+      if (state && complete && !file.binary && bytes.length <= MAX_WORKTREE_FILE_BYTES) {
+        captured?.set(path, { bytes, state });
       }
       checkDeadline();
       return file;
@@ -711,6 +700,7 @@ async function collectWorktree(
           failedFiles,
           runGit: snapshotGit,
           remainingTime: remainingFileTime,
+          deadline,
           reservedBytes: MAX_WORKTREE_CHANGES_BYTES + Buffer.byteLength(',"recovery":'),
           objectFormat,
           workload,
@@ -777,6 +767,7 @@ async function collectWorktree(
           failedFiles,
           runGit: snapshotGit,
           remainingTime: remainingFileTime,
+          deadline,
           captureContent: false,
           recoveryBudgetBytes,
           objectFormat,
@@ -847,7 +838,9 @@ const ALLOWED_FILE_MODES = ['000000', '100644', '100755'];
 
 type GitObjectFormat = 'sha1' | 'sha256';
 type BlobRequest = { ref: string; path: string; maxBytes: number };
-type CachedBlob = { size: number; bytes?: Buffer } | { error: unknown };
+type CachedBlobEntry = { error: unknown } | { oid?: string; size?: number; bytes?: Buffer };
+type CachedBlob = CachedBlobEntry & { expiresAt: number };
+type PendingBlob = { key: string; oid: string; size: number };
 type BatchDiffEntry = {
   file: WorktreeChangesFile;
   mode: FileModes | undefined;
@@ -1101,6 +1094,7 @@ async function collectSnapshotFiles({
   failedFiles,
   runGit,
   remainingTime,
+  deadline,
   captureContent = true,
   reservedBytes = 0,
   recoveryBudgetBytes,
@@ -1116,6 +1110,7 @@ async function collectSnapshotFiles({
   failedFiles: Map<string, FileOmissionReason>;
   runGit: SnapshotGit;
   remainingTime: () => number;
+  deadline: number;
   captureContent?: boolean;
   reservedBytes?: number;
   recoveryBudgetBytes?: number;
@@ -1127,15 +1122,34 @@ async function collectSnapshotFiles({
   );
   let totalBytes = encodedBytes({ summary, files: records }) + reservedBytes;
   const indices = new Map(records.map((record, index) => [worktreeFileIdentity(record), index]));
-  const contentInputs = new Map<string, { state?: WorktreeFileState; bytes?: Buffer }>();
+  const contentInputs = new Map<string, ContentInput>();
+  let retainedContentBytes = 0;
   const blobCache = new Map<string, CachedBlob>();
   let blobCacheBytes = 0;
+  const pendingBlobRequests: PendingBlob[] = [];
   const trackedPatchEntries = new Map<string, TrackedPatchEntry>();
   const fetchedTrackedGroups = new Set<string>();
   let remainingRecoveryPatchBytes = recoveryBudgetBytes;
 
   function patchCost(patch: string): number {
     return PATCH_FIELD_PREFIX_BYTES + encodedBytes(patch);
+  }
+
+  function releaseContentBytes(input: ContentInput): void {
+    if (input.retainedBytes && input.bytes) retainedContentBytes -= input.bytes.length;
+    input.bytes = undefined;
+    input.verifiedBytes = false;
+    input.retainedBytes = false;
+  }
+
+  function getCachedBlob(key: string): CachedBlob | undefined {
+    const cached = blobCache.get(key);
+    if (!cached) return undefined;
+    if (Date.now() >= cached.expiresAt) {
+      deleteCachedBlob(key);
+      return undefined;
+    }
+    return cached;
   }
 
   function deleteCachedBlob(key: string): void {
@@ -1151,14 +1165,42 @@ async function collectSnapshotFiles({
     const cached = blobCache.get(key);
     if (!cached || !('bytes' in cached) || cached.bytes === undefined) return;
     blobCacheBytes -= cached.bytes.length;
-    blobCache.set(key, { size: cached.size });
+    blobCache.set(key, {
+      oid: cached.oid,
+      size: cached.size ?? cached.bytes.length,
+      expiresAt: cached.expiresAt,
+    });
   }
 
-  function setCachedBlob(key: string, entry: CachedBlob): void {
+  function setCachedBlob(key: string, entry: CachedBlobEntry): void {
     deleteCachedBlob(key);
-    blobCache.set(key, entry);
-    if ('bytes' in entry && entry.bytes !== undefined) blobCacheBytes += entry.bytes.length;
-    while (blobCacheBytes > MAX_BLOB_CACHE_BYTES) {
+    blobCache.set(
+      key,
+      'error' in entry
+        ? { error: entry.error, expiresAt: deadline }
+        : {
+            oid: entry.oid,
+            size: entry.size,
+            bytes: entry.bytes,
+            expiresAt: deadline,
+          }
+    );
+    if ('bytes' in entry && entry.bytes !== undefined) {
+      blobCacheBytes += entry.bytes.length;
+      while (blobCacheBytes > MAX_BLOB_CACHE_BYTES) {
+        let demoted = false;
+        for (const oldKey of blobCache.keys()) {
+          const old = blobCache.get(oldKey);
+          if (old && 'bytes' in old && old.bytes !== undefined) {
+            releaseCachedBlobBytes(oldKey);
+            demoted = true;
+            break;
+          }
+        }
+        if (!demoted) break;
+      }
+    }
+    while (blobCache.size > MAX_BLOB_CACHE_ENTRIES) {
       const oldest = blobCache.keys().next().value;
       if (oldest === undefined) break;
       deleteCachedBlob(oldest);
@@ -1223,43 +1265,154 @@ async function collectSnapshotFiles({
   }
 
   async function readBlob(ref: string, path: string, maxBytes: number): Promise<Buffer> {
-    const blob = `${ref}:${path}`;
-    const sizeOutput = decodeWorktreeUtf8(await runGit(['cat-file', '-s', blob]));
-    if (!sizeOutput.endsWith('\n')) throw new Error(CAPTURE_FAILED);
-    const size = parseCount(sizeOutput.slice(0, -1));
+    const key = `${ref}\0${path}`;
+    const cached = getCachedBlob(key);
+    const knownOid = cached && !('error' in cached) ? cached.oid : undefined;
+    let size: number;
+    if (cached && !('error' in cached) && cached.size !== undefined) {
+      size = cached.size;
+    } else {
+      const blob = `${ref}:${path}`;
+      const sizeOutput = decodeWorktreeUtf8(await runGit(['cat-file', '-s', blob]));
+      if (!sizeOutput.endsWith('\n')) throw new Error(CAPTURE_FAILED);
+      size = parseCount(sizeOutput.slice(0, -1));
+      setCachedBlob(key, { oid: knownOid, size });
+    }
     if (size > maxBytes) throw new WorktreeFileCaptureError('too_large');
-    const bytes = await runGit(['cat-file', 'blob', blob], { maxOutputBytes: maxBytes });
+    const target = knownOid ?? `${ref}:${path}`;
+    const bytes = await runGit(['cat-file', 'blob', target], { maxOutputBytes: maxBytes });
     if (bytes.length !== size) throw new WorktreeFileCaptureError('inconsistent');
     return bytes;
   }
 
+  function takeBlobBatch(key: string): PendingBlob[] | undefined {
+    const index = pendingBlobRequests.findIndex(entry => entry.key === key);
+    if (index < 0) return undefined;
+    pendingBlobRequests.splice(0, index);
+    const batch: PendingBlob[] = [];
+    let outputBytes = 0;
+    let consumed = 0;
+    for (const entry of pendingBlobRequests) {
+      if (batch.length >= 256) break;
+      const cached = getCachedBlob(entry.key);
+      if (cached && ('error' in cached || cached.bytes !== undefined)) {
+        consumed += 1;
+        continue;
+      }
+      const responseBytes = entry.oid.length + 8 + String(entry.size).length + entry.size;
+      if (batch.length > 0 && outputBytes + responseBytes > MAX_BLOB_BATCH_BYTES) break;
+      batch.push(entry);
+      outputBytes += responseBytes;
+      consumed += 1;
+    }
+    pendingBlobRequests.splice(0, consumed);
+    return batch.length > 0 ? batch : undefined;
+  }
+
+  async function fetchBlobBatch(batch: PendingBlob[]): Promise<void> {
+    try {
+      const output = await runGit(['cat-file', '--batch'], {
+        stdin: `${batch.map(entry => entry.oid).join('\n')}\n`,
+        maxOutputBytes: batch.reduce(
+          (sum, entry) => sum + entry.oid.length + 8 + String(entry.size).length + entry.size,
+          0
+        ),
+      });
+      const fetched: PendingBlob[] = [];
+      const fetchedBytes: Buffer[] = [];
+      let offset = 0;
+      for (const entry of batch) {
+        const headerEnd = output.indexOf(0x0a, offset);
+        if (headerEnd < 0) throw new Error(CAPTURE_FAILED);
+        if (
+          output.subarray(offset, headerEnd).toString('utf8') !== `${entry.oid} blob ${entry.size}`
+        ) {
+          throw new Error(CAPTURE_FAILED);
+        }
+        const start = headerEnd + 1;
+        const end = start + entry.size;
+        if (end >= output.length || output[end] !== 0x0a) throw new Error(CAPTURE_FAILED);
+        const bytes = output.subarray(start, end);
+        if (bytes.length !== entry.size) throw new Error(CAPTURE_FAILED);
+        fetched.push(entry);
+        fetchedBytes.push(bytes);
+        offset = end + 1;
+      }
+      if (offset !== output.length) throw new Error(CAPTURE_FAILED);
+      for (const [index, entry] of fetched.entries()) {
+        const bytes = fetchedBytes[index];
+        if (bytes === undefined) throw new Error(CAPTURE_FAILED);
+        setCachedBlob(entry.key, { oid: entry.oid, size: entry.size, bytes });
+      }
+      return;
+    } catch {
+      // Isolate batch failures by reading each validated object individually.
+    }
+    for (const entry of batch) {
+      try {
+        const bytes = await runGit(['cat-file', 'blob', entry.oid], {
+          maxOutputBytes: Math.max(1, entry.size + 1),
+        });
+        if (bytes.length !== entry.size) throw new WorktreeFileCaptureError('inconsistent');
+        setCachedBlob(entry.key, { oid: entry.oid, size: entry.size, bytes });
+      } catch (error) {
+        setCachedBlob(entry.key, { error });
+      }
+    }
+  }
+
   async function getBlob(ref: string, path: string, maxBytes: number): Promise<Buffer> {
     const key = `${ref}\0${path}`;
-    const cached = blobCache.get(key);
+    const cached = getCachedBlob(key);
     if (cached) {
       if ('error' in cached) throw cached.error;
-      if (cached.size > maxBytes) throw new WorktreeFileCaptureError('too_large');
+      if (cached.size !== undefined && cached.size > maxBytes) {
+        throw new WorktreeFileCaptureError('too_large');
+      }
       if (cached.bytes !== undefined) return cached.bytes;
     }
+    const batch = takeBlobBatch(key);
+    if (batch !== undefined) await fetchBlobBatch(batch);
+    const after = getCachedBlob(key);
+    if (after) {
+      if ('error' in after) throw after.error;
+      if (after.size !== undefined && after.size > maxBytes) {
+        throw new WorktreeFileCaptureError('too_large');
+      }
+      if (after.bytes !== undefined) return after.bytes;
+    }
     const bytes = await readBlob(ref, path, maxBytes);
-    setCachedBlob(key, { size: bytes.length, bytes });
+    const existing = getCachedBlob(key);
+    const oid = existing && !('error' in existing) ? existing.oid : undefined;
+    setCachedBlob(key, { oid, size: bytes.length, bytes });
     return bytes;
   }
 
   async function prefetchBlobs(requests: BlobRequest[]): Promise<void> {
+    pendingBlobRequests.length = 0;
     if (requests.length === 0) return;
-    const pending = new Map<string, BlobRequest & { key: string }>();
+    const unique = new Map<string, BlobRequest & { key: string }>();
     for (const request of requests) {
       if (/[\r\n]/.test(request.path)) continue;
       const key = `${request.ref}\0${request.path}`;
-      const existing = pending.get(key);
+      const existing = unique.get(key);
       if (!existing || request.maxBytes > existing.maxBytes) {
-        pending.set(key, { key, ...request });
+        unique.set(key, { key, ...request });
       }
     }
-    let remainingPrefetchBytes = MAX_BLOB_PREFETCH_BYTES;
+    const entries = [...unique.values()];
+    const needsCheck: Array<BlobRequest & { key: string }> = [];
+    for (const entry of entries) {
+      const cached = getCachedBlob(entry.key);
+      if (!cached) {
+        needsCheck.push(entry);
+        continue;
+      }
+      if ('error' in cached || cached.bytes !== undefined) continue;
+      if (cached.oid === undefined || cached.size === undefined) needsCheck.push(entry);
+    }
     for (const chunk of chunkItems(
-      [...pending.values()],
+      needsCheck,
       entry => Buffer.byteLength(entry.ref) + 1 + Buffer.byteLength(entry.path),
       32 * 1024,
       256
@@ -1284,7 +1437,6 @@ async function collectSnapshotFiles({
       } catch {
         continue;
       }
-      const toFetch: Array<{ key: string; oid: string; size: number }> = [];
       for (const [index, entry] of chunk.entries()) {
         const match = /^([0-9a-f]{40}|[0-9a-f]{64}) (blob|tree|commit|tag) (0|[1-9][0-9]*)$/.exec(
           lines[index]
@@ -1300,54 +1452,15 @@ async function collectSnapshotFiles({
           setCachedBlob(entry.key, { error });
           continue;
         }
-        if (size > entry.maxBytes) {
-          setCachedBlob(entry.key, { size });
-          continue;
-        }
-        if (size > remainingPrefetchBytes) continue;
-        remainingPrefetchBytes -= size;
-        toFetch.push({ key: entry.key, oid: match[1], size });
+        setCachedBlob(entry.key, { oid: match[1], size });
       }
-      for (const fetchChunk of chunkItems(
-        toFetch,
-        entry => entry.oid.length + 6 + String(entry.size).length + 1 + entry.size + 1,
-        8 * 1024 * 1024,
-        256
-      )) {
-        try {
-          const output = await runGit(['cat-file', '--batch'], {
-            stdin: `${fetchChunk.map(entry => entry.oid).join('\n')}\n`,
-            maxOutputBytes: fetchChunk.reduce(
-              (sum, entry) =>
-                sum + entry.oid.length + 6 + String(entry.size).length + 1 + entry.size + 1,
-              0
-            ),
-          });
-          const fetched: Array<{ key: string; bytes: Buffer }> = [];
-          let offset = 0;
-          for (const entry of fetchChunk) {
-            const headerEnd = output.indexOf(0x0a, offset);
-            if (headerEnd < 0) throw new Error(CAPTURE_FAILED);
-            if (
-              output.subarray(offset, headerEnd).toString('utf8') !==
-              `${entry.oid} blob ${entry.size}`
-            ) {
-              throw new Error(CAPTURE_FAILED);
-            }
-            const start = headerEnd + 1;
-            const end = start + entry.size;
-            if (end >= output.length || output[end] !== 0x0a) throw new Error(CAPTURE_FAILED);
-            fetched.push({ key: entry.key, bytes: output.subarray(start, end) });
-            offset = end + 1;
-          }
-          if (offset !== output.length) throw new Error(CAPTURE_FAILED);
-          for (const entry of fetched) {
-            setCachedBlob(entry.key, { size: entry.bytes.length, bytes: entry.bytes });
-          }
-        } catch {
-          // Fall back to single-file readBlob when the batch command fails.
-        }
-      }
+    }
+    for (const entry of entries) {
+      const cached = getCachedBlob(entry.key);
+      if (!cached || 'error' in cached || cached.bytes !== undefined) continue;
+      if (cached.oid === undefined || cached.size === undefined) continue;
+      if (cached.size > entry.maxBytes) continue;
+      pendingBlobRequests.push({ key: entry.key, oid: cached.oid, size: cached.size });
     }
   }
 
@@ -1547,10 +1660,10 @@ async function collectSnapshotFiles({
         ? undefined
         : (cached?.state ??
           (await inspectWorktreeFile(root, file.path, file.status === 'deleted')));
-      if (cached?.state) await verifyWorktreeFile(cached.state);
-      const input = { state, bytes: cached?.bytes };
+      const input: ContentInput = { state, bytes: cached?.bytes };
       contentInputs.set(identity, input);
       let patchBytes: Buffer;
+      let stateVerified = false;
       if (file.tracked && (committed || file.status !== 'deleted')) {
         const groupKey = `${beforeRef}\0${committed ? '1' : '0'}`;
         if (!fetchedTrackedGroups.has(groupKey)) {
@@ -1609,12 +1722,17 @@ async function collectSnapshotFiles({
         const readLimit = recreated
           ? MAX_WORKTREE_FILE_BYTES
           : maxPatchOutputBytes(MAX_WORKTREE_FILE_BYTES);
-        const bytes = deleted
-          ? await getBlob(beforeRef, file.path, readLimit)
-          : (cached?.bytes ??
-            (await readWorktreeFile(state, readLimit, remainingTime, {
-              preVerified: true,
-            })));
+        let bytes: Buffer;
+        if (deleted) {
+          bytes = await getBlob(beforeRef, file.path, readLimit);
+        } else if (cached?.bytes) {
+          bytes = cached.bytes;
+        } else {
+          bytes = await readWorktreeFile(state, readLimit, remainingTime, {
+            preVerified: true,
+          });
+          stateVerified = true;
+        }
         input.bytes = bytes;
         if (isBinary(bytes)) throw new WorktreeFileCaptureError('binary');
         decodeWorktreeUtf8(bytes);
@@ -1644,7 +1762,7 @@ async function collectSnapshotFiles({
           }
         }
       }
-      if (state) await verifyWorktreeFile(state);
+      if (state && !stateVerified) await verifyWorktreeFile(state);
       remainingTime();
       if (isBinary(patchBytes)) throw new WorktreeFileCaptureError('binary');
       let patch = decodeWorktreeUtf8(patchBytes);
@@ -1666,35 +1784,55 @@ async function collectSnapshotFiles({
       if (file.tracked && file.status !== 'deleted' && state) {
         const afterHash = /^index [0-9a-f]+\.\.([0-9a-f]+)(?: [0-7]{6})?$/m.exec(patch)?.[1];
         if (afterHash) {
-          const verified = await withStableWorktreeFile(
+          const size = state.stat?.size;
+          const retain =
+            captureContent &&
+            !committed &&
+            size !== undefined &&
+            size < MAX_WORKTREE_CONTENT_BYTES &&
+            retainedContentBytes + size <= MAX_RETAINED_CONTENT_BYTES;
+          const verification = await withStableWorktreeFile(
             state,
             remainingTime,
             async handle => {
-              const size = state.stat?.size;
               if (size !== undefined && size <= MAX_WORKTREE_FILE_BYTES) {
                 const hash = createHash(objectFormat);
                 hash.update(`blob ${size}\0`);
-                const chunk = Buffer.alloc(Math.min(Math.max(size, 1), 64 * 1024));
+                const content = retain ? Buffer.alloc(size) : undefined;
+                const chunk = content ?? Buffer.alloc(Math.min(Math.max(size, 1), 64 * 1024));
                 let offset = 0;
                 while (offset < size) {
                   remainingTime();
                   const length = Math.min(chunk.length, size - offset);
-                  const { bytesRead } = await handle.read(chunk, 0, length, offset);
+                  const { bytesRead } = content
+                    ? await handle.read(content, offset, length, offset)
+                    : await handle.read(chunk, 0, length, offset);
                   if (bytesRead === 0) throw new WorktreeFileCaptureError('inconsistent');
-                  hash.update(chunk.subarray(0, bytesRead));
+                  const start = content ? offset : 0;
+                  hash.update(chunk.subarray(start, start + bytesRead));
                   offset += bytesRead;
                 }
-                if (hash.digest('hex') === afterHash) return true;
+                if (hash.digest('hex') === afterHash) {
+                  return { verified: true, content };
+                }
               }
               const actualHash = await runGit(['hash-object', `--path=${file.path}`, '--stdin'], {
                 stdinFd: handle.fd,
                 maxOutputBytes: 65,
               });
-              return decodeWorktreeUtf8(actualHash) === `${afterHash}\n`;
+              return {
+                verified: decodeWorktreeUtf8(actualHash) === `${afterHash}\n`,
+              };
             },
             { preVerified: true }
           );
-          if (!verified) throw new WorktreeFileCaptureError('inconsistent');
+          if (!verification.verified) throw new WorktreeFileCaptureError('inconsistent');
+          if (verification.content) {
+            input.bytes = verification.content;
+            input.verifiedBytes = true;
+            input.retainedBytes = true;
+            retainedContentBytes += verification.content.length;
+          }
         } else if (file.additions !== 0 || file.deletions !== 0) {
           throw new WorktreeFileCaptureError('inconsistent');
         }
@@ -1704,12 +1842,14 @@ async function collectSnapshotFiles({
         diff: { status: 'available', patch },
       });
       if (failure) throw new WorktreeFileCaptureError(failure);
-      if (input.bytes && input.bytes.length >= MAX_WORKTREE_CONTENT_BYTES) input.bytes = undefined;
+      if (input.bytes && input.bytes.length >= MAX_WORKTREE_CONTENT_BYTES) {
+        releaseContentBytes(input);
+      }
     } catch (error) {
       const reason = fileOmissionReason(error);
       replace(omittedRecord(summary.revision, file, reason));
       const input = contentInputs.get(identity);
-      if (input) input.bytes = undefined;
+      if (input) releaseContentBytes(input);
       if (!['too_large', 'line_limit', 'budget_exhausted'].includes(reason)) {
         contentInputs.delete(identity);
       }
@@ -1725,8 +1865,7 @@ async function collectSnapshotFiles({
     }
   }
   trackedPatchEntries.clear();
-  blobCache.clear();
-  blobCacheBytes = 0;
+  pendingBlobRequests.length = 0;
 
   const contentBlobRequests: BlobRequest[] = [];
   for (const file of captureContent ? ordered : []) {
@@ -1761,18 +1900,13 @@ async function collectSnapshotFiles({
     const record = records[index];
     try {
       remainingTime();
-      if (input.state) await verifyWorktreeFile(input.state);
       let bytes: Buffer;
-      let stateVerified = false;
       if (file.status === 'deleted') {
         const beforeRef =
           file.scope === 'uncommitted' ? summary.comparison.head : summary.comparison.mergeBase;
-        if (input.bytes) {
-          bytes = input.bytes;
-          stateVerified = true;
-        } else {
-          bytes = await getBlob(beforeRef, file.path, MAX_WORKTREE_CONTENT_BYTES - 1);
-        }
+        bytes =
+          input.bytes ?? (await getBlob(beforeRef, file.path, MAX_WORKTREE_CONTENT_BYTES - 1));
+        if (input.state) await verifyWorktreeFile(input.state);
       } else if (file.scope === 'against-base-branch') {
         bytes = await getBlob(summary.comparison.head, file.path, MAX_WORKTREE_CONTENT_BYTES - 1);
       } else {
@@ -1780,8 +1914,8 @@ async function collectSnapshotFiles({
           throw new WorktreeFileCaptureError('too_large');
         }
         if (input.bytes) {
+          if (!input.verifiedBytes) await verifyWorktreeFile(input.state);
           bytes = input.bytes;
-          stateVerified = true;
         } else {
           bytes = await readWorktreeFile(
             input.state,
@@ -1789,10 +1923,8 @@ async function collectSnapshotFiles({
             remainingTime,
             { preVerified: true }
           );
-          stateVerified = true;
         }
       }
-      if (input.state && !stateVerified) await verifyWorktreeFile(input.state);
       remainingTime();
       if (isBinary(bytes)) throw new WorktreeFileCaptureError('binary');
       const text = decodeWorktreeUtf8(bytes);
@@ -1827,8 +1959,14 @@ async function collectSnapshotFiles({
         blobKey = `${summary.comparison.head}\0${file.path}`;
       }
       if (blobKey !== undefined) deleteCachedBlob(blobKey);
+      releaseContentBytes(input);
       contentInputs.delete(identity);
     }
   }
+  for (const input of contentInputs.values()) releaseContentBytes(input);
+  contentInputs.clear();
+  pendingBlobRequests.length = 0;
+  blobCache.clear();
+  blobCacheBytes = 0;
   return records;
 }

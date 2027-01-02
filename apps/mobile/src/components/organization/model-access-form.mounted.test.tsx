@@ -148,6 +148,8 @@ function element(
     catalog?: readonly CatalogModel[];
     models?: readonly AvailableModel[];
     providerDetails?: ProviderDetailsState;
+    providerDetailsIsFetching?: boolean;
+    onRetryProviderDetails?: () => void;
   } = {}
 ) {
   return createElement(ModelAccessForm, {
@@ -166,6 +168,8 @@ function element(
     disableNewModels: overrides.disableNewModels,
     providerNames: {},
     providerDetails: overrides.providerDetails,
+    providerDetailsIsFetching: overrides.providerDetailsIsFetching,
+    onRetryProviderDetails: overrides.onRetryProviderDetails,
     gateway: undefined,
     gatewayIsError: false,
     gatewayIsFetching: false,
@@ -1549,6 +1553,58 @@ describe('ModelAccessForm durable draft', () => {
         modelAllowList: ['anthropic/claude', 'openai/gpt'],
       });
       expect(draftStore.clear).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('provider details query state', () => {
+  it('forwards the provider details payload and retry to the providers list', () => {
+    const onRetryProviderDetails = vi.fn<() => void>();
+    const providerDetails: ProviderDetailsState = {
+      status: 'ready',
+      providers: [],
+    };
+    const root = render(['anthropic'], {
+      providerDetails,
+      providerDetailsIsFetching: true,
+      onRetryProviderDetails,
+    });
+    selectTab(root, 'providers');
+
+    expect(list(root, 'ProviderAllowList').props).toMatchObject({
+      providerDetails: { providers: [] },
+      providerDetailsIsPending: false,
+      providerDetailsIsError: false,
+      providerDetailsIsFetching: true,
+      onRetryProviderDetails,
+    });
+  });
+
+  it('marks provider details loading while the catalog is pending', () => {
+    const root = render(['anthropic'], {
+      providerDetails: { status: 'loading' },
+      catalogIsPending: true,
+    });
+    selectTab(root, 'providers');
+
+    expect(list(root, 'ProviderAllowList').props).toMatchObject({
+      providerDetails: undefined,
+      providerDetailsIsPending: true,
+      providerDetailsIsError: false,
+    });
+  });
+
+  it('marks provider details failed when the catalog is unavailable', () => {
+    const root = render(['anthropic'], {
+      providerDetails: { status: 'error' },
+      catalogUnavailable: true,
+    });
+    selectTab(root, 'providers');
+
+    expect(list(root, 'ProviderAllowList').props).toMatchObject({
+      providerDetails: undefined,
+      providerDetailsIsPending: false,
+      providerDetailsIsError: true,
     });
   });
 });

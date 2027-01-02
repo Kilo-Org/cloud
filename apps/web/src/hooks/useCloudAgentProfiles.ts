@@ -42,8 +42,10 @@ import type {
   ProfileSummary,
   ProfileSummaryWithOwner,
   ProfileVarResponse,
+  RepoBinding,
 } from '@kilocode/cloud-agent-profile';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
+import { useUtsBrowserStatus } from '@/components/auth/uts-browser-status-context';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import {
   useInvalidateCloudAgentSettings,
@@ -59,6 +61,7 @@ export type {
   ProfileSelectorSummary,
   ProfileSummary,
   ProfileSummaryWithOwner,
+  RepoBinding,
 };
 
 export type ProfileVar = ProfileVarResponse;
@@ -89,6 +92,102 @@ export type CombinedProfileMetadataResult = CanonicalCombinedProfileMetadataResu
   allProfiles: ProfileMetadataWithOwner[];
 };
 
+type ProfileQueryOptionsShape = {
+  queryKey: readonly unknown[];
+  enabled?: unknown;
+};
+
+type ProfileQueryGateState = {
+  pending: boolean;
+  requested: boolean;
+};
+
+const profileQueryGateStates = new WeakMap<object, ProfileQueryGateState>();
+
+/**
+ * Keys cloud agent profile queries by the resolved viewer identity inside UtsSessionProvider and
+ * disables fetching until an authenticated viewer is available. Outside the provider, the query
+ * options are returned unchanged so existing standalone callers keep their key and enabled state.
+ * While the viewer gate holds an otherwise enabled query idle during a pending identity
+ * resolution, the hook reports loading instead of letting consumers treat it as an empty failure.
+ */
+function useProfileQueryOptions<T extends ProfileQueryOptionsShape>(options: T): T {
+  const uts = useUtsBrowserStatus();
+  if (uts === null) return options;
+  const viewer = uts.viewerUser?.id;
+  const gate = uts.status === 'authenticated' && uts.viewerRetained !== false && Boolean(viewer);
+  const requested = options.enabled === undefined ? true : Boolean(options.enabled);
+  const gated = {
+    ...options,
+    queryKey: [...options.queryKey, { viewer: viewer ?? null, reset: uts.identityReset ?? 0 }],
+    enabled: requested && gate,
+  } as T;
+  profileQueryGateStates.set(gated, {
+    pending: !gate && uts.status !== 'unauthenticated',
+    requested,
+  });
+  return gated;
+}
+
+function useProfileQueryGateLoading<T extends { isLoading: boolean; data?: unknown }>(
+  result: T,
+  options: ProfileQueryOptionsShape
+): T {
+  const state = profileQueryGateStates.get(options);
+  const loading = state?.pending === true && result.data === undefined && state.requested;
+  const latest = useRef({ result, loading });
+  latest.current.result = result;
+  latest.current.loading = loading;
+  const proxyRef = useRef<{ signature: string; proxy: T } | null>(null);
+  if (!loading) return result;
+  const signature = JSON.stringify(options.queryKey);
+  if (proxyRef.current?.signature !== signature) {
+    proxyRef.current = {
+      signature,
+      proxy: new Proxy({} as T, {
+        get(_target, property) {
+          const current = latest.current;
+          if (current.loading) {
+            if (property === 'isLoading') {
+              void current.result.data;
+              return true;
+            }
+            if (property === 'isFetching') return true;
+            if (property === 'fetchStatus') return 'fetching';
+            if (property === 'status') return 'pending';
+            if (property === 'isPending') {
+              void current.result.data;
+              return true;
+            }
+            if (property === 'isError') return false;
+            if (property === 'error') return null;
+            if (property === 'isLoadingError') return false;
+            if (property === 'isRefetchError') return false;
+            if (property === 'isSuccess') return false;
+            if (property === 'isInitialLoading') {
+              void current.result.data;
+              return true;
+            }
+            if (property === 'isPaused') return false;
+          }
+          return Reflect.get(current.result, property);
+        },
+        has(_target, property) {
+          return Reflect.has(latest.current.result, property);
+        },
+        ownKeys() {
+          return Reflect.ownKeys(latest.current.result);
+        },
+        getOwnPropertyDescriptor(_target, property) {
+          const descriptor = Reflect.getOwnPropertyDescriptor(latest.current.result, property);
+          return descriptor === undefined ? undefined : { ...descriptor, configurable: true };
+        },
+      }),
+    };
+  }
+  return proxyRef.current.proxy;
+}
+
 type UseProfilesOptions = {
   organizationId?: string;
   enabled?: boolean;
@@ -100,8 +199,7 @@ type UseProfilesOptions = {
 export function useProfiles(options: UseProfilesOptions = {}) {
   const { organizationId, enabled = true } = options;
   const trpc = useTRPC();
-
-  return useQuery(
+  const queryOptions = useProfileQueryOptions(
     trpc.agentProfiles.list.queryOptions(
       { organizationId },
       {
@@ -111,6 +209,8 @@ export function useProfiles(options: UseProfilesOptions = {}) {
       }
     )
   );
+
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 type UseProfileOptions = {
@@ -124,8 +224,7 @@ type UseProfileOptions = {
 export function useProfileMetadata(options: UseProfilesOptions = {}) {
   const { organizationId, enabled = true } = options;
   const trpc = useTRPC();
-
-  return useQuery(
+  const queryOptions = useProfileQueryOptions(
     trpc.agentProfiles.listMetadata.queryOptions(
       { organizationId },
       {
@@ -135,6 +234,8 @@ export function useProfileMetadata(options: UseProfilesOptions = {}) {
       }
     )
   );
+
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -143,8 +244,7 @@ export function useProfileMetadata(options: UseProfilesOptions = {}) {
 export function useProfileSelectorSummaries(options: UseProfilesOptions = {}) {
   const { organizationId, enabled = true } = options;
   const trpc = useTRPC();
-
-  return useQuery(
+  const queryOptions = useProfileQueryOptions(
     trpc.agentProfiles.listSelectorSummaries.queryOptions(
       { organizationId },
       {
@@ -154,6 +254,8 @@ export function useProfileSelectorSummaries(options: UseProfilesOptions = {}) {
       }
     )
   );
+
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -162,8 +264,7 @@ export function useProfileSelectorSummaries(options: UseProfilesOptions = {}) {
 export function useProfile(profileId: string, options: UseProfileOptions = {}) {
   const { organizationId, enabled = true } = options;
   const trpc = useTRPC();
-
-  return useQuery(
+  const queryOptions = useProfileQueryOptions(
     trpc.agentProfiles.get.queryOptions(
       { profileId, organizationId },
       {
@@ -173,6 +274,8 @@ export function useProfile(profileId: string, options: UseProfileOptions = {}) {
       }
     )
   );
+
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -181,8 +284,7 @@ export function useProfile(profileId: string, options: UseProfileOptions = {}) {
 export function useProfileOverview(profileId: string, options: UseProfileOptions = {}) {
   const { organizationId, enabled = true } = options;
   const trpc = useTRPC();
-
-  return useQuery(
+  const queryOptions = useProfileQueryOptions(
     trpc.agentProfiles.overview.queryOptions(
       { profileId, organizationId },
       {
@@ -192,6 +294,8 @@ export function useProfileOverview(profileId: string, options: UseProfileOptions
       }
     )
   );
+
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -200,8 +304,7 @@ export function useProfileOverview(profileId: string, options: UseProfileOptions
 export function useProfileVars(profileId: string, options: UseProfileOptions = {}) {
   const { organizationId, enabled = true } = options;
   const trpc = useTRPC();
-
-  return useQuery(
+  const queryOptions = useProfileQueryOptions(
     trpc.agentProfiles.vars.queryOptions(
       { profileId, organizationId },
       {
@@ -211,6 +314,8 @@ export function useProfileVars(profileId: string, options: UseProfileOptions = {
       }
     )
   );
+
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -219,8 +324,7 @@ export function useProfileVars(profileId: string, options: UseProfileOptions = {
 export function useProfileCommands(profileId: string, options: UseProfileOptions = {}) {
   const { organizationId, enabled = true } = options;
   const trpc = useTRPC();
-
-  return useQuery(
+  const queryOptions = useProfileQueryOptions(
     trpc.agentProfiles.commands.queryOptions(
       { profileId, organizationId },
       {
@@ -230,6 +334,8 @@ export function useProfileCommands(profileId: string, options: UseProfileOptions
       }
     )
   );
+
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -238,8 +344,7 @@ export function useProfileCommands(profileId: string, options: UseProfileOptions
 export function useProfileMcpServers(profileId: string, options: UseProfileOptions = {}) {
   const { organizationId, enabled = true } = options;
   const trpc = useTRPC();
-
-  return useQuery(
+  const queryOptions = useProfileQueryOptions(
     trpc.agentProfiles.mcpServers.queryOptions(
       { profileId, organizationId },
       {
@@ -249,6 +354,8 @@ export function useProfileMcpServers(profileId: string, options: UseProfileOptio
       }
     )
   );
+
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -257,8 +364,7 @@ export function useProfileMcpServers(profileId: string, options: UseProfileOptio
 export function useProfileSkills(profileId: string, options: UseProfileOptions = {}) {
   const { organizationId, enabled = true } = options;
   const trpc = useTRPC();
-
-  return useQuery(
+  const queryOptions = useProfileQueryOptions(
     trpc.agentProfiles.skills.queryOptions(
       { profileId, organizationId },
       {
@@ -268,6 +374,8 @@ export function useProfileSkills(profileId: string, options: UseProfileOptions =
       }
     )
   );
+
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -276,8 +384,7 @@ export function useProfileSkills(profileId: string, options: UseProfileOptions =
 export function useProfileAgents(profileId: string, options: UseProfileOptions = {}) {
   const { organizationId, enabled = true } = options;
   const trpc = useTRPC();
-
-  return useQuery(
+  const queryOptions = useProfileQueryOptions(
     trpc.agentProfiles.agents.queryOptions(
       { profileId, organizationId },
       {
@@ -287,6 +394,8 @@ export function useProfileAgents(profileId: string, options: UseProfileOptions =
       }
     )
   );
+
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -295,8 +404,7 @@ export function useProfileAgents(profileId: string, options: UseProfileOptions =
 export function useProfileKiloCommands(profileId: string, options: UseProfileOptions = {}) {
   const { organizationId, enabled = true } = options;
   const trpc = useTRPC();
-
-  return useQuery(
+  const queryOptions = useProfileQueryOptions(
     trpc.agentProfiles.kiloCommands.queryOptions(
       { profileId, organizationId },
       {
@@ -306,6 +414,8 @@ export function useProfileKiloCommands(profileId: string, options: UseProfileOpt
       }
     )
   );
+
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -314,8 +424,7 @@ export function useProfileKiloCommands(profileId: string, options: UseProfileOpt
 export function useProfileInstructions(profileId: string, options: UseProfileOptions = {}) {
   const { organizationId, enabled = true } = options;
   const trpc = useTRPC();
-
-  return useQuery(
+  const queryOptions = useProfileQueryOptions(
     trpc.agentProfiles.instructions.queryOptions(
       { profileId, organizationId },
       {
@@ -325,6 +434,8 @@ export function useProfileInstructions(profileId: string, options: UseProfileOpt
       }
     )
   );
+
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 type ProfileUpdatePatch = {
@@ -417,10 +528,11 @@ function patchCachedQueryData<T>(
   queryKey: readonly unknown[],
   update: (data: T) => T
 ) {
-  const data = queryClient.getQueryData<T>(queryKey);
-  if (data === undefined) return;
-  const next = update(data);
-  if (next !== data) queryClient.setQueryData(queryKey, next);
+  for (const [key, data] of queryClient.getQueriesData<T>({ queryKey })) {
+    if (data === undefined) continue;
+    const next = update(data);
+    if (next !== data) queryClient.setQueryData(key, next);
+  }
 }
 
 function patchCachedCombinedProfileQueries<T extends CombinedProfileMetadataCache>(
@@ -436,13 +548,6 @@ function patchCachedCombinedProfileQueries<T extends CombinedProfileMetadataCach
     if (next !== data) queryClient.setQueryData(key, next);
   }
 }
-
-type RepoBindingCacheRow = {
-  repoFullName: string;
-  platform: string;
-  profileId: string;
-  profileName: string;
-};
 
 function patchCachedProfileUpdate(
   queryClient: QueryClient,
@@ -503,7 +608,7 @@ function patchCachedProfileUpdate(
       return repositories === data.repositories ? data : { ...data, repositories };
     }
   );
-  patchCachedQueryData<RepoBindingCacheRow[]>(
+  patchCachedQueryData<RepoBinding[]>(
     queryClient,
     trpc.agentProfiles.listRepoBindings.queryKey({ organizationId: ownerOrganizationId }),
     data => patchProfileNamedRows(data, profileId, name)
@@ -610,6 +715,39 @@ export async function saveProfileNetworkSecrets(
   };
 }
 
+function patchCachedSkillEnabled(
+  queryClient: QueryClient,
+  trpc: ReturnType<typeof useTRPC>,
+  profileId: string,
+  organizationId: string | undefined,
+  skillId: string,
+  enabled: boolean,
+  updatedAt: string
+) {
+  const patchSkills = (skills: ProfileSkill[]): ProfileSkill[] => {
+    let changed = false;
+    const patched = skills.map(skill => {
+      if (skill.id !== skillId) return skill;
+      changed = true;
+      return { ...skill, enabled, updatedAt };
+    });
+    return changed ? patched : skills;
+  };
+  patchCachedQueryData<ProfileSkill[]>(
+    queryClient,
+    trpc.agentProfiles.skills.queryKey({ profileId, organizationId }),
+    patchSkills
+  );
+  patchCachedQueryData<ProfileDetails>(
+    queryClient,
+    trpc.agentProfiles.get.queryKey({ profileId, organizationId }),
+    data => {
+      const skills = patchSkills(data.skills);
+      return skills === data.skills ? data : { ...data, skills };
+    }
+  );
+}
+
 function getProfileCollectionQueryKeys(
   trpc: ReturnType<typeof useTRPC>,
   profileId: string,
@@ -642,6 +780,7 @@ type ProfileMutationCoreOptions = {
     collection: ProfileCollectionName
   ) => Promise<void>;
   invalidateDeleteSettings: (organizationId: string | undefined) => Promise<void>;
+  resolveProfileOrganizationId: (mutationOrganizationId: string | undefined) => string | undefined;
   isSkillImportBatchActive: () => boolean;
 };
 
@@ -842,13 +981,17 @@ function createProfileMutationBuilders(getOptions: () => ProfileMutationCoreOpti
       });
     },
     setSkillEnabled: () => {
-      const { trpc, invalidateProfileCollection } = getOptions();
+      const { queryClient, trpc, resolveProfileOrganizationId } = getOptions();
       return trpc.agentProfiles.setSkillEnabled.mutationOptions({
-        onSuccess: async (_data, variables) => {
-          await invalidateProfileCollection(
+        onSuccess: (_data, variables) => {
+          patchCachedSkillEnabled(
+            queryClient,
+            trpc,
             variables.profileId,
-            variables.organizationId,
-            'skills'
+            resolveProfileOrganizationId(variables.organizationId),
+            variables.skillId,
+            variables.enabled,
+            new Date().toISOString()
           );
         },
       });
@@ -1285,6 +1428,7 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
     invalidateProfileCollection: (profileId, _organizationId, collection) =>
       invalidateProfileCollection(profileId, collection),
     invalidateDeleteSettings: () => invalidateSettings(),
+    resolveProfileOrganizationId: () => organizationId,
     isSkillImportBatchActive,
   });
 
@@ -1322,8 +1466,7 @@ type UseCombinedProfilesOptions = {
 export function useCombinedProfiles(options: UseCombinedProfilesOptions) {
   const { organizationId, enabled = true } = options;
   const trpc = useTRPC();
-
-  return useQuery(
+  const queryOptions = useProfileQueryOptions(
     trpc.agentProfiles.listCombined.queryOptions(
       { organizationId },
       {
@@ -1337,6 +1480,8 @@ export function useCombinedProfiles(options: UseCombinedProfilesOptions) {
       }
     )
   );
+
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -1345,8 +1490,7 @@ export function useCombinedProfiles(options: UseCombinedProfilesOptions) {
 export function useCombinedProfileMetadata(options: UseCombinedProfilesOptions) {
   const { organizationId, enabled = true } = options;
   const trpc = useTRPC();
-
-  return useQuery(
+  const queryOptions = useProfileQueryOptions(
     trpc.agentProfiles.listCombinedMetadata.queryOptions(
       { organizationId },
       {
@@ -1360,6 +1504,8 @@ export function useCombinedProfileMetadata(options: UseCombinedProfilesOptions) 
       }
     )
   );
+
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 type UseCombinedProfileMutationsOptions = {
@@ -1453,6 +1599,7 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
     invalidateProfileCollection,
     invalidateDeleteSettings: profileOrgId =>
       profileOrgId ? invalidateOrgSettings() : invalidatePersonalSettings(),
+    resolveProfileOrganizationId: profileOrgId => profileOrgId,
     isSkillImportBatchActive,
   });
 
@@ -1489,8 +1636,7 @@ type UseRepoBindingsOptions = {
 export function useRepoBindings(options: UseRepoBindingsOptions = {}) {
   const { organizationId, enabled = true } = options;
   const trpc = useTRPC();
-
-  return useQuery(
+  const queryOptions = useProfileQueryOptions(
     trpc.agentProfiles.listRepoBindings.queryOptions(
       { organizationId },
       {
@@ -1500,6 +1646,8 @@ export function useRepoBindings(options: UseRepoBindingsOptions = {}) {
       }
     )
   );
+
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**

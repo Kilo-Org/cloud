@@ -1,4 +1,5 @@
 import type { WorkerDb } from '@kilocode/db';
+import { isUniqueViolation } from '@kilocode/db/postgres-error';
 import {
   cloud_agent_environment_setup_runs,
   cloud_agent_environment_vars,
@@ -122,24 +123,6 @@ function assertStatus(
 
 function assertAgentWritable(run: Pick<CloudAgentEnvironmentSetupRun, 'status'>): void {
   assertStatus(run, AGENT_WRITABLE_SETUP_RUN_STATUSES);
-}
-
-/**
- * PostgreSQL SQLSTATE 23505, with the cause chain drizzle and postgres-js wrap
- * it in. Only the five-character SQLSTATE shape counts, so unrelated `code`
- * fields such as `ENOTFOUND` are ignored.
- */
-function isUniqueViolation(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5; depth++) {
-    if (current === null || typeof current !== 'object') return false;
-    const candidate = current as { code?: unknown; cause?: unknown };
-    if (typeof candidate.code === 'string' && /^[0-9A-Z]{5}$/.test(candidate.code)) {
-      return candidate.code === '23505';
-    }
-    current = candidate.cause;
-  }
-  return false;
 }
 
 async function lockOwnerOrganization(
@@ -1990,10 +1973,11 @@ export type CleanupSetupRunsOptions = {
   staleDraftBatchSize?: number;
   /**
    * Creates the SSM writer that retires deleted draft network-secret references. Drafts can
-   * carry copied `{ aws: ... }` references, so deleting a draft must settle them through
-   * `unreferencedParameters` before the last row naming a parameter disappears. The writer must
-   * supply `pinnedParameters` covering the live-workspace pins, or keep every candidate when
-   * that verification is unavailable.
+   * carry copied `{ aws: ... }` references, so the cleanup retires them inside the deletion
+   * transaction and settles each writer after that transaction commits. Settling deletes only
+   * parameters that are unreferenced at that point and not pinned by a live workspace. The
+   * writer must supply `pinnedParameters` covering the live-workspace pins, or keep every
+   * candidate when that verification is unavailable.
    */
   networkSecretWritesFor?: (owner: EnvironmentOwner) => NetworkSecretWrites;
 };

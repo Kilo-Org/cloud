@@ -1,7 +1,7 @@
 import { Effect, Ref, type Stream } from 'effect';
 import { type AskOptions, askWith, type SessionBusyError, whileFree } from './ask.js';
 import { continuedOf, drivePending } from './background.js';
-import { compactSession } from './compact.js';
+import { compactSession, resetFacts } from './compact.js';
 import type { ModelError, ModelEvent, ModelUsage } from './model.js';
 import { cancelQueued, type Continued, enqueueMessage, type Waiting } from './queue.js';
 import type { StoreError } from './storage.js';
@@ -116,7 +116,7 @@ const handleOf = (wiring: Wiring): Effect.Effect<SessionHandle> =>
     history: Effect.map(Ref.get(wiring.state), session => session.turns),
     usage: Ref.get(wiring.totals),
     usageByModel: Ref.get(wiring.modelTotals),
-    compact: whileFree(wiring, compactSession(wiring)),
+    compact: whileFree(wiring, Effect.andThen(resetFacts(wiring), compactSession(wiring))),
     continued: continuedOf(wiring),
   });
 

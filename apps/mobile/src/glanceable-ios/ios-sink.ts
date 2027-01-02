@@ -1099,7 +1099,7 @@ function reconcileLiveActivityFrame(
   return startCard(contentState, card, { ctx, prefetched: instances });
 }
 
-function publishWidgetSnapshot(snapshot: GlanceableAgentsSnapshot): void {
+export function publishWidgetSnapshot(snapshot: GlanceableAgentsSnapshot): void {
   // Clear the follow-republish context before any widget write: a terminal
   // snapshot ends the scope, and a throwing updateSnapshot must not skip it.
   if (isTerminalGlanceableStatus(snapshot.status)) {

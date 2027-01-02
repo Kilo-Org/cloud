@@ -7,6 +7,7 @@ import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { useTRPC } from '@/lib/trpc';
+import { readTrpcErrorField } from '@/lib/trpc-error';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
@@ -50,6 +51,11 @@ export function useSaveOrgGuardrails(organizationId: string | null, canManageBil
         }
       },
       onError: error => {
+        if (organizationId != null && readTrpcErrorField(error, 'code') === 'CONFLICT') {
+          void queryClient.invalidateQueries({
+            queryKey: trpc.organizations.guardrails.get.queryKey({ organizationId }),
+          });
+        }
         toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
       },
     })
@@ -91,9 +97,9 @@ export function useProviderDisplayNames(enabled: boolean) {
 }
 
 /**
- * The gateway's provider policy, headquarters and BYOK details, by the slug the
- * organization's provider list stores. Loads alongside the display names
- * without gating the Providers tab's first paint.
+ * The gateway's provider metadata: display names, data-policy guarantees,
+ * BYOK-only status, headquarters and per-offering inference regions. The
+ * Providers tab resolves a sheet from this cache without blocking first paint.
  */
 export function useModelProviderDetails(enabled: boolean) {
   const trpc = useTRPC();

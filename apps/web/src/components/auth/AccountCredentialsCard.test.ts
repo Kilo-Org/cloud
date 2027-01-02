@@ -1541,6 +1541,43 @@ describe('AccountCredentialsCard revoke focus return', () => {
     }
   });
 
+  it('falls back to the header control when a confirmed revoke fails after the opener detached', async () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    const pendingFetch = Promise.withResolvers<unknown>();
+    mockFetch.mockImplementationOnce(() => pendingFetch.promise);
+    const mounted = mountCard();
+    const focus = trackFocus(mounted.container);
+    try {
+      const revoke = mounted.container.querySelector(
+        'button[aria-label="Revoke MacBook CLI"]'
+      ) as HTMLButtonElement;
+      act(() => revoke.click());
+      revoke.remove();
+
+      act(() => button(mounted.container, 'Revoke token').click());
+
+      expect(mockAlertDialogClosePrevented).toBe(true);
+      expect(button(mounted.container, 'New token').disabled).toBe(true);
+      expect(focus.focused).not.toContain(button(mounted.container, 'New token'));
+      const focusCount = focus.focused.length;
+
+      pendingFetch.resolve({ ok: false, status: 500, json: async () => ({}) });
+      await flush();
+
+      expect(mounted.container.textContent).toContain(
+        'Couldn’t revoke the token. Check the list before trying again.'
+      );
+      const header = button(mounted.container, 'New token');
+      expect(header.disabled).toBe(false);
+      expect(focus.focused).toHaveLength(focusCount + 1);
+      expect(focus.getActive()).toBe(header);
+      expect(focus.focused.at(-1)).toBe(header);
+    } finally {
+      focus.restore();
+      mounted.cleanup();
+    }
+  });
+
   it('focuses the card when a confirmed revoke succeeds and the header fallback is unavailable', async () => {
     mockQueryResult.data = { status: 'ready', keys: [ROW] };
     const pendingRevoke = Promise.withResolvers<unknown>();
@@ -1582,5 +1619,59 @@ describe('AccountCredentialsCard revoke focus return', () => {
       focus.restore();
       mounted.cleanup();
     }
+  });
+
+  it('focuses the enabled Refresh list control when a confirmed revoke refetch fails the list', async () => {
+    for (const status of [200, 500] as const) {
+      mockQueryResult.data = { status: 'ready', keys: [ROW] };
+      mockQueryResult.isError = false;
+      mockQueryResult.error = null;
+      mockAlertDialogClosePrevented = false;
+      const pendingFetch = Promise.withResolvers<unknown>();
+      mockFetch.mockImplementationOnce(() => pendingFetch.promise);
+      mockRefetch.mockImplementationOnce(async () => {
+        mockQueryResult.data = undefined;
+        mockQueryResult.isError = true;
+        mockQueryResult.error = new Error('Couldn’t load keys. Try again.');
+        return {};
+      });
+      const mounted = mountCard();
+      const focus = trackFocus(mounted.container);
+      try {
+        const revoke = mounted.container.querySelector(
+          'button[aria-label="Revoke MacBook CLI"]'
+        ) as HTMLButtonElement;
+        revoke.focus();
+        act(() => revoke.click());
+        act(() => button(mounted.container, 'Revoke token').click());
+
+        expect(mockAlertDialogClosePrevented).toBe(true);
+        const focusCount = focus.focused.length;
+        expect(
+          Array.from(mounted.container.querySelectorAll('button')).some(
+            candidate => candidate.textContent?.trim() === 'Refresh list'
+          )
+        ).toBe(false);
+
+        pendingFetch.resolve({ ok: status === 200, status, json: async () => ({}) });
+        await flush();
+
+        expect(
+          Array.from(mounted.container.querySelectorAll('button')).some(
+            candidate => candidate.textContent?.trim() === 'New token'
+          )
+        ).toBe(false);
+        const refresh = button(mounted.container, 'Refresh list');
+        expect(refresh.disabled).toBe(false);
+        expect(focus.focused).toHaveLength(focusCount + 1);
+        expect(focus.focused.at(-1)).toBe(refresh);
+        expect(focus.getActive()).toBe(refresh);
+      } finally {
+        focus.restore();
+        mounted.cleanup();
+      }
+    }
+    mockQueryResult.isError = false;
+    mockQueryResult.error = null;
   });
 });

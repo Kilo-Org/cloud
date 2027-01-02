@@ -94,6 +94,7 @@ type VerifiedRetainedDisk = {
 export function createWorkspaceStopState(storage: DurableObjectStorage) {
   let flight: Promise<boolean> | null = null;
   let flightGeneration = 0;
+  let requestCount = 0;
   const factory = () => storage.kv.get<FactoryWorkspaceStop>(FACTORY_WORKSPACE_STOP_KEY);
   const lease = () => storage.kv.get<WorkspaceLeaseStop>(WORKSPACE_LEASE_STOP_KEY);
   const readSync = (): WorkspaceStop => {
@@ -118,6 +119,8 @@ export function createWorkspaceStopState(storage: DurableObjectStorage) {
   return {
     /** True from the start of a stop until its tail has run on the queue. */
     inFlight: () => flight !== null || factory()?.forceAt != null || lease()?.forceAt != null,
+    /** Counts every stop request, including one that finds compute already stopped. */
+    requestCount: () => requestCount,
     factoryGrantDenied: () => factory()?.grantDenied === true,
     read,
     factory,
@@ -144,6 +147,7 @@ export function createWorkspaceStopState(storage: DurableObjectStorage) {
      * alarm time depends on it. A run that never settles keeps the flight.
      */
     join(run: (settle: () => void) => Promise<boolean>): Promise<boolean> {
+      requestCount += 1;
       if (flight !== null) return flight;
       const generation = ++flightGeneration;
       const started = run(() => {

@@ -100,6 +100,7 @@ function runtimeStub(onSubmit: () => void): TurnKiloRuntime {
     isUnavailable: () => false,
     isRetiredClient: () => false,
     sessionState: () => undefined,
+    hasLiveTreeExecutions: () => undefined,
     liveTreeExecutions: () => undefined,
     refreshActivity: async () => undefined,
   };

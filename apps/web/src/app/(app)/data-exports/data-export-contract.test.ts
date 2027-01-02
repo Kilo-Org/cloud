@@ -1,14 +1,18 @@
 import {
   canReuseDownloadCodeChallenge,
+  collectActiveExportIds,
   DOWNLOAD_CODE_LENGTH,
   DOWNLOAD_CODE_PATTERN,
   findActiveExport,
   findReadyExport,
   getDisplayStatus,
+  getNextExportExpiryDelayMs,
   getRefetchInterval,
   hasActiveExports,
   isActiveUserExportStatus,
+  mergeExportStatuses,
   USER_EXPORTS_POLL_INTERVAL_MS,
+  USER_EXPORTS_STATUS_POLL_MAX_IDS,
   USER_EXPORT_STATUSES,
   type UserExport,
 } from './data-export-contract';
@@ -218,5 +222,82 @@ describe('per-subject export lookup', () => {
     expect(findReadyExport([], null, now)).toBeUndefined();
     expect(findActiveExport(null, 'org-a')).toBeUndefined();
     expect(findReadyExport(undefined, null, now)).toBeUndefined();
+  });
+});
+
+describe('targeted status polling helpers', () => {
+  const activeIds = (count: number) =>
+    Array.from({ length: count }, (_, index) => makeUserExport({ id: `export-${index}` }));
+
+  it('collects deduplicated active ids across pages and caps the request list', () => {
+    const pageOne = [
+      makeUserExport({ id: 'active-1', status: 'queued' }),
+      makeUserExport({ id: 'ready-1', status: 'ready' }),
+    ];
+    const pageTwo = [
+      makeUserExport({ id: 'active-1', status: 'processing' }),
+      makeUserExport({ id: 'active-2', status: 'finalizing' }),
+    ];
+    expect(
+      collectActiveExportIds([
+        { exports: pageOne, nextCursor: null },
+        { exports: pageTwo, nextCursor: null },
+      ])
+    ).toEqual(['active-1', 'active-2']);
+    expect(collectActiveExportIds([...pageOne, ...pageTwo])).toEqual(['active-1', 'active-2']);
+
+    const capped = collectActiveExportIds(activeIds(USER_EXPORTS_STATUS_POLL_MAX_IDS + 5));
+    expect(capped).toHaveLength(USER_EXPORTS_STATUS_POLL_MAX_IDS);
+    expect(new Set(capped).size).toBe(USER_EXPORTS_STATUS_POLL_MAX_IDS);
+  });
+
+  it('patches matching rows across pages and drops omitted polled ids', () => {
+    const pages = [
+      {
+        exports: [
+          makeUserExport({ id: 'active-1', status: 'processing' }),
+          makeUserExport({ id: 'ready-1', status: 'ready' }),
+        ],
+        nextCursor: 'cursor-2',
+      },
+      {
+        exports: [makeUserExport({ id: 'active-2', status: 'queued' })],
+        nextCursor: null,
+      },
+    ];
+    const merged = mergeExportStatuses(
+      pages,
+      [makeUserExport({ id: 'active-1', status: 'ready' })],
+      ['active-1', 'active-2']
+    );
+    expect(merged[0]?.exports.map(record => [record.id, record.status])).toEqual([
+      ['active-1', 'ready'],
+      ['ready-1', 'ready'],
+    ]);
+    expect(merged[1]?.exports).toEqual([]);
+    expect(merged[1]?.nextCursor).toBeNull();
+  });
+
+  it('computes clamped delays only for future ready expiries', () => {
+    const now = Date.parse('2026-08-05T12:00:00.000Z');
+    expect(getNextExportExpiryDelayMs([], now)).toBeNull();
+    expect(
+      getNextExportExpiryDelayMs(
+        [makeUserExport({ status: 'ready', expiresAt: '2026-08-05T11:59:59.000Z' })],
+        now
+      )
+    ).toBeNull();
+    expect(
+      getNextExportExpiryDelayMs(
+        [makeUserExport({ status: 'ready', expiresAt: '2026-08-05T12:00:04.000Z' })],
+        now
+      )
+    ).toBe(4_000);
+    expect(
+      getNextExportExpiryDelayMs(
+        [makeUserExport({ status: 'ready', expiresAt: '2027-01-01T00:00:00.000Z' })],
+        now
+      )
+    ).toBe(2_147_483_647);
   });
 });

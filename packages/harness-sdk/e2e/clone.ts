@@ -1,14 +1,11 @@
 /**
  * Proves a clone is cheap, which is the only reason to have one.
  *
- * `resume.test.ts` compares the prompt a clone sends with the prompt its source
- * sends, byte for byte, and that is as far as a fake can go. The claim is about
- * money: the copy renders to the same bytes, so the provider reads the prefix
- * out of its cache instead of building it again. Only a real gateway reports
- * that, as a large `cache read` against an almost empty `cache write`.
- *
- * A clone that copied one identifier into the prompt, or reordered one part,
- * would still pass every unit test here and quietly double the bill.
+ * `resume.test.ts` already compares the prompt a clone sends with the prompt
+ * its source sends, byte for byte. What a fake cannot show is money: because
+ * the copy renders to the same bytes, the provider reads the prefix out of its
+ * cache instead of building it again. Only a real gateway reports that, as a
+ * large `cache read` against an almost empty `cache write`.
  */
 import { DatabaseSync } from 'node:sqlite';
 import { Effect, Layer } from 'effect';
@@ -94,8 +91,8 @@ for (const model of models) {
        measure a clone against. Read from the source rather than a list of names
        here: `nvidia/nemotron-3.5-lightning` reads zero on every call on
        2026-09-06, and which providers cache changes without warning. What the
-       clone is — its own identifier, six turns, an answer — is checked above on
-       every model regardless. */
+       clone's own identifier and six turns are checked above on every model
+       regardless; the non-empty answer check comes after this skip. */
     console.log('the provider cached nothing, so there is no prefix to measure');
     continue;
   }

@@ -321,7 +321,7 @@ export function renderCloudAgentNextConfig(
       'cloud-agent-next',
       plan.secrets.brokerKeySecret
     ),
-    WORKER_URL: plan.origins.cloudAgentNext,
+    WORKER_URL: `http://host.docker.internal:${plan.ports.cloudAgentNext}`,
     KILOCODE_BACKEND_BASE_URL: plan.origins.web,
     KILO_OPENROUTER_BASE: `${plan.origins.web}/api`,
     KILO_SESSION_INGEST_URL: plan.origins.sessionIngest,

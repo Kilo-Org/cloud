@@ -1,4 +1,5 @@
 import { Context, Data, type Effect, Stream } from 'effect';
+import type { CatalogError, ModelFacts } from './catalog.js';
 import type { Prompt } from './prompt.js';
 import type { ToolCall, ToolDefinition, ToolResult } from './tool.js';
 
@@ -133,6 +134,11 @@ const zeroUsage: ModelUsage = {
   cacheWriteTokens: 0,
 };
 
+/** One catalog answer, success or failure, for a question. */
+type FactsOutcome =
+  | { readonly ok: true; readonly facts: ModelFacts }
+  | { readonly ok: false; readonly error: CatalogError };
+
 /**
  * Sends an assembled prompt and streams the reply. Transport only: a plugin
  * must not build or change the prompt, because a changed prefix drops the cache.
@@ -142,7 +148,11 @@ const zeroUsage: ModelUsage = {
  * every shape, exercised by one caller and free to disagree with this one.
  */
 interface ModelClientService {
-  readonly stream: (request: ModelRequest) => Stream.Stream<ModelEvent, ModelError>;
+  readonly stream: (
+    request: ModelRequest,
+    /** Catalog facts already resolved for this question, when the caller has them. */
+    facts?: FactsOutcome
+  ) => Stream.Stream<ModelEvent, ModelError>;
 }
 
 class ModelClient extends Context.Service<ModelClient, ModelClientService>()(
@@ -173,6 +183,7 @@ const said = <E, R>(answer: Stream.Stream<ModelEvent, E, R>): Effect.Effect<stri
 export type {
   CompletionTokenField,
   Effort,
+  FactsOutcome,
   ModelClientService,
   ModelEvent,
   ModelRequest,

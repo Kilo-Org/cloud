@@ -250,3 +250,22 @@ export function formatPaymentMethodDescription(info: PaymentMethodInfo): string 
   }
   return '';
 }
+
+/**
+ * Converts a Next.js searchParams object into URLSearchParams, preserving
+ * repeated array values in order and skipping entries whose value is undefined.
+ * Empty strings are preserved.
+ */
+export function toURLSearchParams(
+  search: Record<string, string | string[] | undefined> | undefined
+): URLSearchParams {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(search ?? {})) {
+    if (Array.isArray(value)) {
+      for (const item of value) params.append(key, item);
+    } else if (value !== undefined) {
+      params.set(key, value);
+    }
+  }
+  return params;
+}

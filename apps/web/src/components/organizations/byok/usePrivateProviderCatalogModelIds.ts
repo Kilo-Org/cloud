@@ -57,17 +57,8 @@ function keyMatchesExact(key: readonly unknown[], target: readonly unknown[]): b
   return key.length === target.length && keyMatchesPrefix(key, target);
 }
 
-function selectorListPrefix(trpc: ReturnType<typeof useTRPC>): readonly unknown[] | null {
-  const models = (trpc as unknown as { models?: { selectorList?: { pathKey?: () => unknown } } })
-    .models;
-  const pathKey = models?.selectorList?.pathKey;
-  if (typeof pathKey !== 'function') return null;
-  try {
-    const key = pathKey();
-    return Array.isArray(key) ? (key as readonly unknown[]) : null;
-  } catch {
-    return null;
-  }
+function selectorListPrefix(trpc: ReturnType<typeof useTRPC>): readonly unknown[] {
+  return trpc.models.selectorList.pathKey();
 }
 
 /**
@@ -238,7 +229,7 @@ export function usePrivateProviderCatalogModelIds(
         if (event.action.type !== 'invalidate') return;
         const key = event.query.queryKey;
         const matchesCatalog = keyMatchesPrefix(key, catalogPrefix);
-        const matchesSelector = selectorPrefix ? keyMatchesPrefix(key, selectorPrefix) : false;
+        const matchesSelector = keyMatchesPrefix(key, selectorPrefix);
         if (!matchesCatalog && !matchesSelector) return;
       } else {
         return;

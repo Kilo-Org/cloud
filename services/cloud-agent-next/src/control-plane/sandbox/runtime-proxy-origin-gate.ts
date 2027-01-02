@@ -1,10 +1,12 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
-  isLocalFacadeUrl,
-  runtimeCredentialProxyFacadeBaseUrl,
-} from '../../runtime-credential-proxy.js';
-import { runtimeProxyOriginProof } from '../../runtime-credential-proxy-origin.js';
-import { isOrgInList } from '../../sandbox-id.js';
+  cacheGet,
+  cacheSet,
+  isLocalRuntimeProxyFacade,
+  runtimeProxyOriginProof,
+  type CacheEntry,
+} from '../../runtime-credential-proxy-origin.js';
+import { parseOrgIdList } from '../../sandbox-id.js';
 import type { CloudAgentNextSecretsEnv } from '../../secrets.js';
 import {
   isRetiredSandboxProvider,
@@ -38,16 +40,41 @@ export function markRuntimeProxyOriginAllocation(
   else storage.put(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY, allocationId);
 }
 
-/**
- * Local workerd intercepts container egress only on ports 80 and 443, so a
- * local development facade (`http://host.docker.internal:<port>`) never gets a
- * proof. Production facades are HTTPS without a port.
- */
-function isLocalFacade(workerUrl: string | undefined): boolean {
-  const facade = workerUrl ? runtimeCredentialProxyFacadeBaseUrl(workerUrl) : null;
-  if (facade === null) return false;
-  const url = new URL(facade);
-  return url.protocol === 'http:' && isLocalFacadeUrl(url);
+const ENFORCE_IDS_CACHE_MAX_ENTRIES = 16;
+const ENFORCE_IDS_CACHE_TTL_MS = 5 * 60 * 1000;
+const EMPTY_ENFORCE_IDS: ReadonlySet<string> = new Set<string>();
+const enforceIdsCache = new Map<string, CacheEntry<Set<string>>>();
+
+/** Drops cached parsed enforcement lists. */
+export function clearRuntimeProxyOriginGateCaches(): void {
+  enforceIdsCache.clear();
+}
+
+function parseEnforceIds(raw: string | undefined): ReadonlySet<string> {
+  if (!raw) return EMPTY_ENFORCE_IDS;
+  const now = Date.now();
+  const cached = cacheGet(enforceIdsCache, raw, now);
+  if (cached.hit) return cached.value;
+  const parsed = parseOrgIdList(raw);
+  cacheSet(
+    enforceIdsCache,
+    raw,
+    parsed,
+    ENFORCE_IDS_CACHE_MAX_ENTRIES,
+    ENFORCE_IDS_CACHE_TTL_MS,
+    now
+  );
+  return parsed;
+}
+
+function isOwnerEnforced(raw: string | undefined, owner: RuntimeProxyOriginOwner): boolean {
+  const ids = parseEnforceIds(raw);
+  if (ids.size === 0) return false;
+  if (ids.has('*')) return true;
+  return (
+    (owner.userId !== undefined && ids.has(owner.userId)) ||
+    (owner.orgId !== undefined && ids.has(owner.orgId))
+  );
 }
 
 type RuntimeProxyOriginInput = {
@@ -80,11 +107,8 @@ export async function runtimeProxyOriginStatus(input: RuntimeProxyOriginInput) {
 export async function runtimeProxyOriginAdmitted(input: RuntimeProxyOriginInput): Promise<boolean> {
   // A retired runtime has no live compute, whatever the enforcement cohort.
   if (isRetiredSandboxProvider(input.provider)) return false;
-  const enforceIds = input.env.RUNTIME_PROXY_ORIGIN_ENFORCE_IDS;
-  const enforced =
-    isOrgInList(enforceIds, input.owner.userId) || isOrgInList(enforceIds, input.owner.orgId);
-  if (!enforced) return true;
-  if (isLocalFacade(input.env.WORKER_URL)) return true;
+  if (!isOwnerEnforced(input.env.RUNTIME_PROXY_ORIGIN_ENFORCE_IDS, input.owner)) return true;
+  if (isLocalRuntimeProxyFacade(input.env.WORKER_URL)) return true;
   const status = await runtimeProxyOriginStatus(input);
   return (
     status === 'verified' ||

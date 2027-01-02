@@ -11,10 +11,12 @@ import {
   MAX_CACHED_MIRROR_ROOTS,
   mirrorSessionDir,
   readArtifactMirror,
+  readArtifactMirrorSnapshot,
 } from '@/lib/artifacts/artifact-mirror';
 import {
   ARTIFACT_MIRROR_MANIFEST_VERSION,
   type ArtifactMirrorManifest,
+  serializeArtifactMirrorManifest,
 } from '@/lib/artifacts/artifact-mirror-manifest';
 import {
   currentMirrorVerificationGeneration,
@@ -55,6 +57,7 @@ const fakeFs = vi.hoisted(() => {
   const nodes = new Map<string, FakeNode>();
   const operations: string[] = [];
   const listCalls: string[] = [];
+  const stats = { textSyncCalls: 0 };
   // The document the mirror must replace rather than write in place, and what
   // it did to it. A case seeds fixtures through `seedFile`, which bypasses the
   // guard; `beforeEach` arms the guard for the mirror's own writes.
@@ -148,6 +151,7 @@ const fakeFs = vi.hoisted(() => {
         writeNode(uri, content);
       },
       textSync() {
+        stats.textSyncCalls += 1;
         const node = nodes.get(uri);
         if (node?.kind !== 'file') {
           throw new Error(`not a file: ${uri}`);
@@ -210,6 +214,7 @@ const fakeFs = vi.hoisted(() => {
     appGroup,
     operations,
     listCalls,
+    stats,
     directIndexWrites,
     indexReplacements,
     setAppGroup: (available: boolean) => {
@@ -257,6 +262,7 @@ const fakeFs = vi.hoisted(() => {
       nodes.clear();
       operations.length = 0;
       listCalls.length = 0;
+      stats.textSyncCalls = 0;
       directIndexWrites.length = 0;
       indexReplacements.length = 0;
       refusedDeletes.clear();
@@ -807,6 +813,56 @@ describe('applyArtifactSnapshot', () => {
   });
 });
 
+describe('applyArtifactSnapshot precomputed index', () => {
+  it('uses supplied canonical bytes and read bytes without re-reading or re-serializing', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    const canonical = serializeArtifactMirrorManifest(snapshot);
+    fakeFs.stats.textSyncCalls = 0;
+
+    expect(applyArtifactSnapshot(snapshot, { bytes: canonical, currentBytes: null })).toBe(true);
+    expect(fakeFs.readFile(MANIFEST_URI)).toBe(canonical);
+    expect(fakeFs.stats.textSyncCalls).toBe(0);
+
+    fakeFs.stats.textSyncCalls = 0;
+    expect(applyArtifactSnapshot(snapshot, { bytes: canonical, currentBytes: canonical })).toBe(
+      false
+    );
+    expect(fakeFs.stats.textSyncCalls).toBe(0);
+    expect(fakeFs.readFile(MANIFEST_URI)).toBe(canonical);
+
+    const changed = snapshotOf([{ id: 's1', files: ['f2'] }]);
+    const changedBytes = serializeArtifactMirrorManifest(changed);
+    fakeFs.stats.textSyncCalls = 0;
+    expect(applyArtifactSnapshot(changed, { bytes: changedBytes, currentBytes: canonical })).toBe(
+      false
+    );
+    expect(fakeFs.stats.textSyncCalls).toBe(0);
+    expect(fakeFs.readFile(MANIFEST_URI)).toBe(changedBytes);
+  });
+
+  it('still checks the index bytes for direct callers', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    applyArtifactSnapshot(snapshot);
+
+    fakeFs.stats.textSyncCalls = 0;
+    expect(applyArtifactSnapshot(snapshot, { forceRepair: true })).toBe(false);
+    expect(fakeFs.stats.textSyncCalls).toBe(1);
+  });
+
+  it('rewrites a missing index even when supplied bytes match the pre-read snapshot', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    const canonical = serializeArtifactMirrorManifest(snapshot);
+    applyArtifactSnapshot(snapshot, { bytes: canonical, currentBytes: null });
+    fakeFs.remove(MANIFEST_URI);
+
+    fakeFs.stats.textSyncCalls = 0;
+    applyArtifactSnapshot(snapshot, { bytes: canonical, currentBytes: canonical });
+
+    expect(fakeFs.readFile(MANIFEST_URI)).toBe(canonical);
+    expect(fakeFs.stats.textSyncCalls).toBe(0);
+  });
+});
+
 describe('readArtifactMirror', () => {
   it('reads back the snapshot that was applied', () => {
     const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }, { id: 's2' }]);
@@ -814,6 +870,10 @@ describe('readArtifactMirror', () => {
     applyArtifactSnapshot(snapshot);
 
     expect(readArtifactMirror()).toEqual(snapshot);
+    expect(readArtifactMirrorSnapshot()).toEqual({
+      bytes: serializeArtifactMirrorManifest(snapshot),
+      manifest: snapshot,
+    });
   });
 
   it('reads a missing, unparseable, unknown-version, or unreadable manifest as absent', () => {
@@ -821,6 +881,7 @@ describe('readArtifactMirror', () => {
 
     fakeFs.seedFile(MANIFEST_URI, '{ not json');
     expect(readArtifactMirror()).toBeNull();
+    expect(readArtifactMirrorSnapshot()).toBeNull();
 
     fakeFs.seedFile(MANIFEST_URI, '{"version":2,"updatedAt":"","sessions":[]}');
     expect(readArtifactMirror()).toBeNull();

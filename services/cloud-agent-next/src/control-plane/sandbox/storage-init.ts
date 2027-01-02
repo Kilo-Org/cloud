@@ -22,7 +22,9 @@ import { retireScopeGrants, scopeGrantsRequireColdStartRetirement } from './scop
 import { type SessionPeers } from './session-peers.js';
 import { armSandboxAlarmOnColdStart, type SandboxAlarmOwners } from './sandbox-alarm.js';
 import { type StoredProviderPin } from './provider-adapters.js';
+import { hasIncompleteCredentialContainment } from '../../sandbox-control/credential-containment.js';
 import { invalidateAcceptedHandlesCache } from './accepted-handles.js';
+import { invalidateAwsEc2WorkspaceCache } from './aws-ec2-storage.js';
 import {
   CONTROL_PLANE_STORAGE_GENERATION,
   CONTROL_PLANE_STORAGE_GENERATION_KEY,
@@ -71,6 +73,7 @@ export async function initializeStorage(
     const provider = owners.provider.build(pin);
     await storage.deleteAll();
     invalidateAcceptedHandlesCache(storage);
+    invalidateAwsEc2WorkspaceCache(storage);
     await storage.put(CONTROL_PLANE_STORAGE_GENERATION_KEY, CONTROL_PLANE_STORAGE_GENERATION);
     await migrate(db, migrations);
     for (const [key, value] of retainedBilling) await storage.put(key, value);
@@ -101,7 +104,7 @@ export async function initializeStorage(
   let state = rowToState(row);
   const routes = readStoredRoutes(db);
   const needsColdStartRetirement =
-    (pin.containment && (!pin.containment.kilocode || !pin.containment.github)) ||
+    hasIncompleteCredentialContainment(pin.containment) ||
     routes.some(storedRouteRequiresRetirementWithoutGrants) ||
     scopeGrantsRequireColdStartRetirement(db, routes);
   if (needsColdStartRetirement) {

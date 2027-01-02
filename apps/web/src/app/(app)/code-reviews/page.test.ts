@@ -214,10 +214,7 @@ describe('PersonalReviewAgentPage prefetch', () => {
     const client = collectElements(page).find(
       element => element.type === mockReviewAgentPageClient
     );
-    expect(client?.props).toMatchObject({
-      userId: 'user-1',
-      userName: 'Test User',
-    });
+    expect(client).toBeDefined();
     expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
   });
 
@@ -241,11 +238,7 @@ describe('PersonalReviewAgentPage prefetch', () => {
     const client = collectElements(page).find(
       element => element.type === mockReviewAgentPageClient
     );
-    expect(client?.props).toMatchObject({
-      userId: 'user-1',
-      userName: 'Test User',
-      successMessage: 'saved',
-    });
+    expect(client?.props).toMatchObject({ successMessage: 'saved' });
   });
 
   it('disables the local Code Reviewer bypass in automated fake-login sessions', async () => {

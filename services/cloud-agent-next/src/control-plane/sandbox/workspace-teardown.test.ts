@@ -12,7 +12,7 @@ import {
   recordFactoryAllocationDispatch,
   trackFactoryProviderCall,
 } from './factory-allocation-evidence.js';
-import { deleteRoute, listRoutes } from './routes.js';
+import { deleteRoutes, hasAnyRoute, hasPreparingRoute, listRoutes } from './routes.js';
 import { abandonSandboxProcesses } from './sandbox-processes.js';
 import {
   createWorkspaceTeardownState,
@@ -21,6 +21,7 @@ import {
   resumeWorkspaceTeardown,
   retryRetainedWorkspaceReleaseSchedule,
   sameRetainedAllocation,
+  retainedWorkspaceReleaseBlockerFor,
   scheduleRetainedWorkspaceDeletion,
   scheduleRetainedWorkspaceDeletionCleanup,
   scheduleRetainedWorkspaceRelease,
@@ -36,6 +37,7 @@ import {
   readWorkspaceSpec,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
+import { readWorkspaceSnapshotAllocation } from './workspace-snapshot.js';
 import {
   loadWorktreeDeletionJournal,
   type ControlPlaneWorktreeDeletionInput,
@@ -53,7 +55,9 @@ vi.mock('./workspace-spec.js', () => ({
 }));
 vi.mock('./routes.js', () => ({
   listRoutes: vi.fn(async () => []),
-  deleteRoute: vi.fn(),
+  deleteRoutes: vi.fn(),
+  hasAnyRoute: vi.fn(() => false),
+  hasPreparingRoute: vi.fn(() => false),
 }));
 vi.mock('./workspace-snapshot.js', () => ({
   deleteWorkspaceSnapshot: vi.fn(() => false),
@@ -80,10 +84,12 @@ const LEGACY_RELEASE_KEY = 'retained_workspace_release';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>(res => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 /** Fails fast instead of hanging the suite when a bounded fault path is unbounded. */
@@ -161,8 +167,66 @@ function createKv() {
 
 beforeEach(() => {
   vi.mocked(readWorkspaceSpec).mockReturnValue(null);
+  vi.mocked(readWorkspaceSnapshotAllocation).mockReturnValue(undefined);
   vi.mocked(listRoutes).mockResolvedValue([]);
-  vi.mocked(deleteRoute).mockResolvedValue(undefined);
+  vi.mocked(deleteRoutes).mockResolvedValue(undefined);
+  vi.mocked(hasAnyRoute).mockReturnValue(false);
+  vi.mocked(hasPreparingRoute).mockReturnValue(false);
+});
+
+describe('retained workspace release blockers', () => {
+  it('short-circuits on the allocation before reading routes or the disk', async () => {
+    const blocker = await retainedWorkspaceReleaseBlockerFor({} as never, {
+      ...initialAllocationState(),
+      kind: 'connected',
+      allocationId: ALLOCATION_ID,
+    });
+
+    expect(blocker).toBe('allocation_not_stopped');
+    expect(listRoutes).not.toHaveBeenCalled();
+    expect(hasPreparingRoute).not.toHaveBeenCalled();
+    expect(readWorkspaceSnapshotAllocation).not.toHaveBeenCalled();
+  });
+
+  it('short-circuits on workspace guards before reading routes or the disk', async () => {
+    vi.mocked(readWorkspaceSpec).mockReturnValue(adoptedWorkspace('deleted'));
+
+    const blocker = await retainedWorkspaceReleaseBlockerFor({} as never, {
+      ...initialAllocationState(),
+      kind: 'stopped',
+    });
+
+    expect(blocker).toBe('workspace_deleted');
+    expect(hasPreparingRoute).not.toHaveBeenCalled();
+    expect(readWorkspaceSnapshotAllocation).not.toHaveBeenCalled();
+  });
+
+  it('checks preparing routes before reading the disk allocation', async () => {
+    vi.mocked(hasPreparingRoute).mockReturnValue(true);
+
+    const blocker = await retainedWorkspaceReleaseBlockerFor({} as never, {
+      ...initialAllocationState(),
+      kind: 'stopped',
+    });
+
+    expect(blocker).toBe('preparing_route');
+    expect(listRoutes).not.toHaveBeenCalled();
+    expect(readWorkspaceSnapshotAllocation).not.toHaveBeenCalled();
+  });
+
+  it('reports a pending restore only after route and workspace guards pass', async () => {
+    vi.mocked(readWorkspaceSnapshotAllocation).mockReturnValue({
+      recovery: { allocationId: 'allocation-1', reason: 'failed', failedAt: 1 },
+    } as never);
+
+    const blocker = await retainedWorkspaceReleaseBlockerFor({} as never, {
+      ...initialAllocationState(),
+      kind: 'stopped',
+    });
+
+    expect(blocker).toBe('pending_restore');
+    expect(listRoutes).not.toHaveBeenCalled();
+  });
 });
 
 describe('workspace teardown queue progress', () => {
@@ -643,8 +707,9 @@ describe('workspace teardown queue progress', () => {
       },
     ];
     vi.mocked(listRoutes).mockImplementation(async () => routes as never);
-    vi.mocked(deleteRoute).mockImplementation(async (_db, _kv, sessionId) => {
-      routes = routes.filter(route => route.sessionId !== sessionId);
+    vi.mocked(deleteRoutes).mockImplementation(async (_db, _kv, sessionIds) => {
+      const deleted = new Set(sessionIds);
+      routes = routes.filter(route => !deleted.has(route.sessionId));
     });
     const target = deferred<
       { generation: string; allocationId: string; retained: boolean } | undefined
@@ -696,7 +761,9 @@ describe('workspace teardown queue progress', () => {
     });
     await targetCalled.promise;
     expect(retire).toHaveBeenCalledWith(routeSessionId);
-    expect(deleteRoute).toHaveBeenCalledWith(expect.anything(), expect.anything(), routeSessionId);
+    expect(deleteRoutes).toHaveBeenCalledWith(expect.anything(), expect.anything(), [
+      routeSessionId,
+    ]);
 
     target.resolve({ generation: GENERATION, allocationId: ALLOCATION_ID, retained: true });
     await expect(deletion).resolves.toEqual({
@@ -1490,6 +1557,7 @@ function createTeardownOwners(options: {
   const fence = vi.fn();
   const stopConfirmed = vi.fn(options.stopConfirmed ?? (async () => true));
   const settleProcesses = vi.fn();
+  const purge = vi.fn(async () => {});
   const adapter = { fenceAndStop: options.fenceAndStop };
   const owners = {
     sessions: { claimOwner, retire },
@@ -1502,12 +1570,12 @@ function createTeardownOwners(options: {
       kind: vi.fn(() => (options.fenceAndStop ? 'cloudflare-containers' : 'aws-ec2')),
       stopConfirmed,
     },
-    worktreeChanges: { purge: vi.fn() },
+    worktreeChanges: { purge },
     artifacts: {},
     teardown: options.teardown,
     processes: { settleProcesses },
   } as never;
-  return { owners, claimOwner, retire, fence, stopConfirmed, settleProcesses };
+  return { owners, claimOwner, retire, fence, stopConfirmed, settleProcesses, purge };
 }
 
 describe('Factory worktree teardown', () => {
@@ -1533,12 +1601,14 @@ describe('Factory worktree teardown', () => {
     recordFactoryAllocationDispatch(kv, ALLOCATION_ID, provider, platform.sandboxId);
     const teardown = createWorkspaceTeardownState(kv);
     teardown.scheduleRetry(teardown.nextRetryAt());
-    const { owners, retire, stopConfirmed } = createTeardownOwners({
+    const { owners, retire, stopConfirmed, purge } = createTeardownOwners({
       allocation,
       teardown,
       fenceAndStop,
     });
     return {
+      owners,
+      purge,
       deleteWorktree: () =>
         deleteWorktree(platform, storage, {} as never, owners, {
           worktreeId: WORKTREE_ID,
@@ -1558,6 +1628,36 @@ describe('Factory worktree teardown', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('awaits worktree changes purge before completing the journal and retries after a storage failure', async () => {
+    const fenceAndStop = vi.fn<NonNullable<ProviderAdapter['fenceAndStop']>>();
+    fenceAndStop.mockResolvedValue('terminal');
+    const fixture = setup(fenceAndStop);
+    const pending = deferred<void>();
+    fixture.purge.mockImplementationOnce(() => pending.promise);
+
+    const deletion = fixture.deleteWorktree();
+    await vi.waitFor(() => expect(fixture.purge).toHaveBeenCalledWith(WORKTREE_ID));
+    await expect(fixture.journal()).resolves.toMatchObject({ completed: false });
+
+    const failed = expect(deletion).rejects.toThrow('kv purge failed');
+    pending.reject(new Error('kv purge failed'));
+    await failed;
+    await expect(fixture.journal()).resolves.toMatchObject({ completed: false });
+    expect(fixture.teardown.retryAt()).toBeDefined();
+
+    await expect(fixture.deleteWorktree()).resolves.toEqual({
+      deleted: true,
+      sessionIds: [fixture.sessionId],
+    });
+    expect(fixture.purge).toHaveBeenCalledTimes(2);
+    expect(fixture.purge).toHaveBeenLastCalledWith(WORKTREE_ID);
+    await expect(fixture.journal()).resolves.toMatchObject({
+      completed: true,
+      resourcesCleaned: true,
+      destroyed: true,
+    });
   });
 
   it('accepts a terminal provider fence while a tracked provider call is still pending', async () => {
@@ -1697,7 +1797,10 @@ describe('workspace teardown adopted workspace tombstone', () => {
     vi.mocked(readWorkspaceSpec).mockReturnValue(null);
     vi.mocked(isSandboxV1Workspace).mockReturnValue(false);
     vi.mocked(listRoutes).mockResolvedValue([]);
-    vi.mocked(deleteRoute).mockResolvedValue(undefined);
+    vi.mocked(deleteRoutes).mockResolvedValue(undefined);
+    vi.mocked(hasAnyRoute).mockReturnValue(false);
+    vi.mocked(hasPreparingRoute).mockReturnValue(false);
+    vi.mocked(readWorkspaceSnapshotAllocation).mockReturnValue(undefined);
   });
 
   it('tombstones an adopted sandbox_v1 workspace and revokes credentials when provider teardown fails transiently', async () => {

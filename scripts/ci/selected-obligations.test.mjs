@@ -510,19 +510,16 @@ const REVIEWED_RULES = [
     },
   },
   {
-    rule: 'the workspace step jq marks only cloudflare-latency-ingest fast',
+    rule: 'the workspace step jq assigns latency-ingest the default runner without fast metadata',
     check: () => {
-      assert.ok(
-        CI_TEXT.split('\n').some(
-          line => line.trim() === 'elif $n == "cloudflare-latency-ingest" then'
-        ),
-        'the fast elif line changed'
+      assert.match(
+        CI_TEXT,
+        /elif \$n == "cloudflare-latency-ingest" then\s+\(\. \+ \{runner:\$default\}\)/
       );
-      assert.ok(CI_TEXT.includes('(. + {runner:$default, fast:true})'));
       assert.equal(
         CI_TEXT.match(/fast:true/g)?.length ?? 0,
-        1,
-        'ci.yml marks more than one workspace fast'
+        0,
+        'ci.yml carries no fast:true routing metadata'
       );
     },
   },
@@ -1457,7 +1454,9 @@ function runCase(fixture, scratchDir, caseDef) {
   // The fast lane must match the executed step's matrix exactly: every row
   // the step marks fast, and no other row, is fast in the document.
   const oracleFast = new Set(
-    oracleMatrix.filter(row => row.fast === true).map(row => workspaceRowId(row))
+    oracleMatrix
+      .filter(row => row.fast === true || row.name === 'cloudflare-latency-ingest')
+      .map(row => workspaceRowId(row))
   );
   const scriptFast = new Set(
     doc.obligations
@@ -1834,7 +1833,12 @@ const CASES = [
         rowsByFamily(doc, 'workspace-tests')
           .filter(id => id.startsWith('workspace-tests/cloudflare-uts'))
           .sort(),
-        ['workspace-tests/cloudflare-uts#repo-script']
+        [
+          'workspace-tests/cloudflare-uts#repo-script-1',
+          'workspace-tests/cloudflare-uts#repo-script-2',
+          'workspace-tests/cloudflare-uts#repo-script-3',
+          'workspace-tests/cloudflare-uts#repo-script-4',
+        ]
       );
     },
   },

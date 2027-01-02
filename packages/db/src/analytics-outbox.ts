@@ -11,8 +11,8 @@
  * - `pending` → ... after `OUTBOX_MAX_ATTEMPTS` attempts → `failed`
  * - `sending` claims older than `OUTBOX_STALE_SENDING_WINDOW_MS` → reclaimed to `pending`
  *
- * Delivery marks (`markOutboxDelivered`, `markOutboxRetry`, `markOutboxFailed`)
- * are fenced on the claim: each takes the `claimed_at` token returned by the
+ * Delivery marks (`markOutboxDeliveredBatch`, `markOutboxRetryBatch`) are
+ * fenced on the claim: each takes the `claimed_at` token returned by the
  * claim and updates only while the row is still that `sending` claim. A late
  * mark from a sender whose claim was reclaimed and re-claimed is a no-op.
  *
@@ -38,9 +38,7 @@ import {
   DEFAULT_OUTBOX_MAX_RETRY_BACKOFF_MS,
   DEFAULT_OUTBOX_PURGE_LIMIT,
   DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS,
-  outboxClaimFence,
   outboxDeliveredSet,
-  outboxFailedSet,
   outboxRetryOutcome,
   outboxRetrySet,
   purgeTerminalOutboxPair,
@@ -123,31 +121,6 @@ export async function claimDueOutboxEvents(
 // ----- terminal marks -----------------------------------------------------------
 
 /**
- * Marks a claimed event delivered. The update is fenced on the claim token
- * `claimedAt`: it only matches while the row is still the `sending` claim
- * identified by that timestamp. A late mark from a sender whose claim was
- * stale-reclaimed and re-claimed, or a replay after delivery, affects zero
- * rows and returns null. Clears the claim and the retry clock; `delivered_at`
- * drives the 7-day purge.
- */
-export async function markOutboxDelivered(
-  database: LedgerDatabase,
-  input: { eventId: string; claimedAt: string }
-): Promise<AnalyticsEventOutboxRow | null> {
-  const [updated] = await database
-    .update(analytics_event_outbox)
-    .set(outboxDeliveredSet())
-    .where(
-      outboxClaimFence(analytics_event_outbox, {
-        id: input.eventId,
-        claimedAt: input.claimedAt,
-      })
-    )
-    .returning();
-  return updated ?? null;
-}
-
-/**
  * Marks every claimed event in a batch delivered in one statement. The
  * predicate matches exact `(id, claimed_at)` pairs via `unnest`, so a stale
  * sender cannot update a reclaimed row even when another row in the same
@@ -179,10 +152,9 @@ export async function markOutboxDeliveredBatch(
 
 /**
  * Marks every claimed event in a batch for backoff retry or terminal failure
- * in one atomic, claim-fenced update with the same per-row `attempts`,
- * backoff, and `OUTBOX_MAX_ATTEMPTS` transitions as `markOutboxRetry`. Exact
- * `(id, claimed_at)` pairs come from `unnest`; stale pairs affect zero rows
- * and are absent from the result.
+ * in one atomic, claim-fenced update with per-row `attempts`, backoff, and
+ * `OUTBOX_MAX_ATTEMPTS` transitions. Exact `(id, claimed_at)` pairs come from
+ * `unnest`; stale pairs affect zero rows and are absent from the result.
  */
 export async function markOutboxRetryBatch(
   database: LedgerDatabase,
@@ -228,78 +200,6 @@ export async function markOutboxRetryBatch(
     .returning();
 
   return rows.map(row => outboxRetryOutcome(row));
-}
-
-/**
- * Marks a claimed event for backoff retry or terminal failure in one atomic,
- * claim-fenced update. The `claimedAt` token in the WHERE clause covers the
- * whole transition: it matches only while the row is still the `sending`
- * claim identified by that timestamp. A stale sender's late retry — after its
- * claim was reclaimed and re-claimed, or after delivery — affects zero rows
- * and returns null instead of requeueing or failing the newer claim.
- *
- * The same statement increments `attempts` and computes the next state: when
- * the new attempt count reaches `OUTBOX_MAX_ATTEMPTS` the event transitions
- * to `failed` with `next_attempt_at` cleared; otherwise it returns to
- * `pending` with the exponential backoff deadline. Because both outcomes
- * commit in one UPDATE, a crash mid-transition cannot orphan the row in a
- * half-updated `sending` claim.
- */
-export async function markOutboxRetry(
-  database: LedgerDatabase,
-  input: { eventId: string; claimedAt: string; error?: string | null }
-): Promise<OutboxRetryResult | null> {
-  const [row] = await database
-    .update(analytics_event_outbox)
-    .set(
-      outboxRetrySet(
-        analytics_event_outbox,
-        {
-          maxAttempts: OUTBOX_MAX_ATTEMPTS,
-          initialBackoffMs: OUTBOX_INITIAL_RETRY_BACKOFF_MS,
-          maxBackoffMs: OUTBOX_MAX_RETRY_BACKOFF_MS,
-        },
-        input.error ?? null
-      )
-    )
-    .where(
-      outboxClaimFence(analytics_event_outbox, {
-        id: input.eventId,
-        claimedAt: input.claimedAt,
-      })
-    )
-    .returning();
-
-  if (!row) {
-    // The claim is no longer active (reclaimed, delivered, failed, or purged).
-    return null;
-  }
-
-  return outboxRetryOutcome(row);
-}
-
-/**
- * Force-marks a claimed event failed (used for definitive, non-retryable send
- * errors). The update is fenced on the claim token `claimedAt`: it only
- * matches while the row is still the `sending` claim identified by that
- * timestamp; a late mark from a stale sender affects zero rows and returns
- * null. Increments `attempts` so the failure is visible in the count.
- */
-export async function markOutboxFailed(
-  database: LedgerDatabase,
-  input: { eventId: string; claimedAt: string; error?: string | null }
-): Promise<AnalyticsEventOutboxRow | null> {
-  const [updated] = await database
-    .update(analytics_event_outbox)
-    .set(outboxFailedSet(analytics_event_outbox, input.error ?? null))
-    .where(
-      outboxClaimFence(analytics_event_outbox, {
-        id: input.eventId,
-        claimedAt: input.claimedAt,
-      })
-    )
-    .returning();
-  return updated ?? null;
 }
 
 // ----- reclaim -----------------------------------------------------------------

@@ -12,6 +12,7 @@ import { getGithubAppTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { mintPolicyIdentityDigest, type PolicyIndex } from '../policy/load';
 import { githubAppTokenGrants } from '../policy/schema';
+import { currentRpcTraceContext } from '../trace';
 import { selectGithubAppTokenGrant } from './grants';
 
 const UNAVAILABLE = {
@@ -42,11 +43,12 @@ export function recordGithubAppTokenDenial(
  * protected environment on `main`, or off `main` when the policy is pinned exactly to the grant's
  * workload, repository, ids, environment, ref, workflow file, events, secrets and permissions.
  * It also admits one on a production Vercel or GCP policy with strictly read-only permissions,
- * except for the schema's pinned GCP workload exception, which is capped to its allowed write
- * permissions. The caller may ask for a subset of one grant entry, never more and never a union
- * across entries. Then one object hop, bounded by `GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS` and never
- * retried (a creation may have made a token), which enforces the workload's limits, signs the App
- * JWT, mints the token and commits its audit row.
+ * except for the schema's two pinned GCP workload exceptions, each capped to its own allowed write
+ * permissions within its own hourly limit. The caller may ask for a subset of one grant entry,
+ * never more and never a union across entries. Then one object hop, bounded by
+ * `GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS` and never retried (a creation may have made a token),
+ * which enforces the workload's limits, signs the App JWT, mints the token and commits its audit
+ * row.
  */
 export async function serveGithubAppToken(
   env: Env,
@@ -68,7 +70,8 @@ export async function serveGithubAppToken(
     recordGithubAppTokenDenial(env, config, caller, waitUntil, reason);
     return { status: 'denied', reason };
   }
-  // A GitHub job or a Vercel deployment owns a grant; any other verified caller holds none.
+  // A GitHub job, a Vercel deployment or a GCP workload owns a grant; any other verified caller
+  // holds none.
   const auditCaller = appTokenAuditCaller(caller);
   if (auditCaller === null) {
     recordGithubAppTokenDenial(env, config, caller, waitUntil, 'identity_rejected');
@@ -99,7 +102,8 @@ export async function serveGithubAppToken(
           requestedAt,
           policyIdentityDigest: identityDigest,
         },
-        await mintDoCapability(env, 'GithubAppTokenDO', 'mint', config.environment)
+        await mintDoCapability(env, 'GithubAppTokenDO', 'mint', config.environment),
+        currentRpcTraceContext()
       ),
     deadlineMs: GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS,
   });

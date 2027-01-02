@@ -329,6 +329,41 @@ describe('provider runtime state', () => {
     await expect(provider.harness()).resolves.toBe('kilo2');
   });
 
+  it('reads the workspace harness without parsing spec_json', async () => {
+    const f = await fixture();
+    f.kv.set('runtime_harness', 'kilo');
+    adoptWorkspaceSpec(f.db, {
+      workspaceId: 'wrk-1',
+      contract: 'sandbox_v1',
+      origin: null,
+      spec: {
+        mode: 'blank',
+        directory: '/workspace',
+        owner: { userId: 'user-1', orgId: null },
+        provider: 'kilo-managed',
+        providerBinding: null,
+        allocation: SANDBOX_ID,
+        payer: { type: 'user', id: 'user-1' },
+        placement: {},
+        repositories: [],
+        environment: null,
+        environmentSetupCommandCount: 0,
+        environmentId: null,
+        profileId: null,
+        label: null,
+        idleTimeoutMs: null,
+      },
+    });
+    f.sqlite
+      .prepare("UPDATE workspace_spec SET spec_json = '{not-json' WHERE id = 'current'")
+      .run();
+    const parse = vi.spyOn(JSON, 'parse');
+    const provider = f.runtime(next => adapter(next.provider));
+
+    await expect(provider.harness()).resolves.toBe('kilo2');
+    expect(parse).not.toHaveBeenCalled();
+  });
+
   it('falls back to the stored runtime harness when the workspace spec has no pin', async () => {
     const f = await fixture();
     f.kv.set('runtime_harness', 'kilo');

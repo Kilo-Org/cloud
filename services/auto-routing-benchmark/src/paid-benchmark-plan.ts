@@ -515,49 +515,6 @@ export async function readPlatformRequestedPairs(
 
 export type StoredDraw = { case_id: string; rep: number; cost_usd: number | null };
 
-type PaidPairSlotInput = {
-  router: AutoRouter;
-  engineIdentity: string;
-  repetitions: number;
-  pair: BenchmarkPair;
-  minimumRevisions: Record<string, number>;
-  caseIds?: readonly string[];
-  reps?: readonly number[];
-};
-
-function paidSlotFilters(input: PaidPairSlotInput): PaidSlotFilters {
-  return {
-    caseIds: (input.caseIds?.length ?? 0) > 0,
-    reps: (input.reps?.length ?? 0) > 0,
-  };
-}
-
-function paidSlotBindings(input: PaidPairSlotInput): Array<string | number> {
-  const caseIds = input.caseIds ?? [];
-  const reps = input.reps ?? [];
-  return [
-    input.router,
-    input.engineIdentity,
-    input.repetitions,
-    input.pair.model,
-    variantToStorage(input.pair.variant),
-    ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
-    ...(reps.length > 0 ? [JSON.stringify(reps)] : []),
-    JSON.stringify(input.minimumRevisions),
-  ];
-}
-
-export async function readPairStoredDraws(
-  db: D1Database,
-  input: PaidPairSlotInput
-): Promise<StoredDraw[]> {
-  const rows = await db
-    .prepare(paidReuseDrawsSql(paidSlotFilters(input)))
-    .bind(...paidSlotBindings(input))
-    .all<StoredDraw>();
-  return rows.results;
-}
-
 export type OpenCaseRun = {
   case_id: string;
   rep: number;
@@ -775,18 +732,6 @@ export async function readPairsOpenCaseRuns(
     });
   }
   return byPair;
-}
-
-/** Slots whose only live evidence is a recoverable pending output (free, not a new job). */
-export async function readPairPendingOutputs(
-  db: D1Database,
-  input: PaidPairSlotInput
-): Promise<Array<{ case_id: string; rep: number }>> {
-  const rows = await db
-    .prepare(paidPendingOutputsSql(paidSlotFilters(input)))
-    .bind(...paidSlotBindings(input))
-    .all<{ case_id: string; rep: number }>();
-  return rows.results;
 }
 
 export async function readOpenCaseRuns(

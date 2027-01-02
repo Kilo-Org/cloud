@@ -287,116 +287,69 @@ export function readConfigSections(configEntry: ArchiveEntry, state: ParseState)
     return frame.prefix;
   };
 
+  const enterContainer = (kind: 'object' | 'array'): void => {
+    depth += 1;
+    if (depth > MAX_IMPORT_CONFIG_NESTING_DEPTH) throw NESTING_DEPTH_EXCEEDED;
+    if (frames.length === 0) {
+      if (rootKind === undefined) rootKind = kind;
+      const isObject = kind === 'object';
+      frames.push({
+        kind,
+        isRoot: true,
+        materialize: isObject,
+        value: isObject ? parsed : undefined,
+        pendingKey: null,
+        pendingStore: false,
+        seen: null,
+        prefix: undefined,
+        nextIndex: 0,
+        segment: null,
+      });
+      return;
+    }
+    const parent = frames[frames.length - 1];
+    let segment: string;
+    let store: boolean;
+    if (parent.kind === 'object') {
+      segment = parent.pendingKey ?? '';
+      store = parent.pendingStore;
+    } else {
+      const index = parent.nextIndex;
+      parent.nextIndex += 1;
+      segment = String(index);
+      store = parent.materialize;
+    }
+    const materialize = !parseError.firstError && !hasDuplicate && store;
+    let value: Record<string, unknown> | unknown[] | undefined;
+    if (materialize && parent.value !== undefined) {
+      value = kind === 'object' ? {} : [];
+      if (parent.kind === 'object') {
+        defineObjectValue(parent.value as Record<string, unknown>, segment, value);
+      } else {
+        (parent.value as unknown[])[Number(segment)] = value;
+      }
+    }
+    frames.push({
+      kind,
+      isRoot: false,
+      materialize,
+      value,
+      pendingKey: null,
+      pendingStore: false,
+      seen: null,
+      prefix: undefined,
+      nextIndex: 0,
+      segment,
+    });
+    pathSegments.push(segment);
+  };
+
   const visitor: JSONVisitor = {
     onObjectBegin() {
-      depth += 1;
-      if (depth > MAX_IMPORT_CONFIG_NESTING_DEPTH) throw NESTING_DEPTH_EXCEEDED;
-      if (frames.length === 0) {
-        if (rootKind === undefined) rootKind = 'object';
-        frames.push({
-          kind: 'object',
-          isRoot: true,
-          materialize: true,
-          value: parsed,
-          pendingKey: null,
-          pendingStore: false,
-          seen: null,
-          prefix: undefined,
-          nextIndex: 0,
-          segment: null,
-        });
-        return;
-      }
-      const parent = frames[frames.length - 1];
-      let segment: string;
-      let store: boolean;
-      if (parent.kind === 'object') {
-        segment = parent.pendingKey ?? '';
-        store = parent.pendingStore;
-      } else {
-        const index = parent.nextIndex;
-        parent.nextIndex += 1;
-        segment = String(index);
-        store = parent.materialize;
-      }
-      const materialize = !parseError.firstError && !hasDuplicate && store;
-      let value: Record<string, unknown> | undefined;
-      if (materialize && parent.value !== undefined) {
-        value = {};
-        if (parent.kind === 'object') {
-          defineObjectValue(parent.value as Record<string, unknown>, segment, value);
-        } else {
-          (parent.value as unknown[])[Number(segment)] = value;
-        }
-      }
-      frames.push({
-        kind: 'object',
-        isRoot: false,
-        materialize,
-        value,
-        pendingKey: null,
-        pendingStore: false,
-        seen: null,
-        prefix: undefined,
-        nextIndex: 0,
-        segment,
-      });
-      pathSegments.push(segment);
+      enterContainer('object');
     },
     onArrayBegin() {
-      depth += 1;
-      if (depth > MAX_IMPORT_CONFIG_NESTING_DEPTH) throw NESTING_DEPTH_EXCEEDED;
-      if (frames.length === 0) {
-        if (rootKind === undefined) rootKind = 'array';
-        frames.push({
-          kind: 'array',
-          isRoot: true,
-          materialize: false,
-          value: undefined,
-          pendingKey: null,
-          pendingStore: false,
-          seen: null,
-          prefix: undefined,
-          nextIndex: 0,
-          segment: null,
-        });
-        return;
-      }
-      const parent = frames[frames.length - 1];
-      let segment: string;
-      let store: boolean;
-      if (parent.kind === 'object') {
-        segment = parent.pendingKey ?? '';
-        store = parent.pendingStore;
-      } else {
-        const index = parent.nextIndex;
-        parent.nextIndex += 1;
-        segment = String(index);
-        store = parent.materialize;
-      }
-      const materialize = !parseError.firstError && !hasDuplicate && store;
-      let value: unknown[] | undefined;
-      if (materialize && parent.value !== undefined) {
-        value = [];
-        if (parent.kind === 'object') {
-          defineObjectValue(parent.value as Record<string, unknown>, segment, value);
-        } else {
-          (parent.value as unknown[])[Number(segment)] = value;
-        }
-      }
-      frames.push({
-        kind: 'array',
-        isRoot: false,
-        materialize,
-        value,
-        pendingKey: null,
-        pendingStore: false,
-        seen: null,
-        prefix: undefined,
-        nextIndex: 0,
-        segment,
-      });
-      pathSegments.push(segment);
+      enterContainer('array');
     },
     onObjectProperty(property, offset) {
       const frame = frames[frames.length - 1];

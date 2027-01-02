@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildAgentEnvVarAad,
   buildAgentProfileVarAad,
@@ -8,17 +8,21 @@ import {
   encryptWithPublicKey,
   GcpKmsConfigurationError,
   GcpKmsFormatError,
+  GcpKmsIntegrityError,
   GcpKmsRejectedError,
 } from '@kilocode/encryption';
 import {
+  clearCloudAgentKmsDekCache,
   CLOUD_AGENT_KMS_BYOC_KEY_NAME,
   CLOUD_AGENT_KMS_ENV_KEY_NAME,
   cloudAgentEnvelopeKeys,
   createCloudAgentKmsDecrypter,
+  createCloudAgentKmsDekCache,
   ENVELOPE_OPEN_CONCURRENCY,
   forEachWithConcurrency,
   hasLegacyRsaNetworkSecrets,
   hasLegacyRsaProfileEnvelope,
+  invalidateCloudAgentKmsDekCacheScope,
   mergeEnvVarsWithStoredSecrets,
   openStoredEnvelope,
   openStoredSecrets,
@@ -34,6 +38,31 @@ const rsa = generateKeyPairSync('rsa', {
   publicKeyEncoding: { type: 'spki', format: 'pem' },
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
 });
+
+beforeEach(() => {
+  clearCloudAgentKmsDekCache();
+});
+
+function gateDigests(expected: number) {
+  let count = 0;
+  const allHashed = Promise.withResolvers<void>();
+  const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+  const spy = vi.spyOn(crypto.subtle, 'digest').mockImplementation(((
+    algorithm: string,
+    data: Uint8Array<ArrayBuffer>
+  ) => {
+    const result = originalDigest(algorithm, data);
+    return result.then(digest => {
+      count += 1;
+      if (count === expected) allHashed.resolve();
+      return digest;
+    });
+  }) as typeof crypto.subtle.digest);
+  return { allHashed: allHashed.promise, restore: () => spy.mockRestore() };
+}
+
+const decryptCalls = (kms: ReturnType<typeof fakeKmsBinding>) =>
+  kms.calls.filter(call => call.url.endsWith(':decrypt')).length;
 
 describe('cloud-agent-next KMS envelope decrypter', () => {
   it('returns null without the KMS_GCP binding', () => {
@@ -58,6 +87,249 @@ describe('cloud-agent-next KMS envelope decrypter', () => {
     expect(kms.calls).toEqual([
       { url: `https://cloudkms.googleapis.com/v1/${keyName}:decrypt`, authorization: null },
     ]);
+  });
+});
+
+describe('shared per-isolate KMS DEK cache', () => {
+  const aad = buildAgentEnvVarAad(OWNER, 'CACHE_TOKEN');
+
+  function openWith(
+    env: { KMS_GCP: ReturnType<typeof fakeKmsBinding>['binding'] },
+    key: CloudAgentKmsKey,
+    envelope: object,
+    envelopeAad = aad
+  ) {
+    return openStoredEnvelope({ ...envelope, aad: envelopeAad }, cloudAgentEnvelopeKeys(env, key));
+  }
+
+  it('reuses one decrypted DEK across separate key handles and decrypters', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('cloud-agent-env', 'cached-value', aad);
+    const env = { KMS_GCP: kms.binding };
+
+    await expect(openWith(env, 'cloud-agent-env', envelope)).resolves.toBe('cached-value');
+    await expect(openWith(env, 'cloud-agent-env', envelope)).resolves.toBe('cached-value');
+    await expect(
+      createCloudAgentKmsDecrypter(env, 'cloud-agent-env')?.decrypt(envelope, aad)
+    ).resolves.toBe('cached-value');
+
+    expect(decryptCalls(kms)).toBe(1);
+  });
+
+  it('coalesces concurrent cold opens across handles into one decrypt call', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('cloud-agent-env', 'cached-value', aad);
+    const gate = Promise.withResolvers<void>();
+    let decryptStarts = 0;
+    const binding: typeof kms.binding = {
+      async fetch(input, init) {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.endsWith(':decrypt')) {
+          decryptStarts += 1;
+          if (decryptStarts === 1) await gate.promise;
+        }
+        return kms.binding.fetch(input, init);
+      },
+    };
+    const env = { KMS_GCP: binding };
+    const digests = gateDigests(3);
+
+    try {
+      const results = Promise.all([
+        openWith(env, 'cloud-agent-env', envelope),
+        openWith(env, 'cloud-agent-env', envelope),
+        openWith(env, 'cloud-agent-env', envelope),
+      ]);
+      await digests.allHashed;
+      gate.resolve();
+      await expect(results).resolves.toEqual(['cached-value', 'cached-value', 'cached-value']);
+      expect(decryptCalls(kms)).toBe(1);
+    } finally {
+      digests.restore();
+    }
+  });
+
+  it('misses on AAD, key version, or wrapped DEK changes and does not cache tampered envelopes', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('cloud-agent-env', 'cached-value', aad);
+    const secondEnvelope = await kms.seal('cloud-agent-env', 'second-value', aad);
+    const tamperAad = buildAgentEnvVarAad(OWNER, 'TAMPER_TOKEN');
+    const tamperEnvelope = await kms.seal('cloud-agent-env', 'tampered-value', tamperAad);
+    const tamperedBytes = Uint8Array.from(Buffer.from(tamperEnvelope.ciphertext, 'base64'));
+    tamperedBytes[0] ^= 0xff;
+    const tampered = {
+      ...tamperEnvelope,
+      ciphertext: Buffer.from(tamperedBytes).toString('base64'),
+    };
+    const keyVersionTwo = {
+      ...envelope,
+      kmsKeyVersionName: envelope.kmsKeyVersionName.replace(
+        /\/cryptoKeyVersions\/\d+$/,
+        '/cryptoKeyVersions/2'
+      ),
+    };
+    const env = { KMS_GCP: kms.binding };
+
+    await expect(openWith(env, 'cloud-agent-env', envelope)).resolves.toBe('cached-value');
+    expect(decryptCalls(kms)).toBe(1);
+
+    await expect(
+      openWith(env, 'cloud-agent-env', envelope, buildAgentEnvVarAad(OTHER_OWNER, 'CACHE_TOKEN'))
+    ).rejects.toBeInstanceOf(GcpKmsRejectedError);
+    expect(decryptCalls(kms)).toBe(2);
+
+    await expect(openWith(env, 'cloud-agent-env', keyVersionTwo)).resolves.toBe('cached-value');
+    expect(decryptCalls(kms)).toBe(3);
+
+    await expect(openWith(env, 'cloud-agent-env', secondEnvelope)).resolves.toBe('second-value');
+    expect(decryptCalls(kms)).toBe(4);
+
+    await expect(openWith(env, 'cloud-agent-env', tampered, tamperAad)).rejects.toBeInstanceOf(
+      GcpKmsIntegrityError
+    );
+    expect(decryptCalls(kms)).toBe(5);
+
+    await expect(openWith(env, 'cloud-agent-env', tamperEnvelope, tamperAad)).resolves.toBe(
+      'tampered-value'
+    );
+    expect(decryptCalls(kms)).toBe(6);
+  });
+
+  it('invalidates only the requested key scope and clears all entries on clear', async () => {
+    const kms = fakeKmsBinding();
+    const envAad = buildAgentEnvVarAad(OWNER, 'ENV_TOKEN');
+    const byocAad = buildAgentEnvVarAad(OWNER, 'BYOC_TOKEN');
+    const envEnvelope = await kms.seal('cloud-agent-env', 'env-value', envAad);
+    const byocEnvelope = await kms.seal('byoc-credentials', 'byoc-value', byocAad);
+    const env = { KMS_GCP: kms.binding };
+
+    await openWith(env, 'cloud-agent-env', envEnvelope, envAad);
+    await openWith(env, 'byoc-credentials', byocEnvelope, byocAad);
+    expect(decryptCalls(kms)).toBe(2);
+
+    invalidateCloudAgentKmsDekCacheScope('cloud-agent-env');
+    await openWith(env, 'cloud-agent-env', envEnvelope, envAad);
+    await openWith(env, 'byoc-credentials', byocEnvelope, byocAad);
+    expect(decryptCalls(kms)).toBe(3);
+
+    clearCloudAgentKmsDekCache();
+    await openWith(env, 'byoc-credentials', byocEnvelope, byocAad);
+    expect(decryptCalls(kms)).toBe(4);
+  });
+
+  it('prevents stale in-flight commits after scope invalidation', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('cloud-agent-env', 'cached-value', aad);
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const binding: typeof kms.binding = {
+      async fetch(input, init) {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.endsWith(':decrypt')) {
+          entered.resolve();
+          await gate.promise;
+        }
+        return kms.binding.fetch(input, init);
+      },
+    };
+    const env = { KMS_GCP: binding };
+    const pending = openWith(env, 'cloud-agent-env', envelope);
+    await entered.promise;
+    invalidateCloudAgentKmsDekCacheScope('cloud-agent-env');
+    gate.resolve();
+    await expect(pending).resolves.toBe('cached-value');
+
+    await expect(openWith(env, 'cloud-agent-env', envelope)).resolves.toBe('cached-value');
+    expect(decryptCalls(kms)).toBe(2);
+  });
+
+  it('prevents stale in-flight commits after clear', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('cloud-agent-env', 'cached-value', aad);
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const binding: typeof kms.binding = {
+      async fetch(input, init) {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.endsWith(':decrypt')) {
+          entered.resolve();
+          await gate.promise;
+        }
+        return kms.binding.fetch(input, init);
+      },
+    };
+    const env = { KMS_GCP: binding };
+    const pending = openWith(env, 'cloud-agent-env', envelope);
+    await entered.promise;
+    clearCloudAgentKmsDekCache();
+    gate.resolve();
+    await expect(pending).resolves.toBe('cached-value');
+
+    await expect(openWith(env, 'cloud-agent-env', envelope)).resolves.toBe('cached-value');
+    expect(decryptCalls(kms)).toBe(2);
+  });
+
+  it('enforces lazy TTL, LRU eviction, defensive copies, and zeroing with an injected clock', () => {
+    const fillSpy = vi.spyOn(Uint8Array.prototype, 'fill');
+    try {
+      let now = 0;
+      const cache = createCloudAgentKmsDekCache({ maxEntries: 2, ttlMs: 100, now: () => now });
+      const bytes = (byte: number) => Uint8Array.from({ length: 32 }, () => byte);
+
+      const first = bytes(1);
+      cache.set('a', first, 'cloud-agent-env');
+      first[0] = 99;
+      expect(cache.get('a')?.[0]).toBe(1);
+      const taken = cache.get('a');
+      if (!taken) throw new Error('Missing cached DEK');
+      taken[0] = 77;
+      expect(cache.get('a')?.[0]).toBe(1);
+
+      now = 10;
+      cache.set('b', bytes(2), 'cloud-agent-env');
+      now = 50;
+      expect(cache.get('a')).toBeDefined();
+      cache.set('c', bytes(3), 'cloud-agent-env');
+      expect(cache.get('b')).toBeUndefined();
+      expect(cache.get('a')).toBeDefined();
+
+      now = 99;
+      expect(cache.get('a')).toBeDefined();
+      now = 100;
+      fillSpy.mockClear();
+      expect(cache.get('a')).toBeUndefined();
+      expect(fillSpy).toHaveBeenCalledWith(0);
+
+      cache.set('d', bytes(4), 'cloud-agent-env');
+      fillSpy.mockClear();
+      cache.clear();
+      expect(fillSpy).toHaveBeenCalledWith(0);
+      expect(cache.get('d')).toBeUndefined();
+
+      cache.set('x', bytes(5), 'cloud-agent-env');
+      cache.set('y', bytes(6), 'byoc-credentials');
+      expect(cache.get('x')).toBeDefined();
+      fillSpy.mockClear();
+      cache.invalidateScope('cloud-agent-env');
+      expect(fillSpy).toHaveBeenCalledWith(0);
+      expect(cache.get('x')).toBeUndefined();
+      expect(cache.get('y')).toBeDefined();
+
+      cache.set('z', bytes(7));
+      fillSpy.mockClear();
+      cache.invalidateScope('cloud-agent-env');
+      expect(fillSpy).toHaveBeenCalledWith(0);
+      expect(cache.get('z')).toBeUndefined();
+      expect(cache.get('y')).toBeDefined();
+
+      const bounded = createCloudAgentKmsDekCache({ maxEntries: 0 });
+      bounded.set('one', bytes(8));
+      bounded.set('two', bytes(9));
+      expect(bounded.get('one')).toBeUndefined();
+      expect(bounded.get('two')).toBeDefined();
+    } finally {
+      fillSpy.mockRestore();
+    }
   });
 });
 

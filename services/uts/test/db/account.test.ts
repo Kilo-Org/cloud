@@ -2166,6 +2166,43 @@ describe('the web BFF’s browser session on the account statements', () => {
     expect((await account.createPat(patInput(web).input)).outcome).toBe('created');
   });
 
+  it('mints PAT and org bot key after passkey step-up on a fresh silent SSO session (proven_auth_time IS NULL)', async () => {
+    const web = await webSession({ minutesAgo: 1 });
+    const orgId = randomUUID();
+    await membership(orgId, web.accountId, 'owner');
+    // Simulate a WorkOS SAML2 / silent provider sign-in within the 10-minute auth_time window:
+    // auth_time is recent, proven_auth_time is NULL.
+    await owner.query(`UPDATE uts.browser_sessions SET proven_auth_time = NULL WHERE id = $1`, [
+      web.browserSessionId,
+    ]);
+    expect((await account.createPat(patInput(web).input)).outcome).toBe('gate_required');
+    expect((await account.createBotKey(botKeyInput(web, orgId).input)).outcome).toBe(
+      'gate_required'
+    );
+
+    const passkey = await owner.query<{ id: string }>(
+      `INSERT INTO uts.passkey_credentials (account_id, credential_id, public_key, backup_eligible,
+         backed_up, rp_id, name, added_at, user_handle, gate_pass_id)
+       VALUES ($1, $2, $3, false, false, 'app.kilo.ai', 'work-key', now() - interval '30 days', $4, $5)
+       RETURNING id`,
+      [
+        web.accountId,
+        randomBytes(32),
+        randomBytes(32),
+        randomBytes(32),
+        await insertGatePass(owner, web.accountId, 'passkey_add'),
+      ]
+    );
+    await owner.query(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id, expires_at)
+       VALUES ($1, $2, 'gate', $3, now() + interval '10 minutes')`,
+      [web.accountId, web.browserSessionId, passkey.rows[0].id]
+    );
+
+    expect((await account.createPat(patInput(web).input)).outcome).toBe('created');
+    expect((await account.createBotKey(botKeyInput(web, orgId).input)).outcome).toBe('created');
+  });
+
   it('binds a PAT only to an organization the live authority admits the BFF session to', async () => {
     const web = await webSession();
     const orgId = randomUUID();

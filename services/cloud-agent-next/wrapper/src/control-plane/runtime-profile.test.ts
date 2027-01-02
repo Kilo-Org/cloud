@@ -98,6 +98,15 @@ function fdMatchesDirectory(fd: number, expected: { dev: number; ino: number }):
   }
 }
 
+function descriptorTargetsDirectory(
+  target: string,
+  expected: { dev: number; ino: number }
+): boolean {
+  const match = /^\/(?:proc\/self|dev)\/fd\/(\d+)$/.exec(target);
+  if (match === null) return false;
+  return fdMatchesDirectory(Number(match[1]), expected);
+}
+
 const skillsShProfile = {
   runtimeSkills: [{ name: 'find-skills', source: 'vercel-labs/skills' }],
 };
@@ -1302,6 +1311,63 @@ describe('runtime profile trusted staging', () => {
       await waitForCondition(() => !existsSync(expired));
       expect(existsSync(expired)).toBe(false);
     } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('returns successful materializations before gated cache maintenance and closes pinned descriptors', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-cache-gated-'));
+    const cacheDir = path.join(home, '.cache', 'kilo', 'runtime-skills-pnpm');
+    const expired = path.join(cacheDir, 'expired.bin');
+    const maintenanceStarted = Promise.withResolvers<void>();
+    const releaseMaintenance = Promise.withResolvers<void>();
+    let gated = false;
+    let opendirSpy: { mockRestore: () => void } | undefined;
+    const tracker = trackOpenDescriptors();
+    try {
+      await fs.mkdir(cacheDir, { recursive: true });
+      await fs.writeFile(expired, 'old');
+      const past = new Date(Date.now() - 60 * 60 * 1_000);
+      await fs.utimes(expired, past, past);
+      const cacheInfo = fsSync.statSync(cacheDir);
+      const cacheIdentity = { dev: cacheInfo.dev, ino: cacheInfo.ino };
+      const originalOpendir = fs.opendir.bind(fs);
+      opendirSpy = spyOn(fs, 'opendir').mockImplementation(((
+        ...args: unknown[]
+      ): Promise<unknown> => {
+        const target = typeof args[0] === 'string' ? args[0] : undefined;
+        if (!gated && target !== undefined && descriptorTargetsDirectory(target, cacheIdentity)) {
+          gated = true;
+          maintenanceStarted.resolve();
+          return releaseMaintenance.promise.then(
+            () => Reflect.apply(originalOpendir, fs, args) as Promise<unknown>
+          );
+        }
+        return Reflect.apply(originalOpendir, fs, args) as Promise<unknown>;
+      }) as unknown as typeof fs.opendir);
+      const installer = skillsInstaller();
+      const materializing = materializeRuntimeProfile(home, skillsShProfile, {
+        pnpmCacheDir: cacheDir,
+        pnpmCacheTtlMs: 60_000,
+        run: installer.run,
+      });
+      await maintenanceStarted.promise;
+      const outcome = await Promise.race([
+        materializing.then(() => 'materialized'),
+        new Promise<'pending'>(resolve => setTimeout(() => resolve('pending'), 1_000)),
+      ]);
+      expect(outcome).toBe('materialized');
+      expect(installer.installs()).toBe(1);
+      expect(existsSync(expired)).toBe(true);
+      releaseMaintenance.resolve();
+      await waitForCondition(() => !existsSync(expired));
+      expect(existsSync(expired)).toBe(false);
+      await waitForCondition(() => tracker.leaked().length === 0);
+      expect(tracker.leaked()).toEqual([]);
+    } finally {
+      releaseMaintenance.resolve();
+      tracker.restore();
+      opendirSpy?.mockRestore();
       await fs.rm(home, { recursive: true, force: true });
     }
   });

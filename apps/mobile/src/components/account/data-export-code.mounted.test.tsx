@@ -1,13 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
 import { act, type ReactTestRenderer } from '@/test/renderer';
 
 import {
+  announcingToast,
   button,
   type Export,
   mount,
   resetDataExportHarness,
+  shareDataExport,
   state,
   texts,
   unmount,
@@ -60,6 +62,8 @@ function openCodeStep(root: ReactTestRenderer['root']): void {
 
 beforeEach(() => {
   resetDataExportHarness();
+  vi.mocked(announcingToast.error).mockClear();
+  vi.mocked(shareDataExport).mockReset();
 });
 
 afterEach(() => {
@@ -115,7 +119,13 @@ describe('DataExportScreen code entry', () => {
     });
 
     expect(state.calls.at(-1)?.name).toBe('requestCode');
-    expect(state.toastError).toHaveBeenCalledWith('Enter the code from the email.');
+    expect(announcingToast.error).toHaveBeenCalledWith('Enter the code from the email.');
+    expect(state.toastError).not.toHaveBeenCalled();
+    expect(
+      root
+        .findAll(node => Object.is(node.type, 'AccessibleStatus'))
+        .filter(node => node.props.message != null)
+    ).toHaveLength(0);
   });
 
   it('closes the code form once the code has been spent', async () => {
@@ -157,5 +167,29 @@ describe('DataExportScreen code entry', () => {
     });
 
     expect(texts(root)).toContain('That code has expired');
+    expect(
+      root.findAll(node => Object.is(node.type, 'AccessibleStatus')).map(node => node.props.message)
+    ).toContain('That code has expired');
+  });
+
+  it('announces a download failure after the code is spent', async () => {
+    vi.mocked(shareDataExport).mockRejectedValueOnce(new Error('share unavailable'));
+    state.exports = [READY_EXPORT];
+    const root = await mount();
+    openCodeStep(root);
+
+    const onSuccess = handlersFor('download').onSuccess as (
+      result: unknown,
+      input: unknown
+    ) => Promise<void>;
+    await act(async () => {
+      await onSuccess(
+        { downloadUrl: 'https://stub.test/artifact' },
+        { exportId: 'export-2', code: '12345678', challengeId: 'challenge-1' }
+      );
+    });
+
+    expect(announcingToast.error).toHaveBeenCalledWith('Download failed');
+    expect(state.toastError).not.toHaveBeenCalled();
   });
 });

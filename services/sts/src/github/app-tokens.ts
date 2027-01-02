@@ -15,6 +15,7 @@ import {
   readBoundedBody,
 } from '@kilocode/worker-utils';
 import { GITHUB_FETCH_TIMEOUT_MS, RATE_LIMITED_DEFAULT_WAIT_MS } from '../constants';
+import { readBoundedJson } from '../http-json';
 import { parseRetryAfterMs } from '../retry-after';
 import { currentTraceContext, withTraceRequestInit } from '../trace';
 
@@ -31,15 +32,15 @@ const SUCCESS_BODY_MAX_BYTES = 1024 * 1024;
 
 /** Parses a success JSON body only up to the cap; throws on overflow or invalid JSON. */
 async function readCappedJson(response: Response): Promise<unknown> {
-  const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > SUCCESS_BODY_MAX_BYTES) {
-    void response.body?.cancel().catch(() => undefined);
-    throw new Error('github response body too large');
-  }
-  if (response.body === null) throw new Error('github response body missing');
-  const read = await readBoundedBody(response.body, SUCCESS_BODY_MAX_BYTES);
-  if (!read.ok) throw new Error('github response body could not be read');
-  return JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
+  const read = await readBoundedJson(response, SUCCESS_BODY_MAX_BYTES);
+  if (read.ok) return read.value;
+  const detail = {
+    too_large: 'too large',
+    missing_body: 'missing',
+    read_failed: 'could not be read',
+    invalid_json: 'was not valid JSON',
+  }[read.reason];
+  throw new Error(`github response body ${detail}`);
 }
 
 /** Bounded error-body read used only to classify 403/429 causes; the raw body is discarded. */
@@ -427,8 +428,13 @@ export class GithubAppTokens {
 
   /**
    * Creates one installation token for exactly the repositories and permissions passed. The
-   * answer is validated against them: a token that carries more, or whose expiry is past GitHub's
-   * one hour, is not handed over (the caller revokes it).
+   * answer is validated against them: a token that carries more, whose expiry is already expired
+   * (not in the future), or whose expiry is past GitHub's one-hour TTL plus the two-minute
+   * expiry tolerance is not handed over. When an invalid answer names a token, this method
+   * attempts best-effort revocation via `revokeInstallationToken` before returning
+   * `invalid_response` with `revoked` reporting whether GitHub confirmed revocation (HTTP 204);
+   * `revoked` is false when no valid token could be extracted or the body could not be parsed
+   * as JSON.
    */
   async createInstallationToken(
     jwt: string,

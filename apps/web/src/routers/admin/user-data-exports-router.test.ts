@@ -39,6 +39,7 @@ import {
   user_data_export_parts,
   user_data_exports,
   organizations,
+  organization_memberships,
   type User,
 } from '@kilocode/db/schema';
 
@@ -69,6 +70,7 @@ describe('adminUserDataExportsRouter', () => {
   let leasedProcessingExportId: string;
   let organizationExportId: string;
   let subjectOrganizationId: string;
+  let organizationIds: string[] = [];
   let cleanupDueBaseline = 0;
   let recoveryAuditEvents: DataExportRecoveryAuditEvent[] = [];
 
@@ -116,6 +118,7 @@ describe('adminUserDataExportsRouter', () => {
       0
     );
     subjectOrganizationId = subjectOrganization.id;
+    organizationIds.push(subjectOrganization.id);
     const rows = await db
       .insert(user_data_exports)
       .values([
@@ -231,7 +234,13 @@ describe('adminUserDataExportsRouter', () => {
         .delete(user_data_export_object_deletions)
         .where(inArray(user_data_export_object_deletions.object_key, deletionKeys));
     deletionKeys = [];
-    await db.delete(organizations).where(eq(organizations.id, subjectOrganizationId));
+    if (organizationIds.length > 0) {
+      await db
+        .delete(organization_memberships)
+        .where(inArray(organization_memberships.organization_id, organizationIds));
+      await db.delete(organizations).where(inArray(organizations.id, organizationIds));
+    }
+    organizationIds = [];
     setDataExportRecoveryAuditSinkForTest(null);
     jest.clearAllMocks();
   });
@@ -1068,6 +1077,7 @@ describe('adminUserDataExportsRouter', () => {
   // data under a recovery action meant to reproduce the organization's.
   it('keeps an organization export an organization export when retried', async () => {
     const organization = await createTestOrganization('Recovery Org', recoveryOwner.id, 0);
+    organizationIds.push(organization.id);
     const [target] = await db
       .insert(user_data_exports)
       .values({

@@ -196,15 +196,21 @@ describe('perf-profile internal read proxy contracts', () => {
   const invalidResponses: readonly (readonly [string, ParseableSchema, unknown])[] = [
     [
       'too many profiles',
-      InternalReadProxyPprofFlamegraphSchema,
+      InternalReadProxyPprofResultSchema,
       {
+        status: 'ok',
+        durationMs: 1,
+        rowCount: 1,
         profiles: Array.from({ length: PERF_PROFILE_MAX_PROFILES + 1 }, () => PROFILE),
       },
     ],
     [
       'too many frames',
-      InternalReadProxyPprofFlamegraphSchema,
+      InternalReadProxyPprofResultSchema,
       {
+        status: 'ok',
+        durationMs: 1,
+        rowCount: 1,
         profiles: [
           {
             ...PROFILE,
@@ -215,18 +221,33 @@ describe('perf-profile internal read proxy contracts', () => {
     ],
     [
       'extra unprojected profile field',
-      InternalReadProxyPprofFlamegraphSchema,
-      { profiles: [{ ...PROFILE, secretLabel: 'raw-upstream-field' }] },
+      InternalReadProxyPprofResultSchema,
+      {
+        status: 'ok',
+        durationMs: 1,
+        rowCount: 1,
+        profiles: [{ ...PROFILE, secretLabel: 'raw-upstream-field' }],
+      },
     ],
     [
       'negative frame value',
-      InternalReadProxyPprofFlamegraphSchema,
-      { profiles: [{ ...PROFILE, frames: [{ ...FRAME, selfValue: -1 }] }] },
+      InternalReadProxyPprofResultSchema,
+      {
+        status: 'ok',
+        durationMs: 1,
+        rowCount: 1,
+        profiles: [{ ...PROFILE, frames: [{ ...FRAME, selfValue: -1 }] }],
+      },
     ],
     [
       'non-positive line',
-      InternalReadProxyPprofFlamegraphSchema,
-      { profiles: [{ ...PROFILE, frames: [{ ...FRAME, line: 0 }] }] },
+      InternalReadProxyPprofResultSchema,
+      {
+        status: 'ok',
+        durationMs: 1,
+        rowCount: 1,
+        profiles: [{ ...PROFILE, frames: [{ ...FRAME, line: 0 }] }],
+      },
     ],
     [
       'trace with unprojected span field',

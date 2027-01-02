@@ -1,10 +1,17 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { calculateJwkThumbprint, decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { decodeJwt } from 'jose';
 import {
   STS_ISSUERS,
   STS_USER_DATA_EXPORT_DISPATCH,
   STS_USER_DATA_EXPORT_DOWNLOAD,
 } from '@kilocode/sts-contracts';
+import {
+  serviceClaims,
+  signToken,
+  stsOnlyFetch,
+  stsServiceToken,
+  testSigner,
+} from '@kilocode/sts-contracts/testing';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
@@ -89,53 +96,14 @@ function invocationContext() {
   } as unknown as ExecutionContext;
 }
 
-/**
- * One STS signing key for this file: the receiver's verifier caches the first key set it reads,
- * so every token here comes from the same pair.
- */
-let serviceSigning:
-  | Promise<{
-      privateKey: CryptoKey;
-      kid: string;
-      keySet: { keys: Record<string, unknown>[] };
-    }>
-  | undefined;
-
-function serviceSigningKeys() {
-  serviceSigning ??= (async () => {
-    const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
-    const key = await exportJWK(publicKey);
-    const kid = await calculateJwkThumbprint(key);
-    return { privateKey, kid, keySet: { keys: [{ ...key, kid, alg: 'EdDSA', use: 'sig' }] } };
-  })();
-  return serviceSigning;
-}
-
 /** A Web STS service token for the download route, with the key set its verifier reads. */
 async function serviceToken(scope: string = STS_USER_DATA_EXPORT_DOWNLOAD.scope): Promise<string> {
-  const { privateKey, kid, keySet } = await serviceSigningKeys();
-  const issuer = STS_ISSUERS.production;
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
-    const url = input instanceof Request ? input.url : String(input);
-    return url === `${issuer}/.well-known/jwks.json`
-      ? Response.json(keySet)
-      : new Response('unexpected', { status: 599 });
-  });
-  const now = Math.floor(Date.now() / 1000);
-  return new SignJWT({
-    iss: issuer,
-    aud: STS_USER_DATA_EXPORT_DISPATCH.audience,
-    sub: 'service:web',
-    client_id: 'web',
-    exp: now + 300,
-    iat: now,
-    jti: crypto.randomUUID(),
+  vi.spyOn(globalThis, 'fetch').mockImplementation(stsOnlyFetch);
+  return await stsServiceToken({
+    workload: 'web',
+    audience: STS_USER_DATA_EXPORT_DISPATCH.audience,
     scope,
-    req: 'web',
-    env: 'production',
-  })
-    .setProtectedHeader({ typ: 'at+jwt', kid, alg: 'EdDSA' })
-    .sign(privateKey);
+  });
 }
 
 describe('download URL expiration', () => {
@@ -556,26 +524,20 @@ describe('export service and user credentials', () => {
   async function fixture(environment: 'development' | 'production' = 'development') {
     const origin = `https://${crypto.randomUUID()}.export-verifier.test`;
     const issuer = STS_ISSUERS[environment];
-    const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
-    const key = await exportJWK(publicKey);
-    const kid = await calculateJwkThumbprint(key);
-    const keySet = { keys: [{ ...key, kid, alg: 'EdDSA', use: 'sig' }] };
+    const signer = await testSigner();
     const now = Math.floor(Date.now() / 1000);
     const mint = (scope: string, workload = 'web') =>
-      new SignJWT({
-        iss: issuer,
-        aud: STS_USER_DATA_EXPORT_DISPATCH.audience,
-        sub: `service:${workload}`,
-        client_id: workload,
-        exp: now + 300,
-        iat: now,
-        jti: crypto.randomUUID(),
-        scope,
-        req: workload,
-        env: environment,
-      })
-        .setProtectedHeader({ typ: 'at+jwt', kid, alg: 'EdDSA' })
-        .sign(privateKey);
+      signToken(
+        signer,
+        serviceClaims({
+          issuer,
+          audience: STS_USER_DATA_EXPORT_DISPATCH.audience,
+          workload,
+          scope,
+          environment,
+          issuedAt: now,
+        })
+      );
     const nextAuth = 'synthetic-nextauth-for-export-wire-test';
     async function assertion(userId: string): Promise<string> {
       const { token } = await signKiloToken({
@@ -657,7 +619,7 @@ describe('export service and user credentials', () => {
       ) {
         return unexpectedBindingCall();
       }
-      return Response.json(keySet);
+      return Response.json(signer.jwks);
     });
     return {
       assertion,

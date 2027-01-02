@@ -13,6 +13,7 @@
  *   Durable Object (`verifyOtpAndClaim` atomically flips `status = 'used'`).
  */
 import { z } from 'zod';
+import { decodeBase64Url, encodeBase64Url } from './base64url';
 import { buildFormElicitationInputRequest, type FormElicitationInputRequests } from './elicitation';
 import { AUTHENTICATOR_DIGITS, MAX_TOTP_INPUT_LENGTH } from './otp/totp';
 
@@ -70,30 +71,6 @@ export function clientSupportsFormElicitation(
   return !('url' in elicitation);
 }
 
-function bytesToBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function base64UrlToBytes(input: string): Uint8Array | null {
-  if (!/^[A-Za-z0-9_-]+$/.test(input)) return null;
-  const padded =
-    input.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (input.length % 4)) % 4);
-  try {
-    const binary = atob(padded);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
-  } catch {
-    return null;
-  }
-}
-
 function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
@@ -137,10 +114,10 @@ export async function signOtpRequestState(
   payload: OtpRequestStatePayload,
   secret: string
 ): Promise<string> {
-  const body = bytesToBase64Url(ENCODER.encode(JSON.stringify(payload)));
+  const body = encodeBase64Url(ENCODER.encode(JSON.stringify(payload)));
   const key = await deriveMrtrHmacKey(secret, payload.uid, payload.sid);
   const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, ENCODER.encode(body)));
-  return `${body}.${bytesToBase64Url(mac)}`;
+  return `${body}.${encodeBase64Url(mac)}`;
 }
 
 /**
@@ -162,12 +139,12 @@ export async function verifyOtpRequestState(options: {
   if (dot <= 0 || dot !== token.lastIndexOf('.')) return null;
   const body = token.slice(0, dot);
   const sigB64 = token.slice(dot + 1);
-  const presentedSig = base64UrlToBytes(sigB64);
+  const presentedSig = decodeBase64Url(sigB64);
   if (!presentedSig || presentedSig.length !== 32) return null;
 
   const key = await deriveMrtrHmacKey(secret, expectedUid, expectedSid);
   const expectedSig = new Uint8Array(await crypto.subtle.sign('HMAC', key, ENCODER.encode(body)));
-  const expectedSigB64 = bytesToBase64Url(expectedSig);
+  const expectedSigB64 = encodeBase64Url(expectedSig);
   if (
     !constantTimeEqual(presentedSig, expectedSig) ||
     !constantTimeEqual(ENCODER.encode(sigB64), ENCODER.encode(expectedSigB64))
@@ -175,7 +152,7 @@ export async function verifyOtpRequestState(options: {
     return null;
   }
 
-  const rawBytes = base64UrlToBytes(body);
+  const rawBytes = decodeBase64Url(body);
   if (!rawBytes) return null;
   let parsedJson: unknown;
   try {

@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Imininingwane yomhlinzeki ayikwazanga ukulayishwa.",
     "providerMetadataErrorDescription": "Zama futhi ukuze ubone amabheji enqubomgomo nezihlungi zekomkhulu.",
     "providerBadgeSafetyOnly": "Ukuphepha kuphela",
-    "providerBadgeByokRequired": "Kudingeka i-BYOK"
+    "providerBadgeByokRequired": "Kudingeka i-BYOK",
+    "providerDetails": "Imininingwane yomhlinzeki",
+    "providerDetailsA11y": "Vula imininingwane ye-{{provider}}",
+    "providerDetailsEmpty": "Awekho amamodeli alo mhlinzeki",
+    "providerDetailsEmptyDescription": "Lo mhlinzeki akanawo amamodeli kukhathalogi yesango.",
+    "providerEnabled": "Kuvunyelwe enhlanganweni",
+    "providerToggleA11y": "Vumela {{provider}} kule nhlangano",
+    "providerModelsDescription": "Ukuvula noma ukucisha imodeli lapha kusebenza kubo bonke abahlinzeki abayinikezayo. Vala leli shidi bese ukhetha Gcina ukuze kusebenze.",
+    "badgeZdr": "I-ZDR (ukungagcini idatha)",
+    "byokOnly": "I-BYOK kuphela",
+    "byokOnlyDescription": "Idinga ukhiye we-API wenhlangano yakho womhlinzeki. Isivumelwano sakho nomhlinzeki sinquma ukuthi idatha yakho isetshenziswa kanjani.",
+    "inferenceRegions": "Izifunda zokucabanga",
+    "selectAll": "Khetha konke",
+    "deselectAll": "Susa ukukhetha konke",
+    "modelToggleA11y": "Vumela {{model}}",
+    "pendingAutoEnable": "Kuzovuleka ngokuzenzakalelayo"
   },
   "settingsSearch": {
     "placeholder": "Sesha okuncamelayo",
@@ -5969,5 +5984,20 @@
     "jetbrainsSubtitle": "Faka i-plugin ye-Kilo Code yama-IDE e-JetBrains.",
     "cliSubtitle": "Faka i-Kilo CLI.",
     "allOptions": "Buka zonke izinketho zokufaka"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Amarekhodi ezicelo awakwazanga ukulayishwa.",
+    "entrySubtitle": "Izicelo zakho zesango lomuntu siqu",
+    "loadErrorTitle": "Akukwazekanga ukulayisha amalogi ezicelo",
+    "permissionDenied": "Awunayo imvume yokufunda amarekhodi ezicelo zakho.",
+    "detailTitle": "Imininingwane yesicelo",
+    "detail": {
+      "cacheHitTokens": "Amathokheni okufunda ase-cache",
+      "latency": "Ukubambezeleka",
+      "generationTime": "Isikhathi sokukhiqiza",
+      "userAgent": "I-ejenti yomsebenzisi",
+      "timestamp": "Isitembu sesikhathi",
+      "requestId": "I-ID yesicelo"
+    }
   }
 }

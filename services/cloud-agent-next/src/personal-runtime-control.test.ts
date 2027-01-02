@@ -1,7 +1,10 @@
 import { trpcServer } from '@hono/trpc-server';
 import { PERSONAL_RUNTIME_CONTROL_SCOPES } from '@kilocode/uts-contracts';
-import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
-import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import {
+  queryPersonalRuntimeControlAccountAndTarget,
+  queryPersonalRuntimeControlTarget,
+} from '@kilocode/worker-utils/cloud-agent-session-access';
+import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import {
   createUtsFixture,
   FIXTURE_REVOKED_SESSION,
@@ -21,9 +24,10 @@ import { validatePersonalRuntimeControl } from './personal-runtime-control.js';
 import type { Env } from './types.js';
 
 vi.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
+  queryPersonalRuntimeControlAccountAndTarget: vi.fn(),
   queryPersonalRuntimeControlTarget: vi.fn(),
 }));
-vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper: vi.fn() }));
+vi.mock('@kilocode/worker-utils/user-auth-observation', () => ({ observeUserAuth: vi.fn() }));
 
 const sessionId = 'workspace_11111111-1111-4111-8111-111111111111';
 const otherSessionId = 'workspace_22222222-2222-4222-8222-222222222222';
@@ -144,7 +148,10 @@ function fixture(worktreeId: string | null = target.worktreeId) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  vi.mocked(queryPersonalRuntimeControlAccountAndTarget).mockResolvedValue({
+    account: { blocked: false },
+    target,
+  });
   vi.mocked(queryPersonalRuntimeControlTarget).mockResolvedValue(target);
 });
 
@@ -153,11 +160,12 @@ it('cancels the queued message on the canonical runtime without supplying a lega
   const response = await call(await mint());
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ result: { data: { dropped: true } } });
-  expect(queryPersonalRuntimeControlTarget).toHaveBeenCalledWith(
+  expect(queryPersonalRuntimeControlAccountAndTarget).toHaveBeenCalledExactlyOnceWith(
     expect.anything(),
     owner,
     sessionId
   );
+  expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
   expect(cancelQueuedMessage).toHaveBeenCalledExactlyOnceWith(messageId);
   expect(legacyContext).toHaveBeenCalledExactlyOnceWith(undefined);
   expect(legacySecret).not.toHaveBeenCalled();
@@ -165,15 +173,36 @@ it('cancels the queued message on the canonical runtime without supplying a lega
 
 it('cancels on an owned standalone root but refuses a foreign standalone owner', async () => {
   const { call, cancelQueuedMessage, getMetadata } = fixture(null);
-  vi.mocked(queryPersonalRuntimeControlTarget).mockImplementation(async (_, userId) =>
-    userId === owner ? { kiloSessionId: target.kiloSessionId, worktreeId: null } : null
-  );
+  vi.mocked(queryPersonalRuntimeControlAccountAndTarget).mockImplementation(async (_, userId) => ({
+    account: { blocked: false },
+    target: userId === owner ? { kiloSessionId: target.kiloSessionId, worktreeId: null } : null,
+  }));
   expect((await call(await mint({ sub: 'other-owner' }))).status).toBe(403);
-  expect(getMetadata).toHaveBeenCalledOnce();
   expect(cancelQueuedMessage).not.toHaveBeenCalled();
   expect((await call(await mint())).status).toBe(200);
+  expect(getMetadata).toHaveBeenCalledOnce();
   expect(cancelQueuedMessage).toHaveBeenCalledExactlyOnceWith(messageId);
+  expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['missing', { account: null, target }],
+  ['blocked', { account: { blocked: true }, target }],
+] as const)(
+  'refuses a %s account without observing auth or running the handler',
+  async (_, lookup) => {
+    const { call, cancelQueuedMessage, getMetadata } = fixture();
+    vi.mocked(queryPersonalRuntimeControlAccountAndTarget).mockResolvedValueOnce(lookup);
+    const response = await call(await mint());
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({
+      error: { message: 'Invalid or expired token' },
+    });
+    expect(observeUserAuth).not.toHaveBeenCalled();
+    expect(getMetadata).not.toHaveBeenCalled();
+    expect(cancelQueuedMessage).not.toHaveBeenCalled();
+  }
+);
 
 it.each([
   ['interruptSession', {}, undefined],
@@ -359,10 +388,12 @@ it('does not reach the runtime for wrong credentials, wrong method or a mixed ba
   ] as const) {
     expect([401, 403]).toContain((await call(signedToken, options)).status);
   }
+  expect(queryPersonalRuntimeControlAccountAndTarget).not.toHaveBeenCalled();
   expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
   expect(getMetadata).not.toHaveBeenCalled();
   expect(cancelQueuedMessage).not.toHaveBeenCalled();
   expect(legacySecret).not.toHaveBeenCalled();
+  expect(observeUserAuth).not.toHaveBeenCalled();
 });
 
 it('refuses different target, supplied tenant, foreign canonical owner, and stale runtime linkage without a mutation', async () => {
@@ -373,11 +404,14 @@ it('refuses different target, supplied tenant, foreign canonical owner, and stal
     (await call(token, { body: { sessionId, messageId, organizationId: 'foreign-tenant' } })).status
   ).toBe(403);
   expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
-  vi.mocked(queryPersonalRuntimeControlTarget).mockResolvedValueOnce(null);
+  vi.mocked(queryPersonalRuntimeControlAccountAndTarget).mockResolvedValueOnce({
+    account: { blocked: false },
+    target: null,
+  });
   expect((await call(await mint({ sub: 'other-owner' }))).status).toBe(403);
-  vi.mocked(queryPersonalRuntimeControlTarget).mockResolvedValueOnce({
-    ...target,
-    kiloSessionId: 'stale-link',
+  vi.mocked(queryPersonalRuntimeControlAccountAndTarget).mockResolvedValueOnce({
+    account: { blocked: false },
+    target: { ...target, kiloSessionId: 'stale-link' },
   });
   expect((await call(token)).status).toBe(403);
   expect(cancelQueuedMessage).not.toHaveBeenCalled();
@@ -478,4 +512,36 @@ it('preserves target error and refusal precedence while consuming metadata rejec
     code: 'SERVICE_UNAVAILABLE',
     cause: metadataError,
   });
+});
+
+it('reuses the admitted target without querying the target again', async () => {
+  const getMetadata = vi.fn().mockResolvedValue(metadata());
+  vi.mocked(queryPersonalRuntimeControlTarget).mockClear();
+  await expect(
+    validatePersonalRuntimeControl(
+      runtimeControlEnv(getMetadata),
+      { ...authority, target } as never,
+      'cancelQueuedMessage',
+      { sessionId }
+    )
+  ).resolves.toEqual({
+    kiloSessionId: target.kiloSessionId,
+    organizationId: null,
+    kiloUserId: owner,
+    cloudAgentSessionId: sessionId,
+  });
+  expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
+  expect(getMetadata).toHaveBeenCalledOnce();
+
+  const refusedMetadata = vi.fn();
+  await expect(
+    validatePersonalRuntimeControl(
+      runtimeControlEnv(refusedMetadata),
+      { ...authority, target: null } as never,
+      'cancelQueuedMessage',
+      { sessionId }
+    )
+  ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime control access denied' });
+  expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
+  expect(refusedMetadata).not.toHaveBeenCalled();
 });

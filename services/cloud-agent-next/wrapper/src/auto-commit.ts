@@ -14,6 +14,11 @@ import { gitSigningEnvironmentActive } from '../../src/shared/runtime-environmen
 import { createSecretRedactor } from './redact-output.js';
 import { publishSignedCommit } from './github-signed-commit.js';
 import { credentialFreeGitUrl } from './control/git-credentials.js';
+import {
+  assertDirectoryActive,
+  runDirectoryAutoCommit,
+  WorktreeDeletingError,
+} from './control/worktree-operations.js';
 
 /** Timeout for local git operations (status, add, commit) */
 const GIT_LOCAL_TIMEOUT_MS = 30_000;
@@ -21,7 +26,6 @@ const GIT_LOCAL_TIMEOUT_MS = 30_000;
 const GIT_PUSH_TIMEOUT_MS = 60_000;
 /** Timeout for commit message generation API call */
 const COMMIT_MESSAGE_TIMEOUT_MS = 30_000;
-const worktreeAutoCommits = new Map<string, Promise<void>>();
 const COMMIT_EVIDENCE_TIMEOUT_MS = 5_000;
 
 /** The shim marks every refusal with this prefix, so a signing failure stays identifiable. */
@@ -70,24 +74,31 @@ function isProtectedBranchName(name: string): boolean {
   return name === 'main' || name === 'master';
 }
 
-type BranchStatus = { dirty: boolean; upstream: string | undefined };
+type BranchStatus = { branch: string; dirty: boolean; upstream: string | undefined };
 
 /**
- * Reads the worktree state and branch tracking target from a single
- * `git status --porcelain=v2 --branch` invocation.
+ * Reads the checked-out branch, worktree state, and tracking target from a
+ * single `git status --porcelain=v2 --branch` invocation. A missing header or
+ * `(detached)` represents detached HEAD; callers must treat a missing header
+ * as ambiguous when the status output was truncated, since the tail-only
+ * bounded output drops leading headers.
  */
 function parseBranchStatus(stdout: string): BranchStatus {
+  let branch = '';
   let upstream: string | undefined;
   let dirty = false;
   for (const line of stdout.split('\n')) {
-    if (line.startsWith('# branch.upstream ')) {
+    if (line.startsWith('# branch.head ')) {
+      const value = line.slice('# branch.head '.length).trim();
+      if (value !== '' && value !== '(detached)') branch = value;
+    } else if (line.startsWith('# branch.upstream ')) {
       const value = line.slice('# branch.upstream '.length).trim();
       if (value !== '') upstream = value;
     } else if (line !== '' && !line.startsWith('# ')) {
       dirty = true;
     }
   }
-  return { dirty, upstream };
+  return { branch, dirty, upstream };
 }
 
 function allowsProtectedBranch(
@@ -119,20 +130,97 @@ function pinnedPushArgs(
 type PushDestination = { url: string } | { aborted: true } | { error: string };
 
 type ConfigEntry = { key: string; value: string };
+type ScopedConfigEntry = ConfigEntry & { scope: string };
 
-function parseNullConfigEntries(output: string): ConfigEntry[] | undefined {
-  const entries: ConfigEntry[] = [];
-  for (const raw of output.split('\0')) {
-    if (raw === '') continue;
+const PUSH_CONFIG_KEY_PATTERN =
+  '^(remote\\..*|credential\\..*|core\\.(gitproxy|askpass)|push\\..*|gpg\\..*|url\\..*\\.(push)?insteadof|http\\.(.+\\.)?(proxy.*|ssl.*|schannel.*|extraheader|cookiefile|savecookies|followredirects|proactiveauth|curloptresolve|pinnedpubkey|emptyauth|delegation))$';
+const PUSH_CONFIG_KEY_RE = new RegExp(PUSH_CONFIG_KEY_PATTERN, 'i');
+const SENSITIVE_PUSH_CONFIG_KEY_RE =
+  /^(?:http\.|credential\.(?:.+\.)?helper$|core\.|push\.(?:followtags|gpgsign|pushoption|recursesubmodules|useforceifincludes)$|gpg\.(?:program|ssh\.(?:defaultkeycommand|program))$)/i;
+
+function parseScopedNullConfigEntries(output: string): ScopedConfigEntry[] | undefined {
+  if (output === '') return [];
+  if (!output.endsWith('\0')) return undefined;
+  const tokens = output.slice(0, -1).split('\0');
+  if (tokens.length % 2 !== 0) return undefined;
+  const entries: ScopedConfigEntry[] = [];
+  for (let index = 0; index < tokens.length; index += 2) {
+    const scope = tokens[index];
+    const raw = tokens[index + 1];
+    if (scope === '' || raw === '') return undefined;
     const separator = raw.indexOf('\n');
-    if (separator === 0) return undefined;
-    entries.push(
-      separator < 0
-        ? { key: raw, value: '' }
-        : { key: raw.slice(0, separator), value: raw.slice(separator + 1) }
-    );
+    const key = separator < 0 ? raw : raw.slice(0, separator);
+    const value = separator < 0 ? '' : raw.slice(separator + 1);
+    if (key === '' || !PUSH_CONFIG_KEY_RE.test(key)) return undefined;
+    entries.push({ scope, key, value });
   }
   return entries;
+}
+
+function commandScopeGitConfigEntries(env: NodeJS.ProcessEnv): ConfigEntry[] {
+  const rawCount = env.GIT_CONFIG_COUNT;
+  const parsedCount = rawCount !== undefined && /^\d+$/.test(rawCount) ? Number(rawCount) : 0;
+  const count = Number.isSafeInteger(parsedCount) ? parsedCount : 0;
+  const entries: ConfigEntry[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const key = env[`GIT_CONFIG_KEY_${index}`];
+    if (key === undefined) continue;
+    entries.push({
+      key: key.toLowerCase(),
+      value: env[`GIT_CONFIG_VALUE_${index}`] ?? '',
+    });
+  }
+  return entries;
+}
+
+function pushHardeningConfigArgs(env: NodeJS.ProcessEnv): string[] {
+  const commandEntries = commandScopeGitConfigEntries(env);
+  const args = [
+    '-c',
+    'http.sslVerify=true',
+    '-c',
+    'http.extraHeader=',
+    '-c',
+    'http.cookieFile=',
+    '-c',
+    'http.saveCookies=false',
+    '-c',
+    'core.gitProxy=',
+    '-c',
+    'core.askPass=',
+    '-c',
+    'credential.helper=',
+    '-c',
+    'push.followTags=false',
+    '-c',
+    'push.gpgSign=false',
+    '-c',
+    'push.useForceIfIncludes=false',
+    '-c',
+    'push.pushOption=',
+    '-c',
+    'push.recurseSubmodules=no',
+    '-c',
+    'gpg.program=',
+    '-c',
+    'gpg.ssh.program=',
+    '-c',
+    'gpg.ssh.defaultKeyCommand=',
+  ];
+  for (const entry of commandEntries) {
+    if (entry.key === 'credential.helper') {
+      args.push('-c', `credential.helper=${entry.value}`);
+    }
+  }
+  const hasCommandProxy = commandEntries.some(entry => entry.key === 'http.proxy');
+  const hasProxyEnv = Object.entries(env).some(
+    ([key, value]) =>
+      ['http_proxy', 'https_proxy', 'all_proxy'].includes(key.toLowerCase()) &&
+      typeof value === 'string' &&
+      value !== ''
+  );
+  if (!hasCommandProxy && !hasProxyEnv) args.push('-c', 'http.proxy=');
+  return args;
 }
 
 /**
@@ -270,16 +358,34 @@ function emitCompleted(
   });
 }
 
-export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommitResult> {
+export function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommitResult> {
+  return runDirectoryAutoCommit(opts.workspacePath, previous =>
+    runAutoCommitInDirectory(opts, previous)
+  );
+}
+
+async function runAutoCommitInDirectory(
+  opts: AutoCommitOptions,
+  previous: Promise<void>
+): Promise<AutoCommitResult> {
   const { workspacePath, onEvent, kiloClient, messageId, userMessageId, signal, env } = opts;
   const runGitImpl = opts.runGit ?? git;
   const {
     workload,
     configArgs: gitConfigArgs,
     spawn: workloadSpawn,
-    env: hardenedBaseEnv,
+    env: baseHardenedEnv,
   } = hardenedWorkloadGitOptions(env, opts.workload);
-  const wrapperGitEnv = withWrapperNetwork(hardenedBaseEnv, opts.wrapperNetwork, workload);
+  const hardenedBaseEnv: NodeJS.ProcessEnv = {
+    ...baseHardenedEnv,
+    GIT_CONFIG: undefined,
+    GIT_CONFIG_PARAMETERS: undefined,
+  };
+  const wrapperGitEnv: NodeJS.ProcessEnv = {
+    ...withWrapperNetwork(hardenedBaseEnv, opts.wrapperNetwork, workload),
+    GIT_CONFIG: undefined,
+    GIT_CONFIG_PARAMETERS: undefined,
+  };
   const commitConfigArgs = gitConfigArgs.filter(
     (arg, index) =>
       arg !== 'core.hooksPath=/dev/null' &&
@@ -290,13 +396,15 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     args: string[],
     timeoutMs: number,
     extraEnv?: NodeJS.ProcessEnv,
-    allowRepoHooks = false
+    allowRepoHooks = false,
+    extraConfigArgs: readonly string[] = []
   ) => {
     // Repository commit hooks are agent code, so they never see the wrapper's proxy.
     const baseEnv = allowRepoHooks ? hardenedBaseEnv : wrapperGitEnv;
+    const configArgs = allowRepoHooks && canRunRepoCommitHooks ? commitConfigArgs : gitConfigArgs;
     return runGitImpl(args, {
       cwd: workspacePath,
-      configArgs: allowRepoHooks && canRunRepoCommitHooks ? commitConfigArgs : gitConfigArgs,
+      configArgs: extraConfigArgs.length === 0 ? configArgs : [...configArgs, ...extraConfigArgs],
       ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
       env: extraEnv === undefined ? baseEnv : { ...baseEnv, ...extraEnv },
       inheritEnv: false,
@@ -324,15 +432,6 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
   let pushStatus: PushStatus = 'not_attempted';
   const redact = createSecretRedactor(process.env, env ? [env] : [], opts.secretEnvKeys ?? []);
   const logToFile = (message: string): void => writeLog(redact(message));
-  const released = Promise.withResolvers<void>();
-  const previous = worktreeAutoCommits.get(workspacePath) ?? Promise.resolve();
-  const current = previous
-    .then(() => released.promise)
-    .finally(() => {
-      if (worktreeAutoCommits.get(workspacePath) === current)
-        worktreeAutoCommits.delete(workspacePath);
-    });
-  worktreeAutoCommits.set(workspacePath, current);
 
   logToFile(`auto-commit: starting workspacePath=${workspacePath}`);
 
@@ -480,7 +579,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       return { error: 'the origin remote URL is not valid' };
     }
     const rewrites = await runAutoGit(
-      ['config', '--null', '--get-regexp', '^(remote\\.|url\\..*\\.(push)?insteadof$)'],
+      ['config', '--show-scope', '--null', '--get-regexp', PUSH_CONFIG_KEY_PATTERN],
       GIT_LOCAL_TIMEOUT_MS
     );
     if (rewrites.terminationReason === 'abort' || signal?.aborted) return { aborted: true };
@@ -492,13 +591,19 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       return { error: 'could not check the origin push URL' };
     }
     if (rewrites.exitCode === 0) {
-      const entries = parseNullConfigEntries(rewrites.stdout);
-      if (
-        entries === undefined ||
-        configRemoteShadowsUrl(url, entries) ||
-        rewriteRedirectsUrl(url, entries)
-      ) {
+      const entries = parseScopedNullConfigEntries(rewrites.stdout);
+      if (entries === undefined) {
+        return { error: 'could not check the origin push URL' };
+      }
+      if (configRemoteShadowsUrl(url, entries) || rewriteRedirectsUrl(url, entries)) {
         return { error: 'the origin push URL is redirected by local configuration' };
+      }
+      if (
+        entries.some(
+          entry => entry.scope !== 'command' && SENSITIVE_PUSH_CONFIG_KEY_RE.test(entry.key)
+        )
+      ) {
+        return { error: 'the local repository configuration is not safe for pushing' };
       }
     }
     return { url };
@@ -561,8 +666,33 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       signal?.removeEventListener('abort', onAbort);
     }
     signal?.throwIfAborted();
-    // Check current branch (agent may have switched branches during execution)
-    const branch = await readCurrentBranch();
+    assertDirectoryActive(workspacePath);
+    // Read branch, worktree state, and tracking target in a single call: a
+    // clean worktree needs no separate branch lookup and skips after one Git
+    // subprocess.
+    const status = await runAutoGit(['status', '--porcelain=v2', '--branch'], GIT_LOCAL_TIMEOUT_MS);
+    if (status.terminationReason === 'abort') {
+      const msg = 'git status aborted';
+      logToFile(`auto-commit: ${msg} (exit 124)`);
+      emitCompleted(onEvent, { success: false, message: msg }, messageId);
+      return { success: false, error: msg };
+    }
+    if (status.exitCode === 124) {
+      const msg = 'git status timed out';
+      logToFile(`auto-commit: ${msg} (exit 124)`);
+      emitCompleted(onEvent, { success: false, message: msg }, messageId);
+      return { success: false, error: msg };
+    }
+    logToFile(`auto-commit: git status exitCode=${status.exitCode}`);
+    const branchStatus = parseBranchStatus(status.stdout);
+    let branch = branchStatus.branch;
+    if (!branch && status.stdoutTruncated === true) {
+      // Large dirty worktrees exceed the output cap and keep only the status
+      // tail, dropping the leading `# branch.head` header. Fall back to a
+      // separate branch lookup instead of misclassifying the worktree as
+      // detached HEAD.
+      branch = await readCurrentBranch();
+    }
     logToFile(`auto-commit: branch=${branch || '(detached HEAD)'}`);
     if (!branch) {
       logToFile('auto-commit: skipping - detached HEAD state');
@@ -613,23 +743,6 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       );
     }
 
-    // Check for uncommitted changes and the upstream target in one call: a
-    // clean worktree skips without any additional Git subprocess.
-    const status = await runAutoGit(['status', '--porcelain=v2', '--branch'], GIT_LOCAL_TIMEOUT_MS);
-    if (status.terminationReason === 'abort') {
-      const msg = 'git status aborted';
-      logToFile(`auto-commit: ${msg} (exit 124)`);
-      emitCompleted(onEvent, { success: false, message: msg }, messageId);
-      return { success: false, error: msg };
-    }
-    if (status.exitCode === 124) {
-      const msg = 'git status timed out';
-      logToFile(`auto-commit: ${msg} (exit 124)`);
-      emitCompleted(onEvent, { success: false, message: msg }, messageId);
-      return { success: false, error: msg };
-    }
-    logToFile(`auto-commit: git status exitCode=${status.exitCode}`);
-    const branchStatus = parseBranchStatus(status.stdout);
     if (!branchStatus.dirty) {
       logToFile('auto-commit: skipping - no uncommitted changes');
       emitCompleted(
@@ -640,13 +753,27 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       return { success: true, skipped: true };
     }
 
-    const resolveUpstreamBranch = async (): Promise<string | undefined> => {
+    type UpstreamResolution =
+      | { kind: 'resolved'; upstream: string }
+      | { kind: 'none' }
+      | { kind: 'aborted' }
+      | { kind: 'failed' };
+
+    const resolveUpstreamBranch = async (): Promise<UpstreamResolution> => {
       const upstream = await runAutoGit(
         ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
         GIT_LOCAL_TIMEOUT_MS
       );
-      if (upstream.exitCode !== 0) return undefined;
-      return upstream.stdout.trim() || undefined;
+      if (upstream.terminationReason === 'abort' || signal?.aborted) return { kind: 'aborted' };
+      if (upstream.terminationReason !== undefined || upstream.exitCode === 124) {
+        logToFile(
+          `auto-commit: could not determine the upstream branch (exit=${upstream.exitCode}, reason=${upstream.terminationReason ?? 'none'})`
+        );
+        return { kind: 'failed' };
+      }
+      if (upstream.exitCode !== 0) return { kind: 'none' };
+      const name = upstream.stdout.trim();
+      return name ? { kind: 'resolved', upstream: name } : { kind: 'none' };
     };
 
     // Check actual git upstream (not stale config) to decide push strategy.
@@ -802,7 +929,18 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       pushStatus = 'failed';
       return completeLocalCommit(msg);
     }
-    const committedUpstreamName = await resolveUpstreamBranch();
+    const upstreamResolution = await resolveUpstreamBranch();
+    if (upstreamResolution.kind === 'aborted') {
+      return completeLocalCommit('Changes committed (push not attempted)');
+    }
+    if (upstreamResolution.kind === 'failed') {
+      const msg = 'Changes committed (push failed: could not determine the upstream branch)';
+      logToFile(`auto-commit: ${msg}`);
+      pushStatus = 'failed';
+      return completeLocalCommit(msg);
+    }
+    const committedUpstreamName =
+      upstreamResolution.kind === 'resolved' ? upstreamResolution.upstream : undefined;
     trackingUpstream = committedUpstreamName !== undefined;
     logToFile(`auto-commit: hasGitUpstream=${trackingUpstream} after commit`);
     let pushTarget = currentBranch;
@@ -856,7 +994,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
         remoteUrl: destination.url,
         branch,
         upstream: committedUpstreamName,
-        ...(env === undefined ? {} : { env }),
+        ...(env === undefined ? {} : { env: hardenedBaseEnv }),
         ...(workload === undefined ? {} : { workload }),
         ...(signal === undefined ? {} : { signal }),
         log: logToFile,
@@ -911,7 +1049,13 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     }
     const pushArgs = pinnedPushArgs(destination.url, sourceCommit, pushTarget, !trackingUpstream);
     logToFile(`auto-commit: pushing with args: git ${pushArgs.join(' ')}`);
-    const pushResult = await runAutoGit(pushArgs, GIT_PUSH_TIMEOUT_MS);
+    const pushResult = await runAutoGit(
+      pushArgs,
+      GIT_PUSH_TIMEOUT_MS,
+      undefined,
+      false,
+      pushHardeningConfigArgs(wrapperGitEnv)
+    );
     if (pushResult.exitCode !== 0) {
       // Push failure is non-fatal — changes are committed locally
       const sanitizedPushError = redact(pushResult.stderr.trim());
@@ -932,6 +1076,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     logToFile('auto-commit: completed successfully');
     return completeLocalCommit('Changes committed; push command completed');
   } catch (error) {
+    if (error instanceof WorktreeDeletingError) throw error;
     const errorMsg = redact(error instanceof Error ? error.message : String(error));
     logToFile(`auto-commit: error - ${errorMsg}`);
     if (locallyCommitted) return completeLocalCommit(`Changes committed (${errorMsg})`);
@@ -941,7 +1086,5 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       messageId
     );
     return { success: false, error: errorMsg };
-  } finally {
-    released.resolve();
   }
 }

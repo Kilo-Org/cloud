@@ -1,5 +1,5 @@
 import { Layer } from 'effect';
-import type { ApiKind } from '../../core/catalog.js';
+import { type ApiKind, type ModelCatalog } from '../../core/catalog.js';
 import type { FetchLike } from '../../core/fetch.js';
 import type { OrgContext } from './http.js';
 import { layerKiloGateway } from './index.js';
@@ -21,6 +21,7 @@ const testGateway = (options: {
   readonly org?: OrgContext;
   readonly baseUrl?: string;
   readonly token?: TokenSourceService;
+  readonly catalog?: Layer.Layer<ModelCatalog>;
 }): Layer.Layer<ModelClient> =>
   layerKiloGateway({
     baseUrl: options.baseUrl ?? 'https://app.kilocode.ai',
@@ -29,7 +30,7 @@ const testGateway = (options: {
   }).pipe(
     Layer.provide(
       Layer.mergeAll(
-        layerTableCatalog({}, { apiKinds: options.kinds ?? ['messages'] }),
+        options.catalog ?? layerTableCatalog({}, { apiKinds: options.kinds ?? ['messages'] }),
         options.token === undefined
           ? layerStaticToken('tok')
           : Layer.succeed(TokenSource, options.token),

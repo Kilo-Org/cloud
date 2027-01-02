@@ -141,16 +141,19 @@ const remoteWireFor = (
   completionTokenField?: RemoteModelConfig['completionTokenField']
 ): Wire => {
   const protocol = protocols[kind];
+  const shared = protocol.wire;
   let refused = false;
   return {
-    ...protocol.wire,
     path: protocol.path,
     toBody:
       kind === 'chat_completions'
         ? request => remoteCompletionsBody(request, completionTokenField)
-        : protocol.wire.toBody,
+        : shared.toBody,
+    toDelta: shared.toDelta,
     isFailure: event => isFailure(event) || (kind === 'responses' && isResponsesFailure(event)),
     toParts: protocol.parts,
+    toUsage: shared.toUsage,
+    ...(shared.toModel === undefined ? {} : { toModel: shared.toModel }),
     toStop: event => {
       if (
         (kind === 'responses' && isResponsesRefusal(event) && event.delta.length > 0) ||
@@ -160,7 +163,7 @@ const remoteWireFor = (
       ) {
         refused = true;
       }
-      return refused ? 'refusal' : protocol.wire.toStop(event);
+      return refused ? 'refusal' : shared.toStop(event);
     },
   };
 };

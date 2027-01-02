@@ -2951,6 +2951,27 @@ describe('organizationRestAccessContext browser SSO provenance', () => {
     }
   });
 
+  test('propagates only verified runtime-proxied provenance', async () => {
+    const user = await insertTestUser({ is_admin: false });
+
+    expect(
+      organizationRestAccessContext(
+        restAuth(user, { credential: 'delegated_workload', cloudAgentRuntimeProxied: true }),
+        request
+      ).cloudAgentRuntimeProxied
+    ).toBe(true);
+    expect(
+      organizationRestAccessContext(
+        restAuth(user, { credential: 'delegated_workload', cloudAgentRuntimeProxied: false }),
+        request
+      ).cloudAgentRuntimeProxied
+    ).toBeUndefined();
+    expect(
+      organizationRestAccessContext(restAuth(user, { credential: 'delegated_workload' }), request)
+        .cloudAgentRuntimeProxied
+    ).toBeUndefined();
+  });
+
   test('derives browserSso from browser-session provenance when credential is omitted', async () => {
     const user = await insertTestUser({ is_admin: false });
     const organization = await ownedOrganization(user.id);

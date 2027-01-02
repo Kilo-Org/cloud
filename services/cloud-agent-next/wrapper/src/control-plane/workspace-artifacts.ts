@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, type Dir, type Dirent } from 'node:fs';
 import fsp, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -31,6 +31,9 @@ export const WORKSPACE_ARTIFACT_MAX_SCAN_ENTRIES = 5_000;
  * abandoned attempts and retries still have reservation headroom.
  */
 export const WORKSPACE_ARTIFACT_TRANSFER_CONCURRENCY = 4;
+/** Small bounded pool for directory metadata work during one scan. */
+export const WORKSPACE_ARTIFACT_SCAN_CONCURRENCY = 8;
+const WORKSPACE_ARTIFACT_DIRECTORY_SCAN_CONCURRENCY = 4;
 const READ_CHUNK_BYTES = 64 * 1024;
 const OPEN_ARTIFACT_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const DEFAULT_STOP_BUDGET_MS = 10_000;
@@ -190,6 +193,68 @@ function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) {
     throw signal.reason instanceof Error ? signal.reason : new Error('aborted');
   }
+}
+
+type DirentKind = 'symlink' | 'directory' | 'file' | 'special' | 'unknown';
+
+function direntKind(entry: Dirent): DirentKind {
+  if (entry.isSymbolicLink()) return 'symlink';
+  if (entry.isDirectory()) return 'directory';
+  if (entry.isFile()) return 'file';
+  if (entry.isFIFO() || entry.isSocket() || entry.isBlockDevice() || entry.isCharacterDevice()) {
+    return 'special';
+  }
+  return 'unknown';
+}
+
+function createScanLimiter(limit: number): {
+  acquire(signal: AbortSignal): Promise<void>;
+  release(): void;
+  run<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T>;
+} {
+  let active = 0;
+  const waiters = new Set<() => void>();
+  const acquire = async (signal: AbortSignal): Promise<void> => {
+    throwIfAborted(signal);
+    if (active < limit) {
+      active += 1;
+      return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = (): void => {
+        waiters.delete(wake);
+        reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'));
+      };
+      const wake = (): void => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      waiters.add(wake);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  };
+  const release = (): void => {
+    const next = waiters.values().next().value;
+    if (next === undefined) {
+      active -= 1;
+      return;
+    }
+    waiters.delete(next);
+    next();
+  };
+  return {
+    acquire,
+    release,
+    async run<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+      await acquire(signal);
+      try {
+        throwIfAborted(signal);
+        return await work();
+      } finally {
+        release();
+      }
+    },
+  };
 }
 
 /**
@@ -425,6 +490,7 @@ export function createWorkspaceArtifactSync(
   }
 
   async function enumerate(signal: AbortSignal): Promise<Enumeration> {
+    throwIfAborted(signal);
     const rootStat = await fsp.lstat(options.root, { bigint: true });
     if (!rootStat.isDirectory()) {
       throw new Error('artifact root is not a directory');
@@ -435,26 +501,107 @@ export function createWorkspaceArtifactSync(
     const unreadableDirectories = new Set<string>();
     let seenEntries = 0;
 
-    async function walk(directory: string, prefix: string, depth: number): Promise<void> {
-      throwIfAborted(signal);
-      const handle = await fsp.opendir(directory).catch(error => {
-        if (prefix.length === 0) throw error;
-        unreadableDirectories.add(prefix);
-        reportSkip(prefix, `unreadable:${messageOf(error)}`);
-        return undefined;
-      });
-      if (handle === undefined) return;
+    const scanController = new AbortController();
+    const abortScan = (reason: unknown): void => scanController.abort(reason);
+    const onExternalAbort = (): void => abortScan(signal.reason);
+    if (signal.aborted) abortScan(signal.reason);
+    else signal.addEventListener('abort', onExternalAbort, { once: true });
+    const scanSignal = scanController.signal;
+    const metadataLimiter = createScanLimiter(WORKSPACE_ARTIFACT_SCAN_CONCURRENCY);
+    const directoryLimiter = createScanLimiter(WORKSPACE_ARTIFACT_DIRECTORY_SCAN_CONCURRENCY);
+    const inFlight = new Set<Promise<void>>();
+    let fatalError: unknown;
+    const records: Array<{ key: readonly number[]; apply: () => void }> = [];
+
+    function record(key: readonly number[], apply: () => void): void {
+      records.push({ key, apply });
+    }
+
+    function compareKeys(left: readonly number[], right: readonly number[]): number {
+      const shared = Math.min(left.length, right.length);
+      for (let index = 0; index < shared; index += 1) {
+        const difference = (left[index] ?? 0) - (right[index] ?? 0);
+        if (difference !== 0) return difference;
+      }
+      return left.length - right.length;
+    }
+
+    function track(promise: Promise<void>): void {
+      const tracked: Promise<void> = promise
+        .catch(error => {
+          if (fatalError === undefined && !scanSignal.aborted) {
+            fatalError = error;
+            abortScan(error);
+          }
+        })
+        .finally(() => {
+          inFlight.delete(tracked);
+        });
+      inFlight.add(tracked);
+    }
+
+    async function settleInFlight(): Promise<void> {
+      while (inFlight.size > 0) {
+        await Promise.all([...inFlight]);
+      }
+    }
+
+    async function launchMetadata(task: () => Promise<void>): Promise<void> {
+      await metadataLimiter.acquire(scanSignal);
+      track(
+        (async () => {
+          try {
+            throwIfAborted(scanSignal);
+            await task();
+          } finally {
+            metadataLimiter.release();
+          }
+        })()
+      );
+    }
+
+    async function walk(
+      directory: string,
+      prefix: string,
+      depth: number,
+      key: readonly number[]
+    ): Promise<void> {
+      await directoryLimiter.acquire(scanSignal);
+      let handle: Dir | undefined;
       try {
-        for (;;) {
-          throwIfAborted(signal);
-          const entry = await handle.read().catch(error => {
+        throwIfAborted(scanSignal);
+        const unreadableKey = [...key, Number.MAX_SAFE_INTEGER];
+        handle = await metadataLimiter
+          .run(scanSignal, () => fsp.opendir(directory))
+          .catch(error => {
+            if (scanSignal.aborted) throwIfAborted(scanSignal);
             if (prefix.length === 0) throw error;
-            unreadableDirectories.add(prefix);
-            reportSkip(prefix, `unreadable:${messageOf(error)}`);
-            return null;
+            record(unreadableKey, () => {
+              unreadableDirectories.add(prefix);
+              reportSkip(prefix, `unreadable:${messageOf(error)}`);
+            });
+            return undefined;
           });
+        if (handle === undefined) return;
+        const directoryHandle = handle;
+        let entryIndex = 0;
+        for (;;) {
+          throwIfAborted(scanSignal);
+          const entry = await metadataLimiter
+            .run(scanSignal, () => directoryHandle.read())
+            .catch(error => {
+              if (scanSignal.aborted) throwIfAborted(scanSignal);
+              if (prefix.length === 0) throw error;
+              record(unreadableKey, () => {
+                unreadableDirectories.add(prefix);
+                reportSkip(prefix, `unreadable:${messageOf(error)}`);
+              });
+              return null;
+            });
           if (entry === null) break;
-          throwIfAborted(signal);
+          throwIfAborted(scanSignal);
+          const entryKey = [...key, entryIndex];
+          entryIndex += 1;
           seenEntries += 1;
           if (seenEntries > WORKSPACE_ARTIFACT_MAX_SCAN_ENTRIES) {
             throw new Error(
@@ -467,53 +614,96 @@ export function createWorkspaceArtifactSync(
           const validation = validateWorkspaceArtifactPath(relativePath);
           if (!validation.ok) {
             if (validation.reason !== 'excluded_segment') {
+              record(entryKey, () => {
+                present.add(relativePath);
+                reportSkip(relativePath, validation.reason);
+              });
+            }
+            continue;
+          }
+          const kind = direntKind(entry);
+          if (kind === 'symlink') {
+            record(entryKey, () => {
               present.add(relativePath);
-              reportSkip(relativePath, validation.reason);
+              reportSkip(relativePath, 'symlink');
+            });
+            continue;
+          }
+          if (kind === 'special') {
+            record(entryKey, () => {
+              present.add(relativePath);
+              reportSkip(relativePath, 'special_file');
+            });
+            continue;
+          }
+          await launchMetadata(async () => {
+            const stat = await fsp.lstat(absolutePath, { bigint: true }).catch(error => {
+              if (scanSignal.aborted) throwIfAborted(scanSignal);
+              record(entryKey, () => {
+                present.add(relativePath);
+                unreadableDirectories.add(relativePath);
+                reportSkip(relativePath, `unreadable:${messageOf(error)}`);
+              });
+              return undefined;
+            });
+            if (stat === undefined) return;
+            if (stat.isSymbolicLink()) {
+              record(entryKey, () => {
+                present.add(relativePath);
+                reportSkip(relativePath, 'symlink');
+              });
+              return;
             }
-            continue;
-          }
-          const stat = await fsp.lstat(absolutePath, { bigint: true }).catch(error => {
-            present.add(relativePath);
-            unreadableDirectories.add(relativePath);
-            reportSkip(relativePath, `unreadable:${messageOf(error)}`);
-            return undefined;
-          });
-          if (stat === undefined) continue;
-          if (stat.isSymbolicLink()) {
-            present.add(relativePath);
-            reportSkip(relativePath, 'symlink');
-            continue;
-          }
-          if (stat.isDirectory()) {
-            if (depth + 1 < WORKSPACE_ARTIFACT_MAX_DEPTH) {
-              await walk(absolutePath, relativePath, depth + 1);
+            if (stat.isDirectory()) {
+              if (depth + 1 < WORKSPACE_ARTIFACT_MAX_DEPTH) {
+                track(walk(absolutePath, relativePath, depth + 1, entryKey));
+              }
+              return;
             }
-            continue;
-          }
-          if (!stat.isFile()) {
-            present.add(relativePath);
-            reportSkip(relativePath, 'special_file');
-            continue;
-          }
-          present.add(relativePath);
-          if (stat.size > MAX_FILE_BYTES) {
-            reportSkip(relativePath, 'file_too_large');
-            continue;
-          }
-          files.set(relativePath, {
-            relativePath,
-            absolutePath,
-            canonicalPath: path.join(canonicalRoot, relativePath),
-            signature: signatureOf(stat),
+            if (!stat.isFile()) {
+              record(entryKey, () => {
+                present.add(relativePath);
+                reportSkip(relativePath, 'special_file');
+              });
+              return;
+            }
+            if (stat.size > MAX_FILE_BYTES) {
+              record(entryKey, () => {
+                present.add(relativePath);
+                reportSkip(relativePath, 'file_too_large');
+              });
+              return;
+            }
+            record(entryKey, () => {
+              present.add(relativePath);
+              files.set(relativePath, {
+                relativePath,
+                absolutePath,
+                canonicalPath: path.join(canonicalRoot, relativePath),
+                signature: signatureOf(stat),
+              });
+            });
           });
         }
       } finally {
-        await handle.close().catch(() => undefined);
+        if (handle !== undefined) await handle.close().catch(() => undefined);
+        directoryLimiter.release();
       }
     }
 
-    await walk(options.root, '', 0);
-    return { files, present, unreadableDirectories };
+    try {
+      track(walk(options.root, '', 0, []));
+      await settleInFlight();
+      if (fatalError !== undefined) throw fatalError;
+      throwIfAborted(signal);
+      records.sort((left, right) => compareKeys(left.key, right.key));
+      for (const record of records) record.apply();
+      return { files, present, unreadableDirectories };
+    } finally {
+      signal.removeEventListener('abort', onExternalAbort);
+      if (!scanSignal.aborted) abortScan(new Error('scan enumeration finished'));
+      await settleInFlight();
+    }
   }
 
   function pauseForAuth(relativePath: string, rejectedGrant: string | undefined): void {

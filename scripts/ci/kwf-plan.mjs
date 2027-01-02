@@ -13,11 +13,18 @@ import { fileURLToPath } from 'node:url';
 
 import { isMainModule } from '../validate.mjs';
 import { packCloudAgentParts } from './cloud-agent-plan.mjs';
-import { FULL_WEB_SHARDS, evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
+import {
+  FULL_WEB_SHARDS,
+  MAX_RELATED_WEB_SHARDS,
+  evaluateFilters,
+  matchesFilterPattern,
+} from './match-path-filters.mjs';
 import { DB_SUITES } from './full-inventory.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
 import { buildSelectedObligations, validateSelectedObligations } from './selected-obligations.mjs';
+import { TASK_CACHE_KEY_RE, attachTreeCacheHints } from './kwf-task-cache.mjs';
+import { computeWebShardProfiles } from './web-test-partition.mjs';
 
 export const NATIVE_PLAN_VERSION = 1;
 export const MAX_TASKS = 512;
@@ -33,7 +40,7 @@ const DISPOSITIONS = new Set(['execute', 'not_applicable', 'unsupported']);
 const EVENTS = new Set(['pull_request', 'merge_group', 'push']);
 const SUPPORTED_REPO = 'Kilo-Org/cloud';
 const POLICY_FILE_RE =
-  /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
+  /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
 const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
 
 const INPUT_KEYS = new Set([
@@ -51,8 +58,6 @@ const INPUT_KEYS = new Set([
 
 const WORKSPACE_MEMBER_RE = /^[A-Za-z0-9._@/-]+$/;
 const SAFE_PATH_RE = /^[A-Za-z0-9._@()[\]/-]+$/;
-const MAX_RELATED_WEB_SHARDS = 32;
-const WEB_TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
 const ROOT_PROJECT = 'kilocode-monorepo';
 const PNPM_STORE_ENV = 'PNPM_STORE_DIR';
 
@@ -598,11 +603,8 @@ function relatedWebShardObligation(shard, shardTotal) {
 }
 
 function planRelatedWebShards(relatedRows, filters) {
-  const hasSourceFile = relatedRows.some(entry => !entry.isTestFile);
-  const requestedShards = hasSourceFile ? relatedWebShardTotal(filters) : 1;
-  const shardTotal = Math.max(1, Math.min(MAX_RELATED_WEB_SHARDS, requestedShards));
   return {
-    shardTotal,
+    shardTotal: relatedWebShardTotal(filters),
     files: [...new Set(relatedRows.map(entry => entry.file))].sort(),
   };
 }
@@ -614,6 +616,8 @@ function buildTasksFromObligations({
   affectedSelection,
   filters,
   mobile,
+  repoDir,
+  changedFiles,
 }) {
   const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id));
   const tasks = [];
@@ -724,6 +728,24 @@ function buildTasksFromObligations({
   }
 
   // Web test obligations: full shards or one unioned related batch.
+  // Full-mode shards inherit the DB/pure boundary from the same partition Jest
+  // runs; any discovery/partition failure keeps every shard on postgres.
+  let fullWebShardProfiles;
+  const fullWebShardProfile = shard => {
+    if (fullWebShardProfiles === undefined) {
+      try {
+        const computed = computeWebShardProfiles(repoDir, {
+          shardCount: FULL_WEB_SHARDS.length,
+          changedFiles,
+        });
+        fullWebShardProfiles = computed?.profiles ?? null;
+      } catch {
+        fullWebShardProfiles = null;
+      }
+    }
+    if (!fullWebShardProfiles) return 'postgres';
+    return fullWebShardProfiles[shard - 1] === 'normal' ? 'normal' : 'postgres';
+  };
   const relatedRows = [];
   for (const row of rows.filter(entry => entry.family === 'web-test')) {
     if (row.id.startsWith('web-test/shard-')) {
@@ -734,7 +756,7 @@ function buildTasksFromObligations({
       addTask({
         key: `ci/${row.id}`,
         suite: 'ci',
-        profile: row.profile.lane,
+        profile: fullWebShardProfile(shard),
         obligations: [row.id],
         timeoutSeconds: TIMEOUT_SECONDS.webTest,
         input: {
@@ -751,19 +773,14 @@ function buildTasksFromObligations({
       if (!SAFE_PATH_RE.test(file) || file.startsWith('/') || file.split('/').includes('..')) {
         fail(`invalid web test file ${file}`);
       }
-      relatedRows.push({
-        row,
-        file,
-        isTestFile: WEB_TEST_FILE_RE.test(file) || file.includes('/__tests__/'),
-      });
+      relatedRows.push({ row, file });
       continue;
     }
     fail(`unknown web-test obligation ${row.id}`);
   }
   if (relatedRows.length > 0) {
-    // Pure test-only changes keep a single task. Source changes fan out to
-    // the dynamic shard count from match-path-filters, unioning every related
-    // file obligation into one parallel batch.
+    // match-path-filters owns the related shard count for every selection;
+    // union every related file obligation into one parallel shard batch.
     const { shardTotal, files } = planRelatedWebShards(relatedRows, filters);
     const profile = relatedRows.some(entry => entry.row.profile.lane === 'postgres')
       ? 'postgres'
@@ -1006,10 +1023,21 @@ function makeMobileTask(row, addTask, mobile) {
     ['check-unused', 'mobile-check-unused'],
   ]);
   if (simple.has(suffix)) {
-    const input =
-      suffix === 'mobile-typecheck'
-        ? { kind: simple.get(suffix), trpcOnly: mobile?.trpcOnly === true }
-        : { kind: simple.get(suffix) };
+    const kind = simple.get(suffix);
+    const input = { kind };
+    if (suffix === 'mobile-typecheck') input.trpcOnly = mobile?.trpcOnly === true;
+    // A tRPC-only change still selects these mobile checks because the app
+    // reaches the changed workspace through packages/trpc. When the base is
+    // known they probe the declaration program after install and skip their
+    // heavy work; the task fails open to the full check when the probe or base
+    // is missing. GHA gates the typecheck and lint jobs with the same probe;
+    // the probe already answers true for any manifest change check-unused reads.
+    if (
+      typeof mobile?.probeBase === 'string' &&
+      (suffix === 'mobile-typecheck' || suffix === 'mobile-lint' || suffix === 'check-unused')
+    ) {
+      input.probeBase = mobile.probeBase;
+    }
     addTask({ ...base, input });
     return;
   }
@@ -1131,7 +1159,7 @@ export function buildNativePlan(rawInput, options = {}) {
     effectiveFull,
     ttscPluginMissing,
   });
-  const mobile = selectMobile({
+  const mobileSelection = selectMobile({
     policyRoot,
     changedFiles,
     affected,
@@ -1139,6 +1167,10 @@ export function buildNativePlan(rawInput, options = {}) {
     event: input.event,
     effectiveFull,
   });
+  const mobile =
+    mobileSelection.trpcOnly && baseValid && baseSha
+      ? { ...mobileSelection, probeBase: baseSha }
+      : mobileSelection;
   const extension = selectExtension({
     policyRoot,
     changedFiles,
@@ -1177,6 +1209,11 @@ export function buildNativePlan(rawInput, options = {}) {
   const validation = validateSelectedObligations(selected);
   if (!validation.ok) fail(`selected obligations invalid: ${validation.problems.join('; ')}`);
 
+  // Capture the selected obligations' original lanes before task projection
+  // normalizes any isolated workspace row to the normal profile.
+  const originalObligationLanes = new Map(
+    selected.obligations.map(row => [row.id, row.profile.lane])
+  );
   const affectedSelection = boundedAffectedSelection(affected);
   const tasks = buildTasksFromObligations({
     doc: selected,
@@ -1185,6 +1222,8 @@ export function buildNativePlan(rawInput, options = {}) {
     affectedSelection,
     filters,
     mobile,
+    repoDir,
+    changedFiles,
   });
   makeCatalogTasks({ catalogSelection, event: input.event }, task => {
     if (!task.suite || !SUITE_NAMES.includes(task.suite)) {
@@ -1228,6 +1267,18 @@ export function buildNativePlan(rawInput, options = {}) {
       return suiteOrder !== 0 ? suiteOrder : a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
     }),
   };
+  attachTreeCacheHints({
+    tasks: plan.tasks,
+    event: input.event,
+    testedSha: input.testedSha,
+    baseSha: baseValid ? baseSha : null,
+    policySha: input.policySha,
+    repoDir,
+    changedFiles,
+    forceFull: input.forceFull,
+    policyChanged,
+    originalObligationLanes,
+  });
   const planProblems = validateNativePlan(plan);
   if (!planProblems.ok) fail(`plan invalid: ${planProblems.problems.join('; ')}`);
   return plan;
@@ -1333,6 +1384,13 @@ export function validateNativePlan(plan) {
       task.timeoutSeconds > 3600
     ) {
       problems.push(`task ${task.key} has invalid timeoutSeconds`);
+    }
+    if (
+      Object.hasOwn(task, 'cacheKey') &&
+      task.cacheKey !== null &&
+      (typeof task.cacheKey !== 'string' || !TASK_CACHE_KEY_RE.test(task.cacheKey))
+    ) {
+      problems.push(`task ${task.key} has invalid cacheKey`);
     }
     if (!Array.isArray(task.requires) || task.requires.some(entry => typeof entry !== 'string')) {
       problems.push(`task ${task.key} requires must be strings`);

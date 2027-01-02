@@ -32,7 +32,3 @@ export function getSessionUsage(messages: ReadonlyArray<StoredMessage>): Session
     })),
   };
 }
-
-export function getSessionTokenUsage(messages: ReadonlyArray<StoredMessage>): SessionTokenUsage {
-  return getSessionUsageSummary(messages).tokens;
-}

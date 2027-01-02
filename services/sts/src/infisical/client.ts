@@ -1,4 +1,4 @@
-import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import {
   MANAGER_LOGIN_PATH,
@@ -7,6 +7,7 @@ import {
 } from '@kilocode/sts-contracts';
 import type { SHARED_SECRET_FOLDER_PATH } from '@kilocode/sts-contracts';
 import { MANAGER_FETCH_TIMEOUT_MS, MINTING_FOLDER } from '../constants';
+import { readBoundedJson } from '../http-json';
 import { parseRetryAfterMs } from '../retry-after';
 import type { ManagerConfig } from '../env';
 import { currentTraceContext, withTraceRequestInit } from '../trace';
@@ -216,24 +217,12 @@ type CappedJsonResult =
 
 /** Reads a JSON body only up to `limit` bytes, distinguishing overflow from invalid JSON. */
 async function readCappedJsonResult(response: Response, limit: number): Promise<CappedJsonResult> {
-  const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > limit) {
-    void response.body?.cancel().catch(() => undefined);
-    return { ok: false, reason: 'too_large' };
-  }
-  if (response.body === null) return { ok: false, reason: 'invalid' };
-  const read = await readBoundedBody(response.body, limit);
-  if (!read.ok) {
-    if (read.reason === 'too_large') return { ok: false, reason: 'too_large' };
-    // A mid-body disconnect is a transport failure, never a parsed answer: callers settle
-    // their execution claim from this typed error instead of hanging.
+  const read = await readBoundedJson(response, limit);
+  if (read.ok) return { ok: true, value: read.value };
+  if (read.reason === 'read_failed') {
     throw new ManagerUnreachableError('manager response stream failed', null);
   }
-  try {
-    return { ok: true, value: JSON.parse(new TextDecoder().decode(read.bytes)) };
-  } catch {
-    return { ok: false, reason: 'invalid' };
-  }
+  return { ok: false, reason: read.reason === 'too_large' ? 'too_large' : 'invalid' };
 }
 
 /** Reads a JSON body only up to `limit` bytes; null on overflow or invalid JSON (never partial). */
@@ -576,9 +565,12 @@ export class InfisicalClient {
     isReference: (environmentSlug: string, entry: CrudEntry) => boolean;
     /**
      * Whether an entry's value names the target in the bare grammar that Infisical resolves
-     * against the entry's own folder. Only folders that import the target folder (directly or
-     * through a chain of imports) can resolve such a value to it, so the caller supplies this
-     * check and the scan decides whether the folder is in that closure.
+     * against the entry's own folder. Across project environments, the scan evaluates a
+     * template closure consisting of the target folder itself, every folder that transitively
+     * imports the target folder (consumers), and every folder transitively imported by any
+     * consumer (because Infisical v4 resolves an imported template's relative `${KEY}` against
+     * the destination folder first). The caller supplies this predicate, and the scan marks
+     * `referenced = true` when any matching entry lies in that template closure.
      */
     isRelativeTargetReference?: (environmentSlug: string, entry: CrudEntry) => boolean;
     deadlineMs: number;

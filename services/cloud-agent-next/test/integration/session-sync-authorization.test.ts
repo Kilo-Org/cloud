@@ -8,12 +8,51 @@ import {
   issueRuntimeCredentialProxyHandle,
 } from '../../src/runtime-credential-proxy.js';
 import { getSandboxSessionStub } from '../../src/sandbox-session/session-stub.js';
+import type * as SessionRpc from '../../src/sandbox-session/session-rpc.js';
 import type { Env } from '../../src/types.js';
 import type { ScopeGrantView } from '../../src/control-plane/sandbox/scope-view.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 
 const { getPgDb } = vi.hoisted(() => ({ getPgDb: vi.fn() }));
 vi.mock('../../src/db/pg.js', () => ({ getPgDb }));
+
+/**
+ * Injects faults at the session RPC call site instead of rejecting through a
+ * mocked Durable Object method, which the Workers runtime logs as an uncaught rejection.
+ */
+const rpcFaults = vi.hoisted(() => ({
+  runtimeCredentialGrant: undefined as Error | undefined,
+  presenceRunnerGrant: undefined as Error | undefined,
+  descendantState: undefined as
+    | ((
+        ...args: Parameters<typeof SessionRpc.readSessionSyncDescendantState>
+      ) => ReturnType<typeof SessionRpc.readSessionSyncDescendantState>)
+    | undefined,
+}));
+vi.mock('../../src/sandbox-session/session-rpc.js', async importOriginal => {
+  const actual = await importOriginal<typeof SessionRpc>();
+  return {
+    ...actual,
+    readRuntimeCredentialProxyGrant: (
+      ...args: Parameters<typeof actual.readRuntimeCredentialProxyGrant>
+    ) => {
+      if (rpcFaults.runtimeCredentialGrant) {
+        return Promise.reject(rpcFaults.runtimeCredentialGrant);
+      }
+      return actual.readRuntimeCredentialProxyGrant(...args);
+    },
+    readPresenceRunnerGrant: (...args: Parameters<typeof actual.readPresenceRunnerGrant>) => {
+      if (rpcFaults.presenceRunnerGrant) return Promise.reject(rpcFaults.presenceRunnerGrant);
+      return actual.readPresenceRunnerGrant(...args);
+    },
+    readSessionSyncDescendantState: (
+      ...args: Parameters<typeof actual.readSessionSyncDescendantState>
+    ) => {
+      if (rpcFaults.descendantState) return rpcFaults.descendantState(...args);
+      return actual.readSessionSyncDescendantState(...args);
+    },
+  };
+});
 
 type Statement = { sql: string; params: unknown[] };
 
@@ -102,6 +141,9 @@ function warnings(spy: { mock: { calls: unknown[][] } }) {
 }
 
 afterEach(async () => {
+  rpcFaults.runtimeCredentialGrant = undefined;
+  rpcFaults.presenceRunnerGrant = undefined;
+  rpcFaults.descendantState = undefined;
   vi.restoreAllMocks();
   await reset();
 });
@@ -173,12 +215,7 @@ describe('Session Sync binding-only authorization', () => {
   });
   it('propagates grant resolution faults so the uploader can retry', async () => {
     const f = await fixture();
-    await runInDurableObject(f.stub, instance => {
-      vi.spyOn(
-        Object.getPrototypeOf(instance),
-        'resolveRuntimeCredentialProxyGrant'
-      ).mockRejectedValue(new Error('storage unavailable'));
-    });
+    rpcFaults.runtimeCredentialGrant = new Error('storage unavailable');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await expect(
       f.service.authorizeUpload({ handle: f.handle, sessionID: f.kiloSessionId })
@@ -338,12 +375,8 @@ describe('Session Sync presence runner authorization', () => {
   const originProof = 'a'.repeat(43);
 
   /** Simulates a receiver on a Worker version that predates the presence-runner method. */
-  async function rejectGrant(f: Awaited<ReturnType<typeof fixture>>, error: Error) {
-    await runInDurableObject(f.stub, instance => {
-      vi.spyOn(Object.getPrototypeOf(instance), 'resolvePresenceRunnerGrant').mockRejectedValue(
-        error
-      );
-    });
+  async function rejectGrant(_f: Awaited<ReturnType<typeof fixture>>, error: Error) {
+    rpcFaults.presenceRunnerGrant = error;
   }
 
   it('reports a receiver without the grant method as retryable skew, not a dependency failure', async () => {
@@ -410,12 +443,47 @@ describe('Session Sync descendant authorization', () => {
     return (await spyDescendantStatesFor(f, () => (owned ? 'owned' : 'missing'))).calls;
   }
 
-  /** Answers each root separately, so a test can prove the credential checks more than one root. */
-  async function spyDescendantFor(
+  /**
+   * Answers `owner` with `'owned'` only after `firstProbed` has run, so the concurrent probe batch
+   * deterministically exercises both roots before short-circuiting. The wait is bounded so a
+   * skipped probe fails the calls assertion instead of deadlocking until the test timeout.
+   */
+  async function spyRootOwnsAfterProbe(
     f: Awaited<ReturnType<typeof fixture>>,
-    ownedFor: (root: string) => boolean
+    order: { owner: string; firstProbed: string }
   ) {
-    return (await spyDescendantStatesFor(f, root => (ownedFor(root) ? 'owned' : 'missing'))).calls;
+    const calls: [string, string][] = [];
+    const firstProbeStarted = Promise.withResolvers<void>();
+    const waitForFirstProbe = async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          firstProbeStarted.promise,
+          new Promise<void>(resolve => {
+            timer = setTimeout(resolve, 2_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    await runInDurableObject(f.stub, instance => {
+      vi.spyOn(Object.getPrototypeOf(instance), 'getSessionSyncDescendantState').mockImplementation(
+        async (root: unknown, child: unknown) => {
+          const rootId = String(root);
+          const call: [string, string] = [rootId, String(child)];
+          if (rootId === order.firstProbed) {
+            calls.push(call);
+            firstProbeStarted.resolve();
+            return rootId === order.owner ? 'owned' : 'missing';
+          }
+          await waitForFirstProbe();
+          calls.push(call);
+          return rootId === order.owner ? 'owned' : 'missing';
+        }
+      );
+    });
+    return calls;
   }
 
   it('keeps the handle root when the scope view is empty', async () => {
@@ -436,7 +504,10 @@ describe('Session Sync descendant authorization', () => {
       memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
     });
     const statement = postgres({});
-    const calls = await spyDescendantFor(f, root => root === memberRoot);
+    const calls = await spyRootOwnsAfterProbe(f, {
+      owner: memberRoot,
+      firstProbed: f.kiloSessionId,
+    });
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
       userID: f.userId,
       expiresAt: expect.any(Number),
@@ -468,7 +539,10 @@ describe('Session Sync descendant authorization', () => {
       memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
     });
     postgres({});
-    const calls = await spyDescendantFor(f, root => root === memberRoot);
+    const calls = await spyRootOwnsAfterProbe(f, {
+      owner: memberRoot,
+      firstProbed: f.kiloSessionId,
+    });
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
       userID: f.userId,
       expiresAt: expect.any(Number),
@@ -639,12 +713,20 @@ describe('Session Sync descendant authorization', () => {
         manifest: [{ sessionId: childId, cloudAgentSessionId: memberCloudSessionId }],
       },
     });
-    const calls = await spyDescendant(f, true);
+    // Only the handle root owns the descendant, and the member root probe finishes first, so the
+    // assertion cannot depend on which concurrent probe wins the race to abort its siblings.
+    const calls = await spyRootOwnsAfterProbe(f, {
+      owner: f.kiloSessionId,
+      firstProbed: memberRoot,
+    });
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
       userID: f.userId,
       expiresAt: expect.any(Number),
     });
-    expect(calls).toEqual([[f.kiloSessionId, childId]]);
+    expect(calls).toEqual([
+      [memberRoot, childId],
+      [f.kiloSessionId, childId],
+    ]);
   });
 
   it('retries a pending lineage while another user manifest entry claims the session', async () => {
@@ -682,11 +764,9 @@ describe('Session Sync descendant authorization', () => {
   it('names the lineage RPC step when the root ancestry check fails', async () => {
     const f = await fixture();
     postgres({});
-    await runInDurableObject(f.stub, instance => {
-      vi.spyOn(Object.getPrototypeOf(instance), 'getSessionSyncDescendantState').mockRejectedValue(
-        new Error('synthetic lineage fault')
-      );
-    });
+    rpcFaults.descendantState = async () => {
+      throw new Error('synthetic lineage fault');
+    };
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await expect(
       f.service.authorizeUpload({ handle: f.handle, sessionID: childId })
@@ -702,15 +782,11 @@ describe('Session Sync descendant authorization', () => {
     const f = await fixture();
     postgres({ roots: [[memberCloudSessionId, f.kiloSessionId]] });
     let checks = 0;
-    await runInDurableObject(f.stub, instance => {
-      vi.spyOn(Object.getPrototypeOf(instance), 'getSessionSyncDescendantState').mockImplementation(
-        async () => {
-          checks += 1;
-          if (checks === 1) return 'missing';
-          throw new Error('synthetic lineage fault');
-        }
-      );
-    });
+    rpcFaults.descendantState = async () => {
+      checks += 1;
+      if (checks === 1) return 'missing' as const;
+      throw new Error('synthetic lineage fault');
+    };
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await expect(
       f.service.authorizeUpload({ handle: f.handle, sessionID: childId })
@@ -787,10 +863,13 @@ describe('Session Sync descendant authorization', () => {
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
       retryable: 'ownership_unproven',
     });
-    expect(calls).toEqual([
-      [f.kiloSessionId, childId],
-      [memberRoot, childId],
-    ]);
+    expect(calls).toHaveLength(2);
+    expect(calls).toEqual(
+      expect.arrayContaining([
+        [f.kiloSessionId, childId],
+        [memberRoot, childId],
+      ])
+    );
     expect(settleBudgets).toEqual([0, 0]);
     expect(warnings(warn)).toContainEqual({
       event: 'session_sync_upload_authorization_failed',
@@ -812,11 +891,14 @@ describe('Session Sync descendant authorization', () => {
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
       retryable: 'ownership_unproven',
     });
-    expect(calls).toEqual([
-      [f.kiloSessionId, childId],
-      [memberRoot, childId],
-      [f.kiloSessionId, childId],
-    ]);
+    expect(calls).toHaveLength(3);
+    expect(calls.slice(0, 2)).toEqual(
+      expect.arrayContaining([
+        [f.kiloSessionId, childId],
+        [memberRoot, childId],
+      ])
+    );
+    expect(calls[2]).toEqual([f.kiloSessionId, childId]);
     expect(settleBudgets[0]).toBe(0);
     expect(settleBudgets[1]).toBe(0);
     expect(settleBudgets[2]).toBeGreaterThan(0);
@@ -825,6 +907,320 @@ describe('Session Sync descendant authorization', () => {
       step: 'ownership_unproven',
     });
   });
+
+  it(
+    'probes candidate roots at a bounded concurrency and short-circuits on the first owner',
+    { timeout: 10_000 },
+    async () => {
+      const memberCloudSessionId = `workspace_${crypto.randomUUID()}`;
+      const memberRoots = Array.from({ length: 5 }, (_, index) => ({
+        kiloSessionId: `ses_syntheticmember${index}`,
+        cloudAgentSessionId: memberCloudSessionId,
+      }));
+      const f = await fixture({
+        scopeId: 'synthetic-scope',
+        expectedOrganizationId: null,
+        memberRoots,
+      });
+      postgres({});
+      const rootIds = [f.kiloSessionId, ...memberRoots.map(root => root.kiloSessionId)];
+      const winningRoot = memberRoots[0].kiloSessionId;
+      const gates = new Map(
+        rootIds.map(id => [id, Promise.withResolvers<DescendantState>()] as const)
+      );
+      const yieldStub = getSandboxSessionStub(
+        f.bindings,
+        f.userId,
+        `workspace_${crypto.randomUUID()}`
+      );
+      const pump = async (condition: () => boolean) => {
+        for (let turn = 0; turn < 1000 && !condition(); turn += 1) {
+          await runInDurableObject(yieldStub, () => undefined);
+        }
+      };
+      const calls: string[] = [];
+      let started = 0;
+      let active = 0;
+      let maxActive = 0;
+      rpcFaults.descendantState = async (_stub, root) => {
+        const id = String(root);
+        const gate = gates.get(id);
+        if (gate === undefined) throw new Error(`unexpected root probe ${id}`);
+        calls.push(id);
+        started += 1;
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        try {
+          return await gate.promise;
+        } finally {
+          active -= 1;
+        }
+      };
+      const result = f.service.authorizeUpload({ handle: f.handle, sessionID: childId });
+      try {
+        await pump(() => started >= 4);
+        const startedAtCheck = started;
+        if (!calls.includes(winningRoot)) {
+          gates.get(f.kiloSessionId)?.resolve('missing');
+          await pump(() => calls.includes(winningRoot));
+        }
+        gates.get(winningRoot)?.resolve('owned');
+        expect(await result).toEqual({ userID: f.userId, expiresAt: expect.any(Number) });
+        expect(startedAtCheck).toBe(4);
+        expect(maxActive).toBe(4);
+        expect([...calls].sort()).toEqual([...rootIds.slice(0, 4)].sort());
+      } finally {
+        for (const gate of gates.values()) gate.resolve('missing');
+        await pump(() => active === 0);
+        for (let turn = 0; turn < 5; turn += 1) {
+          await runInDurableObject(yieldStub, () => undefined);
+        }
+      }
+    }
+  );
+
+  it('lets an in-flight owner win over a sibling RPC failure', { timeout: 10_000 }, async () => {
+    const memberCloudSessionId = `workspace_${crypto.randomUUID()}`;
+    const memberRoots = [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }];
+    const f = await fixture({
+      scopeId: 'synthetic-scope',
+      expectedOrganizationId: null,
+      memberRoots,
+    });
+    postgres({});
+    const rootIds = [f.kiloSessionId, memberRoot];
+    const gates = new Map(
+      rootIds.map(id => [id, Promise.withResolvers<DescendantState>()] as const)
+    );
+    const memberFailure = Promise.withResolvers<void>();
+    const yieldStub = getSandboxSessionStub(
+      f.bindings,
+      f.userId,
+      `workspace_${crypto.randomUUID()}`
+    );
+    const pump = async (condition: () => boolean) => {
+      for (let turn = 0; turn < 1000 && !condition(); turn += 1) {
+        await runInDurableObject(yieldStub, () => undefined);
+      }
+    };
+    const calls: string[] = [];
+    let active = 0;
+    rpcFaults.descendantState = async (_stub, root) => {
+      const id = String(root);
+      const gate = gates.get(id);
+      if (gate === undefined) throw new Error(`unexpected root probe ${id}`);
+      calls.push(id);
+      active += 1;
+      try {
+        if (id === memberRoot) {
+          await memberFailure.promise;
+          throw new Error('synthetic sibling fault');
+        }
+        return await gate.promise;
+      } finally {
+        active -= 1;
+      }
+    };
+    const result = f.service.authorizeUpload({ handle: f.handle, sessionID: childId });
+    try {
+      await pump(() => calls.length >= 2);
+      // The sibling fault reaches the batch while the handle root probe is still in flight.
+      memberFailure.resolve();
+      await pump(() => active === 1);
+      for (let turn = 0; turn < 100; turn += 1) {
+        await runInDurableObject(yieldStub, () => undefined);
+      }
+      gates.get(f.kiloSessionId)?.resolve('owned');
+      expect(await result).toEqual({ userID: f.userId, expiresAt: expect.any(Number) });
+    } finally {
+      for (const gate of gates.values()) gate.resolve('missing');
+      await pump(() => active === 0);
+      for (let turn = 0; turn < 5; turn += 1) {
+        await runInDurableObject(yieldStub, () => undefined);
+      }
+    }
+  });
+
+  it(
+    'deduplicates stored fallback roots and probes them at the bounded concurrency',
+    { timeout: 10_000 },
+    async () => {
+      const f = await fixture();
+      const storedCloudSessionId = `workspace_${crypto.randomUUID()}`;
+      const storedRoots = Array.from({ length: 6 }, (_, index) => ({
+        rootId: `ses_syntheticstored${index}`,
+        cloudSessionId: storedCloudSessionId,
+      }));
+      postgres({
+        roots: [
+          [f.sessionId, f.kiloSessionId],
+          [f.sessionId, f.kiloSessionId],
+          ...storedRoots.flatMap(root => [
+            [root.cloudSessionId, root.rootId] as [string, string],
+            [root.cloudSessionId, root.rootId] as [string, string],
+          ]),
+        ],
+      });
+      const rootIds = [f.kiloSessionId, ...storedRoots.map(root => root.rootId)];
+      const gates = new Map(
+        rootIds.map(id => [id, Promise.withResolvers<DescendantState>()] as const)
+      );
+      const yieldStub = getSandboxSessionStub(
+        f.bindings,
+        f.userId,
+        `workspace_${crypto.randomUUID()}`
+      );
+      const pump = async (condition: () => boolean) => {
+        for (let turn = 0; turn < 1000 && !condition(); turn += 1) {
+          await runInDurableObject(yieldStub, () => undefined);
+        }
+      };
+      const calls: string[] = [];
+      const startedIds = new Set<string>();
+      let storedStarted = 0;
+      let active = 0;
+      let maxActive = 0;
+      await runInDurableObject(f.stub, instance => {
+        vi.spyOn(
+          Object.getPrototypeOf(instance),
+          'getSessionSyncDescendantState'
+        ).mockImplementation(async (root: unknown) => {
+          const id = String(root);
+          const gate = gates.get(id);
+          if (gate === undefined) throw new Error(`unexpected root probe ${id}`);
+          calls.push(id);
+          if (id === f.kiloSessionId) return 'settled';
+          startedIds.add(id);
+          storedStarted += 1;
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          try {
+            return await gate.promise;
+          } finally {
+            active -= 1;
+          }
+        });
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const result = f.service.authorizeUpload({ handle: f.handle, sessionID: childId });
+      try {
+        await pump(() => storedStarted >= 4);
+        const initiallyStarted = storedStarted;
+        const resolveStarted = () => {
+          for (const id of startedIds) gates.get(id)?.resolve('missing');
+        };
+        resolveStarted();
+        await pump(() => storedStarted >= storedRoots.length);
+        resolveStarted();
+        expect(await result).toEqual({ retryable: 'ownership_unproven' });
+        expect(initiallyStarted).toBe(4);
+        expect(maxActive).toBe(4);
+        expect([...calls].sort()).toEqual([...rootIds].sort());
+        expect(warnings(warn)).toContainEqual({
+          event: 'session_sync_upload_authorization_failed',
+          step: 'ownership_unproven',
+        });
+      } finally {
+        for (const gate of gates.values()) gate.resolve('missing');
+        await pump(() => active === 0 && startedIds.size >= storedRoots.length);
+        for (let turn = 0; turn < 5; turn += 1) {
+          await runInDurableObject(yieldStub, () => undefined);
+        }
+      }
+    }
+  );
+
+  it(
+    'keeps the batch step pending when a sibling settles before the deadline',
+    { timeout: 10_000 },
+    async () => {
+      const memberCloudSessionId = `workspace_${crypto.randomUUID()}`;
+      const memberRoots = Array.from({ length: 4 }, (_, index) => ({
+        kiloSessionId: `ses_syntheticmember${index}`,
+        cloudAgentSessionId: memberCloudSessionId,
+      }));
+      const f = await fixture({
+        scopeId: 'synthetic-scope',
+        expectedOrganizationId: null,
+        memberRoots,
+      });
+      postgres({});
+      const rootIds = [f.kiloSessionId, ...memberRoots.map(root => root.kiloSessionId)];
+      const gates = new Map(
+        rootIds.map(id => [id, Promise.withResolvers<DescendantState>()] as const)
+      );
+      const yieldStub = getSandboxSessionStub(
+        f.bindings,
+        f.userId,
+        `workspace_${crypto.randomUUID()}`
+      );
+      const pump = async (condition: () => boolean) => {
+        for (let turn = 0; turn < 1000 && !condition(); turn += 1) {
+          await runInDurableObject(yieldStub, () => undefined);
+        }
+      };
+      let callCount = 0;
+      let active = 0;
+      await runInDurableObject(f.stub, instance => {
+        vi.spyOn(
+          Object.getPrototypeOf(instance),
+          'getSessionSyncDescendantState'
+        ).mockImplementation(async (root: unknown) => {
+          const id = String(root);
+          const gate = gates.get(id);
+          if (gate === undefined) throw new Error(`unexpected root probe ${id}`);
+          callCount += 1;
+          active += 1;
+          try {
+            return await gate.promise;
+          } finally {
+            active -= 1;
+          }
+        });
+      });
+      let now = Date.now();
+      let advanceAfter = 0;
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
+        if (advanceAfter > 0) {
+          advanceAfter -= 1;
+          if (advanceAfter === 0) now += 5_000;
+        }
+        return now;
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const result = f.service.authorizeUpload({ handle: f.handle, sessionID: childId });
+        const rejected = expect(result).rejects.toThrow(
+          'Native session ownership lookup timed out'
+        );
+        await pump(() => callCount >= 4);
+        // After the sibling probe settles, withCallScope checks the clock twice and the worker loop
+        // checks it once before taking the next queued candidate; advancing after the second check
+        // expires the budget between probes while the other sibling probes are still in flight.
+        advanceAfter = 3;
+        gates.get(rootIds[0])?.resolve('missing');
+        await rejected;
+        const failures = warnings(warn).filter(
+          line => line['event'] === 'session_sync_upload_authorization_failed'
+        );
+        expect(failures).toEqual([
+          {
+            event: 'session_sync_upload_authorization_failed',
+            step: 'deadline',
+            errorName: 'Error',
+            pendingStep: 'ownership_lineage',
+          },
+        ]);
+      } finally {
+        nowSpy.mockRestore();
+        for (const gate of gates.values()) gate.resolve('missing');
+        await pump(() => active === 0);
+        for (let turn = 0; turn < 5; turn += 1) {
+          await runInDurableObject(yieldStub, () => undefined);
+        }
+      }
+    }
+  );
 });
 
 /**

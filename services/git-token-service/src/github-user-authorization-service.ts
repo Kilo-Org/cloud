@@ -799,6 +799,10 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
    * grant is the one bound to this authorization (the connect's consent). The binding is read in
    * the same statement as the authorization, so a reconnect or disconnect between them cannot
    * pair one connection's grant with another's credential.
+   *
+   * When `binding` is omitted (an unbound caller), the call also returns `'grant_not_bound'` if
+   * the current connection generation has a live row in `user_github_forge_grants`. This check
+   * applies both on the initial read and on the reload after a token refresh.
    */
   getUserAccessToken(
     kiloUserId: string,

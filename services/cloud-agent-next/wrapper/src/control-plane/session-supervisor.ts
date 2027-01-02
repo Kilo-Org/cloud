@@ -121,6 +121,8 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 /** One process lifetime owns these clocks. No Cloud route or message is needed. */
 export function createSessionSupervisor(options: SessionSupervisorOptions) {
   const sessions = new Map<string, Session>();
+  /** Live executions in each session tree, keyed by every session id on their ancestor chain. */
+  const liveTreeCounts = new Map<string, number>();
   const tombstones = new Map<string, number>();
   let revision = 0;
   let executionId = 0;
@@ -150,8 +152,46 @@ export function createSessionSupervisor(options: SessionSupervisorOptions) {
     return next;
   }
 
+  function addTreeCount(id: string, delta: number): void {
+    const next = (liveTreeCounts.get(id) ?? 0) + delta;
+    if (next === 0) liveTreeCounts.delete(id);
+    else liveTreeCounts.set(id, next);
+  }
+
+  function adjustExecutionTree(record: Session, delta: number): void {
+    const visited = new Set<string>();
+    let id: string | undefined = record.id;
+    while (id !== undefined && !visited.has(id)) {
+      visited.add(id);
+      addTreeCount(id, delta);
+      id = sessions.get(id)?.parentID;
+    }
+  }
+
+  function rebuildLiveTreeCounts(): void {
+    liveTreeCounts.clear();
+    for (const record of sessions.values()) {
+      if (!record.execution) continue;
+      const visited = new Set<string>();
+      let id: string | undefined = record.id;
+      while (id !== undefined && !visited.has(id)) {
+        visited.add(id);
+        liveTreeCounts.set(id, (liveTreeCounts.get(id) ?? 0) + 1);
+        id = sessions.get(id)?.parentID;
+      }
+    }
+  }
+
+  function setParent(record: Session, parentID: string | undefined): void {
+    if (record.parentID === parentID) return;
+    record.parentID = parentID;
+    // Moving a session changes the ancestor chain of every execution in its subtree.
+    rebuildLiveTreeCounts();
+  }
+
   function start(record: Session): Execution {
-    return (record.execution ??= {
+    if (record.execution) return record.execution;
+    const execution: Execution = {
       id: ++executionId,
       startedAt: options.now(),
       lastProgressAt: options.now(),
@@ -163,7 +203,10 @@ export function createSessionSupervisor(options: SessionSupervisorOptions) {
       activity: 'running',
       parts: new Map(),
       interactions: new Map(),
-    });
+    };
+    record.execution = execution;
+    adjustExecutionTree(record, 1);
+    return execution;
   }
 
   function identity(record: Session, execution: Execution): ExecutionIdentity {
@@ -177,7 +220,10 @@ export function createSessionSupervisor(options: SessionSupervisorOptions) {
   }
 
   function finish(record: Session): void {
-    record.execution = undefined;
+    if (record.execution) {
+      adjustExecutionTree(record, -1);
+      record.execution = undefined;
+    }
     record.roles.clear();
     if (snapshot !== undefined) tombstones.set(record.id, revision);
   }
@@ -224,7 +270,11 @@ export function createSessionSupervisor(options: SessionSupervisorOptions) {
         next = next.parentID ? sessions.get(next.parentID) : undefined;
       }
     }
-    for (const id of sessions.keys()) if (!needed.has(id)) sessions.delete(id);
+    for (const id of sessions.keys()) {
+      if (needed.has(id)) continue;
+      sessions.delete(id);
+      liveTreeCounts.delete(id);
+    }
   }
 
   function progress(record: Session): void {
@@ -380,7 +430,7 @@ export function createSessionSupervisor(options: SessionSupervisorOptions) {
     record.revision = revision;
     const info = isRecord(properties.info) ? properties.info : undefined;
     if (event.type === 'session.created' || event.type === 'session.updated') {
-      if (typeof info?.parentID === 'string') record.parentID = info.parentID;
+      if (typeof info?.parentID === 'string') setParent(record, info.parentID);
       if (typeof info?.directory === 'string') record.directory = info.directory;
     } else if (event.type === 'session.turn.open') {
       const previous = record.execution;
@@ -502,7 +552,7 @@ export function createSessionSupervisor(options: SessionSupervisorOptions) {
           .flatMap(m => m.parts)
           .some(part => part.tool?.status === 'running' || part.tool?.status === 'pending');
         if (item.status === 'idle' && !runningParts) {
-          record.parentID = item.parentID;
+          setParent(record, item.parentID);
           finish(record);
           continue;
         }
@@ -511,7 +561,7 @@ export function createSessionSupervisor(options: SessionSupervisorOptions) {
           options.onObservationFailure('activity_capacity');
           return;
         }
-        record.parentID = item.parentID;
+        setParent(record, item.parentID);
         const knownExecution = record.execution !== undefined;
         const execution = start(record);
         execution.status = item.status;
@@ -675,6 +725,11 @@ export function createSessionSupervisor(options: SessionSupervisorOptions) {
       // V1 retains main's lost-observation behavior. V2 can keep uninterrupted feed evidence.
       if (!retainObservation) observed = false;
     },
+    /** Whether `root`'s tree has live executions, or undefined until a reconcile follows a feed loss. */
+    hasLiveTreeExecutions(root: string): boolean | undefined {
+      if (disposed || !observed) return undefined;
+      return (liveTreeCounts.get(root) ?? 0) > 0;
+    },
     /** The live execution ids in `root`'s tree, or undefined until a reconcile follows a feed loss. */
     liveTreeExecutions(root: string): number[] | undefined {
       if (disposed || !observed) return undefined;
@@ -733,6 +788,7 @@ export function createSessionSupervisor(options: SessionSupervisorOptions) {
       disposed = true;
       for (const record of sessions.values()) record.execution?.stop?.abort();
       sessions.clear();
+      liveTreeCounts.clear();
       tombstones.clear();
     },
   };

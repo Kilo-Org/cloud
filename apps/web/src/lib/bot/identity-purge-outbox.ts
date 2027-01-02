@@ -1,5 +1,6 @@
 import 'server-only';
 import {
+  BOT_IDENTITY_PURGE_MALFORMED_ERROR,
   claimDueBotIdentityLinkPurges,
   deleteBotIdentityLinkPurge,
   markInviteEmailFailed,
@@ -66,7 +67,7 @@ export async function dispatchQueuedBotIdentityLinkPurges(
           const failed = await markInviteEmailFailed(db, {
             id: row.id,
             claimedAt,
-            error: 'bot_identity_purge_malformed',
+            error: BOT_IDENTITY_PURGE_MALFORMED_ERROR,
           });
           if (failed) summary.failed += 1;
         } else {

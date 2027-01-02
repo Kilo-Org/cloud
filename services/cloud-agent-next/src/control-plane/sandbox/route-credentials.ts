@@ -24,6 +24,7 @@ import {
   type SessionCredentialGrant,
 } from '../../sandbox-control/session-credentials.js';
 import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
+import { hasAnyCredentialContainment } from '../../sandbox-control/credential-containment.js';
 import { getManagedOutboundContainerId } from '../../sandbox-id.js';
 import { logger } from '../../logger.js';
 import {
@@ -40,6 +41,9 @@ import {
   constantTimeEqual,
   digestRuntimeProxyHandle,
   loadAcceptedHandles,
+  readCanonicalHandle,
+  setCanonicalHandleSync,
+  validCanonicalHandlePointer,
   type AcceptedHandleView,
 } from './accepted-handles.js';
 import { markLastSentHandle, readLastSentHandleDigest } from './scope-handle-delivery.js';
@@ -188,6 +192,8 @@ function persistedHandleDeadline(handle: string): number | null {
 
 /** The adopted-handle state a scope is already serving, if any. */
 type CanonicalHandleState = CanonicalHandleMint & {
+  /** SHA-256 hex of the handle, used to persist the canonical pointer. */
+  handleDigest: string;
   /** The requesting member can be served this handle, by holding or by binding it. */
   usable: boolean;
 };
@@ -1164,7 +1170,15 @@ async function maintainAdoptedScopeHandle(
     // it, as admission already decided for the requestor that could not.
     const converged = canonical.usable ? setAllMemberHandles(grant, canonical.handle) : grant;
     if (converged !== grant) {
-      storage.transactionSync(() => writeScopeGrant(db, converged));
+      storage.transactionSync(() => {
+        writeScopeGrant(db, converged);
+        setCanonicalHandleSync(storage.kv, scopeKey, {
+          handle: canonical.handle,
+          handleDigest: canonical.handleDigest,
+          exp: canonical.exp,
+          fence,
+        });
+      });
       await fanoutCanonicalCredentials(platform, storage, db, owners, converged, state);
       logScopeHandleMaintenance(grant.scopeId, 'converged');
       return { grant: converged, adopted: true };
@@ -1291,6 +1305,12 @@ async function maintainAdoptedScopeHandle(
       return;
     }
     if (updated !== grant) writeScopeGrant(db, updated);
+    setCanonicalHandleSync(storage.kv, scopeKey, {
+      handle: minted.handle,
+      handleDigest: candidateDigest,
+      exp: minted.exp,
+      fence,
+    });
   });
   if (!committed) {
     logScopeHandleMaintenance(grant.scopeId, 'set_full');
@@ -1501,8 +1521,7 @@ function outboundContainerIdFor(platform: Platform, owners: CredentialOwners): s
 
 /** Saved requirements remain authoritative until the old allocation stops. */
 function credentialContainmentEnabled(owners: CredentialOwners): boolean {
-  const containment = owners.provider.containment();
-  return containment.kilocode || containment.github;
+  return hasAnyCredentialContainment(owners.provider.containment());
 }
 
 /** Whether the bound wrapper builds the personal commit-signing Git environment. */
@@ -1964,10 +1983,19 @@ async function sendSessionPrepareWithAdoptedScope(
   const canonical = await selectCanonicalForScope(platform, storage, grant, fence, sessionId);
   const needsMint = canonical === null || !canonical.usable || canonical.exp - now < threshold;
   const mintKey = canonicalMintKey(scopeGrantId(grant), fence);
-  let candidate = needsMint ? await cred.mints.shared(mintKey, peer, fence, attemptId) : null;
-  if (needsMint && candidate === null) {
-    const own = await cred.mints.direct(peer, fence, attemptId);
-    candidate = own !== null && 'handle' in own ? own : null;
+  let candidate: CanonicalHandleMint | null = null;
+  let mintDenied = false;
+  if (needsMint) {
+    const shared = await cred.mints.shared(mintKey, peer, fence, attemptId);
+    if (shared !== null && 'handle' in shared) {
+      candidate = shared;
+    } else if (shared !== null) {
+      mintDenied = true;
+    } else {
+      const own = await cred.mints.direct(peer, fence, attemptId);
+      if (own !== null && 'handle' in own) candidate = own;
+      else if (own !== null) mintDenied = true;
+    }
   }
   let claim = await claimAdoptedScopeHandle(platform, storage, db, owners, {
     sessionId,
@@ -1980,20 +2008,25 @@ async function sendSessionPrepareWithAdoptedScope(
   if (claim.kind === 'per-session') return 'per-session';
   let failureStage: 'runtime_authorization_denied' | undefined;
   if (claim.kind === 'remint') {
-    const own = await cred.mints.direct(peer, fence, attemptId);
-    claim = await claimAdoptedScopeHandle(platform, storage, db, owners, {
-      sessionId,
-      attemptId,
-      ownerId,
-      kiloSessionId: route.spec.kiloSessionId,
-      candidate: own !== null && 'handle' in own ? own : null,
-      mintFence: fence,
-    });
-    if (claim.kind === 'per-session') return 'per-session';
-    // A remint that still cannot mint leaves no handle to serve.
-    if (claim.kind === 'remint') {
+    if (mintDenied) {
       claim = { kind: 'fail' };
-      if (own !== null && 'type' in own) failureStage = 'runtime_authorization_denied';
+      failureStage = 'runtime_authorization_denied';
+    } else {
+      const own = await cred.mints.direct(peer, fence, attemptId);
+      claim = await claimAdoptedScopeHandle(platform, storage, db, owners, {
+        sessionId,
+        attemptId,
+        ownerId,
+        kiloSessionId: route.spec.kiloSessionId,
+        candidate: own !== null && 'handle' in own ? own : null,
+        mintFence: fence,
+      });
+      if (claim.kind === 'per-session') return 'per-session';
+      // A remint that still cannot mint leaves no handle to serve.
+      if (claim.kind === 'remint') {
+        claim = { kind: 'fail' };
+        if (own !== null && 'type' in own) failureStage = 'runtime_authorization_denied';
+      }
     }
   }
   if (claim.kind === 'stale') return 'done';
@@ -2262,6 +2295,14 @@ function claimAdoptedScopeHandle(
         }
       }
       writeScopeGrant(db, updated);
+      if (entry !== null && adoptCandidate && replacingCanonical) {
+        setCanonicalHandleSync(storage.kv, scopeKey, {
+          handle: entry.handle,
+          handleDigest: entry.handleDigest,
+          exp: entry.exp,
+          fence,
+        });
+      }
     });
     if (!committed) return { kind: 'fail' };
     // The candidate replaced an existing canonical for every member: push it
@@ -2292,9 +2333,35 @@ async function selectCanonicalForScope(
 ): Promise<CanonicalHandleState | null> {
   const members = grant.kilo.runtimeProxy?.members ?? [];
   if (members.length === 0) return null;
+  const now = Date.now();
+  const scopeKey = scopeGrantId(grant);
   const handles = view ?? (await loadAcceptedHandles(storage));
-  const entries = handles.listForScope(scopeGrantId(grant), fence);
+  const entries = handles.listForScope(scopeKey, fence, now);
   if (entries.length === 0) return null;
+  const pointer = validCanonicalHandlePointer(
+    await readCanonicalHandle(storage, scopeKey),
+    fence,
+    entries,
+    now
+  );
+  if (pointer !== null) {
+    const claims = await verifyRouteRuntimeProxyHandle(platform, pointer.handle);
+    if (claims !== null && runtimeProxyClaimsMatchFence(claims, fence)) {
+      const requestorHolds =
+        requestorSessionId !== null &&
+        members.some(
+          member => member.sessionId === requestorSessionId && member.handle === pointer.handle
+        );
+      const issuerIsMember = grant.members.some(member => member.sessionId === claims.sessionId);
+      return {
+        handle: pointer.handle,
+        handleDigest: pointer.handleDigest,
+        exp: pointer.exp,
+        issuerSessionId: claims.sessionId,
+        usable: requestorHolds || issuerIsMember,
+      };
+    }
+  }
   const handlesByDigest = new Map<string, string>();
   for (const member of members) {
     handlesByDigest.set(await digestRuntimeProxyHandle(member.handle), member.handle);
@@ -2312,6 +2379,7 @@ async function selectCanonicalForScope(
     const issuerIsMember = grant.members.some(member => member.sessionId === claims.sessionId);
     const state: CanonicalHandleState = {
       handle,
+      handleDigest: entry.handleDigest,
       exp: entry.exp,
       issuerSessionId: claims.sessionId,
       usable: requestorHolds || issuerIsMember,

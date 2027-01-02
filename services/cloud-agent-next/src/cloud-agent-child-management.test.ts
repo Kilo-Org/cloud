@@ -10,6 +10,7 @@ import {
   listCloudAgentChildSessions,
 } from './cloud-agent-child-management.js';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from './cloud-agent-authority.js';
+import { logger } from './logger.js';
 
 const {
   cloudAgentAuthorityProceduresMock,
@@ -86,6 +87,7 @@ type Stub = {
   assertStackTarget: ReturnType<typeof vi.fn>;
   getMetadata: ReturnType<typeof vi.fn>;
   listChildren: ReturnType<typeof vi.fn>;
+  recordVerifiedChildren: ReturnType<typeof vi.fn>;
 };
 
 function stub(overrides: Partial<Stub> = {}): Stub {
@@ -94,6 +96,7 @@ function stub(overrides: Partial<Stub> = {}): Stub {
     assertStackTarget: vi.fn().mockResolvedValue(undefined),
     getMetadata: vi.fn().mockResolvedValue(null),
     listChildren: vi.fn().mockResolvedValue({ sessions: [] }),
+    recordVerifiedChildren: vi.fn().mockResolvedValue({ success: true }),
     ...overrides,
   };
 }
@@ -209,6 +212,21 @@ describe('assertCloudAgentManagementRequest', () => {
         rawInput: { cloudAgentSessionId: PARENT_ID },
       })
     );
+  });
+
+  it('leaves listChildSessions parent authority validation to the listing call', async () => {
+    const parent = stub();
+    getSandboxSessionStubMock.mockReturnValue(parent);
+    await expect(
+      managementRequest({
+        env: {} as never,
+        authority: authority(),
+        path: 'listChildSessions',
+        rawInput: { limit: 20 },
+      })
+    ).resolves.toBeUndefined();
+    expect(parent.assertAuthority).not.toHaveBeenCalled();
+    expect(getSandboxSessionStubMock).not.toHaveBeenCalled();
   });
 
   it('rejects a context user that does not match the authority owner', async () => {
@@ -664,10 +682,11 @@ describe('listCloudAgentChildSessions', () => {
             ),
           })
     );
+    const scoped = authority();
     await expect(
       listCloudAgentChildSessions({
         env: {} as never,
-        authority: authority(),
+        authority: scoped,
         limit: 20,
       })
     ).resolves.toEqual({
@@ -680,7 +699,38 @@ describe('listCloudAgentChildSessions', () => {
       ],
       nextCursor: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
     });
-    expect(parent.listChildren).toHaveBeenCalledWith({ limit: 20 });
+    expect(parent.listChildren).toHaveBeenCalledWith({ authority: scoped, limit: 20 });
+  });
+
+  it('maps a denied parent authority from the listing call to FORBIDDEN', async () => {
+    const parent = stub({
+      listChildren: vi.fn().mockRejectedValue(new Error('Cloud Agent parent authority denied')),
+    });
+    getSandboxSessionStubMock.mockReturnValue(parent);
+    await expectForbidden(
+      listCloudAgentChildSessions({
+        env: {} as never,
+        authority: authority(),
+        limit: 20,
+      })
+    );
+  });
+
+  it('maps a transient listing failure to SERVICE_UNAVAILABLE', async () => {
+    const parent = stub({
+      listChildren: vi.fn().mockRejectedValue(new Error('network down')),
+    });
+    getSandboxSessionStubMock.mockReturnValue(parent);
+    await expect(
+      listCloudAgentChildSessions({
+        env: {} as never,
+        authority: authority(),
+        limit: 20,
+      })
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      cause: { error: 'CLOUD_AGENT_PARENT_AUTHORITY_UNAVAILABLE', retryable: true },
+    });
   });
 
   it('propagates a database service outage instead of returning an empty page', async () => {
@@ -910,5 +960,223 @@ describe('listCloudAgentChildSessions', () => {
         limit: 20,
       })
     ).rejects.toThrow('Durable Object unavailable');
+  });
+
+  it('skips child metadata RPCs for verified entries while checking live access', async () => {
+    const inaccessibleId = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const parent = stub({
+      listChildren: vi.fn().mockResolvedValue({
+        sessions: [
+          {
+            cloudAgentSessionId: CHILD_ID,
+            initialMessageId: 'msg_verified',
+            worktreeId: WORKTREE_ID,
+            lineageVerified: true,
+          },
+          {
+            cloudAgentSessionId: inaccessibleId,
+            lineageVerified: true,
+          },
+        ],
+      }),
+    });
+    getSandboxSessionStubMock.mockReturnValue(parent);
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      new Map([[CHILD_ID, { kiloSessionId: `kilo_${CHILD_ID}`, organizationId: null }]])
+    );
+
+    await expect(
+      listCloudAgentChildSessions({
+        env: {} as never,
+        authority: authority(),
+        limit: 20,
+      })
+    ).resolves.toEqual({
+      sessions: [
+        {
+          cloudAgentSessionId: CHILD_ID,
+          initialMessageId: 'msg_verified',
+          worktreeId: WORKTREE_ID,
+        },
+      ],
+    });
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledExactlyOnceWith({
+      env: {} as never,
+      kiloUserId: USER_ID,
+      cloudAgentSessionIds: [CHILD_ID, inaccessibleId],
+      expectedOrganizationId: null,
+    });
+    expect(getSandboxSessionStubMock).toHaveBeenCalledTimes(1);
+    expect(parent.getMetadata).not.toHaveBeenCalled();
+    expect(parent.recordVerifiedChildren).not.toHaveBeenCalled();
+  });
+
+  it('lists a full verified page with one batched access check and no child metadata RPCs', async () => {
+    const ids = Array.from(
+      { length: 50 },
+      (_, index) =>
+        `workspace_${index.toString(16).padStart(8, '0')}-bbbb-4bbb-8bbb-${index
+          .toString(16)
+          .padStart(12, '0')}`
+    );
+    const parent = stub({
+      listChildren: vi.fn().mockResolvedValue({
+        sessions: ids.map((cloudAgentSessionId, index) => ({
+          cloudAgentSessionId,
+          initialMessageId: `msg_${index.toString().padStart(26, '0')}`,
+          worktreeId: `worktree_${cloudAgentSessionId.slice('workspace_'.length)}`,
+          lineageVerified: true,
+        })),
+        nextCursor: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      }),
+    });
+    getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) => {
+      if (sessionId === PARENT_ID) return parent;
+      throw new Error(`unexpected child stub for ${sessionId}`);
+    });
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      new Map(ids.map(id => [id, { kiloSessionId: `kilo_${id}`, organizationId: null }]))
+    );
+
+    await expect(
+      listCloudAgentChildSessions({
+        env: {} as never,
+        authority: authority(),
+        limit: 50,
+      })
+    ).resolves.toEqual({
+      sessions: ids.map(cloudAgentSessionId => ({
+        cloudAgentSessionId,
+        initialMessageId: `msg_${ids.indexOf(cloudAgentSessionId).toString().padStart(26, '0')}`,
+        worktreeId: `worktree_${cloudAgentSessionId.slice('workspace_'.length)}`,
+      })),
+      nextCursor: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+    });
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledExactlyOnceWith({
+      env: {} as never,
+      kiloUserId: USER_ID,
+      cloudAgentSessionIds: ids,
+      expectedOrganizationId: null,
+    });
+    expect(getSandboxSessionStubMock).toHaveBeenCalledTimes(1);
+    expect(parent.getMetadata).not.toHaveBeenCalled();
+    expect(parent.recordVerifiedChildren).not.toHaveBeenCalled();
+  });
+
+  it('persists newly verified accessible children in one batched call', async () => {
+    const scoped = authority();
+    const secondChildId = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const inaccessibleId = 'workspace_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const parent = stub({
+      listChildren: vi.fn().mockResolvedValue({
+        sessions: [
+          { cloudAgentSessionId: CHILD_ID },
+          { cloudAgentSessionId: secondChildId },
+          { cloudAgentSessionId: inaccessibleId },
+          { cloudAgentSessionId: CHILD_ID },
+        ],
+      }),
+    });
+    getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) => {
+      if (sessionId === PARENT_ID) return parent;
+      if (sessionId === inaccessibleId) {
+        return stub({
+          getMetadata: vi.fn().mockRejectedValue(new Error('inaccessible metadata failure')),
+        });
+      }
+      return stub({
+        getMetadata: vi.fn().mockResolvedValue(
+          metadata({
+            identity: { sessionId, userId: USER_ID, orgId: null },
+            ...(sessionId === secondChildId ? { initialMessage: undefined } : {}),
+          })
+        ),
+      });
+    });
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      new Map([
+        [CHILD_ID, { kiloSessionId: `kilo_${CHILD_ID}`, organizationId: null }],
+        [secondChildId, { kiloSessionId: `kilo_${secondChildId}`, organizationId: null }],
+      ])
+    );
+
+    await expect(
+      listCloudAgentChildSessions({
+        env: {} as never,
+        authority: scoped,
+        limit: 20,
+      })
+    ).resolves.toEqual({
+      sessions: [
+        {
+          cloudAgentSessionId: CHILD_ID,
+          initialMessageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+          worktreeId: WORKTREE_ID,
+        },
+        {
+          cloudAgentSessionId: secondChildId,
+          worktreeId: WORKTREE_ID,
+        },
+        {
+          cloudAgentSessionId: CHILD_ID,
+          initialMessageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+          worktreeId: WORKTREE_ID,
+        },
+      ],
+    });
+    expect(parent.recordVerifiedChildren).toHaveBeenCalledTimes(1);
+    expect(parent.recordVerifiedChildren).toHaveBeenCalledWith({
+      authority: scoped,
+      children: [
+        {
+          cloudAgentSessionId: CHILD_ID,
+          initialMessageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+          worktreeId: WORKTREE_ID,
+        },
+        {
+          cloudAgentSessionId: secondChildId,
+          worktreeId: WORKTREE_ID,
+        },
+      ],
+    });
+  });
+
+  it('returns verified children even when persisting their lineage fails', async () => {
+    const parent = stub({
+      listChildren: vi.fn().mockResolvedValue({
+        sessions: [{ cloudAgentSessionId: CHILD_ID }],
+      }),
+      recordVerifiedChildren: vi.fn().mockRejectedValue(new Error('Durable Object unavailable')),
+    });
+    const warn = vi.fn();
+    const withFields = vi
+      .spyOn(logger, 'withFields')
+      .mockReturnValue({ info: vi.fn(), warn } as never);
+    getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) =>
+      sessionId === PARENT_ID
+        ? parent
+        : stub({ getMetadata: vi.fn().mockResolvedValue(metadata()) })
+    );
+    try {
+      await expect(
+        listCloudAgentChildSessions({
+          env: {} as never,
+          authority: authority(),
+          limit: 20,
+        })
+      ).resolves.toEqual({
+        sessions: [
+          {
+            cloudAgentSessionId: CHILD_ID,
+            initialMessageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+            worktreeId: WORKTREE_ID,
+          },
+        ],
+      });
+      expect(parent.recordVerifiedChildren).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith('Failed to persist verified child lineage');
+    } finally {
+      withFields.mockRestore();
+    }
   });
 });

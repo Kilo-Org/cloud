@@ -279,6 +279,52 @@ describe('consumeOwnerBatch repository identity', () => {
     );
   });
 
+  it('terminates repository lookup failures on the final attempt', async () => {
+    vi.mocked(claimRowsForOwner).mockResolvedValue({
+      rows: [
+        {
+          id: queueRowId,
+          finding_id: findingId,
+          claim_token: 'scheduled-claim-token',
+          attempt_count: AUTO_ANALYSIS_MAX_ATTEMPTS - 1,
+          owned_by_organization_id: null,
+          owned_by_user_id: userId,
+        },
+      ],
+      config: {
+        analysis_mode: 'auto',
+        auto_analysis_enabled: true,
+        auto_analysis_min_severity: 'high',
+        auto_analysis_include_existing: true,
+      },
+      isAgentEnabled: true,
+      autoAnalysisEnabledAt: '2026-05-19T08:00:00.000Z',
+      blocked: false,
+    } as never);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('API rate limit exceeded', { status: 403 }))
+    );
+    const message = scheduledMessage();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'failed',
+        failureCode: 'TEMP_TOKEN_FAILURE',
+        incrementAttempt: true,
+        nextRetryAt: null,
+      })
+    );
+  });
+
   it.each([
     ['a finding without a repository ID', null],
     ['a repository ID the installation cannot see', '9999'],
@@ -1900,6 +1946,47 @@ describe('consumeOwnerBatch batched processing', () => {
     expect(Date.parse(update?.nextRetryAt ?? '')).toBeGreaterThan(before + 5 * 60 * 60 * 1000);
     expect(startSecurityAnalysis).not.toHaveBeenCalled();
     expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('requeues the row at cooldown when marking the owner token failure rejects', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('unexpected repository lookup', { status: 500 }))
+    );
+    vi.mocked(markOwnerTokenFailure).mockRejectedValue(new Error('owner state write failed'));
+    const message = ownerMessage('dispatch-token-failure-write');
+    const before = Date.now();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      {
+        ...scheduledEnv(),
+        GIT_TOKEN_SERVICE: {
+          getTokenForRepositoryId: async () => ({
+            success: false,
+            reason: 'no_installation_found',
+          }),
+        },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(markOwnerTokenFailure).toHaveBeenCalledTimes(1);
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+        errorMessage: 'GitHub token unavailable: no_installation_found',
+        incrementAttempt: false,
+        nextRetryAt: expect.any(String),
+      })
+    );
+    const update = vi.mocked(updateQueueFromPending).mock.calls[0]?.[1];
+    expect(Date.parse(update?.nextRetryAt ?? '')).toBeGreaterThan(before + 5 * 60 * 60 * 1000);
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
   });
 
   it('short-circuits remaining rows in the batch once the owner is token-blocked', async () => {

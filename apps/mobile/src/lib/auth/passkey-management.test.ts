@@ -20,6 +20,7 @@ vi.mock('@/lib/auth/auth-header', () => ({ buildAuthHeaders: () => ({}) }));
 // The management routes mint their authorization from the grant, which a Node test has none of.
 vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: tokenMock }));
 vi.mock('@/lib/auth/resolve-admission', () => ({ resolveAdmission: vi.fn() }));
+vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.kilo.ai' }));
 
 const postAuthMock = vi.mocked(postAuth);
 const resolveAdmissionMock = vi.mocked(resolveAdmission);
@@ -248,6 +249,24 @@ describe('SSO approval wire', () => {
       requestId: '5e0d2c9e-1c1a-4b6e-9f0e-1d2c3b4a5e6f',
       approvalUrl: 'https://app.kilo.ai/passkey-approval?request=5e0d2c9e',
       expiresAtMs: expect.any(Number),
+    });
+  });
+
+  it.each([
+    ['an untrusted origin', 'https://evil.example/passkey-approval?request=request-1'],
+    ['the web origin with another path', 'https://app.kilo.ai/other?request=request-1'],
+  ])('refuses an approval URL with %s', async (_label, approvalUrl) => {
+    postAuthMock.mockResolvedValue(
+      ok({
+        requestId: 'request-1',
+        approvalUrl,
+        expiresIn: 600,
+      })
+    );
+
+    await expect(startPasskeyManagementSso({ operation: 'enroll' })).resolves.toEqual({
+      status: 'error',
+      failure: 'retryable',
     });
   });
 

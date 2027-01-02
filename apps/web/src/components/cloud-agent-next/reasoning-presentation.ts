@@ -1,3 +1,5 @@
+import { isWhitespaceCode } from '@/lib/cloud-agent/message-utils';
+
 type ReasoningPart = { time?: { start: number; end?: number } };
 
 function formatReasoningDuration(ms: number): string {
@@ -104,22 +106,6 @@ function trackCachedLength(length: number, delta: 1 | -1): void {
 }
 
 const REDACTED_MARKER = '[REDACTED]';
-
-function isWhitespaceCode(code: number): boolean {
-  return (
-    (code >= 9 && code <= 13) ||
-    code === 32 ||
-    code === 0xa0 ||
-    code === 0x1680 ||
-    (code >= 0x2000 && code <= 0x200a) ||
-    code === 0x2028 ||
-    code === 0x2029 ||
-    code === 0x202f ||
-    code === 0x205f ||
-    code === 0x3000 ||
-    code === 0xfeff
-  );
-}
 
 function isSpaceOrTabCode(code: number): boolean {
   return code === 32 || code === 9;

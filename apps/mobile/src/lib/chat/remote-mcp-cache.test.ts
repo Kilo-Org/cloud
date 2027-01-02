@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
   armCooldown,
-  attempts,
   clearCooldown,
   DISCOVERY_COOLDOWN_MS,
   forgetCache,
@@ -39,15 +38,13 @@ describe('the recorded server configs', () => {
     expect(revisionOf('alpha')).toBe(2);
   });
 
-  it('drops every recorded config, attempt, revision and cooldown when the cache is forgotten', () => {
+  it('drops every recorded config, revision and cooldown when the cache is forgotten', () => {
     reconcile([server()]);
-    attempts.set('alpha', { generation: 1, config: 'config' });
     armCooldown('alpha', 1000);
 
     forgetCache();
 
     expect(observedConfigs.size).toBe(0);
-    expect(attempts.size).toBe(0);
     expect(revisionOf('alpha')).toBe(0);
     expect(isCoolingDown('alpha', 1000)).toBe(false);
     expect(reconcile([server()])).toEqual(['alpha']);

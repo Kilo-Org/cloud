@@ -131,6 +131,25 @@ does not control. See the model run below, where served models range from 0.28 t
 0.9997 on identical breakpoints, and where the same model moved from 0.80 to
 0.9987 between two runs of the same prompts.
 
+### Prepared statements in the Node store
+
+`nodeDriver` prepares each SQL text once and keeps up to sixty-four statements,
+evicting the least recently used, closing a statement it evicts, drops after a
+throw, or releases on close, and clearing the cache on close without closing the
+caller's database. Measured on 2027-01-01, Node v24.22.0, Linux x64, twenty
+thousand calls of `SELECT a, b FROM probe WHERE a = ?` against an in-memory
+database, median of seven rounds:
+
+|  | us / call |
+|---|---:|
+| prepare and run each call | 4.57 |
+| cached statement | 2.50 |
+
+Preparation alone was 3.11 us of that and the cache lookup with its recency
+move was 0.062 us. Retaining sixty-four distinct statements added 10.5 kB of V8
+heap (0 to 40 B external) after three full collections, about 0.16 kB per
+statement.
+
 ### The validator
 
 Measured on the SSE hot path, per streamed token, 200k events, Node v24.14.1,

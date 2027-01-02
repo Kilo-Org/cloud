@@ -54,10 +54,6 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
 import {
-  isBrowserSessionCredential,
-  type PrivilegedCredentialKind,
-} from '@kilocode/web-shared/lib/admin/privileged-access';
-import {
   getCustomRouterStatus,
   getCustomRouterStatusesBatch,
   getPlatformMeasurements,
@@ -73,6 +69,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
+import { isExemptNonInteractiveCredential } from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { autoRoutingCustomRouterBenchmarkLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
@@ -94,6 +91,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import * as z from 'zod';
 import { buildEligibleCatalog, type EligibleCatalog } from '@/lib/auto-routing-pool-validation';
+import { isBrowserSessionAuth } from '@/lib/auth/same-origin';
 
 // The entry bounds count UTF-16 code units while this limit counts UTF-8 bytes, so it carries
 // headroom above the ASCII size of a maximal router.
@@ -136,14 +134,6 @@ function isJsonContentType(headers: Headers): boolean {
   if (contentType === null) return false;
   const [mediaType] = contentType.split(';', 1);
   return mediaType.trim().toLowerCase() === 'application/json';
-}
-
-function isBrowserSessionAuth(
-  auth: { credential?: PrivilegedCredentialKind },
-  request: NextRequest
-): boolean {
-  if (isBrowserSessionCredential(auth.credential)) return true;
-  return auth.credential === undefined && !request.headers.has('authorization');
 }
 
 function isWriteMethod(method: string): boolean {
@@ -305,11 +295,7 @@ async function resolveRequestContext(
   const isLegacyHumanBearer =
     access.browserSso === undefined &&
     auth.userBearerFamily !== 'uts' &&
-    (auth.credential === undefined || auth.credential === 'human_bearer') &&
-    !auth.user.is_bot &&
-    auth.botId === undefined &&
-    auth.cloudAgentAuthority === undefined &&
-    !auth.internalApiUse;
+    !isExemptNonInteractiveCredential(auth);
   if (isLegacyHumanBearer) {
     let policy: Awaited<ReturnType<typeof resolveCachedOrganizationSsoPolicy>>;
     try {

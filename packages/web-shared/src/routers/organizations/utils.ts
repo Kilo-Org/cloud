@@ -166,6 +166,7 @@ export type OrganizationAccessContext = Pick<
   | 'adminAdmission'
   | 'stepUpClaims'
   | 'userBearerFamily'
+  | 'cloudAgentRuntimeProxied'
   | 'organizationId'
   | 'signedOrganizationId'
   | 'utsSignedOrganizationId'
@@ -220,6 +221,7 @@ export function organizationRestAccessContext(
     ...(auth.signedOrganizationId !== undefined && {
       signedOrganizationId: auth.signedOrganizationId,
     }),
+    ...(auth.cloudAgentRuntimeProxied === true && { cloudAgentRuntimeProxied: true as const }),
     ...(auth.utsPersonalScopeOnly === true && { utsPersonalScopeOnly: true as const }),
     ...(auth.userBearerFamily === 'uts' && {
       userBearerFamily: 'uts' as const,
@@ -1064,6 +1066,12 @@ export function assertSignedOrganizationScope(
   }
   assertSignedOrganizationTarget(ctx, organizationId);
 }
+
+/** A personal procedure: an organization-bound credential is refused before input parsing. */
+export const personalProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
 
 export { assertOrganizationSso };
 

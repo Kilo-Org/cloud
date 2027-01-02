@@ -187,6 +187,7 @@ import {
   CodeReviewFindingSecurityClass,
   EnkryptBenchmarkSchema,
   BYOC_SETUP_STATUSES,
+  SKILL_SOURCE_TYPES,
 } from './schema-types';
 import type {
   AnthropicUserProfileDeletionReason,
@@ -613,6 +614,10 @@ export const credit_transactions = pgTable(
     index('IDX_credit_transactions_category_stats_cover')
       .on(table.credit_category, table.kilo_user_id, table.created_at, table.amount_microdollars)
       .concurrently(),
+    index('IDX_credit_transactions_user_free_created_category')
+      .on(table.kilo_user_id, table.created_at, table.credit_category)
+      .where(sql`${table.is_free} = true`)
+      .concurrently(),
   ]
 );
 
@@ -878,6 +883,10 @@ export const kilocode_users = pgTable(
       .concurrently(),
     index('IDX_kilocode_users_lower_google_user_email_c')
       .on(sql`lower(${table.google_user_email}) COLLATE "C"`)
+      .concurrently(),
+    index('IDX_kilocode_users_legacy_normalized_email')
+      .on(normalizedEmailSql(table.google_user_email))
+      .where(sql`${table.normalized_email} IS NULL`)
       .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
     index('IDX_kilocode_users_active_non_admin_email_domain_email')
@@ -9006,6 +9015,16 @@ export function cloudAgentLiveRecencyAt(t: {
   return sql`greatest(${t.last_activity_at}, CASE WHEN ${t.status} = 'idle' THEN ${t.status_updated_at} END)`;
 }
 
+/**
+ * Millisecond-precision update timestamp, truncated in UTC so the expression is
+ * immutable and can back an index. Cloud Agent root-session cursors carry
+ * milliseconds while `updated_at` stores microseconds, so the query compares
+ * and orders on this expression.
+ */
+export function cliSessionUpdatedAtMillisecond(t: { updated_at: AnyPgColumn }) {
+  return sql`date_trunc('milliseconds', ${t.updated_at}, 'UTC')`;
+}
+
 export const cli_sessions_v2 = pgTable(
   'cli_sessions_v2',
   {
@@ -9329,6 +9348,22 @@ export const cli_sessions_v2 = pgTable(
       )
       .where(
         sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_worktree_id} IS NOT NULL`
+      )
+      .concurrently(),
+    // Supports the Cloud Agent root-session list, which filters top-level
+    // Cloud Agent rows for one user and orders by the cursor's millisecond
+    // update time and then session id descending. The expression matches
+    // `cliSessionUpdatedAtMillisecond`, so both the cursor predicate and order
+    // seek the index instead of sorting the user's history. Built concurrently
+    // — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_root_updated_ms_session')
+      .on(
+        table.kilo_user_id,
+        sql`${cliSessionUpdatedAtMillisecond(table)} DESC`,
+        table.session_id.desc().nullsFirst()
+      )
+      .where(
+        sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
       )
       .concurrently(),
   ]
@@ -10877,6 +10912,10 @@ export const security_finding_notifications = pgTable(
     index('idx_security_finding_notifications_pending')
       .on(table.next_attempt_at, table.created_at, table.id)
       .where(sql`${table.status} = 'pending'`),
+    index('idx_security_finding_notifications_pending_created_at')
+      .on(table.created_at, table.id)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
     index('idx_security_finding_notifications_staged')
       .on(table.created_at, table.id)
       .where(sql`${table.status} = 'staged'`),
@@ -12369,7 +12408,7 @@ export const agent_environment_profile_skills = pgTable(
     // Skill slug — must match the frontmatter `name` and is used as the directory name
     name: text().notNull(),
     description: text(),
-    source_type: text({ enum: ['marketplace', 'custom', 'skills-sh'] }).notNull(),
+    source_type: text({ enum: SKILL_SOURCE_TYPES }).notNull(),
     // URL the skill was imported from (marketplace entry or skills.sh reference URL, or null for 'custom')
     source_url: text(),
     raw_markdown: text().notNull(),
@@ -15351,6 +15390,7 @@ export type WebhookTriggerErasureOutboxPayload = {
 
 export type KFactoryOrganizationErasureOutboxPayload = {
   organizationId: string;
+  cursor?: string;
 };
 
 export type ExternalSideEffectOutboxPayload =
@@ -15399,6 +15439,18 @@ export const external_side_effect_outbox = pgTable(
     // in-flight rows or sorting the pending backlog.
     index('IDX_external_side_effect_outbox_pending_claim')
       .on(table.operation, table.created_at, table.id)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
+    // Claiming due pending rows orders by the coalesced due time before
+    // creation order, without reading terminal, in-flight, or future-backoff
+    // rows.
+    index('IDX_external_side_effect_outbox_pending_due')
+      .on(
+        table.operation,
+        sql`coalesce(${table.next_attempt_at}, '-infinity'::timestamptz)`,
+        table.created_at,
+        table.id
+      )
       .where(sql`${table.status} = 'pending'`)
       .concurrently(),
     index('IDX_external_side_effect_outbox_delivered_purge')
@@ -15911,6 +15963,10 @@ export const stripe_service_fee_assessments = pgTable(
       .where(
         sql`${table.outcome} = 'charged' AND ${table.settled_at} IS NULL AND ${table.charged_fee_minor} > 0`
       )
+      .concurrently(),
+    index('IDX_stripe_service_fee_assessments_settled_at')
+      .on(table.settled_at)
+      .where(sql`${table.settled_at} IS NOT NULL`)
       .concurrently(),
     enumCheck('stripe_service_fee_assessments_flow_check', table.flow, StripeServiceFeeFlow),
     enumCheck(

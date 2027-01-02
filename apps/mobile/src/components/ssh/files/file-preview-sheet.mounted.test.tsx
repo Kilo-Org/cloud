@@ -198,4 +198,28 @@ describe('FilePreviewSheet', () => {
       tooLarge.unmount();
     });
   });
+
+  it('offers Share only when the preview has content to share', () => {
+    const loaded = renderSheet(textPreview());
+    expect(loaded.root.findAllByType('SheetHeader')[0]?.props.onShare).toEqual(
+      expect.any(Function)
+    );
+    act(() => {
+      loaded.unmount();
+    });
+
+    const tooLarge = renderSheet(textPreview({ code: 'TooLarge', text: null }));
+    expect(tooLarge.root.findAllByType('SheetHeader')[0]?.props.onShare).toEqual(
+      expect.any(Function)
+    );
+    act(() => {
+      tooLarge.unmount();
+    });
+
+    const retryable = renderSheet(textPreview({ code: 'Network', text: null }));
+    expect(retryable.root.findAllByType('SheetHeader')[0]?.props.onShare).toBeUndefined();
+    act(() => {
+      retryable.unmount();
+    });
+  });
 });

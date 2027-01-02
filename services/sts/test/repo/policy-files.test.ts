@@ -959,6 +959,13 @@ environmentGrants:
         dynamic: [runner, { ...read, permissions: { ...read.permissions, actions: 'read' } }],
       })
     ).toContain(duplicate);
+    expect(policyFileProblems({ ...webhook, dynamic: [runner, read, read] })).toContain(duplicate);
+    expect(
+      policyFileProblems({
+        ...webhook,
+        dynamic: [runner, read, { ...read, repositories: ['Kilo-Org/bouncer'] }],
+      })
+    ).toContain(duplicate);
   });
 
   it('grants kwf-e2e-runner read-only actions, contents, deployments, and pull_requests tokens on cloud', () => {

@@ -5462,7 +5462,22 @@
     "providerMetadataError": "提供商详情无法加载。",
     "providerMetadataErrorDescription": "重试以查看政策徽章和总部筛选条件。",
     "providerBadgeSafetyOnly": "仅安全",
-    "providerBadgeByokRequired": "需要 BYOK"
+    "providerBadgeByokRequired": "需要 BYOK",
+    "providerDetails": "提供商详情",
+    "providerDetailsA11y": "打开 {{provider}} 详情",
+    "providerDetailsEmpty": "此提供商没有模型",
+    "providerDetailsEmptyDescription": "此提供商在网关目录中没有模型。",
+    "providerEnabled": "已为组织启用",
+    "providerToggleA11y": "允许 {{provider}} 在此组织中使用",
+    "providerModelsDescription": "在此处启用或禁用某个模型会应用于所有提供该模型的提供商。关闭此面板并选择保存即可应用。",
+    "badgeZdr": "ZDR（零数据保留）",
+    "byokOnly": "仅限 BYOK",
+    "byokOnlyDescription": "需要你的组织提供该提供商自己的 API 密钥。你的数据如何处理取决于你与该提供商的协议。",
+    "inferenceRegions": "推理区域",
+    "selectAll": "全选",
+    "deselectAll": "取消全选",
+    "modelToggleA11y": "允许 {{model}}",
+    "pendingAutoEnable": "将自动开启"
   },
   "settingsSearch": {
     "placeholder": "搜索偏好设置",
@@ -5876,5 +5891,20 @@
     "jetbrainsSubtitle": "为 JetBrains IDE 安装 Kilo Code 插件。",
     "cliSubtitle": "安装 Kilo CLI。",
     "allOptions": "查看所有安装选项"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "无法加载请求日志。",
+    "entrySubtitle": "你的个人网关请求",
+    "loadErrorTitle": "无法加载请求日志",
+    "permissionDenied": "你没有权限读取你的请求日志。",
+    "detailTitle": "请求详情",
+    "detail": {
+      "cacheHitTokens": "缓存读取令牌",
+      "latency": "延迟",
+      "generationTime": "生成时间",
+      "userAgent": "用户代理",
+      "timestamp": "时间戳",
+      "requestId": "请求 ID"
+    }
   }
 }

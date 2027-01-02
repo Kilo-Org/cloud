@@ -5825,4 +5825,44 @@ describe('review list paging', () => {
     expect(firstPage.map(row => row.id)).toEqual(expectedOrder.slice(0, 2));
     expect(secondPage.map(row => row.id)).toEqual(expectedOrder.slice(2));
   });
+
+  it('keyset-pages equal timestamps with the raw microsecond cursor and id tie-breaker', async () => {
+    const createdAt = '2099-01-01T00:00:00.123456Z';
+    const inserted: string[] = [];
+    for (const prNumber of [11, 12, 13, 14]) {
+      const [review] = await db
+        .insert(cloud_agent_code_reviews)
+        .values({
+          owned_by_user_id: testUser.id,
+          repo_full_name: REPO,
+          pr_number: prNumber,
+          pr_url: `https://github.com/${REPO}/pull/${prNumber}`,
+          pr_title: 'Test PR',
+          pr_author: 'octocat',
+          base_ref: 'main',
+          head_ref: 'feature/test',
+          head_sha: `sha-${crypto.randomUUID()}`,
+          created_at: createdAt,
+        })
+        .returning({ id: cloud_agent_code_reviews.id });
+      reviewIds.push(review.id);
+      inserted.push(review.id);
+    }
+
+    const expectedOrder = [...inserted].sort();
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    const firstPage = await listCodeReviews({ owner, limit: 2, offset: 0 });
+    expect(firstPage.map(row => row.id)).toEqual(expectedOrder.slice(0, 2));
+    expect(firstPage[1]?.created_at).toContain('.123456');
+
+    const cursor = {
+      createdAt: firstPage[1]!.created_at,
+      id: firstPage[1]!.id,
+    };
+    const { result: secondPage, queryCount } = await measureQueryCount(() =>
+      listCodeReviews({ owner, limit: 2, offset: 0, cursor })
+    );
+    expect(queryCount).toBe(1);
+    expect(secondPage.map(row => row.id)).toEqual(expectedOrder.slice(2));
+  });
 });

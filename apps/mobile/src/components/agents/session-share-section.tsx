@@ -213,6 +213,16 @@ export function SessionShareSection({
   };
 
   /*
+   * One fresh read decides what is known about the link this sheet made: both
+   * a rejected read and one that answers in error settle as `readFailed`, so
+   * the URL stays hidden until a read actually vouches for it.
+   */
+  const settleFreshness = async (link: CreatedLink): Promise<ShareFreshness> => {
+    const read = await shareStateQuery.refetch({ cancelRefetch: true }).catch(() => null);
+    return freshnessOf(link, read);
+  };
+
+  /*
    * A read taken now, not the row on screen: the sheet can stay open while
    * another device rotates the link, and `staleTime` schedules no read that
    * would notice. Only this read can tell the URL this sheet made from its
@@ -223,17 +233,10 @@ export function SessionShareSection({
     if (link.publicId === null) {
       return true;
     }
-    // A read that rejects settles nothing, so it is the same refusal as one
-    // that answers in error: the sheet cannot vouch for the URL.
-    const read = await shareStateQuery.refetch({ cancelRefetch: true }).catch(() => null);
+    const settled = await settleFreshness(link);
     if (!owns(operation)) {
       return false;
     }
-    if (read === null) {
-      setFreshness({ kind: 'readFailed' });
-      return false;
-    }
-    const settled = freshnessOf(link, read);
     setFreshness(settled);
     return settled.kind === 'current';
   };
@@ -312,12 +315,17 @@ export function SessionShareSection({
   };
 
   const retryRead = async (): Promise<void> => {
-    setFreshness({ kind: 'unchecked' });
-    try {
-      await shareStateQuery.refetch();
-    } catch {
-      // The query keeps its error state, so the panel still offers Retry.
+    const link = created;
+    if (link === null) {
+      await shareStateQuery.refetch().catch(() => undefined);
+      return;
     }
+    const version = presentationRef.current.version;
+    const settled = await settleFreshness(link);
+    if (presentationRef.current.version !== version) {
+      return;
+    }
+    setFreshness(settled);
   };
 
   const revokeLink = () => {

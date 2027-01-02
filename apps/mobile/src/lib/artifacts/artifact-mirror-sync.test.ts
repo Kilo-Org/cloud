@@ -16,7 +16,10 @@ import {
   resetArtifactMirrorSyncState,
   syncArtifactMirror,
 } from '@/lib/artifacts/artifact-mirror-sync';
-import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
+import {
+  type ArtifactMirrorApplyOptions,
+  clearArtifactMirror,
+} from '@/lib/artifacts/artifact-mirror';
 import { MAX_ARTIFACT_BYTES } from '@/lib/artifacts/artifact-crawl';
 import { type ArtifactMirrorManifest } from '@/lib/artifacts/artifact-mirror-manifest';
 import { ARTIFACT_MIRROR_VERIFICATION_TTL_MS } from '@/lib/artifacts/artifact-mirror-verification';
@@ -183,6 +186,20 @@ vi.mock('expo-file-system', () => ({
   File: fakeFs.File,
   Paths: { document: 'file:///mirror/root' },
 }));
+
+const manifestStats = vi.hoisted(() => ({ serializeCalls: 0 }));
+vi.mock('@/lib/artifacts/artifact-mirror-manifest', async importOriginal => {
+  const actual = await importOriginal<{
+    serializeArtifactMirrorManifest: (manifest: ArtifactMirrorManifest) => string;
+  }>();
+  return {
+    ...actual,
+    serializeArtifactMirrorManifest: (manifest: ArtifactMirrorManifest) => {
+      manifestStats.serializeCalls += 1;
+      return actual.serializeArtifactMirrorManifest(manifest);
+    },
+  };
+});
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => null }));
 vi.mock('expo-sharing', () => ({ isAvailableAsync: vi.fn(), shareAsync: vi.fn() }));
 vi.mock('expo/fetch', () => ({ fetch: vi.fn() }));
@@ -284,6 +301,7 @@ function setFiles(h: ReturnType<typeof harness>, sessionId: string, files: FileI
 function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
   const store = new Map<string, string>();
   const applied: ArtifactMirrorManifest[] = [];
+  const appliedOptions: ArtifactMirrorApplyOptions[] = [];
   // What the snapshot reports about the tree it found. This suite keeps paths in
   // a set, not a real tree, so a case that needs the snapshot to have repaired
   // something says so instead of modelling the repair; anything else gets the
@@ -348,8 +366,9 @@ function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
   );
 
   const deps: ArtifactMirrorSyncDeps = {
-    applySnapshot: manifest => {
+    applySnapshot: (manifest, options = {}) => {
       applied.push(manifest);
+      appliedOptions.push(options);
       return repaired;
     },
     downloadFile,
@@ -364,8 +383,12 @@ function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
     readStateItems,
     // The index on disk is whatever the last applied snapshot set it to: the
     // mirror writes exactly the bytes it was handed, so a second run sees the
-    // first run's manifest the way the device would.
-    readSnapshot: (): ArtifactMirrorManifest | null => applied.at(-1) ?? null,
+    // first run's manifest and bytes the way the device would.
+    readSnapshot: () => {
+      const manifest = applied.at(-1);
+      const bytes = appliedOptions.at(-1)?.bytes;
+      return manifest !== undefined && bytes !== undefined ? { bytes, manifest } : null;
+    },
     removeStateItems,
     resolveUserId: () => USER_ID,
     writeStateItems,
@@ -374,6 +397,7 @@ function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
 
   return {
     applied,
+    appliedOptions,
     deps,
     downloadFile,
     downloads,
@@ -509,6 +533,7 @@ beforeEach(() => {
   setSignOutActive(false);
   fakeFs.reset();
   vi.clearAllMocks();
+  manifestStats.serializeCalls = 0;
 });
 
 describe('syncArtifactMirror gating', () => {
@@ -2699,6 +2724,65 @@ describe('syncArtifactMirror disk verification cache', () => {
 });
 
 describe('syncArtifactMirror manifest stability', () => {
+  it('serializes the canonical index once and reuses the bytes already read from disk', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
+
+    await syncArtifactMirror({ deps: h.deps });
+    const first = h.lastManifest();
+    const firstOptions = h.appliedOptions[0];
+    if (firstOptions?.bytes === undefined) {
+      throw new Error('the canonical index bytes were not passed to the applier');
+    }
+    expect(manifestStats.serializeCalls).toBe(1);
+    expect(firstOptions.currentBytes).toBeNull();
+    expect(firstOptions.bytes).toContain(`"updatedAt":"${first.updatedAt}"`);
+
+    h.setNow(NOW + MIRROR_SYNC_MIN_INTERVAL_MS);
+    manifestStats.serializeCalls = 0;
+    await syncArtifactMirror({ deps: h.deps });
+
+    const secondOptions = h.appliedOptions[1];
+    if (secondOptions?.bytes === undefined) {
+      throw new Error('the canonical index bytes were not passed to the applier');
+    }
+    expect(manifestStats.serializeCalls).toBe(1);
+    expect(h.lastManifest().updatedAt).toBe(first.updatedAt);
+    expect(secondOptions.bytes).toBe(firstOptions.bytes);
+    expect(secondOptions.currentBytes).toBe(firstOptions.bytes);
+
+    h.sessions[0] = { id: 's1', updatedAt: T2 };
+    h.setNow(NOW + 2 * MIRROR_SYNC_MIN_INTERVAL_MS);
+    manifestStats.serializeCalls = 0;
+    await syncArtifactMirror({ deps: h.deps });
+
+    const thirdOptions = h.appliedOptions[2];
+    if (thirdOptions?.bytes === undefined) {
+      throw new Error('the canonical index bytes were not passed to the applier');
+    }
+    expect(manifestStats.serializeCalls).toBe(1);
+    expect(thirdOptions.currentBytes).toBe(firstOptions.bytes);
+    expect(thirdOptions.bytes).not.toBe(firstOptions.bytes);
+  });
+
+  it('filters unsafe entries before serializing the canonical index', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
+    // An id that is safe as a path segment but cannot name a mirror entry.
+    h.sessions.push({ id: 'session with spaces', updatedAt: T1 });
+
+    await syncArtifactMirror({ deps: h.deps });
+
+    const options = h.appliedOptions[0];
+    if (options?.bytes === undefined) {
+      throw new Error('the canonical index bytes were not passed to the applier');
+    }
+    expect(sessionIds(h.lastManifest())).toEqual(['s1']);
+    expect(options.bytes).not.toContain('session with spaces');
+  });
+
   it('a run that finds nothing new keeps the manifest bytes and does not notify', async () => {
     const h = harness();
     h.sessions.push({ id: 's1', updatedAt: T1 });

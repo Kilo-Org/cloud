@@ -22,6 +22,7 @@ export function createSoftDeletedEmail(userId: string): string {
 export const SOFT_DELETED_BLOCK_REASON_PREFIX = 'soft-deleted at ';
 export const DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX = 'deletion-in-progress at ';
 export const RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX = 'retired-internal-bot at ';
+export const SERVICE_ACCOUNT_DELETED_REASON = 'service-account-deleted';
 
 /**
  * The ordered set of reasons that mean a user is gone or being deleted. Both the

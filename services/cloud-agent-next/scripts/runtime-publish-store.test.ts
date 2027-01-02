@@ -52,6 +52,22 @@ it('retries a payload body that times out while streaming', async () => {
   await expect(store.getBytes(payloadKey)).resolves.toEqual(new Uint8Array([1, 2, 3]));
   expect(request).toHaveBeenCalledTimes(2);
 });
+it('does not retry a body that yields a non-byte chunk', async () => {
+  const { store, request } = storeWith([
+    () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue('not bytes');
+            controller.close();
+          },
+        }) as unknown as ReadableStream<Uint8Array>
+      ),
+    () => new Response(new Uint8Array([1])),
+  ]);
+  await expect(store.getBytes(payloadKey)).rejects.toThrow('Expected a byte stream');
+  expect(request).toHaveBeenCalledTimes(1);
+});
 it('names the request and keeps the cause after bounded retries', { timeout: 10_000 }, async () => {
   const { store, request } = storeWith([stalledBody, stalledBody, stalledBody]);
   await expect(store.getBytes(payloadKey)).rejects.toMatchObject({

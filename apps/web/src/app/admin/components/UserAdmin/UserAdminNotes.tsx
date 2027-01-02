@@ -20,6 +20,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 import {
   isGoneOrDeletingBlockedReason,
   isRetiredInternalBotBlockedReason,
+  SERVICE_ACCOUNT_DELETED_REASON,
 } from '@kilocode/db/user-soft-delete-reasons';
 import { formatDate } from '@/lib/admin-utils';
 import type { UserDetailProps } from '@/types/admin';
@@ -28,7 +29,7 @@ export function UserAdminNotes(user: UserDetailProps) {
   const isBlockLocked =
     isGoneOrDeletingBlockedReason(user.blocked_reason) ||
     isRetiredInternalBotBlockedReason(user.blocked_reason) ||
-    user.blocked_reason === 'service-account-deleted';
+    user.blocked_reason === SERVICE_ACCOUNT_DELETED_REASON;
   const [noteToDeleteId, setNoteToDeleteId] = useState<string | null>(null);
   const [noteContent, setNoteContent] = useState('');
   const router = useRouter();

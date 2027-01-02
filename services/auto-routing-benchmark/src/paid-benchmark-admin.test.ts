@@ -11,6 +11,7 @@ import {
   admitPaidModelRequestStatements,
   paidCoveragePairsCteSql,
   paidModelRequestOutcome,
+  readPaidBenchmarkProgress,
   selectPaidModelRequestPayerStatements,
   type PaidCaseKey,
 } from './paid-case-store';
@@ -708,6 +709,11 @@ describe('admin request reads', () => {
     // The list read agrees.
     const listed = await listPaidBenchmarkAdminRequests(db, { router: 'efficient' });
     expect(listed.requests[0]?.kiloCoveredModelRequests).toBe(0);
+    // The owner progress read agrees too.
+    const progress = await readPaidBenchmarkProgress(db, { requestId: REQUEST });
+    if (progress.status === 'empty') throw new Error('expected progress');
+    expect(progress.kiloCoveredModelRequests).toBe(0);
+    expect(progress.kiloCoveredMicrodollars).toBe(0);
   });
 
   it('reports the cover a request shares on the generation it joined', async () => {

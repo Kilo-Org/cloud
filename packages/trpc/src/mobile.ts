@@ -38,6 +38,7 @@ import { usageAnalyticsRouter } from '@/routers/usage-analytics-router';
 import { byokRouter } from '@/routers/byok-router';
 import { userExportsRouter } from '@/routers/user-exports-router';
 import { webhookTriggersRouter } from '@/routers/webhook-triggers-router';
+import { requestLogsRouter } from '@/routers/request-logs-router';
 
 // Mobile subset of `RootRouter`; each key must be mounted in `root-router.ts` (checked below).
 const mobileRouter = createTRPCRouter({
@@ -77,6 +78,7 @@ const mobileRouter = createTRPCRouter({
   usageAnalytics: usageAnalyticsRouter,
   byok: byokRouter,
   userExports: userExportsRouter,
+  requestLogs: requestLogsRouter,
   // Cloud Agent webhook/scheduled triggers. The procedures keep the server-side
   // `baseProcedure` auth and their own `ensureOrganizationAccess` checks; this
   // mount only exposes them to the mobile client.

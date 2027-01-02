@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { setAppLockStatus } from '@/lib/app-lock-state';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { REPO_PLATFORM_LABEL_KEYS } from '@/lib/picker-bridge';
 
 import {
@@ -53,6 +55,7 @@ const CONFIRMED = Promise.resolve(true);
 beforeEach(() => {
   vi.resetAllMocks();
   setAppLockStatus('unlocked');
+  setSignOutActive(false);
   mocks.confirmStart.mockReturnValue(CONFIRMED);
   mocks.resolveRepository.mockImplementation(({ repository }: { repository?: string }) =>
     Promise.resolve({
@@ -363,6 +366,184 @@ describe('dispatchAppActionRequest', () => {
       sessionId: 'ses_original',
     });
     expect(takePendingAppAction()).toEqual({ action: 'OpenSession', sessionId: 'ses_continued' });
+  });
+
+  it('refuses StartAgent without prompting or starting while sign-out is active', async () => {
+    setSignOutActive(true);
+    const resolveRepository = vi.fn();
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    const result = await dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build', repository: 'o/r' },
+      { resolveRepository, confirmStart, startAgent }
+    );
+    expect(result).toMatchObject({ ok: false, code: 'start-cancelled' });
+    expect(resolveRepository).not.toHaveBeenCalled();
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(getPendingAppAction()).toBeNull();
+  });
+
+  it('refuses StartAgent when the account changes while waiting for unlock', async () => {
+    vi.useFakeTimers();
+    setAppLockStatus('locked');
+    const resolveRepository = vi.fn();
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    const pending = dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build', repository: 'o/r' },
+      { resolveRepository, confirmStart, startAgent }
+    );
+    bumpAuthEpoch();
+    setAppLockStatus('unlocked');
+    await expect(pending).resolves.toMatchObject({ ok: false, code: 'start-cancelled' });
+    expect(resolveRepository).not.toHaveBeenCalled();
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it('refuses StartAgent and does not confirm a repository resolved before sign-out', async () => {
+    const repository = { platform: 'github', fullName: 'o/r', isPrivate: false } as const;
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    const result = await dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build', repository: 'o/r' },
+      {
+        resolveRepository: () => {
+          setSignOutActive(true);
+          return Promise.resolve({ ok: true as const, repository });
+        },
+        confirmStart,
+        startAgent,
+      }
+    );
+    expect(result).toMatchObject({ ok: false, code: 'start-cancelled' });
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(getPendingAppAction()).toBeNull();
+  });
+
+  it('refuses StartAgent and does not confirm a repository resolved before an account switch', async () => {
+    const repository = { platform: 'github', fullName: 'o/r', isPrivate: false } as const;
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    const result = await dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build', repository: 'o/r' },
+      {
+        resolveRepository: () => {
+          bumpAuthEpoch();
+          return Promise.resolve({ ok: true as const, repository });
+        },
+        confirmStart,
+        startAgent,
+      }
+    );
+    expect(result).toMatchObject({ ok: false, code: 'start-cancelled' });
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('reports cancellation when a repository resolution failure follows a sign-out', async () => {
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    const result = await dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build', repository: 'o/r' },
+      {
+        resolveRepository: () => {
+          setSignOutActive(true);
+          return Promise.reject(new Error('resolution failed'));
+        },
+        confirmStart,
+        startAgent,
+      }
+    );
+    expect(result).toMatchObject({ ok: false, code: 'start-cancelled' });
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('refuses StartAgent when the account changes while waiting for confirmation', async () => {
+    const startAgent = vi.fn();
+    const result = await dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build' },
+      {
+        confirmStart: () => {
+          bumpAuthEpoch();
+          return Promise.resolve(true);
+        },
+        startAgent,
+      }
+    );
+    expect(result).toMatchObject({ ok: false, code: 'start-cancelled' });
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('refuses StartAgent when sign-out begins during confirmation', async () => {
+    const startAgent = vi.fn();
+    const result = await dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build' },
+      {
+        confirmStart: () => {
+          setSignOutActive(true);
+          return Promise.resolve(true);
+        },
+        startAgent,
+      }
+    );
+    expect(result).toMatchObject({ ok: false, code: 'start-cancelled' });
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('reports cancellation when the confirmation rejects after an account switch', async () => {
+    const startAgent = vi.fn();
+    const result = await dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build' },
+      {
+        confirmStart: () => {
+          bumpAuthEpoch();
+          return Promise.reject(new Error('confirmation unavailable'));
+        },
+        startAgent,
+      }
+    );
+    expect(result).toMatchObject({ ok: false, code: 'start-cancelled' });
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('reports cancellation when startAgent rejects after sign-out', async () => {
+    const result = await dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build' },
+      {
+        confirmStart: () => CONFIRMED,
+        startAgent: () => {
+          setSignOutActive(true);
+          return Promise.reject(new Error('start failed'));
+        },
+      }
+    );
+    expect(result).toMatchObject({ ok: false, code: 'start-cancelled' });
+    expect(getPendingAppAction()).toBeNull();
+  });
+
+  it('refuses and parks no session when the account changes during startAgent', async () => {
+    const result = await dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build' },
+      {
+        confirmStart: () => CONFIRMED,
+        startAgent: () => {
+          bumpAuthEpoch();
+          return Promise.resolve({
+            ok: true as const,
+            action: 'StartAgent' as const,
+            sessionId: 'ses_stale',
+            message: '',
+          });
+        },
+      }
+    );
+    expect(result).toMatchObject({ ok: false, code: 'start-cancelled' });
+    expect(getPendingAppAction()).toBeNull();
   });
 
   it('parks OpenNeedsInput for the tabs consumer', async () => {

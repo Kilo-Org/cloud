@@ -3,6 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import {
   admitsInteractiveOrganizationCredential,
+  admitsInteractiveOrganizationCredentials,
   buildSsoAuthoritiesByDomain,
   collectOrganizationSsoDomains,
   findEffectiveOrganizationSsoStatus,
@@ -209,6 +210,77 @@ describe('the interactive organization SSO admission', () => {
         tokenOrganizationId: ORG,
       })
     ).resolves.toBe(false);
+  });
+
+  it('batches interactive admissions across organizations in one read', async () => {
+    const child = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const other = '22222222-2222-4222-8222-222222222222';
+    const open = '33333333-3333-4333-8333-333333333333';
+    const parent = '44444444-4444-4444-8444-444444444444';
+    const parentAuthority = {
+      id: parent,
+      domain: 'parent.test',
+      matchedDomain: 'parent.test',
+      parentOrganizationId: null,
+      workosOrganizationId: 'org_workos_parent',
+    };
+    let selects = 0;
+    const db = fakeDb(
+      [
+        [
+          organizationRow({
+            id: child,
+            parentOrganizationId: parent,
+            parentId: parent,
+            parentDomains: ['parent.test'],
+            parentWorkosOrganizationId: 'org_workos_parent',
+            domainAuthorities: [parentAuthority],
+          }),
+          organizationRow({
+            id: other,
+            domains: ['other.test'],
+            workosOrganizationId: 'org_workos_other',
+            domainAuthorities: [
+              {
+                id: other,
+                domain: 'other.test',
+                matchedDomain: 'other.test',
+                parentOrganizationId: null,
+                workosOrganizationId: 'org_workos_other',
+              },
+            ],
+          }),
+          organizationRow({ id: open, domainAuthorities: [] }),
+        ],
+      ],
+      () => {
+        selects++;
+      }
+    );
+
+    const admissions = await admitsInteractiveOrganizationCredentials(db, {
+      organizationIds: [child.toUpperCase(), other, open],
+      amr: ['sso'],
+      tokenOrganizationId: parent,
+      ssoOrganizationId: 'org_workos_parent',
+    });
+
+    expect(selects).toBe(1);
+    expect(admissions.get(child)).toBe(true);
+    expect(admissions.get(other)).toBe(false);
+    expect(admissions.get(open)).toBe(true);
+  });
+
+  it('returns no admissions without a read when no organizations are requested', async () => {
+    let selects = 0;
+    const admissions = await admitsInteractiveOrganizationCredentials(
+      fakeDb([], () => {
+        selects++;
+      }),
+      { organizationIds: [], amr: ['sso'] }
+    );
+    expect(admissions.size).toBe(0);
+    expect(selects).toBe(0);
   });
 
   it('resolves the organization policy and its live authorities in one query', async () => {

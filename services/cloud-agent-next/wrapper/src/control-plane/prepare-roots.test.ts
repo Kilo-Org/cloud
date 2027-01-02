@@ -690,6 +690,126 @@ describe('preparing a route with several git roots', () => {
     }
   });
 
+  it('refuses an unsupported root URL before repository setup', async () => {
+    const harness = rootsHarness();
+    await fs.rm(harness.credentialFile, { force: true });
+    const roots = rootSpec().roots ?? [];
+    const [apiRoot, webRoot] = roots;
+    if (apiRoot === undefined || webRoot === undefined) throw new Error('missing roots');
+    const unsupportedUrl = 'ftp://example.test/acme/api.git';
+    const spec = rootSpec({
+      git: { url: API_URL, token: 'fixture-a', platform: 'github' },
+      roots: [{ ...apiRoot, git: { url: unsupportedUrl, platform: 'github' } }, webRoot],
+    });
+
+    await harness.manager.prepare(spec, {
+      sessionId: spec.sessionId,
+      git: { token: 'fixture-a', platform: 'github' },
+      gitCredentials: [{ url: unsupportedUrl, token: 'fixture-b', platform: 'github' }],
+      kilo: { token: 'fixture-c' },
+    });
+
+    expect(failure(harness.frames)).toMatchObject({
+      reason: 'workspace_setup_failed',
+      step: 'clone',
+      subtype: 'workspace_setup_unknown',
+    });
+    expect(harness.logs.some(line => line.includes('Repository URL is not supported'))).toBe(true);
+    expect(harness.logs.some(line => line.includes('Git credential setup failed'))).toBe(false);
+    expect(
+      await fs.access(harness.credentialFile).then(
+        () => true,
+        () => false
+      )
+    ).toBe(false);
+    expect(harness.clones()).toEqual([]);
+  });
+
+  it('refuses an unsupported root URL before writing the launch record when the root has no URL', async () => {
+    const harness = rootsHarness();
+    await fs.rm(harness.credentialFile, { force: true });
+    const roots = rootSpec().roots ?? [];
+    const [apiRoot, webRoot] = roots;
+    if (apiRoot === undefined || webRoot === undefined) throw new Error('missing roots');
+    const spec = rootSpec({
+      git: { url: API_URL, token: 'fixture-a', platform: 'github' },
+      roots: [
+        {
+          ...apiRoot,
+          git: { url: 'ftp://example.test/acme/api.git', platform: 'github' },
+        },
+        webRoot,
+      ],
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(failure(harness.frames)).toMatchObject({
+      reason: 'workspace_setup_failed',
+      step: 'clone',
+      subtype: 'workspace_setup_unknown',
+    });
+    expect(harness.logs.some(line => line.includes('Repository URL is not supported'))).toBe(true);
+    expect(
+      await fs.access(harness.credentialFile).then(
+        () => true,
+        () => false
+      )
+    ).toBe(false);
+    expect(harness.clones()).toEqual([]);
+  });
+
+  it('refuses an unsupported top-level URL before repository setup', async () => {
+    const harness = rootsHarness();
+    await fs.rm(harness.credentialFile, { force: true });
+    const spec = rootSpec({
+      git: { url: 'ftp://example.test/acme/api.git', token: 'fixture-a', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(failure(harness.frames)).toMatchObject({
+      reason: 'workspace_setup_failed',
+      step: 'clone',
+      subtype: 'workspace_setup_unknown',
+    });
+    expect(harness.logs.some(line => line.includes('Repository URL is not supported'))).toBe(true);
+    expect(harness.logs.some(line => line.includes('Git credential setup failed'))).toBe(false);
+    expect(
+      await fs.access(harness.credentialFile).then(
+        () => true,
+        () => false
+      )
+    ).toBe(false);
+    expect(harness.clones()).toEqual([]);
+  });
+
+  it('refuses an unsupported URL carrying embedded userinfo without logging it', async () => {
+    const harness = rootsHarness();
+    await fs.rm(harness.credentialFile, { force: true });
+    const embeddedValue = 'fixture-embedded';
+    const embeddedUrl = new URL('ftp://example.test/acme/api.git');
+    embeddedUrl.username = 'fixture-user';
+    embeddedUrl.password = embeddedValue;
+    const spec = rootSpec({
+      git: {
+        url: embeddedUrl.toString(),
+        platform: 'github',
+      },
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(failure(harness.frames)).toMatchObject({
+      reason: 'workspace_setup_failed',
+      step: 'clone',
+      subtype: 'workspace_setup_unknown',
+    });
+    expect(harness.logs.some(line => line.includes('Repository URL is not supported'))).toBe(true);
+    expect(harness.logs.join('\n')).not.toContain(embeddedValue);
+    expect(harness.clones()).toEqual([]);
+  });
+
   it('records the clone step when multi-root credential setup fails', async () => {
     const harness = rootsHarness();
     const roots = rootSpec().roots ?? [];
@@ -924,6 +1044,7 @@ describe('preparing real repositories in two roots', () => {
       homeRoots: { directory: path.join(base, 'home'), legacy: path.join(base, 'legacy') },
       allocationId: 'alloc-current',
       sleep: async () => undefined,
+      allowFileProtocolForTest: true,
     });
   }
 

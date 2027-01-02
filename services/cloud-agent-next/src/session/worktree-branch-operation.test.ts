@@ -87,7 +87,8 @@ describe('withRepositoryBase', () => {
     expect(CurrentSessionMetadataSchema.safeParse(adopted).success).toBe(true);
 
     // Adoption is idempotent, and the un-adopted sibling keeps its old base.
-    expect(withRepositoryBase(adopted, { baseBranch: 'main', baseSha: newSha })).toEqual(adopted);
+    const repeated = withRepositoryBase(adopted, { baseBranch: 'main', baseSha: newSha });
+    expect(repeated).toBe(adopted);
     expect(s1.repository).toMatchObject({ baseBranch: 'feat/old' });
   });
 });

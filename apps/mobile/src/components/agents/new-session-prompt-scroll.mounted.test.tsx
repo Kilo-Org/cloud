@@ -7,6 +7,7 @@ import { act, type ReactTestRenderer } from '@/test/renderer';
 import {
   NEW_SESSION_PROMPT_DEFAULT_LINES,
   NEW_SESSION_PROMPT_LINE_HEIGHT,
+  NEW_SESSION_PROMPT_VERTICAL_INSET,
   resolveNewSessionPromptHeight,
 } from '@/components/agents/chat-composer-input-height';
 import {
@@ -288,8 +289,8 @@ describe('NewSessionPrompt input scroll gate', () => {
   });
 });
 
-/** The input's `py-2` in dp: NativeWind's native rem is 14, so the utility is 7. */
-const PROMPT_INPUT_INSET = 7;
+/** The input's vertical inset in dp, shared with the height and fade math. */
+const PROMPT_INPUT_INSET = NEW_SESSION_PROMPT_VERTICAL_INSET;
 /**
  * A scroll offset where the two platforms' cut lines differ: 10 points into the
  * line under iOS's field top, which is 17 points into the line under Android's
@@ -340,6 +341,22 @@ function reportScrollOffset(
     props.onScroll({ nativeEvent: { contentOffset: { y } } });
   });
 }
+
+describe('NewSessionPrompt input geometry', () => {
+  it('sets vertical padding and line height inline from the shared constants', async () => {
+    const renderer = await mountPrompt();
+    const input = findPromptInput(renderer);
+    const style = input.props.style as Record<string, unknown>[];
+    const verticalInset = style.find(entry => entry.paddingVertical !== undefined)?.paddingVertical;
+    const lineHeight = style.find(entry => entry.lineHeight !== undefined)?.lineHeight;
+    expect(verticalInset).toBe(NEW_SESSION_PROMPT_VERTICAL_INSET);
+    expect(lineHeight).toBe(NEW_SESSION_PROMPT_LINE_HEIGHT);
+    const className = String(input.props.className);
+    expect(className).not.toContain('py-2');
+    expect(className).not.toContain('leading-[1.5rem]');
+    renderer.unmount();
+  });
+});
 
 describe('NewSessionPrompt top fade band', () => {
   beforeEach(() => {

@@ -4,8 +4,13 @@ import type { AwsStackProxyMessage } from '@kilocode/worker-utils/aws-stack-prox
 import type { InstanceNetworkState, ProxyControlAws } from './proxy-aws.js';
 import { createProxyControlAws } from './proxy-aws.js';
 import {
+  configureKernelAddress,
+  DEFAULT_RECONCILE_INTERVAL_MS,
+  hasKernelAddress,
+  isProxyServiceRunning,
   proxyClaimBoot,
   proxyClaimReconcile,
+  proxyClaimReconcileLoop,
   proxyClaimSignal,
   type ProxyClaimDeps,
 } from './proxy-claim.js';
@@ -1471,6 +1476,228 @@ function installSeededClaimFault(f: ReturnType<typeof createTwoEniFixture>, faul
   );
 }
 
+type SeededSignalFault = {
+  name: string;
+  error: Error;
+};
+
+function createSeededSignalFaults(seed: number): SeededSignalFault[] {
+  return seededOrder<SeededSignalFault>(
+    [
+      { name: 'success-429', error: new AwsRequestError(429, 'Throttling') },
+      { name: 'success-502', error: new AwsRequestError(502, 'BadGateway') },
+      { name: 'success-timeout', error: new AwsRequestError(0, 'TransportError') },
+      { name: 'success-crash', error: new Error('CloudFormation connection reset') },
+    ],
+    seed
+  );
+}
+
+describe('Option B readiness signaling fault injection', () => {
+  const SIGNAL_FAULT_SEED = 0x51a1_2026;
+
+  it('ready proxy persists SUCCESS 503 through deadline without FAILURE rollback and later signals SUCCESS', async () => {
+    const f = createTwoEniFixture({
+      oldPrivateIps: ['10.84.0.20', '10.84.0.10'],
+      eipOwner: 'old',
+      ready: true,
+    });
+    await f.configureLocalAddress('10.84.0.10');
+    const sleeps: number[] = [];
+    const baseSleep = f.deps.sleep;
+    if (!baseSleep) throw new Error('missing sleep stub');
+    const deps: ProxyClaimDeps = {
+      ...f.deps,
+      signalTimeoutMs: 2_000,
+      sleep: async ms => {
+        sleeps.push(ms);
+        await baseSleep(ms);
+      },
+    };
+    vi.mocked(f.aws.signalResource).mockImplementation(
+      async (_stack, _resource, _instance, status) => {
+        if (status === 'SUCCESS') throw new AwsRequestError(503, 'ServiceUnavailable');
+      }
+    );
+
+    await expect(proxyClaimSignal(deps)).rejects.toThrow(
+      'CloudFormation SUCCESS signal was not delivered before deadline'
+    );
+    expect(sleeps).toEqual([250, 500, 1_000, 250]);
+    expect(vi.mocked(f.aws.signalResource).mock.calls.map(call => call[3])).toEqual([
+      'SUCCESS',
+      'SUCCESS',
+      'SUCCESS',
+      'SUCCESS',
+      'SUCCESS',
+    ]);
+    expect(f.localAddresses.has('10.84.0.10')).toBe(true);
+    expect(f.enis.old.privateIps).toContain('10.84.0.10');
+    expect(f.files.has(PERSISTENT_SIGNAL_FILE)).toBe(false);
+    expect(f.files.has(VOLATILE_CONFIRMED_FILE)).toBe(false);
+
+    vi.mocked(f.aws.signalResource).mockClear();
+    vi.mocked(f.aws.signalResource).mockImplementation(
+      async (_stack, _resource, _instance, status) => {
+        if (status === 'FAILURE') throw new Error('unexpected FAILURE signal');
+      }
+    );
+    await expect(proxyClaimSignal(deps)).resolves.toEqual({ signaled: 'SUCCESS' });
+    expect(vi.mocked(f.aws.signalResource).mock.calls.map(call => call[3])).toEqual(['SUCCESS']);
+    expect(f.files.has(PERSISTENT_SIGNAL_FILE)).toBe(true);
+    expect(f.enis.old.privateIps).toContain('10.84.0.10');
+  });
+
+  it('ready proxy fails fast on non-retryable SUCCESS 403 without FAILURE or release', async () => {
+    const f = createTwoEniFixture({
+      oldPrivateIps: ['10.84.0.20', '10.84.0.10'],
+      eipOwner: 'old',
+      ready: true,
+    });
+    await f.configureLocalAddress('10.84.0.10');
+    const sleeps: number[] = [];
+    const baseSleep = f.deps.sleep;
+    if (!baseSleep) throw new Error('missing sleep stub');
+    const deps: ProxyClaimDeps = {
+      ...f.deps,
+      signalTimeoutMs: 120_000,
+      sleep: async ms => {
+        sleeps.push(ms);
+        await baseSleep(ms);
+      },
+    };
+    vi.mocked(f.aws.signalResource).mockImplementation(
+      async (_stack, _resource, _instance, status) => {
+        if (status === 'SUCCESS') throw new AwsRequestError(403, 'AccessDenied');
+      }
+    );
+
+    await expect(proxyClaimSignal(deps)).rejects.toMatchObject({
+      message: 'CloudFormation SUCCESS signal failed',
+      cause: expect.objectContaining({ status: 403 }),
+    });
+    expect(sleeps).toEqual([]);
+    expect(vi.mocked(f.aws.signalResource).mock.calls.map(call => call[3])).toEqual(['SUCCESS']);
+    expect(f.localAddresses.has('10.84.0.10')).toBe(true);
+    expect(f.enis.old.privateIps).toContain('10.84.0.10');
+    expect(f.files.has(PERSISTENT_SIGNAL_FILE)).toBe(false);
+  });
+
+  it('ready proxy retries seeded SUCCESS transport faults with 250ms initial backoff and no rollback', async () => {
+    const faults = createSeededSignalFaults(SIGNAL_FAULT_SEED);
+    expect(new Set(faults.map(fault => fault.name)).size).toBe(4);
+
+    for (const fault of faults) {
+      const f = createTwoEniFixture({
+        oldPrivateIps: ['10.84.0.20', '10.84.0.10'],
+        eipOwner: 'old',
+        ready: true,
+      });
+      await f.configureLocalAddress('10.84.0.10');
+      const sleeps: number[] = [];
+      const baseSleep = f.deps.sleep;
+      if (!baseSleep) throw new Error('missing sleep stub');
+      const deps: ProxyClaimDeps = {
+        ...f.deps,
+        signalTimeoutMs: 2_000,
+        sleep: async ms => {
+          sleeps.push(ms);
+          await baseSleep(ms);
+        },
+      };
+      const signalResource = vi.mocked(f.aws.signalResource);
+      signalResource.mockImplementationOnce(async (_stack, _resource, _instance, status) => {
+        expect(status).toBe('SUCCESS');
+        throw fault.error;
+      });
+
+      await expect(proxyClaimSignal(deps)).resolves.toEqual({ signaled: 'SUCCESS' });
+      expect(sleeps).toEqual([250]);
+      expect(signalResource.mock.calls.map(call => call[3])).toEqual(['SUCCESS', 'SUCCESS']);
+      expect(f.localAddresses.has('10.84.0.10')).toBe(true);
+      expect(f.enis.old.privateIps).toContain('10.84.0.10');
+      expect(f.files.has(PERSISTENT_SIGNAL_FILE)).toBe(true);
+    }
+  });
+
+  it('clears a recorded signaling failure when readiness is positively lost and rolls back at deadline', async () => {
+    const f = createTwoEniFixture({
+      oldPrivateIps: ['10.84.0.20', '10.84.0.10'],
+      eipOwner: 'old',
+      ready: true,
+    });
+    await f.configureLocalAddress('10.84.0.10');
+    const sleeps: number[] = [];
+    const baseSleep = f.deps.sleep;
+    if (!baseSleep) throw new Error('missing sleep stub');
+    const deps: ProxyClaimDeps = {
+      ...f.deps,
+      signalTimeoutMs: 2_000,
+      sleep: async ms => {
+        sleeps.push(ms);
+        if (sleeps.length === 1) f.setReady(false);
+        await baseSleep(ms);
+      },
+    };
+    vi.mocked(f.aws.signalResource).mockImplementation(
+      async (_stack, _resource, _instance, status) => {
+        if (status === 'SUCCESS') throw new AwsRequestError(503, 'ServiceUnavailable');
+      }
+    );
+
+    await expect(proxyClaimSignal(deps)).rejects.toThrow('Proxy did not become ready');
+    expect(sleeps).toEqual([250, 1_000, 1_000]);
+    expect(vi.mocked(f.aws.signalResource).mock.calls.map(call => call[3])).toEqual([
+      'SUCCESS',
+      'FAILURE',
+    ]);
+    expect(f.localAddresses.has('10.84.0.10')).toBe(false);
+    expect(f.enis.old.privateIps).not.toContain('10.84.0.10');
+    expect(f.files.has(PERSISTENT_SIGNAL_FILE)).toBe(false);
+  });
+
+  it('keeps a recorded signaling failure across transient IMDS read errors at the deadline', async () => {
+    const f = createTwoEniFixture({
+      oldPrivateIps: ['10.84.0.20', '10.84.0.10'],
+      eipOwner: 'old',
+      ready: true,
+    });
+    await f.configureLocalAddress('10.84.0.10');
+    const baseNetworkState = f.deps.networkState;
+    let networkReads = 0;
+    const sleeps: number[] = [];
+    const baseSleep = f.deps.sleep;
+    if (!baseSleep) throw new Error('missing sleep stub');
+    const deps: ProxyClaimDeps = {
+      ...f.deps,
+      signalTimeoutMs: 2_000,
+      networkState: async () => {
+        networkReads += 1;
+        if (networkReads === 1) return baseNetworkState();
+        throw new Error('IMDS 503 ServiceUnavailable');
+      },
+      sleep: async ms => {
+        sleeps.push(ms);
+        await baseSleep(ms);
+      },
+    };
+    vi.mocked(f.aws.signalResource).mockImplementation(
+      async (_stack, _resource, _instance, status) => {
+        if (status === 'SUCCESS') throw new AwsRequestError(503, 'ServiceUnavailable');
+      }
+    );
+
+    await expect(proxyClaimSignal(deps)).rejects.toThrow(
+      'CloudFormation SUCCESS signal was not delivered before deadline'
+    );
+    expect(sleeps).toEqual([250, 500, 1_000, 250]);
+    expect(vi.mocked(f.aws.signalResource).mock.calls.map(call => call[3])).toEqual(['SUCCESS']);
+    expect(f.localAddresses.has('10.84.0.10')).toBe(true);
+    expect(f.enis.old.privateIps).toContain('10.84.0.10');
+    expect(f.files.has(PERSISTENT_SIGNAL_FILE)).toBe(false);
+  });
+});
+
 describe('Option B re-verification, rollback, and seeded EC2 fault injection', () => {
   // Seeded, isolated, and local: faults are injected through the in-process two-ENI EC2 stub.
   const FAULT_SEED = 0x5eed_2026;
@@ -1902,5 +2129,203 @@ describe('Option B re-verification, rollback, and seeded EC2 fault injection', (
     expect(f.files.has(PERSISTENT_YIELDED_FILE)).toBe(true);
     expect(f.getEipOwner()).toBe('new');
     expect(f.aws.signalResource).not.toHaveBeenCalled();
+  });
+});
+
+describe('proxy reconcile loop and steady-state work guards', () => {
+  const healthyState: InstanceNetworkState = {
+    interfaceId: 'eni-0123456789abcdef0',
+    primaryPrivateIp: '10.84.0.25',
+    localIpv4s: ['10.84.0.25', '10.84.0.10'],
+    publicIp: '203.0.113.7',
+  };
+
+  it('runs reconciliation on a configurable interval and stops promptly on abort', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = createFixture({ initialState: healthyState, expectedIpFile: '203.0.113.7' });
+      const originalNetworkState = f.deps.networkState;
+      const ticks = vi.fn(() => originalNetworkState());
+      f.deps.networkState = ticks;
+      const results = vi.fn();
+      const controller = new AbortController();
+
+      const loop = proxyClaimReconcileLoop(f.deps, {
+        intervalMs: 500,
+        signal: controller.signal,
+        onResult: results,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ticks).toHaveBeenCalledTimes(1);
+      expect(results).toHaveBeenCalledWith({ action: 'healthy' });
+
+      await vi.advanceTimersByTimeAsync(499);
+      expect(ticks).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ticks).toHaveBeenCalledTimes(2);
+
+      controller.abort();
+      await loop;
+      expect(ticks).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses a 15s default interval and keeps running after transient per-tick errors', async () => {
+    vi.useFakeTimers();
+    try {
+      expect(DEFAULT_RECONCILE_INTERVAL_MS).toBe(15_000);
+      const f = createFixture({ initialState: healthyState, expectedIpFile: '203.0.113.7' });
+      const original = f.deps.networkState;
+      let calls = 0;
+      const ticks = vi.fn(async () => {
+        calls++;
+        if (calls === 2) throw new Error('transient IMDS failure');
+        return original();
+      });
+      f.deps.networkState = ticks;
+      const onResult = vi.fn();
+      const onError = vi.fn();
+      const controller = new AbortController();
+
+      const loop = proxyClaimReconcileLoop(f.deps, {
+        signal: controller.signal,
+        onResult,
+        onError,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ticks).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(ticks).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ticks).toHaveBeenCalledTimes(2);
+      expect(onError).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(ticks).toHaveBeenCalledTimes(3);
+      expect(onResult).toHaveBeenCalledTimes(2);
+
+      controller.abort();
+      await loop;
+      expect(ticks).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects non-positive reconcile intervals', async () => {
+    const f = createFixture({ initialState: healthyState, expectedIpFile: '203.0.113.7' });
+    const signal = new AbortController().signal;
+    for (const intervalMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(proxyClaimReconcileLoop(f.deps, { intervalMs, signal })).rejects.toThrow(
+        'positive finite number'
+      );
+    }
+  });
+
+  it('aborts an in-flight reconcile promptly without mutating state after stop', async () => {
+    const staleState: InstanceNetworkState = {
+      interfaceId: 'eni-old',
+      primaryPrivateIp: '10.84.0.20',
+      localIpv4s: ['10.84.0.20'],
+      publicIp: '198.51.100.77',
+    };
+    const f = createFixture({
+      initialState: staleState,
+      expectedIpFile: '203.0.113.7',
+    });
+    f.deps.networkState = async () => staleState;
+    let markSleepStarted!: () => void;
+    const sleepStarted = new Promise<void>(resolve => {
+      markSleepStarted = resolve;
+    });
+    f.deps.sleep = () => {
+      markSleepStarted();
+      return new Promise(() => {});
+    };
+    const controller = new AbortController();
+    const onError = vi.fn();
+    const loop = proxyClaimReconcileLoop(f.deps, {
+      signal: controller.signal,
+      onError,
+    });
+
+    await sleepStarted;
+    expect(f.aws.assignPrivateIpAddress).toHaveBeenCalledWith(
+      'eni-old',
+      '10.84.0.10',
+      false,
+      controller.signal
+    );
+    const removeLocalCalls = f.removeLocalAddress.mock.calls.length;
+    controller.abort();
+    await loop;
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(f.aws.unassignPrivateIpAddress).not.toHaveBeenCalled();
+    expect(f.restartProxy).not.toHaveBeenCalled();
+    expect(f.removeLocalAddress).toHaveBeenCalledTimes(removeLocalCalls);
+  });
+
+  it('skips spawning ip when the configured address is already on an interface', async () => {
+    const withAddress = {
+      eth0: [
+        {
+          address: '10.84.0.10',
+          netmask: '255.255.255.255',
+          family: 'IPv4' as const,
+          mac: '12:34:56:78:9a:bc',
+          internal: false,
+          cidr: '10.84.0.10/32',
+        },
+      ],
+    };
+    expect(hasKernelAddress('10.84.0.10', withAddress)).toBe(true);
+    expect(hasKernelAddress('10.84.0.10', {})).toBe(false);
+
+    const defaultDevice = vi.fn(async () => 'eth0');
+    const replaceAddress = vi.fn(async () => {});
+    await configureKernelAddress('10.84.0.10', {
+      interfaces: withAddress,
+      defaultDevice,
+      replaceAddress,
+    });
+    expect(defaultDevice).not.toHaveBeenCalled();
+    expect(replaceAddress).not.toHaveBeenCalled();
+
+    await configureKernelAddress('10.84.0.10', {
+      interfaces: {},
+      defaultDevice,
+      replaceAddress,
+    });
+    expect(defaultDevice).toHaveBeenCalledTimes(1);
+    expect(replaceAddress).toHaveBeenCalledWith('10.84.0.10', 'eth0');
+  });
+
+  it('trusts the ready marker before falling back to systemctl for proxy liveness', async () => {
+    const systemdActive = vi.fn(async () => true);
+    await expect(
+      isProxyServiceRunning('/run/kilo-proxy/ready', {
+        fileExists: () => true,
+        systemdActive,
+      })
+    ).resolves.toBe(true);
+    expect(systemdActive).not.toHaveBeenCalled();
+
+    await expect(
+      isProxyServiceRunning('/run/kilo-proxy/ready', {
+        fileExists: () => false,
+        systemdActive,
+      })
+    ).resolves.toBe(true);
+    expect(systemdActive).toHaveBeenCalledTimes(1);
+
+    systemdActive.mockResolvedValue(false);
+    await expect(
+      isProxyServiceRunning('/run/kilo-proxy/ready', {
+        fileExists: () => false,
+        systemdActive,
+      })
+    ).resolves.toBe(false);
   });
 });

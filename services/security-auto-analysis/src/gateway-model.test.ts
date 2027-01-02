@@ -4,6 +4,7 @@ import {
   DEFAULT_SECURITY_MODEL,
   createGatewayModel,
   resolveGatewayModelSlug,
+  resolveGatewayModelWithCatalog,
 } from './gateway-model.js';
 
 const connection = {
@@ -104,6 +105,57 @@ describe('gateway model catalog resolution', () => {
 
     expect(triageModel.model).toBe('vendor/current');
     expect(analysisModel).toBe(DEFAULT_SECURITY_MODEL);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('suppresses catalog fetches when the prefetched catalog is explicitly null', async () => {
+    const fetchMock = stubCatalog([
+      { id: DEFAULT_SECURITY_MODEL, opencode: { ai_sdk_provider: 'anthropic' } },
+    ]);
+
+    await expect(resolveGatewayModelSlug('vendor/current', connection, null)).resolves.toBe(
+      'vendor/current'
+    );
+    await expect(
+      resolveGatewayModelWithCatalog('vendor/current', connection, null)
+    ).resolves.toEqual({ model: 'vendor/current', catalog: null });
+
+    const model = await createGatewayModel('vendor/current', connection, null);
+
+    expect(model.model).toBe('vendor/current');
+    expect(model.catalog).toBeNull();
+    expect(model.api).toBe('chat_completions');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('reuses a null catalog from a failed probe without retrying the catalog request', async () => {
+    const fetchMock = vi.fn(async () => new Response('unavailable', { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(logger, 'warn').mockImplementation(() => {});
+
+    const first = await resolveGatewayModelWithCatalog('vendor/current', connection);
+    expect(first).toEqual({ model: 'vendor/current', catalog: null });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await expect(
+      resolveGatewayModelWithCatalog('opencode-go/retired-model', connection, first.catalog)
+    ).resolves.toEqual({ model: 'opencode-go/retired-model', catalog: null });
+    const model = await createGatewayModel('vendor/current', connection, first.catalog);
+
+    expect(model.model).toBe('vendor/current');
+    expect(model.catalog).toBeNull();
+    expect(model.api).toBe('chat_completions');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('fetches the catalog when no prefetched catalog is provided', async () => {
+    const fetchMock = stubCatalog([
+      { id: DEFAULT_SECURITY_MODEL, opencode: { ai_sdk_provider: 'anthropic' } },
+    ]);
+
+    await expect(resolveGatewayModelSlug('opencode-go/retired-model', connection)).resolves.toBe(
+      DEFAULT_SECURITY_MODEL
+    );
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

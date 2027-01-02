@@ -124,9 +124,10 @@ export type UtsUserRoute = {
    * The STS workloads whose durable workflow grants (`POST /internal/workflow-tokens`) may mint a
    * token for this route, from a fixed per-service list. It applies only when the route has no
    * `runtimeActor` and no `authorizeCaller`: a delegated token is then accepted only with a
-   * `workflow_grant`, `req` equal to its single `act.sub`, no nested `act`, and `act.sub` listed
-   * here. A `runtimeActor` or `authorizeCaller` route decides delegated admission through its own
-   * contract; a route with none of the three refuses delegated tokens.
+   * `workflow_grant`, `req` equal to its single `act.sub`, no nested `act`, `act.client_id`
+   * absent, `act.sub` listed here, and only direct workflow mint claim keys
+   * (`hasOnlyDirectWorkflowClaims`). A `runtimeActor` or `authorizeCaller` route decides delegated
+   * admission through its own contract; a route with none of the three refuses delegated tokens.
    */
   actorWorkloads?: readonly string[];
   authorizeCaller?: (claims: UtsAccessTokenClaims) => boolean;
@@ -303,8 +304,11 @@ function misconfigured(reason: string): UserBearerDecision {
 /**
  * The user-route gate of one Worker. Create it at module scope: it holds one verifier per UTS
  * environment, built on first use, so its key set and feed copy serve every later request of the
- * isolate. Every route accepts both bearer families: a legacy bearer runs the route's legacy path
- * unchanged, and a UTS bearer is verified here.
+ * isolate. Every route accepts both bearer families: a missing bearer and an accepted legacy bearer
+ * run the route's legacy path unchanged, and a UTS bearer is verified here. When `legacyAccept` is
+ * configured, a present legacy bearer is refused with a challenged 401 (`legacy_not_accepted`) if
+ * the UTS environment is unrecognized or `legacyAccept` returns false; a missing bearer still takes
+ * the legacy path without consulting `legacyAccept`.
  */
 export function createUtsUserGate<Route extends string>(
   config: UtsUserGateConfig<Route>
@@ -336,7 +340,7 @@ export function createUtsUserGate<Route extends string>(
     if (requestOrg !== undefined && route.org === 'forbidden') {
       throw new Error(`route ${route.scope} acts for the user alone and reads no organization`);
     }
-    const metadataUrl = `${configured.resourceOrigin}${RESOURCE_METADATA_PATH}`;
+    const metadataUrl = resourceMetadataUrl(configured.resourceOrigin, configured.feed);
     const result = await runWithFeedAuthWaitUntil(configured.feedAuth, waitUntil, () =>
       verifierFor(configured).verify(
         authorization,

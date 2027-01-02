@@ -4,11 +4,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
+import { resolveNativeTransformCacheDir } from '../../scripts/ci/native-transform-cache.mjs';
 import { pgCjsDependenciesPlugin } from './test/helpers/pg-cjs-plugin.js';
 import { FAKE_DOWNLOADED_RUNTIME_ENV } from './test/integration/helpers/fake-runtime-env.js';
+import { WorkersTimingSequencer } from './vitest-workers-sequencer';
 
 const WARM_VITE_CACHE_ROOT = '/home/runner/actions-runner/_work/.kwf-jest-cache';
 function resolveWarmCacheDir(): string | undefined {
+  // Native KWF tasks bind their own mounted root; laned runs suffix inside it
+  // so each lane writes its own OverlayFS upper directory instead of sharing
+  // the unsuffixed lowerdir (the trusted warmer seeds only the base directory).
+  const nativeCacheDir = resolveNativeTransformCacheDir('vite-cloud-agent-next', {
+    suffix: process.env.CLOUD_AGENT_VITE_CACHE_SUFFIX ?? '',
+  });
+  if (nativeCacheDir) return nativeCacheDir;
   const isWarmSpot =
     process.env.KWF_WARM_RUNNER === '1' ||
     (process.env.RUNNER_NAME?.startsWith('kwf-spot-') ?? false);
@@ -19,7 +28,10 @@ function resolveWarmCacheDir(): string | undefined {
     if (fsStats.blocks > 0 && fsStats.bavail / fsStats.blocks <= 0.2) return undefined;
     // Laned rows run two Vitest processes in one job; each lane gets its own
     // cache root so concurrent dep-optimizer writes never share a directory.
-    return `${WARM_VITE_CACHE_ROOT}/vite-cloud-agent-next${process.env.CLOUD_AGENT_VITE_CACHE_SUFFIX ?? ''}`;
+    return join(
+      WARM_VITE_CACHE_ROOT,
+      `vite-cloud-agent-next${process.env.CLOUD_AGENT_VITE_CACHE_SUFFIX ?? ''}`
+    );
   } catch {
     return undefined;
   }
@@ -152,6 +164,12 @@ export default defineConfig({
   test: {
     name: 'integration',
     globals: true,
+    // Duration-weighted LPT sharding spreads the slow integration files
+    // across the 48 worker shards instead of letting file-count slices bunch
+    // them into the tail. Unsharded targeted invocations keep their file list.
+    sequence: {
+      sequencer: WorkersTimingSequencer,
+    },
     // The push framing test needs a real receiving server, which cannot run inside workerd.
     globalSetup: ['./test/integration/helpers/upstream-echo-server.ts'],
     setupFiles: ['./test/integration/helpers/setup-runtime.ts'],

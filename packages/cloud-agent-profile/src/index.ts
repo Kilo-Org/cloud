@@ -64,9 +64,12 @@ export {
 
 // Utilities
 export {
+  buildEffectiveDefaultLookup,
   buildOwnershipCondition,
   profileExistsForOwner,
   verifyProfileOwnership,
+  type EffectiveDefaultLookup,
+  type EffectiveDefaultLookupOptions,
 } from './profile-utils';
 
 // Profile response contracts (single source of truth for API schemas)
@@ -317,6 +320,7 @@ export {
   removeRepoBinding,
   getBindingForRepo,
   listBindings,
+  type RepoBinding,
 } from './repo-binding-service';
 
 // Combined repository settings (profile binding + allocation override)
@@ -386,7 +390,6 @@ export {
   DEFAULT_AUTO_GIT_SETTINGS,
   autoGitSettingsSchema,
   autoGitSettingsUpdateSchema,
-  getAutoGitSettings,
   parseAutoGitSettings,
   setAutoGitSettings,
   type AutoGitSettings,

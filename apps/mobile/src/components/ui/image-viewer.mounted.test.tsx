@@ -291,6 +291,22 @@ describe('ImageViewer mounted', () => {
     renderer.unmount();
   });
 
+  it('exposes the viewed image to screen readers with its filename', async () => {
+    const renderer = await mountViewer({ filename: 'holiday-photo.png' });
+
+    const images = findByType(renderer.root, 'Image');
+    expect(images).toHaveLength(1);
+    const image = images[0];
+    if (!image) {
+      throw new Error('viewer Image missing');
+    }
+    expect(image.props.accessible).toBe(true);
+    expect(image.props.accessibilityRole).toBe('image');
+    expect(image.props.accessibilityLabel).toBe('holiday-photo.png');
+
+    renderer.unmount();
+  });
+
   it('does not mount the zoom surface while closed', async () => {
     const renderer = await mountViewer({ visible: false });
 

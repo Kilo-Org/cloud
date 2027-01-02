@@ -17,6 +17,8 @@ import {
   useToolCardImageUri,
 } from '@/components/agents/tool-card-image-cache';
 import { stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
+import { SHARE_DOWNLOAD_MAX_BYTES } from '@/lib/share-remote-file';
+import type * as ShareRemoteFileModule from '@/lib/share-remote-file';
 
 type FileInstance = {
   exists: boolean;
@@ -81,10 +83,21 @@ vi.mock('expo-file-system', () => ({
   Paths: expoFileSystemMock.Paths,
 }));
 
-vi.mock('@/lib/share-remote-file', () => ({
-  getSafeCacheFilename: ({ id, filename }: { id: string; filename: string }) =>
-    `${id}-${filename.replaceAll(/[^a-zA-Z0-9._-]/g, '_')}`,
+vi.mock('expo/fetch', () => ({ fetch: vi.fn() }));
+
+vi.mock('expo-sharing', () => ({
+  isAvailableAsync: vi.fn(),
+  shareAsync: vi.fn(),
 }));
+
+vi.mock('@/lib/share-remote-file', async importOriginal => {
+  const actual = await importOriginal<typeof ShareRemoteFileModule>();
+  return {
+    SHARE_DOWNLOAD_MAX_BYTES: actual.SHARE_DOWNLOAD_MAX_BYTES,
+    getSafeCacheFilename: ({ id, filename }: { id: string; filename: string }) =>
+      `${id}-${filename.replaceAll(/[^a-zA-Z0-9._-]/g, '_')}`,
+  };
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -727,7 +740,7 @@ describe('cacheToolAttachment probe scheduling', () => {
 
 describe('cacheToolAttachment bounds', () => {
   it('writes nothing for an attachment past the size cap', async () => {
-    const overCap = 'A'.repeat(Math.ceil((25 * 1024 * 1024 + 3) / 3) * 4);
+    const overCap = 'A'.repeat(Math.ceil((SHARE_DOWNLOAD_MAX_BYTES + 3) / 3) * 4);
     cacheToolAttachment('part-huge', {
       mime: 'image/png',
       dataUrl: `data:image/png;base64,${overCap}`,

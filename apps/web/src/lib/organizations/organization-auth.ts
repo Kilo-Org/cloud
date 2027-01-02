@@ -9,6 +9,7 @@ import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { type Organization, type User } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { isExemptNonInteractiveCredential } from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 import { NextResponse } from 'next/server';
 import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import type { AdminNetworkDenialReason } from '@kilocode/web-shared/lib/admin/admin-network';
@@ -328,12 +329,7 @@ async function resolveAuthorizedOrgContext(
     const legacyHumanBearer =
       auth.userBearerFamily !== 'uts' &&
       restContext.browserSso === undefined &&
-      !user.is_bot &&
-      auth.botId === undefined &&
-      auth.cloudAgentAuthority === undefined &&
-      auth.cloudAgentRuntimeProxied !== true &&
-      auth.internalApiUse !== true &&
-      auth.credential !== 'service_assertion';
+      !isExemptNonInteractiveCredential({ ...auth, user });
     const ssoContext = legacyHumanBearer ? { ...restContext, browserSso: {} } : restContext;
     try {
       await assertOrganizationSso(ssoContext, targetOrganizationId, db);

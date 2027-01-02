@@ -91,6 +91,10 @@ export function useReviewWriteScope(ref: ReviewWriteRef): ProviderPrScope {
   return 'platform' in ref ? { ref, organizationId: scope.organizationId } : scope;
 }
 
+function supportsHeadFence(platform: ProviderPrRef['platform']): boolean {
+  return platform === 'gitlab' || platform === 'bitbucket';
+}
+
 function usePrRefKeys(scope: ProviderPrScope) {
   const trpc = useTRPC();
   return {
@@ -121,6 +125,7 @@ type ProviderSubmitReviewVars = {
   event: ProviderReviewEvent;
   body?: string;
   comments?: ProviderSubmitReviewComment[];
+  expectedHeadSha?: string;
 };
 export type SubmitReviewVars = SubmitReviewInput | ProviderSubmitReviewVars;
 
@@ -220,15 +225,28 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
         // call so the batch compiles against the router input type the
         // client is typed against (provider-review-router.ts).
         const comments = vars.comments?.length ? vars.comments : undefined;
+        const expectedHeadSha =
+          supportsHeadFence(scope.ref.platform) && vars.expectedHeadSha
+            ? vars.expectedHeadSha
+            : undefined;
         const submitReviewInput = {
           ...providerWriteIdentity(scope),
           event: vars.event,
           ...(vars.body !== undefined && vars.body.length > 0 ? { body: vars.body } : {}),
           ...(comments ? { comments } : {}),
+          ...(expectedHeadSha ? { expectedHeadSha } : {}),
           operationKey: getKey(
             prIntentFingerprint(
               'submit_review',
-              providerFingerprintInput(scope.ref, { event: vars.event, body: vars.body, comments })
+              providerFingerprintInput(scope.ref, {
+                event: vars.event,
+                body: vars.body,
+                comments,
+                // The shared submit_review field list folds the reviewed head
+                // SHA under `commitSha`; keep the frozen list unchanged while
+                // both sides rotate their key when the head moves.
+                ...(expectedHeadSha ? { commitSha: expectedHeadSha } : {}),
+              })
             )
           ),
         };

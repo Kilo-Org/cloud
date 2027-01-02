@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { type Href } from 'expo-router';
+import { COMMAND_TIMEOUT_MS } from '@kilocode/cloud-agent-sdk';
 
 import {
   type RemoteSpawnController,
@@ -34,14 +35,6 @@ import { withComposerHandoff } from '@/lib/share-navigation';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
 
 export type { RemoteSpawnFailure, UseRemoteSpawnDispatchArgs, UseRemoteSpawnDispatchResult };
-
-/**
- * Budget for a remote spawn attempt to settle before the form stops showing
- * the busy button and offers the retry. Matches the SDK's own command
- * timeout (`COMMAND_TIMEOUT_MS` in `@kilocode/cloud-agent-sdk`), so the
- * watchdog fires only once the transport timeout has also run out.
- */
-export const REMOTE_SPAWN_START_DEADLINE_MS = 30_000;
 
 /**
  * Wires `useRemoteInstanceSpawn` into the route's existing state and
@@ -95,7 +88,7 @@ export function useRemoteSpawnDispatch({
   // command timeout, `timedOut` releases the button (the spawn hook's
   // inFlight status no longer holds it busy) and the form flips to the
   // inline retryable failure; a late success still navigates.
-  const spawnWatchdog = useAttemptWatchdog(REMOTE_SPAWN_START_DEADLINE_MS, () => {
+  const spawnWatchdog = useAttemptWatchdog(COMMAND_TIMEOUT_MS, () => {
     setIsResolvingInstance(false);
     setRemoteSpawnFailure({ retryable: true, message: remoteSpawnRetryableToast() });
     onSpawnFailedRef.current?.();

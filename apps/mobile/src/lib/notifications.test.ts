@@ -1059,7 +1059,7 @@ describe('cold-start body tap carries the session organization', () => {
       href: '/(app)/agent-chat/cli1?via=push',
       organizationId: null,
     });
-    expect(replyDraft.takeNeedsInputReplyDraft('cli1')).toBe('ship to shadow');
+    expect(replyDraft.peekNeedsInputReplyDraft('cli1')).toBe('ship to shadow');
   });
 
   it('stashes no organization for a Personal session push', async () => {

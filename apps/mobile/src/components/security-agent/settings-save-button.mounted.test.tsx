@@ -18,11 +18,11 @@ const routerState = vi.hoisted(() => ({ back: vi.fn() }));
 
 // The vendored context is a plain `createContext(undefined)` in expo-router.
 // Mocking it with a context of this suite's own keeps a Node test off the build
-// file and lets the settle-time focus read be driven from the provider value
-// (same pattern as `picker-sheet.focus.mounted.test.tsx`). The factory is
-// hoisted above the imports, so React is only reachable through a dynamic
-// import here. Suites that never provide a value keep the no-navigator
-// degradation.
+// file and lets `useNavigationFocusRead` drive the settle-time focus read from
+// the provider value (same pattern as `picker-sheet.focus.mounted.test.tsx`).
+// The factory is hoisted above the imports, so React is only reachable through
+// a dynamic import here. Suites that never provide a value keep the
+// no-navigator degradation.
 vi.mock('expo-router/build/react-navigation/core/NavigationContext', async () => {
   const { createContext } = await import('react');
   return { NavigationContext: createContext<unknown>(undefined) };
@@ -296,7 +296,8 @@ describe('SettingsSaveButton current save', () => {
     const focusState = { focused: true };
     const { promise: savePromise, resolve: settleSave } = Promise.withResolvers<undefined>();
     const onSave = vi.fn().mockImplementation(() => savePromise);
-    const renderer = renderWithNavigation(focusState, { onSave });
+    const skipNextGuardRef = { current: false };
+    const renderer = renderWithNavigation(focusState, { onSave, skipNextGuardRef });
 
     pressSave(renderer);
     focusState.focused = false;
@@ -305,6 +306,7 @@ describe('SettingsSaveButton current save', () => {
 
     expect(onSave).toHaveBeenCalledOnce();
     expect(routerState.back).not.toHaveBeenCalled();
+    expect(skipNextGuardRef.current).toBe(false);
   });
 
   it('pops while the route is focused', async () => {

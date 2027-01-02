@@ -157,7 +157,18 @@
     "**/dist/**",
     "**/.wrangler/**",
     "supabase/functions/**",
-    "**/opencode.gen.ts"
+    "**/opencode.gen.ts",
+    // Match scripts/lint-all.sh: machine-image packages and these non-src
+    // files are outside the repository's workspace lint scope.
+    "services/kiloclaw/controller/**",
+    "services/kiloclaw/plugins/**",
+    "services/kiloclaw/scripts/dev-fly-instances.ts",
+    "packages/harness-sdk/e2e/subagent.ts",
+    "packages/harness-sdk/e2e/rounds.ts",
+    "packages/harness-sdk/e2e/readme-check.ts",
+    "services/model-eval-ingest/worker-configuration.d.ts",
+    "packages/kilo-chat/test/client.attachments.test.ts",
+    "services/cloud-agent-next/vitest.uts-sandbox-grant.config.ts"
   ],
   // Category defaults are off, so this block lists the checks that apply to every file.
   // The overrides below may add scoped checks as well as relax them: the **/*.ts and
@@ -333,18 +344,49 @@
     {
       // HTTP status classifiers that treat 4xx responses as permanent while
       // excluding 429 (Too Many Requests) must also exclude 408 (Request
-      // Timeout) so clients can retry timed-out requests. The rule matches
-      // conjunctive permanent-classifier chains; disjunctive retryable
-      // classifiers are deferred, as are the pre-existing production sites
-      // below.
+      // Timeout) so clients can retry timed-out requests. The rule matches both
+      // conjunctive permanent-classifier chains and disjunctive retryable
+      // classifiers; pre-existing production sites are deferred below.
       "files": ["services/**/*.ts", "apps/web/src/**/*.ts", "packages/**/*.ts"],
       "excludeFiles": [
         // Pre-existing production classifiers deferred for separate review.
         "services/internal-read-proxy/src/upstream.ts",
         "services/security-auto-analysis/src/gateway-model.ts",
         "services/cloud-agent-next/scripts/runtime-publish-store.ts",
+        "services/auto-routing/src/organization-policy.ts",
+        "services/cloud-agent-next/scripts/runtime-cli-artifact.ts",
+        "services/cloud-agent-next/src/byoc/aws-errors.ts",
+        "services/cloud-agent-next/src/v1/workspaces.ts",
+        "services/cloud-agent-next/wrapper/src/control-plane/workspace-artifacts.ts",
+        "services/cloud-agent-next/wrapper/src/session-bootstrap.ts",
+        "services/security-sync/src/sync.ts",
+        "services/session-sync/src/live/ticket.ts",
+        "services/uts/scripts/provider-signin-proof.ts",
+        "services/uts/src/manager/client.ts",
+        "services/uts/src/notices/transports.ts",
+        "services/uts/src/rotation/hyperdrive.ts",
+        "services/uts/src/signin/providers/backchannel-logout.ts",
+        "services/uts/src/signin/providers/exchange.ts",
+        "apps/web/src/lib/claude-billing/protocol.ts",
+        "apps/web/src/lib/cloud-agent/gitlab-repositories-failure.ts",
+        "apps/web/src/lib/cloud-agent-next/discord-run-stream.ts",
+        "apps/web/src/lib/code-reviews/thread-resolution/completion.ts",
+        "apps/web/src/lib/contributor-champions/service.ts",
+        "apps/web/src/lib/github/open-pull-request-counts.ts",
         "apps/web/src/lib/integrations/platforms/gitlab/credential-broker-client.ts",
         "apps/web/src/lib/integrations/platforms/gitlab/project-token-handles.ts",
+        "apps/web/src/lib/model-stats/sync-artificial-analysis.ts",
+        "apps/web/src/lib/model-stats/sync-enkrypt.ts",
+        "apps/web/src/lib/provider-review/error-mapping.ts",
+        "apps/web/src/lib/user/deletion-queue/handlers/pylon-client.ts",
+        "packages/auto-routing-contracts/src/classifier/system-one-classifier.ts",
+        "packages/cloud-agent-sdk/src/stream-ticket.ts",
+        "packages/encryption/src/gcp-kms-auth.ts",
+        "packages/encryption/src/gcp-kms.ts",
+        "packages/sts-contracts/src/http-transport.ts",
+        "packages/uts-contracts/src/account-operator.ts",
+        "packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.ts",
+        "packages/worker-utils/src/aws-stack-proxy-proof.ts",
         "**/*.test.ts",
         "**/*.test.tsx",
         "**/__tests__/**/*.ts",

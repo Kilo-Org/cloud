@@ -62,3 +62,47 @@ export function optionalChainStatus(response: Response) {
 export function unrelatedNegatedConjunct(retryable: boolean, status: number) {
   return !retryable && status < 500 && status !== 429; // reported
 }
+
+export function retriesRateLimitAndServerErrors(status: number) {
+  return status === 429 || status >= 500; // reported
+}
+
+export function retriesRateLimitAndServerErrorsReversed(response: Response) {
+  return 429 === response.status || 500 <= response.status; // reported
+}
+
+export function retriesRateLimitAndServerErrorsLooseEquality(status: number) {
+  return status == 429 || status > 499; // reported
+}
+
+export function retriesRateLimitAndServerErrorsReversedStrict(status: number) {
+  return status === 429 || 499 < status; // reported
+}
+
+export function retriesRateLimitAndServerErrorsWrapped(response: Response) {
+  return (response?.status as number) === 429 || (response?.status as number) >= 500; // reported
+}
+
+export function retriesRateLimitAndServerErrorsComputed(response: Response) {
+  return response['status'] === 429 || response[`status`] >= 500; // reported
+}
+
+export function retriesRateLimitAndServerErrorsSuffix(error: { errorStatus: number }) {
+  return error.errorStatus === 429 || error.errorStatus >= 500; // reported
+}
+
+export function retriesRateLimitAndServerErrorsNestedGroup(status: number) {
+  return status === 429 || status >= 500 || status === 503; // reported
+}
+
+export function retriesRateLimitAndServerErrorsInsideConjunction(enabled: boolean, status: number) {
+  return enabled && (status === 429 || status >= 500); // reported
+}
+
+export function retriesRateLimitAndServerErrorsWithNegated408Inequality(status: number) {
+  return status === 429 || status >= 500 || status !== 408; // reported
+}
+
+export function retriesRateLimitAndServerErrorsWithNegated408Equality(status: number) {
+  return status === 429 || status >= 500 || !(status === 408); // reported
+}

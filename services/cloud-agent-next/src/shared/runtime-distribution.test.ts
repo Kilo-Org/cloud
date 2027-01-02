@@ -21,6 +21,7 @@ describe('runtime distribution contract', () => {
     const distribution = RUNTIME_DISTRIBUTION;
     expect(distribution.node.startsWith(`${distribution.nodeMajor}.`)).toBe(true);
     expect(distribution.ghStackSha256).toBe(distribution.checksums.ghStack.amd64);
+    expect(dockerfile).toContain(`ARG SANDBOX_PLATFORM=${distribution.platform}`);
 
     const expected = {
       NODE_VERSION: distribution.node,

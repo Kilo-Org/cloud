@@ -2357,7 +2357,7 @@ public final class TerminalEmulator {
 
         final boolean autoWrap = isDecsetInternalBitSet(DECSET_BIT_AUTOWRAP);
         final int displayWidth = WcWidth.width(codePoint);
-        final boolean cursorInLastColumn = mCursorCol == mRightMargin - 1;
+        final boolean cursorInLastColumn = mCursorCol == mRightMargin - 1 || mCursorCol == mColumns - 1;
 
         if (autoWrap) {
             if (cursorInLastColumn && ((mAboutToAutoWrap && displayWidth == 1) || displayWidth == 2)) {

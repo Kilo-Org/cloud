@@ -1207,3 +1207,141 @@ describe('one-shot chronic delivery', () => {
     expect(run.episodes.get(finding.fingerprint)?.episode.state).toBe('chronic');
   });
 });
+
+describe('release comparison reads', () => {
+  const releaseDeployments = [
+    {
+      project: 'kilocode-app',
+      deploymentId: 'dpl_app_new',
+      startedAtMs: T0 - 5 * MINUTE,
+      priorDeploymentId: 'dpl_app_old',
+    },
+    {
+      project: 'kilocode-ai-gateway',
+      deploymentId: 'dpl_gw_new',
+      startedAtMs: T0 - 5 * MINUTE,
+      priorDeploymentId: 'dpl_gw_old',
+    },
+  ];
+
+  function releaseRows(
+    deploymentId: string,
+    priorDeploymentId: string,
+    route: string
+  ): Record<string, unknown>[] {
+    return [
+      {
+        deploymentId,
+        surface: 'api',
+        method: 'POST',
+        route,
+        okCount: 0,
+        failCount: 25,
+        distinctActors: 10,
+      },
+      {
+        deploymentId: priorDeploymentId,
+        surface: 'api',
+        method: 'POST',
+        route,
+        okCount: 100,
+        failCount: 0,
+        distinctActors: 1,
+      },
+    ];
+  }
+
+  it('issues release reads concurrently and keeps deployment finding order', async () => {
+    const started: Array<{ apl: string; startMs: number; endMs: number }> = [];
+    let resolveAllStarted = () => {};
+    const allStarted = new Promise<void>(resolve => {
+      resolveAllStarted = () => resolve(undefined);
+    });
+    let resolveGatewayDone = () => {};
+    const gatewayDone = new Promise<void>(resolve => {
+      resolveGatewayDone = () => resolve(undefined);
+    });
+    const base = fakeClient({}).client;
+    const client: AxiomClient = async <Row>(
+      query: AxiomQuery<Row>
+    ): Promise<AxiomQueryResult<Row>> => {
+      if (!query.apl.includes('deploymentId in')) return base(query);
+      started.push({ apl: query.apl, startMs: query.startMs, endMs: query.endMs });
+      if (started.length === 2) resolveAllStarted();
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error('release comparison queries were not issued concurrently')),
+          500
+        );
+        void allStarted.then(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      const gateway = query.apl.includes("where project == 'kilocode-ai-gateway'");
+      const rows = releaseRows(
+        gateway ? 'dpl_gw_new' : 'dpl_app_new',
+        gateway ? 'dpl_gw_old' : 'dpl_app_old',
+        gateway ? '/gateway-release' : '/app-release'
+      );
+      if (gateway) resolveGatewayDone();
+      else await gatewayDone;
+      return { status: 'ok', rows: rows.map(row => query.rowSchema.parse(row)) };
+    };
+
+    const evaluation = await evaluateSignals(
+      client,
+      snapshot({ deployments: releaseDeployments }),
+      T0
+    );
+
+    expect(started).toHaveLength(2);
+    expect(started[0]?.apl).toContain('dpl_app_new');
+    expect(started[0]?.apl).toContain('dpl_app_old');
+    expect(started[0]?.apl).toContain('kilocode-app');
+    expect(started[1]?.apl).toContain('dpl_gw_new');
+    expect(started[1]?.apl).toContain('dpl_gw_old');
+    expect(started[1]?.apl).toContain('kilocode-ai-gateway');
+    expect(started.every(query => query.endMs === T0)).toBe(true);
+    expect(started[0]?.startMs).toBe(started[1]?.startMs);
+    expect(evaluation.detectorStatus.release_delta).toBe('ok');
+    expect(evaluation.observedDetectors.has('release_delta')).toBe(true);
+    expect(
+      evaluation.findings
+        .filter(finding => finding.detectorId === 'release_delta')
+        .map(finding => finding.evidence.route)
+    ).toEqual(['/app-release', '/gateway-release']);
+  });
+
+  it('records a failed release read without observing the detector', async () => {
+    const base = fakeClient({}).client;
+    const client: AxiomClient = async <Row>(
+      query: AxiomQuery<Row>
+    ): Promise<AxiomQueryResult<Row>> => {
+      if (!query.apl.includes('deploymentId in')) return base(query);
+      if (query.apl.includes("where project == 'kilocode-ai-gateway'")) {
+        return { status: 'unavailable', reason: 'partial' };
+      }
+      return {
+        status: 'ok',
+        rows: releaseRows('dpl_app_new', 'dpl_app_old', '/app-release').map(row =>
+          query.rowSchema.parse(row)
+        ),
+      };
+    };
+
+    const evaluation = await evaluateSignals(
+      client,
+      snapshot({ deployments: releaseDeployments }),
+      T0
+    );
+
+    expect(evaluation.detectorStatus.release_delta).toBe('unavailable:partial');
+    expect(evaluation.observedDetectors.has('release_delta')).toBe(false);
+    expect(
+      evaluation.findings
+        .filter(finding => finding.detectorId === 'release_delta')
+        .map(finding => finding.evidence.route)
+    ).toEqual(['/app-release']);
+  });
+});

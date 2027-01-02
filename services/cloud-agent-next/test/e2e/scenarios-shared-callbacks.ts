@@ -136,6 +136,88 @@ async function registerCallbackTarget(
   }
 }
 
+type CallbackWarmupLabels = {
+  start: string;
+  stream: string;
+  container: string;
+  bootTerminal: string;
+};
+
+type CallbackWarmupResult =
+  | {
+      ok: true;
+      session: Awaited<ReturnType<typeof startSession>>;
+      stream: StreamConnection;
+      container: string;
+    }
+  | { ok: false; reason: 'container'; stream: StreamConnection }
+  | { ok: false; reason: 'boot-terminal'; stream: StreamConnection; messageId: string };
+
+/**
+ * Boot the session on a fast warm-up turn (no callback target yet) and observe
+ * its container and completed boot terminal. The caller owns the stream after a
+ * successful return or expected failure result. Only an unexpected error escapes
+ * after closing a stream this helper opened.
+ */
+async function bootCallbackWarmup(
+  deadline: ReturnType<typeof createScenarioDeadline>,
+  config: DriverConfig,
+  sandbox: SessionSandboxObservation,
+  api: ApiVersion,
+  identityLabel: string,
+  labels: CallbackWarmupLabels,
+  onSessionCreated: (sessionId: string) => void
+): Promise<CallbackWarmupResult> {
+  let stream: StreamConnection | undefined;
+  try {
+    const session = await deadline.within(labels.start, signal =>
+      startSession(
+        trackStartedSession(config, onSessionCreated),
+        { prompt: fakeDirective('echo:warmup'), signal },
+        api
+      )
+    );
+    onSessionCreated(session.cloudAgentSessionId);
+    requireWorktreeSessionIdentity(session, identityLabel);
+    const bootStream = await deadline.within(labels.stream, signal =>
+      openConnectedStream(config, session.cloudAgentSessionId, true, undefined, signal)
+    );
+    stream = bootStream;
+
+    const container = await deadline.within(labels.container, signal =>
+      sandbox.waitForContainer({
+        cloudAgentSessionId: session.cloudAgentSessionId,
+        kiloSessionId: session.kiloSessionId,
+        timeoutMs: Math.max(1, Math.min(CONTAINER_BUDGET_MS, deadline.remaining(labels.container))),
+        signal,
+      })
+    );
+    if (container === null) {
+      return { ok: false, reason: 'container', stream: bootStream };
+    }
+
+    const bootTerminal = await deadline.within(labels.bootTerminal, () =>
+      bootStream.waitForTerminal(BOOT_TERMINAL_BUDGET_MS, session.messageId)
+    );
+    if (!isMessageCompleted(bootTerminal, session.messageId)) {
+      return {
+        ok: false,
+        reason: 'boot-terminal',
+        stream: bootStream,
+        messageId: session.messageId,
+      };
+    }
+    return { ok: true, session, stream: bootStream, container };
+  } catch (error) {
+    try {
+      stream?.close();
+    } catch {
+      // A close failure must not replace the helper's error.
+    }
+    throw error;
+  }
+}
+
 type CallbackPacedHold = {
   boot: Awaited<ReturnType<typeof startSession>>;
   held: { messageId: string };
@@ -166,41 +248,32 @@ async function startCallbackPacedHold(
   let stream: StreamConnection | undefined;
   let sessionId: string | undefined;
   try {
-    const boot = await deadline.within(`${label} boot start`, signal =>
-      startSession(
-        trackStartedSession(config, id => {
-          sessionId = id;
-        }),
-        { prompt: fakeDirective('echo:warmup'), signal },
-        api
-      )
+    const warmup = await bootCallbackWarmup(
+      deadline,
+      config,
+      sandbox,
+      api,
+      label,
+      {
+        start: `${label} boot start`,
+        stream: `${label} boot stream`,
+        container: `${label} container`,
+        bootTerminal: `${label} boot terminal`,
+      },
+      id => {
+        sessionId = id;
+      }
     );
-    sessionId = boot.cloudAgentSessionId;
-    requireWorktreeSessionIdentity(boot, label);
-    const bootStream = await deadline.within(`${label} boot stream`, signal =>
-      openConnectedStream(config, boot.cloudAgentSessionId, true, undefined, signal)
-    );
-    stream = bootStream;
-
-    const container = await deadline.within(`${label} container`, signal =>
-      sandbox.waitForContainer({
-        cloudAgentSessionId: boot.cloudAgentSessionId,
-        kiloSessionId: boot.kiloSessionId,
-        timeoutMs: Math.max(
-          1,
-          Math.min(CONTAINER_BUDGET_MS, deadline.remaining(`${label} container`))
-        ),
-        signal,
-      })
-    );
-    if (container === null) throw new Error(`${label}: sandbox did not appear`);
-
-    const bootTerminal = await deadline.within(`${label} boot terminal`, () =>
-      bootStream.waitForTerminal(BOOT_TERMINAL_BUDGET_MS, boot.messageId)
-    );
-    if (!isMessageCompleted(bootTerminal, boot.messageId)) {
-      throw new Error(`${label}: boot turn ${boot.messageId} did not complete`);
+    if (!warmup.ok) {
+      stream = warmup.stream;
+      if (warmup.reason === 'container') {
+        throw new Error(`${label}: sandbox did not appear`);
+      }
+      throw new Error(`${label}: boot turn ${warmup.messageId} did not complete`);
     }
+    const { session: boot, stream: bootStream, container } = warmup;
+    stream = bootStream;
+    sessionId = boot.cloudAgentSessionId;
     // The boot turn carried no callback target; register the sink now so the
     // hold is the first callback-producing turn. The baseline is this session's
     // callback count at registration (zero).
@@ -267,54 +340,38 @@ async function runCallbackCompletion(
   try {
     sink = await deadline.within('callback open', signal => callbacks.open(signal));
     const activeSink = sink;
-    const session = await deadline.within('start', signal =>
-      startSession(
-        trackStartedSession(config, id => {
-          sessionId = id;
-        }),
-        { prompt: fakeDirective('echo:warmup'), signal },
-        api
-      )
+    const warmup = await bootCallbackWarmup(
+      deadline,
+      config,
+      sandbox,
+      api,
+      scenarioName,
+      {
+        start: 'start',
+        stream: 'stream',
+        container: 'container',
+        bootTerminal: 'boot terminal',
+      },
+      id => {
+        sessionId = id;
+      }
     );
-    sessionId = session.cloudAgentSessionId;
-    requireWorktreeSessionIdentity(session, scenarioName);
-    const activeStream = await deadline.within('stream', signal =>
-      openConnectedStream(config, session.cloudAgentSessionId, true, undefined, signal)
-    );
+    if (!warmup.ok) {
+      stream = warmup.stream;
+      return {
+        name: scenarioName,
+        conversation,
+        ok: false,
+        message:
+          warmup.reason === 'container'
+            ? 'sandbox did not appear'
+            : `boot turn ${warmup.messageId} did not complete`,
+        events: [...warmup.stream.events],
+        durationMs: Date.now() - start,
+      };
+    }
+    const { session, stream: activeStream } = warmup;
     stream = activeStream;
-
-    const container = await deadline.within('container', signal =>
-      sandbox.waitForContainer({
-        cloudAgentSessionId: session.cloudAgentSessionId,
-        kiloSessionId: session.kiloSessionId,
-        timeoutMs: Math.max(1, Math.min(60_000, deadline.remaining('container'))),
-        signal,
-      })
-    );
-    if (container === null) {
-      return {
-        name: scenarioName,
-        conversation,
-        ok: false,
-        message: 'sandbox did not appear',
-        events: stream ? [...stream.events] : [],
-        durationMs: Date.now() - start,
-      };
-    }
-
-    const bootTerminal = await deadline.within('boot terminal', () =>
-      activeStream.waitForTerminal(BOOT_TERMINAL_BUDGET_MS, session.messageId)
-    );
-    if (!isMessageCompleted(bootTerminal, session.messageId)) {
-      return {
-        name: scenarioName,
-        conversation,
-        ok: false,
-        message: `boot turn ${session.messageId} did not complete`,
-        events: [...activeStream.events],
-        durationMs: Date.now() - start,
-      };
-    }
 
     await registerCallbackTarget(
       deadline,

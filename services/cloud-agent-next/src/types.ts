@@ -440,8 +440,8 @@ export type ValidatedSessionAccess = AccessibleCloudAgentSession & {
   sessionMetadata?: SessionMetadata | null;
 };
 
-/** tRPC context passed to all procedures */
-export type TRPCContext = {
+/** Auth and tenant variables shared by the Hono request context and the tRPC context. */
+export type RequestAuthContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
   botWorkGrant?: BotWorkGrant;
   utsSessionReaderUserId?: string;
@@ -469,6 +469,18 @@ export type TRPCContext = {
   personalRuntimeControl?: PersonalRuntimeControlAuthority;
   utsSessionDeleteUserId?: string;
   utsHostedWorkspaceDeleteUserId?: string;
+  userId?: string;
+  authToken?: string;
+  /** The organization a verified legacy Kilo bearer is bound to; absent for a personal one. */
+  legacyTokenOrganizationId?: string;
+  botId?: string;
+  /** Set only for a hosted CLI token; handlers enforce it against inputs and resources. */
+  hostedTenant?: HostedTenant;
+  validatedSessionAccess?: ValidatedSessionAccess;
+};
+
+/** tRPC context passed to all procedures */
+export type TRPCContext = Omit<RequestAuthContext, 'userId' | 'authToken'> & {
   env: Env;
   /**
    * The invocation's context, so a secret read can hand a bundle revalidation to `waitUntil`
@@ -478,12 +490,6 @@ export type TRPCContext = {
   userId: string;
   request: Request;
   authToken: string;
-  /** The organization a verified legacy Kilo bearer is bound to; absent for a personal one. */
-  legacyTokenOrganizationId?: string;
-  botId?: string;
-  /** Set only for a hosted CLI token; handlers enforce it against inputs and resources. */
-  hostedTenant?: HostedTenant;
-  validatedSessionAccess?: ValidatedSessionAccess;
   /**
    * The verified STS workload whose service token admitted this internal procedure; set only by
    * `internalApiProtectedProcedure`, never from `Authorization` and never a user identity.

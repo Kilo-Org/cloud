@@ -96,20 +96,6 @@ export function classifyUploadFailure(error: unknown) {
   if (error instanceof TypeError) {
     return { retryable: true, reason: i18n.t('chat.attachment.networkError') };
   }
-  if (error instanceof Error) {
-    if (/abort|cancel|expir/i.test(error.message)) {
-      return { retryable: true, reason: i18n.t('chat.attachment.uploadFailed') };
-    }
-    if (/status (408|429|5\d\d)/.test(error.message)) {
-      return { retryable: true, reason: i18n.t('chat.attachment.uploadFailed') };
-    }
-    if (/status \d{3}/.test(error.message)) {
-      // Only statuses outside 408, 429 and 5xx reach this branch, so these are
-      // the remaining 3-digit statuses, which the classifier treats as retryable.
-      return { retryable: true, reason: i18n.t('chat.attachment.uploadFailed') };
-    }
-    return { retryable: true, reason: i18n.t('chat.attachment.uploadFailed') };
-  }
   return { retryable: true, reason: i18n.t('chat.attachment.uploadFailed') };
 }
 

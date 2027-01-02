@@ -26,6 +26,7 @@ import {
   workspaceAuthorityFromAnchor,
   workspaceAuthorityScope,
   workspaceAuthorityUnavailableReason,
+  workspaceEgressSchema,
   workspaceSessionIdForScope,
   workspaceSessionIdSchema,
   type WorkspaceAuthorityRecord,
@@ -128,6 +129,64 @@ describe('workspace identity', () => {
       isWorkspaceAnchorMetadata(
         anchorMetadata({ identity: { sessionId: childSessionId, userId: scope.ownerId } })
       )
+    ).toBe(false);
+  });
+});
+
+describe('workspaceEgressSchema', () => {
+  it('normalizes, deduplicates, and sorts the allowlist', () => {
+    expect(
+      workspaceEgressSchema.parse({
+        egressMode: 'allowlist',
+        egressAllowlist: ['Z.Example.COM.', 'example.com', 'A.example.com'],
+      })
+    ).toEqual({
+      egressMode: 'allowlist',
+      egressAllowlist: ['a.example.com', 'example.com', 'z.example.com'],
+    });
+  });
+
+  it('rejects invalid hostnames and non-allowlist modes with an allowlist', () => {
+    for (const hostname of ['https://example.com', '*.example.com', '127.0.0.1', 'bad host']) {
+      expect(
+        workspaceEgressSchema.safeParse({ egressMode: 'allowlist', egressAllowlist: [hostname] })
+          .success
+      ).toBe(false);
+    }
+    expect(
+      workspaceEgressSchema.safeParse({
+        egressMode: 'unrestricted',
+        egressAllowlist: ['example.com'],
+      }).success
+    ).toBe(false);
+  });
+
+  it('caps the allowlist at 100 entries before deduplication', () => {
+    expect(
+      workspaceEgressSchema.parse({
+        egressMode: 'allowlist',
+        egressAllowlist: Array(100).fill('example.com'),
+      })
+    ).toEqual({ egressMode: 'allowlist', egressAllowlist: ['example.com'] });
+    expect(
+      workspaceEgressSchema.safeParse({
+        egressMode: 'allowlist',
+        egressAllowlist: Array(101).fill('example.com'),
+      }).success
+    ).toBe(false);
+  });
+
+  it('requires egressMode, restricts egressAudit to true, and rejects unknown keys', () => {
+    expect(workspaceEgressSchema.safeParse({}).success).toBe(false);
+    expect(workspaceEgressSchema.safeParse({ egressMode: 'unrestricted' }).success).toBe(true);
+    expect(
+      workspaceEgressSchema.safeParse({ egressMode: 'unrestricted', egressAudit: true }).success
+    ).toBe(true);
+    expect(
+      workspaceEgressSchema.safeParse({ egressMode: 'unrestricted', egressAudit: false }).success
+    ).toBe(false);
+    expect(
+      workspaceEgressSchema.safeParse({ egressMode: 'unrestricted', unexpected: true }).success
     ).toBe(false);
   });
 });

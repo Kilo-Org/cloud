@@ -114,9 +114,30 @@
     {
       "name": "test-hygiene",
       "specifier": "../../tools/oxlint/test-hygiene/index.ts"
+    },
+    {
+      "name": "error-narrowing",
+      "specifier": "../../tools/oxlint/error-narrowing/index.ts"
     }
   ],
   "overrides": [
+    {
+      "files": ["src/**/*.ts", "src/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "error-narrowing/no-error-only-abort-timeout-check": "error"
+      }
+    },
     {
       // The rules .oxlintrc.json applies to every TypeScript file. The root
       // lint checked them for apps/extension/src on every change that affected

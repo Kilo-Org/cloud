@@ -163,7 +163,10 @@ export async function fetchByokPrivateProvider({
         `The private provider did not respond within ${Math.ceil(timeoutMs / 1000)} seconds.`
       );
     }
-    if (error instanceof Error && error.name === 'TimeoutError') {
+    if (
+      (error instanceof Error || error instanceof DOMException) &&
+      error.name === 'TimeoutError'
+    ) {
       throw new ByokPrivateProviderRequestError(
         `The private provider did not respond within ${Math.ceil(timeoutMs / 1000)} seconds.`
       );

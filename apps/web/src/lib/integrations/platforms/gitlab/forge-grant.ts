@@ -1010,7 +1010,7 @@ class ProjectSetupFailed extends Error {}
 
 function isAbortLikeError(error: unknown): boolean {
   return (
-    error instanceof Error &&
+    (error instanceof Error || error instanceof DOMException) &&
     (error.name === 'AbortError' || error.name === 'TimeoutError' || /abort/i.test(error.message))
   );
 }

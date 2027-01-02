@@ -84,7 +84,7 @@ export async function PrefetchedCloudSidebar({
 }
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === 'AbortError';
+  return (error instanceof Error || error instanceof DOMException) && error.name === 'AbortError';
 }
 
 async function prefetchSidebar(

@@ -1421,6 +1421,34 @@ describe('stream retry', () => {
     expect(appended.some(event => event.type === 'message')).toBe(false);
   });
 
+  it('reports Stopped for a DOMException abort that is not an Error', async () => {
+    class NonErrorDOMException {
+      readonly message: string;
+      readonly name: string;
+      constructor(message: string, name: string) {
+        this.message = message;
+        this.name = name;
+      }
+    }
+    const originalDOMException = globalThis.DOMException;
+    Object.assign(globalThis, { DOMException: NonErrorDOMException });
+    try {
+      const appended: AgentConversationEvent[] = [];
+      const fetch: FetchLike = () =>
+        // eslint-disable-next-line promise/avoid-new -- exercise a DOMException shape that is not an Error.
+        new Promise((_resolve, reject) => {
+          // eslint-disable-next-line promise/prefer-promise-reject-errors -- the test throws a non-Error DOMException shape.
+          reject(new NonErrorDOMException('The operation was aborted.', 'AbortError'));
+        });
+
+      await runLlmTurn(baseOptions(fetch, events => appended.push(...events)));
+
+      expect(appended.at(-1)).toMatchObject({ role: 'assistant', text: STOPPED_MESSAGE });
+    } finally {
+      Object.assign(globalThis, { DOMException: originalDOMException });
+    }
+  });
+
   it(
     'answers a tool call that never ran when the user stops the turn',
     { timeout: 15_000 },

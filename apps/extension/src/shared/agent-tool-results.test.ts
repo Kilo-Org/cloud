@@ -205,6 +205,38 @@ describe('agent tool results', () => {
     expect(results[0]).toMatchObject({ ok: true, value: 'done-2' });
   });
 
+  it('stops the batch for a DOMException abort that is not an Error', async () => {
+    class NonErrorDOMException {
+      readonly message: string;
+      readonly name: string;
+      constructor(message: string, name: string) {
+        this.message = message;
+        this.name = name;
+      }
+    }
+    const originalDOMException = globalThis.DOMException;
+    Object.assign(globalThis, { DOMException: NonErrorDOMException });
+    try {
+      const toolCall = createToolCall({
+        arguments: { function: 'first' },
+        name: 'kilo_browser_evaluate',
+        tabId: 1,
+      });
+      const results = await runToolCalls(
+        [toolCall],
+        () =>
+          // eslint-disable-next-line promise/avoid-new -- exercise a DOMException shape that is not an Error.
+          new Promise((_resolve, reject) => {
+            // eslint-disable-next-line promise/prefer-promise-reject-errors -- the test throws a non-Error DOMException shape.
+            reject(new NonErrorDOMException('The operation was aborted.', 'AbortError'));
+          })
+      );
+      expect(results).toStrictEqual([]);
+    } finally {
+      Object.assign(globalThis, { DOMException: originalDOMException });
+    }
+  });
+
   it('keeps the result of a call that finished when a later call is aborted', async () => {
     const firstToolCall = createToolCall({
       arguments: { function: 'first' },

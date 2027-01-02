@@ -10,7 +10,7 @@ import { SeedUserQuery } from './SeedUserQuery';
 export const ORGANIZATIONS_PREFETCH_TIMEOUT_MS = 1500;
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === 'AbortError';
+  return (error instanceof Error || error instanceof DOMException) && error.name === 'AbortError';
 }
 
 /**

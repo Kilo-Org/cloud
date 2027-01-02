@@ -81,7 +81,7 @@ test('accepts DOMException-aware checks, other names, and non-name properties', 
   );
 });
 
-test('enforces the rule on services and packages through the repository config', async () => {
+test('enforces the rule on apps, services, and packages through the repository config', async () => {
   const runRootOxlint = (files: readonly string[]) => {
     const { promise, resolve } = Promise.withResolvers<{
       exitCode: number | undefined;
@@ -105,10 +105,9 @@ test('enforces the rule on services and packages through the repository config',
     "export const timedOut = error instanceof Error && error.name === 'TimeoutError';",
     '',
   ].join('\n');
-  const directories = [
-    mkdtempSync(path.join(repositoryRoot, 'services', '.error-narrowing-probe-')),
-    mkdtempSync(path.join(repositoryRoot, 'packages', '.error-narrowing-probe-')),
-  ];
+  const directories = ['apps', 'services', 'packages'].map(area =>
+    mkdtempSync(path.join(repositoryRoot, area, '.error-narrowing-probe-'))
+  );
   try {
     const sourceProbes = directories.map(directory => path.join(directory, 'probe.ts'));
     const ignoredProbes = directories.flatMap(directory => {
@@ -119,6 +118,7 @@ test('enforces the rule on services and packages through the repository config',
       });
       return [
         path.join(directory, 'probe.test.ts'),
+        path.join(directory, 'probe.test.tsx'),
         path.join(directory, 'probe-fixture.ts'),
         ...nestedDirectories.map(nested => path.join(nested, 'probe.ts')),
       ];

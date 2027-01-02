@@ -463,6 +463,15 @@ function socketTicketError(code: string, message: string, status: number): Respo
   );
 }
 
+/** Starts a speculative check immediately, turning synchronous throws into rejections too. */
+function startSocketCheck<T>(check: () => Promise<T>): Promise<T> {
+  try {
+    return check();
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
 /**
  * Authenticates a WebSocket upgrade through the shared ticket pipeline: upgrade check, ticket
  * extraction, opaque UTS redemption, rate limiting, account authorization, optional
@@ -509,11 +518,23 @@ export async function authorizeSocketTicket(
     const ticket = redeemed.ticket;
     const metrics = requestMetrics(request);
     if (metrics) metrics.tenant = ticket.tenant.type;
-    const denied =
-      (await rateLimit(env.USER_REQUEST_LIMITER, ticket.userID)) ??
-      (await authorizeUtsAccount(env, ticket)) ??
-      (options.authorize ? await options.authorize(ticket) : undefined);
-    if (denied) return denied;
+    // The checks share the redeemed ticket and run concurrently; denial precedence stays
+    // user limiter, account, then route. Rejection handlers are attached as each starts so a
+    // speculative failure is consumed even when an earlier denial wins.
+    const userLimit = startSocketCheck(() => rateLimit(env.USER_REQUEST_LIMITER, ticket.userID));
+    const accountDenial = startSocketCheck(() => authorizeUtsAccount(env, ticket));
+    const routeDenial = startSocketCheck(() =>
+      options.authorize ? options.authorize(ticket) : Promise.resolve(undefined)
+    );
+    void userLimit.catch(() => undefined);
+    void accountDenial.catch(() => undefined);
+    void routeDenial.catch(() => undefined);
+    const userDenied = await userLimit;
+    if (userDenied) return userDenied;
+    const account = await accountDenial;
+    if (account) return account;
+    const route = await routeDenial;
+    if (route) return route;
     return {
       ticket,
       request: await forwardLiveTicket(request, env, ticket, options.ctx),

@@ -577,6 +577,25 @@ describe('UTS one-use live tickets', () => {
     return SESSION_SYNC_NOTIFICATION_RESOURCE;
   }
 
+  async function flushMicrotasks(turns = 50): Promise<void> {
+    for (let turn = 0; turn < turns; turn += 1) await Promise.resolve();
+  }
+
+  function socketUpgrade(token = OPAQUE) {
+    return new Request(`https://session-sync.test/v1/sessions/${SESSION}/live?role=viewer`, {
+      headers: { upgrade: 'websocket', authorization: `Bearer ${token}` },
+    });
+  }
+
+  function socketOptions(authorize?: (ticket: LiveTicket) => Promise<Response | undefined>) {
+    return {
+      audience: 'session-relay' as const,
+      invalidMessage: 'A valid session ticket is required',
+      scope: () => ({ role: 'viewer' as const, sessionID: SESSION }),
+      ...(authorize === undefined ? {} : { authorize }),
+    };
+  }
+
   it('recognises only a 32-byte opaque credential as a UTS ticket', () => {
     expect(isUtsTicket(OPAQUE)).toBe(true);
     expect(isUtsTicket(`${OPAQUE}A`)).toBe(false);
@@ -973,7 +992,7 @@ describe('UTS one-use live tickets', () => {
     );
     expect(response.status).toBe(429);
     expect(await response.json()).toMatchObject({ error: { code: 'rate_limited' } });
-    expect(authorizeSpy).not.toHaveBeenCalled();
+    expect(authorizeSpy).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -1008,6 +1027,234 @@ describe('UTS one-use live tickets', () => {
       expect.anything(),
       expect.objectContaining({ userID: USER })
     );
+  });
+
+  it('starts the user limiter, account check, and route authorization together after redemption', async () => {
+    const resource = await socketResource('relay');
+    const limiterStarted = Promise.withResolvers<void>();
+    const limiterSettled = Promise.withResolvers<{ success: boolean }>();
+    const limiter = {
+      limit: vi.fn(() => {
+        limiterStarted.resolve();
+        return limiterSettled.promise;
+      }),
+    } as unknown as Env['USER_REQUEST_LIMITER'];
+    const accountSettled = Promise.withResolvers<Response | undefined>();
+    const authorizeAccount = vi
+      .spyOn(auth, 'authorizeUtsAccount')
+      .mockImplementation(() => accountSettled.promise);
+    const routeSettled = Promise.withResolvers<Response | undefined>();
+    const authorizeRoute = vi.fn(() => routeSettled.promise);
+    const pending = authorizeSocketTicket(
+      socketUpgrade(),
+      {
+        ...utsEnv,
+        EXCHANGE_IP_LIMITER: undefined,
+        UTS_TICKETS: redeemer('redeemed', redeemed(resource)),
+        USER_REQUEST_LIMITER: limiter,
+      },
+      socketOptions(authorizeRoute)
+    );
+
+    await limiterStarted.promise;
+    expect(limiter.limit).toHaveBeenCalledExactlyOnceWith({ key: USER });
+    expect(authorizeAccount).toHaveBeenCalledOnce();
+    expect(authorizeRoute).toHaveBeenCalledOnce();
+
+    limiterSettled.resolve({ success: false });
+    const denied = await pending;
+    expect(denied).toBeInstanceOf(Response);
+    if (!(denied instanceof Response)) throw new Error('Expected a rate-limited response');
+    expect(denied.status).toBe(429);
+    expect(denied.headers.get('Retry-After')).toBe('60');
+    accountSettled.resolve(undefined);
+    routeSettled.resolve(undefined);
+    await flushMicrotasks();
+  });
+
+  it('evaluates concurrent checks in user-limiter, account, then route priority order', async () => {
+    const resource = await socketResource('relay');
+    const limiter = {
+      limit: vi.fn(async () => ({ success: true })),
+    } as unknown as Env['USER_REQUEST_LIMITER'];
+    const routeDenied = Response.json(
+      { error: { code: 'route_denied', message: 'Route denied' } },
+      { status: 410, headers: { 'x-route': 'denied' } }
+    );
+    const accountDenied = Response.json(
+      { error: { code: 'account_denied', message: 'Account denied' } },
+      { status: 403 }
+    );
+    const accountSettled = Promise.withResolvers<Response | undefined>();
+    const authorizeAccount = vi
+      .spyOn(auth, 'authorizeUtsAccount')
+      .mockImplementation(() => accountSettled.promise);
+    const routeSettled = Promise.withResolvers<Response | undefined>();
+    const authorizeRoute = vi.fn(() => routeSettled.promise);
+    const pending = authorizeSocketTicket(
+      socketUpgrade(),
+      {
+        ...utsEnv,
+        EXCHANGE_IP_LIMITER: undefined,
+        UTS_TICKETS: redeemer('redeemed', redeemed(resource)),
+        USER_REQUEST_LIMITER: limiter,
+      },
+      socketOptions(authorizeRoute)
+    );
+
+    routeSettled.resolve(routeDenied);
+    accountSettled.resolve(accountDenied);
+    const denied = await pending;
+    expect(denied).toBeInstanceOf(Response);
+    if (!(denied instanceof Response)) throw new Error('Expected an account denial');
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ error: { code: 'account_denied' } });
+    expect(authorizeAccount).toHaveBeenCalledOnce();
+    expect(authorizeRoute).toHaveBeenCalledOnce();
+
+    authorizeAccount.mockResolvedValue(undefined);
+    const routeOnlyDenied = await authorizeSocketTicket(
+      socketUpgrade(),
+      {
+        ...utsEnv,
+        EXCHANGE_IP_LIMITER: undefined,
+        UTS_TICKETS: redeemer('redeemed', redeemed(resource)),
+        USER_REQUEST_LIMITER: {
+          limit: vi.fn(async () => ({ success: true })),
+        } as unknown as Env['USER_REQUEST_LIMITER'],
+      },
+      socketOptions(async () => routeDenied)
+    );
+    expect(routeOnlyDenied).toBeInstanceOf(Response);
+    if (!(routeOnlyDenied instanceof Response)) throw new Error('Expected a route denial');
+    expect(routeOnlyDenied.status).toBe(410);
+    expect(routeOnlyDenied.headers.get('x-route')).toBe('denied');
+  });
+
+  it('handles speculative rejections after an earlier denial and propagates the first error', async () => {
+    const resource = await socketResource('relay');
+    const limiter = {
+      limit: vi.fn(async () => ({ success: false })),
+    } as unknown as Env['USER_REQUEST_LIMITER'];
+    const authorizeAccount = vi
+      .spyOn(auth, 'authorizeUtsAccount')
+      .mockRejectedValue(new Error('synthetic account check unavailable'));
+    const routeAuthorize = vi.fn(() => {
+      throw new Error('synthetic route callback throw');
+    });
+    const denied = await authorizeSocketTicket(
+      socketUpgrade(),
+      {
+        ...utsEnv,
+        EXCHANGE_IP_LIMITER: undefined,
+        UTS_TICKETS: redeemer('redeemed', redeemed(resource)),
+        USER_REQUEST_LIMITER: limiter,
+      },
+      socketOptions(routeAuthorize)
+    );
+    expect(denied).toBeInstanceOf(Response);
+    if (!(denied instanceof Response)) throw new Error('Expected a rate-limited response');
+    expect(denied.status).toBe(429);
+    expect(routeAuthorize).toHaveBeenCalledOnce();
+    await flushMicrotasks();
+    authorizeAccount.mockClear();
+
+    const accountStarted = Promise.withResolvers<void>();
+    authorizeAccount.mockImplementation(() => {
+      accountStarted.resolve();
+      return Promise.reject(new Error('synthetic account outage'));
+    });
+    const routeSettled = Promise.withResolvers<Response | undefined>();
+    const pending = authorizeSocketTicket(
+      socketUpgrade(),
+      {
+        ...utsEnv,
+        EXCHANGE_IP_LIMITER: undefined,
+        UTS_TICKETS: redeemer('redeemed', redeemed(resource)),
+        USER_REQUEST_LIMITER: {
+          limit: vi.fn(async () => ({ success: true })),
+        } as unknown as Env['USER_REQUEST_LIMITER'],
+      },
+      socketOptions(() => routeSettled.promise)
+    );
+    await accountStarted.promise;
+    const outcome = await Promise.race([
+      pending.then(
+        () => 'resolved',
+        (error: unknown) => error
+      ),
+      flushMicrotasks().then(() => 'pending'),
+    ]);
+    expect(outcome).toBeInstanceOf(Error);
+    if (!(outcome instanceof Error)) throw new Error('Expected the account error');
+    expect(outcome.message).toBe('synthetic account outage');
+    expect(authorizeAccount).toHaveBeenCalledOnce();
+    routeSettled.resolve(undefined);
+    await flushMicrotasks();
+  });
+
+  it('forwards a signed handoff only after all applicable checks succeed', async () => {
+    const resource = await socketResource('presence');
+    const limiter = {
+      limit: vi.fn(async () => ({ success: true })),
+    } as unknown as Env['USER_REQUEST_LIMITER'];
+    const authorizeAccount = vi.spyOn(auth, 'authorizeUtsAccount').mockResolvedValue(undefined);
+    const routeAuthorize = vi.fn(async () => undefined);
+    const presenceUpgrade = new Request('https://session-sync.test/v1/presence?role=viewer', {
+      headers: { upgrade: 'websocket', authorization: `Bearer ${OPAQUE}` },
+    });
+    const admitted = await authorizeSocketTicket(
+      presenceUpgrade,
+      {
+        ...utsEnv,
+        EXCHANGE_IP_LIMITER: undefined,
+        UTS_TICKETS: redeemer('redeemed', redeemed(resource)),
+        USER_REQUEST_LIMITER: limiter,
+      },
+      {
+        audience: 'session-presence',
+        invalidMessage: 'A valid socket ticket is required',
+        scope: () => ({ role: 'viewer' }),
+        authorize: routeAuthorize,
+      }
+    );
+    expect(admitted).not.toBeInstanceOf(Response);
+    if (admitted instanceof Response) throw new Error('Expected an authorized ticket');
+    expect(admitted.ticket).toMatchObject({
+      aud: 'session-presence',
+      userID: USER,
+      role: 'viewer',
+      sid: SID,
+    });
+    expect(routeAuthorize).toHaveBeenCalledExactlyOnceWith(admitted.ticket);
+    expect(admitted.request).not.toBe(presenceUpgrade);
+    const handoff = admitted.request.headers.get('authorization')?.replace(/^Bearer /, '');
+    if (!handoff) throw new Error('Missing internal handoff');
+    expect(await verifyTicket(handoff, utsEnv, 'session-presence', undefined, 'upgrade')).toEqual(
+      admitted.ticket
+    );
+
+    const routeFree = await authorizeSocketTicket(
+      new Request('https://session-sync.test/v1/presence?role=viewer', {
+        headers: { upgrade: 'websocket', authorization: `Bearer ${OPAQUE}` },
+      }),
+      {
+        ...utsEnv,
+        EXCHANGE_IP_LIMITER: undefined,
+        UTS_TICKETS: redeemer('redeemed', redeemed(resource)),
+        USER_REQUEST_LIMITER: {
+          limit: vi.fn(async () => ({ success: true })),
+        } as unknown as Env['USER_REQUEST_LIMITER'],
+      },
+      {
+        audience: 'session-presence',
+        invalidMessage: 'A valid socket ticket is required',
+        scope: () => ({ role: 'viewer' }),
+      }
+    );
+    expect(routeFree).not.toBeInstanceOf(Response);
+    if (routeFree instanceof Response) throw new Error('Expected an authorized ticket');
+    expect(authorizeAccount).toHaveBeenCalledTimes(2);
   });
 
   it('never accepts a signed socket handoff on the public upgrade or on renewal', async () => {

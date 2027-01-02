@@ -317,3 +317,33 @@ void registerTypedRoutes;
 void registerTypeOnlyAliasRoutes;
 void registerNamespaceTypedRoutes;
 void registerDefaultedTypedRoutes;
+
+function sharedJsonHelper(c: any) {
+  return c.req.json(); // reported
+}
+
+app.post('/helper-shared', async c => sharedJsonHelper(c));
+
+function innerHelper(c: any) {
+  return c.req.json(); // reported
+}
+
+function outerHelper(c: any) {
+  return innerHelper(c);
+}
+
+app.put('/helper-nested', async c => outerHelper(c));
+
+function secondContextHelper(other: unknown, c: any) {
+  void other;
+  return c.req.json(); // reported
+}
+
+app.patch('/helper-second-arg', async c => secondContextHelper(null, c));
+
+function cyclicHelper(c: any, flag: boolean): Promise<unknown> {
+  if (flag) return cyclicHelper(c, false);
+  return c.req.json(); // reported
+}
+
+app.post('/helper-cycle', async c => cyclicHelper(c, true));

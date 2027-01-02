@@ -18,15 +18,12 @@ import {
 
 type ReviewAgentPageProps = {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{
-    success?: string;
-    error?: string;
-    platform?: string;
-    tab?: string;
-    returnTo?: string;
-    view?: string;
-  }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
+
+function firstSearchParam(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
 
 async function ReviewAgentPageContent({
   organizationId,
@@ -132,7 +129,7 @@ export default async function ReviewAgentPage({ params, searchParams }: ReviewAg
     tab: initialTab,
     bitbucketView,
     returnTo,
-  } = parseReviewAgentUrlState(name => search[name as keyof typeof search]);
+  } = parseReviewAgentUrlState(name => firstSearchParam(search[name]));
 
   return (
     <OrganizationByPageLayout
@@ -143,8 +140,8 @@ export default async function ReviewAgentPage({ params, searchParams }: ReviewAg
             organizationId={organization.id}
             canManageGitLab={canManageOrganizationBilling(role)}
             organizationName={organization.name}
-            successMessage={search.success}
-            errorMessage={search.error}
+            successMessage={firstSearchParam(search.success)}
+            errorMessage={firstSearchParam(search.error)}
             initialPlatform={platform}
             initialTab={initialTab}
             localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}

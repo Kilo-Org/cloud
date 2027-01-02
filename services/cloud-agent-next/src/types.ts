@@ -96,7 +96,7 @@ function parseBitbucketCloudCloneUrl(
   const pathSegments = url.pathname.split('/');
   if (pathSegments.length !== 3 || pathSegments[0] !== '') return null;
   const [workspaceSegment, repositorySegmentWithSuffix] = pathSegments.slice(1);
-  if (!repositorySegmentWithSuffix?.endsWith('.git')) return null;
+  if (!repositorySegmentWithSuffix?.toLowerCase().endsWith('.git')) return null;
 
   const workspaceSlug = canonicalBitbucketPathSegment(workspaceSegment ?? '');
   const repositorySlug = canonicalBitbucketPathSegment(

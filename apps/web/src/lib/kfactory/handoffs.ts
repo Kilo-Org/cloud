@@ -20,6 +20,7 @@ import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import { taskRevisionUnitConditions, taskRevisionUnits } from './schema';
 import { kfactoryHandoffKindSchema, type KFactoryHandoffKind } from './workflows';
+import { isSupportedKFactoryText, readKFactoryTextStream } from './text';
 import {
   loadKFactoryArtifactPublicationSummaries,
   loadKFactoryLatestArtifactReferences,
@@ -47,23 +48,11 @@ export const MAX_KFACTORY_HANDOFF_IMPLEMENTATION_REFS = 20;
 export const MAX_KFACTORY_HANDOFF_REF_VALUE_CHARS = 500;
 export const MAX_KFACTORY_HANDOFF_LIST_LIMIT = 100;
 
-const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-
-function isSupportedHandoffText(value: string) {
-  if (value.includes('\u0000')) return false;
-  try {
-    return utf8Decoder.decode(utf8Encoder.encode(value)) === value;
-  } catch {
-    return false;
-  }
-}
-
 const handoffTextSchema = z
   .string()
   .min(1)
   .max(MAX_KFACTORY_HANDOFF_TEXT_CHARS)
-  .refine(isSupportedHandoffText, 'Handoff text must be UTF-8 without NUL bytes');
+  .refine(isSupportedKFactoryText, 'Handoff text must be UTF-8 without NUL bytes');
 
 const implementationRefSchema: z.ZodType<KFactoryImplementationRef> = z
   .object({
@@ -72,7 +61,7 @@ const implementationRefSchema: z.ZodType<KFactoryImplementationRef> = z
       .string()
       .min(1)
       .max(MAX_KFACTORY_HANDOFF_REF_VALUE_CHARS)
-      .refine(isSupportedHandoffText, 'Implementation refs must be UTF-8 without NUL bytes'),
+      .refine(isSupportedKFactoryText, 'Implementation refs must be UTF-8 without NUL bytes'),
   })
   .strict();
 
@@ -443,8 +432,7 @@ async function readHandoffTexts(
   return Promise.all(
     streams.map(async stream => {
       if (!stream) throw new Error('KFactory handoff content is unavailable');
-      const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
-      return utf8Decoder.decode(bytes);
+      return readKFactoryTextStream(stream);
     })
   );
 }

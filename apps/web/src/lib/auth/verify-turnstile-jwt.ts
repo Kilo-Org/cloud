@@ -16,7 +16,7 @@ const turnstileJwtPayloadSchema = z.object({
    */
   guid: z.custom<UUID>(value => z.uuid().safeParse(value).success),
   ip: z.string(),
-  iat: z.number(),
+  iat: z.number().int().nonnegative(),
   exp: z.number(),
 });
 

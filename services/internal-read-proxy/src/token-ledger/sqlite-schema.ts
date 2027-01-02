@@ -58,6 +58,9 @@ export const revocationOperation = sqliteTable('revocation_operation', {
 });
 
 export const tokenRateWindow = sqliteTable('token_rate_window', {
+  // Composite rate-limit key, not a read_proxy_token.token_id value (name kept without migration):
+  // `${subject}:${service}` for hash-token requests (rotation keeps the subject/service quota)
+  // and `workload:${workload}:${service}` for STS workload executions.
   tokenId: text('token_id').primaryKey(),
   windowStartMs: integer('window_start_ms').notNull(),
   count: integer('count').notNull(),

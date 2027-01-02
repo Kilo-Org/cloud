@@ -132,20 +132,23 @@ interface DestinationPolicy {
 
 /**
  * Applies the destination policy, including checking every address a hostname
- * resolves to when the caller supplied a resolver.
+ * resolves to when the caller supplied a resolver. Answers a defensive copy of
+ * the validated addresses so callers can pin them, or `undefined` when no
+ * resolution ran (a configured loopback origin, an IP literal, or no resolver).
  */
 const assertAllowedResolvedDestination = async (
   parsed: URL,
   policy: DestinationPolicy
-): Promise<void> => {
+): Promise<readonly string[] | undefined> => {
   const hostname = assertAllowedDestination(parsed, policy.loopbackOrigin);
   if (hostname === undefined || policy.resolveHostAddresses === undefined) {
-    return;
+    return undefined;
   }
   const addresses = await policy.resolveHostAddresses(hostname, policy.signal);
   if (addresses.length === 0 || !addresses.every(address => isPublicAddress(address))) {
     throw nonPublicError(hostname);
   }
+  return [...addresses];
 };
 
 export type { DestinationPolicy, ResolveHostAddresses };

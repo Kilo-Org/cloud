@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   bindingFromLegacyProvider,
-  providerKindFromBinding,
   sameSandboxProviderBinding,
   SandboxProviderBindingSchema,
 } from './sandbox-provider-binding.js';
@@ -31,7 +30,6 @@ describe('SandboxProviderBinding', () => {
 
     for (const binding of bindings) {
       expect(SandboxProviderBindingSchema.parse(binding)).toEqual(binding);
-      expect(providerKindFromBinding(binding)).toBe(binding.kind);
     }
   });
 

@@ -1,5 +1,5 @@
 import 'server-only';
-import { KILO_API_UTS_SCOPES, KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   baseProcedure,
@@ -65,6 +65,7 @@ import {
   untilAborted,
   withinBudget,
 } from '@/lib/bounded-service-fetch';
+import { mapWithConcurrency } from '@/lib/concurrency';
 import {
   readFirstPageStreamState,
   type FirstPageStreamState,
@@ -130,7 +131,12 @@ import {
   assertOrganizationSso,
   personalUtsBearerSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { resolveAccessibleOrganizationIds, tenantCondition } from './accessible-organizations';
+import {
+  assertCliSessionTenant,
+  isPersonalOnlyUtsBearer,
+  resolveSessionTenants,
+  tenantCondition,
+} from './accessible-organizations';
 import { resolveSidebarPrefetchOrganizationAccess } from './sidebar-prefetch-access';
 import {
   MAX_SEARCH_OFFSET,
@@ -162,6 +168,7 @@ import {
   verifySessionPullRequestLink,
 } from '@/lib/integrations/platforms/github/pr-link-identity';
 import { triggerBatchReviewDecisionFetchIfNeeded } from '@/lib/integrations/platforms/github/batch-review-decisions';
+import { tenantCachePredicate } from '@/lib/integrations/platforms/github/webhook-handlers/tenant-predicates';
 import {
   createEmptyPrObservations,
   prObservationsSchema,
@@ -740,43 +747,15 @@ function sessionNotFound() {
 type CliSessionTenantContext = Parameters<typeof ensureOrganizationAccess>[0] &
   Pick<TRPCContext, 'userBearerClientId'>;
 
-/** A UTS history grant without a signed organization. */
-function isPersonalUtsBearer(ctx: CliSessionTenantContext): boolean {
-  return ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined;
-}
-
-/**
- * A personal UTS grant that never reads a session in any organization: a personal-only MCP grant,
- * or a personal grant of any client but the mobile app. The mobile app's personal grant names the
- * organization it reads, which then answers to membership and the organization's live SSO policy.
- */
-function isPersonalOnlyUtsBearer(ctx: CliSessionTenantContext): boolean {
-  return (
-    ctx.utsPersonalScopeOnly === true ||
-    (isPersonalUtsBearer(ctx) && ctx.userBearerClientId !== KILO_MOBILE_CLIENT_ID)
-  );
-}
-
-async function assertCliSessionTenant(
-  ctx: CliSessionTenantContext,
-  organizationId: string | null
-): Promise<void> {
+async function assertWorktreeScope(ctx: CliSessionTenantContext, organizationId: string | null) {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
   if (organizationId === null) return;
-  // A personal UTS grant reaches an organization's session only from the mobile app.
   if (isPersonalOnlyUtsBearer(ctx)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
-  await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), organizationId);
-}
-
-async function assertWorktreeScope(ctx: CliSessionTenantContext, organizationId: string | null) {
-  assertSignedOrganizationScope(ctx, organizationId ?? undefined);
-  if (organizationId !== null) {
-    await resolveSidebarPrefetchOrganizationAccess(ctx, organizationId, () =>
-      ensureOrganizationAccess(ctx, organizationId)
-    );
-  }
+  await resolveSidebarPrefetchOrganizationAccess(ctx, organizationId, () =>
+    ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), organizationId)
+  );
 }
 
 async function assertWorktreeSignedScopeAndSso(
@@ -785,8 +764,11 @@ async function assertWorktreeSignedScopeAndSso(
 ) {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
   if (organizationId === null) return;
+  if (isPersonalOnlyUtsBearer(ctx)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+  }
   try {
-    await assertOrganizationSso(ctx, organizationId);
+    await assertOrganizationSso(personalUtsBearerSsoContext(ctx), organizationId);
   } catch (error) {
     // A missing or soft-deleted organization is soft-hidden by the worktree queries, which
     // require a live membership; its SSO policy is unresolved, so do not turn the hidden
@@ -1555,48 +1537,10 @@ function addGitUrlConditions(whereConditions: SQL[], gitUrl: string | string[] |
 }
 
 /**
- * The tenants a list or search reads, where `null` is the personal tenant. The SQL and hosted
- * (Session Sync) arms share this one answer, so neither can read a tenant the other refuses.
+ * Hosted sessions of every resolved tenant, or a failure when any tenant read fails. The SQL
+ * and hosted (Session Sync) arms share the canonical tenant resolver in
+ * `accessible-organizations.ts`, so neither can read a tenant the other refuses.
  */
-async function resolveSessionTenants(
-  ctx: CliSessionTenantContext,
-  organizationId: string | null | undefined
-): Promise<(string | null)[]> {
-  const scopedOrganizationId =
-    organizationId === undefined ? ctx.signedOrganizationId : organizationId;
-  assertSignedOrganizationScope(ctx, scopedOrganizationId ?? undefined);
-  // Personal-only UTS history grants never list sessions in any organization.
-  if (isPersonalOnlyUtsBearer(ctx)) {
-    if (organizationId !== undefined && organizationId !== null) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-    }
-    return [null];
-  }
-  // The mobile app's personal grant lists an organization only when the input names it; an
-  // omitted organization stays personal.
-  if (isPersonalUtsBearer(ctx) && (organizationId === undefined || organizationId === null)) {
-    return [null];
-  }
-
-  if (scopedOrganizationId === undefined) {
-    // Staff included: a session in an organization the caller does not belong
-    // to is listed only through an explicit `organizationId`, which the
-    // organization access check admits. An organization whose SSO policy refuses
-    // this credential is left out, as an explicit read of it would be.
-    return [null, ...(await resolveAccessibleOrganizationIds(ctx))];
-  }
-
-  if (scopedOrganizationId === null) {
-    return [null];
-  }
-
-  await resolveSidebarPrefetchOrganizationAccess(ctx, scopedOrganizationId, () =>
-    ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), scopedOrganizationId)
-  );
-  return [scopedOrganizationId];
-}
-
-/** Hosted sessions of every resolved tenant, or a failure when any tenant read fails. */
 async function readTenantHostedSessionCandidates(
   userId: string,
   tenants: readonly (string | null)[],
@@ -1860,14 +1804,8 @@ function associatedPrCacheIdentity(
     eq(github_branch_pull_requests.git_url, normalizeGitUrl(gitUrl)),
     eq(github_branch_pull_requests.pr_number, prNumber),
     session.organization_id
-      ? and(
-          eq(github_branch_pull_requests.owned_by_organization_id, session.organization_id),
-          isNull(github_branch_pull_requests.owned_by_user_id)
-        )
-      : and(
-          eq(github_branch_pull_requests.owned_by_user_id, userId),
-          isNull(github_branch_pull_requests.owned_by_organization_id)
-        )
+      ? tenantCachePredicate({ kind: 'organization', organizationId: session.organization_id })
+      : tenantCachePredicate({ kind: 'user', userId })
   ) as SQL;
 }
 
@@ -2387,25 +2325,6 @@ async function loadBatchFallbackCaches(
     rowsByKey.set(key, cacheRow as AssociatedPrCacheRow);
   }
   return rowsByKey;
-}
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  fn: (item: T, index: number) => Promise<R>
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (true) {
-      const index = next++;
-      const item = items[index];
-      if (item === undefined) return;
-      results[index] = await fn(item, index);
-    }
-  });
-  await Promise.all(workers);
-  return results;
 }
 
 /**
@@ -3777,9 +3696,7 @@ export const cliSessionsV2Router = createTRPCRouter({
           cloudAgentSessionId: cloud_agent_session_id,
         });
         if (hosted !== null) {
-          if (hosted.organizationId) {
-            await ensureOrganizationAccess(ctx, hosted.organizationId);
-          }
+          await assertCliSessionTenant(ctx, hosted.organizationId);
           return hosted.row;
         }
         if (session !== undefined) {
@@ -3797,10 +3714,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         });
       }
 
-      assertSignedOrganizationScope(ctx, session.organization_id ?? undefined);
-      if (session.organization_id) {
-        await ensureOrganizationAccess(ctx, session.organization_id);
-      }
+      await assertCliSessionTenant(ctx, session.organization_id);
 
       return session;
     }),
@@ -4073,10 +3987,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       const { session } = row;
 
       // Re-verify current authorization BEFORE any short-circuit.
-      assertSignedOrganizationScope(ctx, session.organization_id ?? undefined);
-      if (session.organization_id) {
-        await ensureOrganizationAccess(ctx, session.organization_id);
-      }
+      await assertCliSessionTenant(ctx, session.organization_id);
 
       return refreshAssociatedPullRequestForSession(ctx.user.id, row, sessionId);
     }),
@@ -4125,20 +4036,24 @@ export const cliSessionsV2Router = createTRPCRouter({
       const signedScopeErrors = new Map<string, unknown>();
       const organizationIds = new Set<string>();
       for (const row of rows) {
+        const organizationId = row.session.organization_id;
         try {
-          assertSignedOrganizationScope(ctx, row.session.organization_id ?? undefined);
+          if (organizationId !== null && isPersonalOnlyUtsBearer(ctx)) {
+            throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+          }
+          assertSignedOrganizationScope(ctx, organizationId ?? undefined);
         } catch (error) {
           signedScopeErrors.set(row.session.session_id, error);
           continue;
         }
-        if (row.session.organization_id) organizationIds.add(row.session.organization_id);
+        if (organizationId) organizationIds.add(organizationId);
       }
 
       const organizationAccessErrors = new Map<string, unknown>();
       await Promise.all(
         [...organizationIds].map(async organizationId => {
           try {
-            await ensureOrganizationAccess(ctx, organizationId);
+            await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), organizationId);
           } catch (error) {
             organizationAccessErrors.set(organizationId, error);
           }

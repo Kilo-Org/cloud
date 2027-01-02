@@ -6,7 +6,7 @@ import type * as DrizzleModule from '@kilocode/web-shared/lib/drizzle';
 import type * as DbModule from '@kilocode/db';
 import type * as DbSchema from '@kilocode/db/schema';
 import type * as TemplateDbModule from './template-db';
-import { existsSync, writeFileSync, mkdirSync } from 'fs';
+import { prepareWorkerDatabase, releaseWorkerDatabase } from './worker-db-handoff';
 import { tmpdir } from 'os';
 import { join, resolve, sep } from 'path';
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- shared CJS helper also loaded by timing-sequencer.cjs
@@ -19,20 +19,10 @@ const currentTestPath = expect.getState().testPath;
 const needsDb = isDbTestFile(currentTestPath);
 const ownPostgres = !needsDb && usesOwnPostgres(currentTestPath);
 
+// Worker handoff flags live outside the repo tree so setup never mutates apps/web
+// (which invalidates @useblacksmith/jest caches).
 const getSetupFlagDir = () =>
   process.env.KILO_JEST_SETUP_TMP_DIR || join(tmpdir(), `kilo-web-jest-${process.ppid}`);
-
-// Use a file-system flag outside the repo tree so setup runs once per worker
-// without mutating apps/web (which invalidates @useblacksmith/jest caches).
-const getSetupFlagPath = (workerId: string) =>
-  join(getSetupFlagDir(), `jest-worker-${workerId}-setup.flag`);
-
-const isSetupCompleted = (workerId: string) => existsSync(getSetupFlagPath(workerId));
-const markSetupCompleted = (workerId: string) => {
-  const flagDir = getSetupFlagDir();
-  mkdirSync(flagDir, { recursive: true });
-  writeFileSync(join(flagDir, `jest-worker-${workerId}-setup.flag`), 'completed');
-};
 
 // Pure unit suites never load drizzle, the schema, template-db, or posthog-node: lazy-loading
 // them only for DB suites keeps the shared setup lightweight for the thousands of suites that
@@ -63,38 +53,54 @@ if (expect.getState().testPath?.startsWith(resolve(__dirname, '../../../../ai-ga
   process.env.KILO_BROWSER_SESSIONS = 'disabled';
 }
 
+let handoffContext:
+  | { workerId: string; flagDir: string; cleanupConnectionString: string }
+  | undefined;
+
 if (dbSetup) {
   const { drizzle, templateDb } = dbSetup;
   beforeAll(async () => {
     const workerId = getEnvVariable('JEST_WORKER_ID');
     if (!workerId) throw new Error('JEST_WORKER_ID environment variable is not set.');
-    if (isSetupCompleted(workerId)) return;
     const originalUrl = getEnvVariable('POSTGRES_URL') ?? '';
-    await templateDb.ensureTemplateDatabase(originalUrl, getSetupFlagDir());
-
     const url = new URL(originalUrl);
-    const targetDbName = url.pathname.slice(1); // Remove leading slash
-    const templateName = templateDb.templateDbNameFor(targetDbName);
-    const dbName = `${targetDbName}-${workerId}`;
+    const targetDbName = url.pathname.slice(1);
+    const workerDbName = `${targetDbName}-${workerId}`;
+    const cleanupUrl = new URL(originalUrl);
+    cleanupUrl.pathname = `/${workerDbName}`;
+    const flagDir = getSetupFlagDir();
 
-    const client = new drizzle.Client({
-      connectionString: originalUrl.replace('sslmode=require&', ''),
-    });
-    await client.connect();
-    try {
-      await templateDb.cloneWorkerDatabase({ adminClient: client, dbName, templateName });
-    } finally {
-      await client.end();
-    }
-    // The setup pool migrated this worker's database before any test ran; that work does not
-    // count as a test touching the database.
-    resetDbTouched();
-
-    // IMPORTANT: Update the environment variable for the current worker process.
-    // We set it to the base URL (without worker ID) so that drizzle.ts can add the worker ID suffix
+    // Drizzle reads the base URL and appends the worker suffix itself.
     process.env.POSTGRES_URL = originalUrl;
 
-    markSetupCompleted(workerId);
+    await prepareWorkerDatabase({
+      flagDir,
+      workerId,
+      ensureTemplateDatabase: () => templateDb.ensureTemplateDatabase(originalUrl, flagDir),
+      cloneWorkerDatabase: async () => {
+        const client = new drizzle.Client({
+          connectionString: originalUrl.replace('sslmode=require&', ''),
+        });
+        await client.connect();
+        try {
+          await templateDb.cloneWorkerDatabase({
+            adminClient: client,
+            dbName: workerDbName,
+            templateName: templateDb.templateDbNameFor(targetDbName),
+          });
+        } finally {
+          await client.end();
+        }
+      },
+    });
+    handoffContext = {
+      workerId,
+      flagDir,
+      cleanupConnectionString: cleanupUrl.toString(),
+    };
+    // Cloning or replacing the worker database before any test ran does not count as a test
+    // touching the database.
+    resetDbTouched();
   }, 120000);
 } else {
   // Pure unit and @jest-own-postgres suites skip template migration and worker DB cloning
@@ -182,20 +188,38 @@ afterAll(async () => {
     await posthogPromise;
     return;
   }
-  // DB-classified suites that never actually queried Postgres leave their worker database clean.
-  if (wasDbTouched()) {
-    try {
-      await dbSetup.drizzle.cleanupDbForTest();
-    } finally {
-      resetDbTouched();
-    }
+  const context = handoffContext;
+  if (!context) {
+    await posthogPromise;
+    return;
   }
-  await dbSetup.drizzle.closeAllDrizzleConnections();
-  const remainingClosers = globalThis.__kilocodeDrizzleClosers;
-  if (remainingClosers && remainingClosers.size > 0) {
-    const snapshot = [...remainingClosers];
-    remainingClosers.clear();
-    await Promise.all(snapshot.map(close => close()));
+  let hasReleaseError = false;
+  let releaseError: unknown;
+  try {
+    await releaseWorkerDatabase({
+      flagDir: context.flagDir,
+      workerId: context.workerId,
+      wasTouched: wasDbTouched,
+      resetTouched: resetDbTouched,
+      closeConnections: async () => {
+        await dbSetup.drizzle.closeAllDrizzleConnections();
+        const remainingClosers = globalThis.__kilocodeDrizzleClosers;
+        if (remainingClosers && remainingClosers.size > 0) {
+          const snapshot = [...remainingClosers];
+          remainingClosers.clear();
+          await Promise.all(snapshot.map(close => close()));
+        }
+      },
+      cleanup: () =>
+        dbSetup.drizzle.cleanupDbForTestWithFreshConnection(context.cleanupConnectionString),
+    });
+  } catch (error) {
+    hasReleaseError = true;
+    releaseError = error;
+  }
+  if (hasReleaseError) {
+    await posthogPromise.catch(() => undefined);
+    throw releaseError;
   }
   await posthogPromise;
 }, 10000);

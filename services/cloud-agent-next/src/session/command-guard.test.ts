@@ -1,7 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { CONTROL_PLANE_SANDBOX_PERMISSION } from '../shared/control-plane-permission.js';
+import {
+  CONTROL_PLANE_SANDBOX_PERMISSION,
+  NATIVE_WAKEUP_DENIALS,
+} from '../shared/control-plane-permission.js';
 import { buildGitHubReviewBashRules } from '../shared/github-review-bash-rules.js';
+import { MAX_KILO_CONFIG_BYTES } from '../shared/runtime-environment.js';
 import {
   BITBUCKET_REVIEW_ENV_KEYS,
   BITBUCKET_REVIEW_INPUT_FILE_NAME,
@@ -606,6 +610,18 @@ describe('code-review command guard policy', () => {
         '-s{s,X} POST',
         '-i{s,f} event=APPROVE',
         '-s{i,f} event=APPROVE',
+        '-vX POST',
+        '-vf body=hi',
+        '-vF body=hi',
+        '-vvX POST',
+        '-viX POST',
+        '-ivX POST',
+        '-vsX POST',
+        '-svX POST',
+        "-v'X' POST",
+        '-v"X" POST',
+        '-v\\X POST',
+        '-v{X,x} POST',
       ]) {
         const command = `${endpoint} ${suffix}`;
         expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('deny');
@@ -1646,11 +1662,12 @@ describe('security-remediation push command guard policy', () => {
 
 describe('command guard permission payload budget', () => {
   // Linux `execve` rejects a single argument or environment string longer than
-  // MAX_ARG_STRLEN (131,072 bytes) with E2BIG. KILO_CONFIG_CONTENT carries the
-  // serialized permission map alongside provider, MCP server, and agent
-  // configuration, so the guard's serialized permission map must stay well
-  // below that kernel limit to leave headroom for the rest of the config.
-  const PERMISSION_BUDGET_BYTES = 96 * 1024;
+  // MAX_ARG_STRLEN (131,072 bytes) with E2BIG. The wrapper caps the full
+  // serialized KILO_CONFIG_CONTENT at MAX_KILO_CONFIG_BYTES; keep the
+  // serialized permission map below that cap to leave headroom for provider,
+  // MCP server, and agent configuration.
+  const NON_PERMISSION_CONFIG_HEADROOM_BYTES = 16 * 1024;
+  const PERMISSION_BUDGET_BYTES = MAX_KILO_CONFIG_BYTES - NON_PERMISSION_CONFIG_HEADROOM_BYTES;
   const bitbucketReviewId = '123e4567-e89b-12d3-a456-426614174023';
 
   type GuardCase = {
@@ -1722,5 +1739,55 @@ describe('command guard permission payload budget', () => {
     });
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(0);
+  });
+
+  it('keeps a realistic GitHub code-review runtime config within the wrapper limit', () => {
+    const entry = cases[0];
+    if (!entry) throw new Error('Expected code-review github case');
+    const guardPermissions = getCommandGuardPermissions(
+      entry.policy,
+      '/workspace/app',
+      entry.reviewId
+    );
+    const guardBash = guardPermissions.bash;
+    if (typeof guardBash !== 'object') throw new Error('Expected command guard bash map');
+    const config = {
+      autoupdate: false,
+      snapshot: false,
+      permission: {
+        ...CONTROL_PLANE_SANDBOX_PERMISSION,
+        ...guardPermissions,
+        ...NATIVE_WAKEUP_DENIALS,
+        bash: { ...guardBash, ...buildGitHubReviewBashRules() },
+        code_review_publish_review_summary: 'allow',
+      },
+      provider: {
+        kilo: {
+          options: {
+            apiKey: 'k'.repeat(300),
+            kilocodeToken: 'k'.repeat(300),
+            kilocodeOrganizationId: 'org_1234567890',
+            baseURL: 'https://api.kilo.ai/api/gateway',
+          },
+        },
+      },
+      mcp: {
+        code_review: {
+          type: 'local',
+          command: ['github-review-publish-mcp'],
+          timeout: 80_000,
+          codemode: false,
+        },
+        workspace: {
+          type: 'remote',
+          url: 'https://worker.kilo.ai/workspace/mcp',
+          oauth: false,
+          headers: { Authorization: `Bearer ${'m'.repeat(300)}` },
+        },
+      },
+    };
+    expect(Buffer.byteLength(JSON.stringify(config), 'utf8')).toBeLessThanOrEqual(
+      MAX_KILO_CONFIG_BYTES
+    );
   });
 });

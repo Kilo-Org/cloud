@@ -74,9 +74,7 @@ src/lib/security-agent/
     ├── manual-remediation-client.ts
     ├── manual-sync-client.ts
     ├── security-sync-worker-client.ts
-    ├── security-worker-request.ts
-    ├── structured-output.ts
-    └── triage-service.ts
+    └── security-worker-request.ts
 ```
 
 The scheduled sync worker lives in `services/security-sync/`. Dependabot alert
@@ -117,7 +115,10 @@ parsing (`parseDependabotAlert()`) lives in
 
 #### `github/dependabot-api.ts`
 
-- `fetchAllDependabotAlerts()` - Fetch ALL alerts (open, fixed, dismissed) with pagination
+- `checkDependabotAlertsAvailability()` - Probe whether Dependabot alerts are available per repository
+- `classifyFetchAlertsError()` - Classify GitHub API error responses for alert availability checks
+- `dismissDependabotAlert()` / `dismissDependabotAlertByRepositoryId()` - Dismiss alerts through cached installation tokens
+- `invalidateDependabotDismissTokenCache()` - Clear cached dismissal clients
 - Uses `@octokit/rest` with installation token authentication
 
 #### `github/permissions.ts`
@@ -132,8 +133,6 @@ parsing (`parseDependabotAlert()`) lives in
 
 ### 5. LLM Analysis
 
-- `services/triage-service.ts` - Tier 1 triage that assesses finding relevance and filters noise before sandbox analysis
-- `services/structured-output.ts` - Shared structured-output, metrics, and fallback plumbing
 - `services/manual-analysis-client.ts` - Requests manual analysis through the security worker route
 - `db/security-analysis.ts` - Analysis reservations, queue state, and persistence
 - `services/security-auto-analysis/` - Worker that runs automated triage, sandbox analysis, extraction, and remediation callbacks

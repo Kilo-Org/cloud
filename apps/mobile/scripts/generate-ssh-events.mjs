@@ -30,6 +30,47 @@ export const KOTLIN_MODULE_PATH = join(androidDir, 'ReactNativeSshModule.kt');
 export const KOTLIN_REGISTRY_PATH = join(androidDir, 'SshRegistry.kt');
 export const TYPESCRIPT_TYPES_PATH = join(typescriptDir, 'ReactNativeSsh.types.ts');
 export const TYPESCRIPT_SFTP_PATH = join(typescriptDir, 'sftp.ts');
+export const SWIFT_TERMINAL_MODULE_PATH = join(
+  iosDir,
+  'Terminal',
+  'ReactNativeSshTerminalModule.swift'
+);
+export const SWIFT_TERMINAL_VIEW_PATH = join(
+  iosDir,
+  'Terminal',
+  'ReactNativeSshTerminalView.swift'
+);
+export const SWIFT_FEED_SOURCE_PATH = join(iosDir, 'Terminal', 'FeedSource.swift');
+export const KOTLIN_TERMINAL_MODULE_PATH = join(
+  androidDir,
+  'terminal',
+  'ReactNativeSshTerminalModule.kt'
+);
+export const KOTLIN_TERMINAL_VIEW_PATH = join(
+  androidDir,
+  'terminal',
+  'ReactNativeSshTerminalView.kt'
+);
+export const KOTLIN_FEED_SOURCE_PATH = join(androidDir, 'terminal', 'FeedSource.kt');
+export const TYPESCRIPT_TERMINAL_MODULE_PATH = join(
+  typescriptDir,
+  'terminal',
+  'ReactNativeSshTerminalModule.ts'
+);
+export const TYPESCRIPT_FEED_SOURCE_PATH = join(typescriptDir, 'terminal', 'feedSource.ts');
+export const TYPESCRIPT_TERMINAL_TYPES_PATH = join(typescriptDir, 'terminal', 'terminal.types.ts');
+
+const TERMINAL_EVENT_SOURCES = {
+  swiftModule: SWIFT_TERMINAL_MODULE_PATH,
+  swiftView: SWIFT_TERMINAL_VIEW_PATH,
+  swiftFeedSource: SWIFT_FEED_SOURCE_PATH,
+  kotlinModule: KOTLIN_TERMINAL_MODULE_PATH,
+  kotlinView: KOTLIN_TERMINAL_VIEW_PATH,
+  kotlinFeedSource: KOTLIN_FEED_SOURCE_PATH,
+  typescriptModule: TYPESCRIPT_TERMINAL_MODULE_PATH,
+  typescriptFeedSource: TYPESCRIPT_FEED_SOURCE_PATH,
+  typescriptTypes: TYPESCRIPT_TERMINAL_TYPES_PATH,
+};
 
 const EVENT_PATTERN = /^on[A-Z][A-Za-z0-9]*$/;
 
@@ -286,6 +327,362 @@ function checkTypeScriptTypesSource(catalog, errors) {
   }
 }
 
+function skipLineComment(source, index) {
+  const end = source.indexOf('\n', index + 2);
+  return end < 0 ? source.length : end + 1;
+}
+
+function skipBlockComment(source, index) {
+  const end = source.indexOf('*/', index + 2);
+  return end < 0 ? source.length : end + 2;
+}
+
+function skipQuotedText(source, index) {
+  const quote = source[index];
+  let cursor = index + 1;
+  while (cursor < source.length) {
+    if (source[cursor] === '\\') {
+      cursor += 2;
+      continue;
+    }
+    if (source[cursor] === quote) {
+      return cursor + 1;
+    }
+    cursor += 1;
+  }
+  return source.length;
+}
+
+function extractBraceBlock(source, openIndex) {
+  let depth = 0;
+  let index = openIndex;
+  while (index < source.length) {
+    const character = source[index];
+    if (character === '/' && source[index + 1] === '/') {
+      index = skipLineComment(source, index);
+      continue;
+    }
+    if (character === '/' && source[index + 1] === '*') {
+      index = skipBlockComment(source, index);
+      continue;
+    }
+    if (character === '"' || character === "'" || character === '`') {
+      index = skipQuotedText(source, index);
+      continue;
+    }
+    if (character === '{') {
+      depth += 1;
+    } else if (character === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return source.slice(openIndex + 1, index);
+      }
+    }
+    index += 1;
+  }
+  return null;
+}
+
+function extractBlockEvents(source, anchor, blockLabel, pathLabel, errors) {
+  const match = anchor.exec(source);
+  if (match === null) {
+    errors.push(`${pathLabel}: missing ${blockLabel} declaration`);
+    return null;
+  }
+  const openIndex = match.index + match[0].lastIndexOf('{');
+  const block = extractBraceBlock(source, openIndex);
+  if (block === null) {
+    errors.push(`${pathLabel}: unbalanced ${blockLabel} declaration`);
+    return null;
+  }
+  const eventsMatch = /\bEvents\s*\(([\s\S]*?)\)/.exec(block);
+  if (eventsMatch === null) {
+    errors.push(`${pathLabel}: ${blockLabel} is missing an Events declaration`);
+    return null;
+  }
+  return [...eventsMatch[1].matchAll(/"([^"]+)"/g)].map(eventsMatch => eventsMatch[1] ?? '');
+}
+
+function extractEventNames(source, pattern) {
+  return [...source.matchAll(pattern)].map(match => match[1] ?? '');
+}
+
+function checkUndeclaredEmitters(declared, emitted, emitterLabel, declarationLabel, errors) {
+  if (declared === null || emitted === null) {
+    return;
+  }
+  const declaredSet = new Set(declared);
+  const undeclared = [...new Set(emitted)].filter(name => !declaredSet.has(name));
+  if (undeclared.length > 0) {
+    errors.push(
+      `${emitterLabel}: emits undeclared event(s) ${undeclared.map(name => JSON.stringify(name)).join(', ')} not declared by ${declarationLabel}`
+    );
+  }
+}
+
+function verifyEventContract(errors, entries) {
+  const normalized = [];
+  for (const { label, events, allowDuplicates = false } of entries) {
+    const seen = new Set();
+    for (const name of events) {
+      if (!EVENT_PATTERN.test(name)) {
+        errors.push(`${label}: invalid event name ${JSON.stringify(name)}`);
+      }
+      if (!allowDuplicates && seen.has(name)) {
+        errors.push(`${label}: duplicate event name ${JSON.stringify(name)}`);
+      }
+      seen.add(name);
+    }
+    const sorted = [...seen].sort();
+    if (sorted.length === 0) {
+      errors.push(`${label}: no event names found`);
+      continue;
+    }
+    normalized.push({ label, sorted });
+  }
+  if (normalized.length === 0) {
+    return;
+  }
+  const reference = normalized[0];
+  for (const entry of normalized.slice(1)) {
+    if (JSON.stringify(entry.sorted) !== JSON.stringify(reference.sorted)) {
+      errors.push(
+        `${entry.label}: events [${entry.sorted.join(', ')}] must match ${reference.label} [${reference.sorted.join(', ')}]`
+      );
+    }
+  }
+}
+
+function findTypeAliasBrace(source, start) {
+  let index = start;
+  while (index < source.length) {
+    const character = source[index];
+    if (character === '/' && source[index + 1] === '/') {
+      index = skipLineComment(source, index);
+      continue;
+    }
+    if (character === '/' && source[index + 1] === '*') {
+      index = skipBlockComment(source, index);
+      continue;
+    }
+    if (character === '"' || character === "'" || character === '`') {
+      index = skipQuotedText(source, index);
+      continue;
+    }
+    if (character === ';') {
+      return -1;
+    }
+    if (character === '{') {
+      return index;
+    }
+    index += 1;
+  }
+  return -1;
+}
+
+function extractNativeTerminalViewEventKeys(source, pathLabel, errors) {
+  const typeStart = source.indexOf('export type NativeTerminalViewProps');
+  if (typeStart < 0) {
+    errors.push(`${pathLabel}: missing NativeTerminalViewProps type`);
+    return null;
+  }
+  const openIndex = findTypeAliasBrace(source, typeStart);
+  if (openIndex < 0) {
+    errors.push(`${pathLabel}: missing NativeTerminalViewProps event contract`);
+    return null;
+  }
+  const body = extractBraceBlock(source, openIndex);
+  if (body === null) {
+    errors.push(`${pathLabel}: unbalanced NativeTerminalViewProps event contract`);
+    return null;
+  }
+  return [...body.matchAll(/^\s{2}(on[A-Z][A-Za-z0-9]*)\??:/gm)].map(match => match[1] ?? '');
+}
+
+/**
+ * Returns every cross-platform drift in the ReactNativeSshTerminal module's
+ * feed-source and view event contracts.
+ */
+export function checkTerminalEvents(overrides = {}) {
+  const errors = [];
+  const sources = {};
+  for (const [key, path] of Object.entries(TERMINAL_EVENT_SOURCES)) {
+    if (Object.prototype.hasOwnProperty.call(overrides, key)) {
+      const value = overrides[key];
+      if (value === null || value === undefined) {
+        errors.push(`${displayPath(path)}: missing source file`);
+        sources[key] = null;
+      } else {
+        sources[key] = value;
+      }
+    } else {
+      sources[key] = readSource(path, errors);
+    }
+  }
+
+  const swiftModule = sources.swiftModule;
+  const kotlinModule = sources.kotlinModule;
+  const swiftFeedSource = sources.swiftFeedSource;
+  const kotlinFeedSource = sources.kotlinFeedSource;
+  const swiftView = sources.swiftView;
+  const kotlinView = sources.kotlinView;
+  const typescriptModule = sources.typescriptModule;
+  const typescriptFeedSource = sources.typescriptFeedSource;
+  const typescriptTypes = sources.typescriptTypes;
+
+  const kotlinFeedDeclared =
+    kotlinModule === null
+      ? null
+      : extractBlockEvents(
+          kotlinModule,
+          /Class\(FeedSource::class\)\s*\{/,
+          'Class(FeedSource::class)',
+          displayPath(KOTLIN_TERMINAL_MODULE_PATH),
+          errors
+        );
+  const swiftFeedEmitted =
+    swiftFeedSource === null
+      ? null
+      : extractEventNames(swiftFeedSource, /\bemit\(\s*event:\s*"([^"]+)"/g);
+  const kotlinFeedEmitted =
+    kotlinFeedSource === null ? null : extractEventNames(kotlinFeedSource, /\bemit\(\s*"([^"]+)"/g);
+  const typescriptFeedAdded =
+    typescriptModule === null
+      ? null
+      : extractEventNames(typescriptModule, /\baddListener\(\s*event:\s*['"]([^'"]+)['"]/g);
+  const typescriptFeedRemoved =
+    typescriptModule === null
+      ? null
+      : extractEventNames(typescriptModule, /\bremoveListener\(\s*event:\s*['"]([^'"]+)['"]/g);
+  const typescriptFeedBound =
+    typescriptFeedSource === null
+      ? null
+      : extractEventNames(typescriptFeedSource, /\baddListener\(\s*['"]([^'"]+)['"]/g);
+
+  checkUndeclaredEmitters(
+    kotlinFeedDeclared,
+    swiftFeedEmitted,
+    `${displayPath(SWIFT_FEED_SOURCE_PATH)}: emit`,
+    displayPath(KOTLIN_TERMINAL_MODULE_PATH),
+    errors
+  );
+  checkUndeclaredEmitters(
+    kotlinFeedDeclared,
+    kotlinFeedEmitted,
+    `${displayPath(KOTLIN_FEED_SOURCE_PATH)}: emit`,
+    displayPath(KOTLIN_TERMINAL_MODULE_PATH),
+    errors
+  );
+
+  const swiftViewDeclared =
+    swiftModule === null
+      ? null
+      : extractBlockEvents(
+          swiftModule,
+          /View\(ReactNativeSshTerminalView\.self\)\s*\{/,
+          'View(ReactNativeSshTerminalView.self)',
+          displayPath(SWIFT_TERMINAL_MODULE_PATH),
+          errors
+        );
+  const kotlinViewDeclared =
+    kotlinModule === null
+      ? null
+      : extractBlockEvents(
+          kotlinModule,
+          /View\(ReactNativeSshTerminalView::class\)\s*\{/,
+          'View(ReactNativeSshTerminalView::class)',
+          displayPath(KOTLIN_TERMINAL_MODULE_PATH),
+          errors
+        );
+  const swiftViewDispatchers =
+    swiftView === null
+      ? null
+      : extractEventNames(
+          swiftView,
+          /\bpublic\s+let\s+(on[A-Z][A-Za-z0-9]*)\s*=\s*EventDispatcher\(\)/g
+        );
+  const kotlinViewEmitted =
+    kotlinView === null
+      ? null
+      : extractEventNames(kotlinView, /\bTerminalViewEvents\.emit\(\s*[^,]+,\s*"([^"]+)"/g);
+  const typescriptViewKeys =
+    typescriptTypes === null
+      ? null
+      : extractNativeTerminalViewEventKeys(
+          typescriptTypes,
+          displayPath(TYPESCRIPT_TERMINAL_TYPES_PATH),
+          errors
+        );
+
+  checkUndeclaredEmitters(
+    kotlinViewDeclared,
+    kotlinViewEmitted,
+    `${displayPath(KOTLIN_TERMINAL_VIEW_PATH)}: TerminalViewEvents.emit`,
+    displayPath(KOTLIN_TERMINAL_MODULE_PATH),
+    errors
+  );
+
+  const feedEntries = [
+    {
+      label: `${displayPath(KOTLIN_TERMINAL_MODULE_PATH)}: FeedSource Events`,
+      events: kotlinFeedDeclared,
+    },
+    {
+      label: `${displayPath(SWIFT_FEED_SOURCE_PATH)}: emit events`,
+      events: swiftFeedEmitted,
+      allowDuplicates: true,
+    },
+    {
+      label: `${displayPath(KOTLIN_FEED_SOURCE_PATH)}: emit events`,
+      events: kotlinFeedEmitted,
+      allowDuplicates: true,
+    },
+    {
+      label: `${displayPath(TYPESCRIPT_TERMINAL_MODULE_PATH)}: addListener events`,
+      events: typescriptFeedAdded,
+      allowDuplicates: true,
+    },
+    {
+      label: `${displayPath(TYPESCRIPT_TERMINAL_MODULE_PATH)}: removeListener events`,
+      events: typescriptFeedRemoved,
+      allowDuplicates: true,
+    },
+    {
+      label: `${displayPath(TYPESCRIPT_FEED_SOURCE_PATH)}: addListener events`,
+      events: typescriptFeedBound,
+      allowDuplicates: true,
+    },
+  ].filter(entry => entry.events !== null);
+  verifyEventContract(errors, feedEntries);
+
+  const viewEntries = [
+    {
+      label: `${displayPath(SWIFT_TERMINAL_MODULE_PATH)}: View Events`,
+      events: swiftViewDeclared,
+    },
+    {
+      label: `${displayPath(KOTLIN_TERMINAL_MODULE_PATH)}: View Events`,
+      events: kotlinViewDeclared,
+    },
+    {
+      label: `${displayPath(SWIFT_TERMINAL_VIEW_PATH)}: EventDispatcher properties`,
+      events: swiftViewDispatchers,
+    },
+    {
+      label: `${displayPath(KOTLIN_TERMINAL_VIEW_PATH)}: TerminalViewEvents.emit events`,
+      events: kotlinViewEmitted,
+      allowDuplicates: true,
+    },
+    {
+      label: `${displayPath(TYPESCRIPT_TERMINAL_TYPES_PATH)}: NativeTerminalViewProps event keys`,
+      events: typescriptViewKeys,
+    },
+  ].filter(entry => entry.events !== null);
+  verifyEventContract(errors, viewEntries);
+
+  return errors;
+}
+
 function checkTypeScriptSftpSource(catalog, errors) {
   const source = readSource(TYPESCRIPT_SFTP_PATH, errors);
   if (source === null) {
@@ -324,6 +721,7 @@ export function checkSshEvents() {
   checkKotlinRegistrySource(catalog, errors);
   checkTypeScriptTypesSource(catalog, errors);
   checkTypeScriptSftpSource(catalog, errors);
+  errors.push(...checkTerminalEvents());
   return errors;
 }
 

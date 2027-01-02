@@ -8,6 +8,7 @@ import type {
   DeletionHandlerContext,
   DeletionHandlerOutcome,
 } from '@/lib/user/deletion-queue/deletion-types';
+import { isInternalOrRelayEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import {
   classifyResponse,
   configurationMissing,
@@ -118,6 +119,57 @@ function pylonEmailList(value: unknown): string[] {
     if (email) emails.push(email);
   }
   return emails;
+}
+
+export type PylonExternalEmailResult =
+  | { kind: 'resolved'; email: string }
+  | { kind: 'absent' }
+  | { kind: 'unresolved' };
+
+export type ExtractPylonExternalEmailOptions = {
+  normalizeEmail: (value: unknown) => string | null | undefined;
+  relayRecipients: 'first' | 'unique';
+};
+
+export type PylonExternalEmailMessage = {
+  fromEmail: unknown;
+  toEmails: unknown;
+  contactEmail: unknown;
+  authorUserEmail: unknown;
+};
+
+export function extractPylonExternalEmail(
+  message: PylonExternalEmailMessage,
+  options: ExtractPylonExternalEmailOptions
+): PylonExternalEmailResult {
+  const { normalizeEmail, relayRecipients } = options;
+  const fromEmail = normalizeEmail(message.fromEmail);
+  if (fromEmail && isInternalOrRelayEmail(fromEmail)) {
+    const rawToEmails = message.toEmails;
+    if (Array.isArray(rawToEmails)) {
+      let uniqueExternal: string | undefined;
+      for (const entry of rawToEmails) {
+        const email = normalizeEmail(entry);
+        if (!email) {
+          if (relayRecipients === 'unique') return { kind: 'unresolved' };
+          continue;
+        }
+        if (isInternalOrRelayEmail(email)) continue;
+        if (relayRecipients === 'first') return { kind: 'resolved', email };
+        if (uniqueExternal === undefined) uniqueExternal = email;
+        else if (uniqueExternal !== email) return { kind: 'unresolved' };
+      }
+      if (uniqueExternal !== undefined) return { kind: 'resolved', email: uniqueExternal };
+    } else if (relayRecipients === 'unique' && rawToEmails !== undefined && rawToEmails !== null) {
+      return { kind: 'unresolved' };
+    }
+  }
+
+  for (const value of [message.contactEmail, message.fromEmail, message.authorUserEmail]) {
+    const email = normalizeEmail(value);
+    if (email && !isInternalOrRelayEmail(email)) return { kind: 'resolved', email };
+  }
+  return { kind: 'absent' };
 }
 
 export type PylonIssue = {

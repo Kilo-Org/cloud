@@ -12,9 +12,11 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, spyOn } from 'bun:test';
+import { PROC_READ_CONCURRENCY } from '../tool-cgroup';
 import {
   confirmedWorkloadMembers,
+  createOomProtectionCache,
   createOwnedProcessScope,
   isKernelThread,
   migrateWorkloadProcesses,
@@ -24,6 +26,7 @@ import {
   setupDescendants,
   type ProcessScan,
 } from './owned-processes';
+import type { WorkloadProcessEntry } from './workload-cgroup';
 
 function stat(pid: number, comm: string, flags: number, startedAt: number): string {
   const kernelThread = (flags & PF_KTHREAD) !== 0;
@@ -36,6 +39,15 @@ function gone(code: 'ENOENT' | 'ESRCH'): NodeJS.ErrnoException {
   const error = new Error(code) as NodeJS.ErrnoException;
   error.code = code;
   return error;
+}
+
+async function rejectionMessage(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  throw new Error('expected promise to reject');
 }
 
 function scan(files: Map<string, string>, names: string[]): ProcessScan {
@@ -93,7 +105,7 @@ describe('process identity scan', () => {
       },
     };
 
-    await expect(scanProcessIdentities(input)).rejects.toThrow('read denied');
+    expect(await rejectionMessage(scanProcessIdentities(input))).toContain('read denied');
   });
 
   it('skips ESRCH as a definite process disappearance', async () => {
@@ -109,13 +121,114 @@ describe('process identity scan', () => {
   });
 
   it('fails the scan when a present process has a malformed stat', async () => {
-    await expect(
-      scanProcessIdentities({
-        procRoot: '/proc',
-        readdir: async () => ['1'],
-        readFile: async () => '1 (node) malformed',
-      })
-    ).rejects.toThrow('Process identity unavailable');
+    expect(
+      await rejectionMessage(
+        scanProcessIdentities({
+          procRoot: '/proc',
+          readdir: async () => ['1'],
+          readFile: async () => '1 (node) malformed',
+        })
+      )
+    ).toContain('Process identity unavailable');
+  });
+
+  it('bounds concurrent stat reads while preserving directory order', async () => {
+    const names = Array.from({ length: 48 }, (_, index) => String(1000 + index));
+    let inFlight = 0;
+    let peak = 0;
+    const identities = await scanProcessIdentities({
+      procRoot: '/proc',
+      readdir: async () => names,
+      readFile: async file => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        try {
+          await new Promise(resolve => setTimeout(resolve, 1));
+          const pid = Number(file.split('/')[2]);
+          return stat(pid, 'worker', 0, 5000 + pid);
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    });
+
+    expect(peak).toBeLessThanOrEqual(PROC_READ_CONCURRENCY);
+    expect(peak).toBe(PROC_READ_CONCURRENCY);
+    expect(identities.map(identity => identity.pid)).toEqual(names.map(Number));
+  });
+
+  it('stops scheduling stat reads after a fail-closed error', async () => {
+    const names = Array.from({ length: 64 }, (_, index) => String(2000 + index));
+    let started = 0;
+    expect(
+      await rejectionMessage(
+        scanProcessIdentities({
+          procRoot: '/proc',
+          readdir: async () => names,
+          readFile: async file => {
+            started += 1;
+            if (started === 1) {
+              const error = new Error('denied') as NodeJS.ErrnoException;
+              error.code = 'EACCES';
+              throw error;
+            }
+            const pid = Number(file.split('/')[2]);
+            return stat(pid, 'worker', 0, 6000 + pid);
+          },
+        })
+      )
+    ).toContain('denied');
+    expect(started).toBeLessThan(names.length);
+  });
+});
+
+describe('oom protection cache', () => {
+  it('caches by pid, start time and score with bounded eviction and expiry', () => {
+    let now = 1_000;
+    const cache = createOomProtectionCache({ maxEntries: 2, ttlMs: 100, now: () => now });
+
+    expect(cache.get(1, '10', '-1000')).toBe(false);
+    cache.remember(1, '10', '-1000');
+    cache.remember(2, '20', '0');
+    expect(cache.get(1, '10', '-1000')).toBe(true);
+    cache.remember(3, '30', '0');
+
+    expect(cache.size).toBe(2);
+    expect(cache.get(2, '20', '0')).toBe(false);
+    expect(cache.get(1, '10', '-1000')).toBe(true);
+    expect(cache.get(3, '30', '0')).toBe(true);
+    expect(cache.get(1, '10', '0')).toBe(false);
+    expect(cache.get(1, '10', '-1000')).toBe(false);
+
+    cache.remember(4, '40', '0');
+    expect(cache.get(4, '41', '0')).toBe(false);
+    expect(cache.get(4, '40', '0')).toBe(false);
+
+    cache.remember(5, '50', '0');
+    now += 100;
+    expect(cache.get(5, '50', '0')).toBe(false);
+
+    cache.remember(6, 'not-a-start-time', '0');
+    expect(cache.get(6, 'not-a-start-time', '0')).toBe(false);
+
+    cache.remember(7, '70', '0');
+    cache.invalidate(7);
+    expect(cache.get(7, '70', '0')).toBe(false);
+  });
+
+  it('drops entries for disappeared pids and identity changes on reconcile', () => {
+    const cache = createOomProtectionCache({ now: () => 0 });
+    cache.remember(1, '10', '-1000');
+    cache.remember(2, '20', '0');
+    cache.reconcile([
+      { pid: 2, startTime: '21' },
+      { pid: 3, startTime: '30' },
+    ]);
+    expect(cache.get(1, '10', '-1000')).toBe(false);
+    expect(cache.get(2, '20', '0')).toBe(false);
+    cache.remember(4, '40', '0');
+    cache.clear();
+    expect(cache.size).toBe(0);
   });
 });
 
@@ -164,6 +277,384 @@ describe('workload process migration', () => {
     expect(reads).toBe(0);
     expect(writes).toBe(0);
     expect(migrated).toBe(0);
+  });
+
+  it('bounds concurrent uncached OOM checks', async () => {
+    const pids = Array.from({ length: 40 }, (_, index) => 100 + index);
+    const table = new Map<number, WorkloadProcessEntry>(
+      pids.map(pid => [
+        pid,
+        { pid, ppid: 1, argv: ['tool'], exe: '/usr/bin/tool', startTime: String(pid + 1_000) },
+      ])
+    );
+    let inFlight = 0;
+    let peak = 0;
+    const run = (oomConcurrency?: number) =>
+      migrateWorkloadProcesses({
+        pids,
+        table,
+        members: new Set(pids),
+        procRoot: '/proc',
+        write: () => undefined,
+        readMembers: async () => [],
+        oomScoreAdj: '0',
+        ...(oomConcurrency === undefined ? {} : { oomConcurrency }),
+        ensureOomScoreAdj: async () => {
+          inFlight += 1;
+          peak = Math.max(peak, inFlight);
+          try {
+            await new Promise(resolve => setTimeout(resolve, 1));
+            return true;
+          } finally {
+            inFlight -= 1;
+          }
+        },
+        identityMatches: async () => true,
+      });
+
+    await run();
+    expect(peak).toBeLessThanOrEqual(PROC_READ_CONCURRENCY);
+    expect(peak).toBe(PROC_READ_CONCURRENCY);
+
+    peak = 0;
+    await run(10_000);
+    expect(peak).toBeLessThanOrEqual(PROC_READ_CONCURRENCY);
+  });
+
+  it('caches confirmed protection, loads full entries lazily and revalidates on expiry', async () => {
+    const procRoot = mkdtempSync(join(tmpdir(), 'owned-processes-'));
+    try {
+      let now = 0;
+      const cache = createOomProtectionCache({ now: () => now, ttlMs: 1_000 });
+      const pids = [11, 12];
+      for (const pid of pids) {
+        mkdirSync(join(procRoot, String(pid)));
+        writeFileSync(join(procRoot, String(pid), 'oom_score_adj'), '0\n');
+      }
+      const statTable = new Map<number, WorkloadProcessEntry>(
+        pids.map(pid => [
+          pid,
+          { pid, ppid: 1, argv: [], startTime: String(pid * 50), statOnly: true },
+        ])
+      );
+      const fullEntries = new Map<number, WorkloadProcessEntry>(
+        pids.map(pid => [
+          pid,
+          { pid, ppid: 1, argv: ['tool'], exe: '/usr/bin/tool', startTime: String(pid * 50) },
+        ])
+      );
+      let ensures = 0;
+      let loads = 0;
+      let matches = 0;
+      const run = () =>
+        migrateWorkloadProcesses({
+          pids,
+          table: statTable,
+          members: new Set(pids),
+          procRoot,
+          write: () => undefined,
+          readMembers: async () => [],
+          oomScoreAdj: '0',
+          oomCache: cache,
+          ensureOomScoreAdj: async () => {
+            ensures += 1;
+            return true;
+          },
+          loadEntry: async pid => {
+            loads += 1;
+            return fullEntries.get(pid);
+          },
+          identityMatches: async () => {
+            matches += 1;
+            return true;
+          },
+        });
+
+      await run();
+      expect(ensures).toBe(2);
+      expect(loads).toBe(2);
+      expect(matches).toBe(2);
+      expect(cache.size).toBe(2);
+
+      await run();
+      expect(ensures).toBe(2);
+      expect(loads).toBe(2);
+      expect(matches).toBe(2);
+
+      now += 1_000;
+      await run();
+      expect(ensures).toBe(4);
+      expect(loads).toBe(4);
+      expect(matches).toBe(4);
+    } finally {
+      rmSync(procRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('revalidates recycled pids, score changes, failures and membership changes', async () => {
+    const procRoot = mkdtempSync(join(tmpdir(), 'owned-processes-'));
+    try {
+      const scoreFile = join(procRoot, '11', 'oom_score_adj');
+      mkdirSync(join(procRoot, '11'));
+      writeFileSync(scoreFile, '0\n');
+      const cache = createOomProtectionCache({ now: () => 0, ttlMs: 1_000 });
+      let startTime = '500';
+      let score = '0';
+      let ensures = 0;
+      let loads = 0;
+      let ensureSucceeds = true;
+      let members = new Set([11]);
+      const written: number[] = [];
+      const protectionFailures: number[] = [];
+      const run = () =>
+        migrateWorkloadProcesses({
+          pids: [11],
+          table: new Map<number, WorkloadProcessEntry>([
+            [11, { pid: 11, ppid: 1, argv: [], startTime, statOnly: true }],
+          ]),
+          members,
+          procRoot,
+          write: pid => written.push(pid),
+          readMembers: async () => written,
+          oomScoreAdj: score,
+          oomCache: cache,
+          ensureOomScoreAdj: async (_pid, value) => {
+            ensures += 1;
+            if (ensureSucceeds) writeFileSync(scoreFile, `${value}\n`);
+            return ensureSucceeds;
+          },
+          loadEntry: async pid => {
+            loads += 1;
+            return {
+              pid,
+              ppid: 1,
+              argv: ['tool'],
+              exe: '/usr/bin/tool',
+              startTime,
+            };
+          },
+          identityMatches: async () => true,
+          onProtectionFailure: pid => protectionFailures.push(pid),
+        });
+
+      await run();
+      expect(ensures).toBe(1);
+      expect(cache.size).toBe(1);
+
+      score = '-1000';
+      await run();
+      expect(ensures).toBe(2);
+      expect(cache.size).toBe(1);
+
+      startTime = '501';
+      await run();
+      expect(ensures).toBe(3);
+
+      ensureSucceeds = false;
+      score = '0';
+      await run();
+      expect(protectionFailures).toEqual([11]);
+      expect(cache.size).toBe(0);
+
+      ensureSucceeds = true;
+      await run();
+      expect(cache.size).toBe(1);
+      const loadsBeforeMigration = loads;
+      members = new Set();
+      await run();
+      expect(written).toEqual([11]);
+      expect(loads).toBe(loadsBeforeMigration + 1);
+      expect(cache.size).toBe(0);
+
+      members = new Set([11]);
+      await run();
+      expect(ensures).toBe(6);
+    } finally {
+      rmSync(procRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('does not cache protection when identity verification fails', async () => {
+    const procRoot = mkdtempSync(join(tmpdir(), 'owned-processes-'));
+    try {
+      mkdirSync(join(procRoot, '11'));
+      writeFileSync(join(procRoot, '11', 'oom_score_adj'), '0\n');
+      const cache = createOomProtectionCache({ now: () => 0 });
+      let verified = false;
+      const run = () =>
+        migrateWorkloadProcesses({
+          pids: [11],
+          table: new Map<number, WorkloadProcessEntry>([
+            [11, { pid: 11, ppid: 1, argv: [], startTime: '500', statOnly: true }],
+          ]),
+          members: new Set([11]),
+          procRoot,
+          write: () => undefined,
+          readMembers: async () => [],
+          oomScoreAdj: '0',
+          oomCache: cache,
+          ensureOomScoreAdj: async () => true,
+          loadEntry: async pid => ({
+            pid,
+            ppid: 1,
+            argv: ['tool'],
+            exe: '/usr/bin/tool',
+            startTime: '500',
+          }),
+          identityMatches: async () => verified,
+        });
+
+      await run();
+      expect(cache.size).toBe(0);
+      verified = true;
+      await run();
+      expect(cache.size).toBe(1);
+    } finally {
+      rmSync(procRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('rechecks oom_score_adj on cache hits and caches only when the score was applied', async () => {
+    const procRoot = mkdtempSync(join(tmpdir(), 'owned-processes-'));
+    try {
+      const scoreFile = join(procRoot, '11', 'oom_score_adj');
+      mkdirSync(join(procRoot, '11'));
+      writeFileSync(scoreFile, '0\n');
+      const cache = createOomProtectionCache({ now: () => 0, ttlMs: 1_000 });
+      let ensures = 0;
+      let applyScore = true;
+      const run = () =>
+        migrateWorkloadProcesses({
+          pids: [11],
+          table: new Map<number, WorkloadProcessEntry>([
+            [11, { pid: 11, ppid: 1, argv: [], startTime: '500', statOnly: true }],
+          ]),
+          members: new Set([11]),
+          procRoot,
+          write: () => undefined,
+          readMembers: async () => [],
+          oomScoreAdj: '-1000',
+          oomCache: cache,
+          ensureOomScoreAdj: async (_pid, value) => {
+            ensures += 1;
+            if (applyScore) writeFileSync(scoreFile, `${value}\n`);
+            return true;
+          },
+          loadEntry: async pid => ({
+            pid,
+            ppid: 1,
+            argv: ['tool'],
+            exe: '/usr/bin/tool',
+            startTime: '500',
+          }),
+          identityMatches: async () => true,
+        });
+
+      applyScore = false;
+      await run();
+      expect(ensures).toBe(1);
+      expect(cache.size).toBe(0);
+
+      applyScore = true;
+      await run();
+      expect(ensures).toBe(2);
+      expect(cache.size).toBe(1);
+
+      writeFileSync(scoreFile, '0\n');
+      await run();
+      expect(ensures).toBe(3);
+      expect(cache.size).toBe(1);
+      expect(readFileSync(scoreFile, 'utf8')).toBe('-1000\n');
+    } finally {
+      rmSync(procRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('reloads stat-only entries only when start time and parent match', async () => {
+    const procRoot = mkdtempSync(join(tmpdir(), 'owned-processes-'));
+    try {
+      const scoreFile = join(procRoot, '11', 'oom_score_adj');
+      mkdirSync(join(procRoot, '11'));
+      const full = {
+        pid: 11,
+        ppid: 1,
+        argv: ['tool'],
+        exe: '/usr/bin/tool',
+        startTime: '500',
+      };
+      const run = async (entry: WorkloadProcessEntry, loaded: WorkloadProcessEntry) => {
+        writeFileSync(scoreFile, '0\n');
+        let loads = 0;
+        const cache = createOomProtectionCache({ now: () => 0 });
+        await migrateWorkloadProcesses({
+          pids: [11],
+          table: new Map([[11, entry]]),
+          members: new Set([11]),
+          procRoot,
+          write: () => undefined,
+          readMembers: async () => [],
+          oomScoreAdj: '-1000',
+          oomCache: cache,
+          loadEntry: async () => {
+            loads += 1;
+            return loaded;
+          },
+          identityMatches: async () => true,
+        });
+        return { score: readFileSync(scoreFile, 'utf8').trim(), loads, cacheSize: cache.size };
+      };
+
+      const missingStart = await run({ pid: 11, ppid: 1, argv: [], statOnly: true }, full);
+      expect(missingStart).toEqual({ score: '0', loads: 0, cacheSize: 0 });
+      const wrongParent = await run(
+        { pid: 11, ppid: 2, argv: [], startTime: '500', statOnly: true },
+        full
+      );
+      expect(wrongParent).toEqual({ score: '0', loads: 1, cacheSize: 0 });
+      const matching = await run(
+        { pid: 11, ppid: 1, argv: [], startTime: '500', statOnly: true },
+        full
+      );
+      expect(matching).toEqual({ score: '-1000', loads: 1, cacheSize: 1 });
+    } finally {
+      rmSync(procRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('reports protection failures before propagating a deadline cancellation', async () => {
+    const protectionFailures: number[] = [];
+    let cancel = false;
+    const cancellation = new Error('deadline');
+    const run = migrateWorkloadProcesses({
+      pids: [11, 12],
+      table: new Map<number, WorkloadProcessEntry>([
+        [11, { pid: 11, ppid: 1, argv: ['tool'] }],
+        [12, { pid: 12, ppid: 1, argv: ['tool'] }],
+      ]),
+      members: new Set([11, 12]),
+      procRoot: '/proc',
+      write: () => undefined,
+      readMembers: async () => [],
+      oomScoreAdj: '0',
+      oomConcurrency: 1,
+      ensureOomScoreAdj: async () => false,
+      check: () => {
+        if (cancel) throw cancellation;
+      },
+      onProtectionFailure: pid => {
+        protectionFailures.push(pid);
+        if (pid === 11) cancel = true;
+      },
+    });
+
+    let caught: unknown;
+    try {
+      await run;
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBe(cancellation);
+    expect(protectionFailures).toEqual([11]);
   });
 
   it('re-checks identity freshly after an awaited OOM score update before writing', async () => {
@@ -244,6 +735,79 @@ function runUnderAncestor(directory: string, source: string) {
   );
   return spawnSync(process.execPath, [ancestor], { encoding: 'utf8', timeout: 10_000 });
 }
+function runSpawnedTeardownProbe(directory: string, mode: 'scan-count' | 'stale-identity') {
+  const moduleUrl = new URL('./owned-processes.ts', import.meta.url).href;
+  const script = join(directory, `${mode}.ts`);
+  writeFileSync(
+    script,
+    [
+      "import { mock, spyOn } from 'bun:test';",
+      `const mode = ${JSON.stringify(mode)};`,
+      `const moduleUrl = ${JSON.stringify(moduleUrl)};`,
+      "const originalFs = await import('node:fs/promises');",
+      "const normalize = (value: unknown) => String(value).replace(/\\/+$/, '') || '/';",
+      'const descPid = 900001;',
+      'let procScans = 0;',
+      'let includeDescendant = false;',
+      'let descendantAlive = true;',
+      'let descendantStatReads = 0;',
+      'let sigkillCount = 0;',
+      'const statLine = (pid: number, ppid: number, group: number, startedAt: number) =>',
+      '  `${pid} (fake) S ${ppid} ${group} 0 0 -1 0 0 0 0 0 0 0 0 0 0 -20 0 1 ${startedAt} 0 0`;',
+      "const gone = () => { const error = new Error('gone') as NodeJS.ErrnoException; error.code = 'ENOENT'; return error; };",
+      "await mock.module('node:fs/promises', () => ({",
+      '  ...originalFs,',
+      '  readdir: async (directory: unknown) => {',
+      "    if (normalize(directory) === '/proc') {",
+      '      procScans += 1;',
+      "      return includeDescendant && descendantAlive ? ['1', String(descPid)] : ['1'];",
+      '    }',
+      '    return originalFs.readdir(directory as string);',
+      '  },',
+      '  readFile: async (file: unknown, options: unknown) => {',
+      '    const target = normalize(file);',
+      "    if (target === '/proc/1/stat') return statLine(1, 0, 1, 1);",
+      '    if (target === `/proc/${descPid}/stat`) {',
+      '      if (!descendantAlive) throw gone();',
+      '      descendantStatReads += 1;',
+      "      const startedAt = mode === 'stale-identity' ? descendantStatReads : 100;",
+      '      return statLine(descPid, process.pid, descPid, startedAt);',
+      '    }',
+      '    return originalFs.readFile(file as string, options as never);',
+      '  },',
+      '}));',
+      'const { createOwnedProcessScope } = await import(moduleUrl);',
+      'const originalKill = process.kill.bind(process);',
+      'const signals: (string | number | undefined)[] = [];',
+      "const killSpy = spyOn(process, 'kill').mockImplementation((pid: number, signal?: string | number) => {",
+      '  if (pid === descPid) {',
+      '    signals.push(signal);',
+      "    if (signal === 'SIGKILL') {",
+      '      sigkillCount += 1;',
+      '      if (sigkillCount >= 2) descendantAlive = false;',
+      '    }',
+      '    return true;',
+      '  }',
+      '  return originalKill(pid, signal);',
+      '});',
+      'const scope = createOwnedProcessScope(undefined, { createGroup: () => undefined });',
+      'let result = false;',
+      'try {',
+      "  if (!(await scope.captureSpawnBaseline())) throw new Error('baseline unavailable');",
+      '  includeDescendant = true;',
+      "  const child = scope.spawn('true', [], {});",
+      "  await new Promise<void>(resolve => child.once('close', () => resolve()));",
+      `  result = await scope.stopSpawned(Date.now() + ${mode === 'stale-identity' ? '150' : '5000'});`,
+      '} finally {',
+      '  killSpy.mockRestore();',
+      '  scope.releaseAbandoned();',
+      '}',
+      'console.log(`RESULT ${result} SCANS ${procScans} SIGNALS ${JSON.stringify(signals)} STATS ${descendantStatReads}`);',
+    ].join('\n')
+  );
+  return spawnSync(process.execPath, [script], { encoding: 'utf8', timeout: 15_000 });
+}
+
 function runCgroupSignalGuard(directory: string, scenario: 'identity' | 'membership') {
   const groupDirectory = join(directory, 'group');
   const procsPath = join(groupDirectory, 'cgroup.procs');
@@ -542,6 +1106,44 @@ describe('owned process scope stop', () => {
   );
 
   it.skipIf(process.platform !== 'linux')(
+    'reuses each teardown poll descendant scan while keeping fresh identity checks',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'owned-processes-teardown-scan-'));
+      try {
+        const result = runSpawnedTeardownProbe(directory, 'scan-count');
+        expect(result.status).toBe(0);
+        expect(result.stderr).toBe('');
+        expect(result.stdout).toContain('RESULT true SCANS 6 ');
+        expect(result.stdout).toContain('SIGNALS ["SIGTERM","SIGKILL","SIGKILL"]');
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    15_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'does not signal a descendant whose identity changes before signaling',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'owned-processes-teardown-identity-'));
+      try {
+        const result = runSpawnedTeardownProbe(directory, 'stale-identity');
+        expect(result.status).toBe(0);
+        expect(result.stderr).toBe('');
+        const output = /RESULT (\w+) SCANS (\d+) SIGNALS (\[[^\]]*\]) STATS (\d+)/.exec(
+          result.stdout ?? ''
+        );
+        expect(output?.[1]).toBe('false');
+        expect(output?.[3]).toBe('[]');
+        expect(Number(output?.[4])).toBeGreaterThan(2);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    15_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
     'does not signal a cgroup member whose process identity changed before signaling',
     () => {
       const directory = mkdtempSync(join(tmpdir(), 'owned-processes-cgroup-identity-'));
@@ -621,7 +1223,7 @@ describe('owned process scope stop', () => {
       const originalKill = process.kill.bind(process);
       const memberSignals: (string | number | undefined)[] = [];
       let memberKills = 0;
-      const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      const killSpy = spyOn(process, 'kill').mockImplementation((pid, signal) => {
         if (pid === memberPid) {
           memberSignals.push(signal);
           if (signal === 'SIGTERM') return true;

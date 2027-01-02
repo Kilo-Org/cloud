@@ -45,7 +45,11 @@ import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
 import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
 import { prMutationRetryableCopyKey } from '@/lib/pr-review/merge/pr-operation-ledger';
-import { type ProviderPrRef, providerPrRefLabel } from '@/lib/pr-review/provider-pr-ref';
+import {
+  type ProviderPrRef,
+  providerPrRefLabel,
+  useProviderPrScopeOrNull,
+} from '@/lib/pr-review/provider-pr-ref';
 import { useAddPrCommentMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
 
 type PrConversationCommentComposerProps = Readonly<{
@@ -93,8 +97,13 @@ export function PrConversationCommentComposer({
   // Durable comment draft, keyed by account and PR. Nothing is saved or
   // restored while the user id is unknown.
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
+  const providerScope = useProviderPrScopeOrNull();
   const baseDraftKey = prConversationCommentDraftKey(owner, repo, number);
-  const commentDraftKey = providerPrScopedKey(prRef, baseDraftKey);
+  const scopedDraftKey = providerPrScopedKey(prRef, baseDraftKey);
+  const commentDraftKey =
+    prRef && prRef.platform !== 'github'
+      ? `${scopedDraftKey}@org:${JSON.stringify(providerScope?.organizationId ?? null)}`
+      : scopedDraftKey;
   const draft = useFencedDraftLoad({ userId, isIdentityLoading, entityKey: commentDraftKey });
   useDraftFlushOnBackground(userId, commentDraftKey, true);
 

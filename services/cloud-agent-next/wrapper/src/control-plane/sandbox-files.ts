@@ -669,7 +669,6 @@ export function lstatPinnedChildAt(parentFd: number, name: string): PinnedStatRe
     }
     return { ok: true, stat: decodedStats(buffer) };
   }
-  if (process.platform === 'darwin') return lstatDarwinChildAt(libc, parentFd, name, flags);
   const probe = libc.openat(parentFd, cstring(name), probeOpenFlags(flags), 0);
   if (probe >= 0) {
     try {
@@ -913,20 +912,6 @@ function linuxStats(buffer: Buffer): Stats {
 
 function decodedStats(buffer: Buffer): Stats {
   return process.platform === 'darwin' ? darwinStats(buffer) : linuxStats(buffer);
-}
-
-function lstatDarwinChildAt(
-  libc: Libc,
-  parentFd: number,
-  name: string,
-  flags: PlatformFlags
-): PinnedStatResult {
-  if (typeof libc.fstatat !== 'function') return { ok: false, code: null };
-  const buffer = Buffer.alloc(STAT_BUFFER_BYTES);
-  if (libc.fstatat(parentFd, cstring(name), buffer, flags.AT_SYMLINK_NOFOLLOW) < 0) {
-    return { ok: false, code: errnoCode(libc.errno()) };
-  }
-  return { ok: true, stat: darwinStats(buffer) };
 }
 
 /**
@@ -2350,11 +2335,7 @@ export class SandboxFiles {
   ): { type: SandboxFileEntry['type']; size: null; mtimeMs: null } | null {
     if (!(listedNames?.has(name) ?? fs.readdirSync(this.dirFdPath(dirfd)).includes(name)))
       return null;
-    const probeFlags =
-      this.probeFlags() |
-      this.flags.O_CLOEXEC |
-      (process.platform === 'darwin' ? 0 : this.flags.O_NOFOLLOW);
-    const probe = this.libc().openat(dirfd, cstring(name), probeFlags, 0);
+    const probe = this.libc().openat(dirfd, cstring(name), probeOpenFlags(this.flags), 0);
     if (probe >= 0) {
       try {
         if (fs.fstatSync(probe).isSymbolicLink())
@@ -2364,11 +2345,6 @@ export class SandboxFiles {
       }
     }
     return { type: 'other', size: null, mtimeMs: null };
-  }
-
-  /** Flags that open a symlink itself rather than its target. */
-  private probeFlags(): number {
-    return process.platform === 'darwin' ? 0x200000 : 0o10000000;
   }
 
   private async waitHook(resolved: ResolvedWorkspacePath): Promise<void> {

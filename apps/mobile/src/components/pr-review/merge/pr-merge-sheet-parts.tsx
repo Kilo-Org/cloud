@@ -218,6 +218,7 @@ export function MergeSheetFormBody(props: {
   onDeleteBranchChange: (next: boolean) => void;
   inlineError: string | null;
   inlineErrorKind: 'retryable' | 'non-retryable' | 'reconnect' | null;
+  headChangedNotice?: string | null;
   /** Clears the sheet's latch once the notice's check confirms the provider. */
   onConnectionRestored: () => void;
   submitLabel: string;
@@ -242,6 +243,7 @@ export function MergeSheetFormBody(props: {
     onDeleteBranchChange,
     inlineError,
     inlineErrorKind,
+    headChangedNotice,
     onConnectionRestored,
     submitLabel,
     onConfirm,
@@ -293,7 +295,12 @@ export function MergeSheetFormBody(props: {
               hidden={isHalfDetent}
             />
           ) : null}
-          {inlineError && inlineErrorKind !== 'reconnect' ? (
+          {headChangedNotice ? (
+            <View className="rounded-md border border-destructive bg-red-50 dark:bg-red-950 px-2.5 py-1.5">
+              <Text className="text-xs text-destructive">{headChangedNotice}</Text>
+            </View>
+          ) : null}
+          {!headChangedNotice && inlineError && inlineErrorKind !== 'reconnect' ? (
             <View className="rounded-md border border-destructive bg-red-50 dark:bg-red-950 px-2.5 py-1.5">
               <Text className="text-xs text-destructive">{inlineError}</Text>
             </View>
@@ -313,6 +320,7 @@ export function MergeSheetFormBody(props: {
           loading={isMutating}
           disabled={
             noMethodsAllowed ||
+            Boolean(headChangedNotice) ||
             inlineErrorKind === 'non-retryable' ||
             inlineErrorKind === 'reconnect'
           }

@@ -1,10 +1,15 @@
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
+import { HydrationBoundary } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { TRPCError } from '@trpc/server';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import * as Sentry from '@sentry/nextjs';
+import {
+  collectElements,
+  hydratedQueryData,
+  type TestElementProps,
+} from '@/tests/helpers/react-tree.helper';
 
 // @swc/jest compiles JSX with the classic runtime, and the page imports no
 // React default, so its `React.createElement` calls need React on the global.
@@ -56,21 +61,8 @@ function renderPage(searchParams: Record<string, string> = {}) {
   return GetStartedSlackPage({ searchParams: Promise.resolve(searchParams) });
 }
 
-type TestElementProps = { children?: React.ReactNode; [key: string]: unknown };
-
-function collectElements(node: React.ReactNode): React.ReactElement<TestElementProps>[] {
-  if (!React.isValidElement<TestElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
-
 function hydratedOrganizations(node: React.ReactNode) {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
-  if (!boundary) throw new Error('missing HydrationBoundary');
-  const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
-  const data = client.getQueryData(['organizations']);
-  client.clear();
-  return data;
+  return hydratedQueryData(node, ['organizations']);
 }
 
 function deferredOrganizationsElement(node: React.ReactNode) {

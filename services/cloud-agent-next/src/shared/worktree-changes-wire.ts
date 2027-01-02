@@ -201,6 +201,15 @@ export function worktreeChangesBaseRef(branch: string | undefined): string | und
   return `refs/remotes/origin/${branch}`;
 }
 
+/**
+ * The comparison ref for a requested branch, ignoring synthetic full refs such as
+ * review refs. A missing branch or a full ref means the repository's default.
+ */
+export function worktreeChangesGuardedBaseRef(branch: string | undefined): string | undefined {
+  if (branch === undefined || branch.startsWith('refs/')) return undefined;
+  return worktreeChangesBaseRef(branch);
+}
+
 const repositoryRelativePathSchema = z
   .string()
   .min(1)

@@ -259,57 +259,15 @@ async function getCandidateScopedAvailableModels({
   const candidateCatalogModels = responseData.data.filter(model => candidateModelIds.has(model.id));
   const candidateCustomLlms = customLlms.filter(model => candidateModelIds.has(model.id));
 
-  const filteredModels: OpenRouterCatalogModel[] = [];
-  const allowedProvidersByModel = new Map<string, ReadonlySet<string>>();
-  if (policy.memberGrant.mode === 'unrestricted') {
-    if (scopeProvidersToMember) {
-      const directByokCatalogServing = await getDirectByokCatalogServing();
-      if (directByokCatalogServing.size > 0) {
-        for (const model of candidateCatalogModels) {
-          filteredModels.push(
-            withMemberProviders(model, { allowed: true }, directByokCatalogServing)
-          );
-        }
-      } else {
-        filteredModels.push(...candidateCatalogModels);
-      }
-    } else {
-      filteredModels.push(...candidateCatalogModels);
+  const { filteredModels, allowedProvidersByModel } = await applyModelPolicyToCatalog(
+    policy,
+    candidateCatalogModels,
+    {
+      getByokProviderIds: async () => (await getByokKeys()).map(key => key.providerId),
+      getDirectByokCatalogServing,
+      scopeProvidersToMember,
     }
-  } else {
-    const inferenceCheck = { checked: 0, withoutProviders: 0 };
-    for (const model of candidateCatalogModels) {
-      const decision = await getEffectiveModelDecision(policy, model.id);
-      if (!decision.allowed && !(await getDirectByokCatalogServing()).has(model.id)) {
-        if (!allowsInferenceProviderUserByok(decision)) continue;
-        inferenceCheck.checked += 1;
-        const byokProviderIds = (await getByokKeys()).map(key => key.providerId);
-        const hasInferenceProviderByok = await hasInferenceProviderUserByokForModel(
-          model.id,
-          byokProviderIds
-        );
-        if (!hasInferenceProviderByok) {
-          inferenceCheck.withoutProviders += 1;
-          continue;
-        }
-      }
-      if (scopeProvidersToMember) {
-        filteredModels.push(
-          withMemberProviders(model, decision, await getDirectByokCatalogServing())
-        );
-      } else {
-        filteredModels.push(model);
-      }
-      if (decision.eligibleProviderRoutes) {
-        allowedProvidersByModel.set(model.id, decision.eligibleProviderRoutes);
-      }
-    }
-    if (inferenceCheck.withoutProviders > 0) {
-      console.debug(
-        `[applyModelPolicyToCatalog] no user byok providers for ${inferenceCheck.withoutProviders} of ${inferenceCheck.checked} models`
-      );
-    }
-  }
+  );
 
   let currentModels = filteredModels;
   if (
@@ -450,43 +408,24 @@ async function getCandidateScopedAvailableModels({
     }
   }
 
-  const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings(organization);
-  if (openRouterDisabled) {
-    const vercelLanguageModelIds = await getVercelLanguageModelIdsFromDatabase();
-    if (vercelLanguageModelIds.size > 0) {
-      const candidateIndices: number[] = [];
-      for (let i = 0; i < currentModels.length; i++) {
-        if (currentModels[i].hasUserByokAvailable !== true) candidateIndices.push(i);
-      }
-      if (candidateIndices.length > 0) {
-        const ineligible = new Set(
-          await kiloRouteIneligibleCandidates(
-            {
-              region: dataRegion,
-              apiKind: null,
-              policy,
-              settings: organization.settings,
-              requestProvider: undefined,
-              effectivePrivacy: getEffectiveProviderPrivacy(undefined, policy.dataCollection),
-              isNonTrialEnterprise,
-            },
-            candidateIndices.map(index => currentModels[index].id)
-          )
-        );
-        const ineligibleIndices = candidateIndices.filter(index =>
-          ineligible.has(currentModels[index].id)
-        );
-        if (ineligibleIndices.length > 0) {
-          currentModels = await tagAvailabilityAt(currentModels, ineligibleIndices);
-          const droppedIds = new Set(
-            ineligibleIndices
-              .filter(index => currentModels[index].hasUserByokAvailable !== true)
-              .map(index => currentModels[index].id)
-          );
-          currentModels = currentModels.filter(model => !droppedIds.has(model.id));
-        }
-      }
+  const gatewayRefusedIds = await getGatewaySettingsRefusedModelIds(
+    organization,
+    policy,
+    currentModels,
+    isNonTrialEnterprise
+  );
+  if (gatewayRefusedIds.size > 0) {
+    const ineligibleIndices: number[] = [];
+    for (let i = 0; i < currentModels.length; i++) {
+      if (gatewayRefusedIds.has(currentModels[i].id)) ineligibleIndices.push(i);
     }
+    currentModels = await tagAvailabilityAt(currentModels, ineligibleIndices);
+    const droppedIds = new Set(
+      ineligibleIndices
+        .filter(index => currentModels[index].hasUserByokAvailable !== true)
+        .map(index => currentModels[index].id)
+    );
+    currentModels = currentModels.filter(model => !droppedIds.has(model.id));
   }
 
   const data = appendLocalFakeDeterministicCatalogModels(currentModels).filter(model =>
@@ -637,9 +576,11 @@ export async function getAvailableModelsForOrganization(
   const { filteredModels, allowedProvidersByModel } = await applyModelPolicyToCatalog(
     policy,
     responseData.data,
-    byokProviderIds,
-    directByokCatalogServing,
-    scopeProvidersToMember
+    {
+      getByokProviderIds: async () => byokProviderIds,
+      getDirectByokCatalogServing: async () => directByokCatalogServing,
+      scopeProvidersToMember,
+    }
   );
 
   let availableModels = await addUserByokAvailability(filteredModels, byokProviderIds, modelId =>
@@ -676,12 +617,15 @@ export async function getAvailableModelsForOrganization(
     allowedProvidersByModel,
     isNonTrialEnterprise,
   });
-  availableModels = await withoutModelsGatewaySettingsRefuse(
+  const gatewayRefusedIds = await getGatewaySettingsRefusedModelIds(
     organization,
     policy,
     availableModels,
     isNonTrialEnterprise
   );
+  if (gatewayRefusedIds.size > 0) {
+    availableModels = availableModels.filter(model => !gatewayRefusedIds.has(model.id));
+  }
 
   const data = appendLocalFakeDeterministicCatalogModels(availableModels);
   if (!includeEnkrypt) {
@@ -732,22 +676,26 @@ async function withoutModelsDataCollectionDenyRefuses(
 }
 
 /**
- * Leaves out the models the organization's gateway settings refuse: with OpenRouter off, directly
+ * Identifies the models the organization's gateway settings refuse: with OpenRouter off, directly
  * or through an inference region, those no route Kilo pays for serves (through Vercel, pinned to the
  * region when set), unless the caller's own key or connection serves them, since the settings
  * exempt those (see `getGatewaySettingsRefusal`).
  */
-async function withoutModelsGatewaySettingsRefuse(
+async function getGatewaySettingsRefusedModelIds(
   organization: Pick<Organization, 'id' | 'plan' | 'settings'>,
   policy: EffectiveOrganizationModelPolicy,
-  models: OpenRouterCatalogModel[],
+  models: readonly OpenRouterCatalogModel[],
   isNonTrialEnterprise: () => Promise<boolean>
-): Promise<OpenRouterCatalogModel[]> {
+): Promise<Set<string>> {
   const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings(organization);
-  if (!openRouterDisabled) return models;
+  if (!openRouterDisabled) return new Set();
   // Without Vercel's catalog every model would look unservable; list them all rather than none.
-  if ((await getVercelLanguageModelIdsFromDatabase()).size === 0) return models;
-  const ineligible = new Set(
+  if ((await getVercelLanguageModelIdsFromDatabase()).size === 0) return new Set();
+  const candidateIds = models
+    .filter(model => model.hasUserByokAvailable !== true)
+    .map(model => model.id);
+  if (candidateIds.length === 0) return new Set();
+  return new Set(
     await kiloRouteIneligibleCandidates(
       {
         region: dataRegion,
@@ -759,10 +707,9 @@ async function withoutModelsGatewaySettingsRefuse(
         effectivePrivacy: getEffectiveProviderPrivacy(undefined, policy.dataCollection),
         isNonTrialEnterprise,
       },
-      models.filter(model => model.hasUserByokAvailable !== true).map(model => model.id)
+      candidateIds
     )
   );
-  return models.filter(model => !ineligible.has(model.id));
 }
 
 /**
@@ -799,9 +746,15 @@ function withMemberProviders(
 async function applyModelPolicyToCatalog(
   policy: EffectiveOrganizationModelPolicy,
   candidates: readonly OpenRouterCatalogModel[],
-  byokProviderIds: readonly UserByokProviderId[],
-  directByokCatalogServing: DirectByokCatalogServing,
-  scopeProvidersToMember: boolean
+  {
+    getByokProviderIds,
+    getDirectByokCatalogServing,
+    scopeProvidersToMember,
+  }: {
+    getByokProviderIds: () => Promise<readonly UserByokProviderId[]>;
+    getDirectByokCatalogServing: () => Promise<DirectByokCatalogServing>;
+    scopeProvidersToMember: boolean;
+  }
 ): Promise<{
   filteredModels: OpenRouterCatalogModel[];
   allowedProvidersByModel: Map<string, ReadonlySet<string>>;
@@ -809,11 +762,16 @@ async function applyModelPolicyToCatalog(
   const filteredModels: OpenRouterCatalogModel[] = [];
   const allowedProvidersByModel = new Map<string, ReadonlySet<string>>();
   if (policy.memberGrant.mode === 'unrestricted') {
-    if (scopeProvidersToMember && directByokCatalogServing.size > 0) {
-      for (const model of candidates) {
-        filteredModels.push(
-          withMemberProviders(model, { allowed: true }, directByokCatalogServing)
-        );
+    if (scopeProvidersToMember) {
+      const directByokCatalogServing = await getDirectByokCatalogServing();
+      if (directByokCatalogServing.size > 0) {
+        for (const model of candidates) {
+          filteredModels.push(
+            withMemberProviders(model, { allowed: true }, directByokCatalogServing)
+          );
+        }
+      } else {
+        filteredModels.push(...candidates);
       }
     } else {
       filteredModels.push(...candidates);
@@ -824,11 +782,12 @@ async function applyModelPolicyToCatalog(
   const inferenceCheck = { checked: 0, withoutProviders: 0 };
   for (const model of candidates) {
     const decision = await getEffectiveModelDecision(policy, model.id);
-    if (!decision.allowed && !directByokCatalogServing.has(model.id)) {
+    if (!decision.allowed && !(await getDirectByokCatalogServing()).has(model.id)) {
       if (!allowsInferenceProviderUserByok(decision)) {
         continue;
       }
       inferenceCheck.checked += 1;
+      const byokProviderIds = await getByokProviderIds();
       const hasInferenceProviderByok = await hasInferenceProviderUserByokForModel(
         model.id,
         byokProviderIds
@@ -838,11 +797,13 @@ async function applyModelPolicyToCatalog(
         continue;
       }
     }
-    filteredModels.push(
-      scopeProvidersToMember
-        ? withMemberProviders(model, decision, directByokCatalogServing)
-        : model
-    );
+    if (scopeProvidersToMember) {
+      filteredModels.push(
+        withMemberProviders(model, decision, await getDirectByokCatalogServing())
+      );
+    } else {
+      filteredModels.push(model);
+    }
     if (decision.eligibleProviderRoutes) {
       allowedProvidersByModel.set(model.id, decision.eligibleProviderRoutes);
     }

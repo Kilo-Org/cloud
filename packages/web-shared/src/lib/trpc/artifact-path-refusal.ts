@@ -1,7 +1,7 @@
 import 'server-only';
 
 import {
-  validateWorkspaceArtifactPath,
+  workspaceArtifactDownloadPathError,
   type WorkspaceArtifactPathError,
 } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
 
@@ -31,10 +31,7 @@ export function countArtifactPathRefusal(reason: WorkspaceArtifactPathError): vo
  * the validator's `empty` reason.
  */
 export function observeArtifactPathRefusal(rawInput: unknown): void {
-  if (typeof rawInput !== 'object' || rawInput === null) return;
-  const relativePath = (rawInput as { relativePath?: unknown }).relativePath;
-  // The validator owns the non-string refusal and reports it as `empty`.
-  const result = validateWorkspaceArtifactPath(relativePath as string);
-  if (result.ok) return;
-  countArtifactPathRefusal(result.reason);
+  const reason = workspaceArtifactDownloadPathError(rawInput);
+  if (reason === undefined) return;
+  countArtifactPathRefusal(reason);
 }

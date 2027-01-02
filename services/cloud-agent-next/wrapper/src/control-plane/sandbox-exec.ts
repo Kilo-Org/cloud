@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
+import { isLiveProcessState } from '../control/cgroup-leaf.js';
 import { spawnGated } from '../control/gated-spawn.js';
 import {
   acquireChildSubreaper,
@@ -40,6 +41,8 @@ import { BITBUCKET_TOKEN_ENV } from '../../../src/shared/bitbucket-review-target
 import {
   isReservedProfileEnvVar,
   isStrippedGitConfigEnvVar,
+  NETWORK_TRUST_ENV_VARS,
+  PROXY_ENV_VARS,
 } from '../../../src/shared/runtime-environment.js';
 
 /** Output ring bound for one process. */
@@ -275,20 +278,6 @@ type ProcessState = {
 
 const BASE_ENV = ['PATH', 'LANG', 'LC_ALL', 'TERM', 'TZ'] as const;
 
-/** The CA trust and proxy-bypass names a process needs to reach the network through egress. */
-const NETWORK_TRUST_ENV = [
-  'NODE_EXTRA_CA_CERTS',
-  'SSL_CERT_FILE',
-  'SSL_CERT_DIR',
-  'GIT_SSL_CAINFO',
-  'CURL_CA_BUNDLE',
-  'REQUESTS_CA_BUNDLE',
-  'NO_PROXY',
-  'no_proxy',
-  'NODE_USE_ENV_PROXY',
-] as const;
-const PROXY_ENV = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'] as const;
-
 /**
  * The inherited network environment: CA trust names and proxies. The wrapper
  * keeps every proxy; a workload gets only a proxy without credentials.
@@ -298,13 +287,13 @@ export function networkEnvironment(inherited: NodeJS.ProcessEnv): {
   workload: Record<string, string>;
 } {
   const trust: Record<string, string> = {};
-  for (const key of NETWORK_TRUST_ENV) {
+  for (const key of NETWORK_TRUST_ENV_VARS) {
     const value = inherited[key];
     if (value !== undefined) trust[key] = value;
   }
   const wrapper = { ...trust };
   const workload = { ...trust };
-  for (const key of PROXY_ENV) {
+  for (const key of PROXY_ENV_VARS) {
     const value = inherited[key];
     if (value === undefined) continue;
     wrapper[key] = value;
@@ -421,10 +410,6 @@ function scheduleFailedExecLeafCleanup(leaf: ExecCgroupLeaf): void {
   step();
 }
 
-function liveProcessState(state: string): boolean {
-  return state !== 'Z' && state !== 'X' && state !== 'x';
-}
-
 const FALLBACK_SCAN_CONCURRENCY = 16;
 const FALLBACK_RESCAN_INTERVAL_MS = 150;
 const FALLBACK_TARGET_LIMIT = 128;
@@ -502,7 +487,7 @@ async function readFallbackScan(
         identity =>
           identity.pid !== process.pid &&
           !isKernelThread(identity) &&
-          liveProcessState(identity.state) &&
+          isLiveProcessState(identity.state) &&
           identity.group !== ownGroup &&
           identity.session !== ownSession
       )
@@ -1451,7 +1436,7 @@ export class SandboxExec {
         if (
           fresh.identity !== state.rootIdentity.identity ||
           isKernelThread(fresh) ||
-          !liveProcessState(fresh.state)
+          !isLiveProcessState(fresh.state)
         ) {
           return false;
         }
@@ -1594,7 +1579,7 @@ export class SandboxExec {
         if (
           excluded.has(identity.pid) ||
           isKernelThread(identity) ||
-          !liveProcessState(identity.state)
+          !isLiveProcessState(identity.state)
         ) {
           continue;
         }
@@ -1629,7 +1614,7 @@ export class SandboxExec {
       expanded = false;
       for (const identity of scan.entries.values()) {
         if (targets.has(identity.pid) || excluded.has(identity.pid)) continue;
-        if (isKernelThread(identity) || !liveProcessState(identity.state)) continue;
+        if (isKernelThread(identity) || !isLiveProcessState(identity.state)) continue;
         const session = identity.session ?? 0;
         if (
           knownPids.has(identity.parent) ||
@@ -1674,7 +1659,7 @@ export class SandboxExec {
         if (
           fresh.identity !== identity.identity ||
           isKernelThread(fresh) ||
-          !liveProcessState(fresh.state)
+          !isLiveProcessState(fresh.state)
         ) {
           continue;
         }

@@ -396,19 +396,15 @@ export function generateDailyTimeseriesAndUserScores(
       });
     }
 
-    let activeCount = 0;
     let frequencySum = 0;
     let depthSum = 0;
     let coverageSum = 0;
 
     for (const userId of activeUserIds) {
       const metrics = calculateUserMetricsFromLookback(userId, lookback);
-      if (!hasActivity(metrics)) continue;
-
       const componentScores = calculateUserComponentScores(metrics);
       const dayScores = capComponentScores(componentScores);
 
-      activeCount++;
       frequencySum += componentScores.frequency;
       depthSum += componentScores.depth;
       coverageSum += componentScores.coverage;
@@ -420,19 +416,15 @@ export function generateDailyTimeseriesAndUserScores(
       accumulator.daysWithActivity++;
     }
 
-    if (activeCount === 0) {
-      timeseries.push({ datetime: timestamp, frequency: 0, depth: 0, coverage: 0 });
-    } else {
-      const frequency = Math.min(MAX_FREQUENCY_SCORE, frequencySum / activeCount);
-      const depth = Math.min(MAX_DEPTH_SCORE, depthSum / activeCount);
-      const coverage = Math.min(MAX_COVERAGE_SCORE, coverageSum / activeCount);
-      timeseries.push({
-        datetime: timestamp,
-        frequency: roundScore(frequency),
-        depth: roundScore(depth),
-        coverage: roundScore(coverage),
-      });
-    }
+    const frequency = Math.min(MAX_FREQUENCY_SCORE, frequencySum / activeUserIds.length);
+    const depth = Math.min(MAX_DEPTH_SCORE, depthSum / activeUserIds.length);
+    const coverage = Math.min(MAX_COVERAGE_SCORE, coverageSum / activeUserIds.length);
+    timeseries.push({
+      datetime: timestamp,
+      frequency: roundScore(frequency),
+      depth: roundScore(depth),
+      coverage: roundScore(coverage),
+    });
 
     currentDate.setDate(currentDate.getDate() + 1);
   }

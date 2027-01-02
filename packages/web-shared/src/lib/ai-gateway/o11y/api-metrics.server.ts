@@ -407,7 +407,10 @@ async function postMetricBody(
       // The credential is for this origin only; a redirect never carries it elsewhere.
       redirect: 'error',
     });
-    if (response.ok) return 'ok';
+    if (response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return 'ok';
+    }
     if (inspectLegacyRejection && response.status === 400) {
       const responseText = await response.text().catch(() => null);
       if (responseText !== null && isLegacyArrayRejection(responseText)) {

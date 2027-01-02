@@ -18,7 +18,7 @@ import {
 import type { BatchItem } from 'drizzle-orm/batch';
 import { and, asc, eq, getTableColumns, gte, inArray, or, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1';
-import { benchmarkProfiles, profileRequestEvents } from './db-schema';
+import { benchmarkProfiles, benchmarkRuns, profileRequestEvents } from './db-schema';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import { computeEngineIdentity } from './run';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
@@ -40,6 +40,15 @@ export const MISSING_PROFILE_FAILURE_REASON = 'Benchmark profile missing; retry 
 export type ProfileOwnerType = 'user' | 'org';
 
 export type ProfileRow = typeof benchmarkProfiles.$inferSelect;
+export type ProfileRowWithPaidAdmission = ProfileRow & { paid_admitted: number };
+
+/**
+ * Correlated paid-flow admission proof for a profile row's run id: a missing run row or a NULL
+ * marker is not admitted, while an empty but non-null marker is admitted.
+ */
+export function paidAdmissionSql() {
+  return sql<number>`EXISTS (SELECT 1 FROM ${benchmarkRuns} WHERE ${benchmarkRuns.id} = ${benchmarkProfiles.run_id} AND ${benchmarkRuns.admission_marker} IS NOT NULL)`;
+}
 
 export type CurrentProfileContext = {
   router?: AutoRouter;
@@ -271,6 +280,30 @@ export async function loadProfileRowsForPairs(
 ): Promise<ProfileRow[]> {
   if (pairs.length === 0) return [];
   return profileRowsForPairsStatement(drizzle(db), router, pairs);
+}
+
+/** Profile rows for table assembly, carrying paid-flow admission inline for alias candidates. */
+export async function loadProfileRowsWithPaidAdmissionForPairs(
+  db: D1Database,
+  router: AutoRouter,
+  pairs: readonly BenchmarkPair[]
+): Promise<ProfileRowWithPaidAdmission[]> {
+  if (pairs.length === 0) return [];
+  const wanted = requestedPairsJson(pairs);
+  return drizzle(db)
+    .select({
+      ...getTableColumns(benchmarkProfiles),
+      paid_admitted: paidAdmissionSql(),
+    })
+    .from(sql`json_each(${wanted}) AS wanted`)
+    .crossJoin(benchmarkProfiles)
+    .where(
+      and(
+        eq(benchmarkProfiles.router, router),
+        sql`${benchmarkProfiles.model} = wanted.value ->> 0`,
+        sql`${benchmarkProfiles.variant} = wanted.value ->> 1`
+      )
+    );
 }
 
 type ProfileReadRow = Omit<ProfileRow, 'model' | 'router' | 'variant'> & {

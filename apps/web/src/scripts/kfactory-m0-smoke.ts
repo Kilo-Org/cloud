@@ -275,7 +275,9 @@ async function execute(): Promise<number> {
           };
         }
       )
-      .catch(() => undefined);
+      .catch(error => {
+        if (!(error instanceof SmokeFlowAbort)) throw error;
+      });
     const merged = mergePhaseRun(state, {
       phase: casePhase,
       cases: runner.cases,

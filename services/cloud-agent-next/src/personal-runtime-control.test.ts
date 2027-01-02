@@ -1,9 +1,6 @@
 import { trpcServer } from '@hono/trpc-server';
 import { PERSONAL_RUNTIME_CONTROL_SCOPES } from '@kilocode/uts-contracts';
-import {
-  queryPersonalRuntimeControlAccountAndTarget,
-  queryPersonalRuntimeControlTarget,
-} from '@kilocode/worker-utils/cloud-agent-session-access';
+import { queryPersonalRuntimeControlAccountAndTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import {
   createUtsFixture,
@@ -20,12 +17,14 @@ import { CurrentSessionMetadataSchema } from './persistence/session-metadata.js'
 import { router } from './router/auth.js';
 import { createSessionManagementHandlers } from './router/handlers/session-management.js';
 import { createSessionQuestionHandlers } from './router/handlers/session-questions.js';
-import { validatePersonalRuntimeControl } from './personal-runtime-control.js';
+import {
+  validatePersonalRuntimeControl,
+  type PersonalRuntimeControlAuthority,
+} from './personal-runtime-control.js';
 import type { Env } from './types.js';
 
 vi.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
   queryPersonalRuntimeControlAccountAndTarget: vi.fn(),
-  queryPersonalRuntimeControlTarget: vi.fn(),
 }));
 vi.mock('@kilocode/worker-utils/user-auth-observation', () => ({ observeUserAuth: vi.fn() }));
 
@@ -75,6 +74,10 @@ function fixture(worktreeId: string | null = target.worktreeId) {
   const legacySecret = vi.fn();
   const legacyContext = vi.fn();
   const getRuntimeAuthorizationStatus = vi.fn().mockResolvedValue({ state: 'legacy' });
+  const getContinuationPreflight = vi.fn(async () => ({
+    metadata: await getMetadata(),
+    runtimeAuthorization: await getRuntimeAuthorizationStatus(),
+  }));
   const control = {
     getMetadata,
     cancelQueuedMessage,
@@ -82,6 +85,7 @@ function fixture(worktreeId: string | null = target.worktreeId) {
     answer,
     admitAnswerContinuation,
     getRuntimeAuthorizationStatus,
+    getContinuationPreflight,
   };
   const app = new Hono<HonoContext>();
   app.use('/trpc/*', authMiddleware, balanceMiddleware);
@@ -143,6 +147,7 @@ function fixture(worktreeId: string | null = target.worktreeId) {
     answer,
     admitAnswerContinuation,
     getRuntimeAuthorizationStatus,
+    getContinuationPreflight,
   };
 }
 
@@ -152,7 +157,6 @@ beforeEach(() => {
     account: { blocked: false },
     target,
   });
-  vi.mocked(queryPersonalRuntimeControlTarget).mockResolvedValue(target);
 });
 
 it('cancels the queued message on the canonical runtime without supplying a legacy credential', async () => {
@@ -165,7 +169,6 @@ it('cancels the queued message on the canonical runtime without supplying a lega
     owner,
     sessionId
   );
-  expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
   expect(cancelQueuedMessage).toHaveBeenCalledExactlyOnceWith(messageId);
   expect(legacyContext).toHaveBeenCalledExactlyOnceWith(undefined);
   expect(legacySecret).not.toHaveBeenCalled();
@@ -182,7 +185,6 @@ it('cancels on an owned standalone root but refuses a foreign standalone owner',
   expect((await call(await mint())).status).toBe(200);
   expect(getMetadata).toHaveBeenCalledOnce();
   expect(cancelQueuedMessage).toHaveBeenCalledExactlyOnceWith(messageId);
-  expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -389,7 +391,6 @@ it('does not reach the runtime for wrong credentials, wrong method or a mixed ba
     expect([401, 403]).toContain((await call(signedToken, options)).status);
   }
   expect(queryPersonalRuntimeControlAccountAndTarget).not.toHaveBeenCalled();
-  expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
   expect(getMetadata).not.toHaveBeenCalled();
   expect(cancelQueuedMessage).not.toHaveBeenCalled();
   expect(legacySecret).not.toHaveBeenCalled();
@@ -403,7 +404,6 @@ it('refuses different target, supplied tenant, foreign canonical owner, and stal
   expect(
     (await call(token, { body: { sessionId, messageId, organizationId: 'foreign-tenant' } })).status
   ).toBe(403);
-  expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
   vi.mocked(queryPersonalRuntimeControlAccountAndTarget).mockResolvedValueOnce({
     account: { blocked: false },
     target: null,
@@ -440,71 +440,21 @@ function runtimeControlEnv(getMetadata: ReturnType<typeof vi.fn>) {
   } as unknown as Env;
 }
 
-const authority = {
+const authority: PersonalRuntimeControlAuthority = {
   operation: 'cancelQueuedMessage',
   userId: owner,
   cloudSession: sessionId,
   bearer: 'token',
-} as const;
+  target,
+};
 
-it('starts the canonical target and metadata lookups concurrently', async () => {
-  const getMetadata = vi.fn().mockResolvedValue(metadata());
-  let resolveTarget!: (value: typeof target | null) => void;
-  vi.mocked(queryPersonalRuntimeControlTarget).mockImplementationOnce(
-    () => new Promise(resolve => (resolveTarget = resolve))
-  );
-  const pending = validatePersonalRuntimeControl(
-    runtimeControlEnv(getMetadata),
-    authority as never,
-    'cancelQueuedMessage',
-    { sessionId }
-  );
-  expect(getMetadata).toHaveBeenCalledOnce();
-  resolveTarget(target);
-  await expect(pending).resolves.toEqual({
-    kiloSessionId: target.kiloSessionId,
-    organizationId: null,
-    kiloUserId: owner,
-    cloudAgentSessionId: sessionId,
-  });
-});
-
-it('preserves target error and refusal precedence while consuming metadata rejections', async () => {
-  const queryError = new Error('target lookup failed');
+it('surfaces metadata lookup failure for an admitted target', async () => {
   const metadataError = new Error('metadata lookup failed');
-  const query = vi.mocked(queryPersonalRuntimeControlTarget);
-
-  query.mockRejectedValueOnce(queryError);
-  let getMetadata = vi.fn().mockRejectedValueOnce(metadataError);
+  const getMetadata = vi.fn().mockRejectedValueOnce(metadataError);
   await expect(
     validatePersonalRuntimeControl(
       runtimeControlEnv(getMetadata),
-      authority as never,
-      'cancelQueuedMessage',
-      { sessionId }
-    )
-  ).rejects.toMatchObject({
-    code: 'SERVICE_UNAVAILABLE',
-    cause: queryError,
-  });
-
-  query.mockResolvedValueOnce(null);
-  getMetadata = vi.fn().mockRejectedValueOnce(metadataError);
-  await expect(
-    validatePersonalRuntimeControl(
-      runtimeControlEnv(getMetadata),
-      authority as never,
-      'cancelQueuedMessage',
-      { sessionId }
-    )
-  ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime control access denied' });
-
-  query.mockResolvedValueOnce(target);
-  getMetadata = vi.fn().mockRejectedValueOnce(metadataError);
-  await expect(
-    validatePersonalRuntimeControl(
-      runtimeControlEnv(getMetadata),
-      authority as never,
+      authority,
       'cancelQueuedMessage',
       { sessionId }
     )
@@ -514,13 +464,12 @@ it('preserves target error and refusal precedence while consuming metadata rejec
   });
 });
 
-it('reuses the admitted target without querying the target again', async () => {
+it('reuses the admitted target and refuses a null target without fetching metadata', async () => {
   const getMetadata = vi.fn().mockResolvedValue(metadata());
-  vi.mocked(queryPersonalRuntimeControlTarget).mockClear();
   await expect(
     validatePersonalRuntimeControl(
       runtimeControlEnv(getMetadata),
-      { ...authority, target } as never,
+      authority,
       'cancelQueuedMessage',
       { sessionId }
     )
@@ -530,18 +479,16 @@ it('reuses the admitted target without querying the target again', async () => {
     kiloUserId: owner,
     cloudAgentSessionId: sessionId,
   });
-  expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
   expect(getMetadata).toHaveBeenCalledOnce();
 
   const refusedMetadata = vi.fn();
   await expect(
     validatePersonalRuntimeControl(
       runtimeControlEnv(refusedMetadata),
-      { ...authority, target: null } as never,
+      { ...authority, target: null },
       'cancelQueuedMessage',
       { sessionId }
     )
   ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime control access denied' });
-  expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
   expect(refusedMetadata).not.toHaveBeenCalled();
 });

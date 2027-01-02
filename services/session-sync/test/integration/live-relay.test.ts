@@ -22,10 +22,22 @@ import {
   relayState,
   relayWatches,
 } from '../../src/db/relay-sqlite-schema';
+import { session } from '../../src/db/sqlite-schema';
 import { getPresenceStub } from '../../src/dos/SessionPresenceDO';
 import { getRelayStub, SessionRelayDO } from '../../src/dos/SessionRelayDO';
+import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
 import type { Env } from '../../src/env';
 import { LIVE_LIMITS } from '../../src/live/protocol';
+import {
+  LIVE_AUTH_LEASE_CLOCK_SKEW_MS,
+  LIVE_AUTH_LEASE_MAX_ENTRIES,
+  LIVE_AUTH_LEASE_TTL_MS,
+  getLiveAuthLease,
+  invalidateAllLiveAuthLeases,
+  invalidateLiveAuthLease,
+  liveAuthLeaseCount,
+  rememberLiveAuthLease,
+} from '../../src/live/auth-lease';
 import { mintTicket, type LiveRole, type LiveTicket } from '../../src/live/ticket';
 import type { Principal } from '../../src/protocol';
 import { client, grant, member, newSessionID, personal, testEnv } from '../helpers';
@@ -74,6 +86,10 @@ function whenClosed(ws: WebSocket): Promise<CloseEvent> {
   const { promise, resolve } = Promise.withResolvers<CloseEvent>();
   ws.addEventListener('close', resolve, { once: true });
   return promise;
+}
+
+function bearerHeader(token: string): string {
+  return ['Bearer', token].join(' ');
 }
 
 /** Consume and release RPC capabilities even when an assertion only needs the status. */
@@ -2678,6 +2694,46 @@ it.each(['invalid', 'closed', 'deserialize-throws'] as const)(
   }
 );
 
+it.each(['invalid', 'closed', 'deserialize-throws'] as const)(
+  'continues reconstructing remaining sockets when closing a %s attachment throws',
+  async corruption => {
+    const fixture = await setup();
+    await fixture.connect('viewer');
+    await fixture.connect('runner');
+    await runInDurableObject(fixture.stub, async (_instance, state) => {
+      const server = relaySocket(state, attachment => attachment.ticket.role === 'viewer');
+      if (corruption === 'invalid') server.serializeAttachment({ ticket: 'invalid' });
+      if (corruption === 'closed') {
+        const saved = server.deserializeAttachment() as Record<string, unknown>;
+        server.serializeAttachment({ ...saved, closed: true });
+      }
+      const reading =
+        corruption === 'deserialize-throws'
+          ? vi.spyOn(server, 'deserializeAttachment').mockImplementation(() => {
+              throw new Error('Synthetic invalid native attachment');
+            })
+          : undefined;
+      const realClose = server.close.bind(server);
+      server.close = () => {
+        throw new Error('Synthetic already-closed transport');
+      };
+      try {
+        const restored = await reconstructRelay(state);
+        const cache = restored as unknown as { attachments: Map<WebSocket, unknown> };
+        expect(cache.attachments.size).toBe(1);
+        expect(cache.attachments.has(server)).toBe(false);
+        expect(state.getWebSockets().filter(ws => ws.readyState === WebSocket.OPEN)).toHaveLength(
+          2
+        );
+      } finally {
+        reading?.mockRestore();
+        server.close = realClose;
+        realClose(1000, 'Test finished');
+      }
+    });
+  }
+);
+
 it('rejects reconstructed attachments whose ticket exceeds the canonical lifetime', async () => {
   const fixture = await setup();
   const viewer = await fixture.connect('viewer');
@@ -2815,4 +2871,362 @@ it('runs the migrator when the relay schema is absent', async () => {
       statement => /create table/i.test(statement) && statement.includes('relay_state')
     )
   ).toBe(true);
+});
+
+it('bounds, expires, and invalidates live authorization leases deterministically', () => {
+  const env = {
+    SESSION_SYNC_DO: {} as Env['SESSION_SYNC_DO'],
+  } as Pick<Env, 'SESSION_SYNC_DO'>;
+  const principal = personal('lease-owner');
+  const now = 1_000;
+  const lease = rememberLiveAuthLease(
+    env,
+    { principal, sessionID: 'ses_lease_a', credentialExpiresAt: 1_000 },
+    now
+  );
+  expect(lease?.expiresAt).toBe(now + LIVE_AUTH_LEASE_TTL_MS);
+  expect(
+    getLiveAuthLease(env, { principal, sessionID: 'ses_lease_a' }, now + LIVE_AUTH_LEASE_TTL_MS - 1)
+  ).toBeDefined();
+  expect(
+    getLiveAuthLease(env, { principal, sessionID: 'ses_lease_a' }, now + LIVE_AUTH_LEASE_TTL_MS)
+  ).toBeUndefined();
+
+  const capped = rememberLiveAuthLease(
+    env,
+    { principal, sessionID: 'ses_lease_cap', credentialExpiresAt: 105 },
+    100_000
+  );
+  expect(capped?.expiresAt).toBe(105_000);
+  expect(
+    rememberLiveAuthLease(
+      env,
+      { principal, sessionID: 'ses_lease_expired', credentialExpiresAt: 99 },
+      100_000
+    )
+  ).toBeUndefined();
+
+  for (let index = 0; index < LIVE_AUTH_LEASE_MAX_ENTRIES + 10; index++) {
+    rememberLiveAuthLease(
+      env,
+      {
+        principal,
+        sessionID: `ses_lease_${String(index).padStart(32, '0')}`,
+        credentialExpiresAt: 2_000,
+      },
+      now
+    );
+  }
+  expect(liveAuthLeaseCount(env)).toBe(LIVE_AUTH_LEASE_MAX_ENTRIES);
+
+  rememberLiveAuthLease(
+    env,
+    { principal, sessionID: 'ses_lease_delete', credentialExpiresAt: 2_000 },
+    now
+  );
+  invalidateLiveAuthLease(env, {
+    tenant: principal.tenant,
+    sessionID: 'ses_lease_delete',
+    userID: principal.userID,
+  });
+  expect(getLiveAuthLease(env, { principal, sessionID: 'ses_lease_delete' }, now)).toBeUndefined();
+  invalidateAllLiveAuthLeases(env);
+  expect(liveAuthLeaseCount(env)).toBe(0);
+});
+
+it('reuses a bounded live authorization lease across command and status requests', async () => {
+  const principal = personal(`command-lease-${crypto.randomUUID()}`);
+  const sessionID = newSessionID();
+  const registered = await client(principal).register(sessionID, crypto.randomUUID());
+  expect(registered.status).toBe(201);
+  await registered.arrayBuffer();
+
+  const syncNamespace = testEnv.SESSION_SYNC_DO;
+  const relayNamespace = testEnv.SESSION_RELAY_DO;
+  let syncGets = 0;
+  let authorizeLives = 0;
+  let revalidateLives = 0;
+  const relayInputs: Array<Record<string, unknown>> = [];
+  const env = {
+    ...testEnv,
+    SESSION_SYNC_DO: {
+      idFromName: (name: string) => syncNamespace.idFromName(name),
+      get: (id: DurableObjectId) => {
+        syncGets++;
+        const stub = syncNamespace.get(id) as unknown as {
+          authorizeLive: (...args: unknown[]) => Promise<unknown>;
+          revalidateLive: (...args: unknown[]) => Promise<unknown>;
+        };
+        return {
+          authorizeLive: (...args: unknown[]) => {
+            authorizeLives++;
+            return stub.authorizeLive(...args);
+          },
+          revalidateLive: (...args: unknown[]) => {
+            revalidateLives++;
+            return stub.revalidateLive(...args);
+          },
+        };
+      },
+    },
+    SESSION_RELAY_DO: {
+      idFromName: (name: string) => relayNamespace.idFromName(name),
+      get: (id: DurableObjectId) => {
+        const stub = relayNamespace.get(id) as unknown as {
+          command: (input: Record<string, unknown>, metadata?: unknown) => Promise<Response>;
+          commandStatus: (input: Record<string, unknown>, metadata?: unknown) => Promise<Response>;
+        };
+        return {
+          command: (input: Record<string, unknown>, metadata?: unknown) => {
+            relayInputs.push(input);
+            return stub.command(input, metadata);
+          },
+          commandStatus: (input: Record<string, unknown>, metadata?: unknown) => {
+            relayInputs.push(input);
+            return stub.commandStatus(input, metadata);
+          },
+        };
+      },
+    },
+  } as unknown as Env;
+  const sendCommand = async (commandID: string) => {
+    const authorization = bearerHeader(await grant(principal));
+    const response = await app.request(
+      `/v1/sessions/${sessionID}/commands`,
+      {
+        method: 'POST',
+        headers: {
+          authorization,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          channel: 'commands',
+          type: 'send_message',
+          commandID,
+          body: { prompt: 'hello' },
+        }),
+      },
+      env
+    );
+    await response.arrayBuffer();
+    return response;
+  };
+  const getStatus = async (commandID: string) => {
+    const authorization = bearerHeader(await grant(principal));
+    const response = await app.request(
+      `/v1/sessions/${sessionID}/commands/${commandID}`,
+      { headers: { authorization } },
+      env
+    );
+    await response.arrayBuffer();
+    return response;
+  };
+
+  expect((await sendCommand('lease-command-1')).status).toBe(200);
+  expect((await sendCommand('lease-command-2')).status).toBe(200);
+  expect((await getStatus('lease-command-1')).status).toBe(200);
+  expect(syncGets).toBe(3);
+  expect(authorizeLives).toBe(1);
+  expect(revalidateLives).toBe(2);
+  expect(relayInputs).toHaveLength(3);
+  expect(typeof relayInputs[0]?.ticket).toBe('string');
+  expect(relayInputs[0]?.lease).toBeUndefined();
+  expect(relayInputs[1]?.ticket).toBeUndefined();
+  expect(relayInputs[1]?.lease).toMatchObject({
+    version: 1,
+    userID: principal.userID,
+    sessionID,
+    role: 'controller',
+  });
+  expect(relayInputs[2]?.ticket).toBeUndefined();
+  expect(relayInputs[2]?.lease).toMatchObject({ sessionID, role: 'controller' });
+
+  // A relay 404 invalidates the lease immediately, so the next request reauthorizes.
+  expect((await getStatus('missing-command')).status).toBe(404);
+  expect(syncGets).toBe(4);
+  expect(revalidateLives).toBe(3);
+  expect((await sendCommand('lease-command-3')).status).toBe(200);
+  expect(syncGets).toBe(5);
+  expect(authorizeLives).toBe(2);
+  expect(typeof relayInputs[4]?.ticket).toBe('string');
+});
+
+it('revalidates a lease without waiting on the admission queue or activating the relay', async () => {
+  const principal = personal(`lease-readonly-${crypto.randomUUID()}`);
+  const sessionID = newSessionID();
+  const registered = await client(principal).register(sessionID, crypto.randomUUID());
+  expect(registered.status).toBe(201);
+  await registered.arrayBuffer();
+
+  const sync = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+  await runInDurableObject(sync, async (instance, state) => {
+    const exposed = instance as unknown as {
+      quotaGate: Promise<void>;
+      admissionQueueDepth: number;
+    };
+    const hold = Promise.withResolvers<void>();
+    exposed.quotaGate = hold.promise;
+    try {
+      const pending = instance.revalidateLive({ principal, sessionID });
+      expect(exposed.admissionQueueDepth).toBe(0);
+      await expect(pending).resolves.toEqual({ ok: true, value: { role: 'owner' } });
+      expect(await state.storage.get('relayUsed')).toBeUndefined();
+    } finally {
+      hold.resolve();
+    }
+  });
+});
+
+it('revalidates a cached live authorization lease after the session is deleted', async () => {
+  const principal = personal(`command-lease-delete-${crypto.randomUUID()}`);
+  const sessionID = newSessionID();
+  const registered = await client(principal).register(sessionID, crypto.randomUUID());
+  expect(registered.status).toBe(201);
+  await registered.arrayBuffer();
+
+  const syncNamespace = testEnv.SESSION_SYNC_DO;
+  const relayNamespace = testEnv.SESSION_RELAY_DO;
+  let syncGets = 0;
+  let authorizeLives = 0;
+  let revalidateLives = 0;
+  let relayCommands = 0;
+  const env = {
+    ...testEnv,
+    SESSION_SYNC_DO: {
+      idFromName: (name: string) => syncNamespace.idFromName(name),
+      get: (id: DurableObjectId) => {
+        syncGets++;
+        const stub = syncNamespace.get(id) as unknown as {
+          authorizeLive: (...args: unknown[]) => Promise<unknown>;
+          revalidateLive: (...args: unknown[]) => Promise<unknown>;
+        };
+        return {
+          authorizeLive: (...args: unknown[]) => {
+            authorizeLives++;
+            return stub.authorizeLive(...args);
+          },
+          revalidateLive: (...args: unknown[]) => {
+            revalidateLives++;
+            return stub.revalidateLive(...args);
+          },
+        };
+      },
+    },
+    SESSION_RELAY_DO: {
+      idFromName: (name: string) => relayNamespace.idFromName(name),
+      get: (id: DurableObjectId) => {
+        const stub = relayNamespace.get(id) as unknown as {
+          command: (input: Record<string, unknown>, metadata?: unknown) => Promise<Response>;
+        };
+        return {
+          command: (input: Record<string, unknown>, metadata?: unknown) => {
+            relayCommands++;
+            return stub.command(input, metadata);
+          },
+        };
+      },
+    },
+  } as unknown as Env;
+  const sendCommand = async (commandID: string) => {
+    const authorization = bearerHeader(await grant(principal));
+    const response = await app.request(
+      `/v1/sessions/${sessionID}/commands`,
+      {
+        method: 'POST',
+        headers: {
+          authorization,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          channel: 'commands',
+          type: 'send_message',
+          commandID,
+          body: { prompt: 'hello' },
+        }),
+      },
+      env
+    );
+    const copy = response.clone();
+    await response.arrayBuffer();
+    return copy;
+  };
+
+  expect((await sendCommand('lease-delete-1')).status).toBe(200);
+  expect(syncGets).toBe(1);
+  expect(authorizeLives).toBe(1);
+  expect(revalidateLives).toBe(0);
+  expect(relayCommands).toBe(1);
+
+  // Tombstone the session while leaving the relay purge pending, as a failed purge does.
+  const sync = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+  await runInDurableObject(sync, async (instance, state) => {
+    const exposed = instance as unknown as { env: Env };
+    const original = exposed.env;
+    const relay = original.SESSION_RELAY_DO;
+    exposed.env = {
+      ...original,
+      SESSION_RELAY_DO: {
+        idFromName: relay.idFromName.bind(relay),
+        get: () => ({
+          purge: async () => {
+            throw new Error('Synthetic relay purge failure');
+          },
+        }),
+      } as unknown as Env['SESSION_RELAY_DO'],
+    };
+    try {
+      expect(await instance.deleteSession({ principal, sessionID })).toMatchObject({ ok: false });
+    } finally {
+      exposed.env = original;
+    }
+    expect(drizzle(state.storage).select().from(session).get()?.deleted_at).not.toBeNull();
+  });
+
+  const rejected = await sendCommand('lease-delete-2');
+  expect(rejected.status).toBe(410);
+  expect(await rejected.json()).toMatchObject({ error: { code: 'session_deleted' } });
+  expect(syncGets).toBe(2);
+  expect(authorizeLives).toBe(1);
+  expect(revalidateLives).toBe(1);
+  expect(relayCommands).toBe(1);
+});
+
+it('accepts a fresh live authorization lease when the relay clock lags the route', async () => {
+  const fixture = await setup();
+  const routeNow = 1_000_000;
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(routeNow);
+  const lease = {
+    version: 1 as const,
+    userID: fixture.principal.userID,
+    tenant: fixture.principal.tenant,
+    sessionID: fixture.sessionID,
+    role: 'controller' as const,
+    expiresAt: routeNow + LIVE_AUTH_LEASE_TTL_MS,
+  };
+  clock.mockReturnValue(routeNow - 1);
+  expect(
+    (
+      await rpcResponse(
+        fixture.stub.command({ lease, command: fixture.command('skew-lag-command') })
+      )
+    ).status
+  ).toBe(200);
+
+  clock.mockReturnValue(routeNow - LIVE_AUTH_LEASE_CLOCK_SKEW_MS);
+  expect(
+    (
+      await rpcResponse(
+        fixture.stub.command({ lease, command: fixture.command('skew-limit-command') })
+      )
+    ).status
+  ).toBe(200);
+
+  clock.mockReturnValue(routeNow - LIVE_AUTH_LEASE_CLOCK_SKEW_MS - 1);
+  expect(
+    (
+      await rpcResponse(
+        fixture.stub.command({ lease, command: fixture.command('skew-rejected-command') })
+      )
+    ).status
+  ).toBe(403);
 });

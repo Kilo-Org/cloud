@@ -33,6 +33,7 @@ import {
 } from '@kilocode/web-shared/lib/drizzle';
 import {
   claudeBillingOwnerMatches,
+  claudeBillingOwnerKey,
   type ClaudeBillingOwner,
   type ClaudeBillingOwnerColumns,
 } from './owner';
@@ -60,6 +61,8 @@ import {
 } from './payer-state-invalidation';
 
 export type { ClaudeBillingOwner } from './owner';
+
+export { claudeBillingOwnerKey };
 
 export type ClaudeBillingOwnerInput = {
   organizationId?: string;
@@ -117,16 +120,6 @@ function claudeBillingVisibleWhere(
   const ownRows = eq(kiloUserId, userId);
   if (organizationIds.length === 0) return ownRows;
   return or(ownRows, and(isNull(kiloUserId), inArray(organizationId, organizationIds)));
-}
-
-/** Stable identity for per-owner locks. */
-export function claudeBillingOwnerKey(owner: ClaudeBillingOwner): string {
-  switch (owner.kind) {
-    case 'personal':
-      return `user:${owner.kiloUserId}`;
-    case 'organization':
-      return `org:${owner.organizationId}`;
-  }
 }
 
 export async function getClaudeBillingConnection(

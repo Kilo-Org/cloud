@@ -54,30 +54,7 @@ export const has_stytchApprovedOrHoldOrPayment: SyncCustomerRequirement = custom
     'You must have received the free welcome credits to apply for this code. Alternatively, you can buy credits once to apply.'
   );
 
-export const has_githubAuthAndWelcomeCredits: CustomerRequirement = async customerInfo => {
-  const has_github_auth = await db.query.user_auth_provider.findFirst({
-    where: and(
-      eq(user_auth_provider.kilo_user_id, customerInfo.user.id),
-      eq(user_auth_provider.provider, 'github')
-    ),
-    columns: { kilo_user_id: true },
-  });
-  if (!has_github_auth)
-    return failureResult(
-      'You must have a GitHub account and have linked it to your kilocode account to apply this code.'
-    );
-  return has_stytchApprovedOrHoldOrPayment(customerInfo);
-};
-
-export function created_before(cutoff: Date): SyncCustomerRequirement {
-  return customerInfo =>
-    verifyOrError(
-      new Date(customerInfo.user.created_at) < cutoff,
-      'Your account was created after the eligibility cutoff date for this promotion.'
-    );
-}
-
-export const has_githubAuth: CustomerRequirement = async customerInfo => {
+async function checkGithubAuth(customerInfo: CustomerInfo): Promise<OptionalError<string>> {
   const has_github_auth = await db.query.user_auth_provider.findFirst({
     where: and(
       eq(user_auth_provider.kilo_user_id, customerInfo.user.id),
@@ -90,4 +67,20 @@ export const has_githubAuth: CustomerRequirement = async customerInfo => {
       'You must have a GitHub account and have linked it to your kilocode account to apply this code.'
     );
   return successResult();
+}
+
+export const has_githubAuthAndWelcomeCredits: CustomerRequirement = async customerInfo => {
+  const githubAuth = await checkGithubAuth(customerInfo);
+  if (!githubAuth.success) return githubAuth;
+  return has_stytchApprovedOrHoldOrPayment(customerInfo);
 };
+
+export function created_before(cutoff: Date): SyncCustomerRequirement {
+  return customerInfo =>
+    verifyOrError(
+      new Date(customerInfo.user.created_at) < cutoff,
+      'Your account was created after the eligibility cutoff date for this promotion.'
+    );
+}
+
+export const has_githubAuth: CustomerRequirement = checkGithubAuth;

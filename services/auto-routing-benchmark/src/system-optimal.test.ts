@@ -10,6 +10,7 @@ import type * as DbModule from './db';
 import type * as ConfigModule from './config';
 import type * as SubscriptionsModule from './subscriptions';
 import type * as EligibilityModule from './probe/eligibility';
+import type * as SweepModule from './scoreboard/sweep';
 import type { OfflineSweep } from './scoreboard/schema';
 import { caseSplitForId } from './scoreboard/sweep';
 import {
@@ -42,6 +43,10 @@ vi.mock('./probe/eligibility', async importOriginal => ({
   ...(await importOriginal<typeof EligibilityModule>()),
   pairsMissingProbeResults: vi.fn(async () => new Set<string>()),
 }));
+vi.mock('./scoreboard/sweep', async importOriginal => {
+  const actual = await importOriginal<typeof SweepModule>();
+  return { ...actual, caseSplitForId: vi.fn(actual.caseSplitForId) };
+});
 import { pairsMissingProbeResults, PROBE_ROUTE_KEYS } from './probe/eligibility';
 import { PROBE_REVISION } from './measurement-revision';
 
@@ -369,6 +374,74 @@ describe('optimizeThresholdPolicy', () => {
     // `spiky` to (12 + 30 × 0.75) / 42 ≈ 0.821 and `steady` wins both routes.
     // No held-out case feeds that prior.
     expect(optimize(30)?.heldOutAccuracy).toBeCloseTo(0.95);
+  });
+
+  it('derives splits from case IDs and leaves input pairs untouched', () => {
+    const models = ['first', 'second'].map(model => ({
+      model,
+      train: { score: 0.9, costUsd: 0.001 },
+      heldOut: { score: 0.95, costUsd: 0.001 },
+    }));
+    const pairs = pairsFor(models);
+    const withMismatchedSplits = pairs.map(pair => ({
+      ...pair,
+      results: pair.results.map(result => ({
+        ...result,
+        split: result.split === 'train' ? ('heldOut' as const) : ('train' as const),
+      })),
+    }));
+    const before = structuredClone(withMismatchedSplits);
+    const referencePolicy = { minAccuracy: 0.9, accuracyNoiseBand: 0 };
+
+    const expected = optimizeThresholdPolicy({
+      router: 'efficient',
+      referencePolicy,
+      pairs,
+      profile: null,
+      pricing: noPricing,
+    });
+    const actual = optimizeThresholdPolicy({
+      router: 'efficient',
+      referencePolicy,
+      pairs: withMismatchedSplits,
+      profile: null,
+      pricing: noPricing,
+    });
+
+    expect(actual).toEqual(expected);
+    expect(withMismatchedSplits).toEqual(before);
+  });
+
+  it('hashes splits once per distinct case ID rather than per result row', () => {
+    const models = ['first', 'second', 'third'].map(model => ({
+      model,
+      train: { score: 0.9, costUsd: 0.001 },
+      heldOut: { score: 0.95, costUsd: 0.001 },
+    }));
+    const pairs = pairsFor(models).map(pair => ({
+      ...pair,
+      results: [
+        ...pair.results,
+        ...pair.results.map(result => ({ ...result, rep: result.rep + 1 })),
+      ],
+    }));
+    const distinctCaseIds = new Set(
+      pairs.flatMap(pair => pair.results.map(result => result.caseId))
+    ).size;
+    const resultRows = pairs.reduce((count, pair) => count + pair.results.length, 0);
+
+    vi.mocked(caseSplitForId).mockClear();
+    const optimization = optimizeThresholdPolicy({
+      router: 'efficient',
+      referencePolicy: { minAccuracy: 0.9, accuracyNoiseBand: 0 },
+      pairs,
+      profile: null,
+      pricing: noPricing,
+    });
+
+    expect(optimization).not.toBeNull();
+    expect(caseSplitForId).toHaveBeenCalledTimes(distinctCaseIds);
+    expect(resultRows).toBeGreaterThan(distinctCaseIds);
   });
 });
 

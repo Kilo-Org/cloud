@@ -1,4 +1,11 @@
-import { DAY_MS, timeZoneOffsetMs, zonedDateTimeParts } from './device-calendar-day-parts';
+import {
+  DAY_MS,
+  localDateAsUtcMs,
+  localDateTimeAsUtcMs,
+  timeZoneOffsetMs,
+  zonedDateTimeParts,
+  zonedOffsetMs,
+} from './device-calendar-day-parts';
 
 type DayStartBounds = {
   dayStartMs: number;
@@ -52,14 +59,7 @@ function localMidnightMs(midnightAsUtc: number, offsetMs: number, timeZone: stri
     const candidateMs = midnightAsUtc - candidateOffset;
     const parts = zonedDateTimeParts(new Date(candidateMs), timeZone);
     if (parts !== null) {
-      const localAsUtcMs = Date.UTC(
-        parts.year,
-        parts.month - 1,
-        parts.day,
-        parts.hour,
-        parts.minute,
-        parts.second
-      );
+      const localAsUtcMs = localDateTimeAsUtcMs(parts);
       if (localAsUtcMs === midnightAsUtc) {
         if (earliestExactMs === undefined || candidateMs < earliestExactMs) {
           earliestExactMs = candidateMs;
@@ -86,14 +86,8 @@ function computeDayStartBounds(instantMs: number, timeZone: string): DayStartBou
   if (parts === null) {
     return null;
   }
-  const offsetAtInstant =
-    Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second) -
-    Math.floor(instantMs / 1000) * 1000;
-  const dayStartMs = localMidnightMs(
-    Date.UTC(parts.year, parts.month - 1, parts.day),
-    offsetAtInstant,
-    timeZone
-  );
+  const offsetAtInstant = zonedOffsetMs(parts, instantMs);
+  const dayStartMs = localMidnightMs(localDateAsUtcMs(parts), offsetAtInstant, timeZone);
   const nextDay = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + 1));
   const nextDayStartMs = localMidnightMs(
     Date.UTC(nextDay.getUTCFullYear(), nextDay.getUTCMonth(), nextDay.getUTCDate()),

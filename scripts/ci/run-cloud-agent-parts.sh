@@ -31,49 +31,161 @@ case "${logical_parts[0]}" in
 esac
 
 child_pid=""
+parallel_child_pids=()
 current_logical=""
+other_run_dir=""
+other_check_names=()
+other_check_logs=()
+other_check_statuses=()
+other_cancel_output_printed=0
+in_launch_loop=0
+pending_signal=""
 cancel_caught=""
 cancel_exit_code=""
+cleanup_other_run_dir() {
+  if [ "${BASHPID:-$$}" = "$$" ] && [ -n "${other_run_dir:-}" ]; then
+    rm -rf "${other_run_dir}"
+    other_run_dir=""
+  fi
+}
+abort_other_launch() {
+  local pid
+  for pid in "${parallel_child_pids[@]}"; do
+    kill -TERM -- -"${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null || true
+  done
+  for pid in "${parallel_child_pids[@]}"; do
+    wait "${pid}" 2>/dev/null || true
+  done
+  parallel_child_pids=()
+  cleanup_other_run_dir
+}
+signal_exit_code() {
+  case "$1" in
+    SIGINT) printf '130' ;;
+    SIGTERM) printf '143' ;;
+    SIGHUP) printf '129' ;;
+    *) printf '1' ;;
+  esac
+}
+print_other_checks_before_cleanup() {
+  if [ "${other_cancel_output_printed}" -eq 1 ] || [ "${#other_check_names[@]}" -eq 0 ]; then
+    return 0
+  fi
+  other_cancel_output_printed=1
+  echo "Cloud Agent other checks captured output:"
+  local index
+  for index in "${!other_check_names[@]}"; do
+    printf -- '----- begin %s output -----\n' "${other_check_names[$index]}"
+    local log_path="${other_check_logs[$index]:-}"
+    if [ -n "${log_path}" ] && [ -s "${log_path}" ]; then
+      cat "${log_path}"
+      printf '\n'
+    else
+      printf '(no output)\n'
+    fi
+    printf -- '----- end %s output -----\n' "${other_check_names[$index]}"
+  done
+  echo "Cloud Agent other checks still running:"
+  local running=0
+  for index in "${!other_check_names[@]}"; do
+    if [ -z "${other_check_statuses[$index]:-}" ]; then
+      printf -- '- %s\n' "${other_check_names[$index]}"
+      running=1
+    fi
+  done
+  if [ "${running}" -eq 0 ]; then
+    echo '(none)'
+  fi
+}
 cancel_step() {
   local signal="$1"
-  local code="$2"
+  local code="${2:-}"
+  if [ -z "${code}" ]; then
+    code="$(signal_exit_code "${signal}")"
+  fi
+  if [ "${in_launch_loop:-0}" -eq 1 ]; then
+    pending_signal="${pending_signal:-${signal}}"
+    return 0
+  fi
+  local pid
   if [ -n "${cancel_caught}" ]; then
     # A second signal during the wait does not replace the first signal's
-    # status; the cancelled result was already recorded below.
+    # status; terminate any still-active parallel checks cleanly before the
+    # log directory is deleted.
+    for pid in "${parallel_child_pids[@]}"; do
+      kill -KILL -- -"${pid}" 2>/dev/null || kill -KILL "${pid}" 2>/dev/null || true
+    done
+    for pid in "${parallel_child_pids[@]}"; do
+      wait "${pid}" 2>/dev/null || true
+    done
+    parallel_child_pids=()
+    cleanup_other_run_dir
     exit "${cancel_exit_code}"
   fi
   cancel_caught=1
   cancel_exit_code="$code"
-  if [ -n "${current_logical}" ]; then
-    record_part_cancelled "${current_logical}" "${signal}"
-    current_logical=""
-  fi
+  # Terminate active children before any diagnostic output so a repeated signal
+  # cannot skip stopping them.
   if [ -n "${child_pid}" ]; then
     # Background commands can inherit SIGINT ignored, so terminate the whole
     # child process group with SIGTERM (test runners terminate on TERM and the
     # runner itself escalates to TERM). setsid makes the child the group leader.
     kill -TERM -- -"${child_pid}" 2>/dev/null || kill -TERM "${child_pid}" 2>/dev/null || true
+  fi
+  for pid in "${parallel_child_pids[@]}"; do
+    kill -TERM -- -"${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null || true
+  done
+  if [ -n "${current_logical}" ]; then
+    record_part_cancelled "${current_logical}" "${signal}"
+    current_logical=""
+  fi
+  print_other_checks_before_cleanup
+  if [ -n "${child_pid}" ]; then
     wait "${child_pid}" 2>/dev/null || true
     child_pid=""
   fi
+  for pid in "${parallel_child_pids[@]}"; do
+    wait "${pid}" 2>/dev/null || true
+  done
+  parallel_child_pids=()
+  cleanup_other_run_dir
   exit "$code"
 }
 trap 'cancel_step SIGINT 130' INT
 trap 'cancel_step SIGTERM 143' TERM
+trap 'cancel_step SIGHUP 129' HUP
+trap 'cleanup_other_run_dir' EXIT
 
-run_cloud_agent_child_in() {
+spawned_child_pid=""
+spawn_cloud_agent_child_in() {
   local workdir="$1"
   local logical="$2"
-  shift 2
+  local log_file="$3"
+  local scratch_dir="$4"
+  shift 4
   (
-    cd "$workdir" || exit 1
+    if [ -n "${log_file}" ]; then
+      exec >"${log_file}" 2>&1
+    fi
+    cd "${workdir}" || exit 1
     export CLOUD_AGENT_LOGICAL_PART="${logical}"
+    if [ -n "${scratch_dir}" ]; then
+      export TMPDIR="${scratch_dir}"
+    fi
     if command -v setsid >/dev/null 2>&1; then
       exec setsid "$@"
     fi
     exec "$@"
   ) &
-  child_pid=$!
+  spawned_child_pid=$!
+}
+
+run_cloud_agent_child_in() {
+  local workdir="$1"
+  local logical="$2"
+  shift 2
+  spawn_cloud_agent_child_in "${workdir}" "${logical}" "" "" "$@"
+  child_pid="${spawned_child_pid}"
   local status=0
   wait "${child_pid}" || status=$?
   child_pid=""
@@ -168,7 +280,7 @@ run_workers_part() {
     return 0
   fi
   local SHARD="${logical#workers-}"
-  run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/64"
+  run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/${CLOUD_AGENT_WORKERS_SHARD_COUNT:-64}"
 }
 
 run_wrapper_targeted_part() {
@@ -190,6 +302,92 @@ run_wrapper_process_part() {
   run_cloud_agent_child_in "$wrapper_dir" "$logical" bun test ./src/control-plane/process.test.ts
 }
 
+run_wrapper_other_file() {
+  local wrapper_dir="$1"
+  local pool_root="$2"
+  local index="$3"
+  local file="$4"
+  local file_tmp
+  file_tmp=$(mktemp -d "$pool_root/tmp-$index-XXXXXX") || return 1
+  (
+    cd "$wrapper_dir" || exit 1
+    TMPDIR="$file_tmp" bun test "$file"
+  ) >"$pool_root/$index.log" 2>&1
+  local status=$?
+  rm -rf "$file_tmp"
+  return "$status"
+}
+
+run_wrapper_other_worker() {
+  local wrapper_dir="$1"
+  local pool_root="$2"
+  local worker="$3"
+  local failed=0
+  local index file
+  while IFS=$'\t' read -r index file; do
+    if [ -z "$index" ]; then continue; fi
+    if ! run_wrapper_other_file "$wrapper_dir" "$pool_root" "$index" "$file"; then
+      failed=1
+    fi
+  done < "$pool_root/worker-$worker.list"
+  return "$failed"
+}
+
+wrapper_other_pool() {
+  local wrapper_dir="$1"
+  shift
+  local -a files=("$@")
+  local pool_root
+  pool_root=$(mktemp -d "${RUNNER_TEMP:-/tmp}/wrapper-other-pool-XXXXXX") || return 1
+  local -a worker_pids=()
+  cleanup() { rm -rf "$pool_root"; }
+  stop() {
+    local code="$2"
+    local pid
+    trap - EXIT INT TERM
+    for pid in "${worker_pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+    for pid in "${worker_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+    cleanup
+    exit "$code"
+  }
+  trap cleanup EXIT
+  trap 'stop INT 130' INT
+  trap 'stop TERM 143' TERM
+  local workers=4
+  if [ "$workers" -gt "${#files[@]}" ]; then workers="${#files[@]}"; fi
+  local worker
+  for ((worker = 1; worker <= workers; worker += 1)); do
+    : > "$pool_root/worker-$worker.list"
+  done
+  local index
+  for index in "${!files[@]}"; do
+    printf '%s\t%s\t%s\n' "$(wc -c < "$wrapper_dir/${files[$index]}")" "$index" "${files[$index]}"
+  done | sort -t $'\t' -k1,1nr -k2,2n | awk -F '\t' -v w="$workers" -v dir="$pool_root" '
+    {
+      best = 1
+      for (j = 2; j <= w; j += 1) if (load[j] < load[best]) best = j
+      load[best] += $1
+      print $2 "\t" $3 >> (dir "/worker-" best ".list")
+    }
+  '
+  local failed=0
+  for ((worker = 1; worker <= workers; worker += 1)); do
+    run_wrapper_other_worker "$wrapper_dir" "$pool_root" "$worker" &
+    worker_pids+=($!)
+  done
+  local pid
+  for pid in "${worker_pids[@]}"; do
+    if ! wait "$pid"; then failed=1; fi
+  done
+  worker_pids=()
+  for index in "${!files[@]}"; do
+    if [ -s "$pool_root/$index.log" ]; then cat "$pool_root/$index.log"; fi
+  done
+  trap - EXIT INT TERM
+  cleanup
+  return "$failed"
+}
+
 run_wrapper_other_part() {
   local logical="$1"
   local SHARD="${logical#wrapper-other-}"
@@ -199,12 +397,27 @@ run_wrapper_other_part() {
     echo "::error::no other wrapper tests found for shard $SHARD" >&2
     return 1
   fi
-  run_cloud_agent_child_in "$wrapper_dir" "$logical" bun test "${files[@]}"
+  # Each wrapper test file gets its own TMPDIR so tests that snapshot
+  # os.tmpdir() never see a sibling file's temporary entries, bounded to four
+  # concurrent processes with buffered per-file output.
+  local pool_script
+  pool_script="$(declare -f run_wrapper_other_file run_wrapper_other_worker wrapper_other_pool)
+wrapper_other_pool \"\$@\""
+  run_cloud_agent_child_in "$wrapper_dir" "$logical" bash -c "$pool_script" wrapper_other "$wrapper_dir" "${files[@]}"
 }
 
 build_wrapper_bundles() {
+  RUNNER_TEMP="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
   build_dir=$(mktemp -d "$RUNNER_TEMP/wrapper-build.XXXXXX")
-  trap 'rm -rf "$build_dir"' EXIT
+  cleanup_build_dir() {
+    if [ -n "${build_dir:-}" ]; then
+      rm -rf "${build_dir}"
+    fi
+  }
+  trap cleanup_build_dir EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
 
   # Keep application dependencies isolated; source-map injection needs the build-only CLI.
   tar -C services/cloud-agent-next --exclude=node_modules --exclude=dist \
@@ -216,23 +429,197 @@ build_wrapper_bundles() {
   bun run build.ts --install-dir "$build_dir/bin"
 }
 
-build_wrapper_bundles_child() {
-  local logical="$1"
-  local build_script
-  build_script="$(declare -f build_wrapper_bundles)
-build_wrapper_bundles"
-  run_cloud_agent_child "$logical" bash -euo pipefail -c "$build_script"
+now_ms() {
+  if ((BASH_VERSINFO[0] >= 5)) && [ -n "${EPOCHREALTIME:-}" ]; then
+    local value="${EPOCHREALTIME}"
+    local seconds="${value%%[.,]*}"
+    local fraction="${value#*[.,]}"
+    fraction="${fraction}000"
+    printf '%s' "$((10#${seconds} * 1000 + 10#${fraction:0:3}))"
+    return 0
+  fi
+  node -p 'Date.now()'
+}
+
+format_duration_ms() {
+  local elapsed_ms="$1"
+  if [ "${elapsed_ms}" -lt 0 ]; then
+    elapsed_ms=0
+  fi
+  printf '%d.%02ds' "$((elapsed_ms / 1000))" "$(((elapsed_ms % 1000) / 10))"
 }
 
 run_other_part() {
   local logical="$1"
-  run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next typecheck:fake-llm || return $?
-  build_wrapper_bundles_child "$logical" || return $?
-  run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next test:aws-runtime-bundle || return $?
-  run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next test:aws-templates || return $?
-  run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next test:checkers || return $?
-  run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next check:duplication || return $?
-  return 0
+  other_run_dir=""
+  pending_signal=""
+  in_launch_loop=0
+  other_cancel_output_printed=0
+  if ! other_run_dir=$(mktemp -d "${TMPDIR:-/tmp}/cloud-agent-other-XXXXXX"); then
+    echo "::error::Cloud Agent other could not create a temporary directory" >&2
+    other_run_dir=""
+    return 1
+  fi
+  local logs_dir="${other_run_dir}/logs"
+  local tmp_root="${other_run_dir}/tmp"
+  if ! mkdir -p "${logs_dir}" "${tmp_root}"; then
+    echo "::error::Cloud Agent other could not prepare temporary directories" >&2
+    cleanup_other_run_dir
+    return 1
+  fi
+
+  other_check_names=(
+    'typecheck:fake-llm'
+    'build-wrapper-bundles'
+    'test:aws-runtime-bundle'
+    'test:aws-templates'
+    'test:checkers'
+    'check:duplication'
+  )
+  other_check_logs=()
+  other_check_statuses=()
+  local index
+  for index in "${!other_check_names[@]}"; do
+    other_check_statuses[$index]="pending"
+  done
+  local -a check_pids=()
+  local -a check_starts=()
+  local -a check_ends=()
+
+  local build_script
+  build_script="$(declare -f build_wrapper_bundles)
+build_wrapper_bundles"
+
+  start_other_check() {
+    local index="$1"
+    shift
+    if [ -n "${pending_signal}" ]; then
+      in_launch_loop=0
+      local deferred_signal="${pending_signal}"
+      pending_signal=""
+      cancel_step "${deferred_signal}"
+    fi
+    local log_path="${logs_dir}/${other_check_names[$index]}.log"
+    local scratch_path="${tmp_root}/${index}"
+    if ! mkdir -p "${scratch_path}"; then
+      echo "::error::Cloud Agent other could not create scratch directory '${scratch_path}' for ${other_check_names[$index]}" >&2
+      return 1
+    fi
+    other_check_logs[$index]="${log_path}"
+    other_check_statuses[$index]=""
+    check_starts[$index]="$(now_ms)"
+    spawn_cloud_agent_child_in "${repo_root}" "${logical}" "${log_path}" "${scratch_path}" "$@"
+    check_pids[$index]="${spawned_child_pid}"
+    parallel_child_pids+=("${spawned_child_pid}")
+    if [ -n "${pending_signal}" ]; then
+      in_launch_loop=0
+      local deferred_signal="${pending_signal}"
+      pending_signal=""
+      cancel_step "${deferred_signal}"
+    fi
+  }
+
+  in_launch_loop=1
+  if ! start_other_check 0 pnpm --filter cloud-agent-next typecheck:fake-llm || \
+    ! start_other_check 1 bash -euo pipefail -c "${build_script}" || \
+    ! start_other_check 2 pnpm --filter cloud-agent-next test:aws-runtime-bundle || \
+    ! start_other_check 3 pnpm --filter cloud-agent-next test:aws-templates || \
+    ! start_other_check 4 pnpm --filter cloud-agent-next test:checkers || \
+    ! start_other_check 5 pnpm --filter cloud-agent-next check:duplication; then
+    in_launch_loop=0
+    abort_other_launch
+    return 1
+  fi
+  in_launch_loop=0
+  if [ -n "${pending_signal}" ]; then
+    local deferred_signal="${pending_signal}"
+    pending_signal=""
+    cancel_step "${deferred_signal}"
+  fi
+
+  local i
+  if ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1))); then
+    local -a pending=("${check_pids[@]}")
+    parallel_child_pids=("${pending[@]}")
+    while [ "${#pending[@]}" -gt 0 ]; do
+      local finished_pid=""
+      local finished_status=0
+      wait -n -p finished_pid "${pending[@]}" || finished_status=$?
+      local match_index=-1
+      for i in "${!check_pids[@]}"; do
+        if [ "${check_pids[$i]}" = "${finished_pid}" ] && [ -z "${other_check_statuses[$i]}" ]; then
+          match_index="$i"
+          break
+        fi
+      done
+      if [ "${match_index}" -lt 0 ]; then
+        echo "::error::Cloud Agent other could not match completed child '${finished_pid:-unknown}'" >&2
+        wait "${pending[@]}" 2>/dev/null || true
+        parallel_child_pids=()
+        cleanup_other_run_dir
+        return 1
+      fi
+      other_check_statuses[$match_index]="${finished_status}"
+      check_ends[$match_index]="$(now_ms)"
+      local -a next_pending=()
+      local pid
+      for pid in "${pending[@]}"; do
+        if [ "${pid}" != "${finished_pid}" ]; then
+          next_pending+=("${pid}")
+        fi
+      done
+      pending=("${next_pending[@]}")
+      parallel_child_pids=("${pending[@]}")
+    done
+  else
+    for i in "${!parallel_child_pids[@]}"; do
+      local fallback_status=0
+      wait "${parallel_child_pids[$i]}" || fallback_status=$?
+      other_check_statuses[$i]="${fallback_status}"
+      check_ends[$i]="$(now_ms)"
+    done
+    parallel_child_pids=()
+  fi
+
+  local overall_status=0
+  for i in "${!other_check_names[@]}"; do
+    local name="${other_check_names[$i]}"
+    local status="${other_check_statuses[$i]}"
+    local elapsed_ms=$((check_ends[i] - check_starts[i]))
+    if [ "${elapsed_ms}" -lt 0 ]; then
+      elapsed_ms=0
+    fi
+    local duration
+    duration="$(format_duration_ms "${elapsed_ms}")"
+    if [ "${status}" -eq 0 ]; then
+      echo "Cloud Agent other check ${name}: passed in ${duration}"
+    else
+      echo "Cloud Agent other check ${name}: failed (exit ${status}) in ${duration}"
+      if [ "${overall_status}" -eq 0 ]; then
+        overall_status="${status}"
+      fi
+    fi
+    printf -- '----- begin %s output -----\n' "${name}"
+    if [ -n "${other_check_logs[$i]:-}" ] && [ -s "${other_check_logs[$i]}" ]; then
+      cat "${other_check_logs[$i]}"
+      printf '\n'
+    else
+      printf '(no output)\n'
+    fi
+    printf -- '----- end %s output -----\n' "${name}"
+  done
+
+  if [ "${overall_status}" -ne 0 ]; then
+    for i in "${!other_check_names[@]}"; do
+      if [ "${other_check_statuses[$i]}" -ne 0 ]; then
+        printf '::error::Cloud Agent other check %s failed (exit %s)\n' \
+          "${other_check_names[$i]}" "${other_check_statuses[$i]}" >&2
+      fi
+    done
+  fi
+
+  cleanup_other_run_dir
+  return "${overall_status}"
 }
 
 run_other_pg_part() {
@@ -306,6 +693,7 @@ if [ "${#lane_rows[@]}" -eq 2 ] && [ "${CLOUD_AGENT_LANES_ACTIVE:-false}" = "tru
   lane_cancel_requested=()
   trap 'lane_cancel_requested=(SIGINT 130)' INT
   trap 'lane_cancel_requested=(SIGTERM 143)' TERM
+  trap 'lane_cancel_requested=(SIGHUP 129)' HUP
   lane_index=0
   for lane_row in "${lane_rows[@]}"; do
     lane_tmp="${RUNNER_TEMP:-/tmp}/cloud-agent-lane-$$-${lane_index}"
@@ -329,6 +717,7 @@ if [ "${#lane_rows[@]}" -eq 2 ] && [ "${CLOUD_AGENT_LANES_ACTIVE:-false}" = "tru
   done
   trap 'outer_cancel SIGINT 130' INT
   trap 'outer_cancel SIGTERM 143' TERM
+  trap 'outer_cancel SIGHUP 129' HUP
   if [ "${#lane_cancel_requested[@]}" -gt 0 ]; then outer_cancel "${lane_cancel_requested[@]}"; fi
   lane_failed=0
   for pid in "${lane_pids[@]}"; do

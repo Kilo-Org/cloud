@@ -118,6 +118,99 @@ describe('judgeHostKey', () => {
     });
   });
 
+  it('trusts a pinned key when the offered pattern differs only by letter case', () => {
+    const db = createSshTestDatabase();
+    trustHostKey(db, {
+      hostPattern: OFFERED.hostPattern,
+      keyAlgorithm: OFFERED.algorithm,
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5AAAAIStored',
+      fingerprintSha256: OFFERED.fingerprintSha256,
+    });
+
+    expect(judgeHostKey(db, { ...OFFERED, hostPattern: '[WEB-1.KILO.TEST]:2222' })).toEqual({
+      kind: 'trusted',
+    });
+  });
+
+  it('reports a mismatch when the offered pattern differs only by letter case', () => {
+    const db = createSshTestDatabase();
+    trustHostKey(db, {
+      hostPattern: OFFERED.hostPattern.toUpperCase(),
+      keyAlgorithm: OFFERED.algorithm,
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5AAAAIStored',
+      fingerprintSha256: 'SHA256:storedFingerprint',
+    });
+
+    expect(
+      judgeHostKey(db, { ...OFFERED, hostPattern: OFFERED.hostPattern.toLowerCase() })
+    ).toEqual({
+      kind: 'mismatch',
+      knownAlgorithm: OFFERED.algorithm,
+      knownFingerprintSha256: 'SHA256:storedFingerprint',
+    });
+  });
+
+  it('does not trust an offered key while a conflicting same-algorithm pin exists', () => {
+    const db = createSshTestDatabase();
+    db.runSync('drop trigger ssh_known_hosts_host_key_insert', []);
+    trustHostKey(db, {
+      hostPattern: OFFERED.hostPattern,
+      keyAlgorithm: OFFERED.algorithm,
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5AAAAIStored',
+      fingerprintSha256: 'SHA256:firstPin',
+    });
+    trustHostKey(db, {
+      hostPattern: OFFERED.hostPattern.toUpperCase(),
+      keyAlgorithm: OFFERED.algorithm,
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5AAAAIStored',
+      fingerprintSha256: 'SHA256:secondPin',
+    });
+
+    expect(judgeHostKey(db, { ...OFFERED, fingerprintSha256: 'SHA256:secondPin' })).toEqual({
+      kind: 'mismatch',
+      knownAlgorithm: OFFERED.algorithm,
+      knownFingerprintSha256: 'SHA256:firstPin',
+    });
+  });
+
+  it('reports the earliest stored pin when no conflicting pin matches', () => {
+    const db = createSshTestDatabase();
+    db.runSync('drop trigger ssh_known_hosts_host_key_insert', []);
+    trustHostKey(db, {
+      hostPattern: OFFERED.hostPattern,
+      keyAlgorithm: OFFERED.algorithm,
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5AAAAIStored',
+      fingerprintSha256: 'SHA256:firstPin',
+    });
+    trustHostKey(db, {
+      hostPattern: OFFERED.hostPattern.toUpperCase(),
+      keyAlgorithm: OFFERED.algorithm,
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5AAAAIStored',
+      fingerprintSha256: 'SHA256:secondPin',
+    });
+
+    expect(judgeHostKey(db, { ...OFFERED, fingerprintSha256: 'SHA256:otherFingerprint' })).toEqual({
+      kind: 'mismatch',
+      knownAlgorithm: OFFERED.algorithm,
+      knownFingerprintSha256: 'SHA256:firstPin',
+    });
+  });
+
+  it('trusts an offered key only when every same-algorithm pin matches', () => {
+    const db = createSshTestDatabase();
+    db.runSync('drop trigger ssh_known_hosts_host_key_insert', []);
+    for (const hostPattern of [OFFERED.hostPattern, OFFERED.hostPattern.toUpperCase()]) {
+      trustHostKey(db, {
+        hostPattern,
+        keyAlgorithm: OFFERED.algorithm,
+        publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5AAAAIStored',
+        fingerprintSha256: OFFERED.fingerprintSha256,
+      });
+    }
+
+    expect(judgeHostKey(db, OFFERED)).toEqual({ kind: 'trusted' });
+  });
+
   it('keeps pinning scoped to the host pattern and port', () => {
     const db = createSshTestDatabase();
     trustHostKey(db, {

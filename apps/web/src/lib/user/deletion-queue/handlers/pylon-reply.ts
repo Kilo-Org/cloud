@@ -6,7 +6,6 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { USER_DELETION_PYLON_REPLY_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
   deletionEmailsEqual,
-  isInternalOrRelayEmail,
   normalizeDeletionEmail,
 } from '@/lib/user/deletion-queue/deletion-intake';
 import {
@@ -26,6 +25,7 @@ import {
   type DeletionHandler,
 } from '@/lib/user/deletion-queue/handlers/common';
 import {
+  extractPylonExternalEmail,
   normalizePylonTicket,
   parsePylonIssue,
   parsePylonMessagesPage,
@@ -44,18 +44,23 @@ function expectedReplyHtml(): string {
   return normalizeMessageHtml(USER_DELETION_PYLON_REPLY_HTML);
 }
 
-function externalEmailFromMessage(message: PylonMessage): string | null {
-  const fromEmail = message.fromEmail ? normalizeDeletionEmail(message.fromEmail) : null;
-  if (fromEmail && isInternalOrRelayEmail(fromEmail)) {
-    for (const value of message.toEmails) {
-      if (!isInternalOrRelayEmail(value)) return normalizeDeletionEmail(value);
-    }
-  }
+function normalizeReplyEmail(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  return normalized || null;
+}
 
-  for (const value of [message.contactEmail, message.fromEmail, message.authorUserEmail]) {
-    if (value && !isInternalOrRelayEmail(value)) return normalizeDeletionEmail(value);
-  }
-  return null;
+function externalEmailFromMessage(message: PylonMessage): string | null {
+  const result = extractPylonExternalEmail(
+    {
+      fromEmail: message.fromEmail,
+      toEmails: message.toEmails,
+      contactEmail: message.contactEmail,
+      authorUserEmail: message.authorUserEmail,
+    },
+    { normalizeEmail: normalizeReplyEmail, relayRecipients: 'first' }
+  );
+  return result.kind === 'resolved' ? result.email : null;
 }
 
 function messageTouchesEmail(message: PylonMessage, email: string): boolean {

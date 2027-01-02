@@ -18,6 +18,20 @@ afterEach(() => {
 const DEFAULT_DEVICE_TARGET = 'aarch64-apple-ios';
 const DEFAULT_SIM_TARGETS = ['aarch64-apple-ios-sim', 'x86_64-apple-ios'];
 
+function readOutput(failure: unknown, field: 'stdout' | 'stderr'): string {
+  if (typeof failure !== 'object' || failure === null || !(field in failure)) {
+    return '';
+  }
+  const value = (failure as Record<string, unknown>)[field];
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (Buffer.isBuffer(value)) {
+    return value.toString('utf8');
+  }
+  return '';
+}
+
 function runBuild(options?: { deviceTarget?: string; simTargets?: string[] }): {
   log: string;
   root: string;
@@ -63,6 +77,7 @@ function runBuild(options?: { deviceTarget?: string; simTargets?: string[] }): {
     ].join('\n')
   );
 
+  let failure: unknown = null;
   try {
     execFileSync('bash', [join(scriptsDir, 'build-ios.sh')], {
       env: {
@@ -74,8 +89,20 @@ function runBuild(options?: { deviceTarget?: string; simTargets?: string[] }): {
       },
       stdio: 'pipe',
     });
-  } catch {
-    // The final PlistBuddy inspection requires macOS; the packaging commands run before it.
+  } catch (error) {
+    failure = error;
+  }
+  if (failure !== null) {
+    const stdout = readOutput(failure, 'stdout');
+    // Only tolerate the final PlistBuddy inspection failing: the script must
+    // have reached the `==> Slices` marker but not continued to the
+    // `==> Artifacts` step, whose output follows PlistBuddy. Match on progress
+    // rather than stderr text because Linux reports a missing binary while
+    // macOS reports PlistBuddy's own missing-Info.plist error.
+    const isExpectedFailure = stdout.includes('==> Slices') && !stdout.includes('==> Artifacts');
+    if (!isExpectedFailure) {
+      throw new Error('build-ios.sh failed unexpectedly', { cause: failure });
+    }
   }
   return { log: readFileSync(logPath, 'utf8'), root };
 }

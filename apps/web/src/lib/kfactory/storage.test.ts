@@ -9,7 +9,6 @@ import {
   agent_environment_profile_instructions,
   agent_environment_profile_skills,
   agent_environment_profiles,
-  device_sessions,
   kilocode_users,
   organizations,
 } from '@kilocode/db/schema';
@@ -17,6 +16,7 @@ import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { generateApiToken } from '../auth/kilo-token-signing';
+import { createDeviceToken, memoryStore } from '@/tests/helpers/kfactory.helper';
 import { kfactoryRouter } from '@/routers/kfactory-router';
 import { admitKFactoryApiRequest } from './api-access';
 import { acknowledgeKFactoryArtifactConsumption, withdrawKFactoryArtifact } from './artifacts';
@@ -104,36 +104,9 @@ function personalWorkspace(userId: string) {
   return `user:${userId}`;
 }
 
-function memoryStore(overrides: Partial<KFactoryBlobStore> = {}) {
-  const objects = new Map<string, string>();
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      objects.set(key, text);
-    },
-    get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
-    },
-    delete: async key => {
-      objects.delete(key);
-    },
-    ...overrides,
-  };
-  return { objects, store };
-}
-
 async function responseText(stream: ReadableStream<Uint8Array> | null) {
   if (!stream) throw new Error('Expected a content stream');
   return new Response(stream).text();
-}
-
-async function createDeviceToken(user: Parameters<typeof generateApiToken>[0]) {
-  const [session] = await cloudDb
-    .insert(device_sessions)
-    .values({ kilo_user_id: user.id })
-    .returning({ id: device_sessions.id });
-  if (!session) throw new Error('Expected a device session');
-  return generateApiToken(user, { deviceSessionId: session.id }, { expiresIn: 3600 });
 }
 
 function kfactoryApiRequest(
@@ -1088,9 +1061,11 @@ describe('KFactory storage with real PostgreSQL', () => {
     const ownerId = `owner-${randomUUID()}`;
     const otherOwnerId = `owner-${randomUUID()}`;
     const { objects, store } = memoryStore({
-      put: async (key, text) => {
-        objects.set(key, text);
-        if (text === 'failed') throw new Error('Blob write confirmation failed');
+      overrides: {
+        put: async (key, text) => {
+          objects.set(key, text);
+          if (text === 'failed') throw new Error('Blob write confirmation failed');
+        },
       },
     });
 
@@ -1318,9 +1293,11 @@ describe('KFactory storage with real PostgreSQL', () => {
       },
     });
     const { store } = memoryStore({
-      get: async key => {
-        if (key === `content/${firstId}`) return stream;
-        throw new Error('blob read failed');
+      overrides: {
+        get: async key => {
+          if (key === `content/${firstId}`) return stream;
+          throw new Error('blob read failed');
+        },
       },
     });
 
@@ -1371,9 +1348,11 @@ describe('KFactory storage with real PostgreSQL', () => {
 
   it('reclaims failed uploads and old pending content in bounded batches without touching ready content', async () => {
     const { objects, store } = memoryStore({
-      put: async (key, text) => {
-        if (text === 'failed upload') throw new Error('Blob upload failed');
-        objects.set(key, text);
+      overrides: {
+        put: async (key, text) => {
+          if (text === 'failed upload') throw new Error('Blob upload failed');
+          objects.set(key, text);
+        },
       },
     });
     const ownerId = `owner-${randomUUID()}`;
@@ -1846,9 +1825,11 @@ describe('KFactory storage with real PostgreSQL', () => {
 
   it('drives personal configurations through authenticated routes with real PostgreSQL and private Blob staging', async () => {
     const { objects, store } = memoryStore({
-      put: async (key, text) => {
-        objects.set(key, text);
-        if (text === 'rejected skill text') throw new Error('Blob write confirmation failed');
+      overrides: {
+        put: async (key, text) => {
+          objects.set(key, text);
+          if (text === 'rejected skill text') throw new Error('Blob write confirmation failed');
+        },
       },
     });
     const env = jest.replaceProperty(process, 'env', {
@@ -3749,6 +3730,17 @@ describe('KFactory storage with real PostgreSQL', () => {
           )
       ).toHaveLength(1);
 
+      const duplicateConflict = await bindKFactoryConfigurationProfile({
+        db,
+        store: realProfileStore,
+        ownerId: personalWorkspace(owner.id),
+        actorUserId: owner.id,
+        configurationId: duplicateConfig.id,
+        idempotencyKey: 'duplicate-create-key',
+        choice: { create: { name: `Duplicate Conflict ${randomUUID()}` } },
+      });
+      expect(duplicateConflict).toEqual({ status: 'error', error: 'idempotency_conflict' });
+
       const distinctConfig = await createConfig('distinct-duplicate-config');
       const distinctName = `Distinct Duplicate ${randomUUID()}`;
       let distinctArrivals = 0;
@@ -4323,9 +4315,11 @@ describe('KFactory storage with real PostgreSQL', () => {
 
   it('enforces task preview edit repin stale retry failed upload validation and owner isolation through authenticated routes', async () => {
     const { objects, store } = memoryStore({
-      put: async (key, text) => {
-        objects.set(key, text);
-        if (text === 'rejected task upload') throw new Error('Blob write confirmation failed');
+      overrides: {
+        put: async (key, text) => {
+          objects.set(key, text);
+          if (text === 'rejected task upload') throw new Error('Blob write confirmation failed');
+        },
       },
     });
     const env = jest.replaceProperty(process, 'env', {

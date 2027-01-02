@@ -147,6 +147,18 @@ describe('account deduplication summary cache', () => {
     expect(recoveredLoader).toHaveBeenCalledTimes(1);
   });
 
+  it('turns synchronous loader throws into rejected loads that can retry', async () => {
+    const failure = new Error('synchronous summary failure');
+    const throwingLoader = () => {
+      throw failure;
+    };
+
+    await expect(getCachedDuplicateGroupSummaries(throwingLoader)).rejects.toBe(failure);
+    await expect(getCachedDuplicateGroupSummaries(async () => SECOND_SUMMARY)).resolves.toEqual(
+      SECOND_SUMMARY
+    );
+  });
+
   it('does not remove a newer in-flight load when a stale load rejects after invalidation', async () => {
     let rejectStale!: (reason: Error) => void;
     const staleLoader = jest.fn(

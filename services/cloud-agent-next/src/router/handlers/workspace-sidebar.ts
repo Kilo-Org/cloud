@@ -18,11 +18,7 @@ async function translateSidebarStubError<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    if (
-      error instanceof Error &&
-      (error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED) ||
-        error.message.includes('Workspace authority denied'))
-    ) {
+    if (error instanceof Error && error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED)) {
       throw new TRPCError({ code: 'FORBIDDEN', message: CLOUD_AGENT_PARENT_AUTHORITY_DENIED });
     }
     throw new TRPCError({

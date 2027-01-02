@@ -370,9 +370,11 @@ const APP_RETURN_PATH_MAX_LENGTH = 512;
  */
 const APP_RETURN_PATH_PATTERN =
   /^\/(?:[\w\-.~!$&'()*+,;=:@][\w\-.~!$&'()*+,;=:@/]*)?(?:\?(?:[\w\-.~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*)?$/;
+const APP_RETURN_PATH_BASE = 'https://return-path.invalid';
 
 /**
  * `candidate` when it is a canonical relative page path on the app origin, else null.
+ * `maxLength` defaults to `APP_RETURN_PATH_MAX_LENGTH` (512 characters).
  *
  * Beyond the `APP_RETURN_PATH_PATTERN` character-set rules, this validator enforces three
  * security invariants:
@@ -382,8 +384,11 @@ const APP_RETURN_PATH_PATTERN =
  * - Requires the candidate to round-trip canonically through `URL` on the app origin, rejecting
  *   anything whose parsed pathname and search differ from the input.
  */
-export function utsAppReturnPath(candidate: string): string | null {
-  if (candidate.length > APP_RETURN_PATH_MAX_LENGTH || !APP_RETURN_PATH_PATTERN.test(candidate)) {
+export function utsAppReturnPath(
+  candidate: string,
+  maxLength: number = APP_RETURN_PATH_MAX_LENGTH
+): string | null {
+  if (candidate.length > maxLength || !APP_RETURN_PATH_PATTERN.test(candidate)) {
     return null;
   }
   const queryStart = candidate.indexOf('?');
@@ -391,9 +396,10 @@ export function utsAppReturnPath(candidate: string): string | null {
   if (path.split('/').some(segment => segment === '.' || segment === '..')) return null;
   const lowerPath = path.toLowerCase();
   if (lowerPath === '/api' || lowerPath.startsWith('/api/')) return null;
-  const base = 'https://return-path.invalid';
-  const url = new URL(candidate, base);
-  return url.origin === base && url.pathname + url.search === candidate ? candidate : null;
+  const url = new URL(candidate, APP_RETURN_PATH_BASE);
+  return url.origin === APP_RETURN_PATH_BASE && url.pathname + url.search === candidate
+    ? candidate
+    : null;
 }
 
 /** `method-add` (200): the opened gate pass, the link-start URL and its expiry in Unix seconds. */

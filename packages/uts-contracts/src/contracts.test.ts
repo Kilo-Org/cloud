@@ -351,6 +351,7 @@ import {
   UTS_DEVICE_LIST_MAX,
   UTS_DEVICE_LIST_PATH,
   isPersonalRuntimeControlAdmitted,
+  utsAppReturnPath,
 } from './browser-sessions';
 
 const THUMBPRINT = 'A'.repeat(43);
@@ -4145,6 +4146,31 @@ describe('loopback dynamic client registration contract', () => {
       registration_endpoint: 'https://uts.kiloapps.io/register',
     });
     expect(parsed.registration_endpoint).toBe('https://uts.kiloapps.io/register');
+  });
+});
+
+describe('utsAppReturnPath', () => {
+  it('accepts canonical relative paths and rejects unsafe candidates', () => {
+    expect(utsAppReturnPath('/profile')).toBe('/profile');
+    expect(utsAppReturnPath('/cloud/sessions/abc?at=12')).toBe('/cloud/sessions/abc?at=12');
+    expect(utsAppReturnPath('//evil.example')).toBeNull();
+    expect(utsAppReturnPath('/a/../api/x')).toBeNull();
+    expect(utsAppReturnPath('/API/x')).toBeNull();
+    expect(utsAppReturnPath('https://evil.example/')).toBeNull();
+  });
+
+  it('defaults to 512 characters and honors an explicit maxLength', () => {
+    const prefix = '/a?b=';
+    const atDefault = prefix + 'x'.repeat(512 - prefix.length);
+    const overDefault = prefix + 'x'.repeat(513 - prefix.length);
+    expect(utsAppReturnPath(atDefault)).toBe(atDefault);
+    expect(utsAppReturnPath(overDefault)).toBeNull();
+    expect(utsAppReturnPath(overDefault, 513)).toBe(overDefault);
+
+    const atOverride = prefix + 'x'.repeat(2048 - prefix.length);
+    const overOverride = prefix + 'x'.repeat(2049 - prefix.length);
+    expect(utsAppReturnPath(atOverride, 2048)).toBe(atOverride);
+    expect(utsAppReturnPath(overOverride, 2048)).toBeNull();
   });
 });
 

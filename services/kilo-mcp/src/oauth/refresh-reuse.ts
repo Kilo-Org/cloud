@@ -86,6 +86,62 @@ export type RefreshReuseDeps = {
 
 const issuedResponseSchema = z.object({ refresh_token: z.string().min(1) });
 
+type ParsedIssuedRefreshToken = {
+  body: Record<string, unknown>;
+  token: string;
+  parts: RefreshTokenParts;
+};
+
+async function parseIssuedRefreshToken(
+  response: Response
+): Promise<ParsedIssuedRefreshToken | null> {
+  if (!response.ok) return null;
+  let body: unknown;
+  try {
+    body = await response.clone().json();
+  } catch {
+    return null;
+  }
+  const parsed = issuedResponseSchema.safeParse(body);
+  if (!parsed.success) return null;
+  const token = parsed.data.refresh_token;
+  const parts = parseRefreshToken(token);
+  if (parts === null) return null;
+  return { body: body as Record<string, unknown>, token, parts };
+}
+
+async function recordIssuedRefreshToken(
+  parsed: ParsedIssuedRefreshToken,
+  deps: Pick<RefreshReuseDeps, 'store'>,
+  presentedToken: string | null,
+  presentedLegacy: boolean
+): Promise<void> {
+  await deps.store.rememberRefreshToken(
+    await hashRefreshToken(parsed.token),
+    parsed.parts,
+    new Date(Date.now() + REFRESH_HISTORY_TTL_MS).toISOString(),
+    presentedToken === null ? null : await hashRefreshToken(presentedToken),
+    presentedLegacy
+  );
+}
+
+async function signIssuedRefreshTokenResponse(
+  response: Response,
+  parsed: ParsedIssuedRefreshToken,
+  deps: Pick<RefreshReuseDeps, 'store'>
+): Promise<Response> {
+  if (!deps.store.signRefreshToken) return response;
+  const signed = await deps.store.signRefreshToken(parsed.token);
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.delete('content-encoding');
+  return new Response(JSON.stringify({ ...parsed.body, refresh_token: signed }), {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 type TokenBody =
   | { kind: 'too_large' }
   | { kind: 'form'; params: URLSearchParams; body: Uint8Array }
@@ -280,25 +336,9 @@ export async function rememberIssuedRefreshToken(
   presentedToken: string | null = null,
   presentedLegacy = false
 ): Promise<void> {
-  if (!response.ok) return;
-  let body: unknown;
-  try {
-    body = await response.clone().json();
-  } catch {
-    return;
-  }
-  const parsed = issuedResponseSchema.safeParse(body);
-  if (!parsed.success) return;
-  const token = parsed.data.refresh_token;
-  const parts = parseRefreshToken(token);
-  if (!parts) return;
-  await deps.store.rememberRefreshToken(
-    await hashRefreshToken(token),
-    parts,
-    new Date(Date.now() + REFRESH_HISTORY_TTL_MS).toISOString(),
-    presentedToken === null ? null : await hashRefreshToken(presentedToken),
-    presentedLegacy
-  );
+  const parsed = await parseIssuedRefreshToken(response);
+  if (parsed === null) return;
+  await recordIssuedRefreshToken(parsed, deps, presentedToken, presentedLegacy);
 }
 
 /**
@@ -312,25 +352,9 @@ export async function wrapIssuedRefreshToken(
   deps: Pick<RefreshReuseDeps, 'store'>
 ): Promise<Response> {
   if (!deps.store.signRefreshToken || !response.ok) return response;
-  let body: unknown;
-  try {
-    body = await response.clone().json();
-  } catch {
-    return response;
-  }
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) return response;
-  const parsed = issuedResponseSchema.safeParse(body);
-  if (!parsed.success) return response;
-  const rawToken = parsed.data.refresh_token;
-  if (parseRefreshToken(rawToken) === null) return response;
-  const signed = await deps.store.signRefreshToken(rawToken);
-  const headers = new Headers(response.headers);
-  headers.delete('content-length');
-  headers.delete('content-encoding');
-  return new Response(
-    JSON.stringify({ ...(body as Record<string, unknown>), refresh_token: signed }),
-    { status: response.status, statusText: response.statusText, headers }
-  );
+  const parsed = await parseIssuedRefreshToken(response);
+  if (parsed === null) return response;
+  return signIssuedRefreshTokenResponse(response, parsed, deps);
 }
 
 /**
@@ -406,8 +430,10 @@ export function createRefreshReuseHandler(deps: RefreshReuseDeps) {
         outgoing,
         tokenRequestContext(effectiveToken, issued, authenticated)
       );
-      await rememberIssuedRefreshToken(result, deps, effectiveToken, presentedLegacy);
-      return wrapIssuedRefreshToken(result, deps);
+      const parsed = await parseIssuedRefreshToken(result);
+      if (parsed === null) return result;
+      await recordIssuedRefreshToken(parsed, deps, effectiveToken, presentedLegacy);
+      return signIssuedRefreshTokenResponse(result, parsed, deps);
     };
     const previous = grantKey === null ? undefined : pendingByGrant.get(grantKey);
     const response = previous === undefined ? exchange() : previous.then(exchange);

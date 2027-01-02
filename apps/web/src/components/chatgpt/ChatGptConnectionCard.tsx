@@ -488,12 +488,13 @@ export function ChatGptConnectionCardView(props: ChatGptConnectionCardViewProps)
 }
 
 export type ChatGptConnectionCardStateMachineProps = {
-  variant: ChatGptConnectionCardVariant;
-  organizationId?: string;
   codeChallenge: SignInMethodChallenge | null;
   onCodeChallengeChange: (challenge: SignInMethodChallenge | null) => void;
   copy: ChatGptConnectionCardCopy;
-};
+} & (
+  | { variant: 'personal'; organizationId?: string }
+  | { variant: 'shared_services'; organizationId: string }
+);
 
 function ChatGptConnectionCardConnected({
   variant,
@@ -522,11 +523,12 @@ function ChatGptConnectionCardConnected({
   );
 
   const isSharedServices = variant === 'shared_services';
-  const ownerInput = isSharedServices
-    ? { organizationId: organizationId as string, scope: 'shared_services' as const }
-    : organizationId
-      ? { organizationId }
-      : {};
+  const ownerInput =
+    variant === 'shared_services'
+      ? { organizationId, scope: 'shared_services' as const }
+      : organizationId
+        ? { organizationId }
+        : {};
 
   // Show the returned error once, then strip it from the URL so a refresh does
   // not repeat the message.

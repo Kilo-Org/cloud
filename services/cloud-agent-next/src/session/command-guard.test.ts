@@ -606,6 +606,18 @@ describe('code-review command guard policy', () => {
         '-s{s,X} POST',
         '-i{s,f} event=APPROVE',
         '-s{i,f} event=APPROVE',
+        '-vX POST',
+        '-vf body=hi',
+        '-vF body=hi',
+        '-vvX POST',
+        '-viX POST',
+        '-ivX POST',
+        '-vsX POST',
+        '-svX POST',
+        "-v'X' POST",
+        '-v"X" POST',
+        '-v\\X POST',
+        '-v{X,x} POST',
       ]) {
         const command = `${endpoint} ${suffix}`;
         expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('deny');

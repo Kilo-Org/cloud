@@ -8,6 +8,7 @@ import {
 } from '@/lib/bot/github-thread';
 import {
   PROMPT_CONTEXT_TAGS,
+  formatPromptContextComment,
   formatTriggerMessage,
   formatUserMessage,
   sanitizeForDelimiters,
@@ -117,23 +118,25 @@ function formatGitHubItemBody(item: GitHubIssueLike): string {
 }
 
 function formatGitHubComment(comment: GitHubIssueComment): string {
-  const author = sanitizeForDelimiters(comment.user?.login ?? 'unknown');
-  const time = comment.created_at ?? 'unknown';
-  const body = sanitizeForDelimiters(
-    truncate(comment.body?.trim() || '(empty comment)', MAX_GITHUB_COMMENT_LENGTH)
-  );
-  const tag = PROMPT_CONTEXT_TAGS.githubComment;
-  return `<${tag} id="${comment.id}" author="${author}" time="${time}">${body}</${tag}>`;
+  return formatPromptContextComment({
+    tag: PROMPT_CONTEXT_TAGS.githubComment,
+    id: comment.id,
+    author: comment.user?.login ?? 'unknown',
+    time: comment.created_at ?? 'unknown',
+    body: comment.body,
+    maxBodyLength: MAX_GITHUB_COMMENT_LENGTH,
+  });
 }
 
 function formatGitHubReviewComment(comment: GitHubReviewComment): string {
-  const author = sanitizeForDelimiters(comment.user?.login ?? 'unknown');
-  const time = comment.created_at ?? 'unknown';
-  const body = sanitizeForDelimiters(
-    truncate(comment.body?.trim() || '(empty comment)', MAX_GITHUB_COMMENT_LENGTH)
-  );
-  const tag = PROMPT_CONTEXT_TAGS.githubReviewComment;
-  return `<${tag} id="${comment.id}" author="${author}" time="${time}">${body}</${tag}>`;
+  return formatPromptContextComment({
+    tag: PROMPT_CONTEXT_TAGS.githubReviewComment,
+    id: comment.id,
+    author: comment.user?.login ?? 'unknown',
+    time: comment.created_at ?? 'unknown',
+    body: comment.body,
+    maxBodyLength: MAX_GITHUB_COMMENT_LENGTH,
+  });
 }
 
 function pageFromLinkHeader(linkHeader: string | undefined, rel: string): number | null {

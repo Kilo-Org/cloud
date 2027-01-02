@@ -334,6 +334,9 @@ describe('createGitHubBotPlatform.getConversationContext', () => {
     expect(context).toContain('Delete the obsolete operational-retro runbook from the repository.');
     expect(context).toContain('Existing GitHub conversation comments (oldest first):');
     expect(context).toContain('This runbook is no longer referenced by incident response.');
+    expect(context).toContain(
+      '<github_comment id="100" author="alice" time="2026-05-05T07:20:00Z">This runbook is no longer referenced by incident response.</github_comment>'
+    );
     expect(context).not.toContain('<github_comment id="101"');
     expect(context).toContain('Comment that triggered this bot run:');
     expect(context).toContain('@kilocode-dev Please fix this');

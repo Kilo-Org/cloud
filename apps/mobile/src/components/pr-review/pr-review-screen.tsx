@@ -21,6 +21,7 @@ import {
   defaultMergeMethodFor,
   getMergeabilityStatus,
 } from '@/lib/pr-review/merge/merge-blocked-reasons';
+import { isValidHeadSha, normalizeHeadSha } from '@/lib/pr-review/merge/head-sha';
 import { consumeMergePartialSuccess } from '@/lib/pr-review/merge/merge-result-banner-store';
 import { resolvePrReviewQueryFailure } from '@/lib/pr-review/classify-pr-review-query-state';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -123,11 +124,11 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
   // ref's own route (s6), which reads `getMergeState` for the restrictions.
   const openMerge = useCallback(() => {
     const data = pr.data;
-    if (!data?.headSha) {
+    if (!data || !isValidHeadSha(data.headSha)) {
       return;
     }
     const method = defaultMergeMethodFor(data.repo);
-    const expectedHeadSha = data.headSha;
+    const expectedHeadSha = normalizeHeadSha(data.headSha);
     const href: Href =
       queries.ref.platform === 'github'
         ? {
@@ -286,7 +287,7 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
     queries.isReady &&
     !loadFailed &&
     pr.data !== undefined &&
-    Boolean(pr.data.headSha) &&
+    isValidHeadSha(pr.data.headSha) &&
     (queries.ref.platform === 'github'
       ? getMergeabilityStatus(pr.data) === 'mergeable'
       : pr.data.state === 'open');

@@ -1,5 +1,6 @@
 import {
   AUTO_DECISION_TTL_MS,
+  buildRoutingConstraints,
   ClientEvalCaseRequestSchema,
   ClientEvalPlanRequestSchema,
   ClientEvalResultUploadSchema,
@@ -262,19 +263,13 @@ export const publicDecideHandler = publicHandler(async c => {
     throw new CustomRouterError('invalid_request', 'Messages cannot be classified');
   }
   const { input, requiredInputModalities, promptTokensEstimate } = normalized;
+  const constraints = buildRoutingConstraints({ requiredInputModalities, promptTokensEstimate });
   const payload: MirrorPayload = {
     input,
     router: router.baseRouter,
     ...(deniedModelIds.length > 0 ? { routingPolicy: { deniedModelIds } } : {}),
     ...classifierPolicy,
-    ...(requiredInputModalities.length > 0 || promptTokensEstimate > 0
-      ? {
-          constraints: {
-            ...(requiredInputModalities.length > 0 ? { requiredInputModalities } : {}),
-            ...(promptTokensEstimate > 0 ? { promptTokensEstimate } : {}),
-          },
-        }
-      : {}),
+    ...(constraints ? { constraints } : {}),
     userId: caller.userId,
     organizationId: caller.organizationId,
     sessionId: request.sessionId,

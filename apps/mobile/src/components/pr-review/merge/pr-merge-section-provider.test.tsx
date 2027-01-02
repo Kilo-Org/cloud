@@ -153,11 +153,14 @@ describe('PrMergeSectionProvider (s6)', () => {
     renderer.unmount();
   });
 
-  it('offers no merge CTAs when the overview head SHA is empty', async () => {
-    const renderer = await mount(GITLAB_REF, 'open', '');
-    expect(renderer.root.findAll(node => String(node.type) === 'Button')).toHaveLength(0);
-    renderer.unmount();
-  });
+  it.each(['', '   ', 'head-1'])(
+    'offers no merge CTAs when the overview head SHA is invalid (%j)',
+    async headSha => {
+      const renderer = await mount(GITLAB_REF, 'open', headSha);
+      expect(renderer.root.findAll(node => String(node.type) === 'Button')).toHaveLength(0);
+      renderer.unmount();
+    }
+  );
 
   it('renders only the closed sentence with provider wording on a closed GitLab merge request', async () => {
     const renderer = await mount(GITLAB_REF, 'closed');

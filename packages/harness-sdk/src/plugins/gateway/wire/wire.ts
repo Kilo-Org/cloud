@@ -71,7 +71,6 @@ interface Wire {
   readonly toDelta: (event: unknown) => WirePart | undefined;
   /** Remote providers may interleave multiple tool fragments in one frame. */
   readonly toParts?: (event: unknown) => readonly WirePart[] | undefined;
-  readonly isFailure?: (event: unknown) => boolean;
   readonly toUsage: (event: unknown) => Partial<ModelUsage> | undefined;
   readonly toModel?: (event: unknown) => string | undefined;
   /** Absent until the event that says why the model stopped. */
@@ -105,16 +104,19 @@ const stopFrom =
  * been streamed. Letting the frame pass ends the stream on `done` and stores a
  * fragment as a whole answer.
  *
- * The responses shape is the exception: it carries the failure one level down,
- * as `response.error` on a `response.failed` frame, so both places are read.
+ * The responses shape also sends failures without a nested `error` object:
+ * bare `{ type: 'error', message }` frames and
+ * `{ type: 'response.failed', response: { status: 'failed' } }`.
  *
- * Only an `error` object counts. That shape reports `error: null` inside
- * `response` on every call that worked, and null is not an object, so a reply
- * that succeeded does not match.
+ * Only an `error` object or one of those bare failure shapes counts. The
+ * responses shape reports `error: null` inside `response` on every call that
+ * worked, and null is not an object, so a reply that succeeded does not match.
  */
 type FailureEvent =
   | { error: { message?: string; type?: string } }
-  | { response: { error: { message?: string; code?: string } } };
+  | { response: { error: { message?: string; code?: string } } }
+  | { type: 'error'; message: string }
+  | { type: 'response.failed'; response: { status: 'failed' } };
 
 const isFailure = createIs<FailureEvent>();
 

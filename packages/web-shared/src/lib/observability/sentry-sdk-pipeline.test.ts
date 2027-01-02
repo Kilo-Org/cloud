@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import type * as SentryNextjs from '@sentry/nextjs';
-import type { Event, NodeOptions } from '@sentry/nextjs';
+import type { Event } from '@sentry/nextjs';
 import {
   addBreadcrumb,
   captureEvent,
@@ -33,9 +33,15 @@ import {
   getUtsOrgMembershipDenialTags,
   UTS_ORG_AUTH_DENIAL_MESSAGE,
 } from '@kilocode/web-shared/lib/observability/uts-org-auth-denial';
+import type * as SentryEventHelper from '@kilocode/web-shared/tests/helpers/sentry-event.helper';
+import {
+  capturedSentryEnvelopes,
+  clearCapturedSentryEnvelopes,
+  getCapturedSentryEvents,
+  getCapturedSentryItems,
+  setupSentryCaptureHarness,
+} from '@kilocode/web-shared/tests/helpers/sentry-event.helper';
 
-type Transport = ReturnType<NonNullable<NodeOptions['transport']>>;
-type Envelope = Parameters<Transport['send']>[0];
 type DenialEnvelopeHeader = {
   event_id?: string;
   sent_at?: string;
@@ -47,26 +53,14 @@ type DenialReporterModule = {
   getUtsOrgMembershipDenialTags: typeof getUtsOrgMembershipDenialTags;
 };
 
-const sentEnvelopes: Envelope[] = [];
-
-function memoryTransport(): Transport {
-  return {
-    send: async envelope => {
-      sentEnvelopes.push(envelope);
-      return {};
-    },
-    flush: async () => true,
-  };
-}
-
 // The real SDK runs with the options initServerSentry registers; only the
 // network transport is replaced so the test reads the envelopes it would send.
 jest.mock('@sentry/nextjs', () => {
   const actual = jest.requireActual<typeof SentryNextjs>('@sentry/nextjs');
-  return {
-    ...actual,
-    init: (options: NodeOptions) => actual.init({ ...options, transport: memoryTransport }),
-  };
+  const { mockSentryNextjsWithMemoryTransport } = jest.requireActual<typeof SentryEventHelper>(
+    '@kilocode/web-shared/tests/helpers/sentry-event.helper'
+  );
+  return mockSentryNextjsWithMemoryTransport(actual);
 });
 
 const FAKE_SECRET = 'fake-secret-value-0000';
@@ -75,19 +69,12 @@ const FAKE_SECRET = 'fake-secret-value-0000';
 const FAKE_JWT = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJmYWtlIn0.ZmFrZS1zaWduYXR1cmU';
 const FAKE_DB_INPUT = 'fake-database-input-0000';
 
-type SentItem = { type: string; payload: unknown };
-
-async function sentItems(): Promise<SentItem[]> {
-  await flush(2000);
-  return sentEnvelopes.flatMap(([, items]) =>
-    items.map(([header, payload]) => ({ type: String(header.type), payload }))
-  );
+async function sentItems() {
+  return getCapturedSentryItems(flush);
 }
 
 async function sentEvents(): Promise<Event[]> {
-  return (await sentItems())
-    .filter(item => item.type === 'event')
-    .map(item => item.payload as Event);
+  return getCapturedSentryEvents(flush);
 }
 
 async function sentEventFor(errorMessage: string): Promise<Event | undefined> {
@@ -111,25 +98,19 @@ function workerReadFailure(clientCode: string, message: string): Error {
   });
 }
 
-let silencedConsole: jest.SpiedFunction<typeof console.warn>[];
+let sentryHarness: ReturnType<typeof setupSentryCaptureHarness> | undefined;
 
 beforeAll(() => {
-  // Silence the console before init, so the SDK console instrumentation wraps
-  // the silent stubs and still sees every call.
-  silencedConsole = (['log', 'warn', 'error'] as const).map(level =>
-    jest.spyOn(console, level).mockImplementation(() => undefined)
-  );
-  process.env.NEXT_PUBLIC_SENTRY_DSN = 'https://fakepublickey@o0.ingest.example.invalid/0';
+  sentryHarness = setupSentryCaptureHarness(close);
   initServerSentry();
 });
 
 afterAll(async () => {
-  await close(2000);
-  for (const spy of silencedConsole) spy.mockRestore();
+  await sentryHarness?.teardown();
 });
 
 beforeEach(() => {
-  sentEnvelopes.length = 0;
+  clearCapturedSentryEnvelopes();
 });
 
 describe('initServerSentry through the real SDK pipeline', () => {
@@ -874,7 +855,7 @@ describe('UTS organization-membership denial marker', () => {
     expect(jest.isMockFunction(loadedRouteReporter.captureUtsOrgMembershipDenial)).toBe(false);
 
     const items = await sentItems();
-    const eventEnvelopes = sentEnvelopes.filter(envelope =>
+    const eventEnvelopes = capturedSentryEnvelopes.filter(envelope =>
       (envelope[1] as SentEnvelopeItem[]).some(([header]) => header.type === 'event')
     );
     expect(eventEnvelopes).toHaveLength(1);
@@ -940,7 +921,9 @@ describe('UTS organization-membership denial marker', () => {
     expect(sentryPackageNames).toContain('npm:@sentry/nextjs');
     expect(sentryPackageNames.every(name => /^npm:@sentry\/[a-z-]+$/.test(name))).toBe(true);
 
-    expect(JSON.stringify(sentEnvelopes).toLowerCase()).not.toContain('synthetic-denial-');
+    expect(JSON.stringify(capturedSentryEnvelopes).toLowerCase()).not.toContain(
+      'synthetic-denial-'
+    );
   });
 
   test('does not treat an identical public capture as a marked denial', async () => {

@@ -1576,6 +1576,25 @@ describe('plain transport limits the response body', () => {
     expect(cancelled).toBe(true);
   });
 
+  it('keeps plain-transport stream failures classified as network failures', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull() {
+        throw new TypeError('terminated');
+      },
+    });
+    fetchMock.mockImplementation(() => Promise.resolve(new Response(stream, { status: 200 })));
+
+    const error = await captureRejection(
+      requestGitLabJson({ accessToken: 'mock-token', instanceUrl: INSTANCE_URL }, '/api/v4/x')
+    );
+
+    expect(error).toMatchObject({
+      kind: 'retryable',
+      retryable: true,
+      message: 'Could not reach GitLab. Please try again.',
+    });
+  });
+
   it('answers a declared length over the limit without reading the body', async () => {
     let cancelled = false;
     const stream = new ReadableStream<Uint8Array>({

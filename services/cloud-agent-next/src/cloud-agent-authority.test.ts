@@ -26,6 +26,7 @@ import {
   workspaceAuthorityFromAnchor,
   workspaceAuthorityScope,
   workspaceAuthorityUnavailableReason,
+  workspaceEgressSchema,
   workspaceSessionIdForScope,
   workspaceSessionIdSchema,
   type WorkspaceAuthorityRecord,
@@ -128,6 +129,64 @@ describe('workspace identity', () => {
       isWorkspaceAnchorMetadata(
         anchorMetadata({ identity: { sessionId: childSessionId, userId: scope.ownerId } })
       )
+    ).toBe(false);
+  });
+});
+
+describe('workspaceEgressSchema', () => {
+  it('normalizes, deduplicates, and sorts the allowlist', () => {
+    expect(
+      workspaceEgressSchema.parse({
+        egressMode: 'allowlist',
+        egressAllowlist: ['Z.Example.COM.', 'example.com', 'A.example.com'],
+      })
+    ).toEqual({
+      egressMode: 'allowlist',
+      egressAllowlist: ['a.example.com', 'example.com', 'z.example.com'],
+    });
+  });
+
+  it('rejects invalid hostnames and non-allowlist modes with an allowlist', () => {
+    for (const hostname of ['https://example.com', '*.example.com', '127.0.0.1', 'bad host']) {
+      expect(
+        workspaceEgressSchema.safeParse({ egressMode: 'allowlist', egressAllowlist: [hostname] })
+          .success
+      ).toBe(false);
+    }
+    expect(
+      workspaceEgressSchema.safeParse({
+        egressMode: 'unrestricted',
+        egressAllowlist: ['example.com'],
+      }).success
+    ).toBe(false);
+  });
+
+  it('caps the allowlist at 100 entries before deduplication', () => {
+    expect(
+      workspaceEgressSchema.parse({
+        egressMode: 'allowlist',
+        egressAllowlist: Array(100).fill('example.com'),
+      })
+    ).toEqual({ egressMode: 'allowlist', egressAllowlist: ['example.com'] });
+    expect(
+      workspaceEgressSchema.safeParse({
+        egressMode: 'allowlist',
+        egressAllowlist: Array(101).fill('example.com'),
+      }).success
+    ).toBe(false);
+  });
+
+  it('requires egressMode, restricts egressAudit to true, and rejects unknown keys', () => {
+    expect(workspaceEgressSchema.safeParse({}).success).toBe(false);
+    expect(workspaceEgressSchema.safeParse({ egressMode: 'unrestricted' }).success).toBe(true);
+    expect(
+      workspaceEgressSchema.safeParse({ egressMode: 'unrestricted', egressAudit: true }).success
+    ).toBe(true);
+    expect(
+      workspaceEgressSchema.safeParse({ egressMode: 'unrestricted', egressAudit: false }).success
+    ).toBe(false);
+    expect(
+      workspaceEgressSchema.safeParse({ egressMode: 'unrestricted', unexpected: true }).success
     ).toBe(false);
   });
 });
@@ -721,6 +780,56 @@ describe('scoped worker preparation', () => {
         ...stackMetadata,
       })
     ).toThrow();
+  });
+
+  it('enforces the shared public preparation field validators', () => {
+    const parentWorktreeId = 'worktree_12345678-1234-4234-8234-123456789abc';
+    const stackMetadata = {
+      baseBranch: 'feature/parent',
+      baseSha: 'a'.repeat(40),
+      parentWorktreeId,
+    };
+    const organizationId = 'not-a-uuid-org';
+    const driftedInputs = [
+      { ...launch, ...stackMetadata, baseSha: 'A'.repeat(40) },
+      { ...launch, ...stackMetadata, baseBranch: 'feature/bad branch' },
+      { ...launch, ...stackMetadata, baseBranch: 'b'.repeat(256) },
+      { ...launch, ...stackMetadata, gitUrl: 'https:gitlab.com/group/project.git' },
+      {
+        ...launch,
+        ...stackMetadata,
+        platform: 'gitlab',
+        kilocodeOrganizationId: organizationId,
+      },
+      { ...launch, clientProvenance: 'agent-manager' },
+    ];
+    for (const input of driftedInputs) {
+      expect(() => validateScopedWorkerPreparation(scope, input)).toThrow();
+    }
+    const invalidOrganizationScope: CloudAgentAuthority = { ...scope, organizationId };
+    expect(() =>
+      validateScopedWorkerPreparation(invalidOrganizationScope, {
+        ...launch,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).toThrow();
+    for (const clientProvenance of ['browser', 'mobile']) {
+      expect(
+        validateScopedWorkerPreparation(scope, {
+          ...webForwardedLaunch,
+          clientProvenance,
+        })
+      ).toEqual(launch);
+    }
+    expect(
+      validateScopedWorkerPreparation(scope, {
+        ...launch,
+        platform: 'github',
+        githubIntegrationId,
+        ...stackMetadata,
+        operationKey: '33333333-3333-4333-8333-333333333333',
+      })
+    ).toMatchObject({ stackOnWorktreeId: parentWorktreeId });
   });
 
   it('binds organization worker preparation to exactly one organization', () => {

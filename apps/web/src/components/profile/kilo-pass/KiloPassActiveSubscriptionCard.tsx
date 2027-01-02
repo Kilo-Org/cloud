@@ -103,7 +103,7 @@ function HeaderRow() {
             <a
               href={providerManagement.externalManagementAction.url}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               aria-label={providerManagement.externalManagementAction.label}
             >
               <ExternalLink className="h-4 w-4" />

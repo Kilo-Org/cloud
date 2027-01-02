@@ -386,6 +386,7 @@ describe('trace propagation across live RPC hops', () => {
     const principal = personal(`trace-live-rpc-${crypto.randomUUID()}`);
     const sessionID = newSessionID();
     const authorizeCalls: unknown[][] = [];
+    const revalidateCalls: unknown[][] = [];
     const commandCalls: unknown[][] = [];
     const statusCalls: unknown[][] = [];
     const presenceCommandCalls: unknown[][] = [];
@@ -402,6 +403,10 @@ describe('trace propagation across live RPC hops', () => {
         get: () => ({
           authorizeLive: async (...args: unknown[]) => {
             authorizeCalls.push(args);
+            return { ok: true, value: { role: 'owner' } };
+          },
+          revalidateLive: async (...args: unknown[]) => {
+            revalidateCalls.push(args);
             return { ok: true, value: { role: 'owner' } };
           },
         }),
@@ -469,6 +474,7 @@ describe('trace propagation across live RPC hops', () => {
 
     const status = await send('GET', `/v1/sessions/${sessionID}/commands/cmd`, metadata);
     expect(status.status).toBe(200);
+    expect(revalidateCalls.at(-1)?.[1]).toEqual(metadata);
     expect(statusCalls.at(-1)?.[1]).toEqual(metadata);
 
     const presenceCommand = await send('POST', '/v1/presence/instances/host-1/commands', metadata, {

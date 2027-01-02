@@ -1,4 +1,8 @@
-import { RoutingUsageMetadataSchema, TAGGED_USAGE_QUEUE_KINDS } from '@kilocode/usage-contracts';
+import {
+  RoutingUsageMetadataSchema,
+  TAGGED_USAGE_QUEUE_KINDS,
+  UsageRecordRequestSchema,
+} from '@kilocode/usage-contracts';
 import type * as UsageContracts from '@kilocode/usage-contracts';
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -2914,6 +2918,69 @@ describe('writer destination pin', () => {
     expect(processingLogs().filter(log => log.event === 'usage_ingest_processing')).toEqual([
       expect.objectContaining({ reason: 'missing_config', queue_action: 'retry' }),
     ]);
+  });
+});
+
+describe('queued LLM usage parsing fast path', () => {
+  it('accepts canonical wire usage without invoking the request schema parser', () => {
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
+    expect(parseQueuedUsage(wireUsage)).toEqual({ kind: 'llm', usage: wireUsage });
+    expect(safeParse).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'non-canonical timestamp',
+      { ...wireUsage, core: { ...wireUsage.core, created_at: '2026-08-05T10:11:12Z' } },
+    ],
+    [
+      'non-null bouncer usage event',
+      {
+        ...wireUsage,
+        bouncer_usage_event: { request_id: 'request-1', payload: { spend: 1234 } },
+      },
+    ],
+  ])('falls back to the request schema for %s', (_label, payload) => {
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
+    const result = parseQueuedUsage(payload);
+    expect(safeParse).toHaveBeenCalledOnce();
+    expect(safeParse).toHaveBeenCalledWith(payload);
+    expect(result).toMatchObject({ kind: 'llm' });
+    if (result.kind !== 'llm') return;
+    expect(result.usage.core.id).toBe(wireUsage.core.id);
+    expect(result.usage.core.created_at).toBe(payload.core.created_at);
+    expect(result.usage.metadata.id).toBe(wireUsage.metadata.id);
+  });
+
+  it.each([
+    ['null', null],
+    ['a primitive', 'invalid'],
+    ['an array', []],
+    ['a malformed record', { ...wireUsage, core: { ...wireUsage.core, cost: 1.5 } }],
+  ])('returns invalid_event through the fallback for %s', (_label, payload) => {
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
+    expect(parseQueuedUsage(payload)).toEqual({
+      kind: 'invalid',
+      usageKind: 'llm',
+      reason: 'invalid_event',
+    });
+    expect(safeParse).toHaveBeenCalledOnce();
+    expect(safeParse).toHaveBeenCalledWith(payload);
+  });
+
+  it('does not invoke the LLM parser for tagged messages', () => {
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
+    expect(parseQueuedUsage(enkryptMessage)).toEqual({
+      kind: 'enkrypt_usage',
+      record: enkryptRecord,
+    });
+    expect(parseQueuedUsage(exaMessage)).toEqual({ kind: 'exa_usage', record: exaRecord });
+    expect(parseQueuedUsage({ kind: 'enkrypt_usage', v: 1 })).toEqual({
+      kind: 'invalid',
+      usageKind: 'enkrypt_usage',
+      reason: 'invalid_event',
+    });
+    expect(safeParse).not.toHaveBeenCalled();
   });
 });
 

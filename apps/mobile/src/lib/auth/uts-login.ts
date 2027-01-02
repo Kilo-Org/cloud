@@ -28,13 +28,66 @@ function isSignInActive(signal: AbortSignal): boolean {
  * device-bound key. A probe or key-creation failure must never fail the
  * sign-in, so it falls back to the app-only signer and no widget scope.
  */
-export async function createWidgetSigner(
+async function createWidgetSigner(
   environment: UtsEnvironment
 ): Promise<{ key: string; thumbprint: string } | null> {
   try {
     return (await widgetUtsSupported(environment)) ? await createUtsWidgetKey(environment) : null;
   } catch {
     return null;
+  }
+}
+
+/** Best-effort delete of a signing key whose sign-in never became a session. */
+async function discardWidgetSigner(signer: { key: string } | null): Promise<void> {
+  if (signer === null) {
+    return;
+  }
+  try {
+    await deleteUtsWidgetKey(signer.key);
+  } catch {
+    // The key is unreachable or already gone; the next sign-in creates a fresh one.
+  }
+}
+
+export type MobileSignInBootstrap = {
+  key: string;
+  verifier: string;
+  state: string;
+  codeChallenge: string;
+  jkt: string;
+  requestedScopes: readonly string[];
+};
+
+/**
+ * Prepares the shared key material for a sign-in: the optional device-bound widget signer, the
+ * PKCE verifier and OAuth state, the DPoP key or widget thumbprint, and the requested scopes. A
+ * sign-in that never becomes a session must not leave its widget signing key on the device.
+ */
+export async function withMobileSignInBootstrap<T>(
+  environment: UtsEnvironment,
+  scopes: readonly string[],
+  run: (bootstrap: MobileSignInBootstrap) => Promise<T | null>
+): Promise<T | null> {
+  const signer = await createWidgetSigner(environment);
+  let session: T | null = null;
+  try {
+    const [key, verifier, state] = await Promise.all([
+      signer?.key ?? createDpopKey(),
+      randomOAuthValue(),
+      randomOAuthValue(),
+    ]);
+    const [codeChallenge, jkt] = await Promise.all([
+      sha256Base64url(verifier),
+      signer?.thumbprint ?? dpopThumbprint(key),
+    ]);
+    const requestedScopes = signer ? [...new Set([...scopes, KILO_API_HOME_WIDGET_SCOPE])] : scopes;
+    session = await run({ key, verifier, state, codeChallenge, jkt, requestedScopes });
+    return session;
+  } finally {
+    if (session === null) {
+      await discardWidgetSigner(signer);
+    }
   }
 }
 
@@ -76,38 +129,10 @@ export async function authorizeMobile(
   if (!unattestedLoopback && mode.kind === 'attested' && !hasAttestationCapability()) {
     throw new MobileUtsError('attestation_unavailable');
   }
-  // The widget is optional for sign-in: a platform that cannot create its
-  // device-bound key signs in with the app-only signer and no widget scope.
-  const signer = await createWidgetSigner(environment);
-  let session: MobileUtsSession | null = null;
-  try {
-    const [key, verifier, state] = await Promise.all([
-      signer?.key ?? createDpopKey(),
-      randomOAuthValue(),
-      randomOAuthValue(),
-    ]);
-    const [challenge, jkt] = await Promise.all([
-      sha256Base64url(verifier),
-      signer?.thumbprint ?? dpopThumbprint(key),
-    ]);
-    session = await authorizeWithKey(signal, {
-      issuer,
-      scopes,
-      key,
-      jkt,
-      widget: signer !== null,
-      verifier,
-      state,
-      challenge,
-      hint,
-      mode,
-    });
-    return session;
-  } finally {
-    if (session === null && signer !== null) {
-      await deleteUtsWidgetKey(signer.key)?.catch(() => undefined);
-    }
-  }
+  const session = await withMobileSignInBootstrap(environment, scopes, bootstrap =>
+    authorizeWithKey(signal, { issuer, scopes, ...bootstrap, hint, mode })
+  );
+  return session;
 }
 
 /**
@@ -116,7 +141,7 @@ export async function authorizeMobile(
  */
 export async function discardMobileSession(session: MobileUtsSession): Promise<void> {
   if (nativeWidgetKeySchema.safeParse(session.key).success) {
-    await deleteUtsWidgetKey(session.key)?.catch(() => undefined);
+    await discardWidgetSigner({ key: session.key });
   }
   await revokeMobileGrant(session.refreshToken).catch(() => undefined);
 }
@@ -128,10 +153,10 @@ async function authorizeWithKey(
     scopes,
     key,
     jkt,
-    widget,
     verifier,
     state,
-    challenge,
+    codeChallenge,
+    requestedScopes,
     hint,
     mode,
   }: {
@@ -139,10 +164,10 @@ async function authorizeWithKey(
     scopes: readonly string[];
     key: string;
     jkt: string;
-    widget: boolean;
     verifier: string;
     state: string;
-    challenge: string;
+    codeChallenge: string;
+    requestedScopes: readonly string[];
     hint: MobileBrowserSignInHint | undefined;
     mode: MobileCodeExchangeMode;
   }
@@ -150,15 +175,13 @@ async function authorizeWithKey(
   if (!isSignInActive(signal)) {
     return null;
   }
-  // Consent includes exchange authority; the app only requests access tokens for its own scopes.
-  const requestedScopes = widget ? [...new Set([...scopes, KILO_API_HOME_WIDGET_SCOPE])] : scopes;
   const auth = tokenSelection(requestedScopes);
   auth.set('client_id', KILO_MOBILE_CLIENT_ID);
   auth.set('redirect_uri', MOBILE_UTS_REDIRECT);
   auth.set('response_type', 'code');
   auth.set('state', state);
   auth.set('code_challenge_method', 'S256');
-  auth.set('code_challenge', challenge);
+  auth.set('code_challenge', codeChallenge);
   auth.set('dpop_jkt', jkt);
   if (mode.kind === 'browser_verified') {
     auth.set(UTS_MOBILE_BROWSER_ADMISSION_PARAM, UTS_MOBILE_BROWSER_ADMISSION_VALUE);

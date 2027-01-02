@@ -1369,47 +1369,24 @@ export async function handleKiloPassInvoicePaid(params: {
 
   if (shouldTrackPurchase) {
     await runAfterResponse(async () => {
-      if (!kiloUserIdForAudit) {
-        captureException(
-          new Error('kilo_pass_purchase_completed skipped: missing purchaser or state'),
-          {
-            tags: { source: 'kilo_pass_purchase_tracking' },
-            extra: { stripeInvoiceId: invoice.id },
-          }
-        );
-        return;
-      }
-
-      const [purchaser] = await db
-        .select({ email: kilocode_users.google_user_email })
-        .from(kilocode_users)
-        .where(eq(kilocode_users.id, kiloUserIdForAudit))
-        .limit(1);
-
       if (
-        !purchaser?.email ||
         !referralConversionState.userId ||
         !referralConversionState.tier ||
         !referralConversionState.cadence
       ) {
-        captureException(
-          new Error('kilo_pass_purchase_completed skipped: missing purchaser or state'),
-          {
-            tags: { source: 'kilo_pass_purchase_tracking' },
-            extra: { stripeInvoiceId: invoice.id },
-          }
-        );
+        captureException(new Error('kilo_pass_purchase_completed skipped: missing state'), {
+          tags: { source: 'kilo_pass_purchase_tracking' },
+          extra: { stripeInvoiceId: invoice.id },
+        });
         return;
       }
 
       trackKiloPassPurchaseCompleted({
         channel: 'stripe',
-        distinctId: purchaser.email,
         userId: referralConversionState.userId,
         tier: referralConversionState.tier,
         cadence: referralConversionState.cadence,
         purchaseKind: purchaseKindFromBillingReason(invoice.billing_reason),
-        stripeInvoiceId: invoice.id,
         amountPaidUsd: settledProductMinor / 100,
         currency: (invoice.currency ?? 'usd').toLowerCase(),
         livemode: invoice.livemode,

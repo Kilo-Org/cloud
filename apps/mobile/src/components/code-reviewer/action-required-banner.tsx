@@ -1,12 +1,11 @@
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
-import { type CodeReviewActionRequiredReason } from '@kilocode/app-shared/code-review';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
 
-import { ACTION_REQUIRED_KEYS } from '@/components/code-reviewer/action-required-keys';
+import { resolveActionRequiredPresentation } from '@/components/code-reviewer/action-required-keys';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
@@ -14,22 +13,6 @@ import { providerKeyScope, providerKeysHref } from '@/lib/byok/provider-key-scop
 import { openExternalUrl } from '@/lib/external-link';
 import { PERSONAL_SCOPE } from '@/lib/hooks/use-code-reviewer';
 import { launchConnectGateBrowser } from '@/lib/pr-review/connect-gate-platform';
-
-// Where each reason's recovery label takes the user. Every destination exists:
-// the two GitHub App reasons and the GitLab reason open the integration shell
-// pages the reviewer and integrations screens already open, BYOK opens the
-// app's own provider-keys screen for the scope, and the reviewer's model is
-// edited in place on this screen.
-type RecoveryKind = 'github-app' | 'gitlab-integration' | 'byok' | 'model' | 'support';
-
-const RECOVERY_KIND = {
-  github_installation_required: 'github-app',
-  github_ip_allow_list: 'support',
-  gitlab_project_access_required: 'gitlab-integration',
-  byok_invalid_key: 'byok',
-  selected_model_unavailable: 'model',
-  repeated_repository_clone_timeout: 'support',
-} satisfies Record<CodeReviewActionRequiredReason, RecoveryKind>;
 
 /**
  * The needs-attention banner for a reviewer the server disabled. The recovery
@@ -48,7 +31,7 @@ export function ActionRequiredBanner({
   onOpenModelPicker,
 }: Readonly<{
   scope: string;
-  reason: CodeReviewActionRequiredReason;
+  reason: string;
   canEdit: boolean;
   onRefreshConfig: () => void;
   onOpenModelPicker: () => void;
@@ -56,7 +39,7 @@ export function ActionRequiredBanner({
   const { t } = useTranslation();
   const router = useRouter();
   const [opening, setOpening] = useState(false);
-  const keys = ACTION_REQUIRED_KEYS[reason];
+  const { keys, recoveryKind } = resolveActionRequiredPresentation(reason);
   const recoveryLabel = t(keys.recoveryLabel);
   const organizationId = scope === PERSONAL_SCOPE ? undefined : scope;
 
@@ -79,8 +62,7 @@ export function ActionRequiredBanner({
   );
 
   const recoveryUrl = (): Promise<string> => {
-    const kind = RECOVERY_KIND[reason];
-    if (kind === 'github-app') {
+    if (recoveryKind === 'github-app') {
       return appShellHandoffUrl({
         page: 'github-app',
         ...(organizationId ? { organizationId } : {}),
@@ -115,7 +97,7 @@ export function ActionRequiredBanner({
   };
 
   const recover = async () => {
-    const kind = RECOVERY_KIND[reason];
+    const kind = recoveryKind;
     if (kind === 'model') {
       onOpenModelPicker();
       return;
@@ -135,9 +117,11 @@ export function ActionRequiredBanner({
   return (
     <View className="rounded-lg bg-warn-tile-bg p-4">
       <Text className="text-sm font-medium">{t(keys.title)}</Text>
-      <Text variant="muted" className="text-xs">
-        {t(keys.description)}
-      </Text>
+      {keys.description !== undefined ? (
+        <Text variant="muted" className="text-xs">
+          {t(keys.description)}
+        </Text>
+      ) : null}
       {canEdit ? (
         <Button
           variant="link"

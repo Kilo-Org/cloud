@@ -69,12 +69,7 @@ const protectedRouteEntries: ProtectedRouteEntry[] = [
     },
   },
   {
-    route: '/security-agent/config',
-    authMode: 'cached',
-    render: renderSecurityAgentLayout,
-  },
-  {
-    route: '/security-agent/audit-report',
+    route: '/security-agent',
     authMode: 'cached',
     render: renderSecurityAgentLayout,
   },

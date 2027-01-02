@@ -222,4 +222,151 @@ describe('scoped session read', () => {
       expect.objectContaining({ outcome: 'timed_out', addedWaitMs: 0 })
     );
   });
+
+  it('skips stub acquisition for an already aborted signal', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const { read, get, idFromName } = setup();
+
+    await expect(read(createDOReplayBudget(controller.signal))).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(get).not.toHaveBeenCalled();
+    expect(idFromName).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(logFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: 'cancelled', addedWaitMs: 0 })
+    );
+  });
+
+  it('settles promptly when aborted mid-flight without replaying', async () => {
+    const controller = new AbortController();
+    const stalled = Promise.withResolvers<null>();
+    const { read, get } = setup(() => stalled.promise);
+    const pending = read(createDOReplayBudget(controller.signal));
+    expect(get).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(1);
+
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(get).toHaveBeenCalledOnce();
+    expect(logFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        event: 'session_read_rpc_replay',
+        rpcMethod: 'getMetadata',
+        outcome: 'cancelled',
+        addedWaitMs: 0,
+      })
+    );
+    expect(vi.getTimerCount()).toBe(0);
+
+    stalled.resolve(null);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(get).toHaveBeenCalledOnce();
+  });
+
+  it('times out a stalled read at the default call deadline', async () => {
+    const { read, get } = setup(() => new Promise<null>(() => {}));
+    let settled = false;
+    const pending = read();
+    void pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    const assertion = expect(pending).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await assertion;
+    expect(settled).toBe(true);
+    expect(get).toHaveBeenCalledOnce();
+    expect(logFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: 'timed_out', addedWaitMs: 0 })
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('honors an earlier finite caller deadline for a stalled read', async () => {
+    const { read, get } = setup(() => new Promise<null>(() => {}));
+    let settled = false;
+    const pending = read(createDOReplayBudget(undefined, Date.now() + 50));
+    void pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    const assertion = expect(pending).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    await vi.advanceTimersByTimeAsync(49);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await assertion;
+    expect(get).toHaveBeenCalledOnce();
+    expect(logFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: 'timed_out', addedWaitMs: 0 })
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('skips stub acquisition when the caller deadline has already elapsed', async () => {
+    const { read, get } = setup(() => new Promise<null>(() => {}));
+    await expect(read(createDOReplayBudget(undefined, Date.now() - 1))).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(get).not.toHaveBeenCalled();
+    expect(logFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: 'timed_out', addedWaitMs: 0 })
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not replay when an abort reason resembles a transient Cloudflare error', async () => {
+    const controller = new AbortController();
+    const { read, get } = setup(() => new Promise<null>(() => {}));
+    const budget = createDOReplayBudget(controller.signal);
+    const replay = vi.spyOn(budget, 'replay');
+    const pending = read(budget);
+    controller.abort(reset);
+
+    await expect(pending).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(get).toHaveBeenCalledOnce();
+    expect(replay).not.toHaveBeenCalled();
+    expect(logFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: 'cancelled', addedWaitMs: 0 })
+    );
+  });
+
+  it('ignores a late rejection from a timed out read', async () => {
+    const stalled = Promise.withResolvers<null>();
+    const { read, get } = setup(() => stalled.promise);
+    const pending = read();
+    const assertion = expect(pending).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await assertion;
+
+    stalled.reject(internal);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(get).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([Number.NaN, Number.NEGATIVE_INFINITY])(
+    'propagates RangeError for an invalid caller deadline: %s',
+    async callerDeadlineAt => {
+      const controller = new AbortController();
+      controller.abort();
+      const { read, get } = setup();
+      await expect(
+        read(createDOReplayBudget(controller.signal, callerDeadlineAt))
+      ).rejects.toBeInstanceOf(RangeError);
+      expect(get).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  );
 });

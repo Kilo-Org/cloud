@@ -21,6 +21,7 @@ import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { buildNativePlan } from './kwf-plan.mjs';
+import { MAX_RELATED_WEB_FILES } from './match-path-filters.mjs';
 import {
   procsForCpus,
   runOxlintParallel,
@@ -397,8 +398,8 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
       member => member.name === 'cloudflare-uts' && member.suite?.startsWith('repo-script-')
     )
   );
-  assert.equal(utsRepoTasks.length, 4, 'full plan includes all cloudflare-uts repo-script shards');
-  for (let shard = 1; shard <= 4; shard++) {
+  assert.equal(utsRepoTasks.length, 8, 'full plan includes all cloudflare-uts repo-script shards');
+  for (let shard = 1; shard <= 8; shard++) {
     const suite = `repo-script-${shard}`;
     const task = utsRepoTasks.find(entry =>
       entry.input.members.some(member => member.name === 'cloudflare-uts' && member.suite === suite)
@@ -638,6 +639,30 @@ test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard 
     /safe relative path/
   );
   rejects({ kind: 'web-test-shard', mode: 'related', files: ['a;b'] }, /safe relative path/);
+  assert.doesNotThrow(() =>
+    resolveTaskCommand({
+      ...base,
+      input: {
+        kind: 'web-test-shard',
+        mode: 'related',
+        files: Array.from(
+          { length: MAX_RELATED_WEB_FILES },
+          (_, index) => `apps/web/src/file-${index}.ts`
+        ),
+      },
+    })
+  );
+  rejects(
+    {
+      kind: 'web-test-shard',
+      mode: 'related',
+      files: Array.from(
+        { length: MAX_RELATED_WEB_FILES + 1 },
+        (_, index) => `apps/web/src/file-${index}.ts`
+      ),
+    },
+    new RegExp(`1\\.\\.${MAX_RELATED_WEB_FILES} files`)
+  );
   rejects(
     {
       kind: 'workspace-packed-bin',
@@ -2050,6 +2075,13 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
   assert.equal(agentEnv.GITHUB_WORKSPACE, '/workspace/repo');
   assert.equal(agentEnv.RUNNER_TEMP, '/tmp');
   assert.equal(agentEnv.POSTGRES_URL, baseUrl);
+  const workerAgent = resolveTaskCommand(
+    task({
+      input: { kind: 'cloud-agent-row', row: 'workers-1', targetedFiles: [] },
+    }),
+    options
+  );
+  assert.equal(workerAgent.steps.at(-1).env.CLOUD_AGENT_WORKERS_SHARD_COUNT, '96');
   assert.ok(cloudAgentRunner.includes('$RUNNER_TEMP/wrapper-build'));
   assert.ok(cloudAgentRunner.includes('$GITHUB_WORKSPACE/services/cloud-agent-next'));
 
@@ -2112,6 +2144,21 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     '/workspace/repo/apps/web/src/lib/auto-routing-custom-routers.ts'
   );
   assert.ok(webRelatedShardArgs.includes('--passWithNoTests'));
+  const webRelatedMaxShard = resolveTaskCommand(
+    task({
+      input: {
+        kind: 'web-test-shard',
+        mode: 'related',
+        files: ['apps/web/src/lib/auto-routing-custom-routers.ts'],
+        shard: 36,
+        shardTotal: 36,
+      },
+    }),
+    { cwd: '/workspace/repo', runnerTemp: '/tmp' }
+  );
+  const webRelatedMaxShardArgs = webRelatedMaxShard.steps.at(-1).args;
+  assert.ok(webRelatedMaxShardArgs.includes('--shard=36/36'));
+  assert.ok(webRelatedMaxShardArgs.includes('--passWithNoTests'));
   assert.ok(!webRelated.steps.at(-1).args.some(arg => arg.startsWith('--shard=')));
   const trpcOnlyTypecheck = resolveTaskCommand(
     task({ input: { kind: 'mobile-typecheck', trpcOnly: true } })
@@ -3380,7 +3427,7 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
     '4',
     'normal parallel member uses packedWorkerCap'
   );
-  for (let shard = 1; shard <= 4; shard++) {
+  for (let shard = 1; shard <= 8; shard++) {
     const suite = `repo-script-${shard}`;
     const repoScript = resolveTaskCommand(
       {
@@ -3398,7 +3445,7 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
     );
     const repoScriptStep = repoScript.steps
       .slice(1)
-      .find(entry => entry.args.includes(`--shard=${shard}/4`));
+      .find(entry => entry.args.includes(`--shard=${shard}/8`));
     assert.ok(repoScriptStep, `cloudflare-uts ${suite} step is emitted`);
     assert.ok(repoScriptStep.args.includes('vitest.node.config.ts'));
     assert.equal(

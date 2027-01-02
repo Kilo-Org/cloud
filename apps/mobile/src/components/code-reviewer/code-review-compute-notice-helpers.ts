@@ -1,54 +1,22 @@
-/* eslint-disable max-lines -- cohesive compute notice state and rate plan helpers */
-import {
-  getSandboxAllocation,
-  getSandboxAllocationProvider,
-  type SandboxAllocation,
-  sandboxAllocationSchema,
-} from '@kilocode/app-shared/cloud-agent';
+import { type SandboxAllocation, sandboxAllocationSchema } from '@kilocode/app-shared/cloud-agent';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
-import { isReviewComputeAllocation, reviewComputeOptionLabel } from '@/lib/code-reviewer-compute';
+import {
+  findReviewComputeOption,
+  reviewComputeOptionLabel,
+  reviewComputeOptionReason,
+} from '@/lib/code-reviewer-compute';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 type SandboxSelectionCapabilities =
   RouterOutputs['organizations']['cloudAgentNext']['getSandboxSelectionOptions'];
-type SandboxSelectionOption = SandboxSelectionCapabilities['options'][number];
 type ReviewComputeRate = RouterOutputs['computeBilling']['codeReviewRate'];
-
-function findReviewComputeOption(
-  capabilities: SandboxSelectionCapabilities,
-  allocation: string
-): SandboxSelectionOption | undefined {
-  return capabilities.options.find(
-    candidate => getSandboxAllocation(candidate.allocation) === allocation
-  );
-}
 
 export type ReviewComputeFallbackReason =
   | { kind: 'offer'; message: string }
   | { kind: 'selection-disabled' }
   | { kind: 'kilo-hosted' }
   | { kind: 'unsupported-provider' };
-
-function reviewComputeOptionReason(
-  option: SandboxSelectionOption
-): ReviewComputeFallbackReason | undefined {
-  const allocation = getSandboxAllocation(option.allocation);
-  const reportedReason = option.unavailableReason ?? option.repositoryUnavailableReason;
-  if (reportedReason !== undefined) {
-    return { kind: 'offer', message: reportedReason };
-  }
-  if (!isReviewComputeAllocation(allocation)) {
-    if (
-      allocation === undefined ||
-      getSandboxAllocationProvider(allocation) !== 'cloudflare-containers'
-    ) {
-      return { kind: 'unsupported-provider' };
-    }
-    return { kind: 'kilo-hosted' };
-  }
-  return undefined;
-}
 
 type ReviewComputeNoticeKind =
   | { kind: 'default' }

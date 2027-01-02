@@ -98,32 +98,10 @@ vi.mock('@/lib/persist/drafts', () => ({
   clearDraft: vi.fn(async () => undefined),
 }));
 
-// The real classifier lives in mobile-session-manager (covered by its own
-// suite); this test mirrors its decision so hook-level retries are exercised
-// for every retryable shape: no code (transport), CONFLICT +
-// `creation_in_progress`, and the transient 5xx-class codes.
-vi.mock('@/components/agents/mobile-session-manager', () => {
-  const TRANSIENT_CODES = new Set([
-    'INTERNAL_SERVER_ERROR',
-    'BAD_GATEWAY',
-    'SERVICE_UNAVAILABLE',
-    'GATEWAY_TIMEOUT',
-    'TIMEOUT',
-    'TOO_MANY_REQUESTS',
-  ]);
-  return {
-    isCloudPrepareRetryableError: (error: unknown) => {
-      const record = error as { data?: { code?: string }; code?: string; message?: string };
-      const code = record.data?.code ?? record.code;
-      if (code === undefined) {
-        return true;
-      }
-      if (code === 'CONFLICT') {
-        return record.message === 'creation_in_progress';
-      }
-      return TRANSIENT_CODES.has(code);
-    },
-  };
+vi.mock('@/components/agents/mobile-session-manager', async () => {
+  const { isCloudPrepareRetryableError } =
+    await import('@/components/agents/cloud-prepare-retryable');
+  return { isCloudPrepareRetryableError };
 });
 
 vi.mock('expo-crypto', () => {

@@ -33,7 +33,8 @@ import { projectTerminalClientError } from '../../session/terminal-error-project
 import type { TurnAssistantAnswers } from '../../callbacks/assistant-answer.js';
 import { messageFailureText } from './failure-messages.js';
 import type { SessionMessage } from './messages.js';
-import { projectSettledMessageFailure, type ControlPlaneReportFacts } from './reports.js';
+import type { ControlPlaneReportFacts } from './message-settlement.js';
+import { projectSettledMessageFailure } from './reports.js';
 import { selectWebhookCallbackAuth } from '../../callbacks/callback-auth.js';
 
 export const CALLBACK_OUTBOX_PREFIX = 'callback_outbox:';

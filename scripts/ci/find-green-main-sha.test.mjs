@@ -422,6 +422,54 @@ test('require-check-name walks main commits for the newest commit with both kwf/
   }
 });
 
+test('require-check-name forwards ancestor ref and commit limit to listCommits', () => {
+  const target = sha(1);
+  const cases = [
+    {
+      label: 'explicit ancestor and maxCommits',
+      options: { ancestor: 'refs/remotes/origin/main', maxCommits: 12 },
+      expected: ['refs/remotes/origin/main', 12],
+    },
+    {
+      label: 'default ancestor and maxCommits',
+      options: {},
+      expected: ['HEAD', 40],
+    },
+    {
+      label: 'empty ancestor and explicit maxCommits',
+      options: { ancestor: '', maxCommits: 8 },
+      expected: ['HEAD', 8],
+    },
+  ];
+
+  for (const { label, options, expected } of cases) {
+    const ghApi = fakeGh({
+      workflowRuns: [legacyRun(target)],
+      checkRunsBySha: { [target]: [checkRun()] },
+    });
+    const commits = [];
+    const result = findLatestGreenMainSha(
+      {
+        repo: REPO,
+        workflow: 'ci.yml',
+        checkName: 'kwf/ci',
+        requireCheckName: true,
+        ...options,
+      },
+      {
+        ghApi,
+        isAncestor: () => true,
+        listCommits: (ref, maxCommits) => {
+          commits.push([ref, maxCommits]);
+          return [target];
+        },
+      }
+    );
+    assert.equal(result, target, `${label}: must return the green commit SHA`);
+    assert.deepEqual(commits, [expected], `${label}: must forward ref and maxCommits`);
+  }
+});
+
 test('require-check-name requires both kwf/ci and ci.yml success on the exact-sha path', () => {
   const target = sha(2);
   const options = {

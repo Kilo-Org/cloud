@@ -448,7 +448,7 @@ test('mixed heavy and light selection packs without counting heavy solo-lane sec
   }
 });
 
-test('overflow opens bins up to the 96-bin ceiling without stacking heavy lanes', () => {
+test('selection filling the 96-bin ceiling packs without stacking heavy lanes', () => {
   const lightNames = [
     'cloudflare-ai-attribution',
     '@kilocode/worker-utils',
@@ -487,6 +487,44 @@ test('overflow opens bins up to the 96-bin ceiling without stacking heavy lanes'
     for (const lane of [0, 1]) {
       const members = bin.members.filter(m => m.lane === lane);
       if (members.some(m => weightFor(m) > TARGET_LANE_SECONDS))
+        assert.equal(members.length, 1, `bin ${bin.bin} lane ${lane} stacks a heavy row`);
+    }
+  }
+});
+
+test('placement overflow pushes a new bin when demand undercounts same-workspace lanes', () => {
+  const rows = [
+    row('notifications', 'services/notifications', 'workers-1'),
+    row('notifications', 'services/notifications', 'workers-2'),
+    row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy-1'),
+    row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy-2'),
+    row('cloudflare-uts', 'services/uts', 'repo-script-1'),
+    row('cloudflare-uts', 'services/uts', 'repo-script-2'),
+  ];
+  const weights = Object.fromEntries(rows.map(member => [logicalId(member), 40]));
+  const { matrix, bins } = packMatrix(rows, {
+    enabled: true,
+    runnerMedium: MED,
+    runnerDefault: DEF,
+    weights,
+    minPackedRows: 1,
+  });
+  // Demand reserves three bins; three same-workspace heavy pairs cannot share a
+  // bin, so placement pushes a fourth bin through the overflow path.
+  assert.equal(bins.length, 4);
+  assert.equal(matrix.filter(r => r.bin).length, 4);
+  assert.deepEqual(ids(flat(matrix)), ids(rows));
+  for (const bin of bins) {
+    assert.ok(bin.members.length >= 1 && bin.members.length <= MAX_MEMBERS_PER_BIN);
+    const laneByName = new Map();
+    for (const member of bin.members) {
+      if (laneByName.has(member.name))
+        assert.equal(laneByName.get(member.name), member.lane, `${member.name} in bin ${bin.bin}`);
+      laneByName.set(member.name, member.lane);
+    }
+    for (const lane of [0, 1]) {
+      const members = bin.members.filter(m => m.lane === lane);
+      if (members.some(m => weights[logicalId(m)] > TARGET_LANE_SECONDS))
         assert.equal(members.length, 1, `bin ${bin.bin} lane ${lane} stacks a heavy row`);
     }
   }

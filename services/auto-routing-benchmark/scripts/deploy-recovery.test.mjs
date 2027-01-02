@@ -384,6 +384,7 @@ describe('deploy', { concurrency: DEPLOY_CONCURRENCY }, () => {
     assert.equal(manifest.scripts.predeploy, undefined);
     // The package CI command must run all four deploy-proof suites; keep the assertion about that
     // contract instead of pinning the whole runner line.
+    assert.match(manifest.scripts['test:deploy'], /--test-concurrency=1\b/);
     for (const suite of [
       'scripts/deploy.test.mjs',
       'scripts/deploy-recovery.test.mjs',

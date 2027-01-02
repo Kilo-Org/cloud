@@ -1312,7 +1312,10 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
   const supportsAttachmentsAtom = atom(false);
   const activeSessionTypeAtom = atom<ActiveSessionType | null>(null);
   const remoteModelStateAtom = atom<RemoteModelState>(EMPTY_REMOTE_MODEL_STATE);
-  const remoteCommandStateAtom = atom<RemoteCommandState>(EMPTY_REMOTE_COMMAND_STATE);
+  const remoteCommandMetadataAtom = atom<Omit<RemoteCommandState, 'commands'>>({
+    ownerConnectionId: null,
+    refresh: 'idle',
+  });
   const observedModelAtom = atom<ModelSelection | null>(null);
   const remoteModelOverrideAtom = atom<RemoteModelOverride | null>(null);
   const cloudAgentModelOverrideAtom = atom<CloudAgentModelOverride | null>(null);
@@ -1361,6 +1364,23 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
    * DO) and on every wrapper push. Empty list = wrapper hasn't reported yet.
    */
   const availableCommandsAtom = atom<SlashCommandInfo[]>([]);
+  /**
+   * Remote command state with its catalog derived from `availableCommandsAtom`,
+   * the single store updated by both the `commands.available` event and the
+   * `onRemoteCommandStateChange` callback. Writing either channel updates the
+   * other, while the metadata fields stay independent.
+   */
+  const remoteCommandStateAtom = atom(
+    get => ({
+      ...get(remoteCommandMetadataAtom),
+      commands: get(availableCommandsAtom),
+    }),
+    (_get, set, next: RemoteCommandState) => {
+      const { commands, ...metadata } = next;
+      set(remoteCommandMetadataAtom, metadata);
+      set(availableCommandsAtom, commands);
+    }
+  );
   /**
    * Bound status reported with the catalog: present only when the wrapper
    * bounded it, so the composer can say that rows are missing instead of

@@ -10911,6 +10911,39 @@ describe('createSessionManager', () => {
       mockSessionCallbacks.onRemoteCommandStateChange?.(nextState);
       expect(atomValue(config.store, mgr.atoms.remoteCommandState)).toEqual(nextState);
     });
+
+    it('keeps both client-facing atoms in sync across either update channel', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+
+      const callbackCatalog = [{ name: 'review', description: 'Review changes', hints: [] }];
+      mockSessionCallbacks.onRemoteCommandStateChange?.({
+        ownerConnectionId: 'owner',
+        refresh: 'idle',
+        commands: callbackCatalog,
+        canExitSession: true,
+      });
+      expect(atomValue(config.store, mgr.atoms.availableCommands)).toEqual(callbackCatalog);
+      expect(atomValue(config.store, mgr.atoms.remoteCommandState)).toEqual({
+        ownerConnectionId: 'owner',
+        refresh: 'idle',
+        commands: callbackCatalog,
+        canExitSession: true,
+      });
+
+      const eventCatalog = [{ name: 'plan', description: 'Plan work', hints: ['fast'] }];
+      mockSessionCallbacks.onEvent?.({
+        type: 'commands.available',
+        commands: eventCatalog,
+      });
+      expect(atomValue(config.store, mgr.atoms.remoteCommandState)).toEqual({
+        ownerConnectionId: 'owner',
+        refresh: 'idle',
+        commands: eventCatalog,
+        canExitSession: true,
+      });
+    });
   });
 
   describe('switchSession remote command state clearing', () => {

@@ -32,12 +32,7 @@ import type { AgentFrameInventory } from './browser-agent-frames';
 import { spliceScriptingFrames } from './browser-tool-scripting-frames';
 import { KILO_BROWSER_TOOL_PREFIX, toKiloBrowserToolName } from './browser-tool-contract';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR, BrowserToolDialogOpenError } from './browser-tool-dialog';
-import {
-  redactSensitiveBody,
-  redactSensitiveHeaders,
-  redactSensitiveUrl,
-  renderResponseBody,
-} from './browser-tool-redaction';
+import { BROWSER_PAGE_FILL_HELPER } from './browser-page-fill-helper';
 import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
 import {
   buildDomAriaSnapshotFunction,
@@ -1090,30 +1085,7 @@ const __selectOption = (el, value) => {
   return option.value === '' ? String(option.textContent || '') : option.value;
 };
 const __sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
-// Same semantics as the runner's fillElement: native value setter plus input/change events, so framework listeners observe the write.
-const __fillElement = (el, value) => {
-  if (el instanceof HTMLSelectElement) {
-    const options = Array.from(el.options);
-    const wanted = String(value).trim().toLowerCase();
-    const option = options.filter((candidate) => String(candidate.value).trim().toLowerCase() === wanted || String(candidate.textContent || '').trim().toLowerCase() === wanted)[0];
-    if (option === undefined) {
-      const labels = options.slice(0, 20).map((candidate) => String(candidate.textContent || '').trim()).filter(Boolean);
-      throw new Error('No option matches "' + value + '". Options: ' + labels.join(', ').slice(0, 300));
-    }
-    el.value = option.value;
-  } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
-    if (descriptor !== undefined && descriptor.set !== undefined) { descriptor.set.call(el, value); }
-    else { el.value = value; }
-  } else if (el.isContentEditable === true) {
-    el.textContent = value;
-  } else {
-    throw new Error('The matched element is not a fillable input. Target the inner input element, or use a click on it first.');
-  }
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-  el.dispatchEvent(new Event('change', { bubbles: true }));
-};
+${BROWSER_PAGE_FILL_HELPER}
 const __finish = (value) => ({ done: true, result: value });
 `;
 
@@ -1290,13 +1262,13 @@ if (${scriptJson(slowly)}) {
     ${guardPlain ? '__assertPlainElement(el);' : ''}
     const character = text.charAt(index);
     if (el.isContentEditable === true) { el.textContent = (el.textContent || '') + character; }
-    else { __fillElement(el, (el.value || '') + character); }
+    else { fillElement(el, (el.value || '') + character); }
     el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: character }));
     el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: character }));
     await __sleep(20);
   }
 } else {
-  __fillElement(el, text);
+  fillElement(el, text);
 }
 let submitted = false;
 if (${scriptJson(submit)}) {
@@ -1386,7 +1358,7 @@ for (const field of fields) {
     } else if (field.type === 'combobox') {
       outcomes.push(field.name + ': selected ' + __selectOption(el, field.value));
     } else {
-      __fillElement(el, String(field.value));
+      fillElement(el, String(field.value));
       outcomes.push(field.name + ': filled');
     }
   } catch (error) {
@@ -1631,19 +1603,6 @@ const browserToolSelectOptionArgsSchema = z.object({
 const browserToolPressKeyArgsSchema = z.object({ key: z.string().min(1) });
 const browserToolNavigateArgsSchema = z.object({ url: z.string().min(1) });
 const browserToolResizeArgsSchema = z.object({ height: z.number(), width: z.number() });
-const browserToolConsoleMessagesArgsSchema = z.object({
-  all: z.boolean().optional(),
-  level: z.enum(['debug', 'error', 'info', 'warning']).optional(),
-});
-const browserToolHandleDialogArgsSchema = z.object({
-  accept: z.boolean(),
-  promptText: z.string().optional(),
-});
-const browserToolNetworkRequestArgsSchema = z.object({
-  number: z.number().int().positive().optional(),
-  part: z.enum(['body', 'request', 'response']).optional(),
-  requestId: z.string().optional(),
-});
 const browserToolScreenshotArgsSchema = z.object({
   filename: z.string().optional(),
   fullPage: z.boolean().optional(),
@@ -1707,11 +1666,6 @@ const parseScriptingSnapshotResult = (value: unknown, maxLines: number) => {
     truncated: parsed.data.truncated === true || parsed.data.lines.length > maxLines,
   };
 };
-const networkBodySchema = z.object({
-  base64Encoded: z.boolean().optional(),
-  body: z.string(),
-});
-
 const downloadWillBeginSchema = z.object({
   guid: z.string().optional(),
   suggestedFilename: z.string().optional(),
@@ -1729,70 +1683,6 @@ const SCRIPTING_UNSUPPORTED_METHOD_TOOLS = new Map<string, string>([
   ['Page.handleJavaScriptDialog', 'browser_handle_dialog'],
   ['Page.setInterceptFileChooserEnabled', 'browser_file_upload'],
 ]);
-
-/** Console severity, so a requested level includes every more severe one. */
-const CONSOLE_LEVEL_SEVERITY = new Map<string, number>([
-  ['debug', 0],
-  ['error', 3],
-  ['info', 1],
-  ['log', 1],
-  ['warning', 2],
-]);
-
-const formatConsoleMessages = (
-  messages: readonly BrowserConsoleMessage[],
-  level: 'debug' | 'error' | 'info' | 'warning'
-): string => {
-  const minimum = CONSOLE_LEVEL_SEVERITY.get(level) ?? 0;
-  const lines = messages
-    .filter(message => (CONSOLE_LEVEL_SEVERITY.get(message.level) ?? 1) >= minimum)
-    .map(message => `[${message.level}] ${message.text}`);
-
-  return lines.length === 0 ? 'No console messages.' : lines.join('\n');
-};
-
-const formatNetworkRequests = (requests: readonly BrowserNetworkRequest[]): string => {
-  if (requests.length === 0) {
-    return 'No network requests.';
-  }
-
-  return requests
-    .map((request, index) => {
-      const status = request.status === undefined ? '' : ` ${String(request.status)}`;
-
-      return `${String(index + 1)}. ${request.method ?? 'GET'} ${redactSensitiveUrl(request.url)}${status}`;
-    })
-    .join('\n');
-};
-
-const formatNetworkRequestDetail = (request: BrowserNetworkRequest): string => {
-  const lines: string[] = [`${request.method ?? 'GET'} ${redactSensitiveUrl(request.url)}`];
-
-  if (request.status !== undefined) {
-    lines.push(`status: ${String(request.status)} ${request.statusText ?? ''}`.trim());
-  }
-  if (request.failure !== undefined) {
-    lines.push(`failure: ${request.failure}`);
-  }
-  if (request.mimeType !== undefined) {
-    lines.push(`mimeType: ${request.mimeType}`);
-  }
-  if (request.requestHeaders !== undefined) {
-    lines.push(
-      `request headers: ${JSON.stringify(redactSensitiveHeaders(request.requestHeaders))}`
-    );
-  }
-  if (request.responseHeaders !== undefined) {
-    lines.push(
-      `response headers: ${JSON.stringify(redactSensitiveHeaders(request.responseHeaders))}`
-    );
-  }
-  if (request.postData !== undefined) {
-    lines.push(`request body: ${redactSensitiveBody(request.postData) ?? request.postData}`);
-  }
-
-  return lines.join('\n');
-};
 
 interface MutableNetworkRequestMeta {
   committed?: boolean;
@@ -4413,109 +4303,6 @@ export const createBrowserToolSession = ({
     }
   };
 
-  const runDebuggerOnlyTool = async (
-    baseName: string,
-    args: Record<string, unknown>
-  ): Promise<BrowserToolCallResult> => {
-    if (baseName === 'browser_console_messages') {
-      const parsed = browserToolConsoleMessagesArgsSchema.safeParse(args);
-
-      if (!parsed.success) {
-        return { error: 'browser_console_messages arguments were invalid.', ok: false };
-      }
-
-      return {
-        ok: true,
-        value: formatConsoleMessages(
-          readConsoleMessages({ all: parsed.data.all === true }),
-          parsed.data.level ?? 'info'
-        ),
-      };
-    }
-
-    if (baseName === 'browser_network_requests') {
-      return { ok: true, value: formatNetworkRequests([...networkById.values()]) };
-    }
-
-    if (baseName === 'browser_network_request') {
-      const parsed = browserToolNetworkRequestArgsSchema.safeParse(args);
-
-      if (!parsed.success) {
-        return { error: 'browser_network_request arguments were invalid.', ok: false };
-      }
-
-      const requests = [...networkById.values()];
-      const byNumber =
-        parsed.data.number === undefined ? undefined : requests[parsed.data.number - 1];
-      const byId =
-        parsed.data.requestId === undefined ? undefined : networkById.get(parsed.data.requestId);
-      const request = byId ?? byNumber;
-
-      if (request === undefined) {
-        return {
-          error: 'No matching network request. List the network requests for the numbered list.',
-          ok: false,
-        };
-      }
-
-      let detail = formatNetworkRequestDetail(request);
-
-      if (parsed.data.part === 'body') {
-        try {
-          const body = await send('Network.getResponseBody', { requestId: request.requestId });
-          const parsedBody = networkBodySchema.safeParse(body);
-
-          detail += parsedBody.success
-            ? `\nresponse body: ${renderResponseBody(
-                parsedBody.data.body,
-                parsedBody.data.base64Encoded === true
-              )}`
-            : '\nresponse body: unavailable.';
-        } catch (error) {
-          detail += `\nresponse body: ${error instanceof Error ? error.message : 'unavailable'}`;
-        }
-      }
-
-      return { ok: true, value: detail };
-    }
-
-    if (baseName === 'browser_handle_dialog') {
-      const parsed = browserToolHandleDialogArgsSchema.safeParse(args);
-
-      if (!parsed.success) {
-        return { error: 'browser_handle_dialog needs an accept argument.', ok: false };
-      }
-
-      const pending = takeDialog();
-
-      if (pending === undefined) {
-        return { error: 'No dialog is currently open.', ok: false };
-      }
-
-      try {
-        await send('Page.handleJavaScriptDialog', {
-          accept: parsed.data.accept,
-          ...(parsed.data.promptText === undefined ? {} : { promptText: parsed.data.promptText }),
-        });
-      } catch (error) {
-        return {
-          error: error instanceof Error ? error.message : 'Answering the dialog failed.',
-          ok: false,
-        };
-      }
-
-      return {
-        ok: true,
-        value: parsed.data.accept ? 'Accepted the dialog.' : 'Dismissed the dialog.',
-      };
-    }
-
-    return {
-      error: `${toKiloBrowserToolName(baseName)} runs through the debugger tool handlers, not the scripting tool path.`,
-      ok: false,
-    };
-  };
-
   const runCallTool = async (
     toolName: string,
     args: Record<string, unknown>,
@@ -4534,12 +4321,11 @@ export const createBrowserToolSession = ({
     const baseName = toolName.startsWith(KILO_BROWSER_TOOL_PREFIX)
       ? toolName.slice(KILO_BROWSER_TOOL_PREFIX.length)
       : toolName;
-    const firefoxUnsupported = getFirefoxUnsupportedToolError(toolName);
+    const firefoxUnsupported =
+      backend === 'scripting' ? getFirefoxUnsupportedToolError(toolName) : undefined;
 
     if (firefoxUnsupported !== undefined) {
-      return backend === 'scripting'
-        ? { error: firefoxUnsupported, ok: false }
-        : runDebuggerOnlyTool(baseName, args);
+      return { error: firefoxUnsupported, ok: false };
     }
 
     switch (baseName) {

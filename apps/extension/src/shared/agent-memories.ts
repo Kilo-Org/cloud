@@ -17,22 +17,8 @@ const collapseWhitespace = (value: string): string => value.trim().replaceAll(/\
 
 const URL_PREFIX_PATTERN = /^[a-z][a-z\d+.-]*:\/\//i;
 
-const stripUrlDetailsFromTitle = (value: string): string => {
-  if (!URL_PREFIX_PATTERN.test(value)) {
-    return value;
-  }
-
-  try {
-    const parsedUrl = new URL(value);
-    parsedUrl.username = '';
-    parsedUrl.password = '';
-    parsedUrl.search = '';
-    parsedUrl.hash = '';
-    return parsedUrl.toString();
-  } catch {
-    return '';
-  }
-};
+const stripUrlDetailsFromTitle = (value: string): string =>
+  URL_PREFIX_PATTERN.test(value) ? sanitizeTabContextUrl(value, '') : value;
 
 /**
  * Strips control/format characters, collapses whitespace, strips URL details from

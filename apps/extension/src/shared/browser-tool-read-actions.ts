@@ -44,6 +44,7 @@ import {
   readWithheldFrameBoxes,
   withheldFramesOf,
 } from './browser-agent-frames';
+import { mergeIsolatedScreenshotBoxes } from './browser-agent-isolated-probe';
 import { recompressPngBase64 } from './browser-png';
 import { maskScreenshotDataUrl } from './browser-screenshot-masking';
 import type {
@@ -796,36 +797,6 @@ const readAgentMaskProbe = async (
   return { inventory, probes: await maskBoxesForInventory(deps, inventory, options) };
 };
 
-/** Keeps each distinct mask region once when the pre- and post-capture probes overlap. */
-const mergeMaskBoxes = (
-  first: readonly ScreenshotBox[],
-  second: readonly ScreenshotBox[]
-): readonly ScreenshotBox[] => {
-  if (first.length === 0) {
-    return second;
-  }
-
-  if (second.length === 0) {
-    return first;
-  }
-
-  const keyOf = (box: ScreenshotBox): string =>
-    `${String(box.left)},${String(box.top)},${String(box.width)},${String(box.height)}`;
-  const seen = new Set(first.map(box => keyOf(box)));
-  const merged = [...first];
-
-  for (const box of second) {
-    const key = keyOf(box);
-
-    if (!seen.has(key)) {
-      seen.add(key);
-      merged.push(box);
-    }
-  }
-
-  return merged;
-};
-
 const maskAgentScreenshot = async (
   deps: BrowserReadActionDeps,
   input: {
@@ -1363,7 +1334,7 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
         return fail(MAIN_FRAME_CHANGED_ERROR);
       }
 
-      probes = { boxes: mergeMaskBoxes(preProbeBoxes.boxes, postProbeBoxes.boxes) };
+      probes = { boxes: mergeIsolatedScreenshotBoxes(preProbeBoxes.boxes, postProbeBoxes.boxes) };
     } else {
       probes = preProbeBoxes;
     }

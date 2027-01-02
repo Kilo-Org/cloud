@@ -20,6 +20,7 @@ import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { STALE_REF_ERROR } from './browser-agent-checks';
 import { frameExecutionContext } from './browser-agent-probes';
 import { TAB_TAKEN_ERROR } from './browser-caller';
+import { runReadBrowserTool } from './browser-tool-read-actions';
 import { MAX_BROWSER_TOOL_SNAPSHOT_LINES } from './browser-tool-snapshot';
 import type {
   BrowserScriptingApi,
@@ -447,7 +448,7 @@ class FakeKeyboardEvent {
   }
 }
 
-/** Stands in for `HTMLInputElement`: a real value accessor so the native-setter path in `__fillElement` runs. */
+/** Stands in for `HTMLInputElement`: a real value accessor so the native-setter path in `fillElement` runs. */
 class FakeInputElement {
   #value = '';
   readonly events: { type: string; key?: string }[] = [];
@@ -1218,18 +1219,17 @@ describe('browser tool session', () => {
     expect(session.consoleMessages().map(message => message.text)).toStrictEqual([
       'after same-origin navigation',
     ]);
-    await expect(session.callTool('browser_console_messages', {})).resolves.toStrictEqual({
-      ok: true,
-      value: '[log] after same-origin navigation',
-    });
     await expect(
-      session.callTool('browser_console_messages', { all: true })
+      runReadBrowserTool('browser_console_messages', {}, session)
+    ).resolves.toStrictEqual({ ok: true, value: '[info] after same-origin navigation' });
+    await expect(
+      runReadBrowserTool('browser_console_messages', { all: true }, session)
     ).resolves.toStrictEqual({
       ok: true,
       value: [
-        '[log] before subframe navigation',
-        '[log] before same-origin navigation',
-        '[log] after same-origin navigation',
+        '[info] before subframe navigation',
+        '[info] before same-origin navigation',
+        '[info] after same-origin navigation',
       ].join('\n'),
     });
 
@@ -1358,10 +1358,11 @@ describe('browser tool session', () => {
       response: { status: 200 },
     });
 
-    const result = await session.callTool('kilo_browser_network_request', {
-      number: 1,
-      part: 'body',
-    });
+    const result = await runReadBrowserTool(
+      'browser_network_request',
+      { number: 1, part: 'response-body' },
+      session
+    );
 
     const text = JSON.stringify(result);
 
@@ -1386,10 +1387,11 @@ describe('browser tool session', () => {
       response: { status: 200 },
     });
 
-    const result = await session.callTool('kilo_browser_network_request', {
-      number: 1,
-      part: 'body',
-    });
+    const result = await runReadBrowserTool(
+      'browser_network_request',
+      { number: 1, part: 'response-body' },
+      session
+    );
 
     const text = JSON.stringify(result);
 
@@ -1532,20 +1534,23 @@ describe('browser tool session', () => {
     expect(session.networkRequests()).toStrictEqual([]);
     expect(session.networkRequestsSinceLoad()).toStrictEqual([]);
 
-    const scope = { readableOrigins: ['https://granted.example'] };
     await expect(
-      session.callTool('kilo_browser_network_requests', {}, scope)
+      runReadBrowserTool('browser_network_requests', {}, session)
     ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
     await expect(
-      session.callTool('kilo_browser_network_request', { number: 1 }, scope)
+      runReadBrowserTool('browser_network_request', { number: 1 }, session)
     ).resolves.toStrictEqual({
-      error: 'No matching network request. List the network requests for the numbered list.',
+      error: 'No request #1. The list has 0 request(s).',
       ok: false,
     });
     await expect(
-      session.callTool('kilo_browser_network_request', { part: 'body', requestId: 'api-a' }, scope)
+      runReadBrowserTool(
+        'browser_network_request',
+        { part: 'response-body', requestId: 'api-a' },
+        session
+      )
     ).resolves.toStrictEqual({
-      error: 'No matching network request. List the network requests for the numbered list.',
+      error: 'Request "api-a" is not in the current list.',
       ok: false,
     });
 
@@ -1567,7 +1572,7 @@ describe('browser tool session', () => {
 
     expect(session.networkRequests()).toStrictEqual([]);
     await expect(
-      session.callTool('kilo_browser_network_requests', {}, scope)
+      runReadBrowserTool('browser_network_requests', {}, session)
     ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
   });
 
@@ -1741,9 +1746,8 @@ describe('browser tool session', () => {
     const { debuggerApi, session } = createSession({
       responseBodies: { 'failed-post': { body: '{"value":"restored"}' } },
     });
-    const scope = { readableOrigins: ['https://granted.example'] };
     const noMatch = {
-      error: 'No matching network request. List the network requests for the numbered list.',
+      error: 'No request #1. The list has 0 request(s).',
       ok: false,
     };
 
@@ -1783,18 +1787,21 @@ describe('browser tool session', () => {
 
     expect(session.networkRequests()).toStrictEqual([]);
     await expect(
-      session.callTool('kilo_browser_network_requests', {}, scope)
+      runReadBrowserTool('browser_network_requests', {}, session)
     ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
     await expect(
-      session.callTool('kilo_browser_network_request', { number: 1 }, scope)
+      runReadBrowserTool('browser_network_request', { number: 1 }, session)
     ).resolves.toStrictEqual(noMatch);
     await expect(
-      session.callTool(
-        'kilo_browser_network_request',
-        { part: 'body', requestId: 'failed-post' },
-        scope
+      runReadBrowserTool(
+        'browser_network_request',
+        { part: 'response-body', requestId: 'failed-post' },
+        session
       )
-    ).resolves.toStrictEqual(noMatch);
+    ).resolves.toStrictEqual({
+      error: 'Request "failed-post" is not in the current list.',
+      ok: false,
+    });
   });
 
   it('restricts loader-id-less URL fallback to a single pending document', async () => {
@@ -1861,7 +1868,6 @@ describe('browser tool session', () => {
 
   it('ignores late requests for a retired main-frame loader across frame swaps', async () => {
     const { debuggerApi, session } = createSession();
-    const scope = { readableOrigins: ['https://granted.example'] };
 
     await session.attach();
     debuggerApi.emitEvent(7, 'Page.frameNavigated', {
@@ -1926,31 +1932,30 @@ describe('browser tool session', () => {
 
     expect(session.networkRequests().map(request => request.requestId)).toStrictEqual(['api-b']);
     await expect(
-      session.callTool('kilo_browser_network_requests', {}, scope)
-    ).resolves.toStrictEqual({ ok: true, value: '1. GET https://granted.example/api' });
+      runReadBrowserTool('browser_network_requests', {}, session)
+    ).resolves.toStrictEqual({ ok: true, value: '1. GET https://granted.example/api [XHR]' });
     await expect(
-      session.callTool('kilo_browser_network_request', { requestId: 'late-no-frame' }, scope)
+      runReadBrowserTool('browser_network_request', { requestId: 'late-no-frame' }, session)
     ).resolves.toStrictEqual({
-      error: 'No matching network request. List the network requests for the numbered list.',
+      error: 'Request "late-no-frame" is not in the current list.',
       ok: false,
     });
     await expect(
-      session.callTool('kilo_browser_network_request', { requestId: 'late-old-frame' }, scope)
+      runReadBrowserTool('browser_network_request', { requestId: 'late-old-frame' }, session)
     ).resolves.toStrictEqual({
-      error: 'No matching network request. List the network requests for the numbered list.',
+      error: 'Request "late-old-frame" is not in the current list.',
       ok: false,
     });
     await expect(
-      session.callTool('kilo_browser_network_request', { requestId: 'late-aux' }, scope)
+      runReadBrowserTool('browser_network_request', { requestId: 'late-aux' }, session)
     ).resolves.toStrictEqual({
-      error: 'No matching network request. List the network requests for the numbered list.',
+      error: 'Request "late-aux" is not in the current list.',
       ok: false,
     });
   });
 
   it('keeps retired main-frame loaders rejected after many navigations', async () => {
     const { debuggerApi, session } = createSession();
-    const scope = { readableOrigins: ['https://granted.example'] };
 
     await session.attach();
     debuggerApi.emitEvent(7, 'Page.frameNavigated', {
@@ -1983,19 +1988,18 @@ describe('browser tool session', () => {
 
     expect(session.networkRequests()).toStrictEqual([]);
     await expect(
-      session.callTool('kilo_browser_network_requests', {}, scope)
+      runReadBrowserTool('browser_network_requests', {}, session)
     ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
     await expect(
-      session.callTool('kilo_browser_network_request', { requestId: 'late-0' }, scope)
+      runReadBrowserTool('browser_network_request', { requestId: 'late-0' }, session)
     ).resolves.toStrictEqual({
-      error: 'No matching network request. List the network requests for the numbered list.',
+      error: 'Request "late-0" is not in the current list.',
       ok: false,
     });
   });
 
   it('ignores late requests for cleared subframe, frameless, and detached loaders', async () => {
     const { debuggerApi, session } = createSession();
-    const scope = { readableOrigins: ['https://granted.example'] };
 
     await session.attach();
     debuggerApi.emitEvent(7, 'Page.frameNavigated', {
@@ -2095,8 +2099,8 @@ describe('browser tool session', () => {
 
     expect(session.networkRequests().map(request => request.requestId)).toStrictEqual(['api-b']);
     await expect(
-      session.callTool('kilo_browser_network_requests', {}, scope)
-    ).resolves.toStrictEqual({ ok: true, value: '1. GET https://granted.example/api' });
+      runReadBrowserTool('browser_network_requests', {}, session)
+    ).resolves.toStrictEqual({ ok: true, value: '1. GET https://granted.example/api [XHR]' });
   });
 
   it('treats an empty loader id as absent so worker requests stay visible after a navigation', async () => {

@@ -2,6 +2,7 @@
 import { inferenceProviderName } from '@kilocode/app-shared/inference-provider-names';
 import {
   createEmptyUsageFilters,
+  USAGE_DIMENSION_FILTER_FIELDS,
   USAGE_FILTER_KEYS,
   USAGE_UI_DIMENSIONS,
 } from '@kilocode/app-shared/utils';
@@ -92,12 +93,31 @@ function parseDimension(value: string | undefined): UsageBreakdownDimension {
   return USAGE_UI_DIMENSIONS.find(candidate => candidate === value) ?? 'none';
 }
 
+const LEGACY_PROVIDER_FILTER_KEYS = [
+  [
+    USAGE_DIMENSION_FILTER_FIELDS.inferenceProvider.include,
+    USAGE_DIMENSION_FILTER_FIELDS.provider.include,
+  ],
+  [
+    USAGE_DIMENSION_FILTER_FIELDS.inferenceProvider.exclude,
+    USAGE_DIMENSION_FILTER_FIELDS.provider.exclude,
+  ],
+] as const satisfies readonly (readonly [string, string])[];
+
 function filtersFromRecord(record: Record<string, string[]>): UsageFilters {
   const filters = createEmptyUsageFilters();
   for (const key of USAGE_FILTER_KEYS) {
     const values = record[key];
     if (values !== undefined) {
       filters[key] = values;
+    }
+  }
+  for (const [canonicalKey, legacyKey] of LEGACY_PROVIDER_FILTER_KEYS) {
+    if (record[canonicalKey] === undefined) {
+      const legacyValues = record[legacyKey];
+      if (legacyValues !== undefined) {
+        filters[canonicalKey] = legacyValues;
+      }
     }
   }
   return filters;

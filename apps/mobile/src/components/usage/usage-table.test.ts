@@ -359,6 +359,139 @@ describe('usage breakdown query params', () => {
     expect(parsed).toEqual({ ...providerParams, dimension: 'inferenceProvider' });
   });
 
+  it('restores legacy provider filters from saved and shared N-1 routes', () => {
+    const legacyJson = JSON.stringify({
+      providers: ['bedrock'],
+      excludedProviders: ['openai'],
+      models: ['acme/model'],
+    });
+    const legacyParams = {
+      range: '90d',
+      dimension: 'provider',
+      filters: encodeURIComponent(legacyJson),
+      scope: 'org-1',
+    };
+    for (const filters of [legacyJson, encodeURIComponent(legacyJson)]) {
+      expect(parseUsageBreakdownQuery({ ...legacyParams, filters })).toEqual({
+        range: '90d',
+        dimension: 'inferenceProvider',
+        filters: {
+          ...clearUsageFilters(),
+          ...overrides,
+          models: ['acme/model'],
+        },
+        scope: 'org-1',
+      });
+    }
+    const parsed = parseUsageBreakdownQuery(legacyParams);
+    const serialized = serializeUsageBreakdownQuery(parsed);
+    expect(serialized).toContain('dimension=inferenceProvider');
+    const serializedFilters = JSON.parse(
+      new URLSearchParams(serialized).get('filters') ?? '{}'
+    ) as Record<string, unknown>;
+    expect(Object.keys(serializedFilters).sort()).toEqual([
+      'excludedInferenceProviders',
+      'inferenceProviders',
+      'models',
+    ]);
+    expect(parseSerialized(serialized)).toEqual(parsed);
+  });
+
+  it('lets canonical provider filter keys win independently per direction', () => {
+    const mixed = parseFilters(
+      JSON.stringify({
+        inferenceProviders: ['anthropic'],
+        excludedProviders: ['openai'],
+        providers: ['bedrock'],
+        excludedInferenceProviders: ['google'],
+      })
+    );
+    expect(mixed).toEqual({
+      ...clearUsageFilters(),
+      inferenceProviders: ['anthropic'],
+      excludedInferenceProviders: ['google'],
+    });
+    const emptyCanonical = parseFilters(
+      JSON.stringify({
+        inferenceProviders: [],
+        providers: ['bedrock'],
+        excludedProviders: ['openai'],
+      })
+    );
+    expect(emptyCanonical).toEqual({
+      ...clearUsageFilters(),
+      inferenceProviders: [],
+      excludedInferenceProviders: ['openai'],
+    });
+  });
+
+  it('rejects schema-invalid legacy provider filters and preserves literal percent values', () => {
+    const invalidLegacy = ['{"providers":"bedrock"}', '{"excludedProviders":[123]}'];
+    for (const payload of invalidLegacy.flatMap(p => [p, encodeURIComponent(p)])) {
+      expect(parseFilters(payload)).toEqual(clearUsageFilters());
+    }
+    const percentLegacy = JSON.stringify({
+      providers: ['100%'],
+      excludedProviders: ['50%20off'],
+    });
+    expect(parseFilters(percentLegacy)).toEqual({
+      ...clearUsageFilters(),
+      inferenceProviders: ['100%'],
+      excludedInferenceProviders: ['50%20off'],
+    });
+    expect(parseFilters(encodeURIComponent(percentLegacy))).toEqual({
+      ...clearUsageFilters(),
+      inferenceProviders: ['100%'],
+      excludedInferenceProviders: ['50%20off'],
+    });
+  });
+
+  it('replays HEAD-serialized routes through an N-1-compatible reader', () => {
+    const nMinusOneReader = (query: string) => {
+      const search = Object.fromEntries(new URLSearchParams(query));
+      const rawFilters = JSON.parse(search.filters ?? '{}') as Record<string, unknown>;
+      const read = (canonical: string, legacy: string) => {
+        const value = rawFilters[canonical] ?? rawFilters[legacy];
+        return Array.isArray(value) ? value : [];
+      };
+      return {
+        range: search.range,
+        dimension: search.dimension === 'provider' ? 'inferenceProvider' : search.dimension,
+        filters: {
+          inferenceProviders: read('inferenceProviders', 'providers'),
+          excludedInferenceProviders: read('excludedInferenceProviders', 'excludedProviders'),
+          models: read('models', 'models'),
+        },
+        scope: search.scope,
+      };
+    };
+    const headParams = {
+      range: '90d' as const,
+      dimension,
+      filters: { ...providerFilters, models: ['acme/model'] },
+      scope: 'org-1',
+    };
+    const query = serializeUsageBreakdownQuery(headParams);
+    const serializedFilters = JSON.parse(
+      new URLSearchParams(query).get('filters') ?? '{}'
+    ) as Record<string, unknown>;
+    expect(Object.keys(serializedFilters).sort()).toEqual([
+      'excludedInferenceProviders',
+      'inferenceProviders',
+      'models',
+    ]);
+    expect(nMinusOneReader(query)).toEqual({
+      range: '90d',
+      dimension: 'inferenceProvider',
+      filters: {
+        inferenceProviders: ['bedrock'],
+        excludedInferenceProviders: ['openai'],
+        models: ['acme/model'],
+      },
+      scope: 'org-1',
+    });
+  });
+
   it('handles literal and malformed percent sequences in filters', () => {
     const pctFilters = { ...clearUsageFilters(), models: ['100%'], excludedModels: ['50%20off'] };
     const filtersJson = JSON.stringify({ models: ['100%'], excludedModels: ['50%20off'] });

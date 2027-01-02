@@ -1588,10 +1588,15 @@ describe('setGeneratedTitleForCloudAgent', () => {
       })
     ).resolves.toEqual({ applied: true });
 
-    expect(fake.updateSet).toHaveBeenCalledWith({
-      title: 'Fix the login redirect',
-      updated_at: existingRow.updated_at,
-    });
+    const updateSet = fake.updateSet.mock.calls[0]?.[0] as {
+      title?: unknown;
+      updated_at?: unknown;
+    };
+    expect(updateSet.title).toBe('Fix the login redirect');
+    expect(updateSet.updated_at).toBeInstanceOf(SQL);
+    expect(new PgDialect().sqlToQuery(updateSet.updated_at as SQL).sql).toBe(
+      '"cli_sessions_v2"."updated_at"'
+    );
     const selectQuery = new PgDialect().sqlToQuery(fake.selectCondition()!);
     expect(selectQuery.sql).toContain('"cli_sessions_v2"."cloud_agent_session_id" = $');
     expect(selectQuery.params).toEqual(

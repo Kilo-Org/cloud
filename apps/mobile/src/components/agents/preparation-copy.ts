@@ -1,5 +1,11 @@
 import { type TFunction } from 'i18next';
-import { isPreparationCancellation, type PreparationStepSnapshot } from '@kilocode/cloud-agent-sdk';
+import {
+  isPreparationCancellation,
+  parseRestoreIncompleteMessage,
+  type PreparationStepSnapshot,
+  RESTORE_INCOMPLETE_LABEL,
+  type RestoreSkipReason,
+} from '@kilocode/cloud-agent-sdk';
 
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
@@ -73,7 +79,7 @@ const MESSAGE_KEYS = {
   'Restoring session': 'agentChat.preparation.detailRestoringSession',
   'Importing session': 'agentChat.newSession.importingSession',
   'Warm workspace reused': 'agentChat.preparation.detailWarmWorkspaceReused',
-  'Session restore incomplete': 'agentChat.preparation.stepRestoreIncomplete',
+  [RESTORE_INCOMPLETE_LABEL]: 'agentChat.preparation.stepRestoreIncomplete',
   'Preparation did not complete': 'agentChat.preparation.errorPreparationDidNotComplete',
 } satisfies Record<string, string>;
 
@@ -105,21 +111,15 @@ const ERROR_KEYS = {
   sandbox_out_of_memory: 'agentChat.preparation.errorSandboxOutOfMemory',
 } satisfies Record<string, string>;
 
-/** Why a snapshot restore skipped a file (`RESTORE_SKIP_REASON_WORDS`). */
+/** Why a snapshot restore skipped a file, keyed by the shared reason vocabulary. */
 const RESTORE_REASON_KEYS = {
-  'the patch did not apply': 'agentChat.preparation.detailReasonPatchFailed',
-  'the path is outside the workspace': 'agentChat.preparation.detailReasonOutsideWorkspace',
-  'the snapshot carried no content for the file':
-    'agentChat.preparation.detailReasonMissingContent',
-  'the index could not be reset after a failed apply':
-    'agentChat.preparation.detailReasonIndexResetFailed',
-  'the file could not be removed': 'agentChat.preparation.detailReasonUnlinkFailed',
-  'the file could not be written': 'agentChat.preparation.detailReasonWriteFailed',
-} satisfies Record<string, string>;
-
-const RESTORE_REPORT_PATTERN =
-  /^Session restore incomplete: (\d+) of (\d+) files were not restored \(([^)]*)\)\.?(?: Missing: (.*))?$/u;
-const RESTORE_MORE_PATTERN = /^(.*) and (\d+) more$/u;
+  patch_apply_failed: 'agentChat.preparation.detailReasonPatchFailed',
+  outside_workspace: 'agentChat.preparation.detailReasonOutsideWorkspace',
+  missing_content: 'agentChat.preparation.detailReasonMissingContent',
+  index_reset_failed: 'agentChat.preparation.detailReasonIndexResetFailed',
+  unlink_failed: 'agentChat.preparation.detailReasonUnlinkFailed',
+  write_failed: 'agentChat.preparation.detailReasonWriteFailed',
+} satisfies Record<RestoreSkipReason, string>;
 const CLONE_RETRY_PATTERN = /^Retrying clone \(attempt (\d+) of (\d+)\)$/u;
 /** Every command kind reuses the setup-command copy until the catalogs gain kind-specific sentences. */
 const SETUP_COMMAND_FAILED_PATTERN = /^(?:Setup|Build|Session setup|Start) command (\d+) failed$/u;
@@ -260,33 +260,31 @@ function resolvePreparationText(raw: string, t: TFunction): string | undefined {
  * status, so this sentence reads as the report's body rather than a title.
  */
 function resolveRestoreReport(raw: string, t: TFunction): string | undefined {
-  const match = RESTORE_REPORT_PATTERN.exec(raw);
-  if (!match) {
+  const report = parseRestoreIncompleteMessage(raw);
+  if (report === undefined) {
     return undefined;
   }
-  const reasons = (match[3] ?? '')
-    .split(', ')
+  const reasons = report.reasons
     .map(reason => {
-      const key = lookup(RESTORE_REASON_KEYS, reason);
+      const key = reason === null ? undefined : lookup(RESTORE_REASON_KEYS, reason);
       return key === undefined ? t('agentChat.preparation.detailReasonUnknown') : t(key);
     })
     .join(', ');
   const summary = t('agentChat.preparation.detailRestoreIncompleteFiles', {
-    skipped: localizedNumber(match[1] ?? ''),
-    total: localizedNumber(match[2] ?? ''),
+    skipped: localizedNumber(String(report.skipped)),
+    total: localizedNumber(String(report.total)),
     reasons,
   });
-  const missing = match[4];
-  if (missing === undefined || missing.length === 0) {
+  const missing = report.missing;
+  if (missing === undefined) {
     return summary;
   }
-  const more = RESTORE_MORE_PATTERN.exec(missing);
   const paths =
-    more === null
-      ? missing
+    missing.omitted === undefined
+      ? missing.paths
       : t('agentChat.preparation.detailRestoreIncompleteMore', {
-          listed: more[1] ?? '',
-          omitted: localizedNumber(more[2] ?? ''),
+          listed: missing.paths,
+          omitted: localizedNumber(String(missing.omitted)),
         });
   return `${summary} ${t('agentChat.preparation.detailRestoreIncompleteMissing', { paths })}`;
 }

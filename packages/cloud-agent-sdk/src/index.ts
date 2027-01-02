@@ -51,6 +51,14 @@ export type {
 export { parseRuntimeContinuation, RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
 export type { RuntimeContinuation, RuntimeContinuationReason } from './runtime-continuation';
 
+export {
+  RESTORE_INCOMPLETE_LABEL,
+  RESTORE_SKIP_REASONS,
+  RESTORE_SKIP_REASON_WORDS,
+  parseRestoreIncompleteMessage,
+} from './restore-outcome';
+export type { ParsedRestoreIncompleteReport, RestoreSkipReason } from './restore-outcome';
+
 export { isStreamError, isValidCloudAgentEvent } from './schemas';
 export type { CloudAgentEvent, StreamError, StreamErrorCode } from './schemas';
 

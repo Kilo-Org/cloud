@@ -2,6 +2,7 @@ import { createElement, type RefObject } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type TerminalViewHandle } from '../../../../modules/kilo-ssh/src';
+import en from '@/i18n/locales/en.json';
 import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 import { useTerminalPaste } from './terminal-paste';
@@ -110,14 +111,28 @@ describe('useTerminalPaste', () => {
     expect(sheet(renderer)).toBeUndefined();
   });
 
+  it('pastes printable boundary characters without prompting', async () => {
+    const renderer = await mount();
+    const text = ' ~\u00A0';
+
+    await paste(renderer, text);
+
+    expect(state.pasteToShell).toHaveBeenCalledOnce();
+    expect(state.pasteToShell).toHaveBeenCalledWith(terminal, text);
+    expect(sheet(renderer)).toBeUndefined();
+  });
+
   it.each([
     ['line feed', 'echo one\necho two'],
     ['carriage return', 'echo hello\r'],
     ['carriage return and line feed', 'echo one\r\necho two'],
-    ['ctrl-o', 'echo hi\u000F'],
-    ['escape', '\u001B[31mecho hi'],
-    ['del', 'echo hi\u007F'],
-    ['c1 control', 'echo hi\u0085'],
+    ['0x00 byte', 'echo hi\u0000'],
+    ['0x0f byte', 'echo hi\u000F'],
+    ['0x1b byte', '\u001B[31mecho hi'],
+    ['0x1f byte', 'echo hi\u001F'],
+    ['0x7f byte', 'echo hi\u007F'],
+    ['0x85 byte', 'echo hi\u0085'],
+    ['0x9f byte', 'echo hi\u009F'],
   ])('holds clipboard text with a %s behind the confirmation sheet', async (_label, text) => {
     const renderer = await mount();
 
@@ -125,6 +140,16 @@ describe('useTerminalPaste', () => {
 
     expect(state.pasteToShell).not.toHaveBeenCalled();
     expect(sheet(renderer)).toBeDefined();
+    expect(renderer.root.findByType('SheetHeader').props.title).toBe('ssh.session.pasteTitle');
+    expect(renderer.root.findAllByType('Text')[0]?.props.children).toBe(
+      'ssh.session.pasteMultiLine'
+    );
+  });
+
+  it('explains the confirmation prompt in terms that cover line breaks and control characters', () => {
+    expect(en.ssh.session.pasteTitle).not.toMatch(/several lines/i);
+    expect(en.ssh.session.pasteMultiLine).toMatch(/line breaks/i);
+    expect(en.ssh.session.pasteMultiLine).toMatch(/control characters/i);
   });
 
   it('ignores an empty clipboard text', async () => {

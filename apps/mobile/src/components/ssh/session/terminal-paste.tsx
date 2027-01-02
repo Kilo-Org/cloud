@@ -11,7 +11,7 @@ import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
 
 type TerminalPaste = Readonly<{
-  /** Pastes the clipboard, asking first when it holds several lines. */
+  /** Pastes the clipboard, asking first when it holds non-printable or multi-line input. */
   pasteFromClipboard: () => Promise<void>;
   /** The confirm sheet, for the screen to render beside the terminal. */
   sheet: ReactNode;

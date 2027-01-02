@@ -529,7 +529,7 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
       }
     }
 
-    const visit = (node: AxNode, atDepth: number): void => {
+    const visit = (node: AxNode, atDepth: number, nested: boolean): void => {
       if (lines.length >= (input.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)) {
         truncated = true;
 
@@ -537,6 +537,12 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
       }
 
       const role = collapseWhitespace(axText(node.role));
+
+      // A nested document root belongs to a child frame, never to this tree:
+      // Only a frame that was read in full may render its own root.
+      if (nested && role === 'RootWebArea') {
+        return;
+      }
       const name = collapseWhitespace(axText(node.name)).slice(0, MAX_BROWSER_TOOL_NAME_LENGTH);
       const backendNodeId = node.backendDOMNodeId;
       const ownerFrameId = backendNodeId === undefined ? undefined : owners.get(backendNodeId);
@@ -627,14 +633,14 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
         const child = byId.get(childId);
 
         if (child !== undefined) {
-          visit(child, childDepth);
+          visit(child, childDepth, true);
         }
       }
     };
 
     for (const node of nodes) {
       if (!childIds.has(node.nodeId)) {
-        visit(node, depth);
+        visit(node, depth, false);
       }
     }
   };

@@ -885,6 +885,28 @@ describe('scoped snapshot', () => {
     expect(snapshot.lines).toStrictEqual([{ depth: 0, name: 'Submit', ref: 'e2', role: 'button' }]);
   });
 
+  it('never renders a nested document root under an unknown owner node', () => {
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map(),
+      readableTrees: new Map(),
+      topNodes: [
+        { backendDOMNodeId: 1, childIds: ['2', '4'], nodeId: '1', role: { value: 'RootWebArea' } },
+        { backendDOMNodeId: 2, name: { value: 'Submit' }, nodeId: '2', role: { value: 'button' } },
+        { backendDOMNodeId: 10, childIds: ['5'], nodeId: '4', role: { value: 'generic' } },
+        { childIds: ['6'], nodeId: '5', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 11,
+          name: { value: 'nested document text' },
+          nodeId: '6',
+          role: { value: 'StaticText' },
+        },
+      ],
+      withheld: new Map(),
+    });
+
+    expect(snapshot.lines).toStrictEqual([{ depth: 0, name: 'Submit', ref: 'e2', role: 'button' }]);
+  });
+
   it('nests lines, spliced frames and withheld frames only under printed lines', () => {
     const topNodes = [
       {

@@ -306,6 +306,7 @@
         "packages/harness-sdk/src/plugins/gateway/wire/messages-body.ts",
         "packages/harness-sdk/src/plugins/gateway/wire/usage.ts",
         "packages/web-shared/src/lib/admin/admin-action-audit.ts",
+        "packages/web-shared/src/lib/ai-gateway/generate-content-body.ts",
         "packages/worker-utils/src/webhook-body-validation.ts"
       ],
       "excludeFiles": [

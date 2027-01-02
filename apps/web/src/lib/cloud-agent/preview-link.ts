@@ -1,8 +1,6 @@
 import { isPreviewLoopbackHostname } from '@cloud-agent-shared/preview-loopback';
-import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
+import * as previewPort from '@cloud-agent-shared/preview-port';
 
-/** The placeholder in the preview URL template from `getPreviewOptions`. */
-const PREVIEW_URL_TEMPLATE_PORT = '{port}';
 const PREVIEW_PATH_MAX_LENGTH = 2048;
 
 export type PreviewLinkTarget = { port: number; path: string };
@@ -26,8 +24,8 @@ export function parsePreviewLinkTarget(href: string | undefined): PreviewLinkTar
   if (
     url.port === '' ||
     !Number.isInteger(port) ||
-    port < PREVIEW_PORT_MIN ||
-    port > PREVIEW_PORT_MAX
+    port < previewPort.PREVIEW_PORT_MIN ||
+    port > previewPort.PREVIEW_PORT_MAX
   ) {
     return null;
   }
@@ -36,5 +34,6 @@ export function parsePreviewLinkTarget(href: string | undefined): PreviewLinkTar
 }
 
 export function previewLinkUrl(urlTemplate: string, target: PreviewLinkTarget): string {
-  return `${urlTemplate.replace(PREVIEW_URL_TEMPLATE_PORT, String(target.port))}${target.path}`;
+  const port = String(target.port);
+  return `${urlTemplate.replace(previewPort.PREVIEW_HOST_TEMPLATE_PORT, port)}${target.path}`;
 }

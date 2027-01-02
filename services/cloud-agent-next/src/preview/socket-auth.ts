@@ -3,11 +3,12 @@ import {
   UTS_PREVIEW_PARENT_ISSUED_AT_HEADER,
   UTS_PREVIEW_PARENT_SID_HEADER,
 } from '@kilocode/uts-contracts';
+import { PREVIEW_MARKER_PREFIX } from '../shared/preview-headers.js';
 import type { UtsSocketRecord } from '../uts-socket-revocation.js';
 
-const PARENT_SUB_HEADER = 'x-kilo-preview-parent-sub';
-const PARENT_KID_HEADER = 'x-kilo-preview-parent-kid';
-const PARENT_ORG_HEADER = 'x-kilo-preview-parent-org';
+const PARENT_SUB_HEADER = `${PREVIEW_MARKER_PREFIX}parent-sub`;
+const PARENT_KID_HEADER = `${PREVIEW_MARKER_PREFIX}parent-kid`;
+const PARENT_ORG_HEADER = `${PREVIEW_MARKER_PREFIX}parent-org`;
 
 export function setPreviewParentMarkers(headers: Headers, record: UtsSocketRecord): void {
   headers.set(PARENT_SUB_HEADER, record.sub);

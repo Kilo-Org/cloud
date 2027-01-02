@@ -1449,6 +1449,7 @@ function createSlaMaterializationDb(options: {
   pendingCount?: number;
   reactivatedIds?: string[];
   insertResult?: (values: Array<Record<string, unknown>>) => Array<{ id: string }>;
+  claimFailureNotificationId?: string;
 }) {
   const dialect = new PgDialect();
   const candidateQueries: RenderedQuery[] = [];
@@ -1534,6 +1535,12 @@ function createSlaMaterializationDb(options: {
               }
               if (isClaim) {
                 const rendered = dialect.sqlToQuery(condition as never);
+                if (
+                  options.claimFailureNotificationId &&
+                  rendered.params.includes(options.claimFailureNotificationId)
+                ) {
+                  throw new Error('synthetic claim failure');
+                }
                 return (options.pendingDueRows ?? [])
                   .filter(row => rendered.params.includes(String(row.notificationId)))
                   .map(row => ({ id: String(row.notificationId) }));
@@ -1575,6 +1582,10 @@ function createSlaMaterializationDb(options: {
   };
 
   return { db, candidateQueries, orderByQueries, reactivationUpdates, insertBatches };
+}
+
+async function flushMicrotasks(turns = 500): Promise<void> {
+  for (let i = 0; i < turns; i++) await Promise.resolve();
 }
 
 describe('SLA notification materialization', () => {
@@ -2380,6 +2391,192 @@ describe('SLA notification materialization', () => {
     expect(result).toMatchObject({
       materialized: 250,
       materializationCapReached: true,
+    });
+  });
+
+  it('starts the next pending row as soon as a slot frees without waiting for slower siblings', async () => {
+    const pendingDueRows = Array.from({ length: 15 }, (_, index) => ({
+      notificationId: `notification-${index}`,
+      findingId: `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
+      recipientUserId: 'user-1',
+      kind: 'new_finding',
+      status: 'pending',
+      attemptCount: 0,
+      ownedByOrganizationId: null,
+      ownedByUserId: 'user-1',
+      repoFullName: 'acme/api',
+      findingStatus: 'open',
+      severity: 'high',
+      slaDueAt: null,
+      ignoredReason: null,
+    }));
+    const { db } = createSlaMaterializationDb({
+      states: [
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-1',
+          isEnabled: true,
+          config: slaConfig({ new_finding_notifications_enabled: true }),
+        },
+      ],
+      userRecipients: ['user-1'],
+      pendingDueRows,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const started: string[] = [];
+    let resolveSlow!: (response: Response) => void;
+    const slowResponse = new Promise<Response>(resolve => {
+      resolveSlow = resolve;
+    });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      const { notificationId } = JSON.parse(init?.body as string) as { notificationId: string };
+      started.push(notificationId);
+      if (notificationId === 'notification-0') return slowResponse;
+      return Promise.resolve(Response.json({ outcome: 'sent' }));
+    });
+
+    const sweepPromise = runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+      BACKEND_API_URL: 'https://web.test',
+      INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
+    });
+
+    await flushMicrotasks();
+    const startedWhileSlowPending = [...started];
+    resolveSlow(Response.json({ outcome: 'sent' }));
+
+    const result = await sweepPromise;
+    expect(startedWhileSlowPending).toContain('notification-10');
+    expect(startedWhileSlowPending).toHaveLength(15);
+    expect(startedWhileSlowPending).toEqual(pendingDueRows.map(row => row.notificationId));
+    expect(result).toMatchObject({ processed: 15, sent: 15 });
+    expect(fetchMock).toHaveBeenCalledTimes(15);
+  });
+
+  it('bounds peak in-flight dispatch concurrency to ten', async () => {
+    const pendingDueRows = Array.from({ length: 15 }, (_, index) => ({
+      notificationId: `notification-${index}`,
+      findingId: `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
+      recipientUserId: 'user-1',
+      kind: 'new_finding',
+      status: 'pending',
+      attemptCount: 0,
+      ownedByOrganizationId: null,
+      ownedByUserId: 'user-1',
+      repoFullName: 'acme/api',
+      findingStatus: 'open',
+      severity: 'high',
+      slaDueAt: null,
+      ignoredReason: null,
+    }));
+    const { db } = createSlaMaterializationDb({
+      states: [
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-1',
+          isEnabled: true,
+          config: slaConfig({ new_finding_notifications_enabled: true }),
+        },
+      ],
+      userRecipients: ['user-1'],
+      pendingDueRows,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const started: string[] = [];
+    const responses = new Map<string, { promise: Promise<Response>; resolve: () => void }>();
+    let inFlight = 0;
+    let peakInFlight = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      const { notificationId } = JSON.parse(init?.body as string) as { notificationId: string };
+      started.push(notificationId);
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      let resolve!: () => void;
+      let settled = false;
+      const promise = new Promise<Response>(done => {
+        resolve = () => {
+          if (settled) return;
+          settled = true;
+          inFlight -= 1;
+          done(Response.json({ outcome: 'sent' }));
+        };
+      });
+      responses.set(notificationId, { promise, resolve });
+      return promise;
+    });
+
+    const sweepPromise = runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+      BACKEND_API_URL: 'https://web.test',
+      INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
+    });
+
+    await flushMicrotasks();
+    expect(started).toHaveLength(10);
+    expect(inFlight).toBe(10);
+    expect(peakInFlight).toBe(10);
+
+    responses.get('notification-0')!.resolve();
+    await flushMicrotasks();
+    expect(started).toHaveLength(11);
+    expect(started[10]).toBe('notification-10');
+    expect(peakInFlight).toBe(10);
+
+    while (started.length < pendingDueRows.length) {
+      for (const response of responses.values()) response.resolve();
+      await flushMicrotasks();
+    }
+    for (const response of responses.values()) response.resolve();
+    const result = await sweepPromise;
+    expect(result).toMatchObject({ processed: 15, sent: 15 });
+    expect(peakInFlight).toBe(10);
+  });
+
+  it('isolates a rejected row and keeps draining sibling dispatches', async () => {
+    const pendingDueRows = Array.from({ length: 12 }, (_, index) => ({
+      notificationId: `notification-${index}`,
+      findingId: `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
+      recipientUserId: 'user-1',
+      kind: 'new_finding',
+      status: 'pending',
+      attemptCount: 0,
+      ownedByOrganizationId: null,
+      ownedByUserId: 'user-1',
+      repoFullName: 'acme/api',
+      findingStatus: 'open',
+      severity: 'high',
+      slaDueAt: null,
+      ignoredReason: null,
+    }));
+    const { db } = createSlaMaterializationDb({
+      states: [
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-1',
+          isEnabled: true,
+          config: slaConfig({ new_finding_notifications_enabled: true }),
+        },
+      ],
+      userRecipients: ['user-1'],
+      pendingDueRows,
+      claimFailureNotificationId: 'notification-0',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => Response.json({ outcome: 'sent' }));
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+      BACKEND_API_URL: 'https://web.test',
+      INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
+    });
+
+    expect(result).toMatchObject({ processed: 12, sent: 11, failed: 1 });
+    expect(fetchMock).toHaveBeenCalledTimes(11);
+    expect(errorSpy).toHaveBeenCalledWith('[security-notifications] dispatch settle rejected', {
+      errorType: 'Error',
     });
   });
 });

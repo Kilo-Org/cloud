@@ -6,8 +6,7 @@ import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { useRefetchBeforeRemount } from '@/lib/hooks/use-refetch-before-remount';
-import { captureTelemetry, truncateComponentStack } from '@/lib/telemetry/error-sink';
-import { errorFingerprintParts } from '@/lib/telemetry/sentry-scrub';
+import { captureBoundaryError } from '@/lib/telemetry/error-boundary-telemetry';
 
 type TabStackBoundaryProps = {
   titleKey: string;
@@ -84,25 +83,12 @@ class TabStackRenderBoundary extends Component<TabStackBoundaryProps, BoundarySt
 
   // eslint-disable-next-line class-methods-use-this -- React lifecycle requires instance method
   override componentDidCatch(error: unknown, errorInfo: ErrorInfo): void {
-    try {
-      // A boundary stops the error from reaching Sentry's global handler, so
-      // this is the only telemetry the crash produces.
-      const componentStack = errorInfo.componentStack?.trim() ?? '';
-      captureTelemetry({
-        level: 'error',
-        error,
-        tags: {
-          'error.subsystem': this.props.subsystem,
-          'error.operation': 'render_stack',
-        },
-        ...(componentStack.length > 0
-          ? { extra: { componentStack: truncateComponentStack(componentStack) } }
-          : {}),
-        fingerprint: [this.props.subsystem, 'render_stack', ...errorFingerprintParts(error)],
-      });
-    } catch {
-      // Telemetry must never throw into the render path.
-    }
+    captureBoundaryError({
+      error,
+      componentStack: errorInfo.componentStack,
+      subsystem: this.props.subsystem,
+      operation: 'render_stack',
+    });
   }
 
   override render(): ReactNode {

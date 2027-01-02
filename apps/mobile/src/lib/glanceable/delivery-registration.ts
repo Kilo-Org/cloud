@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 import { addPushToStartTokenListener } from 'expo-widgets';
 
 import { getActiveAgentsLiveActivity } from '@/glanceable-ios/active-agents-live-activity';
+import { getActiveAccountUserId } from '@/lib/auth/active-account-state';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
@@ -211,6 +212,21 @@ async function readRetiringAccount(): Promise<SessionTokenAccount | null> {
   return userId === null || userId.length === 0 ? null : { userId };
 }
 
+function canDeleteForAccount(
+  authEpoch: number,
+  retiringAccount: SessionTokenAccount | null
+): boolean {
+  if (!isCurrentAuthEpoch(authEpoch)) {
+    return false;
+  }
+  const activeAccountUserId = getActiveAccountUserId();
+  return (
+    activeAccountUserId === null ||
+    retiringAccount === null ||
+    activeAccountUserId === retiringAccount.userId
+  );
+}
+
 function resolveRetiringAccount(
   includeScope: boolean,
   retiringUserId: string | null | undefined
@@ -273,9 +289,10 @@ const delivery: GlanceableDelivery = {
   },
 
   async unregisterTokens(lifetime, activityToken, retiringUserId) {
+    const authEpoch = currentAuthEpoch();
     if (lifetime === 'session') {
       // A session card end retires its own token only; the aggregate card keeps its registration.
-      return unregisterSessionActivityToken(activityToken);
+      return unregisterSessionActivityToken(activityToken, authEpoch);
     }
     const includeScope = lifetime !== 'activity';
     // Capture the in-memory scope owner synchronously before clearing it, and
@@ -350,12 +367,25 @@ const delivery: GlanceableDelivery = {
       const tokens = unionTokens(
         includeScope ? [...records, new Set(recordedTokens)] : [activityTokens]
       );
-      // Without a session the delete can only answer 401: keep the tokens for an authorized cleanup.
-      const authToken = tokens.length > 0 ? await readUnregisterAuthToken() : null;
-      if (authToken === null) {
-        return { ok: tokens.length === 0, tokens };
+      const canContinue = (): boolean => canDeleteForAccount(authEpoch, retiringAccount);
+      if (tokens.length === 0) {
+        return { ok: true, tokens: [] };
       }
-      const failed = await deleteActivityTokens(tokens, authToken, records);
+      if (!canContinue()) {
+        return { ok: false, tokens };
+      }
+      // Without a session the delete can only answer 401: keep the tokens for an authorized cleanup.
+      const authToken = await readUnregisterAuthToken(authEpoch);
+      if (authToken === null) {
+        return { ok: false, tokens };
+      }
+      if (!canContinue()) {
+        return { ok: false, tokens };
+      }
+      const failed = await deleteActivityTokens(tokens, authToken, records, undefined, canContinue);
+      if (!canContinue()) {
+        return { ok: false, tokens };
+      }
       if (retiringAccount !== null) {
         /* Retire only the identities whose rows this delete removed; one whose
            token failed still names a row the next cleanup has to delete. */

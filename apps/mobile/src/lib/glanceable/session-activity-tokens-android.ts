@@ -422,25 +422,36 @@ export function isAndroidSessionTokenPending(sessionId: string): boolean {
  * upsert may already have run ahead of this delete in the FIFO. Answers the
  * tokens this delete did not remove, which are the ones still naming a row.
  */
-async function deleteSessionRow(
-  sessionId: string,
-  tokens: readonly string[],
-  generation: number
-): Promise<readonly string[]> {
+async function deleteSessionRow({
+  sessionId,
+  tokens,
+  generation,
+  authEpoch,
+}: {
+  sessionId: string;
+  tokens: readonly string[];
+  generation: number;
+  authEpoch: number;
+}): Promise<readonly string[]> {
   let remaining: readonly string[] = tokens;
+  const canContinue = (): boolean => isCurrentAuthEpoch(authEpoch);
   await enqueueTokenMutation(async () => {
-    if (generations.get(sessionId) !== generation) {
+    if (generations.get(sessionId) !== generation || !canContinue()) {
       return;
     }
-    const authToken = await readUnregisterAuthToken();
+    const authToken = await readUnregisterAuthToken(authEpoch);
     if (authToken === null) {
+      return;
+    }
+    if (!canContinue()) {
       return;
     }
     remaining = await deleteActivityTokens(
       [...tokens],
       authToken,
       [androidSessionActivityTokens],
-      sessionId
+      sessionId,
+      canContinue
     );
   }, `android-session:${sessionId}`);
   return remaining;
@@ -463,6 +474,7 @@ function isToken(value: string | null | undefined): value is string {
  * reads now, exactly as before.
  */
 export async function releaseAndroidSessionToken(sessionId: string): Promise<void> {
+  const authEpoch = currentAuthEpoch();
   const generation = nextGeneration(sessionId);
   releasesInFlight.set(sessionId, (releasesInFlight.get(sessionId) ?? 0) + 1);
   pending.delete(sessionId);
@@ -478,7 +490,12 @@ export async function releaseAndroidSessionToken(sessionId: string): Promise<voi
     const candidates =
       tokens.length > 0 ? tokens : [await getDevicePushToken()].filter(token => isToken(token));
     if (candidates.length > 0) {
-      const remaining = await deleteSessionRow(sessionId, candidates, generation);
+      const remaining = await deleteSessionRow({
+        sessionId,
+        tokens: candidates,
+        generation,
+        authEpoch,
+      });
       /* A re-follow during the delete owns the session now: its identity is not
          the one this release meant to retire, so it stays recorded. */
       if (

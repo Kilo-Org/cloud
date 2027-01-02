@@ -108,9 +108,9 @@ function forgetObservations(token: string, sessionId: string | undefined): void 
 }
 
 /** The token a delete would send now, or null when the delete cannot authorize. */
-export async function readUnregisterAuthToken(): Promise<string | null> {
+export async function readUnregisterAuthToken(epoch?: number): Promise<string | null> {
   try {
-    const token = await kiloApiAccessToken(PROFILE_SCOPE, undefined, {
+    const token = await kiloApiAccessToken(PROFILE_SCOPE, epoch, {
       allowSignOutTeardown: true,
     });
     return token === refusedToken ? null : token;
@@ -246,7 +246,8 @@ function applyUnregisterAnswer({
  * Retires registrations in versioned-delete chunks of at most 200. Returns the ids that remain
  * unresolved. A chunk whose answer is missing, malformed, or names ids outside the chunk stays
  * unresolved rather than silently retiring its tokens. `canContinue` is checked before every
- * chunk dispatch, so a moved auth epoch stops remaining chunks.
+ * chunk dispatch and after each delete resolves, so a moved auth epoch stops remaining chunks
+ * without clearing observations for a superseded chunk.
  */
 export async function unregisterRegistrationChunks<T extends { id: string; updatedAt: string }>(
   registrations: readonly T[],
@@ -268,6 +269,9 @@ export async function unregisterRegistrationChunks<T extends { id: string; updat
       const answer = await trpcClient.user.unregisterActivityToken.mutate({
         registrations: chunkRegistrations.map(({ id, updatedAt }) => ({ id, updatedAt })),
       });
+      if (handlers.canContinue && !handlers.canContinue()) {
+        break;
+      }
       handlers.onResponse?.(chunkRegistrations, answer);
       applyUnregisterAnswer({ chunkIds, answer, unresolvedIds, pendingIds });
     } catch (error) {
@@ -300,8 +304,10 @@ export async function deleteActivityTokens(
   tokens: readonly string[],
   authToken: string,
   records: readonly Set<string>[],
-  sessionIds?: ActivityTokenSessionIds
+  sessionIds?: ActivityTokenSessionIds,
+  canContinue?: () => boolean
 ): Promise<string[]> {
+  const active = (): boolean => canContinue?.() !== false;
   const uniqueTokens = [...new Set(tokens)];
   const sessionIdForToken =
     sessionIds === undefined ? undefined : (token: string) => sessionIdFor(sessionIds, token);
@@ -325,17 +331,29 @@ export async function deleteActivityTokens(
   }
 
   const lookedUp = new Map<string, ObservedRegistration[]>();
-  for (const chunkTokens of chunk(lookupTokens, LOOKUP_TOKENS_PER_REQUEST)) {
+  const markFailed = (failedTokens: readonly string[]): void => {
+    for (const token of failedTokens) {
+      failed.add(token);
+    }
+  };
+  const lookupChunk = async (chunkTokens: readonly string[]): Promise<void> => {
+    if (!active()) {
+      markFailed(chunkTokens);
+      return;
+    }
     try {
       // A UTS delivery grant retires only the registration version it names,
       // and this process may not have observed every row: a restart empties
       // the map, and one device token names a row per followed session. Read
       // the current versions, so a token's cleanup retires every row the
       // server holds for it.
-      // eslint-disable-next-line no-await-in-loop -- bounded chunks keep request order deterministic
       const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
         activityTokens: [...chunkTokens],
       });
+      if (!active()) {
+        markFailed(chunkTokens);
+        return;
+      }
       const rowsByToken = registrationsByToken(chunkTokens, activity, sessionIdForToken);
       for (const token of chunkTokens) {
         const rows = rowsByToken.get(token) ?? [];
@@ -349,10 +367,12 @@ export async function deleteActivityTokens(
       }
     } catch (error) {
       noteUnregisterFailure(authToken, error);
-      for (const token of chunkTokens) {
-        failed.add(token);
-      }
+      markFailed(chunkTokens);
     }
+  };
+  for (const chunkTokens of chunk(lookupTokens, LOOKUP_TOKENS_PER_REQUEST)) {
+    // eslint-disable-next-line no-await-in-loop -- bounded chunks keep request order deterministic
+    await lookupChunk(chunkTokens);
   }
 
   /* A token may name one row per followed session, and an APNs token may come
@@ -400,6 +420,7 @@ export async function deleteActivityTokens(
   }
 
   const { unresolvedIds } = await unregisterRegistrationChunks(registrations, {
+    canContinue,
     onResponse: chunkRegistrations => {
       /* A versioned delete answers `success: false` when rows moved since they
          were observed. The affected tokens' observations are stale, so a retry

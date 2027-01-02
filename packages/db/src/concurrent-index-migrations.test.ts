@@ -544,6 +544,36 @@ describe('concurrent index migrations', () => {
     });
   });
 
+  it('keeps the root-session millisecond cursor index expression immutable in the latest snapshot', () => {
+    const latest = readMigrationJournal().entries.at(-1);
+    if (!latest) throw new Error('migration journal is empty');
+    const snapshot = readSnapshot<SnapshotIndex>(latest.idx);
+
+    expect(
+      snapshot.tables['public.cli_sessions_v2']?.indexes[
+        'IDX_cli_sessions_v2_user_root_updated_ms_session'
+      ]
+    ).toEqual({
+      name: 'IDX_cli_sessions_v2_user_root_updated_ms_session',
+      columns: [
+        { expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' },
+        {
+          expression: `date_trunc('milliseconds', "updated_at" AT TIME ZONE 'UTC') DESC`,
+          isExpression: true,
+          asc: true,
+          nulls: 'last',
+        },
+        { expression: 'session_id', isExpression: false, asc: false, nulls: 'first' },
+      ],
+      isUnique: false,
+      where:
+        '"cli_sessions_v2"."parent_session_id" IS NULL AND "cli_sessions_v2"."cloud_agent_session_id" IS NOT NULL',
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+  });
+
   it('keeps the briefing excerpt clearing index partial and concurrent', () => {
     const latest = readMigrationJournal().entries.at(-1);
     if (!latest) throw new Error('migration journal is empty');

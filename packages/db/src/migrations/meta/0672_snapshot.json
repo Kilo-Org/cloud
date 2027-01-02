@@ -1,5 +1,5 @@
 {
-  "id": "49100077-e122-418b-81a4-f85b623db103",
+  "id": "4cf12e67-0cb5-4370-80d5-20756eac9174",
   "prevId": "1d689ee3-d292-4589-bab8-c310e0ecc628",
   "version": "7",
   "dialect": "postgresql",
@@ -8071,7 +8071,7 @@
               "nulls": "last"
             },
             {
-              "expression": "date_trunc('milliseconds', \"updated_at\", 'UTC') DESC",
+              "expression": "date_trunc('milliseconds', \"updated_at\" AT TIME ZONE 'UTC') DESC",
               "asc": true,
               "isExpression": true,
               "nulls": "last"

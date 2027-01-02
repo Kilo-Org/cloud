@@ -1885,7 +1885,9 @@ async function dispatchCreateFailed(
     retryDeadlineAt:
       retryDeadlineAt === undefined || !exactStop
         ? (retryDeadlineAt ?? (pauseDemandDeadlineAt || undefined))
-        : createRetryExpiryAt(demandDeadlineAt, retryDeadlineAt),
+        : demandDeadlineAt === 0
+          ? retryDeadlineAt
+          : createRetryExpiryAt(demandDeadlineAt, retryDeadlineAt),
     launchFailure,
     transientStorage,
   };

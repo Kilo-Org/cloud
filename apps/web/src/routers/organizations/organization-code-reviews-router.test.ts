@@ -115,7 +115,11 @@ describe('organization review agent router: toggleReviewAgent', () => {
       isEnabled: false,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: false });
+    expect(result).toEqual({
+      success: true,
+      isEnabled: false,
+      config: expect.objectContaining({ isEnabled: false }),
+    });
     // No config row was created and nothing was disabled, so no state transition to audit.
     expect(await getAgentConfig(organization.id, 'code_review', 'github')).toBeNull();
     expect(await settingsChangeAuditLogs(organization.id)).toHaveLength(0);
@@ -131,7 +135,14 @@ describe('organization review agent router: toggleReviewAgent', () => {
       isEnabled: true,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: true });
+    expect(result).toEqual({
+      success: true,
+      isEnabled: true,
+      config: expect.objectContaining({
+        isEnabled: true,
+        repositorySelectionMode: 'all',
+      }),
+    });
     expect(await getAgentConfig(organization.id, 'code_review', 'github')).not.toBeNull();
     const logs = await settingsChangeAuditLogs(organization.id);
     expect(logs).toEqual([{ message: 'Enabled AI Code Review Agent for github' }]);
@@ -155,7 +166,11 @@ describe('organization review agent router: toggleReviewAgent', () => {
       isEnabled: true,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: true });
+    expect(result).toEqual({
+      success: true,
+      isEnabled: true,
+      config: expect.objectContaining({ isEnabled: true }),
+    });
     const logs = await settingsChangeAuditLogs(organization.id);
     expect(logs).toEqual([{ message: 'Enabled AI Code Review Agent for github' }]);
   });
@@ -259,6 +274,10 @@ describe('organization review agent router: toggleReviewAgent', () => {
       success: true,
       isEnabled: true,
       skippedRepositories: skipped,
+      config: expect.objectContaining({
+        isEnabled: true,
+        selectedRepositoryIds: [101],
+      }),
     });
     const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
     expect(stored?.is_enabled).toBe(true);
@@ -719,6 +738,140 @@ describe('organization review agent router: patchReviewConfig', () => {
       message: 'This sandbox allocation is no longer offered',
     });
     expect(await getAgentConfig(organization.id, 'code_review', 'github')).toBeNull();
+  });
+
+  it('returns the mapped config from a patch and enables in the same mutation', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      reviewStyle: 'strict',
+      isEnabled: true,
+    });
+
+    const read = await caller.organizations.reviewAgent.getReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+    });
+    expect(result.config).toEqual(read);
+    expect(result.config).toEqual(
+      expect.objectContaining({ isEnabled: true, reviewStyle: 'strict' })
+    );
+    const logs = await settingsChangeAuditLogs(organization.id);
+    expect(logs.map(log => log.message).sort()).toEqual([
+      'Enabled AI Code Review Agent for github',
+      'Patched Review Agent configuration for github (style: strict)',
+    ]);
+  });
+
+  it('returns the mapped config from a patch and disables in the same mutation', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await seedOrgGithubConfig(organization, owner);
+    await db
+      .update(agent_configs)
+      .set({ is_enabled: true })
+      .where(
+        and(
+          eq(agent_configs.owned_by_organization_id, organization.id),
+          eq(agent_configs.agent_type, 'code_review'),
+          eq(agent_configs.platform, 'github')
+        )
+      );
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      isEnabled: false,
+    });
+
+    expect(result.config).toEqual(
+      await caller.organizations.reviewAgent.getReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+      })
+    );
+    expect(result.config.isEnabled).toBe(false);
+  });
+
+  it('prunes skipped GitLab repositories on a combined patch enable and returns the mapped config', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [
+        { id: 101, name: 'healthy-repo', full_name: 'group/healthy-repo', private: true },
+        { id: 202, name: 'broken-repo', full_name: 'group/broken-repo', private: true },
+      ],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    const skipped = [
+      {
+        projectId: 202,
+        repoFullName: 'group/broken-repo',
+        reason: 'GitLab returned a server error (HTTP 500) while setting up this project.',
+      },
+    ];
+    mockEnrollSelectedGitLabProjects.mockImplementationOnce(async (...args: unknown[]) => {
+      const onCommitInTx = args[2];
+      const options = args[5] as
+        | { partialEnrollment?: { onSkippedProjects?: (items: typeof skipped) => void } }
+        | undefined;
+      if (typeof onCommitInTx !== 'function') throw new Error('missing commit callback');
+      await db.transaction(async tx => {
+        expect(await onCommitInTx(tx, skipped)).toBe(true);
+      });
+      options?.partialEnrollment?.onSkippedProjects?.(skipped);
+      return 'enrolled';
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    try {
+      const result = await caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'gitlab',
+        isEnabled: true,
+        allowPartialEnable: true,
+      });
+
+      expect(result.skippedRepositories).toEqual(skipped);
+      const read = await caller.organizations.reviewAgent.getReviewConfig({
+        organizationId: organization.id,
+        platform: 'gitlab',
+      });
+      expect(result.config).toEqual(read);
+      expect(result.config).toEqual(
+        expect.objectContaining({
+          isEnabled: true,
+          selectedRepositoryIds: [101],
+        })
+      );
+      const logs = await settingsChangeAuditLogs(organization.id);
+      expect(logs).toContainEqual({
+        message: 'Enabled AI Code Review Agent for gitlab (turned off 1 failing repository)',
+      });
+    } finally {
+      mockEnrollSelectedGitLabProjects.mockReset();
+    }
   });
 
   it('preserves council, councilEnabled, manuallyAddedRepositories, and overrides when the mobile-shaped patch omits them', async () => {
@@ -1930,6 +2083,27 @@ describe('organization review agent router: patchReviewConfig Bitbucket validati
 
     const stored = await getAgentConfig(organization.id, 'code_review', 'bitbucket');
     expect(stored?.config).toEqual(expect.objectContaining({ selected_repository_ids: [REPO_A] }));
+  });
+
+  it('rejects enable-state fields on a Bitbucket patch', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await seedOrgBitbucketConfig(organization, owner, [REPO_A]);
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'bitbucket',
+        isEnabled: true,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'bitbucket',
+        allowPartialEnable: true,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 });
 

@@ -2344,7 +2344,15 @@ describe('review agent config REVIEW.md setting', () => {
       isEnabled: true,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: true });
+    expect(result).toEqual({
+      success: true,
+      isEnabled: true,
+      config: expect.objectContaining({
+        isEnabled: true,
+        reviewStyle: 'balanced',
+        repositorySelectionMode: 'all',
+      }),
+    });
     const config = await db.query.agent_configs.findFirst({
       where: and(
         eq(agent_configs.agent_type, 'code_review'),
@@ -2427,7 +2435,11 @@ describe('review agent config REVIEW.md setting', () => {
       isEnabled: false,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: false });
+    expect(result).toEqual({
+      success: true,
+      isEnabled: false,
+      config: expect.objectContaining({ isEnabled: false }),
+    });
     const config = await db.query.agent_configs.findFirst({
       where: and(
         eq(agent_configs.agent_type, 'code_review'),
@@ -5834,6 +5846,35 @@ describe('personalReviewAgent.patchReviewConfig', () => {
       code: 'BAD_REQUEST',
       message: 'Compute selection is available only for organization Code Reviewer settings',
     });
+  });
+
+  it('returns the mapped config from a patch and enables in the same mutation', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    const result = await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'github',
+      reviewStyle: 'strict',
+      focusAreas: ['security'],
+      isEnabled: true,
+    });
+
+    const read = await caller.personalReviewAgent.getReviewConfig({ platform: 'github' });
+    expect(result.config).toEqual(read);
+    expect(result.config).toEqual(
+      expect.objectContaining({
+        isEnabled: true,
+        reviewStyle: 'strict',
+        focusAreas: ['security'],
+      })
+    );
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'github'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.is_enabled).toBe(true);
   });
 });
 

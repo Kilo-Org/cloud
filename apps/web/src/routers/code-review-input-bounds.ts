@@ -265,6 +265,12 @@ export function buildPatchReviewConfigInputSchema<
   const postTrailingShape = {
     sandboxAllocation: options.sandboxAllocation.nullable().optional(),
     autoConfigureWebhooks: z.boolean().optional(),
+    // Optional enable-state change carried by a patch so the settings form can
+    // save edits and enable/disable in one request. Omission preserves the
+    // stored enabled state, matching callers that only send config fields.
+    isEnabled: z.boolean().optional(),
+    // Opt-in partial GitLab enrollment for the same combined save-and-enable path.
+    allowPartialEnable: z.boolean().optional(),
   };
   const reservedKeys = new Set<keyof typeof preTrailingShape | keyof typeof postTrailingShape>([
     ...keysOfShape(preTrailingShape),

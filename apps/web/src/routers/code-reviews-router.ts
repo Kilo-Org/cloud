@@ -33,6 +33,7 @@ import {
   PERSONAL_REVIEW_PLATFORMS,
   applyCodeReviewConfigPatch,
   type CodeReviewFieldMergePatch,
+  type CodeReviewPlatform,
 } from '@kilocode/app-shared/code-review';
 import { repositoryModeForPlatform } from '@/lib/code-reviews/core/repository-mode';
 import {
@@ -102,10 +103,14 @@ const personalReviewAgentProcedure = baseProcedure.use(({ ctx, next }) => {
 type PersonalReviewConfigWriteInput = {
   ctx: Parameters<typeof reviewWorkGrantConsent>[0];
   owner: { type: 'user'; id: string; userId: string };
-  platform: string;
+  platform: CodeReviewPlatform;
   previousConfig: Awaited<ReturnType<typeof getAgentConfigForOwner>>;
   config: CodeReviewAgentConfig;
   authorizesScope: boolean;
+  /** Optional enable-state change carried by a PATCH; omitted preserves stored state. */
+  isEnabled?: boolean;
+  /** Opt-in partial GitLab enrollment when a PATCH enables a disabled config. */
+  allowPartialEnable?: boolean;
   gitlabSettlement: {
     enroll: boolean;
     repairUnchangedEnabledConnection: boolean;
@@ -125,6 +130,8 @@ async function writePersonalReviewConfig({
   previousConfig,
   config,
   authorizesScope,
+  isEnabled,
+  allowPartialEnable,
   gitlabSettlement,
   webhookSync,
 }: PersonalReviewConfigWriteInput) {
@@ -132,6 +139,7 @@ async function writePersonalReviewConfig({
     owner,
     agentType: 'code_review',
     platform,
+    ...(isEnabled !== undefined ? { isEnabled } : {}),
     deferRetirements: platform === PLATFORM.GITLAB,
     workGrantConsent: authorizesScope
       ? reviewWorkGrantConsent(ctx, owner, platform, 'scope')
@@ -141,8 +149,12 @@ async function writePersonalReviewConfig({
     preserveCodeReviewFeatureSettings: true,
     createdBy: ctx.user.id,
   });
+  let skippedRepositories: Awaited<
+    ReturnType<typeof settleGitLabReviewConfigWrite>
+  >['skippedRepositories'] = [];
+  let finalRow: NonNullable<Awaited<ReturnType<typeof getAgentConfigForOwner>>> = writtenConfigRow;
   if (platform === PLATFORM.GITLAB) {
-    await settleGitLabReviewConfigWrite({
+    const settlement = await settleGitLabReviewConfigWrite({
       owner,
       userId: ctx.user.id,
       platform,
@@ -151,7 +163,10 @@ async function writePersonalReviewConfig({
       enroll: gitlabSettlement.enroll,
       repairUnchangedEnabledConnection: gitlabSettlement.repairUnchangedEnabledConnection,
       authorizesScope,
+      allowPartialEnable: allowPartialEnable === true && isEnabled === true,
     });
+    skippedRepositories = settlement.skippedRepositories;
+    finalRow = settlement.configRow;
   }
 
   const webhookSyncResult = await synchronizeGitLabReviewWebhooks({
@@ -163,9 +178,15 @@ async function writePersonalReviewConfig({
     logLabel: webhookSync.logLabel,
   });
 
+  if (skippedRepositories.length > 0) {
+    finalRow = (await getAgentConfigForOwner(owner, 'code_review', platform)) ?? finalRow;
+  }
+
   return {
     success: true,
     webhookSync: webhookSyncResult,
+    config: mapStoredReviewConfig(platform, 'personal', finalRow),
+    ...(skippedRepositories.length > 0 ? { skippedRepositories } : {}),
   };
 }
 
@@ -319,7 +340,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           input.repositorySelectionMode !== undefined ||
           input.selectedRepositoryIds !== undefined ||
           input.manuallyAddedRepositories !== undefined;
-        return await writePersonalReviewConfig({
+        const saved = await writePersonalReviewConfig({
           ctx,
           owner,
           platform,
@@ -363,6 +384,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
             logLabel: 'saveReviewConfig',
           },
         });
+        return { success: saved.success, webhookSync: saved.webhookSync };
       } catch (error) {
         rethrowReviewConfigWriteError(error, {
           logMessage: 'Error saving review config:',
@@ -450,6 +472,8 @@ export const personalReviewAgentRouter = createTRPCRouter({
           platform: _ignored,
           selectedRepositoryDelta: _delta,
           sandboxAllocation: _sandboxAllocation,
+          isEnabled,
+          allowPartialEnable,
           ...rest
         } = input;
         const patch: CodeReviewFieldMergePatch = rest;
@@ -492,6 +516,10 @@ export const personalReviewAgentRouter = createTRPCRouter({
           });
         }
 
+        if (isGitLab && isEnabled === true && previousConfig) {
+          await requireStoredGitLabReviewConfigScope(owner, previousConfig.config);
+        }
+
         const authorizesScope =
           input.repositorySelectionMode !== undefined ||
           patchesSelection ||
@@ -507,6 +535,8 @@ export const personalReviewAgentRouter = createTRPCRouter({
           owner,
           platform,
           previousConfig,
+          isEnabled,
+          allowPartialEnable,
           config: buildStoredReviewConfig({
             platform,
             scope: 'personal',
@@ -536,7 +566,8 @@ export const personalReviewAgentRouter = createTRPCRouter({
             enroll:
               input.selectedRepositoryIds !== undefined ||
               input.selectedRepositoryDelta !== undefined ||
-              input.manuallyAddedRepositories !== undefined,
+              input.manuallyAddedRepositories !== undefined ||
+              (isGitLab && isEnabled === true),
             repairUnchangedEnabledConnection: true,
           },
           webhookSync: {
@@ -649,6 +680,9 @@ export const personalReviewAgentRouter = createTRPCRouter({
         return {
           success: true,
           isEnabled: input.isEnabled,
+          config: toggle.config
+            ? mapStoredReviewConfig(platform, 'personal', toggle.config)
+            : buildDefaultReviewConfig(platform, 'personal'),
           ...(toggle.skippedRepositories.length > 0
             ? { skippedRepositories: toggle.skippedRepositories }
             : {}),

@@ -3,6 +3,7 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import type {
   AgentConfigOwner,
+  AgentConfigRow,
   DeferredWorkGrantSettlement,
   upsertAgentConfigForOwner,
 } from '@/lib/agent-config/db/agent-configs';
@@ -45,7 +46,7 @@ type GitLabDeferredSettlementInput = {
 
 export async function settleGitLabDeferredWorkGrants(
   input: GitLabDeferredSettlementInput
-): Promise<void> {
+): Promise<AgentConfigRow | null> {
   const { owner, userId, platform, previousConfig, written } = input;
   // Run settlement inside enrollment's final fenced transaction so the
   // runtime_state swap commits atomically with the forge binding; publish
@@ -104,4 +105,5 @@ export async function settleGitLabDeferredWorkGrants(
     });
   }
   await written.publishStagedRetirements(settlement.retirements);
+  return settlement.outcome === 'staged' ? settlement.row : null;
 }

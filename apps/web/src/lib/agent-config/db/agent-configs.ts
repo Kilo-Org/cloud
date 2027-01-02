@@ -51,7 +51,7 @@ export type AgentConfigRow = typeof agent_configs.$inferSelect;
  * this write settled nothing. `none` means nothing was deferred.
  */
 export type DeferredWorkGrantSettlement =
-  | { outcome: 'staged'; retirements: WorkGrantRetirement[] }
+  | { outcome: 'staged'; retirements: WorkGrantRetirement[]; row: AgentConfigRow }
   | { outcome: 'superseded'; retirements: [] }
   | { outcome: 'none'; retirements: [] };
 
@@ -529,7 +529,7 @@ function createDeferredSettlementController(
       rowForSettlement.id,
       retirements
     );
-    return { outcome: 'staged', retirements };
+    return { outcome: 'staged', retirements, row: rowForSettlement };
   };
   const discardPreEnrolledWorkGrants = async () => {
     if (!deferredPending) return;
@@ -686,7 +686,16 @@ export async function upsertAgentConfigForOwner(
           ...getTableColumns(agent_configs),
           inserted: sql<boolean>`(${agent_configs}.xmax = 0)`,
         });
-      if (row?.is_enabled && data.preserveCodeReviewRepositorySelection) {
+      // A combined enable on an existing disabled (or new) row must still run the
+      // deferred GitLab settlement so partial enrollment can prune skipped
+      // repositories; the preserve-selection shortcut only covers writes that do
+      // not transition into the enabled state.
+      const enablingFromDisabled = data.isEnabled === true && predecessor?.is_enabled !== true;
+      if (
+        row?.is_enabled &&
+        data.preserveCodeReviewRepositorySelection &&
+        !(data.deferRetirements && enablingFromDisabled)
+      ) {
         const used = preEnrolled
           ? await committedPreEnrolledTargets(tx, row.id, preEnrolled)
           : undefined;
@@ -705,6 +714,23 @@ export async function upsertAgentConfigForOwner(
             row,
             previous: predecessor,
             workGrantConsent: data.workGrantConsent,
+            prepareSettlementRow: async (heldTx, current, settlementOptions) => {
+              const removedProjectIds = settlementOptions?.removeGitLabProjectIds ?? [];
+              const shouldPruneConfig =
+                data.platform === 'gitlab' &&
+                data.agentType === 'code_review' &&
+                removedProjectIds.length > 0;
+              if (!shouldPruneConfig) return current;
+              const [updated] = await heldTx
+                .update(agent_configs)
+                .set({
+                  config: removeGitLabProjectsFromConfig(current.config, removedProjectIds),
+                  updated_at: new Date().toISOString(),
+                })
+                .where(eq(agent_configs.id, current.id))
+                .returning();
+              return updated ?? null;
+            },
           },
           preEnrolled
         );
@@ -747,7 +773,7 @@ export async function createOrEnableAgentConfigForOwner(data: {
       ? withPlatformRepositoryMode(data.platform, data.config)
       : data.config;
 
-  await runAgentConfigWrite({
+  const written = await runAgentConfigWrite({
     owner: data.owner,
     agentType: data.agentType,
     platform: data.platform,
@@ -788,10 +814,11 @@ export async function createOrEnableAgentConfigForOwner(data: {
           ? await committedPreEnrolledTargets(tx, row.id, preEnrolled)
           : new Set<WorkGrantTarget>()
         : undefined;
-      return { retirements, used };
+      return { retirements, used, row };
     },
   });
   await ensureCodeReviewBotUser(data.owner, data.agentType);
+  return written.row;
 }
 
 async function ensureCodeReviewBotUser(owner: AgentConfigOwner, agentType: string) {

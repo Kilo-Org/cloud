@@ -2,6 +2,7 @@ import 'server-only';
 
 import type {
   AgentConfigOwner,
+  AgentConfigRow,
   upsertAgentConfigForOwner,
 } from '@/lib/agent-config/db/agent-configs';
 import {
@@ -17,6 +18,8 @@ import {
 } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import type { SettleFailedCodeReviewWriteInput } from '@/lib/code-reviews/settle-failed-selection';
 import { settleGitLabDeferredWorkGrants } from '@/lib/code-reviews/gitlab-deferred-settlement';
+import { cleanupSkippedGitLabRepositories } from '@/lib/code-reviews/enable-code-review';
+import type { SkippedGitLabRepository } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import { repairGitLabForgeGrantEnrollment } from '@/lib/integrations/gitlab-service';
 
 type WrittenCodeReviewConfigRow = Awaited<ReturnType<typeof upsertAgentConfigForOwner>>;
@@ -39,6 +42,16 @@ export type GitLabReviewConfigPostWriteInput = {
    * routers) or on enrolment not running (organization patch).
    */
   repairGuard?: 'no_scope' | 'no_enroll';
+  /**
+   * Opt-in partial enrollment for a combined save-and-enable on GitLab. Only
+   * the caller's disabled -> enabled transition should set this.
+   */
+  allowPartialEnable?: boolean;
+};
+
+export type GitLabReviewConfigPostWriteResult = {
+  skippedRepositories: SkippedGitLabRepository[];
+  configRow: AgentConfigRow;
 };
 
 /**
@@ -50,9 +63,14 @@ export type GitLabReviewConfigPostWriteInput = {
  */
 export async function settleGitLabReviewConfigWrite(
   input: GitLabReviewConfigPostWriteInput
-): Promise<void> {
+): Promise<GitLabReviewConfigPostWriteResult> {
   const { owner, userId, writtenConfigRow } = input;
-  await settleGitLabDeferredWorkGrants({
+  const allowPartialEnable =
+    input.allowPartialEnable === true &&
+    input.platform === PLATFORM.GITLAB &&
+    writtenConfigRow.predecessor?.is_enabled !== true;
+  let skippedRepositories: SkippedGitLabRepository[] = [];
+  const settledRow = await settleGitLabDeferredWorkGrants({
     owner,
     userId,
     platform: input.platform,
@@ -60,7 +78,32 @@ export async function settleGitLabReviewConfigWrite(
     written: writtenConfigRow,
     enroll: input.enroll,
     failureMessage: 'Code review settings could not finish applying. Try saving again.',
+    ...(allowPartialEnable
+      ? {
+          enrollment: {
+            options: {
+              partialEnrollment: {
+                onSkippedProjects: skipped => {
+                  skippedRepositories = [...skipped];
+                },
+              },
+            },
+            settlementOptions: skippedProjects => ({
+              removeGitLabProjectIds: skippedProjects.map(project => project.projectId),
+            }),
+          },
+        }
+      : {}),
   });
+  if (skippedRepositories.length > 0) {
+    skippedRepositories = await cleanupSkippedGitLabRepositories({
+      owner,
+      userId,
+      agentConfigId: writtenConfigRow.id,
+      expectedConfigRevision: writtenConfigRow.config_revision,
+      skippedRepositories,
+    });
+  }
   const shouldRepair =
     input.repairUnchangedEnabledConnection &&
     (input.repairGuard === 'no_enroll' ? !input.enroll : !input.authorizesScope);
@@ -69,6 +112,7 @@ export async function settleGitLabReviewConfigWrite(
     // the cutover left missing still needs one; the repair never fails the save.
     await repairGitLabForgeGrantEnrollment(owner, userId);
   }
+  return { skippedRepositories, configRow: settledRow ?? writtenConfigRow };
 }
 
 export type GitLabReviewWebhookSyncInput = {

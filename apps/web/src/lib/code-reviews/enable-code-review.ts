@@ -3,6 +3,7 @@ import {
   getAgentConfigForOwner,
   setAgentEnabledForOwner,
   type AgentConfigOwner,
+  type AgentConfigRow,
 } from '@/lib/agent-config/db/agent-configs';
 import type { SkippedGitLabRepository } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import { cleanupManagedGitLabWebhooksForOwner } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
@@ -11,6 +12,42 @@ import { createDefaultCodeReviewConfig } from './core/default-config';
 import type { ReviewWorkGrantConsent } from './work-grant-consent';
 
 export type { SkippedGitLabRepository };
+
+/**
+ * Deletes managed webhooks for repositories skipped during partial enablement
+ * and annotates entries whose webhook could not be cleaned up.
+ */
+export async function cleanupSkippedGitLabRepositories(params: {
+  owner: AgentConfigOwner;
+  userId: string;
+  agentConfigId: string;
+  expectedConfigRevision: number;
+  skippedRepositories: SkippedGitLabRepository[];
+}): Promise<SkippedGitLabRepository[]> {
+  let skippedRepositories = params.skippedRepositories;
+  if (skippedRepositories.length === 0) return skippedRepositories;
+  try {
+    const cleanup = await cleanupManagedGitLabWebhooksForOwner({
+      owner: params.owner,
+      userId: params.userId,
+      agentConfigId: params.agentConfigId,
+      expectedConfigRevision: params.expectedConfigRevision,
+      projectIds: skippedRepositories.map(repo => repo.projectId),
+    });
+    if (cleanup.failedProjectIds.length > 0) {
+      const failedIds = new Set(cleanup.failedProjectIds);
+      skippedRepositories = skippedRepositories.map(repo =>
+        failedIds.has(repo.projectId) ? { ...repo, webhookCleanupFailed: true } : repo
+      );
+    }
+  } catch {
+    skippedRepositories = skippedRepositories.map(repo => ({
+      ...repo,
+      webhookCleanupFailed: true,
+    }));
+  }
+  return skippedRepositories;
+}
 
 /**
  * Enables or disables Code Reviewer for one owner and platform.
@@ -36,7 +73,11 @@ export async function setCodeReviewEnabled(params: {
    * repositories without advancing `config_revision` and recording an audit entry.
    */
   allowPartialEnable?: boolean;
-}): Promise<{ changed: boolean; skippedRepositories: SkippedGitLabRepository[] }> {
+}): Promise<{
+  changed: boolean;
+  skippedRepositories: SkippedGitLabRepository[];
+  config: AgentConfigRow | null;
+}> {
   const existingConfig = await getAgentConfigForOwner(params.owner, 'code_review', params.platform);
 
   if (existingConfig) {
@@ -53,8 +94,9 @@ export async function setCodeReviewEnabled(params: {
     const wasEnabled = written.predecessor?.is_enabled ?? existingConfig.is_enabled;
     const allowPartialEnrollment = params.allowPartialEnable === true && !wasEnabled;
     let skippedRepositories: SkippedGitLabRepository[] = [];
+    let settledRow: AgentConfigRow | null = null;
     if (params.platform === 'gitlab' && params.isEnabled) {
-      await settleGitLabDeferredWorkGrants({
+      settledRow = await settleGitLabDeferredWorkGrants({
         owner: params.owner,
         userId: params.createdBy,
         platform: params.platform,
@@ -81,37 +123,34 @@ export async function setCodeReviewEnabled(params: {
         },
       });
       if (skippedRepositories.length > 0) {
-        try {
-          const cleanup = await cleanupManagedGitLabWebhooksForOwner({
-            owner: params.owner,
-            userId: params.createdBy,
-            agentConfigId: written.id,
-            expectedConfigRevision: written.config_revision,
-            projectIds: skippedRepositories.map(repo => repo.projectId),
-          });
-          if (cleanup.failedProjectIds.length > 0) {
-            const failedIds = new Set(cleanup.failedProjectIds);
-            skippedRepositories = skippedRepositories.map(repo =>
-              failedIds.has(repo.projectId) ? { ...repo, webhookCleanupFailed: true } : repo
-            );
-          }
-        } catch {
-          skippedRepositories = skippedRepositories.map(repo => ({
-            ...repo,
-            webhookCleanupFailed: true,
-          }));
-        }
+        skippedRepositories = await cleanupSkippedGitLabRepositories({
+          owner: params.owner,
+          userId: params.createdBy,
+          agentConfigId: written.id,
+          expectedConfigRevision: written.config_revision,
+          skippedRepositories,
+        });
       }
     }
     return {
       changed: wasEnabled !== params.isEnabled,
       skippedRepositories,
+      // Partial-enable pruning edits the row during settlement, so read it back
+      // only in that case; otherwise the settlement row is already current.
+      config:
+        skippedRepositories.length > 0
+          ? ((await getAgentConfigForOwner(params.owner, 'code_review', params.platform)) ??
+            settledRow ??
+            written)
+          : (settledRow ?? written),
     };
   }
 
-  if (!params.isEnabled) return { changed: false, skippedRepositories: [] };
+  if (!params.isEnabled) {
+    return { changed: false, skippedRepositories: [], config: null };
+  }
 
-  await createOrEnableAgentConfigForOwner({
+  const written = await createOrEnableAgentConfigForOwner({
     owner: params.owner,
     agentType: 'code_review',
     platform: params.platform,
@@ -119,5 +158,5 @@ export async function setCodeReviewEnabled(params: {
     config: createDefaultCodeReviewConfig(),
     workGrantConsent: params.workGrantConsent,
   });
-  return { changed: true, skippedRepositories: [] };
+  return { changed: true, skippedRepositories: [], config: written ?? null };
 }

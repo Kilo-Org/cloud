@@ -12,7 +12,7 @@ import {
   type DispatchPushInput,
   type DispatchPushOutcome,
 } from '@kilocode/notifications';
-import { and, eq, gt, inArray, isNotNull, isNull, lte, or } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, isNull, lte } from 'drizzle-orm';
 
 import { DISPATCH_ERROR_MESSAGES } from './dispatch-error';
 
@@ -28,21 +28,30 @@ export async function agentBriefingDispatchGate(
   }
 
   try {
-    const [preference] = await db
-      .select({ enabled: agent_briefing_preferences.notifications_enabled })
-      .from(agent_briefing_preferences)
-      .where(eq(agent_briefing_preferences.kilo_user_id, input.userId))
-      .limit(1);
-    if (preference?.enabled !== true) return { kind: 'suppressed_preference' };
-
     const currentTime = new Date(now()).toISOString();
-    const reports = await db
+    const rows = await db
       .select({
+        enabled: agent_briefing_preferences.notifications_enabled,
+        snapshotId: agent_briefing_snapshots.id,
         facts: agent_briefing_snapshots.facts,
         morningEndAt: agent_briefing_snapshots.morning_end_at,
+        organizationId: agent_briefing_snapshots.organization_id,
+        contextKey: agent_briefing_context_preferences.context_key,
+        membershipUserId: organization_memberships.kilo_user_id,
       })
-      .from(agent_briefing_snapshots)
-      .innerJoin(
+      .from(agent_briefing_preferences)
+      .leftJoin(
+        agent_briefing_snapshots,
+        and(
+          eq(agent_briefing_snapshots.kilo_user_id, agent_briefing_preferences.kilo_user_id),
+          eq(agent_briefing_snapshots.local_date, window.data.localDate),
+          isNotNull(agent_briefing_snapshots.published_at),
+          isNull(agent_briefing_snapshots.dismissed_at),
+          lte(agent_briefing_snapshots.cutoff_at, currentTime),
+          gt(agent_briefing_snapshots.morning_end_at, currentTime)
+        )
+      )
+      .leftJoin(
         agent_briefing_context_preferences,
         and(
           eq(
@@ -61,24 +70,22 @@ export async function agentBriefingDispatchGate(
           inArray(organization_memberships.role, [...ORGANIZATION_SESSION_ACCESS_ROLES])
         )
       )
-      .where(
-        and(
-          eq(agent_briefing_snapshots.kilo_user_id, input.userId),
-          eq(agent_briefing_snapshots.local_date, window.data.localDate),
-          isNotNull(agent_briefing_snapshots.published_at),
-          isNull(agent_briefing_snapshots.dismissed_at),
-          lte(agent_briefing_snapshots.cutoff_at, currentTime),
-          gt(agent_briefing_snapshots.morning_end_at, currentTime),
-          or(
-            isNull(agent_briefing_snapshots.organization_id),
-            isNotNull(organization_memberships.kilo_user_id)
-          )
-        )
-      );
+      .where(eq(agent_briefing_preferences.kilo_user_id, input.userId));
+
+    if (rows.length === 0 || rows[0]?.enabled !== true) {
+      return { kind: 'suppressed_preference' };
+    }
     if (Date.parse(window.data.expiresAt) <= now()) return { kind: 'suppressed_expired' };
     if (
-      !reports.some(
-        report => Date.parse(report.morningEndAt) > now() && briefingFactsHaveActivity(report.facts)
+      !rows.some(
+        row =>
+          row.snapshotId !== null &&
+          row.contextKey !== null &&
+          (row.organizationId === null || row.membershipUserId !== null) &&
+          row.morningEndAt !== null &&
+          row.facts !== null &&
+          Date.parse(row.morningEndAt) > now() &&
+          briefingFactsHaveActivity(row.facts)
       )
     ) {
       return { kind: 'suppressed_access' };

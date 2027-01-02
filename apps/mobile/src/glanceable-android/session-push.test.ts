@@ -371,6 +371,7 @@ describe('approveFollowedSession', () => {
 
     await expect(pending).resolves.toBe(false);
     expect(_peekFollowedContentForTests('session-1')).toBeNull();
+    expect(mocks.releaseAndroidSessionToken).toHaveBeenCalledWith('session-1');
     expect(mocks.postSessionCard).not.toHaveBeenCalled();
     expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
   });

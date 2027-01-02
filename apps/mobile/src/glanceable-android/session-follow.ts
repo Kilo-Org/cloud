@@ -230,9 +230,10 @@ export function restoreFollowedSessionCards(
       changed = true;
     } else if (ctx === null || !sameScope(entry.ctx, ctx)) {
       // A same-id card restored under another account or scope must not keep
-      // the previous scope's content or follow identity. The token batch below
-      // re-registers it under the restored scope.
+      // the previous scope's content or follow identity. Release its token
+      // claim so the batch below registers it again under the restored scope.
       followed.delete(sessionId);
+      void releaseAndroidSessionToken(sessionId);
       changed = true;
     }
   }

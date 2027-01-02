@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { jwtVerify } from 'jose';
+import { AWS_STACK_PROXY_FRESHNESS_MS } from '@kilocode/worker-utils/aws-stack-proxy';
 import { releaseHealth } from './release-health.js';
 import type { Context } from 'hono';
 import type { HonoContext } from '../hono-context.js';
@@ -56,6 +57,7 @@ describe('releaseHealth', () => {
     expect(await response.json()).toEqual({
       min: expect.any(Number),
       max: expect.any(Number),
+      freshnessMs: AWS_STACK_PROXY_FRESHNESS_MS,
       link: { protocol: 3, version: 'fixture', heartbeat: 1 },
     });
     expect(getByName).toHaveBeenCalledWith(installation, expect.any(Object));

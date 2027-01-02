@@ -63,6 +63,7 @@ function fixture(matching = []) {
       return {
         min: 3,
         max: 4,
+        freshnessMs: 30000,
         link: {
           version,
           protocol: version.startsWith('previous') && !matching.includes(index(t)) ? 3 : 4,
@@ -164,6 +165,36 @@ test('rejects a signed HTTP manifest even when the URL owns the artifact digest'
   });
   await assert.rejects(release(io, request), /untrusted manifest/);
   assert.deepEqual(writes, []);
+});
+
+test('rejects missing or invalid freshness windows before any write', async () => {
+  for (const freshnessMs of [undefined, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '30000']) {
+    const { io, request, writes } = fixture();
+    const read = io.health;
+    io.health = async t => ({ ...(await read(t)), freshnessMs });
+    await assert.rejects(release(io, request), /baseline or compatibility/);
+    assert.deepEqual(writes, []);
+  }
+});
+
+test('uses a non-30s freshness window from health for freshness checks', async () => {
+  const { io, request, writes } = fixture();
+  const read = io.health;
+  io.health = async t => {
+    const health = await read(t);
+    return { ...health, freshnessMs: 60000, link: { ...health.link, heartbeat: io.now() - 45000 } };
+  };
+  await release(io, request);
+  assert.equal(writes.length, 4);
+});
+
+test('sustain resets the window when heartbeat gaps exceed health freshnessMs', async () => {
+  const { io, request, current, previous } = fixture();
+  const read = io.health;
+  io.health = async t => ({ ...(await read(t)), freshnessMs: 10000 });
+  await assert.rejects(release(io, request), /health timeout/);
+  assert.deepEqual(current, previous);
+  assert.ok(io.state.pending.length > 0);
 });
 
 test('reuses verified artifact checks for identical sha256 and url within one release', async () => {

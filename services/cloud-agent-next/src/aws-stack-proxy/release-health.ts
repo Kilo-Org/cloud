@@ -1,6 +1,7 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import {
+  AWS_STACK_PROXY_FRESHNESS_MS,
   AWS_STACK_PROXY_MIN_PROTOCOL_VERSION,
   AWS_STACK_PROXY_PROTOCOL_VERSION,
   awsStackProxyReleaseHealthRequestSchema,
@@ -64,6 +65,7 @@ export async function releaseHealth(c: Context<HonoContext>) {
   return c.json({
     min: AWS_STACK_PROXY_MIN_PROTOCOL_VERSION,
     max: AWS_STACK_PROXY_PROTOCOL_VERSION,
+    freshnessMs: AWS_STACK_PROXY_FRESHNESS_MS,
     link,
   });
 }

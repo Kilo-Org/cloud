@@ -81,13 +81,16 @@ function compatible(health, protocol) {
   );
 }
 
-function fresh(link, now) {
+function fresh(health, link, now) {
+  const freshnessMs = health?.freshnessMs;
   return (
+    Number.isSafeInteger(freshnessMs) &&
+    freshnessMs > 0 &&
     Number.isSafeInteger(link?.heartbeat) &&
     Number.isSafeInteger(link.connectedAt) &&
     link.connectedAt < link.heartbeat &&
     link.heartbeat <= now &&
-    now - link.heartbeat < 30000
+    now - link.heartbeat < freshnessMs
   );
 }
 
@@ -102,7 +105,7 @@ async function baseline(io, target, next, protocol, checkArtifact) {
   const health = await io.health(target);
   const link = health?.link;
   requireRelease(
-    fresh(link, io.now()) &&
+    fresh(health, link, io.now()) &&
       link.version === previous.version &&
       compatible(health, link.protocol) &&
       compatible(health, protocol),
@@ -121,7 +124,7 @@ function healthy(health, entry, now) {
   return (
     compatible(health, entry.protocol) &&
     compatible(health, entry.other) &&
-    fresh(link, now) &&
+    fresh(health, link, now) &&
     link.protocol === entry.protocol &&
     link.version === JSON.parse(entry.raw).version
   );
@@ -147,7 +150,7 @@ async function sustain(io, entries, after) {
           last &&
           last.connectedAt === link.connectedAt &&
           link.heartbeat > last.heartbeat &&
-          link.heartbeat - last.heartbeat <= 30000
+          link.heartbeat - last.heartbeat <= health.freshnessMs
             ? last.start
             : link.heartbeat;
         samples.set(target, { start, heartbeat: link.heartbeat, connectedAt: link.connectedAt });

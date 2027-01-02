@@ -148,11 +148,17 @@ describe('session notification bridge', () => {
   });
 
   it('answers an empty list when the native module is missing', async () => {
+    // A stored card would be read if the reload kept using the cached module;
+    // the empty result and the skipped native read prove the null-module path ran.
+    mocks.getSessionCards.mockReturnValue(
+      JSON.stringify([{ sessionId: 'session-1', organizationId: 'org-1', approvalKey: '' }])
+    );
     mocks.native = null;
     vi.resetModules();
     const { getStoredSessionCards: reloadedGetStoredSessionCards } =
       await import('./session-notification');
 
     expect(reloadedGetStoredSessionCards()).toEqual([]);
+    expect(mocks.getSessionCards).not.toHaveBeenCalled();
   });
 });

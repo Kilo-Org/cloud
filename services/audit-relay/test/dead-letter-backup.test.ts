@@ -10,9 +10,11 @@ import {
   hold,
   isBackupExpiryIndexReady,
   needsWake,
+  RETRY_PREFIX,
 } from '../src/dos/stream/dead-letter-backup';
 import type { BackupContext, BackupCounters } from '../src/dos/stream/dead-letter-backup';
 import { ARCHIVE_RETENTION_MS, deadLetterKey } from '../src/relay/archive';
+import type { ArchiveBucket } from '../src/relay/archive';
 import {
   axiomOk,
   axiomRequests,
@@ -449,6 +451,254 @@ describe('dead-letter backup legacy drain', () => {
     expect((await backupState(stub)).active).toEqual([]);
   });
 
+  it('keeps immutable payload bytes unchanged across failed retries and clears its sidecar on delivery', async () => {
+    const logs = captureLogs();
+    const stream = uniqueStream('backup-retry-sidecar');
+    const stub = getStreamDOStub(env, stream);
+    const text = `retry payload ${'x'.repeat(64 * 1024)}`;
+    const bytes = bodyOf(text);
+    const enqueuedAt = Date.now();
+    const messageId = crypto.randomUUID();
+    const key = deadLetterKey(stream, new Date(enqueuedAt), messageId);
+    const input = {
+      key,
+      owner: stream,
+      enqueuedAt,
+      messageId,
+      queue: 'kilo-audit-dlq',
+      bytes,
+      disposition: {
+        fate: 'waiting' as const,
+        reason: 'final_dlq_attempt',
+        attempts: 101,
+        final: true,
+        stream,
+        fromSeq: 1,
+        toSeq: 1,
+      },
+    };
+    await expect(stub.holdDeadLetterBackup(input)).resolves.toEqual({ kind: 'held' });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const storedBefore = await state.storage.get<{ bytes: Uint8Array }>(
+        `dead_letter_backup:${key}`
+      );
+      expect(storedBefore).toBeDefined();
+
+      const archive = env.AUDIT_ARCHIVE;
+      let failuresLeft = 3;
+      const failingBucket: ArchiveBucket = {
+        put: (putKey, value, options) => {
+          if (failuresLeft > 0) {
+            failuresLeft -= 1;
+            return Promise.reject(new Error('archive unavailable'));
+          }
+          return archive.put(putKey, value, options);
+        },
+        get: archive.get.bind(archive),
+        head: archive.head.bind(archive),
+        list: archive.list.bind(archive),
+      };
+      const live: BackupContext = {
+        storage: state.storage,
+        bucket: failingBucket,
+        ownsStream: () => true,
+        noteStream: async () => {},
+        serialiseState: work => work(),
+        backoffMs: attempts => attempts * 1_000,
+      };
+
+      type PutRecord = { key: string; payloadBytes: number };
+      const puts: PutRecord[] = [];
+      const restorePut = patchStorageMethod(
+        state.storage,
+        'put',
+        original =>
+          function (this: unknown, ...args: unknown[]) {
+            puts.push({
+              key: String(args[0]),
+              payloadBytes: payloadBytesOf(args[1]),
+            });
+            return original.apply(this, args);
+          }
+      );
+      const start = Date.now();
+      try {
+        for (let attempt = 1; attempt <= 3; attempt += 1) {
+          vi.setSystemTime(start + (attempt - 1) * 10_000);
+          const counters = await state.storage.get<BackupCounters>('dead_letter_backup_counters');
+          await drain(live, counters);
+        }
+
+        const activeRowPuts = puts.filter(put => put.key === `dead_letter_backup:${key}`);
+        expect(activeRowPuts).toEqual([]);
+        const sidecarPuts = puts.filter(put => put.key === `${RETRY_PREFIX}${key}`);
+        expect(sidecarPuts).toHaveLength(3);
+        expect(sidecarPuts.every(put => put.payloadBytes === 0)).toBe(true);
+        expect(await state.storage.get(`${RETRY_PREFIX}${key}`)).toMatchObject({
+          attempts: 3,
+          stage: 'put',
+          error: 'Error',
+          stuck: false,
+        });
+        expect(await state.storage.get(`dead_letter_backup:${key}`)).toEqual(storedBefore);
+        const storedAfterFailures = await state.storage.get<{ bytes: Uint8Array }>(
+          `dead_letter_backup:${key}`
+        );
+        expect(new TextDecoder().decode(storedAfterFailures?.bytes)).toBe(text);
+
+        puts.length = 0;
+        vi.setSystemTime(start + 100_000);
+        const counters = await state.storage.get<BackupCounters>('dead_letter_backup_counters');
+        await drain(live, counters);
+
+        expect(puts.some(put => put.key === `dead_letter_backup:${key}`)).toBe(false);
+        expect(await state.storage.get(`dead_letter_backup:${key}`)).toBeUndefined();
+        expect(await state.storage.get(`${RETRY_PREFIX}${key}`)).toBeUndefined();
+        expect(await storedText(key)).toBe(text);
+        expect(await state.storage.get('dead_letter_backup_counters')).toMatchObject({
+          rows: 0,
+          conflicts: 0,
+        });
+      } finally {
+        restorePut();
+      }
+    });
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_retry');
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_written');
+    expect(logs.lines.join('\n')).not.toContain('retry payload');
+  });
+
+  it('falls back to legacy retry fields, parks the latest retry state, and clears stale sidecars', async () => {
+    const logs = captureLogs();
+    const stream = uniqueStream('backup-retry-legacy');
+    const stub = getStreamDOStub(env, stream);
+    const key = await seedBackupRow(stub, stream, 'park me');
+    await env.AUDIT_ARCHIVE.put(key, bodyOf('other!!'));
+    await runInDurableObject(stub, async (_instance, state) => {
+      const legacy = await state.storage.get<BackupRow>(`dead_letter_backup:${key}`);
+      expect(legacy).toBeDefined();
+      const notBefore = (legacy as BackupRow).retry.notBefore;
+      await state.storage.put(`${RETRY_PREFIX}${key}`, {
+        attempts: 4,
+        notBefore,
+        stage: 'readback',
+        error: 'TypeError',
+        stuck: true,
+      });
+      const live: BackupContext = {
+        storage: state.storage,
+        bucket: env.AUDIT_ARCHIVE,
+        ownsStream: () => true,
+        noteStream: async () => {},
+        serialiseState: work => work(),
+        backoffMs: () => 1_000,
+      };
+      const counters = await state.storage.get<BackupCounters>('dead_letter_backup_counters');
+      await drain(live, counters);
+
+      const parked = await state.storage.get<BackupRow & { conflict: { detail: string } }>(
+        `dead_letter_backup_conflict:${key}`
+      );
+      expect(parked?.retry).toMatchObject({
+        attempts: 4,
+        notBefore,
+        stage: 'readback',
+        error: 'TypeError',
+        stuck: true,
+      });
+      expect(parked?.conflict.detail).toBe('content');
+      expect(await state.storage.get(`${RETRY_PREFIX}${key}`)).toBeUndefined();
+      expect(await state.storage.get(`dead_letter_backup:${key}`)).toBeUndefined();
+    });
+
+    const legacyStream = uniqueStream('backup-retry-fallback');
+    const legacyStub = getStreamDOStub(env, legacyStream);
+    const legacyKey = await seedBackupRow(legacyStub, legacyStream, 'legacy retry');
+    const legacyNotBefore = Date.now() - 1_000;
+    await runInDurableObject(legacyStub, async (_instance, state) => {
+      const row = await state.storage.get<BackupRow>(`dead_letter_backup:${legacyKey}`);
+      if (row) {
+        await state.storage.put(`dead_letter_backup:${legacyKey}`, {
+          ...row,
+          retry: { ...row.retry, attempts: 6, notBefore: legacyNotBefore },
+        });
+      }
+      await state.storage.delete(
+        `dead_letter_backup_due:${String(row?.retry.notBefore).padStart(15, '0')}:${legacyKey}`
+      );
+      await state.storage.put(
+        `dead_letter_backup_due:${String(legacyNotBefore).padStart(15, '0')}:${legacyKey}`,
+        legacyKey
+      );
+      const archive = env.AUDIT_ARCHIVE;
+      const live: BackupContext = {
+        storage: state.storage,
+        bucket: {
+          put: () => Promise.reject(new Error('archive unavailable')),
+          get: archive.get.bind(archive),
+          head: archive.head.bind(archive),
+          list: archive.list.bind(archive),
+        },
+        ownsStream: () => true,
+        noteStream: async () => {},
+        serialiseState: work => work(),
+        backoffMs: () => 1_000,
+      };
+      const counters = await state.storage.get<BackupCounters>('dead_letter_backup_counters');
+      await drain(live, counters);
+      expect(await state.storage.get(`${RETRY_PREFIX}${legacyKey}`)).toMatchObject({
+        attempts: 7,
+        stage: 'put',
+        error: 'Error',
+      });
+      expect(await state.storage.get(`dead_letter_backup:${legacyKey}`)).toMatchObject({
+        retry: { attempts: 6 },
+      });
+    });
+
+    const staleStream = uniqueStream('backup-retry-stale');
+    const staleStub = getStreamDOStub(env, staleStream);
+    const staleEnqueuedAt = Date.now();
+    const staleMessageId = crypto.randomUUID();
+    const staleKey = deadLetterKey(staleStream, new Date(staleEnqueuedAt), staleMessageId);
+    await runInDurableObject(staleStub, async (_instance, state) =>
+      state.storage.put(`${RETRY_PREFIX}${staleKey}`, {
+        attempts: 9,
+        notBefore: staleEnqueuedAt,
+        stage: 'put',
+        error: 'stale',
+        stuck: true,
+      })
+    );
+    await expect(
+      staleStub.holdDeadLetterBackup({
+        key: staleKey,
+        owner: staleStream,
+        enqueuedAt: staleEnqueuedAt,
+        messageId: staleMessageId,
+        queue: 'kilo-audit-dlq',
+        bytes: bodyOf('fresh admission'),
+        disposition: {
+          fate: 'waiting',
+          reason: 'final_dlq_attempt',
+          attempts: 101,
+          final: true,
+          stream: staleStream,
+          fromSeq: 1,
+          toSeq: 1,
+        },
+      })
+    ).resolves.toEqual({ kind: 'held' });
+    await runInDurableObject(staleStub, async (_instance, state) => {
+      expect(await state.storage.get(`${RETRY_PREFIX}${staleKey}`)).toBeUndefined();
+      expect(await state.storage.get(`dead_letter_backup:${staleKey}`)).toMatchObject({
+        retry: { attempts: 0 },
+      });
+    });
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_conflict');
+  });
+
   it('persists nothing when custody registration fails and registers again on retry', async () => {
     const stream = uniqueStream('backup-registration-retry');
     const stub = getStreamDOStub(env, stream);
@@ -504,8 +754,20 @@ describe('dead-letter backup legacy drain', () => {
     const canary = 'CANARY_PII_MARKER_ACTIVE_2c4e';
     const heldAt = Date.now() - ARCHIVE_RETENTION_MS - 60_000;
     const key = await seedBackupRow(stub, stream, canary, heldAt);
+    await runInDurableObject(stub, (_instance, state) =>
+      state.storage.put(`${RETRY_PREFIX}${key}`, {
+        attempts: 2,
+        notBefore: heldAt,
+        stage: 'put',
+        error: 'Error',
+        stuck: false,
+      })
+    );
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await runInDurableObject(stub, async (_instance, state) =>
+      expect(await state.storage.get(`${RETRY_PREFIX}${key}`)).toBeUndefined()
+    );
 
     expect(await storedText(key)).toBeNull();
     const state = await backupState(stub);
@@ -972,6 +1234,13 @@ describe('dead-letter backup legacy drain', () => {
     await runInDurableObject(stub, async (_instance, state) => {
       await Promise.all([
         state.storage.put('dead_letter_backup:bad-active', 'not-an-object'),
+        state.storage.put(`${RETRY_PREFIX}bad-active`, {
+          attempts: 1,
+          notBefore,
+          stage: 'put',
+          error: 'Error',
+          stuck: false,
+        }),
         state.storage.put(dueKey, 'bad-active'),
         state.storage.put('dead_letter_backup_counters', {
           rows: 1,
@@ -995,8 +1264,11 @@ describe('dead-letter backup legacy drain', () => {
       page: EMPTY_PAGE,
     });
     expect(
-      await runInDurableObject(stub, (_instance, storage) => storage.storage.get(dueKey))
-    ).toBeUndefined();
+      await runInDurableObject(stub, async (_instance, storage) => ({
+        due: await storage.storage.get(dueKey),
+        retry: await storage.storage.get(`${RETRY_PREFIX}bad-active`),
+      }))
+    ).toEqual({ due: undefined, retry: undefined });
     expect(logs.events()).toContain('audit_relay.dead_letter_backup_expired');
   });
 

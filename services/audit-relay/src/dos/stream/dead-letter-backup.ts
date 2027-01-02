@@ -34,6 +34,12 @@ export const DEAD_LETTER_BACKUP_WATCHDOG_MS = 5 * 60 * 1000;
 export const DEAD_LETTER_BACKUP_STUCK_AFTER_MS = 60 * 60 * 1000;
 const ROW_PREFIX = 'dead_letter_backup:';
 /**
+ * Retry-state sidecar: one compact record per active row, `<prefix><R2 key>`. Retry updates
+ * change only this key, leaving the row's immutable payload bytes untouched. It is removed in
+ * the same atomic batch as the row's delivery, parking, expiry or malformed-row removal.
+ */
+export const RETRY_PREFIX = 'dead_letter_backup_retry:';
+/**
  * The due index: one key per active row, `<prefix><notBefore, 15 digits>:<R2 key>`, so a listing
  * is deadline order and a wake reads only rows that are due. It is written in the same atomic
  * write as the row it points at, so it always names exactly the active rows.
@@ -198,6 +204,29 @@ function rowKey(key: string): string {
 
 function conflictKey(key: string): string {
   return `${CONFLICT_PREFIX}${key}`;
+}
+
+function retryKey(key: string): string {
+  return `${RETRY_PREFIX}${key}`;
+}
+
+function parseRetryState(value: unknown): BackupRetry | null {
+  if (!isRecord(value)) return null;
+  const attempts = value.attempts;
+  if (typeof attempts !== 'number' || !Number.isFinite(attempts) || attempts < 0) return null;
+  const notBefore = value.notBefore;
+  if (typeof notBefore !== 'number' || !Number.isFinite(notBefore)) return null;
+  const stage: ExactWriteStage | null | undefined =
+    value.stage === null
+      ? null
+      : value.stage === 'put' || value.stage === 'readback'
+        ? value.stage
+        : undefined;
+  const error: string | null | undefined =
+    value.error === null ? null : typeof value.error === 'string' ? value.error : undefined;
+  const stuck: boolean | undefined = typeof value.stuck === 'boolean' ? value.stuck : undefined;
+  if (stage === undefined || error === undefined || stuck === undefined) return null;
+  return { attempts, notBefore, stage, error, stuck };
 }
 
 function dueStart(notBefore: number): string {
@@ -862,7 +891,7 @@ export async function hold(
     await writeStateBatch(
       ctx.storage,
       nextState,
-      [],
+      [retryKey(row.key)],
       [
         { key: rowKey(row.key), value: row },
         { key: dueKey(heldAt, row.key), value: row.key },
@@ -1073,7 +1102,7 @@ async function park(
     await writeStateBatch(
       storage,
       nextState,
-      [indexKey, rowKey(key), expiryKey(activeAt, 'active', key)],
+      [indexKey, rowKey(key), expiryKey(activeAt, 'active', key), retryKey(key)],
       [
         { key: conflictKey(key), value: parked },
         {
@@ -1121,7 +1150,12 @@ async function settleRow(
           rows: Math.max(0, state.rows - 1),
           bytes: Math.max(0, state.bytes - row.size),
         },
-        [indexKey, rowKey(row.key), expiryKey(intakeTimestamp(row), 'active', row.key)],
+        [
+          indexKey,
+          rowKey(row.key),
+          expiryKey(intakeTimestamp(row), 'active', row.key),
+          retryKey(row.key),
+        ],
         [],
         legacyPage
       );
@@ -1153,13 +1187,13 @@ async function settleRow(
     stuck: row.retry.stuck || stuck,
   };
   // One atomic write: the row's new deadline, moved due entry and refreshed expiry metadata.
-  const updated: BackupRow = { ...row, retry };
-  const expiry = expiryEntryFromRaw('active', updated);
+  // The active row itself is never rewritten here; only the compact retry sidecar changes.
+  const expiry = expiryEntryFromRaw('active', row);
   await ctx.serialiseState(async () => {
     await Promise.all([
       storage.delete(indexKey),
       storage.put<string>(dueKey(retry.notBefore, row.key), row.key),
-      storage.put<BackupRow>(rowKey(row.key), updated),
+      storage.put<BackupRetry>(retryKey(row.key), retry),
       storage.put(expiryKey(expiry.at, 'active', row.key), expiry),
     ]);
   });
@@ -1204,7 +1238,7 @@ async function purgeActiveRow(
     if (typeof row.retry?.notBefore === 'number' && Number.isFinite(row.retry.notBefore)) {
       deletes.push(dueKey(row.retry.notBefore, key));
     }
-    deletes.push(rowKey(key), expiryKey(intakeAt, 'active', key));
+    deletes.push(rowKey(key), expiryKey(intakeAt, 'active', key), retryKey(key));
     await writeStateBatch(
       storage,
       {
@@ -1330,6 +1364,7 @@ export async function drain(
         }
         if (raw === undefined) {
           addDelete(entryKey);
+          if (parsed.lane === 'active') addDelete(retryKey(parsed.storedKey));
           removedExpiryIndexKeys.add(entryKey);
           malformed = true;
           continue;
@@ -1346,6 +1381,7 @@ export async function drain(
       if (meta.malformed) {
         addDelete(entryKey);
         addDelete(rawKey);
+        if (parsed.lane === 'active') addDelete(retryKey(parsed.storedKey));
         removedExpiryIndexKeys.add(entryKey);
         nextState.rows = Math.max(0, nextState.rows - 1);
         if (parsed.lane === 'active') {
@@ -1365,6 +1401,7 @@ export async function drain(
       if (now >= expiry) {
         addDelete(entryKey);
         addDelete(rawKey);
+        if (parsed.lane === 'active') addDelete(retryKey(parsed.storedKey));
         removedExpiryIndexKeys.add(entryKey);
         nextState.rows = Math.max(0, nextState.rows - 1);
         nextState.bytes = Math.max(0, nextState.bytes - meta.size);
@@ -1454,33 +1491,40 @@ export async function drain(
     });
     for (const [indexKey, key] of ready) {
       if (Date.now() >= startedAt + DEAD_LETTER_BACKUP_SLICE_BUDGET_MS) break;
-      const row = await storage.get<BackupRow>(rowKey(key));
-      const notBefore = row && typeof row === 'object' ? row.retry?.notBefore : undefined;
+      const [row, sidecar] = await Promise.all([
+        storage.get<BackupRow>(rowKey(key)),
+        storage.get<unknown>(retryKey(key)),
+      ]);
+      if (!row || typeof row !== 'object') {
+        await Promise.all([storage.delete(indexKey), storage.delete(retryKey(key))]);
+        continue;
+      }
+      const retry: BackupRetry | undefined = parseRetryState(sidecar) ?? row.retry;
       // An entry whose row is gone, malformed, or not the row's current deadline is stale.
       if (
-        !row ||
-        typeof row !== 'object' ||
-        typeof notBefore !== 'number' ||
-        !Number.isFinite(notBefore) ||
-        indexKey !== dueKey(notBefore, key)
+        !retry ||
+        typeof retry.notBefore !== 'number' ||
+        !Number.isFinite(retry.notBefore) ||
+        indexKey !== dueKey(retry.notBefore, key)
       ) {
         await storage.delete(indexKey);
         continue;
       }
-      const at = intakeTimestamp(row);
+      const currentRow: BackupRow = { ...row, retry };
+      const at = intakeTimestamp(currentRow);
       const current = Date.now();
       if (at !== null && current >= at + ARCHIVE_RETENTION_MS) {
-        await purgeActiveRow(ctx, indexKey, key, row, at, current);
+        await purgeActiveRow(ctx, indexKey, key, currentRow, at, current);
         continue;
       }
-      if (await rowIntact(ctx, key, row)) {
-        if (row.owner !== null) await ctx.noteStream(row.owner);
-        const outcome = await settleRow(ctx, indexKey, row);
+      if (await rowIntact(ctx, key, currentRow)) {
+        if (currentRow.owner !== null) await ctx.noteStream(currentRow.owner);
+        const outcome = await settleRow(ctx, indexKey, currentRow);
         if (outcome === 'parked') {
           parkedDueExpiries.push((at ?? Date.now()) + ARCHIVE_RETENTION_MS);
         }
       } else {
-        await park(ctx, indexKey, key, row, 'row_integrity');
+        await park(ctx, indexKey, key, currentRow, 'row_integrity');
         parkedDueExpiries.push((at ?? Date.now()) + ARCHIVE_RETENTION_MS);
       }
     }

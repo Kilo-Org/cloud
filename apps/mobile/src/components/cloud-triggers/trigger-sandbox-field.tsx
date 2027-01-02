@@ -13,7 +13,6 @@ import { View } from 'react-native';
 
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
-import { type TriggerDraft } from '@/lib/cloud-triggers/trigger-draft';
 import {
   describeDefaultSandbox,
   formatSandboxDestinationForAllocation,
@@ -32,8 +31,6 @@ type TriggerSandboxFieldProps = Readonly<{
   mode?: 'create' | 'edit';
   sandboxAllocation?: SandboxAllocation | null;
   initialSandboxAllocation?: SandboxAllocation | null;
-  draft?: TriggerDraft;
-  onDraftChange?: (next: TriggerDraft) => void;
   canSetSandboxAllocation?: boolean;
   sandboxSelection?: TriggerSandboxSelection;
   isLoadingCapabilities?: boolean;
@@ -48,8 +45,6 @@ export function TriggerSandboxField({
   mode = 'create',
   sandboxAllocation,
   initialSandboxAllocation = null,
-  draft,
-  onDraftChange,
   canSetSandboxAllocation = false,
   sandboxSelection,
   isLoadingCapabilities = false,
@@ -70,8 +65,7 @@ export function TriggerSandboxField({
       setUncontrolledOpen(next);
     }
   };
-  const allocation =
-    sandboxAllocation !== undefined ? sandboxAllocation : (draft?.sandboxAllocation ?? null);
+  const allocation = sandboxAllocation ?? null;
   const state: SandboxAllocationState = {
     mode,
     sandboxAllocation: allocation,
@@ -83,9 +77,6 @@ export function TriggerSandboxField({
   };
   const changeAllocation = (next: SandboxAllocation | null) => {
     onSandboxAllocationChange?.(next);
-    if (draft && onDraftChange) {
-      onDraftChange({ ...draft, sandboxAllocation: next });
-    }
   };
   const unchanged = isSandboxAllocationUnchanged(state);
   const unavailable = showUnavailableSandbox(state);

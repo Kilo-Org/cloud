@@ -2046,6 +2046,21 @@ test('extension-ci delegates Chrome e2e shards to GHA without poisoning suite ex
     assert.equal(mainSuites['kilo-mcp-catalog'].disposition, 'not_applicable');
     assert.deepEqual(mainSuites['kilo-mcp-catalog'].obligations, []);
     assert.equal(mainSuites.ci.disposition, 'execute');
+    assert.equal(mainSuites['extension-ci'].disposition, 'execute');
+    assert.deepEqual(mainSuites['extension-ci'].obligations, [
+      'extension/build-firefox',
+      'extension/verify',
+    ]);
+    assert.equal(
+      mainPlan.tasks.filter(
+        task =>
+          task.suite === 'extension-ci' &&
+          task.profile === 'hosted' &&
+          task.input.kind === 'extension-e2e-shard'
+      ).length,
+      0,
+      'full pushes keep Chrome e2e shards delegated to GHA'
+    );
   } finally {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);

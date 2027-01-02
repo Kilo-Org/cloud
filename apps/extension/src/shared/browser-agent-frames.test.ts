@@ -572,22 +572,22 @@ describe('scoped snapshot', () => {
     });
 
     expect(snapshot.lines[0]?.name).toBe(longValue.slice(0, MAX_BROWSER_TOOL_NAME_LENGTH));
-    expect(Object.hasOwn(snapshot, 'fullNames')).toBe(false);
 
     const capture = await captureAgentAriaSnapshot(session, {
       readableOrigins: ['https://app.example.com'],
     });
 
-    expect(Object.hasOwn(capture, 'fullNames')).toBe(false);
-
     const view = await captureAgentSnapshotView(session, {
       readableOrigins: ['https://app.example.com'],
     });
 
+    expect([
+      Object.hasOwn(snapshot, 'fullNames'),
+      Object.hasOwn(capture, 'fullNames'),
+      Object.hasOwn(view, 'fullNames'),
+    ]).toStrictEqual([false, false, false]);
     expect(view.lines[0]?.name).toBe('[masked]');
-    expect(view.text).not.toContain('SECRET');
-    expect(view.text).not.toContain('aaaa');
-    expect(Object.hasOwn(view, 'fullNames')).toBe(false);
+    expect(view.text).not.toMatch(/SECRET|aaaa/u);
   });
 
   it('keeps a mask token intact when a sensitive value straddles the name limit', async () => {

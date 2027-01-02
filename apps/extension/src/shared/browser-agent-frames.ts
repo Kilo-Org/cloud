@@ -9,6 +9,7 @@ import {
   maskSnapshotLineName,
   originPatternMatches,
   toBrowserOrigin,
+  truncatePreservingMask,
 } from './browser-agent-checks';
 import type { AgentSnapshotLine } from './browser-agent-checks';
 import { readFrameAgentProbes, readFrameSensitiveBoxes } from './browser-agent-probes';
@@ -1065,7 +1066,7 @@ const withholdUnanchoredSubtrees = (input: {
  * tab's main frame unless `rootFrameId` names a frame the caller targeted (a
  * granted iframe), whose document then becomes the snapshot.
  */
-export const captureAgentAriaSnapshot = async (
+export const captureAgentAriaSnapshot = (
   session: AgentFrameSession,
   scope: AgentReadScope,
   options: {
@@ -1077,6 +1078,7 @@ export const captureAgentAriaSnapshot = async (
   } = {}
 ): Promise<AgentSnapshotCapture> => captureAgentAriaSnapshotForView(session, scope, options);
 
+// eslint-disable-next-line max-params -- the capture and the full-name map it fills stay explicit
 const captureAgentAriaSnapshotForView = async (
   session: AgentFrameSession,
   scope: AgentReadScope,
@@ -1965,24 +1967,6 @@ export interface AgentSnapshotView extends AgentSnapshotCapture {
  * dropped and every password/one-time-code/payment value masked. Registering
  * the refs here keeps a ref from a readable frame resolvable by the next call.
  */
-const truncatePreservingMask = (value: string, max: number): string => {
-  if (value.length <= max) {
-    return value;
-  }
-
-  if (max <= 0) {
-    return '';
-  }
-
-  const tokenStart = value.lastIndexOf(MASKED_VALUE, max - 1);
-
-  if (tokenStart !== -1 && tokenStart + MASKED_VALUE.length > max) {
-    return value.slice(0, tokenStart);
-  }
-
-  return value.slice(0, max);
-};
-
 export const captureAgentSnapshotView = async (
   session: Pick<BrowserToolPageSession, 'probeWorlds' | 'send' | 'registerRefs'>,
   scope: AgentReadScope,
@@ -2040,12 +2024,10 @@ export const captureAgentSnapshotView = async (
     for (const value of probe.sensitiveValues) {
       const collapsed = collapseWhitespace(value);
 
-      if (collapsed === '') {
-        continue;
+      if (collapsed !== '') {
+        sensitiveValues.add(value);
+        sensitiveValues.add(collapsed);
       }
-
-      sensitiveValues.add(value);
-      sensitiveValues.add(collapsed);
     }
   }
 

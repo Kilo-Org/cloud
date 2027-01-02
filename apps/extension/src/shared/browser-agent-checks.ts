@@ -974,7 +974,7 @@ export const createSensitiveValueMasker = (
   values: readonly string[]
 ): ((text: string) => string) => {
   const sortedValues = [
-    ...new Set(values.map(collapseWhitespace).filter(value => value !== '')),
+    ...new Set(values.map(value => collapseWhitespace(value)).filter(value => value !== '')),
   ].toSorted((left, right) => right.length - left.length);
 
   if (sortedValues.length === 0) {
@@ -986,7 +986,7 @@ export const createSensitiveValueMasker = (
       .map(value =>
         value
           .split(' ')
-          .map(escapeRegExp)
+          .map(character => escapeRegExp(character))
           .join(String.raw`\s+`)
       )
       .join('|'),
@@ -1016,6 +1016,28 @@ export const maskSnapshotLineName = (
   const masked = mask(line.name);
 
   return line.textLeaf === true ? masked : mask(masked.replaceAll('"', ''));
+};
+
+/**
+ * Cuts a masked snapshot name to `max` characters without keeping a partial
+ * mask token at the end; a token that straddles the limit is dropped whole.
+ */
+export const truncatePreservingMask = (value: string, max: number): string => {
+  if (value.length <= max) {
+    return value;
+  }
+
+  if (max <= 0) {
+    return '';
+  }
+
+  const tokenStart = value.lastIndexOf(MASKED_VALUE, max - 1);
+
+  if (tokenStart !== -1 && tokenStart + MASKED_VALUE.length > max) {
+    return value.slice(0, tokenStart);
+  }
+
+  return value.slice(0, max);
 };
 
 export const maskSensitiveValues = (text: string, values: readonly string[]): string => {

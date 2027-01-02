@@ -419,3 +419,105 @@ describe('sendWithSessionRetirementFence', () => {
     expect(loggedLines(warn)).toHaveLength(1);
   });
 });
+
+describe('sendWithSessionRetirementFence personal lineage witness validation', () => {
+  const root = 'root-session';
+  const witness = [
+    { id: session, parent: root },
+    { id: root, parent: null },
+  ];
+  const lockedRow = (
+    id: string,
+    parent: string | null,
+    overrides: Record<string, unknown> = {}
+  ) => ({
+    session_id: id,
+    parent_session_id: parent,
+    kilo_user_id: user,
+    organization_id: null,
+    ...overrides,
+  });
+
+  function witnessTransaction(rows: Record<string, unknown>[], retired: readonly string[] = []) {
+    let statements = 0;
+    return {
+      execute: async () => {
+        statements += 1;
+        if (statements === 3) return { rows: retired.map(id => ({ session_id: id })) };
+        if (statements === 4) return { rows };
+        return { rows: [] };
+      },
+    };
+  }
+
+  it('validates every witness node in the retirement transaction before sending', async () => {
+    const transaction = vi.fn(async (run: (tx: unknown) => Promise<void>) => {
+      await run(witnessTransaction([lockedRow(session, root), lockedRow(root, null)]));
+    });
+    const send = vi.fn();
+    const stale = vi.fn();
+
+    await sendWithSessionRetirementFence({ transaction } as never, user, [session], send, {
+      personalLineageWitnesses: [{ sessionId: session, witness }],
+      onStalePersonalLineage: stale,
+    });
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(new Set());
+    expect(stale).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without sending when a witness owner, organization, or parent changed', async () => {
+    for (const rows of [
+      [lockedRow(session, root, { organization_id: 'org_1' }), lockedRow(root, null)],
+      [lockedRow(session, root, { kilo_user_id: 'other-user' }), lockedRow(root, null)],
+      [lockedRow(session, 'new-root'), lockedRow(root, null)],
+      [lockedRow(session, root)],
+    ]) {
+      const transaction = vi.fn(async (run: (tx: unknown) => Promise<void>) => {
+        await run(witnessTransaction(rows));
+      });
+      const send = vi.fn();
+      const stale = vi.fn();
+
+      await sendWithSessionRetirementFence({ transaction } as never, user, [session], send, {
+        personalLineageWitnesses: [{ sessionId: session, witness }],
+        onStalePersonalLineage: stale,
+      });
+
+      expect(send).not.toHaveBeenCalled();
+      expect(stale).toHaveBeenCalledWith(new Set([session]));
+    }
+  });
+
+  it('validates every distinct witness for one session before releasing the batch', async () => {
+    const otherRoot = 'new-root-session';
+    const otherWitness = [
+      { id: session, parent: otherRoot },
+      { id: otherRoot, parent: null },
+    ];
+    const transaction = vi.fn(async (run: (tx: unknown) => Promise<void>) => {
+      await run(
+        witnessTransaction([
+          lockedRow(session, root),
+          lockedRow(root, null),
+          lockedRow(otherRoot, null),
+        ])
+      );
+    });
+    const send = vi.fn();
+    const stale = vi.fn();
+
+    await sendWithSessionRetirementFence({ transaction } as never, user, [session], send, {
+      personalLineageWitnesses: [
+        { sessionId: session, witness },
+        { sessionId: session, witness: otherWitness },
+      ],
+      onStalePersonalLineage: stale,
+    });
+
+    expect(send).not.toHaveBeenCalled();
+    expect(stale).toHaveBeenCalledWith(new Set([session]));
+  });
+});

@@ -63,7 +63,10 @@ import {
 } from '../../src/services/personal-session-tree';
 import { sqlStateOf } from '../../src/util/db-failure';
 
-import { readPersonalRelayLineage } from '../../src/services/personal-relay-sessions';
+import {
+  readPersonalRelayLineage,
+  readPersonalRelayLineageWithWitnesses,
+} from '../../src/services/personal-relay-sessions';
 
 vi.mock('cloudflare:workers', () => {
   class WorkerBase {
@@ -185,6 +188,7 @@ vi.mock('../../src/dos/UserConnectionDO', async importOriginal => {
       notifyPersonalSessionRenamed,
       clearSession,
       notifySessionEvent,
+      invalidatePersonalRelayLineage: vi.fn(async () => undefined),
     }),
   };
 });
@@ -2480,6 +2484,170 @@ describe('Session Ingest user bearer boundaries', () => {
     expect(await readPersonalRelayLineage(client.db, userId, [grandchild, child])).toEqual(
       new Map()
     );
+  });
+
+  it('relay-lineage validates ordered ancestry and refreshes stale witnesses after re-parenting', async () => {
+    const root = await seedSession();
+    const child = await seedSession(null, { parent_session_id: root });
+    const grandchild = await seedSession(null, { parent_session_id: child });
+    const newRoot = await seedSession();
+    const initial = (
+      await readPersonalRelayLineageWithWitnesses(client.db, userId, [grandchild])
+    ).get(grandchild);
+    expect(initial?.witness).toEqual([
+      { id: grandchild, parent: child },
+      { id: child, parent: root },
+      { id: root, parent: null },
+    ]);
+
+    let delivered = 0;
+    await sendWithSessionRetirementFence(
+      client.db,
+      userId,
+      [grandchild, root],
+      retired => {
+        expect(retired.has(grandchild)).toBe(false);
+        delivered += 1;
+      },
+      { personalLineageWitnesses: [{ sessionId: grandchild, witness: initial!.witness }] }
+    );
+    expect(delivered).toBe(1);
+
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ parent_session_id: newRoot })
+      .where(eq(cli_sessions_v2.session_id, child));
+    let stale: ReadonlySet<string> | undefined;
+    let staleDelivered = 0;
+    await sendWithSessionRetirementFence(
+      client.db,
+      userId,
+      [grandchild, root],
+      () => {
+        staleDelivered += 1;
+      },
+      {
+        personalLineageWitnesses: [{ sessionId: grandchild, witness: initial!.witness }],
+        onStalePersonalLineage: ids => {
+          stale = ids;
+        },
+      }
+    );
+    expect(staleDelivered).toBe(0);
+    expect(stale).toEqual(new Set([grandchild]));
+
+    const refreshed = (
+      await readPersonalRelayLineageWithWitnesses(client.db, userId, [grandchild])
+    ).get(grandchild);
+    expect(refreshed?.root).toBe(newRoot);
+    expect(refreshed?.witness).toEqual([
+      { id: grandchild, parent: child },
+      { id: child, parent: newRoot },
+      { id: newRoot, parent: null },
+    ]);
+    await sendWithSessionRetirementFence(
+      client.db,
+      userId,
+      [grandchild, newRoot],
+      () => {
+        delivered += 1;
+      },
+      { personalLineageWitnesses: [{ sessionId: grandchild, witness: refreshed!.witness }] }
+    );
+    expect(delivered).toBe(2);
+
+    await reclassify(child);
+    expect(await readPersonalRelayLineageWithWitnesses(client.db, userId, [grandchild])).toEqual(
+      new Map()
+    );
+
+    await client.db.insert(cli_session_retirements).values({
+      kilo_user_id: userId,
+      session_id: root,
+      erase_root_session_id: root,
+    });
+    let retiredSend = false;
+    await sendWithSessionRetirementFence(client.db, userId, [grandchild, root], retired => {
+      if (!retired.has(root)) retiredSend = true;
+    });
+    expect(retiredSend).toBe(false);
+    await client.db
+      .delete(cli_session_retirements)
+      .where(eq(cli_session_retirements.session_id, root));
+    await client.db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, grandchild));
+    expect(await readPersonalRelayLineageWithWitnesses(client.db, userId, [grandchild])).toEqual(
+      new Map()
+    );
+  });
+
+  it('relay-lineage holds validated ancestor rows locked through delivery', async () => {
+    const root = await seedSession();
+    const child = await seedSession(null, { parent_session_id: root });
+    const grandchild = await seedSession(null, { parent_session_id: child });
+    const lineage = (
+      await readPersonalRelayLineageWithWitnesses(client.db, userId, [grandchild])
+    ).get(grandchild)!;
+    const relayTag = `relay-lineage-${grandchild}`;
+    const mutationTag = `relay-mutation-${grandchild}`;
+    const relayDb = getWorkerDb(taggedConnection(relayTag));
+    const mutationDb = getWorkerDb(taggedConnection(mutationTag));
+    const order: string[] = [];
+    let mutation: Promise<unknown> | undefined;
+    let witnessQueryPaused = true;
+    const gated = {
+      transaction<T>(run: (tx: SessionDeleteTransaction) => Promise<T>) {
+        return relayDb.transaction(tx =>
+          run(
+            new Proxy(tx, {
+              get(target, key, receiver) {
+                if (key !== 'execute') return Reflect.get(target, key, receiver);
+                return async (query: SQL) => {
+                  const result = await target.execute(query);
+                  if (
+                    witnessQueryPaused &&
+                    query.queryChunks.includes(cli_sessions_v2) &&
+                    !query.queryChunks.includes(cli_session_retirements)
+                  ) {
+                    witnessQueryPaused = false;
+                    mutation = mutationDb
+                      .update(cli_sessions_v2)
+                      .set({ parent_session_id: null })
+                      .where(
+                        and(
+                          eq(cli_sessions_v2.session_id, child),
+                          eq(cli_sessions_v2.kilo_user_id, userId)
+                        )
+                      )
+                      .then(() => {
+                        order.push('mutated');
+                      });
+                    expect(await waitsForDelete(mutationTag, relayTag, mutation)).toBe(true);
+                    order.push('validated');
+                  }
+                  return result;
+                };
+              },
+            })
+          )
+        );
+      },
+    };
+    await sendWithSessionRetirementFence(
+      gated as never,
+      userId,
+      [grandchild, root],
+      () => {
+        order.push('send');
+      },
+      { personalLineageWitnesses: [{ sessionId: grandchild, witness: lineage.witness }] }
+    );
+    await mutation;
+    expect(order).toEqual(['validated', 'send', 'mutated']);
+    const [row] = await client.db
+      .select({ parent: cli_sessions_v2.parent_session_id })
+      .from(cli_sessions_v2)
+      .where(eq(cli_sessions_v2.session_id, child));
+    expect(row?.parent).toBeNull();
   });
 
   it('accepts an owned personal diff upload under the scoped write credential', async () => {

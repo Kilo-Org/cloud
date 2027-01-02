@@ -225,9 +225,11 @@ export async function ssoAuthorityForDomain(
 /** The authority of a WorkOS connection an identity provider named, as Web answers it. */
 export async function ssoAuthorityForConnection(
   sso: SsoAuthority,
-  workosConnectionId: string
+  workosConnectionId: string,
+  options?: SsoAuthorityOptions
 ): Promise<OrgAuthority> {
-  return orgAuthorityOf(await sso({ kind: 'connection', workosConnectionId }));
+  const request = { kind: 'connection', workosConnectionId } as const;
+  return orgAuthorityOf(await (options === undefined ? sso(request) : sso(request, options)));
 }
 
 /**

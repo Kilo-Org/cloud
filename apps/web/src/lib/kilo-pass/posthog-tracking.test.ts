@@ -49,12 +49,10 @@ describe('Kilo Pass PostHog tracking', () => {
   it('captures stripe purchase completed with snake_case wire properties', () => {
     trackKiloPassPurchaseCompleted({
       channel: 'stripe',
-      distinctId: 'canary-email@example.test',
       userId: 'user-456',
       tier: KiloPassTier.Tier19,
       cadence: KiloPassCadence.Yearly,
       purchaseKind: 'renewal',
-      stripeInvoiceId: 'in_canary_invoice',
       amountPaidUsd: 19,
       currency: 'usd',
       livemode: true,
@@ -79,12 +77,10 @@ describe('Kilo Pass PostHog tracking', () => {
     const invalidCurrency = 'NOT-A-CURRENCY-CANARY';
     trackKiloPassPurchaseCompleted({
       channel: 'stripe',
-      distinctId: 'canary-email@example.test',
       userId: 'user-789',
       tier: KiloPassTier.Tier199,
       cadence: KiloPassCadence.Monthly,
       purchaseKind: 'renewal',
-      stripeInvoiceId: 'in_canary_invoice_789',
       amountPaidUsd: -5,
       currency: invalidCurrency,
       livemode: true,
@@ -96,14 +92,10 @@ describe('Kilo Pass PostHog tracking', () => {
     expect(serialized).toContain('currency');
     expect(serialized).toContain('amount_paid_usd');
     expect(serialized).not.toContain(invalidCurrency);
-    expect(serialized).not.toContain('canary-email@example.test');
-    expect(serialized).not.toContain('in_canary_invoice_789');
   });
 
   it('does not leak PII canaries into analytics or error payloads', () => {
-    const emailCanary = 'canary-email@example.test';
     const accountCanary = 'canary-account-123';
-    const invoiceCanary = 'canary-invoice-456';
     const error = new Error('capture failed');
     mockCapture.mockImplementation(() => {
       throw error;
@@ -112,12 +104,10 @@ describe('Kilo Pass PostHog tracking', () => {
     expect(() =>
       trackKiloPassPurchaseCompleted({
         channel: 'stripe',
-        distinctId: emailCanary,
         userId: accountCanary,
         tier: KiloPassTier.Tier49,
         cadence: KiloPassCadence.Monthly,
         purchaseKind: 'upgrade',
-        stripeInvoiceId: invoiceCanary,
         amountPaidUsd: 49,
         currency: 'usd',
         livemode: true,
@@ -129,12 +119,10 @@ describe('Kilo Pass PostHog tracking', () => {
       | undefined;
     const serializedProperties = JSON.stringify(captureCall?.properties);
     const serializedSentry = JSON.stringify(mockCaptureException.mock.calls);
-    for (const canary of [emailCanary, accountCanary, invoiceCanary]) {
+    for (const canary of [accountCanary]) {
       expect(serializedProperties).not.toContain(canary);
       expect(serializedSentry).not.toContain(canary);
     }
-    expect(JSON.stringify(mockCapture.mock.calls)).not.toContain(emailCanary);
-    expect(JSON.stringify(mockCapture.mock.calls)).not.toContain(invoiceCanary);
 
     expect(mockCapture).toHaveBeenCalledWith(
       expect.objectContaining({ distinctId: accountCanary })

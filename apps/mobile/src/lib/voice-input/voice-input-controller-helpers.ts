@@ -1,5 +1,6 @@
 import { classifyVoiceInputPermission, type VoiceInputFeedback } from './voice-input-state';
 import { type VoiceInputNative } from './voice-input-controller';
+import { type VoiceInputEngineName } from './voice-input-engine-mode';
 
 type PermissionResult =
   | { kind: 'granted' }
@@ -10,6 +11,7 @@ export type Lifecycle = { disposed: boolean };
 
 export type PendingVoiceInputStart = {
   cancelled: boolean;
+  engine: VoiceInputEngineName;
   owner: string;
 };
 
@@ -20,6 +22,11 @@ export function createVoiceInputStartQueue() {
   return {
     cancel: (owner?: string) => {
       if (pending && (owner === undefined || pending.owner === owner)) {
+        pending.cancelled = true;
+      }
+    },
+    cancelEngine: (engine: VoiceInputEngineName) => {
+      if (pending?.engine === engine) {
         pending.cancelled = true;
       }
     },

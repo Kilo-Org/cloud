@@ -4,88 +4,14 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
+import { extractJavaMethod, stripJavaComments } from './terminal-source.test-helpers';
+
 const styleSource = stripJavaComments(
   readFileSync(
     new URL('android/src/main/java/com/termux/terminal/TextStyle.java', import.meta.url),
     'utf8'
   )
 );
-
-function stripJavaComments(source: string): string {
-  let result = '';
-  for (let i = 0; i < source.length;) {
-    const ch = source[i];
-    const next = source[i + 1];
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      result += ch;
-      i++;
-      while (i < source.length) {
-        const current = source[i];
-        result += current;
-        i++;
-        if (current === '\\' && i < source.length) {
-          result += source[i];
-          i++;
-        } else if (current === quote) {
-          break;
-        }
-      }
-      continue;
-    }
-    if (ch === '/' && next === '/') {
-      i += 2;
-      while (i < source.length && source[i] !== '\n') i++;
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
-      i += 2;
-      continue;
-    }
-    result += ch;
-    i++;
-  }
-  return result;
-}
-
-function findClosingBrace(source: string, openIndex: number): number {
-  let depth = 0;
-  for (let i = openIndex; i < source.length; i++) {
-    if (source[i] === '{') depth++;
-    if (source[i] === '}') {
-      depth--;
-      if (depth === 0) return i;
-    }
-  }
-  throw new Error('Unbalanced braces in TextStyle.java');
-}
-
-function extractMethod(source: string, name: string): { params: string[]; body: string } {
-  const pattern = new RegExp(
-    `\\b(?:(?:public|private|protected)\\s+)?(?:static\\s+)?(?:final\\s+)?[\\w<>\\[\\]]+\\s+${name}\\s*\\(`
-  );
-  const match = pattern.exec(source);
-  if (!match) throw new Error(`Missing TextStyle method: ${name}`);
-  const openParen = source.indexOf('(', match.index);
-  const closeParen = source.indexOf(')', openParen);
-  if (openParen === -1 || closeParen === -1) throw new Error(`Malformed TextStyle method: ${name}`);
-  const rawParams = source.slice(openParen + 1, closeParen).trim();
-  const params =
-    rawParams.length === 0
-      ? []
-      : rawParams.split(',').map(param => {
-          const paramName = param.trim().split(/\s+/).at(-1);
-          if (!paramName || !/^\w+$/.test(paramName)) {
-            throw new Error(`Malformed TextStyle parameter in ${name}`);
-          }
-          return paramName;
-        });
-  const open = source.indexOf('{', closeParen);
-  const close = findClosingBrace(source, open);
-  return { params, body: source.slice(open + 1, close) };
-}
 
 function toBigIntExpression(expression: string): string {
   return expression.replaceAll(/\b(0x[\da-f]+|0b[01]+|\d+)L?\b/g, '$1n');
@@ -136,7 +62,7 @@ function buildHelpers(): TextStyleHelpers {
   const constantNames = constantEntries.map(([name]) => name);
   const constantValues = constantEntries.map(([, value]) => value);
   const compile = (name: string) => {
-    const { params, body } = extractMethod(styleSource, name);
+    const { params, body } = extractJavaMethod(styleSource, name);
     return new Function(
       ...constantNames,
       ...params,

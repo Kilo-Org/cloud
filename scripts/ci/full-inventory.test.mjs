@@ -144,7 +144,7 @@ test('full inventory covers every family with the real base preserved', () => {
   assert.deepEqual(inventory.families.lint, groups.lint_groups);
   assert.equal(inventory.families.uts.length, 6);
   assert.ok(inventory.families.workspaces.includes('cloudflare-sts#mint-core'));
-  for (let shard = 1; shard <= 4; shard++) {
+  for (let shard = 1; shard <= 8; shard++) {
     assert.ok(
       inventory.families.workspaces.includes(`cloudflare-uts#repo-script-${shard}`),
       `repo-script-${shard}`

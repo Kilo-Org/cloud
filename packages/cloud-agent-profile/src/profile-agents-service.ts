@@ -325,21 +325,3 @@ export function materializeAgentsForSession(rows: StoredAgentForSessionRow[]): S
     skippedSlugs: rows.filter(row => isReservedAgentSlug(row.slug)).map(row => row.slug),
   };
 }
-
-/**
- * A stored agent whose id belongs to the CLI stays visible in the profile
- * editor, and a session materializes only the agents that have an id of their
- * own.
- */
-export async function getAgentsForSession(db: WorkerDb, profileId: string): Promise<SessionAgents> {
-  const rows = await db
-    .select({
-      slug: agent_environment_profile_agents.slug,
-      name: agent_environment_profile_agents.name,
-      config: agent_environment_profile_agents.config,
-    })
-    .from(agent_environment_profile_agents)
-    .where(eq(agent_environment_profile_agents.profile_id, profileId))
-    .orderBy(agent_environment_profile_agents.slug);
-  return materializeAgentsForSession(rows);
-}

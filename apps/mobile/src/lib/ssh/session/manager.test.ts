@@ -4,11 +4,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { setActiveAccountUserId } from '@/lib/auth/active-account-state';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
+import { handleForwardError } from '../forwards-runtime';
 import { type SshHost } from '../hosts';
 import {
   closeSession,
   decideHostKey,
   endShell,
+  ensureSshEvents,
   openSession,
   resumeSshSessions,
   submitPassphrase,
@@ -34,6 +36,10 @@ const state = vi.hoisted(() => ({
   disconnect: vi.fn<(sessionId: string) => Promise<void>>(),
   closeShell: vi.fn<(shellId: string) => void>(),
   secureStore: new Map<string, string>(),
+  listeners: new Map<
+    string,
+    (notice: { sessionId: string; forwardId?: string; message?: string }) => void
+  >(),
 }));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn((key: string) => Promise.resolve(state.secureStore.get(key) ?? null)),
@@ -54,7 +60,14 @@ vi.mock('../native', () => ({
       answerPrompts: state.answerPrompts,
       disconnect: state.disconnect,
       closeShell: state.closeShell,
-      addSshListener: vi.fn(),
+      addSshListener: vi.fn(
+        (
+          event: string,
+          listener: (notice: { sessionId: string; forwardId?: string; message?: string }) => void
+        ) => {
+          state.listeners.set(event, listener);
+        }
+      ),
     })
   ),
 }));
@@ -177,6 +190,16 @@ beforeEach(async () => {
       phase: { kind: 'reconnecting', attempt: 2, reason: 'disconnected' },
     });
   });
+});
+
+it('forwards the native forward id to the forward error handler', async () => {
+  await ensureSshEvents();
+  const listener = state.listeners.get('onForwardError');
+  expect(listener).toBeDefined();
+
+  listener?.({ sessionId: 'native', forwardId: 'forward-1', message: 'failed' });
+
+  expect(handleForwardError).toHaveBeenCalledWith('native', 'forward-1');
 });
 
 describe('native transport and terminal close ordering', () => {

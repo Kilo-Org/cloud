@@ -17,6 +17,7 @@ export async function invalidFetches(url: string, init: RequestInit) {
   await fetch(url, { signal: AbortSignal.any([]) }); // reported
   await fetch(url, { ...(flag ? { signal: input.signal } : {}) }); // reported
   await fetch(url, { ...(flag ? { signal: AbortSignal.timeout(5) } : {}) }); // reported
+  await fetch(url, { ...(flag ? { signal: timeoutSignal } : { headers: {} }) }); // reported
   const localOptions = { headers: {} };
   await fetch(url, localOptions); // reported
   const localSignalOptions = { signal: input.signal };

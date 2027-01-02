@@ -60,7 +60,7 @@ async function fixture(credential: 'exchanged grant' | 'direct UTS') {
           row.push(policy === 'unavailable' ? null : policy);
         }
         if (sql.includes('organization_sso_domains')) {
-          row.push(org, null, [], null, null, null, [], null, null, null);
+          row.push(org, null, [], [], null, null, null, [], null, null, null);
         }
         return { rows: [row] };
       }

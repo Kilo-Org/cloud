@@ -64,6 +64,13 @@
       "when": 1798243200000,
       "tag": "0008_kv_blank_candidate_draft_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1799000000000,
+      "tag": "0009_ssh_known_hosts_case_insensitive",
+      "breakpoints": true
     }
   ]
 }

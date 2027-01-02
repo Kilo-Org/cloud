@@ -202,6 +202,7 @@ describe('upstreamRequest through the secure proxy', () => {
     global.fetch = originalFetch;
     mockConfig.expectedOrigin = undefined;
     mintedToken.mockReset();
+    mintedWithin.mockReset();
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
     delete process.env.KILO_STS_WORKLOAD;
@@ -298,10 +299,15 @@ describe('upstreamRequest through the secure proxy', () => {
 });
 
 describe('secure proxy STS admission', () => {
+  beforeEach(() => {
+    mintedWithin.mockReset().mockImplementation(withinMock);
+  });
+
   afterEach(() => {
     global.fetch = originalFetch;
     mockConfig.expectedOrigin = undefined;
     mintedToken.mockReset();
+    mintedWithin.mockReset();
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
     delete process.env.KILO_STS_WORKLOAD;

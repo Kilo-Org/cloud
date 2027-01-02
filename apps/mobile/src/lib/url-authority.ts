@@ -229,7 +229,7 @@ export function isPublicHttpsUrl(url: string): boolean {
 }
 
 /** The path and query of an `http(s)` URL, with the authority removed. */
-function urlPathOf(url: string): string {
+export function urlPathOf(url: string): string {
   const schemeEnd = url.indexOf('://');
   const remainder = url.slice(schemeEnd + 3);
   const authorityEnd = remainder.search(/[/?#]/);
@@ -241,7 +241,7 @@ function urlPathOf(url: string): string {
 }
 
 /** The path of an `http(s)` URL with its query and fragment removed. */
-function basePathOf(path: string): string {
+export function basePathOf(path: string): string {
   const queryIndex = path.search(/[?#]/);
   return queryIndex === -1 ? path : path.slice(0, queryIndex);
 }

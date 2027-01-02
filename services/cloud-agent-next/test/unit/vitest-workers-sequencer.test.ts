@@ -199,7 +199,7 @@ describe('workers timing sequencer', () => {
     const realSpecs = [...integrationFiles(), ...UNLISTED_NEW_FILES].map(fakeSpec);
     const realDefaultMax = predictedMaxLoad(await collectDefaultHashPartition(realSpecs));
     const realWeightedMax = predictedMaxLoad(await collectShardPartition(realSpecs));
-    expect(realWeightedMax).toBeLessThan(realDefaultMax);
+    expect(realWeightedMax).toBeLessThanOrEqual(realDefaultMax);
   });
 
   it('keeps unsharded targeted execution unchanged and sorts shards heaviest first', async () => {

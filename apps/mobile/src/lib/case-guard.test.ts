@@ -59,6 +59,7 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'lib/telemetry/mcp-sse-probe.ts': 'HTTP header-name and media-type comparison',
   'lib/telemetry/sentry-scrub-request.ts': 'HTTP header-name comparison',
   'lib/pr-review/diff/highlight.ts': 'file-extension normalization',
+  'lib/pr-review/merge/head-sha.ts': 'hex head SHA comparison and submission key',
   'lib/pr-review/merge/merge-blocked-reasons.ts': 'merge-method wire-code lookup key',
   'lib/repo-key.ts': 'repository lookup key normalization',
   'lib/pr-review/provider-pr-url.ts': 'URL scheme/host comparison',

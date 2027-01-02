@@ -1731,14 +1731,22 @@ export class DeployTokenDO extends DurableObject<Env> {
       ) {
         continue;
       }
+      const marked = this.#db
+        .update(schema.deployToken)
+        .set({ deleteCause: 'grant_withdrawn' })
+        .where(
+          and(
+            eq(schema.deployToken.slot, row.slot),
+            eq(schema.deployToken.state, 'active'),
+            isNull(schema.deployToken.deleteCause)
+          )
+        )
+        .returning({ slot: schema.deployToken.slot })
+        .get();
+      if (marked === undefined) continue;
       console.warn('sts: deploy token owed for deletion; its grant was withdrawn or narrowed', {
         workload: row.workload,
       });
-      this.#db
-        .update(schema.deployToken)
-        .set({ deleteCause: 'grant_withdrawn' })
-        .where(eq(schema.deployToken.slot, row.slot))
-        .run();
     }
   }
 
@@ -3116,9 +3124,11 @@ export class DeployTokenDO extends DurableObject<Env> {
 
   /**
    * Deletes one expired token the sweep found, or one whose deletion failed before, and audits the
-   * attempt. A failure keeps the token in `deploy_token_sweep_retry`, which the sweep passes over
-   * from then on. A failure of the token's own (a 403, a 5xx, no answer, no credential) doubles its
-   * wait up to the sweep's interval; a 401 or a 429 adds none, as the credential hold or
+   * attempt. Before calling Cloudflare it persists the token and its next retry in
+   * `deploy_token_sweep_retry` and flushes it, so a crash after the external delete still leaves a
+   * row for the cold-start alarm to retry by id and audit. A failure keeps the row, which the sweep
+   * passes over from then on. A failure of the token's own (a 403, a 5xx, no answer, no credential)
+   * doubles its wait up to the sweep's interval; a 401 or a 429 adds none, as the credential hold or
    * Cloudflare's wait already delays every call. Its `delete_failed` row is written once, until
    * Cloudflare deleted the token or no longer has it.
    */
@@ -3126,9 +3136,13 @@ export class DeployTokenDO extends DurableObject<Env> {
     orphan: ListedToken,
     retry: DeployTokenSweepRetryRow | undefined
   ): Promise<DeployTokenDeletionResult> {
-    const failure = await this.#deleteAtCloudflare(orphan.id);
-    const result: DeployTokenDeletionResult =
-      failure === null ? 'deleted' : failure === 'gone' ? 'gone' : 'delete_failed';
+    const priorAttempts = retry?.attempts ?? 0;
+    const nextAttempts = priorAttempts + 1;
+    const startedAt = Date.now();
+    const backoff = Math.min(
+      DEPLOY_TOKEN_SWEEP_INTERVAL_MS,
+      DEPLOY_TOKEN_DELETE_RETRY_MS * 2 ** (nextAttempts - 1)
+    );
     const recordRetry = (attempts: number, retryAt: number) => {
       this.#db
         .insert(schema.deployTokenSweepRetry)
@@ -3145,22 +3159,18 @@ export class DeployTokenDO extends DurableObject<Env> {
         })
         .run();
     };
+    recordRetry(nextAttempts, startedAt + backoff);
+    await this.ctx.storage.sync();
+    const failure = await this.#deleteAtCloudflare(orphan.id);
+    const result: DeployTokenDeletionResult =
+      failure === null ? 'deleted' : failure === 'gone' ? 'gone' : 'delete_failed';
     if (failure !== null && failure !== 'gone') {
       console.error('sts: deploy token sweep deletion failed; it is tried again later', {
         detail: failure.detail,
       });
       this.#noteFailure(failure);
       const own = !failure.credentialRefused && failure.retryAfterMs === null;
-      const attempts = (retry?.attempts ?? 0) + (own ? 1 : 0);
-      const now = Date.now();
-      const retryAt = own
-        ? now +
-          Math.min(
-            DEPLOY_TOKEN_SWEEP_INTERVAL_MS,
-            DEPLOY_TOKEN_DELETE_RETRY_MS * 2 ** (attempts - 1)
-          )
-        : now;
-      recordRetry(attempts, retryAt);
+      if (!own) recordRetry(priorAttempts, Date.now());
       if (retry?.failureAudited === true) return result;
     }
     try {
@@ -3179,16 +3189,6 @@ export class DeployTokenDO extends DurableObject<Env> {
       );
     } catch (error) {
       console.error('sts: deploy token sweep audit append failed', { reason: errorName(error) });
-      if (result !== 'delete_failed') {
-        const attempts = (retry?.attempts ?? 0) + 1;
-        const retryAt =
-          Date.now() +
-          Math.min(
-            DEPLOY_TOKEN_SWEEP_INTERVAL_MS,
-            DEPLOY_TOKEN_DELETE_RETRY_MS * 2 ** (attempts - 1)
-          );
-        recordRetry(attempts, retryAt);
-      }
       return result;
     }
     if (result === 'delete_failed') {

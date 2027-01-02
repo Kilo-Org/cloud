@@ -14,6 +14,7 @@ import {
   type CustomRouterErrorResponse,
   type CustomRouterDefinition,
   type CustomRouterReference,
+  buildRoutingConstraints,
   normalizeRoutingRequest,
 } from '@kilocode/auto-routing-contracts';
 import type {
@@ -109,13 +110,10 @@ function buildDecidePayload(params: EfficientDecisionParams): DecidePayload | nu
   // entirely when both would be absent, so today's payload shape is preserved
   // byte-for-byte for text-only, sub-token requests.
   const { input: normalizedInput, requiredInputModalities, promptTokensEstimate } = normalized;
-  const constraints: MirrorPayload['constraints'] =
-    requiredInputModalities.length > 0 || promptTokensEstimate > 0
-      ? {
-          ...(requiredInputModalities.length > 0 ? { requiredInputModalities } : {}),
-          ...(promptTokensEstimate > 0 ? { promptTokensEstimate } : {}),
-        }
-      : undefined;
+  const constraints: MirrorPayload['constraints'] = buildRoutingConstraints({
+    requiredInputModalities,
+    promptTokensEstimate,
+  });
 
   return {
     input: normalizedInput,
@@ -298,7 +296,7 @@ export async function fetchEfficientAutoDecision(
   };
 }
 
-async function isClassifierRefusal(response: Response): Promise<boolean> {
+async function readClassifierRefusal(response: Response): Promise<boolean> {
   const body: unknown = await response.json().catch(() => null);
   return isRecord(body) && body.error === CLASSIFIER_NOT_ALLOWED_ERROR;
 }
@@ -325,9 +323,11 @@ export async function fetchAutoRoutingPreview(
       signal,
     });
     if (!response.ok) {
-      if (response.status === 403 && (await isClassifierRefusal(response))) {
-        return CLASSIFIER_NOT_ALLOWED_ERROR;
+      if (response.status === 403) {
+        const classifierRefusal = await readClassifierRefusal(response);
+        if (classifierRefusal) return CLASSIFIER_NOT_ALLOWED_ERROR;
       }
+      await response.body?.cancel().catch(() => undefined);
       console.warn('Auto routing preview worker unavailable', {
         status: response.status,
         ...responseDiagnostics(response),

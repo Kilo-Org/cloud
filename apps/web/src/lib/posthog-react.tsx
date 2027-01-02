@@ -7,18 +7,6 @@ export type PostHogClient = typeof posthog;
 
 type PostHogContextValue = { client: PostHogClient };
 
-type FeatureFlagClient = {
-  onFeatureFlags?: (callback: () => void) => (() => void) | void;
-  isFeatureEnabled?: (flag: string) => boolean | undefined;
-  getFeatureFlag?: (flag: string) => string | boolean | undefined;
-  getFeatureFlagResult?: (
-    flag: string,
-    options?: { send_event?: boolean }
-  ) => { payload?: unknown } | undefined;
-  getFeatureFlagPayload?: (flag: string) => unknown;
-  getActiveFlags?: () => string[];
-};
-
 const fallbackClient = new Proxy(
   {},
   {
@@ -56,7 +44,7 @@ export function usePostHog(): PostHogClient {
 }
 
 export function useFeatureFlagEnabled(flag: string): boolean | undefined {
-  const client = usePostHog() as unknown as FeatureFlagClient;
+  const client = usePostHog();
   const [enabled, setEnabled] = useState<boolean | undefined>(() => {
     const value = client.isFeatureEnabled?.(flag);
     return typeof value === 'boolean' ? value : undefined;
@@ -78,7 +66,7 @@ export function useFeatureFlagEnabled(flag: string): boolean | undefined {
 }
 
 export function useFeatureFlagVariantKey(flag: string): string | boolean | undefined {
-  const client = usePostHog() as unknown as FeatureFlagClient;
+  const client = usePostHog();
   const [variant, setVariant] = useState<string | boolean | undefined>(() =>
     client.getFeatureFlag?.(flag)
   );
@@ -98,7 +86,7 @@ export function useFeatureFlagVariantKey(flag: string): string | boolean | undef
 }
 
 export function useFeatureFlagPayload(flag: string): unknown {
-  const client = usePostHog() as unknown as FeatureFlagClient;
+  const client = usePostHog();
   const [payload, setPayload] = useState<unknown>(
     () => client.getFeatureFlagResult?.(flag, { send_event: false })?.payload
   );
@@ -118,7 +106,7 @@ export function useFeatureFlagPayload(flag: string): unknown {
 }
 
 export function useFeatureFlagResult(flag: string): { payload?: unknown } | undefined {
-  const client = usePostHog() as unknown as FeatureFlagClient;
+  const client = usePostHog();
   const [result, setResult] = useState<{ payload?: unknown } | undefined>(() =>
     client.getFeatureFlagResult?.(flag)
   );
@@ -138,12 +126,12 @@ export function useFeatureFlagResult(flag: string): { payload?: unknown } | unde
 }
 
 export function useActiveFeatureFlags(): string[] {
-  const client = usePostHog() as unknown as FeatureFlagClient;
-  const [flags, setFlags] = useState<string[]>(() => client.getActiveFlags?.() ?? []);
+  const client = usePostHog();
+  const [flags, setFlags] = useState<string[]>(() => client.featureFlags?.getFlags?.() ?? []);
 
   useEffect(() => {
     const update = () => {
-      setFlags(client.getActiveFlags?.() ?? []);
+      setFlags(client.featureFlags?.getFlags?.() ?? []);
     };
     update();
     const unsubscribe = client.onFeatureFlags?.(update);

@@ -55,7 +55,6 @@ import {
 import {
   assertOpenAiOrganizationConnectAuthorized,
   buildOpenAiAccountInfo,
-  openAiChatGptConnectFailureUrl,
   openAiChatGptConnectOwner,
   openAiChatGptConnectRequiredRoles,
   probeAndMarkOpenAiChatGptEligibility,
@@ -125,9 +124,6 @@ describe('ChatGPT connect contracts', () => {
     expect(openAiChatGptConnectErrorUrl('/byok', 'LINKING-FAILED')).toBe(
       '/byok?openai_error=LINKING-FAILED'
     );
-    expect(openAiChatGptConnectFailureUrl('org-1', 'LINKING-FAILED')).toBe(
-      '/organizations/org-1/byok?openai_error=LINKING-FAILED'
-    );
   });
 
   it('scopes OAuth error parameters by connection card while keeping the legacy default', () => {
@@ -141,9 +137,6 @@ describe('ChatGPT connect contracts', () => {
     );
     expect(openAiChatGptConnectErrorUrl('/byok', 'access_denied', 'shared_services')).toBe(
       '/byok?openai_shared_services_error=access_denied'
-    );
-    expect(openAiChatGptConnectFailureUrl('org-1', 'LINKING-FAILED', 'shared_services')).toBe(
-      '/organizations/org-1/byok?openai_shared_services_error=LINKING-FAILED'
     );
   });
 

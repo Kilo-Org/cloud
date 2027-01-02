@@ -908,10 +908,6 @@ export async function environmentSnapshotLaunch(
       buildId: decision.block.buildId ?? undefined,
       environmentId: decision.block.environmentId,
     });
-    await notifyPreparingRoutes(owners.routes.context(state), {
-      step: ENVIRONMENT_SNAPSHOT_STEP,
-      detail: decision.block.detail,
-    });
     throw new EnvironmentSnapshotRequiredError(decision.block);
   }
   log({

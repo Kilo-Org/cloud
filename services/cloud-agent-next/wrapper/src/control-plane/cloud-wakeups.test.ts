@@ -1,6 +1,7 @@
 import { expect, it } from 'bun:test';
 import { createControlDiagnosticProjector } from '../../../src/shared/control-diagnostics.js';
 import {
+  CLOUD_WAKEUP_INSTRUCTION_KEY,
   cloudWakeupInstruction,
   type CloudWakeup,
   type CloudWakeupCommand,
@@ -217,18 +218,7 @@ it.each(['sleep', 'stay-awake'] as const)(
       });
       expect(process.env.KILO_CLOUD_WAKEUP_SECRET).toBeUndefined();
 
-      const due = new Date(dueAt).toISOString();
-      const modeLabel = mode === 'sleep' ? 'Sleep' : 'Stay awake';
-      const notes =
-        mode === 'sleep'
-          ? 'A snapshot preserves files and chat state, not running processes, terminals, or memory. Active workspace work can prevent early stop.'
-          : 'Cloud will keep the sandbox awake for this wakeup.';
-      const instructionMode =
-        mode === 'sleep'
-          ? 'Sleep. A snapshot preserves files and chat state, not running processes, terminals, or memory.'
-          : 'Stay awake.';
-      const expectedEntry = `${wakeup.id}: due ${due}. Mode: ${modeLabel}. ${notes}`;
-      const expectedInstruction = `${wakeup.id}: due ${due}. Mode: ${instructionMode}`;
+      const expectedEntry = cloudWakeupInstruction(wakeup);
 
       const result = await scheduleTool.execute(
         { delay: '20s', prompt: marker },
@@ -245,7 +235,7 @@ it.each(['sleep', 'stay-awake'] as const)(
       expect(result.content).toContain(marker);
       expect(entries).toHaveLength(1);
       expect(entries[0]?.sessionID).toBe(spec.kiloSessionId);
-      expect(entries[0]?.key).toBe('cloud-wakeup');
+      expect(entries[0]?.key).toBe(CLOUD_WAKEUP_INSTRUCTION_KEY);
       expect(entries[0]?.value).toBe(expectedEntry);
       expect(entries[0]?.value).not.toContain(marker);
 
@@ -259,7 +249,7 @@ it.each(['sleep', 'stay-awake'] as const)(
       expect(entries[1]?.value).not.toContain(alternate);
 
       const instruction = cloudWakeupInstruction(wakeup);
-      expect(instruction).toBe(expectedInstruction);
+      expect(entries[0]?.value).toBe(instruction);
       expect(instruction).not.toContain(marker);
       expect(cloudWakeupInstruction({ ...wakeup, prompt: alternate })).toBe(instruction);
     } finally {

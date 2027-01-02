@@ -6,7 +6,9 @@ import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
 import {
+  CLOUD_WAKEUP_INSTRUCTION_KEY,
   cloudWakeupCommandSchema,
+  cloudWakeupInstruction,
   type CloudWakeupReply,
 } from '../../../src/shared/cloud-wakeup.js';
 import type {
@@ -101,7 +103,19 @@ export function createWrapperWakeups(options: {
             if (current !== undefined) current.pendingId = reply.wakeup.id;
           }
           await awaitInstructionClears(input.data.sessionID);
-          return Response.json(reply);
+          return Response.json(
+            reply.ok
+              ? {
+                  ...reply,
+                  instruction: {
+                    key: CLOUD_WAKEUP_INSTRUCTION_KEY,
+                    ...(reply.wakeup.state === 'pending'
+                      ? { value: cloudWakeupInstruction(reply.wakeup) }
+                      : {}),
+                  },
+                }
+              : reply
+          );
         } finally {
           clearTimeout(timer);
           requests.delete(requestId);

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { boundSlashCommandCatalog } from '../../../src/shared/slash-commands.js';
 import { createMessageId } from '../../../src/shared/message-id.js';
+import { CLOUD_WAKEUP_INSTRUCTION_KEY } from '../../../src/shared/cloud-wakeup.js';
 import { needsRegisteredAgents, resolveRuntimeAgent } from '../../../src/shared/agent-modes.js';
 import { fetchKiloServer, type KiloServer } from '../kilo-server-auth.js';
 import { DrainSessionError, isKiloServerUnreachableError } from '../kilo-api.js';
@@ -99,7 +100,7 @@ export function createKilo2Harness(options: {
       { method: 'PUT', body: { value: context }, signal: input.signal }
     );
   const wakeupEntry = (sessionId: string) =>
-    `/api/experimental/session/${encodeURIComponent(sessionId)}/instructions/entries/cloud-wakeup`;
+    `/api/experimental/session/${encodeURIComponent(sessionId)}/instructions/entries/${CLOUD_WAKEUP_INSTRUCTION_KEY}`;
   // A harness lives for one runtime. After a location's catalog matched or its
   // retries ran out, its plugins have started; later turns reuse the parsed list
   // to reconcile a stored variant without another read.

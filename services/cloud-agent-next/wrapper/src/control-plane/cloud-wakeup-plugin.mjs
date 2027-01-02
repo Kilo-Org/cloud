@@ -55,15 +55,15 @@ export default {
             const result = await response.json();
             if (!result.ok) throw new Error(result.error);
             const wakeup = result.wakeup;
+            const instruction = result.instruction;
             const due = new Date(wakeup.dueAt).toISOString();
             let output;
             if (!schedule) {
-              await ctx.session.instructions.entry.remove({ sessionID, key: 'cloud-wakeup' });
+              await ctx.session.instructions.entry.remove({ sessionID, key: instruction.key });
               output = `Cancelled wakeup ${wakeup.id} (${due}).`;
             } else if (wakeup.state !== 'pending') {
               output = `Wakeup ${wakeup.id} is already ${wakeup.state}.`;
             } else {
-              const mode = wakeup.mode === 'sleep' ? 'Sleep' : 'Stay awake';
               const notes =
                 wakeup.mode === 'sleep'
                   ? 'A snapshot preserves files and chat state, not running processes, terminals, or memory. Active workspace work can prevent early stop.'
@@ -71,8 +71,8 @@ export default {
               const remainingSeconds = Math.max(1, Math.ceil((wakeup.dueAt - Date.now()) / 1000));
               await ctx.session.instructions.entry.put({
                 sessionID,
-                key: 'cloud-wakeup',
-                value: `${wakeup.id}: due ${due}. Mode: ${mode}. ${notes}`,
+                key: instruction.key,
+                value: instruction.value,
               });
               output = `Scheduled wakeup ${wakeup.id}, due ${due} (in ${remainingSeconds}s).\nWhen it fires this session resumes with: ${wakeup.prompt}`;
               if (wakeup.mode === 'sleep') output += `\n\n${notes}`;

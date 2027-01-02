@@ -1,4 +1,5 @@
-const APPLY_PATCH_FILE_HEADER_RE = /^\*\*\* (Add|Update|Delete) File: (.+?)\r?$/;
+const APPLY_PATCH_FILE_HEADER_RE = /^\*\*\* (Add|Update|Delete) File: ([^\r\n\u2028\u2029]+)\r?$/;
+const APPLY_PATCH_MOVE_HEADER_RE = /^\*\*\* Move to: ([^\r\n\u2028\u2029]+)\r?$/;
 const APPLY_PATCH_HEADER_RE =
   /(?:^|\n)(?:\*\*\* (?:(?:Add|Update|Delete) File: ([^\r\n\u2028\u2029]+)|Move to: ([^\r\n\u2028\u2029]+))|[^\S\r\n]*\*\*\* (Begin Patch|End Patch)[^\S\r\n]*)\r?(?=\n|$)/g;
 export type ApplyPatchFileHeader = { operation: 'add' | 'update' | 'delete'; path: string };
@@ -27,7 +28,8 @@ export function readApplyPatchFileHeader(line: string): ApplyPatchFileHeader | n
   return operation && path ? { operation, path } : null;
 }
 export function readApplyPatchMoveHeader(line: string): string | null {
-  return line.startsWith('*** Move to:') ? line.slice('*** Move to:'.length).trim() : null;
+  const match = APPLY_PATCH_MOVE_HEADER_RE.exec(line);
+  return match?.[1]?.trim() || null;
 }
 export function readApplyPatchPaths(
   patchText: string,

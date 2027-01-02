@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  readApplyPatchFileHeader,
+  readApplyPatchMoveHeader,
   readApplyPatchPaths,
   readToolDetailMarker,
   TOOL_DETAIL_MARKER_FIELD,
@@ -310,6 +312,20 @@ describe('projectToolPartForDisplay', () => {
     expect(readApplyPatchPaths('  *** Move to: src/e.ts')).toEqual([]);
     expect(readApplyPatchPaths('*** Move to:   ')).toEqual([]);
     expect(readApplyPatchPaths('*** Move to:')).toEqual([]);
+  });
+
+  it('keeps single-line header helpers aligned with the shared path grammar', () => {
+    expect(readApplyPatchFileHeader('*** Add File: src/a.ts')).toEqual({
+      operation: 'add',
+      path: 'src/a.ts',
+    });
+    expect(readApplyPatchFileHeader('*** Add File: a\u2028b')).toBeNull();
+    expect(readApplyPatchFileHeader('*** Add File: a\rb')).toBeNull();
+    expect(readApplyPatchMoveHeader('*** Move to: src/b.ts')).toBe('src/b.ts');
+    expect(readApplyPatchMoveHeader('*** Move to: src/b.ts\r')).toBe('src/b.ts');
+    expect(readApplyPatchMoveHeader('*** Move to:src/b.ts')).toBeNull();
+    expect(readApplyPatchMoveHeader('*** Move to:   ')).toBeNull();
+    expect(readApplyPatchMoveHeader('*** Move to: a\u2029b')).toBeNull();
   });
 
   it('caps apply_patch summary paths at the summary limit', () => {

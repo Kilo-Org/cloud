@@ -130,7 +130,8 @@ export async function removeDeletedSessionsFromManifests(
   if (updates.length === 0) return;
   await tx.execute(sql`
     UPDATE ${cloud_agent_worktrees} AS worktree
-    SET session_manifest = update_values.session_manifest
+    SET session_manifest = update_values.session_manifest,
+        updated_at = now()
     FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS update_values(
       worktree_id text,
       session_manifest jsonb

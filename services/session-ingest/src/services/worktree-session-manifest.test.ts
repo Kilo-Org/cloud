@@ -243,6 +243,7 @@ describe('batched worktree manifest locking and removal', () => {
     expect(fake.executed[0].sql).toContain('UPDATE');
     expect(fake.executed[0].sql).toContain('cloud_agent_worktrees');
     expect(fake.executed[0].sql).toContain('jsonb_to_recordset');
+    expect(fake.executed[0].sql).toContain('updated_at = now()');
     expect(fake.executed[0].params).toHaveLength(1);
     expect(JSON.parse(String(fake.executed[0].params[0]))).toEqual([
       { worktree_id: 'wa', session_manifest: [second] },

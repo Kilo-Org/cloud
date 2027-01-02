@@ -8,6 +8,7 @@ import {
   claimRowsForOwner,
   discoverDueOwners,
   getSecurityFindingStatusById,
+  getSecurityFindingSummaryById,
   getSecurityFindingsByIds,
   parseSecurityConfig,
   reconcileStaleAnalysisQueueRows,
@@ -631,6 +632,52 @@ describe('manual analysis lifecycle projections', () => {
     const statusParam = /analysis_status = \$(\d+)/.exec(query.sql);
     expect(statusParam).not.toBeNull();
     expect(query.params[Number(statusParam![1]) - 1]).toBe('failed');
+  });
+});
+
+describe('getSecurityFindingSummaryById', () => {
+  it('selects scalar finding columns without the wide JSONB fields', async () => {
+    const select = vi.fn((_selection: object) => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [],
+        }),
+      }),
+    }));
+
+    await expect(
+      getSecurityFindingSummaryById({ select } as never, 'finding-1')
+    ).resolves.toBeNull();
+
+    const keys = Object.keys(select.mock.calls[0]![0]);
+    expect(keys).not.toContain('raw_data');
+    expect(keys).not.toContain('analysis');
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        'id',
+        'source',
+        'source_id',
+        'repo_full_name',
+        'title',
+        'severity',
+        'status',
+        'package_name',
+        'package_ecosystem',
+        'manifest_path',
+        'patched_version',
+        'ghsa_id',
+        'cve_id',
+        'cwe_ids',
+        'cvss_score',
+        'dependabot_html_url',
+        'first_detected_at',
+        'fixed_at',
+        'sla_due_at',
+        'session_id',
+        'owned_by_user_id',
+        'owned_by_organization_id',
+      ])
+    );
   });
 });
 

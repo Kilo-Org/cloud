@@ -15,7 +15,11 @@ import {
 } from '@kilocode/db/schema';
 import type * as SecurityFindingAuditModule from '@kilocode/worker-utils/security-finding-audit';
 import type * as QueriesModule from './db/queries.js';
-import { getAnalysisActorById, getSecurityFindingById } from './db/queries.js';
+import {
+  getAnalysisActorById,
+  getSecurityFindingById,
+  getSecurityFindingSummaryById,
+} from './db/queries.js';
 import {
   admitSecurityRemediationLedgerRow,
   cancelRemediation,
@@ -42,6 +46,7 @@ vi.mock('@kilocode/db/client', () => ({
 vi.mock('./db/queries.js', async importOriginal => ({
   ...(await importOriginal<typeof QueriesModule>()),
   getSecurityFindingById: vi.fn(),
+  getSecurityFindingSummaryById: vi.fn(),
   getAnalysisActorById: vi.fn(),
 }));
 
@@ -418,7 +423,7 @@ function settleCallMatcher(outcome: string) {
 
 describe('security remediation callback settle wiring', () => {
   it('settles the admitted row as completed on a successful pr_opened callback', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding as never);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(personalFinding as never);
     vi.mocked(getAnalysisActorById).mockResolvedValue({ id: 'user-1' } as never);
     vi.mocked(settleOperation).mockResolvedValue({
       settled: true,
@@ -493,7 +498,7 @@ describe('security remediation callback settle wiring', () => {
     ['an open PR under the current name', 'kilo/new-name', 'open'],
     ['a merged PR whose URL has the old name', 'kilo/old-name', 'closed'],
   ])('verifies %s by the finding repository ID', async (_label, urlRepo, prState) => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding as never);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(personalFinding as never);
     vi.mocked(getAnalysisActorById).mockResolvedValue({ id: 'user-1' } as never);
     vi.mocked(settleOperation).mockResolvedValue({
       settled: true,
@@ -573,7 +578,7 @@ describe('security remediation callback settle wiring', () => {
   });
 
   it('settles the admitted row as failed on a failed callback', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding as never);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(personalFinding as never);
     vi.mocked(settleOperation).mockResolvedValue({
       settled: true,
       row: { id: 'ledger-row-1' },
@@ -599,7 +604,7 @@ describe('security remediation callback settle wiring', () => {
   });
 
   it('settles the admitted row as interrupted on an interrupted callback with a cancellation request', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding as never);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(personalFinding as never);
     vi.mocked(settleOperation).mockResolvedValue({
       settled: true,
       row: { id: 'ledger-row-1' },
@@ -723,6 +728,7 @@ describe('maybeAdmitAutoRemediationForCompletedAnalysis enqueue-failure settle',
   it('settles the admitted row as failed after the queue admission failure', async () => {
     const finding = eligibleAutoPolicyFinding();
     vi.mocked(getSecurityFindingById).mockResolvedValue(finding);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(finding);
     vi.mocked(admitOperation).mockResolvedValue({
       admission: 'admitted',
       row: { id: 'ledger-row-1' },
@@ -804,7 +810,7 @@ describe('maybeAdmitAutoRemediationForCompletedAnalysis enqueue-failure settle',
 
 describe('cancelRemediation queued-attempt settle', () => {
   it('settles the admitted row as interrupted when a queued attempt is cancelled', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding as never);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(personalFinding as never);
     vi.mocked(getAnalysisActorById).mockResolvedValue({
       id: 'user-1',
       email: 'user@example.com',
@@ -1049,7 +1055,7 @@ describe('security remediation ledger settle with a missing finding', () => {
 
 describe('cancelRemediation missing-finding settle', () => {
   it('settles the admitted row as interrupted when the queued attempt finding is gone', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue(null as never);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(null as never);
     vi.mocked(getAnalysisActorById).mockResolvedValue({
       id: 'attempt-user-1',
       email: 'user@example.com',
@@ -1259,6 +1265,7 @@ describe('processRemediationAttempt lifecycle emit wiring', () => {
 
   it('emits remediation_blocked when the attempt is blocked before launch', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleAutoPolicyFinding());
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(eligibleAutoPolicyFinding());
     vi.mocked(settleOperation).mockResolvedValue({
       settled: true,
       row: { id: 'ledger-row-1' },
@@ -1285,6 +1292,7 @@ describe('processRemediationAttempt lifecycle emit wiring', () => {
 
   it('emits remediation_failed when launch fails terminally', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleAutoPolicyFinding());
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(eligibleAutoPolicyFinding());
     vi.mocked(getAnalysisActorById).mockResolvedValue(null);
     vi.mocked(settleOperation).mockResolvedValue({
       settled: true,
@@ -1312,6 +1320,7 @@ describe('processRemediationAttempt lifecycle emit wiring', () => {
 
   it('does not emit when a retryable launch failure re-queues the attempt', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleAutoPolicyFinding());
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(eligibleAutoPolicyFinding());
     vi.mocked(getAnalysisActorById).mockResolvedValue({
       id: 'user-1',
       api_token_pepper: null,
@@ -1349,6 +1358,7 @@ describe('processRemediationAttempt lifecycle emit wiring', () => {
 
   it('emits remediation_failed when a retryable launch failure exhausts its attempts', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleAutoPolicyFinding());
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(eligibleAutoPolicyFinding());
     vi.mocked(getAnalysisActorById).mockResolvedValue({
       id: 'user-1',
       api_token_pepper: null,

@@ -56,9 +56,26 @@ describe('normalizeSsoDomain', () => {
 
   it('lists compatibility preimages whose NFKC target is uppercase ASCII', () => {
     expect(normalizeSsoDomain('𝐄xample.test')).toBe('example.test');
+    expect(normalizeSsoDomain('🄴xample.test')).toBe('example.test');
+    expect(normalizeSsoDomain('ⓔxample.test')).toBe('example.test');
     const variants = new Set(domainSpellingVariants('example.test'));
     expect(variants).toContain('𝐄xample.test');
     expect(variants).toContain('🄴xample.test');
+  });
+
+  it('canonicalizes every emitted spelling and still rejects non-domain symbols', () => {
+    for (const domain of [
+      'example.test',
+      'xn--mnchen-3ya.example.test',
+      'xn--mnchen-3ya.xn--p1ai',
+      'fi.example.test',
+    ]) {
+      for (const variant of domainSpellingVariants(domain)) {
+        expect(normalizeSsoDomain(variant)).toBe(domain);
+      }
+    }
+    expect(normalizeSsoDomain('😀.com')).toBeNull();
+    expect(normalizeSsoDomain('example😀.com')).toBeNull();
   });
 
   it('lists partial, fullwidth, ligature and mixed IDN compatibility spellings', () => {

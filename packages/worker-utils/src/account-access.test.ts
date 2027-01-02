@@ -658,8 +658,14 @@ describe('email domain blacklist lookups', () => {
   });
 
   it('matches compatibility and mixed-label legacy entries', async () => {
+    expect(canonicalizeBlacklistDomain('🄴xample.test')).toBe('example.test');
+    expect(isEmailBlacklistedByDomain('user@ⓔxample.test', ['example.test'])).toBe(true);
     const fullwidth = blacklistDb(['ｅｘａｍｐｌｅ.test']);
     expect(await findBlacklistedDomains(fullwidth.db, ['example.test'])).toEqual(
+      new Set(['example.test'])
+    );
+    const symbol = blacklistDb(['🄴xample.test']);
+    expect(await findBlacklistedDomains(symbol.db, ['example.test'])).toEqual(
       new Set(['example.test'])
     );
     const mixed = blacklistDb(['münchen.xn--p1ai']);

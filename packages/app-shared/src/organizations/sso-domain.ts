@@ -18,12 +18,23 @@ export function isValidDomain(domain: string): boolean {
 }
 
 const ASCII_SSO_DOMAIN = /^[a-z0-9.-]+$/;
-// Unicode host labels may contain combining marks (e.g. Devanagari `.भारत`), which
-// `DOMAIN_REGEX` rejects; IDNs are validated on their Punycode hostname after parsing.
-const IDN_HOST =
-  /^(?:[\p{L}\p{N}\p{M}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?\.)+[\p{L}\p{N}\p{M}][\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}]$/u;
+// Host labels may contain letters, numbers and combining marks, plus
+// compatibility characters that map to ASCII label text (for example enclosed
+// letters). URL syntax, controls, emoji and other symbols stay rejected before
+// parsing so a URL or non-domain value can never be read as a hostname.
+const DOMAIN_LABEL_CHAR = /^[\p{L}\p{N}\p{M}]$/u;
+const ASCII_LABEL_TEXT = /^[a-z0-9-]+$/;
 const NUMERIC_IPV4_LIKE = /^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}$/i;
 const DOTTED_IPV4 = /^\d+(?:\.\d+){3}$/;
+
+function hasAllowedDomainCharacters(value: string): boolean {
+  for (const char of value) {
+    if (char === '.' || DOMAIN_LABEL_CHAR.test(char)) continue;
+    const mapped = char.normalize('NFKC').toLowerCase();
+    if (!ASCII_LABEL_TEXT.test(mapped)) return false;
+  }
+  return true;
+}
 
 /** Whether the string contains any non-ASCII code point. */
 export function hasNonAsciiCodePoint(value: string): boolean {
@@ -383,7 +394,7 @@ export function normalizeSsoDomain(domain: string): string | null {
     if (NUMERIC_IPV4_LIKE.test(lowered)) return null;
     return isValidDomain(lowered) ? lowered : null;
   }
-  if (lowered.length > 253 || !IDN_HOST.test(lowered)) return null;
+  if (lowered.length > 253 || !hasAllowedDomainCharacters(lowered)) return null;
   if (NUMERIC_IPV4_LIKE.test(lowered)) return null;
 
   let hostname: string;

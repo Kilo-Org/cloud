@@ -28,6 +28,8 @@ describe('normalizeEmail', () => {
   it('canonicalizes compatibility-spelled domains', () => {
     expect(normalizeEmail('User@ｅｘａｍｐｌｅ.test')).toBe('user@example.test');
     expect(normalizeEmail('User@ＥＸＡＭＰＬＥ.example.test')).toBe('user@example.example.test');
+    expect(normalizeEmail('User@🄴xample.test')).toBe('user@example.test');
+    expect(normalizeEmail('User@ⓔxample.test')).toBe('user@example.test');
   });
 
   it('lists equivalent stored spellings for IDN domains', () => {
@@ -70,6 +72,7 @@ describe('normalizeEmail', () => {
     const variants = new Set(normalizeEmailVariants('user@example.test'));
     expect(variants).toContain('user@𝐄xample.test');
     expect(variants).toContain('user@🄴xample.test');
+    expect(variants).toContain('user@ⓔxample.test');
   });
 
   it('bounds Gmail spellings while keeping multi-dot compatibility variants', () => {

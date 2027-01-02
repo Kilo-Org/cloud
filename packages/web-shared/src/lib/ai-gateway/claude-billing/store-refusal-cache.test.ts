@@ -9,7 +9,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
 
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const replicaReadClient = { mget: jest.fn() };
-  const deferredRedisClient = { set: jest.fn(), incr: jest.fn() };
+  const deferredRedisClient = { eval: jest.fn() };
   return {
     replicaReadClient,
     deferredRedisClient,
@@ -58,12 +58,13 @@ type PayerIdentity = {
 
 const mockDb = db as unknown as MockDb;
 const { deferredRedisClient } = jest.requireMock<{
-  deferredRedisClient: { set: jest.Mock; incr: jest.Mock };
+  deferredRedisClient: { eval: jest.Mock };
 }>('@kilocode/web-shared/lib/redis');
-const mockedSet = deferredRedisClient.set;
-const mockedIncr = deferredRedisClient.incr;
+const mockedEval = deferredRedisClient.eval;
+const mockedSet = jest.fn();
 const mockedAfter = jest.mocked(after);
 let markerSequence = 0;
+const markerValues = new Map<string, string>();
 const owner: ClaudeBillingOwner = { kind: 'personal', kiloUserId: 'owner' };
 const ORGANIZATION_ID = '123e4567-e89b-12d3-a456-426614174000';
 const UNRELATED_ORGANIZATION_ID = '00000000-0000-0000-0000-000000000000';
@@ -187,10 +188,30 @@ describe('Claude billing refusal cache invalidation', () => {
     mockDb.select.mockReset();
     mockDb.transaction.mockReset();
     mockedSet.mockReset();
-    mockedSet.mockResolvedValue('OK');
-    mockedIncr.mockReset();
+    mockedEval.mockReset();
     markerSequence = 0;
-    mockedIncr.mockImplementation(async () => ++markerSequence);
+    markerValues.clear();
+    mockedEval.mockImplementation(async (_script, rawKeys, args) => {
+      const keys = rawKeys as string[];
+      const [sequenceKey, ...markerKeys] = keys;
+      const ttl = Number(args?.[0]);
+      const previous = markerKeys.map(key => markerValues.get(key) ?? '');
+      const latestMarker = previous.reduce(
+        (max, value) => {
+          const numeric = Number(value);
+          return Number.isFinite(numeric) && numeric > max ? numeric : max;
+        },
+        Math.max(markerSequence, 1)
+      );
+      markerSequence = latestMarker + 1;
+      const token = String(markerSequence);
+      if (sequenceKey) markerValues.set(sequenceKey, token);
+      for (const key of markerKeys) {
+        markerValues.set(key, token);
+        mockedSet(key, token, { ex: ttl });
+      }
+      return [token, ...previous];
+    });
     mockedAfter.mockReset();
     resetClaudeBillingPayerStateCacheForTest();
   });
@@ -259,6 +280,65 @@ describe('Claude billing refusal cache invalidation', () => {
       hit: true,
       state: cacheState(true),
       tag: JSON.stringify([written, null]),
+    });
+  });
+
+  it('does not re-tag a preserved entry when another marker was published in between', async () => {
+    mockUpdateResult({ id: 'payer', kilo_user_id: 'owner', organization_id: null });
+    mockActiveGrants([]);
+    const ownerKey = claudeBillingPayerStateOwnerKey(owner);
+    const previousTag = JSON.stringify([null, null]);
+    writeClaudeBillingPayerStateCache(
+      ownerKey,
+      cacheState(true),
+      claudeBillingPayerStateCacheGeneration(),
+      Date.now(),
+      previousTag
+    );
+    markerSequence = 5;
+    markerValues.set(ownerInvalidationKey(owner), '5');
+
+    await recordClaudeBillingRefusal(
+      'uprof_owner',
+      'linked_organization_spend_limit_reached',
+      connectedAt
+    );
+    await runAfterTasks();
+
+    const written = mockedSet.mock.calls[0]?.[1] as string;
+    expect(written).toBe('6');
+    expect(cached(owner)).toEqual({
+      hit: true,
+      state: cacheState(true),
+      tag: previousTag,
+    });
+  });
+
+  it('treats numeric previous marker values as present when deciding to re-tag', async () => {
+    mockUpdateResult({ id: 'payer', kilo_user_id: 'owner', organization_id: null });
+    mockActiveGrants([]);
+    const ownerKey = claudeBillingPayerStateOwnerKey(owner);
+    const previousTag = JSON.stringify([null, null]);
+    writeClaudeBillingPayerStateCache(
+      ownerKey,
+      cacheState(true),
+      claudeBillingPayerStateCacheGeneration(),
+      Date.now(),
+      previousTag
+    );
+    mockedEval.mockResolvedValueOnce([7, 5]);
+
+    await recordClaudeBillingRefusal(
+      'uprof_owner',
+      'linked_organization_spend_limit_reached',
+      connectedAt
+    );
+    await runAfterTasks();
+
+    expect(cached(owner)).toEqual({
+      hit: true,
+      state: cacheState(true),
+      tag: previousTag,
     });
   });
 

@@ -22,12 +22,39 @@ export const CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS = 60;
 const CACHE = 'claude-billing-payer-state-invalidation';
 
 /**
- * Claims the next marker value from Redis so every instance observes one
- * globally increasing publication order.
+ * Atomically claims the next marker value and writes every marker key, returning
+ * the previous value of each marker. The token starts above the legacy `1`
+ * marker and every existing marker, so a fresh or lost sequence key cannot
+ * collide with or lower a marker already in place.
  */
-async function nextMarkerToken(redis: RedisClient): Promise<string> {
-  return String(await redis.incr(CLAUDE_BILLING_PAYER_STATE_INVALIDATION_SEQUENCE_REDIS_KEY));
-}
+const PUBLISH_INVALIDATION_SCRIPT = `
+local sequenceKey = KEYS[1]
+local ttl = tonumber(ARGV[1])
+local current = tonumber(redis.call('GET', sequenceKey)) or 0
+if current < 1 then current = 1 end
+local previous = {}
+for i = 2, #KEYS do
+  local value = redis.call('GET', KEYS[i])
+  if value then
+    local numeric = tonumber(value)
+    if numeric and numeric > current then current = numeric end
+  end
+  previous[#previous + 1] = value or ''
+end
+local token = tostring(current + 1)
+redis.call('SET', sequenceKey, token)
+local result = { token }
+for i = 1, #previous do
+  result[#result + 1] = previous[i]
+  redis.call('SET', KEYS[i + 1], token, 'EX', ttl)
+end
+return result
+`;
+
+type InvalidationWriteResult = {
+  token: string;
+  previous: Array<string | null>;
+};
 
 /** The marker values a payer-state cache entry was validated against. */
 export type ClaudeBillingPayerStateInvalidationMarkers = {
@@ -39,21 +66,36 @@ function invalidationKey(ownerKey: string): RedisKey {
   return claudeBillingPayerStateInvalidatedRedisKey(sessionCacheDigest([ownerKey]));
 }
 
+function markerValueOf(value: unknown): string | null {
+  if (typeof value === 'string') return value.length > 0 ? value : null;
+  // Redis clients may deserialize numeric replies as numbers.
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return null;
+}
+
 function markerValue(values: unknown, index: number): string | null {
   if (!Array.isArray(values)) return null;
-  const value: unknown = values[index];
-  return typeof value === 'string' && value.length > 0 ? value : null;
+  return markerValueOf(values[index]);
 }
+
+const MARKER_READ_FAILED = Symbol('claude-billing-payer-state-marker-read-failed');
 
 /**
  * Reads the current marker values for this owner and the global marker. A newer
  * marker value means a mutation published after a cache entry was stored.
+ * Returns null when Redis could not be read, so a failed read is never confused
+ * with the absence of markers.
  */
 export async function readClaudeBillingPayerStateInvalidationMarkers(
   ownerKey: string
-): Promise<ClaudeBillingPayerStateInvalidationMarkers> {
+): Promise<ClaudeBillingPayerStateInvalidationMarkers | null> {
   const keys = [invalidationKey(ownerKey), CLAUDE_BILLING_PAYER_STATE_INVALIDATED_ALL_REDIS_KEY];
-  const values = await readSessionCache(CACHE, redis => redis.mget(keys), []);
+  const values = await readSessionCache<unknown>(
+    CACHE,
+    redis => redis.mget(keys),
+    MARKER_READ_FAILED
+  );
+  if (values === MARKER_READ_FAILED || !Array.isArray(values)) return null;
   return {
     owner: markerValue(values, 0),
     all: markerValue(values, 1),
@@ -83,10 +125,11 @@ function parseInvalidationTag(tag: string): [string | null, string | null] | nul
 
 function markerAtLeastAsFresh(candidate: string | null, required: string | null): boolean {
   if (candidate === required) return true;
-  // An absent marker cannot be ordered against a present one: a marker may have
-  // expired, or a read may have failed and returned no markers. Reload instead
-  // of treating either side as newer.
-  if (candidate === null || required === null) return false;
+  // A present marker is newer than an absent one: the marker may have expired
+  // since the read, or an older read may have missed it. A newer marker must
+  // not be replaced by an absent-marker read.
+  if (candidate === null) return false;
+  if (required === null) return true;
   if (/^\d+$/.test(candidate) && /^\d+$/.test(required)) {
     return BigInt(candidate) >= BigInt(required);
   }
@@ -127,6 +170,18 @@ export function claudeBillingPayerStateInvalidationTagWithOwnerMarker(
   });
 }
 
+/**
+ * The owner marker a tag observed, `null` for a tag that recorded no owner
+ * marker (or no tag at all), or undefined for a malformed tag.
+ */
+export function claudeBillingPayerStateInvalidationTagOwnerMarker(
+  tag: string | undefined
+): string | null | undefined {
+  if (tag === undefined) return null;
+  const parsed = parseInvalidationTag(tag);
+  return parsed === null ? undefined : parsed[0];
+}
+
 function warnWrite(error: unknown): void {
   if (!claimReportWindow(`${CACHE}:write`, Date.now())) return;
   console.warn(`[${CACHE}] write failed`, error instanceof Error ? error.name : 'unknown');
@@ -135,14 +190,19 @@ function warnWrite(error: unknown): void {
 async function writeInvalidationKeys(
   redis: RedisClient,
   keys: readonly RedisKey[]
-): Promise<string> {
-  const token = await nextMarkerToken(redis);
-  await Promise.all(
-    keys.map(key =>
-      redis.set(key, token, { ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS })
-    )
+): Promise<InvalidationWriteResult> {
+  const result = await redis.eval(
+    PUBLISH_INVALIDATION_SCRIPT,
+    [CLAUDE_BILLING_PAYER_STATE_INVALIDATION_SEQUENCE_REDIS_KEY, ...keys],
+    [String(CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS)]
   );
-  return token;
+  if (!Array.isArray(result) || result.length !== keys.length + 1) {
+    throw new Error('Unexpected invalidation script result');
+  }
+  const token = markerValueOf(result[0]);
+  if (token === null) throw new Error('Unexpected invalidation script result');
+  const previous = result.slice(1).map(markerValueOf);
+  return { token, previous };
 }
 
 async function publishInvalidationKeys(keys: readonly RedisKey[]): Promise<void> {
@@ -157,12 +217,12 @@ async function publishInvalidationKeys(keys: readonly RedisKey[]): Promise<void>
 
 function scheduleInvalidationKeys(
   keys: readonly RedisKey[],
-  onPublished?: (token: string) => void
+  onPublished?: (token: string, previousMarkers: ReadonlyArray<string | null>) => void
 ): void {
   if (keys.length === 0) return;
   writeSessionCacheAfterResponse(CACHE, async redis => {
-    const token = await writeInvalidationKeys(redis, keys);
-    onPublished?.(token);
+    const { token, previous } = await writeInvalidationKeys(redis, keys);
+    onPublished?.(token, previous);
   });
 }
 
@@ -187,13 +247,21 @@ export async function publishClaudeBillingPayerStateInvalidation(
 export function scheduleClaudeBillingPayerStateInvalidation(
   ownerKeys: readonly string[],
   options: {
-    /** Called with the marker token once every owner key accepted it. */
-    onPublished?: (token: string) => void;
+    /**
+     * Called with the marker token and each key's previous marker once every
+     * owner key accepted it.
+     */
+    onPublished?: (token: string, previousMarkers: ReadonlyMap<string, string | null>) => void;
   } = {}
 ): void {
   const uniqueOwnerKeys = normalizedOwnerKeys(ownerKeys);
   if (uniqueOwnerKeys.length === 0) return;
-  scheduleInvalidationKeys(uniqueOwnerKeys.map(invalidationKey), options.onPublished);
+  scheduleInvalidationKeys(uniqueOwnerKeys.map(invalidationKey), (token, previous) => {
+    options.onPublished?.(
+      token,
+      new Map(uniqueOwnerKeys.map((ownerKey, index) => [ownerKey, previous[index] ?? null]))
+    );
+  });
 }
 
 /** Publishes a best-effort global invalidation marker after a commit. */

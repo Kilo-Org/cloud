@@ -51,6 +51,7 @@ import {
   refreshClaudeBillingPayerStateCacheTag,
 } from './payer-state-cache';
 import {
+  claudeBillingPayerStateInvalidationTagOwnerMarker,
   claudeBillingPayerStateInvalidationTagWithOwnerMarker,
   publishAllClaudeBillingPayerStateInvalidation,
   publishClaudeBillingPayerStateInvalidation,
@@ -1473,8 +1474,14 @@ function scheduleClaudeBillingPayerStateInvalidationForPayer(
   hasRefusal: boolean
 ): void {
   scheduleClaudeBillingPayerStateInvalidation(ownerKeys, {
-    onPublished: marker => {
+    onPublished: (marker, previousMarkers) => {
       for (const { ownerKey, tag } of preserved) {
+        const observedOwnerMarker = claudeBillingPayerStateInvalidationTagOwnerMarker(tag);
+        // Another publication landed between preserving this entry and this
+        // marker, so re-tagging the entry would hide that mutation from local
+        // reads. Leave its old tag so the next read reloads it.
+        if (observedOwnerMarker === undefined) continue;
+        if ((previousMarkers.get(ownerKey) ?? null) !== observedOwnerMarker) continue;
         refreshClaudeBillingPayerStateCacheTag(
           ownerKey,
           tag,

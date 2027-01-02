@@ -22,7 +22,7 @@ jest.mock('@/lib/after-response', () => ({
   }),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-invalidation', () => ({
-  publishClaudeBillingPayerStateInvalidation: jest.fn(),
+  scheduleClaudeBillingPayerStateInvalidation: jest.fn(),
 }));
 
 import { beforeEach, describe, expect, it } from '@jest/globals';
@@ -39,7 +39,7 @@ import {
   deleteUnlinkedClaudeUserProfile,
 } from '@/lib/claude-billing/delete';
 import { runAfterResponse } from '@/lib/after-response';
-import { publishClaudeBillingPayerStateInvalidation } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-invalidation';
+import { scheduleClaudeBillingPayerStateInvalidation } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-invalidation';
 import {
   claudeBillingPayerStateCacheGeneration,
   claudeBillingPayerStateOwnerKey,
@@ -171,7 +171,7 @@ describe('ensureClaudeBillingProfile', () => {
 
     expect(recachedBeforeCommit).toBe(true);
     expect(readClaudeBillingPayerStateCache(ownerKey)).toEqual({ hit: false });
-    expect(publishClaudeBillingPayerStateInvalidation).toHaveBeenCalledWith([ownerKey]);
+    expect(scheduleClaudeBillingPayerStateInvalidation).toHaveBeenCalledWith([ownerKey]);
   });
 
   it('cleans up the new profile when a concurrent attempt wins the race', async () => {

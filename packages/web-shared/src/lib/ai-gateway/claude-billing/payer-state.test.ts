@@ -5,7 +5,7 @@ jest.mock('./store', () => ({
 jest.mock('next/server', () => ({ after: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const replicaReadClient = { mget: jest.fn() };
-  const deferredRedisClient = { set: jest.fn(), incr: jest.fn() };
+  const deferredRedisClient = { eval: jest.fn() };
   return {
     replicaReadClient,
     deferredRedisClient,
@@ -42,6 +42,7 @@ import {
   CLAUDE_BILLING_PAYER_STATE_CACHE_TTL_MS,
   claudeBillingPayerStateCacheGeneration,
   claudeBillingPayerStateOwnerKey,
+  getOrLoadClaudeBillingPayerState,
   invalidateAllClaudeBillingPayerState,
   invalidateClaudeBillingPayerState,
   readClaudeBillingPayerStateCache,
@@ -80,35 +81,71 @@ function grantedTo(
   };
 }
 
+function payerState(overrides: Partial<ClaudeBillingPayerState> = {}): ClaudeBillingPayerState {
+  return {
+    status: 'connected',
+    user_profile_id: 'uprof_owner',
+    connected_at: '2026-01-01T00:00:00.000Z',
+    kilo_user_id: 'owner',
+    organization_id: null,
+    created_by: 'owner',
+    has_refusal: false,
+    ...overrides,
+  };
+}
+
 const { replicaReadClient, deferredRedisClient } = jest.requireMock<{
   replicaReadClient: { mget: jest.Mock };
-  deferredRedisClient: { set: jest.Mock; incr: jest.Mock };
+  deferredRedisClient: { eval: jest.Mock };
 }>('@kilocode/web-shared/lib/redis');
 const mockedMget = replicaReadClient.mget;
-const mockedSet = deferredRedisClient.set;
-const mockedIncr = deferredRedisClient.incr;
+const mockedEval = deferredRedisClient.eval;
+const mockedSet = jest.fn();
 const granted = jest.mocked(getGrantedClaudeBillingConnection);
 let markerSequence = 0;
+const markerValues = new Map<string, string>();
 
 beforeEach(() => {
   granted.mockReset();
   mockedMget.mockReset();
   mockedMget.mockResolvedValue([null, null]);
   mockedSet.mockReset();
-  mockedSet.mockResolvedValue('OK');
-  mockedIncr.mockReset();
+  mockedEval.mockReset();
   markerSequence = 0;
-  mockedIncr.mockImplementation(async () => ++markerSequence);
+  markerValues.clear();
+  mockedEval.mockImplementation(async (_script, rawKeys, args) => {
+    const keys = rawKeys as string[];
+    const [sequenceKey, ...markerKeys] = keys;
+    const ttl = Number(args?.[0]);
+    const previous = markerKeys.map(key => markerValues.get(key) ?? '');
+    const latestMarker = previous.reduce(
+      (max, value) => {
+        const numeric = Number(value);
+        return Number.isFinite(numeric) && numeric > max ? numeric : max;
+      },
+      Math.max(markerSequence, 1)
+    );
+    markerSequence = latestMarker + 1;
+    const token = String(markerSequence);
+    if (sequenceKey) markerValues.set(sequenceKey, token);
+    for (const key of markerKeys) {
+      markerValues.set(key, token);
+      mockedSet(key, token, { ex: ttl });
+    }
+    return [token, ...previous];
+  });
   resetReportWindowsForTest();
   resetClaudeBillingPayerStateCacheForTest();
 });
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>(res => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 describe('Claude payer state', () => {
@@ -183,7 +220,7 @@ describe('Claude payer state', () => {
     expect(granted).toHaveBeenCalledTimes(2);
   });
 
-  it('caches a connected state loaded while a remote invalidation marker is active', async () => {
+  it('does not cache a connected state loaded while a remote invalidation marker is active', async () => {
     mockedMget.mockResolvedValue(['marker-1', null]);
     granted.mockResolvedValue(
       grantedTo({ kilo_user_id: 'owner', organization_id: null, created_by: 'owner' })
@@ -196,19 +233,25 @@ describe('Claude payer state', () => {
       status: 'connected',
     });
 
-    expect(granted).toHaveBeenCalledTimes(1);
+    expect(granted).toHaveBeenCalledTimes(2);
   });
 
-  it('reloads and caches again when a newer remote invalidation marker appears', async () => {
+  it('reloads and caches again once a newer remote invalidation marker clears', async () => {
     mockedMget
       .mockResolvedValueOnce(['marker-1', null])
       .mockResolvedValueOnce(['marker-2', null])
-      .mockResolvedValueOnce(['marker-2', null]);
+      .mockResolvedValueOnce([null, null]);
     granted
       .mockResolvedValueOnce(
         grantedTo(
           { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
           { user_profile_id: 'uprof_first' }
+        )
+      )
+      .mockResolvedValueOnce(
+        grantedTo(
+          { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+          { user_profile_id: 'uprof_second' }
         )
       )
       .mockResolvedValueOnce(
@@ -227,8 +270,11 @@ describe('Claude payer state', () => {
     await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({
       user_profile_id: 'uprof_second',
     });
+    await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({
+      user_profile_id: 'uprof_second',
+    });
 
-    expect(granted).toHaveBeenCalledTimes(2);
+    expect(granted).toHaveBeenCalledTimes(3);
   });
 
   it('keeps the newer reload when an older marker read resolves last', async () => {
@@ -302,9 +348,6 @@ describe('Claude payer state', () => {
       expect.objectContaining({ user_profile_id: 'uprof_second' }),
       expect.objectContaining({ user_profile_id: 'uprof_second' }),
     ]);
-    await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({
-      user_profile_id: 'uprof_second',
-    });
     expect(granted).toHaveBeenCalledTimes(2);
   });
 
@@ -346,16 +389,31 @@ describe('Claude payer state', () => {
     await publishClaudeBillingPayerStateInvalidation(['user:owner']);
 
     const [first, second] = mockedSet.mock.calls.map(call => call[1] as string);
-    expect(mockedIncr).toHaveBeenCalledTimes(2);
-    expect(first).toBe('1');
-    expect(second).toBe('2');
+    expect(mockedEval).toHaveBeenCalledTimes(2);
+    expect(first).toBe('2');
+    expect(second).toBe('3');
     const firstTag = claudeBillingPayerStateInvalidationTag({ owner: first ?? null, all: null });
     const secondTag = claudeBillingPayerStateInvalidationTag({ owner: second ?? null, all: null });
     expect(isClaudeBillingPayerStateInvalidationTagAtLeastAsFresh(secondTag, firstTag)).toBe(true);
     expect(isClaudeBillingPayerStateInvalidationTagAtLeastAsFresh(firstTag, secondTag)).toBe(false);
   });
 
-  it('orders tokens numerically and refuses to order absent or malformed markers', () => {
+  it('seeds the sequence above legacy marker values so the first token does not collide', async () => {
+    markerSequence = 0;
+    markerValues.clear();
+    await publishClaudeBillingPayerStateInvalidation(['user:owner']);
+
+    const written = mockedSet.mock.calls[0]?.[1] as string;
+    expect(written).not.toBe('1');
+    expect(
+      isClaudeBillingPayerStateInvalidationTagAtLeastAsFresh(
+        claudeBillingPayerStateInvalidationTag({ owner: written, all: null }),
+        claudeBillingPayerStateInvalidationTag({ owner: '1', all: null })
+      )
+    ).toBe(true);
+  });
+
+  it('orders tokens numerically and treats present markers as fresher than absent ones', () => {
     const tag = (ownerMarker: string | null, allMarker: string | null) =>
       claudeBillingPayerStateInvalidationTag({ owner: ownerMarker, all: allMarker });
 
@@ -373,7 +431,7 @@ describe('Claude payer state', () => {
     ).toBe(false);
     expect(
       isClaudeBillingPayerStateInvalidationTagAtLeastAsFresh(tag('1', null), tag(null, null))
-    ).toBe(false);
+    ).toBe(true);
     expect(
       isClaudeBillingPayerStateInvalidationTagAtLeastAsFresh(tag(null, '1'), tag('1', null))
     ).toBe(false);
@@ -383,6 +441,208 @@ describe('Claude payer state', () => {
     expect(isClaudeBillingPayerStateInvalidationTagAtLeastAsFresh(tag('1', null), '["bad"')).toBe(
       false
     );
+  });
+
+  it('reuses a cached entry whose tag is newer than the marker read that resolved later', async () => {
+    const ownerKey = claudeBillingPayerStateOwnerKey(owner);
+    const newerTag = JSON.stringify(['marker-2', null]);
+    const cachedState: ClaudeBillingPayerState = {
+      status: 'connected',
+      user_profile_id: 'uprof_second',
+      connected_at: '2026-01-01T00:00:00.000Z',
+      kilo_user_id: 'owner',
+      organization_id: null,
+      created_by: 'owner',
+      has_refusal: false,
+    };
+    writeClaudeBillingPayerStateCache(
+      ownerKey,
+      cachedState,
+      claudeBillingPayerStateCacheGeneration(),
+      Date.now(),
+      newerTag
+    );
+    mockedMget.mockResolvedValue(['marker-1', null]);
+
+    await expect(getClaudeBillingPayerState(owner)).resolves.toEqual(cachedState);
+    expect(granted).not.toHaveBeenCalled();
+  });
+
+  it('lets a stale reload join an in-flight miss once the miss marker tag is known', async () => {
+    const ownerKey = claudeBillingPayerStateOwnerKey(owner);
+    const tag = JSON.stringify(['marker-2', null]);
+    const markerRead = deferred<string>();
+    const missState = deferred<ClaudeBillingPayerState>();
+    const loadMiss = jest.fn(
+      async (
+        setStartTag: (value: string | null) => void
+      ): Promise<{ state: ClaudeBillingPayerState; tag: string }> => {
+        const markerTag = await markerRead.promise;
+        setStartTag(markerTag);
+        return { state: await missState.promise, tag: markerTag };
+      }
+    );
+    const loadHit = jest.fn(async () => ({
+      state: null,
+      tag,
+    }));
+
+    const miss = getOrLoadClaudeBillingPayerState(ownerKey, loadMiss, {
+      isTagAtLeastAsFresh: isClaudeBillingPayerStateInvalidationTagAtLeastAsFresh,
+    });
+    const staleHit = getOrLoadClaudeBillingPayerState(ownerKey, loadHit, {
+      expectedTag: tag,
+      isTagAtLeastAsFresh: isClaudeBillingPayerStateInvalidationTagAtLeastAsFresh,
+    });
+    await Promise.resolve();
+    markerRead.resolve(tag);
+    missState.resolve({
+      status: 'connected',
+      user_profile_id: 'uprof_second',
+      connected_at: null,
+      kilo_user_id: 'owner',
+      organization_id: null,
+      created_by: 'owner',
+      has_refusal: false,
+    });
+
+    await expect(Promise.all([miss, staleHit])).resolves.toEqual([
+      expect.objectContaining({ user_profile_id: 'uprof_second' }),
+      expect.objectContaining({ user_profile_id: 'uprof_second' }),
+    ]);
+    expect(loadMiss).toHaveBeenCalledTimes(1);
+    expect(loadHit).not.toHaveBeenCalled();
+  });
+
+  it('lets a stale reload recover when an in-flight miss rejects before reporting a tag', async () => {
+    const ownerKey = claudeBillingPayerStateOwnerKey(owner);
+    const tag = JSON.stringify(['marker-2', null]);
+    const missState = deferred<ClaudeBillingPayerState>();
+    const loadMiss = jest.fn(
+      async (): Promise<{ state: ClaudeBillingPayerState; tag: string }> => ({
+        state: await missState.promise,
+        tag,
+      })
+    );
+    const recovered = payerState({ user_profile_id: 'uprof_recovered' });
+    const loadHit = jest.fn(async () => ({ state: recovered, tag }));
+
+    const miss = getOrLoadClaudeBillingPayerState(ownerKey, loadMiss, {
+      isTagAtLeastAsFresh: isClaudeBillingPayerStateInvalidationTagAtLeastAsFresh,
+    });
+    const staleHit = getOrLoadClaudeBillingPayerState(ownerKey, loadHit, {
+      expectedTag: tag,
+      isTagAtLeastAsFresh: isClaudeBillingPayerStateInvalidationTagAtLeastAsFresh,
+    });
+    await Promise.resolve();
+    missState.reject(new Error('replica unavailable'));
+
+    await expect(miss).rejects.toThrow('replica unavailable');
+    await expect(staleHit).resolves.toEqual(recovered);
+    expect(loadMiss).toHaveBeenCalledTimes(1);
+    expect(loadHit).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts a fresh load instead of joining a miss that started before an active marker', async () => {
+    const ownerKey = claudeBillingPayerStateOwnerKey(owner);
+    writeClaudeBillingPayerStateCache(
+      ownerKey,
+      payerState(),
+      claudeBillingPayerStateCacheGeneration()
+    );
+    const hitMarkers = deferred<Array<string | null>>();
+    const missMarkers = deferred<Array<string | null>>();
+    let markerRead = 0;
+    mockedMget.mockImplementation(() => {
+      markerRead += 1;
+      return markerRead === 1 ? hitMarkers.promise : missMarkers.promise;
+    });
+    const staleRead = deferred<ClaudeBillingGrantedConnection | null>();
+    const freshRead = deferred<ClaudeBillingGrantedConnection | null>();
+    granted.mockReturnValueOnce(staleRead.promise).mockReturnValueOnce(freshRead.promise);
+
+    const staleHit = getClaudeBillingPayerState(owner);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(mockedMget).toHaveBeenCalledTimes(1);
+    invalidateClaudeBillingPayerState(ownerKey);
+
+    const miss = getClaudeBillingPayerState(owner);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(granted).toHaveBeenCalledTimes(1);
+
+    missMarkers.resolve(['marker-1', null]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    hitMarkers.resolve(['marker-1', null]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(granted).toHaveBeenCalledTimes(2);
+
+    staleRead.resolve(
+      grantedTo(
+        { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+        { user_profile_id: 'uprof_old' }
+      )
+    );
+    freshRead.resolve(
+      grantedTo(
+        { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+        { status: 'removed', user_profile_id: 'uprof_new' }
+      )
+    );
+    await expect(Promise.all([staleHit, miss])).resolves.toEqual([
+      expect.objectContaining({ status: 'removed', user_profile_id: 'uprof_new' }),
+      expect.objectContaining({ status: 'connected', user_profile_id: 'uprof_old' }),
+    ]);
+  });
+
+  it('lets a stale hit join a concurrent miss when the miss observes no active marker', async () => {
+    const ownerKey = claudeBillingPayerStateOwnerKey(owner);
+    writeClaudeBillingPayerStateCache(
+      ownerKey,
+      payerState(),
+      claudeBillingPayerStateCacheGeneration()
+    );
+    const hitMarkers = deferred<Array<string | null>>();
+    const missMarkers = deferred<Array<string | null>>();
+    let markerRead = 0;
+    mockedMget.mockImplementation(() => {
+      markerRead += 1;
+      return markerRead === 1 ? hitMarkers.promise : missMarkers.promise;
+    });
+    const pendingState = deferred<ClaudeBillingGrantedConnection | null>();
+    granted.mockReturnValueOnce(pendingState.promise);
+
+    const staleHit = getClaudeBillingPayerState(owner);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(mockedMget).toHaveBeenCalledTimes(1);
+    invalidateClaudeBillingPayerState(ownerKey);
+
+    const miss = getClaudeBillingPayerState(owner);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(granted).toHaveBeenCalledTimes(1);
+
+    missMarkers.resolve([null, null]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    hitMarkers.resolve([null, null]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    pendingState.resolve(
+      grantedTo(
+        { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+        { user_profile_id: 'uprof_second' }
+      )
+    );
+    const [staleResult, missResult] = await Promise.all([staleHit, miss]);
+    expect(staleResult).toMatchObject({ user_profile_id: 'uprof_second' });
+    expect(missResult).toEqual(staleResult);
+    expect(granted).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads numeric marker values as strings', async () => {
+    mockedMget.mockResolvedValue([2, 3]);
+    await expect(readClaudeBillingPayerStateInvalidationMarkers('user:owner')).resolves.toEqual({
+      owner: '2',
+      all: '3',
+    });
   });
 
   it('reloads a cached connected state when the marker read fails', async () => {
@@ -397,10 +657,16 @@ describe('Claude payer state', () => {
             { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
             { status: 'removed' }
           )
+        )
+        .mockResolvedValueOnce(
+          grantedTo(
+            { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+            { status: 'removed' }
+          )
         );
       mockedMget
-        .mockResolvedValueOnce(['marker-1', null])
-        .mockRejectedValueOnce(new Error('sensitive redis detail'));
+        .mockResolvedValueOnce([null, null])
+        .mockRejectedValue(new Error('sensitive redis detail'));
 
       await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({
         status: 'connected',
@@ -409,6 +675,84 @@ describe('Claude payer state', () => {
         status: 'removed',
       });
       expect(granted).toHaveBeenCalledTimes(2);
+      // The failed read result is not cached under a guessed empty tag.
+      await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({
+        status: 'removed',
+      });
+      expect(granted).toHaveBeenCalledTimes(3);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not cache a connected state loaded on a miss when the marker read fails', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const ownerKey = claudeBillingPayerStateOwnerKey(owner);
+      granted.mockResolvedValue(
+        grantedTo({ kilo_user_id: 'owner', organization_id: null, created_by: 'owner' })
+      );
+      mockedMget.mockRejectedValue(new Error('sensitive redis detail'));
+
+      await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({
+        status: 'connected',
+      });
+      expect(readClaudeBillingPayerStateCache(ownerKey)).toEqual({ hit: false });
+
+      await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({
+        status: 'connected',
+      });
+      expect(granted).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('lets a stale hit join an in-flight miss whose marker read failed', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const ownerKey = claudeBillingPayerStateOwnerKey(owner);
+      writeClaudeBillingPayerStateCache(
+        ownerKey,
+        payerState({ user_profile_id: 'uprof_cached' }),
+        claudeBillingPayerStateCacheGeneration()
+      );
+      const hitMarkers = deferred<Array<string | null>>();
+      const missMarkers = deferred<Array<string | null>>();
+      let markerRead = 0;
+      mockedMget.mockImplementation(() => {
+        markerRead += 1;
+        return markerRead === 1 ? hitMarkers.promise : missMarkers.promise;
+      });
+      const pendingState = deferred<ClaudeBillingGrantedConnection | null>();
+      granted.mockReturnValueOnce(pendingState.promise);
+
+      const staleHit = getClaudeBillingPayerState(owner);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(mockedMget).toHaveBeenCalledTimes(1);
+      invalidateClaudeBillingPayerState(ownerKey);
+
+      const miss = getClaudeBillingPayerState(owner);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(granted).toHaveBeenCalledTimes(1);
+
+      missMarkers.reject(new Error('sensitive redis detail'));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      hitMarkers.reject(new Error('sensitive redis detail'));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(granted).toHaveBeenCalledTimes(1);
+
+      pendingState.resolve(
+        grantedTo(
+          { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+          { user_profile_id: 'uprof_second' }
+        )
+      );
+      const [staleResult, missResult] = await Promise.all([staleHit, miss]);
+      expect(staleResult).toMatchObject({ user_profile_id: 'uprof_second' });
+      expect(missResult).toEqual(staleResult);
+      expect(granted).toHaveBeenCalledTimes(1);
+      expect(readClaudeBillingPayerStateCache(ownerKey)).toEqual({ hit: false });
     } finally {
       warn.mockRestore();
     }
@@ -484,7 +828,7 @@ describe('Claude payer state', () => {
   });
 
   it('swallows invalidation write failures and logs only the error name once per window', async () => {
-    mockedSet.mockRejectedValue(new Error('sensitive redis detail'));
+    mockedEval.mockRejectedValue(new Error('sensitive redis detail'));
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       await expect(
@@ -504,14 +848,13 @@ describe('Claude payer state', () => {
     }
   });
 
-  it('treats a failed invalidation read as no markers', async () => {
+  it('distinguishes a failed invalidation read from no markers', async () => {
     mockedMget.mockRejectedValue(new Error('sensitive redis detail'));
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      await expect(readClaudeBillingPayerStateInvalidationMarkers('user:owner')).resolves.toEqual({
-        owner: null,
-        all: null,
-      });
+      await expect(
+        readClaudeBillingPayerStateInvalidationMarkers('user:owner')
+      ).resolves.toBeNull();
       expect(warn).toHaveBeenCalledWith(
         '[claude-billing-payer-state-invalidation] read failed',
         'Error'
@@ -710,6 +1053,50 @@ describe('Claude payer state', () => {
     });
     expect(granted).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['owner', 'all'] as const)(
+    'releases a stale hit waiting on a miss after %s invalidation',
+    async scope => {
+      const ownerKey = claudeBillingPayerStateOwnerKey(owner);
+      const tag = JSON.stringify(['marker-2', null]);
+      const missTagGate = deferred<void>();
+      const staleTag = deferred<string>();
+      const missLoad = jest.fn(
+        async (
+          setStartTag: (value: string | null) => void
+        ): Promise<{ state: ClaudeBillingPayerState; tag: string }> => {
+          const missTag = await staleTag.promise;
+          setStartTag(missTag);
+          await missTagGate.promise;
+          return { state: payerState({ user_profile_id: 'uprof_stale' }), tag: missTag };
+        }
+      );
+      const fresh = payerState({ user_profile_id: 'uprof_fresh' });
+      const loadHit = jest.fn(async () => ({ state: fresh, tag }));
+
+      const miss = getOrLoadClaudeBillingPayerState(ownerKey, missLoad, {
+        isTagAtLeastAsFresh: isClaudeBillingPayerStateInvalidationTagAtLeastAsFresh,
+      });
+      const staleHit = getOrLoadClaudeBillingPayerState(ownerKey, loadHit, {
+        expectedTag: tag,
+        isTagAtLeastAsFresh: isClaudeBillingPayerStateInvalidationTagAtLeastAsFresh,
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(loadHit).not.toHaveBeenCalled();
+
+      if (scope === 'owner') {
+        invalidateClaudeBillingPayerState(ownerKey);
+      } else {
+        invalidateAllClaudeBillingPayerState();
+      }
+      await expect(staleHit).resolves.toEqual(fresh);
+      expect(loadHit).toHaveBeenCalledTimes(1);
+
+      staleTag.resolve(JSON.stringify(['marker-1', null]));
+      missTagGate.resolve();
+      await expect(miss).resolves.toMatchObject({ user_profile_id: 'uprof_stale' });
+    }
+  );
 
   it('drops a stale write from a read started before owner invalidation', async () => {
     const pending = deferred<ClaudeBillingGrantedConnection | null>();

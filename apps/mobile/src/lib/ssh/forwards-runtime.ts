@@ -41,11 +41,7 @@ type StartContext = {
 const EMPTY_STATUSES: ReadonlyMap<string, ForwardStatus> = new Map();
 
 const sessions = new Map<string, SessionForwards>();
-const listeners = new Set<() => void>();
 const sessionListeners = new Map<string, Set<() => void>>();
-let stateVersion = 0;
-let aggregateSnapshot: ReadonlyMap<string, ReadonlyMap<string, ForwardStatus>> = new Map();
-let aggregateVersion = -1;
 let clearGeneration = 0;
 const pendingStops = new Set<Promise<void>>();
 type PendingAutoStart = {
@@ -54,15 +50,7 @@ type PendingAutoStart = {
 const pendingAutoStarts = new Map<string, PendingAutoStart>();
 
 let queuedSessions = new Set<string>();
-let queuedGlobal = false;
 let flushQueued = false;
-
-export function subscribeForwards(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
 
 /** Subscribes to one session's status map without hearing other sessions. */
 export function subscribeSessionForwards(sessionId: string, listener: () => void): () => void {
@@ -89,19 +77,6 @@ export function sessionForwardsSnapshot(sessionId: string): ReadonlyMap<string, 
   return sessions.get(sessionId)?.statuses ?? EMPTY_STATUSES;
 }
 
-/** Every session's forwards, by session id and then forward id. */
-export function forwardsSnapshot(): ReadonlyMap<string, ReadonlyMap<string, ForwardStatus>> {
-  if (aggregateVersion !== stateVersion) {
-    const next = new Map<string, ReadonlyMap<string, ForwardStatus>>();
-    for (const [sessionId, entry] of sessions) {
-      next.set(sessionId, entry.statuses);
-    }
-    aggregateSnapshot = next;
-    aggregateVersion = stateVersion;
-  }
-  return aggregateSnapshot;
-}
-
 const STOPPED: ForwardRecord = { kind: 'stopped' };
 
 function statusOf(record: ForwardRecord): ForwardStatus {
@@ -117,7 +92,6 @@ function refreshSession(entry: SessionForwards): void {
     statuses.set(forwardId, statusOf(record));
   }
   entry.statuses = statuses;
-  stateVersion += 1;
 }
 
 function notifySessionNow(sessionId: string): void {
@@ -135,22 +109,14 @@ function flushQueuedNotifications(): void {
   }
   flushQueued = false;
   const sessionIds = queuedSessions;
-  const notifyGlobal = queuedGlobal;
   queuedSessions = new Set();
-  queuedGlobal = false;
   for (const sessionId of sessionIds) {
     notifySessionNow(sessionId);
-  }
-  if (notifyGlobal) {
-    for (const listener of new Set(listeners)) {
-      listener();
-    }
   }
 }
 
 function scheduleNotification(sessionId: string): void {
   queuedSessions.add(sessionId);
-  queuedGlobal = true;
   if (!flushQueued) {
     flushQueued = true;
     queueMicrotask(flushQueuedNotifications);
@@ -161,10 +127,6 @@ function notifyNow(sessionIds: readonly string[]): void {
   for (const sessionId of sessionIds) {
     queuedSessions.delete(sessionId);
     notifySessionNow(sessionId);
-  }
-  queuedGlobal = false;
-  for (const listener of new Set(listeners)) {
-    listener();
   }
 }
 
@@ -505,7 +467,6 @@ export async function resetSessionForwards(sessionId: string): Promise<void> {
     return;
   }
   sessions.delete(sessionId);
-  stateVersion += 1;
   notifyNow([sessionId]);
   await Promise.all(listeningHandles(entry).map(handle => stopQuietly(handle)));
 }
@@ -527,7 +488,6 @@ export async function clearAllSessionForwards(): Promise<void> {
   if (sessions.size > 0) {
     const sessionIds = [...sessions.keys()];
     sessions.clear();
-    stateVersion += 1;
     notifyNow(sessionIds);
   }
   const inFlight = [...pendingStops];

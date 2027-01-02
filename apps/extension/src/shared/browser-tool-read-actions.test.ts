@@ -1,5 +1,5 @@
 /* eslint-disable id-length, jest/no-conditional-in-test, jest/max-expects, max-lines, require-await, sort-keys, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-assignment, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake CDP session returns verbatim responses for assertions; masked-output tests assert many unrelated fields at once. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { pngScanlinesOf, writeRgbPng } from './browser-png-test-images';
@@ -911,6 +911,45 @@ describe('browser_find', () => {
 
     expect(String(result.ok ? result.value : '')).toContain('- button "Needle 777" [ref=e99999]');
     expect(registered.at(-1)).toContain('e99999');
+  });
+
+  it('fails fast on a search-budget error during candidate selection without probing', async () => {
+    const expressions: string[] = [];
+    const { session } = createSession({
+      axNodes: SAMPLE_TREE,
+      frameTree: MAIN_ONLY_FRAME_TREE,
+    });
+    const agentSession: BrowserToolPageSession = {
+      ...session,
+      send: (method, params) => {
+        if (method === 'Runtime.evaluate') {
+          expressions.push(String(params?.['expression']));
+        }
+
+        if (method === 'Page.createIsolatedWorld') {
+          return Promise.resolve({ executionContextId: 5 });
+        }
+
+        return session.send(method, params);
+      },
+    };
+    let clock = 0;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => {
+      clock += 2000;
+      return clock;
+    });
+
+    try {
+      const result = await runReadBrowserTool('browser_find', { regex: 'Wel.*e$' }, agentSession, {
+        agentScope: { readableOrigins: ['https://app.example.com'] },
+      });
+
+      expect(result.ok).toBe(false);
+      expect(result.ok ? '' : result.error).toContain('The search took too long');
+      expect(expressions).toStrictEqual([]);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('probes hidden text only for matching lines and their rendered snippets', async () => {

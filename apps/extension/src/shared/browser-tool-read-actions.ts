@@ -542,34 +542,29 @@ const describeFindLine = (line: BrowserAriaSnapshotLine): string => {
 /**
  * The names a find's hidden-text probe needs: every query-matching line and the
  * lines that can appear in those matches' rendered snippets (ancestors and
- * following context). A match with a hostile pattern still falls back to every
- * name, leaving the search itself to report the pattern error.
+ * following context). An unsafe pattern falls back to every name, leaving the
+ * caller to reject it. A search-budget error during matching propagates so the
+ * tool fails fast instead of probing every name on the page.
  */
 const findSnippetCandidateNames = (
   lines: readonly BrowserAriaSnapshotLine[],
-  makePattern: () => SearchPattern,
+  pattern: SearchPattern,
   context: ProbeCandidateContext
 ): readonly string[] => {
-  const pattern = makePattern();
-
   if (!pattern.ok) {
     return lines.map(line => line.name);
   }
 
   const matches: number[] = [];
 
-  try {
-    for (const [index, line] of lines.entries()) {
-      if (pattern.test(findableLineText(line))) {
-        matches.push(index);
+  for (const [index, line] of lines.entries()) {
+    if (pattern.test(findableLineText(line))) {
+      matches.push(index);
 
-        if (matches.length >= MAX_BROWSER_TOOL_FIND_MATCHES) {
-          break;
-        }
+      if (matches.length >= MAX_BROWSER_TOOL_FIND_MATCHES) {
+        break;
       }
     }
-  } catch {
-    return lines.map(line => line.name);
   }
 
   const names: string[] = [];
@@ -1011,7 +1006,8 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
     );
   }
 
-  const makeSelectorPattern = (): SearchPattern =>
+  // A separate compiled pattern keeps selection out of the search's budget while still bounding its own work.
+  const selectorPattern: SearchPattern =
     regex === undefined ? literalPattern(text ?? '') : compileFindPattern(regex);
   // A search reads far more of the tree than one snapshot prints: a match past those lines still needs its ref, and its refs merge into the registry whatever the target.
   const capture = await captureScopedSnapshot(
@@ -1020,7 +1016,7 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
     {
       mergeRefs: true,
       selectProbeCandidates: (lines, context) =>
-        findSnippetCandidateNames(lines, makeSelectorPattern, context),
+        findSnippetCandidateNames(lines, selectorPattern, context),
     }
   );
   const matches: number[] = [];

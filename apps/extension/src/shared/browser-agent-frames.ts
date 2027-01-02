@@ -1998,9 +1998,9 @@ export const captureAgentSnapshotView = async (
   const probeNames = async (
     names: readonly string[],
     includeSensitiveValues: boolean
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     if (names.length === 0 && !includeSensitiveValues) {
-      return;
+      return false;
     }
 
     const frameProbes = await Promise.all(
@@ -2012,20 +2012,29 @@ export const captureAgentSnapshotView = async (
         });
       })
     );
+    let changed = false;
 
     for (const probe of frameProbes) {
       for (const text of probe.hiddenText) {
-        hiddenText.add(text);
+        if (!hiddenText.has(text)) {
+          hiddenText.add(text);
+          changed = true;
+        }
       }
 
       for (const value of probe.sensitiveValues) {
-        sensitiveValues.add(value);
+        if (!sensitiveValues.has(value)) {
+          sensitiveValues.add(value);
+          changed = true;
+        }
       }
 
       if (probe.hiddenTextUnchecked === true) {
         unchecked = true;
       }
     }
+
+    return changed;
   };
 
   const buildLines = (): AgentSnapshotLine[] => {
@@ -2043,7 +2052,7 @@ export const captureAgentSnapshotView = async (
     return lines;
   };
 
-  const probeRemainingNames = async (lines: readonly AgentSnapshotLine[]): Promise<void> => {
+  const probeRemainingNames = (lines: readonly AgentSnapshotLine[]): Promise<boolean> => {
     const remaining = new Set<string>();
 
     for (const line of lines) {
@@ -2058,7 +2067,7 @@ export const captureAgentSnapshotView = async (
       probedNames.add(name);
     }
 
-    await probeNames([...remaining], false);
+    return probeNames([...remaining], false);
   };
 
   // The hidden-text filter only asks about the names the caller's output can show, so a scoped caller probes only those.
@@ -2068,10 +2077,10 @@ export const captureAgentSnapshotView = async (
     probedNames.add(name);
   }
 
-  await probeNames(initialCandidates, true);
+  const initialChanged = await probeNames(initialCandidates, true);
   let lines = buildLines();
 
-  if (options.selectProbeCandidates !== undefined) {
+  if (options.selectProbeCandidates !== undefined && initialChanged) {
     // Filtering hidden lines or masking a value can pull another line into a rendered snippet; probe those names too.
     for (let round = 0; ; round += 1) {
       // Probe ahead only once filtering has removed a line; an unchanged render needs no extra candidates.
@@ -2097,8 +2106,12 @@ export const captureAgentSnapshotView = async (
       }
 
       // eslint-disable-next-line no-await-in-loop -- the next candidates depend on what this probe finds.
-      await probeNames(nextCandidates, false);
+      const changed = await probeNames(nextCandidates, false);
       lines = buildLines();
+
+      if (!changed) {
+        break;
+      }
     }
   }
 

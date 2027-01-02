@@ -101,6 +101,24 @@ function findingsPayload(id: string) {
   return { pages: [{ findings: [{ id, title: `Finding ${id}` }], totalCount: 1 }] };
 }
 
+function permissionDeniedError() {
+  const error = new Error('permission denied') as Error & {
+    name: string;
+    data: Record<string, unknown>;
+  };
+  error.name = 'TRPCClientError';
+  error.data = { code: 'FORBIDDEN' };
+  return error;
+}
+
+function denyFindingsQuery(queryClient: QueryClient, queryKey: readonly unknown[]): void {
+  const query = queryClient.getQueryCache().build(queryClient, {
+    queryKey,
+    queryFn: async () => undefined,
+  });
+  query.setState({ status: 'error', error: permissionDeniedError() });
+}
+
 function storedSessionRows(
   rows: readonly { session_id: string; title: string; updated_at?: string }[]
 ) {
@@ -314,6 +332,189 @@ describe('SystemSearchIndexSync', () => {
 
     await expect(sync.syncNow()).resolves.toBe('skipped');
     expect(bridge.index.has(finding.id)).toBe(true);
+  });
+
+  it('evicts findings denied and removed from the cache before the debounce fires', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const finding = findingSearchDocument({ id: 'f-1', title: 'SQL injection' }, 'personal');
+    bridge.index.set(finding.id, finding);
+    const { sync } = createSync(harness, bridge, queryClient);
+    const detach = sync.attach();
+
+    denyFindingsQuery(queryClient, FINDINGS_KEY);
+    queryClient.removeQueries({ queryKey: FINDINGS_KEY, exact: true });
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+
+    expect(bridge.index.has(finding.id)).toBe(false);
+    detach();
+  });
+
+  it('evicts indexed findings from a refusal while the denied query stays cached', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const finding = findingSearchDocument({ id: 'f-1', title: 'SQL injection' }, 'personal');
+    bridge.index.set(finding.id, finding);
+    const { sync } = createSync(harness, bridge, queryClient);
+    const detach = sync.attach();
+
+    denyFindingsQuery(queryClient, FINDINGS_KEY);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+
+    expect(bridge.index.has(finding.id)).toBe(false);
+    detach();
+  });
+
+  it('keeps a new-epoch findings denial when an older sync settles stale', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const finding = findingSearchDocument({ id: 'f-1', title: 'SQL injection' }, 'personal');
+    bridge.index.set(finding.id, finding);
+    const authEpoch = await import('@/lib/auth/auth-epoch');
+    let bumped = false;
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect: async () => {
+        if (!bumped) {
+          bumped = true;
+          authEpoch.bumpAuthEpoch();
+          denyFindingsQuery(queryClient, FINDINGS_KEY);
+          queryClient.removeQueries({ queryKey: FINDINGS_KEY, exact: true });
+        }
+        return harness.collectSystemSearchDocuments(queryClient);
+      },
+      fingerprints: bridge.indexedSystemSearchFingerprints,
+      apply: async update => {
+        await bridge.applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
+      },
+      report: vi.fn<(error: unknown) => void>(),
+      isEnabled: harness.isSystemSearchSyncEnabled,
+    });
+    const detach = sync.attach();
+
+    await expect(sync.syncNow()).resolves.toBe('skipped');
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.index.has(finding.id)).toBe(false);
+    detach();
+  });
+
+  it('keeps a denied source evicted across later syncs while a stale success remains cached', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const finding = findingSearchDocument({ id: 'f-1', title: 'Cached item' }, 'personal');
+    bridge.index.set(finding.id, finding);
+    queryClient.setQueryData(
+      [['securityAgent', 'listFindings'], { type: 'query' }, { status: 'open', limit: 1 }],
+      findingsPayload('f-1')
+    );
+    const { sync } = createSync(harness, bridge, queryClient);
+    const detach = sync.attach();
+
+    denyFindingsQuery(queryClient, FINDINGS_KEY);
+    queryClient.removeQueries({ queryKey: FINDINGS_KEY, exact: true });
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+    expect(bridge.index.has(finding.id)).toBe(false);
+
+    await expect(sync.syncNow()).resolves.toBe('skipped');
+    expect(bridge.index.has(finding.id)).toBe(false);
+    detach();
+  });
+
+  it('retains a denied findings source for retry after a failed apply', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge({ failFirstApply: true });
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const finding = findingSearchDocument({ id: 'f-1', title: 'SQL injection' }, 'personal');
+    bridge.index.set(finding.id, finding);
+    const { sync } = createSync(harness, bridge, queryClient);
+    const detach = sync.attach();
+
+    denyFindingsQuery(queryClient, FINDINGS_KEY);
+    queryClient.removeQueries({ queryKey: FINDINGS_KEY, exact: true });
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+    expect(bridge.index.has(finding.id)).toBe(true);
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.index.has(finding.id)).toBe(false);
+    detach();
+  });
+
+  it('clears a pending findings denial on a later success event for the source', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const finding = findingSearchDocument({ id: 'f-1', title: 'SQL injection' }, 'personal');
+    bridge.index.set(finding.id, finding);
+    const { sync } = createSync(harness, bridge, queryClient);
+    const detach = sync.attach();
+
+    denyFindingsQuery(queryClient, FINDINGS_KEY);
+    queryClient.removeQueries({ queryKey: FINDINGS_KEY, exact: true });
+    const filteredKey = [
+      ['securityAgent', 'listFindings'],
+      { type: 'query' },
+      { status: 'open', limit: 1 },
+    ];
+    const successQuery = queryClient.getQueryCache().build(queryClient, {
+      queryKey: filteredKey,
+      queryFn: async () => ({ pages: [{ findings: [], totalCount: 0 }] }),
+    });
+    successQuery.setState({
+      status: 'success',
+      data: { pages: [{ findings: [], totalCount: 0 }] },
+    });
+
+    await expect(sync.syncNow()).resolves.toBe('skipped');
+    expect(bridge.index.has(finding.id)).toBe(true);
+    detach();
+  });
+
+  it('clears a pending findings denial on detach and on an auth epoch change', async () => {
+    vi.useFakeTimers();
+    const detachedBridge = createBridge();
+    const detachedHarness = await loadHarness(detachedBridge);
+    const detachedClient = new QueryClient();
+    const detachedFinding = findingSearchDocument(
+      { id: 'f-1', title: 'SQL injection' },
+      'personal'
+    );
+    detachedBridge.index.set(detachedFinding.id, detachedFinding);
+    const detached = createSync(detachedHarness, detachedBridge, detachedClient);
+    const detach = detached.sync.attach();
+    denyFindingsQuery(detachedClient, FINDINGS_KEY);
+    detach();
+    detachedClient.removeQueries({ queryKey: FINDINGS_KEY, exact: true });
+    await expect(detached.sync.syncNow()).resolves.toBe('skipped');
+    expect(detachedBridge.index.has(detachedFinding.id)).toBe(true);
+
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const finding = findingSearchDocument({ id: 'f-1', title: 'SQL injection' }, 'personal');
+    bridge.index.set(finding.id, finding);
+    const { sync } = createSync(harness, bridge, queryClient);
+    const epochDetach = sync.attach();
+    denyFindingsQuery(queryClient, FINDINGS_KEY);
+    queryClient.removeQueries({ queryKey: FINDINGS_KEY, exact: true });
+    const authEpoch = await import('@/lib/auth/auth-epoch');
+    authEpoch.bumpAuthEpoch();
+    await expect(sync.syncNow()).resolves.toBe('skipped');
+    expect(bridge.index.has(finding.id)).toBe(true);
+    epochDetach();
   });
 
   it('reports a rejected apply once, keeps the index, and retries on the next trigger', async () => {

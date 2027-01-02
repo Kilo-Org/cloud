@@ -13,6 +13,7 @@ import {
   collectSystemSearchDocuments,
 } from './system-search-collect';
 import {
+  findingSearchDocument,
   planSystemSearchUpdate,
   providerInboxSourceScope,
   providerPrSearchDocument,
@@ -197,6 +198,31 @@ function seed(client: QueryClient): void {
   client.setQueryData(FINDINGS_KEY, findings);
   client.setQueryData(ORG_FINDINGS_KEY, organizationFindings);
   client.setQueryData(UNRELATED_KEY, { id: 'user-1' });
+}
+
+function permissionDeniedError(
+  code: 'FORBIDDEN' | 'UNAUTHORIZED',
+  extra: Record<string, unknown> = {}
+) {
+  const error = new Error('permission denied') as Error & {
+    name: string;
+    data: Record<string, unknown>;
+  };
+  error.name = 'TRPCClientError';
+  error.data = { code, ...extra };
+  return error;
+}
+
+function setQueryError(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  error: Error | null
+): void {
+  const query = client.getQueryCache().find({ queryKey, exact: true });
+  if (query === undefined) {
+    throw new Error('the seeded query must exist');
+  }
+  query.setState({ status: 'error', error });
 }
 
 function projection(document: {
@@ -451,6 +477,172 @@ describe('collectSystemSearchDocuments', () => {
     const { observedSources } = await collectSystemSearchDocuments(client);
 
     expect(observedSources.has('findings:personal')).toBe(true);
+  });
+
+  it('evicts findings when a filtered findings query is denied', async () => {
+    const client = new QueryClient();
+    const key = [
+      ['securityAgent', 'listFindings'],
+      { type: 'query' },
+      { status: 'open', limit: 1, offset: 0 },
+    ];
+    client.setQueryData(key, findings);
+    setQueryError(client, key, permissionDeniedError('FORBIDDEN'));
+
+    const { documents, observedSources } = await collectSystemSearchDocuments(client);
+    const indexed = findingSearchDocument(
+      {
+        id: 'finding-1',
+        title: 'SQL injection',
+        severity: 'critical',
+        repo_full_name: 'acme/api',
+      },
+      'personal'
+    );
+    const plan = planSystemSearchUpdate({
+      indexed: [indexed],
+      documents,
+      observedSources,
+    });
+
+    expect(documents).toEqual([]);
+    expect(observedSources.has('findings:personal')).toBe(true);
+    expect(plan.remove).toEqual([indexed.id]);
+  });
+
+  it('evicts an organization findings scope on a procedure-level UNAUTHORIZED', async () => {
+    const client = new QueryClient();
+    const key = [
+      ['organizations', 'securityAgent', 'listFindings'],
+      { type: 'infinite', input: { organizationId: 'org-1', limit: 50, offset: 0 } },
+    ];
+    client.setQueryData(key, organizationFindings);
+    setQueryError(client, key, permissionDeniedError('UNAUTHORIZED'));
+
+    const { documents, observedSources } = await collectSystemSearchDocuments(client);
+    const indexed = findingSearchDocument(
+      { id: 'finding-2', title: 'XSS', severity: 'high', repo_full_name: 'acme/web' },
+      'org-1'
+    );
+    const plan = planSystemSearchUpdate({
+      indexed: [indexed],
+      documents,
+      observedSources,
+    });
+
+    expect(documents).toEqual([]);
+    expect(observedSources.has('findings:org-1')).toBe(true);
+    expect(plan.remove).toEqual([indexed.id]);
+  });
+
+  it('excludes a stale successful findings sibling beside its denied scope', async () => {
+    const client = new QueryClient();
+    const successKey = [['securityAgent', 'listFindings'], { type: 'query' }, {}];
+    client.setQueryData(successKey, findings);
+    const deniedKey = [
+      ['securityAgent', 'listFindings'],
+      { type: 'query' },
+      { status: 'open', limit: 1 },
+    ];
+    client.setQueryData(deniedKey, findings);
+    setQueryError(client, deniedKey, permissionDeniedError('FORBIDDEN'));
+
+    const { documents, observedSources } = await collectSystemSearchDocuments(client);
+
+    expect(documents).toEqual([]);
+    expect(observedSources.has('findings:personal')).toBe(true);
+  });
+
+  it('keeps indexed findings on non-permission errors and auth-required UNAUTHORIZED', async () => {
+    const client = new QueryClient();
+    const networkKey = [['securityAgent', 'listFindings'], { type: 'query' }, {}];
+    const networkQuery = client.getQueryCache().build(client, {
+      queryKey: networkKey,
+      queryFn: async () => undefined,
+    });
+    networkQuery.setState({ status: 'error', error: new Error('network down') });
+    const orgKey = [
+      ['organizations', 'securityAgent', 'listFindings'],
+      { type: 'infinite', input: { organizationId: 'org-1', limit: 50, offset: 0 } },
+    ];
+    const orgQuery = client.getQueryCache().build(client, {
+      queryKey: orgKey,
+      queryFn: async () => undefined,
+    });
+    orgQuery.setState({
+      status: 'error',
+      error: permissionDeniedError('UNAUTHORIZED', { authRequired: true }),
+    });
+
+    const { documents, observedSources } = await collectSystemSearchDocuments(client);
+    const personal = findingSearchDocument({ id: 'finding-1', title: 'SQL injection' }, 'personal');
+    const organization = findingSearchDocument({ id: 'finding-2', title: 'XSS' }, 'org-1');
+    const plan = planSystemSearchUpdate({
+      indexed: [personal, organization],
+      documents,
+      observedSources,
+    });
+
+    expect(observedSources.has('findings:personal')).toBe(false);
+    expect(observedSources.has('findings:org-1')).toBe(false);
+    expect(plan.remove).toEqual([]);
+  });
+
+  it('keeps other findings scopes and sessions when one organization is denied', async () => {
+    const client = new QueryClient();
+    const deniedKey = [
+      ['organizations', 'securityAgent', 'listFindings'],
+      { type: 'infinite', input: { organizationId: 'org-1', limit: 50, offset: 0 } },
+    ];
+    client.setQueryData(deniedKey, organizationFindings);
+    setQueryError(client, deniedKey, permissionDeniedError('FORBIDDEN'));
+    const otherOrgKey = [
+      ['organizations', 'securityAgent', 'listFindings'],
+      { type: 'infinite', input: { organizationId: 'org-2', limit: 50, offset: 0 } },
+      { status: 'open' },
+    ];
+    client.setQueryData(otherOrgKey, {
+      pages: [
+        {
+          findings: [
+            { id: 'finding-3', title: 'Path traversal', severity: 'medium', repo_full_name: 'a/b' },
+          ],
+          totalCount: 1,
+        },
+      ],
+    });
+    client.setQueryData(
+      [['securityAgent', 'listFindings'], { type: 'query' }, { status: 'open' }],
+      findings
+    );
+    client.setQueryData(SESSION_LIST_KEY, storedSessions);
+
+    const { documents, observedSources } = await collectSystemSearchDocuments(client);
+
+    expect(observedSources.has('findings:org-1')).toBe(true);
+    expect(observedSources.has('findings:org-2')).toBe(false);
+    expect(observedSources.has('findings:personal')).toBe(false);
+    expect(documents.some(document => document.id.includes('/org-2/'))).toBe(true);
+    expect(documents.some(document => document.id.includes('/personal/'))).toBe(true);
+    expect(documents.some(document => document.id.includes('sess-1'))).toBe(true);
+  });
+
+  it('evicts nothing when a denied organization key carries no readable organizationId', async () => {
+    const client = new QueryClient();
+    const key = [['organizations', 'securityAgent', 'listFindings'], { type: 'query' }];
+    client.setQueryData(key, organizationFindings);
+    setQueryError(client, key, permissionDeniedError('FORBIDDEN'));
+
+    const { documents, observedSources } = await collectSystemSearchDocuments(client);
+    const indexed = findingSearchDocument({ id: 'finding-2', title: 'XSS' }, 'org-1');
+    const plan = planSystemSearchUpdate({
+      indexed: [indexed],
+      documents,
+      observedSources,
+    });
+
+    expect(observedSources.has('findings:org-1')).toBe(false);
+    expect(plan.remove).toEqual([]);
   });
 
   it('does not claim the sessions scope from a narrowed list', async () => {

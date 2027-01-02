@@ -19,6 +19,7 @@ import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { isSystemSearchAvailable } from '@/lib/native-system-search';
 import { subscribeRecentPrsChanges } from '@/lib/pr-review/recent-prs';
 import {
+  DeniedFindingsSources,
   isSystemSearchQueryKey,
   type SessionCatalogEntry,
   type SystemSearchCollection,
@@ -29,6 +30,7 @@ import {
   planRemovesClosedOrganizationDocument,
   planSystemSearchUpdate,
   type SystemSearchDocument,
+  systemSearchSourceKeysOfId,
 } from '@/lib/system-search-entries';
 
 /** How long a burst of cache writes coalesces before one sync runs. */
@@ -195,6 +197,7 @@ export class SystemSearchIndexSync {
   private runQueue: Promise<void> | null = null;
   private collectionVersion = 0;
   private lastSyncedVersion = -1;
+  private readonly deniedFindingsSources = new DeniedFindingsSources();
   /**
    * The last catalog published successfully, bounded to one snapshot for the
    * auth epoch in which it was published and expiring after a fixed TTL.
@@ -244,6 +247,7 @@ export class SystemSearchIndexSync {
     // relevant data change only marks the collection dirty and re-arms the
     // debounce, while unrelated cache traffic is ignored entirely.
     this.detachCacheSubscription = this.deps.queryClient.getQueryCache().subscribe(event => {
+      this.deniedFindingsSources.record(event);
       if (!isRelevantSystemSearchCacheEvent(event)) {
         return;
       }
@@ -265,6 +269,7 @@ export class SystemSearchIndexSync {
     this.debounceWindowStartedAt = null;
     this.lastSyncedVersion = -1;
     this.sessionCatalogCache = null;
+    this.deniedFindingsSources.clear();
     this.clearDebounce();
   }
 
@@ -382,6 +387,7 @@ export class SystemSearchIndexSync {
     if (!isCurrentAuthEpoch(epoch) || !this.deps.isEnabled()) {
       if (!isCurrentAuthEpoch(epoch)) {
         this.sessionCatalogCache = null;
+        this.deniedFindingsSources.prune(currentAuthEpoch());
       }
       return 'stale';
     }
@@ -408,6 +414,7 @@ export class SystemSearchIndexSync {
     if (!isCurrentAuthEpoch(epoch) || !this.deps.isEnabled()) {
       if (!isCurrentAuthEpoch(epoch)) {
         this.sessionCatalogCache = null;
+        this.deniedFindingsSources.prune(currentAuthEpoch());
       }
       return 'stale';
     }
@@ -427,6 +434,7 @@ export class SystemSearchIndexSync {
     if (!isCurrentAuthEpoch(epoch) || !this.deps.isEnabled()) {
       if (!isCurrentAuthEpoch(epoch)) {
         this.sessionCatalogCache = null;
+        this.deniedFindingsSources.prune(currentAuthEpoch());
       }
       return 'stale';
     }
@@ -567,9 +575,27 @@ export class SystemSearchIndexSync {
       ) {
         this.knownCatalogOrganizationsStored = null;
       }
+      this.deniedFindingsSources.prune(epoch);
       if (!this.deps.isEnabled()) {
         return { result: 'skipped', synced: false };
       }
+      const deniedSnapshot = this.deniedFindingsSources.snapshot(epoch);
+      const withVisibleDocuments = (collection: SystemSearchCollection): SystemSearchCollection => {
+        const observedSources = new Set(collection.observedSources);
+        for (const source of deniedSnapshot) {
+          observedSources.add(source);
+        }
+        const documents =
+          deniedSnapshot.size === 0
+            ? collection.documents
+            : collection.documents.filter(
+                document =>
+                  !systemSearchSourceKeysOfId(document.id).some(source =>
+                    deniedSnapshot.has(source)
+                  )
+              );
+        return { ...collection, documents, observedSources };
+      };
       const applySessions = this.deps.applySessions;
       const isIndexEnabled = (): boolean => this.deps.isIndexEnabled?.() ?? true;
       const indexEnabledAtStart = isIndexEnabled();
@@ -584,14 +610,19 @@ export class SystemSearchIndexSync {
       }> => {
         try {
           if (!indexEnabledAtStart) {
-            return { documents: await this.deps.collect(), plan: null, indexed: [] };
+            return {
+              documents: withVisibleDocuments(await this.deps.collect()),
+              plan: null,
+              indexed: [],
+            };
           }
           // Document collection and the native ledger read are independent, so
           // start both before awaiting either to avoid stacking their latencies.
-          const [collectedDocuments, fingerprints] = await Promise.all([
+          const [collected, fingerprints] = await Promise.all([
             this.deps.collect(),
             this.deps.fingerprints(),
           ]);
+          const collectedDocuments = withVisibleDocuments(collected);
           const indexedDocumentsSnapshot = indexedDocuments(fingerprints);
           return {
             documents: collectedDocuments,
@@ -621,6 +652,7 @@ export class SystemSearchIndexSync {
       if (!isCurrentAuthEpoch(epoch) || !this.deps.isEnabled()) {
         if (!isCurrentAuthEpoch(epoch)) {
           this.sessionCatalogCache = null;
+          this.deniedFindingsSources.prune(currentAuthEpoch());
         }
         return { result: 'skipped', synced: false };
       }

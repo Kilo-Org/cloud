@@ -1,5 +1,7 @@
 import { type Href } from 'expo-router';
 
+import { encodeRouteSegment } from '@/lib/route-params';
+
 import { type EnvironmentSummaryRow } from './environment-selection';
 
 type RepositoryIdentity = Readonly<{ key: string; label: string }>;
@@ -126,6 +128,6 @@ export function environmentsListHref(organizationId?: string): Href {
  */
 export function environmentSettingsPath(organizationId?: string): string {
   const organizationPrefix =
-    organizationId === undefined ? '' : `/organizations/${encodeURIComponent(organizationId)}`;
+    organizationId === undefined ? '' : `/organizations/${encodeRouteSegment(organizationId)}`;
   return `${organizationPrefix}/cloud?settings=environments`;
 }

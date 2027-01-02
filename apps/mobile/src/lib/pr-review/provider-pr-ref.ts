@@ -239,7 +239,7 @@ export type ProviderPrSheetRoute =
   | 'merge';
 
 export function providerPrChildRoutePath(ref: ProviderPrRef, child: ProviderPrChildRoute): Href {
-  return providerPrHref(ref, `/${child}`);
+  return providerPrHref(ref, child);
 }
 
 /**
@@ -254,7 +254,7 @@ export function providerPrSheetHref(
   sheet: ProviderPrSheetRoute,
   params: Record<string, string | number> = {}
 ): Href {
-  return providerPrHref(ref, `/${sheet}`, params);
+  return providerPrHref(ref, sheet, params);
 }
 
 function providerPrHref(
@@ -263,7 +263,7 @@ function providerPrHref(
   params: Record<string, string | number> = {}
 ): Href {
   const { platform, identity } = providerPrRouteSegments(ref);
-  const encoded = identity.map(segment => encodeURIComponent(segment)).join('/');
+  const encoded = identity.map(segment => encodeRouteSegment(segment)).join('/');
   const queryParts: string[] = [];
   if (ref.platform === 'gitlab' && ref.instanceHint) {
     queryParts.push(`instance=${encodeURIComponent(ref.instanceHint)}`);
@@ -272,10 +272,12 @@ function providerPrHref(
     queryParts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
   }
   const search = queryParts.length > 0 ? `?${queryParts.join('&')}` : '';
-  if (ref.platform === 'github') {
-    return `${PULL_REQUEST_HREF_PREFIX}${encoded}${suffix}${search}` as Href;
-  }
-  return `${PULL_REQUEST_HREF_PREFIX}${encodeRouteSegment(platform)}/${encoded}${suffix}${search}` as Href;
+  const base =
+    ref.platform === 'github'
+      ? `${PULL_REQUEST_HREF_PREFIX}${encoded}`
+      : `${PULL_REQUEST_HREF_PREFIX}${encodeRouteSegment(platform)}/${encoded}`;
+  const path = suffix === '' ? base : `${base}/${encodeRouteSegment(suffix)}`;
+  return `${path}${search}` as Href;
 }
 
 /**

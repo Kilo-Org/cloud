@@ -1,7 +1,10 @@
 import { defineRule } from '@oxlint/plugins';
 import type { ESTree, Scope, SourceCode, Variable } from '@oxlint/plugins';
 
-const ENCODERS = new Set(['encodeRouteSegment', 'encodeURIComponent']);
+const ENCODERS = new Set(['encodeRouteSegment']);
+const HREF_PREFIX_NAME = /(?:^|_)HREF_PREFIX$/;
+const PATH_NAME = /(?:^|_)PATH$/;
+const TEST_FILE_PATTERN = /\.(?:test|spec)[.-]|(?:^|[\\/])__(?:tests|mocks)__[\\/]/;
 
 function unwrapExpression(expression: ESTree.Expression): ESTree.Expression {
   let current = expression;
@@ -50,6 +53,34 @@ function isStableConstVariable(variable: Variable, declarator: ESTree.VariableDe
     declarator.parent.kind === 'const' &&
     variable.references.every(reference => reference.init || !reference.isWrite())
   );
+}
+
+function isImportedVariable(variable: Variable): boolean {
+  return variable.defs.length === 1 && variable.defs[0]?.type === 'ImportBinding';
+}
+
+function isImportedNamedIdentifier(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  pattern: RegExp
+): boolean {
+  const unwrapped = unwrapExpression(expression);
+  if (unwrapped.type !== 'Identifier') return false;
+  if (!pattern.test(unwrapped.name)) return false;
+  const variable = resolveVariable(sourceCode, unwrapped as unknown as ESTree.IdentifierReference);
+  return variable !== null && isImportedVariable(variable);
+}
+
+function isHrefPrefixIdentifier(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+  return isImportedNamedIdentifier(sourceCode, expression, HREF_PREFIX_NAME);
+}
+
+function isPathIdentifier(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+  return isImportedNamedIdentifier(sourceCode, expression, PATH_NAME);
+}
+
+function isStaticRoutePrefix(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+  return isHrefPrefixIdentifier(sourceCode, expression) || isPathIdentifier(sourceCode, expression);
 }
 
 function memberPropertyName(member: ESTree.MemberExpression): string | null {
@@ -108,24 +139,159 @@ function isMapJoinEncoding(expression: ESTree.Expression): boolean {
   return callback !== undefined && isEncodingCallback(callback);
 }
 
-function isEncodedExpression(
+function resolveStaticString(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  visitedVariables = new Set<Variable>()
+): string | null {
+  const unwrapped = unwrapExpression(expression);
+  if (unwrapped.type === 'Literal') {
+    return typeof unwrapped.value === 'string' ? unwrapped.value : null;
+  }
+  if (unwrapped.type === 'TemplateLiteral') {
+    let value = '';
+    for (let index = 0; index < unwrapped.quasis.length; index += 1) {
+      const quasi = unwrapped.quasis[index];
+      if (quasi !== undefined) {
+        value += quasi.value.cooked ?? quasi.value.raw;
+      }
+      const part = unwrapped.expressions[index];
+      if (part === undefined) continue;
+      const resolved = resolveStaticString(sourceCode, part, visitedVariables);
+      if (resolved === null) return null;
+      value += resolved;
+    }
+    return value;
+  }
+  if (unwrapped.type !== 'Identifier') return null;
+  const variable = resolveVariable(sourceCode, unwrapped as unknown as ESTree.IdentifierReference);
+  if (variable === null || visitedVariables.has(variable)) return null;
+  const declarator = variableDeclarator(variable);
+  if (
+    declarator === null ||
+    declarator.init === null ||
+    !isStableConstVariable(variable, declarator)
+  ) {
+    return null;
+  }
+  visitedVariables.add(variable);
+  try {
+    return resolveStaticString(sourceCode, declarator.init, visitedVariables);
+  } finally {
+    visitedVariables.delete(variable);
+  }
+}
+
+function leadingStaticPath(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  visitedVariables = new Set<Variable>()
+): string | null {
+  const unwrapped = unwrapExpression(expression);
+  if (unwrapped.type === 'TemplateLiteral') {
+    return unwrapped.quasis[0]?.value.raw ?? '';
+  }
+  if (unwrapped.type !== 'Identifier') return null;
+  const variable = resolveVariable(sourceCode, unwrapped as unknown as ESTree.IdentifierReference);
+  if (variable === null || visitedVariables.has(variable)) return null;
+  const declarator = variableDeclarator(variable);
+  if (
+    declarator === null ||
+    declarator.init === null ||
+    !isStableConstVariable(variable, declarator)
+  ) {
+    return null;
+  }
+  visitedVariables.add(variable);
+  try {
+    return leadingStaticPath(sourceCode, declarator.init, visitedVariables);
+  } finally {
+    visitedVariables.delete(variable);
+  }
+}
+
+function isRouteLikeTemplate(sourceCode: SourceCode, template: ESTree.TemplateLiteral): boolean {
+  let leading = '';
+  for (let index = 0; index < template.quasis.length; index += 1) {
+    const quasi = template.quasis[index];
+    if (quasi !== undefined) {
+      leading += quasi.value.raw;
+      if (leading.startsWith('/(')) return true;
+    }
+    const expression = template.expressions[index];
+    if (expression === undefined) break;
+    const resolved = resolveStaticString(sourceCode, expression);
+    if (resolved !== null) {
+      leading += resolved;
+      if (leading.startsWith('/(')) return true;
+      continue;
+    }
+    if (isHrefPrefixIdentifier(sourceCode, expression)) return true;
+    if (
+      isPathIdentifier(sourceCode, expression) &&
+      (template.quasis[index + 1]?.value.raw ?? '').startsWith('/')
+    ) {
+      return true;
+    }
+    const expressionLeading = leadingStaticPath(sourceCode, expression);
+    if (expressionLeading !== null) {
+      return `${leading}${expressionLeading}`.startsWith('/(');
+    }
+    return false;
+  }
+  return leading.startsWith('/(');
+}
+
+function isSafeTemplate(
+  sourceCode: SourceCode,
+  template: ESTree.TemplateLiteral,
+  visitedVariables: Set<Variable>
+): boolean {
+  let inQueryOrFragment = false;
+  for (let index = 0; index < template.quasis.length; index += 1) {
+    const quasi = template.quasis[index];
+    if (quasi !== undefined && (quasi.value.raw.includes('?') || quasi.value.raw.includes('#'))) {
+      inQueryOrFragment = true;
+    }
+    const expression = template.expressions[index];
+    if (expression === undefined) continue;
+    const resolved = resolveStaticString(sourceCode, expression);
+    if (resolved !== null) {
+      if (resolved.includes('?') || resolved.includes('#')) {
+        inQueryOrFragment = true;
+      }
+      continue;
+    }
+    if (isStaticRoutePrefix(sourceCode, expression)) continue;
+    if (inQueryOrFragment) continue;
+    if (!isSafeExpression(sourceCode, expression, visitedVariables)) return false;
+  }
+  return true;
+}
+
+function isSafeExpression(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
   visitedVariables = new Set<Variable>()
 ): boolean {
   if (isEncodingCall(expression) || isMapJoinEncoding(expression)) return true;
+  if (resolveStaticString(sourceCode, expression) !== null) return true;
+  if (isStaticRoutePrefix(sourceCode, expression)) return true;
   const unwrapped = unwrapExpression(expression);
   if (unwrapped.type === 'ConditionalExpression') {
     return (
-      isEncodedExpression(sourceCode, unwrapped.consequent, visitedVariables) &&
-      isEncodedExpression(sourceCode, unwrapped.alternate, visitedVariables)
+      isSafeExpression(sourceCode, unwrapped.consequent, visitedVariables) &&
+      isSafeExpression(sourceCode, unwrapped.alternate, visitedVariables)
     );
   }
   if (unwrapped.type === 'LogicalExpression') {
     return (
-      isEncodedExpression(sourceCode, unwrapped.left, visitedVariables) &&
-      isEncodedExpression(sourceCode, unwrapped.right, visitedVariables)
+      isSafeExpression(sourceCode, unwrapped.left, visitedVariables) &&
+      isSafeExpression(sourceCode, unwrapped.right, visitedVariables)
     );
+  }
+  if (unwrapped.type === 'TemplateLiteral') {
+    return isSafeTemplate(sourceCode, unwrapped, visitedVariables);
   }
   if (unwrapped.type !== 'Identifier') return false;
   const variable = resolveVariable(sourceCode, unwrapped as unknown as ESTree.IdentifierReference);
@@ -140,79 +306,115 @@ function isEncodedExpression(
   }
   visitedVariables.add(variable);
   try {
-    return isEncodedExpression(sourceCode, declarator.init, visitedVariables);
+    return isSafeExpression(sourceCode, declarator.init, visitedVariables);
   } finally {
     visitedVariables.delete(variable);
   }
 }
 
-function collectHrefTemplates(expression: ESTree.Expression): ESTree.TemplateLiteral[] {
-  const unwrapped = unwrapExpression(expression);
-  switch (unwrapped.type) {
-    case 'TemplateLiteral':
-      return [unwrapped];
-    case 'ConditionalExpression':
-      return [
-        ...collectHrefTemplates(unwrapped.consequent),
-        ...collectHrefTemplates(unwrapped.alternate),
-      ];
-    case 'LogicalExpression':
-      return [...collectHrefTemplates(unwrapped.left), ...collectHrefTemplates(unwrapped.right)];
-    default:
-      return [];
-  }
-}
-
-function isHrefType(typeNode: ESTree.TSType | null | undefined): boolean {
-  if (typeNode === null || typeNode === undefined || typeNode.type !== 'TSTypeReference') {
-    return false;
-  }
-  const typeName = typeNode.typeName;
-  return typeName.type === 'Identifier' && typeName.name === 'Href';
-}
-
 /**
- * Require dynamic Expo Router path segments interpolated into an `Href`
- * template literal to be percent-encoded, so deep-link values cannot add path
- * separators, query parameters, or fragments.
+ * Require dynamic Expo Router path segments interpolated into route templates
+ * to be percent-encoded with `encodeRouteSegment`, so deep-link values cannot
+ * add path separators, query parameters, or fragments.
  */
 export const requireEncodedRouteSegmentRule = defineRule({
   meta: {
     type: 'problem',
     docs: {
       description:
-        'Require dynamic route segments interpolated into an Href template literal to be encoded with encodeRouteSegment or encodeURIComponent.',
+        'Require dynamic route segments interpolated into route path templates to be encoded with encodeRouteSegment.',
     },
     messages: {
       requireEncodedRouteSegment:
-        'Encode dynamic route segment "{{name}}" with encodeRouteSegment or encodeURIComponent before interpolating it into an Href.',
+        'Encode dynamic route segment "{{name}}" with encodeRouteSegment before interpolating it into a route path.',
     },
   },
   createOnce(context) {
+    const isTestFile = () => TEST_FILE_PATTERN.test(context.filename);
+    const inspectedTemplates = new WeakSet<ESTree.TemplateLiteral>();
+
+    const inspectTemplate = (template: ESTree.TemplateLiteral, force = false) => {
+      if (inspectedTemplates.has(template)) return;
+      inspectedTemplates.add(template);
+      const routeLike = isRouteLikeTemplate(context.sourceCode, template);
+      if (!routeLike && !force) return;
+      let inQueryOrFragment = false;
+      let endsWithSlash = false;
+      for (let index = 0; index < template.quasis.length; index += 1) {
+        const quasi = template.quasis[index];
+        if (quasi !== undefined) {
+          const raw = quasi.value.raw;
+          if (raw.includes('?') || raw.includes('#')) {
+            inQueryOrFragment = true;
+          }
+          if (raw.length > 0) {
+            endsWithSlash = raw.endsWith('/');
+          }
+        }
+        if (index >= template.expressions.length) continue;
+        const expression = template.expressions[index];
+        if (expression === undefined) continue;
+        const resolved = resolveStaticString(context.sourceCode, expression);
+        if (resolved !== null) {
+          if (resolved.includes('?') || resolved.includes('#')) {
+            inQueryOrFragment = true;
+          }
+          if (resolved.length > 0) {
+            endsWithSlash = resolved.endsWith('/');
+          }
+          continue;
+        }
+        if (isStaticRoutePrefix(context.sourceCode, expression)) {
+          endsWithSlash = isHrefPrefixIdentifier(context.sourceCode, expression);
+          continue;
+        }
+        const reportCandidate = routeLike || endsWithSlash;
+        endsWithSlash = false;
+        if (inQueryOrFragment) continue;
+        if (reportCandidate && !isSafeExpression(context.sourceCode, expression)) {
+          context.report({
+            node: expression,
+            messageId: 'requireEncodedRouteSegment',
+            data: { name: context.sourceCode.getText(expression) },
+          });
+        }
+      }
+    };
+
+    const collectTemplates = (expression: ESTree.Expression): ESTree.TemplateLiteral[] => {
+      const unwrapped = unwrapExpression(expression);
+      switch (unwrapped.type) {
+        case 'TemplateLiteral':
+          return [unwrapped];
+        case 'ConditionalExpression':
+          return [
+            ...collectTemplates(unwrapped.consequent),
+            ...collectTemplates(unwrapped.alternate),
+          ];
+        case 'LogicalExpression':
+          return [...collectTemplates(unwrapped.left), ...collectTemplates(unwrapped.right)];
+        default:
+          return [];
+      }
+    };
+
+    const isHrefType = (typeNode: ESTree.TSType | null | undefined): boolean => {
+      if (typeNode === null || typeNode === undefined || typeNode.type !== 'TSTypeReference') {
+        return false;
+      }
+      const typeName = typeNode.typeName;
+      return typeName.type === 'Identifier' && typeName.name === 'Href';
+    };
+
     return {
+      TemplateLiteral(template) {
+        if (isTestFile()) return;
+        inspectTemplate(template);
+      },
       TSAsExpression(node) {
         if (!isHrefType(node.typeAnnotation)) return;
-        for (const template of collectHrefTemplates(node.expression)) {
-          let inQueryOrFragment = false;
-          for (let index = 0; index < template.quasis.length; index += 1) {
-            const quasi = template.quasis[index];
-            if (quasi === undefined) continue;
-            const raw = quasi.value.raw;
-            if (raw.includes('?') || raw.includes('#')) {
-              inQueryOrFragment = true;
-            }
-            if (index >= template.expressions.length) continue;
-            if (inQueryOrFragment || !raw.endsWith('/')) continue;
-            const expression = template.expressions[index];
-            if (expression === undefined || isEncodedExpression(context.sourceCode, expression)) {
-              continue;
-            }
-            context.report({
-              node: expression,
-              messageId: 'requireEncodedRouteSegment',
-              data: { name: context.sourceCode.getText(expression) },
-            });
-          }
+        for (const template of collectTemplates(node.expression)) {
+          inspectTemplate(template, true);
         }
       },
     };

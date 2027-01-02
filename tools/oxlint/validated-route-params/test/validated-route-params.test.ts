@@ -93,8 +93,8 @@ test('reports optional identifier query params used without a validator', async 
   await assertReportsOnlyMarkedLines('optional-id.tsx');
 });
 
-test('reports raw dynamic segments in Href templates and accepts encoded ones', async () => {
-  assert.equal(expectedReportedLines('encoded-route-segment.tsx').length, 4);
+test('reports raw dynamic segments in route templates and accepts encodeRouteSegment', async () => {
+  assert.equal(expectedReportedLines('encoded-route-segment.tsx').length, 10);
   await assertReportsOnlyMarkedLines('encoded-route-segment.tsx', {
     code: 'validated-route-params(require-encoded-route-segment)',
     message: 'encodeRouteSegment',

@@ -7,18 +7,24 @@
 
 import { type Href } from 'expo-router';
 
+import { encodeRouteSegment } from '@/lib/route-params';
+
 import { triggerScopeQuery } from './trigger-scope';
 
 const TRIGGERS_ROOT = '/(app)/(tabs)/(3_profile)/triggers';
 
 export function triggersListHref(organizationId?: string): Href {
-  return `${TRIGGERS_ROOT}${triggerScopeQuery(organizationId)}` as Href;
+  const query = triggerScopeQuery(organizationId);
+  return (query === '' ? TRIGGERS_ROOT : `${TRIGGERS_ROOT}?${query.slice(1)}`) as Href;
 }
 
 export function triggerCreateHref(organizationId?: string): Href {
-  return `${TRIGGERS_ROOT}/new${triggerScopeQuery(organizationId)}` as Href;
+  const query = triggerScopeQuery(organizationId);
+  return (query === '' ? `${TRIGGERS_ROOT}/new` : `${TRIGGERS_ROOT}/new?${query.slice(1)}`) as Href;
 }
 
 export function triggerDetailHref(triggerId: string, organizationId?: string): Href {
-  return `${TRIGGERS_ROOT}/${encodeURIComponent(triggerId)}${triggerScopeQuery(organizationId)}` as Href;
+  const path = `${TRIGGERS_ROOT}/${encodeRouteSegment(triggerId)}`;
+  const query = triggerScopeQuery(organizationId);
+  return (query === '' ? path : `${path}?${query.slice(1)}`) as Href;
 }

@@ -4,6 +4,7 @@ import { AGENTS_SESSIONS_PATH } from './agents-sessions-route';
 import { providerPrRoutePath } from './pr-review/provider-pr-ref';
 import { parseProviderPrUrl } from './pr-review/provider-pr-url';
 import { getSecurityAgentPath } from './security-agent';
+import { encodeRouteSegment } from './route-params';
 import { SESSION_HREF_PREFIX } from './system-search-families';
 
 /**
@@ -38,7 +39,7 @@ export function notificationPathForData(data: PushData): string | null {
       return '/(app)/agent-briefing?via=push';
     }
     case 'cloud_agent_session': {
-      return `${SESSION_HREF_PREFIX}${data.cliSessionId}?via=push`;
+      return `${SESSION_HREF_PREFIX}${encodeRouteSegment(data.cliSessionId)}?via=push`;
     }
     case 'low_balance': {
       return `/(app)/(tabs)/(3_profile)/organization/credit-activity?org=${data.organizationId}&via=push`;

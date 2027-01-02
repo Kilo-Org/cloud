@@ -1,5 +1,7 @@
 import { type Href } from 'expo-router';
 
+import { encodeRouteSegment } from '@/lib/route-params';
+
 export const SSH_HOSTS_ROUTE = '/(app)/ssh' as Href;
 export const SSH_HOST_NEW_ROUTE = '/(app)/ssh/host/new' as Href;
 export const SSH_HOST_IMPORT_ROUTE = '/(app)/ssh/import' as Href;
@@ -11,11 +13,11 @@ export const SSH_BACKUP_EXPORT_ROUTE = '/(app)/ssh/backup/export' as Href;
 export const SSH_BACKUP_IMPORT_ROUTE = '/(app)/ssh/backup/import' as Href;
 
 export function sshHostPath(hostId: string): Href {
-  return `/(app)/ssh/host/${encodeURIComponent(hostId)}` as Href;
+  return `/(app)/ssh/host/${encodeRouteSegment(hostId)}` as Href;
 }
 
 export function sshSessionPath(sessionId: string): Href {
-  return `/(app)/ssh/session/${encodeURIComponent(sessionId)}` as Href;
+  return `/(app)/ssh/session/${encodeRouteSegment(sessionId)}` as Href;
 }
 
 /** The session's remote files, optionally opened at one of its folders. */
@@ -35,7 +37,7 @@ export function sshFilesPath(
 }
 
 export function sshPromptPath(sessionId: string): Href {
-  return `/(app)/ssh/prompt/${encodeURIComponent(sessionId)}` as Href;
+  return `/(app)/ssh/prompt/${encodeRouteSegment(sessionId)}` as Href;
 }
 
 /** A terminal in a Cloud Agent session's sandbox. */

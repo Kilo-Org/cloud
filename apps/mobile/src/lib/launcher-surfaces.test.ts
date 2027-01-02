@@ -40,6 +40,10 @@ describe('launcher target deep links', () => {
     expect(resolveIncomingUrl(`kiloapp:///cloud/sessions/${id}`)).toBeNull();
   });
 
+  it('encodes dot-segment ids so they cannot resolve as relative paths', () => {
+    expect(launcherSessionUrl('..')).toBe('kiloapp:///cloud/sessions/%2E%2E');
+  });
+
   it('an id holding a query delimiter is not truncated to another session', () => {
     const id = 'ses_1?tab=2';
     const url = launcherSessionUrl(id);

@@ -18,14 +18,15 @@ type OxlintOutput = {
   }[];
 };
 
-const runOxlint = (fixture: string) => {
+const runOxlint = (fixtures: string | readonly string[]) => {
+  const targets = typeof fixtures === 'string' ? [fixtures] : fixtures;
   const { promise, resolve } = Promise.withResolvers<{
     exitCode: number | undefined;
     stdout: string;
   }>();
   execFile(
     oxlintBinary,
-    ['--config', 'oxlintrc.json', '--format', 'json', fixture],
+    ['--config', 'oxlintrc.json', '--format', 'json', ...targets],
     { cwd: fixtureDirectory },
     (error, stdout) => {
       resolve({
@@ -37,6 +38,9 @@ const runOxlint = (fixture: string) => {
   return promise;
 };
 
+let fixtureRun: ReturnType<typeof runOxlint> | undefined;
+const runFixtures = () => (fixtureRun ??= runOxlint(['invalid.ts', 'valid.ts']));
+
 test('reports every Error-only TimeoutError and AbortError narrowing form', async () => {
   const fixture = 'invalid.ts';
   const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
@@ -44,18 +48,21 @@ test('reports every Error-only TimeoutError and AbortError narrowing form', asyn
   const expected = lines.flatMap((line, index) =>
     line.includes('// reported') ? [index + 1] : []
   );
-  const { exitCode, stdout } = await runOxlint(fixture);
+  const { exitCode, stdout } = await runFixtures();
   const report = JSON.parse(stdout) as OxlintOutput;
+  const invalidDiagnostics = report.diagnostics.filter(
+    diagnostic => diagnostic.filename === fixture
+  );
 
   assert.ok(
-    report.diagnostics.every(
+    invalidDiagnostics.every(
       diagnostic =>
         diagnostic.code === 'error-narrowing(no-error-only-abort-timeout-check)' &&
         diagnostic.message.includes('DOMException')
     )
   );
   assert.deepEqual(
-    report.diagnostics
+    invalidDiagnostics
       .map(diagnostic => source.slice(0, diagnostic.labels[0]?.span.offset).split('\n').length)
       .sort((left, right) => left - right),
     expected
@@ -65,11 +72,13 @@ test('reports every Error-only TimeoutError and AbortError narrowing form', asyn
 });
 
 test('accepts DOMException-aware checks, other names, and non-name properties', async () => {
-  const { exitCode, stdout } = await runOxlint('valid.ts');
+  const { stdout } = await runFixtures();
   const report = JSON.parse(stdout) as OxlintOutput;
 
-  assert.deepEqual(report.diagnostics, []);
-  assert.equal(exitCode, 0);
+  assert.deepEqual(
+    report.diagnostics.filter(diagnostic => diagnostic.filename === 'valid.ts'),
+    []
+  );
 });
 
 test('enforces the rule on services and packages through the repository config', async () => {
@@ -103,9 +112,16 @@ test('enforces the rule on services and packages through the repository config',
   try {
     const sourceProbes = directories.map(directory => path.join(directory, 'probe.ts'));
     const ignoredProbes = directories.flatMap(directory => {
-      const fixtureDirectory = path.join(directory, 'fixtures');
-      mkdirSync(fixtureDirectory, { recursive: true });
-      return [path.join(directory, 'probe.test.ts'), path.join(fixtureDirectory, 'probe.ts')];
+      const nestedDirectories = ['__tests__', 'test', 'tests', 'fixtures'].map(name => {
+        const nested = path.join(directory, name);
+        mkdirSync(nested, { recursive: true });
+        return nested;
+      });
+      return [
+        path.join(directory, 'probe.test.ts'),
+        path.join(directory, 'probe-fixture.ts'),
+        ...nestedDirectories.map(nested => path.join(nested, 'probe.ts')),
+      ];
     });
     for (const probe of [...sourceProbes, ...ignoredProbes]) {
       writeFileSync(probe, source);

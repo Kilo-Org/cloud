@@ -31,7 +31,8 @@ vi.mock('cloudflare:durable-objects', () => ({
   },
 }));
 
-const { UtsSignerDO, SIGNER_ALARM_RETRY_MS } = await import('../../src/dos/UtsSignerDO');
+const { UtsSignerDO, SIGNER_ALARM_RETRY_MS, SIGNER_LOAD_LEASE_MS } =
+  await import('../../src/dos/UtsSignerDO');
 
 const STATE_KEY = 'signer-state';
 const SIGNER_ID = 'production:signer:00';
@@ -75,7 +76,11 @@ class FakeStorage {
   readonly alarmSawPendingKeyRead: boolean[] = [];
   getAlarmCalls = 0;
   transactionCalls = 0;
+  beforeGet: (() => Promise<void>) | null = null;
+  beforeGetAlarm: (() => Promise<void>) | null = null;
+  beforeSetAlarm: (() => Promise<void>) | null = null;
   beforeTransaction: (() => Promise<void>) | null = null;
+  beforeTxnPut: (() => Promise<void>) | null = null;
   #keyReadResolved = false;
   readonly #getFaults = new Map<string, Error[]>();
   readonly #transactionFaults: Error[] = [];
@@ -109,6 +114,7 @@ class FakeStorage {
   async get(keys: string | string[]): Promise<unknown> {
     const list = Array.isArray(keys) ? keys : [keys];
     this.getArgs.push(list);
+    if (this.beforeGet !== null) await this.beforeGet();
     if (Array.isArray(keys)) {
       await Promise.resolve();
       for (const key of keys) {
@@ -133,6 +139,7 @@ class FakeStorage {
   async getAlarm(): Promise<number | null> {
     this.getAlarmCalls += 1;
     this.alarmSawPendingKeyRead.push(!this.#keyReadResolved);
+    if (this.beforeGetAlarm !== null) await this.beforeGetAlarm();
     await Promise.resolve();
     const fault = this.#getAlarmFaults.shift();
     if (fault !== undefined) throw fault;
@@ -141,6 +148,7 @@ class FakeStorage {
 
   async setAlarm(at: number): Promise<void> {
     await Promise.resolve();
+    if (this.beforeSetAlarm !== null) await this.beforeSetAlarm();
     const fault = this.#setAlarmFaults.shift();
     if (fault !== undefined) throw fault;
     this.setAlarms.push(at);
@@ -160,19 +168,33 @@ class FakeStorage {
     await Promise.resolve();
     const fault = this.#transactionFaults.shift();
     if (fault !== undefined) throw fault;
-    return await fn({
+    let alarm = this.alarm;
+    const puts = new Map<string, unknown>();
+    const deletes = new Set<string>();
+    const setAlarms: number[] = [];
+    const result = await fn({
       put: async (key, value) => {
-        this.data.set(key, value);
+        if (this.beforeTxnPut !== null) await this.beforeTxnPut();
+        puts.set(key, value);
+        deletes.delete(key);
       },
       delete: async key => {
-        this.data.delete(key);
+        puts.delete(key);
+        deletes.add(key);
       },
-      getAlarm: async () => this.alarm,
+      getAlarm: async () => alarm,
       setAlarm: async at => {
-        this.txnSetAlarms.push(at);
-        this.alarm = at;
+        setAlarms.push(at);
+        alarm = at;
       },
     });
+    for (const [key, value] of puts) this.data.set(key, value);
+    for (const key of deletes) this.data.delete(key);
+    if (setAlarms.length > 0) {
+      this.txnSetAlarms.push(...setAlarms);
+      this.alarm = alarm;
+    }
+    return result;
   }
 }
 
@@ -192,10 +214,14 @@ function makeEnv(): Env {
   } as unknown as Env;
 }
 
-async function start(
+function begin(
   storage: FakeStorage,
   id: string | TestObjectId = SIGNER_ID
-): Promise<InstanceType<typeof UtsSignerDO>> {
+): {
+  instance: InstanceType<typeof UtsSignerDO>;
+  loaded: Promise<void>;
+  background: Promise<unknown>[];
+} {
   let loaded: Promise<void> = Promise.resolve();
   const background: Promise<unknown>[] = [];
   const ctx = {
@@ -210,6 +236,14 @@ async function start(
     },
   };
   const instance = new UtsSignerDO(ctx as unknown as DurableObjectState, makeEnv());
+  return { instance, loaded, background };
+}
+
+async function start(
+  storage: FakeStorage,
+  id: string | TestObjectId = SIGNER_ID
+): Promise<InstanceType<typeof UtsSignerDO>> {
+  const { instance, loaded, background } = begin(storage, id);
   await loaded;
   await Promise.all(background);
   return instance;
@@ -242,6 +276,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   fetchMock.mockRestore();
   errors.mockRestore();
   logs.mockRestore();
@@ -833,6 +868,394 @@ describe('UtsSignerDO cold start', () => {
     expect(errors).toHaveBeenCalledWith(
       expect.stringContaining('"event":"uts.signer.load_failed"')
     );
+  });
+
+  it('expires a stalled cold-start load lease and releases the input gate and waiters', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const storage = new FakeStorage();
+    const gate = Promise.withResolvers<void>();
+    let stall = true;
+    storage.beforeGet = async () => {
+      if (stall) await gate.promise;
+    };
+    const { instance, loaded, background } = begin(storage);
+    expect(storage.getArgs).toEqual([STORED_KEYS]);
+    let loadedSettled = false;
+    void loaded.then(() => {
+      loadedSettled = true;
+    });
+    const rpc = instance.publicKeys();
+    const retry = instance.alarm();
+    let rpcSettled = false;
+    void rpc.then(() => {
+      rpcSettled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(SIGNER_LOAD_LEASE_MS - 1);
+    expect(loadedSettled).toBe(false);
+    expect(rpcSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(loadedSettled).toBe(true);
+    expect(rpcSettled).toBe(true);
+    await loaded;
+    await expect(rpc).resolves.toEqual({ status: 'unavailable' });
+    await expect(retry).resolves.toBeUndefined();
+    expect(storage.setAlarms).toEqual([now + SIGNER_LOAD_LEASE_MS + SIGNER_ALARM_RETRY_MS]);
+
+    storage.data.set(STATE_KEY, { corrupt: true });
+    stall = false;
+    gate.resolve();
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+    expect(storage.transactionCalls).toBe(0);
+    expect(errors.mock.calls.some(call => String(call[0]).includes('uts.signer.load_failed'))).toBe(
+      false
+    );
+    expect(errors.mock.calls.some(call => String(call[0]).includes('uts.signer.refused'))).toBe(
+      false
+    );
+
+    storage.data.delete(STATE_KEY);
+    await expect(instance.publicKeys()).resolves.toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
+    });
+    expect(storage.transactionCalls).toBe(1);
+    expect(storage.data.has(STATE_KEY)).toBe(true);
+    await Promise.all(background);
+  });
+
+  it('starts a replacement load when the owner lease has expired before its timer fires', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const storage = new FakeStorage();
+    let stall = true;
+    const gate = Promise.withResolvers<void>();
+    storage.beforeGet = async () => {
+      if (stall) await gate.promise;
+    };
+    const { instance, loaded, background } = begin(storage);
+    expect(storage.getArgs).toHaveLength(1);
+    let loadedSettled = false;
+    void loaded.then(() => {
+      loadedSettled = true;
+    });
+
+    // Move the clock past the lease without firing the lease timer, as a suspending event loop can.
+    vi.setSystemTime(now + SIGNER_LOAD_LEASE_MS);
+    stall = false;
+    await expect(instance.publicKeys()).resolves.toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
+    });
+    expect(storage.getArgs).toHaveLength(2);
+    expect(storage.transactionCalls).toBe(1);
+    expect(loadedSettled).toBe(false);
+
+    gate.resolve();
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+    expect(storage.transactionCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(0);
+    await loaded;
+    await Promise.all(background);
+  });
+
+  it('registers a waiter before an already-elapsed lease expiry drains the queue', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const storage = new FakeStorage();
+    const gate = Promise.withResolvers<void>();
+    storage.beforeGet = async () => await gate.promise;
+    const { instance, loaded } = begin(storage);
+    const clock = vi.spyOn(Date, 'now');
+    let calls = 0;
+    clock.mockImplementation(() => {
+      calls += 1;
+      return calls >= 3 ? now + SIGNER_LOAD_LEASE_MS : now;
+    });
+    const follower = instance.publicKeys();
+    let settled = false;
+    void follower.then(() => {
+      settled = true;
+    });
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+    expect(settled).toBe(true);
+    await expect(follower).resolves.toEqual({ status: 'unavailable' });
+    clock.mockRestore();
+
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(SIGNER_LOAD_LEASE_MS);
+    await loaded;
+  });
+
+  it('fences a superseded load after its alarm write resolves and leaves the signer unloaded', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const seeded = await stateAt(now);
+    const storage = new FakeStorage();
+    await seed(storage, seeded);
+    storage.alarm = 1_234;
+    const gate = Promise.withResolvers<void>();
+    const writeStarted = Promise.withResolvers<void>();
+    storage.beforeSetAlarm = async () => {
+      storage.beforeSetAlarm = null;
+      writeStarted.resolve();
+      await gate.promise;
+    };
+    const { instance, loaded } = begin(storage);
+    await writeStarted.promise;
+    expect(storage.getArgs).toHaveLength(1);
+    expect(storage.setAlarms).toEqual([]);
+    let loadedSettled = false;
+    void loaded.then(() => {
+      loadedSettled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(SIGNER_LOAD_LEASE_MS);
+    expect(loadedSettled).toBe(true);
+    await loaded;
+    expect(storage.getArgs).toHaveLength(1);
+
+    gate.resolve();
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+
+    const previousGetCount = storage.getArgs.length;
+    await expect(instance.publicKeys()).resolves.toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
+    });
+    expect(storage.getArgs.length).toBe(previousGetCount + 1);
+    expect(storage.setAlarms).toHaveLength(1);
+  });
+
+  it('bounds coalesced waiters by their deadlines without releasing the active load lease', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const seeded = await stateAt(now);
+    const storage = new FakeStorage();
+    await seed(storage, seeded);
+    storage.alarm = nextChangeAt(seeded);
+    const gate = Promise.withResolvers<void>();
+    let stall = true;
+    storage.beforeGet = async () => {
+      if (stall) await gate.promise;
+    };
+    const { instance, loaded } = begin(storage);
+    const short = instance.publicKeys(undefined, { deadlineAt: now + 1_000 });
+    const long = instance.publicKeys();
+    let shortSettled = false;
+    void short.then(() => {
+      shortSettled = true;
+    });
+    let longSettled = false;
+    void long.then(() => {
+      longSettled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(shortSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(shortSettled).toBe(true);
+    expect(longSettled).toBe(false);
+    await expect(short).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.getArgs).toHaveLength(1);
+
+    stall = false;
+    gate.resolve();
+    await loaded;
+    await expect(long).resolves.toEqual({ status: 'refused', reason: 'unauthorized' });
+    expect(storage.getArgs).toHaveLength(1);
+    expect(storage.transactionCalls).toBe(0);
+  });
+
+  it('bounds the initiating caller by its deadline without releasing the active load lease', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const seeded = await stateAt(now);
+    const storage = new FakeStorage();
+    await seed(storage, seeded);
+    storage.alarm = nextChangeAt(seeded);
+    storage.failNextGet(STATE_KEY, 1);
+    const { instance, loaded } = begin(storage);
+    await loaded;
+    expect(storage.getArgs).toHaveLength(1);
+
+    const gate = Promise.withResolvers<void>();
+    storage.beforeGet = async () => await gate.promise;
+    const initiating = instance.publicKeys(undefined, { deadlineAt: now + 1_000 });
+    const follower = instance.publicKeys();
+    let initiatingSettled = false;
+    void initiating.then(() => {
+      initiatingSettled = true;
+    });
+    let followerSettled = false;
+    void follower.then(() => {
+      followerSettled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(initiatingSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(initiatingSettled).toBe(true);
+    expect(followerSettled).toBe(false);
+    await expect(initiating).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.getArgs).toHaveLength(2);
+
+    storage.beforeGet = null;
+    gate.resolve();
+    await expect(follower).resolves.toEqual({ status: 'refused', reason: 'unauthorized' });
+    expect(storage.getArgs).toHaveLength(2);
+    expect(storage.transactionCalls).toBe(0);
+  });
+
+  it('rolls back a superseded load transaction interrupted while writing storage', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const storage = new FakeStorage();
+    const gate = Promise.withResolvers<void>();
+    const putStarted = Promise.withResolvers<void>();
+    storage.beforeTxnPut = async () => {
+      storage.beforeTxnPut = null;
+      putStarted.resolve();
+      await gate.promise;
+    };
+    const { instance, loaded, background } = begin(storage);
+    await putStarted.promise;
+    expect(storage.transactionCalls).toBe(1);
+    let loadedSettled = false;
+    void loaded.then(() => {
+      loadedSettled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(SIGNER_LOAD_LEASE_MS);
+    expect(loadedSettled).toBe(true);
+    await loaded;
+    expect(storage.data.has(STATE_KEY)).toBe(false);
+
+    await expect(instance.publicKeys()).resolves.toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
+    });
+    expect(storage.transactionCalls).toBe(2);
+    const committed = storage.data.get(STATE_KEY);
+    expect(committed).toBeDefined();
+    const alarm = storage.alarm;
+    expect(background).toHaveLength(1);
+
+    gate.resolve();
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+    expect(storage.transactionCalls).toBe(2);
+    expect(storage.data.get(STATE_KEY)).toBe(committed);
+    expect(storage.alarm).toBe(alarm);
+    expect(background).toHaveLength(1);
+    await Promise.all(background);
+  });
+
+  it('fences a superseded cold-start attempt after storage reads and recovers on the next call', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const storage = new FakeStorage();
+    const gate = Promise.withResolvers<void>();
+    const txnStarted = Promise.withResolvers<void>();
+    storage.beforeTransaction = async () => {
+      txnStarted.resolve();
+      await gate.promise;
+    };
+    const { instance, loaded, background } = begin(storage);
+    await txnStarted.promise;
+    expect(storage.transactionCalls).toBe(1);
+    let loadedSettled = false;
+    void loaded.then(() => {
+      loadedSettled = true;
+    });
+    const short = instance.publicKeys(undefined, { deadlineAt: now + 1_000 });
+    let shortSettled = false;
+    void short.then(() => {
+      shortSettled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(shortSettled).toBe(true);
+    await expect(short).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.transactionCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(SIGNER_LOAD_LEASE_MS - 1_000);
+    expect(loadedSettled).toBe(true);
+    await loaded;
+
+    storage.beforeTransaction = null;
+    await expect(instance.publicKeys()).resolves.toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
+    });
+    expect(storage.transactionCalls).toBe(2);
+    const committed = storage.data.get(STATE_KEY);
+    expect(committed).toBeDefined();
+    const alarm = storage.alarm;
+    expect(background).toHaveLength(1);
+
+    gate.resolve();
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+    expect(storage.data.get(STATE_KEY)).toBe(committed);
+    expect(storage.alarm).toBe(alarm);
+    expect(storage.transactionCalls).toBe(2);
+    expect(background).toHaveLength(1);
+    await Promise.all(background);
+  });
+
+  it('fences a superseded load from rewriting the alarm after storage reads resolve late', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const seeded = await stateAt(now);
+    const oldDue = now + 1_000;
+    const dueState: SignerState = {
+      ...seeded,
+      next: { ...seeded.next, activatesAt: oldDue },
+    };
+    const storage = new FakeStorage();
+    await seed(storage, dueState);
+    storage.alarm = 1_234;
+    const gate = Promise.withResolvers<void>();
+    let stall = true;
+    storage.beforeGetAlarm = async () => {
+      if (stall) await gate.promise;
+    };
+    const { instance, loaded } = begin(storage);
+    expect(storage.getAlarmCalls).toBe(1);
+    let loadedSettled = false;
+    void loaded.then(() => {
+      loadedSettled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(SIGNER_LOAD_LEASE_MS);
+    expect(loadedSettled).toBe(true);
+    await loaded;
+
+    stall = false;
+    storage.beforeGetAlarm = null;
+    await expect(instance.publicKeys()).resolves.toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
+    });
+    expect(storage.transactionCalls).toBe(1);
+    expect(storage.setAlarms).toEqual([]);
+    const rotatedAlarm = storage.alarm;
+    expect(rotatedAlarm).not.toBe(oldDue);
+    expect(rotatedAlarm).not.toBe(1_234);
+
+    gate.resolve();
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+    expect(storage.setAlarms).toEqual([]);
+    expect(storage.alarm).toBe(rotatedAlarm);
+    expect(storage.transactionCalls).toBe(1);
   });
 
   it('latches misconfigured for a new signer object under the wrong name or jurisdiction', async () => {

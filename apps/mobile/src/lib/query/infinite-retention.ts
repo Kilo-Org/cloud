@@ -44,6 +44,23 @@ export function hasRetentionBudget(
 }
 
 /**
+ * The next cursor for a newest-first infinite list that reports `hasMore`.
+ *
+ * Returns the cursor only while the list still has retention budget, so a
+ * forward fetch never exceeds `maxPages` and never trims page one. Once the
+ * bound is reached the cursor is withheld and the retained pages stay cached.
+ */
+export function getNextRetainedPageParam(
+  lastPage: { hasMore: boolean; nextCursor: string | null },
+  pages: readonly unknown[],
+  maxPages: number = INFINITE_QUERY_MAX_PAGES
+): string | undefined {
+  return lastPage.hasMore && hasRetentionBudget(pages.length, maxPages)
+    ? (lastPage.nextCursor ?? undefined)
+    : undefined;
+}
+
+/**
  * Whether a list stopped at the retention bound rather than at the end of its
  * history.
  *

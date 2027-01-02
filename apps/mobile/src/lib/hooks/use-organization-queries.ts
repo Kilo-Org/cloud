@@ -12,6 +12,11 @@ import {
 } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
+import {
+  buildInvoiceInfiniteQueryOptions,
+  INVOICES_PAGE_PERIOD,
+  useInvoiceEntriesPage,
+} from './invoice-page-query';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
@@ -304,18 +309,13 @@ export function buildOrgInvoicesPageQueryOptions(
   trpc: ReturnType<typeof useTRPC>,
   organizationId: string | null
 ) {
-  return withInfiniteRetention(
-    trpc.organizations.invoicesPage.infiniteQueryOptions(
-      { organizationId: organizationId ?? '', period: 'year' },
-      {
-        enabled: organizationId != null,
-        getNextPageParam: (lastPage, pages) =>
-          lastPage.hasMore && hasRetentionBudget(pages.length)
-            ? (lastPage.nextCursor ?? undefined)
-            : undefined,
-        ...SETTLE_WHILE_OFFLINE,
-      }
-    )
+  return buildInvoiceInfiniteQueryOptions(
+    pagingOptions =>
+      trpc.organizations.invoicesPage.infiniteQueryOptions(
+        { organizationId: organizationId ?? '', period: INVOICES_PAGE_PERIOD },
+        pagingOptions
+      ),
+    { enabled: organizationId != null }
   );
 }
 
@@ -328,18 +328,5 @@ export function buildOrgInvoicesPageQueryOptions(
 export function useOrgInvoicesPage(organizationId: string | null) {
   const trpc = useTRPC();
   const query = useInfiniteQuery(buildOrgInvoicesPageQueryOptions(trpc, organizationId));
-
-  const pages = query.data?.pages;
-  const entries = useMemo(() => (pages ?? []).flatMap(page => page.entries), [pages]);
-  // `hasNextPage` folds the builder's refusal bound into the server's last-page
-  // `hasMore`, so the "Load more" control hides at the retention bound.
-  const hasMore = query.hasNextPage;
-  // The hidden "Load more" alone cannot say whether the list ended or was cut
-  // by the bound; the last page's own `hasMore` answers it.
-  const isRetentionLimited = stoppedAtRetentionBound(
-    pages?.length ?? 0,
-    pages?.at(-1)?.hasMore === true
-  );
-
-  return { query, entries, hasMore, isRetentionLimited };
+  return useInvoiceEntriesPage(query);
 }

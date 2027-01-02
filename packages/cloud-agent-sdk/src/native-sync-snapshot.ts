@@ -122,7 +122,7 @@ const assetMappingSchema = z
   })
   .passthrough();
 
-type Request = <T>(path: string, init?: RequestInit) => Promise<T>;
+type Request = (path: string, init?: RequestInit) => Promise<unknown>;
 /** Read at most the authorized blob size, canceling the response on overflow. */
 export type NativeAssetReader = (
   path: string,
@@ -218,11 +218,18 @@ function record(value: unknown): value is Record<string, unknown> {
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (!record(value)) return false;
   // Match Zod's cross-realm plain-object check so objects decoded in another
-  // realm (such as a Response body) remain valid JSON records.
-  const ctor = value.constructor;
-  if (ctor === undefined || typeof ctor !== 'function') return true;
-  const prototype = ctor.prototype;
-  return record(prototype) && Object.prototype.hasOwnProperty.call(prototype, 'isPrototypeOf');
+  // realm (such as a Response body) remain valid JSON records. Inspect the
+  // prototype rather than the value's own properties so a shadowed
+  // `constructor` cannot make a non-plain object pass.
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype === null) return true;
+  if (!record(prototype)) return false;
+  const ctor: unknown = Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value;
+  return (
+    typeof ctor === 'function' &&
+    Object.getOwnPropertyDescriptor(ctor, 'name')?.value === 'Object' &&
+    Function.prototype.toString.call(ctor) === Function.prototype.toString.call(Object)
+  );
 }
 
 /** Check that `value` is a JSON tree without cloning any of it. */
@@ -264,51 +271,63 @@ type NativeMergeResult = { valid: true; value: unknown } | { valid: false };
  * change it. This preserves stripped nested metadata and transformed values
  * without cloning the validated tree.
  */
+function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  // JSON objects may carry an own `__proto__` property; bracket assignment
+  // would invoke the prototype setter instead of defining that data property.
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function mergeNativeJson(contract: unknown, source: unknown): NativeMergeResult {
   if (contract === source) return { valid: true, value: source };
   if (isPlainRecord(contract) && isPlainRecord(source)) {
-    let needsMerge = false;
-    for (const key of Object.keys(contract)) {
-      if (!Object.hasOwn(source, key)) {
-        needsMerge = true;
-        continue;
+    const contractKeys = Object.keys(contract);
+    let merged: Record<string, unknown> | undefined;
+    for (let index = 0; index < contractKeys.length; index++) {
+      const key = contractKeys[index];
+      if (key === undefined) continue;
+      const hasSource = Object.hasOwn(source, key);
+      let childValue: unknown;
+      if (hasSource) {
+        const child = mergeNativeJson(contract[key], source[key]);
+        if (!child.valid) return child;
+        childValue = child.value;
+        if (merged === undefined && childValue === source[key]) continue;
+      } else {
+        childValue = contract[key];
       }
-      const child = mergeNativeJson(contract[key], source[key]);
-      if (!child.valid) return child;
-      if (child.value !== source[key]) needsMerge = true;
-    }
-    if (!needsMerge) return { valid: true, value: source };
-    const merged: Record<string, unknown> = {};
-    for (const key of Object.keys(contract)) {
-      if (!Object.hasOwn(source, key)) {
-        merged[key] = contract[key];
-        continue;
+      if (merged === undefined) {
+        merged = {};
+        for (let prior = 0; prior < index; prior++) {
+          const priorKey = contractKeys[prior];
+          if (priorKey !== undefined) setOwn(merged, priorKey, source[priorKey]);
+        }
       }
-      const child = mergeNativeJson(contract[key], source[key]);
-      if (!child.valid) return child;
-      merged[key] = child.value;
+      setOwn(merged, key, childValue);
     }
+    if (merged === undefined) return { valid: true, value: source };
     for (const key of Object.keys(source)) {
-      if (!Object.hasOwn(contract, key)) merged[key] = source[key];
+      if (!Object.hasOwn(contract, key)) setOwn(merged, key, source[key]);
     }
     return { valid: true, value: merged };
   }
   if (Array.isArray(contract) && Array.isArray(source)) {
     if (contract.length !== source.length) return { valid: false };
-    let needsMerge = false;
+    let merged: unknown[] | undefined;
     for (let index = 0; index < contract.length; index++) {
       const child = mergeNativeJson(contract[index], source[index]);
       if (!child.valid) return child;
-      if (child.value !== source[index]) needsMerge = true;
-    }
-    if (!needsMerge) return { valid: true, value: source };
-    const merged: unknown[] = [];
-    for (let index = 0; index < contract.length; index++) {
-      const child = mergeNativeJson(contract[index], source[index]);
-      if (!child.valid) return child;
+      if (merged === undefined) {
+        if (child.value === source[index]) continue;
+        merged = source.slice(0, index);
+      }
       merged[index] = child.value;
     }
-    return { valid: true, value: merged };
+    return { valid: true, value: merged ?? source };
   }
   return { valid: false };
 }
@@ -560,6 +579,7 @@ function createSnapshotBlobReader(
   resolvedEntities: Map<string, unknown>
 ) {
   const queue: string[] = [];
+  let head = 0;
   const scheduled = new Set<string>();
   const failureListeners = new Set<(failure: SnapshotBlobFailure) => void>();
   let active = 0;
@@ -567,7 +587,12 @@ function createSnapshotBlobReader(
   let failure: SnapshotBlobFailure | undefined;
   let idleResolve: (() => void) | undefined;
 
-  const settled = (): boolean => failure !== undefined || (queue.length === 0 && active === 0);
+  const hasQueued = (): boolean => head < queue.length;
+  const clearQueue = (): void => {
+    queue.length = 0;
+    head = 0;
+  };
+  const settled = (): boolean => failure !== undefined || (!hasQueued() && active === 0);
   const notifySettled = (): void => {
     if (!settled()) return;
     const resolve = idleResolve;
@@ -578,19 +603,20 @@ function createSnapshotBlobReader(
     if (closed) return;
     closed = true;
     failure = { error };
-    queue.length = 0;
+    clearQueue();
     for (const listener of failureListeners) listener(failure);
     failureListeners.clear();
     notifySettled();
   };
   const pump = (): void => {
-    while (!closed && active < SNAPSHOT_READ_CONCURRENCY && queue.length > 0) {
-      const hash = queue.shift();
+    while (!closed && active < SNAPSHOT_READ_CONCURRENCY && hasQueued()) {
+      const hash = queue[head++];
       if (hash === undefined) break;
+      if (!hasQueued()) clearQueue();
       active++;
       void (async () => {
         try {
-          const raw = await request<unknown>(`${path}/blobs/${hash}`);
+          const raw = await request(`${path}/blobs/${hash}`);
           if (closed) return;
           // Decoded blob bodies are an unknown boundary; validate JSON
           // without cloning the already parsed tree.
@@ -637,7 +663,7 @@ function createSnapshotBlobReader(
     fence(): void {
       if (closed) return;
       closed = true;
-      queue.length = 0;
+      clearQueue();
       failureListeners.clear();
       notifySettled();
     },
@@ -730,7 +756,7 @@ async function readSnapshot(
   options: NativeSnapshotReadOptions = {}
 ): Promise<NativeSnapshot> {
   const path = `/v1/sessions/${encodeURIComponent(sessionID)}`;
-  const state = stateSchema.parse(await request<unknown>(path));
+  const state = stateSchema.parse(await request(path));
   if (state.sessionID !== sessionID) throw new Error('Native snapshot session identity mismatch');
   if (state.deleted) {
     throw Object.assign(new Error('The native session has been deleted'), {
@@ -773,9 +799,7 @@ async function readSnapshot(
       const failure = blobReader.failure();
       if (failure !== undefined) throw failure.error;
       const query = `revision=${state.revision}&limit=100${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
-      const page = pageSchema.parse(
-        await waitForPage(request<unknown>(`${path}/entities?${query}`))
-      );
+      const page = pageSchema.parse(await waitForPage(request(`${path}/entities?${query}`)));
       if (page.sessionID !== sessionID)
         throw new Error('Native entity page session identity mismatch');
       if (page.revision !== state.revision) throw snapshotChanged();
@@ -923,8 +947,8 @@ export async function fetchNativeSnapshot(
         }
       );
     });
-  const cancellable: Request = <T>(path: string) =>
-    runRequest(() => request<T>(path, { signal: controller.signal }));
+  const cancellable: Request = path =>
+    runRequest(() => request(path, { signal: controller.signal }));
   const cancellableAsset = readAsset
     ? (path: string, advertisedBytes: number) =>
         runRequest(() => readAsset(path, advertisedBytes, { signal: controller.signal }))

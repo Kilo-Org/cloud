@@ -12,7 +12,7 @@ import {
   type ImpactAdvocateRegisterParticipantPayload,
 } from '@/lib/impact/advocate';
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
-import { mapWithConcurrency } from '@/lib/concurrency';
+import { mapWithConcurrency } from '@kilocode/web-shared/lib/concurrency';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
 import {
   IMPACT_REFERRAL_TOUCH_VALIDITY_MS,

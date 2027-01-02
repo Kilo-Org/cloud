@@ -59,7 +59,7 @@ import {
 } from '@/lib/organizations/guardrails/guardrails-policy';
 import { requireGuardrailsOrganization } from '@/lib/organizations/require-guardrails-organization';
 import { isUniqueViolation } from '@/lib/db-errors';
-import { mapWithConcurrency } from '@/lib/concurrency';
+import { mapWithConcurrency } from '@kilocode/web-shared/lib/concurrency';
 
 export const MAX_ORGANIZATION_GUARDRAILS = 500;
 

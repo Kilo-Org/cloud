@@ -29,6 +29,7 @@ import {
 import { DECIDER_CASES } from './datasets/decider-cases';
 import { BenchmarkModelCatalogSchema } from './platform-models';
 import { computeEngineIdentity } from './run';
+import { d1OverloadEvidence } from './error-log';
 import { countCurrentProfilesByStatus, listCurrentPlatformProfileStatuses } from './db';
 import { saveBenchmarkConfig } from './config';
 import { app } from './index';
@@ -1499,6 +1500,31 @@ describe('custom router tables and statuses (real SQLite)', () => {
     expect(results[1]).toEqual(
       expect.objectContaining({ ok: false, error: 'Database query failed' })
     );
+  });
+
+  it('preserves the original D1 overload cause on single-status lookup failures', async () => {
+    const driverError = Object.assign(new Error('D1 DB is overloaded'), { code: 7429 });
+    const failing = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return () => {
+            throw new Error('Failed query: select cutover from benchmark_cutover', {
+              cause: driverError,
+            });
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    let thrown: unknown;
+    try {
+      await lookupCustomRouterStatuses(failing, CONFIG, withGateway, source);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(d1OverloadEvidence(thrown)).toBe('d1_code_7429');
   });
 
   it('returns an item failure when the shared platform profile read rejects', async () => {

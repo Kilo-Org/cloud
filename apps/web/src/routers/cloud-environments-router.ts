@@ -44,6 +44,7 @@ import {
   loadSandboxCapabilities,
 } from '@/lib/cloud-agent-next/sandbox-allocation-offers';
 import {
+  ENVIRONMENT_BUILD_STATUS_BATCH_MAX,
   environmentBuildCancelResultSchema,
   environmentBuildLogsSchema,
   environmentBuildRequestResultSchema,
@@ -76,12 +77,11 @@ const environmentBuildScopeSchema = z.object({
   environmentId: z.uuid(),
 });
 
-const BUILD_STATUS_BATCH_MAX = 100;
 const BUILD_STATUS_BATCH_CONCURRENCY = 8;
 
 const environmentBuildStatusesInputSchema = z.object({
   organizationId: z.uuid().optional(),
-  environmentIds: z.array(z.uuid()).max(BUILD_STATUS_BATCH_MAX),
+  environmentIds: z.array(z.uuid()).max(ENVIRONMENT_BUILD_STATUS_BATCH_MAX),
 });
 
 const environmentBuildStatusResultSchema = z.discriminatedUnion('ok', [

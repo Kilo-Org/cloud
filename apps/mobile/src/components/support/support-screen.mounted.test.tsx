@@ -2,13 +2,29 @@ import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
-import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { SupportScreen } from './support-screen';
 
 const openExternalUrl = vi.hoisted(() => vi.fn());
+const supportUrls = vi.hoisted(() => ({
+  email: 'support-sentinel@example.com',
+  all: 'https://support-sentinel.example/install',
+  desktop: 'https://support-sentinel.example/desktop',
+  vscode: 'https://support-sentinel.example/vscode',
+  jetbrains: 'https://support-sentinel.example/jetbrains',
+  cli: 'https://support-sentinel.example/cli',
+}));
+
+vi.mock('@kilocode/app-shared/support', () => ({
+  SUPPORT_EMAIL: supportUrls.email,
+  SUPPORT_INSTALL_URL: supportUrls.all,
+  SUPPORT_DESKTOP_INSTALL_URL: supportUrls.desktop,
+  SUPPORT_VSCODE_INSTALL_URL: supportUrls.vscode,
+  SUPPORT_JETBRAINS_INSTALL_URL: supportUrls.jetbrains,
+  SUPPORT_CLI_INSTALL_URL: supportUrls.cli,
+}));
 
 vi.mock('react-native', () => ({
   View: 'View',
@@ -76,22 +92,19 @@ describe('SupportScreen', () => {
     const root = await mount();
     await pressRow(root, 'Email support');
 
-    expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith(`mailto:${SUPPORT_EMAIL}`, {
-      label: SUPPORT_EMAIL,
+    expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith(`mailto:${supportUrls.email}`, {
+      label: supportUrls.email,
     });
   });
 
   it('opens every desktop, editor, and CLI install link', async () => {
     const root = await mount();
     const expected = [
-      ['Download Kilo Desktop', 'https://kilo.ai/install#desktop-downloads'],
-      [
-        'VS Code extension',
-        'https://marketplace.visualstudio.com/items?itemName=kilocode.kilo-code',
-      ],
-      ['JetBrains IDEs', 'https://plugins.jetbrains.com/plugin/28350-kilo-code'],
-      ['CLI', 'https://kilo.ai/install#cli'],
-      ['View all install options', 'https://kilo.ai/install'],
+      ['Download Kilo Desktop', supportUrls.desktop],
+      ['VS Code extension', supportUrls.vscode],
+      ['JetBrains IDEs', supportUrls.jetbrains],
+      ['CLI', supportUrls.cli],
+      ['View all install options', supportUrls.all],
     ] as const;
 
     await pressRow(root, 'Download Kilo Desktop');

@@ -165,7 +165,14 @@
     "**/dist/**",
     "**/.wrangler/**",
     "supabase/functions/**",
-    "**/opencode.gen.ts"
+    "**/opencode.gen.ts",
+    // Machine-image packages and non-source configs are outside the workspace
+    // lint scope (scripts/lint-all.sh only lints workspace src trees).
+    "services/kiloclaw/controller/**",
+    "services/kiloclaw/plugins/**",
+    "services/kiloclaw/scripts/**",
+    "services/*/worker-configuration.d.ts",
+    "services/*/vitest.*.config.ts"
   ],
   // Category defaults are off, so this block lists the checks that apply to every file.
   // The overrides below may add scoped checks as well as relax them: the **/*.ts and
@@ -299,6 +306,7 @@
         "packages/harness-sdk/src/plugins/gateway/wire/messages-body.ts",
         "packages/harness-sdk/src/plugins/gateway/wire/usage.ts",
         "packages/web-shared/src/lib/admin/admin-action-audit.ts",
+        "packages/web-shared/src/lib/ai-gateway/generate-content-body.ts",
         "packages/worker-utils/src/webhook-body-validation.ts"
       ],
       "excludeFiles": [
@@ -575,7 +583,7 @@
     {
       // An Error-only instanceof guard misses DOMException timeout and abort errors
       // where DOMException is not an Error subclass, so name checks must accept both.
-      "files": ["packages/web-shared/src/lib/ai-gateway/**/*.ts"],
+      "files": ["packages/web-shared/src/lib/ai-gateway/**/*.ts", "services/uts/src/**/*.ts"],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -878,6 +886,7 @@
         "services/auto-routing-benchmark/src/**/*.ts",
         "services/cloud-agent-next/src/**/*.ts",
         "services/git-token-service/src/**/*.ts",
+        "services/security-sync/src/**/*.ts",
         "services/uts/src/**/*.ts",
         "apps/web/src/lib/organizations/guardrails/catalog/**/*.ts",
         "apps/web/src/lib/active-sessions-list.ts",
@@ -899,6 +908,9 @@
         "services/auto-routing-benchmark/src/system-optimal.ts",
         "services/auto-routing-benchmark/src/probe/executor.ts",
         "services/auto-routing-benchmark/src/scoreboard/offline-sweep.ts",
+        // Deferred to separate bounded-body review.
+        "services/security-sync/src/notifications/sweep.ts",
+        "services/security-sync/src/sync.ts",
         "**/*.test.ts",
         "**/*.test.tsx",
         "**/__tests__/**/*.ts",
@@ -1095,13 +1107,9 @@
       // AbortSignal.timeout timers cannot be cancelled in workerd, so they stay
       // pinned open after the bounded work settles. Use fetchWithTimeout or
       // withTimeoutSignal from worker-utils instead.
-      "files": [
-        "packages/worker-utils/src/**/*.ts",
-        "services/usage-ingest/src/**/*.ts",
-        "services/cloud-agent-next/src/**/*.ts"
-      ],
-      // Pre-existing cloud-agent-next production call sites below are deferred
-      // for separate review; keep this exclusion list limited to those verified sites.
+      "files": ["packages/worker-utils/src/**/*.ts", "services/*/src/**/*.ts"],
+      // Pre-existing production call sites below are deferred for separate
+      // review; keep this exclusion list limited to those verified sites.
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -1111,6 +1119,17 @@
         "**/tests/**/*.ts",
         "**/fixtures/**/*.ts",
         "**/*-fixture.ts",
+        "services/auto-routing-benchmark/src/benchmark-token.ts",
+        "services/auto-routing-benchmark/src/executable-models.ts",
+        "services/auto-routing-benchmark/src/paid-benchmark.ts",
+        "services/auto-routing-benchmark/src/paid-billing.ts",
+        "services/auto-routing-benchmark/src/platform-models.ts",
+        "services/auto-routing-benchmark/src/probe/executor.ts",
+        "services/auto-routing-benchmark/src/scoreboard/offline-sweep.ts",
+        "services/auto-routing-benchmark/src/scoreboard/sweep.ts",
+        "services/auto-routing-benchmark/src/system-optimal.ts",
+        "services/auto-routing/src/internal-authorization.ts",
+        "services/auto-routing/src/organization-policy.ts",
         "services/cloud-agent-next/src/bot-work-grant.ts",
         "services/cloud-agent-next/src/byoc/aws-credential-resolver.ts",
         "services/cloud-agent-next/src/byoc/aws-ec2-runtime.ts",
@@ -1126,7 +1145,52 @@
         "services/cloud-agent-next/src/uts/runtime-delegation.ts",
         "services/cloud-agent-next/src/v1/environments.ts",
         "services/cloud-agent-next/src/v1/factory-workflow.ts",
-        "services/cloud-agent-next/src/v1/workspaces.ts"
+        "services/cloud-agent-next/src/v1/workspaces.ts",
+        "services/container-usage-meter/src/balance-alert.ts",
+        "services/git-token-service/src/bitbucket-api.ts",
+        "services/git-token-service/src/bitbucket-authorization-service.ts",
+        "services/git-token-service/src/bitbucket-code-review-service.ts",
+        "services/git-token-service/src/factory-repositories.ts",
+        "services/git-token-service/src/github-app-credential-lifecycle.ts",
+        "services/git-token-service/src/github-legacy-authorization.ts",
+        "services/git-token-service/src/github-task-resources.ts",
+        "services/git-token-service/src/github-token-service.ts",
+        "services/git-token-service/src/github-user-authorization-service.ts",
+        "services/git-token-service/src/gitlab-oauth-credential-refresher.ts",
+        "services/git-token-service/src/gitlab-runtime-token-resolver.ts",
+        "services/git-token-service/src/hosted-workspace-github-repositories.ts",
+        "services/kilo-mcp/src/analytics.ts",
+        "services/kilo-mcp/src/auth.ts",
+        "services/kiloclaw-billing/src/lifecycle.ts",
+        "services/kiloclaw/src/durable-objects/kiloclaw-instance/gateway.ts",
+        "services/kiloclaw/src/lib/posthog.ts",
+        "services/kiloclaw/src/scheduled/scheduled-action-notices.ts",
+        "services/models-health-check/src/worker.ts",
+        "services/o11y/src/alerting/container-allocations.ts",
+        "services/o11y/src/alerting/notify.ts",
+        "services/o11y/src/alerting/pages-health.ts",
+        "services/o11y/src/alerting/queue-api.ts",
+        "services/sandbox-egress/src/connect-admission.ts",
+        "services/sandbox-egress/src/https-transport.ts",
+        "services/sandbox-egress/src/proxy-aws.ts",
+        "services/sandbox-egress/src/proxy-updater.ts",
+        "services/sandbox-egress/src/resolver.ts",
+        "services/sandbox-egress/src/transparent-tls.ts",
+        "services/scim-sync/src/dispatch/app-client.ts",
+        "services/security-auto-analysis/src/credit-admission.ts",
+        "services/security-auto-analysis/src/extraction.ts",
+        "services/security-auto-analysis/src/gateway-model.ts",
+        "services/security-auto-analysis/src/posthog.ts",
+        "services/security-auto-analysis/src/remediation.ts",
+        "services/security-auto-analysis/src/session-interrupt.ts",
+        "services/security-auto-analysis/src/session-result.ts",
+        "services/security-auto-analysis/src/triage.ts",
+        "services/security-sync/src/notifications/sweep.ts",
+        "services/security-sync/src/sync.ts",
+        "services/session-ingest/src/services/hosted-share.ts",
+        "services/session-sync/src/app.ts",
+        "services/session-sync/src/live/ticket.ts",
+        "services/user-data-export/src/worker.ts"
       ],
       "rules": {
         "no-abort-signal-timeout/no-abort-signal-timeout": "error"
@@ -1139,7 +1203,8 @@
       "files": [
         "packages/worker-utils/src/**/*.ts",
         "packages/web-shared/src/**/*.ts",
-        "services/audit-relay/src/**/*.ts"
+        "services/audit-relay/src/**/*.ts",
+        "services/cloud-agent-next/src/**/*.ts"
       ],
       "excludeFiles": [
         "**/*.test.ts",
@@ -1301,6 +1366,15 @@
       // These trees interpolate untyped values into template strings by design.
       "rules": {
         "@typescript-eslint/restrict-template-expressions": "off"
+      }
+    },
+    {
+      // Push catalogs load lazily through literal `require` calls so Metro,
+      // esbuild/Wrangler, and Node/Vitest resolve them without changing the
+      // public synchronous translation API.
+      "files": ["packages/notifications/src/i18n.ts"],
+      "rules": {
+        "@typescript-eslint/no-require-imports": "off"
       }
     },
     {

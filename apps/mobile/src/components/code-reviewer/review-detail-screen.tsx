@@ -9,13 +9,16 @@ import { useTranslation } from 'react-i18next';
 import { Alert, View } from 'react-native';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 
-import { canRetriggerReview, isCancellableReviewStatus } from '@kilocode/app-shared/code-review';
+import {
+  canRetriggerReview,
+  isCancellableReviewStatus,
+  isGitLabReviewCredentialRejectedMessage,
+} from '@kilocode/app-shared/code-review';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { statusMeta } from '@/components/code-reviewer/review-list-rows';
 import {
   findingsEmptyCopyKey,
   flattenCouncilFindings,
-  isRejectedGitLabCredentialError,
   reviewCancellationCopy,
   reviewFailureCopy,
   selectRetryAction,
@@ -260,7 +263,7 @@ export function ReviewDetailScreen({
   const gitLabReconnectEligible =
     review.status === 'failed' &&
     canRetriggerReview(review) &&
-    isRejectedGitLabCredentialError(review.error_message);
+    isGitLabReviewCredentialRejectedMessage(review.error_message);
   const canReconnectGitLab =
     gitLabReconnectEligible &&
     canManageProvider({

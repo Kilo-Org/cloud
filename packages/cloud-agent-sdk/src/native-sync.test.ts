@@ -715,6 +715,32 @@ test('presence routes replies to exact calls and treats 10-second timeout as unk
   connection.close();
 });
 
+test('presence command clears its timer and pending entry when send throws', async () => {
+  const { client } = fixture();
+  const connection = client.connectPresence(() => {});
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello());
+  socket.frame('instances', {
+    instances: [
+      {
+        instanceID: 'host',
+        tenant: { type: 'user', id: 'u' },
+        online: true,
+        advertisement: { name: 'Host', projectName: 'Demo', kind: 'remote', sessions: [] },
+      },
+    ],
+  });
+  await flush();
+  socket.send = () => {
+    throw new Error('serialization failed');
+  };
+  const timersBefore = jest.getTimerCount();
+  await expect(connection.command('host', 'list_models')).rejects.toThrow('serialization failed');
+  expect(jest.getTimerCount()).toBe(timersBefore);
+  connection.close();
+});
+
 test('equal-position ephemeral deltas fill incomplete snapshots and terminal state recovers durable history', async () => {
   snapshot.mockResolvedValueOnce({
     position: 10,
@@ -3342,6 +3368,36 @@ test('requestRecovery retries missing parts over the live socket and resolves on
   const clean = snapshot.mock.calls.length;
   await connection.requestRecovery();
   expect(snapshot.mock.calls.length).toBe(clean);
+  connection.close();
+});
+
+test('requestRecovery triggers recovery for a transcript with only a quarantined frame', async () => {
+  snapshot.mockResolvedValue(complete(5));
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello(), 3);
+  await flush();
+  socket.frame('session.step.started', { data: { data: { id: 'invalid' } } }, 4, 'events');
+  await flush();
+  expect(state?.error).toContain('skipped an event it could not read');
+  // Let the automatic recovery budget run out so only the explicit retry remains.
+  await jest.advanceTimersByTimeAsync(4000);
+  await flush();
+  expect(state?.error).toContain('recovery is incomplete');
+  snapshot.mockResolvedValue({ ...complete(6), revision: 3 });
+  const reads = snapshot.mock.calls.length;
+  const recovered = connection.requestRecovery();
+  await jest.advanceTimersByTimeAsync(250);
+  await flush();
+  await recovered;
+  expect(snapshot.mock.calls.length).toBe(reads + 1);
+  expect(state?.error).toBeUndefined();
+  expect(FakeSocket.sockets).toHaveLength(1);
   connection.close();
 });
 

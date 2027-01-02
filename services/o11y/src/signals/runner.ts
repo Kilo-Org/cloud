@@ -164,6 +164,67 @@ export function buildWebhookPayload(args: {
   });
 }
 
+type SeverityTier = 'page' | 'ticket' | 'info';
+
+function severityTier(severity: string): SeverityTier {
+  switch (severity) {
+    case 'page':
+      return 'page';
+    case 'ticket':
+      return 'ticket';
+    default:
+      return 'info';
+  }
+}
+
+/**
+ * Select up to `limit` findings without letting an earlier burst starve other detectors. Findings
+ * are considered by severity tier first (page, then ticket, then info), and within each tier slots
+ * are shared round-robin across detectors in first-seen detector order while preserving input
+ * order within each detector's queue. Repeated findings are never deduplicated.
+ */
+function selectBoundedFindings(
+  findings: readonly SignalFinding[],
+  limit: number
+): { bounded: SignalFinding[]; dropped: SignalFinding[] } {
+  const byTier = new Map<SeverityTier, Map<DetectorId, SignalFinding[]>>();
+  for (const finding of findings) {
+    const tier = severityTier(finding.severity);
+    let detectors = byTier.get(tier);
+    if (detectors === undefined) {
+      detectors = new Map();
+      byTier.set(tier, detectors);
+    }
+    let queue = detectors.get(finding.detectorId);
+    if (queue === undefined) {
+      queue = [];
+      detectors.set(finding.detectorId, queue);
+    }
+    queue.push(finding);
+  }
+
+  const bounded: SignalFinding[] = [];
+  const dropped: SignalFinding[] = [];
+  for (const tier of ['page', 'ticket', 'info'] as const) {
+    const detectors = byTier.get(tier);
+    if (detectors === undefined) continue;
+    const queues = [...detectors.values()];
+    while (bounded.length < limit) {
+      let tookAny = false;
+      for (const queue of queues) {
+        const next = queue.shift();
+        if (next === undefined) continue;
+        bounded.push(next);
+        tookAny = true;
+        if (bounded.length >= limit) break;
+      }
+      if (!tookAny) break;
+    }
+    for (const queue of queues) dropped.push(...queue);
+  }
+  return { bounded, dropped };
+}
+
 function logJson(deps: SignalRunnerDeps, record: Record<string, unknown>): void {
   try {
     deps.log(JSON.stringify(record));
@@ -323,10 +384,8 @@ export async function runSignalRunner(
   // Every finding was over threshold, including those the per-run cap defers: none of them may
   // count as `below`, and a detector that lost findings to the cap skips its below pass this run.
   const seen = new Set(input.findings.map(finding => finding.fingerprint));
-  const bounded = input.findings.slice(0, config.maxFindingsPerRun);
-  const cutDetectors = new Set(
-    input.findings.slice(config.maxFindingsPerRun).map(finding => finding.detectorId)
-  );
+  const { bounded, dropped } = selectBoundedFindings(input.findings, config.maxFindingsPerRun);
+  const cutDetectors = new Set(dropped.map(finding => finding.detectorId));
   summary.evaluated = bounded.length;
 
   type WorkItem = { fingerprint: string; run: () => Promise<void> | void };

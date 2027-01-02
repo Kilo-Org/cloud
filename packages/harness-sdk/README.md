@@ -125,9 +125,9 @@ When only the answer matters, `said` folds the stream into it:
 const answer = yield* said(session.ask('Name three fruits.'));
 ```
 
-It keeps the words and nothing else. Thinking is not the answer and a tool call
-is not the answer, so a round that ran a tool gives back what the model said
-after it.
+It keeps the words and nothing else: every `delta` across all rounds,
+concatenated in order, including text the model emitted before a tool call.
+`reasoning`, `redacted`, `toolCall`, `toolResult`, and `done` are dropped.
 
 `done` is always last, and it is the only event that reports usage. `stop` is
 one of `end`, `maxTokens`, `refusal`, `tools`, or `unknown`: an answer cut off at the
@@ -274,8 +274,10 @@ serialises nothing. A tool that holds one thing — a terminal, a file, a person
 holds a permit beside it:
 
 ```ts
+import { Semaphore } from 'effect';
+
 const oneAtATime = (run: Tool['run']): Tool['run'] => {
-  const permit = Effect.unsafeMakeSemaphore(1);
+  const permit = Semaphore.makeUnsafe(1);
   return call => permit.withPermits(1)(run(call));
 };
 ```
@@ -475,7 +477,7 @@ opens a stored session or wires the plugins by hand.
 | Tag | Means | What a caller does |
 |---|---|---|
 | `harness/ModelError` | The call did not come back. `reason` is `transport`, `status`, `body`, `unsupported`, or `stream`, and `status` is the HTTP status when there is one | The retry policy has already tried. A `status` of 402 or 429 is the account, not the code. A `stream` failure arrived after the answer started, so throw the fragment away and ask again |
-| `harness/StoreError` | The store could not read or write. `operation` names which one | The turn is in memory and the answer is intact. The conversation cannot be continued later |
+| `harness/StoreError` | The store could not read or write. `operation` names which one | A failed append rolls back the in-memory turns and prompted count, drops the answer, and leaves nothing persisted for later continuation |
 | `harness/SessionBusyError` | A second question, or a compaction, was started while the first answer was still streaming | Wait for the stream to end, then try again |
 | `harness/SessionNotFoundError` | `continueSession` or `cloneSession` was given an id the store does not hold | Open a new session |
 | `harness/TokenError` | The `TokenSource` could not produce a credential | Reported as a `ModelError` with `reason: 'transport'`, because it is the one failure this package cannot tell from a flaky network |
@@ -515,22 +517,24 @@ back on the other.
 
 Then `continueSession(id)` reopens a stored session, and `cloneSession(id)`
 copies its turns onto a new one so a conversation can branch without paying to
-build its prefix again. Both take the options from the store, never from the
-caller: a system prompt that differs by one byte drops the whole cached prefix,
-and the only symptom is the bill.
+build its prefix again. A continued session takes its options from the store,
+never from the caller: a system prompt that differs by one byte drops the whole
+cached prefix, and the only symptom is the bill. A clone defaults to the stored
+options as well, with `model`, `effort`, and `tools` as the only fields it may
+override, because a session freezes all three for the life of the prefix.
 
-The exception is the model, and it is the exception because a session freezes
-one. Moving a conversation to another model is a copy of it:
+Moving a conversation to another model is a copy of it:
 
 ```ts
 const onGlm = yield* cloneSession(id, { model: 'z-ai/glm-5.3-flash' });
 ```
 
-`model` and `effort` are all a clone takes, and they are what a person changing
-the model picker asks for. The thinking does not come across — a provider reads
-back the signature it issued and refuses one it did not — so the copy carries
-what was said, what was shown and what the tools did, and leaves the reasoning
-with the model that made it.
+`model`, `effort`, and `tools` are all a clone takes. When the copy moves to
+another model, its reasoning and redacted parts are dropped — a provider reads
+back the signature it issued and refuses one it did not. Same-model clones,
+including those that change only `effort` or `tools`, keep their thinking.
+Either way, the copy carries what was said, what was shown and what the tools
+did.
 
 A reopened session knows how full it is: the store keeps the provider's count of
 the last request beside the session, so one reopened onto a conversation that

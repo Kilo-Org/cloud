@@ -738,6 +738,41 @@ describe('CreditsPage', () => {
     expect(html).not.toContain('No credit purchases yet.');
   });
 
+  it('renders store receipts and the invoice fallback for purchase channels', () => {
+    const entry = (creditSource: string | null) => ({
+      id: `purchase-${creditSource ?? 'legacy'}`,
+      date: '2026-09-01T00:00:00Z',
+      kind: 'credit_purchase',
+      amount_mUsd: 25_000_000,
+      expiryDate: '2027-09-01T00:00:00Z',
+      creditSource,
+    });
+    const purchaseHistoryFor = (creditSource: string | null) => ({
+      purchaseHistory: {
+        data: {
+          entries: [entry(creditSource)],
+          previousCursor: null,
+          nextCursor: null,
+        },
+      },
+    });
+
+    const appleHtml = renderPage({ creditExpiryPolicy: 'one_year' }, purchaseHistoryFor('apple'));
+    expect(appleHtml).toContain('Receipt from the App Store');
+    expect(appleHtml).not.toContain('View invoice');
+
+    const googlePlayHtml = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      purchaseHistoryFor('google_play')
+    );
+    expect(googlePlayHtml).toContain('Receipt from Google Play');
+    expect(googlePlayHtml).not.toContain('View invoice');
+
+    const legacyHtml = renderPage({ creditExpiryPolicy: 'one_year' }, purchaseHistoryFor(null));
+    expect(legacyHtml).toContain('View invoice');
+    expect(legacyHtml).not.toContain('Receipt from');
+  });
+
   it('hides cached purchase history rows and pagination when the history query errors', () => {
     const html = renderPage(
       { creditExpiryPolicy: 'one_year' },

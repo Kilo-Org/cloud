@@ -82,11 +82,16 @@ function installDoStub(
   const stub = {
     isDeleted: vi.fn(async () => options.deleted ?? false),
     isEmpty: vi.fn(async () => options.empty ?? false),
-    getStoredExportStream: vi.fn(async () =>
-      options.stream === undefined
-        ? new Blob(['{"events":[{"text":"CANARY_TRANSCRIPT_PII"}]}']).stream()
-        : options.stream
-    ),
+    getStoredExportStream: vi.fn(async (readOptions?: { requireStoredItems?: boolean }) => {
+      if (options.deleted) return { kind: 'deleted' as const };
+      if (readOptions?.requireStoredItems && options.empty) return { kind: 'missing' as const };
+      const stream =
+        options.stream === undefined
+          ? new Blob(['{"events":[{"text":"CANARY_TRANSCRIPT_PII"}]}']).stream()
+          : options.stream;
+      if (stream === null) return { kind: 'missing' as const };
+      return { kind: 'ok' as const, stream };
+    }),
   };
   mocks.getSessionIngestDO.mockReturnValue(stub);
   return stub;
@@ -256,8 +261,10 @@ describe('user data export session transcript read', () => {
       kiloUserId: fixture.kiloUserId,
       sessionId: fixture.sessionId,
     });
-    expect(activeStub.isDeleted).toHaveBeenCalledOnce();
     expect(activeStub.getStoredExportStream).toHaveBeenCalledOnce();
+    expect(activeStub.getStoredExportStream).toHaveBeenCalledWith({});
+    expect(activeStub.isDeleted).not.toHaveBeenCalled();
+    expect(activeStub.isEmpty).not.toHaveBeenCalled();
   });
 
   it('reads a native v2 transcript from Session Sync instead of the legacy object', async () => {
@@ -443,7 +450,10 @@ describe('user data export session transcript read', () => {
 
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: 'session_transcript_unavailable' });
-    expect(activeStub.getStoredExportStream).not.toHaveBeenCalled();
+    expect(activeStub.getStoredExportStream).toHaveBeenCalledOnce();
+    expect(activeStub.getStoredExportStream).toHaveBeenCalledWith({ requireStoredItems: true });
+    expect(activeStub.isDeleted).not.toHaveBeenCalled();
+    expect(activeStub.isEmpty).not.toHaveBeenCalled();
   });
 
   it('does not pin organization_id for a personal export', async () => {
@@ -492,7 +502,10 @@ describe('user data export session transcript read', () => {
     const response = await readTranscript();
 
     expect(response.status).toBe(404);
-    expect(activeStub.getStoredExportStream).not.toHaveBeenCalled();
+    expect(activeStub.getStoredExportStream).toHaveBeenCalledOnce();
+    expect(activeStub.getStoredExportStream).toHaveBeenCalledWith({});
+    expect(activeStub.isDeleted).not.toHaveBeenCalled();
+    expect(activeStub.isEmpty).not.toHaveBeenCalled();
   });
 
   it('answers not found when the DO has no stored transcript', async () => {
@@ -575,7 +588,10 @@ describe('getSessionExportForDataExport', () => {
     await expect(getSessionExportForDataExport(env, input)).resolves.toEqual({
       status: 'not_found',
     });
-    expect(activeStub.getStoredExportStream).not.toHaveBeenCalled();
+    expect(activeStub.getStoredExportStream).toHaveBeenCalledOnce();
+    expect(activeStub.getStoredExportStream).toHaveBeenCalledWith({});
+    expect(activeStub.isDeleted).not.toHaveBeenCalled();
+    expect(activeStub.isEmpty).not.toHaveBeenCalled();
   });
 
   it('treats a Durable Object with no stored schema as not found', async () => {

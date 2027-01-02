@@ -70,8 +70,23 @@ export interface ConversationHistoryActions {
 // Stable callbacks from the chat panel so the header slot does not re-render on store updates.
 export const conversationHistoryActionsAtom = atom<ConversationHistoryActions | undefined>();
 
-// Ids of conversations with an in-flight run / compaction.
-export const runningConversationIdsAtom = atom<readonly string[]>([]);
+export interface ConversationRunState {
+  readonly abort: AbortController;
+  readonly selectedTabId: number;
+  readonly selectedTabTitle: string;
+  readonly selectedTabUrl: string;
+  readonly token: number;
+}
+
+// Canonical active-run registry keyed by conversation id.
+export const activeConversationRunsAtom = atom<ReadonlyMap<string, ConversationRunState>>(
+  new Map()
+);
+
+// Ids of conversations with an in-flight run, derived from the canonical registry.
+export const runningConversationIdsAtom = atom<readonly string[]>(get => [
+  ...get(activeConversationRunsAtom).keys(),
+]);
 export const compactingConversationIdsAtom = atom<readonly string[]>([]);
 
 // Evict a single conversation's in-memory atoms (draft + usage + session cost + streaming state + queued message).
@@ -107,7 +122,12 @@ export const clearPerConversationAtoms = (): void => {
     evictConversationAtoms(id);
   }
   const store = getDefaultStore();
-  store.set(runningConversationIdsAtom, []);
+  const runStates = [...store.get(activeConversationRunsAtom).values()];
+  // Clear the registry before aborting so runtime callbacks see reset runs as stale.
+  store.set(activeConversationRunsAtom, new Map());
+  for (const runState of runStates) {
+    runState.abort.abort();
+  }
   store.set(compactingConversationIdsAtom, []);
   // The shared remote MCP servers carry the previous account's credentials.
   // The next account must start from an empty store and hydrate its own.

@@ -1521,8 +1521,6 @@ describe('environment build lifecycle', () => {
       status: 'conflict',
       reason: 'build_in_progress',
     });
-    // A stale expected revision is refused before any build is created.
-    await runInDurableObject(harness.stub, async () => undefined);
   });
 
   it('refuses a build whose resolved target differs from the admitted target', async () => {

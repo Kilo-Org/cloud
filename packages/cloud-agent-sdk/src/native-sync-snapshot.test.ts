@@ -923,6 +923,116 @@ describe('fetchNativeSnapshot', () => {
     await Promise.resolve();
   });
 
+  it('rejects a pending page when an in-flight entity blob fails', async () => {
+    const blobHash = hashOf(0);
+    const pageGate = deferred<unknown>();
+    const blobGate = deferred<unknown>();
+    const pageAsked = deferred<void>();
+    const request: Parameters<typeof fetchNativeSnapshot>[0] = async <T>(
+      path: string
+    ): Promise<T> => {
+      if (path === sessionPath) return state() as T;
+      if (path === pagePath()) return page([blobEntity('one', blobHash)], 'next') as T;
+      if (path === pagePath(4, 'next')) {
+        pageAsked.resolve();
+        return pageGate.promise as Promise<T>;
+      }
+      if (path === `${sessionPath}/blobs/${blobHash}`) return blobGate.promise as Promise<T>;
+      throw new Error(`Unexpected fetch ${path}`);
+    };
+    const pending = fetchNativeSnapshot(request, sessionID);
+    await pageAsked.promise;
+    blobGate.reject(new Error('Blob read failed while the page was pending'));
+    await expect(pending).rejects.toThrow('Blob read failed while the page was pending');
+    pageGate.reject(new Error('Late page failure'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  it('rejects circular, sparse, and non-plain JSON values in decoded entity blobs', async () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const sparse: unknown[] = [];
+    sparse.length = 1;
+    const shadowedConstructor = Object.create({ inherited: true }) as Record<string, unknown>;
+    shadowedConstructor.ok = true;
+    Object.defineProperty(shadowedConstructor, 'constructor', {
+      value: undefined,
+      configurable: true,
+      enumerable: false,
+      writable: true,
+    });
+    for (const body of [circular, sparse, shadowedConstructor]) {
+      const blobHash = hashOf(0);
+      const request: Parameters<typeof fetchNativeSnapshot>[0] = async <T>(
+        path: string
+      ): Promise<T> => {
+        if (path === sessionPath) return state() as T;
+        if (path === pagePath()) return page([blobEntity('bad', blobHash)]) as T;
+        if (path === `${sessionPath}/blobs/${blobHash}`) return body as T;
+        throw new Error(`Unexpected fetch ${path}`);
+      };
+      await expect(fetchNativeSnapshot(request, sessionID)).rejects.toThrow(
+        'Expected a valid JSON value'
+      );
+    }
+  });
+
+  it('preserves an own __proto__ property when merging contract and source values', async () => {
+    const blobHash = hashOf(0);
+    const time: Record<string, unknown> = {};
+    let reads = 0;
+    // Drop `created` after Zod has validated and copied it so the contract
+    // gains a key absent from the source and forces a merge copy.
+    Object.defineProperty(time, 'created', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads++;
+        if (reads === 3) delete time.created;
+        return 1;
+      },
+    });
+    const messageSource: Record<string, unknown> = {
+      id: 'msg_proto',
+      type: 'assistant',
+      time,
+    };
+    Object.defineProperty(messageSource, '__proto__', {
+      value: { marker: 'kept' },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const request: Parameters<typeof fetchNativeSnapshot>[0] = async <T>(
+      path: string
+    ): Promise<T> => {
+      if (path === sessionPath) return state() as T;
+      if (path === pagePath()) {
+        return page([
+          {
+            kind: 'message',
+            id: 'msg_proto',
+            revision: 4,
+            blob: { hash: blobHash, bytes: 100 },
+          },
+        ]) as T;
+      }
+      if (path === `${sessionPath}/blobs/${blobHash}`) {
+        return { seq: 0, message: messageSource } as T;
+      }
+      throw new Error(`Unexpected fetch ${path}`);
+    };
+    const snapshot = await fetchNativeSnapshot(request, sessionID);
+    const message = snapshot.messages[0]!.message;
+    expect(message.time.created).toBe(1);
+    expect(Object.getPrototypeOf(message)).toBe(Object.prototype);
+    expect(Object.hasOwn(message, '__proto__')).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(message, '__proto__')?.value).toEqual({
+      marker: 'kept',
+    });
+  });
+
   it('rejects a non-finite JSON value in a decoded entity blob', async () => {
     const badHash = hashOf(0);
     const request: Parameters<typeof fetchNativeSnapshot>[0] = async <T>(

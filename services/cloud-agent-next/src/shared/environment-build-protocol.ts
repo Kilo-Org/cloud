@@ -129,9 +129,25 @@ export const environmentBuildInputSchema = z.union([
 ]);
 export type EnvironmentBuildInput = z.infer<typeof environmentBuildInputSchema>;
 
-/** Steps the builder reports; the coordinator's own states wrap them. */
+/**
+ * Steps the builder reports; the coordinator's own states wrap them.
+ * Kept local because the isolated wrapper bundle only contains `src/shared`
+ * and cannot resolve workspace packages; the parity test keeps these equal to
+ * the canonical vocabulary in `packages/sandbox-sdk/src/environment-build-status.ts`.
+ */
 export const ENVIRONMENT_BUILD_RUNNER_STEPS = ['clone', 'setup', 'cleanup'] as const;
 export type EnvironmentBuildRunnerStep = (typeof ENVIRONMENT_BUILD_RUNNER_STEPS)[number];
+
+/** Closed failure reasons a builder can report; each maps to user-visible text. */
+export const ENVIRONMENT_BUILD_RUNNER_FAILURES = [
+  'input_unavailable',
+  'clone_failed',
+  'setup_failed',
+  'setup_timeout',
+  'cleanup_failed',
+  'canceled',
+] as const;
+export type EnvironmentBuildRunnerFailure = (typeof ENVIRONMENT_BUILD_RUNNER_FAILURES)[number];
 
 export const environmentBuildEventsSchema = z
   .object({
@@ -152,17 +168,6 @@ export const environmentBuildEventsReplySchema = z
   .object({ action: z.enum(['continue', 'cancel']) })
   .strict();
 export type EnvironmentBuildEventsReply = z.infer<typeof environmentBuildEventsReplySchema>;
-
-/** Closed failure reasons a builder can report; each maps to user-visible text. */
-export const ENVIRONMENT_BUILD_RUNNER_FAILURES = [
-  'input_unavailable',
-  'clone_failed',
-  'setup_failed',
-  'setup_timeout',
-  'cleanup_failed',
-  'canceled',
-] as const;
-export type EnvironmentBuildRunnerFailure = (typeof ENVIRONMENT_BUILD_RUNNER_FAILURES)[number];
 
 export const environmentBuildResultSchema = z.union([
   z

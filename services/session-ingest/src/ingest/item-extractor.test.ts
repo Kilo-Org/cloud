@@ -1083,3 +1083,114 @@ describe('createItemExtractor incremental UTF-8 validation', () => {
     expect(ext.pendingItemByteLengths).toEqual([]);
   });
 });
+
+describe('createItemExtractor non-data string forwarding', () => {
+  it('forwards only a bounded prefix of large non-data strings to the tokenizer', () => {
+    const cases = [
+      {
+        payload: JSON.stringify({
+          ['k'.repeat(4096)]: 'v'.repeat(4096),
+          data: [{ type: 'small' }],
+          nested: { ['n'.repeat(2048)]: 'w'.repeat(2048) },
+        }),
+        expectedPending: [{ type: 'small' }],
+      },
+      {
+        payload: JSON.stringify('z'.repeat(8192)),
+        expectedPending: [],
+      },
+    ];
+
+    for (const { payload, expectedPending } of cases) {
+      const writeSpy = vi.spyOn(Tokenizer.prototype, 'write');
+      try {
+        const ext = createItemExtractor('test-key', {
+          logErrors: false,
+          logOversizedItems: false,
+          validateStructure: true,
+        });
+        writePayload(ext, payload);
+        expect(ext.getParseError()).toBeNull();
+        expect(ext.pending).toEqual(expectedPending);
+        expect(ext.isComplete()).toBe(true);
+      } finally {
+        const forwarded = writeSpy.mock.calls.reduce(
+          (sum, [slice]) => sum + (slice as Uint8Array).byteLength,
+          0
+        );
+        writeSpy.mockRestore();
+        expect(forwarded).toBeLessThan(1024);
+      }
+    }
+  });
+
+  it('stops forwarding at clean escape and UTF-8 boundaries across one-byte writes', () => {
+    const keyRaw = `${'k'.repeat(125)}🚀${'k'.repeat(60)}`;
+    const valueRaw = `${'v'.repeat(122)}\\u0064${'v'.repeat(60)}`;
+    const payload = `{"${keyRaw}":"${valueRaw}","data":[{"type":"small","data":{"ok":true}}]}`;
+    const bytes = encoder.encode(payload);
+    const writeSpy = vi.spyOn(Tokenizer.prototype, 'write');
+    try {
+      const ext = createItemExtractor('test-key', {
+        logErrors: false,
+        logOversizedItems: false,
+        validateStructure: true,
+      });
+      for (let offset = 0; offset < bytes.byteLength; offset += 1) {
+        ext.tokenizer.write(bytes.subarray(offset, offset + 1));
+      }
+      ext.tokenizer.end();
+      expect(ext.getParseError()).toBeNull();
+      expect(ext.pending).toEqual([{ type: 'small', data: { ok: true } }]);
+      expect(ext.isComplete()).toBe(true);
+    } finally {
+      const forwarded = writeSpy.mock.calls.reduce(
+        (sum, [slice]) => sum + (slice as Uint8Array).byteLength,
+        0
+      );
+      writeSpy.mockRestore();
+      expect(forwarded).toBeLessThan(1024);
+    }
+  });
+
+  it.each([
+    {
+      label: 'invalid escape sequence',
+      bytes: encoder.encode(`{"${'k'.repeat(200)}\\q":1,"data":[]}`),
+    },
+    {
+      label: 'unescaped control character',
+      bytes: encoder.encode(`{"${'k'.repeat(200)}\n":1,"data":[]}`),
+    },
+    {
+      label: 'invalid UTF-8 byte',
+      bytes: concatBytes(
+        encoder.encode(`{"${'k'.repeat(200)}`),
+        Uint8Array.from([0xff]),
+        encoder.encode('":1,"data":[]}')
+      ),
+    },
+  ])('fails closed on a $label inside a skipped non-data string tail', ({ bytes }) => {
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+    });
+    writePayloadBytes(ext, bytes);
+    expect(ext.getParseError()).toBeInstanceOf(Error);
+    expect(ext.pending).toEqual([]);
+    expect(ext.isComplete()).toBe(false);
+  });
+
+  it('stays incomplete and fails at EOF inside a skipped non-data string', () => {
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    ext.tokenizer.write(encoder.encode(`{"${'k'.repeat(300)}`));
+    expect(ext.isComplete()).toBe(false);
+    ext.tokenizer.end();
+    expect(ext.getParseError()).toBeInstanceOf(Error);
+    expect(ext.isComplete()).toBe(false);
+  });
+});

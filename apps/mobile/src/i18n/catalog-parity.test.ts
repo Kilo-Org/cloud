@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { CATALOG_LOADERS } from './catalogs';
 import { SUPPORTED_LANGUAGES } from './languages';
@@ -86,4 +86,24 @@ describe('catalog keys', () => {
       ).toEqual([]);
     }
   );
+
+  it('ignores a global require installed by another module', async () => {
+    const globalWithRequire = globalThis as { require?: unknown };
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'require');
+    globalWithRequire.require = () => ({ common: { cancel: 'Wrong catalog' } });
+
+    try {
+      vi.resetModules();
+      const loaded = await import('./catalogs');
+
+      expect(loaded.CATALOG_LOADERS.es()).toEqual(CATALOG_LOADERS.es());
+    } finally {
+      if (previous) {
+        Object.defineProperty(globalThis, 'require', previous);
+      } else {
+        delete globalWithRequire.require;
+      }
+      vi.resetModules();
+    }
+  });
 });

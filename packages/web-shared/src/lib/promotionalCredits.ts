@@ -28,6 +28,7 @@ import {
   PROMO_REDEMPTION_ERROR_CODES,
   type PromoRedemptionErrorCode,
 } from '@kilocode/web-shared/lib/promo-redemption-error-codes';
+import { mapWithConcurrency } from '@kilocode/web-shared/lib/concurrency';
 
 export type CreditEntity = { user: User; organization: Organization | null };
 
@@ -379,26 +380,6 @@ export const BULK_PROMO_GRANT_BATCH_SIZE = 200;
 const BULK_PROMO_GRANT_FALLBACK_CONCURRENCY = 5;
 
 export type BulkPromoGrantUser = Pick<User, 'id' | 'google_user_email'>;
-
-async function mapWithConcurrency<T, R>(
-  items: T[],
-  concurrency: number,
-  fn: (item: T, index: number) => Promise<R>
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next;
-      next += 1;
-      const item = items[index];
-      if (item === undefined) continue;
-      results[index] = await fn(item, index);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
-  return results;
-}
 
 /**
  * Grants one promotional category to many personal accounts. Simple, uncapped,

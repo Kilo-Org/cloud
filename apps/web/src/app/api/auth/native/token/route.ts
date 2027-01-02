@@ -11,6 +11,7 @@ import {
   type VerifiedGoogleIdToken,
 } from '@/lib/auth/native-id-tokens';
 import { AppleJwtClientError } from '@/lib/auth/apple-jwks';
+import type { PendingLinkOfferWire } from '@kilocode/app-shared/auth';
 import {
   reserveSignInCode,
   commitSignInCode,
@@ -150,7 +151,7 @@ async function settlementFailureResponse(
             methods: ['apple', 'google', 'passkey', 'email', 'github'],
             emailCode: row.email_code_allowed,
             expiresAt: new Date(row.expires_at).toISOString(),
-          },
+          } satisfies PendingLinkOfferWire,
         },
         { status: 403, headers: { 'Cache-Control': 'no-store' } }
       );

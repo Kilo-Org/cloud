@@ -2,7 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { AxiomClient, AxiomQuery, AxiomQueryResult } from '../src/signals/axiom';
-import { routeAggregateKey } from '../src/signals/detectors';
+import { refusalIdentity, refusalKey, routeAggregateKey } from '../src/signals/detectors';
 import { MONITORED_JOBS, stuckJobFingerprint } from '../src/signals/invariants';
 import { MAX_FINDINGS_PER_RUN, parseSignalConfig, runSignalRunner } from '../src/signals/runner';
 import {
@@ -17,7 +17,12 @@ import {
   type SignalRunCommit,
   type SignalStateSnapshot,
 } from '../src/signals/SignalStateDO';
-import { BACKFILL_MAX_ATTEMPTS, evaluateSignals, nextDeployments } from '../src/signals/tick';
+import {
+  BACKFILL_MAX_ATTEMPTS,
+  evaluateSignals,
+  nextDeployments,
+  type SignalHistoryQuery,
+} from '../src/signals/tick';
 
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
@@ -98,19 +103,31 @@ function countQueries<T>(instance: object, run: () => T): { result: T; queries: 
  */
 function fakeClient(args: {
   routeFailures?: Array<Record<string, unknown>>;
+  actorLoops?: Array<Record<string, unknown>>;
+  refusals?: Array<Record<string, unknown>>;
+  backfillRows?: Array<Record<string, unknown>>;
   jobCompletions?: Array<Record<string, unknown>>;
   backfill?: 'ok' | 'unavailable';
 }): AxiomClient {
   return async <Row>(query: AxiomQuery<Row>): Promise<AxiomQueryResult<Row>> => {
     if (query.apl.includes('okCount = countif(status < 300) by surface, method, route, status')) {
       if (args.backfill === 'unavailable') return { status: 'unavailable', reason: 'partial' };
-      return { status: 'ok', rows: [] };
+      return {
+        status: 'ok',
+        rows: (args.backfillRows ?? []).map(row => query.rowSchema.parse(row)),
+      };
     }
     if (query.apl.includes('scheduled_job.completed')) {
       const rows = args.jobCompletions ?? [];
       return { status: 'ok', rows: rows.map(row => query.rowSchema.parse(row)) };
     }
-    const rows = query.apl.includes('failingActors') ? (args.routeFailures ?? []) : [];
+    const rows = query.apl.includes('failingActors')
+      ? (args.routeFailures ?? [])
+      : query.apl.includes('by project, surface, method, route, actorId')
+        ? (args.actorLoops ?? [])
+        : query.apl.includes('by project, surface, route, status')
+          ? (args.refusals ?? [])
+          : [];
     return { status: 'ok', rows: rows.map(row => query.rowSchema.parse(row)) };
   };
 }
@@ -708,6 +725,226 @@ describe('signal tick evaluation', () => {
       endMs: T0 - 2 * DAY,
       reason: 'partial',
     });
+  });
+
+  it('keeps unserved tRPC procedure floods out of findings, caps and history', async () => {
+    const floodRoutes = Array.from({ length: 60 }, (_, index) => {
+      const first = String.fromCharCode(97 + Math.floor(index / 26));
+      const second = String.fromCharCode(97 + (index % 26));
+      return `/api/trpc/flood.${first}${second}`;
+    });
+    const routeFailures = floodRoutes.map(route => ({
+      project: 'kilocode-app',
+      surface: 'api',
+      method: 'POST',
+      route,
+      okCount: 0,
+      failCount: 10,
+      failingActors: 5,
+    }));
+    const actorLoops = floodRoutes.flatMap(route =>
+      ['a', 'b', 'c'].map(actorId => ({
+        project: 'kilocode-app',
+        surface: 'api',
+        method: 'POST',
+        route,
+        actorId,
+        okCount: 0,
+        failCount: 40,
+      }))
+    );
+    const refusals = floodRoutes.map(route => ({
+      project: 'kilocode-app',
+      surface: 'api',
+      route,
+      status: 403,
+      failCount: 10,
+      distinctActors: 4,
+    }));
+
+    const evaluation = await evaluateSignals(
+      fakeClient({ routeFailures, actorLoops, refusals }),
+      snapshot({
+        deployments: [
+          {
+            project: 'kilocode-app',
+            deploymentId: 'dpl_current',
+            startedAtMs: T0 - 10 * MINUTE,
+            priorDeploymentId: 'dpl_prior',
+          },
+        ],
+      }),
+      T0
+    );
+
+    expect(evaluation.findings).toEqual([]);
+    expect(evaluation.refusalsCapped).toBe(false);
+    expect(evaluation.observedDetectors.has('zero_success')).toBe(true);
+    expect(evaluation.observedDetectors.has('repetition_loop')).toBe(true);
+    expect(evaluation.observedDetectors.has('new_refusal_reason')).toBe(true);
+    expect(evaluation.servedSightings).toEqual([]);
+    expect(evaluation.refusalSightings).toEqual([]);
+  });
+
+  it('continues evaluating tRPC procedures that returned 2xx in the prior 7 days', async () => {
+    const route = '/api/trpc/user.get';
+    const servedRoutes = [
+      {
+        routeKey: `POST ${route}`,
+        firstSeenAtMs: T0 - 5 * DAY,
+        lastOkAtMs: T0 - DAY,
+      },
+    ];
+    const evaluation = await evaluateSignals(
+      fakeClient({
+        routeFailures: [
+          {
+            project: 'kilocode-app',
+            surface: 'api',
+            method: 'POST',
+            route,
+            okCount: 0,
+            failCount: 30,
+            failingActors: 5,
+          },
+        ],
+        actorLoops: ['a', 'b', 'c'].map(actorId => ({
+          project: 'kilocode-app',
+          surface: 'api',
+          method: 'POST',
+          route,
+          actorId,
+          okCount: 0,
+          failCount: 40,
+        })),
+        refusals: [
+          {
+            project: 'kilocode-app',
+            surface: 'api',
+            route,
+            status: 403,
+            failCount: 10,
+            distinctActors: 4,
+          },
+        ],
+      }),
+      snapshot({ servedRoutes }),
+      T0
+    );
+
+    expect(evaluation.findings.map(finding => finding.detectorId).sort()).toEqual([
+      'new_refusal_reason',
+      'repetition_loop',
+      'zero_success',
+    ]);
+    expect(evaluation.servedSightings).toContainEqual({
+      routeKey: `POST ${route}`,
+      atMs: T0,
+      ok: false,
+    });
+    expect(evaluation.refusalSightings.some(sighting => sighting.fingerprint !== undefined)).toBe(
+      true
+    );
+  });
+
+  it('keeps unserved tRPC backfill rows out of served and refusal history', async () => {
+    const unserved = '/api/trpc/unserved.foo';
+    const served = '/api/trpc/served.foo';
+    const baseline = {
+      startedAtMs: T0 - 30 * DAY,
+      backfilledFromMs: T0 - 2 * DAY,
+      backfillFailures: 0,
+      lastInvariantCompletedHourMs: null,
+    };
+    const evaluation = await evaluateSignals(
+      fakeClient({
+        backfillRows: [
+          {
+            surface: 'api',
+            method: 'POST',
+            route: unserved,
+            status: 403,
+            okCount: 0,
+          },
+          {
+            surface: 'api',
+            method: 'POST',
+            route: served,
+            status: 200,
+            okCount: 10,
+          },
+          {
+            surface: 'api',
+            method: 'POST',
+            route: served,
+            status: 403,
+            okCount: 0,
+          },
+        ],
+      }),
+      snapshot({ baseline }),
+      T0
+    );
+
+    expect(evaluation.servedSightings.map(sighting => sighting.routeKey)).not.toContain(
+      `POST ${unserved}`
+    );
+    expect(evaluation.refusalSightings.map(sighting => sighting.refusalKey)).not.toContain(
+      refusalIdentity('api', refusalKey({ route: unserved, status: 403 }))
+    );
+    expect(evaluation.servedSightings).toContainEqual({
+      routeKey: `POST ${served}`,
+      atMs: baseline.backfilledFromMs,
+      ok: true,
+    });
+    expect(evaluation.refusalSightings.map(sighting => sighting.refusalKey)).toContain(
+      refusalIdentity('api', refusalKey({ route: served, status: 403 }))
+    );
+  });
+
+  it('loads prior 2xx history for tRPC routes that appear only in backfill', async () => {
+    const route = '/api/trpc/backfill.get';
+    const baseline = {
+      startedAtMs: T0 - 30 * DAY,
+      backfilledFromMs: T0 - 2 * DAY,
+      backfillFailures: 0,
+      lastInvariantCompletedHourMs: null,
+    };
+    const historyQueries: SignalHistoryQuery[] = [];
+    const evaluation = await evaluateSignals(
+      fakeClient({
+        backfillRows: [
+          {
+            surface: 'api',
+            method: 'POST',
+            route,
+            status: 403,
+            okCount: 0,
+          },
+        ],
+      }),
+      snapshot({ baseline }),
+      T0,
+      {
+        loadHistory: async query => {
+          historyQueries.push(query);
+          if (query.routeKeys.length === 0) return { servedRoutes: [], refusalKeys: [] };
+          return {
+            servedRoutes: query.routeKeys.includes(`POST ${route}`)
+              ? [{ routeKey: `POST ${route}`, firstSeenAtMs: T0 - 5 * DAY, lastOkAtMs: T0 - DAY }]
+              : [],
+            refusalKeys: [],
+          };
+        },
+      }
+    );
+
+    expect(historyQueries[0]?.routeKeys).toEqual(
+      expect.arrayContaining([`GET ${route}`, `POST ${route}`])
+    );
+    expect(evaluation.refusalSightings.map(sighting => sighting.refusalKey)).toContain(
+      refusalIdentity('api', refusalKey({ route, status: 403 }))
+    );
   });
 
   it('keeps invariant findings ahead of telemetry bursts past the per-run cap', async () => {

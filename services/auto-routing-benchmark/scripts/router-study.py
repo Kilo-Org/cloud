@@ -701,6 +701,22 @@ def read_quote(out, batch, manifest, modules):
     return pricing
 
 
+def quote_timestamps(out, batch, pricing):
+    classifier = load(Path(out) / "quotes" / batch / "classifier-quote.json")
+    return [
+        (pricing["fetched_at"], "Pricing expired or future-dated; quote again and obtain a new approval"),
+        *((row["at"], "Unavailable model evidence is expired or future-dated") for row in pricing.get("unavailable_pairs", [])),
+        (classifier["quote_fetched_at"], "Classifier quote expired or future-dated; quote again and obtain a new approval"),
+    ]
+
+
+def check_quote_fresh(timestamps, now=None):
+    current = time.time() if now is None else now
+    for timestamp, message in timestamps:
+        if not 0 <= current - timestamp <= PRICING_MAX_AGE_SECONDS:
+            raise ValueError(message)
+
+
 def financial_attempt_bound(candidate, cfg):
     quote = text_tariffs.validate_quote(candidate)
     return money(quote["attempt_bound_usd"]), "complete Kilo catalog component envelope at frozen quantities, plus any frozen classifier allowance in the quote"
@@ -831,23 +847,10 @@ def accounted_row_valid(db, row):
     return new == row and old["state"] == "unknown" and {**old, "state": "accounted_unknown"} == new
 
 
-def unaccounted_rows(db, rows, *, allow_reserved=False, accounted_ids=None):
-    allowed_states = {"settled", "reserved"} if allow_reserved else {"settled"}
-    historical = None
-    unaccounted = []
-    for row in rows:
-        if row["state"] in allowed_states:
-            continue
-        accounted = row["id"] in accounted_ids if accounted_ids is not None else accounted_row_valid(db, row)
-        if accounted:
-            continue
-        if historical is None:
-            grant = CAMPAIGN.prospective_grant(db)
-            historical = grant["historical_rows"] if grant is not None else []
-        if any(item == row for item in historical):
-            continue
-        unaccounted.append(row)
-    return unaccounted
+def unaccounted_rows(db, rows, *, ignored_states=("settled", "reserved"), accounted_ids=None):
+    candidates = [row for row in rows if row["state"] not in ignored_states and (row["id"] not in accounted_ids if accounted_ids is not None else not accounted_row_valid(db, row))]
+    historical = CAMPAIGN.historical_commitments(db, candidates)
+    return [row for row in candidates if row["id"] not in historical]
 
 
 def receipt_generation(receipt):
@@ -909,7 +912,7 @@ def clear_stop(out, reason, modules):
             db.execute("BEGIN IMMEDIATE")
             CAMPAIGN.accounting_tables(db)
             rows = modules["study"].request_rows(db)
-            if unaccounted_rows(db, rows):
+            if unaccounted_rows(db, rows, ignored_states=("settled",)):
                 raise ValueError("Stop clearing requires all charges settled or append-audited at their full unknown bounds")
             rowids = [row["rowid"] for row in active_stops(db)]
             db.execute("INSERT INTO router_stop_cleared VALUES (?,?,?)", (json.dumps(rowids), reason, time.time()))
@@ -1003,7 +1006,7 @@ class Budget:
             held += money(pending[1])
         return held
 
-    def claim(self, row, manifest, cfg):
+    def claim(self, row, manifest, cfg, selection=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             phase = row["phase"]
@@ -1018,14 +1021,14 @@ class Budget:
                 admitted_rows = self._admitted_rows.get(plan_key)
                 if admitted_rows is None:
                     frozen_plan = load(Path(manifest["out_root"]) / "execution-plan.json")
-                    admitted_rows = tuple(selected_rows(Path(manifest["out_root"]), manifest, frozen_plan, phase))
+                    admitted_rows = tuple(selected_rows(Path(manifest["out_root"]), manifest, frozen_plan, phase, selection=selection))
                     self._admitted_rows[plan_key] = admitted_rows
                 if row not in admitted_rows:
                     raise ValueError("Run is outside the exact grant-bound pilot/final plan")
             rows = self.modules["study"].request_rows(db)
             if reason is None and active_stops(db, phase):
                 reason = "recorded_stop"
-            if reason is None and unaccounted_rows(db, rows, allow_reserved=True):
+            if reason is None and unaccounted_rows(db, rows):
                 reason = "unknown_charge_stop"
             if grant is not None:
                 if self.financing is None or row["run"] not in self.financing_envelopes:
@@ -1086,7 +1089,7 @@ class Budget:
                 if db.execute("SELECT phase,state FROM router_runs WHERE run=?", (run,)).fetchone() != (phase, "active"):
                     raise RuntimeError("A paid request requires its active, never-retried frozen run")
                 rows = study.request_rows(db)
-                if unaccounted_rows(db, rows, allow_reserved=True):
+                if unaccounted_rows(db, rows):
                     db.execute("INSERT INTO router_stop VALUES (?,?,?,?)", (uuid.uuid4().hex, None, "unknown_or_breached_charge", time.time()))
                     db.execute("COMMIT")
                     raise self.limited(out, run, "An unknown or breached charge stops all dispatch", {"caps": [CAP_UNKNOWN_CHARGE_STOP]})
@@ -1134,7 +1137,7 @@ class Budget:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT run,state,receipt FROM requests WHERE id=?", (request_id,)).fetchone()
             stopped = active_stops(db, cfg["router_phase"])
-            unknown = bool(unaccounted_rows(db, self.modules["study"].request_rows(db), allow_reserved=True))
+            unknown = bool(unaccounted_rows(db, self.modules["study"].request_rows(db)))
             active = db.execute("SELECT state FROM router_runs WHERE run=?", (run,)).fetchone()
             if self.financing_sha is not None:
                 CAMPAIGN.require_current_financing(db, self.financing_sha)
@@ -1365,18 +1368,20 @@ def final_selection(out, manifest):
     return selection
 
 
-def selected_rows(out, manifest, plan, phase):
+def selected_rows(out, manifest, plan, phase, selection=None):
     rows = [row for row in plan["runs"] if row["phase"] == phase]
-    if phase == "final":
+    if phase == "final" and selection is None:
         # Pilot success gates final work, but no mandatory arm is filtered out.
         final_selection(out, manifest)
     return rows
 
 
-def run_approval(out, manifest, plan, phase, batch, runs, pricing, concurrency=1, auto_account_unknown=False, financing=None, authorization=None, execution_identity=None):
+def run_approval(out, manifest, plan, phase, batch, runs, pricing, concurrency=1, auto_account_unknown=False, financing=None, authorization=None, execution_identity=None, selection=None):
     if phase not in {"pilot", "final"} or type(concurrency) is not int or not 1 <= concurrency <= (1 if phase == "pilot" else 2):
         raise ValueError("Pilot must be sequential; final concurrency must be at most2")
-    eligible = [row["run"] for row in selected_rows(out, manifest, plan, phase)]
+    if phase == "final" and selection is None:
+        selection = final_selection(out, manifest)
+    eligible = [row["run"] for row in selected_rows(out, manifest, plan, phase, selection=selection)]
     if not isinstance(runs, list) or not runs or runs[0] not in eligible or runs != eligible[eligible.index(runs[0]):eligible.index(runs[0]) + len(runs)]:
         raise ValueError("Run approval must list a nonempty contiguous slice of the frozen phase order")
     execution = execution_identity if execution_identity is not None else helper("router-proof").execution_identity(manifest["spec"]["execution_manifest"])
@@ -1397,7 +1402,7 @@ def run_approval(out, manifest, plan, phase, batch, runs, pricing, concurrency=1
     if auto_account_unknown is not False:
         raise ValueError("Prospective pilot/final requires strict unknown-charge stop policy")
     if phase == "final":
-        required["final_selection_sha256"] = digest(final_selection(out, manifest))
+        required["final_selection_sha256"] = digest(selection)
     return required
 
 
@@ -1485,7 +1490,7 @@ def concurrent_row(out, directory, manifest, row, task, approval, cfg, batch, pr
                 budget.recover_reservations(db, row["run"])
         with closing(budget.connect()) as db:
             db.execute("UPDATE router_runs SET state=? WHERE run=?", (result["state"], row["run"]))
-            unknown = bool(unaccounted_rows(db, budget.modules["study"].request_rows(db), allow_reserved=True))
+            unknown = bool(unaccounted_rows(db, budget.modules["study"].request_rows(db)))
         if unknown:
             budget.stop("unknown_charge_after:" + row["run"])
         return result
@@ -1497,10 +1502,12 @@ def concurrent_row(out, directory, manifest, row, task, approval, cfg, batch, pr
 def execute(out, panel_out, directory, modules, batch, phase, approval, lease_deadline, concurrency=1, auto_account_unknown=False):
     manifest, plan, private = validate(out, panel_out, directory, modules)
     pricing = read_quote(out, batch, manifest, modules)
+    quote_times = quote_timestamps(out, batch, pricing)
     financing = load_financing(out, batch, manifest)
     with CAMPAIGN.readonly(campaign_path(out)) as db:
         authorization = CAMPAIGN.authorization_summary(CAMPAIGN.effective_authorization(db, manifest["spec"]["prospective_grant_id"]))
-    if approval != run_approval(out, manifest, plan, phase, batch, approval.get("runs"), pricing, concurrency, auto_account_unknown, financing=financing, authorization=authorization, execution_identity=manifest["approval"]["execution_identity"]):
+    selection = final_selection(out, manifest) if phase == "final" else None
+    if approval != run_approval(out, manifest, plan, phase, batch, approval.get("runs"), pricing, concurrency, auto_account_unknown, financing=financing, authorization=authorization, execution_identity=manifest["approval"]["execution_identity"], selection=selection):
         raise ValueError("Exact parent approval for frozen phase, runs, quotes, cost forecast, authorization, gateway billing, source, concurrency and caps is required")
     try:
         modules["study"].require_gateway_credentials(solver_cfg(manifest, modules))
@@ -1518,7 +1525,7 @@ def execute(out, panel_out, directory, modules, batch, phase, approval, lease_de
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         budget = Budget(ledger, modules, pilot_cap_usd=manifest["spec"]["pilot_cap_usd"], financing=financing)
         recovery = budget.orphan_stop()
-        rows = iter(selected_rows(out, manifest, plan, phase))
+        rows = iter(selected_rows(out, manifest, plan, phase, selection=selection))
         slots = list(range(concurrency))
         cfg = {**solver_cfg(manifest, modules), "experiment_id": manifest["spec"]["experiment_id"], "experiment_cost_limit_usd": str(budget.allowance(phase)), "router_phase": phase, "unknown_charge_policy": approval["unknown_charge_policy"]}
         with ThreadPoolExecutor(max_workers=concurrency) as executor:
@@ -1541,11 +1548,11 @@ def execute(out, panel_out, directory, modules, batch, phase, approval, lease_de
                         stopped = "lease_checkpoint"
                         break
                     try:
-                        read_quote(out, batch, manifest, modules)
+                        check_quote_fresh(quote_times)
                     except ValueError:
                         stopped = "pricing_expired"
                         break
-                    reason = budget.claim(row, manifest, cfg)
+                    reason = budget.claim(row, manifest, cfg, selection=selection)
                     if reason is not None:
                         stopped = reason
                         break
@@ -1683,7 +1690,7 @@ def analyze(out, manifest, plan, phase, modules):
         kinds = dict(db.execute("SELECT id,kind FROM router_requests"))
         accounted_ids = {row["id"] for row in ledger if accounted_row_valid(db, row)}
         stops = [row["reason"] for row in active_stops(db, phase)]
-        stops += ["unaccounted_request:" + row["id"] for row in unaccounted_rows(db, ledger, accounted_ids=accounted_ids)]
+        stops += ["unaccounted_request:" + row["id"] for row in unaccounted_rows(db, ledger, ignored_states=("settled",), accounted_ids=accounted_ids)]
         candidate_block = CAMPAIGN.admission_block(db)
         if candidate_block:
             stops.append(candidate_block)

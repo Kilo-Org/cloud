@@ -81,6 +81,7 @@ test('accepts helpers, other AbortSignal methods and shadowed identifiers', asyn
 const probeSourceDirectories = [
   path.join(repoRoot, 'services', 'usage-ingest', 'src'),
   path.join(repoRoot, 'services', 'cloud-agent-next', 'src'),
+  path.join(repoRoot, 'services', 'auto-routing', 'src'),
 ];
 
 const removeStaleProbes = () => {

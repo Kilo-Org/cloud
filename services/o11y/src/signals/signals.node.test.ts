@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   computeSignalFingerprint,
+  DETECTOR_SIGNAL_CLASS,
   EpisodeStateSchema,
   MAX_MUTE_MS,
   SignalEpisodeWebhookPayloadSchema,
@@ -401,6 +402,20 @@ describe('signal runner', () => {
     };
   }
 
+  function withDetector(
+    finding: SignalFinding,
+    detectorId: DetectorId,
+    mechanism: string,
+    severity: SignalFinding['severity']
+  ): SignalFinding {
+    return {
+      ...withMechanism(finding, mechanism),
+      detectorId,
+      signalClass: DETECTOR_SIGNAL_CLASS[detectorId],
+      severity,
+    };
+  }
+
   /** Records every POST; a body outside the v1 wire contract fails the parse here. */
   function recordingFetch(status = 200) {
     const requests: Array<{ headers: Headers; body: SignalEpisodeWebhookPayload }> = [];
@@ -720,21 +735,33 @@ describe('signal runner', () => {
   it('never closes an episode whose finding or detector the per-run cap cut short', async () => {
     const finding = sampleFinding();
     const sibling = withMechanism(finding, 'zero_success:POST /sibling');
-    const fillers = Array.from({ length: 100 }, (_, index) => ({
-      ...withMechanism(finding, `repetition_loop:GET /filler/${index}`),
-      detectorId: 'repetition_loop' as const,
-      signalClass: 'C' as const,
-    }));
+    const fillers = Array.from({ length: 100 }, (_, index) =>
+      withMechanism(finding, `zero_success:POST /filler/${index}`)
+    );
     const { requests, fetchImpl } = recordingFetch();
     let state = (await run({ findings: [finding, sibling], fetchImpl })).episodes;
+    // Seed the fillers as already-dispatched chronic episodes so only the first two opens POST.
+    const seeded = new Map(state);
+    for (const filler of fillers) {
+      seeded.set(filler.fingerprint, {
+        episode: {
+          state: 'chronic',
+          openedAtMs: T0 - HOUR,
+          consecutiveBelowCount: 0,
+          cycleTimestampsMs: [],
+        },
+        finding: filler,
+        dispatchedOpen: true,
+      });
+    }
+    state = seeded;
     for (let i = 1; i <= 4; i++) {
       // The finding sits past the 100-finding cap; its sibling did not fire this run, but the
       // detector lost findings to the cap, so neither may count as clean.
       state = (
         await run({
           findings: [...fillers, finding],
-          observed: ['zero_success', 'repetition_loop'],
-          baseline: ['repetition_loop'],
+          observed: ['zero_success'],
           episodes: state,
           fetchImpl,
           nowMs: T0 + i * 5 * MINUTE,
@@ -744,6 +771,121 @@ describe('signal runner', () => {
     expect(state.get(finding.fingerprint)?.episode.state).toBe('open');
     expect(state.get(sibling.fingerprint)?.episode.state).toBe('open');
     expect(requests.map(request => request.body.episode.state)).toEqual(['open', 'open']);
+  });
+
+  it('prioritizes page findings ahead of earlier ticket and info findings at the cap', async () => {
+    const base = sampleFinding();
+    const info = withDetector(base, 'zero_success', 'zero_success:POST /info', 'info');
+    const ticket = withDetector(base, 'zero_success', 'zero_success:POST /ticket', 'ticket');
+    const page = withDetector(
+      base,
+      'new_refusal_reason',
+      'new_refusal_reason:refusal-rate-increased',
+      'page'
+    );
+    const { summary } = await run({
+      findings: [info, ticket, page],
+      config: { ...webhookConfig, maxFindingsPerRun: 2, dispatchMode: 'shadow' },
+    });
+    expect(summary.evaluated).toBe(2);
+    expect(summary.changed.has(page.fingerprint)).toBe(true);
+    expect(summary.changed.has(ticket.fingerprint)).toBe(true);
+    expect(summary.changed.has(info.fingerprint)).toBe(false);
+  });
+
+  it('shares capped slots across detectors in round-robin order', async () => {
+    const base = sampleFinding();
+    const burst = Array.from({ length: 5 }, (_, index) =>
+      withDetector(base, 'zero_success', `zero_success:POST /burst/${index}`, 'ticket')
+    );
+    const refusal = withDetector(
+      base,
+      'new_refusal_reason',
+      'new_refusal_reason:refusal-rate-increased',
+      'ticket'
+    );
+    const release = withDetector(
+      base,
+      'release_delta',
+      'release_delta:error-rate-increased',
+      'ticket'
+    );
+    const { summary } = await run({
+      findings: [...burst, refusal, release],
+      config: { ...webhookConfig, maxFindingsPerRun: 3, dispatchMode: 'shadow' },
+    });
+    expect(summary.evaluated).toBe(3);
+    expect(summary.changed.has(refusal.fingerprint)).toBe(true);
+    expect(summary.changed.has(release.fingerprint)).toBe(true);
+    expect(summary.changed.has(burst[0]!.fingerprint)).toBe(true);
+    expect(summary.changed.has(burst[1]!.fingerprint)).toBe(false);
+  });
+
+  it('closes silent later-detector episodes despite earlier zero_success bursts', async () => {
+    const base = sampleFinding();
+    const burst = Array.from({ length: 100 }, (_, index) =>
+      withDetector(base, 'zero_success', `zero_success:POST /storm/${index}`, 'ticket')
+    );
+    const refusal = withDetector(
+      base,
+      'new_refusal_reason',
+      'new_refusal_reason:refusal-rate-increased',
+      'ticket'
+    );
+    const refusalSibling = withDetector(
+      base,
+      'new_refusal_reason',
+      'new_refusal_reason:refusal-rate-sustained',
+      'ticket'
+    );
+    const release = withDetector(
+      base,
+      'release_delta',
+      'release_delta:error-rate-increased',
+      'ticket'
+    );
+    const releaseSibling = withDetector(
+      base,
+      'release_delta',
+      'release_delta:error-rate-sustained',
+      'ticket'
+    );
+    const { fetchImpl } = recordingFetch();
+    let state = (await run({ findings: [refusalSibling, releaseSibling], fetchImpl })).episodes;
+    for (let i = 1; i <= 3; i++) {
+      state = (
+        await run({
+          findings: [...burst, refusal, release],
+          observed: ['zero_success', 'new_refusal_reason', 'release_delta'],
+          episodes: state,
+          fetchImpl,
+          nowMs: T0 + i * 5 * MINUTE,
+        })
+      ).episodes;
+    }
+    expect(state.get(refusalSibling.fingerprint)?.episode.state).toBe('closed');
+    expect(state.get(releaseSibling.fingerprint)?.episode.state).toBe('closed');
+  });
+
+  it('buckets an unrecognized runtime severity under info without throwing', async () => {
+    const base = sampleFinding();
+    const bad = {
+      ...withDetector(base, 'zero_success', 'zero_success:POST /invalid-severity', 'info'),
+      severity: 'unexpected',
+    } as unknown as SignalFinding;
+    const page = withDetector(
+      base,
+      'new_refusal_reason',
+      'new_refusal_reason:refusal-rate-increased',
+      'page'
+    );
+    const { summary } = await run({
+      findings: [bad, page],
+      config: { ...webhookConfig, maxFindingsPerRun: 2, dispatchMode: 'shadow' },
+    });
+    expect(summary.evaluated).toBe(2);
+    expect(summary.schemaErrors).toBe(1);
+    expect(summary.changed.has(page.fingerprint)).toBe(true);
   });
 
   it('sends no further POST once the run lease is about to expire mid-dispatch', async () => {

@@ -6,7 +6,7 @@ import type { UserDataExportSessionTranscriptRequest } from '@kilocode/worker-ut
 import type { HonoExecutionContext } from '@kilocode/worker-utils/sts-sender';
 import { and, eq } from 'drizzle-orm';
 import type { Env } from '../env';
-import { getSessionIngestDO } from '../dos/SessionIngestDO';
+import { getSessionIngestDO, type StoredExportStreamResult } from '../dos/SessionIngestDO';
 import { readSessionSyncExportTranscript } from './hosted-share';
 import {
   resolveAccessibleKiloSession,
@@ -120,29 +120,16 @@ function encodedJsonStream(body: string): ReadableStream<Uint8Array> {
   });
 }
 
-type LegacyTranscriptRead =
-  | { kind: 'ok'; stream: ReadableStream<Uint8Array> }
-  | { kind: 'deleted' }
-  | { kind: 'missing' };
-
 async function readLegacySessionTranscript(
   env: Env,
   input: { sessionId: string; kiloUserId: string },
   options: { requireStoredItems?: boolean } = {}
-): Promise<LegacyTranscriptRead> {
+): Promise<StoredExportStreamResult> {
   const stub = getSessionIngestDO(env, {
     kiloUserId: input.kiloUserId,
     sessionId: input.sessionId,
   });
-  if (typeof stub.isDeleted === 'function' && (await stub.isDeleted())) {
-    return { kind: 'deleted' };
-  }
-  if (options.requireStoredItems && typeof stub.isEmpty === 'function' && (await stub.isEmpty())) {
-    return { kind: 'missing' };
-  }
-  const stream = await stub.getStoredExportStream();
-  if (stream === null) return { kind: 'missing' };
-  return { kind: 'ok', stream };
+  return stub.getStoredExportStream(options);
 }
 
 /**

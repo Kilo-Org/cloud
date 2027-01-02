@@ -145,7 +145,7 @@ const layerMemory = Layer.sync(SessionStore, () => {
   const turns = new Map<string, readonly Turn[]>();
   return {
     create: session => Effect.sync(() => void sessions.set(session.id, session)),
-    read: id => Effect.sync(() => Option.fromNullable(sessions.get(id))),
+    read: id => Effect.sync(() => Option.fromNullishOr(sessions.get(id))),
     append: ({ sessionId, turns: added, prompted }) =>
       Effect.sync(() => {
         turns.set(sessionId, [...(turns.get(sessionId) ?? []), ...added]);
@@ -242,7 +242,7 @@ const layerTools = Layer.succeed(ToolRegistry, { tools: [weather, questionTool(a
 A tool is a definition and a function. `run` never fails the session: return a
 `ToolFailure` and the model reads it as a failed result and decides what to do.
 A tool that holds one thing — a terminal, a file, a person — takes a permit for
-it, because the session will not: hold an `Effect.unsafeMakeSemaphore(1)` beside
+it, because the session will not: hold a `Semaphore.makeUnsafe(1)` beside
 the thing and wrap `run` in `permit.withPermits(1)`. Two sessions calling one
 tool then queue, which is what a parent and its subagent over one terminal need.
 Two tools you build separately hold two permits, so build one per thing rather
@@ -289,7 +289,7 @@ backoff with jitter; `layerNoRetry` is the other end.
 
 ```ts
 const layerThrice = Layer.succeed(RetryPolicy, {
-  schedule: Schedule.recurs(3).pipe(Schedule.addDelay(() => '1 second')),
+  schedule: Schedule.recurs(3).pipe(Schedule.addDelay(() => Effect.succeed('1 second'))),
 });
 ```
 

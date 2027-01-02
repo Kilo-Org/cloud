@@ -1,4 +1,6 @@
 declare const error: { name?: string; message?: string; code?: string };
+declare const a: string;
+declare const b: string;
 
 export const acceptsBothPositive =
   (error instanceof Error || error instanceof DOMException) && error.name === 'TimeoutError';
@@ -39,6 +41,10 @@ export const acceptsSiblingDOMExceptionBranch =
   (error instanceof Error ? error.name : '') === 'TimeoutError';
 export const acceptsUnconditionalDOMExceptionBranch =
   (error instanceof Error && error.name === 'TimeoutError') || error instanceof DOMException;
+export const acceptsChainedConjunction =
+  !(a === b) &&
+  (error instanceof Error || error instanceof DOMException) &&
+  error.name === 'TimeoutError';
 
 export function shadowedError(error: { name?: string }) {
   class Error {

@@ -266,9 +266,6 @@ export class AttributionTrackerDO extends DurableObject<Env> {
     this.db = drizzle(ctx.storage, { logger: false });
     void this.ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
-      // The composite index supersedes the legacy single-column lookup index, so
-      // existing durable objects stop maintaining a second B-tree for it.
-      this.db.run(sql`DROP INDEX IF EXISTS idx_attribution_added`);
       logger.info('Database migrated');
     });
   }
@@ -595,39 +592,6 @@ export class AttributionTrackerDO extends DurableObject<Env> {
       addGroupCounts(instanceCounts, row);
     }
 
-    const targetAdded = this.db
-      .select({ count: count() })
-      .from(linesAdded)
-      .innerJoin(
-        attributionsMetadata,
-        eq(linesAdded.attributions_metadata_id, attributionsMetadata.id)
-      )
-      .where(and(...targetConditions))
-      .all();
-    const targetRemoved = this.db
-      .select({ count: count() })
-      .from(linesRemoved)
-      .innerJoin(
-        attributionsMetadata,
-        eq(linesRemoved.attributions_metadata_id, attributionsMetadata.id)
-      )
-      .where(and(...targetConditions))
-      .all();
-    targetCounts.linesAdded = Number(targetAdded[0]?.count ?? 0);
-    targetCounts.linesRemoved = Number(targetRemoved[0]?.count ?? 0);
-
-    const instanceHoldsOnlyTarget =
-      options.branch === undefined && instanceCounts.attributions === targetCounts.attributions;
-    if (instanceHoldsOnlyTarget) {
-      instanceCounts.linesAdded = targetCounts.linesAdded;
-      instanceCounts.linesRemoved = targetCounts.linesRemoved;
-    } else {
-      const instanceAdded = this.db.select({ count: count() }).from(linesAdded).all();
-      const instanceRemoved = this.db.select({ count: count() }).from(linesRemoved).all();
-      instanceCounts.linesAdded = Number(instanceAdded[0]?.count ?? 0);
-      instanceCounts.linesRemoved = Number(instanceRemoved[0]?.count ?? 0);
-    }
-
     let metadataRows: AttributionsMetadataSelect[];
     let hasMore = false;
     if (limit === null) {
@@ -690,6 +654,48 @@ export class AttributionTrackerDO extends DurableObject<Env> {
       if (remainingRemoved === 0) {
         loadDebugLineCounts(this.db, linesRemoved, metadataIds, linesRemovedCounts);
       }
+    }
+
+    if (limit === null) {
+      for (const rows of linesAddedByAttribution.values()) {
+        targetCounts.linesAdded += rows.length;
+      }
+      for (const rows of linesRemovedByAttribution.values()) {
+        targetCounts.linesRemoved += rows.length;
+      }
+    } else {
+      const targetAdded = this.db
+        .select({ count: count() })
+        .from(linesAdded)
+        .innerJoin(
+          attributionsMetadata,
+          eq(linesAdded.attributions_metadata_id, attributionsMetadata.id)
+        )
+        .where(and(...targetConditions))
+        .all();
+      const targetRemoved = this.db
+        .select({ count: count() })
+        .from(linesRemoved)
+        .innerJoin(
+          attributionsMetadata,
+          eq(linesRemoved.attributions_metadata_id, attributionsMetadata.id)
+        )
+        .where(and(...targetConditions))
+        .all();
+      targetCounts.linesAdded = Number(targetAdded[0]?.count ?? 0);
+      targetCounts.linesRemoved = Number(targetRemoved[0]?.count ?? 0);
+    }
+
+    const instanceHoldsOnlyTarget =
+      options.branch === undefined && instanceCounts.attributions === targetCounts.attributions;
+    if (instanceHoldsOnlyTarget) {
+      instanceCounts.linesAdded = targetCounts.linesAdded;
+      instanceCounts.linesRemoved = targetCounts.linesRemoved;
+    } else {
+      const instanceAdded = this.db.select({ count: count() }).from(linesAdded).all();
+      const instanceRemoved = this.db.select({ count: count() }).from(linesRemoved).all();
+      instanceCounts.linesAdded = Number(instanceAdded[0]?.count ?? 0);
+      instanceCounts.linesRemoved = Number(instanceRemoved[0]?.count ?? 0);
     }
 
     const attributions: AttributionDebugRow[] = metadataRows.map(metadata => {

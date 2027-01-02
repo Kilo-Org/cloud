@@ -21,7 +21,7 @@ const toConversationItems = (
   messages: StoredMessage[]
 ): NonNullable<ReturnType<ReturnType<typeof toAgentConversationItemList>['at']>>[] => {
   const list = toAgentConversationItemList(messages);
-  return Array.from({ length: list.length }, (_, index) => list.at(index)!);
+  return Array.from({ length: list.length }, (_unused, index) => list.at(index)!);
 };
 
 const userInfo = (id: string, overrides: Partial<UserMessage> = {}): UserMessage => ({

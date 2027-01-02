@@ -6,12 +6,11 @@ import {
   sealRuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
 import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime-authorization';
-import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CallbackJob } from '../../src/callbacks/types.js';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import { createMessageId } from '../../src/session/message-id.js';
 import {
   recordSessionIngestRuntimeParent,
   type HeldRuntimeTokenContainer,
@@ -30,19 +29,24 @@ import { appRouter } from '../../src/router.js';
 import { sessionRuntimeLocator } from '../../src/sandbox-control/worktree-ownership.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { getSandboxSessionStub } from '../../src/sandbox-session/session-stub.js';
-import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
 import type { Env } from '../../src/types.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { clearHostedRefusal, recordHostedRefusal } from '../../src/session-sync-hosted-lease.js';
 import { createTestStsDouble } from './helpers/session-sync-double.js';
+import {
+  installCapturedQueues,
+  installPeer,
+  kiloSessionId,
+  newSessionId,
+  promptPayload,
+  sessions,
+  worktreeId,
+} from './control-plane-session-v2.test-helpers.js';
 
 vi.mock(import('@kilocode/worker-utils/runtime-authorization'), async importOriginal => {
   const actual = await importOriginal();
   return { ...actual, renewRuntimeAuthorization: vi.fn(actual.renewRuntimeAuthorization) };
 });
-
-type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
-const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
 
 type SessionMetadataSummary = Awaited<ReturnType<SandboxSessionV2['getSessionMetadataSummary']>>;
 
@@ -61,24 +65,6 @@ const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const MEMBERSHIP_ID = 'membership_c1a';
 const NATIVE_KILO_TOKEN = 'native-kilo-token-user';
 const WORKER_URL = 'https://management.test';
-
-function newSessionId(): string {
-  return `workspace_${crypto.randomUUID()}`;
-}
-
-function kiloSessionId(): string {
-  return `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
-}
-
-function messageId(): string {
-  const hex = crypto.randomUUID().replaceAll('-', '').slice(0, 12);
-  const suffix = crypto.randomUUID().replaceAll('-', '').slice(0, 14);
-  return `msg_${hex}${suffix}`;
-}
-
-function worktreeId(): string {
-  return `worktree_${crypto.randomUUID()}`;
-}
 
 function b64url(value: string): string {
   return btoa(value).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
@@ -155,45 +141,6 @@ function metadata(input: {
   });
 }
 
-function promptPayload(id: string): ControlPlanePromptPayload {
-  return {
-    messageId: id,
-    turn: { type: 'prompt', prompt: 'hello' },
-    agent: { mode: 'code', model: 'test/model' },
-  };
-}
-
-/** Installs a fake Sandbox peer so the Session DO never needs a real sandbox. */
-async function installPeer(
-  stub: DurableObjectStub<SandboxSessionV2>,
-  peer: FakeSandboxPeer
-): Promise<void> {
-  await runInDurableObject(stub, instance => {
-    instance.env.WORKER_URL = WORKER_URL;
-    instance.sandboxPeerFor = () => peer;
-  });
-}
-
-type Captured = { reports: CloudAgentQueueReport[]; callbacks: CallbackJob[] };
-
-/** Replaces both outbound queues with captures the DO reads lazily. */
-async function installCapturedQueues(stub: DurableObjectStub<SandboxSessionV2>): Promise<Captured> {
-  const captured: Captured = { reports: [], callbacks: [] };
-  await runInDurableObject(stub, instance => {
-    instance.env.CLOUD_AGENT_REPORT_QUEUE = {
-      send: async (report: CloudAgentQueueReport) => {
-        captured.reports.push(report);
-      },
-    } as never;
-    instance.env.CALLBACK_QUEUE = {
-      send: async (job: CallbackJob) => {
-        captured.callbacks.push(job);
-      },
-    } as never;
-  });
-  return captured;
-}
-
 async function registerSession(input: {
   sessionId: string;
   sandboxId: string;
@@ -203,7 +150,7 @@ async function registerSession(input: {
 }): Promise<DurableObjectStub<SandboxSessionV2>> {
   const stub = sessions.getByName(input.sessionId);
   const peer = new FakeSandboxPeer();
-  await installPeer(stub, peer);
+  await installPeer(stub, peer, { workerUrl: WORKER_URL });
   await stub.registerSessionFromMetadata({
     metadata: metadata(input),
     sandboxSelection: { provider: 'cloudflare-containers' },
@@ -225,7 +172,7 @@ it('replays the original deletion across eviction and Cloud ID reuse without rel
   };
   const stub = sessions.getByName(sessionId);
   const peer = new FakeSandboxPeer();
-  await installPeer(stub, peer);
+  await installPeer(stub, peer, { workerUrl: WORKER_URL });
   const sandboxId = await generateSandboxId(sessionId);
   const sandboxSelection = { provider: 'cloudflare-containers' } as const;
   const original = { sessionId, kiloSessionId: originalKiloId, sandboxId, personal: true };
@@ -266,7 +213,7 @@ it('replays the original deletion across eviction and Cloud ID reuse without rel
     await stub.createSessionWithInitialAdmission({
       metadata: metadata(original),
       sandboxSelection,
-      message: promptPayload(messageId()),
+      message: promptPayload(createMessageId()),
     })
   ).toMatchObject({ success: false, code: 'NOT_FOUND' });
   expect(await stub.getMetadata()).toBeNull();
@@ -274,7 +221,7 @@ it('replays the original deletion across eviction and Cloud ID reuse without rel
   const replacementKiloId = kiloSessionId();
   const replacementPeer = new FakeSandboxPeer();
   const release = vi.spyOn(replacementPeer, 'release');
-  await installPeer(stub, replacementPeer);
+  await installPeer(stub, replacementPeer, { workerUrl: WORKER_URL });
   expect(
     await stub.registerSessionFromMetadata({
       metadata: metadata({ ...original, kiloSessionId: replacementKiloId }),
@@ -322,7 +269,7 @@ it('fences an absent runtime without releasing another incarnation registered be
   if (target?.kind !== 'absent') throw new Error('Expected an absent runtime');
   const peer = new FakeSandboxPeer();
   const release = vi.spyOn(peer, 'release');
-  await installPeer(stub, peer);
+  await installPeer(stub, peer, { workerUrl: WORKER_URL });
   const replacementKiloId = kiloSessionId();
   const replacement = {
     sessionId,
@@ -352,7 +299,7 @@ it('tears down a matching initial registration that wins the race with an absent
   if (target?.kind !== 'absent') throw new Error('Expected an absent runtime');
   const peer = new FakeSandboxPeer();
   const release = vi.spyOn(peer, 'release');
-  await installPeer(stub, peer);
+  await installPeer(stub, peer, { workerUrl: WORKER_URL });
   const input = {
     metadata: metadata({
       sessionId,
@@ -388,7 +335,7 @@ it('keeps the exact scoped receipt when legacy teardown wins after runtime prepa
   const stub = sessions.getByName(sessionId);
   const peer = new FakeSandboxPeer();
   const release = vi.spyOn(peer, 'release');
-  await installPeer(stub, peer);
+  await installPeer(stub, peer, { workerUrl: WORKER_URL });
   await stub.registerSessionFromMetadata({
     metadata: metadata({
       sessionId,
@@ -458,7 +405,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     const stub = await registerSession({ sessionId, sandboxId, kiloSessionId: kiloSessionId() });
     const peer = new FakeSandboxPeer();
     peer.workspaceSnapshotRecovery = { capturedAt: 1_763_000_000_000 };
-    await installPeer(stub, peer);
+    await installPeer(stub, peer, { workerUrl: WORKER_URL });
 
     await expect(stub.getWorkspaceSnapshotRecovery()).resolves.toEqual({
       capturedAt: 1_763_000_000_000,
@@ -485,10 +432,10 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     peer.release = async () => {
       releaseCalls += 1;
     };
-    await installPeer(stub, peer);
+    await installPeer(stub, peer, { workerUrl: WORKER_URL });
     await installCapturedQueues(stub);
-    const initialMessageId = messageId();
-    const nextMessageId = messageId();
+    const initialMessageId = createMessageId();
+    const nextMessageId = createMessageId();
     await stub.createSessionWithInitialAdmission({
       metadata: metadata({ sessionId, kiloSessionId: nativeSessionId, sandboxId }),
       message: promptPayload(initialMessageId),
@@ -672,8 +619,8 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     const sandboxId = await generateSandboxId(sessionId);
     const stub = sessions.getByName(sessionId);
     const peer = new FakeSandboxPeer();
-    await installPeer(stub, peer);
-    const first = messageId();
+    await installPeer(stub, peer, { workerUrl: WORKER_URL });
+    const first = createMessageId();
     await stub.createSessionWithInitialAdmission({
       metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
       message: promptPayload(first),
@@ -748,7 +695,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     // A modern token with no stored authorization is revoked, not legacy.
     const revokedSession = newSessionId();
     const revokedStub = sessions.getByName(revokedSession);
-    await installPeer(revokedStub, new FakeSandboxPeer());
+    await installPeer(revokedStub, new FakeSandboxPeer(), { workerUrl: WORKER_URL });
     const registration = await revokedStub.registerSessionFromMetadata({
       metadata: metadata({
         sessionId: revokedSession,
@@ -783,7 +730,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
         sandboxId: activeSandbox,
         kiloToken: runtimeAuthorizedKiloToken(),
       }),
-      message: promptPayload(messageId()),
+      message: promptPayload(createMessageId()),
       sandboxSelection: { provider: 'cloudflare-containers' },
       runtimeAuthorizationSeal: activeSeal,
     });
@@ -814,7 +761,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
       const sessionId = newSessionId();
       const kiloId = kiloSessionId();
       const stub = getSandboxSessionStub(bindings, USER_ID, sessionId);
-      await installPeer(stub, new FakeSandboxPeer());
+      await installPeer(stub, new FakeSandboxPeer(), { workerUrl: WORKER_URL });
       const secret = 'test-nextauth-secret';
       await runInDurableObject(stub, instance => {
         Object.defineProperty(instance, 'env', {
@@ -899,7 +846,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     it('returns a terminal HTTP refusal before admitting a send whose renewal is revoked', async () => {
       const session = await fixture();
       await setLiveMembership(false);
-      const response = await sendPrompt(session, messageId());
+      const response = await sendPrompt(session, createMessageId());
 
       expect(response.status).toBe(403);
       await expect(response.json()).resolves.toMatchObject({
@@ -1103,14 +1050,12 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
         sandboxId: await generateSandboxId(sessionId),
         kiloToken: runtimeAuthorizedKiloToken(),
       }),
-      message: promptPayload(messageId()),
+      message: promptPayload(createMessageId()),
       sandboxSelection: { provider: 'cloudflare-containers' },
       runtimeAuthorizationSeal: await sealFor(sessionId, secret),
     });
     expect(admission.success).toBe(true);
 
-    const unsigned = (claims: Record<string, unknown>) =>
-      `${b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }))}.${b64url(JSON.stringify(claims))}.sig`;
     const storeTokens = (expiresInMs: number) =>
       runInDurableObject(stub, async (instance, state) => {
         const authorization = await state.storage.get<{ id: string }>('runtime_authorization');
@@ -1118,7 +1063,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
         if (!authorization || !stored) throw new Error('Missing runtime authorization fixture');
         const exp = Math.floor((Date.now() + expiresInMs) / 1000);
         const token = (aud: string) =>
-          unsigned({ aud, exp, runtimeAuthorization: { id: authorization.id } });
+          unsignedKiloToken({ aud, exp, runtimeAuthorization: { id: authorization.id } });
         const runtimeTokens = {
           'kilo-api': token('kilo-api'),
           'kilo-gateway': token('kilo-gateway'),
@@ -1162,7 +1107,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const stub = sessions.getByName(sessionId);
-    await installPeer(stub, new FakeSandboxPeer());
+    await installPeer(stub, new FakeSandboxPeer(), { workerUrl: WORKER_URL });
     await runInDurableObject(stub, instance => {
       instance.env.WORKER_URL = undefined;
     });
@@ -1198,10 +1143,10 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     peer.release = async payload => {
       releaseCalls.push(payload.sessionId);
     };
-    await installPeer(stub, peer);
+    await installPeer(stub, peer, { workerUrl: WORKER_URL });
     await stub.createSessionWithInitialAdmission({
       metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
-      message: promptPayload(messageId()),
+      message: promptPayload(createMessageId()),
       sandboxSelection: { provider: 'cloudflare-containers' },
     });
 
@@ -1225,10 +1170,10 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const stub = sessions.getByName(sessionId);
-    await installPeer(stub, new FakeSandboxPeer());
+    await installPeer(stub, new FakeSandboxPeer(), { workerUrl: WORKER_URL });
     await stub.createSessionWithInitialAdmission({
       metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
-      message: promptPayload(messageId()),
+      message: promptPayload(createMessageId()),
       sandboxSelection: { provider: 'cloudflare-containers' },
     });
     const parent = {
@@ -1470,10 +1415,10 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     const stub = sessions.getByName(sessionId);
     const peer = new FakeSandboxPeer();
     peer.prepareView = peer.view('ready');
-    await installPeer(stub, peer);
+    await installPeer(stub, peer, { workerUrl: WORKER_URL });
     const captured = await installCapturedQueues(stub);
 
-    const accepted = messageId();
+    const accepted = createMessageId();
     await stub.createSessionWithInitialAdmission({
       metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
       message: promptPayload(accepted),
@@ -1481,7 +1426,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     });
     // A second message whose delivery is not ready stays queued beside it.
     peer.deliverResult = 'not_ready';
-    const queued = messageId();
+    const queued = createMessageId();
     await stub.send(promptPayload(queued));
 
     const snapshot = await stub.getSession();
@@ -1530,7 +1475,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
       releaseCalls += 1;
       throw new Error('release unavailable');
     };
-    await installPeer(stub, peer);
+    await installPeer(stub, peer, { workerUrl: WORKER_URL });
     await stub.registerSessionFromMetadata({
       metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
       sandboxSelection: { provider: 'cloudflare-containers' },
@@ -1551,13 +1496,13 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const stub = sessions.getByName(sessionId);
-    await installPeer(stub, new FakeSandboxPeer());
+    await installPeer(stub, new FakeSandboxPeer(), { workerUrl: WORKER_URL });
     await stub.registerSessionFromMetadata({
       metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
       sandboxSelection: { provider: 'cloudflare-containers' },
     });
 
-    const racing = messageId();
+    const racing = createMessageId();
     await runInDurableObject(stub, async instance => {
       // delete is enqueued first; the send that follows runs after the wipe.
       const deleted = instance.deleteSession();
@@ -1709,7 +1654,7 @@ describe('hosted storage state on stream connect', () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const stub = sessions.getByName(sessionId);
-    await installPeer(stub, new FakeSandboxPeer());
+    await installPeer(stub, new FakeSandboxPeer(), { workerUrl: WORKER_URL });
     let hostedRow: { producerEpoch: number } | null = null;
 
     await runInDurableObject(stub, (_instance, state) => {

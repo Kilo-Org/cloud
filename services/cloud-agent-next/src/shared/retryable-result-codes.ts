@@ -2,8 +2,8 @@
  * Canonical wrapper error codes.
  *
  * Wrapper bootstrap and session-ready error codes are defined once here so
- * wrapper types, the session-ready response type, and the transient-error
- * schema cannot drift from each other.
+ * wrapper types and the session-ready response type cannot drift from each
+ * other.
  */
 export const WRAPPER_BOOTSTRAP_ERROR_CODES = {
   WORKSPACE_RECONCILIATION_FAILED: 'WORKSPACE_RECONCILIATION_FAILED',
@@ -27,8 +27,8 @@ export type WrapperSessionReadyErrorCode = (typeof WRAPPER_SESSION_READY_ERROR_C
 /**
  * Canonical retryable execution error codes.
  *
- * These map to 503 Service Unavailable. The derived type, queue admission
- * mapping, and TransientErrorResponse schema all read from this single list.
+ * These map to 503 Service Unavailable. The derived type and queue admission
+ * mapping read from this single list.
  */
 export const RETRYABLE_RESULT_CODES = Object.freeze([
   'SANDBOX_CONNECT_FAILED',

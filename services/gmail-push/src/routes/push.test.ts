@@ -999,7 +999,7 @@ describe('Gmail OIDC email cache on push route', () => {
     expect(mockQueue.send).toHaveBeenCalledTimes(2);
   });
 
-  it('invalidates a cached email on token mismatch and refreshes for the new email', async () => {
+  it('refreshes a cached email when the authoritative email rotates', async () => {
     let storedEmail: string | null = TEST_SA_EMAIL;
     mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
     const kiloFetch = vi.fn(() => Promise.resolve(emailResponse(storedEmail)));
@@ -1017,6 +1017,30 @@ describe('Gmail OIDC email cache on push route', () => {
     expect(rotatedAgain.status).toBe(200);
     expect(kiloFetch).toHaveBeenCalledTimes(2);
     expect(mockQueue.send).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not evict a cached email when a mismatched token is rejected', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    const kiloFetch = vi.fn(() => Promise.resolve(emailResponse(TEST_SA_EMAIL)));
+    const { app, mockQueue } = createApp(kiloFetch);
+
+    await postPush(app);
+    expect(kiloFetch).toHaveBeenCalledOnce();
+
+    mockValidateOidc.mockResolvedValue({ valid: true, email: ROTATED_SA_EMAIL });
+    const mismatched = await postPush(app, 'Bearer mismatched-token');
+    expect(mismatched.status).toBe(200);
+    expect(kiloFetch).toHaveBeenCalledTimes(2);
+    expect(mockQueue.send).toHaveBeenCalledOnce();
+
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    const matching = await postPush(app);
+    expect(matching.status).toBe(200);
+    expect(kiloFetch).toHaveBeenCalledTimes(2);
+    expect(mockQueue.send).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('does not cache a refreshed lookup that still mismatches the verified token', async () => {

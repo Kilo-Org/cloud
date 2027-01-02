@@ -104,6 +104,12 @@ describe('useTerminalPaste', () => {
     ['line feed', 'echo one\necho two'],
     ['carriage return', 'echo hello\r'],
     ['carriage return and line feed', 'echo one\r\necho two'],
+    ['control', '\u0003'],
+    ['delete', '\u007F'],
+    ['C1 control', '\u0085'],
+    ['line separator', '\u2028'],
+    ['paragraph separator', '\u2029'],
+    ['format character', '\u202E'],
   ])('holds clipboard text with a %s behind the confirmation sheet', async (_label, text) => {
     const renderer = await mount();
 

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
 import { TRPCClientError } from '@trpc/client';
 import { NETWORK_SECRET_STORE_REJECTION_MESSAGES } from '@kilocode/worker-utils/network-secrets';
@@ -6,13 +6,32 @@ import { generateKiloSessionId } from '@kilocode/session-ingest-contracts';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { LocalChatFailure } from './LocalChatFailure';
-import {
-  LocalSessionsProvider,
-  useLocalSessions,
-  type LocalSessionDraft,
-  type SendLocalSession,
+import type {
+  LocalSessionDraft,
+  LocalSessionsProvider as LocalSessionsProviderComponent,
+  SendLocalSession,
+  useLocalSessions as UseLocalSessions,
 } from './LocalSessionsProvider';
 import { writeStoredLocalSessions } from './local-session-storage';
+
+let mockBrowserViewer: { status: string; kiloUserId?: string } = {
+  status: 'authenticated',
+  kiloUserId: 'user-a',
+};
+let mockUtsStatus: { viewerSession: string | null } | null = { viewerSession: 'session-a' };
+
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => mockBrowserViewer,
+  useUtsBrowserStatus: () => mockUtsStatus,
+}));
+
+let LocalSessionsProvider: typeof LocalSessionsProviderComponent;
+let useLocalSessions: typeof UseLocalSessions;
+
+beforeAll(async () => {
+  // Load the provider after the viewer mock is registered so it resolves the mock.
+  ({ LocalSessionsProvider, useLocalSessions } = await import('./LocalSessionsProvider'));
+});
 
 const draft: LocalSessionDraft = {
   organizationId: null,
@@ -35,7 +54,7 @@ const draft: LocalSessionDraft = {
 };
 
 const definitiveError = { message: 'Not allowed', data: { code: 'FORBIDDEN' } };
-let sessions: ReturnType<typeof useLocalSessions>;
+let sessions: ReturnType<typeof UseLocalSessions>;
 
 function Probe() {
   sessions = useLocalSessions();
@@ -74,6 +93,8 @@ describe('LocalSessionsProvider discard ownership', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-a' };
+    mockUtsStatus = { viewerSession: 'session-a' };
     const requireFromHere = createRequire(__filename);
     let linkedom: string;
     try {
@@ -114,11 +135,12 @@ describe('LocalSessionsProvider discard ownership', () => {
     Object.assign(globalThis, previous);
   });
 
-  function mount(send: SendLocalSession) {
+  function mount(send: SendLocalSession, currentUserId = 'user-a') {
     act(() => {
       root.render(
         createElement(LocalSessionsProvider, {
           storageKey: 'test',
+          currentUserId,
           send,
           onAdopted,
           onDiscard,
@@ -134,10 +156,11 @@ describe('LocalSessionsProvider discard ownership', () => {
   }
 
   async function create() {
-    let id = '';
+    let id: string | null = null;
     await act(async () => {
       id = sessions.createLocalSession(draft);
     });
+    if (!id) throw new Error('Local session creation did not start');
     return id;
   }
 
@@ -184,8 +207,12 @@ describe('LocalSessionsProvider discard ownership', () => {
     jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'] });
     const send = jest
       .fn<SendLocalSession>()
+      .mockRejectedValueOnce(definitiveError)
       .mockRejectedValue({ message: 'creation_in_progress', data: { code: 'CONFLICT' } });
     mount(send);
+    const failedId = await create();
+    act(() => sessions.discardLocalSession(failedId));
+    expect(sessions.discardedPrompt).toBe('Fix this');
     const id = await create();
     expect(sessions.localSessions).toHaveLength(1);
     expect(window.sessionStorage.getItem('test')).not.toBeNull();
@@ -203,10 +230,90 @@ describe('LocalSessionsProvider discard ownership', () => {
     act(() => sessions.discardLocalSession(id));
     expect(sessions.discardedPrompt).toBeNull();
     expect(sessions.retryLocalSession(id)).toBeNull();
+    let createdAfterRetirement: string | null = 'not-null';
+    act(() => {
+      createdAfterRetirement = sessions.createLocalSession(draft);
+    });
+    expect(createdAfterRetirement).toBeNull();
 
     await act(async () => {
       await jest.advanceTimersByTimeAsync(10000);
     });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([{ status: 'authenticated', kiloUserId: 'user-b' }, { status: 'unauthenticated' }])(
+    'retires stored sessions without restoring when the initial viewer does not match: %j',
+    async viewer => {
+      const id = generateKiloSessionId();
+      writeStoredLocalSessions('test', [
+        {
+          ...draft,
+          kiloSessionId: id,
+          operationKey: '00000000-0000-4000-8000-000000000003',
+          createdAt: '2026-10-21T12:00:00.000Z',
+          sync: { state: 'syncing' },
+        },
+      ]);
+      mockBrowserViewer = viewer;
+      const send = jest.fn<SendLocalSession>();
+      mount(send);
+      await act(async () => {});
+
+      expect(sessions.localSessions).toEqual([]);
+      expect(sessions.restored).toBe(true);
+      expect(send).not.toHaveBeenCalled();
+      expect(window.sessionStorage.getItem('test')).toBeNull();
+      let created: string | null = 'not-null';
+      act(() => {
+        created = sessions.createLocalSession(draft);
+      });
+      expect(created).toBeNull();
+    }
+  );
+
+  it('ignores a late in-flight send resolution after retirement', async () => {
+    let resolveSend: ((id: string) => void) | undefined;
+    mount(
+      () =>
+        new Promise(resolve => {
+          resolveSend = resolve;
+        })
+    );
+    await create();
+
+    dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' } })
+    );
+    await act(async () => resolveSend?.('ses_server'));
+
+    expect(sessions.localSessions).toEqual([]);
+    expect(onAdopted).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late in-flight send rejection after retirement', async () => {
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'] });
+    let rejectSend: ((error: unknown) => void) | undefined;
+    const send = jest.fn<SendLocalSession>(
+      () =>
+        new Promise((_, reject) => {
+          rejectSend = reject;
+        })
+    );
+    mount(send);
+    await create();
+
+    dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' } })
+    );
+    await act(async () =>
+      rejectSend?.({ message: 'creation_in_progress', data: { code: 'CONFLICT' } })
+    );
+
+    expect(sessions.localSessions).toEqual([]);
+    expect(jest.getTimerCount()).toBe(0);
     expect(send).toHaveBeenCalledTimes(1);
   });
 

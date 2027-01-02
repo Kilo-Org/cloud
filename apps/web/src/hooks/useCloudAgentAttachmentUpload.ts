@@ -264,6 +264,7 @@ export function useCloudAgentAttachmentUpload(
   const attachmentsRef = useRef(attachments);
   const isMountedRef = useRef(true);
   const cancelledAttachmentIdsRef = useRef(new Set<string>());
+  const discardedAttachmentIdsRef = useRef(new Set<string>());
   const activeUploadsRef = useRef(new Map<string, XMLHttpRequest>());
   const uploadingIdsRef = useRef(new Set<string>());
   const uploadAttachmentRef = useRef<(attachment: CloudAgentAttachmentFile) => Promise<void>>(
@@ -367,8 +368,11 @@ export function useCloudAgentAttachmentUpload(
         if (!canContinue()) {
           // Remove, clear, unmount or a conversation switch cancelled this file
           // while the presign was in flight, so no row holds the admitted key.
-          // Release it now instead of leaving it for the 24-hour reaper.
-          releasePendingUploadKeys([result.key]);
+          // Release it now instead of leaving it for the 24-hour reaper. Retirement
+          // keeps the row: the next session must not release it under its own context.
+          if (!discardedAttachmentIdsRef.current.has(attachment.id)) {
+            releasePendingUploadKeys([result.key]);
+          }
           return;
         }
 
@@ -426,6 +430,7 @@ export function useCloudAgentAttachmentUpload(
       } finally {
         uploadingIdsRef.current.delete(attachment.id);
         cancelledAttachmentIdsRef.current.delete(attachment.id);
+        discardedAttachmentIdsRef.current.delete(attachment.id);
       }
     },
     [getPresignedUrl, messageUuid, releasePendingUploadKeys]
@@ -480,6 +485,7 @@ export function useCloudAgentAttachmentUpload(
             )
           ) {
             cancelledAttachmentIdsRef.current.delete(pending.id);
+            discardedAttachmentIdsRef.current.delete(pending.id);
             return;
           }
           const previewUrl =
@@ -504,6 +510,7 @@ export function useCloudAgentAttachmentUpload(
             )
           ) {
             cancelledAttachmentIdsRef.current.delete(pending.id);
+            discardedAttachmentIdsRef.current.delete(pending.id);
             return;
           }
           const errorMessage = error instanceof Error ? error.message : 'Could not process file';
@@ -581,6 +588,7 @@ export function useCloudAgentAttachmentUpload(
     attachmentsRef.current.forEach(attachment => {
       if (shouldCancelCloudAgentAttachmentUpload(attachment.status)) {
         cancelledAttachmentIdsRef.current.add(attachment.id);
+        discardedAttachmentIdsRef.current.add(attachment.id);
       }
       const xhr = activeUploadsRef.current.get(attachment.id);
       if (xhr) {

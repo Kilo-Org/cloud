@@ -1425,13 +1425,6 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                 : { githubRepo: selectedRepo }),
           },
         };
-    if (!hasAgentModelOverride) {
-      persistServerLastSelected({
-        model,
-        ...(variant ? { variant } : {}),
-      });
-    }
-
     // The chat opens at once from local data; the store owns the request, so it
     // continues after this panel unmounts and the chat page shows its outcome.
     const kiloSessionId = createLocalSession({
@@ -1451,6 +1444,16 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
         attachmentNames: attachmentUpload.attachments.map(a => a.file.name),
       },
     });
+    if (!kiloSessionId) {
+      guard.end();
+      return;
+    }
+    if (!hasAgentModelOverride) {
+      persistServerLastSelected({
+        model,
+        ...(variant ? { variant } : {}),
+      });
+    }
     // The local session owns these uploads now; clearing would delete them before prepare links them.
     // The lock stays held: the panel unmounts with this navigation, and a second
     // submit before then would create a second session.

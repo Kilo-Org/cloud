@@ -73,8 +73,13 @@ export function ProfilePickerPopover({
     if (!open) setPickingOverride(false);
   }, [open]);
   useEffect(() => {
-    if (disabled) setOpen(false);
-  }, [disabled]);
+    if (!disabled) return;
+    setOpen(false);
+    setShowManageProfiles(false);
+    setOpenToNewProfile(false);
+    setEditProfileId(null);
+    clearSection();
+  }, [clearSection, disabled]);
 
   const openManageProfiles = (section: ProfilesSection) => {
     setTargetSection(section);
@@ -223,7 +228,7 @@ export function ProfilePickerPopover({
         </PopoverContent>
       </Popover>
 
-      {showManageProfiles && (
+      {!disabled && showManageProfiles && (
         <Suspense fallback={null}>
           <ProfilesListDialog
             organizationId={organizationId}

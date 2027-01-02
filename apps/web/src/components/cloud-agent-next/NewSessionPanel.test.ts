@@ -84,7 +84,7 @@ const mockQueryClient = {
   fetchQuery: jest.fn(async () => ({ status: 'unavailable', repositories: [] })),
   query: jest.fn(async () => ({ status: 'unavailable', repositories: [] })),
 };
-const mockCreateLocalSession = jest.fn((_draft: unknown) => 'local-session-1');
+const mockCreateLocalSession = jest.fn((_draft: unknown): string | null => 'local-session-1');
 let mockDiscardedPrompt: string | null = 'Fix the upload handoff';
 const mockClearDiscardedPrompt = jest.fn(() => {
   mockDiscardedPrompt = null;
@@ -2209,6 +2209,26 @@ describe('NewSessionPanel draft retirement', () => {
       });
 
       expectComposerRetired(dom.container);
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('does not navigate when local session creation is refused', async () => {
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-a' };
+    mockUtsStatus = { viewerSession: 'session-a' };
+    mockCreateLocalSession.mockReturnValueOnce(null);
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel, { userId: 'user-a' })));
+      const startButton = await waitForStartButton(dom.container);
+      act(() => startButton.click());
+
+      expect(mockCreateLocalSession).toHaveBeenCalledTimes(1);
+      expect(mockRouterPush).not.toHaveBeenCalled();
     } finally {
       act(() => root.unmount());
       dom.cleanup();

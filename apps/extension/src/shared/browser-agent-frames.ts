@@ -40,10 +40,13 @@ export interface BrowserAgentFrame {
   /** `scheme://host[:port]`, `file://`, or the raw origin for a non-web frame. */
   readonly origin: string;
   readonly url: string;
+  /** CDP document loader id; absent when the browser omits it or reports an empty value. */
+  readonly loaderId?: string;
 }
 
 const framePayloadSchema = z.object({
   id: z.string(),
+  loaderId: z.string().optional(),
   parentId: z.string().optional(),
   securityOrigin: z.string().optional(),
   url: z.string(),
@@ -92,6 +95,9 @@ const flattenFrameTree = (
     frames.push({
       id: tree.frame.id,
       origin: frameOriginOf(tree.frame, childTarget || tree !== root),
+      ...(tree.frame.loaderId === undefined || tree.frame.loaderId === ''
+        ? {}
+        : { loaderId: tree.frame.loaderId }),
       ...(tree.frame.parentId === undefined ? {} : { parentId: tree.frame.parentId }),
       url: tree.frame.url,
     });
@@ -249,6 +255,7 @@ export const readAgentFrames = async (session: AgentFrameSession): Promise<Agent
       origin: root?.origin ?? toBrowserOrigin(child.url) ?? 'opaque:null',
       parentId: root?.parentId ?? main.id,
       url,
+      ...(root?.loaderId === undefined ? {} : { loaderId: root.loaderId }),
     });
 
     for (const nested of tree?.slice(1) ?? []) {
@@ -259,12 +266,19 @@ export const readAgentFrames = async (session: AgentFrameSession): Promise<Agent
           origin: nested.origin,
           parentId: nested.parentId ?? frameId,
           url: nested.url,
+          ...(nested.loaderId === undefined ? {} : { loaderId: nested.loaderId }),
         });
       }
     }
   }
 
-  return { childSessions, complete: !sessionsWithoutChildTargets.has(session), frames };
+  return {
+    childSessions,
+    complete:
+      !childFrames.some(({ tree }) => tree === undefined) &&
+      !sessionsWithoutChildTargets.has(session),
+    frames,
+  };
 };
 
 /**
@@ -676,6 +690,23 @@ export const frameSessionIdOf = (
 
   return sessionRoot === undefined ? undefined : childSessions?.get(sessionRoot);
 };
+
+/**
+ * Whether two frame inventories describe the same document. A missing loader
+ * id on either side cannot prove it, so both must agree; callers that omit
+ * loader ids on both sides keep matching by id, origin, and session.
+ */
+const sameFrameDocument = (
+  before: BrowserAgentFrame,
+  after: BrowserAgentFrame | undefined,
+  beforeSessionId: string | undefined,
+  afterSessionId: string | undefined
+): boolean =>
+  after !== undefined &&
+  before.id === after.id &&
+  before.origin === after.origin &&
+  beforeSessionId === afterSessionId &&
+  after.loaderId === before.loaderId;
 
 /**
  * One frame's CDP channel: the tab's own session for a same-process frame, or
@@ -1182,10 +1213,22 @@ export const captureAgentAriaSnapshot = async (
   const stillReadable = readableFrameIds(current.frames, scope.readableOrigins);
   // A withheld frame is named by the origin it shows now: that is the grant a caller would have to ask for.
   const currentOrigins = new Map(current.frames.map(frame => [frame.id, frame.origin]));
+  const currentFramesById = new Map(current.frames.map(frame => [frame.id, frame]));
+  const currentParents = frameParentMap(current.frames);
+  const sameDocumentAsCurrent = (frame: BrowserAgentFrame): boolean =>
+    sameFrameDocument(
+      frame,
+      currentFramesById.get(frame.id),
+      frameSessionIdOf(parents, inventory.childSessions, frame.id),
+      frameSessionIdOf(currentParents, current.childSessions, frame.id)
+    );
 
-  if (!stillReadable.has(root.id) && root.parentId !== undefined) {
+  if (
+    root.parentId !== undefined &&
+    (!stillReadable.has(root.id) || !sameDocumentAsCurrent(root))
+  ) {
     return {
-      childSessions: inventory.childSessions,
+      childSessions: current.childSessions,
       lines: [],
       readableFrameIds: [],
       refs: [],
@@ -1195,14 +1238,22 @@ export const captureAgentAriaSnapshot = async (
     };
   }
 
-  if (root.parentId === undefined && mainFrameOf(current.frames)?.origin !== root.origin) {
+  if (
+    root.parentId === undefined &&
+    !sameFrameDocument(
+      root,
+      mainFrameOf(current.frames),
+      frameSessionIdOf(parents, inventory.childSessions, root.id),
+      frameSessionIdOf(currentParents, current.childSessions, root.id)
+    )
+  ) {
     throw new Error(
       'The tab’s page changed while it was being read, so no snapshot was returned. Try again once the page has loaded.'
     );
   }
 
   for (const { frame, tree } of treeReads) {
-    if (tree === undefined || !stillReadable.has(frame.id)) {
+    if (tree === undefined || !stillReadable.has(frame.id) || !sameDocumentAsCurrent(frame)) {
       // A granted frame that cannot be read is withheld, exactly like an ungranted one: the agent must not infer content from its absence.
       unreadableFrameIds.add(frame.id);
       withheldByFrameId.set(frame.id, currentOrigins.get(frame.id) ?? frame.origin);
@@ -1211,12 +1262,54 @@ export const captureAgentAriaSnapshot = async (
     }
   }
 
+  const mergedChildSessions = new Map(inventory.childSessions);
+
+  for (const [frameId, sessionId] of current.childSessions) {
+    mergedChildSessions.set(frameId, sessionId);
+  }
+
+  const mergedFrames = [...frames];
+  const knownFrameIds = new Set(frames.map(frame => frame.id));
+  const newlyAttachedFrames: BrowserAgentFrame[] = [];
+
+  for (const frame of current.frames) {
+    if (!knownFrameIds.has(frame.id)) {
+      knownFrameIds.add(frame.id);
+      mergedFrames.push(frame);
+      newlyAttachedFrames.push(frame);
+    }
+  }
+
+  for (const { frameId, origin } of withheldFramesOf(newlyAttachedFrames, scope.readableOrigins)) {
+    withheldByFrameId.set(frameId, origin);
+  }
+
+  const mergedParents = frameParentMap(mergedFrames);
+  const mergedDescendants = descendantFramesOf(mergedFrames, root.id);
+  const mergedDescendantIds = new Set(mergedDescendants.map(frame => frame.id));
+  const attachedDescendantIds = new Set(
+    mergedDescendants.filter(frame => !descendantIds.has(frame.id)).map(frame => frame.id)
+  );
+  const attachedOwnerAnchors =
+    attachedDescendantIds.size === 0
+      ? new Map<string, FrameOwnerAnchor>()
+      : await readFrameOwnerAnchors({
+          childSessions: mergedChildSessions,
+          frameIds: attachedDescendantIds,
+          parents: mergedParents,
+          session,
+        });
+  const allOwnerAnchors = new Map<string, FrameOwnerAnchor>([
+    ...ownerAnchors,
+    ...attachedOwnerAnchors,
+  ]);
+
   const rootWithheld = withholdUnanchoredSubtrees({
-    childSessions: inventory.childSessions,
-    descendantIds,
-    frames,
-    ownerAnchors,
-    parents,
+    childSessions: mergedChildSessions,
+    descendantIds: mergedDescendantIds,
+    frames: mergedFrames,
+    ownerAnchors: allOwnerAnchors,
+    parents: mergedParents,
     readableTrees,
     rootId: root.id,
     unreadableFrameIds,
@@ -1225,19 +1318,19 @@ export const captureAgentAriaSnapshot = async (
 
   if (rootWithheld) {
     return {
-      childSessions: inventory.childSessions,
+      childSessions: mergedChildSessions,
       lines: [],
       readableFrameIds: [],
       refs: [],
       text: '(no accessibility nodes)',
       truncated: false,
-      withheldFrames: frames
+      withheldFrames: mergedFrames
         .filter(frame => withheldByFrameId.has(frame.id))
         .map(frame => withheldByFrameId.get(frame.id) ?? frame.origin),
     };
   }
 
-  const scopedWithheld = frames
+  const scopedWithheld = mergedFrames
     .filter(frame => withheldByFrameId.has(frame.id))
     .map(frame => ({
       frameId: frame.id,
@@ -1245,7 +1338,7 @@ export const captureAgentAriaSnapshot = async (
     }));
   const ownerFramesBySession = new Map<string, Map<number, string>>();
 
-  for (const [frameId, anchor] of ownerAnchors) {
+  for (const [frameId, anchor] of allOwnerAnchors) {
     const sessionKey = anchor.sessionId ?? '';
     const sessionOwners = ownerFramesBySession.get(sessionKey) ?? new Map<number, string>();
 
@@ -1253,19 +1346,19 @@ export const captureAgentAriaSnapshot = async (
     ownerFramesBySession.set(sessionKey, sessionOwners);
   }
 
-  const rootSessionKey = frameSessionIdOf(parents, inventory.childSessions, root.id) ?? '';
+  const rootSessionKey = frameSessionIdOf(mergedParents, mergedChildSessions, root.id) ?? '';
   const ownerFrameByBackendNodeId = ownerFramesBySession.get(rootSessionKey) ?? EMPTY_OWNERS;
   const ownerFramesByFrameId = new Map<string, ReadonlyMap<number, string>>();
 
-  for (const frame of descendants) {
-    const sessionKey = frameSessionIdOf(parents, inventory.childSessions, frame.id) ?? '';
+  for (const frame of mergedDescendants) {
+    const sessionKey = frameSessionIdOf(mergedParents, mergedChildSessions, frame.id) ?? '';
 
     ownerFramesByFrameId.set(frame.id, ownerFramesBySession.get(sessionKey) ?? EMPTY_OWNERS);
   }
 
   const childSessionFrameIds = new Set(
-    frames
-      .filter(frame => frameSessionIdOf(parents, inventory.childSessions, frame.id) !== undefined)
+    mergedFrames
+      .filter(frame => frameSessionIdOf(mergedParents, mergedChildSessions, frame.id) !== undefined)
       .map(frame => frame.id)
   );
   const snapshot = buildScopedSnapshot({
@@ -1286,7 +1379,7 @@ export const captureAgentAriaSnapshot = async (
   );
 
   for (const frame of unrendered) {
-    const anchor = ownerAnchors.get(frame.frameId);
+    const anchor = allOwnerAnchors.get(frame.frameId);
     // Only tab-session owner node ids resolve in the main document's ref registry.
     const mainOwner = anchor?.sessionId === undefined ? anchor?.backendNodeId : undefined;
 
@@ -1312,7 +1405,7 @@ export const captureAgentAriaSnapshot = async (
     : body;
 
   return {
-    childSessions: inventory.childSessions,
+    childSessions: mergedChildSessions,
     lines,
     readableFrameIds: [
       root.id,

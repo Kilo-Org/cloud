@@ -435,15 +435,15 @@ describe('runWorkflow function', () => {
       scopeOrigin: 'https://shop.example.com',
     });
     const deps = createDeps({
-      tabUrls: ['https://malicious.example.com/hijack?page=2#frag'],
+      tabUrls: ['https://other.example.com/report?page=2#frag'],
     });
 
     const result = await runWorkflow(deps, { tabId: 1, workflow });
     expect(result).toStrictEqual({
       error:
-        'Tab is at https://malicious.example.com/hijack, but this workflow only runs on https://shop.example.com. Navigate the tab there first, or save the workflow with a startUrl so runs navigate automatically.',
+        'Tab is at https://other.example.com/report, but this workflow only runs on https://shop.example.com. Navigate the tab there first, or save the workflow with a startUrl so runs navigate automatically.',
       ok: false,
-      pageUrl: 'https://malicious.example.com/hijack',
+      pageUrl: 'https://other.example.com/report',
     });
   });
 
@@ -477,14 +477,14 @@ describe('runWorkflow function', () => {
 
   it('shows only the origin and path in out-of-scope startUrl failures', async () => {
     const workflow = await buildApprovedWorkflow({
-      startUrl: 'https://other.example.com/evil?page=2#frag',
+      startUrl: 'https://other.example.com/landing?page=2#frag',
     });
     const deps = createDeps();
 
     const result = await runWorkflow(deps, { tabId: 1, workflow });
     expect(result).toStrictEqual({
       error:
-        'Workflow startUrl https://other.example.com/evil is outside the workflow scope https://shop.example.com. Update the workflow so startUrl matches the scope.',
+        'Workflow startUrl https://other.example.com/landing is outside the workflow scope https://shop.example.com. Update the workflow so startUrl matches the scope.',
       ok: false,
     });
     expect(deps.navigateUrls).toStrictEqual([]);
@@ -672,7 +672,7 @@ describe('runWorkflow function', () => {
 
   it('shortens a long page URL inside an invalid script envelope preview before truncating', async () => {
     const workflow = await buildApprovedWorkflow();
-    const pageUrl = `https://shop.example.com/page?token=${'abcdefghij'.repeat(25)}`;
+    const pageUrl = `https://shop.example.com/page?q=${'abcdefghij'.repeat(25)}`;
     const deps = createDeps({
       evalResponses: [{ ok: true, value: { ok: 'yes', url: pageUrl } }],
       tabUrls: [pageUrl],
@@ -689,7 +689,7 @@ describe('runWorkflow function', () => {
 
   it('shortens a long page URL inside an invalid envelope value preview before truncating', async () => {
     const workflow = await buildApprovedWorkflow();
-    const pageUrl = `https://shop.example.com/page?token=${'abcdefghij'.repeat(25)}`;
+    const pageUrl = `https://shop.example.com/page?q=${'abcdefghij'.repeat(25)}`;
     const deps = createDeps({
       evalResponses: [
         {
@@ -711,7 +711,7 @@ describe('runWorkflow function', () => {
 
   it('shortens a long page URL inside a non-navigation inner value preview before truncating', async () => {
     const workflow = await buildApprovedWorkflow();
-    const pageUrl = `https://shop.example.com/page?token=${'abcdefghij'.repeat(25)}`;
+    const pageUrl = `https://shop.example.com/page?q=${'abcdefghij'.repeat(25)}`;
     const deps = createDeps({
       evalResponses: [
         {
@@ -801,7 +801,7 @@ describe('runWorkflow function', () => {
   });
 
   it('shortens a URL followed by a colon and reason', () => {
-    const url = 'https://shop.example.com/page?token=redacted#frag';
+    const url = 'https://shop.example.com/page?q=abc#frag';
 
     expect(shortenUrlInMessage(`Could not load ${url}: timeout`, url)).toBe(
       'Could not load https://shop.example.com/page: timeout'
@@ -824,6 +824,20 @@ describe('runWorkflow function', () => {
     expect(shortenUrlInMessage('Could not read https://shop.example.com/?page=2#frag', url)).toBe(
       'Could not read https://shop.example.com/'
     );
+  });
+
+  it('shortens a root URL that omits the trailing slash when the tab URL keeps it', () => {
+    const url = 'https://shop.example.com/?page=2#frag';
+
+    expect(shortenUrlInMessage('Could not read https://shop.example.com?page=2#frag', url)).toBe(
+      'Could not read https://shop.example.com/'
+    );
+    expect(
+      shortenUrlInMessage(
+        'Could not read https://shop.example.com#frag',
+        'https://shop.example.com/#frag'
+      )
+    ).toBe('Could not read https://shop.example.com/');
   });
 
   it('shortens a URL whose host differs only by letter case', () => {

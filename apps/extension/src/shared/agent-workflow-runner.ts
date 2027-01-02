@@ -649,7 +649,7 @@ const defaultPortForProtocol = (protocol: string): string | undefined => {
   }
 };
 
-const urlCredentials = (url: URL): string => {
+const urlUserInfo = (url: URL): string => {
   if (url.username === '' && url.password === '') {
     return '';
   }
@@ -658,7 +658,7 @@ const urlCredentials = (url: URL): string => {
 
 const urlWithDefaultPort = (url: URL, defaultPort: string): string => {
   const authority = `${url.hostname}:${defaultPort}`;
-  return `${url.protocol}//${urlCredentials(url)}${authority}${url.pathname}${url.search}${url.hash}`;
+  return `${url.protocol}//${urlUserInfo(url)}${authority}${url.pathname}${url.search}${url.hash}`;
 };
 
 const splitUrlAuthority = (
@@ -708,6 +708,18 @@ const urlLookupKey = (value: string): string => {
   return `${parts.prefix.toLowerCase()}${parts.userinfo}${parts.host.toLowerCase()}${parts.rest}`;
 };
 
+const urlWithOmittedRootSlash = (value: string): string | undefined => {
+  const parts = splitUrlAuthority(value);
+  if (parts === undefined || !parts.rest.startsWith('/')) {
+    return undefined;
+  }
+  const rest = parts.rest.slice(1);
+  if (!rest.startsWith('?') && !rest.startsWith('#')) {
+    return undefined;
+  }
+  return `${parts.prefix}${parts.userinfo}${parts.host}${rest}`;
+};
+
 const addUrlReplacements = (replacements: Map<string, string>, candidate: string): void => {
   if (candidate === '') {
     return;
@@ -728,6 +740,16 @@ const addUrlReplacements = (replacements: Map<string, string>, candidate: string
     }
   } catch {
     // A malformed URL only contributes its literal candidate.
+  }
+  const slashlessCandidates: string[] = [];
+  for (const value of candidates) {
+    const withoutRootSlash = urlWithOmittedRootSlash(value);
+    if (withoutRootSlash !== undefined) {
+      slashlessCandidates.push(withoutRootSlash);
+    }
+  }
+  for (const value of slashlessCandidates) {
+    candidates.add(value);
   }
   for (const value of candidates) {
     const hashIndex = value.indexOf('#');

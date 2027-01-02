@@ -98,6 +98,10 @@
     {
       "name": "guarded-stream-cancel",
       "specifier": "../../tools/oxlint/guarded-stream-cancel/index.ts"
+    },
+    {
+      "name": "mobile-locale-case",
+      "specifier": "../../tools/oxlint/mobile-locale-case/index.ts"
     }
   ],
   "options": {
@@ -454,6 +458,7 @@
     "mobile-toast-a11y/require-announcing-toast": "error",
     "no-json-stringify-equality/no-json-stringify-equality": "error",
     "guarded-stream-cancel/require-rejection-handling": "error",
+    "mobile-locale-case/require-explicit-locale": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 

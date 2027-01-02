@@ -68,7 +68,7 @@ function rowsFor(ui: SupportedLanguage): CachedLanguageRows {
       row,
       foldedEndonym: foldForSearch(row.endonym),
       foldedEnglishName: foldForSearch(row.englishName),
-      foldedTag: row.tag.toLocaleLowerCase(),
+      foldedTag: row.tag.toLocaleLowerCase('en'),
     };
   });
   // eslint-disable-next-line unicorn/no-array-sort -- Hermes lacks toSorted(); the cache is built once.

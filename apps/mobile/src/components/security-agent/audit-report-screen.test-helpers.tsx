@@ -92,7 +92,7 @@ vi.mock('@/lib/format', () => ({
   formatNumber: String,
 }));
 vi.mock('@/lib/utils', () => ({
-  capitalize: (value: string) => value.charAt(0).toLocaleUpperCase() + value.slice(1),
+  capitalize: (value: string) => value.charAt(0).toLocaleUpperCase('en') + value.slice(1),
   cn: (...values: unknown[]) => values.filter(Boolean).join(' '),
   parseTimestamp: (value: unknown) => value,
 }));

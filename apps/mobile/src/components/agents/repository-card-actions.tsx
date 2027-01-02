@@ -74,7 +74,7 @@ export function repositoryActionAccessibleLabel(input: {
   providerPhrase: string;
 }): string {
   const { action, provider, providerPhrase } = input;
-  return action.toLocaleLowerCase().includes(provider.toLocaleLowerCase())
+  return action.toLocaleLowerCase('en').includes(provider.toLocaleLowerCase('en'))
     ? action
     : providerPhrase;
 }

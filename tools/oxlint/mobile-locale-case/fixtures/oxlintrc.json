@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "mobile-locale-case", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "mobile-locale-case/require-explicit-locale": "error" }
+}

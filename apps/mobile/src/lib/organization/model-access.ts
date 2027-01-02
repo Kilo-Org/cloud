@@ -471,7 +471,10 @@ export type PreparedSearchField = Readonly<{ lowered: string; folded: string }>;
 
 /** Folds a query once so every row in a list can reuse it. */
 export function prepareSearchQuery(query: string): PreparedSearchQuery {
-  return { normalized: query.trim().toLocaleLowerCase(), folded: foldForSearch(query).trim() };
+  return {
+    normalized: query.trim().toLocaleLowerCase(i18n.language),
+    folded: foldForSearch(query).trim(),
+  };
 }
 
 /** Precomputes the lowercase and folded forms of a row's defined search fields. */
@@ -481,7 +484,10 @@ export function prepareSearchFields(
   const prepared: PreparedSearchField[] = [];
   for (const field of fields) {
     if (field !== undefined) {
-      prepared.push({ lowered: field.toLocaleLowerCase(), folded: foldForSearch(field) });
+      prepared.push({
+        lowered: field.toLocaleLowerCase(i18n.language),
+        folded: foldForSearch(field),
+      });
     }
   }
   return prepared;

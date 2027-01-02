@@ -45,7 +45,7 @@ const ATTEMPT_STATUS_KEY = {
 } satisfies Record<CodeReviewStatus, string>;
 
 function titleCaseStatus(status: string): string {
-  return status.slice(0, 1).toLocaleUpperCase() + status.slice(1);
+  return status.slice(0, 1).toLocaleUpperCase('en') + status.slice(1);
 }
 
 /** Localize an attempt status with the same status keys the review rows use. */

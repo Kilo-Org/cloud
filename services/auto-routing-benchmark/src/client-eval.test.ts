@@ -600,9 +600,10 @@ describe('client eval (real SQLite)', () => {
       .select({ case_id: clientCaseResults.case_id })
       .from(clientCaseResults)
       .where(clientCaseRanSql)
-      .toSQL().sql;
-    expect(generated).toMatch(/octet_length\([^)]*output[^)]*\)/i);
-    expect(generated).not.toMatch(/output"?\s*<>\s*''/i);
+      .toSQL();
+    expect(generated.sql).toMatch(/octet_length\([^)]*output[^)]*\)/i);
+    expect(generated.sql).not.toMatch(/"?output"?\s*<>/i);
+    expect(generated.params).not.toContain('');
     for (const expected of expectedRuns) {
       await expect(
         getClientCase(db, { profileId: profile.id, caseId: expected.case_id, rep: 0 })

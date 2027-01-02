@@ -409,7 +409,7 @@ export default function CreditCampaignsPage() {
                                 <Link
                                   href={`/c/${c.slug}`}
                                   target="_blank"
-                                  rel="noreferrer"
+                                  rel="noopener noreferrer"
                                   className="text-muted-foreground hover:text-foreground"
                                   title={`Open /c/${c.slug} in a new tab`}
                                 >

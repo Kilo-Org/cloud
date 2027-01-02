@@ -698,6 +698,7 @@ function ViewGdprHandbookLink() {
     <a
       href="https://handbook.kilo.ai/cx/support/procedures#gdpr-compliant-account-removal"
       target="_blank"
+      rel="noopener noreferrer"
       className="inline-flex items-center gap-1 text-sm text-blue-600 underline hover:text-blue-300"
     >
       View GDPR Removal Handbook

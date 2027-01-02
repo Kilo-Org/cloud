@@ -115,7 +115,7 @@ test('reports new-tab links and window.open calls missing noopener or noreferrer
   assert.equal(exitCode, 1);
 });
 
-test('applies the rule to all web component TSX files outside tests and fixtures', () => {
+test('applies the rule to all web component and admin TSX files outside tests and fixtures', () => {
   const config = JSON.parse(
     stripJsonComments(readFileSync(path.join(repositoryRoot, '.oxlintrc.json'), 'utf8'))
   ) as {
@@ -130,9 +130,21 @@ test('applies the rule to all web component TSX files outside tests and fixtures
   );
 
   assert.equal(overrides.length, 1);
-  assert.deepEqual(overrides[0].files, ['apps/web/src/components/**/*.tsx']);
+  assert.deepEqual(overrides[0].files, [
+    'apps/web/src/components/**/*.tsx',
+    'apps/web/src/app/admin/**/*.tsx',
+  ]);
   assert.ok(overrides[0].excludeFiles?.includes('**/*.test.tsx'));
   assert.ok(overrides[0].excludeFiles?.includes('**/fixtures/**/*.tsx'));
+  assert.ok(
+    overrides[0].excludeFiles?.includes('apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx')
+  );
+  assert.ok(overrides[0].excludeFiles?.includes('apps/web/src/app/admin/components/Kiloclaw*.tsx'));
+  assert.ok(
+    overrides[0].excludeFiles?.includes(
+      'apps/web/src/app/admin/components/UserAdmin/UserAdminKiloClaw.tsx'
+    )
+  );
 });
 
 test('accepts same-tab links, non-window open calls, and calls with both tokens', async () => {

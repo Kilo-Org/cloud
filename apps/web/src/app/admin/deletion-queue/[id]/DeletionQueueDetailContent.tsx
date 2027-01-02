@@ -296,7 +296,7 @@ export function DeletionQueueDetailContent({
                         <a
                           href={search.href}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="text-link hover:text-link-hover mt-1 inline-block underline"
                         >
                           {search.label}

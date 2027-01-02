@@ -182,6 +182,7 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
                             <a
                               href={stripePaymentDashboardUrl(transaction.stripe_payment_id)}
                               target="_blank"
+                              rel="noopener noreferrer"
                               className="flex items-center gap-1 text-blue-600 underline hover:text-blue-300"
                             >
                               View in Stripe

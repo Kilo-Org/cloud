@@ -592,7 +592,7 @@ function CodingPlansOperationsView({ isRetiredRef }: { isRetiredRef: { current: 
           <a
             href="https://handbook.kilo.ai/product/runbooks/coding-plans-minimax"
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
           >
             MiniMax support runbook
             <ExternalLink className="size-4" />

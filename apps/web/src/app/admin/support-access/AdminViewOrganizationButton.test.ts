@@ -92,6 +92,10 @@ describe('AdminViewOrganizationButton', () => {
       await Promise.resolve();
     });
 
-    expect(mockWindowOpen).toHaveBeenCalledWith('/organizations/org-1', '_blank');
+    expect(mockWindowOpen).toHaveBeenCalledWith(
+      '/organizations/org-1',
+      '_blank',
+      'noopener,noreferrer'
+    );
   });
 });

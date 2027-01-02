@@ -161,6 +161,7 @@ export function UserAdminPaymentMethods({ id }: UserDetailProps) {
                                   method.stripe_fingerprint
                                 )}
                                 target="_blank"
+                                rel="noopener noreferrer"
                                 className="flex items-center gap-1 text-blue-600 underline hover:text-blue-800"
                               >
                                 Fingerprint: {method.stripe_fingerprint}

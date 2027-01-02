@@ -90,6 +90,7 @@ export default function RevenuePage() {
           <a
             href="https://us.posthog.com/project/141915/dashboard/463208"
             target="_blank"
+            rel="noopener noreferrer"
             className="hover:bg-background inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:outline-none"
           >
             Company KPIs (PostHog)

@@ -100,7 +100,7 @@ describe('per-directory rewrite lock', () => {
     void fencing.then(() => {
       fenceDone = true;
     });
-    await Promise.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
     expect(fenceDone).toBe(false);
 
     releaseGit.resolve();

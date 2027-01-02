@@ -113,6 +113,10 @@ export function runDirectoryAutoCommit<T>(
   const previous = previousTurn.then(() => {
     if (state.deleting) throw new WorktreeDeletingError();
   });
+  // A caller that returns before awaiting `previous` (for example an aborted
+  // commit) must not leave a deletion-fence rejection unhandled. Attaching a
+  // handler marks it observed without changing what awaiting callers observe.
+  void previous.catch(() => {});
   const released = Promise.withResolvers<void>();
   const active = released.promise;
   state.operations.add(active);

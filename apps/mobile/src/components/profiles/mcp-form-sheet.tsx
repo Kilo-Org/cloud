@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { type McpServerInput } from '@kilocode/app-shared/agent-profile';
+
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { ERROR_KEYS, errorKeyFor, FIELD_FOR_ERROR } from '@/components/profiles/mcp-form-errors';
 import { type ProfileSaveRefusal, profileSaveRefusalStatus } from './profile-save-failure';
@@ -11,7 +13,6 @@ import {
   initialMcpFormState,
   type McpFormError,
   type McpFormType,
-  type McpServerPayload,
   type McpServerSource,
   validateMcpForm,
 } from '@/components/profiles/profile-mcp-model';
@@ -55,7 +56,7 @@ type McpFormSheetProps = Readonly<{
    * Persist the validated payload. The caller owns create-vs-update and closes
    * the sheet on success; on failure it returns with the sheet still open.
    */
-  onSave: (payload: McpServerPayload) => Promise<void>;
+  onSave: (payload: McpServerInput) => Promise<void>;
   /** The last save refusal, each arm rendered where it belongs in the sheet. */
   saveFailure?: McpSaveFailure | null;
   /** A field changed, so the refusal it corrects no longer applies. */

@@ -48,7 +48,7 @@ type MutationOptions = {
 };
 
 // useModelPreferences registers its mutations in this order:
-// setLastSelected, clearLastSelected, addFavorite, removeFavorite, setFavorites.
+// setLastSelected, addFavorite, removeFavorite.
 const {
   capturedMutations,
   invalidateQueriesMock,
@@ -143,8 +143,6 @@ vi.mock('@/lib/trpc', () => ({
           args.length === 0 ? PREFIX_KEY : ['modelPreferences', 'get', args[0]],
       },
       setLastSelected: { mutationOptions: (opts: MutationOptions) => opts },
-      clearLastSelected: { mutationOptions: (opts: MutationOptions) => opts },
-      setFavorites: { mutationOptions: (opts: MutationOptions) => opts },
     },
   }),
   trpcClient: {
@@ -184,18 +182,18 @@ beforeEach(() => {
 
 describe('useModelPreferences (generation guard)', () => {
   it('serializes favorite mutations through chainSave (rule 1) and adds no scope', async () => {
-    const addFavorite = useSetup()[2];
+    const addFavorite = useSetup()[1];
     await addFavorite?.mutationFn?.({ model: 'm1' });
     expect(chainSaveMock).toHaveBeenCalledWith('model-preferences-favorites', expect.any(Function));
     expect(addFavoriteMutateMock).toHaveBeenCalledWith({ model: 'm1' });
     expect(setFavoritesMutateMock).not.toHaveBeenCalled();
     expect(addFavorite?.scope).toBeUndefined();
-    expect(capturedMutations[3]?.scope).toBeUndefined();
+    expect(capturedMutations[2]?.scope).toBeUndefined();
   });
 
   it('falls back to single-item mutations when only an organization scope is seeded', async () => {
     seed(org1, { favorites: ['org-only'], lastSelected: null });
-    const addFavorite = useSetup('org1')[2];
+    const addFavorite = useSetup('org1')[1];
     await addFavorite?.mutationFn?.({ model: 'm1' });
     expect(addFavoriteMutateMock).toHaveBeenCalledWith({ model: 'm1' });
     expect(setFavoritesMutateMock).not.toHaveBeenCalled();
@@ -203,7 +201,7 @@ describe('useModelPreferences (generation guard)', () => {
 
   it('falls back to single-item mutations for a personal hook with only an organization cache', async () => {
     seed(org1, { favorites: ['org-only'], lastSelected: null });
-    const addFavorite = useSetup()[2];
+    const addFavorite = useSetup()[1];
     await addFavorite?.mutationFn?.({ model: 'm1' });
     expect(addFavoriteMutateMock).toHaveBeenCalledWith({ model: 'm1' });
     expect(setFavoritesMutateMock).not.toHaveBeenCalled();
@@ -212,7 +210,7 @@ describe('useModelPreferences (generation guard)', () => {
   it('uses unfiltered personal favorites for an organization-scoped coalesced removal', async () => {
     seed(undefined, { favorites: ['a', 'b'], lastSelected: null });
     seed(org1, { favorites: ['a'], lastSelected: null });
-    const removeFavorite = useSetup('org1')[3];
+    const removeFavorite = useSetup('org1')[2];
     await removeFavorite?.mutationFn?.({ model: 'a' });
     expect(setFavoritesMutateMock).toHaveBeenCalledWith({ models: ['b'] });
     expect(removeFavoriteMutateMock).not.toHaveBeenCalled();
@@ -220,7 +218,7 @@ describe('useModelPreferences (generation guard)', () => {
 
   it('coalesces rapid favorite toggles through setFavorites when a scope is seeded', async () => {
     seed(undefined, { favorites: ['a'], lastSelected: null });
-    const addFavorite = useSetup()[2];
+    const addFavorite = useSetup()[1];
     const firstGate = Promise.withResolvers<undefined>();
     const sent: string[][] = [];
     setFavoritesMutateMock.mockImplementation(async ({ models }: { models: string[] }) => {
@@ -255,7 +253,7 @@ describe('useModelPreferences (generation guard)', () => {
 
   it('reconciles once when the latest coalesced toggle fails after a superseded toggle', async () => {
     seed(undefined, { favorites: ['a'], lastSelected: null });
-    const addFavorite = useSetup()[2];
+    const addFavorite = useSetup()[1];
     const firstGate = Promise.withResolvers<undefined>();
     let calls = 0;
     setFavoritesMutateMock.mockImplementation(async () => {
@@ -298,7 +296,7 @@ describe('useModelPreferences (generation guard)', () => {
 
   it('marks stale only when the latest coalesced toggle succeeds after a superseded toggle', async () => {
     seed(undefined, { favorites: ['a'], lastSelected: null });
-    const addFavorite = useSetup()[2];
+    const addFavorite = useSetup()[1];
     const firstGate = Promise.withResolvers<undefined>();
     let calls = 0;
     setFavoritesMutateMock.mockImplementation(async ({ models }: { models: string[] }) => {
@@ -328,7 +326,7 @@ describe('useModelPreferences (generation guard)', () => {
   it('updates every cached scope locally and marks stale without eager refetch', async () => {
     seed(undefined, { favorites: ['a'], lastSelected: { model: 'personal' } });
     seed(org1, { favorites: ['a'], lastSelected: { model: 'org' } });
-    const addFavorite = useSetup()[2];
+    const addFavorite = useSetup()[1];
     const context = await addFavorite?.onMutate?.({ model: 'b' });
     expect(cancelQueriesMock).toHaveBeenCalledWith({ queryKey: PREFIX_KEY });
     expect(cached(undefined)?.favorites).toEqual(['a', 'b']);
@@ -347,7 +345,7 @@ describe('useModelPreferences (generation guard)', () => {
 
   it('coalesces stale marking to the latest mutation in a rapid burst', async () => {
     seedBoth([], null);
-    const addFavorite = useSetup()[2];
+    const addFavorite = useSetup()[1];
     const older = await addFavorite?.onMutate?.({ model: 'm1' });
     const newer = await addFavorite?.onMutate?.({ model: 'm2' });
     expect(cached(undefined)?.favorites).toEqual(['m1', 'm2']);
@@ -362,7 +360,7 @@ describe('useModelPreferences (generation guard)', () => {
   it('rolls back every scope on latest failure while keeping a concurrent lastSelected pick', async () => {
     seed(undefined, { favorites: ['a'], lastSelected: { model: 'old' } });
     seed(org1, { favorites: ['a'], lastSelected: { model: 'old' } });
-    const addFavorite = useSetup()[2];
+    const addFavorite = useSetup()[1];
     const context = await addFavorite?.onMutate?.({ model: 'm1' });
     // A concurrent lastSelected write in the same scope must survive rollback.
     seed(undefined, { favorites: ['a', 'm1'], lastSelected: { model: 'new' } });
@@ -379,7 +377,7 @@ describe('useModelPreferences (generation guard)', () => {
 
   it('a failed non-latest mutation skips rollback and makes the latest settlement reconcile once', async () => {
     seed(undefined, { favorites: ['a'], lastSelected: null });
-    const addFavorite = useSetup()[2];
+    const addFavorite = useSetup()[1];
     const older = await addFavorite?.onMutate?.({ model: 'm1' });
     const newer = await addFavorite?.onMutate?.({ model: 'm2' });
     invalidateQueriesMock.mockClear();
@@ -395,7 +393,7 @@ describe('useModelPreferences (generation guard)', () => {
 
   it('refetches only the exact unseeded current scope and marks other scopes stale', async () => {
     seed(undefined, { favorites: ['a'], lastSelected: null });
-    const addFavorite = useSetup('org1')[2];
+    const addFavorite = useSetup('org1')[1];
     const context = await addFavorite?.onMutate?.({ model: 'b' });
     expect(cached(undefined)?.favorites).toEqual(['a', 'b']);
     expect(cached(org1)).toBeUndefined();
@@ -409,7 +407,7 @@ describe('useModelPreferences (generation guard)', () => {
 
   it('says and fetches nothing when the account left, and leaves the favorites stale', async () => {
     seedBoth([], null);
-    const addFavorite = useSetup()[2];
+    const addFavorite = useSetup()[1];
     const context = await addFavorite?.onMutate?.({ model: 'm1' });
     invalidateQueriesMock.mockClear();
     setFavoritesErrorMock.mockClear();
@@ -423,49 +421,10 @@ describe('useModelPreferences (generation guard)', () => {
     expectStaleOnly(invalidateQueriesMock);
   });
 
-  it('setFavorites updates every cached scope with deduplicated models and marks stale only', async () => {
-    seed(undefined, { favorites: ['old'], lastSelected: { model: 'personal' } });
-    seed(org1, { favorites: ['old'], lastSelected: { model: 'org' } });
-    const setFavorites = useSetup()[4];
-    await setFavorites?.onMutate?.({ models: ['x', 'x', 'y'] });
-    expect(cached(undefined)).toEqual({
-      favorites: ['x', 'y'],
-      lastSelected: { model: 'personal' },
-    });
-    expect(cached(org1)).toEqual({ favorites: ['x', 'y'], lastSelected: { model: 'org' } });
-    const unchanged = cache.get(keyId(scopeKey(undefined)));
-    const context = await setFavorites?.onMutate?.({ models: ['x', 'y'] });
-    expect(cache.get(keyId(scopeKey(undefined)))).toBe(unchanged);
-    invalidateQueriesMock.mockClear();
-    cancelQueriesMock.mockClear();
-    await setFavorites?.onSuccess?.(undefined, { models: ['x', 'y'] }, context);
-    expect(cancelQueriesMock).toHaveBeenCalledWith({ queryKey: PREFIX_KEY });
-    await setFavorites?.onSettled?.(undefined, undefined, { models: ['x', 'y'] }, context);
-    expectStaleOnly(invalidateQueriesMock);
-  });
-
-  it('rolls back every cached scope when setFavorites fails and keeps concurrent lastSelected', async () => {
-    seed(undefined, { favorites: ['old'], lastSelected: { model: 'personal' } });
-    seed(org1, { favorites: ['old'], lastSelected: { model: 'org' } });
-    const setFavorites = useSetup()[4];
-    const context = await setFavorites?.onMutate?.({ models: ['x', 'x', 'y'] });
-    expect(cached(undefined)?.favorites).toEqual(['x', 'y']);
-    expect(cached(org1)?.favorites).toEqual(['x', 'y']);
-    seed(undefined, { favorites: ['x', 'y'], lastSelected: { model: 'new' } });
-    invalidateQueriesMock.mockClear();
-    toastErrorMock.mockClear();
-    setFavorites?.onError?.(new Error('boom'), { models: ['x', 'y'] }, context);
-    expect(cached(undefined)).toEqual({ favorites: ['old'], lastSelected: { model: 'new' } });
-    expect(cached(org1)).toEqual({ favorites: ['old'], lastSelected: { model: 'org' } });
-    expect(announcingToast.error).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
-    expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
-    expect(invalidateQueriesMock).not.toHaveBeenCalled();
-  });
-
   it('refetches every canceled unseeded scope when a favorite toggle settles', async () => {
     seed(undefined, { favorites: ['a'], lastSelected: null });
     seedUnseeded(org2);
-    const addFavorite = useSetup()[2];
+    const addFavorite = useSetup()[1];
     const context = await addFavorite?.onMutate?.({ model: 'b' });
     expect(context).toMatchObject({ unseededScopeKeys: [scopeKey(org2)] });
     invalidateQueriesMock.mockClear();
@@ -478,7 +437,7 @@ describe('useModelPreferences (generation guard)', () => {
 
   it('ignores a stale-account failure so it cannot clobber the current dirty marker', async () => {
     seed(undefined, { favorites: ['a'], lastSelected: null });
-    const addFavorite = useSetup()[2];
+    const addFavorite = useSetup()[1];
     const stale = await addFavorite?.onMutate?.({ model: 'old' });
     bumpAuthEpoch();
     seed(undefined, { favorites: ['b'], lastSelected: null });
@@ -498,7 +457,7 @@ describe('useModelPreferences (generation guard)', () => {
 
   it('marks a kept cache stale without fetching when a failure settles during sign-out', async () => {
     seedBoth([], null);
-    const addFavorite = useSetup()[2];
+    const addFavorite = useSetup()[1];
     const context = await addFavorite?.onMutate?.({ model: 'm1' });
     setSignOutActive(true);
     invalidateQueriesMock.mockClear();
@@ -508,74 +467,13 @@ describe('useModelPreferences (generation guard)', () => {
     expectStaleOnly(invalidateQueriesMock);
   });
 
-  it('does not let an older setFavorites success overwrite a newer favorite toggle', async () => {
-    seed(undefined, { favorites: ['a'], lastSelected: null });
-    const mutations = useSetup();
-    const addFavorite = mutations[2];
-    const setFavorites = mutations[4];
-    const olderSet = await setFavorites?.onMutate?.({ models: ['old'] });
-    const newerAdd = await addFavorite?.onMutate?.({ model: 'new' });
-    expect(cached(undefined)?.favorites).toEqual(['old', 'new']);
-    invalidateQueriesMock.mockClear();
-    cancelQueriesMock.mockClear();
-    await setFavorites?.onSuccess?.(undefined, { models: ['old'] }, olderSet);
-    await setFavorites?.onSettled?.(undefined, undefined, { models: ['old'] }, olderSet);
-    expect(cached(undefined)?.favorites).toEqual(['old', 'new']);
-    expect(cancelQueriesMock).not.toHaveBeenCalled();
-    expect(invalidateQueriesMock).not.toHaveBeenCalled();
-    await addFavorite?.onSettled?.(undefined, undefined, { model: 'new' }, newerAdd);
-    expectStaleOnly(invalidateQueriesMock);
-  });
-
-  it('reconciles a dirty burst when the latest setFavorites fails', async () => {
-    seed(undefined, { favorites: ['a'], lastSelected: null });
-    const mutations = useSetup();
-    const addFavorite = mutations[2];
-    const setFavorites = mutations[4];
-    const failedAdd = await addFavorite?.onMutate?.({ model: 'm1' });
-    const setContext = await setFavorites?.onMutate?.({ models: ['x'] });
-    addFavorite?.onError?.(new Error('boom'), { model: 'm1' }, failedAdd);
-    await addFavorite?.onSettled?.(undefined, new Error('boom'), { model: 'm1' }, failedAdd);
-    expect(cached(undefined)?.favorites).toEqual(['x']);
-    invalidateQueriesMock.mockClear();
-    setFavorites?.onError?.(new Error('set failed'), { models: ['x'] }, setContext);
-    expect(cached(undefined)?.favorites).toEqual(['a', 'm1']);
-    await setFavorites?.onSettled?.(
-      undefined,
-      new Error('set failed'),
-      { models: ['x'] },
-      setContext
-    );
-    expectReconcileOnce(invalidateQueriesMock);
-  });
-
-  it('clears a dirty burst marker when a later setFavorites succeeds', async () => {
-    seed(undefined, { favorites: ['a'], lastSelected: null });
-    const mutations = useSetup();
-    const addFavorite = mutations[2];
-    const setFavorites = mutations[4];
-    const failedAdd = await addFavorite?.onMutate?.({ model: 'm1' });
-    const setContext = await setFavorites?.onMutate?.({ models: ['x'] });
-    addFavorite?.onError?.(new Error('boom'), { model: 'm1' }, failedAdd);
-    await addFavorite?.onSettled?.(undefined, new Error('boom'), { model: 'm1' }, failedAdd);
-    invalidateQueriesMock.mockClear();
-    await setFavorites?.onSuccess?.(undefined, { models: ['x'] }, setContext);
-    expect(cached(undefined)?.favorites).toEqual(['x']);
-    await setFavorites?.onSettled?.(undefined, undefined, { models: ['x'] }, setContext);
-    expectReconcileOnce(invalidateQueriesMock);
-    invalidateQueriesMock.mockClear();
-    const later = await addFavorite?.onMutate?.({ model: 'm2' });
-    await addFavorite?.onSettled?.(undefined, undefined, { model: 'm2' }, later);
-    expectStaleOnly(invalidateQueriesMock);
-  });
-
   it('shares a dirty burst across mounted hook instances for one reconciliation', async () => {
     seed(undefined, { favorites: ['a'], lastSelected: null });
     useSetup();
-    const olderHookAdd = capturedMutations[2];
+    const olderHookAdd = capturedMutations[1];
     const secondHookOffset = capturedMutations.length;
     useSetup('org1');
-    const newerHookAdd = capturedMutations[secondHookOffset + 2];
+    const newerHookAdd = capturedMutations[secondHookOffset + 1];
     const older = await olderHookAdd?.onMutate?.({ model: 'm1' });
     const newer = await newerHookAdd?.onMutate?.({ model: 'm2' });
     invalidateQueriesMock.mockClear();
@@ -651,29 +549,5 @@ describe('useModelPreferences (generation guard)', () => {
     expect(announcingToast.error).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
     expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
-  });
-
-  it('does not show a failure toast when a queued clear is abandoned by an account change', () => {
-    const clearLastSelected = useSetup()[1];
-    expect(clearLastSelected?.onError).toBeTypeOf('function');
-    toastErrorMock.mockClear();
-    announceErrorMock.mockClear();
-
-    clearLastSelected?.onError?.(new AccountChangedError(), undefined, undefined);
-
-    expect(announcingToast.error).not.toHaveBeenCalled();
-    expect(toastErrorMock).not.toHaveBeenCalled();
-  });
-
-  it('shows a failure toast when a clear fails for another reason', () => {
-    const clearLastSelected = useSetup()[1];
-    expect(clearLastSelected?.onError).toBeTypeOf('function');
-    toastErrorMock.mockClear();
-    announceErrorMock.mockClear();
-
-    clearLastSelected?.onError?.(new Error('boom'), undefined, undefined);
-
-    expect(announcingToast.error).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
-    expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
   });
 });

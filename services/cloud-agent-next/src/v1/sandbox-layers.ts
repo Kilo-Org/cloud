@@ -19,11 +19,6 @@ import {
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { egressDomainSchema } from '@kilocode/worker-utils/egress-allowlist';
 import type { WorkerDb } from '@kilocode/db/client';
-import type {
-  SandboxEgressMode,
-  SandboxRepositoryPlatform,
-  SandboxWorkspaceMode,
-} from '../../../../packages/sandbox-sdk/src/sandbox-contracts';
 import type { SessionEnvironmentReference } from '../environment-build/reference.js';
 import { sessionReferenceOf } from '../environment-build/reference.js';
 import {
@@ -50,7 +45,12 @@ import {
   GcpKmsRejectedError,
 } from '@kilocode/encryption';
 import type { Env } from '../types.js';
-import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
+import type {
+  CloudAgentWorktreeId,
+  SandboxEgressMode,
+  SandboxRepositoryPlatform,
+  SandboxWorkspaceMode,
+} from '@kilocode/session-ingest-contracts';
 import { getWorktreeWorkspacePath } from '../workspace.js';
 
 /** One repository a caller names on a create, before it is resolved. */

@@ -1,10 +1,10 @@
 import { billingSubjectSchema } from '@kilocode/container-usage';
 import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
-import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
 import {
+  MAX_GIT_BRANCH_LENGTH,
   SANDBOX_WORKSPACE_MODES,
   sandboxEgressModeSchema,
-} from '../../../../../packages/sandbox-sdk/src/sandbox-contracts';
+} from '@kilocode/session-ingest-contracts';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';

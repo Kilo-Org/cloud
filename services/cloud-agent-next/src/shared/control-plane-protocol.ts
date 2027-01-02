@@ -45,12 +45,6 @@ import { bitbucketReviewTargetSchema } from './bitbucket-review-target.js';
 import { AssistantUnknownSubtypeSchema } from './assistant-unknown-subtype.js';
 import { sandboxTerminalIdSchema, sandboxTerminalSizeSchema } from './sandbox-terminal-protocol.js';
 import { cloudAgentWorktreeIdSchema, workspaceAnchorSessionIdSchema } from './kilo-session-id';
-import {
-  SANDBOX_PROCESS_SIGNALS,
-  SANDBOX_WORKSPACE_MODES,
-  type SandboxProcessSignal,
-  type SandboxWorkspaceMode,
-} from '../../../../packages/sandbox-sdk/src/sandbox-contracts';
 
 export const CONTROL_PLANE_PROTOCOL_VERSION = 3;
 
@@ -2413,8 +2407,11 @@ const controlPlaneHistoryResultFrameSchema = z.discriminatedUnion('ok', [
  * the workspace, runs setup, and stamps it. It starts no model runtime, because
  * no chat holds inference authority until one attaches.
  */
-export { SANDBOX_WORKSPACE_MODES };
-export type { SandboxWorkspaceMode };
+// Locally resolvable mirror of the canonical sandbox workspace modes. The
+// isolated wrapper build cannot resolve `@kilocode/session-ingest-contracts`
+// values, so the value set is mirrored here and a parity test keeps it aligned.
+export const SANDBOX_WORKSPACE_MODES = ['blank', 'repository', 'environment'] as const;
+export type SandboxWorkspaceMode = (typeof SANDBOX_WORKSPACE_MODES)[number];
 
 export const sandboxPrepareSpecSchema = z
   .object({
@@ -2514,8 +2511,10 @@ const controlPlaneSandboxPrepareFrameSchema = z
   })
   .strict();
 
-export { SANDBOX_PROCESS_SIGNALS };
-export type { SandboxProcessSignal };
+// Locally resolvable mirror of the canonical sandbox process signals; see the
+// workspace-mode mirror above.
+export const SANDBOX_PROCESS_SIGNALS = ['TERM', 'KILL', 'INT'] as const;
+export type SandboxProcessSignal = (typeof SANDBOX_PROCESS_SIGNALS)[number];
 
 const sandboxBase64Schema = z
   .string()

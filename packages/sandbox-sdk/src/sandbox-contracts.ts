@@ -1,6 +1,10 @@
 import { z } from 'zod';
 
-/** Canonical public sandbox DTO contracts shared by the SDK and the `/v1` server. */
+/**
+ * Public sandbox DTO contracts for the SDK. The SDK package does not depend on
+ * `@kilocode/session-ingest-contracts`, so the server contracts are mirrored
+ * here and a parity test keeps both sets aligned.
+ */
 export const SANDBOX_REPOSITORY_PLATFORMS = ['github', 'gitlab', 'bitbucket'] as const;
 export type SandboxRepositoryPlatform = (typeof SANDBOX_REPOSITORY_PLATFORMS)[number];
 

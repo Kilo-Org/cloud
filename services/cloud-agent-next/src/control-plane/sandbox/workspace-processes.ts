@@ -9,7 +9,7 @@ import {
   type ControlPlaneSandboxRequestFrame,
   type ControlPlaneWrapperFrame,
 } from '../../shared/control-plane-protocol.js';
-import type { SandboxProcessSignal } from '../../../../../packages/sandbox-sdk/src/sandbox-contracts';
+import type { SandboxProcessSignal } from '@kilocode/session-ingest-contracts';
 import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
 import {

@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
 import {
+  EGRESS_MODES,
+  SANDBOX_PROCESS_RECORD_STATES as CANONICAL_SANDBOX_PROCESS_RECORD_STATES,
+  SANDBOX_PROCESS_SIGNALS as CANONICAL_SANDBOX_PROCESS_SIGNALS,
+  SANDBOX_REPOSITORY_PLATFORMS as CANONICAL_SANDBOX_REPOSITORY_PLATFORMS,
+  SANDBOX_WORKSPACE_MODES as CANONICAL_SANDBOX_WORKSPACE_MODES,
+} from '@kilocode/session-ingest-contracts';
+import {
   SANDBOX_V1_ROUTE_SCOPES,
   V1_PUBLIC_ROUTE_IDS,
   V1_ROUTES,
@@ -19,6 +26,10 @@ import {
   sandboxRepositorySchema,
 } from '../../../../packages/sandbox-sdk/src/sandbox-contracts';
 import { input, wire } from '../../../../packages/sandbox-sdk/src/types';
+import {
+  SANDBOX_PROCESS_SIGNALS as CONTROL_PLANE_SANDBOX_PROCESS_SIGNALS,
+  SANDBOX_WORKSPACE_MODES as CONTROL_PLANE_SANDBOX_WORKSPACE_MODES,
+} from '../shared/control-plane-protocol.js';
 import {
   patchSandboxSchema,
   processInfoSchema,
@@ -448,5 +459,15 @@ describe('the /v1 route-scope map', () => {
       expect(signalSchema.safeParse({ signal }).success).toBe(true);
       expect(input.processSignal.safeParse({ signal }).success).toBe(true);
     }
+  });
+
+  it('keeps the SDK contracts and isolated wrapper mirrors aligned with the canonical server contracts', () => {
+    expect(SANDBOX_REPOSITORY_PLATFORMS).toEqual(CANONICAL_SANDBOX_REPOSITORY_PLATFORMS);
+    expect(SANDBOX_WORKSPACE_MODES).toEqual(CANONICAL_SANDBOX_WORKSPACE_MODES);
+    expect(CONTROL_PLANE_SANDBOX_WORKSPACE_MODES).toEqual(CANONICAL_SANDBOX_WORKSPACE_MODES);
+    expect(SANDBOX_PROCESS_RECORD_STATES).toEqual(CANONICAL_SANDBOX_PROCESS_RECORD_STATES);
+    expect(SANDBOX_PROCESS_SIGNALS).toEqual(CANONICAL_SANDBOX_PROCESS_SIGNALS);
+    expect(CONTROL_PLANE_SANDBOX_PROCESS_SIGNALS).toEqual(CANONICAL_SANDBOX_PROCESS_SIGNALS);
+    expect(sandboxEgressModeSchema.options).toEqual([...EGRESS_MODES]);
   });
 });

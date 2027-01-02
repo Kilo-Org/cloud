@@ -13,15 +13,13 @@ import {
 import { SANDBOX_V1_SCOPE_VALUES } from '@kilocode/uts-contracts';
 import {
   CloudAgentMessageResultStatusSchema,
-  MAX_GIT_BRANCH_LENGTH,
-} from '@kilocode/session-ingest-contracts';
-import {
   createSandboxRepositorySchema,
+  MAX_GIT_BRANCH_LENGTH,
   SANDBOX_PROCESS_RECORD_STATES,
   SANDBOX_PROCESS_SIGNALS,
   SANDBOX_WORKSPACE_MODES,
   sandboxPatchSchema,
-} from '../../../../packages/sandbox-sdk/src/sandbox-contracts';
+} from '@kilocode/session-ingest-contracts';
 import {
   controlPlaneAnswersSchema,
   SANDBOX_COMMAND_LIMITS,

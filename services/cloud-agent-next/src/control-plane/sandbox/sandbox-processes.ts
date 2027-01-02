@@ -7,7 +7,7 @@ import {
 import {
   SANDBOX_PROCESS_RECORD_STATES,
   type SandboxProcessRecordState,
-} from '../../../../../packages/sandbox-sdk/src/sandbox-contracts';
+} from '@kilocode/session-ingest-contracts';
 import { sandboxProcesses as sandboxProcessesTable } from './sqlite-schema.js';
 
 export type SandboxProcessDatabase = ReturnType<typeof drizzle>;

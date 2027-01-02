@@ -10,6 +10,7 @@ import type {
   listRetiringOrgSessions,
   moveOrgSessionToRetiring,
   readOrgSession,
+  readRetiringOrgSession,
   writeOrgSession,
   writeRetiringOrgSession,
 } from './uts-org-session-store';
@@ -32,6 +33,7 @@ const store = vi.hoisted(() => ({
   listRetiringOrgSessions: vi.fn<typeof listRetiringOrgSessions>(),
   moveOrgSessionToRetiring: vi.fn<typeof moveOrgSessionToRetiring>(),
   readOrgSession: vi.fn<typeof readOrgSession>(),
+  readRetiringOrgSession: vi.fn<typeof readRetiringOrgSession>(),
   writeOrgSession: vi.fn<typeof writeOrgSession>(),
   writeRetiringOrgSession: vi.fn<typeof writeRetiringOrgSession>(),
 }));
@@ -320,6 +322,8 @@ beforeEach(() => {
   store.moveOrgSessionToRetiring.mockResolvedValue(undefined);
   store.readOrgSession.mockReset();
   store.readOrgSession.mockResolvedValue(undefined);
+  store.readRetiringOrgSession.mockReset();
+  store.readRetiringOrgSession.mockResolvedValue(undefined);
   store.writeOrgSession.mockReset();
   store.writeOrgSession.mockResolvedValue(undefined);
   store.writeRetiringOrgSession.mockReset();
@@ -351,7 +355,7 @@ describe('revokeRetiredUtsOrgSessions', () => {
         record: revokingRecord('org-active', 'live-slot-token'),
       },
     ]);
-    store.listRetiringOrgSessions.mockResolvedValue([retired]);
+    store.readRetiringOrgSession.mockResolvedValue(retired.record);
     const revoked: string[] = [];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);
@@ -363,6 +367,10 @@ describe('revokeRetiredUtsOrgSessions', () => {
     await revokeRetiredUtsOrgSessions(production, accountId);
 
     expect(revoked).toStrictEqual(['retired-token']);
+    expect(store.readRetiringOrgSession.mock.calls).toStrictEqual([
+      [env, { accountId, organizationId: 'org-live' }, retired.key],
+    ]);
+    expect(store.listRetiringOrgSessions).not.toHaveBeenCalled();
     expect(store.deleteOrgRecord.mock.calls).toStrictEqual([
       [env, `${accountId}:org-live:revoking:retired-grant`],
     ]);
@@ -380,7 +388,10 @@ describe('revokeRetiredUtsOrgSessions', () => {
       record: revokingRecord('org-b', 'succeeding-token'),
     };
     store.listOrgSessions.mockResolvedValue([failing, succeeding]);
-    store.listRetiringOrgSessions.mockResolvedValue([failing, succeeding]);
+    store.readRetiringOrgSession.mockImplementation(
+      async (_environment, _identity, key) =>
+        [failing, succeeding].find(item => item.key === key)?.record
+    );
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);
       const token = new URLSearchParams(await request.text()).get('token');
@@ -400,6 +411,23 @@ describe('revokeRetiredUtsOrgSessions', () => {
     expect(store.listOrgSessions).not.toHaveBeenCalled();
   });
 
+  it('treats a retiring record missing at its key as already gone', async () => {
+    const retired = {
+      key: `${accountId}:org-missing:revoking:retired-grant`,
+      record: revokingRecord('org-missing', 'missing-token'),
+    };
+    store.listOrgSessions.mockResolvedValue([retired]);
+    store.readRetiringOrgSession.mockResolvedValue(undefined);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await revokeRetiredUtsOrgSessions(production, accountId);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(store.deleteOrgRecord).not.toHaveBeenCalled();
+    expect(store.listRetiringOrgSessions).not.toHaveBeenCalled();
+  });
+
   it('skips an in-flight retiring record when a new authorization cleans up', async () => {
     const organizationId = 'org-reauthorize';
     const retiringKey = `${accountId}:${organizationId}:revoking:retired-grant`;
@@ -409,6 +437,7 @@ describe('revokeRetiredUtsOrgSessions', () => {
     let live: ReturnType<typeof activeRecord> | undefined = undefined;
     store.listOrgSessions.mockResolvedValue([retiring]);
     store.listRetiringOrgSessions.mockResolvedValue([retiring]);
+    store.readRetiringOrgSession.mockResolvedValue(retiring.record);
     store.readOrgSession.mockImplementation(async () => live);
     store.writeOrgSession.mockImplementation(async (_environment, _identity, record) => {
       if (record?.kind === 'active') {
@@ -879,9 +908,7 @@ describe('checkUtsOrgSession', () => {
     const token = refreshTokenFor('O');
     const retired = revokingRecord(org, token);
     store.readOrgSession.mockResolvedValue(retired);
-    store.listRetiringOrgSessions.mockResolvedValue([
-      { key: `${accountId}:${org}:revoking:retired-grant`, record: retired },
-    ]);
+    store.readRetiringOrgSession.mockResolvedValue(retired);
     const revoked: string[] = [];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);
@@ -930,6 +957,7 @@ describe('signInUtsOrg', () => {
     store.listRetiringOrgSessions.mockResolvedValue([
       { key: retiringKey, record: revokingRecord(org, retiringToken) },
     ]);
+    store.readRetiringOrgSession.mockResolvedValue(revokingRecord(org, retiringToken));
     sessionStore.readSession.mockResolvedValue({
       account: { grantId: syntheticId(2), subject: accountId },
       keys: {} as CryptoKeyPair,
@@ -995,6 +1023,9 @@ describe('signInUtsOrg', () => {
       live === undefined ? [] : [{ key: orgRecordKey(accountId, org), record: live }]
     );
     store.listRetiringOrgSessions.mockImplementation(async () => durableRetiring);
+    store.readRetiringOrgSession.mockImplementation(
+      async (_environment, _identity, key) => durableRetiring.find(item => item.key === key)?.record
+    );
     store.moveOrgSessionToRetiring.mockImplementation(async () => {
       live = undefined;
     });
@@ -1054,6 +1085,9 @@ describe('cross-document revocation', () => {
     store.listOrgSessions.mockImplementation(async () => (durable === undefined ? [] : [durable]));
     store.listRetiringOrgSessions.mockImplementation(async () =>
       durable === undefined ? [] : [durable]
+    );
+    store.readRetiringOrgSession.mockImplementation(async (_environment, _identity, key) =>
+      durable?.key === key ? durable.record : undefined
     );
     store.deleteOrgRecord.mockImplementation(async (_environment, deletedKey) => {
       harness.deleteSawLock.push(harness.locks.has(storeLock));

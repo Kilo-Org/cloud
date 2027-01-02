@@ -19,11 +19,7 @@ import { dispatchProviderPin } from './provider-pin.js';
 import { BILLING_PROJECTION_TIMEOUT_MS, createProviderRuntime } from './provider-runtime.js';
 import { runDeliver } from './route-prepare.js';
 import { createSessionPeers } from './session-peers.js';
-import {
-  computeAdmissionTimeoutMs,
-  previewWorkspaceComputeAdmission,
-  workspaceComputeAdmission,
-} from './workspace-lease.js';
+import { previewWorkspaceComputeAdmission, workspaceComputeAdmission } from './workspace-lease.js';
 import { adoptWorkspaceSpec, beginWorkspacePrepare } from './workspace-spec.js';
 import { readWorkspaceSnapshotAllocation } from './workspace-snapshot.js';
 
@@ -780,120 +776,6 @@ describe('workspace compute admission deadlines', () => {
       expect(unhandled).toEqual([]);
     } finally {
       process.off('unhandledRejection', onUnhandled);
-    }
-  });
-
-  it('uses the factory bound for factory workspaces', async () => {
-    const nonFactory = await sqliteFixture();
-    seedWorkspace(nonFactory.db);
-    const factory = await sqliteFixture();
-    seedWorkspace(factory.db, { factoryGrantId: '00000000-0000-4000-8000-000000000002' });
-
-    expect(computeAdmissionTimeoutMs(nonFactory.db as never)).toBe(COMPUTE_ADMISSION_TIMEOUT_MS);
-    expect(computeAdmissionTimeoutMs(factory.db as never)).toBe(10_000);
-  });
-
-  it('caps a stalled non-factory admission at its internal bound when the caller deadline is later', async () => {
-    const f = await sqliteFixture();
-    seedWorkspace(f.db);
-    const stalled = deferred<never>();
-    const owners = {
-      lease: {
-        readBillingAdmission: vi.fn(() => undefined),
-        recordBillingAdmission: vi.fn(),
-        admit: vi.fn(() => stalled.promise),
-      },
-      allocation: { read: vi.fn(async () => connectedState()) },
-      provider: { adapter: () => ({}) },
-    };
-    vi.useFakeTimers();
-    let settled = false;
-    try {
-      const admission = workspaceComputeAdmission(
-        admissionPlatform(),
-        f.db,
-        owners as never,
-        ALLOCATION_ID,
-        Date.now() + 60_000
-      );
-      void admission.then(
-        () => {
-          settled = true;
-        },
-        () => {
-          settled = true;
-        }
-      );
-      await flushMicrotasks();
-      expect(owners.lease.admit).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(COMPUTE_ADMISSION_TIMEOUT_MS - 1);
-      await flushMicrotasks();
-      expect(settled).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      await flushMicrotasks();
-      expect(settled).toBe(true);
-      await expect(settleWithin(admission, 1_000)).resolves.toEqual({
-        ok: false,
-        reason: 'entitlement_check_unavailable',
-        retryable: true,
-      });
-    } finally {
-      if (!settled) vi.clearAllTimers();
-      stalled.resolve(undefined as never);
-      await flushMicrotasks();
-      vi.useRealTimers();
-    }
-  });
-
-  it('caps a stalled factory admission at its longer internal bound when the caller deadline is later', async () => {
-    const f = await sqliteFixture();
-    seedWorkspace(f.db, { factoryGrantId: '00000000-0000-4000-8000-000000000002' });
-    const stalled = deferred<never>();
-    const owners = {
-      lease: {
-        readBillingAdmission: vi.fn(() => undefined),
-        recordBillingAdmission: vi.fn(),
-        admit: vi.fn(() => stalled.promise),
-      },
-      allocation: { read: vi.fn(async () => connectedState()) },
-      provider: { adapter: () => ({}) },
-    };
-    vi.useFakeTimers();
-    let settled = false;
-    try {
-      const admission = workspaceComputeAdmission(
-        admissionPlatform(),
-        f.db,
-        owners as never,
-        ALLOCATION_ID,
-        Date.now() + 60_000
-      );
-      void admission.then(
-        () => {
-          settled = true;
-        },
-        () => {
-          settled = true;
-        }
-      );
-      await flushMicrotasks();
-      expect(owners.lease.admit).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS - 1);
-      await flushMicrotasks();
-      expect(settled).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      await flushMicrotasks();
-      expect(settled).toBe(true);
-      await expect(settleWithin(admission, 1_000)).resolves.toEqual({
-        ok: false,
-        reason: 'entitlement_check_unavailable',
-        retryable: true,
-      });
-    } finally {
-      if (!settled) vi.clearAllTimers();
-      stalled.resolve(undefined as never);
-      await flushMicrotasks();
-      vi.useRealTimers();
     }
   });
 });

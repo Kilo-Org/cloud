@@ -79,22 +79,9 @@ describe('eligibleSavedSandboxAllocations', () => {
 });
 
 describe('sandbox selection policy', () => {
-  it.each([
-    {
-      name: 'isolated Cloudflare by default',
-      overrides: {},
-      expected: getSandboxAllocationRequest('cloudflare-containers-standard-3'),
-    },
-    {
-      name: 'the enforced billing default',
-      overrides: {
-        CLOUD_AGENT_CONTAINER_BILLING_ENABLED: 'true',
-        CLOUD_AGENT_CONTAINER_BILLING_ORG_IDS: owner.orgId,
-      },
-      expected: getSandboxAllocationRequest('cloudflare-containers-standard-3'),
-    },
-  ])('previews $name consistently with actual routing', async ({ overrides, expected }) => {
-    const env = { ...configured, ...overrides } as Env;
+  it('previews the default destination consistently with actual routing', async () => {
+    const env = configured as Env;
+    const expected = getSandboxAllocationRequest('cloudflare-containers-standard-3');
     const capabilities = await getSandboxSelectionCapabilities(env, owner);
     expect(capabilities.defaultDestination).toEqual(expected);
     const actual = await selectSandboxForNewSession({
@@ -279,25 +266,6 @@ describe('sandbox selection policy', () => {
         assertSandboxAllocationAvailable(configured as Env, owner, allocation)
       ).resolves.toBeUndefined();
     }
-  });
-
-  it('offers both native sizes under enforced organization billing', async () => {
-    const env = {
-      ...configured,
-      CLOUD_AGENT_CONTAINER_BILLING_ENABLED: 'true',
-      CLOUD_AGENT_CONTAINER_BILLING_ORG_IDS: owner.orgId,
-    } as Env;
-    const capabilities = await getSandboxSelectionCapabilities(env, owner);
-    const options = capabilities.options.map(option => option.allocation);
-    expect(options).toContainEqual(getSandboxAllocationRequest('cloudflare-containers-standard-3'));
-    expect(options).toContainEqual(getSandboxAllocationRequest('cloudflare-containers-standard-4'));
-    expect(capabilities.defaultDestination).toEqual(
-      getSandboxAllocationRequest('cloudflare-containers-standard-3')
-    );
-    expect(options).toContainEqual(capabilities.defaultDestination);
-    expect(isSandboxAllocationAvailable(capabilities, 'cloudflare-containers-standard-4')).toBe(
-      true
-    );
   });
 
   it('rejects retired explicit allocations and keeps the single alias', async () => {

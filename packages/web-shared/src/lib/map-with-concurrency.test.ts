@@ -29,6 +29,7 @@ describe('mapWithConcurrency', () => {
     ['zero', 0, 1],
     ['negative', -3, 1],
     ['NaN', Number.NaN, 1],
+    ['Infinity', Number.POSITIVE_INFINITY, 5],
     ['fractional', 2.9, 2],
   ] as const)(
     'clamps %s concurrency to a valid worker count',
@@ -142,6 +143,48 @@ describe('mapWithConcurrency', () => {
     expect(visited).toEqual([0, 1]);
     expect(settled).toBe(2);
     expect(inFlight).toBe(0);
+  });
+
+  test('rethrows the chronologically first rejection when a later item fails before an earlier item', async () => {
+    const firstGate = deferred<void>();
+    const secondGate = deferred<void>();
+    const bothStarted = deferred<void>();
+    const visited: number[] = [];
+
+    const pending = mapWithConcurrency([0, 1, 2, 3], 2, async item => {
+      visited.push(item);
+      if (visited.length === 2) bothStarted.resolve();
+      if (item === 0) {
+        await firstGate.promise;
+        throw new Error('item 0 failure');
+      }
+      if (item === 1) {
+        await secondGate.promise;
+        throw new Error('item 1 failure');
+      }
+      return item;
+    });
+
+    await bothStarted.promise;
+    secondGate.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    firstGate.resolve();
+
+    await expect(pending).rejects.toThrow('item 1 failure');
+    expect(visited).toEqual([0, 1]);
+  });
+
+  test('stops dispatching when the first dispatched item throws synchronously', async () => {
+    const visited: number[] = [];
+
+    await expect(
+      mapWithConcurrency([0, 1, 2], 2, item => {
+        visited.push(item);
+        throw new Error(`sync failure ${item}`);
+      })
+    ).rejects.toThrow('sync failure 0');
+    expect(visited).toEqual([0]);
   });
 
   test('preserves falsy rejection values', async () => {

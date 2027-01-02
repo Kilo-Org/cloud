@@ -1,3 +1,12 @@
+/**
+ * Maps items with bounded concurrency while preserving input order.
+ *
+ * Concurrency is floored to an integer, values below 1 or `NaN` clamp to 1,
+ * and `Infinity` caps at `items.length`. Dispatch stops on the first rejection or synchronous
+ * throw (fail-fast), while already in-flight work is allowed to drain before
+ * the returned promise rejects with the chronologically first caught error.
+ * Remaining items are not attempted after a failure.
+ */
 export async function mapWithConcurrency<T, R>(
   items: readonly T[],
   concurrency: number,

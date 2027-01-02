@@ -87,6 +87,11 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const QUIET_AFTER_MS = COPY.quietAfterMs ?? 5 * 60 * 1000;
   const locale = COPY.locale ?? 'en';
   const approveTarget = COPY.approveTarget ?? 'approve';
+  // Each session card's Approve answers the exact request it draws, so the
+  // target carries that request's approval key. Built here rather than through
+  // an imported helper because the widget process cannot import module
+  // bindings.
+  const sessionApproveTarget = `${approveTarget}:${props.approvalKey ?? ''}`;
   const WidgetButton = Button as (props: WidgetButtonProps) => React.JSX.Element;
   const digits = COPY.digits ?? '';
   const kind = props.statusKind ?? 'running';
@@ -812,8 +817,8 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     </ZStack>
   );
   // Approve (or the muted Approving… pill while the press runs) and Open. The
-  // target comes from the baked `approveTarget` copy, which `layout-copy.ts`
-  // sources from `GLANCEABLE_APPROVE_TARGET` in `approve-target.ts`.
+  // target binds the baked `approveTarget` copy to the card's approval key, so
+  // a tap always names the request it was drawn for.
   const actions = (scheme: Scheme) => {
     const open =
       openUrl === null ? null : (
@@ -843,7 +848,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
         ) : (
           <WidgetButton
             openAppWhenRun
-            target={approveTarget}
+            target={sessionApproveTarget}
             modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
           >
             {pill(COPY.approve ?? 'Approve', { fill: scheme.primary, color: scheme.primaryFg })}
@@ -1100,7 +1105,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
           {canApprove && !approving ? (
             <WidgetButton
               openAppWhenRun
-              target={approveTarget}
+              target={sessionApproveTarget}
               modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
             >
               <Text

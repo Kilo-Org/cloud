@@ -1,11 +1,28 @@
-// Dependency-free leaf so the press handler, the baked layout copy, and the
-// layout tests share one value without forming an import cycle.
+import { approvalKeySchema } from '@kilocode/app-shared/approval-key';
+
+// Shared leaf for the press handler, the baked layout copy, and the layout
+// tests so they agree on targets without forming an import cycle. It depends
+// only on the shared approval-key schema, not on app modules.
 /**
  * The Approve target the Live Activity button carries and the press handler
  * routes. `interaction.ts` re-exports it; the layouts read it through the baked
  * copy because the widget process cannot import module bindings.
  */
 export const GLANCEABLE_APPROVE_TARGET = 'approve';
+
+/**
+ * Read the approval key a session card's Approve target names, or null when
+ * the target is not a well-formed session-card target. Bare `approve` belongs
+ * to the aggregate card and names no session request.
+ */
+export function parseSessionApproveTarget(target: string): string | null {
+  const prefix = `${GLANCEABLE_APPROVE_TARGET}:`;
+  if (!target.startsWith(prefix)) {
+    return null;
+  }
+  const parsed = approvalKeySchema.safeParse(target.slice(prefix.length));
+  return parsed.success ? parsed.data : null;
+}
 
 /** The exact session and permission an aggregate Approve tap names. */
 export type AggregateApproveTarget = {

@@ -839,22 +839,47 @@ describe('session card layout: surfaces', () => {
       approvalKey: 'a'.repeat(64),
     });
     const buttons = collect(banner).filter(item => item.kind === 'Button');
-    expect(buttons.map(button => button.props.target)).toEqual(['approve']);
+    expect(buttons.map(button => button.props.target)).toEqual([`approve:${'a'.repeat(64)}`]);
     expect(collect(banner).some(item => item.kind === 'Link')).toBe(true);
+  });
+
+  it('gives each session card Approve button the exact request key it draws', () => {
+    const first = 'a'.repeat(64);
+    const second = 'b'.repeat(64);
+    const targetsFor = (approvalKey: string) => {
+      const layout = render({
+        ...BASE,
+        statusKind: 'needsInput',
+        awaitingPermission: true,
+        approvalKey,
+        permissionCommand: 'pnpm test',
+      });
+      return [layout.banner, layout.bannerSmall, layout.expandedBottom].map(surface =>
+        collect(surface)
+          .filter(item => item.kind === 'Button')
+          .map(button => button.props.target)
+      );
+    };
+    const firstTarget = `approve:${first}`;
+    const secondTarget = `approve:${second}`;
+
+    expect(targetsFor(first)).toEqual([[firstTarget], [firstTarget], [firstTarget]]);
+    expect(targetsFor(second)).toEqual([[secondTarget], [secondTarget], [secondTarget]]);
   });
 
   it('routes every Approve button through the baked approve target', () => {
     const approveTarget = 'approve-from-copy';
+    const approvalKey = 'a'.repeat(64);
     const layout = renderWithCopy({ approveTarget })({
       ...BASE,
       statusKind: 'needsInput',
       awaitingPermission: true,
-      approvalKey: 'a'.repeat(64),
+      approvalKey,
     });
     for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
       const buttons = collect(surface).filter(item => item.kind === 'Button');
       expect(buttons.map(button => button.props)).toMatchObject([
-        { target: approveTarget, openAppWhenRun: true },
+        { target: `${approveTarget}:${approvalKey}`, openAppWhenRun: true },
       ]);
     }
   });

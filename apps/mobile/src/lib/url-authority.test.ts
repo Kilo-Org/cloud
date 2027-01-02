@@ -243,6 +243,18 @@ describe('isSameOriginPathUrl', () => {
     expect(isSameOriginPathUrl(url, ORIGIN, PATH)).toBe(false);
   });
 
+  it('refuses Unicode host separators that WHATWG canonicalizes to the expected origin', () => {
+    expect(
+      isSameOriginPathUrl('https://app\u3002kilo\u3002ai/passkey-approval?request=1', ORIGIN, PATH)
+    ).toBe(false);
+    expect(
+      isSameOriginPathUrl('https://app\uFF0Ekilo\uFF0Eai/passkey-approval?request=1', ORIGIN, PATH)
+    ).toBe(false);
+    expect(
+      isSameOriginPathUrl('https://app\uFF61kilo\uFF61ai/passkey-approval?request=1', ORIGIN, PATH)
+    ).toBe(false);
+  });
+
   it('refuses userinfo on the request URL', () => {
     expect(
       isSameOriginPathUrl(`https://user@${ORIGIN_HOST}/passkey-approval?request=1`, ORIGIN, PATH)

@@ -5,8 +5,10 @@
  * `resolveSession` determines the session type and routes to Cloud Agent,
  * CLI live, or CLI historical transport.
  */
-import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
-import type { PermissionResponse } from '@kilocode/session-ingest-contracts';
+import {
+  isControlPlaneSessionId,
+  type PermissionResponse,
+} from '@kilocode/session-ingest-contracts';
 import type { ToolDisplayMode } from './tool-detail-marker';
 import type { NormalizedEvent, ServiceEvent } from './normalizer';
 import type { RemoteModelState } from './remote-model-catalog';

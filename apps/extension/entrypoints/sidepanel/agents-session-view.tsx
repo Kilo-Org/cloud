@@ -4,8 +4,11 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAtomValue } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import type { KiloSessionId, SdkStatusMessageCode } from '@kilocode/cloud-agent-sdk';
-import type { PermissionResponse } from '@kilocode/cloud-agent-sdk';
+import type {
+  KiloSessionId,
+  PermissionResponse,
+  SdkStatusMessageCode,
+} from '@kilocode/cloud-agent-sdk';
 import { AlertTriangle, ArrowLeft, GitPullRequest } from 'lucide-react';
 import { MESSAGE_SENT_EVENT, captureEvent } from '@/src/shared/analytics';
 import { getKiloApiBaseUrl } from '@/src/shared/kilo-api-url';

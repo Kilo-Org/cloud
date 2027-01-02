@@ -267,15 +267,49 @@ describe('SessionSyncTenantDO migration', () => {
           'created_sessions_activity',
           'created_sessions_cloud_agent',
           'created_sessions_active',
+          'created_sessions_session',
         ])
       );
       const row = db.get<{ session_id: string; created_at: number; updated_at: number }>(
         sql`SELECT session_id, created_at, updated_at FROM created_sessions WHERE target = ${target}`
       );
       expect(row).toMatchObject({ session_id: 'ses_old', created_at: 42, updated_at: 0 });
+
+      const plan = db
+        .all<{ detail: string }>(
+          sql.raw(
+            `EXPLAIN QUERY PLAN SELECT * FROM created_sessions WHERE tenant_type = 'user' AND tenant_id = 'user-1' AND session_id IN ('ses_old', 'ses_other') AND deleted_at IS NULL`
+          )
+        )
+        .map(row => row.detail)
+        .join('\n');
+      expect(plan).toContain('created_sessions_session');
+      expect(plan).not.toContain('created_sessions_activity');
       return true;
     });
     expect(result).toBe(true);
+  });
+
+  it('keeps the created_sessions_session index predicate aligned with live-row lookups and migration 0004', () => {
+    const index = getTableConfig(createdSessions).indexes.find(
+      candidate => candidate.config.name === 'created_sessions_session'
+    );
+    expect(index).toBeDefined();
+    const where = index?.config.where;
+    expect(where).toBeDefined();
+    if (where === undefined) throw new Error('Missing created_sessions_session predicate');
+
+    const expectedWhere = `"created_sessions"."deleted_at" IS NULL`;
+    const serialized = new SQLiteSyncDialect().sqlToQuery(where);
+    expect(serialized.params).toEqual([]);
+    expect(serialized.sql).toBe(expectedWhere);
+    const columns = index?.config.columns.map(column =>
+      'name' in column ? column.name : undefined
+    );
+    expect(columns).toEqual(['tenant_type', 'tenant_id', 'session_id']);
+    expect(tenantMigrations.migrations.m0004).toContain(
+      `CREATE INDEX \`created_sessions_session\` ON \`created_sessions\` (\`tenant_type\`,\`tenant_id\`,\`session_id\`) WHERE ${expectedWhere};`
+    );
   });
 
   it('keeps the created_sessions_active index predicate aligned with ACTIVE_SESSION_STATUSES and migration 0003', () => {

@@ -327,8 +327,8 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
   const { dir, base, git } = fixture;
 
   // Full push plan: covers every planner-emitted task kind including build;
-  // hosted/isolated obligations and catalog-main stay delegated to GHA and
-  // emit no native tasks.
+  // extension Chrome e2e shards, hosted/isolated obligations and catalog-main
+  // stay delegated to GHA and emit no native tasks.
   writeFileSync(join(dir, 'scripts/ci/kwf-plan.mjs'), '// touched planner\n');
   const routerPath = join(dir, 'apps/web/src/routers/example.ts');
   mkdirSync(dirname(routerPath), { recursive: true });

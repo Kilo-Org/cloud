@@ -1463,9 +1463,9 @@ describe('preview target schemas', () => {
     ).toBe(false);
     const parsed = basePreviewOptionsNextSchema.parse({
       worktreeId: WORKTREE_ID,
-      organizationId: '11111111-1111-4111-8111-111111111111'.toUpperCase(),
+      organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'.toUpperCase(),
     });
-    expect(parsed.organizationId).toBe('11111111-1111-4111-8111-111111111111');
+    expect(parsed.organizationId).toBe('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
   });
 
   it('requires a non-empty hostTemplate and rejects extra keys on worker output', () => {

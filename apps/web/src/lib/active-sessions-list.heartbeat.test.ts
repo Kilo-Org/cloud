@@ -66,6 +66,8 @@ const chain = {
 };
 const cloudChain: Record<string, unknown> = {
   from: () => cloudChain,
+  leftJoin: () => cloudChain,
+  leftJoinLateral: () => cloudChain,
   where: () => cloudChain,
   orderBy: () => cloudChain,
   limit: () => cloudChain,

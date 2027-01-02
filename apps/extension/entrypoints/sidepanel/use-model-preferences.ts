@@ -73,7 +73,7 @@ export const useModelPreferences = ({
 
   const query = useQuery({
     enabled: enabled && auth.identity !== '',
-    queryFn: async ({ signal }) =>
+    queryFn: ({ signal }) =>
       fetchModelPreferences({
         credential,
         organizationId,
@@ -140,7 +140,7 @@ export const useModelPreferences = ({
         const isFavorite = (cached?.favorites ?? []).includes(model.id);
         const result = await runOptimisticFavoriteToggle({
           modelId: model.id,
-          mutate: async () =>
+          mutate: () =>
             isFavorite
               ? removeModelFavorite({
                   credential,

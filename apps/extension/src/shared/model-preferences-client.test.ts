@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- Covers the wire contract, error classification, and lastSelected fallbacks in one suite. */
+/* eslint-disable max-lines, vitest/no-hooks -- Covers the wire contract, error classification, and lastSelected fallbacks in one suite; the global fetch stub is restored after each case. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AccountCredential } from './account-credential';
 import type { FetchLike } from './kilo-api-url';
@@ -124,11 +124,17 @@ describe('model preferences client', () => {
       lastSelected: null,
     });
     const request = firstRequest(seen);
-    expect(request.input).toBe('https://app.kilo.ai/api/trpc/modelPreferences.get');
+    expect({
+      hasOrgHeader: request.headers.has('x-kilocode-organizationid'),
+      input: request.input,
+      method: request.method,
+    }).toStrictEqual({
+      hasOrgHeader: false,
+      input: 'https://app.kilo.ai/api/trpc/modelPreferences.get',
+      method: 'GET',
+    });
     expect(request.input).not.toContain('batch');
-    expect(request.method).toBe('GET');
     expect(request.headers.get('authorization')).toBe('Bearer token-1');
-    expect(request.headers.has('x-kilocode-organizationid')).toBe(false);
   });
 
   it('scopes org get via tRPC input and never sends the org header', async () => {
@@ -287,6 +293,60 @@ describe('model preferences client', () => {
       error => {
         expect(error.status).toBe(404);
         expect(classifyModelPreferencesError(error)).toBe('retryable');
+      }
+    );
+  });
+
+  it('maps an empty HTTP 403 response to terminal with its status', async () => {
+    useFetch(() => new Response(null, { status: 403 }));
+    await expectModelPreferencesError(
+      () => fetchModelPreferences(clientOpts()),
+      error => {
+        expect(error.status).toBe(403);
+        expect(classifyModelPreferencesError(error)).toBe('terminal');
+      }
+    );
+  });
+
+  it('keeps the HTTP status when a tRPC error envelope has null data', async () => {
+    useFetch(() =>
+      jsonResponse({ error: { code: -32_001, data: null, message: 'Forbidden' } }, { status: 403 })
+    );
+    await expectModelPreferencesError(
+      () => fetchModelPreferences(clientOpts()),
+      error => {
+        expect(error.status).toBe(403);
+        expect(classifyModelPreferencesError(error)).toBe('terminal');
+      }
+    );
+  });
+
+  it('keeps a tRPC code when a sibling status field is malformed', async () => {
+    useFetch(() =>
+      jsonResponse({
+        error: {
+          code: -32_001,
+          data: { code: 'UNAUTHORIZED', httpStatus: 'not-a-number' },
+          message: 'Unauthorized',
+        },
+      })
+    );
+    await expectModelPreferencesError(
+      () => fetchModelPreferences(clientOpts()),
+      error => {
+        expect(error.trpcCode).toBe('UNAUTHORIZED');
+        expect(classifyModelPreferencesError(error)).toBe('terminal');
+      }
+    );
+  });
+
+  it('keeps the HTTP status when the error body is a non-object JSON value', async () => {
+    useFetch(() => jsonResponse(null, { status: 403 }));
+    await expectModelPreferencesError(
+      () => fetchModelPreferences(clientOpts()),
+      error => {
+        expect(error.status).toBe(403);
+        expect(classifyModelPreferencesError(error)).toBe('terminal');
       }
     );
   });

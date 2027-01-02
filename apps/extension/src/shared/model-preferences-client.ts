@@ -51,6 +51,47 @@ const lastSelectedSchema = z
   .nullable()
   .default(null)
   .catch(null);
+
+/*
+ * Error envelopes are extracted field by field so one malformed sibling (for example a null
+ * `data` or a non-numeric `httpStatus`) cannot discard a valid HTTP status or tRPC code.
+ */
+const errorNumberSchema = z.number().nullish().catch(null);
+const errorCodeSchema = z.string().nullish().catch(null);
+
+const errorDataSchema = z
+  .object({
+    code: errorCodeSchema,
+    httpStatus: errorNumberSchema,
+  })
+  .nullish()
+  .catch(null);
+
+const errorStatusSchema = z
+  .object({
+    response: z.object({ status: errorNumberSchema }).nullish().catch(null),
+    status: errorNumberSchema,
+  })
+  .nullish()
+  .catch(null);
+
+const errorShapeSchema = z.object({ data: errorDataSchema }).nullish().catch(null);
+
+const emptyErrorEnvelope = {
+  data: null,
+  meta: null,
+  response: null,
+  shape: null,
+};
+
+const errorEnvelopeSchema = z
+  .object({
+    data: errorDataSchema,
+    meta: errorStatusSchema,
+    response: errorStatusSchema,
+    shape: errorShapeSchema,
+  })
+  .catch(emptyErrorEnvelope);
 /* eslint-enable promise/prefer-await-to-then, unicorn/prefer-top-level-await */
 
 const favoritesDataSchema = z.object({
@@ -62,52 +103,20 @@ const mutationDataSchema = z.object({
   success: z.literal(true),
 });
 
-const asRecord = (value: unknown): Record<string, unknown> | undefined =>
-  typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined;
-
-const numberField = (record: Record<string, unknown> | undefined, key: string): number | null => {
-  const value = record?.[key];
-  return typeof value === 'number' ? value : null;
-};
-
-const stringField = (record: Record<string, unknown> | undefined, key: string): string | null => {
-  const value = record?.[key];
-  return typeof value === 'string' ? value : null;
-};
-
 const readErrorStatus = (error: unknown): number | null => {
-  const record = asRecord(error);
-  if (record === undefined) {
-    return null;
-  }
-  const meta = asRecord(record['meta']);
-  const metaStatus = numberField(asRecord(meta?.['response']), 'status');
-  if (metaStatus !== null) {
-    return metaStatus;
-  }
-  const responseStatus = numberField(asRecord(record['response']), 'status');
-  if (responseStatus !== null) {
-    return responseStatus;
-  }
-  const dataStatus = numberField(asRecord(record['data']), 'httpStatus');
-  if (dataStatus !== null) {
-    return dataStatus;
-  }
-  const shape = asRecord(record['shape']);
-  return numberField(asRecord(shape?.['data']), 'httpStatus');
+  const { data, meta, response, shape } = errorEnvelopeSchema.parse(error);
+  return (
+    meta?.response?.status ??
+    response?.status ??
+    data?.httpStatus ??
+    shape?.data?.httpStatus ??
+    null
+  );
 };
 
 const readTrpcCode = (error: unknown): string | null => {
-  const record = asRecord(error);
-  if (record === undefined) {
-    return null;
-  }
-  const direct = stringField(asRecord(record['data']), 'code');
-  if (direct !== null) {
-    return direct;
-  }
-  const shape = asRecord(record['shape']);
-  return stringField(asRecord(shape?.['data']), 'code');
+  const { data, shape } = errorEnvelopeSchema.parse(error);
+  return data?.code ?? shape?.data?.code ?? null;
 };
 
 const toModelPreferencesError = (error: unknown): ModelPreferencesError => {

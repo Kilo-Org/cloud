@@ -1,5 +1,6 @@
 import { Effect } from 'effect';
 import { type HttpResponse, type Tool, type ToolCall, ToolFailure } from '@kilocode/harness-sdk';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 import {
   buildWebSearchProxyRequestBody,
   formatWebSearchProxyResponse,
@@ -198,7 +199,7 @@ async function postSearch({
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
-        ...(organizationId === undefined ? {} : { 'x-kilocode-organizationid': organizationId }),
+        ...(organizationId === undefined ? {} : { [ORGANIZATION_ID_HEADER]: organizationId }),
       },
       body: JSON.stringify(buildWebSearchProxyRequestBody(query)),
       signal,

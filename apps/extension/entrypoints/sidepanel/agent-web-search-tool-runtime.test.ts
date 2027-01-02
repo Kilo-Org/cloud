@@ -1,4 +1,6 @@
 /* eslint-disable sort-keys -- each context mirrors the executor's documented fields */
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import type { FetchLike } from '@/src/shared/kilo-api-url';
 import {
@@ -6,6 +8,11 @@ import {
   executeWebSearchToolCall,
   MAX_SEARCHES_PER_TURN,
 } from './agent-web-search-tool-runtime';
+
+vi.mock('@kilocode/uts-contracts', async importOriginal => ({
+  ...(await importOriginal<typeof UtsContracts>()),
+  ORGANIZATION_ID_HEADER: 'x-test-organization-id',
+}));
 
 const webSearchCall = (query?: string) => (query === undefined ? {} : { query });
 
@@ -60,7 +67,7 @@ describe('web search tool runtime', () => {
       headers: {
         Authorization: 'Bearer token-1',
         'Content-Type': 'application/json',
-        'x-kilocode-organizationid': 'org-1',
+        [ORGANIZATION_ID_HEADER]: 'org-1',
       },
       method: 'POST',
     });

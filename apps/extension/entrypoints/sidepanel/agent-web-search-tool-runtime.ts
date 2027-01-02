@@ -1,3 +1,4 @@
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 import type { z } from 'zod';
 import {
   buildWebSearchProxyRequestBody,
@@ -43,7 +44,7 @@ const postSearch = async (query: string, context: WebSearchContext): Promise<Fet
         'Content-Type': 'application/json',
         ...(context.organizationId === undefined || context.organizationId === ''
           ? {}
-          : { 'x-kilocode-organizationid': context.organizationId }),
+          : { [ORGANIZATION_ID_HEADER]: context.organizationId }),
       },
       method: 'POST',
       ...(context.signal === undefined ? {} : { signal: context.signal }),

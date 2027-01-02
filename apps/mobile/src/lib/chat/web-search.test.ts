@@ -1,6 +1,8 @@
 /* eslint-disable max-lines -- one suite pins the search budget (question counters, a parallel turn, refusal and timeout charges) and the setting on the same mock harness. */
 import { onlineManager } from '@tanstack/react-query';
 import { ToolFailure } from '@kilocode/harness-sdk';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { Effect, Result } from 'effect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,6 +18,11 @@ import {
   webSearchDefault,
   webSearchEnabledFor,
 } from './web-search-setting';
+
+vi.mock('@kilocode/uts-contracts', async importOriginal => ({
+  ...(await importOriginal<typeof UtsContracts>()),
+  ORGANIZATION_ID_HEADER: 'x-test-organization-id',
+}));
 
 const world = vi.hoisted(() => ({
   token: 'token-one' as string | null,
@@ -184,7 +191,7 @@ describe('a web search', () => {
     const [request] = world.requests;
     expect(request?.url).toBe('http://localhost:3000/api/exa/search');
     expect(request?.headers.Authorization).toBe('Bearer token-one');
-    expect(request?.headers['x-kilocode-organizationid']).toBe('org-1');
+    expect(request?.headers[ORGANIZATION_ID_HEADER]).toBe('org-1');
     expect(JSON.parse(request?.body ?? '')).toEqual({
       query: 'who won the match last night',
       numResults: 5,

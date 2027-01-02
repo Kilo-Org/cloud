@@ -2,6 +2,13 @@ import { WORKSPACE_SESSION_ID_PREFIX } from './kilo-session-id';
 import type { SlashCommandCatalogStatus, SlashCommandInfo } from './slash-commands.js';
 
 /**
+ * Mirror of the canonical worktree-changes ready stream event name from
+ * `@kilocode/app-shared/cloud-agent` so the isolated wrapper bundle stays
+ * workspace-import free. Guarded by a parity test against the canonical value.
+ */
+export const WORKTREE_CHANGES_READY_EVENT = 'cloud.worktree.changes.ready';
+
+/**
  * Event types that flow through the streaming system.
  *
  * From wrapper -> DO:
@@ -36,7 +43,7 @@ export const STREAM_EVENT_TYPES = [
   'cloud.status', // Cloud infrastructure status (preparing/ready/finalizing/error)
   'cloud.hosted.status', // Hosted session storage state (limit refused / restored)
   'cloud.sandbox.status',
-  'cloud.worktree.changes.ready',
+  WORKTREE_CHANGES_READY_EVENT,
   'cloud.workspace.artifacts.changed',
   'cloud.workspace.preparation.settled',
   // DO -> /stream clients (session message queue)

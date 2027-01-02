@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "mobile-listener-isolation", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "mobile-listener-isolation/require-listener-try-catch": "error"
+  }
+}

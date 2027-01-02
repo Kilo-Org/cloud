@@ -636,6 +636,27 @@ export async function drainPaidBillingOutbox(
   }
   const requestGroups = [...groups.values()];
 
+  const abandonRow = async (
+    row: PaidBillingOutboxRow,
+    input: { error: string; pinOnly: boolean; applied: number }
+  ): Promise<void> => {
+    const closed = await closeAbandonedOutboxIntent(db, {
+      id: row.id,
+      requestId: row.request_id,
+      error: input.error,
+      pinOnly: input.pinOnly,
+      now: options.now,
+    });
+    if (closed)
+      logPoolPinsAbandoned({
+        error: input.error,
+        pinOnly: input.pinOnly,
+        applied: input.applied,
+        attempts: row.attempts + 1,
+      });
+    summary.abandoned += 1;
+  };
+
   const processRow = async (
     row: PaidBillingOutboxRow,
     request: PaidBenchmarkRequestRow | null
@@ -643,21 +664,11 @@ export async function drainPaidBillingOutbox(
     if (!request) {
       // No request means no confirmation to replay and no alias list to rebuild: the intent
       // can never be adopted, so it closes here instead of retrying forever.
-      const closed = await closeAbandonedOutboxIntent(db, {
-        id: row.id,
-        requestId: row.request_id,
+      await abandonRow(row, {
         error: 'benchmark request row is missing',
         pinOnly: false,
-        now: options.now,
+        applied: 0,
       });
-      if (closed)
-        logPoolPinsAbandoned({
-          error: 'benchmark request row is missing',
-          pinOnly: false,
-          applied: 0,
-          attempts: row.attempts + 1,
-        });
-      summary.abandoned += 1;
       return;
     }
     const publication = await publishPaidPoolPins(env, request, fetchImpl, options.ctx);
@@ -676,21 +687,11 @@ export async function drainPaidBillingOutbox(
         // One batch: a pin-only request's completion is withdrawn only for the delivery that
         // closes its still-pending intent, so a crash can never strand a terminal intent beside
         // a false success.
-        const closed = await closeAbandonedOutboxIntent(db, {
-          id: row.id,
-          requestId: row.request_id,
+        await abandonRow(row, {
           error: publication.reason,
           pinOnly: publication.pinOnly,
-          now: options.now,
+          applied: publication.applied,
         });
-        if (closed)
-          logPoolPinsAbandoned({
-            error: publication.reason,
-            pinOnly: publication.pinOnly,
-            applied: publication.applied,
-            attempts: row.attempts + 1,
-          });
-        summary.abandoned += 1;
         break;
       }
       case 'pending': {
@@ -701,22 +702,11 @@ export async function drainPaidBillingOutbox(
           row.last_error === PINS_EVIDENCE_PENDING &&
           row.attempts >= PAID_PINS_MAX_PENDING_ATTEMPTS
         ) {
-          const error = `${publication.reason}:no_progress`;
-          const closed = await closeAbandonedOutboxIntent(db, {
-            id: row.id,
-            requestId: row.request_id,
-            error,
+          await abandonRow(row, {
+            error: `${publication.reason}:no_progress`,
             pinOnly: publication.pinOnly,
-            now: options.now,
+            applied: publication.applied,
           });
-          if (closed)
-            logPoolPinsAbandoned({
-              error,
-              pinOnly: publication.pinOnly,
-              applied: publication.applied,
-              attempts: row.attempts + 1,
-            });
-          summary.abandoned += 1;
           break;
         }
         await failPaidBillingOutbox(db, {

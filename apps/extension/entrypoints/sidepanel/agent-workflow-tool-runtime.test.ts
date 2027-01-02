@@ -37,15 +37,6 @@ vi.mock('@/src/shared/agent-workflow-runner', () => ({
   runWorkflow: vi.fn().mockResolvedValue({ ok: true, pagesVisited: 1, result: 'success' }),
 }));
 
-vi.mock('@/src/shared/agent-memories', async importOriginal => {
-  const actual = await importOriginal<typeof import('@/src/shared/agent-memories')>();
-  return {
-    ...actual,
-    MAX_MEMORY_NOTE_LENGTH: 20,
-    MAX_MEMORY_TEXT_LENGTH: 50,
-  };
-});
-
 import { runWorkflow } from '@/src/shared/agent-workflow-runner';
 
 const createBaseCtx = (overrides: Partial<WorkflowToolContext> = {}): WorkflowToolContext => ({

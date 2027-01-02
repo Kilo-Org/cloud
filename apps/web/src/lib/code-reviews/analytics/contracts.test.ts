@@ -212,14 +212,19 @@ describe('parseCodeReviewAnalyticsManifest', () => {
   });
 
   it('rejects manifests over 16 KiB using UTF-8 byte length', () => {
-    const multibyteText = '\u{1f600}'.repeat(
-      Math.ceil(CODE_REVIEW_ANALYTICS_MAX_MANIFEST_UTF8_BYTES / 4)
-    );
-    const oversizedMarker = marker({ ...manifest(), code: multibyteText });
-
-    expect(oversizedMarker.length).toBeLessThan(CODE_REVIEW_ANALYTICS_MAX_MANIFEST_UTF8_BYTES);
-    expect(new TextEncoder().encode(oversizedMarker).byteLength).toBeGreaterThan(
+    const expected = manifest();
+    const serialized = JSON.stringify(expected);
+    const paddedSerialized = `${serialized.slice(0, -1)}${' '.repeat(
       CODE_REVIEW_ANALYTICS_MAX_MANIFEST_UTF8_BYTES
+    )}}`;
+    const oversizedMarker = `${CODE_REVIEW_ANALYTICS_MARKER_PREFIX}${paddedSerialized}${CODE_REVIEW_ANALYTICS_MARKER_SUFFIX}`;
+
+    expect(paddedSerialized).not.toContain('\n');
+    expect(new TextEncoder().encode(paddedSerialized).byteLength).toBeGreaterThan(
+      CODE_REVIEW_ANALYTICS_MAX_MANIFEST_UTF8_BYTES
+    );
+    expect(CodeReviewAnalyticsManifestSchema.safeParse(JSON.parse(paddedSerialized)).success).toBe(
+      true
     );
     expect(parseCodeReviewAnalyticsManifest(oversizedMarker)).toEqual({ status: 'invalid' });
   });

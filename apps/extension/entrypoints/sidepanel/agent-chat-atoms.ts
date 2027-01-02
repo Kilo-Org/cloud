@@ -3,6 +3,10 @@ import { atomFamily } from 'jotai-family';
 import type { ContextUsage } from '@/src/shared/context-usage';
 import type { RemoteMcpStore } from '@/src/shared/remote-mcp';
 import { conversationStoreAtom } from '@/src/shared/agent-conversation-tabs';
+import {
+  invalidateConversationMarkdownCache,
+  invalidateMarkdownRenderCache,
+} from './streaming-markdown';
 
 export { conversationStoreAtom };
 
@@ -99,6 +103,7 @@ export const evictConversationAtoms = (conversationId: string): void => {
   streamingThinkingTextAtomFamily.remove(conversationId);
   streamingThinkingMessageIdAtomFamily.remove(conversationId);
   queuedMessageAtomFamily.remove(conversationId);
+  invalidateConversationMarkdownCache(conversationId);
 };
 
 /*
@@ -121,6 +126,7 @@ export const clearPerConversationAtoms = (): void => {
   for (const id of ids) {
     evictConversationAtoms(id);
   }
+  invalidateMarkdownRenderCache();
   const store = getDefaultStore();
   const runStates = [...store.get(activeConversationRunsAtom).values()];
   // Clear the registry before aborting so runtime callbacks see reset runs as stale.

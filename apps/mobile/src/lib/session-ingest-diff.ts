@@ -1,8 +1,10 @@
 import { CONTROL_PLANE_DEADLINE_MS, withDeadline } from '@kilocode/event-service';
-import { type SessionDiffFile, sessionDiffReadSchema } from '@kilocode/session-ingest-contracts';
+import {
+  type SessionDiffFile,
+  sessionDiffResponseSchema,
+} from '@kilocode/session-ingest-contracts';
 import { queryOptions } from '@tanstack/react-query';
 import { fetch } from 'expo/fetch';
-import { z } from 'zod';
 
 import { currentAuthEpoch, isCurrentAuthEpoch } from './auth/auth-epoch';
 import { isSignOutActive } from './auth/sign-out-state';
@@ -21,12 +23,6 @@ export class SessionDiffRetryableError extends Error {
     super('Session diff read failed: retryable_failure');
   }
 }
-
-const sessionDiffResponseSchema = z.object({
-  success: z.literal(true),
-  kiloSessionId: z.string(),
-  diff: sessionDiffReadSchema,
-});
 
 export function personalSessionDiffQuery(userId: string | undefined, sessionId: string) {
   return queryOptions({

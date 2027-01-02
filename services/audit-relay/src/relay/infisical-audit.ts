@@ -418,8 +418,10 @@ export async function fetchInfisicalAuditPage(
   offset: number,
   http: typeof fetch = fetch,
   budget: FetchBudget = createFetchBudget(),
-  limit: number = INFISICAL_AUDIT_PAGE_LIMIT
+  limit: number = INFISICAL_AUDIT_PAGE_LIMIT,
+  signal?: AbortSignal
 ): Promise<InfisicalPage> {
+  if (signal?.aborted) throw new InfisicalAuditFetchError('request');
   spendRequest(budget);
   const url = new URL(INFISICAL_AUDIT_PATH, baseUrl);
   url.searchParams.set('startDate', from.toISOString());
@@ -433,7 +435,7 @@ export async function fetchInfisicalAuditPage(
     payload = await timedFetch(
       http,
       url.toString(),
-      { method: 'GET', headers: { authorization: `Bearer ${token}` } },
+      { method: 'GET', headers: { authorization: `Bearer ${token}` }, signal },
       INFISICAL_AUDIT_TIMEOUT_MS,
       'Infisical audit export',
       async response => {
@@ -511,6 +513,79 @@ function utf8ByteLength(text: string): number {
 /** The most events one floor range may page through, whatever the page limit in force. */
 const INFISICAL_AUDIT_MAX_RANGE_EVENTS = INFISICAL_AUDIT_MAX_PAGES * INFISICAL_AUDIT_PAGE_LIMIT;
 
+/** Independent range fetches in flight at once; a split releases its permit before recursing. */
+const INFISICAL_AUDIT_MAX_CONCURRENT_RANGES = 4;
+
+type RangeWaiter = { resolve: () => void; reject: (error: unknown) => void };
+
+/** Per-window shared budget state, cancellation, and retained-byte accounting. */
+type WindowFetchContext = {
+  retained: { bytes: number };
+  controller: AbortController;
+  signal: AbortSignal;
+  failed: boolean;
+  failure: unknown;
+  activeRanges: number;
+  rangeWaiters: RangeWaiter[];
+};
+
+function createWindowFetchContext(): WindowFetchContext {
+  const controller = new AbortController();
+  return {
+    retained: { bytes: 0 },
+    controller,
+    signal: controller.signal,
+    failed: false,
+    failure: null,
+    activeRanges: 0,
+    rangeWaiters: [],
+  };
+}
+
+/** Records the first failure, aborts in-flight work, and rejects queued range waiters. */
+function failWindow(context: WindowFetchContext, error: unknown): unknown {
+  if (!context.failed) {
+    context.failed = true;
+    context.failure = error;
+    context.controller.abort(error);
+    const waiters = context.rangeWaiters.splice(0);
+    for (const waiter of waiters) waiter.reject(error);
+  }
+  return context.failure;
+}
+
+async function acquireRangePermit(context: WindowFetchContext): Promise<void> {
+  if (context.failed) throw context.failure;
+  if (context.activeRanges < INFISICAL_AUDIT_MAX_CONCURRENT_RANGES) {
+    context.activeRanges += 1;
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    context.rangeWaiters.push({ resolve, reject });
+  });
+}
+
+function releaseRangePermit(context: WindowFetchContext): void {
+  if (!context.failed) {
+    const next = context.rangeWaiters.shift();
+    if (next !== undefined) {
+      next.resolve();
+      return;
+    }
+  }
+  context.activeRanges -= 1;
+}
+
+async function withRangePermit<T>(context: WindowFetchContext, run: () => Promise<T>): Promise<T> {
+  await acquireRangePermit(context);
+  try {
+    if (context.failed) throw context.failure;
+    return await run();
+  } finally {
+    releaseRangePermit(context);
+  }
+}
+
 /**
  * One bounded range. Above the minimum span it is a single page: a range that needs a second
  * page is shrunk by time, so a concurrent append can never make an offset walk skip an event,
@@ -531,24 +606,35 @@ async function fetchRange(
   http: typeof fetch,
   budget: FetchBudget,
   pageByOffset: boolean,
-  retained: { bytes: number }
+  context: WindowFetchContext
 ): Promise<RangeResult> {
-  const rangeStartBytes = retained.bytes;
+  const retained = context.retained;
+  let attemptBytes = 0;
   let budgetExceeded = false;
-  /** Charges one unique row against the remaining window budget and retains its JSONL line. */
+  /** Charges one unique row against this attempt's local byte count. */
   const charge = (log: SanitizedInfisicalAuditLog): SerializedLog => {
     const line = JSON.stringify(log);
     const cost = utf8ByteLength(line) + 1;
-    if (retained.bytes + cost > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
-      retained.bytes = rangeStartBytes;
+    if (retained.bytes + attemptBytes + cost > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
       budgetExceeded = true;
       throw new WindowByteBudgetError();
     }
-    retained.bytes += cost;
+    attemptBytes += cost;
     return { log, line };
   };
-  const pageAt = (offset: number, limit?: number) =>
-    fetchInfisicalAuditPage(
+  /** Commits a successful attempt's retained bytes once into the shared window total. */
+  const finish = (entries: SerializedLog[]): RangeResult => {
+    if (retained.bytes + attemptBytes > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
+      throw new WindowByteBudgetError();
+    }
+    retained.bytes += attemptBytes;
+    return { entries, bytes: attemptBytes };
+  };
+  const pageAt = (offset: number, limit?: number) => {
+    if (context.signal.aborted) {
+      throw context.failure ?? new InfisicalAuditFetchError('request');
+    }
+    return fetchInfisicalAuditPage(
       baseUrl,
       token,
       new Date(fromMs),
@@ -556,18 +642,23 @@ async function fetchRange(
       offset,
       http,
       budget,
-      limit
+      limit,
+      context.signal
     );
+  };
   if (!pageByOffset) {
+    attemptBytes = 0;
+    budgetExceeded = false;
     const result = await pageAt(0);
     if (result.more) throw new InfisicalAuditFetchError('split');
     const entries = result.logs.map(log => charge(log));
-    return { entries, bytes: retained.bytes - rangeStartBytes };
+    return finish(entries);
   }
   let limit: number = INFISICAL_AUDIT_PAGE_LIMIT;
   let unstableAttempts = 0;
   while (unstableAttempts < 2) {
-    retained.bytes = rangeStartBytes;
+    attemptBytes = 0;
+    budgetExceeded = false;
     const byId = new Map<string, SerializedLog>();
     let firstPageIds: string[] = [];
     let firstPageMore = false;
@@ -600,8 +691,7 @@ async function fetchRange(
       }
       // One short page: the range is complete as read; no offset walk happened to verify.
       if (pages === 1 && !firstPageMore && !duplicated) {
-        const entries = [...byId.values()];
-        return { entries, bytes: retained.bytes - rangeStartBytes };
+        return finish([...byId.values()]);
       }
       const again = await pageAt(0, limit);
       const againIds = again.logs.map(log => log.id);
@@ -611,8 +701,7 @@ async function fetchRange(
         againIds.length === firstPageIds.length &&
         againIds.every((id, index) => id === firstPageIds[index]);
       if (stable) {
-        const entries = [...byId.values()];
-        return { entries, bytes: retained.bytes - rangeStartBytes };
+        return finish([...byId.values()]);
       }
       unstableAttempts++;
     } catch (error) {
@@ -622,14 +711,11 @@ async function fetchRange(
       const oversizedPage =
         !budgetExceeded &&
         !capReached &&
+        !(error instanceof WindowByteBudgetError) &&
         error instanceof InfisicalAuditFetchError &&
         error.stage === 'size' &&
         limit > 1;
-      if (!oversizedPage) {
-        retained.bytes = rangeStartBytes;
-        throw error;
-      }
-      retained.bytes = rangeStartBytes;
+      if (!oversizedPage) throw error;
       limit = Math.max(1, Math.floor(limit / 2));
     }
   }
@@ -644,54 +730,44 @@ async function fetchAdaptive(
   windowEndMs: number,
   http: typeof fetch,
   budget: FetchBudget,
-  retained: { bytes: number }
+  context: WindowFetchContext
 ): Promise<RangeResult> {
   const queryEndMs = Math.min(toMs + INFISICAL_AUDIT_OVERLAP_MS, windowEndMs);
   const spanMs = toMs - fromMs;
   try {
-    const result = await fetchRange(
-      baseUrl,
-      token,
-      fromMs,
-      queryEndMs,
-      http,
-      budget,
-      spanMs <= INFISICAL_AUDIT_MIN_SPAN_MS,
-      retained
+    return await withRangePermit(context, () =>
+      fetchRange(
+        baseUrl,
+        token,
+        fromMs,
+        queryEndMs,
+        http,
+        budget,
+        spanMs <= INFISICAL_AUDIT_MIN_SPAN_MS,
+        context
+      )
     );
-    // `fetchRange` charged each unique row against the remaining budget before retaining it;
-    // a discarded parent probe charged nothing, so the retained total is already exact.
-    return result;
   } catch (error) {
+    if (context.failed) throw failWindow(context, error);
     const stage = error instanceof InfisicalAuditFetchError ? error.stage : null;
     const splittable =
       !(error instanceof WindowByteBudgetError) && (stage === 'split' || stage === 'size');
-    if (!splittable) throw error;
+    if (!splittable) throw failWindow(context, error);
     if (spanMs <= INFISICAL_AUDIT_MIN_SPAN_MS) {
-      throw new InfisicalAuditFetchError('size');
+      throw failWindow(context, new InfisicalAuditFetchError('size'));
     }
     const mid = fromMs + Math.floor((toMs - fromMs) / 2);
-    const left = await fetchAdaptive(
-      baseUrl,
-      token,
-      fromMs,
-      mid,
-      windowEndMs,
-      http,
-      budget,
-      retained
-    );
-    const right = await fetchAdaptive(
-      baseUrl,
-      token,
-      mid,
-      toMs,
-      windowEndMs,
-      http,
-      budget,
-      retained
-    );
-    return { entries: [...left.entries, ...right.entries], bytes: left.bytes + right.bytes };
+    const settled = await Promise.allSettled([
+      fetchAdaptive(baseUrl, token, fromMs, mid, windowEndMs, http, budget, context),
+      fetchAdaptive(baseUrl, token, mid, toMs, windowEndMs, http, budget, context),
+    ]);
+    const [left, right] = settled;
+    if (left.status === 'rejected') throw failWindow(context, left.reason);
+    if (right.status === 'rejected') throw failWindow(context, right.reason);
+    return {
+      entries: [...left.value.entries, ...right.value.entries],
+      bytes: left.value.bytes + right.value.bytes,
+    };
   }
 }
 
@@ -710,24 +786,30 @@ export async function fetchInfisicalAuditWindow(
   http: typeof fetch = fetch,
   budget: FetchBudget = createFetchBudget()
 ): Promise<InfisicalWindow> {
-  const retained = { bytes: 0 };
-  const fetched = await fetchAdaptive(
-    baseUrl,
-    token,
-    from.getTime(),
-    to.getTime(),
-    to.getTime(),
-    http,
-    budget,
-    retained
-  );
+  const context = createWindowFetchContext();
+  let fetched: RangeResult;
+  try {
+    fetched = await fetchAdaptive(
+      baseUrl,
+      token,
+      from.getTime(),
+      to.getTime(),
+      to.getTime(),
+      http,
+      budget,
+      context
+    );
+  } catch (error) {
+    if (context.failed) throw context.failure;
+    throw error;
+  }
   const byId = new Map<string, SerializedLog>();
   for (const entry of fetched.entries) {
     if (!byId.has(entry.log.id)) byId.set(entry.log.id, entry);
   }
   const entries = [...byId.values()].sort((left, right) => left.log.id.localeCompare(right.log.id));
   const jsonl = entries.length === 0 ? '' : `${entries.map(entry => entry.line).join('\n')}\n`;
-  return { logs: entries.map(entry => entry.log), jsonl, bytes: retained.bytes };
+  return { logs: entries.map(entry => entry.log), jsonl, bytes: context.retained.bytes };
 }
 
 const SanitizedLogSchema = z.object(

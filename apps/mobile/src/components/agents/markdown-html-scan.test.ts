@@ -2,6 +2,7 @@ import { type TFunction } from 'i18next';
 import { describe, expect, it, vi } from 'vitest';
 
 import { convertHtmlToMarkdown, convertHtmlToMarkdownWithTail } from './markdown-html-convert';
+import type * as MarkdownHtmlTree from './markdown-html-tree';
 import { scanMarkdownCode } from './markdown-html-scan';
 import { findMarkdownImages, gateMarkdownImages } from './markdown-image-gate';
 import { countMarkdownWork } from './markdown-work-counter.test-helpers';
@@ -16,6 +17,18 @@ vi.mock('expo-secure-store', () => ({
 }));
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+
+const parseMarkdownHtmlCalls = vi.hoisted(() => ({ count: 0 }));
+vi.mock('./markdown-html-tree', async importOriginal => {
+  const actual = await importOriginal<typeof MarkdownHtmlTree>();
+  return {
+    ...actual,
+    parseMarkdownHtml: (...args: Parameters<typeof actual.parseMarkdownHtml>) => {
+      parseMarkdownHtmlCalls.count += 1;
+      return actual.parseMarkdownHtml(...args);
+    },
+  };
+});
 
 const t = ((key: string) => key) as unknown as TFunction;
 
@@ -134,35 +147,13 @@ describe('convertHtmlToMarkdown generated fixtures', () => {
 
   it('skips the HTML parse for no-angle code-only markdown', () => {
     const value = `\`\`\`ts\n${'const x = 1;\n'.repeat(2_000)}\`\`\``;
-    const nativeLastIndexOf = Reflect.get(String.prototype, 'lastIndexOf') as (
-      this: string,
-      search: string,
-      from?: number
-    ) => number;
-    let tagSearches = 0;
-    let result: ReturnType<typeof convertHtmlToMarkdownWithTail> = {
-      markdown: '',
-      tailStart: 0,
-    };
-    const lastIndexOfSpy = vi
-      .spyOn(String.prototype, 'lastIndexOf')
-      .mockImplementation(function countLastIndexOf(
-        this: string,
-        search: string,
-        from?: number
-      ): number {
-        if (search === '<') {
-          tagSearches += 1;
-        }
-        return nativeLastIndexOf.call(this, search, from);
-      } as never);
-    try {
-      result = convertHtmlToMarkdownWithTail(value);
-    } finally {
-      lastIndexOfSpy.mockRestore();
-    }
-    expect(result).toEqual({ markdown: value, tailStart: 0 });
-    expect(tagSearches).toBe(0);
+    parseMarkdownHtmlCalls.count = 0;
+    expect(convertHtmlToMarkdownWithTail(value)).toEqual({ markdown: value, tailStart: 0 });
+    expect(parseMarkdownHtmlCalls.count).toBe(0);
+
+    parseMarkdownHtmlCalls.count = 0;
+    expect(convertHtmlToMarkdownWithTail('<b>bold</b>').markdown).toBe('**bold**');
+    expect(parseMarkdownHtmlCalls.count).toBe(1);
   });
 
   it('gates many distinct images in work linear in the input', () => {

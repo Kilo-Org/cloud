@@ -70,7 +70,7 @@ vi.mock('./widget-props', async importOriginal => {
   };
 });
 
-const { getCurrentWidgetProps, invalidateWidgetPropsCache, renderWidgetNow, widgetPropsFor } =
+const { currentWidgetSnapshot, invalidateWidgetPropsCache, renderWidgetNow, widgetPropsFor } =
   await import('./widget-render');
 const { setWidgetSnapshot } = await import('./live-update');
 const { buildCurrentWidgetProps } = await import('./widget-props');
@@ -202,7 +202,7 @@ describe('fresh widget props reuse', () => {
     expect(mocks.renderCalls[0]?.props.homeCopy.primaryCount).toBe('2');
   });
 
-  it('keeps direct getCurrentWidgetProps calls reading native storage', () => {
+  it('keeps currentWidgetSnapshot reading native storage', () => {
     const { snapshot } = prime(snapshotFor([{ status: 'busy' }]));
     const newer = buildGlanceableSnapshot({
       sessions: [{ status: 'permission' }, { status: 'permission' }],
@@ -214,10 +214,28 @@ describe('fresh widget props reuse', () => {
     mocks.setNativeSnapshot(JSON.stringify(newer));
     mocks.native.getWidgetSnapshot.mockClear();
 
-    const current = getCurrentWidgetProps();
+    const current = currentWidgetSnapshot();
+    const props = current === null ? null : widgetPropsFor(current);
 
     expect(mocks.native.getWidgetSnapshot).toHaveBeenCalledTimes(1);
-    expect(current?.homeCopy.primaryCount).toBe('2');
+    expect(props?.homeCopy.primaryCount).toBe('2');
+  });
+
+  it('falls back to Home-only snapshot data when native storage is empty', () => {
+    const data = buildHomeWidgetData({
+      sessions: [{ status: 'busy', title: 'Alpha' }],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberHomeWidgetData(data);
+    mocks.setNativeSnapshot(null);
+
+    const snapshot = currentWidgetSnapshot();
+    const props = snapshot === null ? null : widgetPropsFor(snapshot);
+
+    expect(snapshot).toEqual(data.snapshot);
+    expect(props?.homeCopy.title).toBe('Alpha');
   });
 });
 

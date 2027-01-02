@@ -1323,9 +1323,13 @@ describe('collectSystemSearchDocuments session catalog', () => {
     );
     client.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
 
-    const { sessions } = await collectSystemSearchDocuments(client);
+    const { documents, sessions } = await collectSystemSearchDocuments(client);
 
     expect(sessions).toEqual([{ id: 'personal', title: 'Personal session' }]);
+    expect(documents.map(document => document.id)).toContain(
+      '/(app)/agent-chat/org-session?organizationId=org-1'
+    );
+    expect(documents.map(document => document.id)).not.toContain('/(app)/agent-chat/org-session');
   });
 
   it('leaves an unattributed live session out of a published picker', async () => {

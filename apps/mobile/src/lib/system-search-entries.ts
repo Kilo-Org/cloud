@@ -179,14 +179,18 @@ export type SystemSearchActiveSessionRow = {
  * `agents.sessionRow.untitled` for a title-less session, so indexing it would
  * add one identical label per untitled row — and, without the placeholder
  * check, one identical machine string per fresh session.
+ *
+ * `fallbackOrganizationId` is the scope the list query ran under: a row that
+ * omits its own attribution belongs to that scope rather than to the account.
  */
 export function storedSessionSearchDocument(
-  row: SystemSearchStoredSessionRow
+  row: SystemSearchStoredSessionRow,
+  fallbackOrganizationId?: string | null
 ): SystemSearchDocument | null {
   return sessionSearchDocument({
     sessionId: row.session_id,
     title: row.title,
-    organizationId: row.organization_id,
+    organizationId: row.organization_id ?? fallbackOrganizationId,
     gitBranch: row.git_branch,
   });
 }
@@ -591,20 +595,12 @@ export function planRemovesClosedOrganizationDocument(input: {
   remove: readonly string[];
   accessibleOrganizations: ReadonlySet<string> | null | undefined;
 }): boolean {
-  const { accessibleOrganizations } = input;
-  if (
-    accessibleOrganizations === null ||
-    accessibleOrganizations === undefined ||
-    input.remove.length === 0
-  ) {
-    return false;
-  }
   const removed = new Set(input.remove);
   return input.indexed.some(
     document =>
       removed.has(document.id) &&
       sourceKeysOfIndexedDocument(document).some(source =>
-        isClosedOrganizationScope(source, accessibleOrganizations)
+        isClosedOrganizationScope(source, input.accessibleOrganizations)
       )
   );
 }
@@ -617,7 +613,7 @@ export function planRemovesClosedOrganizationDocument(input: {
  * remove another organization's rows. Every other document — a session or a
  * finding, whose id already carries its scope — falls back to the id.
  */
-export function sourceKeysOfIndexedDocument(document: SystemSearchDocument): string[] {
+function sourceKeysOfIndexedDocument(document: SystemSearchDocument): string[] {
   let cached = sourceKeysByDocument.get(document);
   if (
     cached === undefined ||
@@ -646,7 +642,7 @@ export function sourceKeysOfIndexedDocument(document: SystemSearchDocument): str
  * personal and account-level scopes belong to no organization, so neither is
  * ever evidence of a loss.
  */
-export function isClosedOrganizationScope(
+function isClosedOrganizationScope(
   source: string,
   accessibleOrganizations: ReadonlySet<string> | null | undefined
 ): boolean {

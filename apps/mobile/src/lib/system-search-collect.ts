@@ -881,7 +881,7 @@ function storedSessionPage(
   return {
     entries: decodedRows(parsed.data.cliSessions, storedSessionRowSchema).map(row => ({
       sessionId: row.session_id,
-      document: storedSessionSearchDocument(row),
+      document: storedSessionSearchDocument(row, queryOrganizationId),
       session:
         namedSessions([
           {

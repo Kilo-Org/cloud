@@ -19,7 +19,7 @@ import {
   evaluateFilters,
   matchesFilterPattern,
 } from './match-path-filters.mjs';
-import { DB_SUITES } from './full-inventory.mjs';
+import { DB_SUITES, EXTENSION_IDENTITIES, EXTENSION_SHARDS } from './full-inventory.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
 import { buildSelectedObligations, validateSelectedObligations } from './selected-obligations.mjs';
@@ -80,12 +80,54 @@ export const GHA_DELEGATED_CI_OBLIGATIONS = Object.freeze([
 // Extension Chrome e2e obligations need a hosted Chromium/xvfb runner the
 // native sandbox does not provide. extension-ci.yml still enforces them on
 // GHA; the native plan keeps the build-firefox and verify tasks executable.
-export const GHA_DELEGATED_EXTENSION_OBLIGATIONS = Object.freeze([
-  'extension/e2e-chrome-1/4',
-  'extension/e2e-chrome-2/4',
-  'extension/e2e-chrome-3/4',
-  'extension/e2e-chrome-4/4',
-]);
+export function deriveGhaDelegatedExtensionObligations(identities, shards) {
+  if (!Array.isArray(identities) || !Array.isArray(shards) || shards.length === 0) {
+    fail('extension identities and shards must be non-empty arrays');
+  }
+  const expected = new Set(
+    shards.map(shard => {
+      if (!Number.isInteger(shard) || shard < 1) {
+        fail(`extension shard ${JSON.stringify(shard)} must be a positive integer`);
+      }
+      return `extension/e2e-chrome-${shard}/${shards.length}`;
+    })
+  );
+  if (expected.size !== shards.length) {
+    fail('extension shards must be unique');
+  }
+  const derived = [];
+  for (const identity of identities) {
+    if (typeof identity !== 'string' || identity.length === 0) {
+      fail(`extension identity ${JSON.stringify(identity)} must be a non-empty string`);
+    }
+    if (identity.startsWith('extension/')) {
+      fail(`extension identity ${identity} must not include the extension/ prefix`);
+    }
+    if (identity.startsWith('e2e-chrome-')) {
+      derived.push(`extension/${identity}`);
+    }
+  }
+  if (derived.length === 0) {
+    fail('extension identities must include the e2e-chrome shards');
+  }
+  const seen = new Set();
+  for (const obligation of derived) {
+    if (seen.has(obligation) || !expected.has(obligation)) {
+      fail(`unexpected extension e2e obligation ${obligation}`);
+    }
+    seen.add(obligation);
+  }
+  for (const obligation of expected) {
+    if (!seen.has(obligation)) {
+      fail(`missing extension e2e obligation ${obligation}`);
+    }
+  }
+  return derived;
+}
+
+export const GHA_DELEGATED_EXTENSION_OBLIGATIONS = Object.freeze(
+  deriveGhaDelegatedExtensionObligations(EXTENSION_IDENTITIES, EXTENSION_SHARDS)
+);
 
 const GHA_DELEGATED_OBLIGATIONS = Object.freeze([
   ...GHA_DELEGATED_CI_OBLIGATIONS,

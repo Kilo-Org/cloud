@@ -17,7 +17,7 @@ import { dirname, join, resolve } from 'node:path';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { EXTENSION_IDENTITIES, MOBILE_IDENTITIES } from './full-inventory.mjs';
+import { EXTENSION_IDENTITIES, EXTENSION_SHARDS, MOBILE_IDENTITIES } from './full-inventory.mjs';
 import {
   FULL_WEB_SHARDS,
   MAX_RELATED_WEB_SHARDS,
@@ -30,6 +30,7 @@ import {
   GHA_DELEGATED_CI_OBLIGATIONS,
   GHA_DELEGATED_EXTENSION_OBLIGATIONS,
   buildNativePlan,
+  deriveGhaDelegatedExtensionObligations,
   validateNativePlan,
 } from './kwf-plan.mjs';
 import { resolveTaskCommand } from './kwf-task.mjs';
@@ -1981,6 +1982,49 @@ test('GHA-delegated CI obligations stay on GHA without poisoning suite ci', () =
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);
   }
+});
+
+test('delegated extension obligations derive from the inventory and fail closed on drift', () => {
+  const expected = EXTENSION_SHARDS.map(
+    shard => `extension/e2e-chrome-${shard}/${EXTENSION_SHARDS.length}`
+  );
+  assert.deepEqual([...GHA_DELEGATED_EXTENSION_OBLIGATIONS], expected);
+  assert.ok(GHA_DELEGATED_EXTENSION_OBLIGATIONS.length > 0);
+  for (const obligation of GHA_DELEGATED_EXTENSION_OBLIGATIONS) {
+    assert.ok(obligation.startsWith('extension/e2e-chrome-'), obligation);
+    assert.equal(obligation.startsWith('extension/extension/'), false, obligation);
+  }
+
+  const nonChrome = EXTENSION_IDENTITIES.filter(id => !id.startsWith('e2e-chrome-'));
+  assert.throws(
+    () => deriveGhaDelegatedExtensionObligations(nonChrome, EXTENSION_SHARDS),
+    /must include the e2e-chrome shards/
+  );
+  assert.throws(
+    () =>
+      deriveGhaDelegatedExtensionObligations([...nonChrome, 'e2e-chromium-1/4'], EXTENSION_SHARDS),
+    /must include the e2e-chrome shards/
+  );
+  assert.throws(
+    () =>
+      deriveGhaDelegatedExtensionObligations(
+        EXTENSION_IDENTITIES.map(id => (id.startsWith('e2e-chrome-') ? `extension/${id}` : id)),
+        EXTENSION_SHARDS
+      ),
+    /must not include the extension\/ prefix/
+  );
+  assert.throws(
+    () =>
+      deriveGhaDelegatedExtensionObligations(
+        EXTENSION_IDENTITIES.filter(id => id !== 'e2e-chrome-4/4'),
+        EXTENSION_SHARDS
+      ),
+    /missing extension e2e obligation extension\/e2e-chrome-4\/4/
+  );
+  assert.throws(
+    () => deriveGhaDelegatedExtensionObligations(EXTENSION_IDENTITIES, [1, 2, 2, 4]),
+    /extension shards must be unique/
+  );
 });
 
 test('extension-ci delegates Chrome e2e shards to GHA without poisoning suite extension-ci', () => {

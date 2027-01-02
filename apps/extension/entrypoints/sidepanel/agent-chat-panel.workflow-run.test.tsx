@@ -11,6 +11,7 @@ import { updateStoredConversationEvents } from '@/src/shared/agent-conversation-
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
 import type { AgentWorkflow } from '@/src/shared/agent-workflows';
 import type { EvalTabResult, InspectableTab } from '@/src/shared/tab-debugger';
+import type * as WebMcpSettingsModule from '@/src/shared/web-mcp-settings';
 
 interface CapturedRunOptions {
   readonly workflowToolContext?: {
@@ -241,10 +242,13 @@ vi.mock('@/src/shared/remote-mcp-storage', () => ({
   loadRemoteMcpStore: async () => ({ servers: [] }),
 }));
 
-vi.mock('@/src/shared/web-mcp-settings', () => ({
-  DEFAULT_WEB_MCP_SETTINGS: { allowWebMcpInSafeMode: false },
-  loadWebMcpSettings: () => fixture.loadWebMcpSettings(),
-}));
+vi.mock('@/src/shared/web-mcp-settings', async importOriginal => {
+  const actual = await importOriginal<typeof WebMcpSettingsModule>();
+  return {
+    ...actual,
+    loadWebMcpSettings: () => fixture.loadWebMcpSettings(),
+  };
+});
 
 import { compactingConversationIdsAtom, runningConversationIdsAtom } from './agent-chat-atoms';
 import { AgentChatPanel } from './agent-chat-panel';

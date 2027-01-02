@@ -296,10 +296,13 @@ vi.mock('@/src/shared/remote-mcp-storage', () => ({
   loadRemoteMcpStore: panelFixture.loadRemoteMcpStore,
 }));
 
-vi.mock('@/src/shared/web-mcp-settings', () => ({
-  DEFAULT_WEB_MCP_SETTINGS: { allowWebMcpInSafeMode: false },
-  loadWebMcpSettings: async () => ({ allowWebMcpInSafeMode: false }),
-}));
+vi.mock('@/src/shared/web-mcp-settings', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/src/shared/web-mcp-settings')>();
+  return {
+    ...actual,
+    loadWebMcpSettings: async () => actual.DEFAULT_WEB_MCP_SETTINGS,
+  };
+});
 
 // eslint-disable-next-line import/first
 import { LIST_INSPECTABLE_TABS_MESSAGE } from '@/src/shared/tab-debugger';

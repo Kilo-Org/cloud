@@ -1,16 +1,20 @@
-/* eslint-disable import/first, jest/no-conditional-expect, jest/no-conditional-in-test, jest/no-hooks, jest/no-untyped-mock-factory, no-unsafe-type-assertion, promise/avoid-new, vitest/prefer-import-in-mock, vitest/prefer-called-times -- test fixture constraints */
+/* eslint-disable import/first, import/no-namespace, jest/no-conditional-expect, jest/no-conditional-in-test, jest/no-hooks, jest/no-untyped-mock-factory, no-unsafe-type-assertion, promise/avoid-new, vitest/prefer-import-in-mock, vitest/prefer-called-times -- test fixture constraints */
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, waitFor } from '@testing-library/react';
+import type * as WebMcpSettingsModule from '@/src/shared/web-mcp-settings';
 
 vi.mock('#imports', () => ({ storage: {} }));
 
-vi.mock('@/src/shared/web-mcp-settings', () => ({
-  DEFAULT_WEB_MCP_SETTINGS: { allowWebMcpInSafeMode: false },
-  loadWebMcpSettings: vi.fn(),
-  saveWebMcpSettings: vi.fn(),
-}));
+vi.mock('@/src/shared/web-mcp-settings', async importOriginal => {
+  const actual = await importOriginal<typeof WebMcpSettingsModule>();
+  return {
+    ...actual,
+    loadWebMcpSettings: vi.fn(),
+    saveWebMcpSettings: vi.fn(),
+  };
+});
 
 import { loadWebMcpSettings, saveWebMcpSettings } from '@/src/shared/web-mcp-settings';
 import { WebMcpSettings } from './web-mcp-settings';

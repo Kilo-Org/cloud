@@ -520,6 +520,7 @@ describe('PrReviewScreen Merge action', () => {
     mergeable: true,
     mergeableState: 'clean',
     number: 7,
+    headSha: 'abc123',
     counts: { changedFiles: 1 },
     repo: { allowMergeCommit: true, allowSquashMerge: true, allowRebaseMerge: false },
   };
@@ -574,7 +575,14 @@ describe('PrReviewScreen Merge action', () => {
       expect(routerPush).toHaveBeenCalledTimes(1);
       expect(routerPush).toHaveBeenCalledWith({
         pathname: '/(app)/pr-review/[owner]/[repo]/[number]/merge',
-        params: { owner: 'octocat', repo: 'hello', number: '7', mode: 'merge', method: 'merge' },
+        params: {
+          owner: 'octocat',
+          repo: 'hello',
+          number: '7',
+          mode: 'merge',
+          method: 'merge',
+          expectedHeadSha: 'abc123',
+        },
       });
     }
   );
@@ -601,6 +609,17 @@ describe('PrReviewScreen Merge action', () => {
     expect(button?.props).toEqual(expect.objectContaining({ disabled: true }));
   });
 
+  it('disables Merge when the loaded head SHA is empty', () => {
+    prQueryResult = {
+      data: { ...MERGEABLE_OVERVIEW, headSha: '' },
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+    };
+    const button = findHeaderMergeButton();
+    expect(button?.props).toEqual(expect.objectContaining({ disabled: true }));
+  });
+
   it('offers Merge for an open provider merge request and pushes its own sheet route', () => {
     // A GitLab/Bitbucket arm normalizes `mergeable` to null, so the gate keys
     // off the request state and the sheet reads the provider restrictions.
@@ -614,6 +633,7 @@ describe('PrReviewScreen Merge action', () => {
         mergeable: null,
         mergeableState: null,
         number: 12,
+        headSha: 'abc123',
         repo: { allowMergeCommit: true, allowSquashMerge: true, allowRebaseMerge: false },
       },
       isLoading: false,
@@ -636,7 +656,7 @@ describe('PrReviewScreen Merge action', () => {
     onPress?.();
 
     expect(routerPush).toHaveBeenCalledWith(
-      '/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=merge&method=merge'
+      '/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=merge&method=merge&expectedHeadSha=abc123'
     );
   });
 });
@@ -881,6 +901,7 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
         title: 'Bump the dep',
         state: 'open',
         mergeable: true,
+        headSha: 'head-1',
         webUrl: 'https://gl.example.com/group/repo/-/merge_requests/12',
       },
       isLoading: false,
@@ -915,51 +936,88 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
     }
   });
 
-  it('keeps the Overview tab reachable when a terminal read fails from another tab', () => {
+  it('switches to Overview when a terminal read fails from another tab', () => {
     // The reader had Files or Discussion open when a refetch turned terminal:
-    // the body still holds the cached request, so the tabs that read from it
-    // stay shut, and the Overview entry — the surface with the failure and its
-    // recovery — is the way back.
-    for (const tab of ['files', 'discussion'] as const) {
-      prQueryResult = {
-        data: {
-          title: 'Bump the dep',
-          state: 'open',
-          mergeable: true,
-          headSha: 'head-1',
-          counts: { changedFiles: 2 },
-        },
-        isLoading: false,
-        isError: true,
-        error: { data: { code: 'NOT_FOUND' } },
-        isFetching: false,
-      };
-      vi.mocked(React.useState).mockReturnValueOnce([tab, vi.fn<() => void>()]);
-      // eslint-disable-next-line new-cap
-      const element = PrReviewScreen({ owner: 'octocat', repo: 'hello', number: 7 });
-      const selector = findElement({
-        node: element,
-        type: 'PrReviewTabSelector',
-        prop: 'activeTab',
-        value: tab,
-      });
-      expect(selector?.props).toEqual(
-        expect.objectContaining({ disabledTabs: ['files', 'discussion'] })
-      );
-      // The cached request still reaches the tab body under the reader.
-      const filesBody = findElement({
-        node: element,
-        type: 'PrReviewFilesTab',
-        prop: 'headSha',
-        value: 'head-1',
-      });
-      const discussionBody = findElement({
-        node: element,
-        type: 'PrReviewDiscussionTab',
-        prop: 'owner',
-        value: 'octocat',
-      });
-      expect(tab === 'files' ? filesBody : discussionBody).not.toBeNull();
+    // the cached tab bodies must unmount immediately and the stored tab must
+    // reset so recovery does not return to the stale tab.
+    for (const code of ['FORBIDDEN', 'NOT_FOUND', 'UNAUTHORIZED', 'PRECONDITION_FAILED'] as const) {
+      for (const tab of ['files', 'discussion'] as const) {
+        prQueryResult = {
+          data: {
+            title: 'Bump the dep',
+            state: 'open',
+            mergeable: true,
+            headSha: 'head-1',
+            counts: { changedFiles: 2 },
+            commentCount: 3,
+          },
+          isLoading: false,
+          isError: true,
+          error: { data: { code } },
+          isFetching: false,
+        };
+        const setTab = vi.fn<(value: unknown) => void>();
+        vi.mocked(React.useState)
+          .mockReturnValueOnce([tab, setTab])
+          .mockReturnValueOnce([false, vi.fn<() => void>()])
+          .mockReturnValueOnce(['branch-delete-failed', vi.fn<() => void>()]);
+        vi.mocked(React.useEffect).mockClear();
+        // eslint-disable-next-line new-cap
+        const element = PrReviewScreen({ owner: 'octocat', repo: 'hello', number: 7 });
+        expect(
+          findElement({
+            node: element,
+            type: 'PrReviewFilesTab',
+            prop: 'owner',
+            value: 'octocat',
+          })
+        ).toBeNull();
+        expect(
+          findElement({
+            node: element,
+            type: 'PrReviewDiscussionTab',
+            prop: 'owner',
+            value: 'octocat',
+          })
+        ).toBeNull();
+        expect(
+          findElement({
+            node: element,
+            type: 'PrMergePartialSuccessBanner',
+            prop: 'reason',
+            value: 'branch-delete-failed',
+          })
+        ).toBeNull();
+        expect(
+          findElement({
+            node: element,
+            type: 'PrReviewOverview',
+            prop: 'owner',
+            value: 'octocat',
+          })
+        ).not.toBeNull();
+        const selector = findElement({
+          node: element,
+          type: 'PrReviewTabSelector',
+          prop: 'activeTab',
+          value: 'overview',
+        });
+        expect(selector?.props).toEqual(
+          expect.objectContaining({
+            activeTab: 'overview',
+            disabledTabs: ['files', 'discussion'],
+            discussionCount: undefined,
+          })
+        );
+        for (const effect of vi.mocked(React.useEffect).mock.calls) {
+          effect[0]();
+        }
+        const reset = setTab.mock.calls.find(([arg]) => typeof arg === 'function')?.[0];
+        expect(reset).toEqual(expect.any(Function));
+        expect((reset as (current: string) => string)('files')).toBe('overview');
+        expect((reset as (current: string) => string)('discussion')).toBe('overview');
+        expect((reset as (current: string) => string)('overview')).toBe('overview');
+      }
     }
   });
 
@@ -985,22 +1043,43 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
   });
 
   it('keeps every tab reachable while a retryable read keeps the loaded request', () => {
-    prQueryResult = {
-      data: { title: 'Bump the dep', state: 'open', mergeable: true, headSha: 'head-1' },
-      isLoading: false,
-      isError: true,
-      error: { data: { code: 'BAD_GATEWAY' } },
-      isFetching: false,
-    };
-    // eslint-disable-next-line new-cap
-    const element = PrReviewScreen({ owner: 'octocat', repo: 'hello', number: 7 });
-    const selector = findElement({
-      node: element,
-      type: 'PrReviewTabSelector',
-      prop: 'activeTab',
-      value: 'overview',
-    });
-    expect(selector?.props).toEqual(expect.objectContaining({ disabledTabs: [] }));
+    for (const tab of ['files', 'discussion'] as const) {
+      prQueryResult = {
+        data: {
+          title: 'Bump the dep',
+          state: 'open',
+          mergeable: true,
+          headSha: 'head-1',
+          counts: { changedFiles: 2 },
+          commentCount: 3,
+        },
+        isLoading: false,
+        isError: true,
+        error: { data: { code: 'BAD_GATEWAY' } },
+        isFetching: false,
+      };
+      vi.mocked(React.useState).mockReturnValueOnce([tab, vi.fn<() => void>()]);
+      // eslint-disable-next-line new-cap
+      const element = PrReviewScreen({ owner: 'octocat', repo: 'hello', number: 7 });
+      const selector = findElement({
+        node: element,
+        type: 'PrReviewTabSelector',
+        prop: 'activeTab',
+        value: tab,
+      });
+      expect(selector?.props).toEqual(
+        expect.objectContaining({ activeTab: tab, disabledTabs: [], discussionCount: 3 })
+      );
+      const bodyType = tab === 'files' ? 'PrReviewFilesTab' : 'PrReviewDiscussionTab';
+      expect(
+        findElement({
+          node: element,
+          type: bodyType,
+          prop: 'owner',
+          value: 'octocat',
+        })
+      ).not.toBeNull();
+    }
   });
 
   it('disables Review and Merge at the Bitbucket organization boundary', () => {

@@ -4691,6 +4691,13 @@
       "when": 1798747894753,
       "tag": "0669_security_finding_notifications_pending_created_at_index",
       "breakpoints": true
+    },
+    {
+      "idx": 670,
+      "version": "7",
+      "when": 1798747894754,
+      "tag": "0670_cli_sessions_v2_root_session_updated_ms_index",
+      "breakpoints": true
     }
   ]
 }

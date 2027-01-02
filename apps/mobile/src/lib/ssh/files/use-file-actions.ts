@@ -53,8 +53,10 @@ export function useFileActions({
 }: FileActionsInput) {
   const { t } = useTranslation();
   const previewRequest = useRef(0);
+  const previewEpoch = useRef(0);
   const previewCache = useRef<PreviewCacheFile | null>(null);
   const previewDownload = useRef<AbortController | null>(null);
+  const renderEpoch = previewEpoch.current;
 
   function dropPreviewCache() {
     previewCache.current?.release();
@@ -146,6 +148,7 @@ export function useFileActions({
 
   async function openPreview(entry: SftpEntry) {
     previewRequest.current += 1;
+    previewEpoch.current += 1;
     const request = previewRequest.current;
     abortPreviewDownload();
     const kind = previewKindOf(entry);
@@ -208,7 +211,7 @@ export function useFileActions({
       }
       const text = await new File(allocated.uri).text();
       if (request === previewRequest.current) {
-        setPreview({ ...base, loading: false, text });
+        setPreview({ ...base, loading: false, uri: allocated.uri, text });
       } else {
         allocated.release();
       }
@@ -227,6 +230,9 @@ export function useFileActions({
         }
       }
       cache?.release();
+      if (previewCache.current === cache) {
+        previewCache.current = null;
+      }
       if (request === previewRequest.current) {
         setPreview({ ...base, loading: false, code });
       }
@@ -243,11 +249,43 @@ export function useFileActions({
     setPreview(null);
     if (entry === undefined) {
       previewRequest.current += 1;
+      previewEpoch.current += 1;
       abortPreviewDownload();
       dropPreviewCache();
+      setPendingRetry(null);
       return;
     }
     void openPreview(entry);
+  }
+
+  async function sharePreview() {
+    if (renderEpoch !== previewEpoch.current) {
+      return;
+    }
+    if (preview === null || preview.loading) {
+      return;
+    }
+    if (preview.code === PREVIEW_TOO_LARGE) {
+      if (sftpId !== null && pendingRetry !== null) {
+        setPendingShare(
+          startDownload({ sessionId, sftpId, remotePath: pendingRetry, name: preview.name })
+        );
+      }
+      return;
+    }
+    if (preview.code !== null) {
+      return;
+    }
+    const uri = preview.uri;
+    if (uri === null || previewCache.current?.uri !== uri) {
+      return;
+    }
+    try {
+      registerTempFile(uri);
+      await shareLocalFile(uri);
+    } catch {
+      toast.error(t('ssh.files.shareFailed'));
+    }
   }
 
   function shareFile(name: string) {
@@ -349,20 +387,25 @@ export function useFileActions({
     busy,
     closePreview: () => {
       previewRequest.current += 1;
+      previewEpoch.current += 1;
       abortPreviewDownload();
       dropPreviewCache();
+      setPendingRetry(null);
       setPreview(null);
     },
     retryPreview,
     /** Dev fixtures only: a preview the gate photographs without a server. */
     showPreview: (next: FilePreview) => {
       previewRequest.current += 1;
+      previewEpoch.current += 1;
       abortPreviewDownload();
       dropPreviewCache();
+      setPendingRetry(null);
       setPreview(next);
     },
     openEntry,
     openPreview,
+    sharePreview,
     shareFile,
     pick,
     renameEntry,

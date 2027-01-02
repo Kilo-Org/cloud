@@ -35,7 +35,7 @@ type ToolPartRendererProps = {
   renderPart?: RenderPartFn;
   onOpenChildSession?: OpenChildSession;
   modelOptions?: SessionModelOption[];
-  resolveRemoteMcpView?: (toolName: string) => RemoteMcpToolView | undefined;
+  resolveRemoteMcpView?: (toolName: string, callId: string) => RemoteMcpToolView | undefined;
 };
 
 export function ToolPartRenderer({
@@ -120,7 +120,9 @@ export function ToolPartRenderer({
       // row, once the call has an answer to hand it. Every other tool, and every
       // call still running or failed, keeps the row it has always had.
       const view =
-        part.state.status === 'completed' ? resolveRemoteMcpView?.(part.tool) : undefined;
+        part.state.status === 'completed'
+          ? resolveRemoteMcpView?.(part.tool, part.callID)
+          : undefined;
       card =
         view === undefined ? (
           <GenericToolCard part={part} />

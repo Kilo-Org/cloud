@@ -1,15 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { z } from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
-import {
-  assertOAuthOrganizationSso,
-  buildInteractiveOrganizationSsoContext,
-  OrganizationSsoRequiredError,
-  signedOrganizationScopeMismatchResponse,
-} from '@/lib/integrations/oauth/common';
 import { requireKiloClawAccess } from '@/lib/kiloclaw/access-gate';
 import { requireOrganizationKiloClawComputeEntitlement } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getActiveInstance, getActiveOrgInstance } from '@/lib/kiloclaw/instance-registry';
@@ -25,8 +17,10 @@ import {
 } from '@/lib/integrations/google/oauth-outcomes';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import type { Owner } from '@/lib/integrations/core/types';
-
-const OrganizationIdSchema = z.string().uuid();
+import {
+  enforceGoogleOAuthOrganizationAccess,
+  resolveGoogleOAuthOrganizationIdParam,
+} from '@/lib/integrations/google/oauth-auth';
 
 /**
  * Google OAuth Connect
@@ -52,40 +46,12 @@ export async function GET(request: NextRequest) {
     const capabilities = [...DEFAULT_GOOGLE_CAPABILITIES];
 
     const organizationIdParam = request.nextUrl.searchParams.get('organizationId');
-    const scopeMismatch = signedOrganizationScopeMismatchResponse(auth, organizationIdParam);
-    if (scopeMismatch) return scopeMismatch;
-    if (organizationIdParam) {
-      const parsedOrgId = OrganizationIdSchema.safeParse(organizationIdParam);
-      if (!parsedOrgId.success) {
-        return NextResponse.redirect(
-          new URL(
-            buildGoogleOAuthSettingsPath(
-              undefined,
-              'error',
-              GOOGLE_OAUTH_ERROR_CODE.INVALID_ORGANIZATION
-            ),
-            APP_URL
-          )
-        );
-      }
-      organizationId = parsedOrgId.data;
-      await ensureMemberOrganizationAccess(user, organizationId);
-      try {
-        await assertOAuthOrganizationSso(
-          buildInteractiveOrganizationSsoContext(auth),
-          organizationId
-        );
-      } catch (error) {
-        if (error instanceof OrganizationSsoRequiredError) {
-          const redirectPath = buildGoogleOAuthSettingsPath(
-            organizationId,
-            'error',
-            GOOGLE_OAUTH_ERROR_CODE.UNAUTHORIZED
-          );
-          return NextResponse.redirect(new URL(redirectPath, APP_URL));
-        }
-        throw error;
-      }
+    const resolvedOrganizationId = resolveGoogleOAuthOrganizationIdParam(auth, organizationIdParam);
+    if (!resolvedOrganizationId.ok) return resolvedOrganizationId.response;
+    organizationId = resolvedOrganizationId.organizationId;
+    const accessResponse = await enforceGoogleOAuthOrganizationAccess(auth, organizationId);
+    if (accessResponse) return accessResponse;
+    if (organizationId) {
       await requireOrganizationKiloClawComputeEntitlement(organizationId);
     } else {
       await requireKiloClawAccess(user.id);

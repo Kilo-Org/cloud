@@ -5,7 +5,7 @@ import {
   agent_environment_profile_kilo_commands,
   agent_environment_profile_instructions,
 } from '@kilocode/db/schema';
-import { StoredAgentConfigSchema } from '@kilocode/db/schema-types';
+import { SKILL_SOURCE_TYPES, StoredAgentConfigSchema } from '@kilocode/db/schema-types';
 import { eq, max, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -63,15 +63,7 @@ export type PostImportKiloCommand = {
   enabled: boolean;
 };
 
-export type PostImportSkill = {
-  name: string;
-  description: string | null;
-  rawMarkdown: string;
-  files: Record<string, string>;
-  enabled: boolean;
-  sourceType: 'marketplace' | 'custom' | 'skills-sh';
-  sourceUrl: string | null;
-};
+export type PostImportSkill = z.infer<typeof postImportSkillSchema>;
 
 export type PostImportInstruction = {
   name: string;
@@ -146,7 +138,7 @@ export const postImportSkillSchema = z.object({
   rawMarkdown: z.string(),
   files: z.record(z.string(), z.string()),
   enabled: z.boolean(),
-  sourceType: z.enum(['marketplace', 'custom', 'skills-sh']),
+  sourceType: z.enum(SKILL_SOURCE_TYPES),
   sourceUrl: z.string().nullable(),
 });
 

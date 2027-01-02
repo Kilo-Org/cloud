@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { __resetTempFileRegistryForTests, registerTempFile } from '@/lib/temp-file-registry';
 import { fakeFs } from './fake-file-system.test-helpers';
 import { allocatePreviewCache, sweepPreviewCache } from './preview-cache';
 
@@ -23,12 +24,14 @@ function allocate(name: string) {
 
 beforeEach(() => {
   fakeFs.reset();
+  __resetTempFileRegistryForTests();
 });
 
 afterEach(() => {
   for (const cache of allocated.splice(0)) {
     cache.release();
   }
+  __resetTempFileRegistryForTests();
 });
 
 describe('allocatePreviewCache', () => {
@@ -51,6 +54,16 @@ describe('allocatePreviewCache', () => {
     cache.release();
 
     expect(fakeFs.files.has(cache.uri)).toBe(false);
+  });
+
+  it('keeps a shared copy the receiving app may still read', () => {
+    const cache = allocate('report.txt');
+    fakeFs.files.set(cache.uri, 'text');
+    registerTempFile(cache.uri);
+
+    cache.release();
+
+    expect(fakeFs.files.has(cache.uri)).toBe(true);
   });
 
   it('tolerates repeats and copies that were never written', () => {
@@ -83,6 +96,20 @@ describe('sweepPreviewCache', () => {
     sweepPreviewCache();
 
     expect(fakeFs.files.has(live.uri)).toBe(true);
+    expect(fakeFs.files.has(stale)).toBe(false);
+  });
+
+  it('keeps a shared preview copy registered with the temp-file reaper', () => {
+    const shared = allocate('shared.png');
+    fakeFs.files.set(shared.uri, 'bytes');
+    registerTempFile(shared.uri);
+    shared.release();
+    const stale = `${previewDirectory}/preview-old-image.png`;
+    fakeFs.files.set(stale, 'bytes');
+
+    sweepPreviewCache();
+
+    expect(fakeFs.files.has(shared.uri)).toBe(true);
     expect(fakeFs.files.has(stale)).toBe(false);
   });
 

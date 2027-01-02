@@ -294,6 +294,42 @@ class BoundedOutputQueueTest {
   }
 
   @Test
+  fun containsFirstDeliveryExceptionsAndNotifiesCompletionWithQueuedBytesRemaining() {
+    val scheduled = ArrayDeque<() -> Unit>()
+    val errors = mutableListOf<Exception>()
+    var completions = 0
+    var failData = true
+
+    val queue = BoundedOutputQueue(
+      maxPendingBytes = 128,
+      maxDrainBytes = 64,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { _, _, _ ->
+        if (failData) throw IllegalStateException("data failure")
+      },
+      deliverClosed = { _, _ -> },
+      deliverDrainComplete = { completions++ },
+      onDeliveryError = { errors.add(it) },
+    )
+
+    queue.enqueue(ByteArray(64) { 1 })
+    queue.enqueue(ByteArray(64) { 1 })
+    queue.enqueue(byteArrayOf(2))
+    scheduled.removeFirst().invoke()
+
+    assertEquals(1, errors.size)
+    assertEquals(65, queue.currentPendingBytes())
+    assertEquals(1, scheduled.size)
+    assertEquals(1, completions)
+
+    failData = false
+    while (scheduled.isNotEmpty()) {
+      scheduled.removeFirst().invoke()
+    }
+    assertEquals(0, queue.currentPendingBytes())
+  }
+
+  @Test
   fun containsContinuationExceptionsAndReschedulesRemainingBytes() {
     val scheduled = ArrayDeque<() -> Unit>()
     val errors = mutableListOf<Exception>()

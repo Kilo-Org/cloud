@@ -177,8 +177,10 @@ internal class BoundedOutputQueue(
               deliverData(toDeliver.data, offset, count)
             }
           } else {
-            deliverData(toDeliver.data, offset, count)
+            // Mark the attempt before delivery so a partial first-delivery
+            // failure still notifies completion for bytes already applied.
             deliveredAny = true
+            deliverData(toDeliver.data, offset, count)
           }
         } catch (error: Exception) {
           failed = true

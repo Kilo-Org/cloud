@@ -426,12 +426,15 @@ class Parser {
     if (this.accept('try')) {
       const body = this.parseBody();
       const catches = [];
+      this.skipNewlines();
       while (this.accept('catch')) {
+        if (catches.length > 0) throw new Error('multiple catch clauses are not supported');
         this.expect('(');
         const name = this.next().value;
         if (this.accept(':')) this.skipType(true);
         this.expect(')');
         catches.push({ name, body: this.parseBody() });
+        this.skipNewlines();
       }
       let finalizer = null;
       if (this.accept('finally')) finalizer = this.parseBody();
@@ -1572,6 +1575,34 @@ function deliveredBytes(delivered) {
   assert.equal(scheduled.length, 1);
   drainAll(scheduled);
   assert.equal(String.fromCharCode(...deliveredBytes(delivered)), 'helloafter');
+}
+
+// A first-delivery exception aborts the slice even when budget and queued bytes remain.
+{
+  const errors = [];
+  let failData = true;
+  const { queue, scheduled, completed } = createQueue({
+    maxPendingBytes: 128,
+    maxDrainBytes: 64,
+    onData: () => {
+      if (failData) throw new Error('data failure');
+    },
+    onError: (_q, error) => {
+      errors.push(error.message);
+    },
+  });
+  queue.enqueue(Uint8Array.from({ length: 64 }, () => 1));
+  queue.enqueue(Uint8Array.from({ length: 64 }, () => 1));
+  queue.enqueue(Uint8Array.from([2]));
+  assert.doesNotThrow(() => scheduled.shift()());
+  assert.deepEqual(errors, ['data failure']);
+  assert.equal(queue.currentPendingBytes(), 65);
+  assert.equal(scheduled.length, 1);
+  assert.equal(completed.length, 1);
+
+  failData = false;
+  drainAll(scheduled);
+  assert.equal(queue.currentPendingBytes(), 0);
 }
 
 // Continuation exceptions stop the slice and reschedule the remaining bytes.

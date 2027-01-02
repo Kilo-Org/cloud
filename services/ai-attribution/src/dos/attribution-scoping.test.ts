@@ -78,11 +78,14 @@ function cursor(rows: SqlRow[], columns: string[]) {
   };
 }
 
-function sqlStorage(database: DatabaseSync, onQuery: () => void) {
+function sqlStorage(
+  database: DatabaseSync,
+  onQuery: (query: string, params: readonly SQLInputValue[]) => void
+) {
   return {
     sql: {
       exec: (query: string, ...params: SQLInputValue[]) => {
-        onQuery();
+        onQuery(query, params);
         // Cloudflare Durable Objects SQLite allows at most 100 bound parameters.
         if (params.length > 100) {
           throw new Error(`too many SQL variables: ${params.length}`);
@@ -115,14 +118,17 @@ function openTracker(): {
   ready: Promise<unknown>;
   database: DatabaseSync;
   queryCount: () => number;
+  statements: { query: string; params: readonly SQLInputValue[] }[];
 } {
   const database = new DatabaseSync(':memory:');
   database.exec('PRAGMA foreign_keys = ON');
   let queries = 0;
+  const statements: { query: string; params: readonly SQLInputValue[] }[] = [];
   let ready: Promise<unknown> = Promise.resolve();
   const ctx = {
-    storage: sqlStorage(database, () => {
+    storage: sqlStorage(database, (query, params) => {
       queries += 1;
+      statements.push({ query, params });
     }),
     blockConcurrencyWhile: (run: () => Promise<unknown>) => {
       ready = run();
@@ -133,7 +139,7 @@ function openTracker(): {
     ctx as unknown as ConstructorParameters<typeof AttributionTrackerDO>[0],
     {} as ConstructorParameters<typeof AttributionTrackerDO>[1]
   );
-  return { tracker, ready, database, queryCount: () => queries };
+  return { tracker, ready, database, queryCount: () => queries, statements };
 }
 
 /** Every stored row, read straight from the SQLite file the tracker writes. */
@@ -1093,78 +1099,52 @@ describe('attribution event pagination', () => {
   });
 
   it('validates page limits and uses the status composite index without a temp b-tree', async () => {
-    const { tracker, ready, database } = openTracker();
+    const { tracker, ready, database, statements } = openTracker();
     await ready;
 
     for (const limit of [0, -1, 1.5, 201]) {
       expect(() => tracker.getAttributionEventsPage(TARGET_A, { limit })).toThrow(RangeError);
     }
 
-    const plan = (
-      database
-        .prepare(
-          `EXPLAIN QUERY PLAN
-           SELECT id, task_id, created_at
-           FROM attributions_metadata
-           WHERE status = 'accepted'
-             AND organization_id = ?
-             AND project_id = ?
-             AND file_path = ?
-             AND branch = ?
-             AND (created_at < ? OR (created_at = ? AND id < ?))
-           ORDER BY created_at DESC, id DESC
-           LIMIT ?`
-        )
-        .all(
-          ORG,
-          TARGET_A.project_id,
-          TARGET_A.file_path,
-          'main',
-          '2026-10-30 10:00:00',
-          '2026-10-30 10:00:00',
-          100,
-          51
-        ) as {
-        detail: string;
-      }[]
-    )
-      .map(row => row.detail)
-      .join('\n');
+    const explainCursorQuery = (branch?: string): string => {
+      statements.length = 0;
+      tracker.getAttributionEventsPage(TARGET_A, {
+        branch,
+        limit: 100,
+        cursor: { created_at: '2026-10-30 10:00:00', id: 100 },
+      });
+      const statement = statements.find(({ query }) =>
+        /from\s+"?attributions_metadata"?/i.test(query)
+      );
+      if (!statement) {
+        throw new Error('Expected the attribution metadata query to be executed');
+      }
+      return (
+        database.prepare(`EXPLAIN QUERY PLAN ${statement.query}`).all(...statement.params) as {
+          detail: string;
+        }[]
+      )
+        .map(row => row.detail)
+        .join('\n');
+    };
 
-    expect(plan).toContain('idx_target_status_branch_created_id');
+    const plan = explainCursorQuery('main');
+
+    // SQLite can pick either target status composite index when statistics are absent;
+    // the row-value cursor must still be a seek constraint on created_at.
+    expect(plan).toMatch(
+      /SEARCH attributions_metadata USING INDEX idx_target_status_(?:branch_)?created_id \(.*created_at<\?/
+    );
     expect(plan.toUpperCase()).not.toContain('TEMP B-TREE');
 
-    const unbranchedPlan = (
-      database
-        .prepare(
-          `EXPLAIN QUERY PLAN
-           SELECT id, task_id, created_at
-           FROM attributions_metadata
-           WHERE status = 'accepted'
-             AND organization_id = ?
-             AND project_id = ?
-             AND file_path = ?
-             AND (created_at < ? OR (created_at = ? AND id < ?))
-           ORDER BY created_at DESC, id DESC
-           LIMIT ?`
-        )
-        .all(
-          ORG,
-          TARGET_A.project_id,
-          TARGET_A.file_path,
-          '2026-10-30 10:00:00',
-          '2026-10-30 10:00:00',
-          100,
-          51
-        ) as {
-        detail: string;
-      }[]
-    )
-      .map(row => row.detail)
-      .join('\n');
+    const unbranchedPlan = explainCursorQuery();
 
     expect(unbranchedPlan).toContain('idx_target_status_created_id');
     expect(unbranchedPlan).not.toContain('idx_target_status_branch_created_id');
+    expect(unbranchedPlan).toContain(
+      'SEARCH attributions_metadata USING INDEX idx_target_status_created_id'
+    );
+    expect(unbranchedPlan).toContain('created_at<?');
     expect(unbranchedPlan.toUpperCase()).not.toContain('TEMP B-TREE');
   });
 });

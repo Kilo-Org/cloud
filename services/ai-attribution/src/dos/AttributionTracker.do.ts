@@ -469,7 +469,7 @@ export class AttributionTrackerDO extends DurableObject<Env> {
     }
     if (cursor) {
       conditions.push(
-        sql`(${attributionsMetadata.created_at} < ${cursor.created_at} OR (${attributionsMetadata.created_at} = ${cursor.created_at} AND ${attributionsMetadata.id} < ${cursor.id}))`
+        sql`(${attributionsMetadata.created_at}, ${attributionsMetadata.id}) < (${cursor.created_at}, ${cursor.id})`
       );
     }
 

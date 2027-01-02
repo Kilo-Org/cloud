@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 const DOLLAR_TAG_RE = /^\$([A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/u;
@@ -14,7 +15,15 @@ function error(message) {
   return new Error(message);
 }
 
-function parseSidecarUrl(raw) {
+function decodeUrlPart(value, label) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw error(`DATABASE_URL has invalid ${label} encoding`);
+  }
+}
+
+export function parseSidecarUrl(raw) {
   if (typeof raw !== 'string' || raw === '') throw error('DATABASE_URL is required');
   let url;
   try {
@@ -25,16 +34,32 @@ function parseSidecarUrl(raw) {
   if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') {
     throw error('DATABASE_URL must use postgres:// or postgresql://');
   }
-  if (!LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) {
-    throw error(`DATABASE_URL must target a loopback sidecar, got ${JSON.stringify(url.hostname)}`);
+  if (url.search !== '') {
+    throw error('DATABASE_URL must not include query parameters');
   }
-  if (url.username !== 'postgres') {
+  const hostname = url.hostname.toLowerCase();
+  if (!LOOPBACK_HOSTS.has(hostname)) {
+    throw error(`DATABASE_URL must target a loopback sidecar, got ${JSON.stringify(hostname)}`);
+  }
+  const port = url.port === '' ? 5432 : Number(url.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw error('DATABASE_URL has an invalid port');
+  }
+  const user = decodeUrlPart(url.username, 'user');
+  if (user !== 'postgres') {
     throw error('DATABASE_URL must use the postgres sidecar role');
   }
-  if (url.pathname.replace(/^\//, '') !== 'postgres') {
+  const database = decodeUrlPart(url.pathname.replace(/^\//, ''), 'database');
+  if (database !== 'postgres') {
     throw error('DATABASE_URL must target the postgres database');
   }
-  return raw;
+  return {
+    host: hostname.replace(/^\[|\]$/g, ''),
+    port,
+    user,
+    password: decodeUrlPart(url.password, 'password'),
+    database,
+  };
 }
 
 function loadPg() {
@@ -68,6 +93,7 @@ function skipBlockComment(text, index) {
       cursor += 1;
     }
   }
+  if (depth > 0) throw error('unterminated /* comment');
   return cursor;
 }
 
@@ -213,9 +239,11 @@ async function runGset(client, buffer, vars) {
     result = await client.query(queries[index]);
     if (index !== queries.length - 1) printRows(result);
   }
-  if (!result || !Array.isArray(result.rows) || result.rows.length === 0) {
+  if (!result || !Array.isArray(result.rows)) {
     throw error('\\gset query returned no rows');
   }
+  if (result.rows.length === 0) throw error('\\gset query returned no rows');
+  if (result.rows.length !== 1) throw error('more than one row returned for \\gset');
   const row = result.rows[0];
   for (const field of result.fields ?? []) {
     vars.set(field.name, formatValue(row[field.name]));
@@ -235,7 +263,7 @@ function evaluateIf(expression, vars) {
   throw error(`unsupported \\if value ${JSON.stringify(value)}`);
 }
 
-async function executeFile(client, filePath, vars) {
+export async function executeFile(client, filePath, vars) {
   const source = readFileSync(filePath, 'utf8');
   let buffer = '';
   const conditions = [];
@@ -263,6 +291,9 @@ async function executeFile(client, filePath, vars) {
         if (conditions.length === 0) throw error(`${filePath}: \\endif without \\if`);
         active = conditions.pop();
         continue;
+      }
+      if (command === 'else' || command === 'elif') {
+        throw error(`${filePath}: unsupported psql meta-command \\${command}`);
       }
       if (!active) continue;
       if (command === 'i' || command === 'ir') {
@@ -294,35 +325,41 @@ async function executeFile(client, filePath, vars) {
   await flush();
 }
 
-async function main() {
-  const files = process.argv.slice(2);
-  if (files.length === 0) throw error('usage: run-sidecar-sql.mjs <script.sql> [...]');
-  const connectionString = parseSidecarUrl(process.env.DATABASE_URL);
-  const { Client } = loadPg();
-  const client = new Client({ connectionString });
-  await client.connect();
-  try {
-    const versionResult = await client.query(
-      "SELECT current_setting('server_version_num')::int AS version"
-    );
-    const version = Number(versionResult.rows[0]?.version ?? 0);
-    if (!Number.isInteger(version) || version < 160000) {
-      throw error(
-        `sidecar PostgreSQL must be 16 or newer, got ${String(versionResult.rows[0]?.version)}`
+export async function runFiles({ Client, config, files }) {
+  for (const filePath of files) {
+    const client = new Client(config);
+    try {
+      await client.connect();
+      const versionResult = await client.query(
+        "SELECT current_setting('server_version_num')::int AS version"
       );
-    }
-    const vars = new Map();
-    for (const filePath of files) {
+      const version = Number(versionResult.rows[0]?.version ?? 0);
+      if (!Number.isInteger(version) || version < 160000) {
+        throw error(
+          `sidecar PostgreSQL must be 16 or newer, got ${String(versionResult.rows[0]?.version)}`
+        );
+      }
+      const vars = new Map();
       await executeFile(client, resolve(filePath), vars);
+    } finally {
+      await client.end().catch(() => undefined);
     }
-  } finally {
-    await client.end().catch(() => undefined);
   }
 }
 
-main().catch(cause => {
-  process.stderr.write(
-    `browser-acl sidecar: ${cause instanceof Error ? cause.message : String(cause)}\n`
-  );
-  process.exitCode = 1;
-});
+async function main() {
+  const files = process.argv.slice(2);
+  if (files.length === 0) throw error('usage: run-sidecar-sql.mjs <script.sql> [...]');
+  const config = parseSidecarUrl(process.env.DATABASE_URL);
+  const { Client } = loadPg();
+  await runFiles({ Client, config, files });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(cause => {
+    process.stderr.write(
+      `browser-acl sidecar: ${cause instanceof Error ? cause.message : String(cause)}\n`
+    );
+    process.exitCode = 1;
+  });
+}

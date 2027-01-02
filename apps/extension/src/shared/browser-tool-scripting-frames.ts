@@ -287,18 +287,6 @@ export const spliceScriptingFrames = async (
         const placeholder = placeholders.get(index);
         const line = part.lines[index];
 
-        if (launched.has(index)) {
-          if (placeholder !== undefined && line !== undefined) {
-            const target = resolveTarget(line, placeholder);
-
-            if (target.kind === 'read') {
-              claimed += readableDescendants(String(target.child.id));
-            }
-          }
-
-          return true;
-        }
-
         if (
           reads + claimed >= MAX_SCRIPTING_FRAME_READS ||
           produced + (index - start) >= MAX_BROWSER_TOOL_SNAPSHOT_LINES

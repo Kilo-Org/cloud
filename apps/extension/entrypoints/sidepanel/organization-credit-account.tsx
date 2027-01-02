@@ -121,7 +121,6 @@ export const useOrganizationCreditAccount = (
     const nextOrganizationId = getSelectableOrganizationId({
       organizations: reconciliationOrganizations,
       selectedOrganizationId: selectedOrganizationIdRef.current,
-      storedOrganizationId: null,
     });
 
     if (nextOrganizationId !== selectedOrganizationIdRef.current) {

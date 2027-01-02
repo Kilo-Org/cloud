@@ -677,49 +677,6 @@ export const seedExtensionAuth = async (
   );
 };
 
-export const setExtensionSyncStorage = async (
-  page: Page,
-  items: Record<string, unknown>
-): Promise<void> => {
-  await page.evaluate(
-    storageItems =>
-      new Promise<void>((resolve, reject) => {
-        const chromeApi = (
-          globalThis as typeof globalThis & {
-            chrome?: {
-              runtime?: { lastError?: { message?: string } };
-              storage?: {
-                sync?: {
-                  set: (items: Record<string, unknown>, callback: () => void) => void;
-                };
-              };
-            };
-          }
-        ).chrome;
-
-        const runtime = chromeApi?.runtime;
-        const storage = chromeApi?.storage?.sync;
-
-        if (runtime === undefined || storage === undefined) {
-          reject(new Error('Extension sync storage is unavailable.'));
-          return;
-        }
-
-        storage.set(storageItems, () => {
-          const message = runtime.lastError?.message;
-
-          if (message !== undefined && message !== '') {
-            reject(new Error(message));
-            return;
-          }
-
-          resolve();
-        });
-      }),
-    items
-  );
-};
-
 export const readExtensionSyncStorage = (page: Page, key: string): Promise<unknown> =>
   page.evaluate(
     storageKey =>

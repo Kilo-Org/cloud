@@ -324,32 +324,6 @@ const parseServerSentEventBlock = (block: string): string | undefined => {
 
   return data;
 };
-const scanServerSentEvents = (text: string, onData: (data: string) => boolean): boolean => {
-  let recordStart = 0;
-
-  for (;;) {
-    const separator = findRecordSeparator(text, recordStart);
-
-    if (separator === undefined) {
-      break;
-    }
-
-    const data = parseServerSentEventBlock(text.slice(recordStart, separator.index));
-    if (data !== undefined && data.length > 0 && onData(data)) {
-      return true;
-    }
-    recordStart = separator.index + separator.length;
-  }
-
-  if (recordStart < text.length) {
-    const data = parseServerSentEventBlock(text.slice(recordStart));
-    if (data !== undefined && data.length > 0 && onData(data)) {
-      return true;
-    }
-  }
-
-  return false;
-};
 const mergeStreamingToolCall = (
   toolCallsByIndex: Map<number, StreamingToolCallBuffer>,
   value: unknown
@@ -553,27 +527,6 @@ const toCompletion = (
   };
 };
 
-// eslint-disable-next-line max-params -- The test-only parser mirrors the live consume signature.
-export const parseKiloGatewayChatCompletionStream = (
-  text: string,
-  allowedToolNames: ReadonlySet<KiloGatewayToolName>,
-  onContentDelta: (delta: string) => void,
-  onReasoningDelta: (delta: string) => void = () => {}
-): KiloGatewayChatCompletion => {
-  const accumulator: StreamingAccumulator = {
-    content: '',
-    finishReason: undefined,
-    reasoning: '',
-    reasoningDetailsByIndex: new Map(),
-    toolCallsByIndex: new Map(),
-    usage: undefined,
-  };
-  const handlers = { onContentDelta, onReasoningDelta };
-
-  scanServerSentEvents(text, data => applyStreamingData(accumulator, data, handlers));
-
-  return toCompletion(accumulator, allowedToolNames);
-};
 const consumeKiloGatewayChatCompletionStream = async (
   readNext: () => Promise<ReadableStreamReadResult<Uint8Array>>,
   handlers: StreamingDeltaHandlers,

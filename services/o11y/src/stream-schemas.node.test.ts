@@ -526,11 +526,11 @@ describe('metrics stream schema contracts', () => {
       {
         requestedModel: 'truncated-tools',
         toolsAvailable: [
-          `function:"${'a'.repeat(300)}"`,
-          `function:\\${'b'.repeat(300)}`,
-          `function:\ud800${'c'.repeat(300)}`,
+          `function:"${'a'.repeat(4200)}"`,
+          `function:\\${'b'.repeat(4200)}`,
+          `function:\ud800${'c'.repeat(4200)}`,
         ],
-        toolsUsed: [`"${'\\"\n\ud800'.repeat(100)}`],
+        toolsUsed: [`"${'\\"\n\ud800'.repeat(900)}`],
       },
     ];
 
@@ -538,6 +538,24 @@ describe('metrics stream schema contracts', () => {
       const interestingParams = baseParams(overrides);
       const interestingRecord = await captureRecord(interestingParams);
       const interestingBytes = recordBytes(interestingRecord);
+
+      if (overrides.requestedModel === 'truncated-tools') {
+        const availableJson = interestingRecord.tools_available as string;
+        const usedJson = interestingRecord.tools_used as string;
+        const availableTools = JSON.parse(availableJson) as string[];
+        const usedTools = JSON.parse(usedJson) as string[];
+        expect(Buffer.byteLength(availableJson, 'utf8')).toBeLessThanOrEqual(4096);
+        expect(Buffer.byteLength(usedJson, 'utf8')).toBeLessThanOrEqual(4096);
+        expect(availableTools).toHaveLength(3);
+        expect(usedTools).toHaveLength(1);
+        for (const tool of [...availableTools, ...usedTools]) {
+          expect(Buffer.byteLength(tool, 'utf8')).toBeLessThanOrEqual(256);
+        }
+        expect(availableTools[0]).toBe(`function:"${'a'.repeat(246)}`);
+        expect(availableTools[1]).toBe(`function:\\${'b'.repeat(246)}`);
+        expect(availableTools[2]).toBe(`function:\ud800${'c'.repeat(244)}`);
+        expect(usedTools[0]).toBe(('"' + '\\"\n\ud800'.repeat(43)).slice(0, -1));
+      }
 
       // Batch JSON adds 2 bytes for "[]" and 1 byte for the separating comma.
       const padForTotal = (totalBytes: number) => {

@@ -1,10 +1,12 @@
+import { CLOUD_AGENT_NEXT_ENVIRONMENT_BUILD_READ_SCOPE } from '@kilocode/uts-contracts';
+
 /**
  * The exact environment-build reads one personal browser session may reach. The web app mints
  * `cloud-agent-next:environment-build.read` from a scoped browser session; the Worker admits that
  * token only on these two GET paths.
  * Build, cancel and the deletion notice stay on the customer token, because they mutate.
  */
-export const PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE = 'cloud-agent-next:environment-build.read';
+export const PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE = CLOUD_AGENT_NEXT_ENVIRONMENT_BUILD_READ_SCOPE;
 
 /** The permitted personal environment-build read procedures, in contract order. */
 export const PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURE_NAMES = [

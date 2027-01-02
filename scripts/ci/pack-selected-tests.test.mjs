@@ -782,6 +782,97 @@ test('same-workspace heavy plus non-divisible light rows allocate enough packed 
   }
 });
 
+test('same-workspace light lanes respect the 22s lane budget boundary', () => {
+  const plan = lightWeights => {
+    const rows = [
+      row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-1', MED),
+      ...lightWeights.map((_, index) =>
+        row('auto-routing-benchmark', 'services/auto-routing-benchmark', `vitest-${index + 2}`, MED)
+      ),
+    ];
+    const weights = {
+      'auto-routing-benchmark#vitest-1': 45,
+      ...Object.fromEntries(
+        lightWeights.map((weight, index) => [`auto-routing-benchmark#vitest-${index + 2}`, weight])
+      ),
+    };
+    return packMatrix(rows, {
+      enabled: true,
+      runnerMedium: MED,
+      runnerDefault: DEF,
+      minPackedRows: 2,
+      weights,
+    });
+  };
+
+  // 12s + 11s = 23s exceeds the 22s lane target, so same-workspace lights
+  // need two separate light bins after the 45s heavy solo bin.
+  const split = plan([12, 11]);
+  const splitPacked = split.matrix.filter(r => r.bin);
+  assert.equal(splitPacked.length, 3);
+  assert.equal(split.bins.length, 3);
+  const splitLightBins = splitPacked.filter(bin => !bin.members.some(m => m.suite === 'vitest-1'));
+  assert.equal(splitLightBins.length, 2, '12s and 11s light rows occupy distinct bins');
+  assert.deepEqual(
+    splitLightBins.map(bin => bin.predictedSeconds).sort((a, b) => a - b),
+    [11, 12]
+  );
+  for (const bin of splitLightBins)
+    assert.ok(
+      bin.predictedSeconds <= TARGET_LANE_SECONDS,
+      `light bin ${bin.bin} predicted ${bin.predictedSeconds}s`
+    );
+
+  // 11s + 11s = 22s fits exactly at the lane target, so both lights share
+  // one lane and one light bin after the 45s heavy solo bin.
+  const shared = plan([11, 11]);
+  const sharedPacked = shared.matrix.filter(r => r.bin);
+  assert.equal(sharedPacked.length, 2);
+  assert.equal(shared.bins.length, 2);
+  const sharedLightBins = sharedPacked.filter(
+    bin => !bin.members.some(m => m.suite === 'vitest-1')
+  );
+  assert.equal(sharedLightBins.length, 1);
+  assert.equal(sharedLightBins[0].predictedSeconds, TARGET_LANE_SECONDS);
+});
+
+test('light rows reserve descending first-fit-decreasing lanes for unsorted weights', () => {
+  const build = weights => {
+    const rows = weights.map((_, index) => {
+      const name = `ws-unsorted-${index + 1}`;
+      return row(name, `services/${name}`, null, DEF);
+    });
+    const weightByName = Object.fromEntries(
+      rows.map((member, index) => [member.name, weights[index]])
+    );
+    const { matrix } = packMatrix(rows, {
+      enabled: true,
+      runnerMedium: MED,
+      runnerDefault: DEF,
+      weights: weightByName,
+    });
+    const packed = matrix.filter(r => r.bin);
+    assert.deepEqual(ids(flat(matrix)), ids(rows));
+    for (const bin of packed) {
+      for (const lane of [0, 1]) {
+        const members = bin.members.filter(m => m.lane === lane);
+        if (members.length === 0) continue;
+        const laneLoad = members.reduce((sum, m) => sum + weightByName[m.name], 0);
+        assert.ok(
+          laneLoad <= TARGET_LANE_SECONDS,
+          `bin ${bin.bin} lane ${lane} stacks to ${laneLoad}s > ${TARGET_LANE_SECONDS}s`
+        );
+      }
+    }
+    return packed.length;
+  };
+
+  assert.equal(build([6, 6, 6, 6, 6, 16, 16, 16, 16, 16]), 3);
+  // Ascending first-fit would allocate 5 lanes (3 light bins) here, while
+  // descending first-fit-decreasing needs 4 lanes (2 light bins).
+  assert.equal(build([1, 1, 5, 6, 8, 9, 10, 10, 14, 14]), 2);
+});
+
 test('missing duplicate and malformed members fail planning', () => {
   assert.throws(() => packMatrix([{ name: 'x' }], { enabled: true }), /dir|runner/);
   const dup = [

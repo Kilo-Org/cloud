@@ -115,9 +115,11 @@ const boxesPayloadSchema = z.object({
   viewport: z.object({ height: z.number(), width: z.number() }).optional(),
 });
 const snapshotPayloadSchema = z.object({
-  hidden: z.array(z.string()).optional(),
-  values: z.array(z.string()).optional(),
+  hidden: z.unknown().optional(),
+  values: z.unknown().optional(),
 });
+const snapshotHiddenSchema = z.array(z.string());
+const snapshotValuesSchema = z.array(z.string());
 const capturedScreenshotSchema = z.object({ dataUrl: z.string() }).loose();
 
 const parsePayload = <Payload>(value: unknown, schema: z.ZodType<Payload>): Payload | undefined => {
@@ -301,14 +303,16 @@ export const readIsolatedSnapshotProbes = async (
 
   for (const { result } of results) {
     const payload = parsePayload(result, snapshotPayloadSchema);
+    const hidden = snapshotHiddenSchema.safeParse(payload?.hidden);
+    const values = snapshotValuesSchema.safeParse(payload?.values);
 
-    for (const text of payload?.hidden ?? []) {
+    for (const text of hidden.success ? hidden.data : []) {
       if (text !== '') {
         hiddenText.add(text);
       }
     }
 
-    for (const value of payload?.values ?? []) {
+    for (const value of values.success ? values.data : []) {
       if (value !== '') {
         sensitiveValues.add(value);
       }

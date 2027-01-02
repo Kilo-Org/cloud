@@ -493,7 +493,7 @@ describe('isolated agent probe in the page', () => {
           Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
             configurable: true,
             get(this: Element) {
-              return roots.get(this) ?? null;
+              return roots.get(this);
             },
           });
         },
@@ -592,21 +592,26 @@ describe('isolated agent probe in the page', () => {
   });
 
   it('ignores malformed and unreadable snapshot answers without failing', async () => {
-    const probe: IsolatedAgentProbe = request => {
-      if (request.kind !== 'snapshot') {
-        return Promise.resolve([]);
-      }
-
-      return Promise.resolve([
+    const probe: IsolatedAgentProbe = () =>
+      Promise.resolve([
         { frameId: 0, result: 'not json' },
         { frameId: 1, result: JSON.stringify({ hidden: 'not-an-array', values: [42] }) },
-        { frameId: 2, result: JSON.stringify({ hidden: ['Hidden', ''], values: ['secret', ''] }) },
+        {
+          frameId: 2,
+          result: JSON.stringify({ hidden: ['Hidden', ''], values: ['secret', ''] }),
+        },
+        {
+          frameId: 3,
+          result: JSON.stringify({ hidden: 'not-an-array', values: ['kept'] }),
+        },
+        { frameId: 4, result: JSON.stringify({ hidden: ['Hidden'], values: [42] }) },
       ]);
-    };
 
-    await expect(readIsolatedSnapshotProbes(probe, [0, 1, 2], ['Hidden'])).resolves.toStrictEqual({
+    await expect(
+      readIsolatedSnapshotProbes(probe, [0, 1, 2, 3, 4], ['Hidden'])
+    ).resolves.toStrictEqual({
       hiddenText: new Set(['Hidden']),
-      sensitiveValues: ['secret'],
+      sensitiveValues: ['secret', 'kept'],
     });
   });
 

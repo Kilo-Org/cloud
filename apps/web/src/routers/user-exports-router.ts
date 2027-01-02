@@ -46,6 +46,7 @@ import {
 import {
   assertOrganizationSso,
   assertSignedOrganizationTarget,
+  signedOrganizationIdFromContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   filterOrganizationIdsBySso,
@@ -184,7 +185,7 @@ async function exportableOrganizations(
   `);
 
   // A credential signed for one organization may only see that organization.
-  const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  const signedOrganizationId = signedOrganizationIdFromContext(ctx);
   const scopedRows =
     signedOrganizationId === undefined
       ? rows
@@ -207,9 +208,8 @@ async function buildVisibleExportsFilter(ctx: ExportVisibilityContext) {
           sql`, `
         )}]`}))`
       : null;
-  const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
   const personalFilter =
-    signedOrganizationId === undefined
+    signedOrganizationIdFromContext(ctx) === undefined
       ? sql`(exports.subject_type = 'user' AND exports.kilo_user_id = ${ctx.user.id})`
       : null;
   return personalFilter && organizationFilter
@@ -634,8 +634,7 @@ export const userExportsRouter = createTRPCRouter({
         exportIds.map(id => sql`${id}::uuid`),
         sql`, `
       )}]`;
-      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
-      if (signedOrganizationId !== undefined) {
+      if (signedOrganizationIdFromContext(ctx) !== undefined) {
         const visibleFilter = await buildVisibleExportsFilter(ctx);
         const { rows } = await db.execute<UserExportRow>(sql`
           SELECT ${EXPORT_COLUMNS}

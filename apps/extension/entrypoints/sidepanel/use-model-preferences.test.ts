@@ -16,6 +16,7 @@ import { useModelPreferences } from './use-model-preferences';
 import {
   applyFavoriteToggle,
   applyFavoriteToggleCompletionUi,
+  applyLastSelectedToModelPreferencesCache,
   deriveModelPreferencesStatus,
   isFavoriteToggleCompletionCurrent,
   reduceTerminalLatch,
@@ -89,6 +90,54 @@ describe('favorite list toggle apply', () => {
 });
 
 describe('lastSelected cache update', () => {
+  it('updates the active entry in place and marks sibling entries stale without refetching', () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const activeKey = getModelPreferencesQueryKey({
+      organizationId: 'org-a',
+      token: 'grant-a',
+    });
+    const siblingKey = getModelPreferencesQueryKey({
+      organizationId: 'org-b',
+      token: 'grant-a',
+    });
+    queryClient.setQueryData(activeKey, {
+      favorites: ['model-a'],
+      lastSelected: { model: 'model-a', variant: 'low' },
+    });
+    queryClient.setQueryData(siblingKey, {
+      favorites: ['model-b'],
+      lastSelected: { model: 'model-b' },
+    });
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    applyLastSelectedToModelPreferencesCache({
+      lastSelected: { model: 'model-c', variant: 'high' },
+      organizationId: 'org-a',
+      queryClient,
+      token: 'grant-a',
+    });
+
+    expect(queryClient.getQueryData(activeKey)).toStrictEqual({
+      favorites: ['model-a'],
+      lastSelected: { model: 'model-c', variant: 'high' },
+    });
+    expect({
+      activeInvalidated: queryClient.getQueryState(activeKey)?.isInvalidated,
+      siblingData: queryClient.getQueryData(siblingKey),
+      siblingInvalidated: queryClient.getQueryState(siblingKey)?.isInvalidated,
+    }).toStrictEqual({
+      activeInvalidated: false,
+      siblingData: {
+        favorites: ['model-b'],
+        lastSelected: { model: 'model-b' },
+      },
+      siblingInvalidated: true,
+    });
+    expect(invalidateSpy).toHaveBeenCalledOnce();
+  });
+
   it('updates lastSelected in place without materializing an unfetched entry', () => {
     expect(updateModelPreferencesLastSelected(undefined, { model: 'model-b' })).toBeUndefined();
 

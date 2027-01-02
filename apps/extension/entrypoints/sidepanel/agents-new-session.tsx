@@ -38,8 +38,6 @@ import { isGatewayModelId } from '@/src/shared/model-picker-rows';
 import {
   activeSessionsQueryKey,
   cliInstancesQueryKey,
-  getModelPreferencesQueryKey,
-  MODEL_PREFERENCES_QUERY_ROOT,
   sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
 } from '@/src/shared/side-panel-query-options';
@@ -50,17 +48,13 @@ import { useExtensionAgents } from './agents-provider';
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import { useAccountCredential } from './account-credential-context';
 import { ModelPicker } from './model-picker';
-import { updateModelPreferencesLastSelected } from './model-preferences-state';
-import type { ModelPreferencesCache } from './model-preferences-state';
+import { applyLastSelectedToModelPreferencesCache } from './model-preferences-state';
 import { useGatewayModels } from './use-gateway-models';
 import { useModelPreferences } from './use-model-preferences';
 
 const PROMPT_MIN_LENGTH = 3;
 const PROMPT_MAX_LENGTH = CLOUD_AGENT_PROMPT_MAX_LENGTH;
 const MODE = 'code' as const;
-
-const queryKeysEqual = (left: readonly unknown[], right: readonly unknown[]): boolean =>
-  left.length === right.length && left.every((part, index) => part === right[index]);
 
 /**
  * Synthetic first row for a CLI target: keep the CLI on its own configured
@@ -581,22 +575,11 @@ export const AgentsNewSession = ({
         variables.variant === undefined
           ? { model: variables.model }
           : { model: variables.model, variant: variables.variant };
-      const preferencesQueryKey = getModelPreferencesQueryKey({
+      applyLastSelectedToModelPreferencesCache({
+        lastSelected: nextLastSelected,
         organizationId: organizationId ?? undefined,
+        queryClient,
         token: auth.identity,
-      });
-      queryClient.setQueryData<ModelPreferencesCache>(preferencesQueryKey, previous =>
-        updateModelPreferencesLastSelected(previous, nextLastSelected)
-      );
-      /* Since lastSelected is user-global, mark other organizations' cached
-         entries stale so their next observation reconciles with the server,
-         without eagerly refetching them. */
-      void queryClient.invalidateQueries({
-        predicate: query =>
-          query.queryKey[0] === MODEL_PREFERENCES_QUERY_ROOT[0] &&
-          query.queryKey[1] === MODEL_PREFERENCES_QUERY_ROOT[1] &&
-          !queryKeysEqual(query.queryKey, preferencesQueryKey),
-        refetchType: 'none',
       });
     },
   });

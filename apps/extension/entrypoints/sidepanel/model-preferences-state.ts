@@ -3,6 +3,10 @@ import type {
   ModelPreferencesErrorKind,
   ModelPreferencesLastSelected,
 } from '@/src/shared/model-preferences-client';
+import {
+  getModelPreferencesQueryKey,
+  MODEL_PREFERENCES_QUERY_ROOT,
+} from '@/src/shared/side-panel-query-options';
 
 export type ModelPreferencesStatus = 'loading' | 'ready' | 'retryable' | 'terminal';
 
@@ -28,6 +32,38 @@ export const updateModelPreferencesLastSelected = (
   lastSelected: ModelPreferencesLastSelected
 ): ModelPreferencesCache | undefined =>
   previous === undefined ? undefined : { ...previous, lastSelected };
+
+const queryKeysEqual = (left: readonly unknown[], right: readonly unknown[]): boolean =>
+  left.length === right.length && left.every((part, index) => part === right[index]);
+
+/**
+ * Reflect a user-global last-selection in the active organization's cache entry
+ * in place, and mark every sibling entry stale so its next observation reconciles
+ * with the server without eagerly refetching it.
+ */
+export const applyLastSelectedToModelPreferencesCache = ({
+  lastSelected,
+  organizationId,
+  queryClient,
+  token,
+}: {
+  readonly lastSelected: ModelPreferencesLastSelected;
+  readonly organizationId: string | undefined;
+  readonly queryClient: Pick<QueryClient, 'invalidateQueries' | 'setQueryData'>;
+  readonly token: string;
+}): void => {
+  const preferencesQueryKey = getModelPreferencesQueryKey({ organizationId, token });
+  queryClient.setQueryData<ModelPreferencesCache>(preferencesQueryKey, previous =>
+    updateModelPreferencesLastSelected(previous, lastSelected)
+  );
+  void queryClient.invalidateQueries({
+    predicate: query =>
+      query.queryKey[0] === MODEL_PREFERENCES_QUERY_ROOT[0] &&
+      query.queryKey[1] === MODEL_PREFERENCES_QUERY_ROOT[1] &&
+      !queryKeysEqual(query.queryKey, preferencesQueryKey),
+    refetchType: 'none',
+  });
+};
 
 export const reduceTerminalLatch = (latched: boolean, event: TerminalLatchEvent): boolean => {
   switch (event.type) {

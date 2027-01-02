@@ -9,7 +9,6 @@ import { AlertTriangle, ArrowLeft, GitPullRequest } from 'lucide-react';
 import { MESSAGE_SENT_EVENT, captureEvent } from '@/src/shared/analytics';
 import { getKiloApiBaseUrl } from '@/src/shared/kilo-api-url';
 import { isGatewayModelId } from '@/src/shared/model-picker-rows';
-import { MODEL_PREFERENCES_QUERY_ROOT } from '@/src/shared/side-panel-query-options';
 import { displayRepoName } from './agents-format';
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import { useAccountCredential } from './account-credential-context';
@@ -20,6 +19,7 @@ import { AgentsBlockingCards } from './agents-blocking-cards';
 import { ContextDonut } from './context-donut';
 import { ErrorNotice } from './error-notice';
 import { ModelPicker } from './model-picker';
+import { applyLastSelectedToModelPreferencesCache } from './model-preferences-state';
 import { useGatewayModels } from './use-gateway-models';
 import {
   findCliCatalogModelRef,
@@ -401,7 +401,14 @@ export const AgentsSessionView = ({
     mutationFn: (input: { model: string }) =>
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC mutation input union
       trpcClient.modelPreferences.setLastSelected.mutate(input as never),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: MODEL_PREFERENCES_QUERY_ROOT }),
+    onSuccess: (_data, variables) => {
+      applyLastSelectedToModelPreferencesCache({
+        lastSelected: { model: variables.model },
+        organizationId: organizationId ?? undefined,
+        queryClient,
+        token: auth.identity,
+      });
+    },
   });
 
   const handleModelChange = useCallback(

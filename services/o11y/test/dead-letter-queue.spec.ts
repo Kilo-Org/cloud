@@ -26,9 +26,17 @@ function makeKv() {
   const puts: Array<{ key: string; value: string }> = [];
   const gets: string[] = [];
   return {
-    get: async (key: string) => {
-      gets.push(key);
-      return store.get(key) ?? null;
+    get: async (keyOrKeys: string | string[]) => {
+      if (Array.isArray(keyOrKeys)) {
+        const result = new Map<string, string | null>();
+        for (const key of keyOrKeys) {
+          gets.push(key);
+          result.set(key, store.get(key) ?? null);
+        }
+        return result;
+      }
+      gets.push(keyOrKeys);
+      return store.get(keyOrKeys) ?? null;
     },
     put: async (key: string, value: string) => {
       puts.push({ key, value });

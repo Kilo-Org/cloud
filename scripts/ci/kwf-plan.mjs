@@ -41,6 +41,10 @@ const EVENTS = new Set(['pull_request', 'merge_group', 'push']);
 const SUPPORTED_REPO = 'Kilo-Org/cloud';
 const POLICY_FILE_RE =
   /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
+// Test files never participate in CI selection or policy evaluation, so a
+// test-only change under a policy directory must not force conservative full
+// planning for unrelated suites.
+const POLICY_TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
 
 const INPUT_KEYS = new Set([
@@ -1132,7 +1136,9 @@ export function buildNativePlan(rawInput, options = {}) {
     input.changedFiles !== undefined
       ? [...input.changedFiles]
       : changedFilesFromGit(baseSha, input.testedSha, repoDir);
-  const policyChanged = changedFiles.some(file => POLICY_FILE_RE.test(file));
+  const policyChanged = changedFiles.some(
+    file => !POLICY_TEST_FILE_RE.test(file) && POLICY_FILE_RE.test(file)
+  );
   const effectiveFull = input.forceFull || policyChanged;
   const ttscPluginMissing = input.event === 'push';
 

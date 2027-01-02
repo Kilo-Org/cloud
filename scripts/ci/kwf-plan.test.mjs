@@ -641,10 +641,12 @@ for (const caseDef of CASES) {
       .split('\0')
       .filter(Boolean);
 
-    const policyChanged = changedFiles.some(file =>
-      /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
-        file
-      )
+    const policyChanged = changedFiles.some(
+      file =>
+        !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file) &&
+        /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
+          file
+        )
     );
     const effectiveFull = caseDef.forceFull === true || policyChanged;
     const input = {
@@ -1526,6 +1528,44 @@ test('sensitive CI policy paths trigger conservative full planning', () => {
       );
       assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/pr']);
     }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('test-only changes under policy paths keep narrowed planning', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const target = join(dir, 'scripts/ci/find-green-main-sha.test.mjs');
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, '// touched policy test\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'touch policy test']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 1,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const suites = normalizeSuites(plan);
+    assert.equal(suites['kilo-app-ci'].obligations.length, 0);
+    assert.deepEqual(suites['extension-ci'].obligations, []);
+    assert.ok(
+      !suites.ci.obligations.some(id => id.startsWith('web-test/shard-')),
+      'test-only policy paths do not force full web shards'
+    );
+    assert.deepEqual(suites['kilo-mcp-catalog'].obligations, []);
   } finally {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);

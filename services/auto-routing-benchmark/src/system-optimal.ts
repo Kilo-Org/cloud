@@ -17,7 +17,7 @@ import {
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
-import { getBenchmarkConfig } from './config';
+import { getBenchmarkConfig, invalidateBenchmarkConfigPolicyCache } from './config';
 import {
   getRoutingCaseResultsForEntries,
   listReadyCurrentProfilesForEntries,
@@ -422,8 +422,12 @@ export async function reevaluateSystemOptimalSettings(
 
   if (Object.keys(fresh).length === 0) return null;
   const saved = { ...(config.policyComputed ?? {}), ...fresh };
-  await savePolicyComputed(env.BENCH_DB, router, saved);
-  return saved;
+  try {
+    await savePolicyComputed(env.BENCH_DB, router, saved);
+    return saved;
+  } finally {
+    invalidateBenchmarkConfigPolicyCache(env.BENCH_DB, router);
+  }
 }
 
 async function optimizeRegistryThresholds(

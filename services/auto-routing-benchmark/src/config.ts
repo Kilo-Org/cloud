@@ -90,16 +90,99 @@ export async function getBenchmarkConfig(
   return mapConfigRows(config, classifierModels, deciderModels);
 }
 
+// Benchmark config policy changes only through admin saves and system-optimal
+// recomputation, so cache non-null policies per binding and router for a short
+// TTL. Keyed by the binding object because one isolate can serve more than one
+// D1 database in tests and workers.
+const BENCHMARK_CONFIG_POLICY_CACHE_MAX_BINDINGS = 32;
+const BENCHMARK_CONFIG_POLICY_CACHE_TTL_MS = 30_000;
+type BenchmarkConfigPolicyCacheEntry = { policy: PolicySettingSource; expiresAt: number };
+type BenchmarkConfigPolicyCacheBinding = {
+  routers: Map<AutoRouter, BenchmarkConfigPolicyCacheEntry>;
+};
+const benchmarkConfigPolicyCache = new Map<D1Database, BenchmarkConfigPolicyCacheBinding>();
+let benchmarkConfigPolicyCacheGeneration = 0;
+
+/**
+ * Drops cached benchmark config policies for one binding or router, or all
+ * entries when omitted. Bumping the generation prevents in-flight reads that
+ * started before the invalidation from caching stale policy data.
+ */
+export function invalidateBenchmarkConfigPolicyCache(db?: D1Database, router?: AutoRouter): void {
+  benchmarkConfigPolicyCacheGeneration += 1;
+  if (!db) {
+    benchmarkConfigPolicyCache.clear();
+    return;
+  }
+  if (router) {
+    const binding = benchmarkConfigPolicyCache.get(db);
+    if (!binding) return;
+    binding.routers.delete(router);
+    if (binding.routers.size === 0) benchmarkConfigPolicyCache.delete(db);
+    return;
+  }
+  benchmarkConfigPolicyCache.delete(db);
+}
+
+function readCachedBenchmarkConfigPolicy(
+  db: D1Database,
+  router: AutoRouter
+): PolicySettingSource | null {
+  const binding = benchmarkConfigPolicyCache.get(db);
+  if (!binding) return null;
+  const cached = binding.routers.get(router);
+  if (!cached) return null;
+  if (cached.expiresAt <= Date.now()) {
+    binding.routers.delete(router);
+    if (binding.routers.size === 0) benchmarkConfigPolicyCache.delete(db);
+    return null;
+  }
+  // Refresh binding recency so overflow evicts the least recently used binding.
+  benchmarkConfigPolicyCache.delete(db);
+  benchmarkConfigPolicyCache.set(db, binding);
+  return cached.policy;
+}
+
+function cacheBenchmarkConfigPolicy(
+  db: D1Database,
+  router: AutoRouter,
+  policy: PolicySettingSource
+): void {
+  let binding = benchmarkConfigPolicyCache.get(db);
+  if (!binding) {
+    if (benchmarkConfigPolicyCache.size >= BENCHMARK_CONFIG_POLICY_CACHE_MAX_BINDINGS) {
+      const oldest = benchmarkConfigPolicyCache.keys().next().value;
+      if (oldest !== undefined) benchmarkConfigPolicyCache.delete(oldest);
+    }
+    binding = { routers: new Map() };
+  } else {
+    benchmarkConfigPolicyCache.delete(db);
+  }
+  benchmarkConfigPolicyCache.set(db, binding);
+  binding.routers.set(router, {
+    policy,
+    expiresAt: Date.now() + BENCHMARK_CONFIG_POLICY_CACHE_TTL_MS,
+  });
+}
+
 /**
  * Policy-only config read with the same availability semantics as
  * {@link getBenchmarkConfig}: null unless config, classifier and decider rows
- * all exist for the router.
+ * all exist for the router. Callers treat the returned object as read-only;
+ * cache hits return the cached parsed policy directly.
  */
 export async function getBenchmarkConfigPolicy(
   db: D1Database,
   router: AutoRouter = 'efficient'
 ): Promise<PolicySettingSource | null> {
-  return mapConfigPolicyRow(await getConfigPolicyRow(db, router));
+  const cached = readCachedBenchmarkConfigPolicy(db, router);
+  if (cached !== null) return cached;
+  const generation = benchmarkConfigPolicyCacheGeneration;
+  const policy = mapConfigPolicyRow(await getConfigPolicyRow(db, router));
+  if (policy !== null && benchmarkConfigPolicyCacheGeneration === generation) {
+    cacheBenchmarkConfigPolicy(db, router, policy);
+  }
+  return policy;
 }
 
 export async function saveBenchmarkConfig(
@@ -112,24 +195,28 @@ export async function saveBenchmarkConfig(
 
   const deciderModelRows = toDeciderModelRows(config.deciderModels);
 
-  const preservedPolicyComputed = await replaceConfig(
-    db,
-    {
-      min_accuracy: config.minAccuracy,
-      accuracy_noise_band: config.accuracyNoiseBand,
-      production_token_profile: config.productionTokenProfile,
-      switch_horizon_turns: config.switchHorizonTurns,
-      benchmark_user_id: config.benchmarkUserId,
-      benchmark_org_id: config.benchmarkOrgId,
-      policy_overrides: config.policyOverrides ?? null,
-      updated_at: updatedAt,
-      updated_by: updatedBy,
-    },
-    config.classifierModels,
-    deciderModelRows,
-    config.router
-  );
+  try {
+    const preservedPolicyComputed = await replaceConfig(
+      db,
+      {
+        min_accuracy: config.minAccuracy,
+        accuracy_noise_band: config.accuracyNoiseBand,
+        production_token_profile: config.productionTokenProfile,
+        switch_horizon_turns: config.switchHorizonTurns,
+        benchmark_user_id: config.benchmarkUserId,
+        benchmark_org_id: config.benchmarkOrgId,
+        policy_overrides: config.policyOverrides ?? null,
+        updated_at: updatedAt,
+        updated_by: updatedBy,
+      },
+      config.classifierModels,
+      deciderModelRows,
+      config.router
+    );
 
-  // The computed map is server-owned: an admin save must not clear it.
-  return { ...stamped, policyComputed: parseStoredPolicyComputed(preservedPolicyComputed) };
+    // The computed map is server-owned: an admin save must not clear it.
+    return { ...stamped, policyComputed: parseStoredPolicyComputed(preservedPolicyComputed) };
+  } finally {
+    invalidateBenchmarkConfigPolicyCache(db, config.router);
+  }
 }

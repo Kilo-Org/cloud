@@ -177,7 +177,6 @@ async function bootCallbackWarmup(
         api
       )
     );
-    onSessionCreated(session.cloudAgentSessionId);
     requireWorktreeSessionIdentity(session, identityLabel);
     const bootStream = await deadline.within(labels.stream, signal =>
       openConnectedStream(config, session.cloudAgentSessionId, true, undefined, signal)
@@ -372,6 +371,7 @@ async function runCallbackCompletion(
     }
     const { session, stream: activeStream } = warmup;
     stream = activeStream;
+    sessionId = session.cloudAgentSessionId;
 
     await registerCallbackTarget(
       deadline,

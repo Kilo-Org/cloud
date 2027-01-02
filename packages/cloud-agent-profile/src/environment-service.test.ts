@@ -43,6 +43,10 @@ import {
 } from '@kilocode/encryption';
 import type { CloudAgentSecretSealer } from './secret-sealing';
 import { inMemoryKms, inMemoryKmsSealer } from './kms-test-double';
+import {
+  ENVIRONMENT_SETUP_RUN_STATUSES,
+  OPEN_SETUP_RUN_STATUSES,
+} from './environment-setup-contracts';
 
 const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const publicKeyBase64 = Buffer.from(publicKey.export({ type: 'spki', format: 'pem' })).toString(
@@ -2100,6 +2104,13 @@ describe('owner secret updates revoke draft setup run ownership', () => {
     const renderedLock = dialect.sqlToQuery(setupRunLock.where as SQL);
     expect(renderedLock.sql).toContain('draft_environment_id');
     expect(renderedLock.sql).toContain('owned_by_organization_id');
+    expect(renderedLock.sql).toContain('"status" in');
+    const statusParams = renderedLock.params.filter(
+      value =>
+        typeof value === 'string' &&
+        (ENVIRONMENT_SETUP_RUN_STATUSES as readonly string[]).includes(value)
+    );
+    expect(statusParams).toEqual([...OPEN_SETUP_RUN_STATUSES]);
 
     const setupRunUpdates = fake.state.statements.filter(
       statement =>

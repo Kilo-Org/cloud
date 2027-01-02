@@ -414,8 +414,8 @@ export const targetOf = (url: string): DownloadTarget => {
 
 /** The name a download would have on disk, from the announcement or from the url it came from. */
 const nameOfItem = (
-  item: DownloadHoldItem,
-  announcement: DownloadHoldAnnouncement | undefined
+  item: Pick<DownloadHoldItem, 'filename' | 'finalUrl' | 'url'>,
+  announcement: { readonly suggestedFilename?: string } | undefined
 ): string => {
   const fromItem =
     item.filename === undefined || item.filename === ''
@@ -430,11 +430,30 @@ const nameOfItem = (
   return candidate === undefined || candidate === '' ? 'the downloaded file' : candidate;
 };
 
+/** The names a download can carry on disk: its requested name, the announced name, and its final name. */
+const namesOfItem = (
+  item: Pick<DownloadHoldItem, 'filename' | 'finalUrl' | 'url'>,
+  announcement: { readonly suggestedFilename?: string } | undefined
+): readonly string[] => {
+  const fromItem =
+    item.filename === undefined || item.filename === ''
+      ? undefined
+      : item.filename.split(DOWNLOAD_PATH_SEPARATOR).findLast(segment => segment !== '');
+  const names = [
+    requestedName(item.url),
+    requestedName(item.finalUrl),
+    announcement?.suggestedFilename,
+    fromItem,
+  ];
+
+  return names.filter((name): name is string => name !== undefined && name !== '');
+};
+
 /** Whether this download is the file a target names. */
-const targetMatches = (
+export const downloadTargetMatches = (
   target: DownloadTarget,
-  item: DownloadHoldItem,
-  announcement: DownloadHoldAnnouncement | undefined
+  item: Pick<DownloadHoldItem, 'filename' | 'finalUrl' | 'url'>,
+  announcement?: { readonly suggestedFilename?: string }
 ): boolean => {
   if (target.kind === 'exact') {
     return item.url === target.url;
@@ -443,14 +462,134 @@ const targetMatches = (
   if (target.kind === 'url') {
     const url = item.url === undefined || item.url === '' ? undefined : item.url;
 
-    return url !== undefined && (url === target.url || pageOf(url) === target.page);
+    return (
+      url !== undefined &&
+      (url === target.url || (target.page !== undefined && pageOf(url) === target.page))
+    );
   }
 
-  if (schemeOf(item.url) !== target.scheme) {
+  if ((schemeOf(item.url) ?? schemeOf(item.finalUrl)) !== target.scheme) {
     return false;
   }
 
-  return target.name === undefined || nameOfItem(item, announcement) === target.name;
+  return target.name === undefined || namesOfItem(item, announcement).includes(target.name);
+};
+
+/** Whether an armed approval's token has expired at `at`; a spent approval stays spent. */
+export const approvalNeedExpired = (need: ApprovalNeed, at: number): boolean =>
+  need.kind === 'armed' && need.expiresAt <= at;
+
+/** The spent form of an approval: the one item it bought is recorded, and nothing else may pass. */
+export const spentApprovalNeed = (
+  need: ApprovalNeed,
+  itemId: number,
+  filename: string
+): ApprovalNeed => ({
+  filename,
+  itemId,
+  kind: 'spent',
+  session: need.session,
+  step: need.step,
+  tabId: need.tabId,
+  target: need.target,
+});
+
+/** Whether this download is the one item the approval admits: an armed need expires, a spent one names its item. */
+export const approvalNeedAdmitsItem = (
+  need: ApprovalNeed,
+  item: Pick<DownloadHoldItem, 'finalUrl' | 'filename' | 'id' | 'url'> & {
+    readonly tabId?: number | undefined;
+  },
+  announcement?: { readonly suggestedFilename?: string },
+  at: number = Date.now()
+): boolean => {
+  if (approvalNeedExpired(need, at)) {
+    return false;
+  }
+
+  if (need.kind === 'spent') {
+    return item.id === need.itemId;
+  }
+
+  return (
+    (item.tabId === undefined || item.tabId === need.tabId) &&
+    downloadTargetMatches(need.target, item, announcement)
+  );
+};
+
+/** Whether an armed approval names this url before the browser creates its item. */
+export const approvalNeedMatchesUrl = (
+  need: ApprovalNeed,
+  url: string,
+  tabId: number,
+  at: number = Date.now(),
+  announcement?: { readonly suggestedFilename?: string }
+): boolean =>
+  !approvalNeedExpired(need, at) &&
+  need.tabId === tabId &&
+  (need.kind === 'armed' ||
+    announcement?.suggestedFilename === undefined ||
+    announcement.suggestedFilename === need.filename) &&
+  downloadTargetMatches(need.target, { url }, announcement);
+
+/** The session's live approval, with the same expiry and spend rules as the hold. */
+export interface ApprovalNeedStore {
+  readonly arm: (need: ApprovalNeed) => void;
+  readonly clear: (session: string) => void;
+  readonly clearTab: (tabId: number) => void;
+  readonly needOf: (session: string) => ApprovalNeed | undefined;
+  readonly spend: (session: string, itemId: number, filename: string) => ApprovalNeed | undefined;
+}
+
+export const createApprovalNeedStore = ({
+  now = Date.now,
+}: { readonly now?: () => number } = {}): ApprovalNeedStore => {
+  const needs = new Map<string, ApprovalNeed>();
+  const needOf = (session: string): ApprovalNeed | undefined => {
+    const need = needs.get(session);
+
+    if (need === undefined) {
+      return undefined;
+    }
+
+    if (approvalNeedExpired(need, now())) {
+      needs.delete(session);
+
+      return undefined;
+    }
+
+    return need;
+  };
+
+  return {
+    arm: need => {
+      needs.set(need.session, need);
+    },
+    clear: session => {
+      needs.delete(session);
+    },
+    clearTab: tabId => {
+      for (const [session, need] of needs) {
+        if (need.tabId === tabId) {
+          needs.delete(session);
+        }
+      }
+    },
+    needOf,
+    spend: (session, itemId, filename) => {
+      const need = needOf(session);
+
+      if (need === undefined || need.kind !== 'armed') {
+        return undefined;
+      }
+
+      const spent = spentApprovalNeed(need, itemId, filename);
+
+      needs.set(session, spent);
+
+      return spent;
+    },
+  };
 };
 
 /** What one read of an item's state said: `unknown` is a browser that could not answer, never "no file". */
@@ -670,7 +809,7 @@ export const createDownloadHold = ({
       return undefined;
     }
 
-    if (need.kind === 'armed' && need.expiresAt <= now()) {
+    if (approvalNeedExpired(need, now())) {
       // The token that carried it is gone, so the approval it asked for is gone too.
       needs.delete(session);
 
@@ -904,15 +1043,7 @@ export const createDownloadHold = ({
 
   /** Marks the need spent: the approval bought this one item and no other. */
   const spend = (need: ApprovalNeed, itemId: number, filename: string): ApprovalNeed => {
-    const spent: ApprovalNeed = {
-      filename,
-      itemId,
-      kind: 'spent',
-      session: need.session,
-      step: need.step,
-      tabId: need.tabId,
-      target: need.target,
-    };
+    const spent = spentApprovalNeed(need, itemId, filename);
 
     needs.set(need.session, spent);
     // The one file the approval bought is spent: a record that keeps the armed need would let a restarted worker
@@ -950,7 +1081,8 @@ export const createDownloadHold = ({
       filename: state.filename,
       itemId: state.itemId,
       kind: 'allowed',
-      need: spend(state.need, state.itemId, state.filename),
+      need:
+        state.need.kind === 'spent' ? state.need : spend(state.need, state.itemId, state.filename),
       since: state.since,
       tabId: state.tabId,
       url: state.url,
@@ -1020,9 +1152,8 @@ export const createDownloadHold = ({
   ): ApprovalNeed | undefined => {
     const need = needOf(tab.session);
 
-    return need?.kind === 'armed' &&
-      need.tabId === tab.tabId &&
-      targetMatches(need.target, item, announcement)
+    return need !== undefined &&
+      approvalNeedAdmitsItem(need, { ...item, tabId: tab.tabId }, announcement, now())
       ? need
       : undefined;
   };
@@ -1201,7 +1332,7 @@ export const createDownloadHold = ({
 
         // No item ever claimed it: the browser raised the item where this guard could
         // not see it, or never raised one at all. Either way the file may exist.
-        const need = needs.get(session) ?? {
+        const need = needOf(session) ?? {
           expiresAt: now(),
           kind: 'armed' as const,
           session,
@@ -1407,6 +1538,12 @@ export const createDownloadHold = ({
         settledFiles.delete(input.detach);
         tabs.delete(input.detach);
         navigations.delete(input.detach);
+
+        for (const [session, need] of needs) {
+          if (need.tabId === input.detach) {
+            needs.delete(session);
+          }
+        }
 
         return;
       }

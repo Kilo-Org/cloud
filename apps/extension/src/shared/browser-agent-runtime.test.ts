@@ -2126,6 +2126,119 @@ describe('agent browser calls', () => {
     }
   });
 
+  it('stops a legacy approved download once its token lifetime is over', async () => {
+    const downloads = createFakeDownloads();
+    const { cdp, runtime } = await createHarness({ downloadsApi: downloads.api });
+    const invoice = `${MAIN_ORIGIN}/invoice.pdf`;
+    let presses = 0;
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+
+    cdp.setHandlers({
+      'Input.dispatchMouseEvent': async params => {
+        if (params?.['type'] !== 'mousePressed') {
+          return {};
+        }
+
+        presses += 1;
+
+        if (presses === 1) {
+          downloads.emit({ id: 41, tabId: TAB_ID, url: invoice });
+        } else if (presses === 2) {
+          reached.resolve();
+          await release.promise;
+          downloads.emit({ id: 42, tabId: TAB_ID, url: invoice });
+        }
+
+        return {};
+      },
+    });
+
+    const click = (sensitive: readonly string[] = []) =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant], sensitive: [...sensitive] },
+        arguments: { target: '#pay' },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      });
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+
+    try {
+      const refused = await click();
+
+      expect(refused.kind).toBe('needs_permission');
+      expect(downloads.cancelled).toStrictEqual([41]);
+
+      const approved = click([expectStepToken(refused)]);
+
+      await reached.promise;
+      vi.setSystemTime(Date.now() + 61_000);
+      release.resolve();
+
+      const outcome = await approved;
+
+      expect(outcome).not.toMatchObject({ kind: 'result', result: { ok: true } });
+      expect(downloads.cancelled).toStrictEqual([41, 42]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a legacy non-HTTP approved file across a regenerated url', async () => {
+    const downloads = createFakeDownloads();
+    const { cdp, runtime } = await createHarness({ downloadsApi: downloads.api });
+    let presses = 0;
+
+    cdp.setHandlers({
+      'Input.dispatchMouseEvent': params => {
+        if (params?.['type'] !== 'mousePressed') {
+          return {};
+        }
+
+        presses += 1;
+
+        if (presses === 1) {
+          downloads.emit({
+            filename: '/home/me/Downloads/report.txt',
+            id: 41,
+            tabId: TAB_ID,
+            url: 'blob:https://app.example.com/7f2a/report.txt',
+          });
+        } else if (presses === 2) {
+          downloads.emit({
+            filename: '/home/me/Downloads/report.txt',
+            id: 42,
+            tabId: TAB_ID,
+            url: 'blob:https://app.example.com/9c3b/report.txt',
+          });
+        }
+
+        return {};
+      },
+    });
+
+    const click = (sensitive: readonly string[] = []) =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant], sensitive: [...sensitive] },
+        arguments: { target: '#pay' },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      });
+
+    const refused = await click([]);
+
+    expect(refused.kind).toBe('needs_permission');
+    expect(downloads.cancelled).toStrictEqual([41]);
+
+    const approved = await click([expectStepToken(refused)]);
+
+    expect(approved.kind).toBe('result');
+    expect(downloads.cancelled).toStrictEqual([41]);
+  });
+
   it('stops and reports a download the approved call starts after it returned', async () => {
     const downloads = createFakeDownloads();
     const { cdp, runtime } = await createHarness({ downloadsApi: downloads.api });
@@ -8288,6 +8401,31 @@ describe('agent browser calls', () => {
     expect(
       approved.kind === 'result' && approved.result.ok ? String(approved.result.value) : ''
     ).toContain('The file was downloaded; the page did not change.');
+  });
+
+  it('forgets a refused step tab when its token lifetime is over', async () => {
+    const fixture = await tabsNewFixture();
+    const guarded = await fixture.run(agent());
+
+    if (guarded.kind !== 'needs_permission') {
+      throw new Error(`expected a refusal, got ${guarded.kind}`);
+    }
+
+    const token = expectStepToken(guarded);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 61_000);
+
+    try {
+      const repeat = await fixture.run(agent(), [token]);
+
+      expect(repeat).toMatchObject({
+        kind: 'result',
+        result: { error: DOWNLOAD_STEP_TAB_GONE_ERROR },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reports the withheld frames after a guarded tabs-new navigation', async () => {

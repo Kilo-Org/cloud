@@ -32,8 +32,17 @@ import type {
 } from './browser-agent-checks';
 import { postAgentNavigate, preflightAgentCall, takeStartedDownloads } from './browser-agent-gate';
 import type { BrowserSensitiveStep } from './browser-agent-gate';
-import { ATTRIBUTION_WAIT_MS, DOWNLOAD_PATH_SEPARATOR, targetOf } from './browser-download-hold';
+import {
+  approvalNeedAdmitsItem,
+  approvalNeedMatchesUrl,
+  ATTRIBUTION_WAIT_MS,
+  createApprovalNeedStore,
+  DOWNLOAD_PATH_SEPARATOR,
+  spentApprovalNeed,
+  targetOf,
+} from './browser-download-hold';
 import type {
+  ApprovalNeed,
   DownloadHold,
   DownloadHoldNavigation,
   DownloadSettle,
@@ -406,11 +415,10 @@ const CLOSED_SESSION_LIMIT = 64;
 const SESSION_INCARNATION_LIMIT = 64;
 
 /**
- * How long a refused `browser_tabs new` step remembers the tab it opened, and
- * how many such tabs are remembered at once: the approved repeat redeems its
- * token promptly, and an expired entry is memory.
+ * How many refused `browser_tabs new` steps and approval bindings are remembered
+ * at once: the approved repeat redeems its token promptly, entries expire with
+ * the step token, and an expired entry is memory.
  */
-const STEP_TAB_TTL_MS = 2 * 60_000;
 const STEP_TAB_LIMIT = 32;
 
 /**
@@ -847,7 +855,7 @@ const finishDownload = async (
 };
 
 /** The name of the file a download wrote, for a refusal that has to name it. */
-const fileNameOf = (item: BrowserDownloadItem): string => {
+const fileNameOf = (item: Pick<BrowserDownloadItem, 'filename' | 'finalUrl' | 'url'>): string => {
   const name =
     item.filename?.split(DOWNLOAD_PATH_SEPARATOR).pop() ??
     item.finalUrl?.split('/').pop() ??
@@ -1457,13 +1465,6 @@ interface OpenWatch {
 const downloadUrlOf = (item: { readonly url?: string | undefined }): string | undefined =>
   item.url === undefined || item.url === '' ? undefined : item.url;
 
-/**
- * Whether a url names the file a need names. A page that repeats its step can regenerate the query — a counter, a
- * signed link — so the file is identified by its page (origin and pathname), which is what the human approved.
- */
-const sameFileUrl = (needUrl: string, url: string | undefined): boolean =>
-  url !== undefined && (url === needUrl || pageOf(url) === pageOf(needUrl));
-
 /** Whether the browser created this item at or after `since`; an item with no readable time is taken as new. */
 const startedSince = (item: BrowserDownloadItem, since: number): boolean => {
   if (item.startTime === undefined) {
@@ -1717,7 +1718,9 @@ const armDownloadGuard = (
     /** The one file an approval bought: the approved call keeps it, so no stop of that call cancels it. */
     readonly exempt?: ((item: BrowserDownloadItem) => boolean) | undefined;
     /** The same file before the browser names it: an announcement of its url is its own, and never a stop's. */
-    readonly exemptUrl?: ((url: string, tabId: number) => boolean) | undefined;
+    readonly exemptUrl?:
+      | ((url: string, tabId: number, suggestedFilename?: string) => boolean)
+      | undefined;
     readonly timings: ResolvedRuntimeTimings;
   }
 ): DownloadGuard => {
@@ -1794,7 +1797,7 @@ const armDownloadGuard = (
     // The approved call's own file is announced too, and it is nobody's stop: the human already approved it.
     // The announcement names the file before its item exists, and it is the name both the refusal and the
     // Success use, so the model is told one name for the one file it may look for.
-    if (url !== undefined && exemptUrl?.(url, tab.tabId) === true) {
+    if (url !== undefined && exemptUrl?.(url, tab.tabId, download.suggestedFilename) === true) {
       noteAllowed(download.suggestedFilename ?? url.split('/').pop() ?? 'the downloaded file');
 
       return;
@@ -2259,7 +2262,8 @@ export const createBrowserRuntime = ({
   tabsApi,
   timings: timingOverrides,
 }: BrowserRuntimeDeps): BrowserRuntime => {
-  const tokens = stepTokens ?? createStepTokenStore(now === undefined ? {} : { now });
+  const clock = (): number => (now ?? Date.now)();
+  const tokens = stepTokens ?? createStepTokenStore({ now: clock });
   /** The bounded windows this runtime pays: a test may shorten them while it runs on real timers. */
   const currentTimings = (): ResolvedRuntimeTimings => resolveRuntimeTimings(timingOverrides?.());
   // One WebMCP discovery/execution pair for every caller of this runtime: a CLI agent's call carries no options of its own, and reaches the page the way the panel's does.
@@ -2622,12 +2626,8 @@ export const createBrowserRuntime = ({
   const unguardedDownloads = new Map<string, DownloadReport[]>();
   /** Names one guard attempt; a record is counted by the attempt that opened it and by no other. */
   let attempts = 0;
-  /**
-   * The one file an approval buys, per session: the refused step's tab and the url its download had. The approval
-   * covers that file alone — a second download during the approved call, on another tab or another url, is
-   * Guarded as usual — so the need is bound to the first item the browser creates for that tab and url.
-   */
-  const approvedNeeds = new Map<string, StepTokenNeed & { itemId: number | undefined }>();
+  /** Without a hold, the same canonical approval store the hold uses: expiry, matching and spend agree. */
+  const localApprovals = createApprovalNeedStore({ now: clock });
 
   /** Adds a delayed stop to one session's bounded queue, deduplicating the same file and url. */
   const queueLateStop = (session: string, stop: InterceptedStop): boolean => {
@@ -2718,28 +2718,50 @@ export const createBrowserRuntime = ({
     })();
   };
 
-  /** Whether this item is the one file the session's approval bought; the first item for its tab and url is it. */
+  /** The session's live approval: the hold owns it when present, the local canonical store otherwise. */
+  const approvalNeedOf = (session: string): ApprovalNeed | undefined =>
+    downloadHold === undefined ? localApprovals.needOf(session) : downloadHold.needOf(session);
+
+  /** Arms the one file an approval buys on the canonical owner. */
+  const armApproval = (need: ApprovalNeed): void => {
+    if (downloadHold === undefined) {
+      localApprovals.arm(need);
+    } else {
+      downloadHold.arm(need);
+    }
+  };
+
+  /** Spends an armed approval on the one item it admitted, on the same canonical owner. */
+  const spendApproval = (need: ApprovalNeed, itemId: number, filename: string): void => {
+    const spent = spentApprovalNeed(need, itemId, filename);
+
+    if (downloadHold === undefined) {
+      localApprovals.arm(spent);
+    } else {
+      downloadHold.arm(spent);
+    }
+  };
+
+  /** Whether this item is the one file the session's approval bought; a matching armed approval is spent. */
   const approvedItem = (
     session: string,
-    item: { readonly id: number; readonly tabId?: number | undefined; readonly url?: string }
+    item: {
+      readonly filename?: string;
+      readonly finalUrl?: string;
+      readonly id: number;
+      readonly tabId?: number | undefined;
+      readonly url?: string;
+    }
   ): boolean => {
-    const need = approvedNeeds.get(session);
+    const need = approvalNeedOf(session);
 
-    if (need === undefined) {
+    if (need === undefined || !approvalNeedAdmitsItem(need, item, undefined, clock())) {
       return false;
     }
 
-    if (need.itemId !== undefined) {
-      return need.itemId === item.id;
+    if (need.kind === 'armed') {
+      spendApproval(need, item.id, fileNameOf(item));
     }
-
-    const named = need.kind === 'exact' ? item.url === need.url : sameFileUrl(need.url, item.url);
-
-    if ((item.tabId !== undefined && item.tabId !== need.tabId) || !named) {
-      return false;
-    }
-
-    need.itemId = item.id;
 
     return true;
   };
@@ -2754,14 +2776,24 @@ export const createBrowserRuntime = ({
    * Whether this url on this tab is the file an approval bought before the browser names its item: the announcement
    * a guard sees for an approved download carries the url and nothing else.
    */
-  const approvedNeedUrl = (session: string, url: string, tabId: number): boolean => {
-    const need = approvedNeeds.get(session);
+  const approvedNeedUrl = (
+    session: string,
+    url: string,
+    tabId: number,
+    suggestedFilename?: string
+  ): boolean => {
+    const need = approvalNeedOf(session);
 
-    if (need === undefined || need.tabId !== tabId) {
-      return false;
-    }
-
-    return need.kind === 'exact' ? url === need.url : sameFileUrl(need.url, url);
+    return (
+      need !== undefined &&
+      approvalNeedMatchesUrl(
+        need,
+        url,
+        tabId,
+        clock(),
+        suggestedFilename === undefined ? undefined : { suggestedFilename }
+      )
+    );
   };
 
   /**
@@ -2798,10 +2830,10 @@ export const createBrowserRuntime = ({
       return;
     }
 
-    const at = Date.now();
+    const at = clock();
 
     for (const [key, entry] of stepTabs) {
-      if (entry.since + STEP_TAB_TTL_MS < at) {
+      if (entry.since + STEP_TOKEN_TTL_MS <= at) {
         stepTabs.delete(key);
       }
     }
@@ -2829,7 +2861,7 @@ export const createBrowserRuntime = ({
   }): number | undefined => {
     const entry = stepTabs.get(stepTabKey(binding));
 
-    return entry === undefined || entry.since + STEP_TAB_TTL_MS < Date.now()
+    return entry === undefined || entry.since + STEP_TOKEN_TTL_MS <= clock()
       ? undefined
       : entry.tabId;
   };
@@ -2898,10 +2930,10 @@ export const createBrowserRuntime = ({
       readonly tabId: number;
     }
   ): void => {
-    const at = Date.now();
+    const at = clock();
 
     for (const [key, entry] of approvedStepBindings) {
-      if (entry.since + STEP_TAB_TTL_MS < at) {
+      if (entry.since + STEP_TOKEN_TTL_MS <= at) {
         approvedStepBindings.delete(key);
       }
     }
@@ -2940,7 +2972,7 @@ export const createBrowserRuntime = ({
     | undefined => {
     const entry = approvedStepBindings.get(stepBindingKey({ ...step, tabId }));
 
-    return entry === undefined || entry.since + STEP_TAB_TTL_MS < Date.now()
+    return entry === undefined || entry.since + STEP_TOKEN_TTL_MS <= clock()
       ? undefined
       : entry.binding;
   };
@@ -2990,7 +3022,7 @@ export const createBrowserRuntime = ({
     }
 
     unguardedDownloads.delete(session);
-    approvedNeeds.delete(session);
+    localApprovals.clear(session);
     lastApprovedAt.delete(session);
 
     // The session's steps are over with it: no later call may resolve one of their tabs.
@@ -3137,13 +3169,11 @@ export const createBrowserRuntime = ({
 
     // The file this session's approval bought is nobody's record: no record of an earlier step may adopt it, or the
     // Stop that follows would cancel the file the human approved.
-    const approvedNeed = approvedNeeds.get(session);
+    const approvedNeed = approvalNeedOf(session);
 
     if (
-      approvedNeed !== undefined &&
-      approvedNeed.itemId === undefined &&
-      approvedNeed.tabId === input.tabId &&
-      sameFileUrl(approvedNeed.url, input.url)
+      approvedNeed?.kind === 'armed' &&
+      approvalNeedMatchesUrl(approvedNeed, input.url, input.tabId, clock())
     ) {
       return undefined;
     }
@@ -4274,6 +4304,18 @@ export const createBrowserRuntime = ({
       downloadHold?.tab({ detach: tabId });
     }
 
+    const boundApproval = approvalNeedOf(sessionHandle);
+
+    if (boundApproval?.tabId === tabId) {
+      if (downloadHold === undefined) {
+        localApprovals.clear(sessionHandle);
+      } else {
+        downloadHold.tab({ detach: tabId });
+      }
+
+      lastApprovedAt.delete(sessionHandle);
+    }
+
     const openWatch = openWatches.get(tabId);
 
     if (openWatch?.session === sessionHandle) {
@@ -4297,11 +4339,6 @@ export const createBrowserRuntime = ({
       if (key.startsWith(`${sessionHandle}|`) && entry.binding.tabId === tabId) {
         approvedStepBindings.delete(key);
       }
-    }
-
-    if (approvedNeeds.get(sessionHandle)?.tabId === tabId) {
-      approvedNeeds.delete(sessionHandle);
-      lastApprovedAt.delete(sessionHandle);
     }
 
     const interceptorOwner =
@@ -4359,6 +4396,7 @@ export const createBrowserRuntime = ({
         approvedStepBindings.delete(key);
       }
     }
+    localApprovals.clearTab(tabId);
     inFlight.delete(tabId);
     activeCallSessions.delete(tabId);
     // A closed tab has no next call, so its linger is over and nothing will report what it left: both go with it.
@@ -4582,7 +4620,7 @@ export const createBrowserRuntime = ({
     attribution: DownloadAttribution,
     options: {
       readonly exempt?: (item: BrowserDownloadItem) => boolean;
-      readonly exemptUrl?: (url: string, tabId: number) => boolean;
+      readonly exemptUrl?: (url: string, tabId: number, suggestedFilename?: string) => boolean;
     } = {}
   ): DownloadGuard => {
     const attempt = `attempt-${String((attempts += 1))}`;
@@ -5601,10 +5639,9 @@ export const createBrowserRuntime = ({
         // The approval buys exactly one file: the one the refused step started, the same tab and url. Any other
         // Download during this call — another url, another tab — is guarded as usual and reported with its own token.
         if (downloadApproved) {
-          lastApprovedAt.set(sessionKey, Date.now());
+          lastApprovedAt.set(sessionKey, clock());
 
           if (approvedNeed !== undefined) {
-            approvedNeeds.set(sessionKey, { itemId: undefined, ...approvedNeed });
             approvedFile = { need: approvedNeed, session: sessionKey };
           }
         }
@@ -6013,9 +6050,9 @@ export const createBrowserRuntime = ({
 
         // The approval the repeat redeemed is the one file the hold lets through, and the item is held while the
         // Tool runs: it has to be armed before the tool starts, whatever step the call is.
-        if (downloadHold !== undefined && approvedFile !== null) {
-          downloadHold.arm({
-            expiresAt: Date.now() + STEP_TOKEN_TTL_MS,
+        if (approvedFile !== null) {
+          armApproval({
+            expiresAt: clock() + STEP_TOKEN_TTL_MS,
             kind: 'armed',
             session: approvedFile.session,
             step: downloadStep,
@@ -6061,8 +6098,8 @@ export const createBrowserRuntime = ({
                 downloadApproved
                   ? {
                       exempt: (item: BrowserDownloadItem) => approvedItem(sessionKey, item),
-                      exemptUrl: (url: string, urlTabId: number) =>
-                        approvedNeedUrl(sessionKey, url, urlTabId),
+                      exemptUrl: (url: string, urlTabId: number, suggestedFilename?: string) =>
+                        approvedNeedUrl(sessionKey, url, urlTabId, suggestedFilename),
                     }
                   : {}
               );

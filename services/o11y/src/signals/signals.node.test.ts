@@ -415,6 +415,41 @@ describe('signal runner', () => {
     return { requests, fetchImpl };
   }
 
+  /** Controlled POSTs that start immediately and settle only when the test responds. */
+  function controlledFetch() {
+    const pending: Array<{ respond: (status?: number) => void }> = [];
+    let started = 0;
+    let inFlight = 0;
+    let peak = 0;
+    const fetchImpl = (() => {
+      started += 1;
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      return new Promise<Response>(resolve => {
+        pending.push({
+          respond: (status = 200) => {
+            inFlight -= 1;
+            resolve(new Response(null, { status }));
+          },
+        });
+      });
+    }) as typeof fetch;
+    return {
+      fetchImpl,
+      pending,
+      get started() {
+        return started;
+      },
+      get peak() {
+        return peak;
+      },
+    };
+  }
+
+  async function flushMicrotasks(): Promise<void> {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  }
+
   it('parses config fail-closed: disabled and shadow by default', () => {
     expect(parseSignalConfig({})).toMatchObject({ enabled: false, dispatchMode: 'shadow' });
     expect(
@@ -863,6 +898,28 @@ describe('signal runner', () => {
     expect(lines.some(line => line.includes('o11y.signal.dispatch_error'))).toBe(true);
   });
 
+  it('propagates an unexpected work failure instead of returning a partial summary', async () => {
+    const base = sampleFinding();
+    const findings = Array.from({ length: 5 }, (_, index) =>
+      withMechanism(base, `zero_success:POST /failure/${index}`)
+    );
+    const controlled = controlledFetch();
+    const failure = new Error('clock failure');
+    let monotonicCalls = 0;
+    await expect(
+      run({
+        findings,
+        fetchImpl: controlled.fetchImpl,
+        monotonicNowMs: () => {
+          monotonicCalls += 1;
+          if (monotonicCalls > 1) throw failure;
+          return 0;
+        },
+      })
+    ).rejects.toBe(failure);
+    expect(controlled.started).toBe(0);
+  });
+
   it('counts a schema mismatch, sends nothing, and keeps the notify for the next valid run', async () => {
     const finding = sampleFinding();
     const { requests, fetchImpl } = recordingFetch();
@@ -914,6 +971,215 @@ describe('signal runner', () => {
       expect(notified.episodes.has(finding.fingerprint)).toBe(false);
     }
     expect(requests).toHaveLength(0);
+  });
+
+  it('dispatches a burst of four webhooks at once and queues the fifth', async () => {
+    const base = sampleFinding();
+    const findings = Array.from({ length: 5 }, (_, index) =>
+      withMechanism(base, `zero_success:POST /burst/${index}`)
+    );
+    const controlled = controlledFetch();
+    const runPromise = run({ findings, fetchImpl: controlled.fetchImpl });
+    expect(controlled.started).toBe(4);
+    expect(controlled.pending).toHaveLength(4);
+    expect(controlled.peak).toBe(4);
+
+    controlled.pending.shift()?.respond();
+    await flushMicrotasks();
+    expect(controlled.started).toBe(5);
+    expect(controlled.pending).toHaveLength(4);
+    expect(controlled.peak).toBe(4);
+
+    while (controlled.pending.length > 0) {
+      controlled.pending.shift()?.respond();
+      await flushMicrotasks();
+    }
+    const { summary, episodes } = await runPromise;
+    expect(summary).toMatchObject({ dispatched: 5, deferred: 0, dispatchErrors: 0 });
+    expect(controlled.started).toBe(5);
+    expect(controlled.peak).toBe(4);
+    for (const finding of findings) {
+      expect(episodes.get(finding.fingerprint)?.dispatchedOpen).toBe(true);
+    }
+  });
+
+  it('rechecks the run budget when a queued webhook starts', async () => {
+    const base = sampleFinding();
+    const findings = Array.from({ length: 5 }, (_, index) =>
+      withMechanism(base, `zero_success:POST /budget/${index}`)
+    );
+    let monotonicMs = 0;
+    const lines: string[] = [];
+    const controlled = controlledFetch();
+    const runPromise = run({
+      findings,
+      fetchImpl: controlled.fetchImpl,
+      monotonicNowMs: () => monotonicMs,
+      log: line => lines.push(line),
+    });
+    expect(controlled.started).toBe(4);
+
+    monotonicMs = 25_000;
+    controlled.pending.shift()?.respond();
+    await flushMicrotasks();
+    expect(controlled.started).toBe(4);
+    expect(controlled.pending).toHaveLength(3);
+
+    while (controlled.pending.length > 0) {
+      controlled.pending.shift()?.respond();
+      await flushMicrotasks();
+    }
+    const { summary, episodes } = await runPromise;
+    expect(summary).toMatchObject({ dispatched: 4, deferred: 1, dispatchErrors: 0 });
+    expect(episodes.has(findings[4]?.fingerprint ?? '')).toBe(false);
+    expect(lines.filter(line => line.includes('"reason":"budget_exhausted"'))).toHaveLength(1);
+  });
+
+  it('rechecks the lease fence when a queued webhook starts', async () => {
+    const base = sampleFinding();
+    const findings = Array.from({ length: 5 }, (_, index) =>
+      withMechanism(base, `zero_success:POST /lease/${index}`)
+    );
+    let wallMs = 1_000_000;
+    const leaseExpiresAtMs = wallMs + 100_000;
+    const lines: string[] = [];
+    const controlled = controlledFetch();
+    const runPromise = run({
+      findings,
+      fetchImpl: controlled.fetchImpl,
+      leaseExpiresAtMs,
+      wallClockMs: () => wallMs,
+      log: line => lines.push(line),
+    });
+    expect(controlled.started).toBe(4);
+
+    wallMs = leaseExpiresAtMs - 30_000;
+    controlled.pending.shift()?.respond();
+    await flushMicrotasks();
+    expect(controlled.started).toBe(4);
+    expect(controlled.pending).toHaveLength(3);
+
+    while (controlled.pending.length > 0) {
+      controlled.pending.shift()?.respond();
+      await flushMicrotasks();
+    }
+    const { summary, episodes } = await runPromise;
+    expect(summary).toMatchObject({ dispatched: 4, deferred: 1, dispatchErrors: 0 });
+    expect(episodes.has(findings[4]?.fingerprint ?? '')).toBe(false);
+    expect(lines.filter(line => line.includes('"reason":"lease_expiring"'))).toHaveLength(1);
+  });
+
+  it('commits out-of-order mixed delivery outcomes independently', async () => {
+    const base = sampleFinding();
+    const findings = Array.from({ length: 3 }, (_, index) =>
+      withMechanism(base, `zero_success:POST /mixed/${index}`)
+    );
+    const controlled = controlledFetch();
+    const runPromise = run({ findings, fetchImpl: controlled.fetchImpl });
+    expect(controlled.started).toBe(3);
+
+    controlled.pending[1]?.respond(503);
+    await flushMicrotasks();
+    controlled.pending[2]?.respond(200);
+    await flushMicrotasks();
+    controlled.pending[0]?.respond(200);
+    await flushMicrotasks();
+
+    const { summary, episodes } = await runPromise;
+    expect(summary).toMatchObject({ dispatched: 2, dispatchErrors: 1, deferred: 0 });
+    expect(episodes.get(findings[0]?.fingerprint ?? '')?.episode.state).toBe('open');
+    expect(episodes.get(findings[1]?.fingerprint ?? '')).toBeUndefined();
+    expect(episodes.get(findings[2]?.fingerprint ?? '')?.episode.state).toBe('open');
+  });
+
+  it('serializes repeated findings for one fingerprint and reuses the attempt state', async () => {
+    const finding = sampleFinding();
+    const controlled = controlledFetch();
+    const runPromise = run({ findings: [finding, finding], fetchImpl: controlled.fetchImpl });
+    expect(controlled.started).toBe(1);
+
+    controlled.pending.shift()?.respond(503);
+    await flushMicrotasks();
+    expect(controlled.started).toBe(2);
+    controlled.pending.shift()?.respond(200);
+    await flushMicrotasks();
+
+    const { summary, episodes } = await runPromise;
+    expect(controlled.started).toBe(2);
+    expect(summary).toMatchObject({ evaluated: 2, dispatched: 1, dispatchErrors: 1, deferred: 0 });
+    expect(episodes.get(finding.fingerprint)).toMatchObject({
+      episode: { state: 'open' },
+      dispatchedOpen: true,
+    });
+  });
+
+  it('does not repeat a POST for a duplicate finding after the open succeeds', async () => {
+    const finding = sampleFinding();
+    const controlled = controlledFetch();
+    const runPromise = run({ findings: [finding, finding], fetchImpl: controlled.fetchImpl });
+    expect(controlled.started).toBe(1);
+    controlled.pending.shift()?.respond(200);
+    await flushMicrotasks();
+
+    const { summary, episodes } = await runPromise;
+    expect(controlled.started).toBe(1);
+    expect(summary).toMatchObject({ evaluated: 2, dispatched: 1, dispatchErrors: 0 });
+    expect(episodes.get(finding.fingerprint)?.episode.state).toBe('open');
+  });
+
+  it('dispatches independent closes concurrently and retries only the failed close', async () => {
+    const base = sampleFinding();
+    const findings = [
+      withMechanism(base, 'zero_success:POST /close/a'),
+      withMechanism(base, 'zero_success:POST /close/b'),
+    ];
+    const initial = recordingFetch();
+    let state = (await run({ findings, fetchImpl: initial.fetchImpl })).episodes;
+    expect(initial.requests).toHaveLength(2);
+    for (let i = 1; i <= 2; i++) {
+      state = (await run({ episodes: state, fetchImpl: initial.fetchImpl, nowMs: T0 + i * MINUTE }))
+        .episodes;
+    }
+    expect(initial.requests).toHaveLength(2);
+
+    const controlled = controlledFetch();
+    const closingPromise = run({
+      episodes: state,
+      fetchImpl: controlled.fetchImpl,
+      nowMs: T0 + 3 * MINUTE,
+    });
+    expect(controlled.started).toBe(2);
+    controlled.pending[1]?.respond(503);
+    await flushMicrotasks();
+    controlled.pending[0]?.respond(200);
+    await flushMicrotasks();
+
+    const { summary: closingSummary, episodes: closingEpisodes } = await closingPromise;
+    expect(closingSummary).toMatchObject({ dispatched: 1, dispatchErrors: 1, deferred: 0 });
+    expect(closingSummary.changed.size).toBe(1);
+    const closedFingerprint = [...closingSummary.changed.keys()][0];
+    if (closedFingerprint === undefined) throw new Error('expected a closed episode');
+    const failedFinding = findings.find(finding => finding.fingerprint !== closedFingerprint);
+    if (failedFinding === undefined) throw new Error('expected a failed close');
+    expect(closingEpisodes.get(closedFingerprint)?.episode.state).toBe('closed');
+    expect(closingEpisodes.get(failedFinding.fingerprint)).toMatchObject({
+      episode: { state: 'resolving' },
+      dispatchedOpen: true,
+    });
+
+    const retry = recordingFetch();
+    const retried = await run({
+      episodes: closingEpisodes,
+      fetchImpl: retry.fetchImpl,
+      nowMs: T0 + 4 * MINUTE,
+    });
+    expect(retry.requests).toHaveLength(1);
+    expect(retry.requests[0]?.body.fingerprint).toBe(failedFinding.fingerprint);
+    expect(retried.summary.dispatched).toBe(1);
+    expect(retried.episodes.get(failedFinding.fingerprint)).toMatchObject({
+      episode: { state: 'closed' },
+      dispatchedOpen: false,
+    });
   });
 
   it('evaluates nothing while disabled', async () => {

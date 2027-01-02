@@ -62,6 +62,7 @@ type ScreenState = {
   pendingVariables: { githubLogin: string } | null;
   calls: { name: string; input: unknown }[];
   toastError: Mock;
+  announceForA11y: Mock;
   refetch: Mock;
   client: {
     invalidateQueries: Mock;
@@ -103,6 +104,7 @@ const state = vi.hoisted((): ScreenState => {
     pendingVariables: null,
     calls: [],
     toastError: vi.fn(),
+    announceForA11y: vi.fn(),
     refetch: vi.fn(),
     queryCacheListeners,
     client: {
@@ -162,9 +164,7 @@ vi.mock('@tanstack/react-query', async importOriginal => {
 vi.mock('sonner-native', () => ({
   toast: { error: state.toastError, success: vi.fn() },
 }));
-vi.mock('@/lib/a11y/announcing-toast', () => ({
-  announcingToast: { success: vi.fn(), error: vi.fn() },
-}));
+vi.mock('@/lib/a11y/announce', () => ({ announceForA11y: state.announceForA11y }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     moderation: {
@@ -262,6 +262,7 @@ export function resetState() {
   state.pending = null;
   state.pendingVariables = null;
   state.toastError.mockClear();
+  state.announceForA11y.mockClear();
   state.refetch.mockReset();
   state.queryCacheListeners.clear();
   // A fresh client isolates per-client reconciliation state between tests.

@@ -254,14 +254,14 @@ export type BriefingSourceMetadata = z.infer<typeof briefingSourceMetadataSchema
 export type BriefingSummary = z.infer<typeof briefingSummarySchema>;
 export type BriefingSummaryStatus = z.infer<typeof briefingSummaryStatusSchema>;
 
-const BRIEFING_SUMMARY_IN_PROGRESS: Record<BriefingSummary['status'], boolean> = {
+const BRIEFING_SUMMARY_IN_PROGRESS = {
   disabled: false,
   pending: true,
   running: true,
   ready: false,
   failed: false,
   unavailable: false,
-};
+} satisfies Record<BriefingSummary['status'], boolean>;
 
 function isKnownBriefingSummaryStatus(status: string): status is BriefingSummary['status'] {
   return Object.hasOwn(BRIEFING_SUMMARY_IN_PROGRESS, status);

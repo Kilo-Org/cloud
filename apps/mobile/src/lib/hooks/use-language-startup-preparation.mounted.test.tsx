@@ -18,6 +18,9 @@ const mocks = vi.hoisted(() => ({
   runLanguageStartupDirectionGuardedAsync: vi.fn(),
   readLanguageReturnTarget: vi.fn(),
   setLanguageReady: vi.fn(),
+  navigate: vi.fn(),
+  replace: vi.fn(),
+  captureException: vi.fn(),
 }));
 
 vi.mock('@/lib/hooks/use-language-preference', () => ({
@@ -48,9 +51,9 @@ vi.mock('expo', () => ({
   requireNativeModule: vi.fn(() => ({})),
 }));
 vi.mock('expo-router', () => ({
-  useRouter: () => ({ navigate: vi.fn(), replace: vi.fn() }),
+  useRouter: () => ({ navigate: mocks.navigate, replace: mocks.replace }),
 }));
-vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
+vi.mock('@sentry/react-native', () => ({ captureException: mocks.captureException }));
 vi.mock('react-native', () => ({ I18nManager: { isRTL: false } }));
 
 // Stable across renders: the hook's effect lists `setLanguageReady` in its
@@ -101,6 +104,9 @@ beforeEach(() => {
   mocks.runLanguageStartupDirectionGuardedAsync.mockClear();
   mocks.readLanguageReturnTarget.mockClear();
   mocks.setLanguageReady.mockClear();
+  mocks.navigate.mockClear();
+  mocks.replace.mockClear();
+  mocks.captureException.mockClear();
 });
 
 describe('useLanguageStartupPreparation', () => {
@@ -163,6 +169,49 @@ describe('useLanguageStartupPreparation', () => {
     expect(mocks.registerNeedsInputCategories).toHaveBeenCalledTimes(1);
     expect(mocks.setLanguageReady).toHaveBeenCalledWith(true);
     renderer.unmount();
+  });
+
+  it('drops post-await side effects when the layout unmounts while startup is pending', async () => {
+    const readDeferred: { resolve: ((target: 'profile') => void) | null } = { resolve: null };
+    const activationDeferred: { resolve: ((outcome: 'loaded') => void) | null } = { resolve: null };
+    mocks.readLanguageReturnTarget.mockReturnValueOnce(
+      new Promise<'profile'>(resolve => {
+        readDeferred.resolve = resolve;
+      })
+    );
+    mocks.activateLanguage.mockReturnValueOnce(
+      new Promise<'loaded'>(resolve => {
+        activationDeferred.resolve = resolve;
+      })
+    );
+
+    const ref: { current?: TestRenderer.ReactTestRenderer } = {};
+    act(() => {
+      ref.current = TestRenderer.create(createElement(Harness, { navigationReady: false }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mocks.activateLanguage).toHaveBeenCalledTimes(1);
+    act(() => {
+      ref.current?.unmount();
+    });
+
+    await act(async () => {
+      readDeferred.resolve?.('profile');
+      activationDeferred.resolve?.('loaded');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(mocks.renameAndroidNotificationChannels).not.toHaveBeenCalled();
+    expect(mocks.registerNeedsInputCategories).not.toHaveBeenCalled();
+    expect(mocks.captureException).not.toHaveBeenCalled();
+    expect(mocks.setLanguageReady).not.toHaveBeenCalled();
   });
 
   it('keeps the return target for Retry when the reload failed', async () => {

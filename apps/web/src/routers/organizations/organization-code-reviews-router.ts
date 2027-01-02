@@ -931,7 +931,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         // delta (or full-array) input that would leave an invalid selection —
         // unknown UUIDs, an empty result after removal, duplicates, or an
         // unavailable cache — is rejected here rather than persisted.
-        if (isGitLab && (patchesSelection || input.manuallyAddedRepositories !== undefined)) {
+        const validatesSelection =
+          patchesSelection || input.manuallyAddedRepositories !== undefined;
+        if (isGitLab && validatesSelection) {
           await requireGitLabRepositorySelection(
             { type: 'org', id: input.organizationId },
             {
@@ -952,7 +954,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           );
         }
 
-        if (isGitLab && isEnabled === true && previousConfig) {
+        if (isGitLab && isEnabled === true && previousConfig && !validatesSelection) {
           await requireStoredGitLabReviewConfigScope(
             { type: 'org', id: input.organizationId },
             previousConfig.config
@@ -963,21 +965,21 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           patchesSelection ||
           input.repositorySelectionMode !== undefined ||
           input.manuallyAddedRepositories !== undefined;
-        const wasEnabled = previousConfig?.is_enabled === true;
         const writtenConfigRow = await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
           ...(isEnabled !== undefined ? { isEnabled } : {}),
           deferRetirements: platform === PLATFORM.GITLAB,
-          workGrantConsent: authorizesScope
-            ? reviewWorkGrantConsent(
-                ctx,
-                { type: 'org', id: input.organizationId },
-                platform,
-                'scope'
-              )
-            : undefined,
+          workGrantConsent:
+            isEnabled === true || authorizesScope
+              ? reviewWorkGrantConsent(
+                  ctx,
+                  { type: 'org', id: input.organizationId },
+                  platform,
+                  isEnabled === true ? 'enable' : 'scope'
+                )
+              : undefined,
           preserveCodeReviewRepositorySelection: !authorizesScope,
           config: buildStoredReviewConfig({
             platform,
@@ -1037,6 +1039,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         // doesn't touch selection (e.g. mobile updating `focusAreas`) must
         // not mutate integration metadata. Auto-configure is honored when
         // present, defaulting to true to match the full-save default.
+        const skippedProjectIds = new Set(skippedRepositories.map(repo => repo.projectId));
         const webhookSyncResult = await synchronizeGitLabReviewWebhooks({
           owner: { type: 'org', id: input.organizationId },
           userId: ctx.user.id,
@@ -1045,7 +1048,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             patchesSelection &&
             (input.autoConfigureWebhooks ?? true) &&
             repositorySelectionMode === 'selected',
-          selectedRepositoryIds: effectiveSelectedRepositoryIds,
+          selectedRepositoryIds: effectiveSelectedRepositoryIds.filter(
+            repositoryId => !skippedProjectIds.has(Number(repositoryId))
+          ),
           previousRepositoryIds: previousRepoIds,
           logLabel: 'patchReviewConfig',
         });
@@ -1068,6 +1073,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
 
         // A combined PATCH that changes enable state keeps the same toggle audit
         // as the separate toggle procedure, only for a real state transition.
+        const wasEnabled = (writtenConfigRow.predecessor ?? previousConfig)?.is_enabled === true;
         if (isEnabled !== undefined && wasEnabled !== isEnabled) {
           await createAuditLog({
             organization_id: input.organizationId,

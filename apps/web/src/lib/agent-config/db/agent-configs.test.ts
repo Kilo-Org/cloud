@@ -671,6 +671,90 @@ describe('code-review action-required state clearing', () => {
     expect(row?.runtime_state).toEqual({ keep_me: { preserved: true } });
   });
 
+  it('runs work-grant reconciliation when an upsert enables a disabled config while preserving selection', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user' as const, id: user.id };
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      config: { repository_selection_mode: 'all' },
+      is_enabled: false,
+      created_by: user.id,
+    });
+    let consentApplied = false;
+    const consent: ReviewWorkGrantConsent = Object.assign(
+      async () => async () => {
+        consentApplied = true;
+        return [];
+      },
+      {
+        prepare: async () => ({
+          preEnrolled: new Map(),
+          enroll: async () => {},
+        }),
+      }
+    );
+
+    await upsertAgentConfigForOwner({
+      owner,
+      agentType: 'code_review',
+      platform: 'github',
+      config: { repository_selection_mode: 'all' },
+      isEnabled: true,
+      preserveCodeReviewRepositorySelection: true,
+      workGrantConsent: consent,
+      createdBy: user.id,
+    });
+
+    expect(consentApplied).toBe(true);
+  });
+
+  it('defers clearing action-required state for a deferred upsert enable until settlement', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user' as const, id: user.id };
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [],
+      },
+      is_enabled: false,
+      created_by: user.id,
+      runtime_state: {
+        code_review_action_required: { reason: 'gitlab_project_access_required' },
+        keep_me: { preserved: true },
+      },
+    });
+
+    const enabled = await upsertAgentConfigForOwner({
+      owner,
+      agentType: 'code_review',
+      platform: 'gitlab',
+      config: {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [],
+      },
+      isEnabled: true,
+      deferRetirements: true,
+      createdBy: user.id,
+    });
+
+    expect((await readConfig(user.id, 'gitlab'))?.runtime_state).toEqual({
+      code_review_action_required: { reason: 'gitlab_project_access_required' },
+      keep_me: { preserved: true },
+    });
+
+    const settlement = await enabled.runDeferredSettlement();
+    expect(settlement.outcome).toBe('staged');
+
+    const row = await readConfig(user.id, 'gitlab');
+    expect(row?.is_enabled).toBe(true);
+    expect(row?.runtime_state).toEqual({ keep_me: { preserved: true } });
+  });
+
   it('clears action-required state in the deferred GitLab settlement, not the initial enable write', async () => {
     const user = await insertTestUser();
     const owner = { type: 'user' as const, id: user.id };

@@ -766,6 +766,142 @@ describe('organization review agent router: patchReviewConfig', () => {
     ]);
   });
 
+  it('replaces an invalid stored GitLab selection when a combined patch enables it', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [999999],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    mockEnrollSelectedGitLabProjects.mockImplementationOnce(async (...args: unknown[]) => {
+      const onCommitInTx = args[2];
+      if (typeof onCommitInTx !== 'function') throw new Error('missing commit callback');
+      await db.transaction(async tx => {
+        await onCommitInTx(tx);
+      });
+      return 'enrolled';
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    try {
+      const result = await caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'gitlab',
+        selectedRepositoryIds: [101],
+        isEnabled: true,
+      });
+
+      expect(result.config).toEqual(
+        expect.objectContaining({ isEnabled: true, selectedRepositoryIds: [101] })
+      );
+      const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+      expect(stored?.is_enabled).toBe(true);
+      expect(stored?.config).toEqual(expect.objectContaining({ selected_repository_ids: [101] }));
+    } finally {
+      mockEnrollSelectedGitLabProjects.mockReset();
+    }
+  });
+
+  it('excludes skipped repositories from the webhook sync after partial enable cleanup', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [
+        { id: 101, name: 'healthy-repo', full_name: 'group/healthy-repo', private: true },
+        { id: 202, name: 'broken-repo', full_name: 'group/broken-repo', private: true },
+      ],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: {
+        webhook_secret: 'webhook-secret',
+        gitlab_instance_url: 'https://gitlab.example.com',
+        configured_webhooks: {},
+      },
+    });
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    const skipped = [
+      {
+        projectId: 202,
+        repoFullName: 'group/broken-repo',
+        reason: 'GitLab returned a server error (HTTP 500) while setting up this project.',
+      },
+    ];
+    mockEnrollSelectedGitLabProjects.mockImplementationOnce(async (...args: unknown[]) => {
+      const onCommitInTx = args[2];
+      const options = args[5] as
+        | { partialEnrollment?: { onSkippedProjects?: (items: typeof skipped) => void } }
+        | undefined;
+      if (typeof onCommitInTx !== 'function') throw new Error('missing commit callback');
+      await db.transaction(async tx => {
+        expect(await onCommitInTx(tx, skipped)).toBe(true);
+      });
+      options?.partialEnrollment?.onSkippedProjects?.(skipped);
+      return 'enrolled';
+    });
+    mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    mockSyncWebhooksForRepositories.mockResolvedValueOnce({
+      result: { created: [], updated: [], deleted: [], errors: [] },
+      updatedWebhooks: {},
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    try {
+      await caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'gitlab',
+        selectedRepositoryIds: [101, 202],
+        isEnabled: true,
+        allowPartialEnable: true,
+        autoConfigureWebhooks: true,
+      });
+
+      expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+        'gitlab-token',
+        expect.objectContaining({ secret: 'webhook-secret' }),
+        [101],
+        [101, 202],
+        {},
+        'https://gitlab.example.com'
+      );
+    } finally {
+      mockEnrollSelectedGitLabProjects.mockReset();
+      mockSyncWebhooksForRepositories.mockReset();
+    }
+  });
+
   it('returns the mapped config from a patch and disables in the same mutation', async () => {
     const { owner, organization } = await createFixtureOrganization();
     await seedOrgGithubConfig(organization, owner);

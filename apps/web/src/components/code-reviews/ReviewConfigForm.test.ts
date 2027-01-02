@@ -2245,7 +2245,7 @@ describe('ReviewConfigForm', () => {
     expect(mockSetQueryData).not.toHaveBeenCalled();
   });
 
-  it('reports combined save-and-enable failure without toggling or refetching', async () => {
+  it('reports combined save-and-enable failure and refetches stored state without toggling', async () => {
     mockPatch.mockRejectedValueOnce(new Error('Combined enable failed'));
 
     await renderForm({ platform: 'github', integrationConnected: true });
@@ -2265,14 +2265,15 @@ describe('ReviewConfigForm', () => {
 
     expect(mockPatch).toHaveBeenCalledTimes(1);
     expect(mockToggle).not.toHaveBeenCalled();
-    expect(mockRefetch).not.toHaveBeenCalled();
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+    expect(mockSetQueryData).not.toHaveBeenCalled();
     expect(mockToast.error).toHaveBeenCalledWith(
       'Failed to save configuration',
       expect.objectContaining({ description: 'Combined enable failed' })
     );
   });
 
-  it('skips toggle and refetch on save failure and resets the flag for standalone saves', async () => {
+  it('skips toggle and still allows a standalone save after a combined failure', async () => {
     mockPatch.mockRejectedValueOnce(new Error('Save failed'));
     mockRefetch.mockResolvedValueOnce({ data: undefined });
 
@@ -2293,7 +2294,7 @@ describe('ReviewConfigForm', () => {
 
     expect(mockPatch).toHaveBeenCalledTimes(1);
     expect(mockToggle).not.toHaveBeenCalled();
-    expect(mockRefetch).not.toHaveBeenCalled();
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
     expect(mockToast.error).toHaveBeenCalledWith(
       'Failed to save configuration',
       expect.objectContaining({ description: 'Save failed' })
@@ -2307,7 +2308,7 @@ describe('ReviewConfigForm', () => {
 
     expect(mockPatch).toHaveBeenCalledTimes(2);
     expect(mockToggle).not.toHaveBeenCalled();
-    expect(mockRefetch).toHaveBeenCalledTimes(1);
+    expect(mockRefetch).toHaveBeenCalledTimes(2);
   });
 
   it('updates the active config cache after standalone saves without refetching', async () => {

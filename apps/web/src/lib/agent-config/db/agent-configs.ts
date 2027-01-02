@@ -634,7 +634,7 @@ export async function upsertAgentConfigForOwner(
     ...(data.isEnabled !== undefined
       ? {
           is_enabled: data.isEnabled,
-          ...(data.agentType === 'code_review'
+          ...(data.agentType === 'code_review' && !data.deferRetirements
             ? { runtime_state: clearCodeReviewActionRequiredRuntimeState() }
             : {}),
         }
@@ -691,11 +691,7 @@ export async function upsertAgentConfigForOwner(
       // repositories; the preserve-selection shortcut only covers writes that do
       // not transition into the enabled state.
       const enablingFromDisabled = data.isEnabled === true && predecessor?.is_enabled !== true;
-      if (
-        row?.is_enabled &&
-        data.preserveCodeReviewRepositorySelection &&
-        !(data.deferRetirements && enablingFromDisabled)
-      ) {
+      if (row?.is_enabled && data.preserveCodeReviewRepositorySelection && !enablingFromDisabled) {
         const used = preEnrolled
           ? await committedPreEnrolledTargets(tx, row.id, preEnrolled)
           : undefined;
@@ -720,11 +716,20 @@ export async function upsertAgentConfigForOwner(
                 data.platform === 'gitlab' &&
                 data.agentType === 'code_review' &&
                 removedProjectIds.length > 0;
-              if (!shouldPruneConfig) return current;
+              const shouldClearActionRequired =
+                data.agentType === 'code_review' && data.isEnabled !== undefined;
+              if (!shouldPruneConfig && !shouldClearActionRequired) return current;
               const [updated] = await heldTx
                 .update(agent_configs)
                 .set({
-                  config: removeGitLabProjectsFromConfig(current.config, removedProjectIds),
+                  ...(shouldPruneConfig
+                    ? {
+                        config: removeGitLabProjectsFromConfig(current.config, removedProjectIds),
+                      }
+                    : {}),
+                  ...(shouldClearActionRequired
+                    ? { runtime_state: clearCodeReviewActionRequiredRuntimeState() }
+                    : {}),
                   updated_at: new Date().toISOString(),
                 })
                 .where(eq(agent_configs.id, current.id))

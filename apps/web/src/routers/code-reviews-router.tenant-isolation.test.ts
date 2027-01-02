@@ -175,6 +175,10 @@ beforeEach(() => {
   mockUpdateIntegrationMetadataForOwner.mockResolvedValue(undefined);
   mockGetAgentConfigForOwner.mockResolvedValue(null);
   mockUpsertAgentConfigForOwner.mockResolvedValue({
+    id: crypto.randomUUID(),
+    config: {},
+    is_enabled: false,
+    runtime_state: null,
     predecessor: null,
     config_revision: 1,
     updated_at: new Date(),

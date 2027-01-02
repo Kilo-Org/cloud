@@ -141,9 +141,10 @@ async function writePersonalReviewConfig({
     platform,
     ...(isEnabled !== undefined ? { isEnabled } : {}),
     deferRetirements: platform === PLATFORM.GITLAB,
-    workGrantConsent: authorizesScope
-      ? reviewWorkGrantConsent(ctx, owner, platform, 'scope')
-      : undefined,
+    workGrantConsent:
+      isEnabled === true || authorizesScope
+        ? reviewWorkGrantConsent(ctx, owner, platform, isEnabled === true ? 'enable' : 'scope')
+        : undefined,
     preserveCodeReviewRepositorySelection: !authorizesScope,
     config,
     preserveCodeReviewFeatureSettings: true,
@@ -169,11 +170,14 @@ async function writePersonalReviewConfig({
     finalRow = settlement.configRow;
   }
 
+  const skippedProjectIds = new Set(skippedRepositories.map(repo => repo.projectId));
   const webhookSyncResult = await synchronizeGitLabReviewWebhooks({
     owner,
     userId: ctx.user.id,
     shouldSync: webhookSync.shouldSync,
-    selectedRepositoryIds: webhookSync.selectedRepositoryIds,
+    selectedRepositoryIds: webhookSync.selectedRepositoryIds.filter(
+      repositoryId => !skippedProjectIds.has(Number(repositoryId))
+    ),
     previousRepositoryIds: webhookSync.previousRepositoryIds,
     logLabel: webhookSync.logLabel,
   });
@@ -509,14 +513,16 @@ export const personalReviewAgentRouter = createTRPCRouter({
 
         const patchesSelection =
           input.selectedRepositoryIds !== undefined || input.selectedRepositoryDelta !== undefined;
-        if (isGitLab && (patchesSelection || input.manuallyAddedRepositories !== undefined)) {
+        const validatesSelection =
+          patchesSelection || input.manuallyAddedRepositories !== undefined;
+        if (isGitLab && validatesSelection) {
           await requireGitLabRepositorySelection(owner, {
             selectedRepositoryIds: deduplicatedEffectiveSelectedRepositoryIds,
             manuallyAddedRepositories: merged.manuallyAddedRepositories ?? [],
           });
         }
 
-        if (isGitLab && isEnabled === true && previousConfig) {
+        if (isGitLab && isEnabled === true && previousConfig && !validatesSelection) {
           await requireStoredGitLabReviewConfigScope(owner, previousConfig.config);
         }
 

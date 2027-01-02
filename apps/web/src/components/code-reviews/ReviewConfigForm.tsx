@@ -1506,9 +1506,18 @@ export function ReviewConfigForm({
           });
         }
       } catch {
-        // Mutation onError handlers already show the user-facing toast.
+        // Mutation onError handlers already show the user-facing toast. The
+        // server can fail after committing the write (for example a post-write
+        // audit or re-read), so refetch the stored state without discarding the
+        // user's draft.
         savedDraftSnapshotBeforeToggleRef.current = null;
         toggleFlowRefetchPendingRef.current = false;
+        try {
+          const refreshed = await refetch();
+          reconcileSkippedRepositoriesAfterSave(refreshed.data);
+        } catch {
+          // Recovery refetch failed; keep the mutation error visible.
+        }
       } finally {
         pendingToggleDraftSnapshotRef.current = null;
         setIsToggleFlowPending(false);

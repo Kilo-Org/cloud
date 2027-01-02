@@ -6628,4 +6628,65 @@ describe('personalReviewAgent: GitLab cached repository scope validation', () =>
       if (previousIssuer !== undefined) process.env.CODE_REVIEW_WORK_GRANT_ISSUER = previousIssuer;
     }
   });
+
+  it('replaces an invalid stored GitLab selection when a combined patch enables it', async () => {
+    const previousIssuer = process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    delete process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    try {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: userId,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+        repositories_synced_at: new Date().toISOString(),
+        metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+      });
+      await db.insert(agent_configs).values({
+        owned_by_user_id: userId,
+        agent_type: 'code_review',
+        platform: 'gitlab',
+        config: {
+          review_style: 'balanced',
+          focus_areas: [],
+          model_slug: 'test-model',
+          repository_selection_mode: 'selected',
+          selected_repository_ids: [999999],
+        },
+        is_enabled: false,
+        created_by: userId,
+      });
+      mockEnrollSelectedGitLabProjects.mockImplementationOnce(async (...args: unknown[]) => {
+        const onCommitInTx = args[2];
+        if (typeof onCommitInTx !== 'function') throw new Error('missing commit callback');
+        await db.transaction(async tx => {
+          await onCommitInTx(tx);
+        });
+        return 'enrolled';
+      });
+
+      const caller = await createCallerForUser(userId);
+      const result = await caller.personalReviewAgent.patchReviewConfig({
+        platform: 'gitlab',
+        selectedRepositoryIds: [101],
+        isEnabled: true,
+      });
+
+      expect(result.config).toEqual(
+        expect.objectContaining({ isEnabled: true, selectedRepositoryIds: [101] })
+      );
+      const stored = await db.query.agent_configs.findFirst({
+        where: and(
+          eq(agent_configs.agent_type, 'code_review'),
+          eq(agent_configs.platform, 'gitlab'),
+          eq(agent_configs.owned_by_user_id, userId)
+        ),
+      });
+      expect(stored?.is_enabled).toBe(true);
+      expect(stored?.config).toEqual(expect.objectContaining({ selected_repository_ids: [101] }));
+    } finally {
+      mockEnrollSelectedGitLabProjects.mockReset();
+      if (previousIssuer !== undefined) process.env.CODE_REVIEW_WORK_GRANT_ISSUER = previousIssuer;
+    }
+  });
 });

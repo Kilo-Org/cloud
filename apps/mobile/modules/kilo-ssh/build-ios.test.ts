@@ -94,11 +94,12 @@ function runBuild(options?: { deviceTarget?: string; simTargets?: string[] }): {
   }
   if (failure !== null) {
     const stdout = readOutput(failure, 'stdout');
-    const stderr = readOutput(failure, 'stderr');
     // Only tolerate the final PlistBuddy inspection failing: the script must
-    // have completed every packaging step after the `==> Slices` marker.
-    const isExpectedFailure =
-      stdout.includes('==> Slices') && stderr.includes('/usr/libexec/PlistBuddy');
+    // have reached the `==> Slices` marker but not continued to the
+    // `==> Artifacts` step, whose output follows PlistBuddy. Match on progress
+    // rather than stderr text because Linux reports a missing binary while
+    // macOS reports PlistBuddy's own missing-Info.plist error.
+    const isExpectedFailure = stdout.includes('==> Slices') && !stdout.includes('==> Artifacts');
     if (!isExpectedFailure) {
       throw new Error('build-ios.sh failed unexpectedly', { cause: failure });
     }

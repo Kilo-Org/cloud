@@ -50,10 +50,13 @@ import { deleteWorkspaceSnapshot, readWorkspaceSnapshotAllocation } from './work
 import {
   isSandboxV1Workspace,
   markWorkspaceDeleted,
-  type WorkspaceSpecRecord,
   readWorkspaceSpec,
-  requiresExactWorkspaceStop,
-  workspaceIdleTimeoutMs,
+  readWorkspaceSpecIdentity,
+  readWorkspaceSpecReleasePolicy,
+  readWorkspaceSpecState,
+  readWorkspaceSpecStopPolicy,
+  type WorkspaceSpecIdentity,
+  type WorkspaceSpecRecord,
 } from './workspace-spec.js';
 import { FACTORY_EXPLICIT_STOP_PREFIX } from './workspace-stop.js';
 import type { WorkspaceProcesses } from './workspace-processes.js';
@@ -169,20 +172,56 @@ type RetainedWorkspaceLifecycle = z.infer<typeof retainedWorkspaceLifecycleSchem
  * so it wins over a legacy deletion; otherwise immediate deletion wins over an
  * unstarted release.
  */
-function readRetainedWorkspaceLifecycle(
-  kv: DurableObjectStorage['kv']
-): RetainedWorkspaceLifecycle | undefined {
+function readRetainedWorkspaceLifecycleSource(kv: DurableObjectStorage['kv']): {
+  lifecycle: RetainedWorkspaceLifecycle | undefined;
+  canonical: boolean;
+} {
   const canonical = kv.get(RETAINED_WORKSPACE_LIFECYCLE_KEY);
-  if (canonical !== undefined) return retainedWorkspaceLifecycleSchema.parse(canonical);
+  if (canonical !== undefined) {
+    return { lifecycle: retainedWorkspaceLifecycleSchema.parse(canonical), canonical: true };
+  }
   const release = retainedWorkspaceReleaseSchema
     .optional()
     .parse(kv.get(RETAINED_WORKSPACE_RELEASE_KEY));
   const deletion = retainedWorkspaceDeletionSchema
     .optional()
     .parse(kv.get(RETAINED_WORKSPACE_DELETION_KEY));
-  if (release?.startedAt !== undefined) return { ...release, phase: 'release' };
-  if (deletion !== undefined) return { ...deletion, phase: 'deletion' };
-  return release === undefined ? undefined : { ...release, phase: 'release' };
+  if (release?.startedAt !== undefined) {
+    return { lifecycle: { ...release, phase: 'release' }, canonical: false };
+  }
+  if (deletion !== undefined) {
+    return { lifecycle: { ...deletion, phase: 'deletion' }, canonical: false };
+  }
+  return {
+    lifecycle: release === undefined ? undefined : { ...release, phase: 'release' },
+    canonical: false,
+  };
+}
+
+function readRetainedWorkspaceLifecycle(
+  kv: DurableObjectStorage['kv']
+): RetainedWorkspaceLifecycle | undefined {
+  return readRetainedWorkspaceLifecycleSource(kv).lifecycle;
+}
+
+export type RetainedWorkspaceLifecycleSnapshot = {
+  deletion: RetainedWorkspaceDeletion | undefined;
+  release: RetainedWorkspaceRelease | undefined;
+  releaseStarted: boolean;
+};
+
+function lifecycleSnapshotFrom(
+  lifecycle: RetainedWorkspaceLifecycle | undefined
+): RetainedWorkspaceLifecycleSnapshot {
+  if (lifecycle === undefined) {
+    return { deletion: undefined, release: undefined, releaseStarted: false };
+  }
+  if (lifecycle.phase === 'deletion') {
+    const { phase: _phase, ...deletion } = lifecycle;
+    return { deletion, release: undefined, releaseStarted: false };
+  }
+  const { phase: _phase, ...release } = lifecycle;
+  return { deletion: undefined, release, releaseStarted: release.startedAt !== undefined };
 }
 
 /**
@@ -260,13 +299,14 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
     kv.delete(RETAINED_WORKSPACE_RELEASE_KEY);
     clearReleaseScheduleRetry();
   };
-  const readRelease = (): RetainedWorkspaceRelease | undefined => {
-    const lifecycle = readRetainedWorkspaceLifecycle(kv);
-    if (lifecycle?.phase !== 'release') return undefined;
-    const { phase: _phase, ...release } = lifecycle;
-    return release;
-  };
+  // Each call reads a fresh snapshot; callers combine predicates on one snapshot instead of
+  // letting a stale lifecycle cross an await, transaction, or queue turn.
+  const readSnapshot = (): RetainedWorkspaceLifecycleSnapshot =>
+    lifecycleSnapshotFrom(readRetainedWorkspaceLifecycle(kv));
+  const readRelease = (): RetainedWorkspaceRelease | undefined => readSnapshot().release;
   return {
+    /** A fresh lifecycle snapshot for synchronous compound gates. */
+    lifecycleSnapshot: readSnapshot,
     /**
      * Returns the deletion for `worktreeId` in flight or starts `run`. The flight ends when `run`
      * calls `settle`, which it does before it rearms the alarm. Different worktrees have
@@ -306,26 +346,30 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
     },
     /** The retained disk still to destroy, from the active deletion phase. */
     retained(): RetainedWorkspaceDeletion | undefined {
-      const lifecycle = readRetainedWorkspaceLifecycle(kv);
-      if (lifecycle?.phase !== 'deletion') return undefined;
-      const { phase: _phase, ...deletion } = lifecycle;
-      return deletion;
+      return readSnapshot().deletion;
     },
     retain(deletion: RetainedWorkspaceDeletion): void {
-      const lifecycle = readRetainedWorkspaceLifecycle(kv);
+      const { lifecycle, canonical } = readRetainedWorkspaceLifecycleSource(kv);
       // A started release already owns the provider teardown. Keep it instead
       // of replacing it with a second destroy path; migrate a legacy record so
       // the next state write leaves one canonical key.
       if (lifecycle?.phase === 'release' && lifecycle.startedAt !== undefined) {
-        if (kv.get(RETAINED_WORKSPACE_LIFECYCLE_KEY) === undefined) writeLifecycle(lifecycle);
+        if (!canonical) writeLifecycle(lifecycle);
         return;
       }
       // Immediate deletion replaces an unstarted release atomically.
       writeLifecycle({ ...deletion, phase: 'deletion' });
     },
+    /** Records immediate deletion unless a deletion exists or a release already started. */
+    retainIfAvailable(deletion: RetainedWorkspaceDeletion): boolean {
+      const snapshot = readSnapshot();
+      if (snapshot.deletion !== undefined || snapshot.releaseStarted) return false;
+      writeLifecycle({ ...deletion, phase: 'deletion' });
+      return true;
+    },
     forgetRetained(): void {
       // Never clear a release phase that took ownership.
-      if (readRetainedWorkspaceLifecycle(kv)?.phase !== 'deletion') return;
+      if (readSnapshot().deletion === undefined) return;
       clearLifecycle();
     },
     /** The unattended release of a retained disk, from the active release phase. */
@@ -335,14 +379,14 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
      * must not reuse it and a wake reports the retryable pending state.
      */
     releaseStarted(): boolean {
-      return readRelease()?.startedAt !== undefined;
+      return readSnapshot().releaseStarted;
     },
     putRelease(release: RetainedWorkspaceRelease): void {
       writeLifecycle({ ...release, phase: 'release' });
     },
     forgetRelease(): void {
       // Never clear a deletion phase that replaced a canceled release.
-      if (readRetainedWorkspaceLifecycle(kv)?.phase !== 'release') return;
+      if (readSnapshot().release === undefined) return;
       clearLifecycle();
     },
     /** The durable retry marker for an unattended release that could not read its target. */
@@ -440,9 +484,9 @@ async function tombstoneWorkspace(
   storage: DurableObjectStorage,
   db: TeardownDatabase,
   owners: TeardownOwners,
-  workspace: WorkspaceSpecRecord
+  workspace: Pick<WorkspaceSpecIdentity, 'workspaceId'>
 ): Promise<boolean> {
-  if (readWorkspaceSpec(db)?.desiredState === 'deleted') return false;
+  if (readWorkspaceSpecState(db)?.desiredState === 'deleted') return false;
   // The tombstone is also the durable cleanup intent, and its retry is an alarm deadline. The
   // alarm is armed for that retry before the tombstone is written: once it is, a deletion that
   // fails or is evicted anywhere after it, even before its provider journal, is retried.
@@ -502,7 +546,7 @@ export async function deleteWorkspace(
 
 async function workspaceDeletionPending(
   storage: DurableObjectStorage,
-  workspace: WorkspaceSpecRecord | null
+  workspace: Pick<WorkspaceSpecIdentity, 'workspaceId' | 'desiredState'> | null
 ): Promise<boolean> {
   if (workspace?.desiredState !== 'deleted') return false;
   const journal = await loadWorktreeDeletionJournal(storage, workspace.workspaceId);
@@ -513,8 +557,9 @@ export function pruneDeletedWorkspaceStopRecords(
   storage: DurableObjectStorage,
   db: TeardownDatabase
 ): void {
-  const workspace = readWorkspaceSpec(db);
-  if (!requiresExactWorkspaceStop(workspace) || workspace.desiredState !== 'deleted') return;
+  if (readWorkspaceSpecState(db)?.desiredState !== 'deleted') return;
+  const workspace = readWorkspaceSpecStopPolicy(db);
+  if (!workspace?.requiresExactStop || workspace.desiredState !== 'deleted') return;
   storage.transactionSync(() => {
     let remaining = WORKSPACE_STOP_PRUNE_BATCH_SIZE;
     for (const prefix of WORKSPACE_STOP_PRUNE_PREFIXES) {
@@ -532,10 +577,11 @@ export async function workspaceDeletionRetryAt(
   db: TeardownDatabase,
   owners: TeardownOwners
 ): Promise<number | null> {
-  const workspace = readWorkspaceSpec(db);
-  if (workspace?.desiredState !== 'deleted') return null;
+  if (readWorkspaceSpecState(db)?.desiredState !== 'deleted') return null;
+  const workspace = readWorkspaceSpecStopPolicy(db);
+  if (workspace === null) return null;
   const hasStopRecords =
-    requiresExactWorkspaceStop(workspace) &&
+    workspace.requiresExactStop &&
     WORKSPACE_STOP_PRUNE_PREFIXES.some(prefix => {
       const [record] = storage.kv.list({ prefix, limit: 1 });
       return record !== undefined;
@@ -636,7 +682,7 @@ async function deleteWorktreeInternal(
     parsed.worktreeId
   );
 
-  const proveWorkspaceBinding = (workspace: WorkspaceSpecRecord | null) => {
+  const proveWorkspaceBinding = (workspace: WorkspaceSpecIdentity | null) => {
     if (workspace !== null && workspace.workspaceId !== parsed.worktreeId) {
       logControlDiagnostic(
         'worktree_deletion_refused',
@@ -655,10 +701,12 @@ async function deleteWorktreeInternal(
     kind: state.kind,
     allocationId: state.allocationId,
   });
-  const deletedWorkspace = (workspace: WorkspaceSpecRecord | null): WorkspaceSpecRecord | null =>
+  const deletedWorkspace = (
+    workspace: WorkspaceSpecIdentity | null
+  ): WorkspaceSpecIdentity | null =>
     workspace === null ? null : { ...workspace, desiredState: 'deleted' };
   const targetAndRetained = (
-    workspace: WorkspaceSpecRecord | null,
+    workspace: WorkspaceSpecIdentity | null,
     routes: Awaited<ReturnType<typeof listRoutes>>
   ) => {
     const target =
@@ -688,7 +736,7 @@ async function deleteWorktreeInternal(
   };
 
   const planDeletion = async (
-    workspace: WorkspaceSpecRecord | null,
+    workspace: WorkspaceSpecIdentity | null,
     routes: Awaited<ReturnType<typeof listRoutes>>,
     retainedGeneration?: string | null,
     allocation?: AllocationState
@@ -733,7 +781,7 @@ async function deleteWorktreeInternal(
     // Prove the stored binding before any snapshot, secret or compute
     // cleanup. `routes.length === 0` alone cannot show which workspace a
     // zero-chat sandbox serves.
-    const workspace = readWorkspaceSpec(db);
+    const workspace = readWorkspaceSpecIdentity(db);
     proveWorkspaceBinding(workspace);
     const routes = await listRoutes(db);
     if (deleteWorkspaceSnapshot(db, parsed.worktreeId, 'workspace_deleted'))
@@ -822,7 +870,7 @@ async function deleteWorktreeInternal(
     phase = await platform.enqueue(async () => {
       // Re-read binding, routes and allocation state: a create may have
       // changed them or reserved a generation while the provider read ran.
-      const workspace = readWorkspaceSpec(db);
+      const workspace = readWorkspaceSpecIdentity(db);
       proveWorkspaceBinding(workspace);
       const routes = await listRoutes(db);
       const { target, retainedWorkspace } = targetAndRetained(deletedWorkspace(workspace), routes);
@@ -860,7 +908,7 @@ async function deleteWorktreeInternal(
   ): Promise<WorktreeDeletionResult> =>
     // Phase 3 (serial queue): apply the confirmed result.
     platform.enqueue(async () => {
-      const factory = readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined;
+      const factory = readWorkspaceSpecStopPolicy(db)?.factoryGrantId !== undefined;
       let confirmedSessionIds: string[] | undefined;
       if (confirmation.kind === 'shared') {
         if (!confirmation.cleanup.ok) {
@@ -935,11 +983,8 @@ async function deleteWorktreeInternal(
 
   // Phase 2 (off-queue): the bounded provider stop or observation.
   const allocationId = handoff.plan.allocationId;
-  const workspace = readWorkspaceSpec(db);
-  const fenceAndStop =
-    workspace?.spec.factoryGrantId === undefined
-      ? undefined
-      : owners.provider.adapter().fenceAndStop;
+  const factoryWorkspace = readWorkspaceSpecStopPolicy(db)?.factoryGrantId !== undefined;
+  const fenceAndStop = !factoryWorkspace ? undefined : owners.provider.adapter().fenceAndStop;
   if (allocationId !== null && fenceAndStop && handoff.plan.action === 'stop') {
     let confirmed: boolean;
     try {
@@ -961,7 +1006,7 @@ async function deleteWorktreeInternal(
     return applyConfirmedDeletion({ kind: 'provider', confirmed });
   }
   const callUnsettled =
-    workspace?.spec.factoryGrantId !== undefined &&
+    factoryWorkspace &&
     allocationId !== null &&
     factoryProviderCallUnsettled(storage.kv, allocationId);
   const confirmed =
@@ -1142,11 +1187,12 @@ export async function readRetainedWorkspaceTarget(
 export function canScheduleRetainedWorkspaceDeletion(
   owners: Pick<TeardownOwners, 'teardown' | 'provider'>
 ): boolean {
+  if (owners.provider.adapter().retainedWorkspace === undefined) return false;
+  const lifecycle = owners.teardown.lifecycleSnapshot();
   return (
-    owners.provider.adapter().retainedWorkspace !== undefined &&
-    owners.teardown.retained() === undefined &&
+    lifecycle.deletion === undefined &&
     // A started release already owns the provider teardown; never replace it.
-    !owners.teardown.releaseStarted()
+    !lifecycle.releaseStarted
   );
 }
 
@@ -1171,17 +1217,14 @@ export function recordRetainedWorkspaceDeletion(
   owners: Pick<TeardownOwners, 'teardown'>,
   disk: RetainedWorkspaceTarget
 ): boolean {
-  if (owners.teardown.retained() !== undefined) return false;
-  // A started release already owns the provider teardown; never replace it.
-  if (owners.teardown.releaseStarted()) return false;
-  // Immediate deletion atomically replaces an unstarted release. The provider
-  // target's allocation is the disk's identity, not the cleared stopped state.
-  owners.teardown.retain({
+  // Immediate deletion atomically replaces an unstarted release, while a deletion
+  // or started release keeps the provider teardown. The provider target's
+  // allocation is the disk's identity, not the cleared stopped state.
+  return owners.teardown.retainIfAvailable({
     generation: disk.generation,
     allocationId: disk.allocationId,
     retryAt: Date.now(),
   });
-  return true;
 }
 
 /** Persists a durable retry for an immediate retained-disk deletion that could not be scheduled. */
@@ -1211,6 +1254,7 @@ export async function markRetainedWorkspaceDeletionScheduleRetry(
 /** The release record's operations, as the release flows and their callers use them. */
 export type RetainedWorkspaceReleaseState = Pick<
   WorkspaceTeardownState,
+  | 'lifecycleSnapshot'
   | 'interactive'
   | 'markInteractive'
   | 'release'
@@ -1238,19 +1282,12 @@ export async function retainedWorkspaceReleaseBlockerFor(
   db: TeardownDatabase,
   state: AllocationState
 ): Promise<RetainedWorkspaceReleaseBlocker | undefined> {
-  const workspace = readWorkspaceSpec(db);
+  const workspace = readWorkspaceSpecReleasePolicy(db);
   const guardBlocker = retainedWorkspaceReleaseGuardBlocker({
     allocationKind: state.kind,
     unconfirmedStop: state.unconfirmedProviderRef !== null,
-    workspace:
-      workspace === null
-        ? null
-        : {
-            contract: workspace.contract,
-            desiredState: workspace.desiredState,
-            // The canonical lifetime: a legacy record keeps it in the spec.
-            idleTimeoutMs: workspaceIdleTimeoutMs(workspace),
-          },
+    // The canonical lifetime wins; legacy rows fall back to the projected spec field.
+    workspace,
   });
   if (guardBlocker !== undefined) return guardBlocker;
   return retainedWorkspaceReleasePostGuardBlocker({
@@ -1263,11 +1300,9 @@ export async function retainedWorkspaceReleaseBlockerFor(
 export function canScheduleRetainedWorkspaceRelease(
   owners: Pick<RetainedWorkspaceReleaseOwners, 'teardown' | 'provider'>
 ): boolean {
-  return (
-    owners.provider.adapter().retainedWorkspace !== undefined &&
-    owners.teardown.retained() === undefined &&
-    owners.teardown.release() === undefined
-  );
+  if (owners.provider.adapter().retainedWorkspace === undefined) return false;
+  const lifecycle = owners.teardown.lifecycleSnapshot();
+  return lifecycle.deletion === undefined && lifecycle.release === undefined;
 }
 
 /**
@@ -1932,9 +1967,16 @@ export async function resumeWorkspaceTeardown(
   db: TeardownDatabase,
   owners: TeardownOwners
 ): Promise<void> {
-  const workspace = readWorkspaceSpec(db);
-  if (workspace?.desiredState === 'deleted' && (await workspaceDeletionPending(storage, workspace)))
-    platform.waitUntil(finishWorkspaceDeletion(platform, storage, db, owners, workspace));
+  const workspace = readWorkspaceSpecIdentity(db);
+  if (
+    workspace?.desiredState === 'deleted' &&
+    (await workspaceDeletionPending(storage, workspace))
+  ) {
+    // Finishing needs the owner identity, so decode the complete record only when deletion runs.
+    const fullWorkspace = readWorkspaceSpec(db);
+    if (fullWorkspace !== null)
+      platform.waitUntil(finishWorkspaceDeletion(platform, storage, db, owners, fullWorkspace));
+  }
   const now = Date.now();
   const retained = owners.teardown.retained();
   if (retained && retained.retryAt <= now) {

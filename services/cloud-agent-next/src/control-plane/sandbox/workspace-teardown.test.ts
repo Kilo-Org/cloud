@@ -18,6 +18,7 @@ import {
   createWorkspaceTeardownState,
   deleteWorktree,
   canScheduleRetainedWorkspaceDeletion,
+  canScheduleRetainedWorkspaceRelease,
   reconcileRetainedWorkspaceRelease,
   readRetainedWorkspaceTarget,
   recordRetainedWorkspaceDeletion,
@@ -37,6 +38,10 @@ import {
   isSandboxV1Workspace,
   markWorkspaceDeleted,
   readWorkspaceSpec,
+  readWorkspaceSpecIdentity,
+  readWorkspaceSpecReleasePolicy,
+  readWorkspaceSpecStopPolicy,
+  readWorkspaceSpecState,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
 import { readWorkspaceSnapshotAllocation } from './workspace-snapshot.js';
@@ -48,13 +53,62 @@ import {
 
 vi.mock('../../sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: vi.fn() }));
 vi.mock('../../workspace.js', () => ({ getWorktreeWorkspacePath: () => '/workspace' }));
-vi.mock('./workspace-spec.js', () => ({
-  readWorkspaceSpec: vi.fn(() => null),
-  isSandboxV1Workspace: vi.fn(() => false),
-  requiresExactWorkspaceStop: vi.fn(() => false),
-  workspaceIdleTimeoutMs: vi.fn(() => null),
-  markWorkspaceDeleted: vi.fn(),
-}));
+vi.mock('./workspace-spec.js', () => {
+  const readWorkspaceSpec = vi.fn<() => WorkspaceSpecRecord | null>(() => null);
+  const isSandboxV1Workspace = vi.fn<(record: unknown) => boolean>(() => false);
+  const requiresExactWorkspaceStop = vi.fn<(record: unknown) => boolean>(() => false);
+  const workspaceIdleTimeoutMs = vi.fn<(record: unknown) => number | null>(() => null);
+  return {
+    readWorkspaceSpec,
+    isSandboxV1Workspace,
+    requiresExactWorkspaceStop,
+    workspaceIdleTimeoutMs,
+    readWorkspaceSpecState: vi.fn(() => {
+      const workspace = readWorkspaceSpec();
+      return workspace
+        ? {
+            contract: workspace.contract,
+            harness: workspace.harness,
+            desiredState: workspace.desiredState,
+            allocationGeneration: workspace.allocationGeneration,
+          }
+        : null;
+    }),
+    readWorkspaceSpecIdentity: vi.fn(() => {
+      const workspace = readWorkspaceSpec();
+      return workspace
+        ? {
+            workspaceId: workspace.workspaceId,
+            contract: workspace.contract,
+            desiredState: workspace.desiredState,
+          }
+        : null;
+    }),
+    readWorkspaceSpecStopPolicy: vi.fn(() => {
+      const workspace = readWorkspaceSpec();
+      return workspace
+        ? {
+            workspaceId: workspace.workspaceId,
+            contract: workspace.contract,
+            desiredState: workspace.desiredState,
+            factoryGrantId: workspace.spec?.factoryGrantId,
+            requiresExactStop: requiresExactWorkspaceStop(workspace),
+          }
+        : null;
+    }),
+    readWorkspaceSpecReleasePolicy: vi.fn(() => {
+      const workspace = readWorkspaceSpec();
+      return workspace
+        ? {
+            contract: workspace.contract,
+            desiredState: workspace.desiredState,
+            idleTimeoutMs: workspaceIdleTimeoutMs(workspace),
+          }
+        : null;
+    }),
+    markWorkspaceDeleted: vi.fn(),
+  };
+});
 vi.mock('./routes.js', () => ({
   listRoutes: vi.fn(async () => []),
   deleteRoutes: vi.fn(),
@@ -228,6 +282,23 @@ describe('retained workspace release blockers', () => {
 
     expect(blocker).toBe('pending_restore');
     expect(listRoutes).not.toHaveBeenCalled();
+  });
+
+  it('uses the narrow release policy projection instead of decoding the full workspace', async () => {
+    vi.mocked(readWorkspaceSpec).mockClear();
+    vi.mocked(readWorkspaceSpecReleasePolicy).mockReturnValueOnce({
+      contract: 'legacy_chat_workspace',
+      desiredState: 'stopped',
+      idleTimeoutMs: 120_000,
+    });
+
+    const blocker = await retainedWorkspaceReleaseBlockerFor({} as never, {
+      ...initialAllocationState(),
+      kind: 'stopped',
+    });
+
+    expect(blocker).toBe('explicit_lifetime');
+    expect(readWorkspaceSpec).not.toHaveBeenCalled();
   });
 });
 
@@ -1411,6 +1482,67 @@ describe('retained workspace lifecycle state', () => {
     expect(destroy).not.toHaveBeenCalled();
   });
 
+  it('reads one fresh lifecycle snapshot for each synchronous scheduling gate', () => {
+    const { kv, values } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const adapter = { retainedWorkspace: { diskSizeGiB: 10 } };
+    const owners = { teardown, provider: { adapter: vi.fn(() => adapter) } } as never;
+    const get = vi.spyOn(kv, 'get');
+    const expectedKeys = [LIFECYCLE_KEY, LEGACY_RELEASE_KEY, LEGACY_DELETION_KEY];
+    const scenarios = [
+      {
+        release: releaseRecord,
+        deletion: undefined,
+        canDelete: true,
+      },
+      {
+        release: { ...releaseRecord, startedAt: 150 },
+        deletion: deletionRecord,
+        canDelete: false,
+      },
+    ];
+    for (const scenario of scenarios) {
+      values.delete(LIFECYCLE_KEY);
+      values.delete(LEGACY_RELEASE_KEY);
+      values.delete(LEGACY_DELETION_KEY);
+      values.set(LEGACY_RELEASE_KEY, scenario.release);
+      if (scenario.deletion !== undefined) values.set(LEGACY_DELETION_KEY, scenario.deletion);
+
+      get.mockClear();
+      expect(canScheduleRetainedWorkspaceDeletion(owners)).toBe(scenario.canDelete);
+      expect(get.mock.calls.map(call => call[0])).toEqual(expectedKeys);
+
+      get.mockClear();
+      expect(canScheduleRetainedWorkspaceRelease(owners)).toBe(false);
+      expect(get.mock.calls.map(call => call[0])).toEqual(expectedKeys);
+    }
+  });
+
+  it('records immediate deletion from one lifecycle snapshot without re-reading legacy keys', () => {
+    const { kv, values } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const owners = { teardown } as never;
+    values.set(LEGACY_RELEASE_KEY, releaseRecord);
+    const get = vi.spyOn(kv, 'get');
+
+    expect(
+      recordRetainedWorkspaceDeletion(owners, {
+        generation: GENERATION,
+        allocationId: ALLOCATION_ID,
+        retained: true,
+      })
+    ).toBe(true);
+    expect(get.mock.calls.map(call => call[0])).toEqual([
+      LIFECYCLE_KEY,
+      LEGACY_RELEASE_KEY,
+      LEGACY_DELETION_KEY,
+    ]);
+    expect(teardown.retained()).toMatchObject({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+    });
+  });
+
   it('does not schedule immediate deletion over a started release or one that starts during the disk read', async () => {
     const allocation: AllocationState = {
       ...initialAllocationState(),
@@ -2304,6 +2436,72 @@ describe('workspace teardown alarm resume', () => {
     vi.clearAllMocks();
     vi.mocked(readWorkspaceSpec).mockReturnValue(null);
     vi.mocked(listRoutes).mockResolvedValue([]);
+  });
+
+  it('decides non-deleted alarm gates from the scalar workspace state', async () => {
+    vi.mocked(readWorkspaceSpecState).mockReturnValueOnce({
+      contract: 'legacy_chat_workspace',
+      harness: 'kilo2',
+      desiredState: 'stopped',
+      allocationGeneration: null,
+    });
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const owners = { teardown } as never;
+
+    await expect(workspaceDeletionRetryAt(storage, {} as never, owners)).resolves.toBeNull();
+    expect(readWorkspaceSpec).not.toHaveBeenCalled();
+  });
+
+  it('keeps the deleted-workspace journal identity from the stop policy projection', async () => {
+    vi.mocked(readWorkspaceSpecState).mockReturnValueOnce({
+      contract: 'legacy_chat_workspace',
+      harness: 'kilo2',
+      desiredState: 'deleted',
+      allocationGeneration: null,
+    });
+    vi.mocked(readWorkspaceSpecStopPolicy).mockReturnValueOnce({
+      workspaceId: WORKTREE_ID,
+      contract: 'legacy_chat_workspace',
+      desiredState: 'deleted',
+      factoryGrantId: undefined,
+      requiresExactStop: false,
+    });
+    const { values, kv, storage } = createKv();
+    values.set(`worktree_deletion/${WORKTREE_ID}`, {
+      sessionIds: [],
+      resourcesCleaned: false,
+      destroyed: false,
+      completed: false,
+      exclusiveTeardown: true,
+    });
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.scheduleRetry(Date.now() + 60_000);
+    const owners = { teardown } as never;
+
+    await expect(workspaceDeletionRetryAt(storage, {} as never, owners)).resolves.toBe(
+      teardown.retryAt()
+    );
+    expect(readWorkspaceSpec).not.toHaveBeenCalled();
+  });
+
+  it('uses the narrow identity projection when resuming non-deleted teardown', async () => {
+    vi.mocked(readWorkspaceSpecIdentity).mockReturnValueOnce({
+      workspaceId: WORKTREE_ID,
+      contract: 'legacy_chat_workspace',
+      desiredState: 'stopped',
+    });
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const owners = {
+      teardown,
+      allocation: { read: vi.fn(async () => initialAllocationState()) },
+      provider: { adapter: vi.fn(() => ({})) },
+    } as never;
+    const platform = createPlatform(initialAllocationState());
+
+    await resumeWorkspaceTeardown(platform, storage, {} as never, owners);
+    expect(readWorkspaceSpec).not.toHaveBeenCalled();
   });
 
   it('treats finished worktree deletion journals as completed when deciding alarm retries', async () => {

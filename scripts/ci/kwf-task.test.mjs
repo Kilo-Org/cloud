@@ -28,6 +28,7 @@ import {
   splitFilesRoundRobin,
   threadsForCpus,
 } from './kwf-oxlint-parallel.mjs';
+import { isLiveProcess } from './process-liveness.mjs';
 import {
   MAX_ANNOTATIONS,
   MAX_RESULT_BYTES,
@@ -190,29 +191,6 @@ function writeExecutable(path, body) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, body);
   chmodSync(path, 0o755);
-}
-
-const PROC_STAT_AVAILABLE = existsSync('/proc/self/stat');
-
-// A killed orphan can stay a zombie when PID 1 does not reap promptly, and
-// kill(pid, 0) still succeeds for zombies; treat a dead process state as gone.
-function pidIsGone(pid) {
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return true;
-  }
-  if (!PROC_STAT_AVAILABLE) {
-    return false;
-  }
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const closeParen = stat.lastIndexOf(')');
-    const state = stat.slice(closeParen + 2, closeParen + 3);
-    return state === 'Z' || state === 'X';
-  } catch (error) {
-    return error?.code === 'ENOENT' || error?.code === 'ESRCH';
-  }
 }
 
 function writeValidSeed(dir) {
@@ -1789,7 +1767,7 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
     const exit = await withTimeout(repeat.exit, 4000, 'repeat exit');
     assert.equal(exit.code, 143);
     assert.ok(Date.now() - started < 2000, 'repeated SIGTERM escalates bounded');
-    await waitFor(() => pidIsGone(repeatPid), 3000, 'repeat group child killed');
+    await waitFor(() => !isLiveProcess(repeatPid), 3000, 'repeat group child killed');
   } finally {
     if (repeat.child.exitCode === null) repeat.child.kill('SIGKILL');
     if (repeatPid !== null) killPid(repeatPid);
@@ -3370,7 +3348,7 @@ if (member === 'web') {
   const waitForPidGone = async (pid, label) => {
     const deadline = Date.now() + 2000;
     while (Date.now() < deadline) {
-      if (pidIsGone(pid)) return;
+      if (!isLiveProcess(pid)) return;
       await new Promise(resolveWait => setTimeout(resolveWait, 20));
     }
     assert.fail(`${label} ${pid} stayed alive after abort`);
@@ -3659,7 +3637,7 @@ setInterval(() => {}, 1000);
     const exitInfo = await withTimeout(exit, 4000, 'packed lanes exit');
     assert.equal(exitInfo.code, 143);
     assert.ok(Date.now() - started < 2500, 'shared handler escalates bounded');
-    await waitFor(() => pids.every(pid => pidIsGone(pid)), 3000, 'both lane groups killed');
+    await waitFor(() => pids.every(pid => !isLiveProcess(pid)), 3000, 'both lane groups killed');
   } finally {
     if (child.exitCode === null) child.kill('SIGKILL');
     for (const pid of pids) killPid(pid);

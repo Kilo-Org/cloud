@@ -1,4 +1,5 @@
 /* eslint-disable id-length, import/max-dependencies, import/no-nodejs-modules, max-lines, no-await-in-loop, promise/avoid-new, promise/no-callback-in-promise, promise/prefer-await-to-callbacks -- the Firefox harness vendors the Selenium driver plus the browser-tool contract and its own fixture helpers */
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -375,7 +376,7 @@ const startKiloApiServer = async (): Promise<KiloApiHandle> => {
         if (request.url === '/api/gateway/models') {
           modelCalls += 1;
 
-          const organizationId = request.headers['x-kilocode-organizationid'];
+          const organizationId = request.headers[ORGANIZATION_ID_HEADER];
           const scopedOrganizationId = typeof organizationId === 'string' ? organizationId : '';
           const organizationModelCalls =
             (modelCallsByOrganizationId.get(scopedOrganizationId) ?? 0) + 1;
@@ -414,7 +415,7 @@ const startKiloApiServer = async (): Promise<KiloApiHandle> => {
         if (request.url === '/api/gateway/v1/chat/completions') {
           chatCompletionCalls += 1;
           const chatCall = chatCompletionCalls;
-          const organizationHeader = request.headers['x-kilocode-organizationid'];
+          const organizationHeader = request.headers[ORGANIZATION_ID_HEADER];
           options.seenChatOrganizationIds?.push(
             typeof organizationHeader === 'string' ? organizationHeader : ''
           );

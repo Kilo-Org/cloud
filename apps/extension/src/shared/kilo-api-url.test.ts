@@ -1,3 +1,4 @@
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { withOrganizationHeader } from './kilo-api-url';
 
@@ -8,7 +9,7 @@ describe('organization header helper', () => {
 
     expect(result).toStrictEqual({
       Accept: 'application/json',
-      'x-kilocode-organizationid': 'org-1',
+      [ORGANIZATION_ID_HEADER]: 'org-1',
     });
     expect(headers).toStrictEqual({ Accept: 'application/json' });
   });

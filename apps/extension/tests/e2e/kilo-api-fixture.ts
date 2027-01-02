@@ -1,4 +1,5 @@
 /* eslint-disable max-lines */
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 import { expect } from '@playwright/test';
 import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { z } from 'zod';
@@ -196,7 +197,7 @@ export const mockKiloApi = async (
   );
   await context.route('https://app.kilo.ai/api/gateway/models', async route => {
     modelCalls += 1;
-    const organizationId = route.request().headers()['x-kilocode-organizationid'] ?? '';
+    const organizationId = route.request().headers()[ORGANIZATION_ID_HEADER] ?? '';
     const organizationModelCalls = (modelCallsByOrganizationId.get(organizationId) ?? 0) + 1;
     modelCallsByOrganizationId.set(organizationId, organizationModelCalls);
 
@@ -274,9 +275,7 @@ export const mockKiloApi = async (
      * request advanced the counter to while it was suspended.
      */
     const callOrdinal = chatCompletionCalls;
-    options.seenChatOrganizationIds?.push(
-      route.request().headers()['x-kilocode-organizationid'] ?? ''
-    );
+    options.seenChatOrganizationIds?.push(route.request().headers()[ORGANIZATION_ID_HEADER] ?? '');
 
     const body: unknown = route.request().postDataJSON();
     options.seenChatBodies?.push(body);

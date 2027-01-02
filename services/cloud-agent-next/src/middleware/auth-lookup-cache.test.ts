@@ -74,6 +74,7 @@ describe('createSingleFlightTtlCache', () => {
     await cache.getOrLoad('a', loads.a);
     now = 50;
     await cache.getOrLoad('b', loads.b);
+    await cache.getOrLoad('a', loads.a);
     now = 100;
     await cache.getOrLoad('c', loads.c);
     now = 120;

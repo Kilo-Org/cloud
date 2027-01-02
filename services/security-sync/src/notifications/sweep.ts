@@ -329,6 +329,19 @@ function classifyNotificationEligibility(
   };
 }
 
+function addCancellation(
+  cancellations: Map<NotificationCancellationReason, string[]>,
+  reason: NotificationCancellationReason,
+  notificationId: string
+): void {
+  const ids = cancellations.get(reason);
+  if (ids) {
+    ids.push(notificationId);
+  } else {
+    cancellations.set(reason, [notificationId]);
+  }
+}
+
 async function recoverStuckClaims(db: WorkerDb): Promise<number> {
   const rows = await db
     .update(security_finding_notifications)
@@ -361,6 +374,7 @@ async function recoverStagedRows(
   );
   let stagedRecovered = 0;
   const cancellations = new Map<NotificationCancellationReason, string[]>();
+  const toPublish: string[] = [];
 
   await canonicalizeStagedOwnerRepos(db, rows, states);
 
@@ -368,27 +382,25 @@ async function recoverStagedRows(
     const decision = classifyNotificationEligibility(row, states, recipients, now);
     if (decision.outcome !== 'eligible') {
       if (decision.outcome === 'cancelled') {
-        const ids = cancellations.get(decision.reason);
-        if (ids) {
-          ids.push(row.notificationId);
-        } else {
-          cancellations.set(decision.reason, [row.notificationId]);
-        }
+        addCancellation(cancellations, decision.reason, row.notificationId);
       }
       continue;
     }
-    if (stagedRecovered >= maxPublish) continue;
+    if (toPublish.length >= maxPublish) continue;
+    toPublish.push(row.notificationId);
+  }
+  if (toPublish.length > 0) {
     const updated = await db
       .update(security_finding_notifications)
       .set({ status: SecurityFindingNotificationStatus.Pending, updated_at: sql`now()` })
       .where(
         and(
-          eq(security_finding_notifications.id, row.notificationId),
+          inArray(security_finding_notifications.id, toPublish),
           eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Staged)
         )
       )
       .returning({ id: security_finding_notifications.id });
-    stagedRecovered += updated.length;
+    stagedRecovered = updated.length;
   }
   const cancelled = await cancelNotificationsByReason(db, cancellations);
   return { stagedRecovered, cancelled };
@@ -486,12 +498,7 @@ async function cancelIneligibleRows(
   for (const row of rows) {
     const decision = classifyNotificationEligibility(row, states, recipients, now);
     if (decision.outcome !== 'cancelled') continue;
-    const ids = cancellations.get(decision.reason);
-    if (ids) {
-      ids.push(row.notificationId);
-    } else {
-      cancellations.set(decision.reason, [row.notificationId]);
-    }
+    addCancellation(cancellations, decision.reason, row.notificationId);
   }
   return cancelNotificationsByReason(db, cancellations);
 }
@@ -1118,6 +1125,7 @@ async function dispatchPendingRows(
   const pendingRows = await selectPendingDue(db);
   const rowsToDispatch: NotificationFindingRow[] = [];
   const ownerDispatchCounts = new Map<OwnerKey, number>();
+  const cancellations = new Map<NotificationCancellationReason, string[]>();
   let cancelled = 0;
   let dispatchCapReached = false;
 
@@ -1129,7 +1137,7 @@ async function dispatchPendingRows(
     const decision = classifyNotificationEligibility(row, states, recipients, now);
     if (decision.outcome === 'deferred') continue;
     if (decision.outcome === 'cancelled') {
-      cancelled += await cancelNotification(db, row.notificationId, decision.reason);
+      addCancellation(cancellations, decision.reason, row.notificationId);
       continue;
     }
     const owner = rowOwner(row);
@@ -1143,6 +1151,7 @@ async function dispatchPendingRows(
     ownerDispatchCounts.set(key, ownerDispatched + 1);
     rowsToDispatch.push(row);
   }
+  cancelled += await cancelNotificationsByReason(db, cancellations);
 
   let sent = 0;
   let retried = 0;

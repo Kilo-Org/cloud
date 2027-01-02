@@ -30,7 +30,7 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'lib/glanceable/unregister-session.ts': 'APNs hex token comparison key',
   'lib/hooks/use-trusted-hosts.ts': 'trusted-host comparison key',
   'lib/hooks/use-trusted-image-hosts.ts': 'trusted-host comparison key',
-  'lib/pr-review/pending-review-provider.tsx': 'draft composition key',
+  'lib/pr-review/pending-review-draft-key.ts': 'draft composition key',
   'lib/persist/encrypted-kv.ts': 'SQLite pragma comparison',
   'lib/voice-input/voice-input-language.ts': 'language-tag normalization',
   'lib/ssh/backup-merge.ts': 'case-insensitive OpenSSH host pattern comparison key',

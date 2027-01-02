@@ -3,6 +3,19 @@ import type { KiloSessionId } from './types';
 export const SPAWNED_NOT_FOUND_MAX_ATTEMPTS = 8;
 export const FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS = 1000;
 
+const NOT_FOUND_RETRY_BASE_DELAY_MS = 500;
+const NOT_FOUND_RETRY_MIN_JITTER = 0.5;
+
+/**
+ * Exponential backoff with jitter for NOT_FOUND retries: delay doubles per
+ * attempt, caps at the configured retry delay, then applies 50-100% jitter.
+ */
+function notFoundRetryDelayMs(attempt: number, baseDelayMs: number): number {
+  const exponential = Math.min(baseDelayMs * 2 ** attempt, FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS);
+  const jittered = exponential * (NOT_FOUND_RETRY_MIN_JITTER + Math.random() * 0.5);
+  return Math.max(1, Math.round(jittered));
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
@@ -43,7 +56,7 @@ async function defaultFetchSessionSleep(ms: number): Promise<void> {
   });
 }
 
-/** Retry NOT_FOUND at a flat 1s cadence so a just-created session can open. */
+/** Retry NOT_FOUND with bounded jittered backoff so a just-created session can open. */
 export async function fetchSessionWithNotFoundRetry<Session>(
   kiloSessionId: KiloSessionId,
   options: {
@@ -55,7 +68,7 @@ export async function fetchSessionWithNotFoundRetry<Session>(
 ): Promise<Session> {
   const sleep = options.sleep ?? defaultFetchSessionSleep;
   const maxAttempts = options.maxAttempts ?? SPAWNED_NOT_FOUND_MAX_ATTEMPTS;
-  const delayMs = options.delayMs ?? FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS;
+  const delayMs = options.delayMs ?? NOT_FOUND_RETRY_BASE_DELAY_MS;
 
   let attempt = 0;
   for (;;) {
@@ -66,9 +79,9 @@ export async function fetchSessionWithNotFoundRetry<Session>(
       if (readFetchSessionErrorCode(error) !== 'NOT_FOUND' || attempt >= maxAttempts) {
         throw error;
       }
-      attempt += 1;
       // eslint-disable-next-line no-await-in-loop -- intentional sequential retry delay
-      await sleep(delayMs);
+      await sleep(notFoundRetryDelayMs(attempt, delayMs));
+      attempt += 1;
     }
   }
 }

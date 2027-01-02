@@ -444,18 +444,23 @@ describe('fetchSessionWithNotFoundRetry', () => {
       .mockRejectedValueOnce(notFoundError())
       .mockRejectedValueOnce(notFoundError())
       .mockResolvedValueOnce(ok);
-    const sleep = vi.fn(async () => undefined);
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    const random = vi.spyOn(Math, 'random').mockReturnValueOnce(0).mockReturnValue(1);
 
-    await expect(
-      fetchSessionWithNotFoundRetry(SESSION_ID, {
-        query: queryMock as unknown as QueryFn,
-        sleep,
-      })
-    ).resolves.toBe(ok);
+    try {
+      await expect(
+        fetchSessionWithNotFoundRetry(SESSION_ID, {
+          query: queryMock as unknown as QueryFn,
+          sleep,
+        })
+      ).resolves.toBe(ok);
+    } finally {
+      random.mockRestore();
+    }
 
     expect(queryMock).toHaveBeenCalledTimes(3);
     expect(sleep).toHaveBeenCalledTimes(2);
-    expect(sleep).toHaveBeenCalledWith(1000);
+    expect(sleep.mock.calls.map(([ms]) => ms)).toStrictEqual([250, 1000]);
   });
 
   it('exhausts SPAWNED_NOT_FOUND_MAX_ATTEMPTS retries then throws', async () => {

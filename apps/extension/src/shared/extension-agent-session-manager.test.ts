@@ -285,19 +285,91 @@ describe('fetchSessionWithNotFoundRetry', () => {
       .mockRejectedValueOnce(notFoundError())
       .mockRejectedValueOnce(notFoundError())
       .mockResolvedValueOnce(ok);
-    const sleep = vi.fn(async () => {});
+    const sleep = vi.fn(async (_ms: number) => {});
+    const random = vi.spyOn(Math, 'random');
+    for (const value of [0, 1, 0.5, 0, 1, 0.5, 0, 1]) {
+      random.mockReturnValueOnce(value);
+    }
 
-    await expect(
-      fetchSessionWithNotFoundRetry(SESSION_ID, {
-        query: queryMock as unknown as QueryFn,
-        sleep,
-      })
-    ).resolves.toBe(ok);
+    try {
+      await expect(
+        fetchSessionWithNotFoundRetry(SESSION_ID, {
+          query: queryMock as unknown as QueryFn,
+          sleep,
+        })
+      ).resolves.toBe(ok);
+    } finally {
+      random.mockRestore();
+    }
 
     // 1 initial + 8 retries
     expect(queryMock).toHaveBeenCalledTimes(9);
     expect(sleep).toHaveBeenCalledTimes(8);
-    expect(sleep).toHaveBeenCalledWith(1000);
+    expect(sleep.mock.calls.map(([ms]) => ms)).toStrictEqual([
+      250, 1000, 750, 500, 1000, 750, 500, 1000,
+    ]);
+  });
+
+  it('uses delayMs as the base delay and caps exponential growth at 1000ms', async () => {
+    const queryMock = vi
+      .fn()
+      .mockRejectedValueOnce(notFoundError())
+      .mockRejectedValueOnce(notFoundError())
+      .mockRejectedValueOnce(notFoundError())
+      .mockRejectedValueOnce(notFoundError())
+      .mockRejectedValueOnce(notFoundError())
+      .mockResolvedValueOnce(ok);
+    const sleep = vi.fn(async (_ms: number) => {});
+    const random = vi.spyOn(Math, 'random').mockReturnValue(1);
+
+    try {
+      await expect(
+        fetchSessionWithNotFoundRetry(SESSION_ID, {
+          delayMs: 200,
+          query: queryMock as unknown as QueryFn,
+          sleep,
+        })
+      ).resolves.toBe(ok);
+    } finally {
+      random.mockRestore();
+    }
+
+    expect(queryMock).toHaveBeenCalledTimes(6);
+    expect(sleep.mock.calls.map(([ms]) => ms)).toStrictEqual([200, 400, 800, 1000, 1000]);
+  });
+
+  it('keeps every default retry delay positive, jittered, and bounded by 1000ms', async () => {
+    const queryMock = vi.fn(async () => {
+      throw notFoundError();
+    });
+    const delays: number[] = [];
+    const sleep = vi.fn(async (ms: number) => {
+      delays.push(ms);
+    });
+    const random = vi.spyOn(Math, 'random');
+    for (const value of [0, 0.25, 0.5, 0.75, 1, 0, 1, 0.5]) {
+      random.mockReturnValueOnce(value);
+    }
+
+    try {
+      await expect(
+        fetchSessionWithNotFoundRetry(SESSION_ID, {
+          query: queryMock as unknown as QueryFn,
+          sleep,
+        })
+      ).rejects.toMatchObject({ data: { code: 'NOT_FOUND' } });
+    } finally {
+      random.mockRestore();
+    }
+
+    expect(queryMock).toHaveBeenCalledTimes(9);
+    expect(sleep).toHaveBeenCalledTimes(8);
+    expect(delays).toHaveLength(8);
+    expect(Math.min(...delays)).toBeGreaterThan(0);
+    expect(Math.max(...delays)).toBeLessThanOrEqual(1000);
+    expect(delays[0]).toBeGreaterThanOrEqual(250);
+    expect(delays[0]).toBeLessThanOrEqual(500);
+    expect(new Set(delays).size).toBeGreaterThan(1);
   });
 
   it('exhausts 8 retries then throws on the 9th attempt', async () => {

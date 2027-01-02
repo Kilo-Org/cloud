@@ -11,11 +11,14 @@ import {
   MODEL_EVAL_INGEST_SYNC_PATH,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
 } from '@kilocode/sts-contracts';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
   createInternalServiceReceiver,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import { createPromotionStore, syncPromotionsFromBench } from './sync.js';
+
+const MAX_SYNC_REQUEST_BODY_BYTES = 64 * 1024;
 
 async function runSync(env: CloudflareEnv, promotionName?: string) {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
@@ -69,7 +72,20 @@ async function handleFetch(
   });
   if (refusal !== null) return refusal;
 
-  const rawBody = await request.text();
+  const declaredLength = Number(request.headers.get('content-length') ?? Number.NaN);
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_SYNC_REQUEST_BODY_BYTES) {
+    return Response.json({ error: 'Sync request body too large' }, { status: 413 });
+  }
+
+  let rawBody = '';
+  if (request.body !== null) {
+    const bounded = await readBoundedStream(request.body, MAX_SYNC_REQUEST_BODY_BYTES);
+    if (!bounded.ok) {
+      return Response.json({ error: 'Sync request body too large' }, { status: 413 });
+    }
+    rawBody = new TextDecoder().decode(bounded.bytes);
+  }
+
   let requestBody: unknown;
   try {
     requestBody = rawBody ? JSON.parse(rawBody) : undefined;

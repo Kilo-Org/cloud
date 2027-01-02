@@ -1,10 +1,6 @@
 /* eslint-disable max-lines -- spawn-input, navigation, and admission suites share the hook harness. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  COMMAND_TIMEOUT_MS,
-  type KiloSessionId,
-  type ModelSelection,
-} from '@kilocode/cloud-agent-sdk';
+import { type KiloSessionId, type ModelSelection } from '@kilocode/cloud-agent-sdk';
 import { CommandDeliveredError } from '@kilocode/cloud-agent-sdk/user-web-connection';
 
 import type * as ReactI18next from 'react-i18next';
@@ -24,7 +20,10 @@ import { remoteSpawnFilesNotSupportedToast } from '@/lib/remote-spawn-admission'
 import { remoteSpawnRetryableToast } from '@/lib/remote-submit-outcome';
 import { createFakeHookDispatcher } from '@/test/fake-hook-dispatcher';
 
-import { useRemoteSpawnDispatch } from './use-remote-spawn-dispatch';
+import {
+  REMOTE_SPAWN_START_DEADLINE_MS,
+  useRemoteSpawnDispatch,
+} from './use-remote-spawn-dispatch';
 
 const spawnMock = vi.hoisted(() =>
   vi.fn(async (): Promise<CreateSessionOutcome> => {
@@ -1453,7 +1452,7 @@ describe('useRemoteSpawnDispatch stall watchdog', () => {
 
     onStart();
     expect(rerenderLastHook().isSpawningRemote).toBe(true);
-    await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(REMOTE_SPAWN_START_DEADLINE_MS);
     const fresh = rerenderLastHook();
     expect(fresh.isSpawningRemote).toBe(false);
     expect(fresh.remoteSpawnFailure).toEqual({
@@ -1485,7 +1484,7 @@ describe('useRemoteSpawnDispatch stall watchdog', () => {
       message: remoteSpawnRetryableToast(),
     });
     // The deadline never fires: no double report.
-    await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS + 1);
+    await vi.advanceTimersByTimeAsync(REMOTE_SPAWN_START_DEADLINE_MS + 1);
     expect(rerenderLastHook().remoteSpawnFailure).toEqual({
       retryable: true,
       message: remoteSpawnRetryableToast(),
@@ -1499,7 +1498,7 @@ describe('useRemoteSpawnDispatch stall watchdog', () => {
     const { onStart } = runHook({ organizationId: 'org-xyz' });
 
     onStart();
-    await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(REMOTE_SPAWN_START_DEADLINE_MS);
     expect(rerenderLastHook().isSpawningRemote).toBe(false);
 
     // Retry while the first attempt is still hanging: the new attempt arms
@@ -1523,7 +1522,7 @@ describe('useRemoteSpawnDispatch stall watchdog', () => {
 
     // The retried attempt still holds its watchdog: past the budget it
     // releases the button (no indefinite busy).
-    await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(REMOTE_SPAWN_START_DEADLINE_MS);
     const fresh = rerenderLastHook();
     expect(fresh.isSpawningRemote).toBe(false);
     expect(fresh.remoteSpawnFailure).toEqual({
@@ -1552,7 +1551,7 @@ describe('useRemoteSpawnDispatch stall watchdog', () => {
     // while this attempt's spawn promise is still pending.
     onStart();
     expect(rerenderLastHook().isSpawningRemote).toBe(true);
-    await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(REMOTE_SPAWN_START_DEADLINE_MS);
     expect(rerenderLastHook().isSpawningRemote).toBe(false);
 
     // Retry while the first attempt is still hanging.

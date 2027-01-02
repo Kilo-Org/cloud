@@ -11,6 +11,7 @@ import { releaseBrowserCaller } from './browser-tool-runtime';
 import { CLAIM_TAB_MESSAGE, EVAL_TAB_MESSAGE } from '@/src/shared/tab-debugger';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 import { sendTabDebuggerMessage } from './tab-debugger-transport';
+import { sanitizeTabContextUrl } from '@/src/shared/tab-context-sanitize';
 
 /**
  * Compare two URLs by origin, pathname, and search, ignoring hash.
@@ -234,7 +235,11 @@ export const navigateTab = async (tabId: number, url: string): Promise<void> => 
 
       timeoutHandle = setTimeout(() => {
         onDone(() => {
-          reject(new Error(`Navigation to ${url} timed out: the page never finished loading.`));
+          reject(
+            new Error(
+              `Navigation to ${sanitizeTabContextUrl(url)} timed out: the page never finished loading.`
+            )
+          );
         });
       }, WORKFLOW_NAVIGATION_TIMEOUT_MS);
 

@@ -412,6 +412,62 @@ describe('runWorkflow function', () => {
     });
   });
 
+  it('redacts URLs when the navigation target is outside scope', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [],
+            ok: true,
+            value: {
+              navigate: 'https://user@other.example.com/page?q=grid#section',
+              state: {},
+            },
+          },
+        },
+      ],
+      tabUrls: ['https://shop.example.com/page?q=grid#tab'],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Navigation target https://other.example.com/page is outside the workflow scope https://shop.example.com. Navigate only within the scope, or save the workflow with a wider scope.',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
+  });
+
+  it('fails when navigation fails', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [],
+            ok: true,
+            value: {
+              navigate: 'https://shop.example.com/page2?q=grid#section',
+              state: {},
+            },
+          },
+        },
+      ],
+      tabUrls: ['https://shop.example.com/page?q=grid#tab'],
+    });
+    deps.navigateTab = () => Promise.reject(new Error('navigation failed'));
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error: 'Navigation to https://shop.example.com/page2 failed: navigation failed',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
+  });
+
   it('fails when tab URL is outside scope', async () => {
     const workflow = await buildApprovedWorkflow({
       scopeOrigin: 'https://shop.example.com',
@@ -426,6 +482,65 @@ describe('runWorkflow function', () => {
         'Tab is at https://malicious.example.com/hijack, but this workflow only runs on https://shop.example.com. Navigate the tab there first, or save the workflow with a startUrl so runs navigate automatically.',
       ok: false,
       pageUrl: 'https://malicious.example.com/hijack',
+    });
+  });
+
+  it('redacts URLs when the tab URL is outside scope', async () => {
+    const workflow = await buildApprovedWorkflow({
+      scopeOrigin: 'https://shop.example.com',
+    });
+    const deps = createDeps({
+      tabUrls: ['https://user@malicious.example.com/hijack?q=grid#section'],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Tab is at https://malicious.example.com/hijack, but this workflow only runs on https://shop.example.com. Navigate the tab there first, or save the workflow with a startUrl so runs navigate automatically.',
+      ok: false,
+      pageUrl: 'https://malicious.example.com/hijack',
+    });
+  });
+
+  it('redacts the page URL when a script fails', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const deps = createDeps({
+      evalResponses: [
+        { ok: true, value: { dryRunActions: [], error: 'Script exploded.', ok: false } },
+      ],
+      tabUrls: ['https://shop.example.com/page?q=grid#section'],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error: 'Script exploded.',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
+  });
+
+  it('redacts the page URL when navigation state is missing', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [],
+            ok: true,
+            value: { navigate: 'https://shop.example.com/page2' },
+          },
+        },
+      ],
+      tabUrls: ['https://shop.example.com/page?q=grid#section'],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Workflow script returned { navigate } without a state object. Return { navigate: "<url>", state: { … } } — state must be a JSON object (use {} when nothing needs to carry over).',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
     });
   });
 
@@ -552,6 +667,21 @@ describe('runWorkflow function', () => {
   it('fails when startUrl is outside scope without navigating', async () => {
     const workflow = await buildApprovedWorkflow({
       startUrl: 'https://other.example.com/evil',
+    });
+    const deps = createDeps();
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Workflow startUrl https://other.example.com/evil is outside the workflow scope https://shop.example.com. Update the workflow so startUrl matches the scope.',
+      ok: false,
+    });
+    expect(deps.navigateUrls).toStrictEqual([]);
+  });
+
+  it('redacts the startUrl when it is outside scope', async () => {
+    const workflow = await buildApprovedWorkflow({
+      startUrl: 'https://user@other.example.com/evil?q=grid#section',
     });
     const deps = createDeps();
 

@@ -1743,6 +1743,43 @@ describe('run results name the workflow', () => {
       ok: false,
     });
   });
+
+  it('strips userinfo, query string, and fragment from the failure page URL', async () => {
+    vi.mocked(runWorkflow).mockResolvedValueOnce({
+      error: 'Tab is outside scope.',
+      ok: false,
+      pageUrl: 'https://user@example.com/search?q=grid#results',
+    });
+
+    const result = await executeWorkflowToolCall(
+      createToolCall('run_workflow', { workflowId: 'wf-1' }),
+      ctxWithStored()
+    );
+
+    expect(result).toStrictEqual({
+      error:
+        'Workflow "Flight price search" failed: Tab is outside scope. (page: https://example.com/search)',
+      ok: false,
+    });
+  });
+
+  it('renders an unparseable failure page URL as invalid', async () => {
+    vi.mocked(runWorkflow).mockResolvedValueOnce({
+      error: 'Tab is outside scope.',
+      ok: false,
+      pageUrl: 'not-a-valid-url',
+    });
+
+    const result = await executeWorkflowToolCall(
+      createToolCall('run_workflow', { workflowId: 'wf-1' }),
+      ctxWithStored()
+    );
+
+    expect(result).toStrictEqual({
+      error: 'Workflow "Flight price search" failed: Tab is outside scope. (page: [invalid URL])',
+      ok: false,
+    });
+  });
 });
 
 describe('empty search messages', () => {

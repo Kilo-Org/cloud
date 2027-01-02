@@ -268,7 +268,9 @@ const runResultToToolResult = (
   }
 
   const withPage =
-    result.pageUrl === undefined ? result.error : `${result.error} (page: ${result.pageUrl})`;
+    result.pageUrl === undefined
+      ? result.error
+      : `${result.error} (page: ${sanitizeTabContextUrl(result.pageUrl)})`;
 
   return {
     error: `Workflow "${workflowName}" failed: ${withPage}`,

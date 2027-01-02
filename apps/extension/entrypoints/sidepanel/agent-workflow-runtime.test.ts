@@ -564,6 +564,35 @@ describe('workflow navigateTab', () => {
     vi.useRealTimers();
   });
 
+  it('strips userinfo, query string, and fragment from the timeout error', async () => {
+    resetMocks();
+    vi.useFakeTimers();
+
+    mocks.tabsGet.mockResolvedValueOnce({
+      id: 7,
+      status: 'loading',
+      url: 'https://other.example/',
+    });
+
+    mocks.tabsUpdate.mockResolvedValueOnce({ id: 7 });
+
+    const navPromise = navigateTab(7, 'https://user@example.com/dest?q=grid#section');
+
+    // Attach a catch handler synchronously to suppress the Node.js
+    // Unhandled-rejection warning when fake timers fire the rejection
+    // Before the outer await registers its handler.
+    // eslint-disable-next-line promise/prefer-await-to-then
+    navPromise.catch(() => {});
+
+    await vi.advanceTimersByTimeAsync(WORKFLOW_NAVIGATION_TIMEOUT_MS + 100);
+
+    await expect(navPromise).rejects.toThrow(
+      'Navigation to https://example.com/dest timed out: the page never finished loading.'
+    );
+
+    vi.useRealTimers();
+  });
+
   it('removes the listener even when tabs.get inside the listener throws', async () => {
     resetMocks();
     mocks.tabsGet.mockResolvedValueOnce({

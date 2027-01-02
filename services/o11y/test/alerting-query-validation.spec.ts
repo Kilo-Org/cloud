@@ -8,8 +8,10 @@ import {
   ModelIdSchema,
   parseModelId,
   queryErrorRateBaseline,
+  queryErrorRateWindows,
   queryErrorRates,
   queryTtfbBaseline,
+  queryTtfbExceedRateWindowsByThresholds,
   queryTtfbExceedRatesByThresholds,
 } from '../src/alerting/query';
 import { registerAlertingConfigRoutes } from '../src/alerting/config-routes';
@@ -274,6 +276,191 @@ describe('model-filtered alert queries', () => {
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(lastSqlBody).toContain("(blob2 = 'gpt-4' AND double1 > 1000.5)");
+    fetchSpy.mockRestore();
+  });
+});
+
+describe('combined window alert queries', () => {
+  it('queryErrorRateWindows scans both windows in one conditional-aggregation query', async () => {
+    const fetchSpy = mockAeResponse([
+      {
+        provider: 'openai',
+        model: 'gpt-4',
+        client_name: 'kilo-gateway',
+        weighted_errors: 10,
+        weighted_total: 100,
+        short_weighted_errors: '2',
+        short_weighted_total: '50',
+      },
+    ]);
+
+    const rows = await queryErrorRateWindows(5, 1, 1, makeAeEnv(), undefined, [
+      'gpt-4',
+      'gpt-4o',
+      'gpt-4',
+    ]);
+
+    expect(rows).toEqual([
+      {
+        provider: 'openai',
+        model: 'gpt-4',
+        client_name: 'kilo-gateway',
+        weighted_errors: 10,
+        weighted_total: 100,
+        short_weighted_errors: 2,
+        short_weighted_total: 50,
+      },
+    ]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(lastSqlBody).toContain('FROM o11y_api_metrics');
+    expect(lastSqlBody).toContain("WHERE timestamp > NOW() - INTERVAL '5' MINUTE");
+    expect(lastSqlBody).toContain(
+      "SUM(IF(timestamp > NOW() - INTERVAL '1' MINUTE AND blob4 = '1', _sample_interval, 0)) AS short_weighted_errors"
+    );
+    expect(lastSqlBody).toContain(
+      "SUM(IF(timestamp > NOW() - INTERVAL '1' MINUTE, _sample_interval, 0)) AS short_weighted_total"
+    );
+    expect(lastSqlBody).toContain("AND blob2 IN ('gpt-4', 'gpt-4o')");
+    expect(lastSqlBody).toContain('HAVING weighted_total >= 1');
+    fetchSpy.mockRestore();
+  });
+
+  it('queryErrorRateWindows validates the short window and model filters before fetching', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    await expect(queryErrorRateWindows(5, Number.NaN, 1, makeAeEnv())).rejects.toThrow(
+      'Invalid window range'
+    );
+    await expect(queryErrorRateWindows(5, 0, 1, makeAeEnv())).rejects.toThrow(
+      'Invalid window range'
+    );
+    await expect(queryErrorRateWindows(5, -1, 1, makeAeEnv())).rejects.toThrow(
+      'Invalid window range'
+    );
+    await expect(
+      queryErrorRateWindows(5, Number.POSITIVE_INFINITY, 1, makeAeEnv())
+    ).rejects.toThrow('Invalid window range');
+    await expect(queryErrorRateWindows(5, 6, 1, makeAeEnv())).rejects.toThrow(
+      'Invalid window range'
+    );
+    await expect(
+      queryErrorRateWindows(5, 1, 1, makeAeEnv(), undefined, ['bad model'])
+    ).rejects.toThrow('Invalid model id');
+    await expect(queryErrorRateWindows(5, 1, 1, makeAeEnv(), undefined, [])).resolves.toEqual([]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it('queryTtfbExceedRateWindowsByThresholds shares threshold predicates across both windows', async () => {
+    const fetchSpy = mockAeResponse([
+      {
+        provider: 'openai',
+        model: 'gpt-4',
+        client_name: 'kilo-gateway',
+        weighted_slow: '20',
+        weighted_total: 100,
+        short_weighted_slow: 3,
+        short_weighted_total: '40',
+      },
+    ]);
+
+    const rows = await queryTtfbExceedRateWindowsByThresholds(
+      5,
+      1,
+      1,
+      new Map([
+        [2000, ['gpt-4']],
+        [1000, ['gpt-4o', 'gpt-4']],
+      ]),
+      makeAeEnv()
+    );
+
+    expect(rows).toEqual([
+      {
+        provider: 'openai',
+        model: 'gpt-4',
+        client_name: 'kilo-gateway',
+        weighted_slow: 20,
+        weighted_total: 100,
+        short_weighted_slow: 3,
+        short_weighted_total: 40,
+      },
+    ]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(lastSqlBody).toContain("WHERE timestamp > NOW() - INTERVAL '5' MINUTE");
+    expect(lastSqlBody).toContain("INTERVAL '1' MINUTE AND ((blob2 = 'gpt-4' AND double1 > 2000)");
+    expect(lastSqlBody).toContain(
+      "SUM(IF(timestamp > NOW() - INTERVAL '1' MINUTE, _sample_interval, 0)) AS short_weighted_total"
+    );
+    expect(lastSqlBody).toContain("AND blob2 IN ('gpt-4', 'gpt-4o')");
+    expect(lastSqlBody.match(/double1 >/g)).toHaveLength(4);
+    fetchSpy.mockRestore();
+  });
+
+  it('queryTtfbExceedRateWindowsByThresholds validates before fetching', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    await expect(
+      queryTtfbExceedRateWindowsByThresholds(5, 6, 1, [[2000, ['gpt-4']]], makeAeEnv())
+    ).rejects.toThrow('Invalid window range');
+    await expect(
+      queryTtfbExceedRateWindowsByThresholds(5, 1, 1, [[Number.NaN, ['gpt-4']]], makeAeEnv())
+    ).rejects.toThrow('Invalid TTFB threshold');
+    await expect(
+      queryTtfbExceedRateWindowsByThresholds(5, 1, 1, [[1000, ['bad model']]], makeAeEnv())
+    ).rejects.toThrow('Invalid model id');
+    await expect(queryTtfbExceedRateWindowsByThresholds(5, 1, 1, [], makeAeEnv())).resolves.toEqual(
+      []
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it('drops and logs malformed combined window rows', async () => {
+    const warnings: Array<Record<string, unknown>> = [];
+    vi.spyOn(console, 'warn').mockImplementation((message: unknown) => {
+      warnings.push(JSON.parse(String(message)) as Record<string, unknown>);
+    });
+    const validRow = {
+      provider: 'openai',
+      model: 'gpt-4',
+      client_name: 'kilo-gateway',
+      weighted_errors: 1,
+      weighted_slow: 2,
+      weighted_total: 10,
+      short_weighted_errors: 1,
+      short_weighted_slow: 2,
+      short_weighted_total: 10,
+    };
+    const malformedRow = { ...validRow, short_weighted_total: 'bad' };
+    const fetchSpy = mockAeResponse([validRow, malformedRow]);
+
+    const errorRows = await queryErrorRateWindows(5, 1, 1, makeAeEnv());
+    const ttfbRows = await queryTtfbExceedRateWindowsByThresholds(
+      5,
+      1,
+      1,
+      [[1000, ['gpt-4']]],
+      makeAeEnv()
+    );
+
+    expect(errorRows).toHaveLength(1);
+    expect(ttfbRows).toHaveLength(1);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toMatchObject({
+      event: 'o11y_ae_query_rows_dropped',
+      query: 'error_rate_windows',
+      totalRows: 2,
+      validRows: 1,
+      droppedRows: 1,
+    });
+    expect(warnings[1]).toMatchObject({
+      event: 'o11y_ae_query_rows_dropped',
+      query: 'ttfb_exceed_rate_windows',
+      totalRows: 2,
+      validRows: 1,
+      droppedRows: 1,
+    });
     fetchSpy.mockRestore();
   });
 });

@@ -128,13 +128,19 @@ function makeEnv(
   } as unknown as Env;
 }
 
+function longWindowMinutes(sql: string): number | undefined {
+  const match = /WHERE timestamp > NOW\(\) - INTERVAL '(\d+)' MINUTE/.exec(sql);
+  return match ? Number(match[1]) : undefined;
+}
+
 function analyticsEngineRows(sql: string, mode: SampleMode): unknown[] {
   if (mode === 'empty') return [];
   const isTtfb = sql.includes('double1 >');
+  const longWindow = longWindowMinutes(sql);
   if (mode === 'partial') {
     // Only the 5m page window reports a healthy sample; the 30m window has
     // no row, so the dimension is observed once and must not close.
-    return !isTtfb && sql.includes("INTERVAL '5' MINUTE")
+    return !isTtfb && longWindow === 5
       ? [
           {
             provider: 'openai',
@@ -142,6 +148,8 @@ function analyticsEngineRows(sql: string, mode: SampleMode): unknown[] {
             client_name: 'kilo-gateway',
             weighted_errors: 0,
             weighted_total: 10_000,
+            short_weighted_errors: 0,
+            short_weighted_total: 10_000,
           },
         ]
       : [];
@@ -157,6 +165,8 @@ function analyticsEngineRows(sql: string, mode: SampleMode): unknown[] {
             client_name: 'kilo-gateway',
             weighted_slow: 20_000,
             weighted_total: 10_000,
+            short_weighted_slow: 20_000,
+            short_weighted_total: 10_000,
           },
         ]
       : [
@@ -166,6 +176,8 @@ function analyticsEngineRows(sql: string, mode: SampleMode): unknown[] {
             client_name: 'kilo-gateway',
             weighted_errors: null,
             weighted_total: 10_000,
+            short_weighted_errors: 0,
+            short_weighted_total: 10_000,
           },
         ];
   }
@@ -179,6 +191,8 @@ function analyticsEngineRows(sql: string, mode: SampleMode): unknown[] {
             client_name: 'kilo-gateway',
             weighted_slow: 0,
             weighted_total: 0,
+            short_weighted_slow: 0,
+            short_weighted_total: 0,
           },
         ]
       : [
@@ -188,21 +202,24 @@ function analyticsEngineRows(sql: string, mode: SampleMode): unknown[] {
             client_name: 'kilo-gateway',
             weighted_errors: 0,
             weighted_total: 0,
+            short_weighted_errors: 0,
+            short_weighted_total: 0,
           },
         ];
   }
   if (mode === 'short-below') {
     // The long window burned, the short window did not: the configured
     // multiwindow predicate is observed false, not missing.
-    const inShortWindow = /INTERVAL '[13]' MINUTE/.test(sql);
     return isTtfb
       ? [
           {
             provider: 'openai',
             model: 'gpt-4',
             client_name: 'kilo-gateway',
-            weighted_slow: inShortWindow ? 0 : 9_000,
+            weighted_slow: 9_000,
             weighted_total: 10_000,
+            short_weighted_slow: 0,
+            short_weighted_total: 10_000,
           },
         ]
       : [
@@ -210,8 +227,10 @@ function analyticsEngineRows(sql: string, mode: SampleMode): unknown[] {
             provider: 'openai',
             model: 'gpt-4',
             client_name: 'kilo-gateway',
-            weighted_errors: inShortWindow ? 0 : 1_000,
+            weighted_errors: 1_000,
             weighted_total: 10_000,
+            short_weighted_errors: 0,
+            short_weighted_total: 10_000,
           },
         ];
   }
@@ -225,6 +244,8 @@ function analyticsEngineRows(sql: string, mode: SampleMode): unknown[] {
         client_name: 'kilo-gateway',
         weighted_slow: slow,
         weighted_total: total,
+        short_weighted_slow: slow,
+        short_weighted_total: total,
       },
     ];
   }
@@ -236,6 +257,8 @@ function analyticsEngineRows(sql: string, mode: SampleMode): unknown[] {
       client_name: 'kilo-gateway',
       weighted_errors: errors,
       weighted_total: total,
+      short_weighted_errors: errors,
+      short_weighted_total: total,
     },
   ];
 }
@@ -522,30 +545,20 @@ describe('evaluateAlerts SLO page episodes', () => {
     expect(slackMessages.filter(message => message.webhook === TICKET_WEBHOOK)).toHaveLength(0);
   });
 
-  it('isolates a failed combined TTFB short query without paging or writing episode state', async () => {
+  it('isolates a failed combined TTFB query without paging or writing episode state', async () => {
     const kv = makeKv();
     const slowModel: TtfbAlertingConfig = { ...ttfbConfig, model: 'gpt-4', ttfbThresholdMs: 2000 };
     const fastModel: TtfbAlertingConfig = { ...ttfbConfig, model: 'gpt-4o', ttfbThresholdMs: 1000 };
     const { fetchFn, slackMessages } = makeFetch({
       mode: 'empty',
       backlog: 0,
-      fail: sql => sql.includes('double1 >') && /INTERVAL '[13]' MINUTE/.test(sql),
-      rows: sql => {
-        if (!sql.includes('double1 >') || /INTERVAL '[13]' MINUTE/.test(sql)) return [];
-        return ['gpt-4', 'gpt-4o'].map(model => ({
-          provider: 'openai',
-          model,
-          client_name: 'kilo-gateway',
-          weighted_slow: 9_000,
-          weighted_total: 10_000,
-        }));
-      },
+      fail: sql => sql.includes('double1 >'),
     });
     vi.stubGlobal('fetch', fetchFn);
 
     const env = makeEnv(kv, makeConfigNamespace([], [slowModel, fastModel]));
 
-    await expect(evaluateAlerts(env)).rejects.toThrow(/ttfb short window \(5m\)/);
+    await expect(evaluateAlerts(env)).rejects.toThrow(/ttfb window \(5m\)/);
 
     expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(0);
     expect(kv.store.has('o11y:episode:page:ttfb:openai:gpt-4:kilo-gateway')).toBe(false);
@@ -557,7 +570,7 @@ describe('evaluateAlerts SLO page episodes', () => {
     const state: { mode: SampleMode; backlog: number } = { mode: 'above', backlog: 0 };
     const { fetchFn, slackMessages } = makeFetch({
       ...state,
-      fail: sql => sql.includes("INTERVAL '30' MINUTE"),
+      fail: sql => longWindowMinutes(sql) === 30,
     });
     vi.stubGlobal('fetch', fetchFn);
 
@@ -648,6 +661,47 @@ describe('evaluateAlerts SLO page episodes', () => {
     });
   });
 
+  it('treats an unusable short-window sample as unobserved when the long window breaches', async () => {
+    const secondConfig: AlertingConfig = { ...errorConfig, model: 'gpt-4o' };
+    const kv = makeKv();
+    const { fetchFn, slackMessages } = makeFetch({
+      mode: 'empty',
+      backlog: 0,
+      rows: sql =>
+        sql.includes("blob4 = '1'")
+          ? [
+              {
+                provider: 'openai',
+                model: 'gpt-4',
+                client_name: 'kilo-gateway',
+                weighted_errors: 1_000,
+                weighted_total: 10_000,
+                short_weighted_errors: 0,
+                short_weighted_total: 0,
+              },
+              {
+                provider: 'openai',
+                model: 'gpt-4o',
+                client_name: 'kilo-gateway',
+                weighted_errors: 1_000,
+                weighted_total: 10_000,
+                short_weighted_errors: 20_000,
+                short_weighted_total: 10_000,
+              },
+            ]
+          : [],
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    const env = makeEnv(kv, makeConfigNamespace([errorConfig, secondConfig], []));
+
+    await evaluateAlerts(env);
+
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(0);
+    expect(slackMessages.filter(message => message.webhook === TICKET_WEBHOOK)).toHaveLength(0);
+    expect(kv.store.has(ERROR_EPISODE_KEY)).toBe(false);
+    expect(kv.store.has('o11y:episode:page:error_rate:openai:gpt-4o:kilo-gateway')).toBe(false);
+  });
+
   it('keeps an open episode when only one page window observed it', async () => {
     const kv = makeKv();
     const state: { mode: SampleMode; backlog: number } = { mode: 'above', backlog: 0 };
@@ -683,6 +737,8 @@ describe('evaluateAlerts SLO page episodes', () => {
                 client_name: 'kilo-gateway',
                 weighted_errors: 1_000,
                 weighted_total: 10_000,
+                short_weighted_errors: 1_000,
+                short_weighted_total: 10_000,
               },
               {
                 provider: 'openai',
@@ -690,6 +746,8 @@ describe('evaluateAlerts SLO page episodes', () => {
                 client_name: 'kilo-gateway',
                 weighted_errors: 1_000,
                 weighted_total: 10_000,
+                short_weighted_errors: 1_000,
+                short_weighted_total: 10_000,
               },
             ]
           : [],
@@ -823,7 +881,7 @@ describe('evaluateAlerts SLO page episodes', () => {
     expect(kv.store.has(markerKey)).toBe(true);
   });
 
-  it('evaluates all TTFB threshold groups in one long and at most one short query per window', async () => {
+  it('evaluates all TTFB threshold groups in one combined query per window', async () => {
     const kv = makeKv();
     const slowModel: TtfbAlertingConfig = { ...ttfbConfig, model: 'gpt-4', ttfbThresholdMs: 2000 };
     const fastModel: TtfbAlertingConfig = { ...ttfbConfig, model: 'gpt-4o', ttfbThresholdMs: 1000 };
@@ -838,6 +896,8 @@ describe('evaluateAlerts SLO page episodes', () => {
           client_name: 'kilo-gateway',
           weighted_slow: 9_000,
           weighted_total: 10_000,
+          short_weighted_slow: 9_000,
+          short_weighted_total: 10_000,
         }));
       },
     });
@@ -847,9 +907,9 @@ describe('evaluateAlerts SLO page episodes', () => {
     await evaluateAlerts(env);
 
     const ttfbSql = sqlCalls.filter(sql => sql.includes('double1 >'));
-    // Two page windows plus one ticket window, each with one combined long
-    // query and one combined short query.
-    expect(ttfbSql).toHaveLength(6);
+    // Two page windows plus one ticket window, each with one conditional-
+    // aggregation scan covering both the long and short windows.
+    expect(ttfbSql).toHaveLength(3);
     for (const sql of ttfbSql) {
       expect(sql).toContain("blob2 = 'gpt-4' AND double1 > 2000");
       expect(sql).toContain("blob2 = 'gpt-4o' AND double1 > 1000");
@@ -876,6 +936,8 @@ describe('evaluateAlerts SLO page episodes', () => {
                 client_name: 'kilo-gateway',
                 weighted_errors: 1_000,
                 weighted_total: 10_000,
+                short_weighted_errors: 1_000,
+                short_weighted_total: 10_000,
               },
             ]
           : [],
@@ -903,7 +965,6 @@ describe('evaluateAlerts SLO page episodes', () => {
     const state: {
       mode: SampleMode;
       backlog: number;
-      fail?: (sql: string) => boolean;
       rows?: (sql: string) => unknown[];
     } = { mode: 'above', backlog: 0 };
     const { fetchFn, slackMessages } = makeFetch(state);
@@ -915,20 +976,22 @@ describe('evaluateAlerts SLO page episodes', () => {
     kv.store.delete('o11y:alert:page:error_rate:openai:gpt-4:kilo-gateway');
 
     state.mode = 'empty';
-    state.fail = sql => /INTERVAL '[13]' MINUTE/.test(sql);
-    state.rows = sql =>
-      sql.includes("blob4 = '1'")
-        ? [
-            {
-              provider: 'openai',
-              model: 'gpt-4',
-              client_name: 'kilo-gateway',
-              weighted_errors: 1_000,
-              weighted_total: 10_000,
-            },
-          ]
-        : [];
-    await expect(evaluateAlerts(env)).rejects.toThrow(/error_rate short window/);
+    state.rows = sql => {
+      if (!sql.includes("blob4 = '1'")) return [];
+      const longBreach = longWindowMinutes(sql) === 360;
+      return [
+        {
+          provider: 'openai',
+          model: 'gpt-4',
+          client_name: 'kilo-gateway',
+          weighted_errors: 1_000,
+          weighted_total: 10_000,
+          short_weighted_errors: longBreach ? 1_000 : 0,
+          short_weighted_total: longBreach ? 10_000 : 0,
+        },
+      ];
+    };
+    await evaluateAlerts(env);
 
     const tickets = slackMessages.filter(message => message.webhook === TICKET_WEBHOOK);
     expect(tickets).toHaveLength(1);
@@ -974,6 +1037,9 @@ describe('evaluateAlerts SLO page episodes', () => {
           weighted_errors: signal === 'breach' ? '1000' : signal === 'clear' ? '0' : ' ',
           weighted_slow: signal === 'breach' ? '9000' : signal === 'clear' ? '0' : ' ',
           weighted_total: '10000',
+          short_weighted_errors: signal === 'breach' ? '1000' : signal === 'clear' ? '0' : ' ',
+          short_weighted_slow: signal === 'breach' ? '9000' : signal === 'clear' ? '0' : ' ',
+          short_weighted_total: '10000',
         },
       ],
     });
@@ -1027,6 +1093,8 @@ describe('evaluateAlerts SLO page episodes', () => {
               client_name: 'kilo-gateway',
               weighted_errors: 1_000,
               weighted_total: 10_000,
+              short_weighted_errors: 1_000,
+              short_weighted_total: 10_000,
             }))
           : [],
     });
@@ -1065,6 +1133,8 @@ describe('evaluateAlerts SLO page episodes', () => {
               client_name: 'kilo-gateway',
               weighted_errors: 1_000,
               weighted_total: 10_000,
+              short_weighted_errors: 1_000,
+              short_weighted_total: 10_000,
             }))
           : [],
     });
@@ -1091,6 +1161,8 @@ describe('evaluateAlerts SLO page episodes', () => {
       client_name: 'kilo-gateway',
       weighted_errors: 1_000,
       weighted_total: 10_000,
+      short_weighted_errors: 1_000,
+      short_weighted_total: 10_000,
     });
     const kv = makeKv();
     const typed = kv as unknown as {
@@ -1127,7 +1199,7 @@ describe('evaluateAlerts SLO page episodes', () => {
       backlog: 0,
       rows: sql => {
         if (!sql.includes("blob4 = '1'")) return [];
-        if (sql.includes("INTERVAL '30' MINUTE") || sql.includes("INTERVAL '3' MINUTE")) {
+        if (longWindowMinutes(sql) === 30 || longWindowMinutes(sql) === 360) {
           return lastModels.map(aboveRow);
         }
         return models.map(aboveRow);
@@ -1139,7 +1211,7 @@ describe('evaluateAlerts SLO page episodes', () => {
         const url = fetchUrl(input);
         if (url.endsWith('/analytics_engine/sql')) {
           const sql = requestBody(init);
-          if (sql.includes("blob4 = '1'") && sql.includes("INTERVAL '30' MINUTE")) {
+          if (sql.includes("blob4 = '1'") && longWindowMinutes(sql) === 30) {
             await long30Gate.promise;
           }
         }
@@ -1210,6 +1282,8 @@ describe('evaluateAlerts SLO page episodes', () => {
               client_name: 'kilo-gateway',
               weighted_errors: 1_000,
               weighted_total: 10_000,
+              short_weighted_errors: 1_000,
+              short_weighted_total: 10_000,
             }))
           : [],
     });
@@ -1242,17 +1316,19 @@ describe('evaluateAlerts SLO page episodes', () => {
       client_name: 'kilo-gateway',
       weighted_slow: 9_000,
       weighted_total: 10_000,
+      short_weighted_slow: 9_000,
+      short_weighted_total: 10_000,
     });
-    const below = (model: string) => ({ ...above(model), weighted_slow: 0 });
+    const shortBelow = (model: string) => ({ ...above(model), short_weighted_slow: 0 });
     const { fetchFn, slackMessages } = makeFetch({
       mode: 'empty',
       backlog: 0,
       rows: sql => {
         if (!sql.includes('double1 >')) return [];
-        if (/INTERVAL '[13]' MINUTE/.test(sql)) {
-          return ['gpt-4', 'gpt-4o'].map(below);
+        if (longWindowMinutes(sql) === 360) {
+          return ['gpt-4', 'gpt-4o'].map(above);
         }
-        return ['gpt-4', 'gpt-4o'].map(above);
+        return ['gpt-4', 'gpt-4o'].map(shortBelow);
       },
     });
     vi.stubGlobal('fetch', fetchFn);
@@ -1319,6 +1395,8 @@ describe('evaluateAlerts SLO page episodes', () => {
             client_name: 'kilo-gateway',
             weighted_errors: 1_000,
             weighted_total: 10_000,
+            short_weighted_errors: 1_000,
+            short_weighted_total: 10_000,
           }))
         : [];
     const { fetchFn, slackMessages } = makeFetch({
@@ -1371,19 +1449,15 @@ describe('evaluateAlerts SLO page episodes', () => {
       client_name: 'kilo-gateway',
       weighted_errors: 1_000,
       weighted_total: 10_000,
+      short_weighted_errors: 1_000,
+      short_weighted_total: 10_000,
     }));
-    let ticketLongSeen = false;
     const { fetchFn, slackMessages } = makeFetch({
       mode: 'empty',
       backlog: 0,
       rows: sql => {
         if (!sql.includes("blob4 = '1'")) return [];
-        if (sql.includes("INTERVAL '360' MINUTE")) {
-          ticketLongSeen = true;
-          return aboveRows;
-        }
-        if (sql.includes("INTERVAL '30' MINUTE")) return ticketLongSeen ? aboveRows : [];
-        return [];
+        return longWindowMinutes(sql) === 360 ? aboveRows : [];
       },
     });
     vi.stubGlobal(
@@ -1434,6 +1508,8 @@ describe('evaluateAlerts SLO page episodes', () => {
               client_name: 'kilo-gateway',
               weighted_errors: 0,
               weighted_total: 10_000,
+              short_weighted_errors: 0,
+              short_weighted_total: 10_000,
             }))
           : [],
     });
@@ -1486,6 +1562,8 @@ describe('evaluateAlerts SLO page episodes', () => {
               client_name: 'kilo-gateway',
               weighted_errors: 0,
               weighted_total: 10_000,
+              short_weighted_errors: 0,
+              short_weighted_total: 10_000,
             }))
           : [],
     });
@@ -1571,8 +1649,8 @@ describe('evaluateAlerts SLO page episodes', () => {
         const url = fetchUrl(input);
         if (url.endsWith('/analytics_engine/sql')) {
           const sql = requestBody(init);
-          const interval = /INTERVAL '(\d+)' MINUTE/.exec(sql)?.[1];
-          if (interval === '5' || interval === '30') {
+          const interval = longWindowMinutes(sql);
+          if (interval === 5 || interval === 30) {
             const signature = `${sql.includes('double1 >') ? 'ttfb' : 'error'}:${interval}`;
             if (!signatures.has(signature)) {
               signatures.add(signature);
@@ -1672,6 +1750,8 @@ describe('evaluateAlerts SLO page episodes', () => {
               client_name: 'kilo-gateway',
               weighted_errors: 1_000,
               weighted_total: 10_000,
+              short_weighted_errors: 1_000,
+              short_weighted_total: 10_000,
             }))
           : [],
     });
@@ -1782,6 +1862,8 @@ describe('evaluateAlerts SLO page episodes', () => {
             client_name: 'kilo-gateway',
             weighted_slow: 0,
             weighted_total: 10_000,
+            short_weighted_slow: 0,
+            short_weighted_total: 10_000,
           }));
         }
         if (sql.includes("blob4 = '1'")) {
@@ -1791,6 +1873,8 @@ describe('evaluateAlerts SLO page episodes', () => {
             client_name: 'kilo-gateway',
             weighted_errors: 0,
             weighted_total: 10_000,
+            short_weighted_errors: 0,
+            short_weighted_total: 10_000,
           }));
         }
         return [];

@@ -20,10 +20,10 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { BURN_RATE_WINDOWS, type BurnRateWindow } from './slo-config';
 import {
-  queryErrorRates,
-  queryTtfbExceedRatesByThresholds,
-  type ErrorRateRow,
-  type TtfbExceedRow,
+  queryErrorRateWindows,
+  queryTtfbExceedRateWindowsByThresholds,
+  type ErrorRateWindowRow,
+  type TtfbExceedWindowRow,
 } from './query';
 import { serializeDimension } from './alert-keys';
 import { alertMarkerKey, readAlertMarkers, shouldSuppress, recordAlertFired } from './dedup';
@@ -330,6 +330,7 @@ type TwoWindowRow = {
   model: string;
   client_name: string;
   weighted_total: number;
+  short_weighted_total: number;
 };
 
 type MinimumSampleConfig = { minRequestsPerWindow: number };
@@ -337,9 +338,14 @@ type MinimumSampleConfig = { minRequestsPerWindow: number };
 type TwoWindowOptions<TRow extends TwoWindowRow, TConfig extends MinimumSampleConfig> = {
   window: BurnRateWindow;
   models: Iterable<string>;
-  query: (windowMinutes: number, models: Iterable<string>) => Promise<TRow[]>;
+  query: (
+    longWindowMinutes: number,
+    shortWindowMinutes: number,
+    models: Iterable<string>
+  ) => Promise<TRow[]>;
   configForRow: (row: TRow) => TConfig | undefined;
   badCount: (row: TRow) => number;
+  shortBadCount: (row: TRow) => number;
   slo: (config: TConfig) => number;
   buildAlert: (params: {
     row: TRow;
@@ -347,18 +353,16 @@ type TwoWindowOptions<TRow extends TwoWindowRow, TConfig extends MinimumSampleCo
     longFraction: number;
     burnRate: number;
   }) => SloAlertPayload;
-  shortWindowError: (err: unknown) => Error;
-  onLongWindowError?: (err: unknown) => void;
-  errors: unknown[];
   ioLimiter: IoLimiter;
   onOutcome: (outcome: WindowOutcome) => Promise<void>;
 };
 
 /**
- * Evaluate a burn-rate multiwindow predicate for one group of models: the long
- * window proves a clear or selects candidates, and the short window confirms
- * or clears each candidate. Unusable samples keep a dimension unobserved
- * rather than closing an open episode.
+ * Evaluate a burn-rate multiwindow predicate for one group of models from a
+ * single conditional-aggregation scan: the long window proves a clear or
+ * selects candidates, and the nested short window confirms or clears each
+ * candidate. Unusable samples keep a dimension unobserved rather than closing
+ * an open episode.
  */
 async function collectTwoWindowOutcome<
   TRow extends TwoWindowRow,
@@ -370,109 +374,65 @@ async function collectTwoWindowOutcome<
     query,
     configForRow,
     badCount,
+    shortBadCount,
     slo,
     buildAlert,
-    shortWindowError,
-    onLongWindowError,
-    errors,
     ioLimiter,
     onOutcome,
   } = options;
   const outcome: WindowOutcome = new Map();
-  let longRows: TRow[];
-  try {
-    longRows = await withIoSlot(ioLimiter, () => query(window.longWindowMinutes, models));
-  } catch (err) {
-    if (!onLongWindowError) throw err;
-    onLongWindowError(err);
-    await onOutcome(outcome);
-    return;
-  }
-  if (longRows.length === 0) {
-    await onOutcome(outcome);
-    return;
-  }
+  const rows = await withIoSlot(ioLimiter, () =>
+    query(window.longWindowMinutes, window.shortWindowMinutes, models)
+  );
 
-  // Dimensions with too few requests or unusable counts cannot prove either
-  // state, so they are left out instead of closing an open episode.
-  const tripped: Array<{ row: TRow; config: TConfig }> = [];
-  for (const row of longRows) {
+  for (const row of rows) {
     const config = configForRow(row);
     if (!config) continue;
     const bad = badCount(row);
+    // Dimensions with too few requests or unusable counts cannot prove either
+    // state, so they are left out instead of closing an open episode.
     if (!isUsableSample(row.weighted_total, bad, config.minRequestsPerWindow)) {
       continue;
     }
 
+    const key = dimensionKey(row.provider, row.model, row.client_name);
     const burnRate = computeBurnRate(bad / row.weighted_total, slo(config));
-    if (burnRate >= window.burnRate) {
-      tripped.push({ row, config });
-      continue;
-    }
-
-    outcome.set(dimensionKey(row.provider, row.model, row.client_name), {
-      provider: row.provider,
-      model: row.model,
-      clientName: row.client_name,
-      alert: null,
-    });
-  }
-
-  if (tripped.length === 0) {
-    await onOutcome(outcome);
-    return;
-  }
-
-  let shortMap: Map<DimensionKey, TRow>;
-  try {
-    shortMap = rowsToMap(
-      await withIoSlot(ioLimiter, () =>
-        query(
-          window.shortWindowMinutes,
-          tripped.map(entry => entry.row.model)
-        )
-      )
-    );
-  } catch (err) {
-    // Keep the clears already proven by the long window; the tripped
-    // dimensions stay unobserved this tick instead of becoming a breach.
-    errors.push(shortWindowError(err));
-    await onOutcome(outcome);
-    return;
-  }
-
-  for (const { row: longRow, config } of tripped) {
-    const key = dimensionKey(longRow.provider, longRow.model, longRow.client_name);
-    const shortRow = shortMap.get(key);
-    const shortBad = shortRow ? badCount(shortRow) : 0;
-    if (
-      !shortRow ||
-      !isUsableSample(shortRow.weighted_total, shortBad, config.minRequestsPerWindow)
-    ) {
-      continue;
-    }
-
-    const shortBurnRate = computeBurnRate(shortBad / shortRow.weighted_total, slo(config));
-    if (shortBurnRate < window.burnRate) {
-      // A valid, sufficiently sampled short window below threshold is the
-      // configured predicate observed false, not missing data.
+    if (burnRate < window.burnRate) {
       outcome.set(key, {
-        provider: longRow.provider,
-        model: longRow.model,
-        clientName: longRow.client_name,
+        provider: row.provider,
+        model: row.model,
+        clientName: row.client_name,
         alert: null,
       });
       continue;
     }
 
-    const longFraction = badCount(longRow) / longRow.weighted_total;
+    const shortBad = shortBadCount(row);
+    if (!isUsableSample(row.short_weighted_total, shortBad, config.minRequestsPerWindow)) {
+      continue;
+    }
+
+    const shortBurnRate = computeBurnRate(shortBad / row.short_weighted_total, slo(config));
+    if (shortBurnRate < window.burnRate) {
+      // A valid, sufficiently sampled short window below threshold is the
+      // configured predicate observed false, not missing data.
+      outcome.set(key, {
+        provider: row.provider,
+        model: row.model,
+        clientName: row.client_name,
+        alert: null,
+      });
+      continue;
+    }
+
+    const longFraction = bad / row.weighted_total;
     const actualBurnRate = computeBurnRate(longFraction, slo(config));
 
     outcome.set(key, {
-      provider: longRow.provider,
-      model: longRow.model,
-      clientName: longRow.client_name,
-      alert: buildAlert({ row: longRow, config, longFraction, burnRate: actualBurnRate }),
+      provider: row.provider,
+      model: row.model,
+      clientName: row.client_name,
+      alert: buildAlert({ row, config, longFraction, burnRate: actualBurnRate }),
     });
   }
 
@@ -484,7 +444,6 @@ async function collectErrorRateWindow(
   configByModel: ConfigByModel,
   env: Env,
   ctx: SecretsExecutionContext | undefined,
-  errors: unknown[],
   onOutcome: (outcome: WindowOutcome) => Promise<void>,
   ioLimiter: IoLimiter
 ): Promise<void> {
@@ -498,15 +457,17 @@ async function collectErrorRateWindow(
     if (config.enabled) enabledModels.push(model);
   }
 
-  await collectTwoWindowOutcome<ErrorRateRow, AlertingConfig>({
+  await collectTwoWindowOutcome<ErrorRateWindowRow, AlertingConfig>({
     window,
     models: enabledModels,
-    query: (windowMinutes, models) => queryErrorRates(windowMinutes, 1, env, ctx, models),
+    query: (longWindowMinutes, shortWindowMinutes, models) =>
+      queryErrorRateWindows(longWindowMinutes, shortWindowMinutes, 1, env, ctx, models),
     configForRow: row => {
       const config = configByModel.get(row.model);
       return config && config.enabled ? config : undefined;
     },
     badCount: row => row.weighted_errors,
+    shortBadCount: row => row.short_weighted_errors,
     slo: config => config.errorRateSlo,
     buildAlert: ({ row, config, longFraction, burnRate }) => ({
       severity: window.severity,
@@ -521,9 +482,6 @@ async function collectErrorRateWindow(
       totalRequests: row.weighted_total,
       slo: config.errorRateSlo,
     }),
-    shortWindowError: err =>
-      new Error(`error_rate short window (${window.longWindowMinutes}m)`, { cause: err }),
-    errors,
     ioLimiter,
     onOutcome,
   });
@@ -549,7 +507,6 @@ async function collectTtfbWindow(
   configByModel: TtfbConfigByModel,
   env: Env,
   ctx: SecretsExecutionContext | undefined,
-  errors: unknown[],
   onOutcome: (outcome: WindowOutcome) => Promise<void>,
   ioLimiter: IoLimiter
 ): Promise<void> {
@@ -562,12 +519,13 @@ async function collectTtfbWindow(
     return;
   }
 
-  await collectTwoWindowOutcome<TtfbExceedRow, TtfbAlertingConfig>({
+  await collectTwoWindowOutcome<TtfbExceedWindowRow, TtfbAlertingConfig>({
     window,
     models: enabledModels,
-    query: (windowMinutes, models) =>
-      queryTtfbExceedRatesByThresholds(
-        windowMinutes,
+    query: (longWindowMinutes, shortWindowMinutes, models) =>
+      queryTtfbExceedRateWindowsByThresholds(
+        longWindowMinutes,
+        shortWindowMinutes,
         1,
         thresholdGroupsForModels(configByModel, models),
         env,
@@ -578,6 +536,7 @@ async function collectTtfbWindow(
       return config && config.enabled ? config : undefined;
     },
     badCount: row => row.weighted_slow,
+    shortBadCount: row => row.short_weighted_slow,
     slo: config => config.ttfbSlo,
     buildAlert: ({ row, config, longFraction, burnRate }) => ({
       severity: window.severity,
@@ -593,9 +552,6 @@ async function collectTtfbWindow(
       currentTtfbFraction: longFraction,
       ttfbThresholdMs: config.ttfbThresholdMs,
     }),
-    shortWindowError: err =>
-      new Error(`ttfb short window (${window.longWindowMinutes}m)`, { cause: err }),
-    errors,
     ioLimiter,
     onOutcome,
   });
@@ -1063,7 +1019,6 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
             configByModel,
             env,
             ctx,
-            errors,
             outcome => applyEvidence('error_rate', errorRatePages, outcome),
             ioLimiter
           );
@@ -1083,7 +1038,6 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
             ttfbConfigByModel,
             env,
             ctx,
-            errors,
             outcome => applyEvidence('ttfb', ttfbPages, outcome),
             ioLimiter
           );
@@ -1181,7 +1135,6 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
             configByModel,
             env,
             ctx,
-            errors,
             collected =>
               fireWindowAlerts(
                 collected,
@@ -1212,7 +1165,6 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
             ttfbConfigByModel,
             env,
             ctx,
-            errors,
             collected =>
               fireWindowAlerts(
                 collected,

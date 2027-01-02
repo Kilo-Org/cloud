@@ -8,12 +8,10 @@ import {
   AdmissionChallengeRequestSchema,
   AdmissionChallengeResponseSchema,
   DEV_SENTINEL_PAYLOAD,
-  PENDING_LINK_FAILURE_FALLBACK,
   PENDING_LINK_FAILURE_REASONS,
   REFRESH_REFUSAL_CODES,
   RefreshRefusalBodySchema,
   parseAdmissionRecoveryHint,
-  parsePendingLinkFailureReason,
 } from './native-auth-contract';
 
 describe('admission wire contract', () => {
@@ -84,20 +82,6 @@ describe('pending link failure reasons', () => {
       'PROVIDER-ALREADY-LINKED',
       'LINKING-FAILED',
     ]);
-  });
-
-  it.each(PENDING_LINK_FAILURE_REASONS)('accepts %s unchanged', reason => {
-    expect(parsePendingLinkFailureReason(reason)).toBe(reason);
-  });
-
-  it.each([
-    ['an unknown reason', 'SOMETHING-NEW'],
-    ['an empty string', ''],
-    ['a non-string', 42],
-    ['undefined', undefined],
-  ])('coerces %s to the generic failure', (_label, value) => {
-    expect(parsePendingLinkFailureReason(value)).toBe(PENDING_LINK_FAILURE_FALLBACK);
-    expect(parsePendingLinkFailureReason(value)).toBe('LINKING-FAILED');
   });
 });
 

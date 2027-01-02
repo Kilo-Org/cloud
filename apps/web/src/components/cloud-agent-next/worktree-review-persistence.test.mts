@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import { atom, createStore } from 'jotai/vanilla';
 import { MiniDb } from 'jotai-minidb';
 import type { PersistedWorktreeReviewDraft } from './worktree-review-state';
+import type { StoredWorktreeReviewDraft } from './worktree-review-persistence-contract';
 
 const require = createRequire(import.meta.url);
 
@@ -52,7 +53,7 @@ function createFakeDatabase(initial: Record<string, unknown> = {}) {
     clear: atom(null, () => {
       cleared = true;
     }),
-  } as unknown as MiniDb<PersistedWorktreeReviewDraft>;
+  } as unknown as MiniDb<StoredWorktreeReviewDraft>;
   return { valuesAtom, store, deleted, fakeDatabase, wasCleared: () => cleared };
 }
 
@@ -94,7 +95,7 @@ function createCountingDatabase(initial: Record<string, unknown> = {}) {
       set(valuesAtom, next);
     }),
     clear: atom(null, () => {}),
-  } as unknown as MiniDb<PersistedWorktreeReviewDraft>;
+  } as unknown as MiniDb<StoredWorktreeReviewDraft>;
   return { valuesAtom, store, scans, deleted, fakeDatabase };
 }
 
@@ -187,14 +188,14 @@ describe('worktree review IndexedDB persistence', () => {
   it('maps per-key clear to MiniDb delete rather than database-wide clear', async () => {
     await withBrowser(async () => {
       const { createWorktreeReviewPersistence } = persistenceModule();
-      const valuesAtom = atom<Record<string, PersistedWorktreeReviewDraft>>({});
+      const valuesAtom = atom<Record<string, StoredWorktreeReviewDraft>>({});
       const store = createStore();
       const deleted: string[] = [];
       let cleared = false;
       const fakeDatabase = {
         items: valuesAtom,
         item: (key: string) => atom(get => get(valuesAtom)[key]),
-        set: atom(null, (get, set, key: string, value: PersistedWorktreeReviewDraft) => {
+        set: atom(null, (get, set, key: string, value: StoredWorktreeReviewDraft) => {
           set(valuesAtom, { ...get(valuesAtom), [key]: value });
         }),
         delete: atom(null, (get, set, key: string) => {
@@ -206,7 +207,7 @@ describe('worktree review IndexedDB persistence', () => {
         clear: atom(null, () => {
           cleared = true;
         }),
-      } as unknown as MiniDb<PersistedWorktreeReviewDraft>;
+      } as unknown as MiniDb<StoredWorktreeReviewDraft>;
       const firstScopeKey = JSON.stringify(['user-one', null, 'first-scope']);
       const otherScopeKey = JSON.stringify(['user-one', null, 'other-scope']);
       store.set(valuesAtom, {
@@ -411,7 +412,7 @@ describe('worktree review IndexedDB persistence', () => {
           throw new Error(`delete rejected ${fixtureText}`);
         }),
         clear: atom(null, () => {}),
-      } as unknown as MiniDb<PersistedWorktreeReviewDraft>;
+      } as unknown as MiniDb<StoredWorktreeReviewDraft>;
 
       const previousError = console.error;
       const logged: unknown[][] = [];
@@ -474,7 +475,7 @@ describe('worktree review IndexedDB persistence', () => {
           set(valuesAtom, next);
         }),
         clear: atom(null, () => {}),
-      } as unknown as MiniDb<PersistedWorktreeReviewDraft>;
+      } as unknown as MiniDb<StoredWorktreeReviewDraft>;
 
       const previousError = console.error;
       const logged: unknown[][] = [];
@@ -778,7 +779,7 @@ describe('worktree review IndexedDB persistence', () => {
           set(valuesAtom, next);
         }),
         clear: atom(null, () => {}),
-      } as unknown as MiniDb<PersistedWorktreeReviewDraft>;
+      } as unknown as MiniDb<StoredWorktreeReviewDraft>;
       let constructions = 0;
       const previousError = console.error;
       console.error = () => {};

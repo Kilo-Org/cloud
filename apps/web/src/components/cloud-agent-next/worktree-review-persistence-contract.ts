@@ -70,12 +70,12 @@ export function projectPersistedWorktreeReviewDraft(
     comments: readonly WorktreeReviewComment[];
   }
 ): PersistedWorktreeReviewDraft {
-  const projected: Record<string, unknown> = { version: 1 };
-  for (const key of PERSISTED_WORKTREE_REVIEW_DRAFT_KEYS) {
-    if (key !== 'version') projected[key] = (source as Record<string, unknown>)[key];
-  }
   return {
-    ...(projected as unknown as PersistedWorktreeReviewDraft),
+    version: 1,
     comments: [...source.comments],
+    editor: source.editor,
+    overall: source.overall,
+    destinationKiloSessionId: source.destinationKiloSessionId,
+    allowOlderCapture: source.allowOlderCapture,
   };
 }

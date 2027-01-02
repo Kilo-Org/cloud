@@ -16,6 +16,7 @@ vi.mock('expo-file-system', async () => {
   return { Directory: fake.Directory, File: fake.File, Paths: fake.Paths };
 });
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-native', () => ({ AccessibilityInfo: { announceForAccessibility: vi.fn() } }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/lib/share-remote-file', () => ({
   shareLocalFile: vi.fn(),

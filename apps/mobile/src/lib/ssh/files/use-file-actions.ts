@@ -5,8 +5,6 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
 import { type ConfirmDialogRequest } from '@/components/ui/dialog';
-import { shareLocalFile } from '@/lib/share-remote-file';
-import { registerTempFile } from '@/lib/temp-file-registry';
 
 import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 import { trackSshSftpTransfer } from '../analytics';
@@ -14,6 +12,7 @@ import { nativeErrorCode, sshPackage } from '../native';
 import { PREVIEW_TOO_LARGE } from './error-copy';
 import { joinRemotePath, pickerFileName, previewByteLimit, previewKindOf } from './paths';
 import { allocatePreviewCache, type PreviewCacheFile, sweepPreviewCache } from './preview-cache';
+import { shareDownloadedFile } from './share-downloaded';
 import {
   downloadedFileUri,
   sessionTransfersSnapshot,
@@ -121,14 +120,7 @@ export function useFileActions({
       if (transfer.status !== 'done' || uri === null) {
         return;
       }
-      void (async () => {
-        try {
-          registerTempFile(uri);
-          await shareLocalFile(uri);
-        } catch {
-          toast.error(t('ssh.files.shareFailed'));
-        }
-      })();
+      void shareDownloadedFile(uri, t('ssh.files.shareFailed'));
     };
     const unsubscribe = subscribeTransfers(settle);
     settle();
@@ -280,12 +272,7 @@ export function useFileActions({
     if (uri === null || previewCache.current?.uri !== uri) {
       return;
     }
-    try {
-      registerTempFile(uri);
-      await shareLocalFile(uri);
-    } catch {
-      toast.error(t('ssh.files.shareFailed'));
-    }
+    await shareDownloadedFile(uri, t('ssh.files.shareFailed'));
   }
 
   function shareFile(name: string) {

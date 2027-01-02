@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SSH_SFTP_TRANSFER_EVENT } from '@kilocode/app-shared/analytics';
+import { toast } from 'sonner-native';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 import { captureEvent } from '@/lib/analytics/posthog';
 import { shareLocalFile } from '@/lib/share-remote-file';
@@ -11,6 +12,7 @@ import { pickDocuments } from './uploads';
 import { useFileActions } from './use-file-actions';
 import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 
+const announceForAccessibility = vi.hoisted(() => vi.fn());
 const native = vi.hoisted(() => ({
   download: vi.fn<
     (
@@ -37,6 +39,7 @@ vi.mock('expo-file-system', async () => {
   return { Directory: fake.Directory, File: fake.File, Paths: fake.Paths };
 });
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-native', () => ({ AccessibilityInfo: { announceForAccessibility } }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/lib/share-remote-file', () => ({
   shareLocalFile: vi.fn(),
@@ -600,6 +603,17 @@ it('shares a loaded image preview from the cached copy without re-downloading', 
     actions.closePreview();
   });
   expect(fakeFs.files.has(uri)).toBe(true);
+});
+
+it('reports and announces a share failure without rejecting', async () => {
+  await mountProbe();
+  await openPreviewCopy();
+  vi.mocked(shareLocalFile).mockRejectedValueOnce(new Error('share failed'));
+
+  await expect(actions.sharePreview()).resolves.toBeUndefined();
+
+  expect(toast.error).toHaveBeenCalledWith('ssh.files.shareFailed', undefined);
+  expect(announceForAccessibility).toHaveBeenCalledWith('ssh.files.shareFailed');
 });
 
 it('keeps the cache URI on a loaded text preview and shares that copy', async () => {

@@ -1733,7 +1733,13 @@ export async function drainQueue(
     resolveRunIdentity(config),
     fetch,
     undefined,
-    options.ctx
+    options.ctx,
+    {
+      requiredModelPairs: [...pending, ...remeasures].map(row => ({
+        model: row.model,
+        variant: variantFromStorage(row.variant),
+      })),
+    }
   );
   const checked = pending.map(row => ({
     row,

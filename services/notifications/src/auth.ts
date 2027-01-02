@@ -14,6 +14,7 @@ import { NOTIFICATIONS_AUDIENCE } from '@kilocode/worker-utils/internal-service-
 import {
   NOTIFICATIONS_BADGES_READ_SCOPE,
   NOTIFICATIONS_BADGES_WRITE_SCOPE,
+  isInteractiveLegacyCredential,
 } from '@kilocode/uts-contracts';
 import {
   RESOURCE_METADATA_PATH,
@@ -223,7 +224,65 @@ export const authMiddleware = createAuthMiddleware();
 
 type AuthCtx = Context<{ Bindings: Env; Variables: AuthContext }>;
 
-/** The legacy bearer check, unchanged from before UTS: a Kilo JWT against the current pepper. */
+type VerifiedJwtClaims = Parameters<
+  NonNullable<Parameters<typeof verifyKiloBearerAgainstCurrentPepper>[0]['allowVerifiedPayload']>
+>[0];
+
+/** Reads the raw claims of an already verified JWT, or null when its body is malformed. */
+function readRawClaims(jwt: string): Record<string, unknown> | null {
+  const parts = jwt.split('.');
+  if (parts.length !== 3) return null;
+  const encoded = parts[1];
+  if (!encoded) return null;
+  try {
+    const base64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
+    const binary = atob(base64 + '='.repeat((4 - (base64.length % 4)) % 4));
+    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a verified legacy Kilo JWT is a personal user session: no organization scope, bot,
+ * delegation, runtime, internal-service or relay-grant claims, an interactive source, and
+ * only the personal purposes when a purpose is present.
+ */
+function isPersonalLegacyJwt(claims: VerifiedJwtClaims, jwt: string): boolean {
+  const raw = readRawClaims(jwt);
+  if (!raw) return false;
+  if (
+    claims.organizationId !== undefined ||
+    claims.organizationRole !== undefined ||
+    claims.ssoOrganizationId !== undefined ||
+    claims.botId !== undefined ||
+    claims.cloudAgentAuthority !== undefined ||
+    claims.runtimeAuthorization !== undefined ||
+    claims.runtimeAdmission !== undefined ||
+    claims.internalApiUse === true ||
+    claims.relayGrant !== undefined ||
+    claims.relayGrantKid !== undefined ||
+    claims.relayGrantSsoAuthenticated !== undefined ||
+    claims.relayGrantSsoOrganizationId !== undefined ||
+    raw.org !== undefined ||
+    raw.act !== undefined
+  ) {
+    return false;
+  }
+  const tokenPurpose = raw.tokenPurpose;
+  if (tokenPurpose !== undefined) {
+    if (typeof tokenPurpose !== 'string' || !isInteractiveLegacyCredential({ tokenPurpose })) {
+      return false;
+    }
+  }
+  return isInteractiveLegacyCredential({ tokenSource: claims.tokenSource });
+}
+
+/** The legacy bearer check: a personal Kilo JWT against the current pepper. */
 async function legacyAuth(c: AuthCtx, next: Next, route: GuardRoute, token: string | null) {
   const labels = {
     route,
@@ -276,6 +335,7 @@ async function legacyAuth(c: AuthCtx, next: Next, route: GuardRoute, token: stri
       workerEnv: c.env.WORKER_ENV,
       connectionString: c.env.HYPERDRIVE.connectionString,
       resourceAudience: { audience: NOTIFICATIONS_AUDIENCE, mode: 'allow-legacy' },
+      allowVerifiedPayload: claims => isPersonalLegacyJwt(claims, token),
       onRefusal: reason => {
         if (reason === 'device_session_revoked')
           console.warn(

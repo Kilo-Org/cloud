@@ -76,6 +76,8 @@ function parseIpv6Parts(value: string): number[] | null {
   return values;
 }
 
+const IPV6_ZONE_ID_PATTERN = /^[0-9a-z._~-]+$/i;
+
 function expandEmbeddedIpv4(value: string): string | null {
   if (!value.includes('.')) return value;
   const lastColon = value.lastIndexOf(':');
@@ -87,16 +89,19 @@ function expandEmbeddedIpv4(value: string): string | null {
   return `${value.slice(0, lastColon + 1)}${high}:${low}`;
 }
 
-function parseIpv6(address: string, allowEmbeddedIpv4 = false): number[] | null {
+function parseIpv6(address: string, allowEmbeddedIpv4 = true): number[] | null {
   const normalized = normalizeIpLiteral(address).toLowerCase();
-  if (!normalized.includes(':')) return null;
-  let expanded = normalized;
-  if (normalized.includes('.')) {
-    if (!allowEmbeddedIpv4) return null;
-    const embedded = expandEmbeddedIpv4(normalized);
-    if (embedded === null) return null;
-    expanded = embedded;
+  const zoneIndex = normalized.indexOf('%');
+  let value = normalized;
+  if (zoneIndex !== -1) {
+    const zone = normalized.slice(zoneIndex + 1);
+    if (!IPV6_ZONE_ID_PATTERN.test(zone)) return null;
+    value = normalized.slice(0, zoneIndex);
   }
+  if (!value.includes(':')) return null;
+  if (value.includes('.') && !allowEmbeddedIpv4) return null;
+  const expanded = expandEmbeddedIpv4(value);
+  if (expanded === null) return null;
   const parts = expanded.split('::');
   if (parts.length > 2) return null;
   const left = parseIpv6Parts(parts[0] ?? '');
@@ -138,10 +143,11 @@ function ipv6Prefix(prefixBits: number, ...words: number[]): Ipv6PrefixCheck {
   return makeIpv6Prefix(prefixBits, words);
 }
 
+const IPV4_MAPPED_IPV6 = ipv6Prefix(96, 0, 0, 0, 0, 0, 0xffff, 0, 0);
+
 const IPV6_NON_PUBLIC: readonly Ipv6PrefixCheck[] = [
   ipv6Prefix(128, 0, 0, 0, 0, 0, 0, 0, 0),
   ipv6Prefix(128, 0, 0, 0, 0, 0, 0, 0, 1),
-  ipv6Prefix(96, 0, 0, 0, 0, 0, 0xffff, 0, 0),
   ipv6Prefix(7, 0xfc00),
   ipv6Prefix(10, 0xfe80),
   ipv6Prefix(8, 0xff00),
@@ -174,12 +180,17 @@ export const PRIVATE_HOSTNAME_SUFFIXES = [
   'internal',
   'localdomain',
   'arpa',
+  'corp',
+  'home',
+  'intranet',
+  'lan',
 ] as const;
 
 /**
  * True when `hostname` is a private or reserved name (`localhost`, `.local`,
- * `.internal`, `.localdomain`, `.arpa`), matching an exact label or a
- * dot-separated suffix, case-insensitively and ignoring a single trailing dot.
+ * `.internal`, `.localdomain`, `.arpa`, `.corp`, `.home`, `.intranet`, `.lan`),
+ * matching an exact label or a dot-separated suffix, case-insensitively and
+ * ignoring a single trailing dot.
  */
 export function isPrivateHostname(hostname: string): boolean {
   const normalized = hostname.toLowerCase().replace(/\.$/, '');
@@ -247,7 +258,15 @@ export function isLocalNetworkHost(hostname: string): boolean {
   return IPV6_LOCAL_NETWORK.some(prefix => matchesIpv6Prefix(ipv6, prefix));
 }
 
-export function isPublicIp(address: string): boolean {
+/**
+ * True for a public unicast IPv4 or IPv6 address. IPv4-mapped IPv6 addresses
+ * are treated as non-public by default; callers that intentionally classify
+ * them by their embedded IPv4 address may pass `{ allowIpv4Mapped: true }`.
+ */
+export function isPublicIp(
+  address: string,
+  options: { readonly allowIpv4Mapped?: boolean } = {}
+): boolean {
   const ipv4 = ipv4ToNumber(address);
   if (ipv4 !== null) {
     for (const [network, mask] of IPV4_NON_PUBLIC) {
@@ -258,6 +277,13 @@ export function isPublicIp(address: string): boolean {
 
   const parsed = parseIpv6(address);
   if (!parsed) return false;
+  if (matchesIpv6Prefix(parsed, IPV4_MAPPED_IPV6)) {
+    if (options.allowIpv4Mapped !== true) return false;
+    const seventh = parsed[6] ?? 0;
+    const eighth = parsed[7] ?? 0;
+    const octets = [seventh >> 8, seventh & 255, eighth >> 8, eighth & 255];
+    return isPublicIp(octets.join('.'));
+  }
   for (const prefix of IPV6_NON_PUBLIC) {
     if (matchesIpv6Prefix(parsed, prefix)) return false;
   }

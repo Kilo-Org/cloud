@@ -16,11 +16,21 @@ import {
   COMPUTE_CHARGES_MAX_RANGE_DAYS,
   COMPUTE_CHARGES_MAX_RANGE_MS,
   COMPUTE_CHARGE_PAGE_SIZE,
+  MEBIBYTE_BYTES,
+  MEGABYTE_BYTES,
+  buildCloudAgentContainerMetadata,
   cloudAgentAttachmentKey,
+  cloudAgentContainerMetadataSchema,
+  cloudAgentDurableObjectIdSchema,
   cloudAgentFileLabel,
+  cloudAgentProviderIdentityMetadataSchema,
   computeHourlyUsdFromCentsPerSecond,
+  containerCapacityForService,
+  containerCapacityFromUnits,
+  containerUsageMetadataSchema,
   meetsCloudAgentMinimumBalance,
   parseGitHubPrUrl,
+  parseRecordedContainerCapacity,
 } from './cloud-agent';
 
 describe('cloudAgentAttachmentKey', () => {
@@ -276,5 +286,92 @@ describe('parseGitHubPrUrl', () => {
     expect(parseGitHubPrUrl('https://github.com/kilo/re po/pull/42')).toBeNull();
     expect(parseGitHubPrUrl('not-a-url')).toBeNull();
     expect(parseGitHubPrUrl('')).toBeNull();
+  });
+});
+
+describe('container usage metadata contracts', () => {
+  it('rejects whitespace-only and oversized durable object ids and trims padded ids', () => {
+    expect(cloudAgentDurableObjectIdSchema.safeParse('   ').success).toBe(false);
+    expect(cloudAgentDurableObjectIdSchema.safeParse('x'.repeat(257)).success).toBe(false);
+    expect(cloudAgentDurableObjectIdSchema.parse('  do-123  ')).toBe('do-123');
+  });
+
+  it('keeps legacy provider metadata passthrough while telemetry requires string capacity fields', () => {
+    expect(
+      cloudAgentProviderIdentityMetadataSchema.safeParse({
+        durable_object_id: 'do-1',
+        vcpu: 4,
+        memory_mib: { legacy: true },
+      }).success
+    ).toBe(true);
+    expect(
+      cloudAgentContainerMetadataSchema.safeParse({
+        durable_object_id: 'do-1',
+        vcpu: 4,
+      }).success
+    ).toBe(false);
+  });
+
+  it('builds producer metadata that validates and round-trips through recorded capacity parsing', () => {
+    const metadata = buildCloudAgentContainerMetadata({
+      containerClass: 'SandboxContainersStandard4',
+      durableObjectId: 'do-1',
+      capacity: { vcpu: 4, memoryMiB: 12_288, diskMB: 20_000 },
+      origin: '',
+    });
+    expect(metadata).toEqual({
+      container_class: 'SandboxContainersStandard4',
+      durable_object_id: 'do-1',
+      vcpu: '4',
+      memory_mib: '12288',
+      disk_mb: '20000',
+    });
+    expect(containerUsageMetadataSchema.safeParse(metadata).success).toBe(true);
+    expect(cloudAgentContainerMetadataSchema.safeParse(metadata).success).toBe(true);
+    expect(parseRecordedContainerCapacity(metadata)).toEqual({
+      vcpu: 4,
+      memoryBytes: 12_288 * MEBIBYTE_BYTES,
+      diskBytes: 20_000 * MEGABYTE_BYTES,
+    });
+  });
+
+  it('converts units with binary MiB and decimal MB and rejects invalid values', () => {
+    expect(containerCapacityFromUnits({ vcpu: 2, memoryMiB: 8_192, diskMB: 16_000 })).toEqual({
+      vcpu: 2,
+      memoryBytes: 8_192 * MEBIBYTE_BYTES,
+      diskBytes: 16_000 * MEGABYTE_BYTES,
+    });
+    expect(containerCapacityFromUnits({ vcpu: 2, memoryMiB: 8_192, diskMB: 16_000 })).toEqual(
+      containerCapacityForService('cloud-agent-next-sandbox-containers-standard3')
+    );
+
+    for (const invalid of [
+      { vcpu: 0, memoryMiB: 1, diskMB: 1 },
+      { vcpu: 1, memoryMiB: -1, diskMB: 1 },
+      { vcpu: 1, memoryMiB: 1, diskMB: 1.5 },
+      { vcpu: 1, memoryMiB: Number.NaN, diskMB: 1 },
+    ]) {
+      expect(containerCapacityFromUnits(invalid)).toBeNull();
+    }
+
+    for (const invalid of [
+      undefined,
+      null,
+      {},
+      { vcpu: '0', memory_mib: '1', disk_mb: '1' },
+      { vcpu: '1', memory_mib: '-1', disk_mb: '1' },
+      { vcpu: '1', memory_mib: '1', disk_mb: '1.5' },
+      { vcpu: '1', memory_mib: 'NaN', disk_mb: '1' },
+    ]) {
+      expect(parseRecordedContainerCapacity(invalid)).toBeNull();
+    }
+  });
+
+  it('enforces container usage metadata entry count limits', () => {
+    expect(containerUsageMetadataSchema.safeParse({}).success).toBe(true);
+    const tooMany = Object.fromEntries(
+      Array.from({ length: 17 }, (_, index) => [`k${index}`, 'v'])
+    );
+    expect(containerUsageMetadataSchema.safeParse(tooMany).success).toBe(false);
   });
 });

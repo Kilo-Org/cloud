@@ -126,6 +126,15 @@ vi.mock('./profile-failure-history', async importOriginal => ({
 vi.mock('./db', async importOriginal => {
   const actual = await importOriginal<typeof DbModule>();
   const getLatestRoutingTable = vi.fn<typeof actual.getLatestRoutingTable>();
+  const listPendingCurrentProfiles = vi.fn<typeof actual.listPendingCurrentProfiles>();
+  const listQueuedRemeasures = vi.fn<typeof actual.listQueuedRemeasures>().mockResolvedValue([]);
+  const listPendingQueueWork = vi.fn<typeof actual.listPendingQueueWork>(async (...args) => {
+    const [pending, remeasures] = await Promise.all([
+      listPendingCurrentProfiles(...args),
+      listQueuedRemeasures(...args),
+    ]);
+    return [pending, remeasures];
+  });
   return {
     ...actual,
     getConfigRows: vi.fn(),
@@ -137,7 +146,8 @@ vi.mock('./db', async importOriginal => {
     markStaleRunsFailed: vi.fn(),
     listStaleRunningDeciderRuns: vi.fn(),
     listPendingOutputRecoveries: vi.fn(),
-    listPendingCurrentProfiles: vi.fn(),
+    listPendingCurrentProfiles,
+    listPendingQueueWork,
     markProfilesFailedForEntries: vi.fn(),
     failPendingProfiles: vi.fn(),
     markProfilesFailedForRun: vi.fn(),
@@ -175,7 +185,7 @@ vi.mock('./db', async importOriginal => {
     recordLaneFailure: vi.fn(),
     failOrphanedRunningProfiles: vi.fn(),
     releaseProfileClaims: vi.fn(),
-    listQueuedRemeasures: vi.fn().mockResolvedValue([]),
+    listQueuedRemeasures,
     copyRemeasureBaselines: vi.fn().mockResolvedValue(0),
     settleRemeasuresForRun: vi.fn().mockResolvedValue('published'),
   };

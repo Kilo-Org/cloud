@@ -1,5 +1,7 @@
 import * as z from 'zod';
 import {
+  type OrganizationMembershipListEntry,
+  type OrganizationMembershipRef,
   MODE_NAME_MAX_LENGTH,
   MODE_SLUG_MAX_LENGTH,
   MODE_SLUG_PATTERN,
@@ -169,6 +171,22 @@ export type SidebarOrganization = Pick<
 > & {
   inheritedChildren: InheritedChildOrganization[];
 };
+
+// Assert the server contract types stay assignable to the shared membership
+// schemas. `AssertTrue` is what makes drift a build error: a bare conditional
+// type may legally resolve to `false`, and `never` would even satisfy
+// `extends true`, so neither fails typecheck alone.
+type AssertTrue<T extends true> = T;
+
+type _AssertInheritedChildMatchesMembershipRef = AssertTrue<
+  InheritedChildOrganization extends OrganizationMembershipRef ? true : false
+>;
+type _AssertUserOrganizationMatchesMembershipListEntry = AssertTrue<
+  UserOrganizationWithInheritedChildren extends OrganizationMembershipListEntry ? true : false
+>;
+type _AssertSidebarOrganizationMatchesMembershipListEntry = AssertTrue<
+  SidebarOrganization extends OrganizationMembershipListEntry ? true : false
+>;
 
 export const InvitedOrganizationMemberSchema = z.object({
   email: z.string(),

@@ -14,6 +14,7 @@ import {
   type TestUser,
 } from './auth.js';
 import { releaseGate, trpcCall, type DriverConfig } from './client.js';
+import { workspaceCatalogPages } from './local-kilo-catalog.js';
 import { startLocalKilo } from './local-kilo.js';
 import {
   createFixtures,
@@ -27,8 +28,6 @@ import {
   createKiloClient,
   discoverStack,
   driverConfig,
-  object,
-  record,
   signUserToken,
   workspaceDetail,
   type FeedStream,
@@ -183,26 +182,22 @@ export async function createHarness(args: {
     await releaseGate(stack.fake, tag, AbortSignal.timeout(10_000)).catch(() => undefined);
   };
 
+  const catalogPage = (cursor: string | undefined) =>
+    cursor === undefined
+      ? client.list()
+      : client
+          .request(`${HOST}/workspace?limit=50&cursor=${encodeURIComponent(cursor)}`)
+          .then(result => result.value);
+
   const discoverOwnedWorkspaces = async () => {
     try {
-      let page = await client.list();
-      for (let index = 0; index < 20; index++) {
-        for (const item of z.array(object).parse(page.items)) {
-          const parsed = workspaceDetail.safeParse(item);
-          if (!parsed.success) continue;
-          if (parsed.data.profileID === profile) ownedWorkspaces.add(parsed.data.id.workspaceID);
-          if (parsed.data.sessions.some(session => knownSessions.has(session.id.sessionID))) {
-            ownedWorkspaces.add(parsed.data.id.workspaceID);
-          }
+      for await (const item of workspaceCatalogPages(catalogPage)) {
+        const parsed = workspaceDetail.safeParse(item);
+        if (!parsed.success) continue;
+        if (parsed.data.profileID === profile) ownedWorkspaces.add(parsed.data.id.workspaceID);
+        if (parsed.data.sessions.some(session => knownSessions.has(session.id.sessionID))) {
+          ownedWorkspaces.add(parsed.data.id.workspaceID);
         }
-        if (typeof page.cursor !== 'string') break;
-        page = record(
-          (
-            await client.request(
-              `${HOST}/workspace?limit=50&cursor=${encodeURIComponent(page.cursor)}`
-            )
-          ).value
-        );
       }
     } catch {
       // Catalog discovery is best effort during teardown.
@@ -211,20 +206,9 @@ export async function createHarness(args: {
 
   const listWorkspaceIds = async (): Promise<Set<string>> => {
     const ids = new Set<string>();
-    let page = await client.list();
-    for (let index = 0; index < 20; index++) {
-      for (const item of z.array(object).parse(page.items)) {
-        const parsed = workspaceDetail.safeParse(item);
-        if (parsed.success) ids.add(parsed.data.id.workspaceID);
-      }
-      if (typeof page.cursor !== 'string') break;
-      page = record(
-        (
-          await client.request(
-            `${HOST}/workspace?limit=50&cursor=${encodeURIComponent(page.cursor)}`
-          )
-        ).value
-      );
+    for await (const item of workspaceCatalogPages(catalogPage)) {
+      const parsed = workspaceDetail.safeParse(item);
+      if (parsed.success) ids.add(parsed.data.id.workspaceID);
     }
     return ids;
   };

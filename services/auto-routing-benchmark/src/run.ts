@@ -80,7 +80,7 @@ import {
   getRoutingCaseResultsForEntries,
   insertRun,
   MAX_RUNNING_RUNS_PER_USER_QUEUE,
-  listPendingCurrentProfiles,
+  listPendingQueueWork,
   listReadyCurrentProfilesForEntries,
   listStaleRunningDeciderRuns,
   failPendingProfiles,
@@ -90,7 +90,6 @@ import {
   markProfilesReadyForRun,
   markProfilesRunningForRun,
   copyRemeasureBaselines,
-  listQueuedRemeasures,
   settleRemeasuresForRun,
   releaseProfileClaims,
   releaseProfileClaimsForEntries,
@@ -1712,8 +1711,7 @@ export async function drainQueue(
   const maxEntries = 100;
 
   const current = { ...currentProfileContextFromConfig(config), requestedAfter: cutoverAt };
-  const pending = await listPendingCurrentProfiles(env.BENCH_DB, current, queue);
-  const remeasures = await listQueuedRemeasures(env.BENCH_DB, current, queue);
+  const [pending, remeasures] = await listPendingQueueWork(env.BENCH_DB, current, queue);
   if (pending.length === 0 && remeasures.length === 0) {
     options.skipped?.push('nothing_pending');
     return null;

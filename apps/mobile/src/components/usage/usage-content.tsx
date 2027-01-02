@@ -12,6 +12,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { LineChart, Rows3, X } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
+import { projectDisplayLabel, projectDisplayLabels } from '@kilocode/app-shared/utils';
 import { formatCalendarDate } from '@/lib/format';
 import {
   type UsageMetric,
@@ -44,7 +45,6 @@ import {
   usageScopeKey,
 } from './usage-filters';
 import { UsageFiltersBar } from './usage-filters-bar';
-import { projectDisplayLabel, projectDisplayLabels } from './usage-project-labels';
 import { scopeIncludesUserDimension } from './usage-scope';
 import { UsageSummarySkeleton, UsageSummaryTiles } from './usage-summary-tiles';
 

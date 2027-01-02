@@ -2232,6 +2232,31 @@ describe('target tab closed during a turn', () => {
 
     expect(appended.at(-1)).toMatchObject({ role: 'assistant', text: STOPPED_MESSAGE });
   });
+
+  it('keeps the plain Stopped text when a DOMException aborts mid-stream without inheriting Error', async () => {
+    class NonErrorDOMException {
+      readonly name = 'AbortError';
+    }
+
+    const abort = new AbortController();
+    const appended: AgentConversationEvent[] = [];
+    const fetch: FetchLike = () => {
+      abort.abort();
+      const abortError = new Error('The operation was aborted.');
+      abortError.name = 'AbortError';
+      Object.setPrototypeOf(abortError, NonErrorDOMException.prototype);
+      return Promise.reject(abortError);
+    };
+    const originalDOMException = globalThis.DOMException;
+    vi.stubGlobal('DOMException', NonErrorDOMException);
+    try {
+      await runLlmTurn({ ...tabClosedOptions(abort.signal, appended), fetch });
+    } finally {
+      vi.stubGlobal('DOMException', originalDOMException);
+    }
+
+    expect(appended.at(-1)).toMatchObject({ role: 'assistant', text: STOPPED_MESSAGE });
+  });
 });
 
 describe('read-only tool concurrency', () => {

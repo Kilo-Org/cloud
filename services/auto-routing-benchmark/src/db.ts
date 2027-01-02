@@ -822,10 +822,11 @@ export async function getRunWithModels(
   runId: string
 ): Promise<{ run: RunRow; models: RunModelRow[] } | null> {
   const orm = drizzle(db);
-  const [run, models] = await Promise.all([
-    orm.select().from(benchmarkRuns).where(eq(benchmarkRuns.id, runId)).get(),
+  const [runs, models] = await orm.batch([
+    orm.select().from(benchmarkRuns).where(eq(benchmarkRuns.id, runId)).limit(1),
     orm.select().from(runModels).where(eq(runModels.run_id, runId)),
   ]);
+  const run = runs[0];
   if (!run) return null;
   return { run, models };
 }
@@ -2909,14 +2910,15 @@ export async function listNeededPendingOutputRecoveryKeys(
     seen.add(id);
     unique.push(key);
   }
-  const needed = new Set<string>();
+  const statements: D1PreparedStatement[] = [];
   for (let offset = 0; offset < unique.length; offset += PENDING_OUTPUT_RECOVERY_KEY_BATCH_SIZE) {
     const chunk = unique.slice(offset, offset + PENDING_OUTPUT_RECOVERY_KEY_BATCH_SIZE);
-    const rows = await db
-      .prepare(NEEDED_PENDING_OUTPUT_RECOVERIES_SQL)
-      .bind(JSON.stringify(chunk))
-      .all<PendingDeciderOutputKey>();
-    for (const row of rows.results) {
+    statements.push(db.prepare(NEEDED_PENDING_OUTPUT_RECOVERIES_SQL).bind(JSON.stringify(chunk)));
+  }
+  const batches = await db.batch(statements);
+  const needed = new Set<string>();
+  for (const rows of batches) {
+    for (const row of rows.results as PendingDeciderOutputKey[]) {
       needed.add(JSON.stringify([row.run_id, row.model, row.variant, row.case_id, row.rep]));
     }
   }
@@ -4186,28 +4188,19 @@ export async function listLaneFailures(
   return rows.results;
 }
 
-/**
- * Pending current-engine registry rows for one queue, oldest request first.
- * Used by the per-queue drain to claim the next batch. A row wanted by both
- * queues appears in both listings — whichever run claims it first flips it to
- * `running`, so it is still measured exactly once.
- *
- * `requestedAfter` admits only work requested at or after the paid cutover: a row
- * that predates it is legacy measurement the deploy must not schedule again. It stays
- * `pending` (measured rows and routing artifacts untouched) until an explicit requeue or
- * a new membership commit re-stamps `requested_at`.
- */
-export async function listPendingCurrentProfiles(
-  db: D1Database,
-  current: {
-    router?: AutoRouter;
-    engineIdentity: string;
-    repetitions: number;
-    requestedAfter?: string;
-  },
+type CurrentProfileContext = {
+  router?: AutoRouter;
+  engineIdentity: string;
+  repetitions: number;
+  requestedAfter?: string;
+};
+
+function pendingCurrentProfilesQuery(
+  orm: ReturnType<typeof drizzle>,
+  current: CurrentProfileContext,
   queue: BenchmarkRunPurpose
-): Promise<Array<{ model: string; variant: string; requested_at: string }>> {
-  return drizzle(db)
+) {
+  return orm
     .select({
       model: benchmarkProfiles.model,
       variant: benchmarkProfiles.variant,
@@ -4235,18 +4228,32 @@ export async function listPendingCurrentProfiles(
     );
 }
 
-/** Queued, unclaimed re-measures of ready current-engine rows wanted by one queue. */
-export async function listQueuedRemeasures(
+/**
+ * Pending current-engine registry rows for one queue, oldest request first.
+ * Used by the per-queue drain to claim the next batch. A row wanted by both
+ * queues appears in both listings — whichever run claims it first flips it to
+ * `running`, so it is still measured exactly once.
+ *
+ * `requestedAfter` admits only work requested at or after the paid cutover: a row
+ * that predates it is legacy measurement the deploy must not schedule again. It stays
+ * `pending` (measured rows and routing artifacts untouched) until an explicit requeue or
+ * a new membership commit re-stamps `requested_at`.
+ */
+export async function listPendingCurrentProfiles(
   db: D1Database,
-  current: {
-    router?: AutoRouter;
-    engineIdentity: string;
-    repetitions: number;
-    requestedAfter?: string;
-  },
+  current: CurrentProfileContext,
   queue: BenchmarkRunPurpose
 ): Promise<Array<{ model: string; variant: string; requested_at: string }>> {
-  return drizzle(db)
+  return pendingCurrentProfilesQuery(drizzle(db), current, queue);
+}
+
+/** Queued, unclaimed re-measures of ready current-engine rows wanted by one queue. */
+function queuedRemeasuresQuery(
+  orm: ReturnType<typeof drizzle>,
+  current: CurrentProfileContext,
+  queue: BenchmarkRunPurpose
+) {
+  return orm
     .select({
       model: profileRemeasures.model,
       variant: profileRemeasures.variant,
@@ -4283,6 +4290,33 @@ export async function listQueuedRemeasures(
       asc(profileRemeasures.model),
       asc(profileRemeasures.variant)
     );
+}
+
+export async function listQueuedRemeasures(
+  db: D1Database,
+  current: CurrentProfileContext,
+  queue: BenchmarkRunPurpose
+): Promise<Array<{ model: string; variant: string; requested_at: string }>> {
+  return queuedRemeasuresQuery(drizzle(db), current, queue);
+}
+
+/** One queue drain's pending profiles and queued re-measures from a single D1 batch. */
+export async function listPendingQueueWork(
+  db: D1Database,
+  current: CurrentProfileContext,
+  queue: BenchmarkRunPurpose
+): Promise<
+  [
+    Array<{ model: string; variant: string; requested_at: string }>,
+    Array<{ model: string; variant: string; requested_at: string }>,
+  ]
+> {
+  const orm = drizzle(db);
+  const [pending, remeasures] = await orm.batch([
+    pendingCurrentProfilesQuery(orm, current, queue),
+    queuedRemeasuresQuery(orm, current, queue),
+  ]);
+  return [pending, remeasures];
 }
 
 /**
@@ -5323,30 +5357,51 @@ export async function getLatestRoutingTableForResponse(
 // the earlier chat-completions classifier is not a System One model id.
 async function selectClassifierWinner(db: D1Database, engineIdentity: string) {
   const orm = drizzle(db);
-  // Find the latest completed classifier run.
-  const runRow = await orm
-    .select()
-    .from(benchmarkRuns)
-    .where(
-      and(
-        eq(benchmarkRuns.kind, 'classifier'),
-        eq(benchmarkRuns.status, 'completed'),
-        eq(benchmarkRuns.engine_identity, engineIdentity)
+  // Find the latest completed classifier run and its '*' summaries in one query.
+  const latestRun = orm.$with('latest_run').as(
+    orm
+      .select({
+        id: benchmarkRuns.id,
+        completed_at: benchmarkRuns.completed_at,
+        min_accuracy: benchmarkRuns.min_accuracy,
+        classifier_max_p95_latency_ms: benchmarkRuns.classifier_max_p95_latency_ms,
+      })
+      .from(benchmarkRuns)
+      .where(
+        and(
+          eq(benchmarkRuns.kind, 'classifier'),
+          eq(benchmarkRuns.status, 'completed'),
+          eq(benchmarkRuns.engine_identity, engineIdentity)
+        )
       )
+      .orderBy(desc(benchmarkRuns.completed_at))
+      .limit(1)
+  );
+  const rows = await orm
+    .with(latestRun)
+    .select({
+      run_id: latestRun.id,
+      completed_at: latestRun.completed_at,
+      min_accuracy: latestRun.min_accuracy,
+      classifier_max_p95_latency_ms: latestRun.classifier_max_p95_latency_ms,
+      summary: modelSummaries,
+    })
+    .from(latestRun)
+    .leftJoin(
+      modelSummaries,
+      and(eq(modelSummaries.run_id, latestRun.id), eq(modelSummaries.route_key, '*'))
     )
-    .orderBy(desc(benchmarkRuns.completed_at))
-    .limit(1)
-    .get();
+    .all();
 
-  if (!runRow) return null;
-
-  // Get the routeKey='*' summaries for this run (classifier has no taxonomy route).
-  const summaryRows = await orm
-    .select()
-    .from(modelSummaries)
-    .where(and(eq(modelSummaries.run_id, runRow.id), eq(modelSummaries.route_key, '*')));
-
-  const summaries = summaryRows.map(mapSummaryRow);
+  const first = rows[0];
+  if (!first) return null;
+  const runRow = {
+    id: first.run_id,
+    completed_at: first.completed_at,
+    min_accuracy: first.min_accuracy,
+    classifier_max_p95_latency_ms: first.classifier_max_p95_latency_ms,
+  };
+  const summaries = rows.flatMap(row => (row.summary ? [mapSummaryRow(row.summary)] : []));
   const winner = pickClassifierWinner(
     summaries,
     runRow.min_accuracy,

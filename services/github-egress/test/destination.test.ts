@@ -36,8 +36,14 @@ const NON_PUBLIC = [
   // IPv6 unspecified, loopback, mapped, NAT64, link-local, metadata, unique local, multicast
   '::',
   '::1',
+  // IPv4-mapped IPv6 is refused even when it carries a public IPv4 address, in
+  // both dotted-quad and hex forms.
   '::ffff:127.0.0.1',
   '::ffff:8.8.8.8',
+  '::ffff:7f00:1',
+  '::ffff:808:808',
+  '::FFFF:808:808',
+  '0:0:0:0:0:ffff:808:808',
   '64:ff9b::a00:1',
   'fe80::1',
   'fec0::1',
@@ -107,6 +113,15 @@ describe('resolveDestination', () => {
       )
     ).rejects.toMatchObject({ code: 'destination_denied' });
   });
+
+  it.each([`::ffff:${ipv4(8, 8, 8, 8)}`, '::ffff:808:808'])(
+    'refuses an IPv4-mapped IPv6 resolution to %s even when it carries a public IPv4 address',
+    async address => {
+      await expect(
+        resolveDestination('api.github.com', lookupOf({ address, family: 6 }))
+      ).rejects.toMatchObject({ code: 'destination_denied' });
+    }
+  );
 
   it('refuses a mixed answer that contains one non-public address', async () => {
     await expect(

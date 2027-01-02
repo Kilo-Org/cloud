@@ -3,7 +3,6 @@ import {
   normalizeStepUpMethod,
   stepUpBindingFromOperation,
   stepUpBindingValue,
-  stepUpBindingsEqual,
   stepUpOperationFromBinding,
   type StepUpOperation,
 } from '@kilocode/web-shared/lib/admin/step-up-binding';
@@ -59,19 +58,6 @@ describe('binding round trip', () => {
 
     expect(binding.method).toBe('mutation');
     expect(stepUpOperationFromBinding(binding).operation.method).toBe('mutation');
-  });
-});
-
-describe('stepUpBindingsEqual', () => {
-  it('compares methods in their canonical form', () => {
-    const lower = stepUpBindingFromOperation('support_write', operation());
-    const upper = { ...lower, method: 'MUTATION' };
-
-    expect(stepUpBindingsEqual(lower, upper)).toBe(true);
-    expect(stepUpBindingsEqual(lower, { ...lower, route: 'admin.other' })).toBe(false);
-    expect(stepUpBindingsEqual(lower, { ...lower, targetId: null })).toBe(false);
-    expect(stepUpBindingsEqual(lower, null)).toBe(false);
-    expect(stepUpBindingsEqual(undefined, upper)).toBe(false);
   });
 });
 

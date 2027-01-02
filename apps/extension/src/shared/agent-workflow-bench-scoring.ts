@@ -284,11 +284,32 @@ const scoreStoredWorkflowPredicates = async (
   };
 };
 
+const ALPHANUMERIC_RE = /[\p{L}\p{N}]/u;
+const ORDINAL_SUFFIX_RE = /^(?:st|nd|rd|th)(?![\p{L}\p{N}])/u;
+
+const containsDateVariant = (text: string, variant: string): boolean => {
+  let index = text.indexOf(variant);
+  while (index !== -1) {
+    const before = text[index - 1];
+    const after = text.slice(index + variant.length);
+    const next = after.at(0);
+    const beforeBoundary = before === undefined || !ALPHANUMERIC_RE.test(before);
+    const afterBoundary =
+      next === undefined || !ALPHANUMERIC_RE.test(next) || ORDINAL_SUFFIX_RE.test(after);
+    if (beforeBoundary && afterBoundary) {
+      return true;
+    }
+    index = text.indexOf(variant, index + 1);
+  }
+  return false;
+};
+
 /**
  * Case-insensitive, word-boundary containment of `value` in the strings.
- * An ISO date matches when any human variant appears as a substring. Every
- * other value matches when each of its tokens appears as a whole word — a
- * pinned "go" never matches "Django" or "ago", and a multi-part value
+ * An ISO date matches when any human variant appears on word boundaries —
+ * a pinned "Sep 2" never matches "Sep 22", though "Sep 2nd" still counts.
+ * Every other value matches when each of its tokens appears as a whole word —
+ * a pinned "go" never matches "Django" or "ago", and a multi-part value
  * (e.g. "microsoft/vscode") still matches across separators or when models
  * split it into separate params.
  */
@@ -297,7 +318,7 @@ const stringsContainValue = (strings: readonly string[], value: string): boolean
     const variants = isoDateVariants(value).map(variant => variant.toLowerCase());
     return strings.some(entry => {
       const lower = entry.toLowerCase();
-      return variants.some(variant => lower.includes(variant));
+      return variants.some(variant => containsDateVariant(lower, variant));
     });
   }
   const haystack = ` ${strings

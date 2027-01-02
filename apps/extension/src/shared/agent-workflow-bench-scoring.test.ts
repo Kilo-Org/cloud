@@ -419,6 +419,35 @@ describe('run evidence scoring', () => {
     expect(result.predicates['resultHasValues']?.detail).toContain('date');
   });
 
+  it('rejects a result whose human date only starts with the pinned day', async () => {
+    const result = await scoreWorkflowCorrectness({
+      events: runEvents(flightsFollowUp, {
+        result:
+          'Flights to Paris · departing Sep 22 · Lufthansa · € 245 · nonstop · business class — top results from the flight search page, sorted by best.',
+      }),
+      followUpValues: { date: '2026-09-02', destination: 'Paris' },
+      scenario: flights,
+      workflows: await workflowsReady,
+    });
+
+    expect(result.predicates['resultHasValues']?.pass).toBe(false);
+    expect(result.predicates['resultHasValues']?.detail).toContain('date');
+  });
+
+  it('accepts an ordinal human date matching the pinned day', async () => {
+    const result = await scoreWorkflowCorrectness({
+      events: runEvents(flightsFollowUp, {
+        result:
+          'Flights to Paris · departing Sep 21st · Lufthansa · € 245 · nonstop · business class — top results from the flight search page, sorted by best.',
+      }),
+      followUpValues: flightsFollowUp,
+      scenario: flights,
+      workflows: await workflowsReady,
+    });
+
+    expect(result.predicates['resultHasValues']?.pass).toBe(true);
+  });
+
   it('scores an hn attempt with topic-only params', async () => {
     const result = await scoreWorkflowCorrectness({
       events: [

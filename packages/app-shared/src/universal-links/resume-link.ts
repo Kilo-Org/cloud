@@ -7,7 +7,9 @@
  * claimed for — AASA and the Android intent filters compile from `routes.ts`,
  * so no new link, host or private channel is introduced. The path half
  * (`/cloud/sessions/<id>`) is the row at `routes.ts`, whose app target is the
- * session screen.
+ * session screen. `anchorPosition` is the single place both platforms turn the
+ * stored anchor into a position, which is what makes the restored position
+ * identical on iOS, Android and web.
  */
 
 import {
@@ -81,6 +83,23 @@ export function resolveIncomingResume(raw: string): IncomingResume | null {
   }
 
   return { href, anchorMessageId: readAnchorParam(parsed?.query ?? null) };
+}
+
+/**
+ * Index of the anchor in the server-ordered message id list, or null when the
+ * anchor is absent from it. Both platforms resolve a stored anchor through
+ * this function.
+ */
+export function anchorPosition(
+  orderedMessageIds: readonly string[],
+  anchorMessageId: string
+): number | null {
+  if (typeof anchorMessageId !== 'string' || anchorMessageId.length === 0) {
+    return null;
+  }
+
+  const index = orderedMessageIds.indexOf(anchorMessageId);
+  return index < 0 ? null : index;
 }
 
 /**

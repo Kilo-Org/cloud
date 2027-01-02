@@ -31,6 +31,7 @@ export {
   SESSION_RESUME_ANCHOR_PARAM,
   sessionResumeUrl,
   resolveIncomingResume,
+  anchorPosition,
 } from './resume-link';
 
 export type { SessionResumeTarget, IncomingResume } from './resume-link';

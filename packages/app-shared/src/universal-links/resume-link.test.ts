@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import * as universalLinks from './index';
 import {
   SESSION_RESUME_ANCHOR_PARAM,
+  anchorPosition,
   resolveIncomingResume,
   sessionResumeUrl,
 } from './resume-link';
@@ -83,6 +84,28 @@ describe('resolveIncomingResume', () => {
   });
 });
 
+describe('anchorPosition', () => {
+  const ORDERED = ['msg_1', 'msg_2', 'msg_3'] as const;
+
+  it('returns the index of an exact hit', () => {
+    expect(anchorPosition(ORDERED, 'msg_2')).toBe(1);
+    expect(anchorPosition(ORDERED, 'msg_1')).toBe(0);
+    expect(anchorPosition(ORDERED, 'msg_3')).toBe(2);
+  });
+
+  it('returns null for an id absent from the list', () => {
+    expect(anchorPosition(ORDERED, 'msg_404')).toBeNull();
+  });
+
+  it('returns null for an empty list', () => {
+    expect(anchorPosition([], 'msg_1')).toBeNull();
+  });
+
+  it('returns null for an empty anchor', () => {
+    expect(anchorPosition(ORDERED, '')).toBeNull();
+  });
+});
+
 describe('universal-links entry point', () => {
   it('names the resume-link interface from index.ts', () => {
     expect(universalLinks.KILO_WEB_HOST).toBe('app.kilo.ai');
@@ -90,5 +113,6 @@ describe('universal-links entry point', () => {
     expect(universalLinks.SESSION_RESUME_ANCHOR_PARAM).toBe('at');
     expect(universalLinks.sessionResumeUrl).toBe(sessionResumeUrl);
     expect(universalLinks.resolveIncomingResume).toBe(resolveIncomingResume);
+    expect(universalLinks.anchorPosition).toBe(anchorPosition);
   });
 });

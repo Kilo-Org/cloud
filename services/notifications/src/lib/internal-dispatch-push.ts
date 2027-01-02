@@ -212,12 +212,11 @@ function warnDispatchRejected(kind: InternalDispatchRequest['kind'], reason: unk
 }
 
 /**
- * Dispatch a low-balance, spend-alert, security, or account-security push to
- * one or more recipients. Per-recipient preference gate runs before any DO
- * call; preference-read throws fail closed without calling dispatchPush. An
- * account-security notice has no category gate: like its email, it cannot be
- * turned off, so it reads no preference here (the channel still reads the
- * preview choice).
+ * Dispatch a low-balance, spend-alert, security, briefing, or account-security
+ * push to one or more recipients. Per-recipient preference gate runs before any
+ * DO call; preference-read throws fail closed without calling dispatchPush.
+ * Briefings and account-security notices have no category gate, so they read
+ * no preference here (the channel still reads the preview choice).
  */
 export async function dispatchInternalPushCore(
   input: InternalDispatchRequest,
@@ -225,28 +224,6 @@ export async function dispatchInternalPushCore(
 ): Promise<{ perRecipient: PerRecipientResult[] }> {
   const recipients: string[] = [];
   const seen = new Set<string>();
-
-  if (input.kind === 'agent_briefing') {
-    try {
-      const outcome = await deps
-        .getRecipientDOStub(input.userId)
-        .dispatchPush(buildDispatchInput(input.userId, input));
-      return {
-        perRecipient: [
-          {
-            userId: input.userId,
-            outcome: mapOutcome(outcome.kind),
-            ...(outcome.kind === 'failed' ? { reason: classifyDispatchError(outcome.error) } : {}),
-          },
-        ],
-      };
-    } catch (error) {
-      warnDispatchRejected(input.kind, error);
-      return {
-        perRecipient: [{ userId: input.userId, outcome: 'failed', reason: 'dispatch_rejected' }],
-      };
-    }
-  }
 
   if (
     input.kind === 'low_balance' ||
@@ -258,6 +235,8 @@ export async function dispatchInternalPushCore(
       seen.add(id);
       recipients.push(id);
     }
+  } else if (input.kind === 'agent_briefing') {
+    recipients.push(input.userId);
   } else {
     recipients.push(input.recipientUserId);
   }
@@ -267,9 +246,10 @@ export async function dispatchInternalPushCore(
   }
 
   const kind = input.kind;
+  const skipsPreferenceGate = kind === 'account_security' || kind === 'agent_briefing';
 
   let preferences: Map<string, UserNotificationPreferences> | undefined;
-  if (kind !== 'account_security') {
+  if (!skipsPreferenceGate) {
     try {
       preferences = await deps.readPreferencesBatch(recipients);
     } catch {
@@ -286,7 +266,7 @@ export async function dispatchInternalPushCore(
   const results = await Promise.allSettled(
     recipients.map(async (userId): Promise<Omit<PerRecipientResult, 'userId'>> => {
       const dispatchInput = buildDispatchInput(userId, input);
-      if (kind !== 'account_security') {
+      if (!skipsPreferenceGate) {
         const prefs = preferences?.get(userId) ?? DEFAULT_USER_NOTIFICATION_PREFERENCES;
         if (!isPushDataPreferenceEnabled(prefs, dispatchInput.push.data)) {
           return { outcome: 'suppressed_preference' };

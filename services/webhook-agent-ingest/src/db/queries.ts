@@ -130,10 +130,10 @@ export async function findOrgBotTokenLookup(
     .leftJoin(kilocode_users, and(eq(kilocode_users.id, botId), eq(kilocode_users.is_bot, true)))
     .leftJoin(
       organization_memberships,
-      and(
-        eq(organization_memberships.organization_id, organizations.id),
-        eq(organization_memberships.kilo_user_id, botId)
-      )
+      organizationMembershipJoinCondition({
+        organizationIdColumn: organizations.id,
+        kiloUserId: botId,
+      })
     )
     .where(and(eq(organizations.id, orgId), liveOrganizationCondition(organizations)))
     .limit(1);

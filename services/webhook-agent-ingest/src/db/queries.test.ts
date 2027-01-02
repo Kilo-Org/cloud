@@ -173,6 +173,7 @@ describe('findOrgBotTokenLookup', () => {
     const membershipJoin = renderSql(chain.leftJoin.mock.calls[1]?.[1]);
     expect(membershipJoin).toContain('"organization_memberships"."organization_id" =');
     expect(membershipJoin).toContain('"organization_memberships"."kilo_user_id" =');
+    expectActiveServiceAccountExclusion(membershipJoin);
     const where = renderSql(chain.where.mock.calls[0]?.[0]);
     expect(where).toContain(LIVE_ORGANIZATION_SQL);
     expect(where).toContain('"organizations"."id" =');

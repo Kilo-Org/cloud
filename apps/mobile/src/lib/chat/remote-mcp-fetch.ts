@@ -2,11 +2,11 @@ import { fetch as expoFetch } from 'expo/fetch';
 
 type RemoteMcpFetchInit = {
   readonly method?: string;
-  readonly headers?: unknown;
-  readonly body?: unknown;
-  readonly signal?: unknown;
-  readonly redirect?: unknown;
-  readonly credentials?: unknown;
+  readonly headers?: HeadersInit;
+  readonly body?: BodyInit | null;
+  readonly signal?: AbortSignal | null;
+  readonly redirect?: RequestRedirect;
+  readonly credentials?: RequestCredentials;
 };
 
 function urlOf(input: RequestInfo | URL): string {
@@ -19,6 +19,24 @@ function urlOf(input: RequestInfo | URL): string {
   return input;
 }
 
+const bodyOf = async (
+  request: Request | undefined,
+  init: RemoteMcpFetchInit | undefined
+): Promise<BodyInit | null | undefined> => {
+  if (init?.body !== undefined) {
+    return init.body;
+  }
+  if (request === undefined) {
+    return undefined;
+  }
+  const method = (init?.method ?? request.method).toUpperCase();
+  if (method === 'GET' || method === 'HEAD') {
+    return undefined;
+  }
+  const body = await request.arrayBuffer();
+  return body.byteLength > 0 ? body : undefined;
+};
+
 /**
  * The fetch every remote MCP request goes through.
  *
@@ -28,18 +46,19 @@ function urlOf(input: RequestInfo | URL): string {
  * cookies to enforce its destination policy, so every request goes through the
  * Expo fetch client with those options forced regardless of the caller's init.
  */
-export const remoteMcpFetch = (
+export const remoteMcpFetch = async (
   input: RequestInfo | URL,
   init?: RemoteMcpFetchInit
 ): Promise<Response> => {
   const request = input instanceof Request ? input : undefined;
   const url = urlOf(input);
-  const signal = init?.signal ?? request?.signal ?? null;
+  const signal = init?.signal ?? request?.signal;
+  const body = await bodyOf(request, init);
   return expoFetch(url, {
     method: init?.method ?? request?.method,
-    headers: (init?.headers ?? request?.headers) as HeadersInit | undefined,
-    body: init?.body as string | undefined,
-    signal: signal as AbortSignal | null,
+    headers: init?.headers ?? request?.headers,
+    body,
+    signal,
     redirect: 'manual',
     credentials: 'omit',
   });

@@ -521,6 +521,7 @@ describe('the outbound remote MCP fetch', () => {
     const request = new Request('https://alpha.example.test/mcp', {
       method: 'POST',
       headers: { accept: 'application/json' },
+      body: '{"jsonrpc":"2.0"}',
       signal: controller.signal,
     });
 
@@ -538,6 +539,60 @@ describe('the outbound remote MCP fetch', () => {
         credentials: 'omit',
       })
     );
+    const forwarded = expoFetchMock.mock.calls[0]?.[1]?.body;
+    expect(forwarded).toBeInstanceOf(ArrayBuffer);
+    expect(new TextDecoder().decode(forwarded as ArrayBuffer)).toBe('{"jsonrpc":"2.0"}');
+  });
+
+  it('omits the body for a body-less Request and for GET or HEAD overrides', async () => {
+    expoFetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+
+    await remoteMcpFetch(new Request('https://alpha.example.test/mcp', { method: 'POST' }));
+    expect(expoFetchMock.mock.calls[0]?.[1]?.body).toBeUndefined();
+
+    const post = () =>
+      new Request('https://alpha.example.test/mcp', {
+        method: 'POST',
+        body: '{"jsonrpc":"2.0"}',
+      });
+
+    await remoteMcpFetch(post(), { method: 'GET' });
+    expect(expoFetchMock.mock.calls[1]?.[1]).toEqual(
+      expect.objectContaining({ method: 'GET', body: undefined })
+    );
+
+    await remoteMcpFetch(post(), { method: 'head' });
+    expect(expoFetchMock.mock.calls[2]?.[1]).toEqual(
+      expect.objectContaining({ method: 'head', body: undefined })
+    );
+  });
+
+  it('lets init.body, including null, override the Request body', async () => {
+    expoFetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    const post = () =>
+      new Request('https://alpha.example.test/mcp', {
+        method: 'POST',
+        body: '{"from":"request"}',
+      });
+
+    await remoteMcpFetch(post(), { body: '{"from":"init"}' });
+    expect(expoFetchMock.mock.calls[0]?.[1]?.body).toBe('{"from":"init"}');
+
+    await remoteMcpFetch(post(), { body: null });
+    expect(expoFetchMock.mock.calls[1]?.[1]?.body).toBeNull();
+  });
+
+  it('rejects an already-consumed Request instead of forwarding it without its body', async () => {
+    expoFetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    const request = new Request('https://alpha.example.test/mcp', {
+      method: 'POST',
+      body: '{"jsonrpc":"2.0"}',
+    });
+    await request.text();
+    expect(request.bodyUsed).toBe(true);
+
+    await expect(remoteMcpFetch(request)).rejects.toThrow(TypeError);
+    expect(expoFetchMock).not.toHaveBeenCalled();
   });
 
   it('keeps marked third-party 4xx answers as breadcrumbs and reports 5xx answers', async () => {

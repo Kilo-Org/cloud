@@ -2,7 +2,7 @@ import { storage } from '#imports';
 import type { JSX } from 'react';
 import { useCallback } from 'react';
 import { loadWebMcpSettings, saveWebMcpSettings } from '@/src/shared/web-mcp-settings';
-import type { WebMcpSettings as WebMcpSettingsValue } from '@/src/shared/web-mcp-settings';
+import { DEFAULT_WEB_MCP_SETTINGS } from '@/src/shared/web-mcp-settings';
 import { useOptimisticSettings } from './use-optimistic-settings';
 import { SettingsToggle } from './workflow-settings';
 
@@ -14,11 +14,8 @@ const DESCRIPTION = 'Dangerous mode enables page tools without this setting.';
 const secondaryButtonClass =
   'type-label h-8 rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background';
 
-const INITIAL_SETTINGS: WebMcpSettingsValue = { allowWebMcpInSafeMode: false };
-
-const loadSettings = (): Promise<WebMcpSettingsValue> => loadWebMcpSettings(storage);
-const saveSettings = (settings: WebMcpSettingsValue): Promise<void> =>
-  saveWebMcpSettings(storage, settings);
+const loadSettings = () => loadWebMcpSettings(storage);
+const saveSettings = saveWebMcpSettings.bind(null, storage);
 
 export const WebMcpSettings = (): JSX.Element => {
   /* The toggle stays disabled until the setting is successfully read, so a
@@ -32,8 +29,8 @@ export const WebMcpSettings = (): JSX.Element => {
     saveValue,
     saving,
     value: { allowWebMcpInSafeMode },
-  } = useOptimisticSettings<WebMcpSettingsValue>({
-    initialValue: INITIAL_SETTINGS,
+  } = useOptimisticSettings({
+    initialValue: DEFAULT_WEB_MCP_SETTINGS,
     load: loadSettings,
     save: saveSettings,
   });

@@ -518,8 +518,9 @@ const INFISICAL_AUDIT_MAX_CONCURRENT_RANGES = 4;
 
 type RangeWaiter = { resolve: () => void; reject: (error: unknown) => void };
 
-/** Per-window shared budget state, cancellation, and retained-byte accounting. */
+/** Per-window shared budget state, cancellation, and retained/reserved-byte accounting. */
 type WindowFetchContext = {
+  /** Committed bytes plus bytes reserved by in-flight attempts, never above the window cap. */
   retained: { bytes: number };
   controller: AbortController;
   signal: AbortSignal;
@@ -611,24 +612,31 @@ async function fetchRange(
   const retained = context.retained;
   let attemptBytes = 0;
   let budgetExceeded = false;
-  /** Charges one unique row against this attempt's local byte count. */
+  /**
+   * Reserves one unique row against the shared window total as it is charged, so in-flight
+   * attempts count toward the cap and their combined bytes cannot overshoot it.
+   */
   const charge = (log: SanitizedInfisicalAuditLog): SerializedLog => {
     const line = JSON.stringify(log);
     const cost = utf8ByteLength(line) + 1;
-    if (retained.bytes + attemptBytes + cost > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
+    if (retained.bytes + cost > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
       budgetExceeded = true;
       throw new WindowByteBudgetError();
     }
+    retained.bytes += cost;
     attemptBytes += cost;
     return { log, line };
   };
-  /** Commits a successful attempt's retained bytes once into the shared window total. */
+  /** Releases the current attempt's own reserved bytes; committed bytes are never restored. */
+  const releaseAttempt = (): void => {
+    retained.bytes -= attemptBytes;
+    attemptBytes = 0;
+  };
+  /** Commits a successful attempt's already-reserved bytes into the shared window total. */
   const finish = (entries: SerializedLog[]): RangeResult => {
-    if (retained.bytes + attemptBytes > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
-      throw new WindowByteBudgetError();
-    }
-    retained.bytes += attemptBytes;
-    return { entries, bytes: attemptBytes };
+    const bytes = attemptBytes;
+    attemptBytes = 0;
+    return { entries, bytes };
   };
   const pageAt = (offset: number, limit?: number) => {
     if (context.signal.aborted) {
@@ -649,10 +657,15 @@ async function fetchRange(
   if (!pageByOffset) {
     attemptBytes = 0;
     budgetExceeded = false;
-    const result = await pageAt(0);
-    if (result.more) throw new InfisicalAuditFetchError('split');
-    const entries = result.logs.map(log => charge(log));
-    return finish(entries);
+    try {
+      const result = await pageAt(0);
+      if (result.more) throw new InfisicalAuditFetchError('split');
+      const entries = result.logs.map(log => charge(log));
+      return finish(entries);
+    } catch (error) {
+      releaseAttempt();
+      throw error;
+    }
   }
   let limit: number = INFISICAL_AUDIT_PAGE_LIMIT;
   let unstableAttempts = 0;
@@ -705,6 +718,7 @@ async function fetchRange(
       }
       unstableAttempts++;
     } catch (error) {
+      releaseAttempt();
       // A raw page over the read bound: retry the whole walk at half the page limit. Only
       // a single event over the bound (limit already 1) is permanently unexportable. A page
       // cap `size` is about count, not bytes: halving cannot help it (the event cap scales).
@@ -717,7 +731,10 @@ async function fetchRange(
         limit > 1;
       if (!oversizedPage) throw error;
       limit = Math.max(1, Math.floor(limit / 2));
+      continue;
     }
+    // The read was unstable and will be retried, so its reserved bytes are released.
+    releaseAttempt();
   }
   throw new InfisicalAuditFetchError('budget');
 }

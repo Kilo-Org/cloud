@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createFetchBudget,
   fetchInfisicalAuditWindow,
+  INFISICAL_AUDIT_MAX_WINDOW_BYTES,
   sanitizeInfisicalAuditLog,
 } from '../src/relay/infisical-audit';
 
@@ -181,6 +182,12 @@ function oversizedResponse(): Response {
 
 async function flushMicrotasks(): Promise<void> {
   for (let index = 0; index < 30; index++) await Promise.resolve();
+}
+
+async function settlePendingResponses(): Promise<void> {
+  await flushMicrotasks();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await flushMicrotasks();
 }
 
 const DUPLICATE_ID = '22222222-2222-4222-8222-222222222222';
@@ -525,5 +532,93 @@ describe('Infisical audit window concurrent range fetching', () => {
     expect(budget.requests).toBe(5);
     expect(controlled.pending).toHaveLength(0);
     expect(controlled.active).toBe(0);
+  });
+
+  it('bounds combined in-flight reservations across concurrent ranges', async () => {
+    const mid = START + MINUTE;
+    const wide = 'é';
+    const bloated = {
+      projectName: wide.repeat(256),
+      event: {
+        type: wide.repeat(128),
+        class: 'data-access',
+        metadata: {
+          environment: wide.repeat(64),
+          secretPath: wide.repeat(512),
+          secretKey: wide.repeat(256),
+          secretVersion: 3,
+        },
+      },
+      actor: { type: 'user', metadata: { userId: 'user-1' } },
+    };
+    const template = sanitizeInfisicalAuditLog(
+      rawLog('00000000-0000-4000-8000-000000000001', new Date(START).toISOString(), bloated)
+    );
+    if (!template.ok) throw new Error('expected a sanitized log');
+    const lineBytes = new TextEncoder().encode(JSON.stringify(template.log)).byteLength + 1;
+    const pagesPerSide = Math.ceil(INFISICAL_AUDIT_MAX_WINDOW_BYTES / (2 * 1000 * lineBytes)) + 1;
+    const logsPerSide = pagesPerSide * 1000;
+    const makeSide = (side: number, at: number) =>
+      Array.from({ length: logsPerSide }, (_, index) =>
+        rawLog(
+          `00000000-0000-4000-8000-${String(side * logsPerSide + index + 1).padStart(12, '0')}`,
+          new Date(at).toISOString(),
+          bloated
+        )
+      );
+    const leftLogs = makeSide(0, START + 30_000);
+    const rightLogs = makeSide(1, mid + 30_000);
+    const controlled = createControlledFetch();
+    const budget = createFetchBudget(1000);
+    const promise = fetchInfisicalAuditWindow(
+      BASE_URL,
+      'token',
+      new Date(START),
+      new Date(START + 2 * MINUTE),
+      controlled.http,
+      budget
+    );
+    let settled = false;
+    void promise.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+
+    await controlled.waitFor(() => controlled.pending.length === 1);
+    controlled.pending[0]?.respond(Response.json({ auditLogs: leftLogs.slice(0, 1000) }));
+    await controlled.waitFor(() => controlled.pending.length === 2);
+
+    const pageResponse = (logs: ReturnType<typeof rawLog>[], page: number) =>
+      Response.json({ auditLogs: logs.slice(page * 1000, (page + 1) * 1000) });
+    for (let page = 0; page < pagesPerSide && !settled; page++) {
+      await settlePendingResponses();
+      if (settled) break;
+      const leftRequest = controlled.pending.find(
+        request => request.start === START && request.offset === page * 1000
+      );
+      expect(leftRequest).toBeDefined();
+      leftRequest?.respond(pageResponse(leftLogs, page));
+      await settlePendingResponses();
+      if (settled) break;
+      const rightRequest = controlled.pending.find(
+        request => request.start === mid && request.offset === page * 1000
+      );
+      expect(rightRequest).toBeDefined();
+      rightRequest?.respond(pageResponse(rightLogs, page));
+      await settlePendingResponses();
+    }
+
+    expect(settled).toBe(true);
+    await expect(promise).rejects.toMatchObject({
+      name: 'InfisicalAuditFetchError',
+      stage: 'size',
+    });
+    expect(controlled.pending).toHaveLength(0);
+    expect(controlled.active).toBe(0);
+    expect(controlled.requests.some(request => request.aborted)).toBe(true);
   });
 });

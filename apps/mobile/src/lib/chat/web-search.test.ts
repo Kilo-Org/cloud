@@ -10,7 +10,12 @@ import { type StoredChatBackend } from './backend-store';
 import { backendTargetId, localTargetId } from './backend-target';
 import { type ChatToolGate, chatToolGate } from './chat-tool-gate';
 import { webSearchTool } from './web-search';
-import { type QuestionSearches, questionSearches } from './web-search-budget';
+import {
+  type QuestionSearchBudget,
+  questionSearchBudget,
+  type QuestionSearches,
+  questionSearches,
+} from './web-search-budget';
 import {
   moveWebSearchEnabled,
   setWebSearchEnabled,
@@ -187,6 +192,13 @@ function movableGate(initial = true) {
   return { gate, revoke, state, listenerCount };
 }
 
+function budgetOf(spent: QuestionSearches): QuestionSearchBudget {
+  return {
+    current: spent,
+    start: () => spent,
+  };
+}
+
 function searchWithGate(gate: ChatToolGate, spent?: QuestionSearches) {
   const budget = spent ?? { used: 0, attempts: 0, answered: 0 };
   const promise = Effect.runPromise(
@@ -197,7 +209,7 @@ function searchWithGate(gate: ChatToolGate, spent?: QuestionSearches) {
         arguments: JSON.stringify({ query: 'who won the match last night' }),
       })
     ).pipe(
-      Effect.provideService(questionSearches, budget),
+      Effect.provideService(questionSearches, budgetOf(budget)),
       Effect.provideService(chatToolGate, gate)
     )
   );
@@ -215,7 +227,7 @@ function askQuestion(calls: number, shared?: QuestionSearches) {
   const call = { id: 'c', name: 'web_search', arguments: '{"query":"news"}' };
   const answers = Effect.runPromise(
     Effect.forEach(Array.from({ length: calls }), () => Effect.result(tool.run(call))).pipe(
-      Effect.provideService(questionSearches, spent)
+      Effect.provideService(questionSearches, budgetOf(spent))
     )
   );
   return { spent, answers };
@@ -232,7 +244,7 @@ function askQuestionAtOnce(calls: number, shared?: QuestionSearches) {
   const answers = Effect.runPromise(
     Effect.forEach(Array.from({ length: calls }), () => Effect.result(tool.run(call)), {
       concurrency: 'unbounded',
-    }).pipe(Effect.provideService(questionSearches, spent))
+    }).pipe(Effect.provideService(questionSearches, budgetOf(spent)))
   );
   return { spent, answers };
 }
@@ -556,6 +568,54 @@ describe('a web search', () => {
     expect(spent.used).toBe(5);
     expect(spent.answered).toBe(5);
     expect(spent.attempts).toBe(5);
+  });
+
+  it('keeps an in-flight search on its own question budget when a new question starts', async () => {
+    const { gate } = movableGate();
+    const budget = questionSearchBudget();
+    const first = budget.current;
+    const tokenGate = Promise.withResolvers<undefined>();
+    world.tokenGate = tokenGate.promise;
+    const inFlight = Effect.runPromise(
+      Effect.result(
+        webSearchTool().run({
+          id: 'call-1',
+          name: 'web_search',
+          arguments: '{"query":"news"}',
+        })
+      ).pipe(
+        Effect.provideService(questionSearches, budget),
+        Effect.provideService(chatToolGate, gate)
+      )
+    );
+    await until(() => world.tokenReads > 0);
+    // The call reserved both slots before its credential read parked.
+    expect(first).toEqual({ used: 1, attempts: 1, answered: 0 });
+
+    const second = budget.start();
+    world.tokenGate = undefined;
+    tokenGate.resolve(undefined);
+    const result = await inFlight;
+
+    expect(Result.isSuccess(result)).toBe(true);
+    expect(first).toEqual({ used: 1, attempts: 1, answered: 1 });
+    expect(second).toEqual({ used: 0, attempts: 0, answered: 0 });
+
+    const next = await Effect.runPromise(
+      Effect.result(
+        webSearchTool().run({
+          id: 'call-2',
+          name: 'web_search',
+          arguments: '{"query":"later"}',
+        })
+      ).pipe(
+        Effect.provideService(questionSearches, budget),
+        Effect.provideService(chatToolGate, gate)
+      )
+    );
+    expect(Result.isSuccess(next)).toBe(true);
+    expect(second).toEqual({ used: 1, attempts: 1, answered: 1 });
+    expect(first).toEqual({ used: 1, attempts: 1, answered: 1 });
   });
 
   it('gives the answered slots back after a parallel burst that all fails', async () => {

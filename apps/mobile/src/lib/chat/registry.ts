@@ -62,7 +62,11 @@ import { releaseNativeModelRound } from './native-round-slot';
 import { ensureRemoteMcp, remoteServerToolNames, subscribeRemoteMcp } from './remote-mcp';
 import { type ChatPlace } from './scope';
 import { isSettingsToolsEnabled } from './settings-tools-switch';
-import { questionSearches } from './web-search-budget';
+import {
+  type QuestionSearchBudget,
+  questionSearchBudget,
+  questionSearches,
+} from './web-search-budget';
 import {
   type Asked,
   askedIn,
@@ -191,10 +195,26 @@ const freshRevocations = () =>
     kiloTools: new Set<() => void>(),
   }) satisfies ChatRevocations;
 
+/**
+ * What a session is given when it opens: the chat gate and question budget
+ * that every tool call must see, including background rounds the SDK runs
+ * after the answer stream has ended.
+ */
+type ChatSessionBinding = {
+  readonly gate: ChatToolGate;
+  readonly searches: QuestionSearchBudget;
+  readonly revocations: ChatRevocations;
+  bind(sessionId: string): void;
+};
+
 /** A chat that is open: the session behind it, and what it is doing. */
 type Chat = {
   readonly handle: SessionHandle;
   readonly scope: Scope.Closeable;
+  /** The session's tool gate, shared with the SDK's background rounds. */
+  readonly gate: ChatToolGate;
+  /** The question budgets, shared with background rounds. */
+  readonly searches: QuestionSearchBudget;
   answering: Fiber.Fiber<void, unknown> | undefined;
   /** The attempt's buffered fragments, while its answer is being read. */
   answer: AnswerBuffer | undefined;
@@ -227,26 +247,50 @@ type Chat = {
 
 const chats = new Map<string, Chat>();
 
+/** Whether the chat on this session currently allows the tool group. */
+function flagEnabled(sessionId: string | undefined, flag: ChatFlagName): boolean {
+  if (sessionId === undefined) {
+    return false;
+  }
+  const held = snapshotOf(sessionId);
+  return flag === 'webSearch'
+    ? chatFlagValueOf(held.webSearch, webSearchDefault(held.model))
+    : chatFlagValueOf(held.kiloTools, true);
+}
+
 /**
  * What a tool call sees of the chat that is running it: the flags as the
  * registry currently holds them, and a place to listen for a flag turning off.
  */
-function gateFor(sessionId: string, chat: Chat): ChatToolGate {
-  const flagEnabled = (flag: ChatFlagName): boolean => {
-    const held = snapshotOf(sessionId);
-    return flag === 'webSearch'
-      ? chatFlagValueOf(held.webSearch, webSearchDefault(held.model))
-      : chatFlagValueOf(held.kiloTools, true);
-  };
+function gateFor(sessionId: () => string | undefined, revocations: ChatRevocations): ChatToolGate {
   return {
-    webSearchEnabled: () => flagEnabled('webSearch'),
-    kiloToolsEnabled: () => flagEnabled('kiloTools'),
+    webSearchEnabled: () => flagEnabled(sessionId(), 'webSearch'),
+    kiloToolsEnabled: () => flagEnabled(sessionId(), 'kiloTools'),
     onRevoked: (flag, listener) => {
-      const listeners = chat.revocations[flag];
+      const listeners = revocations[flag];
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
       };
+    },
+  };
+}
+
+/**
+ * Builds the context a session runs with before its id is known. Binding the
+ * id after opening lets the session and its background driver share the same
+ * gate and question budget as the answer that asked for it.
+ */
+function makeSessionBinding(): ChatSessionBinding {
+  let sessionId: string | undefined = undefined;
+  const revocations = freshRevocations();
+  const searches = questionSearchBudget();
+  return {
+    gate: gateFor(() => sessionId, revocations),
+    searches,
+    revocations,
+    bind: id => {
+      sessionId = id;
     },
   };
 }
@@ -490,14 +534,32 @@ async function runtimeFor(place: ChatPlace): Promise<ChatRuntime> {
  * for it. Closing that scope later is what tells the store to write down
  * whatever it still holds.
  */
+function withSessionTools<E, R>(
+  opened: Effect.Effect<SessionHandle, E, R>,
+  binding: ChatSessionBinding
+): Effect.Effect<SessionHandle, E, R> {
+  return opened.pipe(
+    Effect.provideService(chatToolGate, binding.gate),
+    Effect.provideService(questionSearches, binding.searches)
+  );
+}
+
 async function inOwnScope<E>(
   runtime: ChatRuntime,
   opened: Effect.Effect<SessionHandle, E, ChatContext | Scope.Scope>
-): Promise<{ readonly handle: SessionHandle; readonly scope: Scope.Closeable }> {
+): Promise<{
+  readonly handle: SessionHandle;
+  readonly scope: Scope.Closeable;
+  readonly binding: ChatSessionBinding;
+}> {
   const scope = await runtime.runPromise(Scope.make());
+  const binding = makeSessionBinding();
   try {
-    const handle = await runtime.runPromise(Scope.provide(opened, scope));
-    return { handle, scope };
+    const handle = await runtime.runPromise(
+      Scope.provide(withSessionTools(opened, binding), scope)
+    );
+    binding.bind(handle.id);
+    return { handle, scope, binding };
   } catch (error) {
     /* Opening the session failed after the scope was made, and every caller
        releases a chat by closing the scope it got. Nobody got one, so the
@@ -646,7 +708,7 @@ export async function startChat(
   const { model, effort } = target;
   const runtime = await runtimeFor(place);
   const toolsSupported = targetSupportsTools(model, organizationIdOf(place.org));
-  const { handle, scope } = await inOwnScope(
+  const { handle, scope, binding } = await inOwnScope(
     runtime,
     openSession({
       system: SYSTEM,
@@ -682,10 +744,12 @@ export async function startChat(
     chats.set(handle.id, {
       handle,
       scope,
+      gate: binding.gate,
+      searches: binding.searches,
       answering: undefined,
       answer: undefined,
       waiting: [],
-      revocations: freshRevocations(),
+      revocations: binding.revocations,
       tools: { kind: 'none' },
       counted: new Map(),
       closing: false,
@@ -915,6 +979,7 @@ type Opened =
       readonly opened: true;
       readonly handle: SessionHandle;
       readonly scope: Scope.Closeable;
+      readonly binding: ChatSessionBinding;
     };
 
 /**
@@ -932,9 +997,13 @@ async function openOrMissing<E>(
   opened: Effect.Effect<SessionHandle, E, ChatContext | Scope.Scope>
 ): Promise<Opened> {
   const scope = await runtime.runPromise(Scope.make());
-  const exit = await runtime.runPromise(Effect.exit(Scope.provide(opened, scope)));
+  const binding = makeSessionBinding();
+  const exit = await runtime.runPromise(
+    Effect.exit(Scope.provide(withSessionTools(opened, binding), scope))
+  );
   if (Exit.isSuccess(exit)) {
-    return { opened: true, handle: exit.value, scope };
+    binding.bind(exit.value.id);
+    return { opened: true, handle: exit.value, scope, binding };
   }
   /* Opening failed after the scope was made; with nothing holding it, only
      closing it runs the finalizers the half-open session registered. */
@@ -1034,7 +1103,7 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
     discoverInBackground(place, current);
     return;
   }
-  const { handle, scope } = opened;
+  const { handle, scope, binding } = opened;
   try {
     const turns = await runtime.runPromise(handle.history);
     /* A question asked again can leave either of its two records behind when a
@@ -1045,10 +1114,12 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
     chats.set(sessionId, {
       handle,
       scope,
+      gate: binding.gate,
+      searches: binding.searches,
       answering: undefined,
       answer: undefined,
       waiting: [],
-      revocations: freshRevocations(),
+      revocations: binding.revocations,
       tools: { kind: 'none' },
       counted: new Map(),
       closing: false,
@@ -1530,6 +1601,7 @@ function reading(sessionId: string, question: Question, runtime: ChatRuntime): E
   if (chat === undefined) {
     return Effect.void;
   }
+  chat.searches.start();
   const previous = chat.answer;
   if (previous !== undefined) {
     clearAnswerTimer(previous);
@@ -1582,8 +1654,8 @@ function reading(sessionId: string, question: Question, runtime: ChatRuntime): E
     }
     return Effect.void;
   }).pipe(
-    Effect.provideService(questionSearches, { used: 0, attempts: 0, answered: 0 }),
-    Effect.provideService(chatToolGate, gateFor(sessionId, chat)),
+    Effect.provideService(questionSearches, chat.searches),
+    Effect.provideService(chatToolGate, chat.gate),
     Effect.matchCauseEffect({
       onFailure: (cause: Cause.Cause<unknown>) =>
         Effect.promise(async () => {
@@ -1957,7 +2029,7 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
   }
   invalidateToolComparisonsForSession(sessionId);
   const runtime = await runtimeFor(chat ?? place);
-  const { handle, scope } = await cloneOnto(runtime, sessionId, {
+  const { handle, scope, binding } = await cloneOnto(runtime, sessionId, {
     move: wanted,
     organizationId: organizationIdOf(place.org),
     model,
@@ -2062,10 +2134,12 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
         ? {
             handle,
             scope,
+            gate: binding.gate,
+            searches: binding.searches,
             answering: undefined,
             answer: undefined,
             waiting: [],
-            revocations: freshRevocations(),
+            revocations: binding.revocations,
             tools: { kind: 'none' },
             counted: new Map(),
             closing: false,
@@ -2075,9 +2149,11 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
             ...chat,
             handle,
             scope,
+            gate: binding.gate,
+            searches: binding.searches,
             answering: undefined,
             answer: undefined,
-            revocations: freshRevocations(),
+            revocations: binding.revocations,
             counted: new Map(),
             closing: false,
           }
@@ -2161,7 +2237,11 @@ async function cloneOnto(
   runtime: ChatRuntime,
   sessionId: string,
   clone: Clone
-): Promise<{ readonly handle: SessionHandle; readonly scope: Scope.Closeable }> {
+): Promise<{
+  readonly handle: SessionHandle;
+  readonly scope: Scope.Closeable;
+  readonly binding: ChatSessionBinding;
+}> {
   const { effort, ...move } = clone.move;
   const wanted: CloneOptions = {
     ...move,

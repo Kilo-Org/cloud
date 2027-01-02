@@ -320,7 +320,8 @@ export function webSearchTool(organizationId?: string): Tool {
     },
     run: (call: ToolCall) =>
       Effect.gen(function* webSearch() {
-        const spent = yield* questionSearches;
+        const budget = yield* questionSearches;
+        const spent = budget?.current;
         const gate = yield* chatToolGate;
         /* Everything here runs before the first await, so the checks and
            the reservation cannot be split by another call of the same turn. */

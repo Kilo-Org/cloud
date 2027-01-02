@@ -19,10 +19,10 @@ export type ChatToolGate = {
 };
 
 /**
- * The gate of the chat whose answer is being read. Tools are shared by every
- * chat, so the registry installs this on the answering fiber for each finite
- * answer, the way it installs `questionSearches`. Outside an answer there is
- * none and a tool is not tied to a chat switch.
+ * The gate of the chat whose tools are running. Tools are shared by every
+ * chat, so the registry gives each session its chat's gate when it opens,
+ * which both the answering stream and the SDK's background rounds inherit.
+ * Outside a chat session there is none and a tool is not tied to a chat switch.
  */
 export const chatToolGate = Context.Reference<ChatToolGate | undefined>('kilo/chatToolGate', {
   defaultValue: () => undefined,

@@ -1214,13 +1214,26 @@ describe('ChatComposer counter', () => {
 });
 
 describe('ChatComposer reduced motion', () => {
-  it('drops the toolbar entrance animation under reduced motion', async () => {
-    reducedMotionOn.value = true;
-    const render = await mount(makeProps({}));
+  function findToolbarAnimationWrapper(render: React.ReactElement) {
+    return findNode(
+      render,
+      (type, props) =>
+        type === 'Animated.View' &&
+        props.pointerEvents !== undefined &&
+        props.accessibilityElementsHidden !== undefined
+    );
+  }
 
-    const toolbarView = findNode(render, type => type === 'Animated.View');
-    expect(toolbarView).not.toBeNull();
-    expect(toolbarView?.props.entering).toBeUndefined();
+  it('only applies the toolbar entrance animation when reduced motion is off', async () => {
+    reducedMotionOn.value = false;
+    const animatedWrapper = findToolbarAnimationWrapper(await mount(makeProps({})));
+    expect(animatedWrapper).not.toBeNull();
+    expect(animatedWrapper?.props.entering).toBeDefined();
+
+    reducedMotionOn.value = true;
+    const reducedWrapper = findToolbarAnimationWrapper(await mount(makeProps({})));
+    expect(reducedWrapper).not.toBeNull();
+    expect(reducedWrapper?.props.entering).toBeUndefined();
   });
 });
 

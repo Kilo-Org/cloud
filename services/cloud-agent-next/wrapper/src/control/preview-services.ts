@@ -5,7 +5,13 @@ import {
   PREVIEW_SERVICES_MAX_COUNT,
   type PreviewService,
 } from '../../../src/shared/preview-services.js';
-import { isKiloServerProcess, readProcessEntries, type ProcessEntry } from '../tool-cgroup.js';
+import {
+  isKiloServerProcess,
+  parseTcpListeners,
+  readProcessEntries,
+  type ProcessEntry,
+  type TcpListenerSocket,
+} from '../tool-cgroup.js';
 
 /**
  * Live preview discovery inside one sandbox. It reads listening TCP sockets
@@ -15,7 +21,6 @@ import { isKiloServerProcess, readProcessEntries, type ProcessEntry } from '../t
  * filesystem paths.
  */
 
-const TCP_LISTEN_STATE = '0A';
 const SOCKET_LINK = /^socket:\[(\d+)\]$/;
 const SAFE_LABEL = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 const SAFE_DIRECTORY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -84,8 +89,6 @@ const EXECUTABLE_LABELS: Record<string, string> = {
 const SHELL_BASENAMES = new Set(['bash', 'sh', 'zsh', 'fish', 'dash', 'ash']);
 
 const FALLBACK_SERVICE_NAME = 'HTTP server';
-
-type ListenerSocket = { inode: number; port: number };
 
 export type PreviewServiceScanOptions = {
   procRoot?: string;
@@ -167,30 +170,12 @@ function withDeadline<T>(
   });
 }
 
-function parseTcpFile(text: string): ListenerSocket[] {
-  const listeners: ListenerSocket[] = [];
-  for (const line of text.split('\n')) {
-    const fields = line.trim().split(/\s+/);
-    // sl local_address rem_address st ... uid timeout inode
-    if (fields.length < 10 || fields[3] !== TCP_LISTEN_STATE) continue;
-    const local = fields[1];
-    const separator = local.lastIndexOf(':');
-    if (separator === -1) continue;
-    const port = Number.parseInt(local.slice(separator + 1), 16);
-    const inode = Number.parseInt(fields[9], 10);
-    if (!Number.isInteger(port) || !Number.isInteger(inode) || inode <= 0) continue;
-    if (port < PREVIEW_PORT_MIN || port > PREVIEW_PORT_MAX) continue;
-    listeners.push({ inode, port });
-  }
-  return listeners;
-}
-
 async function readListenerSockets(
   procRoot: string,
   guard: ScanGuard,
   readFileHook: (path: string) => Promise<string>
-): Promise<ListenerSocket[]> {
-  const listeners: ListenerSocket[] = [];
+): Promise<TcpListenerSocket[]> {
+  const listeners: TcpListenerSocket[] = [];
   let readAnyTable = false;
   for (const name of ['tcp', 'tcp6']) {
     assertNotAborted(guard);
@@ -202,7 +187,11 @@ async function readListenerSockets(
       if (isPastDeadline(guard)) throw new PreviewServiceScanTimeoutError();
       continue;
     }
-    listeners.push(...parseTcpFile(text));
+    listeners.push(
+      ...parseTcpListeners(text).filter(
+        ({ port }) => port >= PREVIEW_PORT_MIN && port <= PREVIEW_PORT_MAX
+      )
+    );
   }
   if (!readAnyTable) throw new Error('The sandbox TCP listener tables are not readable');
   return listeners;

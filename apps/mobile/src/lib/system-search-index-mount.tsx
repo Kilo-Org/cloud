@@ -66,8 +66,12 @@ function applySessionCatalog(sessions: readonly SessionCatalogEntry[]): Promise<
 
 type SystemSearchClearState =
   | { tag: 'idle' }
-  | { tag: 'clearing'; attempt: number }
+  | { tag: 'clearing'; attempt: number; pendingRetry: boolean }
   | { tag: 'cleared' };
+
+function hasPendingClearRetry(state: SystemSearchClearState): boolean {
+  return state.tag === 'clearing' && state.pendingRetry;
+}
 
 /**
  * Keeps the phone's own search index in step with the data the app already
@@ -95,7 +99,6 @@ export function SystemSearchIndexMount(): null {
   shouldClearIndexRef.current = shouldClearIndex;
   const clearStateRef = useRef<SystemSearchClearState>({ tag: 'idle' });
   const clearAttemptRef = useRef(0);
-  const clearPendingRef = useRef(false);
   const prevSyncStateRef = useRef<{ status: typeof status; enabled: boolean } | null>(null);
 
   const ensureSystemSearchCleared = useCallback((): void => {
@@ -103,30 +106,30 @@ export function SystemSearchIndexMount(): null {
       return;
     }
     if (clearStateRef.current.tag === 'clearing') {
-      clearPendingRef.current = true;
+      clearStateRef.current = { ...clearStateRef.current, pendingRetry: true };
       return;
     }
     if (clearStateRef.current.tag !== 'idle') {
       return;
     }
-    clearPendingRef.current = false;
     const startAttempt = (): void => {
       const attempt = clearAttemptRef.current + 1;
       clearAttemptRef.current = attempt;
-      clearStateRef.current = { tag: 'clearing', attempt };
+      clearStateRef.current = { tag: 'clearing', attempt, pendingRetry: false };
       const runClear = async (): Promise<void> => {
         try {
           await clearSystemSearchIndex();
           if (clearAttemptRef.current === attempt) {
             clearStateRef.current = { tag: 'cleared' };
-            clearPendingRef.current = false;
           }
         } catch (error: unknown) {
           reportSystemSearchFailure('clear', error);
           if (clearAttemptRef.current === attempt) {
+            const retry =
+              hasPendingClearRetry(clearStateRef.current) &&
+              shouldClearIndexRef.current &&
+              isSystemSearchSyncEnabled();
             clearStateRef.current = { tag: 'idle' };
-            const retry = clearPendingRef.current && shouldClearIndexRef.current;
-            clearPendingRef.current = false;
             if (retry) {
               startAttempt();
             }
@@ -164,7 +167,6 @@ export function SystemSearchIndexMount(): null {
     return () => {
       clearAttemptRef.current += 1;
       clearStateRef.current = { tag: 'idle' };
-      clearPendingRef.current = false;
       appStateSubscription.remove();
       detach();
       syncRef.current = null;
@@ -210,12 +212,9 @@ export function SystemSearchIndexMount(): null {
   useEffect(() => {
     if (shouldClearIndex) {
       ensureSystemSearchCleared();
-    } else {
-      clearPendingRef.current = false;
-      if (clearStateRef.current.tag !== 'idle') {
-        clearAttemptRef.current += 1;
-        clearStateRef.current = { tag: 'idle' };
-      }
+    } else if (clearStateRef.current.tag !== 'idle') {
+      clearAttemptRef.current += 1;
+      clearStateRef.current = { tag: 'idle' };
     }
     const previous = prevSyncStateRef.current;
     prevSyncStateRef.current = { status, enabled };

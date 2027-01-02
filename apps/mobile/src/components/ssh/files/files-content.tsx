@@ -19,7 +19,7 @@ import {
   retryTransfer,
   type SshTransfer,
 } from '@/lib/ssh/files/transfers';
-import { useSessionTransfers } from '@/lib/ssh/files/use-file-actions';
+import { useSessionTransfers } from '@/lib/ssh/files/use-session-transfers';
 import { type SftpBrowserPhase } from '@/lib/ssh/files/use-sftp-browser';
 import { type SshSession } from '@/lib/ssh/session/types';
 import { registerTempFile } from '@/lib/temp-file-registry';

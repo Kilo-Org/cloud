@@ -1,4 +1,4 @@
-import { createElement, type ReactNode, useCallback, useSyncExternalStore } from 'react';
+import { createElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, TestRenderer } from '@/test/renderer';
@@ -6,11 +6,10 @@ import { act, TestRenderer } from '@/test/renderer';
 import {
   clearAllTransfers,
   publishTransfers,
-  sessionTransfersSnapshot,
   type SshTransfer,
-  subscribeSessionTransfers,
   transfers,
 } from '@/lib/ssh/files/transfers-state';
+import { useSessionTransfers } from '@/lib/ssh/files/use-session-transfers';
 import { TransfersTray } from './transfers-tray';
 
 const probe = vi.hoisted(() => ({
@@ -119,12 +118,7 @@ function SessionTray({
   callbacks: Callbacks;
 }>) {
   onRender();
-  const subscribe = useCallback(
-    (listener: () => void) => subscribeSessionTransfers(sessionId, listener),
-    [sessionId]
-  );
-  const getSnapshot = useCallback(() => sessionTransfersSnapshot(sessionId), [sessionId]);
-  const rows = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const rows = useSessionTransfers(sessionId);
   return createElement(TransfersTray, {
     transfers: rows,
     onCancel: callbacks.onCancel,

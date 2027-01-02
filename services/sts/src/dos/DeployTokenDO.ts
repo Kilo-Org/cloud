@@ -1731,14 +1731,22 @@ export class DeployTokenDO extends DurableObject<Env> {
       ) {
         continue;
       }
+      const marked = this.#db
+        .update(schema.deployToken)
+        .set({ deleteCause: 'grant_withdrawn' })
+        .where(
+          and(
+            eq(schema.deployToken.slot, row.slot),
+            eq(schema.deployToken.state, 'active'),
+            isNull(schema.deployToken.deleteCause)
+          )
+        )
+        .returning({ slot: schema.deployToken.slot })
+        .get();
+      if (marked === undefined) continue;
       console.warn('sts: deploy token owed for deletion; its grant was withdrawn or narrowed', {
         workload: row.workload,
       });
-      this.#db
-        .update(schema.deployToken)
-        .set({ deleteCause: 'grant_withdrawn' })
-        .where(eq(schema.deployToken.slot, row.slot))
-        .run();
     }
   }
 

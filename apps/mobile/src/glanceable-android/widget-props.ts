@@ -114,6 +114,45 @@ export function buildAndroidWidgetProps(
   };
 }
 
+/**
+ * Keep counts, status, wake time, footer and the New agent action on lock-screen
+ * instances while dropping every private session title, approval affordance,
+ * and title-bearing spoken label. Never mutates the cached Home props.
+ */
+export function redactWidgetPropsForKeyguard(props: AndroidWidgetProps): AndroidWidgetProps {
+  const { home } = props;
+  return {
+    ...props,
+    ...(home === undefined
+      ? {}
+      : {
+          home: {
+            ...home,
+            primaryTitle: null,
+            waitingAgents: [],
+            scheduledAgents: [],
+            approvalKey: null,
+            canApprove: false,
+          },
+        }),
+    homeCopy: {
+      ...props.homeCopy,
+      title: null,
+      waitingAgents: [],
+      scheduledAgents: [],
+      actionLine: null,
+      approveFailed: '',
+      accessibilityLabel: props.homeCopy.keyguardAccessibilityLabel,
+    },
+    actionFeedback: null,
+    actions: {
+      ...props.actions,
+      approve: false,
+    },
+    accessibilityLabel: props.homeCopy.keyguardAccessibilityLabel,
+  };
+}
+
 /** Aging the Home widget never overwrites confirmed counts or checkedAt. */
 // eslint-disable-next-line max-params -- preserve existing injected-format API and separate Home-only data
 export function buildCurrentWidgetProps(

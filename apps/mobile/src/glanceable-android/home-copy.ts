@@ -57,6 +57,8 @@ export type AndroidWidgetHomeCopy = {
   waitingAgents: { title: string; reason: string }[];
   scheduledAgents: { title: string; time: string | null }[];
   accessibilityLabel: string;
+  /** Spoken label after title-bearing and approval details are removed. */
+  keyguardAccessibilityLabel: string;
 };
 
 const WAIT_REASON_KEYS = {
@@ -163,6 +165,10 @@ export function buildAndroidHomeCopy(
           glanceableCountMessage(home.primaryKind, home.primaryCount, formatCount, translate),
           ...secondaryCounts.map(line => line.text),
         ];
+  const joiner = translate('common.listJoiner');
+  const openAgents = translate('glanceable.openAgents');
+  const spokenLabel = (lead: string | null | undefined): string =>
+    [status, ...counts, lead, footer, openAgents].filter(Boolean).join(joiner);
   return {
     statusKind: home.status,
     primaryKind: home.primaryKind,
@@ -190,14 +196,7 @@ export function buildAndroidHomeCopy(
       title: glanceableSessionTitle(agent.title) ?? translate('common.agent'),
       time: scheduledAgentTime(agent.scheduledAt, translate, formatClock),
     })),
-    accessibilityLabel: [
-      status,
-      ...counts,
-      actionLine ?? wake?.value ?? title,
-      footer,
-      translate('glanceable.openAgents'),
-    ]
-      .filter(Boolean)
-      .join(translate('common.listJoiner')),
+    accessibilityLabel: spokenLabel(actionLine ?? wake?.value ?? title),
+    keyguardAccessibilityLabel: spokenLabel(wake?.value),
   };
 }

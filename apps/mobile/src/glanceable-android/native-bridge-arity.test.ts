@@ -117,6 +117,7 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
     for (const name of [
       'isPromotionCapable',
       'isDeviceLocked',
+      'isKeyguardWidget',
       'start',
       'update',
       'end',
@@ -153,6 +154,18 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
     expect(block).toContain('Function("isDeviceLocked") {');
     expect(block).toContain('ApprovalGate.isDeviceLocked(context)');
     expect(block).not.toContain('.runOnQueue(');
+  });
+
+  it('exposes the keyguard-widget read synchronously for one widget id', () => {
+    expect(declaredArity('isKeyguardWidget')).toBe(1);
+    expect(bridgedArity('isKeyguardWidget')).toBe(1);
+    const block = registration('isKeyguardWidget');
+    expect(block).toContain('Function("isKeyguardWidget") {');
+    expect(block).not.toContain('AsyncFunction("isKeyguardWidget")');
+    expect(block).not.toContain('.runOnQueue(');
+    expect(block).toContain('AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY');
+    expect(block).toContain('AppWidgetProviderInfo.WIDGET_CATEGORY_KEYGUARD');
+    expect(block).toMatch(/catch \(error: RuntimeException\) \{\s*true\s*\}/);
   });
 
   /**

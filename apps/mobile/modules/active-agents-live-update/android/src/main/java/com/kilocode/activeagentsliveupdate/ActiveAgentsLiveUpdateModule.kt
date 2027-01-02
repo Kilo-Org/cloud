@@ -3,6 +3,8 @@ package com.kilocode.activeagentsliveupdate
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -80,6 +82,20 @@ class ActiveAgentsLiveUpdateModule : Module() {
     // a response that arrives while the device is locked cannot act.
     Function("isDeviceLocked") {
       ApprovalGate.isDeviceLocked(context)
+    }
+
+    // A placed widget can live on the Home screen or the lock screen. Read the
+    // host category for this instance so the JS side can redact private session
+    // titles on the keyguard. An absent extra (-1) is a Home host, and a failed
+    // query fails closed to the keyguard so titles never leak.
+    Function("isKeyguardWidget") { widgetId: Int ->
+      try {
+        val options = AppWidgetManager.getInstance(context).getAppWidgetOptions(widgetId)
+        val category = options.getInt(AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY, -1)
+        category > 0 && (category and AppWidgetProviderInfo.WIDGET_CATEGORY_KEYGUARD) != 0
+      } catch (error: RuntimeException) {
+        true
+      }
     }
 
     // The card's content and actions travel as one record so both entry points

@@ -40,11 +40,12 @@ import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 import { renderActiveAgentsWidget, WIDGET_NAME } from './active-agents-widget';
 import { androidSink, handleAppStateActive } from './android-sink';
 import { formatGlanceableClock, isWidgetRtl } from './count-format';
-import { getStoredWidgetSnapshot, setWidgetSnapshot } from './live-update';
+import { getStoredWidgetSnapshot, isKeyguardWidget, setWidgetSnapshot } from './live-update';
 import {
   type AndroidWidgetProps,
   buildCurrentWidgetProps,
   buildGenericWidgetProps,
+  redactWidgetPropsForKeyguard,
 } from './widget-props';
 
 // Register the Android sink and persist mirror at import time: headless refresh
@@ -210,7 +211,10 @@ export async function handleWidgetTask(task: WidgetTaskHandlerProps): Promise<vo
     }
   }
 
-  renderWidget(renderActiveAgentsWidget(props, widgetInfo, isWidgetRtl()));
+  const renderedProps = isKeyguardWidget(widgetInfo.widgetId)
+    ? redactWidgetPropsForKeyguard(props)
+    : props;
+  renderWidget(renderActiveAgentsWidget(renderedProps, widgetInfo, isWidgetRtl()));
   if (widgetAction === 'WIDGET_CLICK' && clickAction === LEGACY_APPROVE_CLICK_ACTION) {
     try {
       await Linking.openURL(OPEN_AGENTS_URI);
@@ -289,10 +293,13 @@ export async function handleHomeWidgetRefresh(rawPayload: unknown): Promise<void
             superseded = true;
             throw new Error('Home widget refresh superseded');
           }
-          const props =
+          const builtProps =
             terminal || data === null
               ? buildGenericWidgetProps(translate, 'privacy')
               : buildPropsForSnapshot(data.snapshot);
+          const props = isKeyguardWidget(info.widgetId)
+            ? redactWidgetPropsForKeyguard(builtProps)
+            : builtProps;
           return renderActiveAgentsWidget(props, info, isWidgetRtl());
         },
       });

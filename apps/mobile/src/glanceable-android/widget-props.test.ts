@@ -15,6 +15,7 @@ import {
   buildAndroidWidgetProps,
   buildCurrentWidgetProps,
   buildGenericWidgetProps,
+  redactWidgetPropsForKeyguard,
 } from './widget-props';
 
 const NOW = 1_750_000_000_000;
@@ -288,6 +289,95 @@ describe('shared Home presentation localization', () => {
     expect(props.accessibilityLabel).not.toContain(', ');
     expect(props.homeCopy.accessibilityLabel).toContain('、');
     expect(props.homeCopy.accessibilityLabel).not.toContain(', ');
+  });
+
+  it('redacts keyguard titles, approvals and spoken titles while preserving Home counts and actions', () => {
+    setSurfaceExtras({ newestSessionTitle: null, actionFeedback: 'couldNotApprove' });
+    const props = propsFor(MIXED);
+    const cachedHome = props.home;
+    const cachedCopy = props.homeCopy;
+    const redacted = redactWidgetPropsForKeyguard(props);
+
+    expect(redacted).not.toBe(props);
+    expect(redacted.home).not.toBe(cachedHome);
+    expect(redacted.homeCopy).not.toBe(cachedCopy);
+    expect(redacted.home).toMatchObject({
+      primaryKind: cachedHome?.primaryKind,
+      primaryCount: cachedHome?.primaryCount,
+      status: cachedHome?.status,
+      checkedAt: cachedHome?.checkedAt,
+      scheduledAt: cachedHome?.scheduledAt,
+      canCreate: true,
+      primaryTitle: null,
+      waitingAgents: [],
+      scheduledAgents: [],
+      approvalKey: null,
+      canApprove: false,
+    });
+    expect(redacted.homeCopy).toMatchObject({
+      statusKind: cachedCopy.statusKind,
+      primaryKind: cachedCopy.primaryKind,
+      primaryCount: cachedCopy.primaryCount,
+      primaryLabel: cachedCopy.primaryLabel,
+      secondaryCounts: cachedCopy.secondaryCounts,
+      footer: cachedCopy.footer,
+      wake: cachedCopy.wake,
+      title: null,
+      waitingAgents: [],
+      scheduledAgents: [],
+      actionLine: null,
+      approveFailed: '',
+      accessibilityLabel: redacted.accessibilityLabel,
+    });
+    expect(redacted.actionFeedback).toBeNull();
+    expect(redacted.actions).toEqual({ ...props.actions, approve: false });
+    expect(redacted.actions.newAgent).toBe(true);
+    expect(redacted.accessibilityLabel).toBe(redacted.homeCopy.accessibilityLabel);
+    expect(redacted.homeCopy.accessibilityLabel).toContain('2 Needs input');
+    expect(redacted.homeCopy.accessibilityLabel).toContain(
+      `Checked clock:${MIXED.snapshot.updatedAt}`
+    );
+    expect(redacted.homeCopy.accessibilityLabel).not.toContain('Permission title');
+    expect(redacted.homeCopy.accessibilityLabel).not.toContain('Could not approve');
+
+    const serialized = JSON.stringify(redacted);
+    expect(serialized).not.toContain('Tap Approve');
+    for (const title of [
+      'Permission title',
+      'Question title',
+      'Running title',
+      'Schedule title',
+      'Idle title',
+    ]) {
+      expect(serialized).not.toContain(title);
+    }
+
+    // The cached Home props stay untouched for Home-screen instances.
+    expect(cachedHome?.primaryTitle).toBe('Permission title');
+    expect(cachedHome?.waitingAgents.length).toBeGreaterThan(0);
+    expect(cachedHome?.canApprove).toBe(true);
+    expect(cachedCopy.title).toBe('Permission title');
+    expect(cachedCopy.waitingAgents.length).toBeGreaterThan(0);
+    expect(cachedCopy.scheduledAgents.length).toBeGreaterThan(0);
+    expect(cachedCopy.accessibilityLabel).toContain('Could not approve');
+    expect(cachedCopy.accessibilityLabel).not.toBe(redacted.accessibilityLabel);
+    expect(cachedCopy.actionLine).toBe('Could not approve');
+    expect(props.actionFeedback).toBe('couldNotApprove');
+    expect(props.actions.approve).toBe(true);
+  });
+
+  it('keeps retained Home counts and footer in the keyguard spoken label past activity expiry', () => {
+    vi.setSystemTime(Date.parse(MIXED.snapshot.expiresAt) + 1);
+    const props = buildCurrentWidgetProps(MIXED.snapshot, translate, String, clock, MIXED);
+    const redacted = redactWidgetPropsForKeyguard(props);
+
+    expect(redacted.homeCopy.accessibilityLabel).toContain('2 Needs input');
+    expect(redacted.homeCopy.accessibilityLabel).toContain(
+      `Last known · clock:${MIXED.snapshot.updatedAt}`
+    );
+    expect(redacted.homeCopy.accessibilityLabel).not.toContain('Status expired');
+    expect(redacted.homeCopy.accessibilityLabel).not.toContain('Permission title');
+    expect(redacted.accessibilityLabel).toBe(redacted.homeCopy.accessibilityLabel);
   });
 
   it.each([

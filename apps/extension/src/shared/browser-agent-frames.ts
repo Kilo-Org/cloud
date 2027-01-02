@@ -529,6 +529,8 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
       }
     }
 
+    let documentRootSeen = false;
+
     const visit = (node: AxNode, atDepth: number, nested: boolean): void => {
       if (lines.length >= (input.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)) {
         truncated = true;
@@ -539,9 +541,13 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
       const role = collapseWhitespace(axText(node.role));
 
       // A nested document root belongs to a child frame, never to this tree:
-      // Only a frame that was read in full may render its own root.
-      if (nested && role === 'RootWebArea') {
-        return;
+      // Only the tree's own root, the first top-level document root, may render.
+      if (role === 'RootWebArea') {
+        if (nested || documentRootSeen) {
+          return;
+        }
+
+        documentRootSeen = true;
       }
       const name = collapseWhitespace(axText(node.name)).slice(0, MAX_BROWSER_TOOL_NAME_LENGTH);
       const backendNodeId = node.backendDOMNodeId;

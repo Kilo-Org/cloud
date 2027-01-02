@@ -136,6 +136,59 @@ async function readCreateCacheEpoch(
   }
 }
 
+type CreateCacheEpochRead = {
+  promise: Promise<number | undefined>;
+  isSettled: () => boolean;
+  settledEpoch: () => number | undefined;
+};
+
+function startCreateCacheEpochRead(
+  c: Context<ApiContext>,
+  kiloUserId: string
+): CreateCacheEpochRead {
+  const deadlineAt = Date.now() + 2_000;
+  let settled = false;
+  let epoch: number | undefined;
+  let resolvePromise!: (value: number | undefined) => void;
+  const promise = new Promise<number | undefined>(resolve => {
+    resolvePromise = resolve;
+  });
+  const timer = setTimeout(() => settle(undefined), Math.max(0, deadlineAt - Date.now()));
+  const settle = (value: number | undefined) => {
+    if (settled) return;
+    settled = true;
+    epoch = value;
+    clearTimeout(timer);
+    resolvePromise(value);
+  };
+  try {
+    const epochPromise = getSessionAccessCacheDO(
+      c.env,
+      { kiloUserId },
+      { retry: stubRetryForDeadline(deadlineAt) }
+    ).getInvalidationEpoch();
+    void Promise.resolve(epochPromise).then(
+      value => settle(Date.now() >= deadlineAt ? undefined : value),
+      () => settle(undefined)
+    );
+  } catch {
+    settle(undefined);
+  }
+  return {
+    promise,
+    isSettled: () => settled,
+    settledEpoch: () => (settled ? epoch : undefined),
+  };
+}
+
+function retainPendingCacheEpoch(c: Context<ApiContext>, epochRead: CreateCacheEpochRead) {
+  if (epochRead.isSettled()) return;
+  const task = epochRead.promise.then(() => undefined);
+  const executionContext = getOptionalExecutionContext(c);
+  if (executionContext) executionContext.waitUntil(task);
+  else void task;
+}
+
 async function handleV1Create(
   c: Context<ApiContext>,
   assertion: CloudAgentSessionScopeAssertion,
@@ -147,9 +200,13 @@ async function handleV1Create(
 
   const kiloUserId = c.get('user_id');
   const legacyOrganizationId = c.get('legacyOrganizationId');
-  const cacheEpoch = await readCreateCacheEpoch(c, kiloUserId);
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const parentSessionId = body.parentSessionId ?? assertion.rootKiloSessionId;
+  const epochRead = startCreateCacheEpochRead(c, kiloUserId);
+  // Let an already-settled epoch publish before the transaction snapshots it, without
+  // holding the transaction open or waiting for an in-flight epoch.
+  await Promise.resolve();
+  let cacheEpoch: number | undefined;
   let result: Awaited<ReturnType<typeof runV1CreateTransaction>>;
   try {
     result = await runV1CreateTransaction(c, db, {
@@ -158,8 +215,12 @@ async function handleV1Create(
       kiloUserId,
       legacyOrganizationId,
       parentSessionId,
+      captureCacheEpoch: () => {
+        cacheEpoch = epochRead.settledEpoch();
+      },
     });
   } catch (error) {
+    retainPendingCacheEpoch(c, epochRead);
     if (error instanceof ScopedCreateSsoRefusal) {
       return legacyOrganizationSsoRefusal(
         c,
@@ -168,6 +229,7 @@ async function handleV1Create(
     }
     throw error;
   }
+  retainPendingCacheEpoch(c, epochRead);
 
   if (result.status === 'adopted') {
     try {
@@ -196,10 +258,12 @@ function runV1CreateTransaction(
     kiloUserId: string;
     legacyOrganizationId: string | undefined;
     parentSessionId: string;
+    captureCacheEpoch?: () => void;
   }
 ) {
   const { assertion, body, kiloUserId, legacyOrganizationId, parentSessionId } = params;
   return db.transaction(async tx => {
+    params.captureCacheEpoch?.();
     const retirement = await sessionRetirementForCreation(tx, {
       kiloUserId,
       sessionId: body.sessionId,
@@ -771,16 +835,21 @@ async function respondToV1Create(
     return c.json({ success: false, error: 'session_scope_conflict' }, 409);
   }
 
-  await warmScopedSessionAccessCache(
-    c,
-    {
-      kiloUserId: c.get('user_id'),
-      sessionId,
-      organizationId: result.row.organization_id,
-      cloudAgentSessionScopeId: assertion.cloudAgentSessionId,
-    },
-    cacheEpoch
-  );
+  if (cacheEpoch !== undefined) {
+    const warm = warmScopedSessionAccessCache(
+      c,
+      {
+        kiloUserId: c.get('user_id'),
+        sessionId,
+        organizationId: result.row.organization_id,
+        cloudAgentSessionScopeId: assertion.cloudAgentSessionId,
+      },
+      cacheEpoch
+    );
+    const executionContext = getOptionalExecutionContext(c);
+    if (executionContext) executionContext.waitUntil(warm);
+    else await warm;
+  }
 
   if (result.status === 'created' || result.status === 'adopted') {
     const session = mapSessionEventRow(result.row);

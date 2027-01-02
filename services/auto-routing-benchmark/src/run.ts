@@ -247,7 +247,7 @@ import {
   getChunk,
   getPaidCaseStartedAt,
   getPaidCaseStartedAtStatement,
-  getSchedulerOverrides,
+  getCachedSchedulerOverrides,
   hasScheduledChunks,
   hasUnsettledChunks,
   listSettledSchedulerRuns,
@@ -1728,26 +1728,51 @@ export async function drainQueue(
     options.skipped?.push('nothing_pending');
     return null;
   }
-  const catalog = await fetchExecutableBenchmarkModelCatalog(
+  const identity = resolveRunIdentity(config);
+  let catalogFromCache = false;
+  let catalog = await fetchExecutableBenchmarkModelCatalog(
     env,
-    resolveRunIdentity(config),
+    identity,
     fetch,
     undefined,
     options.ctx,
     {
+      cache: true,
       requiredModelPairs: [...pending, ...remeasures].map(row => ({
         model: row.model,
         variant: variantFromStorage(row.variant),
       })),
+      onSource: source => {
+        catalogFromCache = source === 'cache';
+      },
     }
   );
-  const checked = pending.map(row => ({
+  let checked = pending.map(row => ({
     row,
     failure: benchmarkPairUnavailability(catalog, {
       model: row.model,
       variant: variantFromStorage(row.variant),
     }),
   }));
+  if (catalogFromCache && checked.some(({ failure }) => failure !== null)) {
+    // Never turn a cached catalog into a permanent unavailable decision: refresh first and
+    // decide from the fresh result. A refresh failure propagates so the drain stays retryable.
+    catalog = await fetchExecutableBenchmarkModelCatalog(
+      env,
+      identity,
+      fetch,
+      undefined,
+      options.ctx,
+      { cache: true, refresh: true }
+    );
+    checked = pending.map(row => ({
+      row,
+      failure: benchmarkPairUnavailability(catalog, {
+        model: row.model,
+        variant: variantFromStorage(row.variant),
+      }),
+    }));
+  }
   await failPendingProfiles(
     env.BENCH_DB,
     current,
@@ -2134,7 +2159,7 @@ export async function dispatchScheduler(env: Env, ctx?: SecretsExecutionContext)
     if (!(await keepLease())) return;
     const { config } = resolveSchedulerConfig(
       env.BENCHMARK_SCHEDULER_CONFIG,
-      (await getSchedulerOverrides(env.BENCH_DB)).overrides
+      (await getCachedSchedulerOverrides(env.BENCH_DB)).overrides
     );
     if (!(await keepLease())) return;
     // Deliver cancellation intents whose payer set is already gone, then re-read the chunk
@@ -2268,7 +2293,7 @@ export async function refillScheduledClaims(env: Env): Promise<void> {
     if (cutoverAt === null) return;
     const { config } = resolveSchedulerConfig(
       env.BENCHMARK_SCHEDULER_CONFIG,
-      (await getSchedulerOverrides(env.BENCH_DB)).overrides
+      (await getCachedSchedulerOverrides(env.BENCH_DB)).overrides
     );
     const { count, activeSlots } = await dispatchClaims(env, config, {
       token: dispatchToken,
@@ -3185,7 +3210,7 @@ async function processScheduledChunk(
   let state: RunState | undefined;
   try {
     try {
-      state = await getRunState(env, claim.run_id);
+      state = await getScheduledRunState(env, claim.run_id);
     } catch {
       // The reserved claim has not opened a paid case or called the model: a transient
       // snapshot read is a no-model-call wait, not an automatic attempt.
@@ -3720,6 +3745,84 @@ type RunState = {
   measurementRevision: number;
 };
 
+type RunSnapshot = Omit<RunState, 'status'>;
+type ScheduledRunSnapshotCacheEntry = {
+  snapshot: RunSnapshot;
+  expiresAt: number;
+};
+
+export const SCHEDULED_RUN_SNAPSHOT_CACHE_TTL_MS = 30_000;
+export const SCHEDULED_RUN_SNAPSHOT_CACHE_MAX_ENTRIES = 64;
+const scheduledRunSnapshotCache = new Map<
+  D1Database,
+  Map<string, ScheduledRunSnapshotCacheEntry>
+>();
+let scheduledRunSnapshotCacheGeneration = 0;
+
+/** Drops cached scheduled-chunk run snapshots for one binding/run, or everything when omitted. */
+export function invalidateScheduledRunSnapshotCache(db?: D1Database, runId?: string): void {
+  scheduledRunSnapshotCacheGeneration += 1;
+  if (!db) {
+    scheduledRunSnapshotCache.clear();
+    return;
+  }
+  if (runId === undefined) {
+    scheduledRunSnapshotCache.delete(db);
+    return;
+  }
+  const bucket = scheduledRunSnapshotCache.get(db);
+  if (!bucket) return;
+  bucket.delete(runId);
+  if (bucket.size === 0) scheduledRunSnapshotCache.delete(db);
+}
+
+function trimScheduledRunSnapshotCache(): void {
+  let total = 0;
+  for (const bucket of scheduledRunSnapshotCache.values()) total += bucket.size;
+  while (total > SCHEDULED_RUN_SNAPSHOT_CACHE_MAX_ENTRIES) {
+    const oldestDb = scheduledRunSnapshotCache.keys().next().value;
+    if (oldestDb === undefined) break;
+    const bucket = scheduledRunSnapshotCache.get(oldestDb);
+    if (!bucket) break;
+    const oldestRunId = bucket.keys().next().value;
+    if (oldestRunId === undefined) {
+      scheduledRunSnapshotCache.delete(oldestDb);
+      continue;
+    }
+    bucket.delete(oldestRunId);
+    total -= 1;
+    if (bucket.size === 0) scheduledRunSnapshotCache.delete(oldestDb);
+  }
+}
+
+function readScheduledRunSnapshot(db: D1Database, runId: string): RunSnapshot | null {
+  const bucket = scheduledRunSnapshotCache.get(db);
+  const cached = bucket?.get(runId);
+  if (!bucket || !cached) return null;
+  if (cached.expiresAt > Date.now()) {
+    bucket.delete(runId);
+    bucket.set(runId, cached);
+    return cached.snapshot;
+  }
+  bucket.delete(runId);
+  if (bucket.size === 0) scheduledRunSnapshotCache.delete(db);
+  return null;
+}
+
+function cacheScheduledRunSnapshot(db: D1Database, runId: string, snapshot: RunSnapshot): void {
+  let bucket = scheduledRunSnapshotCache.get(db);
+  if (!bucket) {
+    bucket = new Map();
+    scheduledRunSnapshotCache.set(db, bucket);
+  }
+  bucket.delete(runId);
+  bucket.set(runId, {
+    snapshot,
+    expiresAt: Date.now() + SCHEDULED_RUN_SNAPSHOT_CACHE_TTL_MS,
+  });
+  trimScheduledRunSnapshotCache();
+}
+
 async function loadRunState(env: Env, runId: string): Promise<RunState | null> {
   // Snapshots taken at startRun time so a mid-run admin edit can't skew them.
   const result = await getRunWithModels(env.BENCH_DB, runId);
@@ -3747,6 +3850,25 @@ async function loadRunState(env: Env, runId: string): Promise<RunState | null> {
 export async function getRunState(env: Env, runId: string): Promise<RunState> {
   const state = await loadRunState(env, runId);
   if (!state) throw new Error(`unknown run ${runId}`);
+  return state;
+}
+
+/**
+ * Scheduled chunks read the admission snapshot after `startChunk` has fenced a live
+ * `running` claim. Only the immutable admission fields and model rows are cached; the
+ * fenced status is derived from that check, while every other caller keeps reading live.
+ */
+async function getScheduledRunState(env: Env, runId: string): Promise<RunState> {
+  const db = env.BENCH_DB;
+  const cached = readScheduledRunSnapshot(db, runId);
+  if (cached !== null) return { ...cached, status: 'running' };
+  const generation = scheduledRunSnapshotCacheGeneration;
+  const state = await loadRunState(env, runId);
+  if (!state) throw new Error(`unknown run ${runId}`);
+  if (generation === scheduledRunSnapshotCacheGeneration) {
+    const { status: _status, ...snapshot } = state;
+    cacheScheduledRunSnapshot(db, runId, snapshot);
+  }
   return state;
 }
 
@@ -4240,27 +4362,56 @@ async function processDeciderJob(
       }
       return token;
     };
-    let catalogForProbes: Promise<z.infer<typeof BenchmarkModelCatalogSchema>> | undefined;
-    const probeCatalogEntry = async (model: string): Promise<CatalogModel> => {
-      catalogForProbes ??= mintedToken(KILO_API_AUDIENCE).then(token => {
+    type ProbeCatalogLoad = {
+      catalog: z.infer<typeof BenchmarkModelCatalogSchema>;
+      fromCache: boolean;
+    };
+    let catalogForProbes: Promise<ProbeCatalogLoad> | undefined;
+    const loadProbeCatalog = (refresh = false): Promise<ProbeCatalogLoad> =>
+      mintedToken(KILO_API_AUDIENCE).then(async token => {
         if (!benchmarkOrgId) throw new Error(`run ${message.runId} has no benchmarkOrgId`);
-        return fetchExecutableBenchmarkModelCatalog(
+        let fromCache = false;
+        const catalog = await fetchExecutableBenchmarkModelCatalog(
           env,
           { benchmarkUserId, benchmarkOrgId },
           fetch,
           token,
-          ctx
+          ctx,
+          {
+            cache: true,
+            refresh,
+            onSource: source => {
+              fromCache = source === 'cache';
+            },
+          }
         );
+        return { catalog, fromCache };
       });
+    const loadCatalogOrDefer = async (
+      promise: Promise<ProbeCatalogLoad>
+    ): Promise<ProbeCatalogLoad> => {
       // A catalog read that fails after the paid case started is a transient lookup failure,
       // not a missing template: the case is cleared and the chunk retried, never failed.
-      const catalog = await catalogForProbes.catch(error => {
+      try {
+        return await promise;
+      } catch (error) {
         throw new BenchmarkCatalogLoadError(
           `Benchmark model catalog could not be loaded: ${formatError(error).error}`,
           'catalog_load'
         );
-      });
-      const entry = catalog.data.find(candidate => candidate.id === model);
+      }
+    };
+    const probeCatalogEntry = async (model: string): Promise<CatalogModel> => {
+      catalogForProbes ??= loadProbeCatalog();
+      const loaded = await loadCatalogOrDefer(catalogForProbes);
+      let entry = loaded.catalog.data.find(candidate => candidate.id === model);
+      if (!entry && loaded.fromCache) {
+        // A cached catalog must not permanently reject a probe lane: refresh before making
+        // the unsupported decision, and let a refresh failure stay retryable.
+        const fresh = await loadCatalogOrDefer(loadProbeCatalog(true));
+        catalogForProbes = Promise.resolve(fresh);
+        entry = fresh.catalog.data.find(candidate => candidate.id === model);
+      }
       if (!entry) {
         throw new BenchmarkProbeFamilyError(
           `Probe lane cannot run: ${model} is not in the executable model catalog.`,

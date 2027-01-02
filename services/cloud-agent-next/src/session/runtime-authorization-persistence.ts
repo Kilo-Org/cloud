@@ -36,6 +36,22 @@ export function tokenHasRuntimeAuthorizationClaim(token: string | undefined): bo
 }
 
 /**
+ * Value-bearing detection for admission predicates: a malformed claim must not
+ * authorize a runtime credential. Verification still validates the claim.
+ */
+export function hasRuntimeAuthorizationObjectClaim(claims: unknown): boolean {
+  if (typeof claims !== 'object' || claims === null || !('runtimeAuthorization' in claims)) {
+    return false;
+  }
+  const value = claims.runtimeAuthorization;
+  return typeof value === 'object' && value !== null;
+}
+
+export function tokenHasRuntimeAuthorizationObjectClaim(token: string | undefined): boolean {
+  return token ? hasRuntimeAuthorizationObjectClaim(jwt.decode(token)) : false;
+}
+
+/**
  * A permanent refusal: a caller without a destination asked for a runtime
  * token. Tokens are issued per destination, so no retry or other member of the
  * scope can serve it; the runtime credential proxy denies it.

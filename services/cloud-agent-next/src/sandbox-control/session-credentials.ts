@@ -8,7 +8,7 @@ import {
 import { withTimeout } from '@kilocode/worker-utils';
 import { GitLabAuthTypeSchema } from '@kilocode/worker-utils/gitlab-credential';
 import { GitHubAppTypeSchema } from '@kilocode/worker-utils/github-authorization';
-import { tokenHasRuntimeAuthorizationClaim } from '../session/runtime-authorization-persistence.js';
+import { tokenHasRuntimeAuthorizationObjectClaim } from '../session/runtime-authorization-persistence.js';
 import {
   networkSecretGrantsSchema,
   networkSecretEnvironment,
@@ -592,7 +592,7 @@ export function hasRuntimeCredentialProxy(grant: SessionCredentialGrant): boolea
     grant.containmentEnabled !== false &&
     grant.kilo.runtimeProxy !== undefined &&
     (grant.kilo.runtimeCredentialKind !== undefined ||
-      tokenHasRuntimeAuthorizationClaim(grant.kilo.token))
+      tokenHasRuntimeAuthorizationObjectClaim(grant.kilo.token))
   );
 }
 
@@ -1543,7 +1543,7 @@ export async function prepareCredentialGrant(
     invalidCredentials();
   }
   const modernRuntimeAuthorization =
-    singleMemberRuntimeCredential || tokenHasRuntimeAuthorizationClaim(token.data);
+    singleMemberRuntimeCredential || tokenHasRuntimeAuthorizationObjectClaim(token.data);
   diagnostic?.fact({
     tokenClass: modernRuntimeAuthorization ? 'runtime_authorized' : 'legacy',
   });

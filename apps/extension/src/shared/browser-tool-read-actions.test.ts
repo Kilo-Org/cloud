@@ -1141,6 +1141,174 @@ describe('browser_find', () => {
       "The search stopped after 50000 lines, at button 'Item 49999'; the rest of the page was not searched."
     );
   });
+
+  it('does not echo hidden text from the truncation-boundary line in an agent find', async () => {
+    const { session } = createSession({
+      axNodes: PAST_FIND_BOUND_TREE,
+      frameTree: MAIN_ONLY_FRAME_TREE,
+    });
+    const agentSession: BrowserToolPageSession = {
+      ...session,
+      send: (method, params) => {
+        if (method === 'Page.createIsolatedWorld') {
+          return Promise.resolve({ executionContextId: 5 });
+        }
+
+        if (method === 'Runtime.evaluate') {
+          const expression = String(params?.['expression']);
+          const candidateJson = /var CANDIDATES = new Set\((\[[^\n]*\])\);/u.exec(expression)?.[1];
+
+          if (candidateJson !== undefined) {
+            const candidates = JSON.parse(candidateJson) as readonly string[];
+            const hiddenHere = candidates.filter(name => name === 'Item 49999');
+
+            return Promise.resolve({
+              result: { value: JSON.stringify({ hidden: hiddenHere, values: [] }) },
+            });
+          }
+
+          return Promise.resolve({ result: { value: '{"hidden":[],"values":[]}' } });
+        }
+
+        return session.send(method, params);
+      },
+    };
+    const result = await runReadBrowserTool('browser_find', { text: 'Needle 9' }, agentSession, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+    const text = String(result.ok ? result.value : '');
+
+    expect(text).toContain("after button 'Item 49998'");
+    expect(text).not.toContain('Item 49999');
+  });
+
+  it('caps find hidden-text probes at the matches the handler renders', async () => {
+    const expressions: string[] = [];
+    const matchCount = 30;
+    const { session } = createSession({
+      axNodes: [
+        axNode({
+          childIds: Array.from({ length: matchCount }, (_, i) => `m${String(i)}`),
+          nodeId: 'root',
+          role: 'generic',
+        }),
+        ...Array.from({ length: matchCount }, (_, i) =>
+          axNode({
+            backendDOMNodeId: 100 + i,
+            name: `Match ${String(i)}`,
+            nodeId: `m${String(i)}`,
+            role: 'button',
+          })
+        ),
+      ],
+      frameTree: MAIN_ONLY_FRAME_TREE,
+    });
+    const agentSession: BrowserToolPageSession = {
+      ...session,
+      send: (method, params) => {
+        if (method === 'Page.createIsolatedWorld') {
+          return Promise.resolve({ executionContextId: 5 });
+        }
+
+        if (method === 'Runtime.evaluate') {
+          expressions.push(String(params?.['expression']));
+
+          return Promise.resolve({ result: { value: '{"hidden":[],"values":[]}' } });
+        }
+
+        return session.send(method, params);
+      },
+    };
+    const result = await runReadBrowserTool('browser_find', { text: 'Match' }, agentSession, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+
+    expect(String(result.ok ? result.value : '')).toContain('Found 20 match(es) for "Match"');
+    const hiddenProbes = expressions.filter(expression => expression.includes('CANDIDATES'));
+
+    expect(hiddenProbes).toHaveLength(1);
+    const probe = hiddenProbes[0] ?? '';
+    const candidateJson = /var CANDIDATES = new Set\((\[[^\n]*\])\);/u.exec(probe)?.[1];
+    const candidates: readonly string[] =
+      candidateJson === undefined ? [] : (JSON.parse(candidateJson) as string[]);
+
+    expect(candidates).toContain('Match 0');
+    expect(candidates).not.toContain('Match 25');
+    expect(candidates.length).toBeLessThanOrEqual(80);
+  });
+
+  it('bounds follow-up hidden probes and reads sensitive values once for a long hidden run', async () => {
+    const expressions: string[] = [];
+    const hiddenCount = 500;
+    const hidden = new Set(Array.from({ length: hiddenCount }, (_, i) => `Hidden ${String(i)}`));
+    const { session } = createSession({
+      axNodes: [
+        axNode({ childIds: ['panel'], nodeId: 'root', role: 'generic' }),
+        axNode({
+          backendDOMNodeId: 10,
+          childIds: [
+            'match',
+            ...Array.from({ length: hiddenCount }, (_, i) => `h${String(i)}`),
+            'tail',
+          ],
+          name: 'Panel',
+          nodeId: 'panel',
+          role: 'region',
+        }),
+        axNode({ backendDOMNodeId: 11, name: 'Needle', nodeId: 'match', role: 'button' }),
+        ...Array.from({ length: hiddenCount }, (_, i) =>
+          axNode({
+            backendDOMNodeId: 100 + i,
+            name: `Hidden ${String(i)}`,
+            nodeId: `h${String(i)}`,
+            role: 'button',
+          })
+        ),
+        axNode({ backendDOMNodeId: 9999, name: 'Visible tail', nodeId: 'tail', role: 'button' }),
+      ],
+      frameTree: MAIN_ONLY_FRAME_TREE,
+    });
+    const agentSession: BrowserToolPageSession = {
+      ...session,
+      send: (method, params) => {
+        if (method === 'Page.createIsolatedWorld') {
+          return Promise.resolve({ executionContextId: 5 });
+        }
+
+        if (method === 'Runtime.evaluate') {
+          const expression = String(params?.['expression']);
+          expressions.push(expression);
+          const candidateJson = /var CANDIDATES = new Set\((\[[^\n]*\])\);/u.exec(expression)?.[1];
+
+          if (candidateJson !== undefined) {
+            const candidates = JSON.parse(candidateJson) as readonly string[];
+            const hiddenHere = candidates.filter(name => hidden.has(name));
+
+            return Promise.resolve({
+              result: { value: JSON.stringify({ hidden: hiddenHere, values: [] }) },
+            });
+          }
+
+          return Promise.resolve({ result: { value: '{"hidden":[],"values":[]}' } });
+        }
+
+        return session.send(method, params);
+      },
+    };
+    const result = await runReadBrowserTool('browser_find', { text: 'Needle' }, agentSession, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+    const text = String(result.ok ? result.value : '');
+    const hiddenProbes = expressions.filter(expression => expression.includes('CANDIDATES'));
+    const sensitiveProbes = expressions.filter(expression => expression.includes("probe('values'"));
+
+    expect(text).toContain('Found 1 match(es) for "Needle"');
+    expect(text).toContain('- button "Visible tail"');
+    expect(text).not.toContain('Hidden 0');
+    expect(text).not.toContain(`Hidden ${String(hiddenCount - 1)}`);
+    expect(hiddenProbes.length).toBeLessThanOrEqual(10);
+    expect(sensitiveProbes).toHaveLength(1);
+  });
 });
 
 describe('browser_take_screenshot', () => {

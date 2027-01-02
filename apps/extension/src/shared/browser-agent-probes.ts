@@ -1277,6 +1277,11 @@ export interface FrameAgentProbes {
   readonly sensitiveValues: readonly string[];
 }
 
+export interface FrameAgentProbeOptions {
+  /** False skips re-reading sensitive field values on a follow-up hidden-text probe. */
+  readonly includeSensitiveValues?: boolean | undefined;
+}
+
 /**
  * Both per-frame snapshot probes in one isolated world: a single
  * `Page.createIsolatedWorld` call supplies the context for the hidden-text and
@@ -1288,8 +1293,15 @@ export const readFrameAgentProbes = async (
   session: Pick<BrowserToolPageSession, 'send' | 'probeWorlds'>,
   frameId: string,
   candidates: readonly string[],
-  sessionId?: string
+  sessionId?: string,
+  options: FrameAgentProbeOptions = {}
 ): Promise<FrameAgentProbes> => {
+  const includeSensitiveValues = options.includeSensitiveValues !== false;
+
+  if (candidates.length === 0 && !includeSensitiveValues) {
+    return { hiddenText: new Set(), sensitiveValues: [] };
+  }
+
   const cache = isolatedWorldCacheOf(session);
   let executionContextId = cache.peek(frameId, sessionId);
   const retryCache = executionContextId === undefined ? undefined : cache;
@@ -1330,16 +1342,19 @@ export const readFrameAgentProbes = async (
     retryCache,
     retryFrameId
   );
-  const sensitivePromise = readProbePayloadInContext(
-    session,
-    executionContextId,
-    SENSITIVE_VALUES_PROBE_EXPRESSION,
-    parseSensitiveValuesPayload,
-    sessionId,
-    retryCache,
-    retryFrameId
-  );
-  const [first, sensitive] = await Promise.all([hiddenPromise, sensitivePromise]);
+  const sensitivePromise = includeSensitiveValues
+    ? readProbePayloadInContext(
+        session,
+        executionContextId,
+        SENSITIVE_VALUES_PROBE_EXPRESSION,
+        parseSensitiveValuesPayload,
+        sessionId,
+        retryCache,
+        retryFrameId
+      )
+    : undefined;
+  const first = await hiddenPromise;
+  const sensitive = sensitivePromise === undefined ? undefined : await sensitivePromise;
   const { names, unchecked } = await hiddenNamesOf({
     candidates,
     first,

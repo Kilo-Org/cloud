@@ -1915,6 +1915,18 @@ export const filterAgentNetworkRequests = <Request extends Pick<BrowserNetworkRe
 export const UNCHECKED_TEXT_NOTE =
   '... (text left out: the page is too large to check for text it hides from the user)';
 
+/** Extra lines past a rendered snippet that each follow-up hidden probe checks ahead. */
+const SCOPED_PROBE_LOOKAHEAD_LINES = 32;
+/** Follow-up probe passes before falling back to checking every remaining printed name once. */
+const MAX_SCOPED_PROBE_ROUNDS = 8;
+
+export interface ProbeCandidateContext {
+  /** True when the capture hit its line bound and a caller may print the last line. */
+  readonly truncated: boolean;
+  /** Extra following lines past what the caller renders, probed ahead to shorten the fixpoint. */
+  readonly lookahead: number;
+}
+
 export interface AgentSnapshotView extends AgentSnapshotCapture {
   /** True when the caller may not read at least one frame, so the bridge can say so. */
   readonly hasWithheldFrames: boolean;
@@ -1941,7 +1953,7 @@ export const captureAgentSnapshotView = async (
     readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
     /** Selects the names the hidden-text probe checks; defaults to every printed name. */
     readonly selectProbeCandidates?:
-      | ((lines: readonly AgentSnapshotLine[]) => readonly string[])
+      | ((lines: readonly AgentSnapshotLine[], context: ProbeCandidateContext) => readonly string[])
       | undefined;
   } = {}
 ): Promise<AgentSnapshotView> => {
@@ -1960,11 +1972,20 @@ export const captureAgentSnapshotView = async (
   });
   const inventory = await readFrames();
   const parents = frameParentMap(inventory.frames);
-  const candidateSelector =
-    options.selectProbeCandidates ?? (lines => lines.map(line => line.name));
-  const candidatesOf = (lines: readonly AgentSnapshotLine[]): string[] => [
+  const candidateSelector: (
+    lines: readonly AgentSnapshotLine[],
+    context: ProbeCandidateContext
+  ) => readonly string[] = options.selectProbeCandidates ?? (lines => lines.map(line => line.name));
+  const contextFor = (lookahead: number): ProbeCandidateContext => ({
+    lookahead,
+    truncated: capture.truncated,
+  });
+  const candidatesOf = (
+    lines: readonly AgentSnapshotLine[],
+    context: ProbeCandidateContext
+  ): string[] => [
     ...new Set(
-      candidateSelector(lines)
+      candidateSelector(lines, context)
         .map(name => name.trim())
         .filter(name => name !== '')
     ),
@@ -1974,12 +1995,21 @@ export const captureAgentSnapshotView = async (
   const probedNames = new Set<string>();
   let unchecked = false;
 
-  const probeNames = async (names: readonly string[]): Promise<void> => {
+  const probeNames = async (
+    names: readonly string[],
+    includeSensitiveValues: boolean
+  ): Promise<void> => {
+    if (names.length === 0 && !includeSensitiveValues) {
+      return;
+    }
+
     const frameProbes = await Promise.all(
       capture.readableFrameIds.map(frameId => {
         const sessionId = frameSessionIdOf(parents, capture.childSessions, frameId);
 
-        return readFrameAgentProbes(session, frameId, names, sessionId);
+        return readFrameAgentProbes(session, frameId, names, sessionId, {
+          includeSensitiveValues,
+        });
       })
     );
 
@@ -2013,22 +2043,52 @@ export const captureAgentSnapshotView = async (
     return lines;
   };
 
+  const probeRemainingNames = async (lines: readonly AgentSnapshotLine[]): Promise<void> => {
+    const remaining = new Set<string>();
+
+    for (const line of lines) {
+      const name = line.name.trim();
+
+      if (name !== '' && !probedNames.has(name)) {
+        remaining.add(name);
+      }
+    }
+
+    for (const name of remaining) {
+      probedNames.add(name);
+    }
+
+    await probeNames([...remaining], false);
+  };
+
   // The hidden-text filter only asks about the names the caller's output can show, so a scoped caller probes only those.
-  const initialCandidates = candidatesOf(capture.lines);
+  const initialCandidates = candidatesOf(capture.lines, contextFor(0));
 
   for (const name of initialCandidates) {
     probedNames.add(name);
   }
 
-  await probeNames(initialCandidates);
+  await probeNames(initialCandidates, true);
   let lines = buildLines();
 
   if (options.selectProbeCandidates !== undefined) {
     // Filtering hidden lines or masking a value can pull another line into a rendered snippet; probe those names too.
-    for (;;) {
-      const nextCandidates = candidatesOf(lines).filter(name => !probedNames.has(name));
+    for (let round = 0; ; round += 1) {
+      // Probe ahead only once filtering has removed a line; an unchanged render needs no extra candidates.
+      const lookahead = lines.length < capture.lines.length ? SCOPED_PROBE_LOOKAHEAD_LINES : 0;
+      const nextCandidates = candidatesOf(lines, contextFor(lookahead)).filter(
+        name => !probedNames.has(name)
+      );
 
       if (nextCandidates.length === 0) {
+        break;
+      }
+
+      if (round >= MAX_SCOPED_PROBE_ROUNDS) {
+        // Pathological pages with a long hidden run: check every remaining printed name once, so filtering cannot expose an unchecked one.
+        // eslint-disable-next-line no-await-in-loop -- the follow-up probe must finish before the final lines are built.
+        await probeRemainingNames(lines);
+        lines = buildLines();
         break;
       }
 
@@ -2037,7 +2097,7 @@ export const captureAgentSnapshotView = async (
       }
 
       // eslint-disable-next-line no-await-in-loop -- the next candidates depend on what this probe finds.
-      await probeNames(nextCandidates);
+      await probeNames(nextCandidates, false);
       lines = buildLines();
     }
   }

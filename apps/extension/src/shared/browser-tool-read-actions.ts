@@ -29,6 +29,7 @@ import type {
   AgentReadScope,
   AgentScreenshotGeometry,
   BrowserAgentFrame,
+  ProbeCandidateContext,
 } from './browser-agent-frames';
 import {
   captureAgentSnapshotView,
@@ -546,7 +547,8 @@ const describeFindLine = (line: BrowserAriaSnapshotLine): string => {
  */
 const findSnippetCandidateNames = (
   lines: readonly BrowserAriaSnapshotLine[],
-  makePattern: () => SearchPattern
+  makePattern: () => SearchPattern,
+  context: ProbeCandidateContext
 ): readonly string[] => {
   const pattern = makePattern();
 
@@ -560,6 +562,10 @@ const findSnippetCandidateNames = (
     for (const [index, line] of lines.entries()) {
       if (pattern.test(findableLineText(line))) {
         matches.push(index);
+
+        if (matches.length >= MAX_BROWSER_TOOL_FIND_MATCHES) {
+          break;
+        }
       }
     }
   } catch {
@@ -582,10 +588,14 @@ const findSnippetCandidateNames = (
 
     for (const following of lines.slice(
       index + 1,
-      index + 1 + MAX_BROWSER_TOOL_FIND_CONTEXT_LINES
+      index + 1 + MAX_BROWSER_TOOL_FIND_CONTEXT_LINES + context.lookahead
     )) {
       add(following);
     }
+  }
+
+  if (context.truncated) {
+    add(lines.at(-1));
   }
 
   return names;
@@ -642,7 +652,10 @@ const captureScopedSnapshot = async (
   capture: {
     readonly mergeRefs?: boolean | undefined;
     readonly selectProbeCandidates?:
-      | ((lines: readonly BrowserAriaSnapshotLine[]) => readonly string[])
+      | ((
+          lines: readonly BrowserAriaSnapshotLine[],
+          context: ProbeCandidateContext
+        ) => readonly string[])
       | undefined;
   } = {}
 ): Promise<BrowserAriaSnapshotCapture> => {
@@ -1006,7 +1019,8 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
     { maxLines: MAX_BROWSER_TOOL_FIND_LINES },
     {
       mergeRefs: true,
-      selectProbeCandidates: lines => findSnippetCandidateNames(lines, makeSelectorPattern),
+      selectProbeCandidates: (lines, context) =>
+        findSnippetCandidateNames(lines, makeSelectorPattern, context),
     }
   );
   const matches: number[] = [];

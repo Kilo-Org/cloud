@@ -2,13 +2,13 @@ import { dateTimeFormat } from '@/lib/intl-cache';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
-export const DAY_PART_OPTIONS: Intl.DateTimeFormatOptions = {
+const DAY_PART_OPTIONS: Intl.DateTimeFormatOptions = {
   year: 'numeric',
   month: '2-digit',
   day: '2-digit',
 };
 
-export const DAY_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
+const DAY_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
   ...DAY_PART_OPTIONS,
   hour: '2-digit',
   minute: '2-digit',
@@ -18,7 +18,7 @@ export const DAY_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
 
 type DateTimeField = 'year' | 'month' | 'day' | 'hour' | 'minute' | 'second';
 
-export type ZonedDateParts = Pick<ZonedDateTimeParts, 'year' | 'month' | 'day'>;
+type ZonedDateParts = Pick<ZonedDateTimeParts, 'year' | 'month' | 'day'>;
 
 export type ZonedDateTimeParts = {
   year: number;

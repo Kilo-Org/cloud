@@ -1,6 +1,6 @@
 import { Content, Portal, Root } from '@rn-primitives/dialog';
-import { useCallback, useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Keyboard, Pressable, View } from 'react-native';
 
 import { DestructiveConfirmDialog } from '@/components/destructive-confirm-dialog';
 import { useAppUnlocked } from '@/lib/app-unlock-status-context';
@@ -67,6 +67,14 @@ function PresentedDialogCard({
   // `accessibilityViewIsModal`, which is set on the card's content below. Hold
   // the veil only while presented: the lock screen lives in the covered tree.
   useModalSurfaceHold(appUnlocked);
+  // Keep mounted fields from staying first responder while hidden: a focused
+  // input can otherwise keep or raise the keyboard over the unlock screen and
+  // still receive typing or a submit key. Children stay mounted so drafts hold.
+  useEffect(() => {
+    if (!appUnlocked) {
+      Keyboard.dismiss();
+    }
+  }, [appUnlocked]);
   return (
     <Root
       open

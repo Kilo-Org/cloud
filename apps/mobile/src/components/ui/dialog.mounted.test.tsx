@@ -20,7 +20,14 @@ vi.mock('@rn-primitives/dialog', () => ({
   Close: 'DialogClose',
   Trigger: 'DialogTrigger',
 }));
-vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View', Text: 'Text' }));
+const keyboardDismiss = vi.hoisted(() => vi.fn<() => void>());
+
+vi.mock('react-native', () => ({
+  Keyboard: { dismiss: keyboardDismiss },
+  Pressable: 'Pressable',
+  View: 'View',
+  Text: 'Text',
+}));
 // The confirm surface is a native sheet, which this suite does not measure; its
 // module graph needs the sheet library.
 vi.mock('@/components/destructive-confirm-dialog', () => ({
@@ -38,6 +45,7 @@ beforeEach(() => {
   for (const renderer of mounted.splice(0)) {
     renderer.unmount();
   }
+  keyboardDismiss.mockClear();
 });
 
 it('holds the modal veil while the card is mounted and releases it on unmount', () => {
@@ -251,4 +259,35 @@ it('keeps the dialog backdrop out of focus order while preserving tap-to-dismiss
   });
 
   expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+it('dismisses the keyboard when the app locks while the dialog stays mounted', () => {
+  function Caller({ status }: { status: AppLockStatus }) {
+    return (
+      <AppUnlockStatusContext.Provider value={status}>
+        <DialogCard onClose={() => undefined}>{createElement(Text, null, 'draft')}</DialogCard>
+      </AppUnlockStatusContext.Provider>
+    );
+  }
+
+  act(() => {
+    mounted.push(TestRenderer.create(<Caller status="unlocked" />));
+  });
+  const [renderer] = mounted;
+  if (!renderer) {
+    throw new Error('the dialog card did not mount');
+  }
+  expect(keyboardDismiss).not.toHaveBeenCalled();
+
+  act(() => {
+    renderer.update(<Caller status="locked" />);
+  });
+  expect(keyboardDismiss).toHaveBeenCalledTimes(1);
+  expect(renderer.root.findAllByType('DialogContent' as never)).toHaveLength(1);
+  expect(renderer.root.findByType('Text' as never).props.children).toBe('draft');
+
+  act(() => {
+    renderer.update(<Caller status="unlocked" />);
+  });
+  expect(keyboardDismiss).toHaveBeenCalledTimes(1);
 });

@@ -70,6 +70,8 @@ const provider = z.enum([...requestProvider.options, 'vercel']);
 const size = z.enum(SANDBOX_SIZES);
 const persistence = z.enum(SANDBOX_PERSISTENCE_MODES);
 const repositoryPolicy = z.literal('isolated-read-only');
+/** Preserve the SDK's documented input behavior of stripping unknown repository fields. */
+const sandboxRepositoryInput = sandboxRepositorySchema.strip();
 const sandboxInput = z
   .strictObject({
     provider: requestProvider.optional(),
@@ -80,7 +82,7 @@ const sandboxInput = z
      * entry per repository, each a branch override for a member the environment
      * already contains.
      */
-    repositories: z.array(sandboxRepositorySchema).max(100).optional(),
+    repositories: z.array(sandboxRepositoryInput).max(100).optional(),
     environmentId: z.uuid().optional(),
     profileId: z.uuid().optional(),
     idleTimeoutSeconds: z.int().min(60).max(1800).optional(),

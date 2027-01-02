@@ -29,6 +29,19 @@ export type {
   TerminalInput,
 } from './terminal.js';
 export { SandboxError } from './transport.js';
+export {
+  SANDBOX_DELETION_STATES,
+  SANDBOX_LIVE_PROCESS_STATES,
+  SANDBOX_PERSISTENCE_MODES,
+  SANDBOX_PROCESS_RECORD_STATES,
+  SANDBOX_PROCESS_SIGNALS,
+  SANDBOX_REPOSITORY_PLATFORMS,
+  SANDBOX_SIZES,
+  SANDBOX_STATUSES,
+  SANDBOX_WORKSPACE_MODES,
+  sandboxRepositorySchema,
+  sandboxUpdateSchema,
+} from './sandbox-v1-contracts.js';
 export { sandboxScopes } from './types.js';
 export type * from './types.js';
 

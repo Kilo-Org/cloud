@@ -1055,6 +1055,36 @@ void test('create sends branch overrides for an environment and refuses two repo
   assert.equal(calls.length, 1);
 });
 
+void test('create strips unknown repository fields and rejects invalid known fields', async () => {
+  const { client, calls } = mock(() => Response.json(sandbox, { status: 201 }));
+  await client.sandboxes.create({
+    repositories: [
+      {
+        platform: 'github',
+        fullName: 'acme/web',
+        unknownField: 'drop-me',
+      } as unknown as { platform: 'github'; fullName: string },
+    ],
+  });
+
+  assert.deepEqual(JSON.parse(calls[0]?.body ?? '{}'), {
+    repositories: [{ platform: 'github', fullName: 'acme/web' }],
+  });
+
+  for (const repository of [
+    { platform: 'bitbucket', fullName: 'acme/web' },
+    { platform: 'github', fullName: 'acme' },
+    { platform: 'github', fullName: 'acme/..' },
+    { platform: 'github', fullName: 'acme/web', branch: '' },
+  ]) {
+    await assert.rejects(client.sandboxes.create({ repositories: [repository] as never }), {
+      kind: 'InvalidRequest',
+      code: 'invalid_option',
+    });
+  }
+  assert.equal(calls.length, 1);
+});
+
 void test('streaming UTF-8 decoding handles split code points, BOM and invalid bytes', async () => {
   const raw = Uint8Array.from([
     0xef, 0xbb, 0xbf, 0x68, 0xc3, 0xa9, 0xf0, 0x9f, 0x98, 0x80, 0xff, 0xe2, 0x82,

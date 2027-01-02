@@ -2507,10 +2507,10 @@ describe('SessionIngestDO integration', () => {
       });
 
       await runInDurableObject(stub, async instance => {
-        const realHead = env.SESSION_INGEST_R2.head.bind(env.SESSION_INGEST_R2);
+        const realGet = env.SESSION_INGEST_R2.get.bind(env.SESSION_INGEST_R2);
         let replaced = false;
-        const spy = vi.spyOn(env.SESSION_INGEST_R2, 'head').mockImplementation(async key => {
-          if (replaced) return realHead(key);
+        const spy = vi.spyOn(env.SESSION_INGEST_R2, 'get').mockImplementation(async key => {
+          if (replaced) return realGet(key);
           replaced = true;
           await instance.ingest(
             [{ type: 'session_diff', data: [modifiedFile] }],
@@ -3079,9 +3079,9 @@ describe('SessionIngestDO integration', () => {
         nextCursor: null,
         omittedItemCount: 0,
       });
-      // Only the two over-ceiling parts keep their point reads; the other 29 added
-      // parts must not add a SQLite execution each.
-      expect(many.sqlExecutions - one.sqlExecutions).toBe(2);
+      // Over-ceiling parts are materialized in the same batched page query, so adding
+      // parts adds no per-part SQLite executions.
+      expect(many.sqlExecutions - one.sqlExecutions).toBe(0);
 
       const freshSessionId = 'ses_sdk_page_compact_fresh_00001';
       const freshStub = getStub(kiloUserId, freshSessionId);
@@ -3255,8 +3255,9 @@ describe('SessionIngestDO integration', () => {
         nextCursor: null,
         omittedItemCount: 0,
       });
-      // Only the two over-ceiling messages keep their body point reads.
-      expect(mixed.sqlExecutions - many.sqlExecutions).toBe(2);
+      // Over-ceiling messages are materialized in the same batched page query, so adding
+      // messages adds no per-message body point reads.
+      expect(mixed.sqlExecutions - many.sqlExecutions).toBe(0);
 
       const latestPage = await countRead(many.stub, { limit: 10 });
       expect(latestPage.result.messages.map(entry => entry.info.id)).toEqual(
@@ -3441,6 +3442,7 @@ describe('SessionIngestDO integration', () => {
         }
         const bucket = env.SESSION_INGEST_R2;
         const headKeys: string[] = [];
+        const getKeys: string[] = [];
         Object.defineProperty(instance, 'env', {
           value: {
             ...originalEnv,
@@ -3453,23 +3455,27 @@ describe('SessionIngestDO integration', () => {
                     raceFirstKey,
                     `message/${raceInfo.id}`
                   );
-                } else if (key === raceFirstKey) {
+                }
+                return bucket.head(key);
+              },
+              get: async (key: string) => {
+                getKeys.push(key);
+                if (key === raceFirstKey) {
                   state.storage.sql.exec(
                     'UPDATE ingest_items SET item_data_r2_key = ? WHERE item_id = ?',
                     raceSecondKey,
                     `message/${raceInfo.id}`
                   );
                 }
-                return bucket.head(key);
+                return bucket.get(key);
               },
-              get: (key: string) => bucket.get(key),
             },
           },
           configurable: true,
         });
         try {
           const result = await instance.readKiloSdkMessages({ limit: 1 });
-          return { result, headKeys };
+          return { result, headKeys, getKeys };
         } finally {
           Object.defineProperty(instance, 'env', {
             value: originalEnv,
@@ -3477,7 +3483,8 @@ describe('SessionIngestDO integration', () => {
           });
         }
       });
-      expect(race.headKeys).toEqual([racePrefetchKey, raceFirstKey, raceSecondKey]);
+      expect(race.headKeys).toEqual([racePrefetchKey]);
+      expect(race.getKeys).toEqual([raceFirstKey, raceSecondKey]);
       expect(race.result).toEqual({
         kind: 'retryable_failure',
         phase: 'message_scan',

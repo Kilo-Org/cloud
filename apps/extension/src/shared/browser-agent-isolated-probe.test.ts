@@ -187,13 +187,24 @@ describe('what a page can hide from the isolated probe', () => {
   });
 
   it.each([
-    ['<input id="field" autocomplete="current-password">', ['password']],
-    ['<input id="field" name="userPassword" type="text">', ['password']],
-    ['<input id="login-pwd" name="code" type="text">', ['password']],
-    ['<input id="show-password" type="checkbox">', []],
-    ['<button id="show-password">Show</button>', []],
-  ])('classifies %s', (html, kinds) => {
-    const answer = runInPage(html, 'target', { selector: 'input, button' });
+    ['<input id="field" type="password">', '#field', ['password']],
+    ['<input id="field" autocomplete="one-time-code">', '#field', ['one-time-code']],
+    ['<input id="field" autocomplete="section-a cc-number">', '#field', ['payment']],
+    ['<input id="field" name="card-number">', '#field', ['payment']],
+    ['<input id="field" name="email" type="email">', '#field', []],
+    ['<input id="field" autocomplete="current-password">', '#field', ['password']],
+    ['<input id="field" autocomplete="section-a new-password">', '#field', ['password']],
+    ['<input id="field" name="userPassword" type="text">', '#field', ['password']],
+    ['<input id="login_pwd" name="code">', '#login_pwd', ['password']],
+    ['<input id="login-pwd" name="code" type="text">', '#login-pwd', ['password']],
+    ['<textarea id="field" name="password"></textarea>', '#field', ['password']],
+    ['<select id="field" type="password"></select>', '#field', []],
+    ['<input id="field" type="checkbox" name="show-password">', '#field', []],
+    ['<input id="field" type="submit" name="password">', '#field', []],
+    ['<input id="show-password" type="checkbox">', '#show-password', []],
+    ['<button id="show-password">Show</button>', '#show-password', []],
+  ])('classifies %s', (html, selector, kinds) => {
+    const answer = runInPage(html, 'target', { selector });
 
     expect(answer).toMatchObject({ probe: { fields: kinds.map(kind => ({ kind })) } });
   });

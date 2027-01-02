@@ -39,6 +39,13 @@ type CachedUserPepper = {
 const userPepperCache = new Map<string, CachedUserPepper>();
 
 /**
+ * Cold misses for the same account in the same invalidation generation share one database read.
+ * An invalidation removes matching entries so later callers start a fresh read instead of joining
+ * a lookup whose answer may have been superseded.
+ */
+const inFlightUserPepperReads = new Map<string, Promise<KiloUserPepperResult | null | undefined>>();
+
+/**
  * Bumped on every invalidation. A cache miss captures it before awaiting the database read and
  * only writes its answer back when the generation is unchanged, so an invalidation that races
  * with an in-flight read cannot be undone by that read completing.
@@ -54,11 +61,15 @@ export function invalidateKiloUserPepperCache(userId?: string): void {
   userPepperCacheGeneration += 1;
   if (userId === undefined) {
     userPepperCache.clear();
+    inFlightUserPepperReads.clear();
     return;
   }
   const suffix = `\0${userId}`;
   for (const key of userPepperCache.keys()) {
     if (key.endsWith(suffix)) userPepperCache.delete(key);
+  }
+  for (const key of inFlightUserPepperReads.keys()) {
+    if (key.endsWith(suffix)) inFlightUserPepperReads.delete(key);
   }
 }
 
@@ -76,9 +87,9 @@ function cacheKiloUserPepper(key: string, result: KiloUserPepperResult): void {
  * The account row a bearer is verified against. The read is idempotent, so a retryable transport
  * fault is repeated once; an invalid, blocked or stale-pepper answer is returned unchanged.
  * Existing active accounts are served from a bounded TTL cache so repeated requests skip the
- * per-request pool and query.
+ * per-request pool and query, and concurrent cold misses share one in-flight lookup.
  */
-export async function readKiloUserPepper(
+export function readKiloUserPepper(
   connectionString: string,
   userId: string
 ): Promise<KiloUserPepperResult | null | undefined> {
@@ -89,22 +100,34 @@ export async function readKiloUserPepper(
       // Refresh insertion order so the map evicts the least recently used entry first.
       userPepperCache.delete(key);
       userPepperCache.set(key, cached);
-      return cached.result;
+      return Promise.resolve(cached.result);
     }
     userPepperCache.delete(key);
   }
 
+  const inFlight = inFlightUserPepperReads.get(key);
+  if (inFlight !== undefined) return inFlight;
+
   const generation = userPepperCacheGeneration;
-  const result = await readAccountRow(() => findKiloUserPepper(connectionString, userId));
-  if (
-    generation === userPepperCacheGeneration &&
-    result !== null &&
-    result !== undefined &&
-    !result.blocked
-  ) {
-    cacheKiloUserPepper(key, result);
-  }
-  return result;
+  const pending = readAccountRow(() => findKiloUserPepper(connectionString, userId))
+    .then(result => {
+      if (
+        generation === userPepperCacheGeneration &&
+        result !== null &&
+        result !== undefined &&
+        !result.blocked
+      ) {
+        cacheKiloUserPepper(key, result);
+      }
+      return result;
+    })
+    .finally(() => {
+      if (inFlightUserPepperReads.get(key) === pending) {
+        inFlightUserPepperReads.delete(key);
+      }
+    });
+  inFlightUserPepperReads.set(key, pending);
+  return pending;
 }
 
 /**

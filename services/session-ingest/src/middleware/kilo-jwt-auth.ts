@@ -112,6 +112,85 @@ export type KiloJwtAuthVariables = {
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
 
+const LEGACY_ORG_ACCESS_CACHE_MAX_ENTRIES = 1_024;
+const LEGACY_ORG_ACCESS_CACHE_TTL_MS = 2_000;
+
+type CachedLegacyOrgAccess = {
+  expiresAt: number;
+  kiloUserId: string;
+  organizationId: string;
+};
+
+/**
+ * Admitted legacy organization access decisions keyed by the full authorization context. Denials
+ * and database failures are never stored; the short TTL matches account-row revalidation so a
+ * membership revocation reaches warm isolates promptly even without explicit invalidation.
+ */
+const legacyOrgAccessCache = new Map<string, CachedLegacyOrgAccess>();
+
+/** Bumped on every invalidation so a racing database check cannot repopulate a stale decision. */
+let legacyOrgAccessCacheGeneration = 0;
+
+function legacyOrgAccessCacheKey(
+  connectionString: string,
+  interactive: boolean,
+  kiloUserId: string,
+  organizationId: string,
+  ssoOrganizationId: string | undefined
+): string {
+  return JSON.stringify([
+    connectionString,
+    interactive,
+    kiloUserId,
+    organizationId,
+    ssoOrganizationId ?? null,
+  ]);
+}
+
+/** Removes admitted legacy organization access decisions for the named scope, or all entries. */
+export function invalidateLegacyOrgAccessCache(userId?: string, organizationId?: string): void {
+  legacyOrgAccessCacheGeneration += 1;
+  if (userId === undefined) {
+    legacyOrgAccessCache.clear();
+    return;
+  }
+  for (const [key, entry] of legacyOrgAccessCache) {
+    if (
+      entry.kiloUserId === userId &&
+      (organizationId === undefined || entry.organizationId === organizationId)
+    ) {
+      legacyOrgAccessCache.delete(key);
+    }
+  }
+}
+
+function isLegacyOrgAccessCached(key: string): boolean {
+  const cached = legacyOrgAccessCache.get(key);
+  if (cached === undefined) return false;
+  if (cached.expiresAt <= Date.now()) {
+    legacyOrgAccessCache.delete(key);
+    return false;
+  }
+  // Refresh insertion order so the map evicts the least recently used entry first.
+  legacyOrgAccessCache.delete(key);
+  legacyOrgAccessCache.set(key, cached);
+  return true;
+}
+
+function cacheLegacyOrgAccess(key: string, kiloUserId: string, organizationId: string): void {
+  legacyOrgAccessCache.delete(key);
+  legacyOrgAccessCache.set(key, {
+    expiresAt: Date.now() + LEGACY_ORG_ACCESS_CACHE_TTL_MS,
+    kiloUserId,
+    organizationId,
+  });
+  while (legacyOrgAccessCache.size > LEGACY_ORG_ACCESS_CACHE_MAX_ENTRIES) {
+    const oldest = legacyOrgAccessCache.keys().next().value;
+    if (oldest === undefined) break;
+    legacyOrgAccessCache.delete(oldest);
+  }
+}
+
 /**
  * One decision for rename discovery and admission. `off` keeps the legacy behavior; `ready` is a
  * fully configured scoped arm; `refuse` is an opted-in arm the Worker cannot serve (invalid user
@@ -893,55 +972,68 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       return legacyRefusal(organizationRefusal(), 'bearer_refused');
     }
 
-    try {
-      const db = getWorkerDb(c.env.HYPERDRIVE.connectionString, {
-        statement_timeout: 2_000,
-      });
-      if (legacyInteractive) {
-        const access = await readInteractiveOrganizationAccess(db, {
-          kiloUserId: auth.userId,
-          organizationId: legacyOrganizationId,
-          amr: legacySsoOrganizationId !== undefined ? ['sso'] : undefined,
-          tokenOrganizationId: legacyOrganizationId,
-          ...(legacySsoOrganizationId !== undefined && {
-            ssoOrganizationId: legacySsoOrganizationId,
-          }),
+    const legacyOrgAccessKey = legacyOrgAccessCacheKey(
+      c.env.HYPERDRIVE.connectionString,
+      legacyInteractive,
+      auth.userId,
+      legacyOrganizationId,
+      legacySsoOrganizationId
+    );
+    if (!isLegacyOrgAccessCached(legacyOrgAccessKey)) {
+      const generation = legacyOrgAccessCacheGeneration;
+      try {
+        const db = getWorkerDb(c.env.HYPERDRIVE.connectionString, {
+          statement_timeout: 2_000,
         });
-        if (access !== 'admitted') {
-          const response = c.json(
-            {
-              success: false,
-              error: access === 'sso_required' ? 'sso_required' : 'Forbidden',
-            },
-            403,
-            { 'cache-control': 'no-store' }
-          );
-          return legacyRefusal(response, 'bearer_refused');
+        if (legacyInteractive) {
+          const access = await readInteractiveOrganizationAccess(db, {
+            kiloUserId: auth.userId,
+            organizationId: legacyOrganizationId,
+            amr: legacySsoOrganizationId !== undefined ? ['sso'] : undefined,
+            tokenOrganizationId: legacyOrganizationId,
+            ...(legacySsoOrganizationId !== undefined && {
+              ssoOrganizationId: legacySsoOrganizationId,
+            }),
+          });
+          if (access !== 'admitted') {
+            const response = c.json(
+              {
+                success: false,
+                error: access === 'sso_required' ? 'sso_required' : 'Forbidden',
+              },
+              403,
+              { 'cache-control': 'no-store' }
+            );
+            return legacyRefusal(response, 'bearer_refused');
+          }
+        } else {
+          const member = await hasEffectiveOrganizationAccess(db, {
+            kiloUserId: auth.userId,
+            organizationId: legacyOrganizationId,
+          });
+          if (!member) {
+            return legacyRefusal(organizationRefusal(), 'bearer_refused');
+          }
         }
-      } else {
-        const member = await hasEffectiveOrganizationAccess(db, {
-          kiloUserId: auth.userId,
-          organizationId: legacyOrganizationId,
-        });
-        if (!member) {
-          return legacyRefusal(organizationRefusal(), 'bearer_refused');
+        if (generation === legacyOrgAccessCacheGeneration) {
+          cacheLegacyOrgAccess(legacyOrgAccessKey, auth.userId, legacyOrganizationId);
         }
-      }
-    } catch (error) {
-      const response = c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
-        'cache-control': 'no-store',
-        'retry-after': '5',
-      });
-      if (!isDbFailureReported(error)) {
-        console.error({
-          event: 'legacy_organization_access_check_failed',
-          stage: 'legacy_auth',
-          ...describeDbFailure(error),
+      } catch (error) {
+        const response = c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+          'cache-control': 'no-store',
+          'retry-after': '5',
         });
+        if (!isDbFailureReported(error)) {
+          console.error({
+            event: 'legacy_organization_access_check_failed',
+            stage: 'legacy_auth',
+            ...describeDbFailure(error),
+          });
+        }
+        return activeRead
+          ? observeActiveSessionsAuthRefusal(response, 'verification_unavailable')
+          : response;
       }
-      return activeRead
-        ? observeActiveSessionsAuthRefusal(response, 'verification_unavailable')
-        : response;
     }
   }
 

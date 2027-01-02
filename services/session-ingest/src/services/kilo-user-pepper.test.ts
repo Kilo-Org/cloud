@@ -192,6 +192,57 @@ describe('readKiloUserPepper', () => {
     await expectInvalidatedInFlightLookupNotCached(() => invalidateKiloUserPepperCache());
   });
 
+  it('coalesces concurrent cold misses into one account lookup', async () => {
+    let resolveLookup!: (value: typeof account) => void;
+    const pendingLookup = new Promise<typeof account>(resolve => {
+      resolveLookup = resolve;
+    });
+    findKiloUserPepper.mockReturnValueOnce(pendingLookup);
+
+    const first = readKiloUserPepper(connectionString, user);
+    const second = readKiloUserPepper(connectionString, user);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(1);
+
+    resolveLookup(account);
+    await expect(Promise.all([first, second])).resolves.toEqual([account, account]);
+    await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual(account);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts a fresh lookup after invalidation instead of joining the invalidated read', async () => {
+    const staleAccount = { pepper: 'pepper-stale', blocked: false };
+    const freshAccount = { pepper: 'pepper-fresh', blocked: false };
+    let resolveStale!: (value: typeof staleAccount) => void;
+    const pendingStale = new Promise<typeof staleAccount>(resolve => {
+      resolveStale = resolve;
+    });
+    findKiloUserPepper.mockReturnValueOnce(pendingStale).mockResolvedValueOnce(freshAccount);
+
+    const staleRead = readKiloUserPepper(connectionString, user);
+    invalidateKiloUserPepperCache(user);
+    await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual(freshAccount);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+
+    resolveStale(staleAccount);
+    await expect(staleRead).resolves.toEqual(staleAccount);
+    await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual(freshAccount);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+  });
+
+  it('propagates a failed shared lookup and cleans up for a later retry', async () => {
+    const failure = failedQuery({ code: '57014' });
+    findKiloUserPepper.mockRejectedValueOnce(failure).mockResolvedValueOnce(account);
+
+    const first = readKiloUserPepper(connectionString, user);
+    const second = readKiloUserPepper(connectionString, user);
+    await expect(first).rejects.toBe(failure);
+    await expect(second).rejects.toBe(failure);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(1);
+
+    await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual(account);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps cache entries separate by connection string', async () => {
     findKiloUserPepper.mockResolvedValue(account);
 

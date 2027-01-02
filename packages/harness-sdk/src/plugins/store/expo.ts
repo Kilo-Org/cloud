@@ -1,7 +1,6 @@
 import type { Layer } from 'effect';
 import type { SessionStore, StoreError } from '../../core/storage.js';
-import type { Gate, SqlDriver, SqlMethod, SqlValue } from './driver.js';
-import { gateFor } from './driver.js';
+import { gateFor, type Gate, type SqlDriver, type SqlMethod, type SqlValue } from './driver.js';
 import { layerSqliteStore } from './sqlite.js';
 
 /**
@@ -167,7 +166,7 @@ const runOn = async (
  * builds the driver itself it passes no gate, because its connection already
  * holds the gate for the whole operation or transaction.
  */
-const driverFor = (database: ExpoDatabase, gate: Gate | undefined): SqlDriver => {
+const driverFor = (database: ExpoDatabase, gate?: Gate): SqlDriver => {
   const cache: PoolCache = { pools: new Map(), latest: undefined };
   let released = false;
 
@@ -205,7 +204,7 @@ const expoDriver = (database: ExpoDatabase): SqlDriver => driverFor(database, ga
 
 /** Opens the store on a database the caller already opened, and still closes. */
 const layerExpoStore = (database: ExpoDatabase): Layer.Layer<SessionStore, StoreError> =>
-  layerSqliteStore(driverFor(database, undefined));
+  layerSqliteStore(driverFor(database));
 
 export type { ExpoDatabase, ExpoStatement };
 export { expoDriver, layerExpoStore };

@@ -79,12 +79,13 @@ enum AppleModelBudget {
     tools: [AppleModelAccountingTool],
     messages: [AppleModelAccountingMessage]
   ) -> String {
-    var low: UInt32 = 2166136261
-    var high: UInt32 = 2166136261 ^ 2654435769
+    var low: UInt32 = AppleModelRequestIdentityContract.offset
+    var high: UInt32 = AppleModelRequestIdentityContract.offset ^ AppleModelRequestIdentityContract.alt
 
     func mix(_ value: UInt32) {
-      low = (low ^ value) &* 16777619
-      high = (high ^ (value &+ 0x85ebca6b)) &* 16777619
+      low = (low ^ value) &* AppleModelRequestIdentityContract.prime
+      let upper = high ^ (value &+ AppleModelRequestIdentityContract.mixAddend)
+      high = upper &* AppleModelRequestIdentityContract.prime
     }
 
     func feedString(_ value: String) {
@@ -96,7 +97,9 @@ enum AppleModelBudget {
 
     func hex(_ value: UInt32) -> String {
       let text = String(value, radix: 16)
-      return String(repeating: "0", count: max(0, 8 - text.count)) + text
+      return String(
+        repeating: "0", count: max(0, AppleModelRequestIdentityContract.wordHexWidth - text.count)
+      ) + text
     }
 
     feedString(system)

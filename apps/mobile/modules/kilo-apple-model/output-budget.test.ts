@@ -3,6 +3,7 @@ import { URL } from 'node:url';
 
 import { expect, it } from 'vitest';
 
+import { checkRequestIdentityContract } from '../../scripts/generate-request-identity-contract.mjs';
 import { NATIVE_TOOL_SCHEMA_LIMITS } from '../../src/lib/chat/native-tool-schema-bounds';
 import { runSwiftChecks, swiftToolchain } from '../../src/test/swift-toolchain';
 
@@ -28,6 +29,10 @@ function swiftFunctionSource(name: string): string {
 }
 
 const toolchain = swiftToolchain();
+
+it('keeps the request identity contract in sync with TypeScript and Swift', () => {
+  expect(checkRequestIdentityContract()).toEqual([]);
+});
 
 it('uses the counted transcript budget for generation and reported truncation', () => {
   const responseLimitSource = swiftFunctionSource('responseLimit');
@@ -155,6 +160,8 @@ if (toolchain === undefined) {
       binaryName: 'budget-tests',
       sources: [
         new URL('ios/AppleModelBudget.swift', import.meta.url),
+        new URL('ios/RequestIdentityContract.swift', import.meta.url),
+        new URL('tests/AppleModelRequestIdentityVectors.swift', import.meta.url),
         new URL('tests/AppleModelBudgetTests.swift', import.meta.url),
       ],
     });

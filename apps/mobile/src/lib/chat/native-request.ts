@@ -3,6 +3,13 @@ import { type ModelRequest, type ToolDefinition } from '@kilocode/harness-sdk';
 
 import { type NativeTool, nativeTools } from './native-tool-schema';
 import { offeredTools } from './offered-tools';
+import {
+  REQUEST_IDENTITY_HASH_ALT,
+  REQUEST_IDENTITY_HASH_MIX_ADDEND,
+  REQUEST_IDENTITY_HASH_OFFSET,
+  REQUEST_IDENTITY_HASH_PRIME,
+  REQUEST_IDENTITY_WORD_HEX_WIDTH,
+} from './request-identity-contract';
 
 /** How long a converted tool schema stays reusable. */
 export const NATIVE_TOOL_SCHEMA_CACHE_TTL_MS = 5 * 60_000;
@@ -130,10 +137,6 @@ export type NativeToolResult = {
   readonly accounting?: string;
 };
 
-const HASH_OFFSET = 2166136261;
-const HASH_PRIME = 16777619;
-const HASH_ALT = 2654435769;
-
 /**
  * A stable identity for the native request input. Native and JavaScript
  * compute the same digest from the same canonical fields, so a resumed round
@@ -141,12 +144,16 @@ const HASH_ALT = 2654435769;
  * trusting an entry count.
  */
 export function nativeRequestAccounting(native: NativeRequest): string {
-  let low = HASH_OFFSET;
-  let high = (HASH_OFFSET ^ HASH_ALT) >>> 0;
+  let low = REQUEST_IDENTITY_HASH_OFFSET;
+  let high = (REQUEST_IDENTITY_HASH_OFFSET ^ REQUEST_IDENTITY_HASH_ALT) >>> 0;
   const mix = (value: number): void => {
     const v = value >>> 0;
-    low = Math.imul(low ^ v, HASH_PRIME) >>> 0;
-    high = Math.imul(high ^ ((v + 2246822507) >>> 0), HASH_PRIME) >>> 0;
+    low = Math.imul(low ^ v, REQUEST_IDENTITY_HASH_PRIME) >>> 0;
+    high =
+      Math.imul(
+        high ^ ((v + REQUEST_IDENTITY_HASH_MIX_ADDEND) >>> 0),
+        REQUEST_IDENTITY_HASH_PRIME
+      ) >>> 0;
   };
   const feedString = (value = ''): void => {
     const text = value;
@@ -162,7 +169,8 @@ export function nativeRequestAccounting(native: NativeRequest): string {
       mix(scalar.codePointAt(0) ?? 0);
     }
   };
-  const hex = (value: number): string => (value >>> 0).toString(16).padStart(8, '0');
+  const hex = (value: number): string =>
+    (value >>> 0).toString(16).padStart(REQUEST_IDENTITY_WORD_HEX_WIDTH, '0');
 
   feedString(native.system);
   const tools = native.tools ?? [];

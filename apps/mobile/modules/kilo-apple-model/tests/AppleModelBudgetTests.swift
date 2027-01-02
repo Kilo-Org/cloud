@@ -16,34 +16,16 @@
       }
     }
 
-    // The request identity matches the JavaScript canonical hash and changes
-    // whenever any field of the request input changes.
-    let tools = [
-      AppleModelAccountingTool(name: "time", description: "Current time", parameters: "{}")
-    ]
-    let messages = [
-      AppleModelAccountingMessage(role: "user", text: "Hi"),
-      AppleModelAccountingMessage(
-        role: "toolCalls",
-        calls: [AppleModelAccountingCall(id: "c1", name: "time", arguments: "{}")]
-      ),
-      AppleModelAccountingMessage(role: "toolOutput", text: "noon", callId: "c1", name: "time"),
-    ]
-    let identity = AppleModelBudget.requestIdentity(
-      system: "Be brief.", tools: tools, messages: messages
-    )
-    precondition(identity == "a2e4cec8fa2ef9a0")
-    precondition(
-      AppleModelBudget.requestIdentity(
-        system: "Be brief.", tools: tools,
-        messages: Array(messages.dropLast()) + [
-          AppleModelAccountingMessage(role: "toolOutput", text: "midnight", callId: "c1", name: "time")
-        ]
-      ) != identity
-    )
-    precondition(
-      AppleModelBudget.requestIdentity(system: "Be brief.", tools: [], messages: messages) != identity
-    )
+    // The request identity matches every shared contract vector.
+    for vector in AppleModelRequestIdentityVectors.all {
+      let identity = AppleModelBudget.requestIdentity(
+        system: vector.system, tools: vector.tools, messages: vector.messages
+      )
+      precondition(
+        identity == vector.digest,
+        "request identity mismatch for \(vector.name): \(identity) != \(vector.digest)"
+      )
+    }
 
     // Reuse is limited to the exact counted prefix, never to an equal length.
     let counted = AppleModelCountedInput(tokens: 100, entryKeys: ["a", "b"])

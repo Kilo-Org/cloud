@@ -1692,6 +1692,10 @@ export class EnvironmentBuildCoordinator {
   /** Plan steps 9 and 10: recheck everything, then replace the descriptor atomically. */
   private async advancePublishing(build: BuildRow): Promise<void> {
     const now = this.deps.now();
+    if (now >= build.deadline_at) {
+      this.beginStopping(build.id, ['publishing'], 'failed', { reason: 'deadline' });
+      return;
+    }
     if (this.deps.store.environment()?.deletedAt != null) {
       this.beginStopping(build.id, ['publishing'], 'obsolete', { reason: 'environment_deleted' });
       return;

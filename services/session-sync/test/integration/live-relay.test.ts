@@ -2904,6 +2904,8 @@ it('reuses a bounded live authorization lease across command and status requests
   const syncNamespace = testEnv.SESSION_SYNC_DO;
   const relayNamespace = testEnv.SESSION_RELAY_DO;
   let syncGets = 0;
+  let authorizeLives = 0;
+  let revalidateLives = 0;
   const relayInputs: Array<Record<string, unknown>> = [];
   const env = {
     ...testEnv,
@@ -2911,7 +2913,20 @@ it('reuses a bounded live authorization lease across command and status requests
       idFromName: (name: string) => syncNamespace.idFromName(name),
       get: (id: DurableObjectId) => {
         syncGets++;
-        return syncNamespace.get(id);
+        const stub = syncNamespace.get(id) as unknown as {
+          authorizeLive: (...args: unknown[]) => Promise<unknown>;
+          revalidateLive: (...args: unknown[]) => Promise<unknown>;
+        };
+        return {
+          authorizeLive: (...args: unknown[]) => {
+            authorizeLives++;
+            return stub.authorizeLive(...args);
+          },
+          revalidateLive: (...args: unknown[]) => {
+            revalidateLives++;
+            return stub.revalidateLive(...args);
+          },
+        };
       },
     },
     SESSION_RELAY_DO: {
@@ -2971,6 +2986,8 @@ it('reuses a bounded live authorization lease across command and status requests
   expect((await sendCommand('lease-command-2')).status).toBe(200);
   expect((await getStatus('lease-command-1')).status).toBe(200);
   expect(syncGets).toBe(3);
+  expect(authorizeLives).toBe(1);
+  expect(revalidateLives).toBe(2);
   expect(relayInputs).toHaveLength(3);
   expect(typeof relayInputs[0]?.ticket).toBe('string');
   expect(relayInputs[0]?.lease).toBeUndefined();
@@ -2987,9 +3004,37 @@ it('reuses a bounded live authorization lease across command and status requests
   // A relay 404 invalidates the lease immediately, so the next request reauthorizes.
   expect((await getStatus('missing-command')).status).toBe(404);
   expect(syncGets).toBe(4);
+  expect(revalidateLives).toBe(3);
   expect((await sendCommand('lease-command-3')).status).toBe(200);
   expect(syncGets).toBe(5);
+  expect(authorizeLives).toBe(2);
   expect(typeof relayInputs[4]?.ticket).toBe('string');
+});
+
+it('revalidates a lease without waiting on the admission queue or activating the relay', async () => {
+  const principal = personal(`lease-readonly-${crypto.randomUUID()}`);
+  const sessionID = newSessionID();
+  const registered = await client(principal).register(sessionID, crypto.randomUUID());
+  expect(registered.status).toBe(201);
+  await registered.arrayBuffer();
+
+  const sync = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+  await runInDurableObject(sync, async (instance, state) => {
+    const exposed = instance as unknown as {
+      quotaGate: Promise<void>;
+      admissionQueueDepth: number;
+    };
+    const hold = Promise.withResolvers<void>();
+    exposed.quotaGate = hold.promise;
+    try {
+      const pending = instance.revalidateLive({ principal, sessionID });
+      expect(exposed.admissionQueueDepth).toBe(0);
+      await expect(pending).resolves.toEqual({ ok: true, value: { role: 'owner' } });
+      expect(await state.storage.get('relayUsed')).toBeUndefined();
+    } finally {
+      hold.resolve();
+    }
+  });
 });
 
 it('revalidates a cached live authorization lease after the session is deleted', async () => {
@@ -3002,6 +3047,8 @@ it('revalidates a cached live authorization lease after the session is deleted',
   const syncNamespace = testEnv.SESSION_SYNC_DO;
   const relayNamespace = testEnv.SESSION_RELAY_DO;
   let syncGets = 0;
+  let authorizeLives = 0;
+  let revalidateLives = 0;
   let relayCommands = 0;
   const env = {
     ...testEnv,
@@ -3009,7 +3056,20 @@ it('revalidates a cached live authorization lease after the session is deleted',
       idFromName: (name: string) => syncNamespace.idFromName(name),
       get: (id: DurableObjectId) => {
         syncGets++;
-        return syncNamespace.get(id);
+        const stub = syncNamespace.get(id) as unknown as {
+          authorizeLive: (...args: unknown[]) => Promise<unknown>;
+          revalidateLive: (...args: unknown[]) => Promise<unknown>;
+        };
+        return {
+          authorizeLive: (...args: unknown[]) => {
+            authorizeLives++;
+            return stub.authorizeLive(...args);
+          },
+          revalidateLive: (...args: unknown[]) => {
+            revalidateLives++;
+            return stub.revalidateLive(...args);
+          },
+        };
       },
     },
     SESSION_RELAY_DO: {
@@ -3053,6 +3113,8 @@ it('revalidates a cached live authorization lease after the session is deleted',
 
   expect((await sendCommand('lease-delete-1')).status).toBe(200);
   expect(syncGets).toBe(1);
+  expect(authorizeLives).toBe(1);
+  expect(revalidateLives).toBe(0);
   expect(relayCommands).toBe(1);
 
   // Tombstone the session while leaving the relay purge pending, as a failed purge does.
@@ -3084,6 +3146,8 @@ it('revalidates a cached live authorization lease after the session is deleted',
   expect(rejected.status).toBe(410);
   expect(await rejected.json()).toMatchObject({ error: { code: 'session_deleted' } });
   expect(syncGets).toBe(2);
+  expect(authorizeLives).toBe(1);
+  expect(revalidateLives).toBe(1);
   expect(relayCommands).toBe(1);
 });
 

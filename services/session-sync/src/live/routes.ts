@@ -98,6 +98,29 @@ async function authorizeSession(
   if (!allowed.ok) return failureResponse(allowed.error);
   return undefined;
 }
+async function revalidateSession(
+  env: Env,
+  auth: Principal,
+  sessionID: string,
+  metadata: RpcTraceMetadata | undefined
+): Promise<Response | undefined> {
+  const allowed = await phase(
+    env,
+    'revalidateLive',
+    'rpc',
+    async () =>
+      await getSessionSyncDOStub(env, { tenant: auth.tenant, sessionID }).revalidateLive(
+        {
+          principal: auth,
+          sessionID,
+        },
+        metadata
+      ),
+    auth.tenant.type
+  );
+  if (!allowed.ok) return failureResponse(allowed.error);
+  return undefined;
+}
 async function sessionAuth(c: C) {
   const auth = await liveAuth(c);
   if (auth instanceof Response) return auth;
@@ -120,9 +143,10 @@ async function commandSessionAuth(c: C) {
   const metadata = rpcTraceMetadata(parseTraceContext(c.req.raw.headers));
   const lease = getLiveAuthLease(c.env, { principal: auth.principal, sessionID });
   if (lease) {
-    // The route cache is isolate-local, so a Durable Object cannot invalidate it. Revalidate the
-    // session's liveness/tombstone state before reusing the cached authorization.
-    const denied = await authorizeSession(c.env, auth.principal, sessionID, metadata);
+    // The route cache is isolate-local, so a Durable Object cannot invalidate it. Recheck the
+    // session's liveness/tombstone state through the read-only revalidation RPC instead of the
+    // admission-queued activation path used to mint the lease.
+    const denied = await revalidateSession(c.env, auth.principal, sessionID, metadata);
     if (denied) {
       invalidateLiveAuthLease(c.env, {
         tenant: auth.principal.tenant,

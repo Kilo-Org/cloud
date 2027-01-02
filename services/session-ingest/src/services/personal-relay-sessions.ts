@@ -38,40 +38,13 @@ const emptyWitnessLineage: ReadonlyMap<string, PersonalRelayLineage> = new Map()
 
 type LineageRow = PersonalLineage & { path?: readonly string[] | null };
 
-function witnessFromRow(
-  row: LineageRow,
-  rowsById: ReadonlyMap<string, LineageRow>
-): PersonalLineageWitness | undefined {
-  if (Array.isArray(row.path) && row.path.length > 0) {
-    const path = row.path.map(id => String(id));
-    return path.map((id, index) => ({
-      id,
-      parent: index + 1 < path.length ? (path[index + 1] ?? null) : null,
-    }));
-  }
-  // Older mocks and callers may supply only the root row fields. Follow the
-  // returned rows when present, and fall back to the reported root otherwise.
-  const chain: PersonalLineageWitnessNode[] = [];
-  const seen = new Set<string>();
-  let current: LineageRow | undefined = row;
-  while (current) {
-    if (seen.has(current.id)) return undefined;
-    seen.add(current.id);
-    chain.push({ id: current.id, parent: current.parent });
-    if (current.parent === null) return chain;
-    if (seen.has(current.parent)) return undefined;
-    const next = rowsById.get(current.parent);
-    if (next) {
-      current = next;
-      continue;
-    }
-    if (current.parent === row.root) {
-      chain.push({ id: row.root, parent: null });
-      return chain;
-    }
-    return undefined;
-  }
-  return undefined;
+function witnessFromRow(row: LineageRow): PersonalLineageWitness | undefined {
+  if (!Array.isArray(row.path) || row.path.length === 0) return undefined;
+  const path = row.path.map(id => String(id));
+  return path.map((id, index) => ({
+    id,
+    parent: index + 1 < path.length ? (path[index + 1] ?? null) : null,
+  }));
 }
 
 async function readPersonalRelayLineageRows(
@@ -100,10 +73,9 @@ async function readPersonalRelayLineageRows(
     GROUP BY id, parent
     HAVING bool_or(ancestor_parent IS NULL)
   `);
-  const rowsById = new Map(rows.map(row => [row.id, row]));
   const result = new Map<string, PersonalRelayLineage>();
   for (const row of rows) {
-    const witness = witnessFromRow(row, rowsById);
+    const witness = witnessFromRow(row);
     if (!witness) continue;
     result.set(row.id, { id: row.id, parent: row.parent, root: row.root, witness });
   }

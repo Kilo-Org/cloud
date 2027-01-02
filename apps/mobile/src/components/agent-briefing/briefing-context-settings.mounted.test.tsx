@@ -666,7 +666,7 @@ it('declines a confirm press after the account changed', async () => {
   });
 });
 
-it('announces the invalid-safeguards refusal to screen readers while keeping the error toast', () => {
+it('routes the invalid-safeguards refusal through the announcing toast', () => {
   const mounted = mount(true);
   const [durationField] = mounted.root.findAll(node => (node.type as string) === 'FormField');
   if (!durationField) {

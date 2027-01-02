@@ -7,19 +7,21 @@
 // without telling the caller its sheet closed, and re-presents only when the
 // caller still wants it open after unlocking.
 
-import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
-  createElement,
-  type ReactElement,
-  type ReactNode,
-  useEffect,
-  useRef,
-  useState,
-} from 'react';
+  mountSheet,
+  nativeSheet,
+  resetSheetTestState,
+  sheet,
+  sheetElement,
+  type SheetProps,
+  trackMounted,
+  updateSheet as updateSheetTree,
+} from './sheet.mounted.test-helpers';
+
+import { createElement, type ReactElement, useState } from 'react';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { Sheet } from '@/components/ui/sheet';
 import { AppUnlockProvider } from '@/lib/app-unlock-context';
 import {
   type AppLockStatus,
@@ -84,91 +86,15 @@ vi.mock('react-native', () => ({
   },
 }));
 
-// The same native-sheet model `sheet.mounted.test.tsx` pins: `index` drives the
-// native presentation and `nativeSheet.dismiss()` reports the finished
-// dismissal through the wrapper's close/dismiss props.
-const nativeSheet = vi.hoisted(() => ({
-  dismiss: (): void => undefined,
-  backdropTap: (): void => undefined,
-}));
-
-vi.mock('@expo/ui/community/bottom-sheet', () => {
-  type NativeSheetProps = {
-    index: number;
-    dismissGestures?: boolean;
-    onClose?: () => void;
-    onDismiss?: () => void;
-    onBackdropTap?: () => void;
-    children?: ReactNode;
-  };
-
-  function NativeSheetStub(props: NativeSheetProps) {
-    const { index, dismissGestures = true, onClose, onDismiss, onBackdropTap } = props;
-    const [presented, setPresented] = useState(index >= 0);
-    const closedRef = useRef(index < 0);
-    const closeRef = useRef(onClose);
-    closeRef.current = onClose;
-    const dismissRef = useRef(onDismiss);
-    dismissRef.current = onDismiss;
-
-    useEffect(() => {
-      if (index === -1) {
-        setPresented(false);
-      } else {
-        closedRef.current = false;
-        setPresented(true);
-      }
-    }, [index]);
-
-    useEffect(() => {
-      nativeSheet.dismiss = () => {
-        if (closedRef.current) {
-          return;
-        }
-        closedRef.current = true;
-        setPresented(false);
-        closeRef.current?.();
-        dismissRef.current?.();
-      };
-      nativeSheet.backdropTap = () => {
-        if (!dismissGestures) {
-          return;
-        }
-        onBackdropTap?.();
-      };
-    });
-
-    return createElement('BottomSheet', { ...props, presented });
-  }
-
-  return { BottomSheet: NativeSheetStub };
-});
-
-type SheetProps = Parameters<typeof Sheet>[0];
-
-const mounted: { unmount: () => void }[] = [];
-const queryClients = new WeakMap<ReactTestRenderer, QueryClient>();
-
-function sheetElement(props: Partial<SheetProps>): ReactElement {
-  const { children = createElement('View', { testID: 'sheet-content' }), ...rest } = props;
-  // `createElement`'s typings require `children` inside the props object for a
-  // component that declares it required.
-  // eslint-disable-next-line react/no-children-prop -- createElement, not JSX
-  return createElement(Sheet, { visible: true, onClose: () => undefined, children, ...rest });
-}
-
 function withStatus(status: Status, element: ReactElement): ReactElement {
   return createElement(AppUnlockStatusContext.Provider, { value: status }, element);
 }
 
-async function mount(
+function mount(
   props: Partial<SheetProps> = {},
   status: Status = 'unlocked'
 ): Promise<Awaited<ReturnType<typeof renderWithProviders>>> {
-  const ui = await renderWithProviders(withStatus(status, sheetElement(props)));
-  mounted.push(ui);
-  queryClients.set(ui.renderer, ui.queryClient);
-  return ui;
+  return mountSheet(props, element => withStatus(status, element));
 }
 
 async function updateSheet(
@@ -176,24 +102,7 @@ async function updateSheet(
   props: Partial<SheetProps>,
   status: Status = 'unlocked'
 ): Promise<void> {
-  const queryClient = queryClients.get(renderer);
-  if (!queryClient) {
-    throw new Error('renderer was not mounted through mount()');
-  }
-  await act(async () => {
-    renderer.update(
-      createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        withStatus(status, sheetElement(props))
-      )
-    );
-    await Promise.resolve();
-  });
-}
-
-function sheet(renderer: ReactTestRenderer): ReactTestInstance | undefined {
-  return renderer.root.findAll(node => (node.type as string) === 'BottomSheet')[0];
+  await updateSheetTree(renderer, props, element => withStatus(status, element));
 }
 
 function contentCount(renderer: ReactTestRenderer): number {
@@ -224,11 +133,7 @@ beforeEach(() => {
   platform.backListeners.length = 0;
   appState.currentState = 'background';
   unlockStore.preference = 'enabled';
-  nativeSheet.dismiss = () => undefined;
-  nativeSheet.backdropTap = () => undefined;
-  for (const ui of mounted.splice(0)) {
-    ui.unmount();
-  }
+  resetSheetTestState();
 });
 
 describe('Sheet under Biometric App Lock', () => {
@@ -609,7 +514,7 @@ describe('Sheet under Biometric App Lock', () => {
         children: [createElement(Probe), sheetElement({ visible: true, onClose })],
       })
     );
-    mounted.push(ui);
+    trackMounted(ui);
 
     await waitFor(
       () =>
@@ -634,7 +539,7 @@ describe('Sheet under Biometric App Lock', () => {
         children: [createElement(Probe), sheetElement({ visible: true })],
       })
     );
-    mounted.push(ui);
+    trackMounted(ui);
 
     await waitFor(
       () =>

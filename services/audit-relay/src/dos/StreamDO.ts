@@ -982,7 +982,8 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /**
-   * Registers `stream` in the registry's custody inventory (no DO storage write), so the
+   * Registers `stream` in the registry's custody inventory, restoring a valid
+   * `custody_registration` checkpoint or persisting a new one after the RPC, so the
    * delete-gate sweep cannot miss a stream whose rows live only in this object. A failed
    * registration never blocks a drain: the row stays owed here and a later wake registers again.
    */
@@ -995,18 +996,27 @@ export class StreamDO extends DurableObject<Env> {
       this.registeredAt = null;
       return true;
     }
-    const inFlight = this.registrationInFlight;
-    if (inFlight !== null) {
-      if (inFlight.stream === stream) return inFlight.promise;
-      await inFlight.promise;
+    for (;;) {
       if (this.#inMemoryRegistrationValid(stream)) return true;
-    }
-    const attempt = this.#performCustodyRegistration(stream);
-    this.registrationInFlight = { stream, promise: attempt };
-    try {
-      return await attempt;
-    } finally {
-      if (this.registrationInFlight?.promise === attempt) this.registrationInFlight = null;
+      const checkpoint = await this.ctx.storage.get<unknown>(CUSTODY_REGISTRATION_KEY);
+      if (this.#validCheckpoint(checkpoint, Date.now()) && checkpoint.stream === stream) {
+        this.registeredStream = checkpoint.stream;
+        this.registeredAt = checkpoint.registeredAt;
+        return true;
+      }
+      const inFlight = this.registrationInFlight;
+      if (inFlight !== null) {
+        if (inFlight.stream === stream) return inFlight.promise;
+        await inFlight.promise;
+        continue;
+      }
+      const attempt = this.#performCustodyRegistration(stream);
+      this.registrationInFlight = { stream, promise: attempt };
+      try {
+        return await attempt;
+      } finally {
+        if (this.registrationInFlight?.promise === attempt) this.registrationInFlight = null;
+      }
     }
   }
 
@@ -1054,7 +1064,7 @@ export class StreamDO extends DurableObject<Env> {
     }
   }
 
-  /** Whether a stored checkpoint still proves this actor's registration. */
+  /** Whether a stored checkpoint still proves this actor's registration of an owned stream. */
   #validCheckpoint(value: unknown, now: number): value is CustodyRegistrationCheckpoint {
     if (value === null || typeof value !== 'object') return false;
     const checkpoint = value as Partial<CustodyRegistrationCheckpoint>;

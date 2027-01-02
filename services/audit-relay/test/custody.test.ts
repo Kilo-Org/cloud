@@ -358,6 +358,58 @@ it('restores custody registration from the checkpoint after a cold wake without 
   await expect(getRegistryDOStub(env).listCustodyStreams()).resolves.toContain(stream);
 });
 
+it('restores the custody checkpoint for a dead-letter admission after a cold wake', async () => {
+  const stream = uniqueStream('custody-checkpoint-hold');
+  const stub = getStreamDOStub(env, stream);
+  await stub.resumeLegacyDrain(stream);
+
+  await abortAllDurableObjects();
+
+  const enqueuedAt = Date.now();
+  const result = await runInDurableObject(getStreamDOStub(env, stream), async (instance, state) => {
+    let registryCalls = 0;
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_REGISTRY: countingRegistry(env.AUDIT_REGISTRY, async call => {
+          registryCalls += 1;
+          await call();
+        }),
+      },
+    });
+    try {
+      const outcome = await instance.holdDeadLetterBackup({
+        key: deadLetterKey(stream, new Date(enqueuedAt), 'cold-hold'),
+        owner: stream,
+        enqueuedAt,
+        messageId: 'cold-hold',
+        queue: 'kilo-audit-dlq',
+        bytes: new TextEncoder().encode('cold wake custody checkpoint'),
+        disposition: {
+          fate: 'waiting',
+          reason: 'final_dlq_attempt',
+          attempts: 101,
+          final: true,
+          stream,
+          fromSeq: 1,
+          toSeq: 1,
+        },
+      });
+      return {
+        outcome,
+        registryCalls,
+        checkpoint: await state.storage.get('custody_registration'),
+      };
+    } finally {
+      Object.defineProperty(instance, 'env', { configurable: true, value: env });
+    }
+  });
+  expect(result.outcome).toEqual({ kind: 'held' });
+  expect(result.registryCalls).toBe(0);
+  expect(result.checkpoint).toMatchObject({ stream });
+});
+
 it('expires the custody checkpoint in memory and storage, then refreshes it', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   const start = Date.parse('2027-01-01T00:00:00.000Z');

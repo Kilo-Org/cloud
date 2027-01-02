@@ -22,7 +22,6 @@ import {
   ownerDescription,
   profileName,
   workspaceOwnership,
-  type CloudObservation,
   type FixtureCloud,
   type HostedResources,
   type OwnedIds,
@@ -130,10 +129,6 @@ class FakeCloud implements FixtureCloud {
     };
   }
 
-  async workspaceSummary(): Promise<null> {
-    return null;
-  }
-
   async inspect(ids: OwnedIds): Promise<ResourceState> {
     if (this.options.failInspect) throw new Error('database unavailable');
     return {
@@ -178,14 +173,6 @@ class FakeCloud implements FixtureCloud {
   async releaseGate(tag: string): Promise<void> {
     this.calls.push(`releaseGate:${tag}`);
     this.gates = this.gates.filter(candidate => candidate !== tag);
-  }
-
-  async waitGate(tag: string): Promise<boolean> {
-    return this.gates.includes(tag);
-  }
-
-  async observe(): Promise<CloudObservation> {
-    return { chatCompletions: 0 };
   }
 
   async close(): Promise<void> {}

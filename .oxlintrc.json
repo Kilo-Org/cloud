@@ -441,7 +441,11 @@
         "apps/web/src/routers/custom-router-benchmarks-router.ts",
         "apps/web/src/app/api/cloud-agent-next/write-admission/route.ts",
         "apps/web/src/lib/cloud-agent/workspace-tab-state.ts",
-        "packages/web-shared/src/routers/organizations/utils.ts"
+        "packages/web-shared/src/routers/organizations/utils.ts",
+        "packages/worker-utils/src/security-auto-analysis-contracts.ts",
+        "packages/worker-utils/src/aws-onboarding.ts",
+        "packages/worker-utils/src/github-authorization.ts",
+        "packages/worker-utils/src/user-data-export-transcript-contract.ts"
       ],
       "rules": {
         "canonical-org-uuid/require-lowercase-org-uuid": "error"

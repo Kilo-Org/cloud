@@ -198,6 +198,27 @@ describe('account access rules', () => {
     expect(isEmailBlacklistedByDomain('user@asia', ['asia'])).toBe(true);
     expect(isEmailBlacklistedByDomain('user@notasia.com', ['asia'])).toBe(false);
   });
+
+  it('matches IDN addresses and entries in either U-label or A-label form', () => {
+    expect(
+      isEmailBlacklistedByDomain('user@münchen.example.test', ['xn--mnchen-3ya.example.test'])
+    ).toBe(true);
+    expect(
+      isEmailBlacklistedByDomain('user@xn--mnchen-3ya.example.test', ['münchen.example.test'])
+    ).toBe(true);
+    expect(
+      isEmailBlacklistedByDomain('user@mu\u0308nchen.example.test', ['münchen.example.test'])
+    ).toBe(true);
+    expect(
+      isEmailBlacklistedByDomain('user@example.भारत.example.test', ['भारत.example.test'])
+    ).toBe(true);
+    expect(
+      isEmailBlacklistedByDomain('user@example.xn--h2brj9c.example.test', ['भारत.example.test'])
+    ).toBe(true);
+    expect(isEmailBlacklistedByDomain('user@example.example.test', ['भारत.example.test'])).toBe(
+      false
+    );
+  });
 });
 
 const dialect = new PgDialect();
@@ -470,6 +491,30 @@ describe('emailDomainSuffixes', () => {
 
   it('takes the host after the last @', () => {
     expect(emailDomainSuffixes('spam.com@legit.org')).toEqual(['legit.org', 'org']);
+  });
+
+  it('canonicalizes IDN hosts to their ASCII Punycode suffixes', () => {
+    expect(emailDomainSuffixes('user@münchen.example.test')).toEqual([
+      'xn--mnchen-3ya.example.test',
+      'example.test',
+      'test',
+    ]);
+    expect(emailDomainSuffixes('user@mu\u0308nchen.example.test')).toEqual([
+      'xn--mnchen-3ya.example.test',
+      'example.test',
+      'test',
+    ]);
+    expect(emailDomainSuffixes('user@xn--mnchen-3ya.example.test')).toEqual([
+      'xn--mnchen-3ya.example.test',
+      'example.test',
+      'test',
+    ]);
+    expect(emailDomainSuffixes('user@example.भारत.example.test')).toEqual([
+      'example.xn--h2brj9c.example.test',
+      'xn--h2brj9c.example.test',
+      'example.test',
+      'test',
+    ]);
   });
 
   it('yields only dotted suffixes for an address without @', () => {

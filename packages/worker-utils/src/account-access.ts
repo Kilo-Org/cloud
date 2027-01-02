@@ -1,4 +1,8 @@
 import { isBlockedAccount, type AccountBlockFields } from '@kilocode/app-shared/auth';
+import {
+  hasNonAsciiCodePoint,
+  normalizeSsoDomain,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   blacklisted_domains,
@@ -599,6 +603,19 @@ export function canSpendPaidUsage(balance: number): boolean {
 // lookup for an arbitrarily long address without changing which addresses match.
 const MAX_DOMAIN_LENGTH = 253;
 
+function canonicalizeBlacklistDomain(domain: string): string {
+  const lowered = domain.toLowerCase();
+  if (!hasNonAsciiCodePoint(lowered) && !lowered.includes('xn--')) return lowered;
+  const trimmed = lowered.trim();
+  const normalized = normalizeSsoDomain(trimmed);
+  if (normalized !== null) return normalized;
+  if (!trimmed.includes('.')) {
+    const wrapped = normalizeSsoDomain(`${trimmed}.invalid`);
+    if (wrapped?.endsWith('.invalid')) return wrapped.slice(0, -'.invalid'.length);
+  }
+  return trimmed;
+}
+
 /**
  * The label-boundary suffixes of an address's host, longest first. An address without '@' only
  * yields dotted suffixes, because the original matcher needed '@' for an exact-domain match.
@@ -606,7 +623,7 @@ const MAX_DOMAIN_LENGTH = 253;
 export function emailDomainSuffixes(email: string): string[] {
   const normalizedEmail = email.toLowerCase();
   const at = normalizedEmail.lastIndexOf('@');
-  const host = normalizedEmail.slice(at + 1);
+  const host = canonicalizeBlacklistDomain(normalizedEmail.slice(at + 1));
   const minStart = Math.max(0, host.length - MAX_DOMAIN_LENGTH);
   const suffixes: string[] = [];
   if (at !== -1 && minStart === 0 && host.length > 0) suffixes.push(host);
@@ -675,6 +692,6 @@ export function isEmailBlacklistedByDomain(
   blacklistedDomains: readonly string[] | undefined
 ): boolean {
   if (!blacklistedDomains?.length) return false;
-  const index = new Set(blacklistedDomains.map(domain => domain.toLowerCase()));
+  const index = new Set(blacklistedDomains.map(canonicalizeBlacklistDomain));
   return emailDomainSuffixes(email).some(suffix => index.has(suffix));
 }

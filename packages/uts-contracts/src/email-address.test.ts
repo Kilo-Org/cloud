@@ -14,6 +14,21 @@ describe('normalizeEmail', () => {
   ])('%j -> %j', (email, expected) => {
     expect(normalizeEmail(email)).toBe(expected);
   });
+
+  it('canonicalizes IDN, NFD and Punycode email domains to the same ASCII A-label', () => {
+    expect(normalizeEmail('User@MÜNCHEN.example.test')).toBe('user@xn--mnchen-3ya.example.test');
+    expect(normalizeEmail('User@mu\u0308nchen.example.test')).toBe(
+      'user@xn--mnchen-3ya.example.test'
+    );
+    expect(normalizeEmail('User@xn--mnchen-3ya.example.test')).toBe(
+      'user@xn--mnchen-3ya.example.test'
+    );
+  });
+
+  it('canonicalizes compatibility-spelled domains', () => {
+    expect(normalizeEmail('User@ｅｘａｍｐｌｅ.test')).toBe('user@example.test');
+    expect(normalizeEmail('User@ＥＸＡＭＰＬＥ.example.test')).toBe('user@example.example.test');
+  });
 });
 
 describe('isGmailEmailDomain', () => {

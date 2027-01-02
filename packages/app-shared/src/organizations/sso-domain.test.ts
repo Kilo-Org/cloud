@@ -31,6 +31,23 @@ describe('normalizeSsoDomain', () => {
     expect(normalizeSsoDomain('ｅｘａｍｐｌｅ.com')).toBe('example.com');
   });
 
+  it('canonicalizes NFD spellings and combining-mark IDN TLDs', () => {
+    expect(normalizeSsoDomain('mu\u0308nchen.de')).toBe('xn--mnchen-3ya.de');
+    expect(normalizeSsoDomain('example.भारत')).toBe('example.xn--h2brj9c');
+    expect(normalizeSsoDomain('EXAMPLE.भारत')).toBe('example.xn--h2brj9c');
+    expect(normalizeSsoDomain('example.xn--h2brj9c')).toBe('example.xn--h2brj9c');
+  });
+
+  it('rejects numeric IPv4 coercion, percent-encoding and whitespace', () => {
+    const hexCoercedIpv4 = ['0x7f', '0', '0', '1'].join('.');
+    const decimalCoercedIpv4 = String(127 * 256 ** 3 + 1);
+    expect(normalizeSsoDomain(hexCoercedIpv4)).toBeNull();
+    expect(normalizeSsoDomain(decimalCoercedIpv4)).toBeNull();
+    expect(normalizeSsoDomain('example%2Ecom')).toBeNull();
+    expect(normalizeSsoDomain('exa mple.com')).toBeNull();
+    expect(normalizeSsoDomain('example.com\\path')).toBeNull();
+  });
+
   it('rejects a label that exceeds 63 characters after Punycode encoding', () => {
     expect(normalizeSsoDomain(`${'ü'.repeat(58)}.de`)).toBeNull();
   });

@@ -1,4 +1,7 @@
-import { normalizeEmail as normalizeCanonicalEmail } from '@kilocode/uts-contracts';
+import {
+  canonicalizeEmailDomain,
+  normalizeEmail as normalizeCanonicalEmail,
+} from '@kilocode/uts-contracts';
 
 /**
  * Splits an address at its last `@` into the local part and the domain. An
@@ -11,14 +14,13 @@ function splitAtLastAt(email: string): { local: string; domain: string } | null 
 }
 
 /**
- * The domain of an address, lowercased. Unlike `getDeliveredEmailAddress`, it
- * does not trim the input: the address is passed through as stored, so an
- * address carrying surrounding whitespace yields a domain with that
- * whitespace.
+ * The domain of an address, canonicalized: trimmed, lowercased, and converted
+ * from IDN or Punycode forms to its lowercase ASCII A-label. Returns null when
+ * the address has no domain.
  */
 export function getLowerDomainFromEmail(email: string): string | null {
   const split = splitAtLastAt(email);
-  return split?.domain.toLowerCase() || null;
+  return split === null ? null : canonicalizeEmailDomain(split.domain) || null;
 }
 
 /**

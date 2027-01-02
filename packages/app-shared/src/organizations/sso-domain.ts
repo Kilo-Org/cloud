@@ -18,6 +18,12 @@ export function isValidDomain(domain: string): boolean {
 }
 
 const ASCII_SSO_DOMAIN = /^[a-z0-9.-]+$/;
+// Unicode host labels may contain combining marks (e.g. Devanagari `.भारत`), which
+// `DOMAIN_REGEX` rejects; IDNs are validated on their Punycode hostname after parsing.
+const IDN_HOST =
+  /^(?:[\p{L}\p{N}\p{M}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?\.)+[\p{L}\p{N}\p{M}][\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}]$/u;
+const NUMERIC_IPV4_LIKE = /^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}$/i;
+const DOTTED_IPV4 = /^\d+(?:\.\d+){3}$/;
 
 /** Whether the string contains any non-ASCII code point. */
 export function hasNonAsciiCodePoint(value: string): boolean {
@@ -117,9 +123,13 @@ function isValidPunycodeLabel(label: string): boolean {
  * a bare domain (e.g. "acme.com"), and "https://acme.com" is rejected.
  */
 export function normalizeSsoDomain(domain: string): string | null {
-  const lowered = domain.trim().toLowerCase();
-  if (!isValidDomain(lowered)) return null;
-  if (ASCII_SSO_DOMAIN.test(lowered) && !lowered.includes('xn--')) return lowered;
+  const lowered = domain.trim().toLowerCase().normalize('NFC');
+  if (ASCII_SSO_DOMAIN.test(lowered) && !lowered.includes('xn--')) {
+    if (NUMERIC_IPV4_LIKE.test(lowered)) return null;
+    return isValidDomain(lowered) ? lowered : null;
+  }
+  if (lowered.length > 253 || !IDN_HOST.test(lowered)) return null;
+  if (NUMERIC_IPV4_LIKE.test(lowered)) return null;
 
   let hostname: string;
   try {
@@ -129,6 +139,8 @@ export function normalizeSsoDomain(domain: string): string | null {
   }
   if (!isValidDomain(hostname)) return null;
   if (!hostname.split('.').every(isValidPunycodeLabel)) return null;
+  // Reject hosts that the URL parser coerced into a dotted IPv4 address.
+  if (hostname !== lowered && DOTTED_IPV4.test(hostname)) return null;
   return hostname;
 }
 

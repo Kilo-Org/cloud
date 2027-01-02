@@ -16,6 +16,21 @@ describe('getLowerDomainFromEmail', () => {
   ])('%j -> %j', (email, expected) => {
     expect(getLowerDomainFromEmail(email)).toBe(expected);
   });
+
+  it('canonicalizes IDN, NFD and Punycode domains to the same ASCII A-label', () => {
+    expect(getLowerDomainFromEmail('user@MÜNCHEN.example.test')).toBe(
+      'xn--mnchen-3ya.example.test'
+    );
+    expect(getLowerDomainFromEmail('user@mu\u0308nchen.example.test')).toBe(
+      'xn--mnchen-3ya.example.test'
+    );
+    expect(getLowerDomainFromEmail('user@xn--mnchen-3ya.example.test')).toBe(
+      'xn--mnchen-3ya.example.test'
+    );
+    expect(getLowerDomainFromEmail('user@münchen.example.test')).toBe(
+      'xn--mnchen-3ya.example.test'
+    );
+  });
 });
 
 describe('normalizeEmail', () => {
@@ -28,6 +43,10 @@ describe('normalizeEmail', () => {
     ['not-an-email', 'not-an-email'],
   ])('%j -> %j', (email, expected) => {
     expect(normalizeEmail(email)).toBe(expected);
+  });
+
+  it('canonicalizes compatibility-spelled domains', () => {
+    expect(normalizeEmail('User@ｅｘａｍｐｌｅ.test')).toBe('user@example.test');
   });
 
   it('keeps delivered-address identity distinct', () => {

@@ -1,4 +1,4 @@
-/* oxlint-disable max-lines -- image discovery, bounded caching, incremental tail state, and gating share one module */
+/* oxlint-disable max-lines -- image discovery, incremental tail state, and gating share one module */
 import { type TFunction } from 'i18next';
 import { marked, type Token, type Tokens, type TokensList } from 'marked';
 
@@ -13,7 +13,7 @@ import {
   substituteImageLoadLinks,
 } from './markdown-image-occurrences';
 import { classifyMarkdownImageUri } from './markdown-image-src';
-import { lexMarkdown, registerMarkdownParseCacheClearer } from './markdown-parse-cache';
+import { lexMarkdown } from './markdown-parse-cache';
 import { detailsGroupStarts, tailBoundaryIndex } from './markdown-tail-boundary';
 
 export type MarkdownImageRef = {
@@ -41,85 +41,6 @@ function imageSourceOffset(image: MarkdownImageRef): number | undefined {
 
 function setImageSourceOffset(image: MarkdownImageRef, offset: number): void {
   Object.defineProperty(image, IMAGE_SOURCE_OFFSET, { value: offset, enumerable: false });
-}
-
-/** Bounded module-level cache for whole-value image discovery. */
-export const MARKDOWN_IMAGE_CACHE_MAX_ENTRIES = 64;
-export const MARKDOWN_IMAGE_CACHE_MAX_CHARACTERS = 500_000;
-export const MARKDOWN_IMAGE_CACHE_TTL_MS = 60_000;
-
-type CachedMarkdownImages = { images: MarkdownImageRef[]; storedAt: number };
-
-const imageDiscoveryCache = new Map<string, CachedMarkdownImages>();
-let imageDiscoveryWeight = 0;
-
-/** Drop every cached image discovery, for tests and explicit invalidation. */
-export function clearMarkdownImageDiscoveryCache(): void {
-  imageDiscoveryCache.clear();
-  imageDiscoveryWeight = 0;
-}
-
-registerMarkdownParseCacheClearer(clearMarkdownImageDiscoveryCache);
-
-function cachedMarkdownImages(value: string): MarkdownImageRef[] | undefined {
-  const entry = imageDiscoveryCache.get(value);
-  if (entry === undefined) {
-    return undefined;
-  }
-  if (Date.now() - entry.storedAt > MARKDOWN_IMAGE_CACHE_TTL_MS) {
-    imageDiscoveryCache.delete(value);
-    imageDiscoveryWeight -= value.length;
-    return undefined;
-  }
-  // Refresh LRU order.
-  imageDiscoveryCache.delete(value);
-  imageDiscoveryCache.set(value, entry);
-  return entry.images;
-}
-
-function cacheMarkdownImages(value: string, images: MarkdownImageRef[]): void {
-  if (value.length > MARKDOWN_IMAGE_CACHE_MAX_CHARACTERS) {
-    return;
-  }
-  const existing = imageDiscoveryCache.get(value);
-  if (existing !== undefined) {
-    imageDiscoveryCache.delete(value);
-    imageDiscoveryWeight -= value.length;
-  }
-  imageDiscoveryCache.set(value, { images, storedAt: Date.now() });
-  imageDiscoveryWeight += value.length;
-  while (
-    imageDiscoveryCache.size > MARKDOWN_IMAGE_CACHE_MAX_ENTRIES ||
-    imageDiscoveryWeight > MARKDOWN_IMAGE_CACHE_MAX_CHARACTERS
-  ) {
-    const oldest = imageDiscoveryCache.keys().next();
-    if (oldest.done === true) {
-      break;
-    }
-    imageDiscoveryCache.delete(oldest.value);
-    imageDiscoveryWeight -= oldest.value.length;
-  }
-}
-
-/**
- * Every image in `value` (GFM, as `marked` lexes it), in document order,
- * including images in lists, quotes, links, and table cells. A value with no
- * `![` cannot hold an image, so streaming text skips the lex. Results are
- * memoized in a bounded, TTL-expiring cache.
- */
-export function findMarkdownImages(value: string): MarkdownImageRef[] {
-  const cached = cachedMarkdownImages(value);
-  if (cached !== undefined) {
-    return [...cached];
-  }
-  let images: MarkdownImageRef[] = [];
-  if (value.includes('![')) {
-    const tokens = marked.lexer(value, { gfm: true });
-    const offsets = collectImageTokenOffsets(value, tokens);
-    images = collectImagesFromTokens(tokens, imageOffsetCursor(offsets));
-  }
-  cacheMarkdownImages(value, images);
-  return [...images];
 }
 
 /**
@@ -271,7 +192,7 @@ function fullImagesSnapshot(
 }
 
 /**
- * The streaming form of `findMarkdownImages`. Results are identical to a full
+ * The streaming form of whole-document image discovery. Results are identical to a full
  * marked lex of `value`, while a streaming append re-lexes only the tail from
  * the previous stable block boundary. When the tail holds no image or
  * definition syntax, a cheap scan of the appended text skips lexing altogether.

@@ -1,17 +1,12 @@
-/* oxlint-disable max-lines -- image discovery, cache bounds, and incremental streaming share one suite */
+/* oxlint-disable max-lines -- image discovery and incremental streaming share one suite */
 import { type TFunction } from 'i18next';
 import { marked } from 'marked';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  clearMarkdownImageDiscoveryCache,
-  findMarkdownImages,
   findMarkdownImagesIncremental,
   gateMarkdownImages,
   htmlImagesToMarkdown,
-  MARKDOWN_IMAGE_CACHE_MAX_CHARACTERS,
-  MARKDOWN_IMAGE_CACHE_MAX_ENTRIES,
-  MARKDOWN_IMAGE_CACHE_TTL_MS,
   type MarkdownImageGateVerification,
   type MarkdownImagesSnapshot,
   parseImageLoadUrl,
@@ -34,7 +29,7 @@ const t = ((key: string) => key) as unknown as TFunction;
 const IMAGE = '![a](https://evil.example/x.png)';
 
 function gate(value: string): string {
-  return gateMarkdownImages(value, findMarkdownImages(value), t);
+  return gateMarkdownImages(value, findMarkdownImagesIncremental(value).images, t);
 }
 
 describe('parseImageLoadUrl', () => {
@@ -67,10 +62,10 @@ describe('htmlImagesToMarkdown', () => {
   ])('hands an image in %s to the gate', (_place, value) => {
     const markdown = htmlImagesToMarkdown(value);
     expect(markdown).not.toContain('<img');
-    expect(findMarkdownImages(markdown).map(image => image.href)).toEqual([
+    expect(findMarkdownImagesIncremental(markdown).images.map(image => image.href)).toEqual([
       'https://evil.example/x.png',
     ]);
-    expect(findMarkdownImages(gate(markdown))).toEqual([]);
+    expect(findMarkdownImagesIncremental(gate(markdown)).images).toEqual([]);
   });
 
   it('keeps only the alt text of an image that is not HTTPS', () => {
@@ -124,10 +119,10 @@ describe('htmlImagesToMarkdown', () => {
 describe('gateMarkdownImages', () => {
   it('leaves no image when the parser spells its URL differently from the source', () => {
     const value = ['> ![a', String.raw`> b](https://evil.example/x\_y.png)`].join('\n');
-    const images = findMarkdownImages(value);
+    const images = findMarkdownImagesIncremental(value).images;
     expect(images.map(image => value.includes(image.href))).toEqual([false]);
 
-    expect(findMarkdownImages(gate(value))).toEqual([]);
+    expect(findMarkdownImagesIncremental(gate(value)).images).toEqual([]);
   });
 
   it('rewrites an image and leaves no fetchable copy', () => {
@@ -146,8 +141,8 @@ describe('gateMarkdownImages', () => {
     // `marked` rejects a backtick fence whose info string holds a backtick, so
     // the middle line is a real image and the closing ``` opens a code block.
     const value = `\`\`\`foo\`bar\n${IMAGE}\n\`\`\`\n\\${IMAGE}`;
-    expect(findMarkdownImages(value)).toHaveLength(1);
-    expect(findMarkdownImages(gate(value))).toEqual([]);
+    expect(findMarkdownImagesIncremental(value).images).toHaveLength(1);
+    expect(findMarkdownImagesIncremental(gate(value)).images).toEqual([]);
   });
 
   it('leaves an escaped copy alone and rewrites the real one', () => {
@@ -157,7 +152,7 @@ describe('gateMarkdownImages', () => {
 
   it('rewrites an image whose URL cannot be percent-encoded without a load link', () => {
     const value = '![a](https://evil.example/\uD800.png)';
-    const [image] = findMarkdownImages(value);
+    const [image] = findMarkdownImagesIncremental(value).images;
     expect(image).toBeDefined();
     if (image) {
       expect(() => encodeURIComponent(image.href)).toThrow();
@@ -171,7 +166,7 @@ describe('gateMarkdownImages', () => {
   it('rewrites every copy without lexing per copy once the probe budget is spent', () => {
     const lexer = vi.spyOn(marked, 'lexer');
     const value = `${Array.from({ length: 50 }, () => IMAGE).join('\n\n')}\n\n\\${IMAGE}`;
-    const images = findMarkdownImages(value);
+    const images = findMarkdownImagesIncremental(value).images;
     lexer.mockClear();
     const gated = gateMarkdownImages(value, images, t);
     expect(lexer).not.toHaveBeenCalled();
@@ -188,8 +183,8 @@ describe('gateMarkdownImages', () => {
     const image = `![a\nb](${href})`;
     const value = `> ![a\n> b](${href})\n\n\`${image}\``;
 
-    expect(findMarkdownImages(value).map(found => found.raw)).toEqual([image]);
-    expect(findMarkdownImages(gate(value))).toEqual([]);
+    expect(findMarkdownImagesIncremental(value).images.map(found => found.raw)).toEqual([image]);
+    expect(findMarkdownImagesIncremental(gate(value)).images).toEqual([]);
   });
 
   it('rewrites a multiline quoted image when literal copies exhaust probing', () => {
@@ -198,8 +193,8 @@ describe('gateMarkdownImages', () => {
     const copies = Array.from({ length: 9 }, () => `\`${image}\``).join('\n\n');
     const value = `> ![a\n> b](${href})\n\n${copies}`;
 
-    expect(findMarkdownImages(value).map(found => found.raw)).toEqual([image]);
-    expect(findMarkdownImages(gate(value))).toEqual([]);
+    expect(findMarkdownImagesIncremental(value).images.map(found => found.raw)).toEqual([image]);
+    expect(findMarkdownImagesIncremental(gate(value)).images).toEqual([]);
   });
 
   it('writes remaining images out as text when an unfound href reshapes another URL', () => {
@@ -207,20 +202,23 @@ describe('gateMarkdownImages', () => {
     const long = `https://other.example/?u=${short}`;
     const value = `> ![a\n> b](${short})\n\n> ![c\n> d](${long})`;
 
-    expect(findMarkdownImages(value).map(found => found.href)).toEqual([short, long]);
-    expect(findMarkdownImages(gate(value))).toEqual([]);
+    expect(findMarkdownImagesIncremental(value).images.map(found => found.href)).toEqual([
+      short,
+      long,
+    ]);
+    expect(findMarkdownImagesIncremental(gate(value)).images).toEqual([]);
   });
 
   it('keeps an allowed image when another image is rewritten', () => {
     const allowed = '![ok](https://good.example/ok.png)';
     const value = `${allowed}\n\n${IMAGE}`;
-    const blocked = findMarkdownImages(value).filter(
+    const blocked = findMarkdownImagesIncremental(value).images.filter(
       image => image.href === 'https://evil.example/x.png'
     );
 
     const gated = gateMarkdownImages(value, blocked, t);
     expect(gated).toContain(allowed);
-    expect(findMarkdownImages(gated).map(image => image.href)).toEqual([
+    expect(findMarkdownImagesIncremental(gated).images.map(image => image.href)).toEqual([
       'https://good.example/ok.png',
     ]);
   });
@@ -228,7 +226,7 @@ describe('gateMarkdownImages', () => {
   it('uses discovery offsets to separate a real image from literal copies without probing', () => {
     clearMarkdownParseCachesForTests();
     const value = `\\${IMAGE} and ${IMAGE}`;
-    const images = findMarkdownImages(value);
+    const images = findMarkdownImagesIncremental(value).images;
     expect(images).toHaveLength(1);
     const lexer = vi.spyOn(marked, 'lexer');
     let gated = '';
@@ -242,7 +240,7 @@ describe('gateMarkdownImages', () => {
       clearMarkdownParseCachesForTests();
     }
     expect(gated.startsWith(`\\${IMAGE} and [`)).toBe(true);
-    expect(findMarkdownImages(gated)).toEqual([]);
+    expect(findMarkdownImagesIncremental(gated).images).toEqual([]);
   });
 
   it('does not spend the probe budget on images located by discovery offsets', () => {
@@ -252,7 +250,7 @@ describe('gateMarkdownImages', () => {
       (_, index) => `![img${index}](https://evil.example/${index}.png)`
     );
     const value = images.map(image => `\\${image} and ${image}`).join('\n\n');
-    const discovered = findMarkdownImages(value);
+    const discovered = findMarkdownImagesIncremental(value).images;
     expect(discovered).toHaveLength(images.length);
     const lexer = vi.spyOn(marked, 'lexer');
     let gated = '';
@@ -266,7 +264,7 @@ describe('gateMarkdownImages', () => {
     for (const image of images) {
       expect(gated).toContain(`\\${image} and [`);
     }
-    expect(findMarkdownImages(gated)).toEqual([]);
+    expect(findMarkdownImagesIncremental(gated).images).toEqual([]);
   });
 
   it('verifies streamed appends from the tail and reuses the original discovery', () => {
@@ -275,7 +273,8 @@ describe('gateMarkdownImages', () => {
     const blockedImage = '![bad](https://evil.example/x.png)';
     let value = `${allowed}\n\n${'Filler paragraph with words.\n\n'.repeat(20)}${blockedImage}\n\n`;
     let discovery = findMarkdownImagesIncremental(value);
-    const blocked = () => discovery.filter(image => image.href === 'https://evil.example/x.png');
+    const blocked = () =>
+      discovery.images.filter(image => image.href === 'https://evil.example/x.png');
     const verification: MarkdownImageGateVerification = {};
     const lexer = vi.spyOn(marked, 'lexer');
     const lexedCharacters: number[] = [];
@@ -327,27 +326,29 @@ describe('findMarkdownImagesIncremental', () => {
       const value = CORPUS.slice(0, index);
       const incremental = findMarkdownImagesIncremental(value, previous);
       previous = incremental.snapshot;
-      expect(incremental.images, `prefix ${index}`).toEqual(findMarkdownImages(value));
+      expect(incremental.images, `prefix ${index}`).toEqual(
+        findMarkdownImagesIncremental(value).images
+      );
     }
   });
 
   it('matches full-document discovery when a definition precedes committed blocks', () => {
     const head = '[ref]: https://example.com/r.png\n\n![a](https://example.com/a.png)\n\nAfter';
     const first = findMarkdownImagesIncremental(head);
-    expect(first.images).toEqual(findMarkdownImages(head));
+    expect(first.images).toEqual(findMarkdownImagesIncremental(head).images);
     const extended = `${head}\n\nTail`;
     const second = findMarkdownImagesIncremental(extended, first.snapshot);
-    expect(second.images).toEqual(findMarkdownImages(extended));
+    expect(second.images).toEqual(findMarkdownImagesIncremental(extended).images);
     expect(second.images.filter(image => image.href === 'https://example.com/a.png')).toHaveLength(
       1
     );
 
     const prefix = '[ref]: https://example.com/r.png\n\nPara 1\n\nPara 2';
     const before = findMarkdownImagesIncremental(prefix);
-    expect(before.images).toEqual(findMarkdownImages(prefix));
+    expect(before.images).toEqual(findMarkdownImagesIncremental(prefix).images);
     const resolved = `${prefix}\n\n![r][ref]`;
     const after = findMarkdownImagesIncremental(resolved, before.snapshot);
-    expect(after.images).toEqual(findMarkdownImages(resolved));
+    expect(after.images).toEqual(findMarkdownImagesIncremental(resolved).images);
     expect(after.images.map(image => image.href)).toEqual(['https://example.com/r.png']);
   });
 
@@ -359,12 +360,12 @@ describe('findMarkdownImagesIncremental', () => {
       value += chunk;
       const incremental = findMarkdownImagesIncremental(value, previous);
       previous = incremental.snapshot;
-      expect(incremental.images).toEqual(findMarkdownImages(value));
+      expect(incremental.images).toEqual(findMarkdownImagesIncremental(value).images);
     }
     expect(previous).toBeDefined();
     const resolved = `${value}\n\n[ref]: https://example.com/r.png`;
     const incremental = findMarkdownImagesIncremental(resolved, previous);
-    expect(incremental.images).toEqual(findMarkdownImages(resolved));
+    expect(incremental.images).toEqual(findMarkdownImagesIncremental(resolved).images);
     expect(incremental.images.map(image => image.href)).toEqual(['https://example.com/r.png']);
   });
 
@@ -417,93 +418,14 @@ describe('findMarkdownImagesIncremental', () => {
       value += chunk;
       const incremental = findMarkdownImagesIncremental(value, previous);
       previous = incremental.snapshot;
-      expect(incremental.images).toEqual(findMarkdownImages(value));
+      expect(incremental.images).toEqual(findMarkdownImagesIncremental(value).images);
     }
     const replaced = findMarkdownImagesIncremental(
       'Plain ![c](https://example.com/c.png)',
       previous
     );
-    expect(replaced.images).toEqual(findMarkdownImages('Plain ![c](https://example.com/c.png)'));
-  });
-});
-
-describe('markdown image discovery cache', () => {
-  it('bounds entries and character weight and clears through the parse-cache clearer', () => {
-    const lexer = vi.spyOn(marked, 'lexer');
-    clearMarkdownParseCachesForTests();
-    try {
-      const entries = Array.from(
-        { length: MARKDOWN_IMAGE_CACHE_MAX_ENTRIES + 2 },
-        (_, index) => `![a](https://example.com/${index}.png)`
-      );
-      for (const value of entries) {
-        findMarkdownImages(value);
-      }
-      expect(lexer).toHaveBeenCalledTimes(entries.length);
-      lexer.mockClear();
-
-      findMarkdownImages(entries[0] ?? '');
-      expect(lexer).toHaveBeenCalledTimes(1);
-      lexer.mockClear();
-
-      findMarkdownImages(entries.at(-1) ?? '');
-      expect(lexer).not.toHaveBeenCalled();
-      lexer.mockClear();
-
-      clearMarkdownParseCachesForTests();
-      findMarkdownImages(entries.at(-1) ?? '');
-      expect(lexer).toHaveBeenCalledTimes(1);
-      lexer.mockClear();
-
-      clearMarkdownParseCachesForTests();
-      const half = Math.floor(MARKDOWN_IMAGE_CACHE_MAX_CHARACTERS / 2) + 1000;
-      const first = `${'a'.repeat(half)}![a](https://example.com/a.png)`;
-      const second = `${'b'.repeat(half)}![b](https://example.com/b.png)`;
-      findMarkdownImages(first);
-      findMarkdownImages(second);
-      expect(lexer).toHaveBeenCalledTimes(2);
-      lexer.mockClear();
-
-      findMarkdownImages(second);
-      expect(lexer).not.toHaveBeenCalled();
-      lexer.mockClear();
-
-      findMarkdownImages(first);
-      expect(lexer).toHaveBeenCalledTimes(1);
-    } finally {
-      lexer.mockRestore();
-      clearMarkdownParseCachesForTests();
-    }
-  });
-
-  it('expires entries after the TTL and can be cleared explicitly', () => {
-    const lexer = vi.spyOn(marked, 'lexer');
-    clearMarkdownImageDiscoveryCache();
-    vi.useFakeTimers();
-    try {
-      const value = '![a](https://example.com/a.png)';
-      findMarkdownImages(value);
-      expect(lexer).toHaveBeenCalledTimes(1);
-      lexer.mockClear();
-
-      findMarkdownImages(value);
-      expect(lexer).not.toHaveBeenCalled();
-
-      vi.advanceTimersByTime(MARKDOWN_IMAGE_CACHE_TTL_MS + 1);
-      findMarkdownImages(value);
-      expect(lexer).toHaveBeenCalledTimes(1);
-      lexer.mockClear();
-
-      findMarkdownImages(value);
-      expect(lexer).not.toHaveBeenCalled();
-
-      clearMarkdownImageDiscoveryCache();
-      findMarkdownImages(value);
-      expect(lexer).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-      lexer.mockRestore();
-      clearMarkdownImageDiscoveryCache();
-    }
+    expect(replaced.images).toEqual(
+      findMarkdownImagesIncremental('Plain ![c](https://example.com/c.png)').images
+    );
   });
 });

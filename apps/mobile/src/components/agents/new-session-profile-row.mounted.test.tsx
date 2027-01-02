@@ -5,13 +5,19 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { i18n } from '@/i18n';
 import { TestRenderer } from '@/test/renderer';
 
+import { NewSessionProfileRow } from './new-session-environment-row';
 import { renderProfileRowBody } from './new-session-profile-row';
 import { useEffectiveAgentProfile } from './use-effective-agent-profile';
 
-vi.mock('react-native', () => ({ View: 'View' }));
+vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
 vi.mock('sonner-native', () => ({ toast: {} }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
+vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
+vi.mock('@/components/ui/icons', () => ({ ChevronDown: 'ChevronDown' }));
+vi.mock('@/lib/hooks/use-theme-colors', () => ({
+  useThemeColors: () => ({ mutedForeground: '#666' }),
+}));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     agentProfiles: {
@@ -21,7 +27,7 @@ vi.mock('@/lib/trpc', () => ({
   }),
 }));
 
-type RowProps = Parameters<typeof renderProfileRowBody>[0];
+type BodyProps = Parameters<typeof renderProfileRowBody>[0];
 
 const PROFILE = {
   id: 'profile-1',
@@ -46,23 +52,25 @@ afterEach(() => {
 
 function QueryProfileRow({ organizationId }: { organizationId?: string }): ReactNode {
   const result = useEffectiveAgentProfile(organizationId);
-  return renderProfileRowBody({
-    t: i18n.t.bind(i18n),
-    profile: result.profile,
-    isProfileLoading: result.isLoading,
-    isProfileError: result.isError,
-    onRetryProfile: () => {
-      void result.refetch();
-    },
-  });
+  return (
+    <NewSessionProfileRow
+      profile={result.profile}
+      isProfileLoading={result.isLoading}
+      isProfileError={result.isError}
+      overrideNeedsAttention={false}
+      onRetryProfile={() => {
+        void result.refetch();
+      }}
+      onOpenProfilePicker={vi.fn<() => void>()}
+    />
+  );
 }
 
-function renderRow(overrides: Partial<RowProps> = {}) {
+function renderRow(overrides: Partial<BodyProps> = {}) {
   const element = (
     <>
       {renderProfileRowBody({
         t: i18n.t.bind(i18n),
-        profile: null,
         isProfileLoading: false,
         isProfileError: false,
         onRetryProfile: vi.fn<() => void>(),
@@ -93,7 +101,7 @@ function body(root: TestRenderer.ReactTestInstance) {
 
 describe('new-session environment feedback', () => {
   it('renders loading feedback immediately without a false default or Retry', () => {
-    const root = renderRow({ isProfileLoading: true, profile: PROFILE });
+    const root = renderRow({ isProfileLoading: true });
 
     // The card is its title line: the loading copy is the one line it shows.
     expect(text(root)).toEqual(['Loading…']);
@@ -104,24 +112,7 @@ describe('new-session environment feedback', () => {
     expect(root.findAllByType('Button')).toHaveLength(0);
   });
 
-  it('shows the resolved profile and summary without an extra action', () => {
-    const root = renderRow({ profile: PROFILE });
-
-    expect(text(root)).toEqual([
-      'Production',
-      '2 vars · 1 MCP · 2 skills · 1 cmd · 2 setup cmds · 4 agents',
-    ]);
-    expect(root.findAllByType('Button')).toHaveLength(0);
-  });
-
-  it('shows the default only after the query settles empty, on its title line alone', () => {
-    const root = renderRow();
-
-    expect(text(root)).toEqual(['Default environment']);
-    expect(root.findAllByType('Button')).toHaveLength(0);
-  });
-
-  it('retries a failed request and replaces the error in place with loading and then content', () => {
+  it('retries a failed request and replaces the error in place with loading', () => {
     const onRetryProfile = vi.fn<() => void>();
     const root = renderRow({ isProfileError: true, onRetryProfile });
     const slot = body(root);
@@ -138,16 +129,9 @@ describe('new-session environment feedback', () => {
     expect(text(pending)).toContain('Loading…');
     expect(text(pending)).not.toContain("Couldn't load your environment");
     expect(pending.findAllByType('Button')).toHaveLength(0);
-
-    const ready = renderRow({ profile: PROFILE });
-    expect(body(ready)).toBe(slot);
-    expect(text(ready)).toContain('Production');
-    expect(ready.findByProps({ children: 'Production' }).props.accessibilityState).toEqual({
-      busy: false,
-    });
   });
 
-  it.each([{ isProfileLoading: true }, { isProfileError: true }, {}])(
+  it.each([{ isProfileLoading: true }, { isProfileError: true }])(
     'renders a title line and no blank summary before a profile resolves: %j',
     next => {
       const root = renderRow(next);
@@ -159,25 +143,7 @@ describe('new-session environment feedback', () => {
     }
   );
 
-  it('renders no summary line when the profile has nothing configured', () => {
-    const root = renderRow({
-      profile: {
-        ...PROFILE,
-        varCount: 0,
-        mcpServerCount: 0,
-        skillCount: 0,
-        kiloCommandCount: 0,
-        commandCount: 0,
-        agentCount: 0,
-      },
-    });
-
-    const lines = body(root).findAllByType('Text');
-    expect(lines).toHaveLength(1);
-    expect(lines[0]?.props.children).toBe('Production');
-  });
-
-  it.each([{ isProfileLoading: true }, { profile: PROFILE }, { isProfileError: true }, {}])(
+  it.each([{ isProfileLoading: true }, { isProfileError: true }])(
     'keeps the body in place across a state swap: %j',
     next => {
       const pending = renderRow({ isProfileLoading: true });
@@ -186,16 +152,10 @@ describe('new-session environment feedback', () => {
       const root = renderRow(next);
       expect(body(root)).toBe(slot);
       const lines = slot.findAllByType('Text');
-      expect(lines.length).toBeGreaterThan(0);
-      const [title, summary] = lines;
-      expect(title?.props.numberOfLines).toBe(1);
-      // Only the states that have counts render a summary, and it may wrap to
-      // two lines; a state without counts keeps its title line alone.
-      expect(summary?.props.numberOfLines === 2 || summary === undefined).toBe(true);
-      for (const line of lines) {
-        expect(line.props.className).toContain('text-sm leading-[1.25rem]');
-        expect(line.props.children).not.toBe('');
-      }
+      expect(lines).toHaveLength(1);
+      expect(lines[0]?.props.numberOfLines).toBe(1);
+      expect(lines[0]?.props.className).toContain('text-sm leading-[1.25rem]');
+      expect(lines[0]?.props.children).not.toBe('');
     }
   );
 
@@ -204,7 +164,7 @@ describe('new-session environment feedback', () => {
     { context: 'organization', organizationId: 'org-1', queryKey: ['combined-profiles'] },
   ])('$context cached profile', ({ organizationId, queryKey }) => {
     it.each(['profile', 'empty', 'error'] as const)(
-      'shows loading during Retry and settles to %s without remounting',
+      'shows loading during Retry and settles to %s',
       async outcome => {
         const profiles = [{ ...PROFILE, isDefault: true }];
         const data = organizationId
@@ -235,7 +195,6 @@ describe('new-session environment feedback', () => {
           throw new Error('Profile row did not mount');
         }
         const root = renderer.root;
-        const slot = body(root);
 
         // A normal background refresh must keep the successful cached profile visible.
         expect(text(root)).toContain('Production');
@@ -262,7 +221,6 @@ describe('new-session environment feedback', () => {
         expect(text(root)).not.toContain("Couldn't load your environment");
         expect(text(root)).not.toContain('Production');
         expect(root.findAllByType('Button')).toHaveLength(0);
-        expect(body(root)).toBe(slot);
 
         TestRenderer.act(() => {
           if (outcome === 'error') {
@@ -280,7 +238,6 @@ describe('new-session environment feedback', () => {
           expect(text(root)).toContain(title);
         });
         expect(root.findAllByType('Button')).toHaveLength(outcome === 'error' ? 1 : 0);
-        expect(body(root)).toBe(slot);
       }
     );
   });

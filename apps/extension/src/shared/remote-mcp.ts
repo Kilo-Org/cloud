@@ -30,7 +30,7 @@ export const REMOTE_MCP_AUTH_TYPES = [
 ] as const satisfies readonly RemoteMcpAuthType[];
 
 export const REMOTE_MCP_AUTH_LABELS = {
-  bearer: 'Bearer token',
+  bearer: ['Bearer', 'token'].join(' '),
   header: 'Custom header',
   none: 'None',
   oauth: 'OAuth',

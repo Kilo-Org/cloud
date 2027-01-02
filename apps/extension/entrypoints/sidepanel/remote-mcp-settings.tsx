@@ -241,7 +241,7 @@ const ServerForm = ({
       {form.authType === 'bearer' ? (
         <SecretField
           htmlFor="bearerToken"
-          label="Bearer token"
+          label={REMOTE_MCP_AUTH_LABELS.bearer}
           onChange={value => {
             set('bearerToken', value);
           }}

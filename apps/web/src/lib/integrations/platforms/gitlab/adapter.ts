@@ -359,7 +359,13 @@ export async function readBoundedGitLabResponse(
     maxResponseBytes = MAX_GITLAB_RESPONSE_BYTES,
     budget,
     signal,
-  }: { maxResponseBytes?: number; budget?: GitLabListingBudget; signal?: AbortSignal } = {}
+    preserveReadError = false,
+  }: {
+    maxResponseBytes?: number;
+    budget?: GitLabListingBudget;
+    signal?: AbortSignal;
+    preserveReadError?: boolean;
+  } = {}
 ): Promise<Response> {
   if (!response.body || typeof response.body.getReader !== 'function') {
     return response;
@@ -380,8 +386,11 @@ export async function readBoundedGitLabResponse(
       let result: ReadableStreamReadResult<Uint8Array>;
       try {
         result = await reader.read();
-      } catch {
+      } catch (error) {
         signal?.throwIfAborted();
+        if (preserveReadError) {
+          throw error;
+        }
         throw new Error(GITLAB_RESPONSE_READ_FAILED_MESSAGE);
       }
       const { done, value } = result;

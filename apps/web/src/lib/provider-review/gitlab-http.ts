@@ -125,6 +125,7 @@ async function fetchGitLabValidated(
     return readBoundedGitLabResponse(await fetch(url, { ...init, redirect: 'manual' }), {
       maxResponseBytes,
       signal: init.signal ?? undefined,
+      preserveReadError: true,
     });
   }
   return fetchGitLabBoundToAddress(

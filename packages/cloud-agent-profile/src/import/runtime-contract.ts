@@ -1,4 +1,35 @@
 import {
+  MAX_AGENT_DESCRIPTION_LENGTH,
+  MAX_AGENT_MODEL_LENGTH,
+  MAX_AGENT_NAME_LENGTH,
+  MAX_AGENT_OPTIONS_JSON_BYTES,
+  MAX_AGENT_OPTIONS_KEY_LENGTH,
+  MAX_AGENT_OPTIONS_NESTING_DEPTH,
+  MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS,
+  MAX_AGENT_OPTIONS_TOTAL_NODES,
+  MAX_AGENT_PROMPT_LENGTH,
+  MAX_AGENT_SLUG_LENGTH,
+  MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+  MAX_PERMISSION_CONFIG_JSON_BYTES,
+  MAX_PERMISSION_KEY_LENGTH,
+  MAX_PERMISSION_PATTERN_ENTRIES,
+  MAX_PERMISSION_RULE_JSON_BYTES,
+  MAX_PERMISSION_TOOL_ENTRIES,
+  MAX_PROFILE_AGENTS,
+  MAX_PROFILE_KILO_COMMANDS,
+  MAX_PROFILE_SKILLS,
+  MAX_RUNTIME_KILO_COMMAND_NAME_LENGTH,
+  MAX_SKILL_COMPANION_FILES,
+  MAX_SKILL_COMPANION_FILES_TOTAL,
+  MAX_SKILL_COMPANION_FILE_SIZE,
+  MAX_SKILL_COMPANION_PATH_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
+  MAX_SKILL_NAME_LENGTH,
+  permissionConfigIssues,
+  validateAgentOptions,
+} from '@kilocode/app-shared/agent-profile';
+import {
   agentPermissionActionSchema,
   agentVisibilityModeSchema,
 } from '@kilocode/app-shared/cloud-agent';
@@ -20,33 +51,33 @@ import { skillCompanionFileIssues } from '../contracts/skill-companion-files';
  * `model` (200) caps are the same in both contracts.
  */
 export const RUNTIME_LIMITS = {
-  MAX_RUNTIME_SKILLS: 50,
-  MAX_RUNTIME_SKILL_MARKDOWN: 100_000,
-  MAX_RUNTIME_SKILL_NAME_LENGTH: 100,
-  MAX_RUNTIME_SKILL_COMPANION_FILES: 40,
-  MAX_RUNTIME_SKILL_COMPANION_FILE_SIZE: 100_000,
-  MAX_RUNTIME_SKILL_COMPANION_FILES_TOTAL: 500_000,
-  MAX_RUNTIME_SKILL_COMPANION_PATH_LENGTH: 200,
-  MAX_RUNTIME_AGENTS: 20,
-  MAX_RUNTIME_AGENT_SLUG_LENGTH: 50,
-  MAX_RUNTIME_AGENT_NAME_LENGTH: 100,
-  MAX_RUNTIME_AGENT_PROMPT: 50_000,
-  MAX_RUNTIME_AGENT_DESCRIPTION: 2_000,
-  MAX_RUNTIME_AGENT_MODEL_LENGTH: 200,
-  MAX_RUNTIME_KILO_COMMANDS: 50,
-  MAX_RUNTIME_KILO_COMMAND_NAME_LENGTH: 100,
-  MAX_RUNTIME_KILO_COMMAND_TEMPLATE: 100_000,
-  MAX_RUNTIME_KILO_COMMAND_DESCRIPTION: 2_000,
-  MAX_PERMISSION_TOOL_ENTRIES: 64,
-  MAX_PERMISSION_PATTERN_ENTRIES: 128,
-  MAX_PERMISSION_KEY_LENGTH: 256,
-  MAX_PERMISSION_RULE_JSON_BYTES: 16 * 1024,
-  MAX_PERMISSION_CONFIG_JSON_BYTES: 64 * 1024,
-  MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS: 64,
-  MAX_AGENT_OPTIONS_TOTAL_NODES: 2048,
-  MAX_AGENT_OPTIONS_KEY_LENGTH: 256,
-  MAX_AGENT_OPTIONS_NESTING_DEPTH: 32,
-  MAX_AGENT_OPTIONS_JSON_BYTES: 64 * 1024,
+  MAX_RUNTIME_SKILLS: MAX_PROFILE_SKILLS,
+  MAX_RUNTIME_SKILL_MARKDOWN: MAX_SKILL_MARKDOWN_LENGTH,
+  MAX_RUNTIME_SKILL_NAME_LENGTH: MAX_SKILL_NAME_LENGTH,
+  MAX_RUNTIME_SKILL_COMPANION_FILES: MAX_SKILL_COMPANION_FILES,
+  MAX_RUNTIME_SKILL_COMPANION_FILE_SIZE: MAX_SKILL_COMPANION_FILE_SIZE,
+  MAX_RUNTIME_SKILL_COMPANION_FILES_TOTAL: MAX_SKILL_COMPANION_FILES_TOTAL,
+  MAX_RUNTIME_SKILL_COMPANION_PATH_LENGTH: MAX_SKILL_COMPANION_PATH_LENGTH,
+  MAX_RUNTIME_AGENTS: MAX_PROFILE_AGENTS,
+  MAX_RUNTIME_AGENT_SLUG_LENGTH: MAX_AGENT_SLUG_LENGTH,
+  MAX_RUNTIME_AGENT_NAME_LENGTH: MAX_AGENT_NAME_LENGTH,
+  MAX_RUNTIME_AGENT_PROMPT: MAX_AGENT_PROMPT_LENGTH,
+  MAX_RUNTIME_AGENT_DESCRIPTION: MAX_AGENT_DESCRIPTION_LENGTH,
+  MAX_RUNTIME_AGENT_MODEL_LENGTH: MAX_AGENT_MODEL_LENGTH,
+  MAX_RUNTIME_KILO_COMMANDS: MAX_PROFILE_KILO_COMMANDS,
+  MAX_RUNTIME_KILO_COMMAND_NAME_LENGTH,
+  MAX_RUNTIME_KILO_COMMAND_TEMPLATE: MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+  MAX_RUNTIME_KILO_COMMAND_DESCRIPTION: MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_PERMISSION_TOOL_ENTRIES,
+  MAX_PERMISSION_PATTERN_ENTRIES,
+  MAX_PERMISSION_KEY_LENGTH,
+  MAX_PERMISSION_RULE_JSON_BYTES,
+  MAX_PERMISSION_CONFIG_JSON_BYTES,
+  MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS,
+  MAX_AGENT_OPTIONS_TOTAL_NODES,
+  MAX_AGENT_OPTIONS_KEY_LENGTH,
+  MAX_AGENT_OPTIONS_NESTING_DEPTH,
+  MAX_AGENT_OPTIONS_JSON_BYTES,
 } as const;
 
 /** Built-in mode slugs recognized by the CLI; the same reserved set as the profile contract. */
@@ -100,182 +131,10 @@ export const RuntimeSkillContractSchema = z.object({
 
 const PermissionActionContractSchema = agentPermissionActionSchema;
 
-const jsonByteEncoder = new TextEncoder();
-
-function serializedJsonByteLength(value: unknown): number {
-  return jsonByteEncoder.encode(JSON.stringify(value) ?? '').length;
-}
-
-function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const proto = Reflect.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function permissionRuleIssue(rule: unknown): string | null {
-  if (rule === null || agentPermissionActionSchema.safeParse(rule).success) return null;
-  if (!isPlainJsonObject(rule)) {
-    return 'Permission rules must be an action, null, or a pattern map';
-  }
-  const keys = Object.keys(rule);
-  if (keys.length > RUNTIME_LIMITS.MAX_PERMISSION_PATTERN_ENTRIES) {
-    return `Permission rules may contain at most ${RUNTIME_LIMITS.MAX_PERMISSION_PATTERN_ENTRIES} patterns`;
-  }
-  if (keys.some(key => key.length > RUNTIME_LIMITS.MAX_PERMISSION_KEY_LENGTH)) {
-    return `Permission keys may be at most ${RUNTIME_LIMITS.MAX_PERMISSION_KEY_LENGTH} characters`;
-  }
-  for (const key of keys) {
-    const action = rule[key];
-    if (action !== null && !agentPermissionActionSchema.safeParse(action).success) {
-      return 'Permission rule values must be an action or null';
-    }
-  }
-  if (serializedJsonByteLength(rule) > RUNTIME_LIMITS.MAX_PERMISSION_RULE_JSON_BYTES) {
-    return `Permission rules must serialize to at most ${RUNTIME_LIMITS.MAX_PERMISSION_RULE_JSON_BYTES} bytes`;
-  }
-  return null;
-}
-
-function permissionConfigIssues(permission: Record<string, unknown>, ctx: z.RefinementCtx): void {
-  const keys = Object.keys(permission);
-  if (keys.length > RUNTIME_LIMITS.MAX_PERMISSION_TOOL_ENTRIES) {
-    ctx.addIssue({
-      code: 'custom',
-      message: `Permission config may contain at most ${RUNTIME_LIMITS.MAX_PERMISSION_TOOL_ENTRIES} tools`,
-    });
-    return;
-  }
-  if (keys.some(key => key.length > RUNTIME_LIMITS.MAX_PERMISSION_KEY_LENGTH)) {
-    ctx.addIssue({
-      code: 'custom',
-      message: `Permission keys may be at most ${RUNTIME_LIMITS.MAX_PERMISSION_KEY_LENGTH} characters`,
-    });
-    return;
-  }
-  for (const key of keys) {
-    const issue = permissionRuleIssue(permission[key]);
-    if (issue !== null) {
-      ctx.addIssue({ code: 'custom', path: [key], message: issue });
-      return;
-    }
-  }
-  if (serializedJsonByteLength(permission) > RUNTIME_LIMITS.MAX_PERMISSION_CONFIG_JSON_BYTES) {
-    ctx.addIssue({
-      code: 'custom',
-      message: `Permission config must serialize to at most ${RUNTIME_LIMITS.MAX_PERMISSION_CONFIG_JSON_BYTES} bytes`,
-    });
-  }
-}
-
 const PermissionConfigContractSchema = z.union([
   PermissionActionContractSchema,
   z.record(z.string(), z.unknown()).superRefine(permissionConfigIssues),
 ]);
-
-type AgentOptionStackEntry =
-  | { kind: 'value'; value: unknown; depth: number }
-  | { kind: 'leave'; value: object };
-
-/**
- * Validate an agent `options` bag iteratively. Rejects non-JSON values,
- * active reference cycles, excessive nesting, key/node counts, key lengths,
- * and serialized byte size. Budgets are checked before children are queued
- * and bytes are accumulated during traversal, so oversized payloads do not
- * allocate a stack entry per item or trigger a full serialization.
- */
-function validateAgentOptions(root: Record<string, unknown>): string | null {
-  const topLevelKeys = Object.keys(root);
-  if (topLevelKeys.length > RUNTIME_LIMITS.MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS) {
-    return `Agent options may contain at most ${RUNTIME_LIMITS.MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS} top-level keys`;
-  }
-
-  const active = new Set<object>();
-  let nodes = 0;
-  let queued = 1;
-  let bytes = 0;
-  const stack: AgentOptionStackEntry[] = [{ kind: 'value', value: root, depth: 0 }];
-
-  while (stack.length > 0) {
-    const entry = stack.pop();
-    if (entry === undefined) continue;
-    if (entry.kind === 'leave') {
-      active.delete(entry.value);
-      continue;
-    }
-    queued -= 1;
-    nodes += 1;
-    if (nodes > RUNTIME_LIMITS.MAX_AGENT_OPTIONS_TOTAL_NODES) {
-      return `Agent options may contain at most ${RUNTIME_LIMITS.MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
-    }
-
-    const { value, depth } = entry;
-    if (value === null) {
-      bytes += 4;
-    } else if (typeof value === 'string') {
-      if (value.length + 2 > RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES - bytes) {
-        return `Agent options must serialize to at most ${RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
-      }
-      bytes += serializedJsonByteLength(value);
-    } else if (typeof value === 'number') {
-      if (!Number.isFinite(value)) return 'Agent options must contain only JSON-compatible values';
-      bytes += String(value).length;
-    } else if (typeof value === 'boolean') {
-      bytes += value ? 4 : 5;
-    } else if (typeof value === 'object') {
-      if (active.has(value)) return 'Agent options must not contain cycles';
-      active.add(value);
-      stack.push({ kind: 'leave', value });
-      if (depth >= RUNTIME_LIMITS.MAX_AGENT_OPTIONS_NESTING_DEPTH) {
-        return `Agent options may not nest deeper than ${RUNTIME_LIMITS.MAX_AGENT_OPTIONS_NESTING_DEPTH} levels`;
-      }
-
-      if (Array.isArray(value)) {
-        if (nodes + queued + value.length > RUNTIME_LIMITS.MAX_AGENT_OPTIONS_TOTAL_NODES) {
-          return `Agent options may contain at most ${RUNTIME_LIMITS.MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
-        }
-        bytes += 2 + Math.max(0, value.length - 1);
-        if (bytes + value.length > RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES) {
-          return `Agent options must serialize to at most ${RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
-        }
-        const items: readonly unknown[] = value;
-        for (let index = items.length - 1; index >= 0; index -= 1) {
-          stack.push({ kind: 'value', value: items[index], depth: depth + 1 });
-        }
-        queued += value.length;
-      } else if (isPlainJsonObject(value)) {
-        const keys = Object.keys(value);
-        if (nodes + queued + keys.length > RUNTIME_LIMITS.MAX_AGENT_OPTIONS_TOTAL_NODES) {
-          return `Agent options may contain at most ${RUNTIME_LIMITS.MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
-        }
-        bytes += 2 + Math.max(0, keys.length - 1);
-        if (bytes > RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES) {
-          return `Agent options must serialize to at most ${RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
-        }
-        for (const key of keys.reverse()) {
-          if (key.length > RUNTIME_LIMITS.MAX_AGENT_OPTIONS_KEY_LENGTH) {
-            return `Agent option keys may be at most ${RUNTIME_LIMITS.MAX_AGENT_OPTIONS_KEY_LENGTH} characters`;
-          }
-          bytes += serializedJsonByteLength(key) + 1;
-          if (bytes > RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES) {
-            return `Agent options must serialize to at most ${RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
-          }
-          stack.push({ kind: 'value', value: value[key], depth: depth + 1 });
-        }
-        queued += keys.length;
-      } else {
-        return 'Agent options must contain only JSON-compatible values';
-      }
-    } else {
-      return 'Agent options must contain only JSON-compatible values';
-    }
-
-    if (bytes > RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES) {
-      return `Agent options must serialize to at most ${RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
-    }
-  }
-
-  return null;
-}
 
 const RuntimeAgentOptionsContractSchema = z
   .record(z.string(), z.unknown())

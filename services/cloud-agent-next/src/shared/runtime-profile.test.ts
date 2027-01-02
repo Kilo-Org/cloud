@@ -1,5 +1,40 @@
 import { describe, expect, it } from 'vitest';
-import { RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
+import {
+  MAX_AGENT_DESCRIPTION_LENGTH,
+  MAX_AGENT_MODEL_LENGTH,
+  MAX_AGENT_NAME_LENGTH,
+  MAX_AGENT_OPTIONS_JSON_BYTES,
+  MAX_AGENT_OPTIONS_KEY_LENGTH,
+  MAX_AGENT_OPTIONS_NESTING_DEPTH,
+  MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS,
+  MAX_AGENT_OPTIONS_TOTAL_NODES,
+  MAX_AGENT_PROMPT_LENGTH,
+  MAX_AGENT_SLUG_LENGTH,
+  MAX_INSTRUCTION_CONTENT_LENGTH,
+  MAX_INSTRUCTION_COUNT,
+  MAX_INSTRUCTION_NAME_LENGTH,
+  MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+  MAX_PERMISSION_CONFIG_JSON_BYTES,
+  MAX_PERMISSION_KEY_LENGTH,
+  MAX_PERMISSION_PATTERN_ENTRIES,
+  MAX_PERMISSION_RULE_JSON_BYTES,
+  MAX_PERMISSION_TOOL_ENTRIES,
+  MAX_PROFILE_AGENTS,
+  MAX_PROFILE_KILO_COMMANDS,
+  MAX_PROFILE_SKILLS,
+  MAX_RUNTIME_KILO_COMMAND_NAME_LENGTH,
+  MAX_SKILL_COMPANION_FILES,
+  MAX_SKILL_COMPANION_FILES_TOTAL,
+  MAX_SKILL_COMPANION_FILE_SIZE,
+  MAX_SKILL_COMPANION_PATH_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
+  MAX_SKILL_NAME_LENGTH,
+  RESERVED_AGENT_SLUGS,
+  acceptedSkillCompanionFiles,
+  skillCompanionFileIssues,
+  type SkillCompanionFileSpec,
+} from '@kilocode/app-shared/agent-profile';
 import {
   AGENT_PERMISSION_ACTIONS as CANONICAL_AGENT_PERMISSION_ACTIONS,
   AGENT_VISIBILITY_MODES as CANONICAL_AGENT_VISIBILITY_MODES,
@@ -13,7 +48,9 @@ import {
   AGENT_VISIBILITY_MODES,
   agentPermissionActionSchema,
   agentVisibilityModeSchema,
+  acceptedRuntimeSkillFiles,
   isReservedRuntimeAgentSlug,
+  isSafeSkillFilePath,
   PERMISSION_RESPONSES,
   permissionResponseSchema,
   PersistedRuntimeAgentsSchema,
@@ -24,12 +61,114 @@ import {
   RESERVED_RUNTIME_AGENT_SLUGS,
   RuntimeAgentSchema,
   RuntimeAgentsSchema,
+  RuntimeProfileLimits,
   RuntimeSkillsSchema,
 } from './runtime-profile.js';
 
 function agent(slug: string) {
   return { slug, name: slug, config: { prompt: `You are ${slug}` } };
 }
+
+describe('shared runtime limit parity', () => {
+  it('keeps every mirrored runtime limit equal to the canonical profile contract', () => {
+    expect(RuntimeProfileLimits).toMatchObject({
+      MAX_RUNTIME_INSTRUCTIONS: MAX_INSTRUCTION_COUNT,
+      MAX_RUNTIME_INSTRUCTION_NAME_LENGTH: MAX_INSTRUCTION_NAME_LENGTH,
+      MAX_RUNTIME_INSTRUCTION_CONTENT: MAX_INSTRUCTION_CONTENT_LENGTH,
+      MAX_RUNTIME_SKILLS: MAX_PROFILE_SKILLS,
+      MAX_RUNTIME_SKILL_MARKDOWN: MAX_SKILL_MARKDOWN_LENGTH,
+      MAX_RUNTIME_SKILL_NAME_LENGTH: MAX_SKILL_NAME_LENGTH,
+      MAX_RUNTIME_SKILL_COMPANION_FILES: MAX_SKILL_COMPANION_FILES,
+      MAX_RUNTIME_SKILL_COMPANION_FILE_SIZE: MAX_SKILL_COMPANION_FILE_SIZE,
+      MAX_RUNTIME_SKILL_COMPANION_FILES_TOTAL: MAX_SKILL_COMPANION_FILES_TOTAL,
+      MAX_RUNTIME_SKILL_COMPANION_PATH_LENGTH: MAX_SKILL_COMPANION_PATH_LENGTH,
+      MAX_RUNTIME_AGENTS: MAX_PROFILE_AGENTS,
+      MAX_RUNTIME_AGENT_SLUG_LENGTH: MAX_AGENT_SLUG_LENGTH,
+      MAX_RUNTIME_AGENT_NAME_LENGTH: MAX_AGENT_NAME_LENGTH,
+      MAX_RUNTIME_AGENT_PROMPT: MAX_AGENT_PROMPT_LENGTH,
+      MAX_RUNTIME_AGENT_DESCRIPTION: MAX_AGENT_DESCRIPTION_LENGTH,
+      MAX_RUNTIME_AGENT_MODEL_LENGTH: MAX_AGENT_MODEL_LENGTH,
+      MAX_RUNTIME_KILO_COMMANDS: MAX_PROFILE_KILO_COMMANDS,
+      MAX_RUNTIME_KILO_COMMAND_NAME_LENGTH: MAX_RUNTIME_KILO_COMMAND_NAME_LENGTH,
+      MAX_RUNTIME_KILO_COMMAND_TEMPLATE: MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+      MAX_RUNTIME_KILO_COMMAND_DESCRIPTION: MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+      MAX_PERMISSION_TOOL_ENTRIES,
+      MAX_PERMISSION_PATTERN_ENTRIES,
+      MAX_PERMISSION_KEY_LENGTH,
+      MAX_PERMISSION_RULE_JSON_BYTES,
+      MAX_PERMISSION_CONFIG_JSON_BYTES,
+      MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS,
+      MAX_AGENT_OPTIONS_TOTAL_NODES,
+      MAX_AGENT_OPTIONS_KEY_LENGTH,
+      MAX_AGENT_OPTIONS_NESTING_DEPTH,
+      MAX_AGENT_OPTIONS_JSON_BYTES,
+    });
+  });
+});
+
+describe('shared skill companion path rule parity', () => {
+  const spec: SkillCompanionFileSpec = {
+    maxFiles: MAX_SKILL_COMPANION_FILES,
+    maxFileSize: MAX_SKILL_COMPANION_FILE_SIZE,
+    maxTotalSize: MAX_SKILL_COMPANION_FILES_TOTAL,
+    pathLength: { max: MAX_SKILL_COMPANION_PATH_LENGTH, tooLong: path => path },
+    tooManyFiles: 'too-many-files',
+    pathInvalidCharacters: path => `invalid:${path}`,
+    pathRejected: path => `rejected:${path}`,
+    manifestInFiles: 'manifest-in-files',
+    duplicatePath: path => `duplicate:${path}`,
+    fileTooLarge: path => `too-large:${path}`,
+    totalTooLarge: total => `total:${total}`,
+  };
+
+  it('agrees on every boundary companion path', () => {
+    const paths = [
+      'scripts/run.sh',
+      'nested/dir/file.md',
+      '.',
+      '..',
+      'a/./b.md',
+      'a/../b.md',
+      'a//b.md',
+      '/absolute.md',
+      'bad path.md',
+      'a\\b',
+      'SKILL.md',
+      'skill.md',
+      './SKILL.md',
+      '',
+      'p'.repeat(MAX_SKILL_COMPANION_PATH_LENGTH),
+      'p'.repeat(MAX_SKILL_COMPANION_PATH_LENGTH + 1),
+    ];
+    for (const path of paths) {
+      const issues: string[] = [];
+      skillCompanionFileIssues({ [path]: 'x' }, spec, message => issues.push(message));
+      expect(isSafeSkillFilePath(path), path).toBe(issues.length === 0);
+    }
+  });
+
+  it('agrees on case-folded duplicate companion files', () => {
+    const files = {
+      'scripts/run.sh': 'first',
+      'scripts/RUN.sh': 'second',
+      './bad.md': 'drop',
+      'a.md': 'first-a',
+      'A.md': 'second-a',
+      'skill.md': 'manifest',
+    };
+
+    const runtime = acceptedRuntimeSkillFiles(files);
+
+    expect(runtime.accepted).toEqual(acceptedSkillCompanionFiles(files));
+    expect(runtime.accepted).toEqual({ 'scripts/run.sh': 'first', 'a.md': 'first-a' });
+    expect(runtime.rejected).toEqual([
+      { path: 'scripts/RUN.sh', reason: 'duplicate' },
+      { path: './bad.md', reason: 'path' },
+      { path: 'A.md', reason: 'duplicate' },
+      { path: 'skill.md', reason: 'path' },
+    ]);
+  });
+});
 
 describe('shared agent vocabulary parity', () => {
   it('keeps permission actions equal to the canonical contract', () => {

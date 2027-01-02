@@ -751,6 +751,27 @@ export {
   type SkillCompanionFileSpec,
 } from './skill-contract';
 
+export {
+  MAX_AGENT_PROMPT_LENGTH,
+  MAX_AGENT_MODEL_LENGTH,
+  MAX_RUNTIME_KILO_COMMAND_NAME_LENGTH,
+  MAX_PERMISSION_TOOL_ENTRIES,
+  MAX_PERMISSION_PATTERN_ENTRIES,
+  MAX_PERMISSION_KEY_LENGTH,
+  MAX_PERMISSION_RULE_JSON_BYTES,
+  MAX_PERMISSION_CONFIG_JSON_BYTES,
+  MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS,
+  MAX_AGENT_OPTIONS_TOTAL_NODES,
+  MAX_AGENT_OPTIONS_KEY_LENGTH,
+  MAX_AGENT_OPTIONS_NESTING_DEPTH,
+  MAX_AGENT_OPTIONS_JSON_BYTES,
+  serializedJsonByteLength,
+  isPlainJsonObject,
+  permissionRuleIssue,
+  permissionConfigIssues,
+  validateAgentOptions,
+} from './runtime-profile-contract';
+
 /**
  * Copy-agnostic precedence state machine for the profile configuration
  * indicator shared by web and mobile. Layer ordering, unique profile-name

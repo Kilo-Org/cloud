@@ -18,7 +18,9 @@ interface StorageLocalGetKeys {
 }
 
 const getLocalStorageKeys = (): (() => Promise<string[]>) | undefined => {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion, anti-slop/no-chained-type-assertions -- older browser storage areas omit the Chrome 130 getKeys method probed at runtime.
   const local = browser.storage.local as unknown as StorageLocalGetKeys;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- older browser storage areas omit the Chrome 130 getKeys method probed at runtime.
   return typeof local.getKeys === 'function' ? local.getKeys.bind(local) : undefined;
 };
 
@@ -37,7 +39,17 @@ export const clearAccountScopedState = async (
     // Stop in-flight approval work before sweeping storage so its writes cannot land after the sweep.
     await clearPendingApproval();
     const getKeys = getLocalStorageKeys();
-    await clearAccountStorage(getKeys === undefined ? storage : { ...storage, getKeys }, subject);
+    await clearAccountStorage(
+      getKeys === undefined
+        ? storage
+        : {
+            getKeys,
+            removeItems: keys => storage.removeItems(keys),
+            setItem: (key, value) => storage.setItem(key, value),
+            snapshot: base => storage.snapshot(base),
+          },
+      subject
+    );
   } finally {
     clearRemoteMcpSessionPool();
     clearPerConversationAtoms();

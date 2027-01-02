@@ -36,30 +36,37 @@ import {
 import { workflowRunRequestAtom } from './workflow-settings-state';
 
 const harness = vi.hoisted(() => ({
-  control: { failRemoveItems: false, getKeysCalls: 0, snapshotCalls: 0 },
+  control: { failRemoveItems: false, getKeysCalls: 0, hasGetKeys: true, snapshotCalls: 0 },
   localStore: new Map<string, unknown>(),
 }));
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
-vi.mock('#imports', () => ({
-  browser: {
-    storage: {
-      local: {
-        getKeys: () => {
-          harness.control.getKeysCalls += 1;
-          return Promise.resolve(
-            [...harness.localStore.keys()].map(key => key.replace(/^local:/, ''))
-          );
-        },
-      },
+vi.mock('#imports', () => {
+  const local = {
+    get getKeys() {
+      if (!harness.control.hasGetKeys) {
+        return;
+      }
+      return function getKeys(this: unknown) {
+        if (this !== local) {
+          throw new TypeError('Illegal invocation');
+        }
+        harness.control.getKeysCalls += 1;
+        return Promise.resolve(
+          [...harness.localStore.keys()].map(key => key.replace(/^local:/, ''))
+        );
+      };
     },
-  },
-  storage: {
+  };
+  const storageApi = {
     getItem: (key: string) => harness.localStore.get(key) ?? null,
     removeItem: (key: string) => {
       harness.localStore.delete(key);
     },
-    removeItems: (keys: readonly `local:${string}`[]) => {
+    removeItems(this: unknown, keys: readonly `local:${string}`[]) {
+      if (this !== storageApi) {
+        throw new TypeError('Illegal invocation');
+      }
       if (harness.control.failRemoveItems) {
         return Promise.reject(new Error('storage unavailable'));
       }
@@ -68,17 +75,29 @@ vi.mock('#imports', () => ({
       }
       return Promise.resolve();
     },
-    setItem: (key: string, value: unknown) => {
+    setItem(this: unknown, key: string, value: unknown) {
+      if (this !== storageApi) {
+        throw new TypeError('Illegal invocation');
+      }
       harness.localStore.set(key, value);
     },
-    snapshot: () => {
+    snapshot(this: unknown) {
+      if (this !== storageApi) {
+        throw new TypeError('Illegal invocation');
+      }
       harness.control.snapshotCalls += 1;
       return Object.fromEntries(
         [...harness.localStore.entries()].map(([key, value]) => [key.replace(/^local:/, ''), value])
       );
     },
-  },
-}));
+  };
+  return {
+    browser: {
+      storage: { local },
+    },
+    storage: storageApi,
+  };
+});
 
 const workflowDraft = {
   createdAt: 1_700_000_000_000,
@@ -190,6 +209,7 @@ describe('account scoped state cleanup', () => {
   beforeEach(() => {
     harness.control.failRemoveItems = false;
     harness.control.getKeysCalls = 0;
+    harness.control.hasGetKeys = true;
     harness.control.snapshotCalls = 0;
     harness.localStore.clear();
     clearAgentConversationCache();
@@ -260,6 +280,28 @@ describe('account scoped state cleanup', () => {
     expect(harness.localStore.get('local:kiloAccountOwner')).toStrictEqual({
       grantId: 'grant-1',
       subject: 'subject-a',
+    });
+  });
+
+  it('falls back to a snapshot when the storage area cannot enumerate keys', async () => {
+    harness.control.hasGetKeys = false;
+    const queryClient = createSidePanelQueryClient();
+    harness.localStore.set('local:kiloAgentMemories', [{ id: 'mem-account' }]);
+    harness.localStore.set('local:kiloAgentMemories:subject-a', [{ id: 'mem-scoped' }]);
+    harness.localStore.set('local:kiloAgentMemories:subject-b', [{ id: 'mem-other' }]);
+    harness.localStore.set('local:kiloLocalAgentSettings', { enabled: true });
+
+    await clearAccountScopedState(queryClient, 'subject-a');
+
+    expect(harness.control.getKeysCalls).toBe(0);
+    expect(harness.control.snapshotCalls).toBe(1);
+    expect(harness.localStore.has('local:kiloAgentMemories')).toBe(false);
+    expect(harness.localStore.has('local:kiloAgentMemories:subject-a')).toBe(false);
+    expect(harness.localStore.get('local:kiloAgentMemories:subject-b')).toStrictEqual([
+      { id: 'mem-other' },
+    ]);
+    expect(harness.localStore.get('local:kiloLocalAgentSettings')).toStrictEqual({
+      enabled: true,
     });
   });
 

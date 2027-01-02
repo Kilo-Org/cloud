@@ -1,9 +1,6 @@
 import { lookup } from 'node:dns/promises';
-import { BlockList, isIP } from 'node:net';
+import { isIP } from 'node:net';
 import { isPublicIp } from '../../../packages/app-shared/src/ip-address';
-
-const IPV4_MAPPED_IPV6 = new BlockList();
-IPV4_MAPPED_IPV6.addSubnet('::ffff:0:0', 96, 'ipv6');
 
 /**
  * Whether the egress may connect to this address: a public unicast IPv4 or IPv6 address. The
@@ -11,10 +8,7 @@ IPV4_MAPPED_IPV6.addSubnet('::ffff:0:0', 96, 'ipv6');
  * IPv4-mapped IPv6 addresses are refused even when they carry a public IPv4 address.
  */
 export function isPublicAddress(address: string): boolean {
-  const family = isIP(address);
-  if (family === 0) return false;
-  if (family === 6 && IPV4_MAPPED_IPV6.check(address, 'ipv6')) return false;
-  return isPublicIp(address);
+  return isIP(address) !== 0 && isPublicIp(address, { allowIpv4Mapped: false });
 }
 
 export type LookupAddress = { address: string; family: number };

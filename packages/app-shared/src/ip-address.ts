@@ -130,6 +130,8 @@ function ipv6Prefix(prefixBits: number, ...words: number[]): Ipv6PrefixCheck {
   return makeIpv6Prefix(prefixBits, words);
 }
 
+const IPV4_MAPPED_IPV6 = ipv6Prefix(96, 0, 0, 0, 0, 0, 0xffff, 0, 0);
+
 const IPV6_NON_PUBLIC: readonly Ipv6PrefixCheck[] = [
   ipv6Prefix(128, 0, 0, 0, 0, 0, 0, 0, 0),
   ipv6Prefix(128, 0, 0, 0, 0, 0, 0, 0, 1),
@@ -184,7 +186,15 @@ export function isPrivateHostname(hostname: string): boolean {
   );
 }
 
-export function isPublicIp(address: string): boolean {
+/**
+ * True for a public unicast IPv4 or IPv6 address. IPv4-mapped IPv6 addresses
+ * are classified by their embedded IPv4 address by default; callers that treat
+ * the mapped range itself as non-public may pass `{ allowIpv4Mapped: false }`.
+ */
+export function isPublicIp(
+  address: string,
+  options: { readonly allowIpv4Mapped?: boolean } = {}
+): boolean {
   const ipv4 = ipv4ToNumber(address);
   if (ipv4 !== null) {
     for (const [network, mask] of IPV4_NON_PUBLIC) {
@@ -195,24 +205,10 @@ export function isPublicIp(address: string): boolean {
 
   const parsed = parseIpv6(address);
   if (!parsed) return false;
-  const [
-    first = 0,
-    second = 0,
-    third = 0,
-    fourth = 0,
-    fifth = 0,
-    sixth = 0,
-    seventh = 0,
-    eighth = 0,
-  ] = parsed;
-  if (
-    first === 0 &&
-    second === 0 &&
-    third === 0 &&
-    fourth === 0 &&
-    fifth === 0 &&
-    sixth === 0xffff
-  ) {
+  if (matchesIpv6Prefix(parsed, IPV4_MAPPED_IPV6)) {
+    if (options.allowIpv4Mapped === false) return false;
+    const seventh = parsed[6] ?? 0;
+    const eighth = parsed[7] ?? 0;
     const octets = [seventh >> 8, seventh & 255, eighth >> 8, eighth & 255];
     return isPublicIp(octets.join('.'));
   }

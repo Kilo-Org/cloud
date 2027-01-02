@@ -24,6 +24,12 @@ describe('isPublicIp', () => {
     expect(isPublicIp(address)).toBe(true);
   });
 
+  it('treats IPv4-mapped IPv6 addresses as non-public only when requested', () => {
+    expect(isPublicIp(`::ffff:${dotted(8, 8, 8, 8)}`)).toBe(true);
+    expect(isPublicIp(`::ffff:${dotted(8, 8, 8, 8)}`, { allowIpv4Mapped: false })).toBe(false);
+    expect(isPublicIp('::ffff:127.0.0.1', { allowIpv4Mapped: false })).toBe(false);
+  });
+
   it.each([
     dotted(10, 0, 0, 1),
     dotted(127, 0, 0, 1),

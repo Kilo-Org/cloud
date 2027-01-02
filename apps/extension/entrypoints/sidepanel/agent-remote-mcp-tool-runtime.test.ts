@@ -431,6 +431,32 @@ describe('remote MCP tool executor revalidation', () => {
     expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
   });
 
+  it('accepts the stored URL when it normalizes to the turn URL', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    mocks.callRemoteMcpTool.mockResolvedValueOnce({ content: [{ text: 'ok', type: 'text' }] });
+
+    const result = await executeAgainstStorage({
+      expectedServerUrls: new Map([['server-1', 'https://mcp.example.com/']]),
+      stored: [connectedServer({ url: 'https://MCP.Example.com:443' })],
+    });
+
+    expect(result).toStrictEqual({ ok: true, value: { content: [{ text: 'ok', type: 'text' }] } });
+  });
+
+  it('refuses when the stored URL is not a supported remote MCP endpoint', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+
+    const legacy = connectedServer({ url: 'http://mcp.example.com/' });
+    const result = await executeAgainstStorage({
+      expectedServerUrls: new Map([['server-1', legacy.url]]),
+      snapshot: legacy,
+      stored: [connectedServer({ url: legacy.url })],
+    });
+
+    expect(result).toStrictEqual(unavailable);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
   it('passes rotated stored credentials to the client', async () => {
     mocks.callRemoteMcpTool.mockClear();
     mocks.callRemoteMcpTool.mockResolvedValueOnce({ content: [{ text: 'ok', type: 'text' }] });

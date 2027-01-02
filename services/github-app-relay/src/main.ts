@@ -8,6 +8,7 @@ import { createVerifier, httpJwksSource } from '@kilocode/verify';
 import relayConfig from '../deploy/config.json';
 import { createRelay, type RelayDeps, type RelayLog, type StsVerifier } from './relay';
 import { createRelayServer, type RelayInternalErrorLog } from './server';
+import type { RelayRevokeFailureLog } from './sts-github-app';
 
 /**
  * The GitHub App relay process (deploy/github-app-relay.service). Configuration is non-secret:
@@ -34,7 +35,7 @@ function isLoopbackHost(host: string): boolean {
   return false;
 }
 
-const writeLog = (line: RelayLog | RelayInternalErrorLog) =>
+const writeLog = (line: RelayLog | RelayInternalErrorLog | RelayRevokeFailureLog) =>
   process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`);
 
 export type StartRelayOptions = {
@@ -43,7 +44,7 @@ export type StartRelayOptions = {
   port?: number;
   verifiers?: readonly StsVerifier[];
   fetch?: RelayDeps['fetch'];
-  log?: (line: RelayLog | RelayInternalErrorLog) => void;
+  log?: (line: RelayLog | RelayInternalErrorLog | RelayRevokeFailureLog) => void;
   onListening?: (port: number) => void;
   now?: () => number;
   exit?: (code: number) => void;
@@ -156,6 +157,7 @@ export function startRelay(options: StartRelayOptions = {}): RunningRelay {
     verifiers,
     fetch: fetchImpl,
     log,
+    onRevokeFailure: log,
     waitUntil,
     now: options.now,
     maxInFlight: options.maxInFlight,

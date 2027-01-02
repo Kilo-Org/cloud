@@ -45,6 +45,22 @@ const MAX_ERROR_MESSAGE_LENGTH = 512;
 /** Independent bound for compensating revocation so caller aborts and POST deadlines cannot cancel it. */
 const REVOKE_TIMEOUT_MS = 10_000;
 
+const STANDARD_ERRORS = new Map<object, string>([
+  [Error, 'Error'],
+  [EvalError, 'EvalError'],
+  [RangeError, 'RangeError'],
+  [ReferenceError, 'ReferenceError'],
+  [SyntaxError, 'SyntaxError'],
+  [TypeError, 'TypeError'],
+  [URIError, 'URIError'],
+  [AggregateError, 'AggregateError'],
+]);
+
+export function classifyError(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return STANDARD_ERRORS.get(error.constructor) ?? 'UnknownError';
+}
+
 export const MAX_STS_MINT_BODY_BYTES = GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES;
 const GITHUB_INSTALLATION_AUTH = /^(?:Bearer|token) +[A-Za-z0-9._~+/-]+=*$/i;
 const RETRY_AFTER_SECONDS = /^[0-9]{1,6}$/;
@@ -597,11 +613,41 @@ async function forwardGithubError(
   return { response, reason: null };
 }
 
+export type RelayRevokeFailureReason =
+  | 'http_status'
+  | 'timeout'
+  | 'transport_error'
+  | 'background_error';
+
+/** One bounded line per failed compensating revocation: never a token, header, message, or body. */
+export type RelayRevokeFailureLog = {
+  event: 'github_app_relay_revoke_failed';
+  route: 'sts-access-tokens';
+  reason: RelayRevokeFailureReason;
+  status: number | null;
+  errorName: string | null;
+  ms: number;
+};
+
+function emitRevokeFailure(
+  onRevokeFailure: ((line: RelayRevokeFailureLog) => void) | undefined,
+  line: RelayRevokeFailureLog
+): void {
+  try {
+    onRevokeFailure?.(line);
+  } catch {
+    // A failing log sink must not turn compensation cleanup into an unhandled rejection.
+  }
+}
+
 async function revokeUnverifiedToken(
   fetchImpl: (url: string, init: RequestInit) => Promise<Response>,
   githubOrigin: string,
-  token: string
+  token: string,
+  now: () => number,
+  onRevokeFailure: ((line: RelayRevokeFailureLog) => void) | undefined
 ): Promise<void> {
+  const startedAt = now();
   const controller = new AbortController();
   const timeout = setTimeout(() => {
     if (!controller.signal.aborted) controller.abort(new Error('revoke_deadline'));
@@ -619,8 +665,25 @@ async function revokeUnverifiedToken(
       signal: controller.signal,
     });
     await cancelUpstreamBody(response);
-  } catch {
-    // Best-effort revocation; the token expires within the hour and is never returned.
+    if (!response.ok) {
+      emitRevokeFailure(onRevokeFailure, {
+        event: 'github_app_relay_revoke_failed',
+        route: 'sts-access-tokens',
+        reason: 'http_status',
+        status: response.status,
+        errorName: null,
+        ms: Math.max(0, now() - startedAt),
+      });
+    }
+  } catch (error) {
+    emitRevokeFailure(onRevokeFailure, {
+      event: 'github_app_relay_revoke_failed',
+      route: 'sts-access-tokens',
+      reason: controller.signal.aborted ? 'timeout' : 'transport_error',
+      status: null,
+      errorName: classifyError(error),
+      ms: Math.max(0, now() - startedAt),
+    });
   } finally {
     clearTimeout(timeout);
   }
@@ -643,6 +706,7 @@ export async function forwardStsGithubAppRequest(options: {
   signal: AbortSignal;
   now: () => number;
   waitUntil?: (promise: Promise<unknown>) => void;
+  onRevokeFailure?: (line: RelayRevokeFailureLog) => void;
 }): Promise<StsUpstreamResult> {
   const { route, githubOrigin, githubAuthorization, mintRequest, signal, now } = options;
   const headers: Record<string, string> = {
@@ -770,9 +834,22 @@ export async function forwardStsGithubAppRequest(options: {
   const scheduleRevocation = (token: string): void => {
     // The 502 does not depend on revocation; keep the in-flight slot and response off the
     // compensation path while its independent deadline still bounds the attempt.
-    const revocation = revokeUnverifiedToken(options.fetch, githubOrigin, token).catch(
-      () => undefined
-    );
+    const revocation = revokeUnverifiedToken(
+      options.fetch,
+      githubOrigin,
+      token,
+      now,
+      options.onRevokeFailure
+    ).catch((error: unknown) => {
+      emitRevokeFailure(options.onRevokeFailure, {
+        event: 'github_app_relay_revoke_failed',
+        route: 'sts-access-tokens',
+        reason: 'background_error',
+        status: null,
+        errorName: classifyError(error),
+        ms: 0,
+      });
+    });
     options.waitUntil?.(revocation);
   };
   if (!validated.ok) {

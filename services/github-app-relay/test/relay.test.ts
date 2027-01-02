@@ -15,7 +15,7 @@ import {
 import { generateKeyPair, jwtVerify } from 'jose';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { signAppJwt } from '../../sts/src/github/app-jwt';
 import { GithubAppTokens } from '../../sts/src/github/app-tokens';
 import {
@@ -31,6 +31,7 @@ import {
   MAX_STS_MINT_BODY_BYTES,
   matchStsGithubAppTarget,
   validateStsAppAssertion,
+  type RelayRevokeFailureLog,
 } from '../src/sts-github-app';
 import {
   DEVELOPMENT_ISSUER,
@@ -126,6 +127,16 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
   async function stsAuthorization(from: Issuer = production): Promise<string> {
     const token = await stsMintToken(from);
     return ['Bearer', token].join(' ');
+  }
+
+  function overScopedReply(token: string): Record<string, unknown> {
+    return {
+      token,
+      expires_at: STS_EXPIRY,
+      repository_selection: 'selected',
+      repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+      permissions: { contents: 'read', actions: 'write', metadata: 'read' },
+    };
   }
 
   function jsonBody(value: unknown): {
@@ -2102,4 +2113,295 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       expect(logs[0]?.reason).toBeNull();
     }
   );
+
+  it.each([302, 403, 429, 500] as const)(
+    'logs one bounded revocation failure for HTTP %s without leaking the token or body',
+    async status => {
+      const leakedToken = ['ghs', `revoke_http_${status}_synthetic_10`].join('_');
+      const revokeFailures: RelayRevokeFailureLog[] = [];
+      const { relay, logs, background } = setup(
+        async (_url, init) => {
+          if (init.method === 'DELETE') {
+            return new Response(JSON.stringify({ message: `private body ${leakedToken}` }), {
+              status,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          return Response.json(overScopedReply(leakedToken), { status: 201 });
+        },
+        {
+          now: () => STS_NOW,
+          onRevokeFailure: line => revokeFailures.push({ ...line }),
+        }
+      );
+      const response = await relay(
+        request(
+          STS_MINT_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+            authorization: stsAppAssertion(),
+          },
+          {
+            method: 'POST',
+            ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+          }
+        )
+      );
+      const responseText = await response.text();
+      await Promise.all(background);
+      expect(response.status).toBe(502);
+      expect(revokeFailures).toEqual([
+        {
+          event: 'github_app_relay_revoke_failed',
+          route: 'sts-access-tokens',
+          reason: 'http_status',
+          status,
+          errorName: null,
+          ms: 0,
+        },
+      ]);
+      const serialized = JSON.stringify({ logs, revokeFailures, responseText });
+      expect(serialized).not.toContain(leakedToken);
+      expect(serialized).not.toContain('private body');
+      expect(serialized).not.toContain('authorization');
+      expect(serialized).not.toContain('stack');
+    }
+  );
+
+  it('does not log a failure for a 2xx revocation even when body cancellation rejects', async () => {
+    const leakedToken = ['ghs', 'revoke_ok_cancel_synthetic_11'].join('_');
+    const revokeFailures: RelayRevokeFailureLog[] = [];
+    const { relay, background } = setup(
+      async (_url, init) => {
+        if (init.method === 'DELETE') {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('partial'));
+              },
+              cancel() {
+                throw new Error('simulated revoke stream reset');
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        return Response.json(overScopedReply(leakedToken), { status: 201 });
+      },
+      {
+        now: () => STS_NOW,
+        onRevokeFailure: line => revokeFailures.push({ ...line }),
+      }
+    );
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+          authorization: stsAppAssertion(),
+        },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+        }
+      )
+    );
+    await Promise.all(background);
+    expect(response.status).toBe(502);
+    expect(revokeFailures).toEqual([]);
+  });
+
+  it('logs a bounded transport_error when compensating revocation fetch rejects', async () => {
+    const leakedToken = ['ghs', 'revoke_transport_synthetic_12'].join('_');
+    const revokeFailures: RelayRevokeFailureLog[] = [];
+    const { relay, background } = setup(
+      async (_url, init) => {
+        if (init.method === 'DELETE') {
+          throw new TypeError(`network failed for ${leakedToken}`);
+        }
+        return Response.json(overScopedReply(leakedToken), { status: 201 });
+      },
+      {
+        now: () => STS_NOW,
+        onRevokeFailure: line => revokeFailures.push({ ...line }),
+      }
+    );
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+          authorization: stsAppAssertion(),
+        },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+        }
+      )
+    );
+    await Promise.all(background);
+    expect(response.status).toBe(502);
+    expect(revokeFailures).toEqual([
+      {
+        event: 'github_app_relay_revoke_failed',
+        route: 'sts-access-tokens',
+        reason: 'transport_error',
+        status: null,
+        errorName: 'TypeError',
+        ms: 0,
+      },
+    ]);
+    expect(JSON.stringify(revokeFailures)).not.toContain(leakedToken);
+    expect(JSON.stringify(revokeFailures)).not.toContain('network failed');
+  });
+
+  it('logs timeout when the revocation deadline aborts the compensating request', async () => {
+    const leakedToken = ['ghs', 'revoke_timeout_synthetic_13'].join('_');
+    const revokeFailures: RelayRevokeFailureLog[] = [];
+    const revokeStarted = Promise.withResolvers<void>();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { relay, background } = setup(
+        async (_url, init) => {
+          if (init.method === 'DELETE') {
+            revokeStarted.resolve();
+            return await new Promise<Response>((_resolve, reject) => {
+              init.signal?.addEventListener(
+                'abort',
+                () => reject(init.signal?.reason ?? new Error('aborted')),
+                { once: true }
+              );
+            });
+          }
+          return Response.json(overScopedReply(leakedToken), { status: 201 });
+        },
+        {
+          now: () => STS_NOW,
+          onRevokeFailure: line => revokeFailures.push({ ...line }),
+        }
+      );
+      const response = await relay(
+        request(
+          STS_MINT_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+            authorization: stsAppAssertion(),
+          },
+          {
+            method: 'POST',
+            ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+          }
+        )
+      );
+      expect(response.status).toBe(502);
+      await revokeStarted.promise;
+      await vi.advanceTimersByTimeAsync(10_000);
+      await Promise.all(background);
+      expect(revokeFailures).toEqual([
+        {
+          event: 'github_app_relay_revoke_failed',
+          route: 'sts-access-tokens',
+          reason: 'timeout',
+          status: null,
+          errorName: 'Error',
+          ms: 0,
+        },
+      ]);
+      expect(JSON.stringify(revokeFailures)).not.toContain(leakedToken);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs background_error when the revocation promise rejects unexpectedly', async () => {
+    const leakedToken = ['ghs', 'revoke_background_synthetic_14'].join('_');
+    const revokeFailures: RelayRevokeFailureLog[] = [];
+    const unexpected = new Error(`unexpected ${leakedToken}`);
+    Object.defineProperty(unexpected, 'constructor', {
+      get() {
+        throw new Error('unexpected constructor access');
+      },
+    });
+    const { relay, background } = setup(
+      async (_url, init) => {
+        if (init.method === 'DELETE') throw unexpected;
+        return Response.json(overScopedReply(leakedToken), { status: 201 });
+      },
+      {
+        now: () => STS_NOW,
+        onRevokeFailure: line => revokeFailures.push({ ...line }),
+      }
+    );
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+          authorization: stsAppAssertion(),
+        },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+        }
+      )
+    );
+    await Promise.all(background);
+    expect(response.status).toBe(502);
+    expect(revokeFailures).toEqual([
+      {
+        event: 'github_app_relay_revoke_failed',
+        route: 'sts-access-tokens',
+        reason: 'background_error',
+        status: null,
+        errorName: 'Error',
+        ms: 0,
+      },
+    ]);
+    expect(JSON.stringify(revokeFailures)).not.toContain(leakedToken);
+  });
+
+  it('contains a throwing onRevokeFailure sink without duplicate events or unhandled rejections', async () => {
+    const leakedToken = ['ghs', 'revoke_sink_synthetic_15'].join('_');
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    let calls = 0;
+    try {
+      const { relay, background } = setup(
+        async (_url, init) => {
+          if (init.method === 'DELETE') return new Response(null, { status: 500 });
+          return Response.json(overScopedReply(leakedToken), { status: 201 });
+        },
+        {
+          now: () => STS_NOW,
+          onRevokeFailure: () => {
+            calls += 1;
+            throw new Error('sink failure');
+          },
+        }
+      );
+      const response = await relay(
+        request(
+          STS_MINT_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+            authorization: stsAppAssertion(),
+          },
+          {
+            method: 'POST',
+            ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+          }
+        )
+      );
+      await Promise.all(background);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(response.status).toBe(502);
+      expect(calls).toBe(1);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });

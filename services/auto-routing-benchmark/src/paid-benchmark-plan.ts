@@ -1182,72 +1182,62 @@ export async function buildPaidBenchmarkPlan(
       // run: those slots are covered, not charged, exactly as the runtime latch will make them.
       const platformOwned = platformPairs.has(pairKey);
 
-      // Classify every slot of this pair first, so a case that is entirely reused or covered
-      // never needs a price: a fully reused quote must stay $0 even for an unpriced model.
-      const classes = new Map<number, { kind: PaidPlanCaseClass; payers: number }>();
-      for (let caseIndex = 0; caseIndex < caseIds.length; caseIndex += 1) {
-        for (let rep = 0; rep < repetitions; rep += 1) {
-          const bit = planSlotBit(caseIndex, repetitions, rep);
-          if (reused.has(bit)) {
-            classes.set(bit, { kind: 'reused', payers: 0 });
-            continue;
-          }
-          // Covered when Kilo already latched the case run, or when the raw pair itself is owned
-          // by the live platform queue (the latch has simply not materialized it yet).
-          const open = openBySlot.get(bit);
-          if ((open && open.platform_covered === 1) || platformOwned)
-            classes.set(bit, { kind: 'covered', payers: 0 });
-          else if (open && open.payers > 0)
-            classes.set(bit, { kind: 'shared', payers: open.payers });
-          else classes.set(bit, { kind: 'exclusive', payers: 0 });
-        }
-      }
-
       const missingBits = bitsetBytes(caseIds.length * repetitions);
       const coveredBits = bitsetBytes(caseIds.length * repetitions);
       const cost: number[] = [];
       for (let caseIndex = 0; caseIndex < caseIds.length; caseIndex += 1) {
         const benchCase = cases[caseIndex];
         if (!benchCase) throw new Error('paid benchmark plan lost a case');
+        // Classify this case's slots first, so a case that is entirely reused or covered never
+        // needs a price: a fully reused quote must stay $0 even for an unpriced model.
+        const slots: Array<{ bit: number; kind: PaidPlanCaseClass; payers: number }> = [];
         let priced = false;
         for (let rep = 0; rep < repetitions; rep += 1) {
-          const kind = classes.get(planSlotBit(caseIndex, repetitions, rep))?.kind;
-          if (kind === 'shared' || kind === 'exclusive') priced = true;
-        }
-        if (!priced) {
-          cost[caseIndex] = 0;
-          continue;
-        }
-        const unit = caseCostMicrodollars(
-          {
-            pair,
-            benchCase,
-            history,
-            pricing,
-            longContext: 'longContext' in benchCase && benchCase.longContext !== undefined,
-          },
-          transcriptLengthMemo
-        );
-        if (unit === null)
-          return {
-            status: 'blocked',
-            reason: `The catalog cannot price ${pair.model}${pair.variant ? ` (${pair.variant})` : ''}.`,
-            retryable: true,
-          };
-        cost[caseIndex] = unit;
-      }
-
-      for (let caseIndex = 0; caseIndex < caseIds.length; caseIndex += 1) {
-        const unit = cost[caseIndex] ?? 0;
-        for (let rep = 0; rep < repetitions; rep += 1) {
           const bit = planSlotBit(caseIndex, repetitions, rep);
-          const slot = classes.get(bit);
-          if (!slot) continue;
+          if (reused.has(bit)) {
+            slots.push({ bit, kind: 'reused', payers: 0 });
+            continue;
+          }
+          // Covered when Kilo already latched the case run, or when the raw pair itself is owned
+          // by the live platform queue (the latch has simply not materialized it yet).
+          const open = openBySlot.get(bit);
+          if ((open && open.platform_covered === 1) || platformOwned) {
+            slots.push({ bit, kind: 'covered', payers: 0 });
+          } else if (open && open.payers > 0) {
+            slots.push({ bit, kind: 'shared', payers: open.payers });
+            priced = true;
+          } else {
+            slots.push({ bit, kind: 'exclusive', payers: 0 });
+            priced = true;
+          }
+        }
+        let unit = 0;
+        if (priced) {
+          const computed = caseCostMicrodollars(
+            {
+              pair,
+              benchCase,
+              history,
+              pricing,
+              longContext: 'longContext' in benchCase && benchCase.longContext !== undefined,
+            },
+            transcriptLengthMemo
+          );
+          if (computed === null)
+            return {
+              status: 'blocked',
+              reason: `The catalog cannot price ${pair.model}${pair.variant ? ` (${pair.variant})` : ''}.`,
+              retryable: true,
+            };
+          unit = computed;
+        }
+        cost[caseIndex] = unit;
+        for (const slot of slots) {
           counts[slot.kind] += 1;
           if (slot.kind === 'reused') continue;
-          setBit(missingBits, bit);
+          setBit(missingBits, slot.bit);
           if (slot.kind === 'covered') {
-            setBit(coveredBits, bit);
+            setBit(coveredBits, slot.bit);
             continue;
           }
           estimateMicrodollars +=

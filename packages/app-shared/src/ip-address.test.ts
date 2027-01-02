@@ -2,12 +2,64 @@ import { describe, expect, it } from 'vitest';
 
 import {
   isIpAddress,
+  isLocalNetworkHost,
   isPrivateHostname,
   isPublicIp,
   PRIVATE_HOSTNAME_SUFFIXES,
 } from './ip-address';
 
 const dotted = (...octets: number[]): string => octets.join('.');
+
+describe('isLocalNetworkHost', () => {
+  it.each([
+    'localhost',
+    'LOCALHOST',
+    'service.localhost',
+    'model.local',
+    dotted(127, 0, 0, 1),
+    dotted(10, 0, 0, 1),
+    dotted(172, 16, 0, 1),
+    dotted(172, 31, 255, 255),
+    dotted(192, 168, 0, 1),
+    '::1',
+    '[::1]',
+    'fc00::1',
+    '[fc00::1]',
+    'fd12::1',
+    'fe80::1',
+    'febf::1',
+    `fe80::${dotted(192, 168, 1, 1)}`,
+    'fe80::1%eth0',
+    `::ffff:${dotted(127, 0, 0, 1)}`,
+    `[::ffff:${dotted(10, 0, 0, 1)}]`,
+  ])('accepts local host %s', hostname => {
+    expect(isLocalNetworkHost(hostname)).toBe(true);
+  });
+
+  it.each([
+    'example.com',
+    'localhost.attacker.com',
+    'model.local.attacker.com',
+    'localhost.',
+    'model.local.',
+    'service.internal',
+    'nas.localdomain',
+    'router.home.arpa',
+    'local',
+    dotted(0, 0, 0, 0),
+    dotted(100, 64, 0, 1),
+    dotted(169, 254, 0, 1),
+    dotted(172, 15, 0, 1),
+    dotted(172, 32, 0, 1),
+    dotted(192, 169, 0, 1),
+    dotted(224, 0, 0, 1),
+    '2001:db8::1',
+    `::ffff:${dotted(8, 8, 8, 8)}`,
+    `fe80::${dotted(256, 0, 0, 1)}`,
+  ])('rejects non-local host %s', hostname => {
+    expect(isLocalNetworkHost(hostname)).toBe(false);
+  });
+});
 
 describe('isPublicIp', () => {
   it.each([
@@ -36,6 +88,7 @@ describe('isPublicIp', () => {
     '::1',
     'fc00::1',
     'fe80::1',
+    `::ffff:${dotted(8, 8, 8, 8)}`,
   ])('rejects non-public address %s', address => {
     expect(isPublicIp(address)).toBe(false);
   });
@@ -94,10 +147,14 @@ describe('isIpAddress', () => {
     }
   );
 
-  it.each(['', dotted(256, 0, 0, 1), dotted(1, 2, 3), '2001:db8:::1', 'example.com'])(
-    'rejects non-literal %j',
-    value => {
-      expect(isIpAddress(value)).toBe(false);
-    }
-  );
+  it.each([
+    '',
+    dotted(256, 0, 0, 1),
+    dotted(1, 2, 3),
+    '2001:db8:::1',
+    'example.com',
+    `::ffff:${dotted(127, 0, 0, 1)}`,
+  ])('rejects non-literal %j', value => {
+    expect(isIpAddress(value)).toBe(false);
+  });
 });

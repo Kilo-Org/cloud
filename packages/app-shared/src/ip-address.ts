@@ -76,11 +76,28 @@ function parseIpv6Parts(value: string): number[] | null {
   return values;
 }
 
-function parseIpv6(address: string): number[] | null {
+function expandEmbeddedIpv4(value: string): string | null {
+  if (!value.includes('.')) return value;
+  const lastColon = value.lastIndexOf(':');
+  if (lastColon === -1) return null;
+  const ipv4 = ipv4ToNumber(value.slice(lastColon + 1));
+  if (ipv4 === null) return null;
+  const high = ((ipv4 >>> 16) & 0xffff).toString(16);
+  const low = (ipv4 & 0xffff).toString(16);
+  return `${value.slice(0, lastColon + 1)}${high}:${low}`;
+}
+
+function parseIpv6(address: string, allowEmbeddedIpv4 = false): number[] | null {
   const normalized = normalizeIpLiteral(address).toLowerCase();
   if (!normalized.includes(':')) return null;
-  if (normalized.includes('.')) return null;
-  const parts = normalized.split('::');
+  let expanded = normalized;
+  if (normalized.includes('.')) {
+    if (!allowEmbeddedIpv4) return null;
+    const embedded = expandEmbeddedIpv4(normalized);
+    if (embedded === null) return null;
+    expanded = embedded;
+  }
+  const parts = expanded.split('::');
   if (parts.length > 2) return null;
   const left = parseIpv6Parts(parts[0] ?? '');
   if (!left) return null;
@@ -169,6 +186,65 @@ export function isPrivateHostname(hostname: string): boolean {
   return PRIVATE_HOSTNAME_SUFFIXES.some(
     suffix => normalized === suffix || normalized.endsWith(`.${suffix}`)
   );
+}
+
+const IPV6_LOCAL_NETWORK: readonly Ipv6PrefixCheck[] = [
+  ipv6Prefix(128, 0, 0, 0, 0, 0, 0, 0, 1),
+  ipv6Prefix(7, 0xfc00),
+  ipv6Prefix(10, 0xfe80),
+];
+
+function isLocalIpv4(ipv4: number): boolean {
+  const first = ipv4 >>> 24;
+  const second = (ipv4 >>> 16) & 0xff;
+  return (
+    first === 127 ||
+    first === 10 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168)
+  );
+}
+
+function ipv4MappedAddress(ipv6: readonly number[]): number | null {
+  if (
+    ipv6[0] !== 0 ||
+    ipv6[1] !== 0 ||
+    ipv6[2] !== 0 ||
+    ipv6[3] !== 0 ||
+    ipv6[4] !== 0 ||
+    ipv6[5] !== 0xffff
+  ) {
+    return null;
+  }
+  return (((ipv6[6] ?? 0) << 16) | (ipv6[7] ?? 0)) >>> 0;
+}
+
+/**
+ * True when `hostname` is a local-only host eligible for HTTP approval:
+ * `localhost`, `.localhost`, `.local`, loopback/private IPv4 ranges (including
+ * IPv4-mapped IPv6), `::1`, `fc00::/7`, and `fe80::/10`. Matches
+ * case-insensitively and accepts bracketed IPv6 literals and IPv6 zone
+ * identifiers; does not normalize trailing dots or widen to other private
+ * hostname or IP spaces.
+ */
+export function isLocalNetworkHost(hostname: string): boolean {
+  const host = normalizeIpLiteral(hostname).toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+    return true;
+  }
+  const zoneIndex = host.includes(':') ? host.indexOf('%') : -1;
+  const address = zoneIndex === -1 ? host : host.slice(0, zoneIndex);
+  const ipv4 = ipv4ToNumber(address);
+  if (ipv4 !== null) {
+    return isLocalIpv4(ipv4);
+  }
+  const ipv6 = parseIpv6(address, true);
+  if (ipv6 === null) return false;
+  const mapped = ipv4MappedAddress(ipv6);
+  if (mapped !== null) {
+    return isLocalIpv4(mapped);
+  }
+  return IPV6_LOCAL_NETWORK.some(prefix => matchesIpv6Prefix(ipv6, prefix));
 }
 
 export function isPublicIp(address: string): boolean {

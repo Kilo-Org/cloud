@@ -2,10 +2,9 @@ import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   getCodeReviewActionRequiredCopy as getSharedCodeReviewActionRequiredCopy,
   isCodeReviewActionRequiredReason,
-  normalizeGitLabProjectPath,
   type CodeReviewActionRequiredCopy as SharedCodeReviewActionRequiredCopy,
   type CodeReviewActionRequiredReason,
-  type CodeReviewActionRequiredState,
+  type CodeReviewActionRequiredState as SharedCodeReviewActionRequiredState,
 } from '@kilocode/app-shared/code-review';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
@@ -14,11 +13,15 @@ import {
   stripIpv6Brackets,
 } from '@/lib/integrations/platforms/gitlab/host-safety';
 
+export type CodeReviewActionRequiredState = SharedCodeReviewActionRequiredState & {
+  projectPath?: string;
+  projectUrl?: string;
+};
+
 export {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   isCodeReviewActionRequiredReason,
   type CodeReviewActionRequiredReason,
-  type CodeReviewActionRequiredState,
 };
 
 export const CODE_REVIEW_ACTION_REQUIRED_RUNTIME_STATE_KEY = 'code_review_action_required';
@@ -64,16 +67,58 @@ const WEB_COPY_BY_REASON: Record<
   },
 };
 
+const GITLAB_PROJECT_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]+$/;
+const GITLAB_PROJECT_PATH_SEGMENT_MAX_LENGTH = 255;
+const GITLAB_PROJECT_PATH_MAX_LENGTH = 1024;
+
+export function normalizeGitLabProjectPath(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > GITLAB_PROJECT_PATH_MAX_LENGTH) return undefined;
+  const segments = trimmed.split('/');
+  if (segments.length < 2) return undefined;
+
+  for (const segment of segments) {
+    if (
+      segment.length === 0 ||
+      segment.length > GITLAB_PROJECT_PATH_SEGMENT_MAX_LENGTH ||
+      segment === '.' ||
+      segment === '..' ||
+      !GITLAB_PROJECT_PATH_SEGMENT_PATTERN.test(segment)
+    ) {
+      return undefined;
+    }
+  }
+
+  return segments.join('/');
+}
+
 export function getCodeReviewActionRequiredCopy(
   reason: CodeReviewActionRequiredReason,
   projectPath?: string
 ): CodeReviewActionRequiredCopy {
-  const shared = getSharedCodeReviewActionRequiredCopy(reason, projectPath);
+  const shared = getSharedCodeReviewActionRequiredCopy(reason);
   const web = WEB_COPY_BY_REASON[reason];
+  const normalizedProjectPath =
+    reason === 'gitlab_project_access_required'
+      ? normalizeGitLabProjectPath(projectPath)
+      : undefined;
+  const copy =
+    reason === 'gitlab_project_access_required'
+      ? {
+          ...shared,
+          recoveryLabel: 'Update GitLab project settings',
+          ...(normalizedProjectPath
+            ? {
+                description: `Code Reviewer was disabled because Kilo cannot create a GitLab Project Access Token for project ${normalizedProjectPath}. Grant Maintainer access or enable Project Access Tokens, then enable Code Reviewer again.`,
+              }
+            : {}),
+        }
+      : shared;
   return {
-    ...shared,
-    emailReason: shared.description,
-    checkSummary: shared.description,
+    ...copy,
+    emailReason: copy.description,
+    checkSummary: copy.description,
     ...web,
   };
 }

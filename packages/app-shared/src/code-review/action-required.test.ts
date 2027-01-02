@@ -26,7 +26,6 @@ import {
   isRepositoryCloneTimeoutMessage,
   isSelectedModelActionRequiredMessage,
   isSelectedModelUnavailableMessage,
-  normalizeGitLabProjectPath,
 } from './action-required';
 
 describe('isCodeReviewActionRequiredReason', () => {
@@ -40,31 +39,6 @@ describe('isCodeReviewActionRequiredReason', () => {
       expect(isCodeReviewActionRequiredReason(reason)).toBe(false);
     }
   );
-});
-
-describe('normalizeGitLabProjectPath', () => {
-  it.each([
-    ['group/project', 'group/project'],
-    ['_group/project', '_group/project'],
-    ['group/foo..bar', 'group/foo..bar'],
-    ['.group/project.', '.group/project.'],
-    [`${'a'.repeat(150)}/${'b'.repeat(150)}`, `${'a'.repeat(150)}/${'b'.repeat(150)}`],
-  ])('accepts valid GitLab project path %s', (value, expected) => {
-    expect(normalizeGitLabProjectPath(value)).toBe(expected);
-  });
-
-  it.each([
-    'project',
-    'group/',
-    '/project',
-    'group/./project',
-    'group/../project',
-    `group/${'a'.repeat(256)}`,
-    `${'a'.repeat(255)}/${'b'.repeat(255)}/${'c'.repeat(255)}/${'d'.repeat(255)}/${'e'}`,
-    'group/project name',
-  ])('rejects invalid GitLab project path %s', value => {
-    expect(normalizeGitLabProjectPath(value)).toBeUndefined();
-  });
 });
 
 describe('getCodeReviewActionRequiredCopy', () => {
@@ -84,25 +58,6 @@ describe('getCodeReviewActionRequiredCopy', () => {
     }
   });
 
-  it('names the affected GitLab project only when a valid project path is available', () => {
-    const generic = getCodeReviewActionRequiredCopy('gitlab_project_access_required');
-    expect(generic.description).toContain('for this project.');
-    expect(generic.recoveryLabel).not.toContain('integration');
-
-    const named = getCodeReviewActionRequiredCopy(
-      'gitlab_project_access_required',
-      'group/subgroup/project'
-    );
-    expect(named.description).toContain('for project group/subgroup/project.');
-    expect(named.description).not.toContain('for this project.');
-
-    const invalid = getCodeReviewActionRequiredCopy(
-      'gitlab_project_access_required',
-      'group/../project'
-    );
-    expect(invalid.description).toBe(generic.description);
-  });
-
   it('maps each reason to its recovery label', () => {
     expect(getCodeReviewActionRequiredCopy('github_installation_required').recoveryLabel).toBe(
       'Update GitHub App'
@@ -111,7 +66,7 @@ describe('getCodeReviewActionRequiredCopy', () => {
       'Contact support'
     );
     expect(getCodeReviewActionRequiredCopy('gitlab_project_access_required').recoveryLabel).toBe(
-      'Update GitLab project settings'
+      'Update GitLab integration'
     );
     expect(getCodeReviewActionRequiredCopy('byok_invalid_key').recoveryLabel).toBe(
       'Update BYOK settings'

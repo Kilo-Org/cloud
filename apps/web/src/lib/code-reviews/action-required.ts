@@ -26,10 +26,7 @@ import {
   parseGitLabManualRepositoryId,
   parseLegacyGitLabProjectId,
 } from '@/lib/code-reviews/core/repository-selection';
-import {
-  classifyCodeReviewActionRequiredFailure,
-  normalizeGitLabProjectPath,
-} from '@kilocode/app-shared/code-review';
+import { classifyCodeReviewActionRequiredFailure } from '@kilocode/app-shared/code-review';
 import { readGitLabInstanceUrlFromMetadata } from '@/lib/integrations/platforms/gitlab/instance-url';
 import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
@@ -40,6 +37,7 @@ import {
   getCodeReviewActionRequiredCopy,
   getCodeReviewActionRequiredRecoveryHref,
   isCodeReviewActionRequiredReason,
+  normalizeGitLabProjectPath,
 } from './action-required-shared';
 
 export type { CodeReviewActionRequiredReason, CodeReviewActionRequiredState };

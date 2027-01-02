@@ -26,35 +26,7 @@ export type CodeReviewActionRequiredState = {
   triggeringReviewId?: string;
   lastErrorMessage: string;
   emailSentAt?: string;
-  projectPath?: string;
-  projectUrl?: string;
 };
-
-const GITLAB_PROJECT_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]+$/;
-const GITLAB_PROJECT_PATH_SEGMENT_MAX_LENGTH = 255;
-const GITLAB_PROJECT_PATH_MAX_LENGTH = 1024;
-
-export function normalizeGitLabProjectPath(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > GITLAB_PROJECT_PATH_MAX_LENGTH) return undefined;
-  const segments = trimmed.split('/');
-  if (segments.length < 2) return undefined;
-
-  for (const segment of segments) {
-    if (
-      segment.length === 0 ||
-      segment.length > GITLAB_PROJECT_PATH_SEGMENT_MAX_LENGTH ||
-      segment === '.' ||
-      segment === '..' ||
-      !GITLAB_PROJECT_PATH_SEGMENT_PATTERN.test(segment)
-    ) {
-      return undefined;
-    }
-  }
-
-  return segments.join('/');
-}
 
 export type CodeReviewActionRequiredCopy = {
   title: string;
@@ -263,7 +235,7 @@ const COPY_BY_REASON: Record<CodeReviewActionRequiredReason, CodeReviewActionReq
     title: CODE_REVIEW_ACTION_REQUIRED_TITLE,
     description:
       'Code Reviewer was disabled because Kilo cannot create a GitLab Project Access Token for this project. Grant Maintainer access or enable Project Access Tokens, then enable Code Reviewer again.',
-    recoveryLabel: 'Update GitLab project settings',
+    recoveryLabel: 'Update GitLab integration',
   },
   byok_invalid_key: {
     title: CODE_REVIEW_ACTION_REQUIRED_TITLE,
@@ -285,17 +257,7 @@ const COPY_BY_REASON: Record<CodeReviewActionRequiredReason, CodeReviewActionReq
 };
 
 export function getCodeReviewActionRequiredCopy(
-  reason: CodeReviewActionRequiredReason,
-  projectPath?: string
+  reason: CodeReviewActionRequiredReason
 ): CodeReviewActionRequiredCopy {
-  const copy = COPY_BY_REASON[reason];
-  if (reason !== 'gitlab_project_access_required') return copy;
-
-  const normalizedProjectPath = normalizeGitLabProjectPath(projectPath);
-  if (!normalizedProjectPath) return copy;
-
-  return {
-    ...copy,
-    description: `Code Reviewer was disabled because Kilo cannot create a GitLab Project Access Token for project ${normalizedProjectPath}. Grant Maintainer access or enable Project Access Tokens, then enable Code Reviewer again.`,
-  };
+  return COPY_BY_REASON[reason];
 }

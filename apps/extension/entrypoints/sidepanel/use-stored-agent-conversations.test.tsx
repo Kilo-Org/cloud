@@ -1751,6 +1751,31 @@ describe('useStoredAgentConversations persistence', () => {
     expect(atomStore.get(conversationStoreAtom)).toBeUndefined();
   });
 
+  it('does not publish transient updates to the shared atom after an account switch or unmount', async () => {
+    const accountAKey = `${conversationKey}:account-a`;
+    const accountALegacyKey = `${legacyKey}:account-a`;
+    setAccountScope('account-a');
+    storedValues.set(accountAKey, streamingConversationStore);
+    const atomStore = getDefaultStore();
+
+    const view = renderHook();
+    await waitForInitialSync(accountALegacyKey);
+
+    setAccountScope('account-b');
+    const publishedBeforeSwitch = atomStore.get(conversationStoreAtom);
+    await act(async () => {
+      hook![4](current => setAssistantText(current, 'for another scope'));
+    });
+    expect(atomStore.get(conversationStoreAtom)).toBe(publishedBeforeSwitch);
+
+    view.unmount();
+    expect(atomStore.get(conversationStoreAtom)).toBeUndefined();
+    await act(async () => {
+      hook![4](current => setAssistantText(current, 'after unmount'));
+    });
+    expect(atomStore.get(conversationStoreAtom)).toBeUndefined();
+  });
+
   it('updates the canonical and derived atoms synchronously on conversation and mode switches', async () => {
     seedPartitionedStore({
       activeConversationId: 'first',

@@ -1155,7 +1155,13 @@ export const useStoredAgentConversations = ({
         pendingTransientRef.current = true;
       }
       setStoreState(next);
-      setConversationStoreAtom(next);
+      const scope = scopeRef.current;
+      if (
+        isMountedRef.current &&
+        (scope === null || accountScopeGeneration() === scope.generation)
+      ) {
+        setConversationStoreAtom(next);
+      }
     },
     [setConversationStoreAtom]
   );

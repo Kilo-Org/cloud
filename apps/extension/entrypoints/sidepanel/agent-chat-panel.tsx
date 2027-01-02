@@ -53,6 +53,7 @@ import {
   MESSAGE_SENT_EVENT,
 } from '@/src/shared/analytics';
 import type { SignedInAccount } from '@/src/shared/account-credential';
+import { accountScopeGeneration } from '@/src/shared/account-scope';
 import { EXTENSION_UTS_SCOPES } from '@/src/shared/uts-scopes';
 import {
   closeStoredConversationTab,
@@ -450,6 +451,7 @@ export const AgentChatPanel = ({
   const runTokenRef = useRef(0);
   const draftsHydratedRef = useRef(false);
   const remoteMcpRefreshedRef = useRef(false);
+  const isMountedRef = useRef(true);
   const [remoteMcpToolWarning, setRemoteMcpToolWarning] = useState<string>();
   const [pendingCreateDefaultConversationId, setPendingCreateDefaultConversationId] = useState<
     string | undefined
@@ -649,6 +651,7 @@ export const AgentChatPanel = ({
   workflowsRef.current = workflows;
 
   useEffect(() => {
+    isMountedRef.current = true;
     const runStates = runStatesRef.current;
     const commitStreamingFor = (conversationIds: Iterable<string>): boolean => {
       let committed = false;
@@ -664,6 +667,7 @@ export const AgentChatPanel = ({
         ...runStates.keys(),
       ]);
     return () => {
+      isMountedRef.current = false;
       const runConversationIds = new Set(runStates.keys());
       for (const runState of runStates.values()) {
         runState.abort.abort();
@@ -998,7 +1002,10 @@ export const AgentChatPanel = ({
   const createRunState = (conversationId: string, runTab: WorkflowRunTabTarget): RunState => {
     const abort = new AbortController();
     const runToken = (runTokenRef.current += 1);
+    const scopeGeneration = accountScopeGeneration();
     const isCurrentRun = (): boolean =>
+      isMountedRef.current &&
+      accountScopeGeneration() === scopeGeneration &&
       runStatesRef.current.get(conversationId)?.token === runToken;
     const appendRunEvents = (nextEvents: AgentConversationEvent[]): void => {
       if (isCurrentRun()) {
@@ -1420,6 +1427,10 @@ export const AgentChatPanel = ({
     // Clear the request first so a re-render cannot double-fire.
     getDefaultStore().set(workflowRunRequestAtom, undefined);
 
+    const scopeGeneration = accountScopeGeneration();
+    const isCurrentWorkflowScope = (): boolean =>
+      isMountedRef.current && accountScopeGeneration() === scopeGeneration;
+
     void (async (): Promise<void> => {
       try {
         const initialConversation = conversationStoreRef.current.conversations.find(
@@ -1446,6 +1457,9 @@ export const AgentChatPanel = ({
             selectedTabId: initialConversation.selectedTabId,
           });
         } catch {
+          if (!isCurrentWorkflowScope()) {
+            return;
+          }
           if (
             conversationStoreRef.current.conversations.some(
               candidate => candidate.id === conversationId
@@ -1459,6 +1473,10 @@ export const AgentChatPanel = ({
               }),
             ]);
           }
+          return;
+        }
+
+        if (!isCurrentWorkflowScope()) {
           return;
         }
 
@@ -1538,6 +1556,10 @@ export const AgentChatPanel = ({
         try {
           const workflowSettings =
             runMode === 'dangerous' ? undefined : await loadWorkflowSettings(storage);
+          if (!runState.isCurrentRun()) {
+            runState.abort.abort();
+            return;
+          }
           const runPanelCaller: BrowserCaller = { conversationId, kind: 'panel', panelId };
           result = await executeWorkflowToolCall(
             toolCall,
@@ -1554,22 +1576,25 @@ export const AgentChatPanel = ({
             })
           );
         } catch (error) {
-          const errorMessage = error instanceof Error ? error.message : String(error);
-          if (runState.isCurrentRun()) {
-            appendEvents(conversationId, [
-              toolCall,
-              createToolResult({
-                error: errorMessage,
-                ok: false,
-                toolCallId: toolCall.id,
-              }),
-            ]);
+          if (!runState.isCurrentRun()) {
+            runState.abort.abort();
+            return;
           }
+          const errorMessage = error instanceof Error ? error.message : String(error);
+          appendEvents(conversationId, [
+            toolCall,
+            createToolResult({
+              error: errorMessage,
+              ok: false,
+              toolCallId: toolCall.id,
+            }),
+          ]);
           cleanupUnstartedRun();
           return;
         }
 
         if (!runState.isCurrentRun()) {
+          runState.abort.abort();
           return;
         }
 
@@ -1580,7 +1605,12 @@ export const AgentChatPanel = ({
         });
         appendEvents(conversationId, [toolCall, resultEvent]);
 
-        if (runState.abort.signal.aborted || !runState.isCurrentRun()) {
+        if (!runState.isCurrentRun()) {
+          runState.abort.abort();
+          return;
+        }
+
+        if (runState.abort.signal.aborted) {
           cleanupUnstartedRun();
           return;
         }
@@ -1593,7 +1623,9 @@ export const AgentChatPanel = ({
         ];
         void startTurn(conversationId, conversationEventsWithToolExchange, runState);
       } finally {
-        setIsWorkflowRunStarting(false);
+        if (isMountedRef.current) {
+          setIsWorkflowRunStarting(false);
+        }
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps — createRunState/startTurn/appendEvents are intentionally defined at component scope and use Refs for latest values; adding them as deps would cause an infinite render loop.

@@ -5,6 +5,7 @@ import type {
 import type { KiloRuntimeInput } from '../../../src/shared/runtime-environment.js';
 import type { Harness } from './harness.js';
 import type { HistoryPageRequest } from './history-requests.js';
+import { InvalidKiloConfigurationError } from '../kilo-server-auth.js';
 import { withTimeoutAndAbort } from '../utils.js';
 
 export const WORKSPACE_HISTORY_PRELOAD_TIMEOUT_MS = 10_000;
@@ -102,7 +103,7 @@ export function createWorkspaceHistoryPreloader(deps: {
                 });
                 return;
               } catch (error) {
-                if (attempt === 1) throw error;
+                if (attempt === 1 || error instanceof InvalidKiloConfigurationError) throw error;
               }
             }
           })

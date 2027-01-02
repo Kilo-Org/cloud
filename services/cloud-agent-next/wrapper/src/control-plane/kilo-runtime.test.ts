@@ -2893,7 +2893,7 @@ describe('createKiloRuntimes', () => {
       readProcessStartTime: () => undefined,
       log: () => undefined,
     });
-    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
+    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {}, config: {} });
     const first = runtimes.get('dir');
     expect(first).toBeDefined();
 
@@ -2905,7 +2905,7 @@ describe('createKiloRuntimes', () => {
     await waitFor(() => first!.isUnavailable());
     expect(runtimes.unavailable()).toBe(true);
 
-    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
+    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {}, config: {} });
     expect(runtimes.get('dir')).not.toBe(first);
     expect(runtimes.unavailable()).toBe(false);
   });
@@ -2934,6 +2934,7 @@ describe('createKiloRuntimes', () => {
       key: 'dir',
       directory: '/tmp/dir',
       env: { DATABASE_URL: 'secret' },
+      config: {},
       secretEnvKeys: ['DATABASE_URL'],
     });
     expect(spawnedSecretKeys).toEqual(['DATABASE_URL']);
@@ -2967,7 +2968,7 @@ describe('createKiloRuntimes', () => {
         return createKiloRuntime(options);
       },
     });
-    await runtimes.ensure({ key: 'session-a', directory: '/tmp/dir', env: {} });
+    await runtimes.ensure({ key: 'session-a', directory: '/tmp/dir', env: {}, config: {} });
     expect(captured).toBeDefined();
 
     captured!.onRestart?.({ directory: '/tmp/dir', reason: 'hang' });
@@ -3018,17 +3019,22 @@ describe('createKiloRuntimes', () => {
       },
     });
 
-    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
+    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {}, config: {} });
     const first = runtimes.get('dir');
     expect(first).toBeDefined();
 
     // Retire the unavailable runtime, holding its shutdown open.
     unavailable = true;
-    const retire = runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
+    const retire = runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {}, config: {} });
     await shutdownStarted.promise;
 
     expect(runtimes.get('dir')).toBeUndefined();
-    const concurrent = await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
+    const concurrent = await runtimes.ensure({
+      key: 'dir',
+      directory: '/tmp/dir',
+      env: {},
+      config: {},
+    });
     expect(concurrent).toBeDefined();
     expect(firstEnsureCalls).toBe(1);
     const replacement = runtimes.get('dir');
@@ -3055,8 +3061,8 @@ describe('createKiloRuntimes', () => {
       log: () => undefined,
     });
     expect(runtimes.serverPorts()).toEqual([]);
-    await runtimes.ensure({ key: 'a', directory: '/tmp/a', env: {} });
-    await runtimes.ensure({ key: 'b', directory: '/tmp/b', env: {} });
+    await runtimes.ensure({ key: 'a', directory: '/tmp/a', env: {}, config: {} });
+    await runtimes.ensure({ key: 'b', directory: '/tmp/b', env: {}, config: {} });
     // The fake spawner serves each process on a port equal to its pid.
     const ports = spawner.processes.map(record => record.pid);
     expect(runtimes.serverPorts()).toEqual(ports);
@@ -3089,7 +3095,7 @@ describe('createKiloRuntimes', () => {
       readProcessStartTime: () => undefined,
       log: () => undefined,
     });
-    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
+    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {}, config: {} });
     expect(runtimes.summary()).toEqual({
       runtimeCount: 1,
       suspectedCount: 0,
@@ -3134,7 +3140,7 @@ describe('createKiloRuntimes', () => {
       log: () => undefined,
     });
     holder.runtimes = runtimes;
-    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
+    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {}, config: {} });
     spawner.processes[0]!.exit();
     await waitFor(() => spawnCalls >= 2);
     expect(duringRestart).toEqual([
@@ -3308,6 +3314,9 @@ describe('createKiloRuntimes', () => {
       probe: createProbe(true),
       ...config({ edit: 'deny' }),
     });
+    await runtime.installCredentials({ KILOCODE_TOKEN: 'rotated' });
+    expect(runtime.env.KILOCODE_TOKEN).toBe('rotated');
+    expect(runtime.config).toEqual({ permission: { edit: 'deny' } });
     let installDrift: unknown;
     try {
       await runtime.installCredentials({}, undefined, { permission: { edit: 'allow' } });
@@ -3351,6 +3360,7 @@ describe('createKiloRuntimes', () => {
       key,
       directory: key,
       env: { KILOCODE_TOKEN: token },
+      config: {},
     });
 
     // Two non-proxy envs on one directory share one runtime.

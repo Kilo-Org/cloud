@@ -3516,6 +3516,27 @@ describe('createPreparationManager', () => {
     });
   });
 
+  it('does not retry or advertise a retry when session import rejects the configuration', async () => {
+    const harness = createHarness();
+    harness.setSessionExists(false);
+    harness.setEnsureSessionError(
+      new InvalidKiloConfigurationError('Kilo configuration is too large')
+    );
+    const spec = routeSpec();
+
+    await harness.manager.prepare(spec);
+
+    expect(harness.ensureSessionCalls()).toBe(1);
+    expect(harness.frames.filter(frame => frame.type === 'session.restore_attempt')).toEqual([
+      expect.objectContaining({ attempt: 1, willRetry: false }),
+    ]);
+    expect(lastFrame(harness.frames)).toMatchObject({
+      type: 'session.failed',
+      step: 'kilo_session',
+      reason: 'invalid_configuration',
+    });
+  });
+
   it('reports a permanent ruleset failure with the session-import subtype', async () => {
     const harness = createHarness();
     harness.setSessionExists(false);

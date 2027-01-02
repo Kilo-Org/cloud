@@ -1,5 +1,6 @@
 import { describe, expect, it, mock, spyOn } from 'bun:test';
 import type { ControlPlaneRouteSpec } from '../../../src/shared/control-plane-protocol.js';
+import { InvalidKiloConfigurationError } from '../kilo-server-auth.js';
 import type { Harness } from './harness.js';
 import {
   createWorkspaceHistoryPreloader,
@@ -93,12 +94,14 @@ describe('workspace history preload', () => {
         if (input.sessionId === sessions[1].kiloSessionId && attempt === 1)
           throw new Error('transient');
         if (input.sessionId === sessions[2].kiloSessionId) throw new Error('permanent');
+        if (input.sessionId === sessions[3].kiloSessionId)
+          throw new InvalidKiloConfigurationError('Kilo configuration is too large');
         return true;
       })
     );
     await h.preloader.preload(h.client, spec, runtime, new AbortController().signal);
     expect([...attempts.values()]).toEqual([2, 2, 1, 1]);
-    expect(h.log).toHaveBeenCalledWith('workspace history preload sessions=4 failures=1');
+    expect(h.log).toHaveBeenCalledWith('workspace history preload sessions=4 failures=2');
   });
 
   it('does not turn discovery failure or cancellation into a preparation failure', async () => {

@@ -865,6 +865,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     }
   }
 
+  function isPermanentSessionFailure(error: unknown): boolean {
+    return error instanceof InvalidKiloConfigurationError || isPermanentRulesetFailure(error);
+  }
+
   async function withOneRetry<T>(
     operation: (attempt: number) => Promise<T>,
     isCurrent: () => boolean
@@ -874,10 +878,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       try {
         return await operation(attempt);
       } catch (error) {
-        // A permanent ruleset failure cannot gain its ruleset from a second
-        // attempt, because a retry re-reads the same durable state. A retryable
-        // one reads state that can answer on the next attempt.
-        if (!isCurrent() || isPermanentRulesetFailure(error)) throw error;
+        if (!isCurrent() || isPermanentSessionFailure(error)) throw error;
         lastError = error;
       }
     }
@@ -2279,7 +2280,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
               });
             } catch (error) {
               failed = true;
-              final = isPermanentRulesetFailure(error);
+              final = isPermanentSessionFailure(error);
               throw error;
             } finally {
               if (snapshotRestore.startedAt !== undefined) {

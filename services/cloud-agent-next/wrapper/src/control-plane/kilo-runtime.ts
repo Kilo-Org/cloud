@@ -1758,7 +1758,7 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
     },
     ensure,
     isRetiredClient: candidate => retiredClients.has(candidate),
-    async installCredentials(env, cloudAgentMcp, config): Promise<void> {
+    async installCredentials(env, cloudAgentMcp, config = options.config): Promise<void> {
       // The live environment is shared by every route on the key. Refuse a
       // frame that would change the policy the siblings run under; credential
       // rotation and the workspace MCP grant keep the policy and still apply.
@@ -1874,7 +1874,7 @@ export type KiloRuntimes = {
     key: string;
     directory: string;
     env: Record<string, string>;
-    config?: KiloRuntimeConfig;
+    config: KiloRuntimeConfig;
     secretEnvKeys?: readonly string[];
     workload?: ControlWorkload;
   }): Promise<Harness>;
@@ -2040,7 +2040,7 @@ export function createKiloRuntimes(options: KiloRuntimesOptions): KiloRuntimes {
   function join(
     existing: KiloRuntime,
     env: Record<string, string>,
-    config?: KiloRuntimeConfig
+    config: KiloRuntimeConfig
   ): Promise<Harness> {
     // One runtime holds one credential source: a proxy handle and a legacy
     // alias must never share it. Compare presence only; a proxy handle's

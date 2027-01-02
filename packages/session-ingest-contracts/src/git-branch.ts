@@ -62,10 +62,19 @@ export function isValidGitBranchName(
     .every(segment => segment.length > 0 && !segment.startsWith('.') && !segment.endsWith('.lock'));
 }
 
+/**
+ * Upper bound enforced by `branchNameSchema`. It intentionally stays below
+ * `MAX_GIT_BRANCH_LENGTH`: branch fields that only carry display metadata
+ * truncate to 256, while validated branch inputs have always rejected values
+ * longer than 255. Widening this bound would change which existing requests
+ * those endpoints accept.
+ */
+const BRANCH_NAME_SCHEMA_MAX_LENGTH = 255;
+
 export const branchNameSchema = z
   .string()
   .min(1, 'Branch name cannot be empty')
-  .max(255, 'Branch name too long')
+  .max(BRANCH_NAME_SCHEMA_MAX_LENGTH, 'Branch name too long')
   .refine(
     value => isValidGitBranchName(value, { rejectApostrophe: true }),
     'Branch name must be a valid shell-safe Git branch or review ref'

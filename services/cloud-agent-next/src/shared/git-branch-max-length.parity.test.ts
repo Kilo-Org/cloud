@@ -13,25 +13,71 @@ describe('git branch max length parity', () => {
   });
 
   it('keeps wrapper-safe branch validation equal to the canonical contract', () => {
-    const samples = [
-      'feature/child',
-      '-x',
-      'feature/a..b',
-      'feature/@{bad',
-      "feature/unsafe'quote",
-      '',
-      'b'.repeat(256),
-      'HEAD',
-      'refs/heads/main',
-      '@',
+    const validationCases: readonly {
+      sample: string;
+      options: SessionIngestContracts.GitBranchNameValidationOptions;
+      expected: boolean;
+    }[] = [
+      { sample: 'feature/child', options: {}, expected: true },
+      { sample: 'feature/alex+metadata@v2,fix=1#manual', options: {}, expected: true },
+      { sample: '', options: {}, expected: false },
+      { sample: '@', options: {}, expected: false },
+      { sample: '-x', options: {}, expected: false },
+      { sample: 'HEAD', options: {}, expected: true },
+      { sample: 'HEAD', options: { rejectHead: true }, expected: false },
+      { sample: 'refs/heads/main', options: {}, expected: true },
+      { sample: 'refs/heads/main', options: { rejectRefsPrefix: true }, expected: false },
+      { sample: '+main', options: {}, expected: true },
+      { sample: '+main', options: { rejectLeadingPlus: true }, expected: false },
+      { sample: "feature/unsafe'quote", options: {}, expected: true },
+      { sample: "feature/unsafe'quote", options: { rejectApostrophe: true }, expected: false },
+      { sample: 'feature/child', options: { maxLength: 13 }, expected: true },
+      { sample: 'feature/child', options: { maxLength: 12 }, expected: false },
+      { sample: 'feature/a..b', options: {}, expected: false },
+      { sample: 'feature/@{bad', options: {}, expected: false },
+      { sample: 'feature//child', options: {}, expected: false },
+      { sample: '/feature', options: {}, expected: false },
+      { sample: 'feature/', options: {}, expected: false },
+      { sample: 'feature/topic.', options: {}, expected: false },
+      { sample: '.hidden', options: {}, expected: false },
+      { sample: 'feature/.hidden', options: {}, expected: false },
+      { sample: 'feature/topic.lock', options: {}, expected: false },
+      { sample: 'feature/bad~char', options: {}, expected: false },
+      { sample: 'feature/bad^char', options: {}, expected: false },
+      { sample: 'feature/bad:char', options: {}, expected: false },
+      { sample: 'feature/bad?char', options: {}, expected: false },
+      { sample: 'feature/bad*char', options: {}, expected: false },
+      { sample: 'feature/bad[char', options: {}, expected: false },
+      { sample: 'feature/bad\\char', options: {}, expected: false },
+      { sample: 'feature/with space', options: {}, expected: false },
+      { sample: 'feature/control\tchar', options: {}, expected: false },
+      { sample: 'feature/control\u007fchar', options: {}, expected: false },
+      {
+        sample: 'feature/child',
+        options: {
+          maxLength: 13,
+          rejectHead: true,
+          rejectRefsPrefix: true,
+          rejectLeadingPlus: true,
+          rejectApostrophe: true,
+        },
+        expected: true,
+      },
     ];
-    for (const sample of samples) {
-      expect(mirroredIsValidGitBranchName(sample, { rejectApostrophe: true })).toBe(
-        canonical.isValidGitBranchName(sample, { rejectApostrophe: true })
-      );
-      expect(mirroredBranchNameSchema.safeParse(sample).success).toBe(
-        canonical.branchNameSchema.safeParse(sample).success
-      );
+    for (const { sample, options, expected } of validationCases) {
+      expect(mirroredIsValidGitBranchName(sample, options), sample).toBe(expected);
+      expect(canonical.isValidGitBranchName(sample, options), sample).toBe(expected);
+    }
+
+    const schemaCases: readonly [string, boolean][] = [
+      ['feature/child', true],
+      ["feature/unsafe'quote", false],
+      ['b'.repeat(255), true],
+      ['b'.repeat(canonical.MAX_GIT_BRANCH_LENGTH), false],
+    ];
+    for (const [sample, expected] of schemaCases) {
+      expect(mirroredBranchNameSchema.safeParse(sample).success, sample).toBe(expected);
+      expect(canonical.branchNameSchema.safeParse(sample).success, sample).toBe(expected);
     }
   });
 

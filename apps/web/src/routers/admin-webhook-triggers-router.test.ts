@@ -376,6 +376,86 @@ describe('admin webhook request policy', () => {
     }
   });
 
+  it('reads canonical Postgres config, merges DO runtime fields, and strips secrets', async () => {
+    const owner = await insertTestUser();
+    const admin = await insertTestUser({ is_admin: true });
+    const profileId = crypto.randomUUID();
+    await db.insert(agent_environment_profiles).values({
+      id: profileId,
+      name: 'Webhook test',
+      owned_by_user_id: owner.id,
+      owned_by_organization_id: null,
+    });
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: 'canonical-trigger',
+      user_id: owner.id,
+      organization_id: null,
+      target_type: 'cloud_agent',
+      github_repo: 'example/repository',
+      profile_id: profileId,
+      prompt_template: 'Canonical prompt',
+      webhook_auth_header: 'x-secret',
+      webhook_auth_secret_hash: 'secret-hash',
+      execution_user_id: owner.id,
+    });
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        triggerId: 'canonical-trigger',
+        isActive: true,
+        githubRepo: 'example/repository',
+        profileId,
+        mode: 'code',
+        model: 'example-model',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        webhookAuthConfigured: true,
+        promptTemplate: 'Canonical prompt',
+        lastScheduledAt: '2026-01-01T01:00:00.000Z',
+        nextScheduledAt: '2026-01-01T02:00:00.000Z',
+      },
+    });
+
+    const trigger = await createCaller({
+      user: admin,
+      credential: 'session',
+      webSessionId: 'webhook-session',
+    }).get({ scope: 'user', userId: owner.id, triggerId: 'canonical-trigger' });
+
+    expect(trigger).toMatchObject({
+      triggerId: 'canonical-trigger',
+      promptTemplate: 'Canonical prompt',
+      executionUserId: owner.id,
+      webhookAuthHeader: 'x-secret',
+      webhookAuthConfigured: true,
+      lastScheduledAt: '2026-01-01T01:00:00.000Z',
+      nextScheduledAt: '2026-01-01T02:00:00.000Z',
+    });
+    expect(trigger).not.toHaveProperty('webhookAuthSecretHash');
+    expect(trigger).not.toHaveProperty('utsWorkGrantId');
+  });
+
+  it('returns NOT_FOUND for a canonical row whose TriggerDO is missing', async () => {
+    const owner = await insertTestUser();
+    const admin = await insertTestUser({ is_admin: true });
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: 'orphaned-canonical-trigger',
+      user_id: owner.id,
+      organization_id: null,
+      target_type: 'cloud_agent',
+      github_repo: 'example/repository',
+      prompt_template: 'Canonical prompt',
+    });
+    mockGetWorkerTrigger.mockResolvedValueOnce({ found: false });
+
+    await expect(
+      createCaller({
+        user: admin,
+        credential: 'session',
+        webSessionId: 'webhook-session',
+      }).get({ scope: 'user', userId: owner.id, triggerId: 'orphaned-canonical-trigger' })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Trigger not found' });
+  });
+
   it('omits the inbound URL from trigger details', async () => {
     const owner = await insertTestUser();
     const admin = await insertTestUser({ is_admin: true });

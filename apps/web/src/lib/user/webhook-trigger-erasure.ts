@@ -234,6 +234,15 @@ async function clearOrganizationCreatorExecution(
           `Failed to clear creator from webhook trigger ${row.triggerId}: ${updated.error}`
         );
       }
+      await db
+        .update(cloud_agent_webhook_triggers)
+        .set({ execution_user_id: null })
+        .where(
+          and(
+            eq(cloud_agent_webhook_triggers.id, row.id),
+            eq(cloud_agent_webhook_triggers.execution_user_id, userId)
+          )
+        );
     }
   }
 }

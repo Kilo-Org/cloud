@@ -4,6 +4,10 @@ import { and, eq, isNull, desc } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_webhook_triggers } from '@kilocode/db/schema';
+import {
+  buildTriggerConfigFromRow,
+  sanitizeTriggerConfigForResponse,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import { resolveCloudAgentSessionIds } from '@/lib/webhook-session-resolution';
 import { getWebhookRequestLogs } from '@/lib/webhook-request-logs';
 import { sessionViewerProcedure } from '@/lib/trpc/admin-procedures';
@@ -91,6 +95,59 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
 
   get: adminProcedure.input(AdminTriggerGetInput).query(async ({ input }) => {
     const { scope, id } = resolveScope(input);
+
+    const [dbTrigger] = await db
+      .select()
+      .from(cloud_agent_webhook_triggers)
+      .where(
+        and(
+          eq(cloud_agent_webhook_triggers.trigger_id, input.triggerId),
+          scope === 'org'
+            ? eq(cloud_agent_webhook_triggers.organization_id, id)
+            : and(
+                eq(cloud_agent_webhook_triggers.user_id, id),
+                isNull(cloud_agent_webhook_triggers.organization_id)
+              )
+        )
+      )
+      .limit(1);
+
+    if (dbTrigger && dbTrigger.prompt_template !== null) {
+      let runtime: { lastScheduledAt?: string | null; nextScheduledAt?: string | null } | undefined;
+      try {
+        const workerResult = await getWorkerTrigger(
+          scope === 'user' ? id : undefined,
+          scope === 'org' ? id : undefined,
+          input.triggerId
+        );
+        if (workerResult.found === false) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
+        }
+        if (workerResult.found === true) {
+          runtime = {
+            lastScheduledAt: workerResult.config.lastScheduledAt,
+            nextScheduledAt: workerResult.config.nextScheduledAt,
+          };
+        }
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        console.error('Failed to read trigger runtime fields from worker', {
+          triggerId: input.triggerId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      const config = sanitizeTriggerConfigForResponse(
+        buildTriggerConfigFromRow(dbTrigger, runtime)
+      );
+      if (config) {
+        return {
+          ...config,
+          canEdit: true,
+          canEditReason: null as WebhookTriggerEditRestriction,
+          canRun: true,
+        };
+      }
+    }
 
     const workerResult = await getWorkerTrigger(
       scope === 'user' ? id : undefined,

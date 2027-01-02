@@ -2330,6 +2330,122 @@ describe('webhook trigger variant inputs', () => {
     expect(mockDbUpdateSet).toHaveBeenLastCalledWith(expect.objectContaining(expectedProjection));
   });
 
+  it('persists normalized webhook auth columns when creating a trigger', async () => {
+    await createCaller({ user }).create({
+      ...createInput,
+      webhookAuth: { header: ' X-Secret ', secret: creatorSecret },
+    });
+
+    expect(mockDbInsertValues).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhook_auth_header: 'x-secret',
+        webhook_auth_secret_hash: expect.any(String),
+      })
+    );
+  });
+
+  it('keeps a legacy row legacy when promoting it would drop DO-backed auth', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        updated_at: '2026-01-01 00:00:00.123456+00',
+        prompt_template: null,
+        webhook_auth_header: null,
+        webhook_auth_secret_hash: null,
+      },
+    ]);
+    const authoritative = {
+      ...triggerConfig,
+      promptTemplate: 'Updated',
+      webhookAuthConfigured: true,
+      webhookAuthHeader: 'x-secret',
+    };
+    mockGetWorkerTrigger.mockResolvedValueOnce({ found: true, config: authoritative });
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({ success: true, config: authoritative });
+
+    await createCaller({ user }).update({ triggerId: 'trigger-id', promptTemplate: 'Updated' });
+
+    const projection = mockDbUpdateSet.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(projection).toMatchObject({ prompt_template: null });
+    expect(projection).not.toHaveProperty('webhook_auth_header');
+    expect(projection).not.toHaveProperty('webhook_auth_secret_hash');
+  });
+
+  it('promotes a legacy row with its normalized webhook auth pair on an explicit update', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        updated_at: '2026-01-01 00:00:00.123456+00',
+        prompt_template: null,
+        webhook_auth_header: null,
+        webhook_auth_secret_hash: null,
+      },
+    ]);
+    const authoritative = {
+      ...triggerConfig,
+      promptTemplate: 'Updated',
+      webhookAuthConfigured: true,
+      webhookAuthHeader: 'x-secret',
+    };
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: { ...authoritative, webhookAuthHeader: 'x-secret' },
+    });
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({ success: true, config: authoritative });
+
+    await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      promptTemplate: 'Updated',
+      webhookAuth: { header: ' X-Secret ', secret: creatorSecret },
+    });
+
+    expect(mockDbUpdateSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        prompt_template: 'Updated',
+        webhook_auth_header: 'x-secret',
+        webhook_auth_secret_hash: expect.any(String),
+      })
+    );
+  });
+
+  it('promotes a legacy row when updating only the secret and the DO supplies the header', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        updated_at: '2026-01-01 00:00:00.123456+00',
+        prompt_template: null,
+        webhook_auth_header: null,
+        webhook_auth_secret_hash: null,
+      },
+    ]);
+    const authoritative = {
+      ...triggerConfig,
+      webhookAuthConfigured: true,
+      webhookAuthHeader: 'x-secret',
+    };
+    mockGetWorkerTrigger.mockResolvedValueOnce({ found: true, config: authoritative });
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({ success: true, config: authoritative });
+
+    await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      webhookAuth: { secret: creatorSecret },
+    });
+
+    expect(mockDbUpdateSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        prompt_template: triggerConfig.promptTemplate,
+        webhook_auth_header: 'x-secret',
+        webhook_auth_secret_hash: expect.any(String),
+      })
+    );
+  });
+
   it('cleans up and returns NOT_FOUND when a create fallback read confirms the worker trigger is missing', async () => {
     mockCreateWorkerTrigger.mockResolvedValueOnce({ success: true, inboundUrl: 'https://inbound' });
     mockGetWorkerTrigger.mockResolvedValueOnce({ found: false });

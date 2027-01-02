@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ACTIVE_WEBHOOK_PROCESS_STATUSES,
+  buildTriggerConfigFromRow,
   createTriggerConfigInputSchema,
   createTriggerConfigUpdateInputSchema,
   DEDUPLICATING_WEBHOOK_PROCESS_STATUSES,
@@ -24,6 +25,8 @@ import {
   WEBHOOK_SECRET_LENGTH_MESSAGE,
   webhookTriggerVariantSchema,
   writableSandboxAllocationSchema,
+  sanitizeTriggerConfigForResponse,
+  type CanonicalWebhookTriggerRow,
   type CronFactory,
 } from './webhook-trigger-target';
 
@@ -418,6 +421,84 @@ describe('webhook process status contract', () => {
       ...ACTIVE_WEBHOOK_PROCESS_STATUSES,
     ]);
     expect(isActiveWebhookProcessStatus(null)).toBe(false);
+  });
+});
+
+describe('canonical trigger row projection', () => {
+  const row: CanonicalWebhookTriggerRow = {
+    trigger_id: 'trigger-1',
+    user_id: 'user-1',
+    organization_id: null,
+    target_type: 'cloud_agent',
+    cloud_agent_session_id: null,
+    kiloclaw_instance_id: null,
+    activation_mode: 'scheduled',
+    cron_expression: '0 * * * *',
+    cron_timezone: 'Europe/Berlin',
+    github_repo: 'owner/repo',
+    is_active: true,
+    profile_id: null,
+    execution_user_id: 'user-1',
+    uts_work_grant_id: null,
+    mode: 'code',
+    model: 'example-model',
+    variant: 'high',
+    sandbox_allocation: null,
+    environment_id: null,
+    prompt_template: 'Run task',
+    body_schema: null,
+    auto_commit: true,
+    condense_on_complete: false,
+    skip_if_running: true,
+    webhook_auth_header: 'x-secret',
+    webhook_auth_secret_hash: 'secret-hash',
+    created_at: '2026-01-01T00:00:00.000Z',
+  };
+
+  it('returns null for legacy rows without a canonical prompt', () => {
+    expect(buildTriggerConfigFromRow({ ...row, prompt_template: null })).toBeNull();
+  });
+
+  it('merges runtime scheduling fields and falls back to the TriggerDO work grant', () => {
+    const config = buildTriggerConfigFromRow(row, {
+      lastScheduledAt: '2026-01-01T01:00:00.000Z',
+      nextScheduledAt: '2026-01-01T02:00:00.000Z',
+      utsWorkGrantId: '00000000-0000-4000-8000-000000000001',
+    });
+    expect(config).toMatchObject({
+      triggerId: 'trigger-1',
+      namespace: 'user/user-1',
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'example-model',
+      variant: 'high',
+      promptTemplate: 'Run task',
+      webhookAuthHeader: 'x-secret',
+      webhookAuthSecretHash: 'secret-hash',
+      utsWorkGrantId: '00000000-0000-4000-8000-000000000001',
+      lastScheduledAt: '2026-01-01T01:00:00.000Z',
+      nextScheduledAt: '2026-01-01T02:00:00.000Z',
+    });
+  });
+
+  it('strips secrets and requires both auth fields for webhookAuthConfigured', () => {
+    const config = buildTriggerConfigFromRow(row, {
+      utsWorkGrantId: '00000000-0000-4000-8000-000000000001',
+    });
+    const sanitized = sanitizeTriggerConfigForResponse(config);
+    expect(sanitized).toMatchObject({
+      webhookAuthHeader: 'x-secret',
+      webhookAuthConfigured: true,
+    });
+    expect(sanitized).not.toHaveProperty('webhookAuthSecretHash');
+    expect(sanitized).not.toHaveProperty('utsWorkGrantId');
+
+    const missingSecret = sanitizeTriggerConfigForResponse({
+      ...config!,
+      webhookAuthSecretHash: undefined,
+    });
+    expect(missingSecret).toMatchObject({ webhookAuthConfigured: false });
+    expect(missingSecret?.webhookAuthHeader).toBeUndefined();
   });
 });
 

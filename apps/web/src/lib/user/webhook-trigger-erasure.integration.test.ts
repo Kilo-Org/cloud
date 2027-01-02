@@ -98,18 +98,21 @@ describe('purgeWebhookTriggersForErasure organization creator detach', () => {
         organization_id: organization.id,
         github_repo: 'owner/repo',
         created_at: '2025-01-01T11:59:59.000Z',
+        execution_user_id: user.id,
       },
       {
         trigger_id: atTriggerId,
         organization_id: organization.id,
         github_repo: 'owner/repo',
         created_at: createdBefore,
+        execution_user_id: user.id,
       },
       {
         trigger_id: afterTriggerId,
         organization_id: organization.id,
         github_repo: 'owner/repo',
         created_at: '2025-01-01T12:00:01.000Z',
+        execution_user_id: user.id,
       },
     ]);
 
@@ -158,5 +161,18 @@ describe('purgeWebhookTriggersForErasure organization creator detach', () => {
       expect.anything(),
       expect.anything()
     );
+
+    const remaining = await db
+      .select({
+        triggerId: cloud_agent_webhook_triggers.trigger_id,
+        executionUserId: cloud_agent_webhook_triggers.execution_user_id,
+      })
+      .from(cloud_agent_webhook_triggers)
+      .where(eq(cloud_agent_webhook_triggers.organization_id, organization.id));
+    expect(Object.fromEntries(remaining.map(row => [row.triggerId, row.executionUserId]))).toEqual({
+      [beforeTriggerId]: null,
+      [atTriggerId]: null,
+      [afterTriggerId]: user.id,
+    });
   });
 });

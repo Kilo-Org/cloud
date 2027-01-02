@@ -527,11 +527,7 @@ function functionReturnsResponseWrapper(
   const nextSeen = new Set(seen);
   nextSeen.add(fn);
   if (fn.body.type !== 'BlockStatement') {
-    const body = unwrap(fn.body as ESTree.Expression);
-    return (
-      body.type === 'ObjectExpression' &&
-      objectLiteralHasFetchResponseProperty(sourceCode, body, nextSeen)
-    );
+    return isResponseWrapperResult(sourceCode, fn.body as ESTree.Expression, nextSeen);
   }
   let tainted = false;
   const visit = (node: ESTree.Node) => {

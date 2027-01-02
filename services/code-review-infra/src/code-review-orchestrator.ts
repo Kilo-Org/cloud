@@ -12,6 +12,7 @@ import {
   CODE_REVIEW_ATTEMPT_PROOF_HEADER,
   type CloudAgentSessionHealthOutput,
   type CloudAgentTerminalReason,
+  fetchWithTimeout,
   readBoundedBody,
 } from '@kilocode/worker-utils';
 import {
@@ -55,6 +56,7 @@ import {
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const GIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 const STATUS_CALLBACK_RESPONSE_MAX_BYTES = 64 * 1024;
+const STATUS_CALLBACK_TIMEOUT_MS = 10_000;
 
 type BitbucketCloudReviewSessionInput = SessionInput &
   Required<
@@ -1011,7 +1013,8 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       terminalReason: options?.terminalReason,
     };
 
-    const response = await fetch(
+    const response = await fetchWithTimeout(
+      fetch,
       callbackUrlForAttempt(this.env.API_URL, this.state.reviewId, this.state.attemptId),
       {
         method: 'POST',
@@ -1023,12 +1026,15 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         body: JSON.stringify(payload),
         // A redirect must never carry the callback credential to another location.
         redirect: 'manual',
-      }
+      },
+      STATUS_CALLBACK_TIMEOUT_MS
     );
 
     if (!response.ok) {
       const boundedError = response.body
-        ? await readBoundedBody(response.body, STATUS_CALLBACK_RESPONSE_MAX_BYTES)
+        ? await readBoundedBody(response.body, STATUS_CALLBACK_RESPONSE_MAX_BYTES, {
+            deadlineMs: STATUS_CALLBACK_TIMEOUT_MS,
+          })
         : null;
       let errorText = '';
       if (boundedError?.ok) {
@@ -1044,7 +1050,9 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     }
 
     const boundedBody = response.body
-      ? await readBoundedBody(response.body, STATUS_CALLBACK_RESPONSE_MAX_BYTES)
+      ? await readBoundedBody(response.body, STATUS_CALLBACK_RESPONSE_MAX_BYTES, {
+          deadlineMs: STATUS_CALLBACK_TIMEOUT_MS,
+        })
       : null;
     if (boundedBody === null || !boundedBody.ok) {
       throw new Error(`Failed to update DB status: ${response.status} invalid response body`);

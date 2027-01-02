@@ -228,3 +228,19 @@ export async function workspaceGrantResponseRead(): Promise<unknown> {
   );
   return response.json(); // reported
 }
+
+function makeResponseWrapper(url: string): { response: Response } {
+  return { response: fetch(url) };
+}
+
+export async function conciseArrowWrapperRead(url: string): Promise<unknown> {
+  const wrap = () => makeResponseWrapper(url);
+  const fetched = await wrap();
+  return fetched.response.json(); // reported
+}
+
+export async function awaitedConciseArrowWrapperRead(url: string): Promise<unknown> {
+  const wrap = async () => await makeResponseWrapper(url);
+  const fetched = await wrap();
+  return fetched.response.text(); // reported
+}

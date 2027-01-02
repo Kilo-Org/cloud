@@ -188,6 +188,22 @@ async function boundedWrapperRead(response: Response): Promise<unknown> {
   return { bounded };
 }
 
+function makeLocalResponseWrapper(): { response: Response } {
+  return { response: Response.json({ ok: true }) };
+}
+
+async function conciseArrowLocalWrapperRead(): Promise<unknown> {
+  const wrap = () => makeLocalResponseWrapper();
+  const fetched = await wrap();
+  return fetched.response.json();
+}
+
+async function awaitedConciseArrowLocalWrapperRead(): Promise<unknown> {
+  const wrap = async () => await makeLocalResponseWrapper();
+  const fetched = await wrap();
+  return fetched.response.text();
+}
+
 export {
   boundedReads,
   cancellationAndStreams,
@@ -212,4 +228,6 @@ export {
   readsLocallyWrappedResponse,
   readsLocallyDefinedFetchWithTimeoutWrapper,
   boundedWrapperRead,
+  conciseArrowLocalWrapperRead,
+  awaitedConciseArrowLocalWrapperRead,
 };

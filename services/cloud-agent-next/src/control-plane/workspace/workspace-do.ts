@@ -75,12 +75,17 @@ const CHILD_PREFIX = 'child:';
 const CHILD_WORKTREE_PREFIX = 'child_worktree:';
 const CHILD_WORKTREE_INDEX_READY_KEY = 'child_worktree_index_ready';
 const SIDEBAR_GRANT_RESPONSE_MAX_BYTES = 64 * 1024;
+const SIDEBAR_GRANT_RESPONSE_DEADLINE_MS = 5_000;
 export const STACK_TARGET_PROBE_CONCURRENCY = 8;
 
 async function readSidebarGrantJson(response: Response): Promise<unknown> {
   if (response.body === null) throw new Error('Workspace sidebar grant response has no body');
-  const read = await readBoundedBody(response.body, SIDEBAR_GRANT_RESPONSE_MAX_BYTES);
-  if (!read.ok) throw new Error('Workspace sidebar grant response exceeds byte limit');
+  const read = await readBoundedBody(response.body, SIDEBAR_GRANT_RESPONSE_MAX_BYTES, {
+    deadlineMs: SIDEBAR_GRANT_RESPONSE_DEADLINE_MS,
+  });
+  if (!read.ok) {
+    throw new Error(`Workspace sidebar grant response is unreadable (${read.reason})`);
+  }
   return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes));
 }
 

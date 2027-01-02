@@ -402,6 +402,68 @@ describe('model validation', () => {
     expect(JSON.stringify(logRecords.entries)).not.toContain('sensitive');
   });
 
+  it('reports an oversized validation response without retrying it', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(new Uint8Array(64 * 1024 + 1)));
+
+    await expect(
+      assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'available/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(logRecords.entries.filter(entry => entry.fields.failureCategory !== undefined)).toEqual([
+      {
+        level: 'warn',
+        fields: expect.objectContaining({
+          catalogSource: 'official',
+          attempt: 1,
+          failureCategory: 'response-too-large',
+        }),
+      },
+    ]);
+  });
+
+  it('attributes a failed validation body stream instead of reporting an invalid JSON body', async () => {
+    vi.useFakeTimers({ now: 5_500 });
+    vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(
+          new ReadableStream({
+            pull() {
+              return Promise.reject(new Error('stream failed'));
+            },
+          })
+        )
+      )
+      .mockResolvedValueOnce(Response.json({ valid: true }));
+
+    const validation = assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      procedure: 'send',
+    });
+    await vi.runAllTimersAsync();
+    await expect(validation).resolves.toBeUndefined();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(logRecords.entries.filter(entry => entry.fields.failureCategory !== undefined)).toEqual([
+      {
+        level: 'warn',
+        fields: expect.objectContaining({
+          catalogSource: 'official',
+          attempt: 1,
+          failureCategory: 'response-read-failed',
+        }),
+      },
+    ]);
+  });
+
   it('attributes transient and non-transient HTTP statuses across a credential fallback', async () => {
     vi.useFakeTimers({ now: 6_000 });
     vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));

@@ -106,6 +106,10 @@ type ModelValidationFailureCategory =
   | 'fetch-timeout'
   | 'fetch-error'
   | 'invalid-json'
+  | 'response-too-large'
+  | 'response-timeout'
+  | 'response-aborted'
+  | 'response-read-failed'
   | 'invalid-schema'
   | 'http-error'
   | 'cooldown';
@@ -290,11 +294,44 @@ async function fetchValidationResponse(
   }
 }
 
-async function readBoundedResponseJson(response: Response, maxBytes: number): Promise<unknown> {
-  if (response.body === null) throw new Error('Response has no body');
+type BoundedValidationResponseRead =
+  | { ok: true; body: unknown }
+  | {
+      ok: false;
+      failureCategory: ModelValidationFailureCategory;
+      retryable: boolean;
+    };
+
+async function readBoundedResponseJson(
+  response: Response,
+  maxBytes: number
+): Promise<BoundedValidationResponseRead> {
+  if (response.body === null) {
+    return { ok: false, failureCategory: 'response-read-failed', retryable: true };
+  }
   const read = await readBoundedBody(response.body, maxBytes);
-  if (!read.ok) throw new Error('Response body exceeds byte limit');
-  return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes));
+  if (!read.ok) {
+    switch (read.reason) {
+      case 'too_large':
+        return { ok: false, failureCategory: 'response-too-large', retryable: false };
+      case 'timeout':
+        return { ok: false, failureCategory: 'response-timeout', retryable: true };
+      case 'aborted':
+        return { ok: false, failureCategory: 'response-aborted', retryable: true };
+      case 'failed':
+        return { ok: false, failureCategory: 'response-read-failed', retryable: true };
+    }
+  }
+  try {
+    return {
+      ok: true,
+      body: JSON.parse(
+        new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes)
+      ),
+    };
+  } catch {
+    return { ok: false, failureCategory: 'invalid-json', retryable: true };
+  }
 }
 
 function isTransientValidationStatus(status: number): boolean {
@@ -475,11 +512,10 @@ async function validateEndpoint(
       continue;
     }
 
-    let body: unknown;
-    try {
-      body = await readBoundedResponseJson(response, MODEL_VALIDATION_RESPONSE_MAX_BYTES);
-    } catch {
-      logValidationAttemptFailure(source, attempt + 1, 'invalid-json');
+    const readResult = await readBoundedResponseJson(response, MODEL_VALIDATION_RESPONSE_MAX_BYTES);
+    if (!readResult.ok) {
+      logValidationAttemptFailure(source, attempt + 1, readResult.failureCategory);
+      if (!readResult.retryable) return { type: 'unavailable' };
       if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
         if (!(await waitForRetry(boundedJitteredBackoffMs(attempt)))) {
           return { type: 'unavailable' };
@@ -488,7 +524,7 @@ async function validateEndpoint(
       continue;
     }
 
-    const parsed = officialValidationResponseSchema.safeParse(body);
+    const parsed = officialValidationResponseSchema.safeParse(readResult.body);
     if (parsed.success) {
       return { type: 'validated', valid: parsed.data.valid };
     }

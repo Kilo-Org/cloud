@@ -474,6 +474,34 @@ describe('workspace sidebar authority', () => {
     await expect(linked.workspace.sidebarGrantStatus(authority)).rejects.toThrow();
     expect(callWorkspaceUtsGrant).toHaveBeenCalledTimes(1);
   });
+
+  it('bounds a stalled grant response body and reports the read reason', async () => {
+    const { workspace } = sidebarFixture();
+    const authority = CloudAgentAuthoritySchema.parse(
+      scopeOf((await workspace.issueMcpGrant(binding))?.token)
+    );
+    const pullStarted = Promise.withResolvers<void>();
+    callWorkspaceUtsGrant.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            pull() {
+              pullStarted.resolve();
+              return new Promise<void>(() => undefined);
+            },
+          },
+          { highWaterMark: 0 }
+        )
+      )
+    );
+
+    const assertion = expect(workspace.sidebarGrantStatus(authority)).rejects.toThrow(
+      'Workspace sidebar grant response is unreadable (timeout)'
+    );
+    await pullStarted.promise;
+    await vi.advanceTimersByTimeAsync(5_000);
+    await assertion;
+  });
 });
 
 describe('workspace MCP authority', () => {

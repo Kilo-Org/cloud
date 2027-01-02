@@ -54,7 +54,12 @@ export type AttributionEventsPageOptions = {
 };
 
 export type AttributionEventsPage = {
-  events: Array<{ id: number; taskId: string | null; lineHashes: string[] }>;
+  events: Array<{
+    id: number;
+    taskId: string | null;
+    lineHashes: string[];
+    lineHashCount: number;
+  }>;
   nextCursor: AttributionDebugCursor | null;
 };
 
@@ -68,6 +73,8 @@ const DEFAULT_DEBUG_PAGE_LIMIT = 50;
 const DEFAULT_EVENT_PAGE_LIMIT = 50;
 /** Upper bound on line records one paginated debug page returns per direction. */
 export const MAX_DEBUG_PAGE_LINE_ROWS_PER_DIRECTION = 500;
+/** Upper bound on line records one paginated event page returns across all events. */
+export const MAX_ATTRIBUTION_EVENT_PAGE_LINE_ROWS = 500;
 
 /**
  * Upper bound on the joined rows one unpaginated event read materializes. One tracked request holds
@@ -438,7 +445,8 @@ export class AttributionTrackerDO extends DurableObject<Env> {
   /**
    * A bounded page of events for `target`, returned in chronological (created_at, id) order.
    * Metadata is selected with keyset pagination on `idx_target_status_created_id`, and line
-   * hashes are fetched only for the returned page's metadata ids in parameter-bounded chunks.
+   * hashes are fetched only for the returned page's metadata ids in parameter-bounded chunks,
+   * capped at `MAX_ATTRIBUTION_EVENT_PAGE_LINE_ROWS` rows with each event's total count.
    */
   getAttributionEventsPage(
     target: AttributionTarget,
@@ -481,9 +489,11 @@ export class AttributionTrackerDO extends DurableObject<Env> {
     }
 
     const pageIds = pageRows.map(row => row.id);
+    const lineHashCounts = new Map<number, number>();
+    let remainingLineRows = MAX_ATTRIBUTION_EVENT_PAGE_LINE_ROWS;
     for (const ids of chunked(pageIds, MAX_SQLITE_PARAMS)) {
-      if (ids.length === 0) {
-        continue;
+      if (remainingLineRows <= 0) {
+        break;
       }
       const lineRows = this.db
         .select({
@@ -492,21 +502,33 @@ export class AttributionTrackerDO extends DurableObject<Env> {
         })
         .from(linesAdded)
         .where(inArray(linesAdded.attributions_metadata_id, ids))
-        .orderBy(linesAdded.attributions_metadata_id, linesAdded.line_number)
+        .orderBy(desc(linesAdded.attributions_metadata_id), linesAdded.line_number, linesAdded.id)
+        .limit(remainingLineRows)
         .all();
+      remainingLineRows -= lineRows.length;
       for (const line of lineRows) {
         lineHashesByEvent.get(line.attributions_metadata_id)?.push(line.line_hash);
       }
     }
 
+    // Only when the cap is hit can an event's line hashes be incomplete, so the
+    // full per-event counts are needed only in that case.
+    if (remainingLineRows <= 0) {
+      loadDebugLineCounts(this.db, linesAdded, pageIds, lineHashCounts);
+    }
+
     const events = pageRows
       .slice()
       .reverse()
-      .map(row => ({
-        id: row.id,
-        taskId: row.task_id,
-        lineHashes: lineHashesByEvent.get(row.id) ?? [],
-      }));
+      .map(row => {
+        const lineHashes = lineHashesByEvent.get(row.id) ?? [];
+        return {
+          id: row.id,
+          taskId: row.task_id,
+          lineHashes,
+          lineHashCount: lineHashCounts.get(row.id) ?? lineHashes.length,
+        };
+      });
     const oldest = pageRows[pageRows.length - 1];
     const nextCursor = hasMore && oldest ? { created_at: oldest.created_at, id: oldest.id } : null;
 

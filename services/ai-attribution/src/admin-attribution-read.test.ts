@@ -245,12 +245,17 @@ describe('admin attribution routes', () => {
     expect(response.status).toBe(200);
     const body = JSON.parse(await response.text()) as {
       data: {
-        events: Array<{ id: number; taskId: string | null; lineHashes: string[] }>;
+        events: Array<{
+          id: number;
+          taskId: string | null;
+          lineHashes: string[];
+          lineHashCount?: number;
+        }>;
         nextCursor: { created_at: string; id: number } | null;
       };
     };
     expect(body.data).toEqual({
-      events: [{ id: 2, taskId: 'task-2', lineHashes: ['b'.repeat(40)] }],
+      events: [{ id: 2, taskId: 'task-2', lineHashes: ['b'.repeat(40)], lineHashCount: 1 }],
       nextCursor: { created_at: '2026-10-30 10:00:02', id: 2 },
     });
   });
@@ -269,12 +274,17 @@ describe('admin attribution routes', () => {
     expect(response.status).toBe(200);
     const body = JSON.parse(await response.text()) as {
       data: {
-        events: Array<{ id: number; taskId: string | null; lineHashes: string[] }>;
+        events: Array<{
+          id: number;
+          taskId: string | null;
+          lineHashes: string[];
+          lineHashCount?: number;
+        }>;
         nextCursor: { created_at: string; id: number } | null;
       };
     };
     expect(body.data).toEqual({
-      events: [{ id: 1, taskId: 'task-1', lineHashes: ['a'.repeat(40)] }],
+      events: [{ id: 1, taskId: 'task-1', lineHashes: ['a'.repeat(40)], lineHashCount: 1 }],
       nextCursor: null,
     });
   });

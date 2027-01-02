@@ -226,6 +226,8 @@ export const AttributionEventResponse = z.object({
   id: z.number(),
   taskId: z.string().nullable(),
   lineHashes: z.array(z.string()),
+  // Optional so an older Worker deploy remains valid while rolling out.
+  lineHashCount: z.number().optional(),
 });
 
 export type AdminDeleteAttributionInput = z.infer<typeof AdminDeleteAttributionInput>;

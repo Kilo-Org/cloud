@@ -56,6 +56,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { MAX_TRACK_LINE_ENTRIES } from '../schemas';
 import {
   AttributionTrackerDO,
+  MAX_ATTRIBUTION_EVENT_PAGE_LINE_ROWS,
   MAX_ATTRIBUTION_EVENT_ROWS,
   MAX_DEBUG_PAGE_LINE_ROWS_PER_DIRECTION,
   attributionTrackerKey,
@@ -867,6 +868,45 @@ describe('attribution event pagination', () => {
     expect(largePage.events).toHaveLength(120);
     expect(largePage.events.every(event => event.lineHashes.length === 1)).toBe(true);
     expect(largePage.nextCursor).toBeNull();
+  });
+
+  it('bounds line rows on paginated event pages and reports stored per-event counts', async () => {
+    const { tracker, ready } = openTracker();
+    await ready;
+    const lineCount = MAX_ATTRIBUTION_EVENT_PAGE_LINE_ROWS + 250;
+    tracker.trackAttribution({
+      ...TARGET_A,
+      user_id: 'user-bulk-lines',
+      branch: 'main',
+      status: 'accepted',
+      task_id: 'task-bulk-lines',
+      lines_added: Array.from({ length: lineCount }, (_, i) => ({
+        line_number: i + 1,
+        line_hash: `${i}`.padStart(40, '0'),
+      })),
+      lines_removed: [],
+    });
+    tracker.trackAttribution({
+      ...TARGET_A,
+      user_id: 'user-newer-lines',
+      branch: 'main',
+      status: 'accepted',
+      task_id: 'task-newer-lines',
+      lines_added: [{ line_number: 1, line_hash: HASH_A_FEATURE }],
+      lines_removed: [],
+    });
+
+    const page = tracker.getAttributionEventsPage(TARGET_A, { limit: 50 });
+    expect(page.events.map(event => event.taskId)).toEqual(['task-bulk-lines', 'task-newer-lines']);
+    const bulk = page.events.find(event => event.taskId === 'task-bulk-lines');
+    const newer = page.events.find(event => event.taskId === 'task-newer-lines');
+    expect(newer?.lineHashes).toEqual([HASH_A_FEATURE]);
+    expect(newer?.lineHashCount).toBe(1);
+    expect(bulk?.lineHashes).toHaveLength(MAX_ATTRIBUTION_EVENT_PAGE_LINE_ROWS - 1);
+    expect(bulk?.lineHashCount).toBe(lineCount);
+    expect(
+      page.events.reduce((total, event) => total + event.lineHashes.length, 0)
+    ).toBeLessThanOrEqual(MAX_ATTRIBUTION_EVENT_PAGE_LINE_ROWS);
   });
 
   it('validates page limits and uses the status composite index without a temp b-tree', async () => {

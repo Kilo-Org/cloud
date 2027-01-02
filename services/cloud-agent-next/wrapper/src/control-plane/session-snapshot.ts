@@ -1,6 +1,6 @@
 import type { WrapperKiloClient } from '../kilo-api.js';
 import type { ActivityReads } from './harness-activity.js';
-import { KILO_ACTIVITY_MESSAGE_LIMIT } from '../kilo-api.js';
+import { KILO_ACTIVITY_DIRECTORY_LIMIT, KILO_ACTIVITY_MESSAGE_LIMIT } from '../kilo-api.js';
 import {
   executionRetry,
   type SessionInteraction,
@@ -8,7 +8,6 @@ import {
 } from './session-supervisor.js';
 import { mapWithConcurrency } from '../utils.js';
 
-const MAX_ACTIVITY_DIRECTORIES = 64;
 const SNAPSHOT_CONCURRENCY = 4;
 const SNAPSHOT_REQUEST_CONCURRENCY = 8;
 
@@ -47,7 +46,7 @@ export async function readSessionSnapshot(input: {
     ...metadata.map(item => item.directory),
     ...input.knownSessions.map(item => item.directory),
   ]);
-  if (directories.size > MAX_ACTIVITY_DIRECTORIES)
+  if (directories.size > KILO_ACTIVITY_DIRECTORY_LIMIT)
     throw new Error('Activity directory discovery exceeded its bounded window');
   const observations = new Map<string, SessionObservation>();
   const knownByDirectory = new Map<string, KnownSession[]>();

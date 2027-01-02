@@ -1,13 +1,10 @@
 /* eslint-disable import/no-nodejs-modules -- the compile check shells out to the Swift toolchain, which only a Node test can do */
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath, URL } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 
 import { expect, it } from 'vitest';
 
-import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
+import { runSwiftChecks, swiftToolchain } from '../../src/test/swift-toolchain';
 
 const SOURCE = readFileSync(
   new URL('ios/HomeWidgetPushRegistration.swift', import.meta.url),
@@ -75,26 +72,15 @@ it('compiles the coordinator into both the app pod and widget extension', () => 
   expect(PLUGIN_SOURCE).toContain("'HomeWidgetPushRegistration.swift'");
 });
 
-function runSwiftRegistrationChecks([command, ...compilerArgs]: SwiftToolchain): void {
-  const directory = mkdtempSync(join(tmpdir(), 'home-widget-push-registration-'));
-  const binary = join(directory, 'push-registration-tests');
-  try {
-    execFileSync(command, [
-      ...compilerArgs,
-      '-parse-as-library',
-      fileURLToPath(new URL('ios/HomeWidgetPushRegistration.swift', import.meta.url)),
-      fileURLToPath(new URL('tests/HomeWidgetPushRegistrationTests.swift', import.meta.url)),
-      '-o',
-      binary,
-    ]);
-    expect(execFileSync(binary, { encoding: 'utf8' })).toContain('all checks passed');
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
-
 if (toolchain !== undefined) {
   it('executes the native push registration checks', () => {
-    runSwiftRegistrationChecks(toolchain);
+    runSwiftChecks(toolchain, {
+      prefix: 'home-widget-push-registration-',
+      binaryName: 'push-registration-tests',
+      sources: [
+        new URL('ios/HomeWidgetPushRegistration.swift', import.meta.url),
+        new URL('tests/HomeWidgetPushRegistrationTests.swift', import.meta.url),
+      ],
+    });
   });
 }

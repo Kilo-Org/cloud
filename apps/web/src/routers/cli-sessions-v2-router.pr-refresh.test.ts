@@ -95,10 +95,12 @@ const mockEnsureOrganizationAccess = jest.fn();
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
   const actual = jest.requireActual('@kilocode/web-shared/routers/organizations/utils') as {
     assertSignedOrganizationScope: unknown;
+    signedOrganizationIdFromContext: unknown;
   };
   return {
     ensureOrganizationAccess: (...args: unknown[]) => mockEnsureOrganizationAccess(...args),
     assertSignedOrganizationScope: actual.assertSignedOrganizationScope,
+    signedOrganizationIdFromContext: actual.signedOrganizationIdFromContext,
   };
 });
 

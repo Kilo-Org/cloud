@@ -1308,55 +1308,37 @@ async function listHeartbeatAndCloudSessions({
         )
       : undefined;
 
-  // Phase 2a outcome: enrich the heartbeat rows, or degrade exactly as before.
+  // Phase 2a outcome: enrich the heartbeat rows. Attribution and access are
+  // only knowable through the join, so every caller — filtered or not — must
+  // fail closed when it cannot complete. Returning raw heartbeat rows would
+  // skip the organization-access check.
   let enrichmentRows: EnrichmentRow[] = [];
-  let enrichmentFailed = false;
   if (enrichmentRead) {
     const enrichment = await enrichmentRead;
     if (enrichment.ok) {
       enrichmentRows = enrichment.rows;
     } else {
       logDatabaseReadFailure('enrichment', enrichment.error);
-      // Attribution is unknowable without the join. An unfiltered caller (web,
-      // `resolveSession`) keeps the existing best-effort unenriched passthrough —
-      // a DB blip must not collapse its list. A filtered caller cannot be
-      // answered at all: calling every row personal would lie (breaking AC 1)
-      // and returning an empty list would silently blank the tray with no
-      // explanation. So fail the query and let the client's already-shipped
-      // retryable state handle it (D11).
-      if (organizationId === undefined) {
-        enrichmentFailed = true;
-        if (!includeCloudAgentSessions) {
-          return parsed;
-        }
-      } else {
-        throwOrgContextFailure(enrichment.error);
-      }
+      throwOrgContextFailure(enrichment.error);
     }
   }
 
-  let sessions: ActiveSession[];
-  if (enrichmentFailed) {
-    // Unfiltered + flag on: keep wire rows unenriched, still attempt cloud.
-    sessions = [...parsed.sessions];
-  } else {
-    const byId = new Map(enrichmentRows.map(r => [r.session_id, r]));
-    sessions = [];
-    for (const session of parsed.sessions) {
-      const row = byId.get(session.id);
-      // No `cli_sessions_v2` row → unattributable → personal. Filtering in SQL
-      // cannot tell that case apart from "belongs to an organization the caller
-      // can no longer access", so the access decision is made after enrichment:
-      // a former-organization row must be dropped, not relabelled personal.
-      const rowOrganizationId = row?.organization_id ?? null;
-      if (organizationId !== undefined && rowOrganizationId !== organizationId) {
-        continue;
-      }
-      if (organizationId === undefined && row && !row.organization_is_accessible) {
-        continue;
-      }
-      sessions.push(mapEnrichedHeartbeatSession(session, row));
+  const byId = new Map(enrichmentRows.map(r => [r.session_id, r]));
+  let sessions: ActiveSession[] = [];
+  for (const session of parsed.sessions) {
+    const row = byId.get(session.id);
+    // No `cli_sessions_v2` row → unattributable → personal. Filtering in SQL
+    // cannot tell that case apart from "belongs to an organization the caller
+    // can no longer access", so the access decision is made after enrichment:
+    // a former-organization row must be dropped, not relabelled personal.
+    const rowOrganizationId = row?.organization_id ?? null;
+    if (organizationId !== undefined && rowOrganizationId !== organizationId) {
+      continue;
     }
+    if (organizationId === undefined && row && !row.organization_is_accessible) {
+      continue;
+    }
+    sessions.push(mapEnrichedHeartbeatSession(session, row));
   }
 
   // Phase 2b outcome: merge the candidates read started before phase 2a was

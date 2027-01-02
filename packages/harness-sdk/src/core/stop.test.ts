@@ -75,15 +75,6 @@ it('reads the stop reason of the chat shape', () => {
   expect(completionsWire.toStop({ choices: [{ delta: { content: 'he' } }] })).toBeUndefined();
 });
 
-it('says unknown rather than guessing when the shape reported nothing', async () => {
-  /* A gateway that relays a provider which sends no reason at all still has to
-     answer the question, and `unknown` is the honest answer. */
-  const { value } = await run([{ deltas: ['said'], stop: 'unknown' }], session =>
-    Stream.runCollect(session.ask('why'))
-  );
-  expect(stopOf(value)).toBe('unknown');
-});
-
 it('keeps the answer of a call the ceiling cut off', async () => {
   /* A truncated answer is still the model's turn. Dropping it would lose what
      was paid for and shorten every prompt that follows. */

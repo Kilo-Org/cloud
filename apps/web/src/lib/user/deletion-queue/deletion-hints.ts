@@ -98,6 +98,11 @@ const KNOWN_HINTS: Record<string, DeletionAttentionHint> = {
     title: 'Could not read a customer email from this Pylon ticket',
     action: 'Paste the customer email next to the ticket, or confirm the ticket has a requester.',
   },
+  ticket_requester_unverified: {
+    title: 'Pylon ticket email is not verified as the customer mailbox',
+    action:
+      'Confirm mailbox ownership with the customer, cancel this request, then re-enqueue with the verified customer email and ticket.',
+  },
   duplicate_entry: {
     title: 'Duplicate entry in this batch',
     action: 'Remove the duplicate line and submit again.',

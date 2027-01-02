@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
   Table,
@@ -36,6 +36,7 @@ import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { toast } from 'sonner';
 import { parsePageNumber, parsePageSize } from '@kilocode/web-shared/types/pagination';
+import { buildUrlWithParams, useUrlTableState } from './useUrlTableState';
 
 type EditableField = 'aaSlug' | 'isActive' | 'isFeatured' | 'isStealth';
 
@@ -75,27 +76,16 @@ export function ModelStatsTable() {
     id: string;
     field: EditableField;
   } | null>(null);
-  const [tableStateOverride, setTableStateOverride] = useState<{
-    searchParamsString: string;
-    state: ModelStatsTableState;
-  } | null>(null);
-
   const parsedTableState: ModelStatsTableState = {
     search: searchParams.get('search') || '',
     page: parsePageNumber(searchParams.get('page')),
     pageSize: parsePageSize(searchParams.get('limit')),
   };
 
-  let activeTableStateOverride = tableStateOverride;
-  if (tableStateOverride && tableStateOverride.searchParamsString !== searchParamsString) {
-    // External URL navigation supersedes local interaction state.
-    activeTableStateOverride = null;
-    setTableStateOverride(null);
-  }
-
-  const tableState = activeTableStateOverride?.state ?? parsedTableState;
-  const tableStateRef = useRef(tableState);
-  tableStateRef.current = tableState;
+  const { tableState, tableStateRef, commitState } = useUrlTableState(
+    parsedTableState,
+    searchParamsString
+  );
 
   const { search: currentSearch, page: currentPage, pageSize: currentPageSize } = tableState;
   const currentIsActive = parseIsActiveFilter(searchParams.get('isActive'));
@@ -114,39 +104,12 @@ export function ModelStatsTable() {
   const triggerStatsUpdate = useTriggerStatsUpdate();
   const bustCache = useBustModelStatsCache();
 
-  const updateUrl = useCallback((params: Record<string, string>) => {
-    const newSearchParams = new URLSearchParams(window.location.search);
-
-    Object.entries(params).forEach(([key, value]) => {
-      if (value) {
-        newSearchParams.set(key, value);
-      } else {
-        newSearchParams.delete(key);
-      }
-    });
-
-    const queryString = newSearchParams.toString();
-    const baseUrl = `/admin/model-stats${queryString ? `?${queryString}` : ''}`;
-    const nextUrl = `${baseUrl}${window.location.hash}`;
-
-    try {
-      window.history.replaceState(window.history.state, '', nextUrl);
-    } catch {
-      // Restricted environments can reject history updates; table state still updates.
-    }
-  }, []);
-
   const applyTableState = useCallback(
     (update: (state: ModelStatsTableState) => ModelStatsTableState) => {
       const nextState = update(tableStateRef.current);
-      tableStateRef.current = nextState;
-      updateUrl(toQueryParams(nextState));
-      setTableStateOverride({
-        searchParamsString,
-        state: nextState,
-      });
+      commitState(nextState, buildUrlWithParams('/admin/model-stats', toQueryParams(nextState)));
     },
-    [updateUrl, searchParamsString]
+    [commitState, tableStateRef]
   );
 
   const handleSearchChange = useCallback(

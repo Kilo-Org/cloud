@@ -22,6 +22,7 @@ import {
 import type { AppleAttestError } from './native-admission-apple';
 import { verifyPlayIntegrity } from './native-admission-google';
 import type { PlayIntegrityDiagnostics, PlayIntegrityError } from './native-admission-google';
+import { deleteExpiredRowsInBatches } from './delete-expired-rows';
 import { checkFirewallRateLimit } from './firewall-rate-limit';
 import {
   countAdmissionCondition,
@@ -1239,21 +1240,11 @@ export const ADMISSION_CHALLENGE_CLEANUP_MAX_BATCHES = 10;
  */
 export async function cleanupExpiredAdmissionChallenges(): Promise<number> {
   const cutoff = new Date().toISOString();
-  let deleted = 0;
-  for (let batch = 0; batch < ADMISSION_CHALLENGE_CLEANUP_MAX_BATCHES; batch += 1) {
-    const result = await db.execute(sql`
-      DELETE FROM ${native_admission_challenges}
-      WHERE challenge = ANY (ARRAY(
-        SELECT challenge FROM ${native_admission_challenges}
-        WHERE expires_at < ${cutoff}::timestamptz
-        ORDER BY expires_at ASC
-        LIMIT ${ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE}
-        FOR UPDATE SKIP LOCKED
-      ))
-    `);
-    const batchDeleted = result.rowCount ?? 0;
-    deleted += batchDeleted;
-    if (batchDeleted < ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE) break;
-  }
-  return deleted;
+  return deleteExpiredRowsInBatches({
+    table: native_admission_challenges,
+    keyColumn: 'challenge',
+    cutoff,
+    batchSize: ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE,
+    maxBatches: ADMISSION_CHALLENGE_CLEANUP_MAX_BATCHES,
+  });
 }

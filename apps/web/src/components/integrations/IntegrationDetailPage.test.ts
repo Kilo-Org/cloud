@@ -1,6 +1,6 @@
 import React from 'react';
-import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.helper';
 
 const AUTH_RESPONSE = { user: { id: 'user-1' }, authFailedResponse: null };
 const mockCaptureException = jest.fn();
@@ -62,29 +62,6 @@ jest.mock('@/components/organizations/OrganizationByPageLayout', () => ({
 }));
 jest.mock('@/components/ui/button', () => ({ Button: () => null }));
 jest.mock('@/components/ui/card', () => ({ Card: () => null, CardContent: () => null }));
-
-type PageElementProps = {
-  children?: React.ReactNode;
-  state?: unknown;
-  organizationId?: string;
-  error?: string;
-};
-type PageElement = React.ReactElement<PageElementProps>;
-
-function collectElements(node: React.ReactNode): PageElement[] {
-  if (!React.isValidElement<PageElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
-
-function hydratedQueryData(node: React.ReactNode, key: unknown[]): unknown {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
-  if (!boundary) throw new Error('missing HydrationBoundary');
-  const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
-  const data = client.getQueryData(key);
-  client.clear();
-  return data;
-}
 
 async function loadHelper() {
   return (await import('./IntegrationDetailPage')).PrefetchedBitbucketIntegrationDetails;

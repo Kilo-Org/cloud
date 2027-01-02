@@ -3,6 +3,7 @@ import { PLATFORM, type Platform } from '@/lib/integrations/core/constants';
 
 const PLATFORM_LINKS: Partial<Record<Platform, { label: string; url: string }>> = {
   [PLATFORM.SLACK]: { label: 'Kilo for Slack', url: 'https://kilo.ai/slack' },
+  [PLATFORM.DISCORD]: { label: 'Kilo for Discord', url: 'https://kilo.ai' },
 };
 
 const DEFAULT_PLATFORM_LINK = { label: 'Kilo', url: 'https://kilo.ai' };

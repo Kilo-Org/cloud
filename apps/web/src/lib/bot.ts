@@ -146,14 +146,8 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
           platformIntegration,
         });
       } catch (error) {
-        if (
-          typeof LinearBotLinkReconnectRequired !== 'function' ||
-          !(error instanceof LinearBotLinkReconnectRequired)
-        ) {
+        if (!(error instanceof LinearBotLinkReconnectRequired)) {
           throw error;
-        }
-        if (!(error as { linkUnlinked?: boolean }).linkUnlinked) {
-          await unlinkKiloUser(chatBot.getState(), identity);
         }
         await promptToRelinkAccount(platformIntegration);
         return;

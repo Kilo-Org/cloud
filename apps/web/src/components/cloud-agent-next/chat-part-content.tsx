@@ -10,6 +10,7 @@ import {
   InsideLinkContext,
   SafeMarkdownLink,
   createMarkdownComponents,
+  getMarkdownCodeBlockText,
   safeMarkdownUrlTransform,
 } from '@/components/shared/SafeMarkdown';
 import { createMarkdownParseCachePlugin, useMarkdownParseCache } from './markdown-parse-cache';
@@ -61,9 +62,8 @@ function LinkRenderer({ href, children }: { href?: string; children?: ReactNode 
 const markdownComponents: Components = {
   ...createMarkdownComponents(LinkRenderer),
   pre: ({ node, children }) => {
-    const code = node?.children[0];
-    if (code?.type !== 'element' || code.tagName !== 'code') return <pre>{children}</pre>;
-    const content = code.children.map(child => (child.type === 'text' ? child.value : '')).join('');
+    const content = getMarkdownCodeBlockText(node);
+    if (content === null) return <pre>{children}</pre>;
     return (
       <div className="group/code relative my-2 [&>pre]:my-0">
         <pre

@@ -146,6 +146,32 @@ describe('isolated repository egress boundary', () => {
     expect(headers[1]?.has(RUNTIME_PROXY_ORIGIN_HEADER)).toBe(true);
   });
 
+  it('forwards Session Sync receipt reads and rejects invalid session ids', async () => {
+    const sessionSync = vi.fn(async (_request: Request) => new Response('receipt'));
+    const worker = outbound(props, {
+      WORKER_URL: workerUrl,
+      SESSION_SYNC: { fetch: sessionSync },
+    } as unknown as Partial<ContainersOutboundEnv>);
+    const receipt = await worker.fetch(
+      new Request('https://session-sync.kiloapps.io/v1/sessions/ses_synthetic', {
+        headers: { Authorization: runtimeAuthorization },
+      })
+    );
+    expect(receipt.status).toBe(200);
+    expect(await receipt.text()).toBe('receipt');
+
+    for (const path of ['/v1/sessions/session_synthetic', `/v1/sessions/ses_${'a'.repeat(253)}`]) {
+      const denied = await worker.fetch(
+        new Request(`https://session-sync.kiloapps.io${path}`, {
+          method: 'PUT',
+          headers: { Authorization: runtimeAuthorization },
+        })
+      );
+      expect(denied.status, path).toBe(403);
+    }
+    expect(sessionSync).toHaveBeenCalledTimes(1);
+  });
+
   it('drops both trace headers when traceparent is malformed', async () => {
     const headers = await forwardedTraceHeaders({
       traceparent: '00-not-a-trace-parent',

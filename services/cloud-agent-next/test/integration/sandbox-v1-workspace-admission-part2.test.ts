@@ -1,7 +1,7 @@
 import { ContainerUsageAdmissionError } from '@kilocode/container-usage';
 import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { sandboxIdForWorktree } from '../../src/v1/workspaces.js';
 import { readWorkspaceSpec } from '../../src/control-plane/sandbox/workspace-spec.js';
 import { workspaceDirectory } from '../../src/control-plane/sandbox/workspace-placement.js';
@@ -351,6 +351,7 @@ describe('sandbox v1 admission and previews without chats (part 2)', () => {
       }
       return fetchOriginal(input, init);
     });
+    onTestFinished(() => vi.unstubAllGlobals());
     const sandboxId = await sandboxIdForWorktree(WORKSPACE_ID);
     const stub = sandboxNamespace.getByName(sandboxId);
     const provider = fakeProvider();

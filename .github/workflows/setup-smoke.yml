@@ -46,8 +46,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A new commit to a pull request supersedes its in-progress smoke run.
+  # Scheduled and manual main runs take unique run groups, so a newer run
+  # never cancels or displaces an in-progress one.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   setup-smoke:

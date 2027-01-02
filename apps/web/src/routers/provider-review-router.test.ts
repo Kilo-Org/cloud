@@ -538,6 +538,94 @@ describe('providerReviewRouter signed organization scope', () => {
       undefined
     );
   });
+
+  it('forbids a mismatched organization-bound credential on Bitbucket reads and writes', async () => {
+    const orgCaller = callerWith({ signedOrganizationId: MISMATCHED_ORG_ID });
+
+    await expect(
+      orgCaller.listInbox({ platform: 'bitbucket', organizationId: ORG_ID })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      orgCaller.addComment({ ...bitbucketBase, body: 'hi', operationKey: 'key-bb-org-mismatch' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(bitbucketRead.listInbox).not.toHaveBeenCalled();
+    expect(bitbucketWrite.addComment).not.toHaveBeenCalled();
+    expect(mockAdmitOperation).not.toHaveBeenCalled();
+  });
+
+  it('forbids a mismatched UTS-bound credential on Bitbucket reads and writes', async () => {
+    const orgCaller = callerWith({ utsSignedOrganizationId: MISMATCHED_ORG_ID });
+
+    await expect(
+      orgCaller.listInbox({ platform: 'bitbucket', organizationId: ORG_ID })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      orgCaller.addComment({ ...bitbucketBase, body: 'hi', operationKey: 'key-bb-uts-mismatch' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(bitbucketRead.listInbox).not.toHaveBeenCalled();
+    expect(bitbucketWrite.addComment).not.toHaveBeenCalled();
+    expect(mockAdmitOperation).not.toHaveBeenCalled();
+  });
+
+  it('forbids a personal-only credential on Bitbucket reads and writes', async () => {
+    const personalCaller = callerWith({ utsPersonalScopeOnly: true });
+
+    await expect(
+      personalCaller.listInbox({ platform: 'bitbucket', organizationId: ORG_ID })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      personalCaller.addComment({
+        ...bitbucketBase,
+        body: 'hi',
+        operationKey: 'key-bb-personal',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(bitbucketRead.listInbox).not.toHaveBeenCalled();
+    expect(bitbucketWrite.addComment).not.toHaveBeenCalled();
+    expect(mockAdmitOperation).not.toHaveBeenCalled();
+  });
+
+  it('accepts a matching organization case-insensitively for Bitbucket credentials', async () => {
+    const orgCaller = callerWith({ signedOrganizationId: ORG_ID });
+    bitbucketRead.listInbox.mockResolvedValue({ items: [], nextCursor: null });
+
+    await orgCaller.listInbox({
+      platform: 'bitbucket',
+      organizationId: ORG_ID.toUpperCase(),
+    });
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      ORG_ID.toUpperCase()
+    );
+    expect(bitbucketRead.listInbox).toHaveBeenCalledWith(
+      { type: 'organization', organizationId: ORG_ID.toUpperCase(), userId: USER_ID },
+      undefined
+    );
+  });
 });
 
 // ----- provider connection failures -------------------------------------------------

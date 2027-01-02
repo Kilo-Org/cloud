@@ -1,8 +1,8 @@
+import { SCM_HOST_TARGETS, type ScmTarget } from '@kilocode/worker-utils/scm-capability-contract';
 import { logger } from '../logger.js';
 
 type ScmClient = 'github-cli' | 'gitlab-cli' | 'git-lfs' | 'git' | 'other';
 type ScmMethod = 'GET' | 'HEAD' | 'POST' | 'PATCH' | 'PUT' | 'DELETE' | 'OPTIONS' | 'other';
-type ScmTarget = 'github-api' | 'github-git' | 'gitlab' | 'bitbucket' | 'other';
 type DiagnosticLevel = 'debug' | 'info' | 'warn';
 
 export function logDiagnostic(
@@ -44,10 +44,9 @@ function classifyScmMethod(method: string): ScmMethod {
 }
 
 export function classifyScmTarget(url: URL): ScmTarget {
-  if (url.hostname === 'api.github.com') return 'github-api';
-  if (url.hostname === 'github.com') return 'github-git';
-  if (url.hostname === 'gitlab.com') return 'gitlab';
-  if (url.hostname === 'bitbucket.org') return 'bitbucket';
+  if (Object.hasOwn(SCM_HOST_TARGETS, url.hostname)) {
+    return SCM_HOST_TARGETS[url.hostname as keyof typeof SCM_HOST_TARGETS];
+  }
   return 'other';
 }
 

@@ -41,8 +41,34 @@ export function parseReadFileDisplay(metadata: unknown): ReadFileDisplay | undef
 }
 
 const LINE_PREFIX = /^(\d+): (.*)$/;
-const TRAILER = /\n\n\((End of file[^)]*|Showing lines[^)]*|Output capped[^)]*)\)$/;
+const TRAILER_PREFIXES = ['End of file', 'Showing lines', 'Output capped'] as const;
+const MAX_TRAILER_LENGTH = 512;
 const PATH_RE = /^<path>(.*)<\/path>$/m;
+
+function findTrailer(body: string): { index: number; trailer: string } | undefined {
+  if (!body.endsWith(')')) {
+    return undefined;
+  }
+  const scanStart = Math.max(0, body.length - MAX_TRAILER_LENGTH);
+  const tail = body.length > MAX_TRAILER_LENGTH ? body.slice(scanStart) : body;
+  const lineStartInTail = tail.lastIndexOf('\n') + 1;
+  if (
+    lineStartInTail < 2 ||
+    tail.codePointAt(lineStartInTail - 2) !== 10 ||
+    tail.codePointAt(lineStartInTail) !== 40
+  ) {
+    return undefined;
+  }
+  const textStartInTail = lineStartInTail + 1;
+  const matchesPrefix = TRAILER_PREFIXES.some(prefix => tail.startsWith(prefix, textStartInTail));
+  if (!matchesPrefix || tail.indexOf(')', textStartInTail) !== tail.length - 1) {
+    return undefined;
+  }
+  return {
+    index: scanStart + lineStartInTail - 2,
+    trailer: tail.slice(textStartInTail, -1),
+  };
+}
 
 function contentBlockEnd(output: string, start: number): number {
   const closed = output.lastIndexOf('\n</content>');
@@ -119,8 +145,8 @@ export function parseReadOutputFallback(output: string): ReadFileDisplay | undef
   const end = contentBlockEnd(output, start);
 
   let body = output.slice(start + marker.length, end);
-  const trailerMatch = TRAILER.exec(body);
-  const trailer = trailerMatch?.[1];
+  const trailerMatch = findTrailer(body);
+  const trailer = trailerMatch?.trailer;
   if (trailerMatch) {
     body = body.slice(0, trailerMatch.index);
   }

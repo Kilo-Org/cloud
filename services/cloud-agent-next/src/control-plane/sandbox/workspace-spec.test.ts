@@ -1,9 +1,11 @@
 import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import migrations from './drizzle/migrations.js';
+import { createSqliteStorage } from './sqlite-test-storage.js';
+import { workspacePlacementInput } from './workspace-placement.js';
 import {
   WORKSPACE_IDLE_TIMEOUT_MAX_MS,
   WORKSPACE_IDLE_TIMEOUT_MIN_MS,
@@ -12,6 +14,7 @@ import {
   hasWorkspaceLayers,
   invalidateWorkspaceSpecCache,
   markWorkspaceStopped,
+  readWorkspaceSpec,
   readWorkspaceSpecPolicy,
   workspaceEnvironmentId,
   workspaceIdleTimeoutMs,
@@ -37,32 +40,7 @@ async function createWorkspaceDb() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const statements: string[] = [];
-  const storage = {
-    sql: {
-      exec(query: string, ...params: SQLInputValue[]) {
-        statements.push(query);
-        const statement = sqlite.prepare(query);
-        const columns = statement.columns();
-        const rows = statement.all(...params);
-        return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync<T>(action: () => T): T {
-      sqlite.exec('BEGIN');
-      try {
-        const result = action();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  } as unknown as DurableObjectStorage;
+  const storage = createSqliteStorage(sqlite, { onExec: query => statements.push(query) });
   const db = drizzle(storage);
   await migrate(db, migrations);
   return { db, sqlite, statements };
@@ -172,6 +150,79 @@ describe('workspace idle timeout accessor', () => {
       workspaceSpecPayloadSchema.safeParse({ ...spec('usr_owner'), idleTimeoutMs: 1_800_001 })
         .success
     ).toBe(false);
+  });
+});
+
+describe('workspace canonical storage', () => {
+  const byoc = {
+    userId: 'usr_owner',
+    credentialId: '22222222-2222-4222-8222-222222222222',
+  };
+
+  it('stores idle timeout and placement provider/BYOC only in canonical fields', async () => {
+    const { db, sqlite } = await createWorkspaceDb();
+    adoptWorkspaceSpec(db, {
+      workspaceId: 'worktree_00000000-0000-4000-8000-000000000001',
+      contract: 'sandbox_v1',
+      origin: null,
+      spec: adoptableSpec({
+        idleTimeoutMs: 300_000,
+        placement: {
+          provider: 'kilo-managed',
+          byoc,
+          egressMode: 'allowlist',
+          egressAllowlist: ['example.com'],
+        },
+      }),
+    });
+    const row = sqlite
+      .prepare("SELECT idle_timeout_ms, spec_json FROM workspace_spec WHERE id = 'current'")
+      .get() as { idle_timeout_ms: number | null; spec_json: string };
+    expect(row.idle_timeout_ms).toBe(300_000);
+    const stored = JSON.parse(row.spec_json);
+    expect(stored).not.toHaveProperty('idleTimeoutMs');
+    expect(stored.placement).not.toHaveProperty('provider');
+    expect(stored.placement).not.toHaveProperty('byoc');
+    expect(stored.placement).toEqual({
+      egressMode: 'allowlist',
+      egressAllowlist: ['example.com'],
+    });
+    const record = readWorkspaceSpec(db);
+    expect(record?.idleTimeoutMs).toBe(300_000);
+    expect(workspaceIdleTimeoutMs(record)).toBe(300_000);
+  });
+
+  it('still resolves legacy placement provider and BYOC fallback fields', () => {
+    const spec = adoptableSpec({
+      providerBinding: { kind: 'cloudflare-containers' },
+      placement: { provider: 'kilo-managed', byoc },
+    });
+    const record = {
+      workspaceId: 'worktree_00000000-0000-4000-8000-000000000001',
+      contract: 'sandbox_v1',
+      idleTimeoutMs: null,
+      spec,
+    } as WorkspaceSpecRecord;
+    const placement = workspacePlacementInput(record, 'sandbox-id');
+    expect(placement.provider).toBe('cloudflare-containers');
+    expect(placement.byoc).toEqual(byoc);
+  });
+
+  it('rejects malformed legacy placement BYOC metadata', () => {
+    const spec = adoptableSpec({
+      providerBinding: { kind: 'cloudflare-containers' },
+      placement: {
+        provider: 'kilo-managed',
+        byoc: { userId: 'usr_owner', credentialId: 'not-a-uuid' },
+      },
+    });
+    const record = {
+      workspaceId: 'worktree_00000000-0000-4000-8000-000000000001',
+      contract: 'sandbox_v1',
+      idleTimeoutMs: null,
+      spec,
+    } as WorkspaceSpecRecord;
+    expect(() => workspacePlacementInput(record, 'sandbox-id')).toThrow();
   });
 });
 
@@ -289,9 +340,13 @@ describe('workspace policy projection cache', () => {
       workspaceId: 'worktree_00000000-0000-4000-8000-000000000001',
       contract: 'sandbox_v1',
       origin: null,
-      spec: adoptableSpec({ idleTimeoutMs: 300_000 }),
+      spec: adoptableSpec(),
     });
-    sqlite.prepare("UPDATE workspace_spec SET idle_timeout_ms = NULL WHERE id = 'current'").run();
+    sqlite
+      .prepare(
+        "UPDATE workspace_spec SET idle_timeout_ms = NULL, spec_json = json_set(spec_json, '$.idleTimeoutMs', 300000) WHERE id = 'current'"
+      )
+      .run();
     invalidateWorkspaceSpecCache(db);
     expect(readWorkspaceSpecPolicy(db)?.idleTimeoutMs).toBe(300_000);
   });

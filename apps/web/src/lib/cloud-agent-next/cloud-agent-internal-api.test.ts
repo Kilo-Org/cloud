@@ -14,6 +14,7 @@ jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
 // registry so the module under test reads the mocked values.
 jest.resetModules();
 
+import { SESSION_LIVE_COMMAND_LIMIT } from '@kilocode/session-ingest-contracts';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { ServiceFetchTimeoutError } from '../bounded-service-fetch';
 import {
@@ -130,6 +131,18 @@ describe('readCloudAgentWidgetApprovalKey', () => {
 
   it('rejects a response that is not a lowercase SHA-256 binding', async () => {
     respond(new Response(JSON.stringify({ approvalKey: 'per_raw_permission' })));
+    await expect(readCloudAgentWidgetApprovalKey(input)).rejects.toThrow();
+  });
+
+  it('rejects a command longer than the shared session live command limit', async () => {
+    respond(
+      new Response(
+        JSON.stringify({
+          approvalKey: 'b'.repeat(64),
+          command: 'x'.repeat(SESSION_LIVE_COMMAND_LIMIT + 1),
+        })
+      )
+    );
     await expect(readCloudAgentWidgetApprovalKey(input)).rejects.toThrow();
   });
 
@@ -251,6 +264,25 @@ describe('readCloudAgentWidgetApprovalKey', () => {
       secret.resolve('late-secret');
       await new Promise(resolve => setImmediate(resolve));
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('stops before sending when acquiring the secret exhausts the widget budget clock', async () => {
+      let now = 1_000;
+      const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+      const fetchMock = respond(new Response(JSON.stringify({ approvalKey: 'b'.repeat(64) })));
+      installServerSecretRead(async () => {
+        now += 2_000;
+        return 'sts-delivered-secret';
+      });
+
+      try {
+        const error = await readCloudAgentWidgetApprovalKey(input).catch((cause: unknown) => cause);
+        expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
+        expect((error as ServiceFetchTimeoutError).totalBudgetMs).toBe(1_500);
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        nowSpy.mockRestore();
+      }
     });
 
     it('ends a secret read that outlasts the widget budget without a request', async () => {

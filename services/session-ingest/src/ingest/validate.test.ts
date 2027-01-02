@@ -106,16 +106,16 @@ describe('JSON value byte lengths', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
-    const expected = result.items.map(item => encoder.encode(JSON.stringify(item.data)).byteLength);
+    const expected = items.map(item => encoder.encode(JSON.stringify(item)).byteLength);
     expect(result.validItemCount).toBe(items.length);
     expect(result.totalValidItemBytes).toBe(expected.reduce((sum, bytes) => sum + bytes, 0));
     expect(result.maxValidItemBytes).toBe(Math.max(...expected));
   });
 
-  it('matches JSON.stringify when JSON numbers overflow to Infinity', () => {
-    const payload = encoder.encode(
-      '{"data":[{"type":"message","data":{"id":"msg_overflow","big":1e400,"neg":-1e400,"nested":[1e400]}}]}'
-    );
+  it('measures raw item spans when JSON numbers overflow to Infinity', () => {
+    const itemJson =
+      '{"type":"message","data":{"id":"msg_overflow","big":1e400,"neg":-1e400,"nested":[1e400]}}';
+    const payload = encoder.encode(`{"data":[${itemJson}]}`);
 
     const result = validateAndParseIngestPayload(payload);
     expect(result.ok).toBe(true);
@@ -126,7 +126,8 @@ describe('JSON value byte lengths', () => {
     if (item === undefined) return;
 
     expect(JSON.stringify(item.data)).toContain('"big":null');
-    expect(result.totalValidItemBytes).toBe(encoder.encode(JSON.stringify(item.data)).byteLength);
+    expect(result.totalValidItemBytes).toBe(encoder.encode(itemJson).byteLength);
+    expect(result.maxValidItemBytes).toBe(encoder.encode(itemJson).byteLength);
   });
 
   it('computes byte lengths for deeply nested arrays and objects without stack overflow', () => {
@@ -156,8 +157,10 @@ describe('JSON value byte lengths', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
-    const expectedArrayBytes = nestedArrayJson.length;
-    const expectedObjectBytes = nestedObjectJson.length;
+    const item1Json = `{"type":"session","data":${nestedArrayJson}}`;
+    const item2Json = `{"type":"session","data":${nestedObjectJson}}`;
+    const expectedArrayBytes = encoder.encode(item1Json).byteLength;
+    const expectedObjectBytes = encoder.encode(item2Json).byteLength;
     expect(result.validItemCount).toBe(2);
     expect(result.totalValidItemBytes).toBe(expectedArrayBytes + expectedObjectBytes);
     expect(result.maxValidItemBytes).toBe(Math.max(expectedArrayBytes, expectedObjectBytes));
@@ -165,7 +168,7 @@ describe('JSON value byte lengths', () => {
 });
 
 describe('validateAndParseIngestPayload', () => {
-  it('returns parsed valid items and their serialized data sizes', () => {
+  it('returns parsed valid items and their raw item sizes', () => {
     const items = [
       { type: 'session', data: { title: 'Hello' } },
       { type: 'message', data: { id: 'msg_1', text: 'hi' } },
@@ -181,13 +184,13 @@ describe('validateAndParseIngestPayload', () => {
       skippedItemTypes: [],
       skippedItemReasons: [],
       totalValidItemBytes:
-        encoder.encode(JSON.stringify(items[0].data)).byteLength +
-        encoder.encode(JSON.stringify(items[1].data)).byteLength,
-      maxValidItemBytes: encoder.encode(JSON.stringify(items[1].data)).byteLength,
+        encoder.encode(JSON.stringify(items[0])).byteLength +
+        encoder.encode(JSON.stringify(items[1])).byteLength,
+      maxValidItemBytes: encoder.encode(JSON.stringify(items[1])).byteLength,
     });
   });
 
-  it('matches JSON.stringify UTF-8 byte lengths for escaped and multi-byte data', () => {
+  it('measures raw whole-item spans for escaped and multi-byte data', () => {
     const items = [
       {
         type: 'message',
@@ -238,8 +241,50 @@ describe('validateAndParseIngestPayload', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
-    const expected = result.items.map(item => encoder.encode(JSON.stringify(item.data)).byteLength);
+    const expected = items.map(item => encoder.encode(JSON.stringify(item)).byteLength);
     expect(result.validItemCount).toBe(items.length);
+    expect(result.totalValidItemBytes).toBe(expected.reduce((sum, bytes) => sum + bytes, 0));
+    expect(result.maxValidItemBytes).toBe(Math.max(...expected));
+  });
+
+  it('measures items from lexer spans without traversing parsed values again', () => {
+    const nested = Object.fromEntries(
+      Array.from({ length: 128 }, (_, index) => [
+        `key_${index}`,
+        { text: `value ${index}`, flag: index % 2 === 0 },
+      ])
+    );
+    const items = [
+      {
+        type: 'message',
+        data: {
+          id: 'msg_work_1',
+          content: 'escaped "text" with \\ slash and héllo 😀',
+          nested,
+        },
+      },
+      { type: 'message', data: { id: 'msg_work_2', content: 'plain' } },
+    ];
+    const payload = encoder.encode(JSON.stringify({ data: items }));
+    // Warm schemas before measuring serialization traversal work.
+    expect(validateAndParseIngestPayload(payload).ok).toBe(true);
+
+    const hasOwnSpy = vi.spyOn(Object, 'hasOwn');
+    let objectKeyVisits = 0;
+    let result: ReturnType<typeof validateAndParseIngestPayload> | undefined;
+    try {
+      result = validateAndParseIngestPayload(payload);
+      objectKeyVisits = hasOwnSpy.mock.calls.length;
+    } finally {
+      hasOwnSpy.mockRestore();
+    }
+
+    expect(result?.ok).toBe(true);
+    if (result?.ok !== true) return;
+    // Traversing all nested object keys with serializedJsonUtf8ByteLength would
+    // visit well over 256 keys; raw lexer spans visit none of them.
+    expect(objectKeyVisits).toBeLessThan(64);
+    const expected = items.map(item => encoder.encode(JSON.stringify(item)).byteLength);
     expect(result.totalValidItemBytes).toBe(expected.reduce((sum, bytes) => sum + bytes, 0));
     expect(result.maxValidItemBytes).toBe(Math.max(...expected));
   });
@@ -343,7 +388,7 @@ describe('validateAndParseIngestPayload', () => {
       items: [validItem],
       validItemCount: 1,
       skippedItemCount: 2,
-      totalValidItemBytes: encoder.encode(JSON.stringify(validItem.data)).byteLength,
+      totalValidItemBytes: encoder.encode(JSON.stringify(validItem)).byteLength,
     });
   });
 
@@ -481,15 +526,15 @@ describe('validateAndParseIngestPayload', () => {
     });
   });
 
-  it('reports an oversized valid item', () => {
+  it('reports a large valid item using its raw item span', () => {
     const data = { id: 'msg_large', content: 'x'.repeat(2 * 1024 * 1024) };
-    const dataBytes = encoder.encode(JSON.stringify(data)).byteLength;
+    const itemBytes = encoder.encode(JSON.stringify({ type: 'message', data })).byteLength;
 
     expect(validate({ data: [{ type: 'message', data }] })).toMatchObject({
       ok: true,
       validItemCount: 1,
-      totalValidItemBytes: dataBytes,
-      maxValidItemBytes: dataBytes,
+      totalValidItemBytes: itemBytes,
+      maxValidItemBytes: itemBytes,
     });
   });
 
@@ -511,8 +556,10 @@ describe('validateAndParseIngestPayload', () => {
   it.each([
     ['at', INGEST_CHUNK_MAX_BYTES],
     ['over', INGEST_CHUNK_MAX_BYTES + 1],
-  ])('reports valid-item totals %s the RPC byte budget', (_name, expectedBytes) => {
-    const prefix = encoder.encode(JSON.stringify({ id: 'msg_boundary', content: '' })).byteLength;
+  ])('reports valid-item raw totals %s the RPC byte budget', (_name, expectedBytes) => {
+    const prefix = encoder.encode(
+      JSON.stringify({ type: 'message', data: { id: 'msg_boundary', content: '' } })
+    ).byteLength;
     const data = { id: 'msg_boundary', content: 'x'.repeat(expectedBytes - prefix) };
 
     expect(validate({ data: [{ type: 'message', data }] })).toMatchObject({

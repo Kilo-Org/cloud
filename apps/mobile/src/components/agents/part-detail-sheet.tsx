@@ -27,6 +27,7 @@ import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
 import { usePartDetailSheetModels } from './part-detail-sheet-models';
 import { ownsResultRowsViewport } from './tool-presentation';
 import { useToolCardImageUri } from './tool-card-image-cache';
+import { useToolAttachmentSessionId } from './tool-attachment-session-context';
 import { ToolDetailNotice, ToolPartDetailBoundary } from './tool-part-detail-boundary';
 import { ToolPartDetailBody } from './tool-part-detail-body';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
@@ -243,8 +244,9 @@ function PartDetailSheetBody({
 }>) {
   const { toolPart, resultModel, readDisplay, todoModel, patchModel } =
     usePartDetailSheetModels(part);
-  const imageUri = useToolCardImageUri(part.id, !untrusted);
-  const fileUri = useToolCardImageUri(part.id, !untrusted, 'file');
+  const sessionId = useToolAttachmentSessionId();
+  const imageUri = useToolCardImageUri(sessionId, part.id, !untrusted);
+  const fileUri = useToolCardImageUri(sessionId, part.id, !untrusted, 'file');
   const imageFailed =
     failedImage !== null && failedImage.partId === part.id && failedImage.uri === imageUri;
   const centered =

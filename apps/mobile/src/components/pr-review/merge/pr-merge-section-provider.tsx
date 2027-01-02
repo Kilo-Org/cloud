@@ -19,6 +19,7 @@ import { Button } from '@/components/ui/button';
 import { GitMerge } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { isValidHeadSha, normalizeHeadSha } from '@/lib/pr-review/merge/head-sha';
 import {
   providerPrCapabilities,
   type ProviderPrRef,
@@ -50,9 +51,10 @@ export function PrMergeSectionProvider({ prRef, headSha, state }: PrMergeSection
     return <ClosedChip nounKey={providerPrNounKey(prRef.platform)} />;
   }
 
-  if (!headSha) {
+  if (!isValidHeadSha(headSha)) {
     return null;
   }
+  const expectedHeadSha = normalizeHeadSha(headSha);
 
   const autoMerge = providerPrCapabilities(prRef.platform).autoMerge;
   const mergeLabel = providerPrMergeTitles(t, prRef.platform).action;
@@ -61,9 +63,7 @@ export function PrMergeSectionProvider({ prRef, headSha, state }: PrMergeSection
     <View className="gap-2">
       <Button
         onPress={() => {
-          router.push(
-            providerPrSheetHref(prRef, 'merge', { mode: 'merge', expectedHeadSha: headSha })
-          );
+          router.push(providerPrSheetHref(prRef, 'merge', { mode: 'merge', expectedHeadSha }));
         }}
         accessibilityLabel={mergeLabel}
       >
@@ -79,7 +79,7 @@ export function PrMergeSectionProvider({ prRef, headSha, state }: PrMergeSection
             router.push(
               providerPrSheetHref(prRef, 'merge', {
                 mode: 'enable-auto-merge',
-                expectedHeadSha: headSha,
+                expectedHeadSha,
               })
             );
           }}

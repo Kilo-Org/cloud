@@ -95,6 +95,19 @@ describe('useTodoListDefaultsSummary catalogue reads', () => {
     unmount();
   });
 
+  it('formats a stored provider URL as its project path', async () => {
+    const list: SummaryList = {
+      organizationId: null,
+      gitUrl: 'https://gitlab.com/acme/repo',
+      mode: null,
+      model: null,
+    };
+    const { unmount } = await renderWithProviders(createElement(SummaryProbe, { list }));
+
+    expect(summaryRead.current?.value).toBe('acme/repo');
+    unmount();
+  });
+
   it('makes no catalogue request for a list without a saved model', async () => {
     const list: SummaryList = {
       organizationId: null,

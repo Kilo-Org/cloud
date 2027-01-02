@@ -1,14 +1,21 @@
 import { Buffer } from 'node:buffer';
 import {
   SANDBOX_FILE_CHUNK_BYTES,
+  SANDBOX_FILE_LIST_LIMIT_DEFAULT,
+  SANDBOX_FILE_LIST_LIMIT_MAX,
   SANDBOX_FILE_MAX_BYTES,
+  sandboxFileListSchema,
   type ControlPlaneControlResult,
   type ControlPlaneSandboxFileDataFrame,
   type ControlPlaneSandboxFileOperationFrame,
   type ControlPlaneSandboxFileWriteBeginFrame,
   type ControlPlaneSandboxFileWriteChunkFrame,
   type ControlPlaneSandboxFileWriteEndFrame,
+  type SandboxFileEntry,
+  type SandboxFileList,
 } from '../../shared/control-plane-protocol.js';
+
+export type { SandboxFileEntry, SandboxFileList };
 
 /** At most this many file transfers run in one sandbox at a time. */
 export const SANDBOX_FILE_MAX_CONCURRENT_TRANSFERS = 4;
@@ -18,19 +25,6 @@ export const SANDBOX_FILE_MAX_IN_FLIGHT_BYTES = 16 * 1024 * 1024;
 
 /** Bound on chunks accepted for one read transfer. */
 export const SANDBOX_FILE_MAX_CHUNKS = Math.ceil(SANDBOX_FILE_MAX_BYTES / SANDBOX_FILE_CHUNK_BYTES);
-
-export type SandboxFileEntry = {
-  name: string;
-  path: string;
-  type: 'file' | 'directory' | 'symlink' | 'other';
-  size: number | null;
-  mtimeMs: number | null;
-};
-
-export type SandboxFileList = {
-  entries: SandboxFileEntry[];
-  nextCursor: string | null;
-};
 
 export type SandboxFileError = {
   code: string;
@@ -55,7 +49,6 @@ export type SandboxFileTransferPorts = {
   ): Promise<ControlPlaneControlResult>;
 };
 
-const LIST_LIMIT_DEFAULT = 200;
 const TRANSFER_TIMEOUT_MS = 60_000;
 
 function failure(code: string, message: string, retryable = false): SandboxFileError {
@@ -100,30 +93,8 @@ function parseSize(value: unknown): number | null {
 }
 
 function parseList(value: unknown): SandboxFileList | null {
-  if (typeof value !== 'object' || value === null) return null;
-  const entries: unknown = Reflect.get(value, 'entries');
-  const nextCursor: unknown = Reflect.get(value, 'nextCursor');
-  if (!Array.isArray(entries)) return null;
-  const parsed: SandboxFileEntry[] = [];
-  for (const entry of entries) {
-    if (typeof entry !== 'object' || entry === null) return null;
-    const name: unknown = Reflect.get(entry, 'name');
-    const path: unknown = Reflect.get(entry, 'path');
-    const type: unknown = Reflect.get(entry, 'type');
-    const size: unknown = Reflect.get(entry, 'size');
-    const mtimeMs: unknown = Reflect.get(entry, 'mtimeMs');
-    if (typeof name !== 'string' || typeof path !== 'string') return null;
-    if (type !== 'file' && type !== 'directory' && type !== 'symlink' && type !== 'other')
-      return null;
-    parsed.push({
-      name,
-      path,
-      type,
-      size: typeof size === 'number' ? size : null,
-      mtimeMs: typeof mtimeMs === 'number' ? mtimeMs : null,
-    });
-  }
-  return { entries: parsed, nextCursor: typeof nextCursor === 'string' ? nextCursor : null };
+  const parsed = sandboxFileListSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 type TransferRefusal =
@@ -351,7 +322,10 @@ export class SandboxFileTransfers {
         op: 'list',
         path,
         ...(cursor === undefined ? {} : { cursor }),
-        limit: Math.min(Math.max(limit ?? LIST_LIMIT_DEFAULT, 1), 1000),
+        limit: Math.min(
+          Math.max(limit ?? SANDBOX_FILE_LIST_LIMIT_DEFAULT, 1),
+          SANDBOX_FILE_LIST_LIMIT_MAX
+        ),
       },
       TRANSFER_TIMEOUT_MS
     );

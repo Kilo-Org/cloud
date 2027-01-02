@@ -290,7 +290,7 @@ function DisconnectDialog({
               <a
                 href={REVOKE_WORKSPACE_TOKEN_URL}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="text-link hover:text-link-hover inline-flex items-center gap-1 underline underline-offset-4"
               >
                 Revoke the workspace token in Bitbucket

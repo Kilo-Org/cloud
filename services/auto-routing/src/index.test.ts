@@ -108,10 +108,19 @@ const env = {
   KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
   AUTO_ROUTING_CONFIG: {
     get: configGet,
-    getWithMetadata: async (key: string) => ({
-      value: await configGet(key),
-      metadata: null,
-    }),
+    getWithMetadata: async (key: string | string[]) => {
+      if (Array.isArray(key)) {
+        const out = new Map<string, { value: string | null; metadata: null }>();
+        for (const entryKey of key) {
+          out.set(entryKey, { value: await configGet(entryKey), metadata: null });
+        }
+        return out;
+      }
+      return {
+        value: await configGet(key),
+        metadata: null,
+      };
+    },
     delete: configDelete,
     put: configPut,
   },

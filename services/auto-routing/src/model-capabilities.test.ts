@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearModelCapabilitiesCache, getModelCapabilities } from './model-capabilities';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import {
+  clearModelCapabilitiesCache,
+  getModelCapabilities,
+  invalidateModelCapabilitiesCache,
+} from './model-capabilities';
 import { clearRoutingTableCache } from './routing-table';
 import type * as RoutingTableModule from './routing-table';
 import type * as DbModule from '@kilocode/db';
@@ -36,13 +41,62 @@ const SAMPLE_ROUTING_TABLE: RoutingTable = {
   },
 };
 
-// Stateful KV double: `getWithMetadata` supplies the union's original expiry
-// to the read-through cache, so every double must implement it.
+const EMPTY_ROUTING_TABLE: RoutingTable = { ...SAMPLE_ROUTING_TABLE, routes: {} };
+
+const SLOT_COUNT = 2_048;
+
+function slotKeyFor(modelId: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < modelId.length; i++) {
+    hash ^= modelId.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `model_capabilities_v3_slot_${(hash >>> 0) % SLOT_COUNT}`;
+}
+
+function seedSlot(
+  store: Map<string, string>,
+  metadata: Map<string, unknown>,
+  modelId: string,
+  row: Record<string, unknown>,
+  writtenAt?: number
+): void {
+  const key = slotKeyFor(modelId);
+  store.set(key, JSON.stringify({ modelId, row }));
+  if (writtenAt !== undefined) metadata.set(key, { writtenAt });
+}
+
+function queriedModelIds(condition: unknown): string[] {
+  const dialect = new PgDialect();
+  return dialect.sqlToQuery(condition as never).params.map(String);
+}
+
+function deferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (error: unknown) => void;
+} {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 100; i++) await Promise.resolve();
+}
+
+// Stateful KV double supporting the single-key and bulk overloads used by
+// the read-through cache and the slot layout.
 function makeKv(initial?: Record<string, string>): {
   kv: KVNamespace;
   store: Map<string, string>;
   metadata: Map<string, unknown>;
   put: ReturnType<typeof vi.fn>;
+  remove: ReturnType<typeof vi.fn>;
 } {
   const store = new Map<string, string>(Object.entries(initial ?? {}));
   const metadata = new Map<string, unknown>();
@@ -50,24 +104,32 @@ function makeKv(initial?: Record<string, string>): {
     store.set(key, value);
     metadata.set(key, options?.metadata ?? null);
   });
+  const remove = vi.fn(async (key: string) => {
+    store.delete(key);
+    metadata.delete(key);
+  });
+  const getWithMetadata = vi.fn(async (key: string | string[]) => {
+    if (Array.isArray(key)) {
+      const out = new Map<string, { value: string | null; metadata: unknown }>();
+      for (const k of key) {
+        out.set(k, { value: store.get(k) ?? null, metadata: metadata.get(k) ?? null });
+      }
+      return out;
+    }
+    return { value: store.get(key) ?? null, metadata: metadata.get(key) ?? null };
+  });
   const kv = {
     get: vi.fn(async (key: string) => store.get(key) ?? null),
-    getWithMetadata: vi.fn(async (key: string) => ({
-      value: store.get(key) ?? null,
-      metadata: metadata.get(key) ?? null,
-    })),
+    getWithMetadata,
     put,
+    delete: remove,
   } as unknown as KVNamespace;
-  return { kv, store, metadata, put };
+  return { kv, store, metadata, put, remove };
 }
 
-function makeEnv(kvValue: string | null): Env {
+function makeEnv(kv: KVNamespace): Env {
   return {
-    AUTO_ROUTING_CONFIG: {
-      get: vi.fn(async () => kvValue),
-      getWithMetadata: vi.fn(async () => ({ value: kvValue, metadata: null })),
-      put: vi.fn(async () => undefined),
-    } as unknown as KVNamespace,
+    AUTO_ROUTING_CONFIG: kv,
     HYPERDRIVE: { connectionString: 'postgres://worker' } as Hyperdrive,
     BENCHMARK_SERVICE: {
       fetch: vi.fn(async () => ({
@@ -83,9 +145,24 @@ function makeEnv(kvValue: string | null): Env {
   } as unknown as Env;
 }
 
+function dbRow(
+  openrouterId: string,
+  inputModalities: string[],
+  contextLength: number | null,
+  isActive: boolean | null = true
+): {
+  openrouterId: string;
+  inputModalities: string[];
+  contextLength: number | null;
+  isActive: boolean | null;
+} {
+  return { openrouterId, inputModalities, contextLength, isActive };
+}
+
 afterEach(() => {
   clearModelCapabilitiesCache();
   clearRoutingTableCache();
+  vi.useRealTimers();
 });
 
 beforeEach(() => {
@@ -118,10 +195,9 @@ describe('getModelCapabilities', () => {
       mockGetRoutingTable.mockImplementation(async (_env, selectedRouter) =>
         selectedRouter === router ? table : null
       );
-      dbWhere.mockResolvedValue([
-        { openrouterId: model, inputModalities: ['image', 'file'], contextLength: 32768 },
-      ]);
-      const env = makeEnv(null);
+      dbWhere.mockResolvedValue([dbRow(model, ['image', 'file'], 32768)]);
+      const { kv } = makeKv();
+      const env = makeEnv(kv);
       const result = await getModelCapabilities(env, { router: requestedRouter });
       expect(result.get(model)?.inputModalities).toEqual(new Set(['image', 'file']));
       expect(mockGetRoutingTable).toHaveBeenCalledTimes(1);
@@ -134,7 +210,7 @@ describe('getModelCapabilities', () => {
     }
   );
 
-  it('fills frontier-only capabilities when the shared union was warmed by efficient', async () => {
+  it('fills frontier-only capabilities when the shared isolate cache was warmed by efficient', async () => {
     const frontierTable: RoutingTable = {
       ...SAMPLE_ROUTING_TABLE,
       routes: {
@@ -146,33 +222,27 @@ describe('getModelCapabilities', () => {
     mockGetRoutingTable.mockImplementation(async (_env, router) =>
       router === 'frontier' ? frontierTable : SAMPLE_ROUTING_TABLE
     );
-    dbWhere
-      .mockResolvedValueOnce([
-        { openrouterId: 'a/chat', inputModalities: ['image'], contextLength: 8192 },
-        { openrouterId: 'b/chat', inputModalities: ['text'], contextLength: 16384 },
-      ])
-      .mockResolvedValueOnce([
-        {
-          openrouterId: 'frontier/image-model',
-          inputModalities: ['image', 'file'],
-          contextLength: 32768,
-        },
-      ]);
-    const env = makeEnv(null);
+    dbWhere.mockImplementation(async (condition: unknown) => {
+      const ids = queriedModelIds(condition);
+      if (ids.includes('a/chat')) {
+        return [dbRow('a/chat', ['image'], 8192), dbRow('b/chat', ['text'], 16384)];
+      }
+      return [dbRow('frontier/image-model', ['image', 'file'], 32768)];
+    });
+    const { kv } = makeKv();
+    const env = makeEnv(kv);
     await getModelCapabilities(env);
     const result = await getModelCapabilities(env, { router: 'frontier' });
     expect(result.get('frontier/image-model')?.inputModalities.has('image')).toBe(true);
     expect(result.get('frontier/image-model')?.inputModalities.has('file')).toBe(true);
-    // No `waitUntil` was passed, so the read carries no invocation context.
     expect(mockGetRoutingTable).toHaveBeenLastCalledWith(env, 'frontier', undefined);
     expect(dbWhere).toHaveBeenCalledTimes(2);
   });
 
   it('reuses a provided routing table without calling getRoutingTable', async () => {
-    dbWhere.mockResolvedValue([
-      { openrouterId: 'a/chat', inputModalities: ['image'], contextLength: 8192 },
-    ]);
-    const env = makeEnv(null);
+    dbWhere.mockResolvedValue([dbRow('a/chat', ['image'], 8192)]);
+    const { kv } = makeKv();
+    const env = makeEnv(kv);
 
     const fromValue = await getModelCapabilities(env, { routingTable: SAMPLE_ROUTING_TABLE });
     expect(fromValue.get('a/chat')?.inputModalities.has('image')).toBe(true);
@@ -192,14 +262,15 @@ describe('getModelCapabilities', () => {
   });
 
   it('skips re-scanning routes for an already-verified routing table on warm hits', async () => {
-    const { kv } = makeKv({
-      model_capabilities_v2: JSON.stringify({
-        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
-        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
-      }),
-    });
-    const env = makeEnv(null);
-    env.AUTO_ROUTING_CONFIG = kv;
+    const { kv, store, metadata } = makeKv();
+    for (const id of ['a/chat', 'b/chat']) {
+      seedSlot(store, metadata, id, {
+        inputModalities: ['text'],
+        contextLength: 8192,
+        isActive: true,
+      });
+    }
+    const env = makeEnv(kv);
     let routeReads = 0;
     const routes = SAMPLE_ROUTING_TABLE.routes;
     const table = { ...SAMPLE_ROUTING_TABLE } as RoutingTable;
@@ -222,99 +293,89 @@ describe('getModelCapabilities', () => {
   });
 
   it('folds image_url to image in the capability set', async () => {
-    dbWhere.mockImplementation(() =>
-      Promise.resolve([
-        { openrouterId: 'a/chat', inputModalities: ['image_url'], contextLength: 8192 },
-      ])
-    );
-    const env = makeEnv(null);
-    const result = await getModelCapabilities(env);
+    dbWhere.mockResolvedValue([dbRow('a/chat', ['image_url'], 8192)]);
+    const { kv } = makeKv();
+    const result = await getModelCapabilities(makeEnv(kv));
     expect(result.get('a/chat')?.inputModalities.has('image')).toBe(true);
     expect(result.get('a/chat')?.inputModalities.has('image_url')).toBe(false);
     expect(result.get('a/chat')?.contextLength).toBe(8192);
   });
 
   it('folds confirmed real input modalities to their canonical forms', async () => {
-    dbWhere.mockImplementation(() =>
-      Promise.resolve([
-        { openrouterId: 'doc/chat', inputModalities: ['image_url', 'file'], contextLength: 32768 },
-      ])
-    );
-    const env = makeEnv(null);
-    const result = await getModelCapabilities(env);
+    dbWhere.mockResolvedValue([dbRow('doc/chat', ['image_url', 'file'], 32768)]);
+    const { kv } = makeKv();
+    const result = await getModelCapabilities(makeEnv(kv), {
+      routingTable: {
+        ...SAMPLE_ROUTING_TABLE,
+        routes: {
+          'implementation/code_generation': [
+            { model: 'doc/chat', accuracy: 1, avgCostUsd: 0.001, meetsThreshold: true },
+          ],
+        },
+      },
+    });
     const set = result.get('doc/chat')?.inputModalities;
-    expect(set?.has('image')).toBe(true); // image_url folded to canonical image
-    expect(set?.has('file')).toBe(true); // file is a real input modality
+    expect(set?.has('image')).toBe(true);
+    expect(set?.has('file')).toBe(true);
     expect(set?.has('image_url')).toBe(false);
   });
 
   it('treats null input_modalities as an empty modality set, not a failure', async () => {
-    dbWhere.mockImplementation(() =>
-      Promise.resolve([{ openrouterId: 'a/chat', inputModalities: null, contextLength: 4096 }])
-    );
-    const env = makeEnv(null);
-    const result = await getModelCapabilities(env);
+    dbWhere.mockResolvedValue([dbRow('a/chat', null as unknown as string[], 4096)]);
+    const { kv } = makeKv();
+    const result = await getModelCapabilities(makeEnv(kv));
     expect(result.get('a/chat')?.inputModalities.size).toBe(0);
     expect(result.get('a/chat')?.contextLength).toBe(4096);
   });
 
-  it('caches results in KV and avoids a second DB read on subsequent calls', async () => {
-    dbWhere.mockImplementation(() =>
-      Promise.resolve([
-        { openrouterId: 'a/chat', inputModalities: ['image'], contextLength: 8192 },
-        { openrouterId: 'b/chat', inputModalities: ['text'], contextLength: 16384 },
-      ])
-    );
-    const env = makeEnv(null);
+  it('caches results in KV slots and avoids a second DB read on subsequent calls', async () => {
+    dbWhere.mockResolvedValue([dbRow('a/chat', ['image'], 8192), dbRow('b/chat', ['text'], 16384)]);
+    const { kv } = makeKv();
+    const env = makeEnv(kv);
     const first = await getModelCapabilities(env);
     const second = await getModelCapabilities(env);
     expect(first.get('a/chat')?.inputModalities.has('image')).toBe(true);
     expect(second.get('a/chat')?.inputModalities.has('image')).toBe(true);
-    // The DB is only hit on the first call; the second call satisfies from
-    // the in-memory cache (no DB read, no KV read).
     expect(dbWhere).toHaveBeenCalledTimes(1);
   });
 
-  it('reads from KV on in-memory miss and avoids the DB', async () => {
-    const cached = {
-      'a/chat': { inputModalities: ['image'], contextLength: 8192 },
-      'b/chat': { inputModalities: ['text'], contextLength: 16384 },
-    };
-    const env = makeEnv(JSON.stringify(cached));
+  it('reads only the slots needed by the routing table without touching the legacy union', async () => {
+    const { kv, store, metadata } = makeKv();
+    store.set(
+      'model_capabilities_v2',
+      JSON.stringify({
+        'a/chat': { inputModalities: ['text'], contextLength: 1, isActive: true },
+        'unrelated/model': { inputModalities: ['text'], contextLength: 2, isActive: true },
+      })
+    );
+    seedSlot(store, metadata, 'a/chat', {
+      inputModalities: ['image'],
+      contextLength: 8192,
+      isActive: true,
+    });
+    seedSlot(store, metadata, 'b/chat', {
+      inputModalities: ['text'],
+      contextLength: 16384,
+      isActive: true,
+    });
+    const env = makeEnv(kv);
     const result = await getModelCapabilities(env);
     expect(result.get('a/chat')?.inputModalities.has('image')).toBe(true);
     expect(result.get('b/chat')?.contextLength).toBe(16384);
     expect(dbWhere).not.toHaveBeenCalled();
+    // Only the two slot keys were read in one bulk call; legacy was not read
+    // because no requested slot was missing.
+    const getWithMetadata = kv.getWithMetadata as ReturnType<typeof vi.fn>;
+    expect(getWithMetadata).toHaveBeenCalledTimes(1);
+    const [keys] = getWithMetadata.mock.calls[0] as [string[]];
+    expect([...keys].sort()).toEqual([slotKeyFor('a/chat'), slotKeyFor('b/chat')].sort());
   });
 
-  it('writes the queried rows to KV on a true miss with the configured expirationTtl', async () => {
-    const put = vi.fn(async () => undefined);
-    const env = {
-      AUTO_ROUTING_CONFIG: {
-        get: vi.fn(async () => null),
-        getWithMetadata: vi.fn(async () => ({ value: null, metadata: null })),
-        put,
-      } as unknown as KVNamespace,
-      HYPERDRIVE: { connectionString: 'postgres://worker' } as Hyperdrive,
-      BENCHMARK_SERVICE: {
-        fetch: vi.fn(async () => ({
-          ok: true,
-          status: 200,
-          json: async () => ({
-            table: SAMPLE_ROUTING_TABLE,
-            publishedAt: SAMPLE_ROUTING_TABLE.generatedAt,
-          }),
-        })),
-      } as unknown as Fetcher,
-      INTERNAL_API_SECRET_PROD: { get: async () => 'secret' } as unknown as SecretsStoreSecret,
-    } as unknown as Env;
-    dbWhere.mockImplementation(() =>
-      Promise.resolve([{ openrouterId: 'a/chat', inputModalities: ['image'], contextLength: 8192 }])
-    );
-
-    await getModelCapabilities(env);
-
-    expect(put).toHaveBeenCalledWith('model_capabilities_v2', expect.stringContaining('"a/chat"'), {
+  it('writes one KV slot per queried row on a true miss with the configured TTL', async () => {
+    dbWhere.mockResolvedValue([dbRow('a/chat', ['image'], 8192)]);
+    const { kv, put } = makeKv();
+    await getModelCapabilities(makeEnv(kv));
+    expect(put).toHaveBeenCalledWith(slotKeyFor('a/chat'), expect.stringContaining('"a/chat"'), {
       expirationTtl: 3600,
       metadata: { writtenAt: expect.any(Number) },
     });
@@ -322,51 +383,24 @@ describe('getModelCapabilities', () => {
 
   it('propagates the lookup error and does NOT write to KV when the DB throws', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const put = vi.fn(async () => undefined);
-    const env = {
-      AUTO_ROUTING_CONFIG: {
-        get: vi.fn(async () => null),
-        getWithMetadata: vi.fn(async () => ({ value: null, metadata: null })),
-        put,
-      } as unknown as KVNamespace,
-      HYPERDRIVE: { connectionString: 'postgres://worker' } as Hyperdrive,
-      BENCHMARK_SERVICE: {
-        fetch: vi.fn(async () => ({
-          ok: true,
-          status: 200,
-          json: async () => ({
-            table: SAMPLE_ROUTING_TABLE,
-            publishedAt: SAMPLE_ROUTING_TABLE.generatedAt,
-          }),
-        })),
-      } as unknown as Fetcher,
-      INTERNAL_API_SECRET_PROD: { get: async () => 'secret' } as unknown as SecretsStoreSecret,
-    } as unknown as Env;
-    dbWhere.mockImplementation(() => Promise.reject(new Error('db down')));
-
-    await expect(getModelCapabilities(env)).rejects.toThrow('db down');
-    // The model_capabilities_v2 key is never written; the routing-table
-    // lookup on the cache-miss path may write the routing_table_v1 key,
-    // and that is unrelated to capability data.
-    const capabilityPuts = put.mock.calls.filter(
-      (call: unknown[]) => call[0] === 'model_capabilities_v2'
-    );
-    expect(capabilityPuts).toEqual([]);
-    expect(warn).toHaveBeenCalled();
-    warn.mockRestore();
+    const { kv, put } = makeKv();
+    dbWhere.mockRejectedValue(new Error('db down'));
+    try {
+      await expect(getModelCapabilities(makeEnv(kv))).rejects.toThrow('db down');
+      expect(put).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('rejects promptly when the underlying load exceeds the sub-budget (named timing test)', async () => {
     vi.useFakeTimers();
     try {
-      // Simulate a slow Hyperdrive: the DB promise never resolves in real
-      // time, so the 500ms sub-budget must trip first.
       dbWhere.mockImplementation(() => new Promise(() => {}) as unknown as Promise<unknown>);
-      const env = makeEnv(null);
-
-      const resultP = getModelCapabilities(env);
+      const { kv } = makeKv();
+      const resultP = getModelCapabilities(makeEnv(kv));
       const rejection = expect(resultP).rejects.toThrow('capability lookup budget exceeded');
-      // Advance the fake clock past the 500ms budget; the budget timer fires and rejects.
       await vi.advanceTimersByTimeAsync(600);
       await rejection;
     } finally {
@@ -389,17 +423,13 @@ describe('getModelCapabilities', () => {
             rejectDb = reject;
           }) as unknown as Promise<unknown>
       );
-      const env = makeEnv(null);
-
-      const resultP = getModelCapabilities(env);
+      const { kv } = makeKv();
+      const resultP = getModelCapabilities(makeEnv(kv));
       const rejection = expect(resultP).rejects.toThrow('capability lookup budget exceeded');
       await vi.advanceTimersByTimeAsync(600);
       await rejection;
 
-      // Now reject the original DB promise; without a no-op catch it would
-      // surface as an unhandledRejection.
       rejectDb(new Error('db failed after budget fired'));
-      // Let the rejection propagate; a tick is enough.
       await Promise.resolve();
       await Promise.resolve();
       expect(captured).toEqual([]);
@@ -415,9 +445,8 @@ describe('getModelCapabilities', () => {
       mockGetRoutingTable.mockImplementation(
         () => new Promise(() => {}) as Promise<RoutingTable | null>
       );
-      const env = makeEnv(null);
-
-      const resultP = getModelCapabilities(env);
+      const { kv } = makeKv();
+      const resultP = getModelCapabilities(makeEnv(kv));
       const rejection = expect(resultP).rejects.toThrow('capability lookup budget exceeded');
       await vi.advanceTimersByTimeAsync(600);
       await rejection;
@@ -441,15 +470,12 @@ describe('getModelCapabilities', () => {
             rejectRoutingTable = reject;
           }) as Promise<RoutingTable | null>
       );
-      const env = makeEnv(null);
-
-      const resultP = getModelCapabilities(env);
+      const { kv } = makeKv();
+      const resultP = getModelCapabilities(makeEnv(kv));
       const rejection = expect(resultP).rejects.toThrow('capability lookup budget exceeded');
       await vi.advanceTimersByTimeAsync(600);
       await rejection;
 
-      // Now reject the original routing-table promise; without a no-op catch
-      // it would surface as an unhandledRejection.
       rejectRoutingTable(new Error('routing table failed after budget fired'));
       await Promise.resolve();
       await Promise.resolve();
@@ -460,26 +486,216 @@ describe('getModelCapabilities', () => {
     }
   });
 
-  it('queries an id absent from model_stats once, then serves it from the tombstoned union', async () => {
-    // A direct BYOK id has no model_stats row, so the DB answers with nothing.
-    dbWhere.mockImplementation(() => Promise.resolve([]));
-    const { kv, store } = makeKv({
-      model_capabilities_v2: JSON.stringify({
-        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
-        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
-      }),
+  it('overlaps two distinct slot fills, clears isolate memory, and serves both from KV without another DB query', async () => {
+    const fills = new Map<
+      string,
+      {
+        promise: Promise<Array<ReturnType<typeof dbRow>>>;
+        resolve: (value: Array<ReturnType<typeof dbRow>>) => void;
+        reject: (error: unknown) => void;
+      }
+    >();
+    fills.set('pool/a', deferred());
+    fills.set('pool/b', deferred());
+    dbWhere.mockImplementation((condition: unknown) => {
+      const ids = queriedModelIds(condition);
+      const pending = fills.get(ids[0] ?? '');
+      if (!pending) throw new Error(`unexpected ids ${ids.join(',')}`);
+      return pending.promise;
     });
-    const env = makeEnv(null);
-    env.AUTO_ROUTING_CONFIG = kv;
+    const { kv } = makeKv();
+    const env = makeEnv(kv);
+
+    const callA = getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+    });
+    const callB = getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/b'],
+    });
+    await flushMicrotasks();
+    expect(dbWhere).toHaveBeenCalledTimes(2);
+
+    fills.get('pool/a')!.resolve([dbRow('pool/a', ['image'], 111)]);
+    fills.get('pool/b')!.resolve([dbRow('pool/b', ['text'], 222)]);
+    const [resultA, resultB] = await Promise.all([callA, callB]);
+    expect(resultA.get('pool/a')?.contextLength).toBe(111);
+    expect(resultB.get('pool/b')?.contextLength).toBe(222);
+
+    // Simulate a fresh isolate: drop all in-memory state, keep KV.
+    clearModelCapabilitiesCache();
+    const afterA = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+    });
+    const afterB = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/b'],
+    });
+    expect(afterA.get('pool/a')?.contextLength).toBe(111);
+    expect(afterB.get('pool/b')?.contextLength).toBe(222);
+    expect(dbWhere).toHaveBeenCalledTimes(2);
+  });
+
+  it('treats a slot collision as a miss and never returns the other model capabilities', async () => {
+    let collisionId = '';
+    const baseKey = slotKeyFor('collide/0');
+    for (let i = 1; i < 100_000; i++) {
+      const candidate = `collide/${i}`;
+      if (slotKeyFor(candidate) === baseKey) {
+        collisionId = candidate;
+        break;
+      }
+    }
+    expect(collisionId).not.toBe('');
+
+    dbWhere.mockImplementation(async (condition: unknown) => {
+      const ids = queriedModelIds(condition);
+      return ids.map(id => dbRow(id, [id === 'collide/0' ? 'image' : 'file'], id.length));
+    });
+    const { kv } = makeKv();
+    const env = makeEnv(kv);
+
+    // Resolve 'collide/0' into its slot.
+    const first = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['collide/0'],
+    });
+    expect(first.get('collide/0')?.contextLength).toBe('collide/0'.length);
+
+    // A colliding id misses that slot, queries the DB, and returns its own data.
+    const second = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: [collisionId],
+    });
+    expect(second.get(collisionId)?.contextLength).toBe(collisionId.length);
+    expect(second.get(collisionId)?.inputModalities.has('image')).toBe(false);
+    expect(second.get(collisionId)?.inputModalities.has('file')).toBe(true);
+
+    // The collision overwrote the slot; the original id misses again after
+    // the in-memory cache is cleared and is re-resolved from the DB.
+    clearModelCapabilitiesCache();
+    const third = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['collide/0'],
+    });
+    expect(third.get('collide/0')?.contextLength).toBe('collide/0'.length);
+    expect(dbWhere).toHaveBeenCalledTimes(3);
+  });
+
+  it('falls back to the read-only legacy union for missing slots and migrates with the original expiry', async () => {
+    vi.useFakeTimers();
+    try {
+      const writtenAt = new Date('2026-08-12T00:00:00.000Z').getTime();
+      vi.setSystemTime(writtenAt);
+      const { kv, store, metadata, put } = makeKv();
+      store.set(
+        'model_capabilities_v2',
+        JSON.stringify({
+          'legacy/vision': { inputModalities: ['image'], contextLength: 65536, isActive: true },
+          'unselected/corrupt': { not: 'a row' },
+        })
+      );
+      metadata.set('model_capabilities_v2', { writtenAt });
+      const env = makeEnv(kv);
+      dbWhere.mockRejectedValue(new Error('legacy row should avoid DB'));
+
+      vi.setSystemTime(writtenAt + 1_800_000);
+      const result = await getModelCapabilities(env, {
+        routingTable: EMPTY_ROUTING_TABLE,
+        additionalModelIds: ['legacy/vision'],
+      });
+      expect(result.get('legacy/vision')?.contextLength).toBe(65536);
+      expect(dbWhere).not.toHaveBeenCalled();
+
+      const legacyPuts = put.mock.calls.filter(call => call[0] === 'model_capabilities_v2');
+      expect(legacyPuts).toEqual([]);
+      const slotPut = put.mock.calls.find(call => call[0] === slotKeyFor('legacy/vision'));
+      expect(slotPut?.[2]).toEqual({
+        expirationTtl: 1800,
+        metadata: { writtenAt },
+      });
+
+      // Once migrated, clearing isolate memory serves it from the slot even
+      // after the legacy key has expired/disappeared.
+      clearModelCapabilitiesCache();
+      store.delete('model_capabilities_v2');
+      const fromSlot = await getModelCapabilities(env, {
+        routingTable: EMPTY_ROUTING_TABLE,
+        additionalModelIds: ['legacy/vision'],
+      });
+      expect(fromSlot.get('legacy/vision')?.contextLength).toBe(65536);
+      expect(dbWhere).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not write a slot migration when the legacy row is about to expire', async () => {
+    vi.useFakeTimers();
+    try {
+      const writtenAt = new Date('2026-08-12T00:00:00.000Z').getTime();
+      vi.setSystemTime(writtenAt);
+      const { kv, store, metadata, put } = makeKv();
+      store.set(
+        'model_capabilities_v2',
+        JSON.stringify({
+          'legacy/vision': { inputModalities: ['image'], contextLength: 65536, isActive: true },
+        })
+      );
+      metadata.set('model_capabilities_v2', { writtenAt });
+      const env = makeEnv(kv);
+
+      vi.setSystemTime(writtenAt + 3_590_000);
+      const result = await getModelCapabilities(env, {
+        routingTable: EMPTY_ROUTING_TABLE,
+        additionalModelIds: ['legacy/vision'],
+      });
+      expect(result.get('legacy/vision')?.contextLength).toBe(65536);
+      expect(put).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not parse or rewrite the legacy union on ordinary reads once it is gone', async () => {
+    const { kv, store, put } = makeKv();
+    const env = makeEnv(kv);
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      // The requested slot is missing, the legacy key is absent, and the DB
+      // resolves the id into a fresh slot.
+      store.delete('model_capabilities_v2');
+      dbWhere.mockResolvedValue([dbRow('fresh/model', ['text'], 1234)]);
+      const result = await getModelCapabilities(env, {
+        routingTable: EMPTY_ROUTING_TABLE,
+        additionalModelIds: ['fresh/model'],
+      });
+      expect(result.get('fresh/model')?.contextLength).toBe(1234);
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(put.mock.calls.every(call => call[0] !== 'model_capabilities_v2')).toBe(true);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('queries an id absent from model_stats once, then serves the slot tombstone', async () => {
+    dbWhere.mockResolvedValue([]);
+    const { kv, store, metadata } = makeKv();
+    seedSlot(store, metadata, 'a/chat', {
+      inputModalities: ['text'],
+      contextLength: 8192,
+      isActive: true,
+    });
+    const env = makeEnv(kv);
 
     const first = await getModelCapabilities(env, { additionalModelIds: ['byok/private-model'] });
     expect(first.has('byok/private-model')).toBe(false);
     expect(dbWhere).toHaveBeenCalledTimes(1);
-
-    // The union now records the id as resolved-and-absent, so a later isolate
-    // must not pay another Postgres round trip for it.
-    expect(JSON.parse(store.get('model_capabilities_v2') as string)).toMatchObject({
-      'byok/private-model': { absent: true },
+    expect(JSON.parse(store.get(slotKeyFor('byok/private-model')) as string)).toEqual({
+      modelId: 'byok/private-model',
+      row: { inputModalities: [], contextLength: null, isActive: null, absent: true },
     });
 
     clearModelCapabilitiesCache();
@@ -488,30 +704,17 @@ describe('getModelCapabilities', () => {
     expect(dbWhere).toHaveBeenCalledTimes(1);
   });
 
-  // `constructor` is inherited from Object.prototype, so a plain object reads
-  // it as already present; `__proto__` assigns through the setter instead of
-  // creating a key. Either way the id would be re-queried on every request.
   it.each(['constructor', '__proto__'])(
     'resolves and caches a pool id named %s',
     async (poolId: string) => {
-      dbWhere.mockImplementation(() => Promise.resolve([]));
-      const { kv, store } = makeKv({
-        model_capabilities_v2: JSON.stringify({
-          'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
-        }),
-      });
-      const env = makeEnv(null);
-      env.AUTO_ROUTING_CONFIG = kv;
+      dbWhere.mockResolvedValue([]);
+      const { kv } = makeKv();
+      const env = makeEnv(kv);
 
       const first = await getModelCapabilities(env, { additionalModelIds: [poolId] });
       expect(first.has(poolId)).toBe(false);
       expect(dbWhere).toHaveBeenCalledTimes(1);
 
-      const written: unknown = JSON.parse(store.get('model_capabilities_v2') as string);
-      expect(Object.hasOwn(written as object, poolId)).toBe(true);
-
-      // The round trip back through KV must keep the tombstone, or the id is
-      // re-queried on every request forever.
       clearModelCapabilitiesCache();
       const second = await getModelCapabilities(env, { additionalModelIds: [poolId] });
       expect(second.has(poolId)).toBe(false);
@@ -519,50 +722,36 @@ describe('getModelCapabilities', () => {
     }
   );
 
-  it('writes a pool id back to the shared union so other users read it from KV', async () => {
-    dbWhere.mockImplementation(() =>
-      Promise.resolve([
-        { openrouterId: 'pool/vision', inputModalities: ['image'], contextLength: 65536 },
-      ])
-    );
-    const { kv } = makeKv({
-      model_capabilities_v2: JSON.stringify({
-        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
-        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
-      }),
-    });
-    const env = makeEnv(null);
-    env.AUTO_ROUTING_CONFIG = kv;
+  it('writes a pool id slot so other isolates read it from KV', async () => {
+    dbWhere.mockResolvedValue([dbRow('pool/vision', ['image'], 65536)]);
+    const { kv, store, metadata } = makeKv();
+    for (const id of ['a/chat', 'b/chat']) {
+      seedSlot(store, metadata, id, {
+        inputModalities: ['text'],
+        contextLength: 8192,
+        isActive: true,
+      });
+    }
+    const env = makeEnv(kv);
 
-    // First user configures the pool; the id is resolved from Postgres.
     const first = await getModelCapabilities(env, { additionalModelIds: ['pool/vision'] });
     expect(first.get('pool/vision')?.inputModalities.has('image')).toBe(true);
 
-    // A different user with the same model in their pool reads it from KV.
     clearModelCapabilitiesCache();
     const second = await getModelCapabilities(env, { additionalModelIds: ['pool/vision'] });
     expect(second.get('pool/vision')?.contextLength).toBe(65536);
-    expect(dbWhere).toHaveBeenCalledTimes(1);
-    // The pre-existing union entries survive the write-back.
     expect(second.get('a/chat')?.contextLength).toBe(8192);
+    expect(dbWhere).toHaveBeenCalledTimes(1);
   });
 
-  it('hands the write-back to waitUntil when the caller supplies an execution context', async () => {
-    dbWhere.mockImplementation(() =>
-      Promise.resolve([
-        { openrouterId: 'pool/vision', inputModalities: ['image'], contextLength: 65536 },
-      ])
-    );
-    const { kv, put } = makeKv({
-      model_capabilities_v2: JSON.stringify({
-        'a/chat': { inputModalities: ['text'], contextLength: 8192 },
-      }),
-    });
-    const env = makeEnv(null);
-    env.AUTO_ROUTING_CONFIG = kv;
+  it('hands slot writes to waitUntil when the caller supplies an execution context', async () => {
+    dbWhere.mockResolvedValue([dbRow('pool/vision', ['image'], 65536)]);
+    const { kv, put } = makeKv();
+    const env = makeEnv(kv);
     const pending: Promise<unknown>[] = [];
 
     await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
       additionalModelIds: ['pool/vision'],
       waitUntil: promise => pending.push(promise),
     });
@@ -570,237 +759,124 @@ describe('getModelCapabilities', () => {
     expect(pending).toHaveLength(1);
     await Promise.all(pending);
     expect(put).toHaveBeenCalledWith(
-      'model_capabilities_v2',
+      slotKeyFor('pool/vision'),
       expect.stringContaining('"pool/vision"'),
-      { expirationTtl: expect.any(Number), metadata: { writtenAt: expect.any(Number) } }
+      { expirationTtl: 3600, metadata: { writtenAt: expect.any(Number) } }
     );
   });
 
-  it('holds the original expiry on write-back instead of restarting the TTL', async () => {
-    vi.useFakeTimers();
-    try {
-      const writtenAt = new Date('2026-08-12T00:00:00.000Z').getTime();
-      vi.setSystemTime(writtenAt);
-      const { kv, put, metadata } = makeKv({
-        model_capabilities_v2: JSON.stringify({
-          'a/chat': { inputModalities: ['text'], contextLength: 8192 },
-        }),
-      });
-      metadata.set('model_capabilities_v2', { writtenAt });
-      const env = makeEnv(null);
-      env.AUTO_ROUTING_CONFIG = kv;
-      dbWhere.mockImplementation(() =>
-        Promise.resolve([
-          { openrouterId: 'pool/vision', inputModalities: ['image'], contextLength: 65536 },
-        ])
-      );
-
-      // Half an hour into the union's 1-hour life.
-      vi.setSystemTime(writtenAt + 1_800_000);
-      await getModelCapabilities(env, { additionalModelIds: ['pool/vision'] });
-
-      const options = put.mock.calls.at(-1)?.[2] as KVNamespacePutOptions;
-      // Roughly the remaining half hour, NOT a fresh 3600.
-      expect(options.expirationTtl).toBe(1800);
-      // The original stamp is carried forward, so the next fill shrinks again.
-      expect(options.metadata).toEqual({ writtenAt });
-      // The read-through hit supplied writtenAt; write-back must not re-read
-      // the same key solely to recover the metadata.
-      expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
-      expect(kv.get).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('skips the write-back when the union is about to expire', async () => {
-    vi.useFakeTimers();
-    try {
-      const writtenAt = new Date('2026-08-12T00:00:00.000Z').getTime();
-      vi.setSystemTime(writtenAt);
-      const { kv, put, metadata } = makeKv({
-        model_capabilities_v2: JSON.stringify({
-          'a/chat': { inputModalities: ['text'], contextLength: 8192 },
-        }),
-      });
-      metadata.set('model_capabilities_v2', { writtenAt });
-      const env = makeEnv(null);
-      env.AUTO_ROUTING_CONFIG = kv;
-      dbWhere.mockImplementation(() =>
-        Promise.resolve([
-          { openrouterId: 'pool/vision', inputModalities: ['image'], contextLength: 65536 },
-        ])
-      );
-
-      // 10s of life left: under the 60s KV minimum, so no write is attempted.
-      vi.setSystemTime(writtenAt + 3_590_000);
-      const result = await getModelCapabilities(env, { additionalModelIds: ['pool/vision'] });
-
-      // The caller still gets the freshly queried row.
-      expect(result.get('pool/vision')?.contextLength).toBe(65536);
-      const capabilityPuts = put.mock.calls.filter(call => call[0] === 'model_capabilities_v2');
-      expect(capabilityPuts).toEqual([]);
-
-      // A skipped write-back must not update the cached union, so the next
-      // lookup still treats the id as missing and re-queries the DB.
-      const next = await getModelCapabilities(env, { additionalModelIds: ['pool/vision'] });
-      expect(next.get('pool/vision')?.contextLength).toBe(65536);
-      expect(dbWhere).toHaveBeenCalledTimes(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('treats a tombstoned id as unknown capability data, not as an empty capability set', async () => {
-    const env = makeEnv(
-      JSON.stringify({
-        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
-        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
-        'byok/private-model': {
-          inputModalities: [],
-          contextLength: null,
-          isActive: null,
-          absent: true,
-        },
-      })
-    );
+  it('treats a tombstoned slot as unknown capability data, not as an empty capability set', async () => {
+    const { kv, store, metadata } = makeKv();
+    seedSlot(store, metadata, 'byok/private-model', {
+      inputModalities: [],
+      contextLength: null,
+      isActive: null,
+      absent: true,
+    });
+    const env = makeEnv(kv);
     const result = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
       additionalModelIds: ['byok/private-model'],
     });
-    // Absent from the map, so satisfiesRequiredModalities fails it closed and
-    // contextProvablyTooSmall leaves its rank alone.
     expect(result.has('byok/private-model')).toBe(false);
     expect(dbWhere).not.toHaveBeenCalled();
   });
 
   it('does not synthesize capabilities for direct BYOK models', async () => {
-    const env = makeEnv(
-      JSON.stringify({
-        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
-        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
-      })
-    );
-    const result = await getModelCapabilities(env, {
+    dbWhere.mockResolvedValue([]);
+    const { kv } = makeKv();
+    const result = await getModelCapabilities(makeEnv(kv), {
+      routingTable: EMPTY_ROUTING_TABLE,
       additionalModelIds: ['byteplus-coding/bytedance-seed-code'],
     });
     expect(result.has('byteplus-coding/bytedance-seed-code')).toBe(false);
   });
 
-  it('distinguishes an unavailable routing table from a genuinely empty one when caching capabilities', async () => {
-    const put = vi.fn(async () => undefined);
-    const getWithMetadata = vi.fn(async () => ({ value: null, metadata: null }));
-    const env = makeEnv(null);
-    env.AUTO_ROUTING_CONFIG = { getWithMetadata, put } as unknown as KVNamespace;
+  it('distinguishes an unavailable routing table from a genuinely empty one', async () => {
+    const { kv, put } = makeKv();
+    const env = makeEnv(kv);
+    dbWhere.mockResolvedValue([]);
 
-    // (a) Routing table is unavailable: queryAllIds returns null, so the origin
-    // value for kvReadThrough is null and the model_capabilities_v2 key is NOT
-    // written. A later in-memory-miss must still re-check KV and re-fetch origin.
+    // (a) Routing table is unavailable: do not publish any capability slots.
     mockGetRoutingTable.mockResolvedValue(null);
     const first = await getModelCapabilities(env, { additionalModelIds: ['byok/private-model'] });
     expect(first.size).toBe(0);
-    const capabilityPutsBefore = put.mock.calls.filter(
-      (call: unknown[]) => call[0] === 'model_capabilities_v2'
+    expect(put.mock.calls.filter(call => String(call[0]).startsWith('model_capabilities'))).toEqual(
+      []
     );
-    expect(capabilityPutsBefore).toEqual([]);
 
     clearModelCapabilitiesCache();
     const second = await getModelCapabilities(env, { additionalModelIds: ['byok/private-model'] });
     expect(second.size).toBe(0);
-    expect(getWithMetadata).toHaveBeenCalledTimes(2);
-    const capabilityPutsAfter = put.mock.calls.filter(
-      (call: unknown[]) => call[0] === 'model_capabilities_v2'
+    expect(put.mock.calls.filter(call => String(call[0]).startsWith('model_capabilities'))).toEqual(
+      []
     );
-    expect(capabilityPutsAfter).toEqual([]);
 
-    // (b) Routing table resolves successfully but has zero candidates: this is
-    // real data, not a failure, so the empty map IS written to KV.
+    // (b) Routing table resolves to zero candidates: real data, so the
+    // requested BYOK tombstone slot is written.
     put.mockClear();
-    getWithMetadata.mockClear();
     clearModelCapabilitiesCache();
     clearRoutingTableCache();
-    mockGetRoutingTable.mockResolvedValue({
-      ...SAMPLE_ROUTING_TABLE,
-      routes: {},
-    });
+    mockGetRoutingTable.mockResolvedValue(EMPTY_ROUTING_TABLE);
     const third = await getModelCapabilities(env, { additionalModelIds: ['byok/private-model'] });
     expect(third.size).toBe(0);
-    const capabilityPutsEmpty = (put.mock.calls as unknown[][]).filter(
-      call => call[0] === 'model_capabilities_v2'
-    );
-    // The partial fill records that the direct BYOK id has no model_stats row.
-    expect(capabilityPutsEmpty).toHaveLength(2);
-    expect(JSON.parse(capabilityPutsEmpty[0][1] as unknown as string)).toEqual({});
-    expect(JSON.parse(capabilityPutsEmpty[1][1] as unknown as string)).toMatchObject({
-      'byok/private-model': { absent: true },
-    });
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put.mock.calls[0]?.[0]).toBe(slotKeyFor('byok/private-model'));
   });
 
   it('returns an empty map when the routing table is missing entirely', async () => {
     mockGetRoutingTable.mockResolvedValue(null);
-    const env = {
-      AUTO_ROUTING_CONFIG: {
-        get: vi.fn(async () => null),
-        getWithMetadata: vi.fn(async () => ({ value: null, metadata: null })),
-        put: vi.fn(async () => undefined),
-      } as unknown as KVNamespace,
-      HYPERDRIVE: { connectionString: 'postgres://worker' } as Hyperdrive,
-      BENCHMARK_SERVICE: {
-        fetch: vi.fn(async () => ({
-          ok: true,
-          status: 200,
-          json: async () => ({ table: null, publishedAt: null }),
-        })),
-      } as unknown as Fetcher,
-      INTERNAL_API_SECRET_PROD: { get: async () => 'secret' } as unknown as SecretsStoreSecret,
-    } as unknown as Env;
+    const { kv } = makeKv();
     dbWhere.mockReset();
-    const result = await getModelCapabilities(env);
+    const result = await getModelCapabilities(makeEnv(kv));
     expect(result.size).toBe(0);
   });
 
   it('selects isActive from model_stats and normalizes absent KV isActive to null', async () => {
-    dbWhere.mockImplementation(() =>
-      Promise.resolve([
-        {
-          openrouterId: 'a/chat',
-          inputModalities: ['text'],
-          contextLength: 8192,
-          isActive: true,
-        },
-        {
-          openrouterId: 'b/chat',
-          inputModalities: ['text'],
-          contextLength: 4096,
-          isActive: false,
-        },
-      ])
-    );
-    const env = makeEnv(null);
-    const result = await getModelCapabilities(env);
+    dbWhere.mockResolvedValue([
+      dbRow('a/chat', ['text'], 8192, true),
+      dbRow('b/chat', ['text'], 4096, false),
+    ]);
+    const { kv } = makeKv();
+    const result = await getModelCapabilities(makeEnv(kv));
     expect(result.get('a/chat')?.isActive).toBe(true);
     expect(result.get('b/chat')?.isActive).toBe(false);
 
     clearModelCapabilitiesCache();
-    const envFromKv = makeEnv(
-      JSON.stringify({
-        'a/chat': { inputModalities: ['text'], contextLength: 8192 },
-        'b/chat': { inputModalities: ['text'], contextLength: 4096, isActive: null },
-      })
-    );
-    const fromKv = await getModelCapabilities(envFromKv);
+    const second = makeKv();
+    seedSlot(second.store, second.metadata, 'a/chat', {
+      inputModalities: ['text'],
+      contextLength: 8192,
+    });
+    seedSlot(second.store, second.metadata, 'b/chat', {
+      inputModalities: ['text'],
+      contextLength: 4096,
+      isActive: null,
+    });
+    const fromKv = await getModelCapabilities(makeEnv(second.kv));
     expect(fromKv.get('a/chat')?.isActive).toBeNull();
     expect(fromKv.get('b/chat')?.isActive).toBeNull();
   });
 
   it('reuses the pre-materialized map and frozen rows on warm-cache hits', async () => {
-    const { kv } = makeKv({
-      model_capabilities_v2:
-        '{"a/chat":{"inputModalities":["image_url"],"contextLength":8192,"isActive":true},' +
-        '"b/chat":{"inputModalities":["text"],"contextLength":16384,"isActive":false},' +
-        '"constructor":{"inputModalities":[],"contextLength":null,"isActive":null,"absent":true}}',
+    const { kv, store, metadata } = makeKv();
+    seedSlot(store, metadata, 'a/chat', {
+      inputModalities: ['image_url'],
+      contextLength: 8192,
+      isActive: true,
     });
-    const env = makeEnv(null);
-    env.AUTO_ROUTING_CONFIG = kv;
+    seedSlot(store, metadata, 'b/chat', {
+      inputModalities: ['text'],
+      contextLength: 16384,
+      isActive: false,
+    });
+    seedSlot(store, metadata, 'constructor', {
+      inputModalities: [],
+      contextLength: null,
+      isActive: null,
+      absent: true,
+    });
+    const env = makeEnv(kv);
 
     const first = await getModelCapabilities(env);
     const firstRow = first.get('a/chat');
@@ -818,28 +894,22 @@ describe('getModelCapabilities', () => {
     expect(second.get('a/chat')).toBe(firstRow);
     expect(second.get('a/chat')?.inputModalities).toBe(firstModalities);
     expect(dbWhere).not.toHaveBeenCalled();
-    expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
+    // a/chat and b/chat came from the first bulk read; constructor needed a
+    // second slot read because it was not part of the routing table.
+    expect(kv.getWithMetadata).toHaveBeenCalledTimes(2);
   });
 
   it('shallow-copies a partial miss without mutating the cached map or row references', async () => {
-    const { kv } = makeKv({
-      model_capabilities_v2: JSON.stringify({
-        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
-        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
-      }),
-    });
-    dbWhere.mockImplementation(() =>
-      Promise.resolve([
-        {
-          openrouterId: 'pool/vision',
-          inputModalities: ['image'],
-          contextLength: 65536,
-          isActive: true,
-        },
-      ])
-    );
-    const env = makeEnv(null);
-    env.AUTO_ROUTING_CONFIG = kv;
+    const { kv, store, metadata } = makeKv();
+    for (const id of ['a/chat', 'b/chat']) {
+      seedSlot(store, metadata, id, {
+        inputModalities: ['text'],
+        contextLength: 8192,
+        isActive: true,
+      });
+    }
+    dbWhere.mockResolvedValue([dbRow('pool/vision', ['image'], 65536)]);
+    const env = makeEnv(kv);
 
     const warm = await getModelCapabilities(env);
     const warmRow = warm.get('a/chat');
@@ -853,61 +923,54 @@ describe('getModelCapabilities', () => {
   });
 
   it('returns the cached map directly when a miss resolves to no rows and still writes the tombstone', async () => {
-    dbWhere.mockImplementation(() => Promise.resolve([]));
-    const { kv, store } = makeKv({
-      model_capabilities_v2: JSON.stringify({
-        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
-        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
-      }),
-    });
-    const env = makeEnv(null);
-    env.AUTO_ROUTING_CONFIG = kv;
+    dbWhere.mockResolvedValue([]);
+    const { kv, store, metadata } = makeKv();
+    for (const id of ['a/chat', 'b/chat']) {
+      seedSlot(store, metadata, id, {
+        inputModalities: ['text'],
+        contextLength: 8192,
+        isActive: true,
+      });
+    }
+    const env = makeEnv(kv);
 
     const warm = await getModelCapabilities(env);
     const result = await getModelCapabilities(env, { additionalModelIds: ['byok/private-model'] });
     expect(result).toBe(warm);
     expect(result.has('byok/private-model')).toBe(false);
     expect(dbWhere).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(store.get('model_capabilities_v2') as string)).toMatchObject({
-      'byok/private-model': { absent: true },
+    expect(JSON.parse(store.get(slotKeyFor('byok/private-model')) as string)).toMatchObject({
+      modelId: 'byok/private-model',
+      row: { absent: true },
     });
 
-    // The just-written tombstone is available in memory without a KV reload.
     const next = await getModelCapabilities(env, { additionalModelIds: ['byok/private-model'] });
     expect(next.has('byok/private-model')).toBe(false);
     expect(dbWhere).toHaveBeenCalledTimes(1);
-    expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
   });
 
-  it('serves a partially filled union from memory without another KV read, parse, or DB query', async () => {
-    dbWhere.mockImplementation(() =>
-      Promise.resolve([
-        {
-          openrouterId: 'pool/vision',
-          inputModalities: ['image'],
-          contextLength: 65536,
-          isActive: true,
-        },
-      ])
-    );
-    const { kv } = makeKv({
-      model_capabilities_v2: JSON.stringify({
-        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
-        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
-      }),
-    });
-    const env = makeEnv(null);
-    env.AUTO_ROUTING_CONFIG = kv;
+  it('serves a partially filled cache from memory without another KV read, parse, or DB query', async () => {
+    dbWhere.mockResolvedValue([dbRow('pool/vision', ['image'], 65536, true)]);
+    const { kv, store, metadata } = makeKv();
+    for (const id of ['a/chat', 'b/chat']) {
+      seedSlot(store, metadata, id, {
+        inputModalities: ['text'],
+        contextLength: 8192,
+        isActive: true,
+      });
+    }
+    const env = makeEnv(kv);
 
     const warm = await getModelCapabilities(env);
-    expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
+    const readsAfterWarm = (kv.getWithMetadata as ReturnType<typeof vi.fn>).mock.calls.length;
 
     const poolIds = ['pool/vision', 'pool/missing', 'constructor', '__proto__'];
     const filled = await getModelCapabilities(env, { additionalModelIds: poolIds });
     expect(filled.get('pool/vision')?.contextLength).toBe(65536);
     expect(filled.has('pool/missing')).toBe(false);
     expect(dbWhere).toHaveBeenCalledTimes(1);
-    expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
+    const readsAfterFill = (kv.getWithMetadata as ReturnType<typeof vi.fn>).mock.calls.length;
+    expect(readsAfterFill).toBeGreaterThan(readsAfterWarm);
 
     const parseSpy = vi.spyOn(JSON, 'parse');
     try {
@@ -918,63 +981,180 @@ describe('getModelCapabilities', () => {
       expect(reused.has('constructor')).toBe(false);
       expect(reused.has('__proto__')).toBe(false);
       expect(dbWhere).toHaveBeenCalledTimes(1);
-      expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
+      expect((kv.getWithMetadata as ReturnType<typeof vi.fn>).mock.calls.length).toBe(
+        readsAfterFill
+      );
       expect(parseSpy).not.toHaveBeenCalled();
     } finally {
       parseSpy.mockRestore();
     }
 
-    // Earlier returned maps stay untouched by the in-place cache update.
     expect(warm.size).toBe(2);
     expect(warm.has('pool/vision')).toBe(false);
   });
 
-  it('does not update the in-memory cache when the write-back fails', async () => {
+  it('does not update the in-memory cache when a slot write fails', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { kv, put } = makeKv({
-      model_capabilities_v2: JSON.stringify({
-        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
-      }),
-    });
+    const { kv, put, store, metadata } = makeKv();
+    for (const id of ['a/chat']) {
+      seedSlot(store, metadata, id, {
+        inputModalities: ['text'],
+        contextLength: 8192,
+        isActive: true,
+      });
+    }
     put.mockRejectedValueOnce(new Error('kv down'));
-    dbWhere.mockImplementation(() =>
-      Promise.resolve([
-        {
-          openrouterId: 'pool/vision',
-          inputModalities: ['image'],
-          contextLength: 65536,
-          isActive: true,
-        },
-      ])
-    );
-    const env = makeEnv(null);
-    env.AUTO_ROUTING_CONFIG = kv;
+    dbWhere.mockResolvedValue([dbRow('pool/vision', ['image'], 65536, true)]);
+    const env = makeEnv(kv);
 
     try {
-      const first = await getModelCapabilities(env, { additionalModelIds: ['pool/vision'] });
+      const first = await getModelCapabilities(env, {
+        routingTable: EMPTY_ROUTING_TABLE,
+        additionalModelIds: ['pool/vision'],
+      });
       expect(first.get('pool/vision')?.contextLength).toBe(65536);
       expect(dbWhere).toHaveBeenCalledTimes(1);
 
-      // A failed put did not publish the row, so the next lookup still misses
-      // in memory and resolves it from the DB again.
-      const second = await getModelCapabilities(env, { additionalModelIds: ['pool/vision'] });
+      const second = await getModelCapabilities(env, {
+        routingTable: EMPTY_ROUTING_TABLE,
+        additionalModelIds: ['pool/vision'],
+      });
       expect(second.get('pool/vision')?.contextLength).toBe(65536);
       expect(dbWhere).toHaveBeenCalledTimes(2);
-      expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
     } finally {
       warn.mockRestore();
     }
   });
 
-  it('rebuilds the materialized map after clearModelCapabilitiesCache', async () => {
-    const { kv } = makeKv({
-      model_capabilities_v2: JSON.stringify({
-        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
-        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
-      }),
+  it('reads corrupt slot and legacy rows as misses and recovers from the DB', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { kv, store, metadata } = makeKv();
+    store.set(slotKeyFor('a/chat'), '{not json');
+    seedSlot(store, metadata, 'b/chat', { inputModalities: 'not-an-array' });
+    store.set(
+      'model_capabilities_v2',
+      JSON.stringify({
+        'legacy/model': { inputModalities: ['image'], contextLength: 4096, isActive: true },
+      })
+    );
+    dbWhere.mockImplementation(async (condition: unknown) => {
+      const ids = queriedModelIds(condition);
+      return ids.map(id => dbRow(id, ['text'], 100));
     });
-    const env = makeEnv(null);
-    env.AUTO_ROUTING_CONFIG = kv;
+    const env = makeEnv(kv);
+
+    const result = await getModelCapabilities(env, {
+      additionalModelIds: ['legacy/model'],
+    });
+    expect(result.get('a/chat')?.contextLength).toBe(100);
+    expect(result.get('b/chat')?.contextLength).toBe(100);
+    expect(result.get('legacy/model')?.contextLength).toBe(4096);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('clears local state and affected slots on explicit invalidation, and cannot repopulate from legacy', async () => {
+    const { kv, store, metadata, remove } = makeKv();
+    seedSlot(store, metadata, 'pool/a', {
+      inputModalities: ['text'],
+      contextLength: 1,
+      isActive: true,
+    });
+    seedSlot(store, metadata, 'pool/other', {
+      inputModalities: ['text'],
+      contextLength: 2,
+      isActive: true,
+    });
+    store.set(
+      'model_capabilities_v2',
+      JSON.stringify({
+        'pool/a': { inputModalities: ['text'], contextLength: 999, isActive: true },
+      })
+    );
+    const env = makeEnv(kv);
+    await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+    });
+
+    await invalidateModelCapabilitiesCache(env, ['pool/a']);
+    expect(remove).toHaveBeenCalledWith(slotKeyFor('pool/a'));
+    expect(remove).toHaveBeenCalledWith('model_capabilities_v2');
+    expect(remove).not.toHaveBeenCalledWith(slotKeyFor('pool/other'));
+    expect(store.has(slotKeyFor('pool/a'))).toBe(false);
+    expect(store.has(slotKeyFor('pool/other'))).toBe(true);
+
+    // Even if a rolling old writer recreates the legacy blob, this isolate
+    // ignores the invalidated id's old row and reads fresh data from the DB.
+    store.set(
+      'model_capabilities_v2',
+      JSON.stringify({
+        'pool/a': { inputModalities: ['text'], contextLength: 999, isActive: true },
+      })
+    );
+    dbWhere.mockResolvedValue([dbRow('pool/a', ['image'], 333)]);
+    const fresh = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+    });
+    expect(fresh.get('pool/a')?.contextLength).toBe(333);
+    expect(fresh.get('pool/a')?.inputModalities.has('image')).toBe(true);
+    expect(dbWhere).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let an in-flight fill resurrect a slot after invalidation', async () => {
+    const fill = deferred<ReturnType<typeof dbRow>[]>();
+    dbWhere.mockImplementation(() => fill.promise);
+    const putGate = deferred<void>();
+    const { kv, put, store, metadata } = makeKv();
+    put.mockImplementationOnce(
+      async (key: string, value: string, options?: KVNamespacePutOptions) => {
+        await putGate.promise;
+        store.set(key, value);
+        metadata.set(key, options?.metadata ?? null);
+      }
+    );
+    const env = makeEnv(kv);
+
+    const pending = getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+    });
+    await flushMicrotasks();
+    expect(dbWhere).toHaveBeenCalledTimes(1);
+    fill.resolve([dbRow('pool/a', ['image'], 444)]);
+    await flushMicrotasks();
+    expect(put).toHaveBeenCalledTimes(1);
+
+    const invalidation = invalidateModelCapabilitiesCache(env, ['pool/a']);
+    await flushMicrotasks();
+    putGate.resolve();
+    const result = await pending;
+    expect(result.get('pool/a')?.contextLength).toBe(444);
+    await invalidation;
+    expect(store.has(slotKeyFor('pool/a'))).toBe(false);
+
+    // The pre-invalidation fetch was not written to the in-memory cache, so
+    // the next lookup asks the DB again.
+    dbWhere.mockResolvedValue([dbRow('pool/a', ['image'], 555)]);
+    const next = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+    });
+    expect(next.get('pool/a')?.contextLength).toBe(555);
+    expect(dbWhere).toHaveBeenCalledTimes(2);
+  });
+
+  it('rebuilds the materialized map after clearModelCapabilitiesCache', async () => {
+    const { kv, store, metadata } = makeKv();
+    for (const id of ['a/chat', 'b/chat']) {
+      seedSlot(store, metadata, id, {
+        inputModalities: ['text'],
+        contextLength: 8192,
+        isActive: true,
+      });
+    }
+    const env = makeEnv(kv);
 
     const first = await getModelCapabilities(env);
     clearModelCapabilitiesCache();
@@ -991,8 +1171,9 @@ describe('getModelCapabilities', () => {
       resolvePut = resolve;
     });
     const put = vi.fn(() => putPromise);
-    const env = makeEnv(null);
-    env.AUTO_ROUTING_CONFIG.put = put as unknown as KVNamespace['put'];
+    const { kv } = makeKv();
+    kv.put = put as unknown as KVNamespace['put'];
+    const env = makeEnv(kv);
     const until: Promise<unknown>[] = [];
 
     let settled = false;
@@ -1007,7 +1188,7 @@ describe('getModelCapabilities', () => {
     expect(settled).toBe(true);
     expect(until).toHaveLength(1);
     expect(put).toHaveBeenCalledWith(
-      'model_capabilities_v2',
+      expect.stringMatching(/^model_capabilities_v3_slot_\d+$/),
       expect.any(String),
       expect.objectContaining({
         expirationTtl: 3600,

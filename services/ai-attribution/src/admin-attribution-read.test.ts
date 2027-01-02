@@ -228,4 +228,85 @@ describe('admin attribution routes', () => {
     };
     expect(body.data.summary.by_branch).toEqual({ constructor: 2 });
   });
+
+  it('serves a bounded page with a cursor when pagination is requested', async () => {
+    mockTracker = trackerWith([
+      [
+        { id: 2, task_id: 'task-2', created_at: '2026-10-30 10:00:02' },
+        { id: 1, task_id: 'task-1', created_at: '2026-10-30 10:00:01' },
+      ],
+      [{ attributions_metadata_id: 2, line_hash: 'b'.repeat(40) }],
+    ]);
+
+    const response = await request(
+      '/admin/attribution-events?organization_id=org-1&project_id=project-1&file_path=src%2Findex.ts&limit=1'
+    );
+
+    expect(response.status).toBe(200);
+    const body = JSON.parse(await response.text()) as {
+      data: {
+        events: Array<{ id: number; taskId: string | null; lineHashes: string[] }>;
+        nextCursor: { created_at: string; id: number } | null;
+      };
+    };
+    expect(body.data).toEqual({
+      events: [{ id: 2, taskId: 'task-2', lineHashes: ['b'.repeat(40)] }],
+      nextCursor: { created_at: '2026-10-30 10:00:02', id: 2 },
+    });
+  });
+
+  it('accepts a valid cursor and returns the final page cursor as null', async () => {
+    mockTracker = trackerWith([
+      [{ id: 1, task_id: 'task-1', created_at: '2026-10-30 10:00:01' }],
+      [{ attributions_metadata_id: 1, line_hash: 'a'.repeat(40) }],
+    ]);
+    const cursor = encodeURIComponent(JSON.stringify({ created_at: '2026-10-30 10:00:02', id: 2 }));
+
+    const response = await request(
+      `/admin/attribution-events?organization_id=org-1&project_id=project-1&file_path=src%2Findex.ts&limit=50&cursor=${cursor}`
+    );
+
+    expect(response.status).toBe(200);
+    const body = JSON.parse(await response.text()) as {
+      data: {
+        events: Array<{ id: number; taskId: string | null; lineHashes: string[] }>;
+        nextCursor: { created_at: string; id: number } | null;
+      };
+    };
+    expect(body.data).toEqual({
+      events: [{ id: 1, taskId: 'task-1', lineHashes: ['a'.repeat(40)] }],
+      nextCursor: null,
+    });
+  });
+
+  it('rejects invalid pagination limits and cursors with HTTP 400', async () => {
+    const base =
+      '/admin/attribution-events?organization_id=org-1&project_id=project-1&file_path=src%2Findex.ts';
+    for (const suffix of [
+      '&limit=0',
+      '&limit=201',
+      '&limit=1.5',
+      '&cursor=not-json',
+      `&cursor=${encodeURIComponent(JSON.stringify({ created_at: '2026-10-30 10:00:02' }))}`,
+    ]) {
+      const response = await request(`${base}${suffix}`);
+      expect(response.status).toBe(400);
+    }
+  });
+
+  it('preserves the unpaginated attribution events response shape', async () => {
+    mockTracker = trackerWith([[{ id: 1, task_id: 'task-1', line_hash: 'a'.repeat(40) }]]);
+
+    const response = await request(
+      '/admin/attribution-events?organization_id=org-1&project_id=project-1&file_path=src%2Findex.ts'
+    );
+
+    expect(response.status).toBe(200);
+    const body = JSON.parse(await response.text()) as {
+      data: { events: Array<{ id: number; taskId: string | null; lineHashes: string[] }> };
+    };
+    expect(body.data).toEqual({
+      events: [{ id: 1, taskId: 'task-1', lineHashes: ['a'.repeat(40)] }],
+    });
+  });
 });

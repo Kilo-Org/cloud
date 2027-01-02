@@ -737,6 +737,173 @@ describe('attribution write batching and indexes', () => {
   });
 });
 
+describe('attribution event pagination', () => {
+  it('walks keyset pages deterministically in chronological order without repeating events', async () => {
+    const { tracker, ready } = openTracker();
+    await ready;
+    for (let i = 0; i < 55; i += 1) {
+      track(tracker, TARGET_A, `task-${i}`, 'main', `${i}`.padStart(40, '0'));
+    }
+
+    const firstPage = tracker.getAttributionEventsPage(TARGET_A, { limit: 50 });
+    expect(firstPage.events).toHaveLength(50);
+    expect(firstPage.events.map(event => event.taskId)).toEqual(
+      Array.from({ length: 50 }, (_, index) => `task-${index + 5}`)
+    );
+    expect(firstPage.nextCursor?.created_at).toEqual(expect.any(String));
+    expect(firstPage.nextCursor?.id).toBe(firstPage.events[0].id);
+
+    const secondPage = tracker.getAttributionEventsPage(TARGET_A, {
+      limit: 50,
+      cursor: firstPage.nextCursor,
+    });
+    expect(secondPage.events).toHaveLength(5);
+    expect(secondPage.events.map(event => event.taskId)).toEqual([
+      'task-0',
+      'task-1',
+      'task-2',
+      'task-3',
+      'task-4',
+    ]);
+    expect(secondPage.nextCursor).toBeNull();
+
+    const allIds = [...firstPage.events, ...secondPage.events].map(event => event.id);
+    expect(new Set(allIds).size).toBe(55);
+    expect(allIds).toEqual(expect.arrayContaining([1, 55]));
+    expect(Math.min(...allIds)).toBe(1);
+    expect(Math.max(...allIds)).toBe(55);
+
+    const defaultPage = tracker.getAttributionEventsPage(TARGET_A);
+    expect(defaultPage.events).toHaveLength(50);
+    expect(defaultPage.nextCursor?.id).toBe(defaultPage.events[0].id);
+  });
+
+  it('scopes pages to the target and branch and orders line hashes by line number', async () => {
+    const { tracker, ready } = openTracker();
+    await ready;
+    tracker.trackAttribution({
+      ...TARGET_A,
+      user_id: 'user-main',
+      branch: 'main',
+      status: 'accepted',
+      task_id: 'task-main',
+      lines_added: [
+        { line_number: 3, line_hash: HASH_B },
+        { line_number: 1, line_hash: HASH_A },
+        { line_number: 2, line_hash: HASH_A_FEATURE },
+      ],
+      lines_removed: [],
+    });
+    tracker.trackAttribution({
+      ...TARGET_A,
+      user_id: 'user-empty',
+      branch: 'main',
+      status: 'accepted',
+      task_id: 'task-empty',
+      lines_added: [],
+      lines_removed: [],
+    });
+    tracker.trackAttribution({
+      ...TARGET_A,
+      user_id: 'user-feature',
+      branch: 'feature',
+      status: 'accepted',
+      task_id: 'task-feature',
+      lines_added: [{ line_number: 1, line_hash: HASH_A_FEATURE }],
+      lines_removed: [],
+    });
+    tracker.trackAttribution({
+      ...TARGET_B,
+      user_id: 'user-b',
+      branch: 'main',
+      status: 'accepted',
+      task_id: 'task-b',
+      lines_added: [{ line_number: 1, line_hash: HASH_B }],
+      lines_removed: [],
+    });
+
+    const mainPage = tracker.getAttributionEventsPage(TARGET_A, { branch: 'main', limit: 10 });
+    expect(mainPage.events.map(event => event.taskId)).toEqual(['task-main', 'task-empty']);
+    expect(mainPage.events.map(event => event.lineHashes)).toEqual([
+      [HASH_A, HASH_A_FEATURE, HASH_B],
+      [],
+    ]);
+    expect(mainPage.nextCursor).toBeNull();
+
+    const allTargetA = tracker.getAttributionEventsPage(TARGET_A, { limit: 10 });
+    expect(allTargetA.events.map(event => event.taskId)).toEqual([
+      'task-main',
+      'task-empty',
+      'task-feature',
+    ]);
+
+    const targetBPage = tracker.getAttributionEventsPage(TARGET_B, { limit: 10 });
+    expect(targetBPage.events.map(event => event.taskId)).toEqual(['task-b']);
+  });
+
+  it('keeps the page query count bounded and chunks line lookups below the parameter limit', async () => {
+    const { tracker, ready, queryCount } = openTracker();
+    await ready;
+    for (let i = 0; i < 120; i += 1) {
+      tracker.trackAttribution({
+        ...TARGET_A,
+        user_id: `user-${i}`,
+        branch: 'main',
+        status: 'accepted',
+        task_id: `task-${i}`,
+        lines_added: [{ line_number: 1, line_hash: `${i}`.padStart(40, '0') }],
+        lines_removed: [],
+      });
+    }
+
+    const beforeSmall = queryCount();
+    const smallPage = tracker.getAttributionEventsPage(TARGET_A, { limit: 10 });
+    expect(queryCount() - beforeSmall).toBe(2);
+    expect(smallPage.events).toHaveLength(10);
+
+    const beforeLarge = queryCount();
+    const largePage = tracker.getAttributionEventsPage(TARGET_A, { limit: 120 });
+    expect(queryCount() - beforeLarge).toBe(3);
+    expect(largePage.events).toHaveLength(120);
+    expect(largePage.events.every(event => event.lineHashes.length === 1)).toBe(true);
+    expect(largePage.nextCursor).toBeNull();
+  });
+
+  it('validates page limits and uses the status composite index without a temp b-tree', async () => {
+    const { tracker, ready, database } = openTracker();
+    await ready;
+
+    for (const limit of [0, -1, 1.5, 201]) {
+      expect(() => tracker.getAttributionEventsPage(TARGET_A, { limit })).toThrow(RangeError);
+    }
+
+    const plan = (
+      database
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT id, task_id, created_at
+           FROM attributions_metadata
+           WHERE status = 'accepted'
+             AND organization_id = ?
+             AND project_id = ?
+             AND file_path = ?
+             AND branch GLOB ?
+             AND (created_at, id) < (?, ?)
+           ORDER BY created_at DESC, id DESC
+           LIMIT ?`
+        )
+        .all(ORG, TARGET_A.project_id, TARGET_A.file_path, '*', '2026-10-30 10:00:00', 100, 51) as {
+        detail: string;
+      }[]
+    )
+      .map(row => row.detail)
+      .join('\n');
+
+    expect(plan).toContain('idx_target_status_created_id');
+    expect(plan.toUpperCase()).not.toContain('TEMP B-TREE');
+  });
+});
+
 describe('attribution event read bound', () => {
   it('serves only the newest complete events once a target exceeds the row bound', async () => {
     const { tracker, ready, database } = openTracker();
@@ -774,13 +941,16 @@ describe('attribution native retries', () => {
     const before = tableSnapshot(database);
     const lines = tracker.getLinesAddedByHash(TARGET_A);
     const events = tracker.getAttributionEvents(TARGET_A);
+    const page = tracker.getAttributionEventsPage(TARGET_A, { limit: 50 });
     const debug = tracker.getDebugData(TARGET_A);
 
     expect(lines).toEqual({ [HASH_A]: [3], [HASH_A_FEATURE]: [3] });
     expect(events.map(event => event.taskId)).toEqual(['task-a', 'task-a-feature']);
+    expect(page.events.map(event => event.taskId)).toEqual(['task-a', 'task-a-feature']);
     expect(debug.attributions.map(row => row.task_id)).toEqual(['task-a-feature', 'task-a']);
     expect(tracker.getLinesAddedByHash(TARGET_A)).toEqual(lines);
     expect(tracker.getAttributionEvents(TARGET_A)).toEqual(events);
+    expect(tracker.getAttributionEventsPage(TARGET_A, { limit: 50 })).toEqual(page);
     expect(tracker.getDebugData(TARGET_A)).toEqual(debug);
     expect(tableSnapshot(database)).toEqual(before);
   });

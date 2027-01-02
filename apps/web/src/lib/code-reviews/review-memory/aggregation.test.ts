@@ -211,7 +211,9 @@ describe('review memory aggregation', () => {
     expect(structuredOutput).toHaveBeenCalledWith(
       expect.objectContaining({
         abortSignal: controller.signal,
-        prompt: expect.stringMatching(/at most 20 ids[\s\S]*under 4,000 characters/),
+        prompt: expect.stringMatching(
+          /at most 20 ids[\s\S]*title[\s\S]*140 characters[\s\S]*rationale[\s\S]*1,500 characters[\s\S]*under 4,000 characters/
+        ),
       })
     );
   });

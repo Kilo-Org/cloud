@@ -1,4 +1,12 @@
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { organizationModesRouter } from './organization-modes-router';
+import { organizationsSettingsRouter } from './organization-settings-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import * as organizationsLib from '@kilocode/web-shared/lib/organizations/organizations';
@@ -23,6 +31,17 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, desc, eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({
+    modes: organizationModesRouter,
+    settings: organizationsSettingsRouter,
+  }),
+});
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   isReleaseToggleEnabled: jest.fn(async () => true),
@@ -82,6 +101,21 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => {
   return {
     ...actual,
     mutateOrganizationSettings: jest.fn(actual.mutateOrganizationSettings),
+  };
+});
+
+jest.mock('@/lib/organizations/default-modes', () => {
+  const actual = jest.requireActual('@/lib/organizations/default-modes');
+  return {
+    ...actual,
+    DEFAULT_MODES: [
+      ...actual.DEFAULT_MODES,
+      {
+        slug: 'canary-built-in',
+        name: 'Canary Built-in',
+        config: {},
+      },
+    ],
   };
 });
 
@@ -264,6 +298,10 @@ describe('organization modes tRPC router', () => {
       });
 
       expect(result.mode.config).not.toHaveProperty('defaultModel');
+      const updatedOrganization = await getOrganizationById(freshOrg.id);
+      expect(updatedOrganization?.settings.org_auto_model?.routes['create-route-mode']).toBe(
+        'kilo-auto/frontier'
+      );
     });
 
     it('records route details in mode create audit messages', async () => {
@@ -635,6 +673,129 @@ describe('organization modes tRPC router', () => {
       expect(result.mode.config.roleDefinition).toBe('Updated role');
       expect(result.mode.config.description).toBe('New description');
       expect(result.mode.config.groups).toEqual(['read', 'edit', 'browser']);
+    });
+
+    it('records mode update audit message and structured fields', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization('Mode Audit Org', owner.id, 0, {}, false);
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Audit Original',
+        slug: 'audit-original',
+        config: {
+          roleDefinition: 'Original role',
+          whenToUse: 'x'.repeat(60),
+          groups: ['read'],
+        },
+      });
+
+      await caller.organizations.modes.update({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        name: 'Audit Updated',
+        slug: 'audit-updated',
+        config: {
+          roleDefinition: 'Updated role',
+          whenToUse: 'y'.repeat(60),
+          groups: ['read', 'edit'],
+        },
+      });
+
+      const [audit] = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, freshOrg.id),
+            eq(organization_audit_logs.action, 'organization.mode.update')
+          )
+        );
+
+      expect(audit?.message).toBe(
+        `Updated mode "Audit Original": name: "Audit Original" → "Audit Updated", slug: "audit-original" → "audit-updated", roleDefinition: "Original role" → "Updated role", whenToUse: "${'x'.repeat(50)}..." → "${'y'.repeat(50)}...", groups: ["read"] → ["read","edit"]`
+      );
+      expect(audit?.details).toMatchObject({
+        id: 'mode.update',
+        name: 'Audit Updated',
+        slug: 'audit-updated',
+        fields: [
+          {
+            field: 'name',
+            previous: 'Audit Original',
+            next: 'Audit Updated',
+          },
+          {
+            field: 'slug',
+            previous: 'audit-original',
+            next: 'audit-updated',
+          },
+          { field: 'roleDefinition' },
+          { field: 'whenToUse' },
+          { field: 'groups' },
+        ],
+      });
+      const fields = (audit?.details as { fields: unknown[] } | undefined)?.fields;
+      expect(fields).toHaveLength(5);
+    });
+
+    it('omits phantom structured fields for absent versus empty prose values', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization('Mode Audit Empty Org', owner.id, 0, {}, false);
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Audit Empty',
+        slug: 'audit-empty',
+      });
+
+      await caller.organizations.modes.update({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        config: { description: '' },
+      });
+
+      const [audit] = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, freshOrg.id),
+            eq(organization_audit_logs.action, 'organization.mode.update')
+          )
+        );
+
+      expect(audit?.message).toBe('Updated mode "Audit Empty": description: "(empty)" → "(empty)"');
+      expect(audit?.details).toMatchObject({ fields: [] });
+    });
+
+    it('records the config fallback message when no property changes', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization('Mode Audit No-op Org', owner.id, 0, {}, false);
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Audit No-op',
+        slug: 'audit-noop',
+      });
+
+      await caller.organizations.modes.update({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        config: { roleDefinition: 'default' },
+      });
+
+      const [audit] = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, freshOrg.id),
+            eq(organization_audit_logs.action, 'organization.mode.update')
+          )
+        );
+
+      expect(audit?.message).toBe(
+        'Updated mode "Audit No-op": config updated (no property changes detected)'
+      );
+      expect(audit?.details).toMatchObject({ fields: [] });
     });
 
     it('should allow members to update modes', async () => {
@@ -1058,6 +1219,39 @@ describe('organization modes tRPC router', () => {
 
       const updatedOrganization = await getOrganizationById(freshOrg.id);
       expect(updatedOrganization?.settings.org_auto_model?.routes.code).toBe('kilo-auto/balanced');
+    });
+
+    it('updates a preserved route when reverting a built-in mode from DEFAULT_MODES', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization(
+        'Revert Canary Built-in Route Org',
+        owner.id,
+        0,
+        {},
+        false
+      );
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Canary Override',
+        slug: 'canary-built-in',
+      });
+      await caller.organizations.settings.setOrganizationAutoRoute({
+        organizationId: freshOrg.id,
+        mode_slug: 'canary-built-in',
+        model_id: 'kilo-auto/frontier',
+      });
+
+      await caller.organizations.modes.delete({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        preserve_route: true,
+        route_model: 'kilo-auto/balanced',
+      });
+
+      const updatedOrganization = await getOrganizationById(freshOrg.id);
+      expect(updatedOrganization?.settings.org_auto_model?.routes['canary-built-in']).toBe(
+        'kilo-auto/balanced'
+      );
     });
 
     it('rejects route_model when deleting a custom mode', async () => {

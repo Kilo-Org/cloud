@@ -69,13 +69,8 @@ import { CLI_RELAY_GRANT_HEADER, serializeCliRelayGrantWire } from '../dos/cli-r
 import { createConnectionTicket } from '../dos/connection-ticket';
 import { getSessionExport } from '../services/session-export';
 import { readLiveRoster } from '../services/live-roster';
-import {
-  mapSessionEventRow,
-  notifyUserSessionEvent,
-  type SessionEventExecutionContext,
-} from '../session-events';
+import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
-import { parseTraceContext } from '../trace';
 import { isPersonalDiffSession, resolveAccessibleKiloSession } from '../services/session-access';
 import {
   checkLegacyOrganizationSso,
@@ -86,6 +81,7 @@ import {
   legacyOrganizationSsoRefusal,
   readLegacyOrganizationSsoRequest,
 } from './legacy-organization-sso';
+import { buildDirectIngestRequest, getOptionalExecutionContext } from './request-helpers';
 import { describeDbFailure, reportDbFailureOnce } from '../util/db-failure';
 import { findHostedShareIdentity } from '../services/worktree-session-manifest';
 import { readHostedSessionRevision, readHostedShareTitle } from '../services/hosted-share';
@@ -99,7 +95,10 @@ import {
   signSessionShareToken,
 } from '../services/session-share-token';
 import {
+  ACTIVE_SESSIONS_ROUTE,
   CLI_WEBSOCKET_ROUTE,
+  INSTANCES_ACTIVE_ROUTE,
+  SCOPED_ACTIVE_SESSIONS_ROUTE,
   SESSION_RENAME_NOTIFY_ROUTE,
   WEB_SUBSCRIPTION_TICKET_ROUTE,
   WEB_TICKET_ROUTE,
@@ -201,29 +200,6 @@ class SessionDeleteSsoRefusal extends Error {
   constructor(readonly outcome: 'sso_required' | 'unavailable') {
     super(outcome);
   }
-}
-
-function getOptionalExecutionContext(
-  c: Context<ApiContext>
-): SessionEventExecutionContext | undefined {
-  try {
-    return c.executionCtx;
-  } catch (error) {
-    if (error instanceof Error && error.message === 'This context has no ExecutionContext') {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
-function getRequestBodyStream(request: Request): ReadableStream<Uint8Array> {
-  const body = request.body as ReadableStream<Uint8Array> | null;
-  if (body) return body;
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.close();
-    },
-  });
 }
 
 function notifyUserSessionEventFromContext(
@@ -847,7 +823,7 @@ async function deleteOwnedLeafSession(
         .limit(1);
       if (child) return { kind: 'not_leaf' } as const;
 
-      await lockWorktreeManifests(
+      const lockedManifests = await lockWorktreeManifests(
         tx,
         leaf.cloud_agent_worktree_id == null ? [] : [leaf.cloud_agent_worktree_id]
       );
@@ -858,7 +834,7 @@ async function deleteOwnedLeafSession(
       if (leaf.cloud_agent_worktree_id != null) {
         await removeWorkspaceSessionTabs(tx, kiloUserId, leaf);
       }
-      await removeDeletedSessionsFromManifests(tx, [leaf]);
+      await removeDeletedSessionsFromManifests(tx, [leaf], lockedManifests);
       return { kind: 'deleted', kiloUserId, leaf } as const;
     });
 
@@ -923,8 +899,6 @@ const createSessionSchema = z.object({
   sessionId: sessionIdSchema,
   parentSessionId: z.unknown().optional(),
 });
-
-const ingestVersionSchema = z.coerce.number().int().nonnegative().catch(0);
 
 /** Rolls back a runtime registration whose root stands in another tenant. */
 class RuntimeTenantRefused extends Error {}
@@ -1471,7 +1445,7 @@ api.delete('/session/:sessionId', async c => {
           .limit(1)
           .for('update');
       }
-      await lockWorktreeManifests(
+      const lockedManifests = await lockWorktreeManifests(
         tx,
         deletedRows.flatMap(row =>
           row.cloud_agent_worktree_id == null ? [] : [row.cloud_agent_worktree_id]
@@ -1490,7 +1464,7 @@ api.delete('/session/:sessionId', async c => {
             )
           );
       }
-      await removeDeletedSessionsFromManifests(tx, deletedRows);
+      await removeDeletedSessionsFromManifests(tx, deletedRows, lockedManifests);
       // A deleted session's public links stop resolving in the same transaction, so no share row
       // outlives the rows that authorized it.
       await revokeSessionShareGenerations(tx, {
@@ -1638,22 +1612,15 @@ api.post('/session/:sessionId/ingest', async c => {
   const ssoRefusal = await enforceLegacyOrganizationSso(c, accessibleSession.organizationId);
   if (ssoRefusal) return ssoRefusal;
 
-  const ingestVersion = ingestVersionSchema.parse(c.req.query('v') ?? 0);
-  const traceContext = parseTraceContext(c.req.raw.headers);
-
-  const result = await handleDirectIngestRequest({
-    env: c.env,
-    body: getRequestBodyStream(c.req.raw),
-    contentLength: c.req.header('content-length'),
-    kiloUserId,
-    sessionId,
-    ingestVersion,
-    ingestedAt,
-    ingestRequestId,
-    ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
-    executionContext: getOptionalExecutionContext(c),
-    ...(traceContext !== undefined && { traceContext }),
-  });
+  const result = await handleDirectIngestRequest(
+    buildDirectIngestRequest(c, {
+      kiloUserId,
+      sessionId,
+      ingestedAt,
+      ingestRequestId,
+      ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
+    })
+  );
 
   return c.json(result.body, result.status, result.headers);
 });
@@ -2997,7 +2964,7 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
   return c.json({ title: session.title ?? bodyParse.data.title, applied: true }, 200);
 });
 
-api.get('/sessions/active', async c => {
+api.get(ACTIVE_SESSIONS_ROUTE, async c => {
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
   const sessionId = c.req.query('sessionId');
@@ -3016,7 +2983,7 @@ api.get('/sessions/active', async c => {
  * account-wide `/api/sessions/active` arm is never consulted after this route
  * is selected, so a scoped selection cannot silently widen to the account.
  */
-api.get('/sessions/active/scoped', async c => {
+api.get(SCOPED_ACTIVE_SESSIONS_ROUTE, async c => {
   if (c.get('userBearer') !== 'uts') {
     return c.json({ success: false, error: 'Scoped roster requires a UTS bearer' }, 403, {
       'cache-control': 'no-store',
@@ -3041,7 +3008,7 @@ api.get('/sessions/active/scoped', async c => {
   }
 });
 
-api.get('/instances/active', async c => {
+api.get(INSTANCES_ACTIVE_ROUTE, async c => {
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
   const { instances } = await stub.getConnectedInstances();

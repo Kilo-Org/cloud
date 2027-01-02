@@ -2,7 +2,6 @@ import * as AppIntegrity from '@expo/app-integrity';
 import { CryptoDigestAlgorithm, CryptoEncoding, digestStringAsync } from 'expo-crypto';
 import * as SecureStore from '@/lib/auth/secure-store';
 import { Platform } from 'react-native';
-import * as z from 'zod';
 import {
   ADMISSION_REQUIRED,
   AdmissionChallengeResponseSchema,
@@ -18,9 +17,16 @@ import {
 } from '@/lib/config';
 import { ATTEST_KEY_ID_KEY } from '@/lib/storage-keys';
 import {
+  isInvalidInputAppAttestError,
+  isInvalidKeyAppAttestError,
   recordAppAttestRecoveryBreadcrumb,
   reportAppAttestFailure,
 } from '@/lib/telemetry/app-attest-events';
+import {
+  isProviderInvalidPlayIntegrityError,
+  recordPlayIntegrityRecoveryBreadcrumb,
+  reportPlayIntegrityFailure,
+} from '@/lib/telemetry/play-integrity-events';
 
 export { AdmissionChallengeResponseSchema, DEV_SENTINEL_PAYLOAD };
 export type { AdmissionPayload };
@@ -99,18 +105,6 @@ async function requestChallenge(): Promise<{ challenge: string }> {
   }
 }
 
-const invalidKeyErrorSchema = z.object({ code: z.literal('ERR_APP_INTEGRITY_INVALID_KEY') });
-
-function isInvalidKeyError(error: unknown): boolean {
-  return invalidKeyErrorSchema.safeParse(error).success;
-}
-
-const invalidInputErrorSchema = z.object({ code: z.literal('ERR_APP_INTEGRITY_INVALID_INPUT') });
-
-function isInvalidInputError(error: unknown): boolean {
-  return invalidInputErrorSchema.safeParse(error).success;
-}
-
 /**
  * Run one native App Attest call, reporting a genuine rejection before it
  * propagates. The rejection is unchanged for the caller.
@@ -159,7 +153,7 @@ async function getAppleAdmission(challenge: string): Promise<AdmissionPayload> {
         keyId: storedKeyId,
       };
     } catch (error) {
-      if (!isInvalidKeyError(error) && !isInvalidInputError(error)) {
+      if (!isInvalidKeyAppAttestError(error) && !isInvalidInputAppAttestError(error)) {
         reportAppAttestFailure('generateAssertion', error);
         throw error;
       }
@@ -196,9 +190,15 @@ export async function persistAttestKey(keyId: string): Promise<void> {
 // failure so the next attempt retries instead of awaiting a rejected promise.
 let integrityProvider: Promise<void> | undefined = undefined;
 
-const PROVIDER_INVALID_CODE = 'ERR_APP_INTEGRITY_PROVIDER_INVALID';
-
-const providerInvalidErrorSchema = z.object({ code: z.literal(PROVIDER_INVALID_CODE) });
+/** Prepare the shared Play Integrity provider once and report a prepare failure once per attempt. */
+async function prepareIntegrityProvider(projectNumber: string): Promise<void> {
+  try {
+    await AppIntegrity.prepareIntegrityTokenProviderAsync(projectNumber);
+  } catch (error) {
+    reportPlayIntegrityFailure('prepareProvider', error);
+    throw error;
+  }
+}
 
 /**
  * One token request on the shared provider.
@@ -209,8 +209,12 @@ const providerInvalidErrorSchema = z.object({ code: z.literal(PROVIDER_INVALID_C
  * another caller already started survives. Every other failure keeps the
  * provider as it was.
  */
-async function requestIntegrityToken(projectNumber: string, requestHash: string): Promise<string> {
-  integrityProvider ??= AppIntegrity.prepareIntegrityTokenProviderAsync(projectNumber);
+async function requestIntegrityToken(
+  projectNumber: string,
+  requestHash: string,
+  willRetryProviderInvalid: boolean
+): Promise<string> {
+  integrityProvider ??= prepareIntegrityProvider(projectNumber);
   const provider = integrityProvider;
   try {
     await provider;
@@ -224,8 +228,14 @@ async function requestIntegrityToken(projectNumber: string, requestHash: string)
   try {
     return await AppIntegrity.requestIntegrityCheckAsync(requestHash);
   } catch (error) {
-    if (providerInvalidErrorSchema.safeParse(error).success && integrityProvider === provider) {
+    const isProviderInvalid = isProviderInvalidPlayIntegrityError(error);
+    if (isProviderInvalid && integrityProvider === provider) {
       integrityProvider = undefined;
+    }
+    if (isProviderInvalid && willRetryProviderInvalid) {
+      recordPlayIntegrityRecoveryBreadcrumb('requestIntegrityCheck', error);
+    } else {
+      reportPlayIntegrityFailure('requestIntegrityCheck', error);
     }
     throw error;
   }
@@ -243,13 +253,13 @@ async function requestIntegrityTokenWithReplacement(
   requestHash: string
 ): Promise<string> {
   try {
-    return await requestIntegrityToken(projectNumber, requestHash);
+    return await requestIntegrityToken(projectNumber, requestHash, true);
   } catch (error) {
-    if (!providerInvalidErrorSchema.safeParse(error).success) {
+    if (!isProviderInvalidPlayIntegrityError(error)) {
       throw error;
     }
   }
-  return requestIntegrityToken(projectNumber, requestHash);
+  return requestIntegrityToken(projectNumber, requestHash, false);
 }
 
 export async function requestPlayIntegrityToken(requestHash: string): Promise<string> {

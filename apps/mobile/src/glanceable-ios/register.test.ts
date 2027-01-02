@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   // second registration beside the Live Activity press subscription, so its
   // module is mocked here too.
   registerWidgetActionHandling: vi.fn(),
+  invalidateLiveActivitiesSystemSwitchCache: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -65,6 +66,9 @@ vi.mock('./widget-actions', () => ({
   registerWidgetActionHandling: mocks.registerWidgetActionHandling,
 }));
 vi.mock('./widget-logo', () => ({ ensureWidgetLogo: vi.fn() }));
+vi.mock('./system-switch', () => ({
+  invalidateLiveActivitiesSystemSwitchCache: mocks.invalidateLiveActivitiesSystemSwitchCache,
+}));
 vi.mock('@/i18n', () => ({ i18n: { on: vi.fn(), t: (key: string) => key } }));
 vi.mock('@/lib/glanceable/live-activity-switch', () => ({
   getLiveActivityEnabled: () => true,
@@ -170,6 +174,26 @@ describe('glanceable-ios register', () => {
     await vi.waitFor(() => {
       expect(mocks.sweepStrayActivities).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('invalidates the cached system switch before a foreground re-check', async () => {
+    mocks.platform.OS = 'ios';
+    vi.resetModules();
+    await import('./register');
+
+    for (const listener of mocks.appStateListeners) {
+      listener('background');
+    }
+    expect(mocks.invalidateLiveActivitiesSystemSwitchCache).not.toHaveBeenCalled();
+
+    for (const listener of mocks.appStateListeners) {
+      listener('active');
+    }
+    expect(mocks.invalidateLiveActivitiesSystemSwitchCache).toHaveBeenCalledTimes(1);
+    expect(mocks.recoverGlanceableActivityKit).toHaveBeenCalledTimes(1);
+    expect(
+      mocks.invalidateLiveActivitiesSystemSwitchCache.mock.invocationCallOrder[0]
+    ).toBeLessThan(mocks.recoverGlanceableActivityKit.mock.invocationCallOrder[0] ?? Infinity);
   });
 
   it('clears the denied latch on any foreground before sweeping', async () => {

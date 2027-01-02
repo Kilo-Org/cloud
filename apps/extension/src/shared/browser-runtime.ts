@@ -53,7 +53,12 @@ import {
 } from './browser-download-intercept';
 import { isDownloadBody } from './browser-download-body-sniff';
 import type { DownloadResponsePause } from './browser-download-intercept';
-import { INTERCEPT_POLL_MS, interceptWait } from './browser-download-intercept-wait';
+import {
+  INTERCEPT_POLL_MS,
+  INTERCEPT_START_GRACE_MS,
+  INTERCEPT_WAIT_MS,
+  interceptWait,
+} from './browser-download-intercept-wait';
 import type { InterceptWaitReading, InterceptWaitState } from './browser-download-intercept-wait';
 import type {
   InterceptedStop,
@@ -228,6 +233,36 @@ export interface BrowserDownloadsApi {
   };
 }
 
+/**
+ * Short bounded windows for a test that runs on real timers. Production leaves
+ * this unset and pays the module constants; a function resolves per use so a
+ * test may switch to fake timers and keep the production windows it advances.
+ */
+export interface BrowserRuntimeTimings {
+  readonly actionRendererSettleMs?: number;
+  readonly announceGraceMs?: number;
+  readonly announcePollMs?: number;
+  readonly announcePolls?: number;
+  readonly attributionWaitMs?: number;
+  readonly bodySniffMs?: number;
+  readonly guardLingerMs?: number;
+  readonly holdSettleMs?: number;
+  readonly interceptIdleDisarmMs?: number;
+  readonly interceptPollMs?: number;
+  readonly interceptStartGraceMs?: number;
+  readonly interceptWaitMs?: number;
+  readonly itemWaitMs?: number;
+  readonly keptDownloadPollMs?: number;
+  readonly keptDownloadPolls?: number;
+  readonly navigateDownloadPollMs?: number;
+  readonly navigateDownloadPolls?: number;
+  readonly observePollMs?: number;
+  readonly observePolls?: number;
+  readonly settlePollMs?: number;
+  readonly settlePolls?: number;
+  readonly startGraceMs?: number;
+}
+
 export interface BrowserRuntimeDeps {
   readonly debuggerApi: ChromeDebuggerApi | undefined;
   /**
@@ -250,6 +285,8 @@ export interface BrowserRuntimeDeps {
   readonly scriptingApi: BrowserScriptingApi | undefined;
   /** The session's sensitive approvals; one store per background runtime. */
   readonly stepTokens?: StepTokenStore | undefined;
+  /** Short bounded windows for a test on real timers; production leaves this unset. */
+  readonly timings?: (() => BrowserRuntimeTimings | undefined) | undefined;
   /**
    * The tab groups agent sessions live in. Optional so a test can inject its
    * own; the runtime otherwise builds one from `tabsApi`, so the D9 boundary
@@ -427,6 +464,72 @@ const DOWNLOAD_HOLD_SETTLE_MS = 2000;
  */
 const ACTION_RENDERER_SETTLE_MS = 250;
 
+/** How long a response that names no media type may take to hand over its body before it is stopped unread. */
+const INTERCEPT_BODY_SNIFF_MS = 1000;
+
+type ResolvedRuntimeTimings = Required<BrowserRuntimeTimings>;
+
+/** The windows every runtime pays unless a test passes shorter ones. */
+const PRODUCTION_TIMINGS: ResolvedRuntimeTimings = {
+  actionRendererSettleMs: ACTION_RENDERER_SETTLE_MS,
+  announceGraceMs: DOWNLOAD_ANNOUNCE_GRACE_MS,
+  announcePollMs: DOWNLOAD_ANNOUNCE_POLL_MS,
+  announcePolls: DOWNLOAD_ANNOUNCE_POLLS,
+  attributionWaitMs: ATTRIBUTION_WAIT_MS,
+  bodySniffMs: INTERCEPT_BODY_SNIFF_MS,
+  guardLingerMs: DOWNLOAD_GUARD_LINGER_MS,
+  holdSettleMs: DOWNLOAD_HOLD_SETTLE_MS,
+  interceptIdleDisarmMs: INTERCEPT_IDLE_DISARM_MS,
+  interceptPollMs: INTERCEPT_POLL_MS,
+  interceptStartGraceMs: INTERCEPT_START_GRACE_MS,
+  interceptWaitMs: INTERCEPT_WAIT_MS,
+  itemWaitMs: DOWNLOAD_ITEM_WAIT_MS,
+  keptDownloadPollMs: KEPT_DOWNLOAD_POLL_MS,
+  keptDownloadPolls: KEPT_DOWNLOAD_POLLS,
+  navigateDownloadPollMs: NAVIGATE_DOWNLOAD_POLL_MS,
+  navigateDownloadPolls: NAVIGATE_DOWNLOAD_POLLS,
+  observePollMs: DOWNLOAD_OBSERVE_POLL_MS,
+  observePolls: DOWNLOAD_OBSERVE_POLLS,
+  settlePollMs: DOWNLOAD_SETTLE_POLL_MS,
+  settlePolls: DOWNLOAD_SETTLE_POLLS,
+  startGraceMs: DOWNLOAD_START_GRACE_MS,
+};
+
+const resolveRuntimeTimings = (
+  overrides: BrowserRuntimeTimings | undefined
+): ResolvedRuntimeTimings =>
+  overrides === undefined
+    ? PRODUCTION_TIMINGS
+    : {
+        actionRendererSettleMs:
+          overrides.actionRendererSettleMs ?? PRODUCTION_TIMINGS.actionRendererSettleMs,
+        announceGraceMs: overrides.announceGraceMs ?? PRODUCTION_TIMINGS.announceGraceMs,
+        announcePollMs: overrides.announcePollMs ?? PRODUCTION_TIMINGS.announcePollMs,
+        announcePolls: overrides.announcePolls ?? PRODUCTION_TIMINGS.announcePolls,
+        attributionWaitMs: overrides.attributionWaitMs ?? PRODUCTION_TIMINGS.attributionWaitMs,
+        bodySniffMs: overrides.bodySniffMs ?? PRODUCTION_TIMINGS.bodySniffMs,
+        guardLingerMs: overrides.guardLingerMs ?? PRODUCTION_TIMINGS.guardLingerMs,
+        holdSettleMs: overrides.holdSettleMs ?? PRODUCTION_TIMINGS.holdSettleMs,
+        interceptIdleDisarmMs:
+          overrides.interceptIdleDisarmMs ?? PRODUCTION_TIMINGS.interceptIdleDisarmMs,
+        interceptPollMs: overrides.interceptPollMs ?? PRODUCTION_TIMINGS.interceptPollMs,
+        interceptStartGraceMs:
+          overrides.interceptStartGraceMs ?? PRODUCTION_TIMINGS.interceptStartGraceMs,
+        interceptWaitMs: overrides.interceptWaitMs ?? PRODUCTION_TIMINGS.interceptWaitMs,
+        itemWaitMs: overrides.itemWaitMs ?? PRODUCTION_TIMINGS.itemWaitMs,
+        keptDownloadPollMs: overrides.keptDownloadPollMs ?? PRODUCTION_TIMINGS.keptDownloadPollMs,
+        keptDownloadPolls: overrides.keptDownloadPolls ?? PRODUCTION_TIMINGS.keptDownloadPolls,
+        navigateDownloadPollMs:
+          overrides.navigateDownloadPollMs ?? PRODUCTION_TIMINGS.navigateDownloadPollMs,
+        navigateDownloadPolls:
+          overrides.navigateDownloadPolls ?? PRODUCTION_TIMINGS.navigateDownloadPolls,
+        observePollMs: overrides.observePollMs ?? PRODUCTION_TIMINGS.observePollMs,
+        observePolls: overrides.observePolls ?? PRODUCTION_TIMINGS.observePolls,
+        settlePollMs: overrides.settlePollMs ?? PRODUCTION_TIMINGS.settlePollMs,
+        settlePolls: overrides.settlePolls ?? PRODUCTION_TIMINGS.settlePolls,
+        startGraceMs: overrides.startGraceMs ?? PRODUCTION_TIMINGS.startGraceMs,
+      };
+
 /**
  * One download this call stopped: its file is gone, still being written, or
  * kept under a name. Every outcome names the file, because a report that
@@ -493,8 +596,15 @@ type RedeemedApproval =
  */
 const keptDownloadText = async (
   api: BrowserDownloadsApi | undefined,
-  destination: string,
-  startedAt: number
+  {
+    destination,
+    startedAt,
+    timings,
+  }: {
+    readonly destination: string;
+    readonly startedAt: number;
+    readonly timings: ResolvedRuntimeTimings;
+  }
 ): Promise<string | undefined> => {
   if (api?.search === undefined) {
     return undefined;
@@ -504,7 +614,7 @@ const keptDownloadText = async (
   /** Whether the browser created a download at all: a navigate that started none keeps its own error. */
   let created = false;
 
-  for (let attempt = 0; attempt < KEPT_DOWNLOAD_POLLS; attempt += 1) {
+  for (let attempt = 0; attempt < timings.keptDownloadPolls; attempt += 1) {
     try {
       // eslint-disable-next-line no-await-in-loop -- the browser creates the download on its own schedule
       const found = await api.search({ url: destination });
@@ -531,7 +641,7 @@ const keptDownloadText = async (
     }
 
     // eslint-disable-next-line no-await-in-loop -- bounded wait for the browser to name the item
-    await after(KEPT_DOWNLOAD_POLL_MS);
+    await after(timings.keptDownloadPollMs);
   }
 
   if (!created) {
@@ -630,7 +740,8 @@ const startedByThisCall = (
  */
 const discardDownload = async (
   api: BrowserDownloadsApi,
-  item: BrowserDownloadItem
+  item: BrowserDownloadItem,
+  timings: ResolvedRuntimeTimings
 ): Promise<DiscardOutcome> => {
   let cancelled = true;
 
@@ -669,7 +780,7 @@ const discardDownload = async (
   }
 
   // Still in progress: the call reports the download now, and whatever file lands is deleted off its path.
-  void finishDownload(api, item.id);
+  void finishDownload(api, item.id, timings);
 
   return cancelled
     ? { filename: fileNameOf(reached), kind: 'removed' }
@@ -720,8 +831,12 @@ const lookUpDownload = async (api: BrowserDownloadsApi, id: number): Promise<Dow
  * answered: the browser may need a moment to finish writing it, and the tab
  * must not wait for a file the model does not read.
  */
-const finishDownload = async (api: BrowserDownloadsApi, id: number): Promise<void> => {
-  await settledDownload(api, id);
+const finishDownload = async (
+  api: BrowserDownloadsApi,
+  id: number,
+  timings: ResolvedRuntimeTimings
+): Promise<void> => {
+  await settledDownload(api, id, timings);
 
   try {
     await api.removeFile?.(id);
@@ -749,9 +864,10 @@ const fileNameOf = (item: BrowserDownloadItem): string => {
  */
 const settledDownload = async (
   api: BrowserDownloadsApi,
-  id: number
+  id: number,
+  timings: ResolvedRuntimeTimings
 ): Promise<BrowserDownloadItem | undefined> => {
-  for (let attempt = 0; attempt < DOWNLOAD_SETTLE_POLLS; attempt += 1) {
+  for (let attempt = 0; attempt < timings.settlePolls; attempt += 1) {
     // eslint-disable-next-line no-await-in-loop -- bounded wait for the browser to finish the item
     const item = await readDownload(api, id);
 
@@ -760,7 +876,7 @@ const settledDownload = async (
     }
 
     // eslint-disable-next-line no-await-in-loop -- see above
-    await after(DOWNLOAD_SETTLE_POLL_MS);
+    await after(timings.settlePollMs);
   }
 
   return readDownload(api, id);
@@ -776,13 +892,15 @@ const findNavigateDownloads = async ({
   navigation,
   owned,
   startedAt,
+  timings,
 }: {
   readonly api: BrowserDownloadsApi;
   readonly navigation: { readonly destination: string };
   readonly owned: (item: BrowserDownloadItem) => boolean;
   readonly startedAt: number;
+  readonly timings: ResolvedRuntimeTimings;
 }): Promise<readonly BrowserDownloadItem[]> => {
-  for (let attempt = 0; attempt < NAVIGATE_DOWNLOAD_POLLS; attempt += 1) {
+  for (let attempt = 0; attempt < timings.navigateDownloadPolls; attempt += 1) {
     try {
       // eslint-disable-next-line no-await-in-loop -- one search per bounded attempt
       const found = await api.search?.({
@@ -801,7 +919,7 @@ const findNavigateDownloads = async ({
     }
 
     // eslint-disable-next-line no-await-in-loop -- bounded wait for the browser to create it
-    await after(NAVIGATE_DOWNLOAD_POLL_MS);
+    await after(timings.navigateDownloadPollMs);
   }
 
   return [];
@@ -980,8 +1098,6 @@ interface InterceptSettlement {
 
 /** How many answered request ids the tab's interceptor remembers before forgetting the oldest. */
 const INTERCEPT_ANSWERED_LIMIT = 1024;
-/** How long a response that names no media type may take to hand over its body before it is stopped unread. */
-const INTERCEPT_BODY_SNIFF_MS = 1000;
 const pausedBodySchema = z.object({
   base64Encoded: z.boolean().default(false),
   body: z.string().default(''),
@@ -1046,9 +1162,13 @@ interface ActiveResponseInterceptor {
  */
 const createTabResponseInterceptor = (
   session: BrowserToolSession,
-  onLateStopped: (ownerSession: string | undefined, stop: InterceptedStop) => void,
-  onActivity: () => void
+  hooks: {
+    readonly onActivity: () => void;
+    readonly onLateStopped: (ownerSession: string | undefined, stop: InterceptedStop) => void;
+    readonly timings: ResolvedRuntimeTimings;
+  }
 ): ResponseInterceptor => {
+  const { onActivity, onLateStopped, timings } = hooks;
   let ownerSession: string | undefined = undefined;
   let ownedArmIncarnation = 0;
   let activeStopped: InterceptedStop[] | undefined = undefined;
@@ -1093,7 +1213,7 @@ const createTabResponseInterceptor = (
    */
   const bodyIsDownload = async (pause: DownloadResponsePause): Promise<boolean> => {
     const late = Promise.withResolvers<undefined>();
-    const timer = setTimeout(late.resolve, INTERCEPT_BODY_SNIFF_MS);
+    const timer = setTimeout(late.resolve, timings.bodySniffMs);
 
     try {
       const answered = await Promise.race([
@@ -1286,7 +1406,11 @@ const createTabResponseInterceptor = (
 
         // eslint-disable-next-line no-await-in-loop -- one bounded poll, then the state decides again
         const reading = readingSupplier();
-        const next = interceptWait(state, { ...reading, answeredIds });
+        const next = interceptWait(
+          state,
+          { ...reading, answeredIds },
+          { startGraceMs: timings.interceptStartGraceMs, waitMs: timings.interceptWaitMs }
+        );
 
         if (next.step === 'keep_armed') {
           break;
@@ -1295,7 +1419,7 @@ const createTabResponseInterceptor = (
         ({ state } = next);
 
         // eslint-disable-next-line no-await-in-loop -- one bounded poll for the pause this call is owed
-        await Promise.race([after(INTERCEPT_POLL_MS), disarmSignal.promise]);
+        await Promise.race([after(timings.interceptPollMs), disarmSignal.promise]);
       }
 
       if (activeStopped === stopped) {
@@ -1465,6 +1589,7 @@ const observeDownloads = async ({
   api,
   mine,
   polls,
+  pollMs,
   startedAt,
 }: {
   readonly api: BrowserDownloadsApi;
@@ -1472,6 +1597,7 @@ const observeDownloads = async ({
   readonly mine: (item: BrowserDownloadItem) => boolean;
   /** How many searches to spend: one for a call that saw no sign, the bounded window for one that did. */
   readonly polls: number;
+  readonly pollMs: number;
   readonly startedAt: number;
 }): Promise<readonly BrowserDownloadItem[]> => {
   for (let attempt = 0; attempt < polls; attempt += 1) {
@@ -1489,7 +1615,7 @@ const observeDownloads = async ({
     }
 
     // eslint-disable-next-line no-await-in-loop -- bounded wait for the browser to create it
-    await after(DOWNLOAD_OBSERVE_POLL_MS);
+    await after(pollMs);
   }
 
   return [];
@@ -1518,19 +1644,21 @@ const awaitStartedDownload = async ({
   attachmentResponse,
   pendingNavigation,
   stopped,
+  timings,
 }: {
   readonly announced: () => number;
   readonly attachmentResponse: () => boolean;
   readonly pendingNavigation: () => number;
   /** Whether the guard already has a download of its own: the item was named while waiting. */
   readonly stopped: () => boolean;
+  readonly timings: ResolvedRuntimeTimings;
 }): Promise<{ readonly announced: number; readonly signalled: boolean }> => {
   const start = Date.now();
   let count = 0;
   let started = false;
   let idleAt = start;
 
-  for (let attempt = 0; attempt < DOWNLOAD_ANNOUNCE_POLLS; attempt += 1) {
+  for (let attempt = 0; attempt < timings.announcePolls; attempt += 1) {
     count += announced();
 
     if (stopped()) {
@@ -1549,19 +1677,19 @@ const awaitStartedDownload = async ({
 
     // A call that started no navigation cannot have started a download: the start grace is all it pays.
     if (!started) {
-      if (now - start >= DOWNLOAD_START_GRACE_MS) {
+      if (now - start >= timings.startGraceMs) {
         return { announced: count, signalled: false };
       }
-    } else if (count === 0 && pending === 0 && now - idleAt >= DOWNLOAD_ANNOUNCE_GRACE_MS) {
+    } else if (count === 0 && pending === 0 && now - idleAt >= timings.announceGraceMs) {
       // Its navigation answered with a page, and no download was announced in the grace: nothing is coming.
       return { announced: count, signalled: true };
-    } else if (count > 0 && now - idleAt >= DOWNLOAD_ANNOUNCE_GRACE_MS) {
+    } else if (count > 0 && now - idleAt >= timings.announceGraceMs) {
       // The tab announced a download: the browser names the item a moment later, then the wait is over.
       return { announced: count, signalled: true };
     }
 
     // eslint-disable-next-line no-await-in-loop -- one live-state poll per bounded attempt
-    await after(DOWNLOAD_ANNOUNCE_POLL_MS);
+    await after(timings.announcePollMs);
   }
 
   return { announced: count, signalled: started };
@@ -1590,9 +1718,10 @@ const armDownloadGuard = (
     readonly exempt?: ((item: BrowserDownloadItem) => boolean) | undefined;
     /** The same file before the browser names it: an announcement of its url is its own, and never a stop's. */
     readonly exemptUrl?: ((url: string, tabId: number) => boolean) | undefined;
+    readonly timings: ResolvedRuntimeTimings;
   }
 ): DownloadGuard => {
-  const { exempt, exemptUrl, ledger, linger } = hooks;
+  const { exempt, exemptUrl, ledger, linger, timings } = hooks;
   const { attempt } = hooks;
   const { navigation, step, tab, tabIds } = attribution;
   const session = step?.session ?? '';
@@ -1713,7 +1842,7 @@ const armDownloadGuard = (
 
     created = true;
 
-    const discarded = discardDownload(api, item);
+    const discarded = discardDownload(api, item, timings);
 
     if (!closed && (claim === 'own' || claim === 'linked')) {
       // Exactly the stops this call reports: an item another record owns, or one after the report, is not its file.
@@ -1790,7 +1919,13 @@ const armDownloadGuard = (
         const landed = created || (await navigation.landed().catch(() => true));
 
         if (!landed) {
-          for (const item of await findNavigateDownloads({ api, navigation, owned, startedAt })) {
+          for (const item of await findNavigateDownloads({
+            api,
+            navigation,
+            owned,
+            startedAt,
+            timings,
+          })) {
             stop(item);
           }
         }
@@ -1811,6 +1946,7 @@ const armDownloadGuard = (
           attachmentResponse: attribution.witness.attachmentResponse,
           pendingNavigation: attribution.witness.pendingNavigation,
           stopped: () => stops.size > 0,
+          timings,
         });
 
         ({ signalled } = waited);
@@ -1824,7 +1960,8 @@ const armDownloadGuard = (
           api,
           mine: candidate =>
             !notThisCalls(candidate) && startedByThisCall(candidate, tab, tabIds()),
-          polls: signalled ? DOWNLOAD_OBSERVE_POLLS : 1,
+          pollMs: timings.observePollMs,
+          polls: signalled ? timings.observePolls : 1,
           startedAt,
         })) {
           stop(item);
@@ -1859,7 +1996,7 @@ const armDownloadGuard = (
         });
         linger?.armed({ end, since: startedAt });
         void (async (): Promise<void> => {
-          await after(DOWNLOAD_GUARD_LINGER_MS);
+          await after(timings.guardLingerMs);
           end();
         })();
       };
@@ -1911,13 +2048,16 @@ const after = (milliseconds: number): Promise<void> => {
  * by {@link ACTION_RENDERER_SETTLE_MS} so a dialog or a busy page cannot hold the
  * call open; a page that navigated away needs no extra wait.
  */
-const settleActionEffects = async (session: BrowserToolSession): Promise<void> => {
+const settleActionEffects = async (
+  session: BrowserToolSession,
+  rendererSettleMs: number
+): Promise<void> => {
   if (session.backend !== 'debugger' || session.pendingDialog() !== undefined) {
     return;
   }
 
   const { promise: deadline, resolve } = Promise.withResolvers<void>();
-  const timer = setTimeout(resolve, ACTION_RENDERER_SETTLE_MS);
+  const timer = setTimeout(resolve, rendererSettleMs);
 
   try {
     await Promise.race([
@@ -2117,8 +2257,11 @@ export const createBrowserRuntime = ({
   stepTokens,
   tabGroups,
   tabsApi,
+  timings: timingOverrides,
 }: BrowserRuntimeDeps): BrowserRuntime => {
   const tokens = stepTokens ?? createStepTokenStore(now === undefined ? {} : { now });
+  /** The bounded windows this runtime pays: a test may shorten them while it runs on real timers. */
+  const currentTimings = (): ResolvedRuntimeTimings => resolveRuntimeTimings(timingOverrides?.());
   // One WebMCP discovery/execution pair for every caller of this runtime: a CLI agent's call carries no options of its own, and reaches the page the way the panel's does.
   const runtimeWebMcpHooks = webMcpDispatchHooks(scriptingApi);
   const groups =
@@ -3018,7 +3161,7 @@ export const createBrowserRuntime = ({
           // A record speaks only for the downloads of its own window: an approved repeat's kept file of the same
           // Url started later, and stopping it would delete a file the human approved and report nothing.
           record.since <= at &&
-          at <= record.since + DOWNLOAD_GUARD_LINGER_MS
+          at <= record.since + currentTimings().guardLingerMs
       )
       .toSorted((left, right) => left.since - right.since)
       .at(-1);
@@ -3186,7 +3329,7 @@ export const createBrowserRuntime = ({
       record => record.itemId === undefined && record.kind !== 'stopping'
     );
     const watches = [...openWatches.values()].filter(
-      watch => watch.session === session && watch.since + DOWNLOAD_GUARD_LINGER_MS > checkedAt
+      watch => watch.session === session && watch.since + currentTimings().guardLingerMs > checkedAt
     );
     const api = downloadsApi?.();
 
@@ -3350,7 +3493,7 @@ export const createBrowserRuntime = ({
       return;
     }
 
-    settleDownload(owner.session, item.id, await discardDownload(api, item));
+    settleDownload(owner.session, item.id, await discardDownload(api, item, currentTimings()));
   };
 
   /** The reports this session owes without a search: what the ledger already knows. Each stays as the stop's own memory. */
@@ -3407,7 +3550,7 @@ export const createBrowserRuntime = ({
     }
 
     if (listed.kind === 'found') {
-      return discardDownload(api, listed.item);
+      return discardDownload(api, listed.item, currentTimings());
     }
 
     // The item left the history, and that alone does not prove its file went with it: delete it once more by id.
@@ -3474,7 +3617,7 @@ export const createBrowserRuntime = ({
     };
 
     for (const [key, record] of records) {
-      if (record.kind === 'stopping' && record.since + DOWNLOAD_GUARD_LINGER_MS < at) {
+      if (record.kind === 'stopping' && record.since + currentTimings().guardLingerMs < at) {
         // eslint-disable-next-line no-await-in-loop -- one overdue stop at a time, each its own item
         await settleOne(key, record);
       }
@@ -3492,7 +3635,7 @@ export const createBrowserRuntime = ({
     for (const [key, record] of records) {
       // Only a record that has already been reported is memory. Pruning a running stop would let its outcome land on
       // Nothing — a file the browser kept would never be named — so it stays until the settlement above writes it.
-      if (record.kind === 'reported' && record.since + DOWNLOAD_GUARD_LINGER_MS < at) {
+      if (record.kind === 'reported' && record.since + currentTimings().guardLingerMs < at) {
         records.delete(key);
       }
     }
@@ -3824,7 +3967,7 @@ export const createBrowserRuntime = ({
       // Move the tabs to dormant instead of forgetting them: Chrome is about to stop an idle worker, and the next
       // Woken worker or call arms the watcher again without leaving Fetch armed while nobody can answer it.
       void disarmAllTabInterceptors(true);
-    }, INTERCEPT_IDLE_DISARM_MS);
+    }, currentTimings().interceptIdleDisarmMs);
 
     interceptIdleTimer.unref?.();
   };
@@ -3865,11 +4008,11 @@ export const createBrowserRuntime = ({
       let interceptor = tabInterceptors.get(tabId);
 
       if (interceptor === undefined) {
-        interceptor = createTabResponseInterceptor(
-          tabSession,
-          noteLateIntercepted,
-          touchInterceptorActivity
-        );
+        interceptor = createTabResponseInterceptor(tabSession, {
+          onActivity: touchInterceptorActivity,
+          onLateStopped: noteLateIntercepted,
+          timings: currentTimings(),
+        });
         tabInterceptors.set(tabId, interceptor);
       }
 
@@ -4477,6 +4620,7 @@ export const createBrowserRuntime = ({
           lingers.delete(attribution.tab.tabId);
         },
       },
+      timings: currentTimings(),
     });
   };
 
@@ -5859,7 +6003,8 @@ export const createBrowserRuntime = ({
               attempt: `call-${String(guardArmedAt)}-${String(runTabId)}`,
               session: sessionKey,
               tabId: runTabId,
-              until: guardArmedAt + DOWNLOAD_HOLD_SETTLE_MS + ATTRIBUTION_WAIT_MS,
+              until:
+                guardArmedAt + currentTimings().holdSettleMs + currentTimings().attributionWaitMs,
               url: destination ?? '',
             };
             downloadHold.navigate(navigateExpectation);
@@ -6046,7 +6191,10 @@ export const createBrowserRuntime = ({
           if (downloadHold !== undefined && navigateExpectation !== null) {
             navigateExpectation = {
               ...navigateExpectation,
-              until: settleEnteredAt + DOWNLOAD_HOLD_SETTLE_MS + ATTRIBUTION_WAIT_MS,
+              until:
+                settleEnteredAt +
+                currentTimings().holdSettleMs +
+                currentTimings().attributionWaitMs,
             };
             downloadHold.navigate(navigateExpectation);
           }
@@ -6057,7 +6205,9 @@ export const createBrowserRuntime = ({
           // Item after the command returns, so a short start grace would report a delayed file as blocked.
           return (
             (await downloadHold?.settle(settleSession, {
-              graceMs: downloadApproved ? DOWNLOAD_HOLD_SETTLE_MS : DOWNLOAD_START_GRACE_MS,
+              graceMs: downloadApproved
+                ? currentTimings().holdSettleMs
+                : currentTimings().startGraceMs,
               sign: (): DownloadSign => {
                 if (signedDownload() !== null || navigatedToFile || hasAttachmentResponse()) {
                   return 'download';
@@ -6071,7 +6221,9 @@ export const createBrowserRuntime = ({
               // An approved call waits for the one file its approval bought: the browser creates its item a moment
               // After the command returns, and a re-download of a delayed attachment was measured 13 ms past the
               // Announcement bound. Every other call pays the shorter bound.
-              timeoutMs: downloadApproved ? DOWNLOAD_HOLD_SETTLE_MS : DOWNLOAD_ITEM_WAIT_MS,
+              timeoutMs: downloadApproved
+                ? currentTimings().holdSettleMs
+                : currentTimings().itemWaitMs,
             })) ?? null
           );
         };
@@ -6189,7 +6341,7 @@ export const createBrowserRuntime = ({
           // Input command answered, and a loaded machine can deliver that request past the guard's start grace.
           // A dialog answer resumes the page in its own handler and needs no extra evaluate that could re-enter it.
           if (!taken && downloadTier !== 'none' && toolName !== 'browser_handle_dialog') {
-            await settleActionEffects(runSession);
+            await settleActionEffects(runSession, currentTimings().actionRendererSettleMs);
           }
 
           if (guardDownloads && !downloadApproved) {
@@ -6577,7 +6729,11 @@ export const createBrowserRuntime = ({
           destination !== undefined &&
           !settled.ok &&
           settled.error.includes('ERR_ABORTED')
-            ? await keptDownloadText(guardApi, destination, callStartedAt)
+            ? await keptDownloadText(guardApi, {
+                destination,
+                startedAt: callStartedAt,
+                timings: currentTimings(),
+              })
             : undefined;
 
         // The file the approval let through is named on the success too: the model must be able to point at what

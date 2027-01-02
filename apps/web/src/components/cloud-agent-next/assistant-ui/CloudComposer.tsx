@@ -30,6 +30,7 @@ import { Brain } from 'lucide-react';
 import { MobileToolbarPopover } from '../MobileToolbarPopover';
 import { AttachmentPreviewStrip } from '../AttachmentPreviewStrip';
 import {
+  shouldCancelCloudAgentAttachmentUpload,
   useCloudAgentAttachmentUpload,
   type CloudAgentAttachmentFile,
   type UseCloudAgentAttachmentUploadOptions,
@@ -44,6 +45,7 @@ import {
   acceptedSubmissionAttachmentIdsToRemove,
   getChatInputPresentationCommands,
   isWorktreeNewChatCommand,
+  parseSlashCommand,
   shouldRejectAttachedSlashCommand,
 } from '../chat-input-attachments';
 import {
@@ -65,9 +67,7 @@ function normalizeRestoredAttachments(
   attachments: readonly CloudAgentAttachmentFile[]
 ): CloudAgentAttachmentFile[] {
   return attachments.map(attachment =>
-    attachment.status === 'processing' ||
-    attachment.status === 'pending' ||
-    attachment.status === 'uploading'
+    shouldCancelCloudAgentAttachmentUpload(attachment.status)
       ? { ...attachment, status: 'error', error: 'Upload interrupted' }
       : attachment
   );
@@ -424,13 +424,7 @@ export function CloudComposer({
       // client-rejected send must leave its rows pending so the reaper can
       // delete the orphaned objects.
       let accepted = false;
-      const slashMatch = onSendCommand
-        ? /^\s*\/([\w.-]+)(?:\s+([\s\S]*))?\s*$/.exec(trimmed)
-        : null;
-      const slashCommand =
-        slashMatch && slashCommands?.some(c => c.trigger === slashMatch[1])
-          ? { command: slashMatch[1], args: slashMatch[2]?.trim() ?? '' }
-          : null;
+      const slashCommand = onSendCommand ? parseSlashCommand(trimmed, slashCommands) : null;
 
       if (
         shouldRejectAttachedSlashCommand(

@@ -377,12 +377,18 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
     ];
     const setGate = Promise.withResolvers<undefined>();
     const setStarted = Promise.withResolvers<undefined>();
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const { clearCurrentSshSessionOwner, markPreRuntimeSshOwnerVerified, recordSshSessionOwner } =
+      await import('./owner');
+
+    // Move the tracked mirror away from user-a so rehydration has a real
+    // owner write to suspend on rather than an identical-value no-op.
+    await markPreRuntimeSshOwnerVerified();
+    await recordSshSessionOwner('user-b');
     state.setItemGate = setGate.promise;
     state.onSetItem = () => {
       setStarted.resolve(undefined);
     };
-    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
-    const { clearCurrentSshSessionOwner } = await import('./owner');
     const store = await import('./session-store');
     const { live } = await import('./live');
     const { rehydrateSshSessions } = await import('./rehydrate');

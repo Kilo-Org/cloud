@@ -5,12 +5,20 @@
 // Bitbucket have no per-user GitHub authorization to check — their
 // connectivity is the integration status the s4 endpoints expose
 // (`getGitLabStatus` personal + org, `getBitbucketReadiness` org), so this
-// hook force-refetches that status and invalidates `providerReview` once the
-// provider answers connected.
+// hook force-refetches that status and, once the provider answers connected,
+// reconciles page one of that provider's `providerReview` queries.
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
+import * as z from 'zod';
 
+import {
+  organizationBitbucketReadinessQueryOptions,
+  organizationGitLabStatusQueryOptions,
+  personalGitLabStatusQueryOptions,
+  providerStatusOrganizationId,
+} from '@/lib/hooks/provider-status-query';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { useTRPC } from '@/lib/trpc';
 
 type ProviderConnectionPlatform = 'gitlab' | 'bitbucket';
@@ -33,6 +41,23 @@ export type ProviderConnectionStatus = {
   readonly instanceUrl: string | null;
 };
 
+const providerPlatformSchema = z.enum(['gitlab', 'bitbucket']);
+const wrappedProviderDescriptorSchema = z.looseObject({
+  input: z.looseObject({ platform: providerPlatformSchema }),
+});
+const bareProviderDescriptorSchema = z.looseObject({ platform: providerPlatformSchema });
+
+/** The provider a cached `providerReview` query belongs to, read from its input. */
+function readProviderPlatform(queryKey: readonly unknown[]): ProviderConnectionPlatform | null {
+  const descriptor = queryKey[1];
+  const wrapped = wrappedProviderDescriptorSchema.safeParse(descriptor);
+  if (wrapped.success) {
+    return wrapped.data.input.platform;
+  }
+  const bare = bareProviderDescriptorSchema.safeParse(descriptor);
+  return bare.success ? bare.data.platform : null;
+}
+
 /**
  * Force-fresh provider connection check. Bitbucket Cloud is
  * organization-context only, so a personal scope has nothing to check and
@@ -45,12 +70,14 @@ export function useCheckProviderConnection() {
   const fetchProviderStatus = async (
     input: CheckProviderConnectionInput
   ): Promise<ProviderConnectionStatus> => {
+    const organizationId = providerStatusOrganizationId(input.organizationId);
     if (input.platform === 'gitlab') {
-      if (input.organizationId) {
+      // Personal and organization procedures resolve to nominally distinct
+      // tRPC option types even when structurally identical, so the branches
+      // stay separate instead of spreading a ternary into one query call.
+      if (organizationId === null) {
         const status = await queryClient.query({
-          ...trpc.organizations.reviewAgent.getGitLabStatus.queryOptions({
-            organizationId: input.organizationId,
-          }),
+          ...personalGitLabStatusQueryOptions(trpc),
           staleTime: 0,
         });
         return {
@@ -59,7 +86,7 @@ export function useCheckProviderConnection() {
         };
       }
       const status = await queryClient.query({
-        ...trpc.personalReviewAgent.getGitLabStatus.queryOptions(),
+        ...organizationGitLabStatusQueryOptions(trpc, organizationId),
         staleTime: 0,
       });
       return {
@@ -67,13 +94,11 @@ export function useCheckProviderConnection() {
         instanceUrl: status.integration?.instanceUrl ?? null,
       };
     }
-    if (!input.organizationId) {
+    if (organizationId === null) {
       return { connected: false, instanceUrl: null };
     }
     const status = await queryClient.query({
-      ...trpc.organizations.reviewAgent.getBitbucketReadiness.queryOptions({
-        organizationId: input.organizationId,
-      }),
+      ...organizationBitbucketReadinessQueryOptions(trpc, organizationId),
       staleTime: 0,
     });
     // Bitbucket Cloud is a single host, so there is no instance to name.
@@ -84,7 +109,17 @@ export function useCheckProviderConnection() {
     mutationFn: async (input: CheckProviderConnectionInput) => {
       const status = await fetchProviderStatus(input);
       if (status.connected) {
-        await queryClient.invalidateQueries(trpc.providerReview.pathFilter());
+        const providerPrefix = trpc.providerReview.pathFilter().queryKey;
+        const excludeQueryKeys = queryClient
+          .getQueryCache()
+          .findAll({ queryKey: providerPrefix })
+          .map(query => query.queryKey)
+          .filter(queryKey => readProviderPlatform(queryKey) !== input.platform);
+        await reconcileFirstPage(
+          queryClient,
+          providerPrefix,
+          excludeQueryKeys.length > 0 ? { excludeQueryKeys } : {}
+        );
       }
       return status;
     },

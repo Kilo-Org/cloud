@@ -62,6 +62,7 @@ describe('Cloud Agent Next caller transport', () => {
     expect(urlFetch).toHaveBeenCalledExactlyOnceWith(`${base}/trpc/prepareSession`, {
       method: 'POST',
       redirect: 'manual',
+      signal: expect.any(AbortSignal),
       headers: {
         'Content-Type': 'application/json',
         ...customerHeaders,
@@ -93,6 +94,7 @@ describe('Cloud Agent Next caller transport', () => {
     expect(urlFetch).toHaveBeenCalledExactlyOnceWith(`${PRODUCTION_URL}/trpc/prepareSession`, {
       method: 'POST',
       redirect: 'manual',
+      signal: expect.any(AbortSignal),
       headers: {
         'Content-Type': 'application/json',
         ...customerHeaders,

@@ -5,6 +5,7 @@ import {
   decryptKeyedEnvelope,
   encryptKeyedEnvelope,
   GcpKmsError,
+  GcpKmsIntegrityError,
   type ActiveEnvelopePublicKey,
   type EnvelopePrivateKeySlots,
   type GcpKmsDecrypter,
@@ -45,6 +46,18 @@ export class SlackCredentialDecryptionError extends Error {
   constructor(readonly kind: SlackOAuthSecretKind) {
     super(`Failed to decrypt Slack ${kind} token`);
     this.name = 'SlackCredentialDecryptionError';
+  }
+}
+
+/**
+ * Cloud KMS refused or could not be reached in a way that says nothing about the
+ * stored ciphertext (auth/IAM, configuration, or an unusable response). Callers must
+ * treat it as retryable/unreadable-right-now, not as proof the row is broken.
+ */
+export class SlackCredentialDecryptionUnavailableError extends SlackCredentialDecryptionError {
+  constructor(kind: SlackOAuthSecretKind) {
+    super(kind);
+    this.name = 'SlackCredentialDecryptionUnavailableError';
   }
 }
 
@@ -92,7 +105,9 @@ export async function encryptSlackCredentialSecret(
 /**
  * Production reads only KMS envelopes on `slack-oauth` and never loads the RSA keyset.
  * A Cloud KMS outage throws `SlackCredentialKeysetReadError`, the same retryable
- * signal as a keyset read outage; other KMS failures are `SlackCredentialDecryptionError`.
+ * signal as a keyset read outage. A provider/transport integrity failure (CRC32C mismatch)
+ * says nothing about the stored envelope and is `SlackCredentialDecryptionUnavailableError`;
+ * only an envelope authentication failure or rejected request proves the row is unreadable.
  * Outside Vercel production no WIF identity exists, so without an injected decrypter a
  * KMS row fails as unreadable instead of attempting a Vercel OIDC exchange.
  */
@@ -111,8 +126,19 @@ export async function decryptSlackCredentialSecret(
         buildSlackOAuthCredentialAad({ ...identity, kind })
       );
     } catch (error) {
-      if (error instanceof GcpKmsError && error.kind === 'transient') {
-        throw new SlackCredentialKeysetReadError();
+      if (error instanceof GcpKmsError) {
+        if (error.kind === 'transient') {
+          throw new SlackCredentialKeysetReadError();
+        }
+        if (
+          error.kind === 'auth' ||
+          error.kind === 'configuration' ||
+          error.kind === 'format' ||
+          (error instanceof GcpKmsIntegrityError && error.reason === 'kms_crc32c')
+        ) {
+          // Do not retain provider-controlled envelope internals in the cause chain.
+          throw new SlackCredentialDecryptionUnavailableError(kind);
+        }
       }
       // Do not retain provider-controlled envelope internals in the cause chain.
       throw new SlackCredentialDecryptionError(kind);

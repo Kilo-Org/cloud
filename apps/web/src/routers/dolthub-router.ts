@@ -14,7 +14,7 @@ import {
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
-import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
+import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
 import * as dolthubService from '@/lib/integrations/dolthub-service';
 
 /**
@@ -40,7 +40,7 @@ export const dolthubRouter = createTRPCRouter({
     }
 
     return {
-      installed: integration.integration_status === 'active',
+      installed: isPlatformIntegrationActive(integration),
       installation: {
         status: integration.integration_status,
         installedAt: integration.installed_at,
@@ -81,7 +81,7 @@ export const dolthubRouter = createTRPCRouter({
       }
       const owner = resolveOwner(ctx, input?.organizationId);
       const integration = await dolthubService.getInstallation(owner);
-      if (!integration || integration.integration_status !== INTEGRATION_STATUS.ACTIVE) {
+      if (!integration || !isPlatformIntegrationActive(integration)) {
         return null;
       }
 
@@ -112,7 +112,7 @@ export const dolthubRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const owner = await resolveAuthorizedOwner(ctx, input.organizationId);
       const integration = await dolthubService.getInstallation(owner);
-      if (!integration) {
+      if (!integration || !isPlatformIntegrationActive(integration)) {
         throw new TRPCError({
           code: 'PRECONDITION_FAILED',
           message: 'DoltHub integration is not installed',
@@ -135,7 +135,7 @@ export const dolthubRouter = createTRPCRouter({
     .query(async ({ ctx, input }): Promise<{ username: string } | null> => {
       const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
       const integration = await dolthubService.getInstallation(owner);
-      if (!integration || integration.integration_status !== INTEGRATION_STATUS.ACTIVE) {
+      if (!integration || !isPlatformIntegrationActive(integration)) {
         return null;
       }
 
@@ -161,7 +161,7 @@ export const dolthubRouter = createTRPCRouter({
       const owner = await resolveAuthorizedOwner(ctx, input.organizationId);
       const integration = await dolthubService.getInstallation(owner);
       const token =
-        integration && integration.integration_status === INTEGRATION_STATUS.ACTIVE
+        integration && isPlatformIntegrationActive(integration)
           ? await dolthubService.getValidDoltHubToken(integration)
           : null;
 

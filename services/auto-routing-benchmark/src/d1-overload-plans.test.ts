@@ -5,6 +5,10 @@
  * applies, and the query-plan assertions fail if a rewrite stops using the primary key or
  * the index it was introduced for. The plan checks are the load bound: a scan is the bug.
  */
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Hono } from 'hono';
 import { drizzle } from 'drizzle-orm/d1';
 import { DatabaseSync } from 'node:sqlite';
@@ -31,17 +35,19 @@ import {
 } from './paid-case-store';
 import {
   LANE_CANCELLED_CASE_COUNTS_SQL,
+  LIST_PENDING_OUTPUT_RECOVERIES_SQL,
   countCurrentProfilesByStatus,
   countRequeueableCurrentProfiles,
   exactPairKey,
   getClassifierWinner,
   getConfigRows,
+  getRoutingCaseResultsForEntries,
   getLatestRoutingTable,
   getLatestRoutingTablePublication,
   getLatestSummariesByModel,
   laneCancelledCaseCounts,
   listPaidRequestedPairs,
-  listPausedBenchmarksForRouters,
+  listLatestBenchmarkSummariesForRouters,
   listPendingCurrentProfiles,
   listRuns,
   markProfilesFailedForEntries,
@@ -78,7 +84,11 @@ import {
   listPaidBenchmarkAdminRequests,
   readPaidBenchmarkAdminProgress,
 } from './paid-benchmark-admin';
-import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
+import {
+  readPairsPendingOutputs,
+  readPairsStoredDraws,
+  type PaidBenchmarkPlan,
+} from './paid-benchmark-plan';
 import { checkPaidCaseAdmission } from './cli-runner';
 
 const AT = '2026-12-01T00:00:00.000Z';
@@ -100,6 +110,55 @@ function plan(sql: string): string {
   return (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])
     .map(row => row.detail)
     .join('\n');
+}
+
+const WORK_COUNT_PY = `import sqlite3, sys, json
+connection = sqlite3.connect(sys.argv[1])
+sql = sys.argv[2]
+params = json.loads(sys.argv[3])
+steps = [0]
+def progress():
+    steps[0] += 1
+    return 0
+connection.set_progress_handler(progress, 1)
+connection.execute(sql, params).fetchall()
+print(steps[0])
+`;
+
+function pythonWorkCount(filePath: string, sql: string, params: unknown[]): number {
+  return Number(
+    execFileSync('python3', ['-c', WORK_COUNT_PY, filePath, sql, JSON.stringify(params)], {
+      encoding: 'utf8',
+    }).trim()
+  );
+}
+
+function recordingPlanD1(recorded: { sql: string; params: unknown[] }[]): D1Database {
+  return {
+    prepare(sql: string) {
+      let params: unknown[] = [];
+      const statement = {
+        bind(...values: unknown[]) {
+          params = values;
+          return statement;
+        },
+        async all() {
+          recorded.push({ sql, params });
+          return { success: true, results: [], meta: { changes: 0, last_row_id: 0 } };
+        },
+        async first() {
+          return null;
+        },
+        async raw() {
+          return [];
+        },
+        async run() {
+          return { success: true, results: [], meta: { changes: 0, last_row_id: 0 } };
+        },
+      };
+      return statement as unknown as D1PreparedStatement;
+    },
+  } as unknown as D1Database;
 }
 
 /**
@@ -2917,13 +2976,17 @@ describe('D1 query-path indexes and pushed-down latest summaries', () => {
     insertRequestCase('paused-b', { model: 'vendor/beta', caseId: 'case-b', status: 'paused' });
 
     const captured: string[] = [];
-    const paused = await listPausedBenchmarksForRouters(capturingD1(captured), {
+    const summaries = await listLatestBenchmarkSummariesForRouters(capturingD1(captured), {
       ownerType: 'user',
       ownerId: 'user-1',
       routerIds: ['router-a', 'router-b'],
     });
-    expect(paused.get('router-a')).toBeUndefined();
-    expect(paused.get('router-b')).toEqual({ reason: null, pausedModels: ['vendor/beta'] });
+    expect(summaries.paused.get('router-a')).toBeUndefined();
+    expect(summaries.paused.get('router-b')).toEqual({
+      reason: null,
+      pausedModels: ['vendor/beta'],
+    });
+    expect(summaries.active.size).toBe(0);
 
     const latestSql = captured.find(statement =>
       statement.includes('FROM json_each(?) AS requested')
@@ -2941,5 +3004,175 @@ describe('D1 query-path indexes and pushed-down latest summaries', () => {
     const casesDetail = plan(casesSql as string);
     expect(casesDetail).toContain('IX_paid_benchmark_request_cases_status');
     expect(casesDetail).not.toMatch(/\bSCAN (?:rc|paid_benchmark_request_cases)\b/);
+  });
+});
+
+describe('D1 overload pending and evidence query plans', () => {
+  it('sweeps pending recovery through the decider router/engine index and pending primary key', () => {
+    const detail = plan(LIST_PENDING_OUTPUT_RECOVERIES_SQL);
+    expect(detail).toMatch(
+      /SEARCH run USING COVERING INDEX IX_benchmark_runs_decider_router_engine \(router=\? AND engine_identity=\?\)/
+    );
+    expect(detail).toMatch(
+      /SEARCH p USING (?:COVERING )?INDEX sqlite_autoindex_pending_decider_outputs_1 \(run_id=\?\)/
+    );
+    expect(detail).not.toMatch(/\bSCAN (?:benchmark_runs|run|pending_decider_outputs|p)\b/);
+  });
+
+  it('seeks batched stored draws and pending outputs by run then slot primary key', async () => {
+    const input = {
+      router: 'efficient' as const,
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      pairs: [{ model: 'vendor/alpha', variant: null }],
+      minimumRevisions: {},
+    };
+
+    const drawCaptured: string[] = [];
+    await readPairsStoredDraws(capturingD1(drawCaptured), input);
+    const drawSql = drawCaptured.find(statement => statement.includes('case_results AS source'));
+    expect(drawSql).toBeDefined();
+    const drawDetail = plan(drawSql as string);
+    expect(drawDetail).toMatch(
+      /SEARCH run USING (?:COVERING )?INDEX IX_benchmark_runs_decider_settled_engine_started \(router=\? AND engine_identity=\?\)/
+    );
+    expect(drawDetail).toMatch(
+      /SEARCH source USING (?:COVERING )?INDEX sqlite_autoindex_case_results_1 \(run_id=\? AND model=\? AND variant=\?\)/
+    );
+    expect(drawDetail).not.toMatch(/\bSCAN (?:benchmark_runs|run|case_results|source)\b/);
+    expect(drawDetail).not.toContain('IX_case_results_slot');
+
+    const pendingCaptured: string[] = [];
+    await readPairsPendingOutputs(capturingD1(pendingCaptured), input);
+    const pendingSql = pendingCaptured.find(statement =>
+      statement.includes('pending_decider_outputs AS source')
+    );
+    expect(pendingSql).toBeDefined();
+    const pendingDetail = plan(pendingSql as string);
+    expect(pendingDetail).toMatch(
+      /SEARCH run USING (?:COVERING )?INDEX IX_benchmark_runs_decider_settled_engine_started \(router=\? AND engine_identity=\?\)/
+    );
+    expect(pendingDetail).toMatch(
+      /SEARCH source USING (?:COVERING )?INDEX sqlite_autoindex_pending_decider_outputs_1 \(run_id=\? AND model=\? AND variant=\?\)/
+    );
+    expect(pendingDetail).not.toMatch(
+      /\bSCAN (?:benchmark_runs|run|pending_decider_outputs|source)\b/
+    );
+    expect(pendingDetail).not.toContain('IX_pending_decider_outputs_slot');
+
+    for (const detail of [drawDetail, pendingDetail]) {
+      expect(detail).toContain('MATERIALIZE compatible_runs');
+      expect(detail).toContain('MATERIALIZE minimum_revisions');
+      expect(detail).toContain(
+        'SEARCH minimum USING AUTOMATIC COVERING INDEX (case_id=?) LEFT-JOIN'
+      );
+      expect(detail).not.toContain('SCAN minimum VIRTUAL TABLE');
+      const profileAt = detail.indexOf('SEARCH profile USING');
+      const sourceAt = detail.indexOf('SEARCH source USING');
+      expect(profileAt).toBeGreaterThanOrEqual(0);
+      expect(sourceAt).toBeGreaterThan(profileAt);
+    }
+  });
+
+  it('bounds batched stored-draw work per slot as evidence grows', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'auto-routing-work-'));
+    const file = join(directory, 'evidence.sqlite');
+    try {
+      const fileDb = new DatabaseSync(file);
+      applyBenchmarkMigrations(fileDb);
+      const caseCount = 120;
+      const repetitions = 3;
+      const minimumRevisions: Record<string, number> = {};
+      fileDb
+        .prepare(
+          `INSERT INTO benchmark_runs
+            (id, router, kind, status, started_at, engine_identity, repetitions,
+              measurement_revision, min_accuracy, switch_cost_factor, max_concurrency)
+            VALUES ('work-run', 'efficient', 'decider', 'completed',
+              '2026-01-01T00:00:00.000Z', ?, ?, 3, 0.7, 1, 80)`
+        )
+        .run(ENGINE, repetitions);
+      const insertDraw = fileDb.prepare(
+        `INSERT OR REPLACE INTO case_results
+          (run_id, model, variant, case_id, score, latency_ms, cost_usd, rep, timed_out,
+            exit_code, prompt_revision, error)
+          VALUES ('work-run', 'vendor/a', '', ?, 1, 10, 0.01, ?, 0, 0, ?, NULL)`
+      );
+      for (let index = 0; index < caseCount; index += 1) {
+        const caseId = `work-case-${index}`;
+        minimumRevisions[caseId] = 3;
+        for (let rep = 0; rep < repetitions; rep += 1) insertDraw.run(caseId, rep, 3);
+      }
+      for (let index = 0; index < 150; index += 1) minimumRevisions[`work-extra-${index}`] = 3;
+      const insertProfile = fileDb.prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, invalidated_at,
+            requested_at, updated_at)
+          VALUES ('efficient', ?, ?, ?, ?, 'running', ?, '2026-01-01T00:00:00.000Z',
+            '2026-01-01T00:00:00.000Z')`
+      );
+      insertProfile.run('vendor/a', '', ENGINE, repetitions, '2026-01-01T00:00:00.000Z');
+      for (let index = 0; index < 500; index += 1)
+        insertProfile.run(
+          `vendor/other-${index}`,
+          '',
+          ENGINE,
+          repetitions,
+          '2026-01-01T00:00:00.000Z'
+        );
+      fileDb.close();
+
+      const recorded: { sql: string; params: unknown[] }[] = [];
+      await readPairsStoredDraws(recordingPlanD1(recorded), {
+        router: 'efficient',
+        engineIdentity: ENGINE,
+        repetitions,
+        pairs: [{ model: 'vendor/a', variant: null }],
+        minimumRevisions,
+      });
+      expect(recorded).toHaveLength(1);
+      const { sql, params } = recorded[0]!;
+      const work = pythonWorkCount(file, sql, params);
+      const referenceWork = pythonWorkCount(
+        file,
+        `WITH ranked AS (
+          SELECT source.model, source.variant, source.case_id, source.rep, source.cost_usd,
+            ROW_NUMBER() OVER (
+              PARTITION BY source.model, source.variant, source.case_id, source.rep
+              ORDER BY run.started_at DESC, run.id DESC
+            ) AS reuse_rank
+          FROM json_each(?) AS wanted
+          CROSS JOIN benchmark_runs AS run INDEXED BY IX_benchmark_runs_decider_settled_engine_started
+          CROSS JOIN case_results AS source INDEXED BY sqlite_autoindex_case_results_1
+            ON source.run_id = run.id
+            AND source.model = wanted.value ->> 0
+            AND source.variant = wanted.value ->> 1
+          WHERE 1
+            AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
+            AND run.router = ? AND run.engine_identity = ?
+            AND source.rep < ?
+            AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
+        )
+        SELECT model, variant, case_id, rep, cost_usd FROM ranked WHERE reuse_rank = 1`,
+        [params[1], params[2], params[3], params[4]]
+      );
+      expect(work).toBeLessThan(referenceWork + 40 * caseCount * repetitions + 6_000);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('seeks offline routing case results by the five-column primary-key prefix', async () => {
+    const captured: string[] = [];
+    await getRoutingCaseResultsForEntries(capturingD1(captured), [
+      { entry: { model: 'vendor/alpha', variant: null }, runId: 'run-a' },
+    ]);
+    const sql = captured.find(statement => statement.includes('FROM json_each(?) AS requested'));
+    expect(sql).toBeDefined();
+    const detail = plan(sql as string);
+    expect(detail).toMatch(
+      /SEARCH cr USING INDEX sqlite_autoindex_case_results_1 \(run_id=\? AND model=\? AND variant=\?\)/
+    );
+    expect(detail).not.toMatch(/\bSCAN (?:case_results|cr)\b/);
   });
 });

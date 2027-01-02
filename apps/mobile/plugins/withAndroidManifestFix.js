@@ -7,6 +7,11 @@ const {
   withGradleProperties,
 } = require('expo/config-plugins');
 
+const {
+  renderBackupRulesXml,
+  renderDataExtractionRulesXml,
+} = require('./backup/shared-preference-exclusions');
+
 const BACKUP_RULES_RES = '@xml/kilo_backup_rules';
 const DATA_EXTRACTION_RULES_RES = '@xml/kilo_data_extraction_rules';
 
@@ -22,7 +27,7 @@ const DATA_EXTRACTION_RULES_RES = '@xml/kilo_data_extraction_rules';
  * earlier `kilo_shrink_sentinel_unused` survived shrinking once the app gained a
  * `kilo` literal, and the inspector gate then failed every release.
  */
-const SHRINK_SENTINEL_NAME = 'zz_unused_shrink_sentinel';
+const { name: SHRINK_SENTINEL_NAME } = require('./android-shrink-sentinel.json');
 
 /**
  * Features Google Play treats as required because a permission implies them.
@@ -103,13 +108,10 @@ function withAndroidResources(config) {
       fs.mkdirSync(xmlDir, { recursive: true });
       fs.mkdirSync(rawDir, { recursive: true });
 
-      fs.copyFileSync(
-        path.join(__dirname, 'backup', 'kilo_backup_rules.xml'),
-        path.join(xmlDir, 'kilo_backup_rules.xml')
-      );
-      fs.copyFileSync(
-        path.join(__dirname, 'backup', 'kilo_data_extraction_rules.xml'),
-        path.join(xmlDir, 'kilo_data_extraction_rules.xml')
+      fs.writeFileSync(path.join(xmlDir, 'kilo_backup_rules.xml'), renderBackupRulesXml());
+      fs.writeFileSync(
+        path.join(xmlDir, 'kilo_data_extraction_rules.xml'),
+        renderDataExtractionRulesXml()
       );
       fs.writeFileSync(path.join(rawDir, SHRINK_SENTINEL_NAME), 'resource shrink sentinel');
       writeAlertTitleLayout(resDir);

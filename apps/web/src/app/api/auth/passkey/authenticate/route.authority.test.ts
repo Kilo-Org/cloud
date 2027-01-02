@@ -4,6 +4,7 @@ import {
   createAuthenticationOptions,
   verifyAuthentication,
   verifyAuthenticationOwner,
+  PasskeyVerificationError,
 } from '@/lib/auth/passkey';
 import { auditAuthRoute } from '@/lib/auth/auth-audit';
 import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -21,6 +22,7 @@ import {
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { PASSKEY_WEB_SIGN_IN_HEADER } from '@/lib/auth/passkey-browser-session';
+import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
 
 jest.mock('@/lib/auth/firewall-rate-limit', () => ({
   checkFirewallRateLimit: async () => ({ rateLimited: false }),
@@ -88,6 +90,24 @@ const authority = {
   user_id: 'viewer',
   state: 'live',
 } as BrowserAuthority;
+
+function primeVerifiedBrowser() {
+  jest.mocked(readBrowserAuthority).mockResolvedValue({
+    kind: 'current',
+    authority,
+    credential: 'synthetic',
+  });
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue({
+    binding_hash: authority.binding_hash,
+    generation: authority.generation,
+    user_id: authority.user_id,
+    kind: 'passkey_start',
+    proof_hash: 'synthetic',
+    captcha_guid: null,
+    facts: null,
+    expires_at: '2099-01-01T00:00:00Z',
+  });
+}
 
 function submit(body: unknown, cookie: string, browserOrigin: string | null = origin, web = true) {
   return POST(
@@ -263,5 +283,79 @@ test('a marked browser cannot opt out of the established-session check', async (
   expect(response.status).toBe(403);
   expect(await response.json()).toEqual({ error: 'browser_session_refused' });
   expect(verifyAuthentication).not.toHaveBeenCalled();
+  expect(readBoundBrowserSubject).not.toHaveBeenCalled();
+});
+
+test('starts the browser-session lookup before assertion verification settles', async () => {
+  primeVerifiedBrowser();
+  jest.mocked(verifyAuthenticationOwner).mockImplementation(async () => {
+    await Promise.resolve();
+    expect(readBoundBrowserSubject).toHaveBeenCalled();
+    return 'viewer';
+  });
+  jest.mocked(readBoundBrowserSubject).mockResolvedValue({ status: 'admitted', userId: 'viewer' });
+  jest.mocked(storeBrowserContinuation).mockResolvedValue(true);
+
+  const response = await submit(verify, 'synthetic-scoped-cookies');
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({
+    outcome: 'browser_session_current',
+    receipt: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+  });
+});
+
+test('an assertion refusal takes precedence over a failed browser-session read', async () => {
+  primeVerifiedBrowser();
+  jest
+    .mocked(verifyAuthenticationOwner)
+    .mockRejectedValue(
+      new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed)
+    );
+  jest.mocked(readBoundBrowserSubject).mockRejectedValue(new Error('synthetic read failure'));
+
+  const response = await submit(verify, 'synthetic-scoped-cookies');
+
+  expect(response.status).toBe(401);
+  expect(await response.json()).toEqual({ error: 'VERIFICATION_FAILED' });
+});
+
+test('an assertion refusal takes precedence over an unavailable browser-session read', async () => {
+  primeVerifiedBrowser();
+  let notifyOwnerStarted: () => void = () => {};
+  const ownerStarted = new Promise<void>(resolve => {
+    notifyOwnerStarted = resolve;
+  });
+  let rejectOwner: (error: unknown) => void = () => {};
+  jest.mocked(verifyAuthenticationOwner).mockImplementation(() => {
+    notifyOwnerStarted();
+    return new Promise((_resolve, reject) => {
+      rejectOwner = reject;
+    });
+  });
+  jest.mocked(readBoundBrowserSubject).mockResolvedValue({
+    status: 'unavailable',
+    reason: 'synthetic_unavailable',
+    retryAfterSeconds: 7,
+  });
+  const pending = submit(verify, 'synthetic-scoped-cookies');
+  await ownerStarted;
+  rejectOwner(new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed));
+
+  const response = await pending;
+
+  expect(response.status).toBe(401);
+  expect(await response.json()).toEqual({ error: 'VERIFICATION_FAILED' });
+});
+
+test('a failed start continuation calls neither assertion verification nor the browser read', async () => {
+  primeVerifiedBrowser();
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(undefined);
+
+  const response = await submit(verify, 'synthetic-scoped-cookies');
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({ error: 'browser_session_ended' });
+  expect(verifyAuthenticationOwner).not.toHaveBeenCalled();
   expect(readBoundBrowserSubject).not.toHaveBeenCalled();
 });

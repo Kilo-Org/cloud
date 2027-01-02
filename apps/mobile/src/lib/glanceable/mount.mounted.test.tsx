@@ -4,6 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { makeTestQueryClient } from '@/lib/active-sessions-live-sync.test-helpers';
+import type * as SessionAttention from '@/lib/session-attention';
 import { act } from '@/test/renderer';
 import {
   renderWithProviders,
@@ -33,9 +34,13 @@ const attentionPhase = vi.hoisted(() => ({
   current: 'ready' as 'loading' | 'ready' | 'failed',
 }));
 
-// One fixed tray key: this suite seeds and reads one cache, and the
-// organization input the module derives is not what it asserts.
+// One fixed tray key: this suite seeds and reads one cache.
 const sessionsKey = vi.hoisted(() => [['activeSessions', 'list'], { input: {}, type: 'query' }]);
+
+// The active organization scope the mount reads. Defaults to personal.
+const orgState = vi.hoisted(() => ({
+  current: null as string | null,
+}));
 
 // The followed-card sync runs from the same derive as the publish, before the
 // hold returns, so it is this suite's positive proof that the derive really ran
@@ -108,7 +113,7 @@ vi.mock('@/lib/hooks/use-current-user-id', () => ({
   useCurrentUserId: () => ({ userId: authState.userId }),
 }));
 vi.mock('@/lib/organization-context', () => ({
-  useOrganization: () => ({ organizationId: null, isLoaded: true }),
+  useOrganization: () => ({ organizationId: orgState.current, isLoaded: true }),
 }));
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({
@@ -122,15 +127,15 @@ vi.mock('@/lib/trpc', () => {
   const trpc = {
     activeSessions: {
       list: {
-        // One fixed key: this suite seeds and reads one tray cache, and the
-        // organization input the module derives is not what it asserts.
+        // One fixed key: this suite seeds and reads one tray cache.
         queryKey: () => sessionsKey,
       },
     },
   };
   return { useTRPC: () => trpc };
 });
-vi.mock('@/lib/session-attention', () => ({
+vi.mock('@/lib/session-attention', async importOriginal => ({
+  ...(await importOriginal<typeof SessionAttention>()),
   getHydrationSnapshot: () => attentionPhase.current,
   isAttentionAcked: () => false,
   sessionNeedsInput: (status: string | null | undefined) =>
@@ -318,5 +323,110 @@ describe('GlanceablePublisherMount App Lock gating', () => {
     await waitFor(() => vi.mocked(clearHomeWidgetRefresh).mock.calls.length > 0);
     expect(syncHomeWidgetRefresh).not.toHaveBeenCalled();
     expect(publisherMock.handleSessions).not.toHaveBeenCalled();
+  });
+});
+
+describe('GlanceablePublisherMount organization scoping', () => {
+  const PERSONAL = { ...RAISE, id: 'ses_personal', organizationId: null };
+  const ORG_1 = { ...RAISE, id: 'ses_org_1', organizationId: 'org-1' };
+  const ORG_2 = { ...RAISE, id: 'ses_org_2', organizationId: 'org-2' };
+  const UNATTRIBUTED = {
+    id: 'ses_ws',
+    connectionId: 'cli',
+    title: 'Waiting over socket',
+    status: 'question',
+  };
+
+  function resetMocks(): void {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    attentionPhase.current = 'ready';
+    appLockStatus.current = 'unlocked';
+    authState.hasSession = true;
+    authState.userId = 'u1';
+    authState.isLoading = false;
+    authState.restoreFailed = false;
+    orgState.current = null;
+    homeWidgetDataMock.current = { snapshot: { status: 'happy' } };
+    homeWidgetDataMock.listeners.clear();
+    homeWidgetDataMock.subscribeHomeWidgetData.mockClear();
+    vi.mocked(syncHomeWidgetRefresh).mockReset();
+    vi.mocked(clearHomeWidgetRefresh).mockReset();
+    vi.mocked(restoreNativeHomeWidgetData).mockClear();
+    followCardsMock.mockReset();
+    publisherMock.handleSessions.mockReset();
+    publisherMock.handleFetchStarted.mockReset();
+    publisherMock.handleFetchError.mockReset();
+    publisherMock.dispose.mockReset();
+  }
+
+  beforeEach(resetMocks);
+
+  afterEach(() => {
+    for (const result of mounts) {
+      result.unmount();
+    }
+    mounts.length = 0;
+  });
+
+  function followedSessionIds(callIndex: number): string[] {
+    const calls = followCardsMock.mock.calls as unknown as [{ id: string }[], number][];
+    return calls[callIndex]?.[0].map(row => row.id) ?? [];
+  }
+
+  it('keeps only personal rows under personal scope on derive and ack re-derive', async () => {
+    const result = await renderWithProviders(createElement(GlanceablePublisherMount), {
+      queryClient: makeTestQueryClient(),
+    });
+    mounts.push(result);
+    result.queryClient.setQueryData(sessionsKey, {
+      sessions: [PERSONAL, ORG_1, UNATTRIBUTED],
+    });
+
+    await waitFor(() => publisherMock.handleSessions.mock.calls.length === 1);
+    expect(followedSessionIds(0)).toEqual(['ses_personal']);
+    const [[rows]] = publisherMock.handleSessions.mock.calls as [[{ id: string }[]]];
+    expect(rows.map(row => row.id)).toEqual(['ses_personal']);
+
+    // Changing the ack store phase re-runs the attention-revision effect, which
+    // re-derives from the same cache and must apply the same scope filter.
+    attentionPhase.current = 'loading';
+    rerender(result);
+    attentionPhase.current = 'ready';
+    rerender(result);
+    await waitFor(() => publisherMock.handleSessions.mock.calls.length === 2);
+    const [[rederived]] = publisherMock.handleSessions.mock.calls.slice(1) as [[{ id: string }[]]];
+    expect(rederived.map(row => row.id)).toEqual(['ses_personal']);
+  });
+
+  it('keeps only matching organization rows under an organization scope', async () => {
+    orgState.current = 'org-1';
+    const result = await renderWithProviders(createElement(GlanceablePublisherMount), {
+      queryClient: makeTestQueryClient(),
+    });
+    mounts.push(result);
+    result.queryClient.setQueryData(sessionsKey, {
+      sessions: [PERSONAL, ORG_1, ORG_2, UNATTRIBUTED],
+    });
+
+    await waitFor(() => publisherMock.handleSessions.mock.calls.length === 1);
+    expect(followedSessionIds(0)).toEqual(['ses_org_1']);
+    const [[rows]] = publisherMock.handleSessions.mock.calls as [[{ id: string }[]]];
+    expect(rows.map(row => row.id)).toEqual(['ses_org_1']);
+  });
+
+  it('delivers no rows when the cache contains only unattributed socket rows', async () => {
+    const result = await renderWithProviders(createElement(GlanceablePublisherMount), {
+      queryClient: makeTestQueryClient(),
+    });
+    mounts.push(result);
+    result.queryClient.setQueryData(sessionsKey, { sessions: [UNATTRIBUTED] });
+
+    await waitFor(() => publisherMock.handleSessions.mock.calls.length === 1);
+    expect(followCardsMock).toHaveBeenCalledWith([], expect.any(Number));
+    expect(publisherMock.handleSessions).toHaveBeenCalledWith(
+      [],
+      expect.objectContaining({ organizationId: null }),
+      expect.any(Number)
+    );
   });
 });

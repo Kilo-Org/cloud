@@ -287,10 +287,10 @@ describe('GitLab encrypted credential persistence', () => {
         integration_type: 'pat',
         metadata: expect.objectContaining({
           gitlab_instance_url: 'https://gitlab.com',
-          auth_type: 'pat',
         }),
       })
     );
+    expect(integration.metadata).not.toHaveProperty('auth_type');
     expect(integration.metadata).not.toHaveProperty('access_token');
     expect(credential).toEqual(
       expect.objectContaining({
@@ -4355,6 +4355,156 @@ describe('GitLab encrypted credential persistence', () => {
     );
     expect(credential.provider_metadata).toEqual(
       expect.objectContaining({ providerCredentialId: '888' })
+    );
+  });
+
+  it('refuses an enrolled project token creation when the integration is suspended before persistence', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'gitlab-fixture-pat',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    mockFetchGitLabCredential.mockImplementation(async (_actor, selector) => ({
+      status: 'available' as const,
+      token:
+        selector.credential === 'integration' ? 'gitlab-fixture-pat' : 'fixture-project-token-a',
+      instanceUrl: 'https://gitlab.com',
+      glabIsOAuth2: false,
+    }));
+    mockCreateProjectAccessToken.mockImplementationOnce(async () => {
+      await db
+        .update(platform_integrations)
+        .set({
+          integration_status: 'suspended',
+          suspended_at: new Date().toISOString(),
+          suspended_by: 'suspension-writer',
+        })
+        .where(eq(platform_integrations.id, connected.integration.id));
+      return {
+        id: 909,
+        name: 'Kilo Code Review Bot',
+        token: 'fixture-project-token-a',
+        expires_at: '2027-07-13',
+        scopes: ['api', 'self_rotate'],
+        access_level: 30,
+        active: true,
+        revoked: false,
+        created_at: '2026-07-13T00:00:00.000Z',
+        last_used_at: null,
+        user_id: 123,
+      };
+    });
+
+    await expect(
+      getOrCreateProjectAccessToken(integration, 42, { userId: user.id })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: GITLAB_RECONNECT_REQUIRED_MESSAGE });
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
+      'gitlab-fixture-pat',
+      42,
+      909,
+      'https://gitlab.com'
+    );
+    await expect(
+      db
+        .select()
+        .from(platform_access_token_credentials)
+        .where(
+          and(
+            eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+            eq(platform_access_token_credentials.provider_resource_id, '42')
+          )
+        )
+    ).resolves.toEqual([]);
+  });
+
+  it('refuses an enrolled project token rotation when the integration is suspended before persistence', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'gitlab-fixture-pat',
+      'https://gitlab.com',
+      user.id
+    );
+    let [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+    [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const projectCredential = and(
+      eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+      eq(platform_access_token_credentials.provider_resource_id, '42')
+    );
+    const nearExpiry = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    await db
+      .update(platform_access_token_credentials)
+      .set({
+        provider_metadata: {
+          providerCredentialId: '777',
+          expiresOn: nearExpiry,
+          authorizedAccountId: '123',
+        },
+      })
+      .where(projectCredential);
+    mockRotateProjectAccessToken.mockImplementationOnce(async () => {
+      await db
+        .update(platform_integrations)
+        .set({
+          integration_status: 'suspended',
+          suspended_at: new Date().toISOString(),
+          suspended_by: 'suspension-writer',
+        })
+        .where(eq(platform_integrations.id, connected.integration.id));
+      return {
+        id: 999,
+        name: 'Kilo Code Review Bot',
+        token: 'fixture-project-token-b',
+        expires_at: '2027-07-13',
+        scopes: ['api', 'self_rotate'],
+        access_level: 30,
+        active: true,
+        revoked: false,
+        created_at: '2026-07-13T00:00:00.000Z',
+        last_used_at: null,
+        user_id: 123,
+      };
+    });
+    mockRevokeProjectAccessToken.mockClear();
+    mockFetchGitLabCredential.mockImplementation(async (_actor, selector) => ({
+      status: 'available' as const,
+      token:
+        selector.credential === 'integration' ? 'gitlab-fixture-pat' : 'fixture-project-token-a',
+      instanceUrl: 'https://gitlab.com',
+      glabIsOAuth2: false,
+    }));
+
+    await expect(
+      getOrCreateProjectAccessToken(integration, 42, { userId: user.id })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: GITLAB_RECONNECT_REQUIRED_MESSAGE });
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
+      'gitlab-fixture-pat',
+      42,
+      999,
+      'https://gitlab.com'
+    );
+    const [stored] = await db
+      .select()
+      .from(platform_access_token_credentials)
+      .where(projectCredential);
+    expect(stored).toEqual(
+      expect.objectContaining({
+        credential_version: 1,
+        provider_metadata: expect.objectContaining({ providerCredentialId: '777' }),
+      })
     );
   });
 

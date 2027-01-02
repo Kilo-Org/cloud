@@ -136,11 +136,38 @@ describe('relayAuthorized', () => {
         auth(revalidate)
       );
       client.emit('message', { data: 'first' });
+      expect(upstream.sent).toEqual([]);
       await vi.advanceTimersByTimeAsync(0);
       expect(revalidate).toHaveBeenCalledTimes(1);
       result.resolve(true);
       await vi.advanceTimersByTimeAsync(0);
       expect(upstream.sent).toEqual(['first']);
+
+      client.emit('message', { data: 'second' });
+      expect(upstream.sent).toEqual(['first', 'second']);
+      expect(revalidate).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes immediately when the credential is already expired', () => {
+    useRelayTestTimers();
+    try {
+      const client = new FakeSocket();
+      const upstream = new FakeSocket();
+      const revalidate = vi.fn(async () => true);
+      const expiredAt = Math.floor(Date.now() / 1000) - 1;
+      relayAuthorized(
+        client as unknown as WebSocket,
+        upstream as unknown as WebSocket,
+        auth(revalidate, expiredAt)
+      );
+      client.emit('message', { data: 'first' });
+      expect(client.closes).toEqual([{ code: 4001, reason: 'Credential expired' }]);
+      expect(upstream.closes).toEqual([{ code: 4001, reason: 'Credential expired' }]);
+      expect(upstream.sent).toEqual([]);
+      expect(revalidate).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

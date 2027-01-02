@@ -11,6 +11,7 @@ import type { RootRouter } from '@/routers/root-router';
 import { createMarkdownParseCache } from './markdown-parse-cache';
 import { transcriptCacheKey, transcriptCacheScope } from './session-transcript-cache';
 import { toolDetailQueryKey } from './tool-part-detail-state';
+import { sidebarUserQueryKey } from './hooks/sidebar-queries';
 import type { ToolPart } from './types';
 import {
   createSessionDeletionFlow,
@@ -188,6 +189,14 @@ function createFixture() {
     trpc.cliSessionsV2.search.queryKey({ search_string })
   );
   const activeKey = trpc.activeSessions.list.queryKey();
+  const activeKeys = [
+    activeKey,
+    sidebarUserQueryKey(activeKey, 'user_alice'),
+    sidebarUserQueryKey(
+      trpc.activeSessions.list.queryKey({ organizationId: 'org_1' }),
+      'user_alice'
+    ),
+  ];
   const recentKey = trpc.cliSessionsV2.recentRepositories.queryKey({
     organizationId: null,
     updatedSince: '2026-08-01T00:00:00.000Z',
@@ -210,14 +219,16 @@ function createFixture() {
     for (const key of searchKeys) {
       queryClient.setQueryData(key, { results: rows, limit: 20, offset: 0, nextCursor: 20 });
     }
-    queryClient.setQueryData(activeKey, {
-      sessions: rows.map(session => ({
-        id: session.session_id,
-        title: session.title ?? '',
-        status: 'busy',
-        connectionId: 'connection',
-      })),
-    });
+    for (const key of activeKeys) {
+      queryClient.setQueryData(key, {
+        sessions: rows.map(session => ({
+          id: session.session_id,
+          title: session.title ?? '',
+          status: 'busy',
+          connectionId: 'connection',
+        })),
+      });
+    }
   };
   seedSessions(sessions);
   queryClient.setQueryData(recentKey, { repositories: [] });
@@ -308,6 +319,7 @@ function createFixture() {
     listKeys,
     searchKeys,
     activeKey,
+    activeKeys,
     recentKey,
     worktreeDetailsKey,
     worktreeParentKey,
@@ -346,7 +358,7 @@ function expectCachedSessions(ids: string[]) {
     context: { queryClient },
     listKeys,
     searchKeys,
-    activeKey,
+    activeKeys,
   } = fixture;
   for (const key of listKeys) {
     expect(queryClient.getQueryData(key)?.cliSessions.map(session => session.session_id)).toEqual(
@@ -356,7 +368,13 @@ function expectCachedSessions(ids: string[]) {
   for (const key of searchKeys) {
     expect(queryClient.getQueryData(key)?.results.map(session => session.session_id)).toEqual(ids);
   }
-  expect(queryClient.getQueryData(activeKey)?.sessions.map(session => session.id)).toEqual(ids);
+  for (const key of activeKeys) {
+    expect(
+      queryClient
+        .getQueryData<{ sessions: Array<{ id: string }> }>(key)
+        ?.sessions.map(session => session.id)
+    ).toEqual(ids);
+  }
 }
 
 beforeEach(() => {
@@ -396,6 +414,25 @@ describe('worktree deletion navigation', () => {
           'worktree_a',
           ['ses_a'],
           organizationId
+        )
+      ).toBe(expected);
+    }
+  );
+
+  it.each([
+    ['/cloud/chat?sessionId=ses_known', 'worktree_a', '/cloud'],
+    ['/cloud/chat?sessionId=ses_known', 'worktree_b', null],
+    ['/cloud/chat?worktreeId=worktree_b', 'worktree_a', null],
+  ] as const)(
+    'redirects %s using the current session worktree %s without a deleted session list',
+    (path, currentSessionWorktreeId, expected) => {
+      expect(
+        getWorktreeDeletionRedirect(
+          new URL(path, 'https://app.kilo.ai'),
+          'worktree_a',
+          [],
+          undefined,
+          currentSessionWorktreeId
         )
       ).toBe(expected);
     }
@@ -505,9 +542,9 @@ describe('session deletion', () => {
   });
 
   it('cancels stale list, search and active-session responses so they cannot restore a deleted row', async () => {
-    const { context, listKeys, searchKeys, activeKey } = fixture;
+    const { context, listKeys, searchKeys, activeKeys } = fixture;
     const response = Promise.withResolvers<void>();
-    const keys: QueryKey[] = [...listKeys, ...searchKeys, activeKey];
+    const keys: QueryKey[] = [...listKeys, ...searchKeys, ...activeKeys];
     const requests = keys.map(queryKey => {
       const staleData = context.queryClient.getQueryData(queryKey);
       return context.queryClient
@@ -558,7 +595,7 @@ describe('session deletion', () => {
       seedSessions,
       listKeys,
       searchKeys,
-      activeKey,
+      activeKeys,
       recentKey,
       worktreeDetailsKey,
       worktreeParentKey,
@@ -573,7 +610,7 @@ describe('session deletion', () => {
     const keys: QueryKey[] = [
       ...listKeys,
       ...searchKeys,
-      activeKey,
+      ...activeKeys,
       recentKey,
       worktreeDetailsKey,
       worktreeParentKey,
@@ -865,6 +902,101 @@ describe('session deletion flow', () => {
 
     confirmation.resolve(true);
     await expect(first).resolves.toBe(true);
+  });
+
+  it('deletes a workspace directly without onlyIfSoleSessionId', async () => {
+    const harness = createDeletionFlowHarness();
+    const worktreeId = deletionTarget.worktreeId!;
+    harness.setDeleteWorktreeImpl(async () => ({
+      success: true,
+      deletedSessionIds: [deletionTarget.sessionId, 'ses_descendant'],
+      cleanup: 'complete',
+    }));
+
+    await expect(harness.flow.deleteWorktree(worktreeId, harness.deps)).resolves.toBe(true);
+
+    expect(harness.confirmCalls).toHaveLength(0);
+    expect(harness.deleteWorktreeCalls).toEqual([{ worktreeId, organizationId: null }]);
+    expect(harness.worktreePending).toEqual([
+      [worktreeId, true],
+      [worktreeId, false],
+    ]);
+    expect(harness.deletedEvents).toEqual([
+      {
+        scope: 'workspace',
+        deletedSessionIds: [deletionTarget.sessionId, 'ses_descendant'],
+        worktreeId,
+        cleanup: 'complete',
+      },
+    ]);
+    expect(harness.successMessages).toEqual(['Workspace deleted']);
+    expect(harness.flow.isActive()).toBe(false);
+  });
+
+  it('serializes deleteWorktree and deleteSession through the same active guard', async () => {
+    const harness = createDeletionFlowHarness();
+    const worktreeId = deletionTarget.worktreeId!;
+    const started = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Awaited<ReturnType<DeleteWorktreeDependency>>>();
+    harness.setDeleteWorktreeImpl(() => {
+      started.resolve();
+      return response.promise;
+    });
+
+    const workspaceDeletion = harness.flow.deleteWorktree(worktreeId, harness.deps);
+    await started.promise;
+    await expect(harness.flow.deleteSession(deletionTarget, harness.deps)).resolves.toBe(false);
+    expect(harness.confirmCalls).toHaveLength(0);
+    expect(harness.deleteSessionCalls).toHaveLength(0);
+
+    response.resolve({ success: true, deletedSessionIds: [], cleanup: 'complete' });
+    await expect(workspaceDeletion).resolves.toBe(true);
+    expect(harness.flow.isActive()).toBe(false);
+  });
+
+  it('treats a direct workspace NOT_FOUND as removed with pending cleanup', async () => {
+    const harness = createDeletionFlowHarness();
+    const worktreeId = deletionTarget.worktreeId!;
+    harness.setDeleteWorktreeImpl(async () => {
+      throw trpcCodeError('NOT_FOUND');
+    });
+
+    await expect(harness.flow.deleteWorktree(worktreeId, harness.deps)).resolves.toBe(true);
+
+    expect(harness.deletedEvents).toEqual([
+      {
+        scope: 'workspace',
+        deletedSessionIds: [],
+        worktreeId,
+        cleanup: 'pending',
+      },
+    ]);
+    expect(harness.warningMessages).toEqual(['Workspace removed; runtime cleanup is incomplete.']);
+    expect(harness.errors).toEqual([]);
+  });
+
+  it('reports a non-NOT_FOUND workspace deletion failure and clears pending state', async () => {
+    const harness = createDeletionFlowHarness();
+    const worktreeId = deletionTarget.worktreeId!;
+    harness.setDeleteWorktreeImpl(async () => {
+      throw trpcCodeError('FORBIDDEN');
+    });
+
+    await expect(harness.flow.deleteWorktree(worktreeId, harness.deps)).resolves.toBe(false);
+
+    expect(harness.worktreePending).toEqual([
+      [worktreeId, true],
+      [worktreeId, false],
+    ]);
+    expect(harness.stats.invalidations).toBe(1);
+    expect(harness.errors).toEqual([
+      {
+        title: 'Could not delete the workspace',
+        description: 'You do not have permission to delete this.',
+      },
+    ]);
+    expect(harness.deletedEvents).toEqual([]);
+    expect(harness.flow.isActive()).toBe(false);
   });
 
   it('maps known deletion failure codes and falls back safely', () => {

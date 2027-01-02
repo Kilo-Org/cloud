@@ -96,6 +96,24 @@ beforeEach(() => {
 });
 
 describe('releasing a row written by an earlier process', () => {
+  it('does not read the device push token when the identity is recorded', async () => {
+    await registerAndroidSessionToken(FOLLOW);
+    await vi.waitFor(() => {
+      expect(stored.get(SESSION_TOKEN_IDENTITY_KEY)).toContain('ExponentPushToken[device]');
+    });
+
+    _resetAndroidSessionTokensForTests();
+    _resetSessionTokenIdentityForTests();
+    _setSessionTokenIdentityStoreForTests(identityStore);
+    setAndroidSessionScope(CTX);
+    const reader = vi.fn(() => Promise.resolve('ExponentPushToken[rotated]'));
+    _setDevicePushTokenReaderForTests(reader);
+
+    await releaseAndroidSessionToken('session-1');
+
+    expect(reader).not.toHaveBeenCalled();
+  });
+
   it('deletes the row the previous process wrote after Expo rotated the token', async () => {
     await registerAndroidSessionToken(FOLLOW);
     // The token the upsert was sent with, kept on disk for the next process.

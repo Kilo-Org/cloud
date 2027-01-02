@@ -235,6 +235,100 @@ describe('createLatencyBuffer', () => {
     );
   });
 
+  it('serializes each pending sample only once while recording', () => {
+    const collector = createCollector();
+    const buffer = createLatencyBuffer({
+      send: collector.send,
+      now: () => 0,
+      schedule: createManualScheduler().schedule,
+    });
+    let serializations = 0;
+    const trackedSample = (requestId: string): LatencySample => {
+      const fields = sample({ requestId });
+      const tracked: LatencySample & { toJSON: () => LatencySample } = {
+        ...fields,
+        toJSON: () => {
+          serializations += 1;
+          return fields;
+        },
+      };
+      return tracked;
+    };
+
+    for (let index = 0; index < 10; index += 1) {
+      buffer.record(trackedSample(`req-${index}`));
+    }
+    buffer.flush();
+
+    expect(serializations).toBe(10);
+    expect(collector.batches[0]?.samples).toHaveLength(10);
+  });
+
+  it('trims multibyte UTF-8 payloads by byte length, not string length', () => {
+    const collector = createCollector();
+    const buffer = createLatencyBuffer({
+      send: collector.send,
+      now: () => 0,
+      schedule: createManualScheduler().schedule,
+    });
+    const multibyte = (prefix: string) => sample({ requestId: `${prefix}${'中'.repeat(15_000)}` });
+
+    buffer.record(multibyte('oldest-'));
+    buffer.record(multibyte('newest-'));
+    buffer.flush();
+
+    const sent = collector.batches[0];
+    expect(sent?.samples).toHaveLength(1);
+    expect(sent?.samples[0]?.requestId.startsWith('newest-')).toBe(true);
+    expect(new TextEncoder().encode(JSON.stringify(sent)).byteLength).toBeLessThanOrEqual(
+      MAX_PAYLOAD_BYTES
+    );
+  });
+
+  it('keeps a batch at the payload cap and drops one byte over', () => {
+    const collector = createCollector();
+    const buffer = createLatencyBuffer({
+      send: collector.send,
+      now: () => 0,
+      schedule: createManualScheduler().schedule,
+    });
+    const baseBytes = new TextEncoder().encode(
+      JSON.stringify({ samples: [sample({ requestId: '' })] })
+    ).byteLength;
+    const exactId = 'x'.repeat(MAX_PAYLOAD_BYTES - baseBytes);
+
+    buffer.record(sample({ requestId: exactId }));
+    buffer.flush();
+
+    expect(collector.batches[0]?.samples).toHaveLength(1);
+    expect(new TextEncoder().encode(JSON.stringify(collector.batches[0])).byteLength).toBe(
+      MAX_PAYLOAD_BYTES
+    );
+
+    buffer.record(sample({ requestId: `${exactId}x` }));
+    buffer.flush();
+
+    expect(collector.batches).toHaveLength(1);
+  });
+
+  it('swallows a sample that cannot be JSON-serialized without leaving pending state', () => {
+    const collector = createCollector();
+    const scheduler = createManualScheduler();
+    const buffer = createLatencyBuffer({
+      send: collector.send,
+      now: () => 0,
+      schedule: scheduler.schedule,
+    });
+    const unserializable = sample({ requestId: 1n as unknown as string });
+
+    expect(() => {
+      buffer.record(unserializable);
+    }).not.toThrow();
+    expect(scheduler.pendingCount()).toBe(0);
+    buffer.flush();
+    expect(collector.batches).toHaveLength(0);
+  });
+
   it('drops a single sample larger than the payload cap', () => {
     const collector = createCollector();
     const buffer = createLatencyBuffer({

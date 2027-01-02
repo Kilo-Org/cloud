@@ -1,111 +1,52 @@
 import { File } from 'expo-file-system';
 
-import { isAllowedArtifactUrl, parseHttpUrlAuthority } from '@/lib/url-authority';
+import { observeTempFileDeletion } from '@/lib/temp-file-registry';
+import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
-import { releaseFilePartCacheFile } from './file-part-cache-storage';
+import {
+  captureFilePartCacheFence,
+  type FilePartCacheWriteFence,
+  observeFilePartCacheStorageClear,
+  releaseFilePartCacheFile,
+} from './file-part-cache-storage';
+import { type PreviewCopyCacheInput, previewCopyCacheKey } from './preview-copy-identity';
+
+export {
+  canonicalPreviewUrl,
+  previewCopyFilenameId,
+  type PreviewCopyFilenameScope,
+} from './preview-copy-identity';
+export { previewCopyCacheKey, type PreviewCopyCacheInput };
 
 /** Maximum number of cached remote preview copies kept on disk. */
 export const FILE_PART_PREVIEW_CACHE_MAX_ENTRIES = 64;
 /** Inactivity window after which a cached remote preview copy is evicted. */
 export const FILE_PART_PREVIEW_CACHE_TTL_MS = 30 * 60 * 1000;
 
-export type PreviewCopyCacheInput = {
-  partId: string;
-  url: string;
-  epoch: number;
-  untrusted: boolean;
-};
+const MAX_PRESENTED_PREVIEWS = 2;
 
-type PreviewCopyCacheEntry = {
+export type PreviewCacheNamespace = 'file-part' | 'document';
+
+type PreviewCacheEntry = {
   uri: string;
   lastAccessAt: number;
 };
 
-/** Map order is recency order (least recently used first). */
-const entriesByKey = new Map<string, PreviewCopyCacheEntry>();
-let activeEpoch: number | undefined = undefined;
+/** Map order is recency order (least recently used first). Both preview cache
+ *  kinds share this store so ownership, presented-copy protection, and fence
+ *  invalidation stay in one place. */
+const entriesByNamespace = {
+  'file-part': new Map<string, PreviewCacheEntry>(),
+  document: new Map<string, PreviewCacheEntry>(),
+} satisfies Record<PreviewCacheNamespace, Map<string, PreviewCacheEntry>>;
+let cacheFence: FilePartCacheWriteFence | undefined = undefined;
+/** The most recently handed-off platform viewer URIs. Shared across preview
+ *  kinds so neither cache deletes a copy another may still present. */
+const presentedPreviewUris = new Map<string, number>();
 
-/**
- * Canonical identity of a remote preview URL: origin + pathname, dropping the
- * presigned query and fragment so a renewed signature reuses the same copy.
- */
-export function canonicalPreviewUrl(url: string): string | undefined {
-  const authority = parseHttpUrlAuthority(url);
-  if (authority === null || authority.hasUserInfo) {
-    return undefined;
-  }
-  const schemeEnd = url.indexOf('://');
-  const remainder = url.slice(schemeEnd + 3);
-  const authorityEnd = remainder.search(/[/?#\\]/);
-  let path = authorityEnd === -1 ? '' : remainder.slice(authorityEnd);
-  const pathEnd = path.search(/[?#]/);
-  if (pathEnd !== -1) {
-    path = path.slice(0, pathEnd);
-  }
-  if (path === '') {
-    path = '/';
-  }
-  const port =
-    authority.port === '' ||
-    (authority.protocol === 'https' && authority.port === '443') ||
-    (authority.protocol === 'http' && authority.port === '80')
-      ? ''
-      : `:${authority.port}`;
-  return `${authority.protocol}://${authority.hostname}${port}${path}`;
-}
-
-export function previewCopyCacheKey(input: PreviewCopyCacheInput): string | undefined {
-  const canonical = canonicalPreviewUrl(input.url);
-  if (canonical === undefined) {
-    return undefined;
-  }
-  return JSON.stringify([
-    input.epoch,
-    input.untrusted ? 'public' : 'private',
-    input.partId,
-    canonical,
-  ]);
-}
-
-/* oxlint-disable unicorn/number-literal-case -- oxfmt writes lowercase hex */
-/** Stable filename-safe hash of a canonical preview URL. */
-function previewUrlHash(canonicalUrl: string): string {
-  let first = 0x811c9dc5;
-  let second = 0x9e3779b9;
-  const modulus = 2 ** 32;
-  for (const character of canonicalUrl) {
-    const code = character.codePointAt(0) ?? 0;
-    first = (first * 65599 + code) % modulus;
-    second = (second * 65537 + code) % modulus;
-  }
-  const high = first.toString(16).padStart(8, '0');
-  const low = second.toString(16).padStart(8, '0');
-  return `${high}${low}`;
-}
-/* oxlint-enable unicorn/number-literal-case */
-
-export type PreviewCopyFilenameScope = {
-  untrusted: boolean;
-  canonicalUrl?: string;
-};
-
-/**
- * Cache filename id with an isolated prefix for public transcripts and, for
- * remote URLs, a hash of the canonical URL so distinct URLs for the same part
- * never overwrite each other's cached copy. The third argument accepts either
- * the boolean public-transcript flag or a scope carrying the canonical URL.
- */
-export function previewCopyFilenameId(
-  partId: string,
-  epoch: number,
-  scope: boolean | PreviewCopyFilenameScope
-): string {
-  if (scope === true || scope === false) {
-    return `${scope ? 'public-' : ''}${partId}-${epoch}`;
-  }
-  const base = `${scope.untrusted ? 'public-' : ''}${partId}-${epoch}`;
-  return scope.canonicalUrl === undefined ? base : `${base}-${previewUrlHash(scope.canonicalUrl)}`;
-}
+observeTempFileDeletion(uri => {
+  presentedPreviewUris.delete(uri);
+});
 
 function openExistingFile(uri: string): File | undefined {
   try {
@@ -129,69 +70,216 @@ function deleteDiskFile(uri: string): void {
   }
 }
 
+function entriesFor(namespace: PreviewCacheNamespace): Map<string, PreviewCacheEntry> {
+  return entriesByNamespace[namespace];
+}
+
 function isUriReferenced(uri: string): boolean {
-  for (const entry of entriesByKey.values()) {
-    if (entry.uri === uri) {
-      return true;
+  for (const entries of Object.values(entriesByNamespace)) {
+    for (const entry of entries.values()) {
+      if (entry.uri === uri) {
+        return true;
+      }
     }
   }
   return false;
 }
 
+function isUriProtected(uri: string, now = Date.now()): boolean {
+  const presentedAt = presentedPreviewUris.get(uri);
+  if (presentedAt === undefined || now - presentedAt < FILE_PART_PREVIEW_CACHE_TTL_MS) {
+    return presentedAt !== undefined;
+  }
+  presentedPreviewUris.delete(uri);
+  return false;
+}
+
+/** A URI stays on disk while any preview cache entry or active presented mark
+ *  still references it. */
 function deleteIfUnreferenced(uri: string): void {
-  if (!isUriReferenced(uri)) {
+  if (!isUriReferenced(uri) && !isUriProtected(uri)) {
     deleteDiskFile(uri);
   }
 }
 
-function clearEntries(): void {
-  const uris = new Set<string>();
-  for (const entry of entriesByKey.values()) {
-    uris.add(entry.uri);
+function prunePresentedPreviewUris(now = Date.now()): void {
+  for (const [uri, presentedAt] of presentedPreviewUris) {
+    if (presentedAt <= now - FILE_PART_PREVIEW_CACHE_TTL_MS) {
+      presentedPreviewUris.delete(uri);
+      deleteIfUnreferenced(uri);
+    }
   }
-  entriesByKey.clear();
+}
+
+function pruneExpiredEntries(namespace: PreviewCacheNamespace, now = Date.now()): void {
+  const entries = entriesFor(namespace);
+  for (const [key, entry] of entries) {
+    if (now - entry.lastAccessAt < FILE_PART_PREVIEW_CACHE_TTL_MS) {
+      break;
+    }
+    entries.delete(key);
+    deleteIfUnreferenced(entry.uri);
+  }
+}
+
+function enforceCapacity(namespace: PreviewCacheNamespace): void {
+  const entries = entriesFor(namespace);
+  while (entries.size > FILE_PART_PREVIEW_CACHE_MAX_ENTRIES) {
+    const oldest = entries.entries().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    const [key, entry] = oldest;
+    entries.delete(key);
+    deleteIfUnreferenced(entry.uri);
+  }
+}
+
+function clearAllPreviewCaches(): void {
+  const uris = new Set<string>();
+  for (const entries of Object.values(entriesByNamespace)) {
+    for (const entry of entries.values()) {
+      uris.add(entry.uri);
+    }
+    entries.clear();
+  }
+  for (const uri of presentedPreviewUris.keys()) {
+    uris.add(uri);
+  }
+  presentedPreviewUris.clear();
+  cacheFence = undefined;
   for (const uri of uris) {
     deleteDiskFile(uri);
   }
 }
 
-function syncEpoch(epoch: number): void {
-  if (activeEpoch === undefined) {
-    activeEpoch = epoch;
+observeFilePartCacheStorageClear(clearAllPreviewCaches);
+
+function syncFence(fence: FilePartCacheWriteFence): void {
+  if (
+    cacheFence !== undefined &&
+    (cacheFence.generation !== fence.generation || cacheFence.authEpoch !== fence.authEpoch)
+  ) {
+    clearAllPreviewCaches();
+  }
+  cacheFence = { generation: fence.generation, authEpoch: fence.authEpoch };
+}
+
+export function findSharedPreviewCacheEntry(input: {
+  namespace: PreviewCacheNamespace;
+  key: string;
+  fence?: FilePartCacheWriteFence;
+}): { key: string; uri: string; file: File } | undefined {
+  if (input.fence !== undefined) {
+    syncFence(input.fence);
+  }
+  prunePresentedPreviewUris();
+  pruneExpiredEntries(input.namespace);
+  const entries = entriesFor(input.namespace);
+  const entry = entries.get(input.key);
+  if (entry === undefined) {
+    return undefined;
+  }
+  const file = openExistingFile(entry.uri);
+  if (file === undefined) {
+    entries.delete(input.key);
+    deleteIfUnreferenced(entry.uri);
+    return undefined;
+  }
+  entry.lastAccessAt = Date.now();
+  entries.delete(input.key);
+  entries.set(input.key, entry);
+  return { key: input.key, uri: entry.uri, file };
+}
+
+export function storeSharedPreviewCacheEntry(input: {
+  namespace: PreviewCacheNamespace;
+  key: string;
+  uri: string;
+  fence?: FilePartCacheWriteFence;
+  replaceAliases?: boolean;
+}): void {
+  if (input.fence !== undefined) {
+    syncFence(input.fence);
+  }
+  const entries = entriesFor(input.namespace);
+  const now = Date.now();
+  const existing = entries.get(input.key);
+  if (existing !== undefined) {
+    entries.delete(input.key);
+    if (existing.uri !== input.uri) {
+      deleteIfUnreferenced(existing.uri);
+    }
+  }
+  if (input.replaceAliases === true) {
+    for (const [otherKey, otherEntry] of entries) {
+      if (otherKey !== input.key && otherEntry.uri === input.uri) {
+        entries.delete(otherKey);
+      }
+    }
+  }
+  entries.set(input.key, { uri: input.uri, lastAccessAt: now });
+  // Prune after recording the new entry so an expired entry sharing this URI
+  // cannot delete the file the fresh entry now references.
+  prunePresentedPreviewUris(now);
+  pruneExpiredEntries(input.namespace, now);
+  enforceCapacity(input.namespace);
+}
+
+export function evictSharedPreviewCacheEntry(namespace: PreviewCacheNamespace, key: string): void {
+  const entries = entriesFor(namespace);
+  const entry = entries.get(key);
+  if (entry === undefined) {
     return;
   }
-  if (activeEpoch !== epoch) {
-    clearEntries();
-    activeEpoch = epoch;
-  }
+  entries.delete(key);
+  deleteIfUnreferenced(entry.uri);
 }
 
-function pruneExpired(now = Date.now()): void {
-  for (const [key, entry] of entriesByKey) {
-    if (now - entry.lastAccessAt < FILE_PART_PREVIEW_CACHE_TTL_MS) {
-      break;
-    }
-    entriesByKey.delete(key);
-    deleteIfUnreferenced(entry.uri);
-  }
-}
-
-function enforceCapacity(): void {
-  while (entriesByKey.size > FILE_PART_PREVIEW_CACHE_MAX_ENTRIES) {
-    const oldest = entriesByKey.entries().next().value;
+export function markPresentedPreviewUri(uri: string, now = Date.now()): void {
+  // Record the fresh mark before pruning so an expired mark for this same URI
+  // cannot delete the file that was just presented.
+  presentedPreviewUris.delete(uri);
+  presentedPreviewUris.set(uri, now);
+  prunePresentedPreviewUris(now);
+  pruneExpiredEntries('document', now);
+  while (presentedPreviewUris.size > MAX_PRESENTED_PREVIEWS) {
+    const oldest = presentedPreviewUris.keys().next().value;
     if (oldest === undefined) {
       break;
     }
-    const [key, entry] = oldest;
-    entriesByKey.delete(key);
-    deleteIfUnreferenced(entry.uri);
+    presentedPreviewUris.delete(oldest);
+    deleteIfUnreferenced(oldest);
   }
 }
 
-function touch(key: string, entry: PreviewCopyCacheEntry, now = Date.now()): void {
-  entry.lastAccessAt = now;
-  entriesByKey.delete(key);
-  entriesByKey.set(key, entry);
+export function clearSharedPreviewCache(options: {
+  namespace: PreviewCacheNamespace;
+  clearPresentedUris?: boolean;
+  resetFence?: boolean;
+  deleteFiles?: boolean;
+}): void {
+  const entries = entriesFor(options.namespace);
+  const uris = new Set<string>();
+  for (const entry of entries.values()) {
+    uris.add(entry.uri);
+  }
+  entries.clear();
+  if (options.clearPresentedUris === true) {
+    for (const uri of presentedPreviewUris.keys()) {
+      uris.add(uri);
+    }
+    presentedPreviewUris.clear();
+  }
+  if (options.resetFence === true) {
+    cacheFence = undefined;
+  }
+  if (options.deleteFiles === false) {
+    return;
+  }
+  for (const uri of uris) {
+    deleteIfUnreferenced(uri);
+  }
 }
 
 /**
@@ -209,20 +297,12 @@ export function findPreviewCopy(
   if (key === undefined) {
     return undefined;
   }
-  syncEpoch(input.epoch);
-  pruneExpired();
-  const entry = entriesByKey.get(key);
-  if (entry === undefined) {
+  syncFence(captureFilePartCacheFence(input.epoch));
+  const found = findSharedPreviewCacheEntry({ namespace: 'file-part', key });
+  if (found === undefined) {
     return undefined;
   }
-  const file = openExistingFile(entry.uri);
-  if (file === undefined) {
-    entriesByKey.delete(key);
-    deleteIfUnreferenced(entry.uri);
-    return undefined;
-  }
-  touch(key, entry);
-  return { key, file };
+  return { key: found.key, file: found.file };
 }
 
 /** Store a downloaded remote preview copy under the bounded LRU cache. */
@@ -234,40 +314,25 @@ export function storePreviewCopy(input: PreviewCopyCacheInput, uri: string): voi
   if (key === undefined) {
     return;
   }
-  syncEpoch(input.epoch);
-  const now = Date.now();
-  const existing = entriesByKey.get(key);
-  if (existing !== undefined) {
-    entriesByKey.delete(key);
-    if (existing.uri !== uri) {
-      deleteIfUnreferenced(existing.uri);
-    }
-  }
-  entriesByKey.set(key, { uri, lastAccessAt: now });
-  // Prune after recording the new entry so an expired entry sharing this URI
-  // cannot delete the file the fresh entry now references.
-  pruneExpired(now);
-  enforceCapacity();
+  syncFence(captureFilePartCacheFence(input.epoch));
+  storeSharedPreviewCacheEntry({ namespace: 'file-part', key, uri });
 }
 
 /** Evict one cached copy, deleting its disk file when no entry references it. */
 export function evictPreviewCopy(key: string): void {
-  const entry = entriesByKey.get(key);
-  if (entry === undefined) {
-    return;
-  }
-  entriesByKey.delete(key);
-  deleteIfUnreferenced(entry.uri);
+  evictSharedPreviewCacheEntry('file-part', key);
 }
 
 /** Delete every cached preview copy and its unreferenced disk file. */
 export function clearPreviewCopyCache(): void {
-  clearEntries();
-  activeEpoch = undefined;
+  clearSharedPreviewCache({ namespace: 'file-part' });
 }
 
 /** Test-only: clear in-memory state between cases without touching disk. */
 export function __resetPreviewCopyCacheForTests(): void {
-  entriesByKey.clear();
-  activeEpoch = undefined;
+  clearSharedPreviewCache({
+    namespace: 'file-part',
+    resetFence: true,
+    deleteFiles: false,
+  });
 }

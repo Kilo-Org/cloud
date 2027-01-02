@@ -16,6 +16,7 @@ import { clearDraft, flushDraft, loadDraft } from '@/lib/persist/drafts';
 import { useFencedDraftLoad, useRemoteSpawnDraftCleanup } from '@/lib/persist/use-draft-load';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { createAttachmentProgressStore } from '@/lib/agent-attachments/attachment-progress';
 
 const prepareSessionMutate = vi.hoisted(() => vi.fn());
 const routerReplace = vi.hoisted(() => vi.fn());
@@ -61,6 +62,10 @@ vi.mock('sonner-native', () => ({
   toast: { error: toastError },
 }));
 
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+}));
+
 vi.mock('@/lib/agent-session-cache', () => ({
   invalidateAgentSessionQueries,
 }));
@@ -93,32 +98,10 @@ vi.mock('@/lib/persist/drafts', () => ({
   clearDraft: vi.fn(async () => undefined),
 }));
 
-// The real classifier lives in mobile-session-manager (covered by its own
-// suite); this test mirrors its decision so hook-level retries are exercised
-// for every retryable shape: no code (transport), CONFLICT +
-// `creation_in_progress`, and the transient 5xx-class codes.
-vi.mock('@/components/agents/mobile-session-manager', () => {
-  const TRANSIENT_CODES = new Set([
-    'INTERNAL_SERVER_ERROR',
-    'BAD_GATEWAY',
-    'SERVICE_UNAVAILABLE',
-    'GATEWAY_TIMEOUT',
-    'TIMEOUT',
-    'TOO_MANY_REQUESTS',
-  ]);
-  return {
-    isCloudPrepareRetryableError: (error: unknown) => {
-      const record = error as { data?: { code?: string }; code?: string; message?: string };
-      const code = record.data?.code ?? record.code;
-      if (code === undefined) {
-        return true;
-      }
-      if (code === 'CONFLICT') {
-        return record.message === 'creation_in_progress';
-      }
-      return TRANSIENT_CODES.has(code);
-    },
-  };
+vi.mock('@/components/agents/mobile-session-manager', async () => {
+  const { isCloudPrepareRetryableError } =
+    await import('@/components/agents/cloud-prepare-retryable');
+  return { isCloudPrepareRetryableError };
 });
 
 vi.mock('expo-crypto', () => {
@@ -154,6 +137,7 @@ let attachmentsWire: { path: string; files: string[] } | null = null;
 
 const FAKE_ATTACHMENTS: CreatorInput['attachments'] = {
   attachments: [],
+  attachmentProgress: createAttachmentProgressStore(),
   addCandidates: vi.fn(async () => undefined),
   removeAttachment: vi.fn(() => undefined),
   retryAttachment: vi.fn(() => undefined),

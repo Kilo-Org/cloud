@@ -1,13 +1,12 @@
 import { type MutationOptions, type QueryClient, type QueryKey } from '@tanstack/react-query';
 
+import { invalidateAgentProfileAgents } from '@/lib/hooks/agent-profile-agents-invalidation';
+import { type OptimisticMutationContext } from '@/lib/hooks/agent-profile-mutation-bursts';
 import {
   type AgentProfileListCombined,
   type AgentProfileListItem,
 } from '@/lib/hooks/agent-profile-types';
-import {
-  isLatestMutationGeneration,
-  nextMutationGeneration,
-} from '@/lib/hooks/mutation-generations';
+import { nextMutationGeneration } from '@/lib/hooks/mutation-generations';
 import { type useTRPC } from '@/lib/trpc';
 
 type AgentProfilesTrpc = ReturnType<typeof useTRPC>['agentProfiles'];
@@ -269,17 +268,13 @@ export async function insertCreatedProfileInLists(
   );
 }
 
-/** The generation-stamped rollback data recorded before an optimistic write. */
-export type OptimisticMutationContext = {
-  generation: number;
-  previous: [QueryKey, unknown][];
-};
+export type { OptimisticMutationContext } from '@/lib/hooks/agent-profile-mutation-bursts';
 
 /**
  * Cancel and snapshot every query matching `filters`, stamping one mutation
  * generation so an older mutation's failure cannot roll back a newer write.
  */
-export async function snapshotOptimisticQueries(
+async function snapshotOptimisticQueries(
   queryClient: QueryClient,
   mutationKey: string,
   filters: readonly { queryKey: QueryKey }[]
@@ -311,19 +306,13 @@ export async function applyOptimisticFilterUpdate<T>({
   return context;
 }
 
-/** Restore a snapshot unless a newer mutation already owns that cache region. */
-export function rollbackOptimisticMutation(
-  queryClient: QueryClient,
-  mutationKey: string,
-  context: OptimisticMutationContext | undefined
-): void {
-  if (!context || !isLatestMutationGeneration(mutationKey, context.generation)) {
-    return;
-  }
-  for (const [key, data] of context.previous) {
-    queryClient.setQueryData(key, data);
-  }
-}
+export {
+  markOptimisticBurstDirty,
+  rollbackOptimisticMutation,
+  scopedMutationKey,
+  settleOptimisticBurst,
+  trackOptimisticBurst,
+} from '@/lib/hooks/agent-profile-mutation-bursts';
 
 /** One per-profile section read in this owner scope. */
 export function invalidateAgentProfileSection(
@@ -363,10 +352,7 @@ export function invalidateAgentProfileSection(
       return;
     }
     case 'agents': {
-      // Match only `profileId` so a personal profile's agents cached under an
-      // organization context that requested the personal fallback are
-      // invalidated too, in a single call with no overlapping filters.
-      void queryClient.invalidateQueries(trpc.agents.queryFilter({ profileId }));
+      invalidateAgentProfileAgents(queryClient, trpc, { profileId });
       return;
     }
     default: {

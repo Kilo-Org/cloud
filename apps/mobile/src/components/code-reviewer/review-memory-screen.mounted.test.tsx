@@ -55,6 +55,7 @@ const proposals = vi.hoisted(() => ({
   error: null as unknown,
   isFetching: false,
   isFetchingNextPage: false,
+  isFetchNextPageError: false,
   hasNextPage: false,
   data: null as unknown,
   refetch: vi.fn(),
@@ -300,6 +301,7 @@ beforeEach(() => {
   proposals.isFetching = false;
   proposals.error = null;
   proposals.isFetchingNextPage = false;
+  proposals.isFetchNextPageError = false;
   proposals.hasNextPage = false;
   proposals.data = null;
   proposals.refetch.mockClear();
@@ -616,5 +618,29 @@ describe('ReviewMemoryScreen proposals', () => {
       retryButton?.onPress?.();
     });
     expect(proposals.fetchNextPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not auto-fetch from onEndReached while the next-page error is active', () => {
+    summary.data = { enabled: true, repositories: [], openProposalCount: 2 };
+    proposals.data = {
+      pages: [
+        {
+          proposals: [{ id: 'p1', title: 'First', repo_full_name: 'acme/repo' }],
+          nextCursor: 'c1',
+        },
+      ],
+    };
+    proposals.hasNextPage = true;
+    proposals.isError = true;
+    proposals.isFetchNextPageError = true;
+
+    renderScreen();
+
+    expect(flashList.onEndReached).toBeDefined();
+    act(() => {
+      flashList.onEndReached?.();
+      flashList.onEndReached?.();
+    });
+    expect(proposals.fetchNextPage).not.toHaveBeenCalled();
   });
 });

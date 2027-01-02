@@ -13,7 +13,9 @@ import {
   SecurityNotificationWarningDaysSchema,
 } from './security-notification-policy';
 
-const DEFAULT_SECURITY_AGENT_MODEL = 'kilo-auto/efficient';
+export const DEFAULT_SECURITY_MODEL = 'kilo-auto/efficient';
+
+const DEFAULT_SECURITY_AGENT_MODEL = DEFAULT_SECURITY_MODEL;
 
 export const DEFAULT_SECURITY_AGENT_TRIAGE_MODEL = DEFAULT_SECURITY_AGENT_MODEL;
 export const DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL = DEFAULT_SECURITY_AGENT_MODEL;

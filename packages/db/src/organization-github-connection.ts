@@ -1,7 +1,60 @@
-import { and, eq, inArray, isNull, sql, type AnyColumn, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 import { github_app_installations, platform_integrations } from './schema';
+
+/**
+ * Options for the canonical GitHub App installation predicates.
+ *
+ * `allowAuthenticationRecovery` preserves the git-token service's recovery
+ * lookup, which must still see an installation whose last authentication
+ * attempt was marked invalid.
+ */
+export type CanonicalGitHubInstallationOptions = {
+  allowAuthenticationRecovery?: boolean;
+};
+
+/**
+ * Health of the joined canonical `github_app_installations` row: the
+ * association's installation identity matches an active canonical row of the
+ * same app type that is not suspended, deleted, or authentication-invalid.
+ */
+export function healthyCanonicalGitHubInstallationSql(
+  options: CanonicalGitHubInstallationOptions = {}
+) {
+  return and(
+    eq(github_app_installations.installation_id, platform_integrations.platform_installation_id),
+    sql`${github_app_installations.github_app_type} = COALESCE(${platform_integrations.github_app_type}, 'standard')`,
+    eq(github_app_installations.lifecycle_state, 'active'),
+    isNull(github_app_installations.suspended_at),
+    options.allowAuthenticationRecovery
+      ? undefined
+      : isNull(github_app_installations.auth_invalid_at),
+    isNull(github_app_installations.deleted_at)
+  );
+}
+
+/**
+ * Matching of a GitHub App association to a healthy canonical installation
+ * record, or to an unbound legacy association that has no canonical record for
+ * the same app type and installation identity.
+ */
+export function canonicalOrLegacyGitHubInstallationSql(
+  options: CanonicalGitHubInstallationOptions = {}
+) {
+  return or(
+    and(
+      isNull(platform_integrations.github_installation_id),
+      sql`NOT EXISTS (
+        SELECT 1
+        FROM ${github_app_installations}
+        WHERE ${github_app_installations.installation_id} = ${platform_integrations.platform_installation_id}
+          AND ${github_app_installations.github_app_type} = COALESCE(${platform_integrations.github_app_type}, 'standard')
+      )`
+    ),
+    healthyCanonicalGitHubInstallationSql(options)
+  );
+}
 
 /**
  * The canonical installation record of a GitHub App association: the
@@ -14,12 +67,7 @@ export function activeCanonicalGitHubInstallation() {
     eq(platform_integrations.integration_type, 'app'),
     isNull(platform_integrations.suspended_at),
     isNull(platform_integrations.github_disconnected_at),
-    eq(github_app_installations.installation_id, platform_integrations.platform_installation_id),
-    sql`${github_app_installations.github_app_type} = COALESCE(${platform_integrations.github_app_type}, 'standard')`,
-    eq(github_app_installations.lifecycle_state, 'active'),
-    isNull(github_app_installations.suspended_at),
-    isNull(github_app_installations.auth_invalid_at),
-    isNull(github_app_installations.deleted_at)
+    healthyCanonicalGitHubInstallationSql()
   );
 }
 

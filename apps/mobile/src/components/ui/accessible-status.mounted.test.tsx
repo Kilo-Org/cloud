@@ -21,13 +21,13 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
 type Renderer = TestRenderer.ReactTestRenderer;
 
-async function mount(message: string | null): Promise<Renderer> {
+async function mount(message: string | null, testID?: string): Promise<Renderer> {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = {
     current: undefined,
   };
   await act(async () => {
     await Promise.resolve();
-    ref.current = TestRenderer.create(createElement(AccessibleStatus, { message }));
+    ref.current = TestRenderer.create(createElement(AccessibleStatus, { message, testID }));
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -54,10 +54,11 @@ describe('AccessibleStatus platform channels (D14)', () => {
 
   it('Android: renders a polite live region and never calls the imperative announce', async () => {
     platformMock.OS = 'android';
-    const renderer = await mount('Failed to load');
+    const renderer = await mount('Failed to load', 'status-message');
 
     const texts = textNodes(renderer.root);
     expect(texts).toHaveLength(1);
+    expect(texts[0]?.props.testID).toBe('status-message');
     expect(texts[0]?.props.accessibilityLiveRegion).toBe('polite');
     expect(texts[0]?.props.children).toBe('Failed to load');
     expect(accessibilityMock.announceForAccessibility).not.toHaveBeenCalled();

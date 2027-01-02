@@ -57,6 +57,42 @@ describe('a change to one server', () => {
     expect(remoteServerToolNames()).toEqual(['mcp_alpha_read', 'mcp_beta_read']);
   });
 
+  it('starts a fresh discovery when a server is toggled off and on while its old discovery is pending', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    const oldGate = Promise.withResolvers<undefined>();
+    let calls = 0;
+    discovery.answer = () => {
+      calls += 1;
+      return calls === 1
+        ? whenReleased(oldGate.promise, [tool('mcp_old_read')])
+        : Effect.succeed([tool('mcp_alpha_read')]);
+    };
+
+    const first = ensureRemoteMcp(place);
+    await flush();
+
+    world.servers = [{ ...alpha, enabled: false }];
+    emitServers();
+    world.servers = [alpha];
+    emitServers();
+
+    let secondSettled = false;
+    const second = (async () => {
+      await ensureRemoteMcp(place);
+      secondSettled = true;
+    })();
+    await flush();
+    const settledBeforeOld = secondSettled;
+
+    oldGate.resolve(undefined);
+    await Promise.all([first, second]);
+
+    expect(settledBeforeOld).toBe(true);
+    expect(world.calls).toHaveLength(2);
+    expect(remoteServerToolNames()).toEqual(['mcp_alpha_read']);
+  });
+
   it('discovers only the server whose endpoint changed', async () => {
     const alpha = server({ id: 'alpha' });
     const beta = server({ id: 'beta' });
@@ -145,6 +181,42 @@ describe('a change to one server', () => {
     await ensureRemoteMcp(place, { retry: true });
 
     expect(world.calls.filter(call => call.server.id === 'beta')).toHaveLength(2);
+  });
+
+  it('drops one server’s retained answers when its endpoint changes or is edited back', async () => {
+    const alpha = server({ id: 'alpha' });
+    const beta = server({ id: 'beta' });
+    world.servers = [alpha, beta];
+    discovery.answer = target => Effect.succeed([tool(`mcp_${target.id}_read`)]);
+    await ensureRemoteMcp(place);
+    const alphaAnswer = {
+      tool: 'read',
+      callId: 'call_alpha',
+      content: [{ type: 'text' as const, text: 'alpha drawn' }],
+      structuredContent: undefined,
+    };
+    const betaAnswer = {
+      tool: 'read',
+      callId: 'call_beta',
+      content: [{ type: 'text' as const, text: 'beta drawn' }],
+      structuredContent: undefined,
+    };
+    world.calls[0]?.deps.onCallResult?.(alphaAnswer);
+    world.calls[1]?.deps.onCallResult?.(betaAnswer);
+
+    world.servers = [alpha, { ...beta, url: 'https://moved.example/mcp' }];
+    emitServers();
+    await ensureRemoteMcp(place, { retry: true });
+
+    expect(mcpCallResultOf('call_alpha')).toEqual(alphaAnswer);
+    expect(mcpCallResultOf('call_beta')).toBeUndefined();
+
+    world.servers = [alpha, beta];
+    emitServers();
+    await ensureRemoteMcp(place, { retry: true });
+
+    expect(mcpCallResultOf('call_alpha')).toEqual(alphaAnswer);
+    expect(mcpCallResultOf('call_beta')).toBeUndefined();
   });
 
   it('keeps the answer a transcript row draws when another server changes', async () => {

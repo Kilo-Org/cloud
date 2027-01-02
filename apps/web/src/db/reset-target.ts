@@ -68,20 +68,31 @@ export function resolveResetTarget(appUrl?: string, scriptUrl?: string): ResetTa
   return { kind: 'use', scriptUrl };
 }
 
-const REFUSALS: Record<ResetRefusalReason, string> = {
-  'both-unset':
-    'Refusing to reset: neither POSTGRES_URL nor POSTGRES_SCRIPT_URL is set. ' +
-    'Point one at the database you want to reset.',
-  unparseable:
-    'Refusing to reset: POSTGRES_URL or POSTGRES_SCRIPT_URL is not a connection URL. ' +
-    'Fix the malformed value in your environment file.',
-  'different-databases':
-    'Refusing to reset: POSTGRES_URL and POSTGRES_SCRIPT_URL name different databases. ' +
-    'The reset empties the script connection, and "pnpm drizzle migrate" then recreates the ' +
-    'schema on the app connection, so both must name the database you want to reset.',
-};
+function refusalText(reason: ResetRefusalReason, appUrlVariable: string): string {
+  switch (reason) {
+    case 'both-unset':
+      return (
+        `Refusing to reset: neither ${appUrlVariable} nor POSTGRES_SCRIPT_URL is set. ` +
+        'Point one at the database you want to reset.'
+      );
+    case 'unparseable':
+      return (
+        `Refusing to reset: ${appUrlVariable} or POSTGRES_SCRIPT_URL is not a connection URL. ` +
+        'Fix the malformed value in your environment file.'
+      );
+    case 'different-databases':
+      return (
+        `Refusing to reset: ${appUrlVariable} and POSTGRES_SCRIPT_URL name different databases. ` +
+        'The reset empties the script connection, and "pnpm drizzle migrate" then recreates the ' +
+        'schema on the app connection, so both must name the database you want to reset.'
+      );
+  }
+}
 
 /** The operator-facing text for a refused target. */
-export function refusalMessage(target: Extract<ResetTarget, { kind: 'refuse' }>): string {
-  return REFUSALS[target.reason];
+export function refusalMessage(
+  target: Extract<ResetTarget, { kind: 'refuse' }>,
+  appUrlVariable = 'POSTGRES_URL'
+): string {
+  return refusalText(target.reason, appUrlVariable);
 }

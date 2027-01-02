@@ -46,16 +46,9 @@ import {
   workspaceHasNavigationSession,
   workspaceRowRepresentativeSession,
 } from './hooks/sidebar-workspace-model';
-import {
-  getDeletionErrorMessage,
-  getWorktreeDeletionRedirect,
-  invalidateSessionQueries,
-  removeDeletedSessions,
-  type SessionDeletionEvent,
-} from './session-deletion';
+import { getWorktreeDeletionRedirect, type SessionDeletionEvent } from './session-deletion';
 import { useSessionDeletion } from './hooks/useSessionDeletion';
 import { useManager } from './CloudAgentProvider';
-import { useMarkdownParseCache } from './markdown-parse-cache';
 import type { StoredSession } from './types';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
 import { useResizableSidebar } from '@/hooks/useResizableSidebar';
@@ -264,6 +257,7 @@ export function CloudSidebarLayout(props: CloudSidebarLayoutProps) {
     <LocalSessionsProvider
       key={`${currentUserId}:${organizationId ?? 'personal'}`}
       storageKey={localSessionsStorageKey(currentUserId, organizationId ?? null)}
+      currentUserId={currentUserId}
       send={send}
       onAdopted={followServerSession}
       onDiscard={releaseDiscardedUploads}
@@ -299,7 +293,6 @@ function CloudSidebarLayoutContent({
   const pendingNavigationRef = useRef<PendingChatNavigation>(null);
 
   const manager = useManager();
-  const markdownParseCache = useMarkdownParseCache();
   const activity = useAtomValue(manager.atoms.activity);
   const isStreaming = useAtomValue(manager.atoms.isStreaming);
   const activeQuestion = useAtomValue(manager.atoms.activeQuestion);
@@ -319,9 +312,6 @@ function CloudSidebarLayoutContent({
   const [worktreePendingDeletion, setWorktreePendingDeletion] = useState<string>();
   // Keep the display name through the dialog's close animation.
   const [worktreeDeletionName, setWorktreeDeletionName] = useState('');
-  const [deletingWorktreeIds, setDeletingWorktreeIds] = useState<ReadonlySet<string>>(
-    () => new Set()
-  );
   const {
     width: sessionsSidebarWidth,
     startDrag: startSessionsSidebarDrag,
@@ -735,9 +725,6 @@ function CloudSidebarLayoutContent({
   const { mutateAsync: renameWorktree } = useMutation(
     trpc.cliSessionsV2.renameWorktree.mutationOptions()
   );
-  const { mutateAsync: deleteWorktree } = useMutation(
-    trpc.cliSessionsV2.deleteWorktree.mutationOptions()
-  );
 
   const navigateToSession = useCallback(
     (sessionId: string, options?: { replace?: boolean }) => {
@@ -989,6 +976,7 @@ function CloudSidebarLayoutContent({
             : null),
         firstMessage: null,
       });
+      if (!kiloSessionId) return false;
       if (placement === 'replace' && worktreeId === selectedWorktreeId) {
         replaceChatTab(
           worktreeId,
@@ -1057,16 +1045,27 @@ function CloudSidebarLayoutContent({
   const navigateAfterWorkspaceDeletion = useCallback(
     (worktreeId: string, deletedSessionIds: readonly string[]) => {
       forgetWorktreeTabs(worktreeId, deletedSessionIds);
+      const currentSessionWorktreeId = currentSessionId
+        ? (deletableSessionsById.get(currentSessionId)?.worktreeId ?? selectedWorktreeId)
+        : null;
       const redirect = getWorktreeDeletionRedirect(
         new URL(window.location.href),
         worktreeId,
         deletedSessionIds,
-        organizationId
+        organizationId,
+        currentSessionWorktreeId
       );
       if (redirect) router.push(redirect);
       return redirect !== null;
     },
-    [forgetWorktreeTabs, organizationId, router]
+    [
+      currentSessionId,
+      deletableSessionsById,
+      forgetWorktreeTabs,
+      organizationId,
+      router,
+      selectedWorktreeId,
+    ]
   );
 
   const handleDeletedSessions = useCallback(
@@ -1121,14 +1120,16 @@ function CloudSidebarLayoutContent({
 
   const {
     deleteSession,
+    deleteWorktree,
     deletingSessionIds: deletingSessionIdSet,
-    deletingWorktreeIds: deletingSessionWorktreeIds,
+    deletingWorktreeIds,
     isDeleting: isSessionDeleting,
   } = useSessionDeletion({
     organizationId,
     onDeleted: handleDeletedSessions,
   });
   const deletingSessionIds = useMemo(() => [...deletingSessionIdSet], [deletingSessionIdSet]);
+  const deletingWorktreeIdList = useMemo(() => [...deletingWorktreeIds], [deletingWorktreeIds]);
 
   const handleDeleteSession = useCallback(
     (sessionId: string) => {
@@ -1210,67 +1211,14 @@ function CloudSidebarLayoutContent({
     setWorktreeDeletionName(name);
   }, []);
 
-  const handleConfirmWorktreeDelete = useCallback(() => {
+  const handleConfirmWorktreeDelete = useCallback(async () => {
     const worktreeId = worktreePendingDeletion;
-    if (
-      !worktreeId ||
-      deletingWorktreeIds.has(worktreeId) ||
-      deletingSessionWorktreeIds.has(worktreeId)
-    ) {
-      return;
+    if (!worktreeId || deletingWorktreeIds.has(worktreeId) || isSessionDeleting) return;
+
+    if (await deleteWorktree(worktreeId)) {
+      setWorktreePendingDeletion(undefined);
     }
-
-    setWorktreePendingDeletion(undefined);
-    setDeletingWorktreeIds(previous => new Set(previous).add(worktreeId));
-
-    void (async () => {
-      try {
-        const { deletedSessionIds, cleanup } = await deleteWorktree({
-          worktreeId: cloudAgentWorktreeIdSchema.parse(worktreeId),
-          organizationId: organizationId ?? null,
-        });
-        await removeDeletedSessions({
-          sessionIds: deletedSessionIds,
-          queryClient,
-          trpc,
-          markdownParseCache,
-        });
-        navigateAfterWorkspaceDeletion(worktreeId, deletedSessionIds);
-        await invalidateSessionQueries({ queryClient, trpc });
-        if (cleanup === 'pending') {
-          toast.warning('Workspace removed; runtime cleanup is incomplete.');
-        } else {
-          toast.success('Worktree deleted');
-        }
-      } catch (error) {
-        toast.error('Could not delete the workspace', {
-          description: getDeletionErrorMessage(error),
-        });
-        await invalidateSessionQueries({ queryClient, trpc });
-      } finally {
-        setDeletingWorktreeIds(previous => {
-          const next = new Set(previous);
-          next.delete(worktreeId);
-          return next;
-        });
-      }
-    })();
-  }, [
-    deleteWorktree,
-    deletingSessionWorktreeIds,
-    deletingWorktreeIds,
-    markdownParseCache,
-    navigateAfterWorkspaceDeletion,
-    organizationId,
-    queryClient,
-    trpc,
-    worktreePendingDeletion,
-  ]);
-
-  const deletingWorktreeIdList = useMemo(
-    () => [...new Set([...deletingWorktreeIds, ...deletingSessionWorktreeIds])],
-    [deletingSessionWorktreeIds, deletingWorktreeIds]
-  );
+  }, [deleteWorktree, deletingWorktreeIds, isSessionDeleting, worktreePendingDeletion]);
   const stackedChildCount = useMemo(
     () =>
       worktreePendingDeletion
@@ -1480,7 +1428,11 @@ function CloudSidebarLayoutContent({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={handleConfirmWorktreeDelete}>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={isSessionDeleting}
+              onClick={handleConfirmWorktreeDelete}
+            >
               Delete worktree
             </AlertDialogAction>
           </AlertDialogFooter>

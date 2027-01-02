@@ -14,6 +14,7 @@ import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organ
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 
 // Dynamic import to avoid a circular dependency with @/lib/bot (which imports
@@ -53,7 +54,7 @@ export const linearRouter = createTRPCRouter({
       return { installed: false, installation: null };
     }
 
-    const isInstalled = integration.integration_status === 'active';
+    const isInstalled = isPlatformIntegrationActive(integration);
     const metadata = integration.metadata as { model_slug?: string } | null;
 
     return {
@@ -75,9 +76,6 @@ export const linearRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(optionalOrgInput)
     .mutation(async ({ ctx, input }) => {
-      if (input?.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
-      }
       const owner = await resolveAuthorizedOwner(
         ctx,
         input?.organizationId,

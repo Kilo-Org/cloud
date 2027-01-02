@@ -21,6 +21,8 @@ export type ModelPickerBridge = {
   options: SessionModelOption[];
   currentValue: string;
   currentVariant: string;
+  /** True while a deferred catalog fetch has not produced rows yet. */
+  isLoading?: boolean;
   /**
    * Whether the caller keeps the thinking effort it picks. A caller that stores
    * only the model id cannot, so the picker leaves the effort chips out for it
@@ -80,6 +82,8 @@ export type RepoPickerSection = {
 export type RepoPickerBridge = {
   /** Canonical repository rows grouped by recents, then providers; search derives from these. */
   sections: RepoPickerSection[];
+  /** True while a deferred repository fetch has not produced rows yet. */
+  isLoading?: boolean;
   /**
    * The organization scope the rows were loaded under; `null` is personal.
    * The picker keys its Bitbucket organization-only note on THIS, not on the

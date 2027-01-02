@@ -4,8 +4,11 @@ import type { SQL } from 'drizzle-orm';
 import {
   loadEffectiveMembershipNames,
   loadEffectiveMembershipRowsForUser,
+  loadEffectiveMembershipRowsWithOrganization,
+  loadEffectiveMembershipRowsWithOrganizationAndPayerFamily,
   loadEffectiveMembershipSsoRows,
 } from './effective-membership';
+import { organizationFamily } from '@kilocode/worker-utils/account-access';
 
 type CapturedSelection = Record<string, unknown>;
 
@@ -13,12 +16,17 @@ function fakeMembershipReader(rows: Record<string, unknown>[]) {
   const selections: CapturedSelection[] = [];
   const orderByCalls: unknown[][] = [];
   const whereConditions: unknown[][] = [];
+  const laterals: unknown[] = [];
   const reader = {
     select: jest.fn((selection: CapturedSelection) => {
       selections.push(selection);
       const branch = {
         from: jest.fn(() => branch),
         innerJoin: jest.fn(() => branch),
+        innerJoinLateral: jest.fn((lateral: unknown) => {
+          laterals.push(lateral);
+          return branch;
+        }),
         where: jest.fn((...args: unknown[]) => {
           whereConditions.push(args);
           return branch;
@@ -33,7 +41,7 @@ function fakeMembershipReader(rows: Record<string, unknown>[]) {
       return branch;
     }),
   };
-  return { reader, selections, orderByCalls, whereConditions };
+  return { reader, selections, orderByCalls, whereConditions, laterals };
 }
 
 function sourceOrderOf(selection: CapturedSelection): string {
@@ -84,6 +92,77 @@ describe('loadEffectiveMembershipRowsForUser', () => {
     );
     expect(directWhereSql).toContain(`"organization_service_accounts"."status" <> 'active'`);
     expect(directWhereSql).toContain(`"organization_service_accounts"."deleted_at" IS NOT NULL`);
+  });
+});
+
+describe('loadEffectiveMembershipRowsWithOrganization', () => {
+  it('does not attach the payer-family lateral join', async () => {
+    const { reader, laterals } = fakeMembershipReader([]);
+
+    await loadEffectiveMembershipRowsWithOrganization('user-1', 'org-1', reader as never);
+
+    expect(laterals).toHaveLength(0);
+  });
+});
+
+describe('loadEffectiveMembershipRowsWithOrganizationAndPayerFamily', () => {
+  const payerFamilyRow = {
+    payerRootOrganizationId: 'root-1',
+    payerRootCreatedAt: '2024-01-01T00:00:00.000Z',
+    payerRootFreeTrialEndAt: null,
+    payerRootSsoDomain: null,
+    payerMicrodollarsUsed: 42,
+    payerTotalMicrodollarsAcquired: 100,
+    payerTrustedOrganization: true,
+  };
+
+  it('attaches the canonical lateral join on both UNION ALL branches and groups payerFamily', async () => {
+    const { reader, selections, laterals, orderByCalls } = fakeMembershipReader([
+      {
+        role: 'owner',
+        organizationId: 'org-1',
+        membershipOrganizationId: 'org-1',
+        organization: { id: 'org-1', name: 'First' },
+        ...payerFamilyRow,
+        sourceOrder: 0,
+      },
+      {
+        role: 'owner',
+        organizationId: 'org-1',
+        membershipOrganizationId: 'org-1',
+        organization: { id: 'org-1', name: 'First' },
+        ...payerFamilyRow,
+        payerMicrodollarsUsed: 0,
+        sourceOrder: 1,
+      },
+    ]);
+
+    const rows = await loadEffectiveMembershipRowsWithOrganizationAndPayerFamily(
+      'user-1',
+      'org-1',
+      reader as never
+    );
+
+    expect(selections).toHaveLength(2);
+    expect(Object.keys(selections[0] ?? {})).toEqual(Object.keys(selections[1] ?? {}));
+    expect(laterals).toHaveLength(2);
+    for (const lateral of laterals) {
+      expect(lateral).toBe(organizationFamily);
+    }
+    expect(orderByCalls).toHaveLength(1);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toEqual({
+      role: 'owner',
+      organizationId: 'org-1',
+      membershipOrganizationId: 'org-1',
+      organization: { id: 'org-1', name: 'First' },
+      payerFamily: payerFamilyRow,
+    });
+    expect(rows[1]?.payerFamily.payerMicrodollarsUsed).toBe(0);
+    for (const row of rows) {
+      expect(row).not.toHaveProperty('sourceOrder');
+      expect(row).not.toHaveProperty('payerRootOrganizationId');
+    }
   });
 });
 

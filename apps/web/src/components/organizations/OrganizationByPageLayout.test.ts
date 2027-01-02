@@ -72,6 +72,11 @@ import {
   QueryClientProvider,
   hydrate,
 } from '@tanstack/react-query';
+import {
+  collectElements,
+  type TestElement,
+  type TestElementProps,
+} from '@/tests/helpers/react-tree.helper';
 import type {
   getAuthorizedOrgContext,
   getAuthorizedOrgContextOrSupport,
@@ -147,9 +152,6 @@ const trialStatusQueryKey = (organizationId: string) => [
   { input: { organizationId }, type: 'query' },
 ];
 
-type TestElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
-type TestElement = React.ReactElement<TestElementProps>;
-
 function stripDeferredHydration(node: React.ReactNode): React.ReactNode {
   if (!React.isValidElement<TestElementProps>(node)) return node;
   if (node.type === React.Suspense) return null;
@@ -162,11 +164,6 @@ function renderWithQueryClient(element: React.ReactElement) {
   return renderToStaticMarkup(
     React.createElement(QueryClientProvider, { client }, stripDeferredHydration(element))
   );
-}
-
-function collectElements(node: React.ReactNode): TestElement[] {
-  if (!React.isValidElement<TestElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
 }
 
 async function resolveDeferredHydration(node: React.ReactNode): Promise<TestElement> {
@@ -207,7 +204,7 @@ describe('OrganizationByPageLayout', () => {
     mockResolveOrganizationTrialStatus.mockResolvedValue(trialStatus);
   });
 
-  it('hydrates trial status for the canonical and raw organization ids', async () => {
+  it('hydrates trial status only for the canonical organization id', async () => {
     const rawId = 'ORG-1';
     const auth = {
       user: { role: 'owner', is_admin: false },
@@ -227,7 +224,7 @@ describe('OrganizationByPageLayout', () => {
 
     expect(mockResolveOrganizationTrialStatus).toHaveBeenCalledWith({
       organization,
-      organizationId: rawId,
+      organizationId: organization.id,
       access: auth.access,
       requestAuth: mockRequestAuth,
       signal: expect.any(AbortSignal),
@@ -235,7 +232,7 @@ describe('OrganizationByPageLayout', () => {
     expect(mockResolveOrganizationTrialStatus).toHaveBeenCalledTimes(1);
     const state = await hydrationState(element);
     expect(hydratedQueryDataFromState(state, trialStatusQueryKey('org-1'))).toEqual(trialStatus);
-    expect(hydratedQueryDataFromState(state, trialStatusQueryKey(rawId))).toEqual(trialStatus);
+    expect(hydratedQueryDataFromState(state, trialStatusQueryKey(rawId))).toBeUndefined();
   });
 
   it('returns authorized page content before an unresolved trial lookup completes', async () => {

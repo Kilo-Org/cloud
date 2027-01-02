@@ -12,12 +12,14 @@ import {
   useEffect,
 } from 'react';
 import { renderWithProviders } from '@/test/render-with-providers';
-import { type ReactTestRenderer } from '@/test/renderer';
+import { type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import RepoPickerScreen from '@/app/(app)/agent-chat/repo-picker';
+import { RepoSelector } from '@/components/agents/repo-selector';
 import { PickerSheet } from '@/components/picker-sheet';
 import { Card } from '@/components/ui/card';
+import { foldForSearch } from '@/i18n/fold-for-search';
 import { type RepoOption, type RepoPickerSection } from '@/lib/picker-bridge';
 import { repoPickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
 import { i18n } from '@/i18n';
@@ -65,6 +67,15 @@ const flashListMock = vi.hoisted(
 );
 
 vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
+vi.mock('@/i18n/fold-for-search', async importOriginal => {
+  const actual = await importOriginal<{ foldForSearch: typeof foldForSearch }>();
+  return {
+    ...actual,
+    foldForSearch: vi.fn(actual.foldForSearch),
+  };
+});
+
+const foldForSearchSpy = vi.mocked(foldForSearch);
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
 vi.mock('react-native', () => ({
   FlatList: 'FlatList',
@@ -89,8 +100,10 @@ vi.mock('expo-router', () => ({
 }));
 vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
+vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/icons', () => ({
   Check: 'Check',
+  ChevronDown: 'ChevronDown',
   Info: 'Info',
   Lock: 'Lock',
   Plug: 'Plug',
@@ -290,6 +303,161 @@ describe('repository picker empty state', () => {
   });
 });
 
+describe('repository picker deferred loading', () => {
+  beforeEach(() => {
+    repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
+      sections: [],
+      organizationId: 'org-1',
+      currentValue: '',
+      onSelect: slotBridge.onSelect,
+      isLoading: true,
+    });
+  });
+
+  it('shows loading instead of the empty state and fills live when rows arrive', async () => {
+    const renderer = await mount();
+
+    expect(
+      renderer.root.findAll(
+        node => String(node.type) === 'EmptyState' && node.props.title === i18n.t('common.loading')
+      )
+    ).toHaveLength(1);
+    expect(
+      renderer.root.findAll(
+        node =>
+          String(node.type) === 'EmptyState' &&
+          node.props.title === i18n.t('agentChat.repoPicker.noRepositories')
+      )
+    ).toHaveLength(0);
+
+    act(() => {
+      repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
+        sections,
+        organizationId: 'org-1',
+        currentValue: '',
+        onSelect: slotBridge.onSelect,
+        isLoading: false,
+      });
+    });
+
+    expect(rowFor(renderer, SIBLING_NAME)).toBeDefined();
+  });
+
+  it('keeps a no-match search on the no-matches state while another provider still loads', async () => {
+    const renderer = await mount();
+
+    act(() => {
+      repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
+        sections,
+        organizationId: 'org-1',
+        currentValue: '',
+        onSelect: slotBridge.onSelect,
+        isLoading: true,
+      });
+    });
+    await search(renderer, 'no-such-repository');
+
+    expect(
+      renderer.root.findAll(
+        node => String(node.type) === 'EmptyState' && node.props.title === i18n.t('common.loading')
+      )
+    ).toHaveLength(0);
+    expect(
+      renderer.root.findAll(
+        node =>
+          String(node.type) === 'EmptyState' &&
+          node.props.title === i18n.t('agentChat.repoPicker.noMatches')
+      )
+    ).toHaveLength(1);
+  });
+
+  it('leaves loading for the empty state when a deferred repository fetch settles empty', async () => {
+    const renderer = await mount();
+
+    expect(
+      renderer.root.findAll(
+        node => String(node.type) === 'EmptyState' && node.props.title === i18n.t('common.loading')
+      )
+    ).toHaveLength(1);
+
+    act(() => {
+      repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
+        sections: [],
+        organizationId: 'org-1',
+        currentValue: '',
+        onSelect: slotBridge.onSelect,
+        isLoading: false,
+      });
+    });
+
+    expect(
+      renderer.root.findAll(
+        node => String(node.type) === 'EmptyState' && node.props.title === i18n.t('common.loading')
+      )
+    ).toHaveLength(0);
+    expect(
+      renderer.root.findAll(
+        node =>
+          String(node.type) === 'EmptyState' &&
+          node.props.title === i18n.t('agentChat.repoPicker.noRepositories')
+      )
+    ).toHaveLength(1);
+  });
+
+  it('keeps the selector loading while an in-flight deferred fetch reopens', () => {
+    const onChange = vi.fn<(repo: string) => void>();
+    const renderSelector = (props: { isLoading: boolean; deferRows: boolean; value?: string }) =>
+      createElement(RepoSelector, {
+        value: props.value ?? '',
+        repositories: [],
+        recents: [],
+        organizationId: 'org-1',
+        onChange,
+        isLoading: props.isLoading,
+        deferRows: props.deferRows,
+      });
+    const selectorRef: { current: ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      selectorRef.current = TestRenderer.create(
+        renderSelector({ isLoading: false, deferRows: true })
+      );
+    });
+    const selector = selectorRef.current;
+    if (!selector) {
+      throw new Error('The repository selector did not mount');
+    }
+    onTestFinished(() => {
+      act(() => {
+        selector.unmount();
+      });
+      repoPickerSlot.clearAll();
+    });
+
+    const trigger = selector.root.findByProps({ accessibilityRole: 'button' });
+    act(() => {
+      (trigger.props.onPress as () => void)();
+    });
+    expect(repoPickerSlot.get(UNFENCED_ROUTE_KEY)).toMatchObject({ isLoading: true });
+
+    // Closing and returning to the sheet while the fetch is still running must
+    // not publish an empty, non-loading bridge on the reopened field.
+    act(() => {
+      selector.update(renderSelector({ isLoading: true, deferRows: false }));
+    });
+    expect(selector.root.findAllByProps({ accessibilityRole: 'button' })).toHaveLength(0);
+    expect(repoPickerSlot.get(UNFENCED_ROUTE_KEY)).toMatchObject({ isLoading: true });
+
+    act(() => {
+      selector.update(renderSelector({ isLoading: false, deferRows: false }));
+    });
+    const settledChoice = selector.root.findByProps({ accessibilityRole: 'button' });
+    act(() => {
+      (settledChoice.props.onPress as () => void)();
+    });
+    expect(repoPickerSlot.get(UNFENCED_ROUTE_KEY)).toMatchObject({ isLoading: false });
+  });
+});
+
 describe('repository picker virtualization', () => {
   it('renders rows through a direct-child FlashList instead of a ScrollView', async () => {
     const renderer = await mount();
@@ -460,6 +628,31 @@ describe('repository picker search canonical rows', () => {
   });
 });
 
+describe('repository picker search work', () => {
+  it('folds rows once per bridge and only the query on search updates', async () => {
+    const renderer = await mount();
+    foldForSearchSpy.mockClear();
+
+    await search(renderer, 'KUbernetes');
+
+    expect(foldForSearchSpy).toHaveBeenCalledTimes(1);
+    expect(foldForSearchSpy).toHaveBeenCalledWith('KUbernetes');
+    const results = renderer.root.findAll(
+      node =>
+        String(node.type) === 'Pressable' && node.props.accessibilityLabel === `GitHub ${LONG_NAME}`
+    );
+    expect(results).toHaveLength(1);
+    const press = results[0]?.props.onPress as (() => void) | undefined;
+    if (!press) {
+      throw new Error('The searched repository row did not mount a press handler');
+    }
+    act(() => {
+      press();
+    });
+    expect(slotBridge.onSelect).toHaveBeenCalledWith(`github:${LONG_NAME}`);
+  });
+});
+
 describe('repository picker Bitbucket note', () => {
   // A personal scope lists no Bitbucket rows, so the note explains the gap under
   // the provider sections.
@@ -498,7 +691,7 @@ describe('repository picker Bitbucket note', () => {
     // right-aligned line. `Text` adds the mark from the child tree it draws
     // (`rtlBaseMarkedChildren`); this suite mounts the screen with that primitive
     // stubbed to a host element, so the mark is proved in
-    // `components/ui/text.rtl-base-direction.mounted.test.tsx`, and a call-site
+    // `components/ui/text.rtl-tracking.mounted.test.tsx`, and a call-site
     // mark here would draw a second one.
 
     const renderer = await mount();

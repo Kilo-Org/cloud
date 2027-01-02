@@ -8,12 +8,14 @@
 // and reuses its outcome, exactly as the deleted classification effects did.
 
 import { i18n } from '@/i18n';
-import { ensureTermsAcceptedOutcome } from '@/components/pr-review/discussion/reply-input';
 import { providerPrNounKey } from '@/components/pr-review/pr-review-provider-noun';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
+import { ensureTermsAcceptedOutcome } from '@/lib/pr-review/ugc-terms-gate';
 import {
   isPrOperationAmbiguous,
   isPrOperationPersistenceFailed,
+  PR_OPERATION_NOT_RECORDED_COPY_KEY,
+  prMutationRetryableMessage,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { mutationErrorDisplay } from '@/lib/pr-review/mutation-error-display';
 import { type ProviderPrPlatform } from '@/lib/pr-review/provider-pr-ref';
@@ -60,7 +62,7 @@ type PrInlineOutcome =
 
 /** The ledger persistence marker, raised before classification by the ledger-keyed surfaces. */
 export function prInlineNotRecordedFailure(announce: PrInlineAnnounce): PrInlineFailure {
-  return { kind: 'not-recorded', message: i18n.t('common.actionNotRecorded'), announce };
+  return { kind: 'not-recorded', message: i18n.t(PR_OPERATION_NOT_RECORDED_COPY_KEY), announce };
 }
 
 /** The mutation classifications the reply surface words with its own copy. */
@@ -94,7 +96,7 @@ function replyFailure(
   // raw provider error, so the inline line and the toast agree.
   return {
     kind: 'retryable',
-    message: i18n.t('prReview.operation.couldNotReply'),
+    message: prMutationRetryableMessage('reply'),
     announce: options.announce,
   };
 }

@@ -11,6 +11,7 @@ import { VoiceInputButton, VoiceInputStatus } from '@/components/voice-input-con
 import { textActionTargetClass } from '@/lib/a11y/tap-target';
 import { cn } from '@/lib/utils';
 import { applyVoiceDraftToInput } from '@/lib/voice-input/voice-input-draft';
+import { appendVoiceTranscript } from '@/lib/voice-input/voice-input-state';
 import { resolveVoiceInputFeedbackPresentation } from '@/lib/voice-input/voice-input-feedback';
 import { useVoiceInput } from '@/lib/voice-input/use-voice-input';
 import { REWRITTEN_INPUT_AUTO_CORRECT } from '@/lib/input-suggestions';
@@ -19,7 +20,7 @@ import { REWRITTEN_INPUT_AUTO_CORRECT } from '@/lib/input-suggestions';
  * Requirement 3 surface: a free-text area in voice settings that shows the
  * live effect of the current configuration. Interim and final transcripts —
  * gateway streaming segments and OS interim results alike — arrive through
- * `onDraftChange`, so the user can confirm the chosen language and model
+ * `onTranscript`, so the user can confirm the chosen language and model
  * without leaving the screen.
  *
  * The input stays uncontrolled on iOS (AGENTS.md): text lives in `textRef`,
@@ -33,6 +34,7 @@ export function VoiceTestField(): React.ReactElement {
   const { t } = useTranslation();
   const inputRef = useRef<TextInput>(null);
   const textRef = useRef('');
+  const voiceBaseDraftRef = useRef('');
   const [hasText, setHasText] = useState(false);
 
   const handleTextChange = (text: string) => {
@@ -42,8 +44,12 @@ export function VoiceTestField(): React.ReactElement {
 
   const voice = useVoiceInput({
     disabled: false,
-    getDraft: () => textRef.current,
-    onDraftChange: draft => {
+    getDraft: () => {
+      voiceBaseDraftRef.current = textRef.current;
+      return textRef.current;
+    },
+    onTranscript: transcript => {
+      const draft = appendVoiceTranscript(voiceBaseDraftRef.current, transcript);
       applyVoiceDraftToInput({ draft, input: inputRef.current, onChangeText: handleTextChange });
     },
   });

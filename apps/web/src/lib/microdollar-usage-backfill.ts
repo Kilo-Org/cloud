@@ -1,19 +1,25 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import {
   backfillUsageV2CTEs,
   tryUsageBackfillLock,
   usageMetadataReturning,
 } from '@kilocode/db/microdollar-usage-v2';
+import {
+  resolveUsageDimensions,
+  usageV2DimensionValues,
+  type UsageV2DimensionSourceRow,
+} from '@kilocode/db/usage-dimension-resolver';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { KNOWN_READ_REPLICA_COUNT } from '@kilocode/web-shared/lib/read-replicas';
 import { collectReplicationHealth } from '@/lib/replication-health';
-import { ingestSafety } from '@/lib/usage-backfill-ingest';
+import { INGEST_PROBE_BUDGET_MS, ingestSafety } from '@/lib/usage-backfill-ingest';
 import { BackfillPacing, maxBackfillBatches, RUN_BUDGET_MS } from '@/lib/usage-backfill-pacing';
 import { createBackfillTelemetry, type BackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
 export const SETTLE_INTERVAL = sql`interval '1 hour'`;
 const HEALTH_RECHECK_MS = 20_000;
+const REPLICATION_RETRY_MS = 5_000;
 
 type Cursor = { cursor_at: string; cursor_id: string | null; end_at: string };
 type CopyResult = {
@@ -30,14 +36,18 @@ type CopyResult = {
 // Bind the timestamps as PostgreSQL text, not JS dates: truncating a microsecond can
 // strand the cursor. idx_created_at supplies the presorted key for an incremental sort;
 // the UUID only orders ties. Limit the source BEFORE excluding previously mirrored rows.
-function copyPage({ cursor_at, cursor_id, end_at }: Cursor, batchRows: number) {
-  const after = cursor_id
+function pageAfter({ cursor_at, cursor_id }: Pick<Cursor, 'cursor_at' | 'cursor_id'>) {
+  return cursor_id
     ? sql`AND (created_at, id) > (${cursor_at}::timestamptz, ${cursor_id}::uuid)`
     : sql``;
+}
+
+function pageCTEs(cursor: Cursor, batchRows: number, usageColumns: SQL, metadataColumns: SQL) {
+  const { cursor_at, cursor_id, end_at } = cursor;
   return sql`
-    WITH page AS MATERIALIZED (
-      SELECT * FROM microdollar_usage
-      WHERE created_at >= ${cursor_at}::timestamptz AND created_at < ${end_at}::timestamptz ${after}
+    page AS MATERIALIZED (
+      SELECT ${usageColumns} FROM microdollar_usage
+      WHERE created_at >= ${cursor_at}::timestamptz AND created_at < ${end_at}::timestamptz ${pageAfter({ cursor_at, cursor_id })}
       ORDER BY created_at, id LIMIT ${batchRows}
     ), microdollar_usage_ins AS MATERIALIZED (
       SELECT p.* FROM page p WHERE NOT EXISTS (
@@ -47,7 +57,7 @@ function copyPage({ cursor_at, cursor_id, end_at }: Cursor, batchRows: number) {
     ), nearby AS MATERIALIZED (
       -- Prefer one contiguous range over random UUID probes on the large metadata index.
       -- Bound even this read: identical timestamps and gaps need not have similar density.
-      SELECT ${usageMetadataReturning} FROM microdollar_usage_metadata
+      SELECT ${metadataColumns} FROM microdollar_usage_metadata
       WHERE created_at >= (SELECT min(created_at) FROM microdollar_usage_ins)
         AND created_at <= (SELECT max(created_at) FROM microdollar_usage_ins)
       ORDER BY created_at LIMIT ${2 * batchRows}
@@ -59,13 +69,34 @@ function copyPage({ cursor_at, cursor_id, end_at }: Cursor, batchRows: number) {
       UNION ALL
       SELECT fallback.* FROM fallback_ids u
       CROSS JOIN LATERAL (
-        SELECT ${usageMetadataReturning} FROM microdollar_usage_metadata WHERE id = u.id LIMIT 1
+        SELECT ${metadataColumns} FROM microdollar_usage_metadata WHERE id = u.id LIMIT 1
       ) fallback
       -- Both tables have unique IDs and the two branches are disjoint. Expose
       -- that page bound so PostgreSQL doesn't overestimate the join and hash
       -- all of kilocode_users for each large batch.
       LIMIT ${batchRows}
-    ), ${backfillUsageV2CTEs},
+    )
+  `;
+}
+
+function pageDimensionRows(cursor: Cursor, batchRows: number) {
+  return sql`
+    WITH ${pageCTEs(
+      cursor,
+      batchRows,
+      sql`id, created_at, model, requested_model, provider, inference_provider, project_id`,
+      sql`id, session_id, parent_session_id, machine_id`
+    )}
+    SELECT u.model, u.requested_model, u.provider, u.inference_provider, u.project_id,
+      m.session_id, m.parent_session_id, m.machine_id
+    FROM microdollar_usage_ins u
+    LEFT JOIN metadata_ins m ON m.id = u.id
+  `;
+}
+
+function copyPage(cursor: Cursor, batchRows: number) {
+  return sql`
+    WITH ${pageCTEs(cursor, batchRows, sql`*`, usageMetadataReturning)}, ${backfillUsageV2CTEs},
     counts AS (
       SELECT (SELECT count(*)::int FROM page) AS scanned,
              (SELECT count(*)::int FROM usage_v2_ins) AS inserted,
@@ -127,6 +158,10 @@ export async function backfillUsageBatch(
       return { status: 'pacing_changed' };
     }
     if (state.wait_ms > 0) return { status: 'throttled', waitMs: state.wait_ms };
+    const { rows: dimensionRows } = await tx.execute<UsageV2DimensionSourceRow>(
+      pageDimensionRows(state, batchRows)
+    );
+    await resolveUsageDimensions(tx, usageV2DimensionValues(dimensionRows), { remember: false });
     const {
       rows: [page],
     } = await tx.execute<CopyResult>(copyPage(state, batchRows));
@@ -134,9 +169,20 @@ export async function backfillUsageBatch(
   });
 }
 
-async function safeToCopy(db: DrizzleDatabase, telemetry: BackfillTelemetry) {
+async function checkSafety(db: DrizzleDatabase, telemetry: BackfillTelemetry, deadline: number) {
+  if (Date.now() + INGEST_PROBE_BUDGET_MS > deadline) return { stop: 'budget' } as const;
+
+  // Join both probes before releasing the cron lock, even if one fails: ingest
+  // may still be publishing recovery state. Keep ingest stops first as before.
+  const [ingest, replication] = await Promise.allSettled([
+    ingestSafety(telemetry, deadline),
+    collectReplicationHealth().then(health => ({ health, checkedAt: Date.now() })),
+  ]);
+  if (ingest.status === 'rejected') throw ingest.reason;
+  if (ingest.value.stop !== null) return ingest.value;
   telemetry.context.phase = 'replication';
-  const health = await collectReplicationHealth();
+  if (replication.status === 'rejected') throw replication.reason;
+  const { health, checkedAt } = replication.value;
   // Disabling read routing also suppresses the probe but does not stop WAL delivery.
   // Never increase write load while a physical replica cannot be monitored.
   const expectedReplicas = KNOWN_READ_REPLICA_COUNT - health.disabledReplicas.length;
@@ -165,7 +211,10 @@ async function safeToCopy(db: DrizzleDatabase, telemetry: BackfillTelemetry) {
         replica.receive_replay_gap_bytes === null ? null : Number(replica.receive_replay_gap_bytes),
     })),
   });
-  if (!safe) return health.disabledReplicas.length ? 'replica_disabled' : 'replication';
+  if (!safe) {
+    return { stop: health.disabledReplicas.length ? 'replica_disabled' : 'replication' } as const;
+  }
+  if (Date.now() >= deadline) return { stop: 'budget' } as const;
   // Migration 0552 schedules an insert vacuum every 500k rows. Don't let multiple
   // cycles pile up while the previous partition is still freezing.
   telemetry.context.phase = 'vacuum';
@@ -179,13 +228,22 @@ async function safeToCopy(db: DrizzleDatabase, telemetry: BackfillTelemetry) {
   `);
   const maxInsertsSinceVacuum = Math.max(0, ...partitions.map(p => p.insertsSinceVacuum));
   telemetry.log('vacuum', { maxInsertsSinceVacuum, partitions });
-  return maxInsertsSinceVacuum >= 1_500_000 ? 'vacuum' : null;
+  if (maxInsertsSinceVacuum >= 1_500_000) return { stop: 'vacuum' } as const;
+  // A slower ingest or vacuum check must not extend the replica sample's lifetime.
+  return {
+    stop: null,
+    expiresAt: Math.min(ingest.value.expiresAt, checkedAt + HEALTH_RECHECK_MS),
+  } as const;
 }
 
-export async function runUsageBackfill(db: DrizzleDatabase, telemetry = createBackfillTelemetry()) {
+export async function runUsageBackfill(
+  db: DrizzleDatabase,
+  telemetry = createBackfillTelemetry(),
+  budgetMs = RUN_BUDGET_MS
+) {
   const { context, log } = telemetry;
   context.phase = 'checkpoint';
-  const deadline = Date.now() + RUN_BUDGET_MS;
+  const deadline = Date.now() + Math.max(0, budgetMs);
   const {
     rows: [state],
   } = await db.execute<{
@@ -227,22 +285,23 @@ export async function runUsageBackfill(db: DrizzleDatabase, telemetry = createBa
   };
   while (progress.batches < maxBatches && Date.now() < deadline) {
     if (Date.now() >= nextProbe) {
-      const ingest = await ingestSafety(telemetry, deadline);
-      if (ingest.stop === 'budget') break;
-      if (ingest.stop !== null) return { status: 'unsafe', stop: ingest.stop, ...progress };
-      if (Date.now() >= deadline) break;
-      const stop = await safeToCopy(db, telemetry);
-      // Only operators change paused. End this run and probe again next minute.
-      if (stop) return { status: 'unsafe', stop, ...progress };
+      const safety = await checkSafety(db, telemetry, deadline);
+      if (safety.stop === 'budget') break;
+      // Leave nextProbe due so every gate must pass again before copying.
+      if (
+        safety.stop === 'replication' &&
+        Date.now() + REPLICATION_RETRY_MS + INGEST_PROBE_BUDGET_MS < deadline
+      ) {
+        log('replication_retry', { waitMs: REPLICATION_RETRY_MS });
+        await sleep(REPLICATION_RETRY_MS);
+        continue;
+      }
+      if (safety.stop !== null) return { status: 'unsafe', stop: safety.stop, ...progress };
       // Pull the last recheck forward to the start of the final safety window.
       // Even a 10s pacing interval then leaves room for the full 8s ingest probe.
       const checkedAt = Date.now();
       const finalWindow = deadline - HEALTH_RECHECK_MS;
-      nextProbe = Math.min(
-        checkedAt + HEALTH_RECHECK_MS,
-        checkedAt < finalWindow ? finalWindow : deadline,
-        ingest.expiresAt
-      );
+      nextProbe = Math.min(checkedAt < finalWindow ? finalWindow : deadline, safety.expiresAt);
       if (Date.now() >= deadline) break;
       if (Date.now() >= nextProbe) continue;
     }

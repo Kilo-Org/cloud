@@ -646,7 +646,7 @@ export async function assertOrganizationSso(
   fromDb: DrizzleConnection = db
 ): Promise<void> {
   const sso = ctx.utsInteractiveSso;
-  if (ctx.userBearerFamily !== 'uts' || sso === undefined) {
+  if (ctx.userBearerFamily !== 'uts') {
     // Browser credentials carry verified SSO provenance instead of a bearer
     // `amr`: enforce the target organization's live policy against it. A
     // non-SSO organization admits every browser credential.
@@ -679,6 +679,12 @@ export async function assertOrganizationSso(
         message: 'This organization requires SSO sign-in',
       });
     }
+    return;
+  }
+  if (sso === undefined) {
+    // A non-interactive UTS credential (workload or delegated) keeps its
+    // grant-based admission and never borrows browser-session proof, matching
+    // `ssoProofFromContext`.
     return;
   }
   let admitted: boolean;

@@ -11,6 +11,7 @@ import {
   isGoneOrDeletingBlockedReason,
   isRetiredInternalBotBlockedReason,
   retiredInternalBotBlockedReasonSql,
+  SERVICE_ACCOUNT_DELETED_REASON,
 } from '@kilocode/db/user-soft-delete';
 import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { successResult, type CustomResult } from '@kilocode/web-shared/lib/maybe-result';
@@ -18,7 +19,6 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsersAndCloseSockets } from '@/lib/user/block';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { invalidateAccountDeduplicationCache } from '@/lib/admin/account-deduplication';
-import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
   enqueueUserAuthorities,
   webAuthorityEnabled,
@@ -88,7 +88,7 @@ export async function bulkBlockUsers(
       foundIds: [],
     };
   }
-  if (reason === 'service-account-deleted') {
+  if (reason === SERVICE_ACCOUNT_DELETED_REASON) {
     return {
       success: false,
       error: 'Block reason is reserved for service account deletion',
@@ -186,8 +186,9 @@ export async function unblockBulkBlockedUsers(
 ) {
   const trimmedReason = blocked_reason.trim();
   if (
+    isGoneOrDeletingBlockedReason(trimmedReason) ||
     isRetiredInternalBotBlockedReason(trimmedReason) ||
-    trimmedReason === 'service-account-deleted'
+    trimmedReason === SERVICE_ACCOUNT_DELETED_REASON
   ) {
     return { updatedCount: 0, unblockedUserIds: [] };
   }
@@ -208,12 +209,10 @@ export async function unblockBulkBlockedUsers(
           eq(kilocode_users.blocked_reason, trimmedReason),
           sql<boolean>`DATE(COALESCE(${kilocode_users.blocked_at}, ${kilocode_users.updated_at})) = ${date}`,
           sql`NOT COALESCE(${retiredInternalBotBlockedReasonSql(kilocode_users.blocked_reason)}, false)`,
-          ne(kilocode_users.blocked_reason, 'service-account-deleted'),
+          ne(kilocode_users.blocked_reason, SERVICE_ACCOUNT_DELETED_REASON),
           eq(kilocode_users.is_admin, false),
           eq(kilocode_users.is_super_admin, false),
-          webAccountCopyEnabled()
-            ? sql`NOT COALESCE(${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)}, false)`
-            : undefined,
+          sql`NOT COALESCE(${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)}, false)`,
           blockedByCondition
         )
       )

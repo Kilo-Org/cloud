@@ -31,6 +31,7 @@ import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 import { createKiloAppQueryClient, getActiveSessionsQueryMetadata } from '@/lib/query-client';
+import type * as SessionAttention from '@/lib/session-attention';
 
 const state = vi.hoisted(() => ({
   organizationId: null as string | null,
@@ -86,9 +87,11 @@ vi.mock('@/components/agents/remote-session-exit-alert', () => ({
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { error: vi.fn(), success: vi.fn() },
 }));
-vi.mock('@/lib/session-attention', () => ({
+const reconcileSessionAttention = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/session-attention', async importOriginal => ({
+  ...(await importOriginal<typeof SessionAttention>()),
   isAttentionAcked: () => false,
-  reconcileSessionAttention: vi.fn(),
+  reconcileSessionAttention,
   shouldShowNeedsInput: () => false,
   useSessionAttentionHydration: () => 'ready',
   useSessionAttentionRevision: () => 0,
@@ -170,6 +173,7 @@ beforeEach(() => {
   vi.mocked(Haptics.impactAsync).mockClear();
   vi.mocked(prefetchSessionTranscript).mockClear();
   vi.mocked(requestA11yFocus).mockClear();
+  reconcileSessionAttention.mockClear();
   closeSessionPreviewStore();
   releaseSessionPreviewStore();
   client = createKiloAppQueryClient();
@@ -197,6 +201,19 @@ afterEach(async () => {
   setSignOutActive(false);
   closeSessionPreviewStore();
   releaseSessionPreviewStore();
+});
+
+describe('attention reconciliation', () => {
+  it('reconciles with the row status time so a same-status re-raise is tracked', async () => {
+    const statusUpdatedAt = '2026-09-18T21:00:00.000Z';
+    await render({ ...session, status: 'permission', statusUpdatedAt });
+
+    expect(reconcileSessionAttention).toHaveBeenCalledWith(
+      session.id,
+      'permission',
+      statusUpdatedAt
+    );
+  });
 });
 
 describe('row title', () => {
@@ -238,14 +255,14 @@ describe('row exit refresh caller', () => {
     }
   );
 
-  it('falls back to its exact query after a handled owner failure', async () => {
+  it('does not duplicate its exact query after a handled owner failure', async () => {
     attach();
     state.request.mockRejectedValue(new Error('offline'));
     await render();
     await exit();
     expect(client.getQueryData(QUERY_KEY)).toEqual(cached);
     expect(owner?.getPendingReasons()).toContain('manual');
-    expect(state.request.mock.calls).toHaveLength(2);
+    expect(state.request.mock.calls).toHaveLength(1);
   });
 
   it.each(['context', 'account', 'sign-out', 'reattach', 'unmount'] as const)(
@@ -391,18 +408,49 @@ describe('RemoteSessionRow long-press preview', () => {
     expect(getSessionPreviewSnapshot().target).toBeNull();
   });
 
-  it('prefetches the transcript query options on press-in', async () => {
+  it('does not prefetch the transcript on press-in', async () => {
+    await render();
+    const props = pressableProps();
+    expect(props.onPressIn).toBeUndefined();
+    act(() => {
+      props.onPressIn?.();
+    });
+    expect(prefetchSessionTranscript).not.toHaveBeenCalled();
+  });
+
+  it('does not prefetch the transcript on press because navigation loads its own copy', async () => {
+    const onPress = vi.fn<() => void>();
+    await act(async () => {
+      renderer = TestRenderer.create(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(RemoteSessionRow, { session, onPress })
+        )
+      );
+      await flush();
+    });
+    act(() => {
+      pressableProps().onPress?.();
+    });
+    expect(onPress).toHaveBeenCalledTimes(1);
+    expect(prefetchSessionTranscript).not.toHaveBeenCalled();
+  });
+
+  it('prefetches the transcript query options on a confirmed long-press', async () => {
     await render();
     act(() => {
-      pressableProps().onPressIn?.();
+      pressableProps().onLongPress?.();
     });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
     expect(prefetchSessionTranscript).toHaveBeenCalledWith(client, {
       queryKey: ['session-transcript-page', 'a1'],
       queryFn: expect.any(Function),
     });
   });
 
-  it('does not prefetch for a remote row without preview actions', async () => {
+  it('does not prefetch for a non-interactive remote row', async () => {
+    const onPress = vi.fn<() => void>();
     await act(async () => {
       renderer = TestRenderer.create(
         createElement(
@@ -410,7 +458,7 @@ describe('RemoteSessionRow long-press preview', () => {
           { client },
           createElement(RemoteSessionRow, {
             session,
-            onPress: vi.fn<() => void>(),
+            onPress,
             interactive: false,
           })
         )
@@ -421,7 +469,9 @@ describe('RemoteSessionRow long-press preview', () => {
     expect(props.onLongPress).toBeUndefined();
     act(() => {
       props.onPressIn?.();
+      props.onPress?.();
     });
+    expect(onPress).toHaveBeenCalledTimes(1);
     expect(prefetchSessionTranscript).not.toHaveBeenCalled();
   });
 

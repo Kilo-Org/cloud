@@ -471,6 +471,13 @@ export async function verifyPlayIntegrity(
     return { ok: false, error: 'APP_NOT_RECOGNIZED', diagnostics };
   }
 
+  // Checked after app recognition because Google omits `appIntegrity.packageName`
+  // on UNEVALUATED verdicts; checking it earlier would misclassify them.
+  if (payload.appIntegrity.packageName !== config.expectedPackageName) {
+    countAdmissionCondition('play_integrity_package_mismatch');
+    return { ok: false, error: 'PACKAGE_MISMATCH', diagnostics };
+  }
+
   // ── Signing certificate digest ──────────────────────────────────────────
   if (!certificateDigestsMatch(certDigests, config.expectedCertDigests)) {
     countAdmissionCondition('play_integrity_cert_digest_mismatch');

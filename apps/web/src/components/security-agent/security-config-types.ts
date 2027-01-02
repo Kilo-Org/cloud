@@ -1,6 +1,7 @@
 import type { Repository } from '@/components/code-reviews/RepositoryMultiSelect';
 import {
   DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
+  DEFAULT_SECURITY_AGENT_CONFIG,
   DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
   DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
 } from '@/lib/security-agent/core/constants';
@@ -106,28 +107,34 @@ export type SecurityConfigFormSource = {
 
 /** Single source of truth for defaulted Security Agent config fields in the web UI. */
 export const SECURITY_CONFIG_DEFAULTS = {
-  slaCriticalDays: 15,
-  slaHighDays: 30,
-  slaMediumDays: 45,
-  slaLowDays: 90,
-  slaEnabled: true,
-  repositorySelectionMode: 'selected' as RepositorySelectionMode,
+  slaCriticalDays: DEFAULT_SECURITY_AGENT_CONFIG.sla_critical_days,
+  slaHighDays: DEFAULT_SECURITY_AGENT_CONFIG.sla_high_days,
+  slaMediumDays: DEFAULT_SECURITY_AGENT_CONFIG.sla_medium_days,
+  slaLowDays: DEFAULT_SECURITY_AGENT_CONFIG.sla_low_days,
+  slaEnabled: DEFAULT_SECURITY_AGENT_CONFIG.sla_enabled,
+  repositorySelectionMode:
+    DEFAULT_SECURITY_AGENT_CONFIG.repository_selection_mode as RepositorySelectionMode,
   selectedRepositoryIds: [] as number[],
-  analysisMode: 'auto' as AnalysisMode,
-  autoDismissEnabled: false,
-  autoDismissConfidenceThreshold: 'high' as AutoDismissConfidenceThreshold,
-  autoAnalysisEnabled: false,
-  autoAnalysisMinSeverity: 'high' as AutoAnalysisMinSeverity,
-  autoAnalysisIncludeExisting: false,
-  autoRemediationEnabled: false,
-  autoRemediationMinSeverity: 'high' as AutoRemediationMinSeverity,
-  autoRemediationIncludeExisting: false,
-  autoRemediationRequireApproval: true,
-  slaNotificationsEnabled: false,
-  slaNotificationMinSeverity: 'high' as NotificationMinSeverity,
-  slaNotificationWarningDays: 3,
-  newFindingNotificationsEnabled: false,
-  newFindingNotificationMinSeverity: 'high' as NotificationMinSeverity,
+  analysisMode: DEFAULT_SECURITY_AGENT_CONFIG.analysis_mode as AnalysisMode,
+  autoDismissEnabled: DEFAULT_SECURITY_AGENT_CONFIG.auto_dismiss_enabled,
+  autoDismissConfidenceThreshold:
+    DEFAULT_SECURITY_AGENT_CONFIG.auto_dismiss_confidence_threshold as AutoDismissConfidenceThreshold,
+  autoAnalysisEnabled: DEFAULT_SECURITY_AGENT_CONFIG.auto_analysis_enabled,
+  autoAnalysisMinSeverity:
+    DEFAULT_SECURITY_AGENT_CONFIG.auto_analysis_min_severity as AutoAnalysisMinSeverity,
+  autoAnalysisIncludeExisting: DEFAULT_SECURITY_AGENT_CONFIG.auto_analysis_include_existing,
+  autoRemediationEnabled: DEFAULT_SECURITY_AGENT_CONFIG.auto_remediation_enabled,
+  autoRemediationMinSeverity:
+    DEFAULT_SECURITY_AGENT_CONFIG.auto_remediation_min_severity as AutoRemediationMinSeverity,
+  autoRemediationIncludeExisting: DEFAULT_SECURITY_AGENT_CONFIG.auto_remediation_include_existing,
+  autoRemediationRequireApproval: DEFAULT_SECURITY_AGENT_CONFIG.auto_remediation_require_approval,
+  slaNotificationsEnabled: DEFAULT_SECURITY_AGENT_CONFIG.sla_notifications_enabled,
+  slaNotificationMinSeverity:
+    DEFAULT_SECURITY_AGENT_CONFIG.sla_notification_min_severity as NotificationMinSeverity,
+  slaNotificationWarningDays: DEFAULT_SECURITY_AGENT_CONFIG.sla_notification_warning_days,
+  newFindingNotificationsEnabled: DEFAULT_SECURITY_AGENT_CONFIG.new_finding_notifications_enabled,
+  newFindingNotificationMinSeverity:
+    DEFAULT_SECURITY_AGENT_CONFIG.new_finding_notification_min_severity as NotificationMinSeverity,
 };
 
 export type NormalizedSecurityConfigFields = {

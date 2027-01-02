@@ -565,7 +565,7 @@ describe('fetchAllThreadsComments', () => {
     const firstCall = request.mock.calls[0];
     if (!firstCall) throw new Error('expected the follow-up request to be issued');
     const firstArgs = firstCall[1] as { request?: { signal?: unknown } };
-    expect(firstArgs.request?.signal).toBe(controller.signal);
+    expect(firstArgs.request?.signal).toBeInstanceOf(AbortSignal);
 
     const abortedRequest = jest.fn();
     const aborted = new AbortController();
@@ -578,5 +578,327 @@ describe('fetchAllThreadsComments', () => {
       })
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
     expect(abortedRequest).not.toHaveBeenCalled();
+  });
+
+  describe('concurrent follow-up batches', () => {
+    type Deferred<T> = {
+      promise: Promise<T>;
+      resolve: (value: T) => void;
+      reject: (reason?: unknown) => void;
+    };
+
+    function deferred<T>(): Deferred<T> {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    async function flush(): Promise<void> {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+
+    function batchResponse(
+      variables: Record<string, unknown>,
+      nodesFor: (aliasIndex: number) => unknown[] = aliasIndex => [commentNode(100 + aliasIndex)]
+    ) {
+      const data: Record<string, unknown> = {};
+      for (const key of Object.keys(variables)) {
+        if (!key.startsWith('id')) continue;
+        const index = Number(key.slice(2));
+        data[`t${index}`] = {
+          comments: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: nodesFor(index),
+          },
+        };
+      }
+      return { data: { data } };
+    }
+
+    it('overlaps at most three follow-up batches and launches replacements as they settle', async () => {
+      const pending: Array<{
+        body: {
+          query: string;
+          variables: Record<string, unknown>;
+          request?: { signal?: AbortSignal };
+        };
+        d: Deferred<unknown>;
+      }> = [];
+      const request = jest.fn(
+        (
+          _path: string,
+          body: {
+            query: string;
+            variables: Record<string, unknown>;
+            request?: { signal?: AbortSignal };
+          }
+        ) => {
+          const d = deferred<unknown>();
+          pending.push({ body, d });
+          return d.promise;
+        }
+      );
+      const threads = Array.from({ length: 20 }, (_, index) => overflowThread(index));
+      const resultPromise = fetchAllThreadsComments({
+        octokit: { request } as never,
+        threads,
+      });
+
+      expect(request).toHaveBeenCalledTimes(3);
+      const first = pending[0];
+      const second = pending[1];
+      const third = pending[2];
+      if (!first || !second || !third) throw new Error('expected three concurrent batches');
+      first.d.resolve(batchResponse(first.body.variables));
+      await flush();
+      expect(request).toHaveBeenCalledTimes(4);
+      expect(pending[3]).toBeDefined();
+
+      for (let index = 1; index < pending.length; index += 1) {
+        const entry = pending[index];
+        if (!entry) continue;
+        entry.d.resolve(batchResponse(entry.body.variables));
+      }
+      const result = await resultPromise;
+
+      expect(request).toHaveBeenCalledTimes(4);
+      expect(result.truncated).toBe(false);
+      expect(result.commentsByThread).toHaveLength(20);
+      result.commentsByThread.forEach((comments, index) => {
+        expect(comments).toHaveLength(2);
+        expect(comments[0]?.databaseId).toBe(index * 10);
+      });
+    });
+
+    it('applies batches in original order when responses arrive in reverse order', async () => {
+      const pending: Array<{
+        body: { variables: Record<string, unknown> };
+        d: Deferred<unknown>;
+      }> = [];
+      const request = jest.fn((_path: string, body: { variables: Record<string, unknown> }) => {
+        const d = deferred<unknown>();
+        pending.push({ body, d });
+        return d.promise;
+      });
+      const threads = Array.from({ length: 6 }, (_, index) => overflowThread(index));
+      const resultPromise = fetchAllThreadsComments({
+        octokit: { request } as never,
+        threads,
+        maxBytes: 3_000,
+      });
+
+      expect(request).toHaveBeenCalledTimes(2);
+      const second = pending[1];
+      const first = pending[0];
+      if (!first || !second) throw new Error('expected two batches');
+      expect(second.body.variables.threadId).toBe('thread_5');
+      // The later single-thread batch finishes first with a comment larger
+      // than the remaining budget. Ordering must still let the earlier batch
+      // consume the budget and drop this comment.
+      second.d.resolve({
+        data: {
+          data: {
+            node: {
+              comments: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [{ ...commentNode(999), body: 'y'.repeat(5_000) }],
+              },
+            },
+          },
+        },
+      });
+      await flush();
+      first.d.resolve(batchResponse(first.body.variables));
+
+      const result = await resultPromise;
+
+      expect(result.truncated).toBe(true);
+      for (let index = 0; index < 5; index += 1) {
+        expect(result.commentsByThread[index]).toHaveLength(2);
+      }
+      expect(result.commentsByThread[5]).toHaveLength(1);
+    });
+
+    it('keeps successive pages of a thread dependent on its previous cursor across rounds', async () => {
+      let round = 0;
+      const request = jest.fn(
+        async (_path: string, body: { variables: Record<string, unknown> }) => {
+          round += 1;
+          const data: Record<string, unknown> = {};
+          for (const key of Object.keys(body.variables)) {
+            if (!key.startsWith('id')) continue;
+            const index = Number(key.slice(2));
+            const threadId = body.variables[key] as string;
+            data[`t${index}`] = {
+              comments: {
+                pageInfo: {
+                  hasNextPage: round === 1,
+                  endCursor: round === 1 ? `${threadId}_next` : null,
+                },
+                nodes: [commentNode(round * 100 + index)],
+              },
+            };
+          }
+          return { data: { data } };
+        }
+      );
+      const threads = [overflowThread(0), overflowThread(1)];
+
+      const result = await fetchAllThreadsComments({
+        octokit: { request } as never,
+        threads,
+      });
+
+      expect(request).toHaveBeenCalledTimes(2);
+      const secondVariables = (
+        request.mock.calls[1] as [string, { variables: Record<string, unknown> }]
+      )[1].variables;
+      expect(secondVariables).toMatchObject({
+        id0: 'thread_0',
+        after0: 'thread_0_next',
+        id1: 'thread_1',
+        after1: 'thread_1_next',
+      });
+      expect(result.truncated).toBe(false);
+      expect(result.commentsByThread[0]?.map(comment => comment.databaseId)).toEqual([0, 100, 200]);
+      expect(result.commentsByThread[1]?.map(comment => comment.databaseId)).toEqual([
+        10, 101, 201,
+      ]);
+    });
+
+    it('ignores failures from speculative batches made unnecessary by an earlier byte cutoff', async () => {
+      const pending: Array<{
+        body: { variables: Record<string, unknown>; request?: { signal?: AbortSignal } };
+        d: Deferred<unknown>;
+      }> = [];
+      const request = jest.fn(
+        (
+          _path: string,
+          body: { variables: Record<string, unknown>; request?: { signal?: AbortSignal } }
+        ) => {
+          const d = deferred<unknown>();
+          pending.push({ body, d });
+          return d.promise;
+        }
+      );
+      const threads = Array.from({ length: 20 }, (_, index) => overflowThread(index));
+      const resultPromise = fetchAllThreadsComments({
+        octokit: { request } as never,
+        threads,
+        maxBytes: 6_000,
+      });
+
+      expect(request).toHaveBeenCalledTimes(3);
+      const first = pending[0];
+      const second = pending[1];
+      const third = pending[2];
+      if (!first || !second || !third) throw new Error('expected three concurrent batches');
+      first.d.resolve(
+        batchResponse(first.body.variables, () => [
+          { ...commentNode(500), body: 'z'.repeat(20_000) },
+        ])
+      );
+      const result = await resultPromise;
+      expect(result.truncated).toBe(true);
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(second.body.request?.signal?.aborted).toBe(true);
+      expect(third.body.request?.signal?.aborted).toBe(true);
+      result.commentsByThread.forEach(comments => {
+        expect(comments).toHaveLength(1);
+      });
+      // Late rejections from the cancelled speculative batches must be handled.
+      second.d.reject(new Error('speculative batch one failed'));
+      third.d.reject(new Error('speculative batch two failed'));
+      await flush();
+    });
+
+    it('propagates a relevant batch failure and cancels outstanding requests', async () => {
+      const outer = new AbortController();
+      const pending: Array<{
+        body: { variables: Record<string, unknown>; request?: { signal?: AbortSignal } };
+        d: Deferred<unknown>;
+      }> = [];
+      const request = jest.fn(
+        (
+          _path: string,
+          body: { variables: Record<string, unknown>; request?: { signal?: AbortSignal } }
+        ) => {
+          const d = deferred<unknown>();
+          body.request?.signal?.addEventListener(
+            'abort',
+            () => d.reject(new Error('cancelled in-flight request')),
+            { once: true }
+          );
+          pending.push({ body, d });
+          return d.promise;
+        }
+      );
+      const threads = Array.from({ length: 15 }, (_, index) => overflowThread(index));
+      const resultPromise = fetchAllThreadsComments({
+        octokit: { request } as never,
+        threads,
+        signal: outer.signal,
+      });
+
+      expect(request).toHaveBeenCalledTimes(3);
+      const first = pending[0];
+      const second = pending[1];
+      const third = pending[2];
+      if (!first || !second || !third) throw new Error('expected three concurrent batches');
+      first.d.reject(new Error('provider failed'));
+      await expect(resultPromise).rejects.toThrow('provider failed');
+
+      expect(second.body.request?.signal?.aborted).toBe(true);
+      expect(third.body.request?.signal?.aborted).toBe(true);
+      expect(outer.signal.aborted).toBe(false);
+      await flush();
+    });
+
+    it('stops launching after an outer abort mid-walk and surfaces the abort error', async () => {
+      const outer = new AbortController();
+      const pending: Array<{
+        body: { variables: Record<string, unknown>; request?: { signal?: AbortSignal } };
+        d: Deferred<unknown>;
+      }> = [];
+      const request = jest.fn(
+        (
+          _path: string,
+          body: { variables: Record<string, unknown>; request?: { signal?: AbortSignal } }
+        ) => {
+          const d = deferred<unknown>();
+          body.request?.signal?.addEventListener(
+            'abort',
+            () => d.reject(new Error('cancelled in-flight request')),
+            { once: true }
+          );
+          pending.push({ body, d });
+          return d.promise;
+        }
+      );
+      const threads = Array.from({ length: 20 }, (_, index) => overflowThread(index));
+      const resultPromise = fetchAllThreadsComments({
+        octokit: { request } as never,
+        threads,
+        signal: outer.signal,
+      });
+
+      expect(request).toHaveBeenCalledTimes(3);
+      const first = pending[0];
+      const second = pending[1];
+      if (!first || !second) throw new Error('expected concurrent batches');
+      // Resolve one request, then abort while later batches are outstanding.
+      // The walk must refuse to launch replacements on the next iteration.
+      first.d.resolve(batchResponse(first.body.variables));
+      outer.abort();
+
+      await expect(resultPromise).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(second.body.request?.signal?.aborted).toBe(true);
+      await flush();
+    });
   });
 });

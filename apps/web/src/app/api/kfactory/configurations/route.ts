@@ -5,6 +5,7 @@ import {
   MAX_KFACTORY_CONFIGURATION_REQUEST_BYTES,
   type CreateKFactoryConfigurationInput,
 } from '@/lib/kfactory/configurations';
+import { kfactorySafeErrorFields } from '@/lib/kfactory/database';
 import {
   kfactoryBrowserWriteRefusal,
   kfactoryErrorResponse,
@@ -29,8 +30,12 @@ export async function GET(request: Request): Promise<Response> {
   try {
     const configurations = await listKFactoryConfigurationsForOwner(admission.ownerId);
     return kfactoryJsonResponse({ configurations });
-  } catch {
-    console.warn('KFactory configurations read unavailable');
+  } catch (error) {
+    console.warn('KFactory configurations read unavailable', {
+      route: '/api/kfactory/configurations',
+      operation: 'read',
+      ...kfactorySafeErrorFields(error),
+    });
     return kfactoryErrorResponse(503, 'unavailable');
   }
 }
@@ -78,8 +83,12 @@ export async function POST(request: Request): Promise<Response> {
     return kfactoryJsonResponse(result.response, {
       status: result.status === 'applied' ? 201 : 200,
     });
-  } catch {
-    console.warn('KFactory configuration write unavailable');
+  } catch (error) {
+    console.warn('KFactory configuration write unavailable', {
+      route: '/api/kfactory/configurations',
+      operation: 'write',
+      ...kfactorySafeErrorFields(error),
+    });
     return kfactoryErrorResponse(503, 'unavailable');
   }
 }

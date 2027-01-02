@@ -55,6 +55,7 @@ const themeColors = new Proxy(
 );
 
 vi.mock('react-native', () => ({
+  Appearance: { setColorScheme: () => undefined },
   I18nManager: { isRTL: false },
   Platform: { OS: 'android' },
   Pressable: 'Pressable',

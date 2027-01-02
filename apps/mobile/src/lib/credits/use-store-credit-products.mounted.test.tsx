@@ -1,5 +1,5 @@
 import { createElement, useState } from 'react';
-import { onlineManager } from '@tanstack/react-query';
+import { onlineManager, QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act } from '@/test/renderer';
@@ -7,7 +7,7 @@ import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/rend
 
 import { type StoreCreditProductListing } from './store-products';
 import { STORE_FAILURE_KEY, STORE_FAILURE_PLAY_KEY } from './store-products-loader';
-import { useStoreCreditProducts } from './use-store-credit-products';
+import { creditStoreProductsKey, useStoreCreditProducts } from './use-store-credit-products';
 
 const mockedPlatform = vi.hoisted(() => ({ OS: 'ios' }));
 
@@ -62,18 +62,19 @@ type HookResult = ReturnType<typeof useStoreCreditProducts>;
 type Probe = {
   current: HookResult | null;
   setConnected: (connected: boolean) => void;
+  renderCount: number;
 };
 
 function Harness({ probe }: { probe: Probe }) {
   const [connected, setConnected] = useState(false);
   probe.setConnected = setConnected;
+  probe.renderCount += 1;
   probe.current = useStoreCreditProducts({ connected, fetchStoreProducts, reconnectStore });
   return null;
 }
 
-async function mountHook() {
-  const queryClient = createTestQueryClient();
-  const probe: Probe = { current: null, setConnected: () => undefined };
+async function mountHook(queryClient = createTestQueryClient()) {
+  const probe: Probe = { current: null, setConnected: () => undefined, renderCount: 0 };
   const rendered = await renderWithProviders(createElement(Harness, { probe }), { queryClient });
   return {
     ...rendered,
@@ -83,6 +84,7 @@ async function mountHook() {
       }
       return probe.current;
     },
+    renderCount: () => probe.renderCount,
     setConnected: (connected: boolean) => {
       probe.setConnected(connected);
     },
@@ -157,6 +159,53 @@ describe('useStoreCreditProducts store-connection timeout', () => {
       expect(api().storeUnavailable).toBe(true);
     } finally {
       vi.useRealTimers();
+      unmount();
+    }
+  });
+});
+
+describe('useStoreCreditProducts empty catalog store failure', () => {
+  it('settles in bounded renders when the store connection times out', async () => {
+    vi.useFakeTimers();
+    mockedBackend.query.mockResolvedValue({ ...BACKEND_CATALOG, products: [] });
+    fetchStoreProducts.mockImplementation(() => new Promise(() => undefined));
+    const { api, renderCount, unmount } = await mountHook();
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8000);
+      });
+
+      expect(api().catalogEmpty).toBe(true);
+      expect(api().products).toEqual([]);
+      expect(api().storeUnavailable).toBe(false);
+      expect(api().isError).toBe(true);
+      expect(api().isLoading).toBe(false);
+      expect(renderCount()).toBeLessThan(50);
+    } finally {
+      vi.useRealTimers();
+      unmount();
+    }
+  });
+
+  it('settles in bounded renders when the store query errors', async () => {
+    mockedBackend.query.mockResolvedValue({ ...BACKEND_CATALOG, products: [] });
+    const queryClient = createTestQueryClient();
+    await queryClient
+      .fetchQuery({
+        queryKey: creditStoreProductsKey('user-1'),
+        queryFn: () => Promise.reject(new Error('store offline')),
+      })
+      .catch(() => undefined);
+    const { api, renderCount, unmount } = await mountHook(queryClient);
+    try {
+      await waitFor(() => api().catalogEmpty && !api().isLoading);
+
+      expect(api().products).toEqual([]);
+      expect(api().storeUnavailable).toBe(false);
+      expect(api().isError).toBe(true);
+      expect(api().isLoading).toBe(false);
+      expect(renderCount()).toBeLessThan(50);
+    } finally {
       unmount();
     }
   });
@@ -280,6 +329,121 @@ describe('useStoreCreditProducts paused store query', () => {
     } finally {
       onlineManager.setOnline(true);
       unmount();
+    }
+  });
+});
+
+function createAppStaleQueryClient() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: Infinity, staleTime: 30_000 },
+      mutations: { retry: false },
+    },
+  });
+}
+
+async function flushMountedQueries() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+
+describe('useStoreCreditProducts backend catalog cache window', () => {
+  it('reuses the cached backend catalog when remounting after 60s', async () => {
+    vi.useFakeTimers();
+    fetchStoreProducts.mockResolvedValue([pricedListing]);
+    const queryClient = createAppStaleQueryClient();
+    const first = await mountHook(queryClient);
+    try {
+      await act(() => {
+        first.setConnected(true);
+      });
+      await flushMountedQueries();
+      expect(mockedBackend.query).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      await act(() => {
+        first.renderer.unmount();
+      });
+
+      const second = await mountHook(queryClient);
+      try {
+        await act(() => {
+          second.setConnected(true);
+        });
+        await flushMountedQueries();
+        expect(mockedBackend.query).toHaveBeenCalledTimes(1);
+      } finally {
+        await act(() => {
+          second.renderer.unmount();
+        });
+      }
+    } finally {
+      vi.useRealTimers();
+      queryClient.clear();
+    }
+  });
+
+  it('reuses the cached backend catalog when refetching after 60s', async () => {
+    vi.useFakeTimers();
+    fetchStoreProducts.mockResolvedValue([pricedListing]);
+    const queryClient = createAppStaleQueryClient();
+    const mounted = await mountHook(queryClient);
+    try {
+      await act(() => {
+        mounted.setConnected(true);
+      });
+      await flushMountedQueries();
+      expect(mockedBackend.query).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      await act(async () => {
+        await mounted.api().refetch();
+      });
+      expect(mockedBackend.query).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      await act(() => {
+        mounted.renderer.unmount();
+      });
+      queryClient.clear();
+    }
+  });
+
+  it('refetches the backend catalog once after the 5-minute cache window elapses', async () => {
+    vi.useFakeTimers();
+    fetchStoreProducts.mockResolvedValue([pricedListing]);
+    const queryClient = createAppStaleQueryClient();
+    const mounted = await mountHook(queryClient);
+    try {
+      await act(() => {
+        mounted.setConnected(true);
+      });
+      await flushMountedQueries();
+      expect(mockedBackend.query).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1);
+      });
+      await act(async () => {
+        await mounted.api().refetch();
+      });
+      expect(mockedBackend.query).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      await act(() => {
+        mounted.renderer.unmount();
+      });
+      queryClient.clear();
     }
   });
 });

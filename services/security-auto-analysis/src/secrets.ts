@@ -1,7 +1,6 @@
 import {
   createWorkerBrokerProof,
   readLegacyBinding,
-  SecretUnavailableError,
   secretsSource as sharedSecretsSource,
   workerSecretsFor,
   type BundleBinding,
@@ -20,22 +19,16 @@ export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
 );
 
 /**
- * Every secret this Worker reads over STS, by its STS bundle name (design 4.7: canonical names,
- * no environment suffix) mapped to the binding local development reads instead. Both resolve from
- * `/shared`; services/sts/policy/security-auto-analysis.yaml grants them.
+ * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
+ * environment suffix) mapped to the binding local development reads instead. Production grants
+ * only `NEXTAUTH_SECRET` over STS (`services/sts/policy/security-auto-analysis.yaml`);
+ * `CALLBACK_TOKEN_SECRET` is read only from the development Secrets Store binding.
  */
 const BINDINGS = WORKER_SECRET_CONTRACTS['security-auto-analysis'].bindings;
 
 export type SecurityAutoAnalysisSecretName = keyof typeof BINDINGS;
 
 type BindingName = (typeof BINDINGS)[SecurityAutoAnalysisSecretName];
-
-/**
- * Production callback credentials share one `/shared` row with `web` and the Code Review Worker.
- * The canonical row is preferred; the legacy name is read only as a rollout fallback.
- */
-const CANONICAL_STS_NAMES: Partial<Record<SecurityAutoAnalysisSecretName, string>> =
-  WORKER_SECRET_CONTRACTS['security-auto-analysis'].canonicalStsNames;
 
 /**
  * `ENVIRONMENT` fixes where every read goes. `production` reads the bundle over the `STS` service
@@ -87,18 +80,7 @@ export async function readSecurityAutoAnalysisSecret(
     throw new Error(SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES.missingStsBinding);
   }
   const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
-  const canonical = CANONICAL_STS_NAMES[name];
-  if (canonical === undefined) return secrets.get(name, ctx);
-  const { values, missing } = await secrets.getMany([canonical, name], ctx);
-  const canonicalValue = values[canonical];
-  if (canonicalValue !== undefined) return canonicalValue;
-  const legacyValue = values[name];
-  if (legacyValue !== undefined) return legacyValue;
-  const canonicalMissing = missing.has(canonical);
-  throw new SecretUnavailableError(
-    canonicalMissing || missing.has(name) ? 'missing' : 'not_granted',
-    { secretName: canonicalMissing ? canonical : name }
-  );
+  return secrets.get(name, ctx);
 }
 
 /**

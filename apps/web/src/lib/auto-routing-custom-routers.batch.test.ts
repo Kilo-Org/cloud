@@ -51,11 +51,16 @@ function definition(slug: string, model = SONNET): CustomRouterDefinition {
   };
 }
 
-function statusBody(router: CustomRouterDefinition, status: 'missing' | 'ready') {
+function statusBody(
+  router: CustomRouterDefinition,
+  status: 'missing' | 'ready',
+  aliasTarget?: string | null
+) {
   return {
     ok: true as const,
     entries: router.entries.map(entry => ({
       key: customRouterEntryKey(entry),
+      ...(aliasTarget === undefined ? {} : { aliasTarget }),
       variants: [
         {
           variant: null,
@@ -151,6 +156,26 @@ describe('listCustomRoutersCore status batching', () => {
     expect(listed.routers[1]?.pausedBenchmark).toBeNull();
   });
 
+  test('propagates an active preparing benchmark summary from the batch response', async () => {
+    const first = definition('alpha');
+    const second = definition('beta', 'google/gemini-2.5-flash');
+    mockedListRouters.mockResolvedValue([first, second]);
+    mockedBatchStatuses.mockResolvedValue({
+      status: 200,
+      body: {
+        results: [
+          { ...statusBody(first, 'missing'), activeBenchmark: { status: 'preparing' } },
+          { ...statusBody(second, 'ready'), activeBenchmark: null },
+        ],
+      },
+    });
+
+    const listed = await listCustomRoutersCore(context());
+
+    expect(listed.routers[0]?.activeBenchmark).toEqual({ status: 'preparing' });
+    expect(listed.routers[1]?.activeBenchmark).toBeNull();
+  });
+
   test('omits pausedBenchmark when an older Worker response does not include it', async () => {
     const first = definition('alpha');
     mockedListRouters.mockResolvedValue([first]);
@@ -159,6 +184,32 @@ describe('listCustomRoutersCore status batching', () => {
     const listed = await listCustomRoutersCore(context());
 
     expect(listed.routers[0]).not.toHaveProperty('pausedBenchmark');
+    expect(listed.routers[0]).not.toHaveProperty('activeBenchmark');
+    expect(listed.routers[0]?.entries[0]).not.toHaveProperty('aliasTarget');
+  });
+
+  test('propagates resolved and unresolved alias targets from the batch response', async () => {
+    const first = definition('alpha', '~vendor/latest');
+    const second = definition('beta', '~vendor/other');
+    const third = definition('gamma');
+    mockedListRouters.mockResolvedValue([first, second, third]);
+    mockedBatchStatuses.mockResolvedValue({
+      status: 200,
+      body: {
+        results: [
+          statusBody(first, 'missing', 'vendor/model-3'),
+          statusBody(second, 'missing', null),
+          statusBody(third, 'ready'),
+        ],
+      },
+    });
+
+    const listed = await listCustomRoutersCore(context());
+
+    expect(listed.routers[0]?.entries[0]?.aliasTarget).toBe('vendor/model-3');
+    expect(listed.routers[1]?.entries[0]?.aliasTarget).toBeNull();
+    expect(listed.routers[1]?.entries[0]).toHaveProperty('aliasTarget', null);
+    expect(listed.routers[2]?.entries[0]).not.toHaveProperty('aliasTarget');
   });
 
   test('falls back to per-router status on a 404 batch response', async () => {

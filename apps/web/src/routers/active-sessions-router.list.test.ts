@@ -1,6 +1,6 @@
-import { createCallerForUser } from '@/routers/test-utils';
-import { rootRouter } from '@/routers/root-router';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { activeSessionsRouter } from './active-sessions-router';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -13,6 +13,10 @@ import {
 } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
 import type { User } from '@kilocode/db/schema';
+
+const testRouter = createTRPCRouter({ activeSessions: activeSessionsRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
   const actual: Record<string, unknown> = jest.requireActual(
@@ -41,7 +45,7 @@ jest.mock('@/lib/session-ingest-web-request', () => ({
 let regularUser: User;
 let otherUser: User;
 
-const createRootCaller = createCallerFactory(rootRouter);
+const createRootCaller = createCallerFactory(testRouter);
 
 /** Test-only caller bound to a real user row and a signed organization claim. */
 async function createSignedCallerForUser(userId: string, signedOrganizationId: string) {
@@ -400,10 +404,20 @@ describe('active-sessions-router.list', () => {
     ]);
   });
 
-  it('performs no DB query when the active list is empty', async () => {
+  it('skips the enrichment query when the active list is empty', async () => {
     fetchSpy = mockWorkerSessions([]);
 
-    const selectSpy = jest.spyOn(db, 'select');
+    const originalSelect = db.select.bind(db);
+    const isEnrichmentSelect = (fields: unknown): boolean =>
+      fields !== null &&
+      typeof fields === 'object' &&
+      'session_id' in fields &&
+      !('run_open' in fields);
+    let enrichmentSelects = 0;
+    const selectSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
+      if (isEnrichmentSelect(fields)) enrichmentSelects++;
+      return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
+    });
     try {
       const caller = await createCallerForUser(regularUser.id);
       const result = await caller.activeSessions.list();
@@ -411,13 +425,13 @@ describe('active-sessions-router.list', () => {
       expect(result.sessions).toEqual([]);
       // The router short-circuits the enrichment query when there are no
       // sessions to enrich.
-      expect(selectSpy).not.toHaveBeenCalled();
+      expect(enrichmentSelects).toBe(0);
     } finally {
       selectSpy.mockRestore();
     }
   });
 
-  it('skips the account-wide membership read when every session is attributed', async () => {
+  it('uses one speculative membership preload for attributed-only unfiltered responses', async () => {
     const sessionId = 'ses_active_attributed_membership_1234';
     fetchSpy = mockWorkerSessions([
       {
@@ -445,13 +459,15 @@ describe('active-sessions-router.list', () => {
 
       expect(result.sessions).toHaveLength(1);
       expect(result.sessions[0]).toHaveProperty('organizationId', null);
-      expect(membershipSelects).toBe(0);
+      // One speculative membership preload: the loader builds its direct and
+      // inherited branches with two `select` builders in a single UNION ALL.
+      expect(membershipSelects).toBe(2);
     } finally {
       selectSpy.mockRestore();
     }
   });
 
-  it('returns unenriched sessions when the enrichment DB query fails', async () => {
+  it('fails closed when the enrichment DB query fails', async () => {
     const sessionId = 'ses_active_enrich_db_fail_1234';
     fetchSpy = mockWorkerSessions([
       {
@@ -462,28 +478,28 @@ describe('active-sessions-router.list', () => {
       },
     ]);
 
-    // Force the enrichment Drizzle query to throw. The router must catch
-    // the failure and return the parsed sessions unenriched — NOT an empty
-    // list.
-    const selectSpy = jest.spyOn(db, 'select').mockImplementationOnce(() => {
-      throw new Error('synthetic enrichment db failure');
+    // Force the enrichment Drizzle query to throw. The router must fail
+    // closed rather than return unverified sessions.
+    const originalSelect = db.select.bind(db);
+    const selectSpy = jest.spyOn(db, 'select').mockImplementation(fields => {
+      if (
+        fields !== null &&
+        typeof fields === 'object' &&
+        'session_id' in fields &&
+        !('run_open' in fields)
+      ) {
+        throw new Error('synthetic enrichment db failure');
+      }
+      return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
     });
 
     try {
       const caller = await createCallerForUser(regularUser.id);
-      const result = await caller.activeSessions.list();
 
-      expect(result.sessions).toEqual([
-        {
-          id: sessionId,
-          status: 'running',
-          title: 'db fail',
-          connectionId: 'conn-3',
-          createdOnPlatform: undefined,
-          createdAt: undefined,
-          updatedAt: undefined,
-        },
-      ]);
+      await expect(caller.activeSessions.list()).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Failed to resolve the organization context for active sessions',
+      });
     } finally {
       selectSpy.mockRestore();
     }
@@ -766,14 +782,23 @@ describe('active-sessions-router.list', () => {
         },
       ]);
       const caller = await createCallerForUser(ssoUser.id);
-      const selectSpy = jest.spyOn(db, 'select').mockImplementationOnce(() => {
-        throw new Error('synthetic enrichment db failure sso');
+      const originalSelect = db.select.bind(db);
+      const selectSpy = jest.spyOn(db, 'select').mockImplementation(fields => {
+        if (
+          fields !== null &&
+          typeof fields === 'object' &&
+          'session_id' in fields &&
+          !('run_open' in fields)
+        ) {
+          throw new Error('synthetic enrichment db failure sso');
+        }
+        return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
       });
 
       try {
         await expect(caller.activeSessions.list()).rejects.toMatchObject({
-          code: 'FORBIDDEN',
-          message: 'This organization requires SSO sign-in',
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to resolve the organization context for active sessions',
         });
       } finally {
         selectSpy.mockRestore();
@@ -902,7 +927,7 @@ describe('active-sessions-router.list', () => {
       expect(byId.get(nullTitleId)?.title).toBe('cli live title');
     });
 
-    it('on enrichment DB failure: unfiltered degrades, filtered contexts reject', async () => {
+    it('on enrichment DB failure: all contexts reject', async () => {
       const organization = await createTestOrganization(
         'Active Sessions Enrich Fail Org',
         regularUser.id,
@@ -920,37 +945,39 @@ describe('active-sessions-router.list', () => {
 
       const caller = await createCallerForUser(regularUser.id);
 
-      // Capture the real select before any spy replaces it. Filtered org
-      // calls run organization auth reads first; only the enrichment select
-      // must throw.
+      // Capture the real select before any spy replaces it. Only the
+      // enrichment select must throw; auth reads share the same client.
       const originalSelect = db.select.bind(db);
+      const isEnrichmentSelect = (fields: unknown): boolean =>
+        fields !== null &&
+        typeof fields === 'object' &&
+        'session_id' in fields &&
+        !('run_open' in fields);
 
-      // Unfiltered: best-effort unenriched passthrough (same contract as the
-      // existing enrichment-failure test). No auth selects → first select is
-      // enrichment.
-      const unfilteredSelectSpy = jest.spyOn(db, 'select').mockImplementationOnce(() => {
-        throw new Error('synthetic enrichment db failure unfiltered');
+      // Unfiltered: fail closed like the filtered contexts, so unverified
+      // heartbeat rows cannot pass through. Match the enrichment projection so
+      // the speculative membership preload is not affected.
+      const unfilteredSelectSpy = jest.spyOn(db, 'select').mockImplementation(fields => {
+        if (isEnrichmentSelect(fields)) {
+          throw new Error('synthetic enrichment db failure unfiltered');
+        }
+        return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
       });
       try {
-        const unfiltered = await caller.activeSessions.list();
-        expect(unfiltered.sessions).toEqual([
-          {
-            id: personalId,
-            status: 'running',
-            title: 'db fail filtered',
-            connectionId: 'conn-fail',
-            createdOnPlatform: undefined,
-            createdAt: undefined,
-            updatedAt: undefined,
-          },
-        ]);
+        await expect(caller.activeSessions.list()).rejects.toMatchObject({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to resolve the organization context for active sessions',
+        });
       } finally {
         unfilteredSelectSpy.mockRestore();
       }
 
-      // Personal filter: no auth selects → first select is enrichment → reject.
-      const personalSelectSpy = jest.spyOn(db, 'select').mockImplementationOnce(() => {
-        throw new Error('synthetic enrichment db failure personal');
+      // Personal filter: no auth selects → the enrichment select still rejects.
+      const personalSelectSpy = jest.spyOn(db, 'select').mockImplementation(fields => {
+        if (isEnrichmentSelect(fields)) {
+          throw new Error('synthetic enrichment db failure personal');
+        }
+        return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
       });
       try {
         await expect(caller.activeSessions.list({ organizationId: null })).rejects.toMatchObject({
@@ -963,8 +990,6 @@ describe('active-sessions-router.list', () => {
 
       // Org filter: auth reads include the live SSO policy, so match the
       // enrichment projection instead of dispatch order.
-      const isEnrichmentSelect = (fields: unknown): boolean =>
-        fields !== null && typeof fields === 'object' && 'session_id' in fields;
       const orgSelectSpy = jest.spyOn(db, 'select');
       orgSelectSpy.mockImplementation(fields => {
         if (isEnrichmentSelect(fields)) {

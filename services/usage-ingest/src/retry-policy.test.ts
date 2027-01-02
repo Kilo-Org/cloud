@@ -1,3 +1,4 @@
+import { MAX_LLM_USAGE_BATCH_SIZE } from '@kilocode/usage-contracts';
 import { USAGE_INGEST_QUEUES } from '@kilocode/worker-utils';
 import { unstable_readConfig } from 'wrangler';
 import { fileURLToPath } from 'node:url';
@@ -45,7 +46,7 @@ it('commits 20 native retries without changing capacity/default delay', () => {
       retry_delay: 60,
       max_concurrency: 225,
       max_batch_timeout: 0,
-      max_batch_size: 6,
+      max_batch_size: MAX_LLM_USAGE_BATCH_SIZE,
       queue: USAGE_INGEST_QUEUES.eu.source,
       dead_letter_queue: USAGE_INGEST_QUEUES.eu.dlq,
     }),

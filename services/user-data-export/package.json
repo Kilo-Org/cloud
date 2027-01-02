@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "types": "wrangler types --include-runtime=false",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/user-data-export/src services/user-data-export/test/postgres",
     "test": "vitest run",
     "test:workers": "vitest run --config vitest.workers.config.ts",
@@ -25,7 +25,7 @@
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "jose": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5",

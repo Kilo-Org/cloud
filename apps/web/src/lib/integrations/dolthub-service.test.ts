@@ -251,6 +251,33 @@ describe('dolthub-service', () => {
       expect(meta.access_token).toBe('token-new');
     });
 
+    test('clears suspension fields when reconnecting a suspended installation', async () => {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: user.id,
+        owned_by_organization_id: null,
+        platform: PLATFORM.DOLTHUB,
+        integration_type: 'oauth',
+        platform_installation_id: `dolthub-user-${user.id}`,
+        integration_status: INTEGRATION_STATUS.SUSPENDED,
+        suspended_at: new Date().toISOString(),
+        suspended_by: 'test',
+      });
+
+      const result = await upsertDoltHubInstallation({
+        owner: { type: 'user', id: user.id },
+        tokens: {
+          accessToken: 'token-reauth',
+          refreshToken: 'refresh-reauth',
+          expiresIn: 3600,
+          scope: 'api_read_write',
+        },
+      });
+
+      expect(result.integration_status).toBe(INTEGRATION_STATUS.ACTIVE);
+      expect(result.suspended_at).toBeNull();
+      expect(result.suspended_by).toBeNull();
+    });
+
     test('updates an existing installation', async () => {
       await upsertDoltHubInstallation({
         owner: { type: 'user', id: user.id },

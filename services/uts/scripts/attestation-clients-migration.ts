@@ -31,10 +31,18 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  IF NEW.client_id IN (${quotedClientIds}) AND NOT EXISTS (
-    SELECT 1 FROM uts.code_attestations AS attested
-    WHERE attested.code_hash = NEW.code_hash AND attested.state IN ('attested', 'exempt')
-  ) THEN
+  IF NEW.client_id IN (${quotedClientIds})
+    AND NOT (
+      NEW.mobile_browser_verified
+      AND NOT EXISTS (
+        SELECT 1 FROM uts.code_attestations AS existing
+        WHERE existing.code_hash = NEW.code_hash
+      )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM uts.code_attestations AS attested
+      WHERE attested.code_hash = NEW.code_hash AND attested.state IN ('attested', 'exempt')
+    ) THEN
     RAISE EXCEPTION 'an attestation-required code is consumed only once attested'
       USING ERRCODE = 'check_violation';
   END IF;

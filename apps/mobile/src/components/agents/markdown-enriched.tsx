@@ -32,6 +32,7 @@ import {
   gateMarkdownImages,
   htmlImagesToMarkdown,
   isMarkdownImageDisplayable,
+  type MarkdownImageGateVerification,
   type MarkdownImagesSnapshot,
   parseImageLoadUrl,
 } from './markdown-image-gate';
@@ -208,6 +209,7 @@ export const MarkdownEnriched = memo(function MarkdownEnriched({
   );
   const value = useMemo(() => htmlImagesToMarkdown(source), [source]);
   const imageSnapshotRef = useRef<MarkdownImagesSnapshot | undefined>(undefined);
+  const gateVerificationRef = useRef<MarkdownImageGateVerification>({});
   const images = useMemo(
     () => findMarkdownImagesIncremental(value, imageSnapshotRef.current),
     [value]
@@ -225,7 +227,8 @@ export const MarkdownEnriched = memo(function MarkdownEnriched({
       gateMarkdownImages(
         value,
         images.filter((_, index) => displayable[index] !== '1'),
-        t
+        t,
+        { discovery: images.snapshot, verification: gateVerificationRef.current }
       ),
     [value, images, displayable, t]
   );

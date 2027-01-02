@@ -1,7 +1,7 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
-import { createSessionAssociatedPr, sessionAssociatedPr } from '@kilocode/db';
+import { createSessionAssociatedPr } from '@kilocode/db';
 
 /**
  * The associated-PR wire schema, parser and formatter live in the shared
@@ -27,7 +27,6 @@ export {
   type ReviewDecision,
   type SessionPrFields,
 } from '@kilocode/app-shared/cloud-agent';
-export { sessionAssociatedPr };
 
 const liveWorktreeJoin = and(
   eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id),
@@ -35,15 +34,12 @@ const liveWorktreeJoin = and(
 );
 
 const joinedUserSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'user',
 });
 const joinedOrganizationSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'organization',
 });
 const joinedMixedSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'mixed',
 });
 

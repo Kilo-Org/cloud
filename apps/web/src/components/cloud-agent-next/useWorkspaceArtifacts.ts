@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAtomValue } from 'jotai';
 import type { TRPCClientErrorLike } from '@trpc/client';
@@ -8,9 +8,7 @@ import type { ListWorkspaceArtifactsOutput } from '@kilocode/worker-utils/cloud-
 import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 import type { RootRouter } from '@/routers/root-router';
-import { baseGetSandboxStatusNextOutputSchema } from '@/routers/cloud-agent-next-schemas';
 import { useManager } from './CloudAgentProvider';
-import { publishSandboxStatusPush } from './sandbox-status-push';
 import { getWorkspaceArtifactsQueryKey } from './workspace-artifacts';
 
 const WORKSPACE_ARTIFACTS_STALE_TIME_MS = 30_000;
@@ -18,18 +16,13 @@ const WORKSPACE_ARTIFACTS_STALE_TIME_MS = 30_000;
 export function useWorkspaceArtifacts({
   userId,
   cloudAgentSessionId,
-  sandboxScopeId,
   organizationId,
   enabled,
-  sandboxStatusEnabled = true,
 }: {
   userId: string;
   cloudAgentSessionId: string;
-  /** The worktree scope its chats share; falls back to the chat id. */
-  sandboxScopeId?: string | null;
   organizationId?: string;
   enabled: boolean;
-  sandboxStatusEnabled?: boolean;
 }) {
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
@@ -66,79 +59,6 @@ export function useWorkspaceArtifacts({
     },
   });
 
-  const sandboxScope = sandboxScopeId ?? cloudAgentSessionId;
-  const sandboxStatusKey = useMemo(
-    () => [
-      'workspace-artifacts-sandbox-status',
-      organizationId ?? null,
-      cloudAgentSessionId,
-      sandboxScope,
-    ],
-    [organizationId, cloudAgentSessionId, sandboxScope]
-  );
-  const sandboxStatus = useQuery({
-    queryKey: sandboxStatusKey,
-    queryFn: ({ signal }) =>
-      organizationId
-        ? trpcClient.organizations.cloudAgentNext.getSandboxStatus.query(
-            { organizationId, cloudAgentSessionId },
-            { signal, context: { skipBatch: true } }
-          )
-        : trpcClient.cloudAgentNext.getSandboxStatus.query(
-            { cloudAgentSessionId },
-            { signal, context: { skipBatch: true } }
-          ),
-    enabled: enabled && sandboxStatusEnabled,
-    staleTime: 30_000,
-    refetchOnWindowFocus: true,
-    refetchOnReconnect: true,
-    retry: false,
-    // Every successful read must reach the push store even when its payload is
-    // deeply equal, e.g. after the store evicted this key or a push diverged.
-    structuralSharing: false,
-  });
-  const sandboxSnapshot = sandboxStatus.data;
-  const sandboxDataUpdatedAt = sandboxStatus.dataUpdatedAt;
-  const refetchSandboxStatus = sandboxStatus.refetch;
-
-  // The panel's read feeds the shared push store rather than keeping a second
-  // copy of the status, so the indicator and wakeup bar see the same snapshot.
-  useEffect(() => {
-    if (!sandboxStatusEnabled || sandboxSnapshot === undefined) return;
-    const parsed = baseGetSandboxStatusNextOutputSchema.safeParse(sandboxSnapshot);
-    if (!parsed.success) return;
-    publishSandboxStatusPush({
-      scopeId: sandboxScope,
-      sessionId: cloudAgentSessionId,
-      snapshot: parsed.data,
-    });
-  }, [
-    cloudAgentSessionId,
-    sandboxScope,
-    sandboxSnapshot,
-    sandboxDataUpdatedAt,
-    sandboxStatusEnabled,
-  ]);
-
-  // A read for a retired session, organization, or worktree scope must never
-  // publish: cancel it as soon as the key changes or the hook unmounts.
-  useEffect(
-    () => () => {
-      void queryClient.cancelQueries({ queryKey: sandboxStatusKey, exact: true });
-    },
-    [queryClient, sandboxStatusKey]
-  );
-
-  const refreshSandboxStatus = useCallback(async () => {
-    try {
-      // A manual refresh bypasses staleTime and restarts a read already in flight.
-      await queryClient.cancelQueries({ queryKey: sandboxStatusKey, exact: true });
-      await refetchSandboxStatus({ cancelRefetch: true });
-    } catch {
-      // The status is advisory: a failed read leaves the last pushed snapshot.
-    }
-  }, [queryClient, refetchSandboxStatus, sandboxStatusKey]);
-
   const handledSignal = useRef(refreshSignal);
   useEffect(() => {
     const previous = handledSignal.current;
@@ -172,5 +92,5 @@ export function useWorkspaceArtifacts({
     }
   }, [refreshSignal, cloudAgentSessionId, queryClient, queryKey]);
 
-  return { list, refreshSandboxStatus, queryKey };
+  return { list, queryKey };
 }

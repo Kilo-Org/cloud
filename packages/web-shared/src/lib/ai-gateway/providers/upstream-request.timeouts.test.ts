@@ -3,6 +3,7 @@ import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { OPENROUTER } from './definitions/openrouter';
 import type { OpenRouterChatCompletionRequest } from './openrouter/types';
 import {
+  STREAM_HEADERS_TIMEOUT_MS,
   UPSTREAM_DURATION_BUDGET_MS,
   UpstreamTimeoutError,
   upstreamRequest,
@@ -108,6 +109,7 @@ describe('upstreamRequest duration budget', () => {
 
   afterEach(() => {
     global.fetch = originalFetch;
+    jest.useRealTimers();
     jest.restoreAllMocks();
   });
 
@@ -119,7 +121,7 @@ describe('upstreamRequest duration budget', () => {
     budgetTimer.abort();
     const result = await pending;
 
-    // The only gateway timer is the total budget; undici's headersTimeout bounds the header wait.
+    // The only timer here is the total budget; streamed requests also arm their own header timer.
     expect(AbortSignal.timeout).toHaveBeenCalledTimes(1);
     expect(AbortSignal.timeout).toHaveBeenCalledWith(UPSTREAM_DURATION_BUDGET_MS);
     expect(mockErrorExceptInTest).toHaveBeenCalledWith(
@@ -226,6 +228,154 @@ describe('upstreamRequest duration budget', () => {
       '[upstreamRequest] upstream stream exceeded the gateway duration budget after 1600s (headers at 5s)',
       { vercelRequestId: 'iad1::request-id', phase: 'stream' }
     );
+  });
+
+  it('classifies an undici pooled headers timeout as a header timeout', async () => {
+    global.fetch = jest.fn(async () => {
+      const cause = Object.assign(new Error('Headers Timeout Error'), {
+        code: 'UND_ERR_HEADERS_TIMEOUT',
+      });
+      throw new TypeError('fetch failed', { cause });
+    });
+
+    const result = await request(false);
+
+    expect(mockErrorExceptInTest).toHaveBeenCalledWith(
+      'AI gateway upstream fetch failed',
+      expect.objectContaining({ failureFamily: 'headers_timeout', errorName: 'Error' })
+    );
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result.response.status).toBe(503);
+    expect(result.fetchFailure).toEqual({ timedOut: true });
+    await expect(result.response.json()).resolves.toMatchObject({
+      error_type: 'upstream_disconnect',
+      message:
+        'The upstream provider did not send response headers before the gateway timeout. (request id: iad1::request-id)',
+    });
+  });
+
+  it('allows a non-streamed request whose headers arrive after the stream header timeout', async () => {
+    jest.useFakeTimers();
+    const fetchStarted = Promise.withResolvers<void>();
+    const fetchResult = Promise.withResolvers<Response>();
+    global.fetch = jest.fn(() => {
+      fetchStarted.resolve();
+      return fetchResult.promise;
+    });
+
+    const pending = request(false);
+    await fetchStarted.promise;
+    await jest.advanceTimersByTimeAsync(STREAM_HEADERS_TIMEOUT_MS + 5_000);
+    expect(mockErrorExceptInTest).not.toHaveBeenCalled();
+    fetchResult.resolve(new Response('{}', { status: 200 }));
+
+    const result = await pending;
+    expect(result.type).toBe('success');
+  });
+
+  it('aborts a streamed request with no headers after the stream header timeout', async () => {
+    jest.useFakeTimers();
+    const fetchStarted = Promise.withResolvers<void>();
+    global.fetch = jest.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      const fetchResult = Promise.withResolvers<Response>();
+      const signal = signalFrom(init);
+      signal.addEventListener('abort', () => fetchResult.reject(signal.reason), { once: true });
+      fetchStarted.resolve();
+      return fetchResult.promise;
+    });
+
+    const pending = request(true);
+    await fetchStarted.promise;
+    await jest.advanceTimersByTimeAsync(STREAM_HEADERS_TIMEOUT_MS);
+    const result = await pending;
+
+    expect(mockErrorExceptInTest).toHaveBeenCalledWith(
+      '[upstreamRequest] gateway timeout after 90000ms waiting for upstream response headers',
+      { vercelRequestId: 'iad1::request-id', phase: 'headers' }
+    );
+    expect(mockErrorExceptInTest).toHaveBeenCalledWith(
+      'AI gateway upstream fetch failed',
+      expect.objectContaining({ failureFamily: 'headers_timeout' })
+    );
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result.response.status).toBe(503);
+    expect(result.fetchFailure).toEqual({ timedOut: true });
+  });
+
+  it('clears the stream header timer once headers arrive', async () => {
+    jest.useFakeTimers();
+    const fetchStarted = Promise.withResolvers<void>();
+    const fetchResult = Promise.withResolvers<Response>();
+    global.fetch = jest.fn(() => {
+      fetchStarted.resolve();
+      return fetchResult.promise;
+    });
+
+    const pending = request(true);
+    await fetchStarted.promise;
+    await jest.advanceTimersByTimeAsync(10_000);
+    fetchResult.resolve(new Response('{}', { status: 200 }));
+    const result = await pending;
+    expect(result.type).toBe('success');
+
+    await jest.advanceTimersByTimeAsync(STREAM_HEADERS_TIMEOUT_MS * 2);
+    expect(mockErrorExceptInTest).not.toHaveBeenCalled();
+  });
+
+  it('resets the stream header timer per attempt across claude-billing 503 retries', async () => {
+    jest.useFakeTimers();
+    const attempt1Started = Promise.withResolvers<void>();
+    const attempt1Result = Promise.withResolvers<Response>();
+    const attempt2Started = Promise.withResolvers<void>();
+    const attempt2Result = Promise.withResolvers<Response>();
+    let call = 0;
+    global.fetch = jest.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      call += 1;
+      const sig = signalFrom(init);
+      const { promise, resolve, reject } = Promise.withResolvers<Response>();
+      sig.addEventListener('abort', () => reject(sig.reason));
+      if (call === 1) {
+        attempt1Started.resolve();
+        void attempt1Result.promise.then(resolve, reject);
+      } else {
+        attempt2Started.resolve();
+        void attempt2Result.promise.then(resolve, reject);
+      }
+      return promise;
+    });
+
+    const pending = upstreamRequest({
+      search: '',
+      method: 'POST',
+      request: {
+        kind: 'chat_completions',
+        body: {
+          model: 'test-model',
+          messages: [{ role: 'user', content: 'test' }],
+          stream: true,
+        },
+      },
+      extraHeaders: {},
+      provider: { ...OPENROUTER, type: 'claude-billing' },
+      vercelRequestId: 'iad1::request-id',
+      reasoningEffort: null,
+      durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
+    });
+
+    await attempt1Started.promise;
+    await jest.advanceTimersByTimeAsync(STREAM_HEADERS_TIMEOUT_MS - 5_000);
+    attempt1Result.resolve(new Response('overloaded', { status: 503 }));
+
+    await jest.advanceTimersByTimeAsync(500);
+    await attempt2Started.promise;
+    // Past the first attempt's original 90s deadline, attempt 2 still has its own fresh 90s header budget.
+    await jest.advanceTimersByTimeAsync(20_000);
+    attempt2Result.resolve(new Response('{}', { status: 200 }));
+
+    const result = await pending;
+    expect(result.type).toBe('success');
+    expect(call).toBe(2);
+    expect(mockErrorExceptInTest).not.toHaveBeenCalled();
   });
 
   it('aborts at a smaller budget an earlier attempt left', async () => {

@@ -31,13 +31,15 @@ export function formatComputePrice(hourlyUsd: number | null | undefined): string
   return `~${formatHourlyRate(hourlyUsd)}`;
 }
 
+const hourlyRateFormatter = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
 export function formatHourlyRate(hourlyUsd: number): string {
-  return `${new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(hourlyUsd)}/hr`;
+  return `${hourlyRateFormatter.format(hourlyUsd)}/hr`;
 }
 
 export function computePolicyLabel(status: {

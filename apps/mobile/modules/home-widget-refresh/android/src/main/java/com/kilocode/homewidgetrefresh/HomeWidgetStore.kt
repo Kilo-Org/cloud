@@ -4,6 +4,7 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -28,8 +29,33 @@ internal object HomeWidgetStore {
   private const val DEFAULT_REFRESH_MS = 1_800_000L
   private const val MIN_REFRESH_DELAY_MS = 900_000L
   private const val REPLACEMENT_TTL_MS = 5 * 60 * 1000L
-  /** Mutable snapshot and timing live only in dedicated preferences, never in the protected config. */
-  private val MUTABLE_CONFIG_KEYS = setOf("data", "refreshAt", "refreshDelay")
+  private const val CONFIG_CACHE_TTL_MS = 30_000L
+  private const val WIDGET_PRESENCE_CACHE_TTL_MS = 5_000L
+  /** Mutable snapshot, timing, and iOS-only presentation fields live only in the refresh response or dedicated preferences, never in the protected config. */
+  private val MUTABLE_CONFIG_KEYS = setOf("data", "refreshAt", "refreshDelay", "home", "presentationTimeline")
+  private data class CachedConfigEntry(
+    val packageName: String,
+    val ciphertext: String,
+    val cachedAtMs: Long,
+    val sanitizedJson: String,
+    val scopeKey: String?,
+    val accountEpoch: Long?,
+  )
+  private data class CachedFenceEntry(
+    val packageName: String,
+    val fence: String,
+    val cachedAtMs: Long,
+    val scopeKey: String?,
+    val accountEpoch: Long?,
+  )
+  private data class CachedWidgetPresenceEntry(
+    val packageName: String,
+    val cachedAtMs: Long,
+    val hasWidgets: Boolean,
+  )
+  private var cachedConfig: CachedConfigEntry? = null
+  private var cachedFence: CachedFenceEntry? = null
+  private var cachedWidgetPresence: CachedWidgetPresenceEntry? = null
   private fun prefs(context: Context) = context.getSharedPreferences("home-widget-refresh", Context.MODE_PRIVATE)
   /** The one cadence clamp: a refresh instant becomes a delay of at least the minimum. */
   private fun delayFrom(refreshAt: Long, now: Long): Long = (refreshAt - now).coerceAtLeast(MIN_REFRESH_DELAY_MS)
@@ -60,6 +86,7 @@ internal object HomeWidgetStore {
     val parsed = JSONObject(opened.plaintext)
     val value = if (name == "protectedContext") sanitizedConfig(parsed) else parsed
     if (opened.migratedFromLegacy && store.edit().putString(name, protect(value)).commit()) {
+      if (name == "protectedContext") invalidateConfigCache()
       val hasOtherLegacy = listOf("protectedContext", "protectedRevocations").any { keyName ->
         keyName != name && store.getString(keyName, null)?.startsWith(HomeWidgetEnvelope.V2_PREFIX) == false
       }
@@ -80,8 +107,70 @@ internal object HomeWidgetStore {
   }
   private fun protectConfig(config: JSONObject): String = protect(sanitizedConfig(config))
 
+  @Synchronized private fun invalidateConfigCache() {
+    cachedConfig = null
+    cachedFence = null
+  }
+  @Synchronized private fun invalidateWidgetPresence() {
+    cachedWidgetPresence = null
+  }
+  @Synchronized private fun cachedConfigEntry(context: Context): CachedConfigEntry? {
+    val store = prefs(context)
+    val ciphertext = store.getString("protectedContext", null)
+    if (ciphertext == null) {
+      cachedConfig = null
+      return null
+    }
+    val now = SystemClock.elapsedRealtime()
+    cachedConfig?.let { existing ->
+      if (existing.packageName == context.packageName && existing.ciphertext == ciphertext &&
+        now - existing.cachedAtMs in 0L until CONFIG_CACHE_TTL_MS) return existing
+    }
+    val value = try { readProtected(context, "protectedContext") } catch (_: Exception) { null }
+    if (value == null) {
+      cachedConfig = null
+      return null
+    }
+    val committed = store.getString("protectedContext", null) ?: ciphertext
+    val entry = CachedConfigEntry(
+      packageName = context.packageName,
+      ciphertext = committed,
+      cachedAtMs = SystemClock.elapsedRealtime(),
+      sanitizedJson = value.toString(),
+      scopeKey = value.text("scopeKey"),
+      accountEpoch = runCatching { value.number("accountEpoch") }.getOrNull(),
+    )
+    cachedConfig = entry
+    return entry
+  }
+  @Synchronized private fun cachedFenceEntry(context: Context): CachedFenceEntry? {
+    val fence = prefs(context).getString("terminalFence", null)
+    if (fence == null) {
+      cachedFence = null
+      return null
+    }
+    val now = SystemClock.elapsedRealtime()
+    cachedFence?.let { existing ->
+      if (existing.packageName == context.packageName && existing.fence == fence &&
+        now - existing.cachedAtMs in 0L until CONFIG_CACHE_TTL_MS) return existing
+    }
+    val parsed = try { JSONObject(fence) } catch (_: Exception) { null }
+    if (parsed == null) {
+      cachedFence = null
+      return null
+    }
+    val entry = CachedFenceEntry(
+      packageName = context.packageName,
+      fence = fence,
+      cachedAtMs = SystemClock.elapsedRealtime(),
+      scopeKey = parsed.text("scopeKey"),
+      accountEpoch = runCatching { parsed.number("accountEpoch") }.getOrNull(),
+    )
+    cachedFence = entry
+    return entry
+  }
   @Synchronized fun config(context: Context): JSONObject? =
-    try { readProtected(context, "protectedContext") } catch (_: Exception) { null }
+    try { cachedConfigEntry(context)?.let { JSONObject(it.sanitizedJson) } } catch (_: Exception) { null }
 
   private fun queueRevocation(context: Context, edit: SharedPreferences.Editor, grant: JSONObject?) {
     val token = grant?.text("refreshToken") ?: return
@@ -190,6 +279,7 @@ internal object HomeWidgetStore {
       .rotateGeneration().putString("data", config.getJSONObject("data").toString())
       .remove("terminalFence").remove("refusedUts").remove("pendingReplacement").putLong("refreshAt", refreshAt)
       .putLong("refreshDelay", delayFrom(refreshAt, System.currentTimeMillis())).commit())
+    invalidateConfigCache()
     scheduleRevocations(context)
     schedule(context, replace = true)
   }
@@ -202,6 +292,7 @@ internal object HomeWidgetStore {
     if (refused != null) edit.putString("refusedUts", refused.toString())
     if (unregister) queueRevocation(context, edit, stored)
     check(edit.commit())
+    invalidateConfigCache()
     if (cancel) WorkManager.getInstance(context).cancelUniqueWork(WORK)
     if (unregister) scheduleRevocations(context)
   }
@@ -209,6 +300,7 @@ internal object HomeWidgetStore {
     // Drop the credential and fence publication, keeping the frame the app last wrote.
     check(prefs(context).edit().remove("protectedContext").remove("refreshAt").remove("refreshDelay")
       .remove("terminalFence").remove("pendingReplacement").rotateGeneration().commit())
+    invalidateConfigCache()
     WorkManager.getInstance(context).cancelUniqueWork(WORK)
   }
 
@@ -223,8 +315,17 @@ internal object HomeWidgetStore {
     prefs(context).edit().putBoolean("fixture", enabled).rotateGeneration().commit()
     if (enabled) WorkManager.getInstance(context).cancelUniqueWork(WORK) else schedule(context, replace = true)
   }
-  fun hasWidgets(context: Context): Boolean = AppWidgetManager.getInstance(context)
-    .getAppWidgetIds(ComponentName(context.packageName, "${context.packageName}.widget.${BuildConfig.ANDROID_WIDGET_NAME}")).isNotEmpty()
+  @Synchronized fun hasWidgets(context: Context): Boolean {
+    val now = SystemClock.elapsedRealtime()
+    cachedWidgetPresence?.let { existing ->
+      if (existing.packageName == context.packageName &&
+        now - existing.cachedAtMs in 0L until WIDGET_PRESENCE_CACHE_TTL_MS) return existing.hasWidgets
+    }
+    val hasWidgets = AppWidgetManager.getInstance(context)
+      .getAppWidgetIds(ComponentName(context.packageName, "${context.packageName}.widget.${BuildConfig.ANDROID_WIDGET_NAME}")).isNotEmpty()
+    cachedWidgetPresence = CachedWidgetPresenceEntry(context.packageName, SystemClock.elapsedRealtime(), hasWidgets)
+    return hasWidgets
+  }
   /** The two reasons a scheduled refresh stands down: no placed widget, or fixture mode holding it. */
   private fun suspended(context: Context): Boolean =
     !hasWidgets(context) || prefs(context).getBoolean("fixture", false)
@@ -241,8 +342,14 @@ internal object HomeWidgetStore {
   @Synchronized fun generation(context: Context) = prefs(context).getString("generation", "")!!
   @Synchronized fun current(context: Context, scope: String, epoch: Long, generation: String): Boolean {
     if (suspended(context) || generation(context) != generation) return false
-    val config = config(context) ?: prefs(context).getString("terminalFence", null)?.let { JSONObject(it) } ?: return false
-    return config.text("scopeKey") == scope && config.number("accountEpoch") == epoch
+    val entry = cachedConfigEntry(context)
+    if (entry != null) return entry.scopeKey == scope && entry.accountEpoch == epoch
+    val fence = cachedFenceEntry(context) ?: return false
+    return fence.scopeKey == scope && fence.accountEpoch == epoch
+  }
+  @Synchronized fun widgetsChanged(context: Context) {
+    invalidateWidgetPresence()
+    schedule(context, replace = true)
   }
   @Synchronized fun data(context: Context): JSONObject? = prefs(context).getString("data", null)?.let { JSONObject(it) }
   @Synchronized fun schedule(context: Context, replace: Boolean = false) {
@@ -292,6 +399,7 @@ internal object HomeWidgetStore {
     val fence = JSONObject().put("scopeKey", scope)
       .put("accountEpoch", accountEpoch).put("generation", generation(context))
     check(prefs(context).edit().putString("terminalFence", fence.toString()).commit())
+    invalidateConfigCache()
     return fence.put("terminal", "privacy")
   }
 
@@ -305,6 +413,7 @@ internal object HomeWidgetStore {
       if (!current(context, scope, accountEpoch, generation)) return null
       val latest = config(context) ?: return null
       check(prefs(context).edit().putString("protectedContext", protectConfig(latest.put("uts", renewed))).commit())
+      invalidateConfigCache()
       return renewed.getString("token")
     }
   }

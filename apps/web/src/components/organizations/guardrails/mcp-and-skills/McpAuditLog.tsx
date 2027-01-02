@@ -53,7 +53,7 @@ export function mcpConnectionsInfiniteQueryOptions(
           ...(filters.client !== undefined ? { client: filters.client } : {}),
         };
   return trpc.organizations.mcpGuardrails.listConnections.infiniteQueryOptions(input, {
-    getNextPageParam: page => page.nextCursor ?? undefined,
+    getNextPageParam: page => page.nextPageCursor ?? page.nextCursor ?? undefined,
   });
 }
 

@@ -78,8 +78,15 @@ const seedMetadata = {
 
 /** The metadata patch `connectWithPAT` applies to an existing integration. */
 const RECONNECT_PATCH: GitLabMetadataPatch = {
-  set: { gitlab_instance_url: RECONNECTED_INSTANCE_URL, auth_type: 'pat' },
-  delete: ['access_token', 'refresh_token', 'token_expires_at', 'client_id', 'client_secret'],
+  set: { gitlab_instance_url: RECONNECTED_INSTANCE_URL },
+  delete: [
+    'access_token',
+    'refresh_token',
+    'token_expires_at',
+    'client_id',
+    'client_secret',
+    'auth_type',
+  ],
 };
 
 /** The metadata patch `disconnectGitLabIntegration` applies. */
@@ -266,7 +273,7 @@ describe('GitLab metadata writes during a webhook-secret regeneration', () => {
     const metadata = readMetadata((await readIntegration()).metadata);
     expect(metadata.webhook_secret).toBe(regenerated.webhookSecret);
     expect(metadata.gitlab_instance_url).toBe(RECONNECTED_INSTANCE_URL);
-    expect(metadata.auth_type).toBe('pat');
+    expect(metadata).not.toHaveProperty('auth_type');
     expect(metadata).not.toHaveProperty('access_token');
     expect(metadata).not.toHaveProperty('refresh_token');
     expect(metadata).not.toHaveProperty('client_secret');
@@ -297,7 +304,7 @@ describe('GitLab metadata writes during a webhook-secret regeneration', () => {
     const metadata = readMetadata((await readIntegration()).metadata);
     expect(metadata.webhook_secret).toBe(regenerated.webhookSecret);
     expect(metadata.gitlab_instance_url).toBe(RECONNECTED_INSTANCE_URL);
-    expect(metadata.auth_type).toBe('pat');
+    expect(metadata).not.toHaveProperty('auth_type');
   });
 
   it('keeps the regenerated secret when the disconnect commits after it', async () => {
@@ -322,7 +329,7 @@ describe('GitLab metadata writes during a webhook-secret regeneration', () => {
     const integration = await readIntegration();
     const metadata = readMetadata(integration.metadata);
     expect(metadata.gitlab_instance_url).toBe(INSTANCE_URL);
-    expect(metadata.auth_type).toBe('pat');
+    expect(metadata).not.toHaveProperty('auth_type');
     expect(metadata).not.toHaveProperty('access_token');
     expect(metadata).not.toHaveProperty('refresh_token');
     expect(metadata).not.toHaveProperty('client_secret');

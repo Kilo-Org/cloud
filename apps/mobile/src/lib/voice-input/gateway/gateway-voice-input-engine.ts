@@ -8,11 +8,13 @@ import {
   type VoiceInputNativePermission,
   type VoiceInputNativeStartOptions,
 } from '../voice-input-controller';
+import { type VoiceInputErrorCode } from '../voice-input-state';
 import {
   classifyTranscriptionFailure,
   transcribeRecording,
   type TranscribeRecordingInput,
   type TranscribeRecordingResult,
+  TRANSCRIPTION_FAILURE_ERROR_CODES,
 } from './gateway-transcription-client';
 
 /**
@@ -93,7 +95,7 @@ type GatewayCredentials = {
 type SegmentOutcome =
   | { kind: 'result'; text: string }
   | { kind: 'empty' }
-  | { kind: 'error'; code: string };
+  | { kind: 'error'; code: VoiceInputErrorCode };
 
 type SegmentTask = {
   sequence: number;
@@ -103,7 +105,7 @@ type SegmentTask = {
 
 type CredentialsResolution =
   | { status: 'ok'; credentials: GatewayCredentials }
-  | { status: 'error'; code: string }
+  | { status: 'error'; code: VoiceInputErrorCode }
   | { status: 'aborted' };
 
 type GatewaySession = {
@@ -111,12 +113,8 @@ type GatewaySession = {
   languageTag: string;
   /** The recorder we currently own, or null once it has been detached. */
   handle: RecorderHandle | null;
-  /** Set when `stop()` arrives while the recorder is still preparing. */
-  stopRequested: boolean;
   /** Set by `stop()`/`abort()`; a stopped session never rotates again. */
   stopped: boolean;
-  /** True once the first recorder has started, i.e. `start` was emitted. */
-  recordingStarted: boolean;
   /** Pending rotation timer, or null when none is scheduled. */
   rotationTimer: ReturnType<typeof setTimeout> | null;
   /** True while a rotation stops the old segment and starts the next. */
@@ -371,7 +369,7 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
    * any recorder the session still owns is discarded: a failure can land
    * between rotations, when a fresh segment is already recording.
    */
-  const fail = (current: GatewaySession, code: string): void => {
+  const fail = (current: GatewaySession, code: VoiceInputErrorCode): void => {
     if (stale(current)) {
       return;
     }
@@ -467,37 +465,61 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
     }
   };
 
+  /**
+   * Read one credential value, folding a synchronous throw or rejection into
+   * a settled result so parallel reads can be classified in the original
+   * model-then-auth order.
+   */
+  const settleCredentialRead = <T>(
+    read: () => Promise<T>
+  ): Promise<{ ok: true; value: T } | { ok: false }> => {
+    try {
+      return read().then(
+        value => ({ ok: true as const, value }),
+        () => ({ ok: false as const })
+      );
+    } catch {
+      return Promise.resolve({ ok: false as const });
+    }
+  };
+
   /** Resolve session-scoped credentials once, shared by all uploads. */
   const loadCredentials = async (current: GatewaySession): Promise<CredentialsResolution> => {
-    let model: { id: string; name: string } | null = null;
-    try {
-      model = await deps.readModelId();
-    } catch {
+    // The three reads are independent; launch them together so resolution
+    // takes the slowest read instead of the sum of all three.
+    const [modelRead, authRead, organizationRead] = await Promise.all([
+      settleCredentialRead(() => deps.readModelId()),
+      settleCredentialRead(() => deps.readAuthToken()),
+      settleCredentialRead(() => deps.readOrganizationId()),
+    ]);
+    if (!modelRead.ok) {
       return stale(current) ? { status: 'aborted' } : { status: 'error', code: 'client' };
     }
     if (stale(current)) {
       return { status: 'aborted' };
     }
-    if (model === null) {
+    if (modelRead.value === null) {
       return { status: 'error', code: 'gateway-no-model' };
     }
-    let authToken: string | null = null;
-    let organizationId: string | null = null;
-    try {
-      authToken = await deps.readAuthToken();
-      organizationId = await deps.readOrganizationId();
-    } catch {
+    if (!authRead.ok || !organizationRead.ok) {
       return stale(current) ? { status: 'aborted' } : { status: 'error', code: 'client' };
     }
     if (stale(current)) {
       return { status: 'aborted' };
     }
-    if (authToken === null || authToken === '') {
+    if (authRead.value === null || authRead.value === '') {
       // Without a token the gateway will answer 401; tell the user to sign in
       // instead of burning an upload round-trip.
       return { status: 'error', code: 'gateway-auth' };
     }
-    return { status: 'ok', credentials: { authToken, model, organizationId } };
+    return {
+      status: 'ok',
+      credentials: {
+        authToken: authRead.value,
+        model: modelRead.value,
+        organizationId: organizationRead.value,
+      },
+    };
   };
 
   const resolveCredentials = (current: GatewaySession): Promise<CredentialsResolution> => {
@@ -549,19 +571,17 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       return 'aborted';
     }
     const classification = classifyTranscriptionFailure(result);
-    if (classification === 'success' && result.ok && result.text.trim() !== '') {
-      return { kind: 'result', text: result.text };
+    if (classification === 'success') {
+      return result.ok && result.text.trim() !== ''
+        ? { kind: 'result', text: result.text }
+        : { kind: 'empty' };
     }
     if (classification === 'no-speech') {
       // An empty segment is skipped silently; `stop()` reports no-speech
       // only when the whole session produced nothing.
       return { kind: 'empty' };
     }
-    // 'unreachable' | 'timeout' | 'model-unavailable' | 'auth' | 'server' |
-    // 'invalid-response' → 'gateway-unreachable' | 'gateway-timeout' |
-    // 'gateway-model-unavailable' | 'gateway-auth' | 'gateway-server' |
-    // 'gateway-invalid-response' — the codes voice-input-state classifies.
-    return { kind: 'error', code: `gateway-${classification}` };
+    return { kind: 'error', code: TRANSCRIPTION_FAILURE_ERROR_CODES[classification] };
   };
 
   /** Record the earliest failed sequence and discard everything after it. */
@@ -588,23 +608,6 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
     if (handle) {
       void discardRecording(handle, deleteRecording);
     }
-  };
-
-  /** Terminalize an upload failure once every earlier result has emitted. */
-  const failOrdered = (current: GatewaySession, code: string): void => {
-    if (stale(current)) {
-      return;
-    }
-    emit('error', { error: code, message: `gateway-voice-input: ${code}` });
-    clearRotationTimer(current);
-    cancelPendingUploads(current);
-    const handle = current.handle;
-    current.handle = null;
-    if (handle) {
-      void discardRecording(handle, deleteRecording);
-    }
-    endSession(current);
-    releaseUploadWaiters(current);
   };
 
   /** Emit the session's single `transcribing` transition at most once. */
@@ -638,7 +641,7 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       } else if (outcome.kind === 'empty') {
         emit('progress', null);
       } else {
-        failOrdered(current, outcome.code);
+        fail(current, outcome.code);
         return;
       }
     }
@@ -963,13 +966,18 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       return;
     }
     // Only hand the recorder to `stop()`/`abort()` once it can actually
-    // record; while preparing, `stop()` sets `stopRequested` instead.
+    // record; while preparing, `stop()` marks the session as stopped and
+    // `startPrep` runs the upload path when capture becomes live.
     current.handle = handle;
     emit('start', null);
     if (stale(current)) {
       return;
     }
-    current.recordingStarted = true;
+    // Warm the session's single credential resolution now that capture is live
+    // so the model/token/organization reads overlap dictation instead of
+    // landing on the post-stop upload path. Errors stay in the shared promise
+    // and surface only through the ordered upload path.
+    void resolveCredentials(current);
     if (current.stopped) {
       // `stop()` arrived while we were still preparing: emit transcribing
       // after start, then run the upload path so the session terminalizes.
@@ -1043,11 +1051,9 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
         nextEnqueueSequence: 0,
         outcomes: new Map(),
         producedText: false,
-        recordingStarted: false,
         rotationInFlight: false,
         rotationTimer: null,
         stopped: false,
-        stopRequested: false,
         transcribingEmitted: false,
         uploadQueue: [],
         uploadWaiters: [],
@@ -1079,7 +1085,6 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       const handle = current.handle;
       if (!handle) {
         // Still preparing; `startPrep` runs the upload path when it lands.
-        current.stopRequested = true;
         return;
       }
       // Synchronous first signal: the UI flips to "Transcribing…" before the

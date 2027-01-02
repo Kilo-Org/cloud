@@ -169,6 +169,10 @@ function SecretForm({
   const password = phase.kind === 'awaiting-password';
   const title = password ? t('ssh.editor.password') : t('ssh.session.passphraseTitle');
   const label = password ? t('ssh.editor.password') : t('ssh.session.passphrase');
+  const failureMessage = password
+    ? t('ssh.session.reason.authFailed')
+    : t('ssh.session.reason.wrongPassphrase');
+  const error = phase.failed ? failureMessage : undefined;
 
   function submit() {
     if (password) {
@@ -200,15 +204,9 @@ function SecretForm({
             ? t('ssh.session.passwordBody', { label: hopLabel ?? hostLabel })
             : t('ssh.session.passphraseBody', { label: t('ssh.editor.privateKey') })}
         </Text>
-        {phase.failed ? (
-          <Text className="text-sm text-destructive">
-            {password
-              ? t('ssh.session.reason.authFailed')
-              : t('ssh.session.reason.wrongPassphrase')}
-          </Text>
-        ) : null}
         <FormField
           label={label}
+          error={error}
           autoFocus
           secureTextEntry
           autoCapitalize="none"

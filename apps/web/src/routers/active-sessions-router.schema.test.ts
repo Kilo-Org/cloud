@@ -39,12 +39,12 @@ describe('activeSessions.list sessionId input', () => {
     expect(listInputSchema.safeParse({ sessionId: '   ' }).success).toBe(false);
   });
 
-  it('rejects a sessionId over 200 characters', () => {
-    expect(listInputSchema.safeParse({ sessionId: 'a'.repeat(201) }).success).toBe(false);
+  it('rejects a sessionId over 255 characters', () => {
+    expect(listInputSchema.safeParse({ sessionId: 'a'.repeat(256) }).success).toBe(false);
   });
 
-  it('accepts a sessionId at the 200-character bound', () => {
-    expect(listInputSchema.safeParse({ sessionId: 'a'.repeat(200) }).success).toBe(true);
+  it('accepts a sessionId at the 255-character bound', () => {
+    expect(listInputSchema.safeParse({ sessionId: 'a'.repeat(255) }).success).toBe(true);
   });
 });
 

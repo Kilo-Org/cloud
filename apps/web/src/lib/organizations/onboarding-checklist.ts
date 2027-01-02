@@ -13,10 +13,7 @@ import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import { and, count, eq, gt, isNull, ne, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import {
-  OrganizationOnboardingStepKeySchema,
-  type OrganizationOnboardingStepKey,
-} from '@/lib/organizations/onboarding-steps';
+import { ORGANIZATION_ONBOARDING_STEP_KEYS } from './onboarding-steps';
 
 export {
   ORGANIZATION_ONBOARDING_STEP_KEYS,
@@ -37,7 +34,7 @@ export type OrganizationOnboardingState = z.infer<typeof OrganizationOnboardingS
 export const OrganizationOnboardingChecklistSchema = z.object({
   steps: z.array(
     z.object({
-      key: OrganizationOnboardingStepKeySchema,
+      key: z.enum(ORGANIZATION_ONBOARDING_STEP_KEYS),
       done: z.boolean(),
     })
   ),
@@ -50,12 +47,12 @@ export type OrganizationOnboardingChecklist = z.infer<typeof OrganizationOnboard
 export function buildOrganizationOnboardingChecklist(
   state: OrganizationOnboardingState
 ): OrganizationOnboardingChecklist {
-  const steps = [
-    { key: 'source-control', done: state.sourceControlConnected },
-    { key: 'code-reviewer', done: state.codeReviewerEnabled },
-    { key: 'invite-team', done: state.teamInvited },
-  ] satisfies Array<{ key: OrganizationOnboardingStepKey; done: boolean }>;
-
+  const doneByKey = {
+    'source-control': state.sourceControlConnected,
+    'code-reviewer': state.codeReviewerEnabled,
+    'invite-team': state.teamInvited,
+  } satisfies Record<(typeof ORGANIZATION_ONBOARDING_STEP_KEYS)[number], boolean>;
+  const steps = ORGANIZATION_ONBOARDING_STEP_KEYS.map(key => ({ key, done: doneByKey[key] }));
   return {
     steps,
     completedCount: steps.filter(step => step.done).length,

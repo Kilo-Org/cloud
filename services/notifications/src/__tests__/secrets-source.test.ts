@@ -500,7 +500,11 @@ describe('glanceable delivery secrets source', () => {
       },
     ];
     const read = vi.spyOn(dbClient, 'getWorkerDb').mockReturnValue({
-      select: () => ({ from: () => ({ where: () => ({ orderBy: async () => rows }) }) }),
+      select: () => ({
+        from: () => ({
+          where: () => ({ orderBy: () => ({ limit: async () => rows }) }),
+        }),
+      }),
     } as never);
     await deps.listIosActivityTokens('user-fixture', null);
     read.mockRestore();

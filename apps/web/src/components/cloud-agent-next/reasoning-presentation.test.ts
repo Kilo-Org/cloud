@@ -3,6 +3,7 @@ import {
   getReasoningHeader,
   getReasoningPresentation,
   getReasoningSummary,
+  getReasoningView,
   REASONING_CACHE_MAX_CHARS,
   REASONING_CACHE_MAX_ENTRIES,
   REASONING_CACHE_TTL_MS,
@@ -243,6 +244,263 @@ it.each([
   });
 });
 
+function sliceCopiesAtLeastPrefix(slice: jest.SpyInstance, prefixLength: number): number {
+  if (prefixLength < 100) return 0;
+  const minimum = prefixLength - 2;
+  return slice.mock.calls.filter((args, callIndex) => {
+    const context = slice.mock.contexts[callIndex];
+    const value = slice.mock.results[callIndex]?.value;
+    if (typeof context !== 'string' || typeof value !== 'string') return false;
+    const start = typeof args[0] === 'number' ? args[0] : 0;
+    const end = typeof args[1] === 'number' ? args[1] : context.length;
+    return start === 0 && end >= minimum && value.length >= minimum;
+  }).length;
+}
+
+function measureStringWork<T>(run: () => T): { result: T; scannedChars: number } {
+  const spies: jest.SpyInstance[] = [
+    jest.spyOn(String.prototype, 'trim'),
+    jest.spyOn(String.prototype, 'replace'),
+    jest.spyOn(String.prototype, 'replaceAll'),
+    jest.spyOn(String.prototype, 'indexOf'),
+    jest.spyOn(Array.prototype, 'join'),
+  ];
+  try {
+    const result = run();
+    const scannedChars = spies.reduce((total, spy) => {
+      return (
+        total +
+        spy.mock.contexts.reduce<number>((contextTotal, context) => {
+          if (typeof context === 'string') return contextTotal + context.length;
+          if (Array.isArray(context)) return contextTotal + context.length;
+          return contextTotal;
+        }, 0)
+      );
+    }, 0);
+    return { result, scannedChars };
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+}
+
+it.each([
+  ['[REDACTED]\n**Review**\r\n\r\nKeep [REDACTED] text.\n<!-- comment -->tail', 1],
+  ['Title\n---\nBody with **markdown** and `code`', 2],
+  ['**Title** after **again**\nbody', 3],
+  ['# Heading ##\r\nBody\r\nMore', 2],
+  ['<h2>Status <em>ok</em></h2>\nBody', 1],
+  ['<!-- unclosed comment\nvisible text', 3],
+  ['a\r[REDACTED]\r\n[REDACTED] b\r<', 1],
+  ['<!--x-->   a<!--y-->b<!--', 2],
+] as const)(
+  'matches fresh parsing for every streamed prefix of %j with chunk size %i',
+  (text, chunkSize) => {
+    const observed: Array<{
+      text: string;
+      presentation: ReturnType<typeof getReasoningPresentation>;
+      summary: ReturnType<typeof getReasoningSummary>;
+    }> = [];
+    let accumulated = '';
+    try {
+      for (let index = 0; index < text.length; index += chunkSize) {
+        accumulated += text.slice(index, index + chunkSize);
+        const view = getReasoningView(accumulated);
+        observed.push({
+          text: accumulated,
+          presentation: view.presentation,
+          summary: view.summary,
+        });
+      }
+    } finally {
+      clearReasoningPresentationCache();
+    }
+    for (const item of observed) {
+      clearReasoningPresentationCache();
+      const view = getReasoningView(item.text);
+      expect(item.presentation).toEqual(view.presentation);
+      expect(item.summary).toEqual(view.summary);
+    }
+  }
+);
+
+it('returns the same cached presentation and summary from a combined view', () => {
+  clearReasoningPresentationCache();
+  const text = '## Review\n\nA long explanation.';
+  const view = getReasoningView(text);
+  expect(getReasoningPresentation(text)).toBe(view.presentation);
+  expect(getReasoningSummary(text)).toBe(view.summary);
+  const repeated = getReasoningView(text);
+  expect(repeated.presentation).toBe(view.presentation);
+  expect(repeated.summary).toBe(view.summary);
+});
+
+it('streams growing reasoning with bounded structural work', () => {
+  const line = 'streaming reasoning line with several words.\n';
+  clearReasoningPresentationCache();
+  let accumulated = '';
+  const { scannedChars } = measureStringWork(() => {
+    for (let index = 0; index < 250; index++) {
+      accumulated += line + index + '\n';
+      getReasoningSummary(accumulated);
+      getReasoningPresentation(accumulated);
+    }
+  });
+  expect(accumulated.length).toBeGreaterThan(10_000);
+  expect(scannedChars).toBeLessThan(accumulated.length * 4);
+});
+
+it('streams headings with special title syntax without rescanning growing titles', () => {
+  const title =
+    'Check `parse` [calls](https://example.test) <status> with **emphasis** and suffix ';
+  clearReasoningPresentationCache();
+  let accumulated = '# ';
+  let streamed: ReturnType<typeof getReasoningView> | undefined;
+  const slice = jest.spyOn(String.prototype, 'slice');
+  try {
+    for (let index = 0; index < 250; index++) {
+      const previousLength = accumulated.length;
+      accumulated += `${title}${index} `;
+      getReasoningSummary(accumulated);
+      getReasoningPresentation(accumulated);
+      if (index > 0) {
+        expect(sliceCopiesAtLeastPrefix(slice, previousLength)).toBe(0);
+      }
+      slice.mockClear();
+    }
+    streamed = getReasoningView(accumulated);
+  } finally {
+    slice.mockRestore();
+    clearReasoningPresentationCache();
+  }
+  expect(streamed).toEqual(getReasoningView(accumulated));
+});
+
+it('does not rescan the body when a transient bold heading toggles', () => {
+  clearReasoningPresentationCache();
+  let accumulated = '**';
+  let streamed: ReturnType<typeof getReasoningView> | undefined;
+  const slice = jest.spyOn(String.prototype, 'slice');
+  try {
+    for (let index = 0; index < 200; index++) {
+      let previousLength = accumulated.length;
+      accumulated += `part ${index}**`;
+      const headingView = getReasoningView(accumulated);
+      expect(headingView.presentation.title).toContain(`part ${index}`);
+      expect(headingView.summary.hasBody).toBe(false);
+      if (index > 0) {
+        expect(sliceCopiesAtLeastPrefix(slice, previousLength)).toBe(0);
+      }
+      slice.mockClear();
+
+      previousLength = accumulated.length;
+      accumulated += ` text ${index} `;
+      const bodyView = getReasoningView(accumulated);
+      expect(bodyView.presentation.title).toBeUndefined();
+      expect(bodyView.presentation.body).toContain(`text ${index}`);
+      expect(sliceCopiesAtLeastPrefix(slice, previousLength)).toBe(0);
+      slice.mockClear();
+    }
+    streamed = getReasoningView(accumulated);
+  } finally {
+    slice.mockRestore();
+    clearReasoningPresentationCache();
+  }
+  expect(streamed).toEqual(getReasoningView(accumulated));
+});
+
+it('does not allocate copies of the full previous text when validating extensions', () => {
+  clearReasoningPresentationCache();
+  let accumulated = '';
+  const slice = jest.spyOn(String.prototype, 'slice');
+  try {
+    for (let index = 0; index < 250; index++) {
+      const previousLength = accumulated.length;
+      accumulated += `chunk ${index} with some reasoning text\n`;
+      getReasoningSummary(accumulated);
+      if (index > 0) {
+        expect(sliceCopiesAtLeastPrefix(slice, previousLength)).toBe(0);
+      }
+      slice.mockClear();
+    }
+  } finally {
+    slice.mockRestore();
+    clearReasoningPresentationCache();
+  }
+});
+
+it('measures the exact prefix comparison work when validating stream extensions', () => {
+  clearReasoningPresentationCache();
+  let accumulated = '';
+  let comparedChars = 0;
+  let expectedComparedChars = 0;
+  const startsWith = jest.spyOn(String.prototype, 'startsWith');
+  try {
+    for (let index = 0; index < 100; index++) {
+      expectedComparedChars += accumulated.length;
+      accumulated += `chunk ${index} with some reasoning text\n`;
+      startsWith.mockClear();
+      getReasoningSummary(accumulated);
+      for (const callIndex of startsWith.mock.calls.keys()) {
+        const context = startsWith.mock.contexts[callIndex];
+        const search = startsWith.mock.calls[callIndex]?.[0];
+        if (typeof context !== 'string' || typeof search !== 'string') continue;
+        comparedChars += search.length;
+      }
+    }
+  } finally {
+    startsWith.mockRestore();
+    clearReasoningPresentationCache();
+  }
+  expect(comparedChars).toBe(expectedComparedChars);
+});
+
+it('rejects an extension whose interior changed beyond the edge characters', () => {
+  clearReasoningPresentationCache();
+  const prefix = `${'a'.repeat(200)}A${'a'.repeat(200)}`;
+  expect(getReasoningPresentation(prefix)).toEqual({ body: prefix });
+  const extended = `${'a'.repeat(200)}B${'a'.repeat(200)}taila`;
+  const presentation = getReasoningPresentation(extended);
+  expect(extended.endsWith(prefix.at(-1) ?? '')).toBe(true);
+  clearReasoningPresentationCache();
+  expect(presentation).toEqual({ body: extended });
+  clearReasoningPresentationCache();
+});
+
+it('resets safely for non-monotonic and interleaved reasoning streams', () => {
+  clearReasoningPresentationCache();
+  let first = '';
+  let second = '';
+  const lastSeen: Array<{
+    text: string;
+    presentation: ReturnType<typeof getReasoningPresentation>;
+    summary: ReturnType<typeof getReasoningSummary>;
+  }> = [];
+  for (let index = 0; index < 40; index++) {
+    first += `first ${index} `;
+    second += `second ${index} `;
+    getReasoningPresentation(first);
+    getReasoningSummary(second);
+    const view = getReasoningView(index % 2 === 0 ? first : second);
+    lastSeen.push({
+      text: index % 2 === 0 ? first : second,
+      presentation: view.presentation,
+      summary: view.summary,
+    });
+  }
+  const truncated = first.slice(0, 12);
+  const truncatedView = getReasoningView(truncated);
+  const replaced = getReasoningView('replacement text that starts differently');
+  clearReasoningPresentationCache();
+  expect(truncatedView).toEqual(getReasoningView(truncated));
+  clearReasoningPresentationCache();
+  expect(replaced).toEqual(getReasoningView('replacement text that starts differently'));
+  for (const item of lastSeen.slice(-2)) {
+    clearReasoningPresentationCache();
+    expect(item.presentation).toEqual(getReasoningView(item.text).presentation);
+    expect(item.summary).toEqual(getReasoningView(item.text).summary);
+  }
+});
+
 describe('reasoning presentation cache', () => {
   beforeEach(() => {
     clearReasoningPresentationCache();
@@ -288,7 +546,7 @@ describe('reasoning presentation cache', () => {
   });
 
   it('bounds the total cached source characters', () => {
-    const chunk = 'x'.repeat(Math.floor(REASONING_CACHE_MAX_CHARS / 2) + 1);
+    const chunk = 'x'.repeat(Math.floor(REASONING_CACHE_MAX_CHARS / 14) + 1);
     const first = getReasoningPresentation(chunk);
     getReasoningPresentation(`${chunk}y`);
     expect(getReasoningPresentation(chunk)).not.toBe(first);
@@ -325,5 +583,148 @@ describe('reasoning presentation cache', () => {
     );
     expect(summary).toEqual({ title: 'Review', hasBody: true });
     expect(longestTrimmed).toBeLessThan(text.length);
+  });
+
+  it('keeps unrelated cached presentations while one reasoning stream grows', () => {
+    const unrelated = '## Unrelated\n\nKeep this cached.';
+    const cached = getReasoningPresentation(unrelated);
+    let stream = '';
+    for (let index = 0; index < 300; index++) {
+      stream += `streaming part ${index} with words\n`;
+      getReasoningSummary(stream);
+      getReasoningPresentation(stream);
+    }
+    expect(getReasoningPresentation(unrelated)).toBe(cached);
+  });
+
+  it('shares the character budget between cached entries and stream slots', () => {
+    const eachLength = Math.floor(REASONING_CACHE_MAX_CHARS / 14) + 1;
+    const firstText = 'a'.repeat(eachLength);
+    const secondText = 'b'.repeat(eachLength);
+    const first = getReasoningPresentation(firstText);
+    getReasoningPresentation(secondText);
+    expect(getReasoningPresentation(firstText)).not.toBe(first);
+  });
+
+  it('trims map-only entries before slot-backed entries when enforcing the budget', () => {
+    const eachLength = Math.floor(REASONING_CACHE_MAX_CHARS / 64);
+    const streams = Array.from({ length: 8 }, (_, index) =>
+      String.fromCharCode(97 + index).repeat(eachLength)
+    );
+    const cached = streams.map(text => getReasoningPresentation(text));
+    const tinyText = 'tiny';
+    const tiny = getReasoningPresentation(tinyText);
+    const filler = 'z'.repeat(1_000);
+    getReasoningPresentation(`${filler}0`);
+    getReasoningPresentation(`${filler}1`);
+    expect(getReasoningPresentation(streams[1])).toBe(cached[1]);
+    expect(getReasoningPresentation(tinyText)).toBe(tiny);
+  });
+
+  it('keeps incremental parser state for streams longer than the weighted budget', () => {
+    const start = 'x'.repeat(Math.floor(REASONING_CACHE_MAX_CHARS / 8) + 1);
+    const first = getReasoningPresentation(start);
+    expect(getReasoningPresentation(start)).toBe(first);
+    const extended = `${start}\nmore`;
+    const view = getReasoningView(extended);
+    expect(view.presentation.title).toBeUndefined();
+    expect(view.presentation.body).toBe(extended);
+    expect(getReasoningPresentation(extended)).toBe(view.presentation);
+  });
+
+  it('keeps an oversized stream slot without evicting the rest of the cache', () => {
+    const unrelated = '## Unrelated\n\nKeep this cached.';
+    const cached = getReasoningPresentation(unrelated);
+    const start = 'x'.repeat(Math.floor(REASONING_CACHE_MAX_CHARS / 8) + 1);
+    const first = getReasoningPresentation(start);
+    getReasoningPresentation('another unrelated cached reasoning');
+    expect(getReasoningPresentation(unrelated)).toBe(cached);
+    expect(getReasoningPresentation(start)).toBe(first);
+    const extended = `${start}\nmore`;
+    const view = getReasoningView(extended);
+    expect(getReasoningPresentation(extended)).toBe(view.presentation);
+    expect(getReasoningPresentation(unrelated)).toBe(cached);
+  });
+
+  it('keeps at most one oversized stream slot exempt from the shared budget', () => {
+    const firstText = 'a'.repeat(Math.floor(REASONING_CACHE_MAX_CHARS / 8) + 1);
+    const secondText = 'b'.repeat(Math.floor(REASONING_CACHE_MAX_CHARS / 8) + 1);
+    const first = getReasoningPresentation(firstText);
+    const second = getReasoningPresentation(secondText);
+    expect(getReasoningPresentation(secondText)).toBe(second);
+    expect(getReasoningPresentation(firstText)).not.toBe(first);
+  });
+
+  it('keeps only the latest oversized stream exempt across slot churn', () => {
+    const unrelated = '## Unrelated\n\nKeep this cached.';
+    const cached = getReasoningPresentation(unrelated);
+    const length = Math.floor(REASONING_CACHE_MAX_CHARS / 8) + 1;
+    const oversized = Array.from({ length: 16 }, (_, index) => {
+      const prefix = `${index}:`;
+      return prefix + 'x'.repeat(length - prefix.length);
+    });
+    const first = getReasoningPresentation(oversized[0]!);
+    for (const text of oversized.slice(1)) {
+      getReasoningPresentation(text);
+    }
+    expect(getReasoningPresentation(oversized[0]!)).not.toBe(first);
+    expect(getReasoningPresentation(unrelated)).toBe(cached);
+    const latest = getReasoningPresentation(oversized.at(-1)!);
+    expect(getReasoningPresentation(oversized.at(-1)!)).toBe(latest);
+  });
+
+  it('detaches a cached stream before it grows past the weighted budget', () => {
+    const unrelated = '## Unrelated\n\nKeep this cached.';
+    const cached = getReasoningPresentation(unrelated);
+    const short = 'short reasoning';
+    const shortCached = getReasoningPresentation(short);
+    const grown = short + 'x'.repeat(Math.floor(REASONING_CACHE_MAX_CHARS / 8));
+    const grownPresentation = getReasoningPresentation(grown);
+    expect(getReasoningPresentation(grown)).toBe(grownPresentation);
+    expect(getReasoningPresentation(short)).not.toBe(shortCached);
+    expect(getReasoningPresentation(unrelated)).toBe(cached);
+  });
+
+  it('skips exact cache map hashing for growing streams without same-length keys', () => {
+    getReasoningPresentation('u'.repeat(10_000));
+    const mapGet = jest.spyOn(Map.prototype, 'get');
+    try {
+      let accumulated = '';
+      for (let index = 0; index < 100; index++) {
+        accumulated += `stream line ${index} with reasoning\n`;
+        getReasoningSummary(accumulated);
+        getReasoningPresentation(accumulated);
+      }
+      const stringLookups = mapGet.mock.calls.filter(
+        ([key]) => typeof key === 'string' && key.length >= 100
+      );
+      expect(stringLookups).toHaveLength(0);
+    } finally {
+      mapGet.mockRestore();
+    }
+  });
+
+  it('refreshes cache recency on cache hits', () => {
+    const oldest = 'oldest cached reasoning';
+    const cached = getReasoningPresentation(oldest);
+    for (let index = 0; index < REASONING_CACHE_MAX_ENTRIES - 1; index++) {
+      getReasoningPresentation(`cached reasoning ${index}`);
+    }
+    expect(getReasoningPresentation(oldest)).toBe(cached);
+    for (let index = 0; index < 9; index++) {
+      getReasoningPresentation(`extra cached reasoning ${index}`);
+    }
+    expect(getReasoningPresentation(oldest)).toBe(cached);
+  });
+
+  it('reuses an exact cache entry instead of extending a conflicting prefix slot', () => {
+    const text = '## Review\n\nA longer cached reasoning body.';
+    const cached = getReasoningPresentation(text);
+    for (let index = 0; index < 9; index++) {
+      getReasoningPresentation(`unrelated slot reasoning ${index}`);
+    }
+    const prefix = text.slice(0, text.length - 5);
+    getReasoningPresentation(prefix);
+    expect(getReasoningPresentation(text)).toBe(cached);
   });
 });

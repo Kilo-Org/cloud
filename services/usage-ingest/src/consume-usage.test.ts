@@ -1,16 +1,21 @@
-import { RoutingUsageMetadataSchema, TAGGED_USAGE_QUEUE_KINDS } from '@kilocode/usage-contracts';
+import {
+  RoutingUsageMetadataSchema,
+  TAGGED_USAGE_QUEUE_KINDS,
+  UsageRecordRequestSchema,
+} from '@kilocode/usage-contracts';
 import type * as UsageContracts from '@kilocode/usage-contracts';
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from './index';
 import { parseQueuedUsage } from './queued-usage';
-import type { Env } from './publish-usage';
+import { handleFetch, type Env } from './publish-usage';
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { usage, wireUsage } from './usage.test-fixture';
 import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaMessage, exaRecord } from './exa-usage.test-fixture';
 import { USAGE_WRITER_TIMEOUT_MS } from '@kilocode/worker-utils/usage-writer-client';
 import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-fixture';
+import { taggedUsagePublishSecret } from './tagged-usage-ingress.test-fixture';
 import { createWriterCredentials } from './writer-auth';
 import type * as WriterAuth from './writer-auth';
 
@@ -43,7 +48,14 @@ const env = {
 } as unknown as Env;
 
 function message(body: unknown = usage) {
-  return { id: 'queue-1', timestamp: new Date(), attempts: 1, body, ack: vi.fn(), retry: vi.fn() };
+  return {
+    id: 'queue-92',
+    timestamp: new Date(),
+    attempts: 1,
+    body,
+    ack: vi.fn(),
+    retry: vi.fn(),
+  };
 }
 function batch(messages: Message<unknown>[]) {
   return {
@@ -367,6 +379,28 @@ describe('usage consumer', () => {
     expect(logs[1]).not.toHaveProperty('slot_wait_ms');
   });
 
+  it('logs handler entry for every delivery while retaining every processing outcome', async () => {
+    const { fetch, processingLogs } = setup();
+    fetch.mockResolvedValue(acknowledgement());
+    const first = { ...message(), id: 'queue-92', attempts: 1 };
+    const second = { ...message(), id: 'queue-1', attempts: 1 };
+    await worker.queue(batch([first, second]), env);
+    const logs = processingLogs();
+    expect(logs.filter(log => log.event === 'usage_ingest_handler_entry')).toEqual([
+      expect.objectContaining({
+        queue_message_id: 'queue-92',
+        delivery_attempts: 1,
+      }),
+      expect.objectContaining({
+        queue_message_id: 'queue-1',
+        delivery_attempts: 1,
+      }),
+    ]);
+    expect(
+      logs.filter(log => log.event === 'usage_ingest_processing').map(log => log.queue_message_id)
+    ).toEqual(['queue-92', 'queue-1']);
+  });
+
   it('selects a slow queue wait even when its components are below the threshold', async () => {
     const { fetch, processingLogs } = setup();
     let monotonic = 100;
@@ -583,6 +617,7 @@ describe('usage consumer', () => {
           payload: { secret: 'sensitive-bouncer-payload' },
         },
       });
+      msg.id = 'queue-36';
       msg.attempts = 3;
       if (isTimeout) {
         await warmWriterToken();
@@ -625,6 +660,8 @@ describe('usage consumer', () => {
           queue_message_id: msg.id,
           delivery_attempts: 3,
           queue_wait_ms: expect.any(Number),
+          handler_entry_queue_age_ms: expect.any(Number),
+          slot_wait_ms: expect.any(Number),
           retry_class: 'conservative',
           retry_delay_seconds: 60,
           writer_duration_ms: 40,
@@ -2181,6 +2218,8 @@ describe('tagged Enkrypt usage messages', () => {
       'queue_message_id',
       'delivery_attempts',
       'queue_wait_ms',
+      'handler_entry_queue_age_ms',
+      'slot_wait_ms',
       'usage_id',
       'event_age_ms',
       'writer_duration_ms',
@@ -2703,6 +2742,67 @@ describe('tagged trace context propagation', () => {
     }
   });
 
+  it('carries ingress trace context through the queue to the Enkrypt batch writer', async () => {
+    const { fetch, processingLogs } = setup();
+    const second = {
+      ...enkryptRecord,
+      id: '00000000-0000-4000-8000-000000000002',
+      microdollarUsageId: '00000000-0000-4000-8000-000000000102',
+    };
+    fetch.mockImplementation(async (_url, init) => {
+      const body = JSON.parse(init?.body as string) as { records: { id: string }[] };
+      return Response.json({
+        results: body.records.map(record => ({ status: 'recorded', usageId: record.id })),
+      });
+    });
+    const send = vi.fn().mockResolvedValue(undefined);
+    const ingressEnv = {
+      ...env,
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: taggedUsagePublishSecret,
+      USAGE_INGEST_ENKRYPT_QUEUE: { send },
+    } as unknown as Env;
+    const response = await handleFetch(
+      new Request('https://test.invalid/enkrypt-usage', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${taggedUsagePublishSecret}`,
+          traceparent: TRACEPARENT,
+          tracestate: TRACESTATE,
+        },
+        body: JSON.stringify({ records: [enkryptRecord, second] }),
+      }),
+      ingressEnv
+    );
+    expect(response.status).toBe(202);
+    const envelope = send.mock.calls[0][0];
+    expect(envelope).toEqual({
+      kind: 'enkrypt_usage_batch',
+      v: 1,
+      record: { records: [enkryptRecord, second] },
+      trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+    });
+    const msg = message(envelope);
+    await worker.queue(batch([msg]), env);
+
+    expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
+    const [, init] = fetch.mock.calls[0];
+    expect(init?.headers).toMatchObject({ traceparent: TRACEPARENT, tracestate: TRACESTATE });
+    const writerBody = JSON.parse(init?.body as string);
+    expect(writerBody).toEqual({ records: [enkryptRecord, second] });
+    expect(writerBody).not.toHaveProperty('trace_context');
+    for (const event of [
+      'usage_ingest_enqueue_start',
+      'usage_ingest_enqueue',
+      'usage_ingest_handler_entry',
+      'usage_ingest_processing',
+    ]) {
+      expect(processingLogs().find(log => log.event === event)).toMatchObject({
+        trace_id: TRACE_ID,
+      });
+    }
+  });
+
   it('forwards trace context on Enkrypt batch writes and single fallbacks', async () => {
     const { fetch, processingLogs } = setup();
     const records = [
@@ -2818,6 +2918,69 @@ describe('writer destination pin', () => {
     expect(processingLogs().filter(log => log.event === 'usage_ingest_processing')).toEqual([
       expect.objectContaining({ reason: 'missing_config', queue_action: 'retry' }),
     ]);
+  });
+});
+
+describe('queued LLM usage parsing fast path', () => {
+  it('accepts canonical wire usage without invoking the request schema parser', () => {
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
+    expect(parseQueuedUsage(wireUsage)).toEqual({ kind: 'llm', usage: wireUsage });
+    expect(safeParse).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'non-canonical timestamp',
+      { ...wireUsage, core: { ...wireUsage.core, created_at: '2026-08-05T10:11:12Z' } },
+    ],
+    [
+      'non-null bouncer usage event',
+      {
+        ...wireUsage,
+        bouncer_usage_event: { request_id: 'request-1', payload: { spend: 1234 } },
+      },
+    ],
+  ])('falls back to the request schema for %s', (_label, payload) => {
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
+    const result = parseQueuedUsage(payload);
+    expect(safeParse).toHaveBeenCalledOnce();
+    expect(safeParse).toHaveBeenCalledWith(payload);
+    expect(result).toMatchObject({ kind: 'llm' });
+    if (result.kind !== 'llm') return;
+    expect(result.usage.core.id).toBe(wireUsage.core.id);
+    expect(result.usage.core.created_at).toBe(payload.core.created_at);
+    expect(result.usage.metadata.id).toBe(wireUsage.metadata.id);
+  });
+
+  it.each([
+    ['null', null],
+    ['a primitive', 'invalid'],
+    ['an array', []],
+    ['a malformed record', { ...wireUsage, core: { ...wireUsage.core, cost: 1.5 } }],
+  ])('returns invalid_event through the fallback for %s', (_label, payload) => {
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
+    expect(parseQueuedUsage(payload)).toEqual({
+      kind: 'invalid',
+      usageKind: 'llm',
+      reason: 'invalid_event',
+    });
+    expect(safeParse).toHaveBeenCalledOnce();
+    expect(safeParse).toHaveBeenCalledWith(payload);
+  });
+
+  it('does not invoke the LLM parser for tagged messages', () => {
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
+    expect(parseQueuedUsage(enkryptMessage)).toEqual({
+      kind: 'enkrypt_usage',
+      record: enkryptRecord,
+    });
+    expect(parseQueuedUsage(exaMessage)).toEqual({ kind: 'exa_usage', record: exaRecord });
+    expect(parseQueuedUsage({ kind: 'enkrypt_usage', v: 1 })).toEqual({
+      kind: 'invalid',
+      usageKind: 'enkrypt_usage',
+      reason: 'invalid_event',
+    });
+    expect(safeParse).not.toHaveBeenCalled();
   });
 });
 

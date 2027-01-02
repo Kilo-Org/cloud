@@ -315,6 +315,7 @@ vi.mock('@/lib/voice-input/use-voice-input', () => ({
 
 vi.mock('@/lib/voice-input/voice-input-draft', () => ({
   applyVoiceDraftToInput: vi.fn(),
+  prepareVoiceInsertion: vi.fn(),
 }));
 
 type ComposerProps = Parameters<typeof ChatComposer>[0];
@@ -460,7 +461,10 @@ describe('ChatComposer attachment-only send', () => {
 
     // A strip-fail chip is a terminal error: the send is blocked with the
     // remove-or-retry copy, and onSend never fires.
-    expect(toastErrorMock).toHaveBeenCalledWith('Remove the attachments that failed to upload.');
+    expect(toastErrorMock).toHaveBeenCalledWith(
+      'Remove the attachments that failed to upload.',
+      undefined
+    );
     expect(onSendMock).not.toHaveBeenCalled();
   });
 
@@ -473,7 +477,10 @@ describe('ChatComposer attachment-only send', () => {
     await settle();
 
     // A retryable error chip also blocks send until it is retried or removed.
-    expect(toastErrorMock).toHaveBeenCalledWith('Remove the attachments that failed to upload.');
+    expect(toastErrorMock).toHaveBeenCalledWith(
+      'Remove the attachments that failed to upload.',
+      undefined
+    );
     expect(onSendMock).not.toHaveBeenCalled();
   });
 
@@ -488,7 +495,10 @@ describe('ChatComposer attachment-only send', () => {
     await settle();
 
     expect(onSendMock).not.toHaveBeenCalled();
-    expect(toastErrorMock).toHaveBeenCalledWith('Wait for attachments to finish uploading.');
+    expect(toastErrorMock).toHaveBeenCalledWith(
+      'Wait for attachments to finish uploading.',
+      undefined
+    );
   });
 
   it('hands the images of a local delivery to onSend', async () => {
@@ -525,7 +535,8 @@ describe('ChatComposer attachment-only send', () => {
 
     expect(onSendMock).not.toHaveBeenCalled();
     expect(toastErrorMock).toHaveBeenCalledWith(
-      'This model does not read images. Remove the images or choose another model.'
+      'This model does not read images. Remove the images or choose another model.',
+      undefined
     );
   });
 });

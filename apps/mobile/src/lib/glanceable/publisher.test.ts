@@ -10,7 +10,9 @@ import {
   type GlanceableAgentsSnapshot,
   isStartableGlanceableWork,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
+import type * as GlanceableAgentsSnapshotModule from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { buildHomeWidgetDetails, emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
+import type * as HomeWidgetModule from '@kilocode/app-shared/home-widget';
 
 import { _signOutActiveListenerCountForTests, setSignOutActive } from '@/lib/auth/sign-out-state';
 
@@ -21,6 +23,7 @@ import {
   _resetHomeWidgetDataForTests,
   clearHomeWidgetData,
   getHomeWidgetDataForSnapshot,
+  getHomeWidgetDetails,
   rememberHomeWidgetData,
   setHomeWidgetDetails,
 } from './home-widget-data';
@@ -39,6 +42,17 @@ import {
 } from './sink-registry';
 import { type WaitingAsk } from './waiting-ask';
 import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
+
+// Count the expensive derivation builders so structural work-count assertions
+// can prove the unchanged-input fast path skipped them.
+vi.mock('@kilocode/app-shared/glanceable-agents-snapshot', async importOriginal => {
+  const actual = await importOriginal<typeof GlanceableAgentsSnapshotModule>();
+  return { ...actual, buildGlanceableSnapshot: vi.fn(actual.buildGlanceableSnapshot) };
+});
+vi.mock('@kilocode/app-shared/home-widget', async importOriginal => {
+  const actual = await importOriginal<typeof HomeWidgetModule>();
+  return { ...actual, buildHomeWidgetDetails: vi.fn(actual.buildHomeWidgetDetails) };
+});
 
 const NOW = 1_750_000_000_000;
 const PUB_CTX = { userId: 'u1', organizationId: null };
@@ -557,15 +571,6 @@ describe('GlanceablePublisher', () => {
     publisher.dispose();
   });
 
-  it('discards an incoming older revision', () => {
-    const { sink, calls } = makeSink();
-    const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW });
-    publisher.applySnapshot(snapshotFor([{ status: 'busy' }], NOW, 4), PUB_CTX);
-    const started = count(calls, 'startOrUpdate');
-    publisher.applySnapshot(snapshotFor([{ status: 'busy' }], NOW, 2), PUB_CTX);
-    expect(count(calls, 'startOrUpdate')).toBe(started);
-  });
-
   it('starts for idle-only sessions but not when no session is connected', () => {
     vi.useFakeTimers();
     const { sink, calls } = makeSink();
@@ -634,7 +639,6 @@ describe('GlanceablePublisher', () => {
       vi.useFakeTimers();
       let now = NOW;
       const { sink, calls } = makeSink();
-      const publisher = new GlanceablePublisher({ sinks: [sink], now: () => now });
       const blank = buildGlanceableSnapshot({
         sessions: [],
         userId: 'u1',
@@ -642,14 +646,17 @@ describe('GlanceablePublisher', () => {
         now: NOW,
         status,
       });
-      publisher.applySnapshot(blank, PUB_CTX);
+      const publisher = new GlanceablePublisher({
+        sinks: [sink],
+        now: () => now,
+        initial: blank,
+      });
       for (const elapsed of [60_000, GLANCEABLE_SNAPSHOT_EXPIRY_MS + 1]) {
         now = NOW + elapsed;
         publisher.handleFetchError(PUB_CTX);
-        expect(lastSnapshot(calls, 'publish')).toEqual(blank);
       }
       vi.advanceTimersByTime(8000);
-      expect(count(calls, 'endImmediate')).toBe(0);
+      expect(calls).toEqual([]);
       publisher.dispose();
     }
   );
@@ -791,46 +798,6 @@ describe('GlanceablePublisher', () => {
     publisher.dispose();
   });
 
-  it('does not apply a snapshot after a terminal blank', () => {
-    const { sink, calls } = makeSink();
-    const publisher = new GlanceablePublisher({
-      sinks: [sink],
-      now: () => NOW,
-      terminalBlankEpoch: getTerminalBlankEpoch,
-    });
-    writeSignedOutSnapshotAndEnd();
-    publisher.applySnapshot(snapshotFor([{ status: 'busy' }], NOW), PUB_CTX);
-    expect(count(calls, 'startOrUpdate')).toBe(0);
-    expect(count(calls, 'publish')).toBe(0);
-    publisher.dispose();
-  });
-
-  it('cancels a pending coalesced emit when a newer snapshot applies', () => {
-    vi.useFakeTimers();
-    const { sink, calls } = makeSink();
-    const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW, coalesceMs: 1000 });
-    publisher.handleSessions([{ status: 'busy' }], PUB_CTX);
-    publisher.handleSessions([{ status: 'busy' }, { status: 'busy' }], PUB_CTX);
-    publisher.applySnapshot(snapshotFor([{ status: 'busy' }], NOW + 1, 2), PUB_CTX);
-    vi.advanceTimersByTime(1000);
-    // Only the applied snapshot emits; the older coalesced happy update must not.
-    expect(count(calls, 'startOrUpdate')).toBe(2);
-    expect(lastSnapshot(calls, 'startOrUpdate').running).toBe(1);
-    publisher.dispose();
-  });
-
-  it('cancels a pending terminal when a newer snapshot applies', () => {
-    vi.useFakeTimers();
-    const { sink, calls } = makeSink();
-    const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW });
-    publisher.handleSessions([{ status: 'busy' }], PUB_CTX);
-    publisher.handleSessions([{ status: 'idle' }], PUB_CTX);
-    publisher.applySnapshot(snapshotFor([{ status: 'busy' }], NOW + 1, 1), PUB_CTX);
-    vi.advanceTimersByTime(8000);
-    expect(count(calls, 'endImmediate')).toBe(0);
-    publisher.dispose();
-  });
-
   it('renews the deadline on successful data while keeping seeded revisions monotonic', () => {
     let now = NOW;
     const { sink, calls } = makeSink();
@@ -851,6 +818,231 @@ describe('GlanceablePublisher', () => {
     publisher.handleFetchError(PUB_CTX);
     expect(lastSnapshot(calls, 'publish')).toEqual({ ...fresh, revision: 45, status: 'stale' });
     publisher.dispose();
+  });
+});
+
+describe('GlanceablePublisher unchanged derive fast path', () => {
+  function makePublisher(now: () => number = () => NOW) {
+    const asks: (WaitingAsk | null)[] = [];
+    const { sink, calls } = makeSink();
+    const publisher = new GlanceablePublisher({
+      sinks: [sink],
+      now,
+      coalesceMs: 1000,
+      onWaitingAskChange: ask => {
+        asks.push(ask);
+      },
+    });
+    return { publisher, asks, calls };
+  }
+
+  function snapshotCalls(): number {
+    return vi.mocked(buildGlanceableSnapshot).mock.calls.length;
+  }
+
+  function detailCalls(): number {
+    return vi.mocked(buildHomeWidgetDetails).mock.calls.length;
+  }
+
+  function clearBuilderCalls(): void {
+    vi.mocked(buildGlanceableSnapshot).mockClear();
+    vi.mocked(buildHomeWidgetDetails).mockClear();
+  }
+
+  const BASE_ROW: {
+    id: string;
+    status: string;
+    statusUpdatedAt: string | null;
+    scheduledAt: string | null;
+    title: string | null;
+    createdAt: string | null;
+    updatedAt: string | null;
+    lastActivityAt: string | null;
+    connectionId: string | null;
+    cloudAgentSessionId: string | null;
+    approvalKey: string | null;
+  } = {
+    id: 'ses_1',
+    status: 'permission',
+    statusUpdatedAt: '2026-01-01T00:00:00.000Z',
+    scheduledAt: null,
+    title: 'First session',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:01.000Z',
+    lastActivityAt: '2026-01-01T00:00:02.000Z',
+    connectionId: 'cloud-agent',
+    cloudAgentSessionId: 'agent_1',
+    approvalKey: 'a'.repeat(64),
+  };
+
+  it('reuses the previous derive for fresh equivalent rows without rebuilding aggregates', () => {
+    const { publisher, calls, asks } = makePublisher();
+    publisher.handleSessions([{ ...BASE_ROW }], PUB_CTX);
+    clearBuilderCalls();
+    const writes = calls.length;
+
+    publisher.handleSessions([{ ...BASE_ROW }], PUB_CTX);
+
+    expect(snapshotCalls()).toBe(0);
+    expect(detailCalls()).toBe(0);
+    expect(calls.length).toBe(writes);
+    // The ask is still recorded on every heartbeat so binding and mirror retries run.
+    expect(asks.at(-1)).toMatchObject({ kiloSessionId: 'ses_1', status: 'permission' });
+    publisher.dispose();
+  });
+
+  it('detects an in-place status mutation and keeps an ask identity change visible', () => {
+    const { publisher, asks } = makePublisher();
+    const row = { ...BASE_ROW };
+    const rows = [row];
+    publisher.handleSessions(rows, PUB_CTX);
+    clearBuilderCalls();
+
+    row.status = 'busy';
+    publisher.handleSessions(rows, PUB_CTX);
+    expect(snapshotCalls()).toBe(1);
+    expect(detailCalls()).toBe(1);
+
+    clearBuilderCalls();
+    const second = {
+      ...BASE_ROW,
+      id: 'ses_2',
+      status: 'permission',
+      statusUpdatedAt: '2026-01-01T00:00:03.000Z',
+    };
+    publisher.handleSessions([second], PUB_CTX);
+    expect(snapshotCalls()).toBe(1);
+    expect(asks.at(-1)).toMatchObject({ kiloSessionId: 'ses_2' });
+    publisher.dispose();
+  });
+
+  it('detects row reordering and every consumed row field change', () => {
+    const { publisher } = makePublisher();
+    const first = { ...BASE_ROW, status: 'busy' };
+    const second = { ...BASE_ROW, id: 'ses_2', status: 'idle' };
+    publisher.handleSessions([first, second], PUB_CTX);
+    clearBuilderCalls();
+
+    publisher.handleSessions([second, first], PUB_CTX);
+    expect(snapshotCalls()).toBe(1);
+    expect(detailCalls()).toBe(1);
+
+    const changes: readonly (Partial<typeof BASE_ROW> & { field: keyof typeof BASE_ROW })[] = [
+      { field: 'id', id: 'ses_9' },
+      { field: 'status', status: 'question' },
+      { field: 'statusUpdatedAt', statusUpdatedAt: '2026-01-01T00:00:05.000Z' },
+      { field: 'scheduledAt', scheduledAt: '2026-01-01T01:00:00.000Z' },
+      { field: 'title', title: 'Renamed session' },
+      { field: 'createdAt', createdAt: '2026-01-01T00:00:06.000Z' },
+      { field: 'updatedAt', updatedAt: '2026-01-01T00:00:07.000Z' },
+      { field: 'lastActivityAt', lastActivityAt: '2026-01-01T00:00:08.000Z' },
+      { field: 'connectionId', connectionId: 'other' },
+      { field: 'cloudAgentSessionId', cloudAgentSessionId: 'agent_2' },
+      { field: 'approvalKey', approvalKey: 'b'.repeat(64) },
+    ];
+    for (const { field, ...change } of changes) {
+      publisher.handleSessions([{ ...BASE_ROW }], PUB_CTX);
+      clearBuilderCalls();
+      const changed = { ...BASE_ROW, ...change };
+      publisher.handleSessions([changed], PUB_CTX);
+      expect(snapshotCalls(), field).toBe(1);
+    }
+    publisher.dispose();
+  });
+
+  it('updates Home details and ask selection when their inputs change', () => {
+    const { publisher, asks } = makePublisher();
+    publisher.handleSessions([{ ...BASE_ROW }], PUB_CTX);
+    expect(getHomeWidgetDetails().approvalKey).toBe(BASE_ROW.approvalKey);
+
+    clearBuilderCalls();
+    publisher.handleSessions([{ ...BASE_ROW, id: 'ses_2', approvalKey: 'c'.repeat(64) }], PUB_CTX);
+    expect(snapshotCalls()).toBe(1);
+    expect(detailCalls()).toBe(1);
+    expect(getHomeWidgetDetails().approvalKey).toBe('c'.repeat(64));
+    expect(asks.at(-1)).toMatchObject({ kiloSessionId: 'ses_2' });
+    publisher.dispose();
+  });
+
+  it('re-derives on followed-session and external Home detail changes', () => {
+    const { publisher } = makePublisher();
+    try {
+      setFollowedSessionsSource({
+        ids: () => [],
+        counts: () => ({ running: 0, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+      });
+      publisher.handleSessions([{ ...BASE_ROW }], PUB_CTX);
+      clearBuilderCalls();
+
+      setFollowedSessionsSource({
+        ids: () => ['ses_1'],
+        counts: () => ({ running: 0, needsInput: 1, needsApproval: 1, idle: 0, scheduled: 0 }),
+      });
+      publisher.handleSessions([{ ...BASE_ROW }], PUB_CTX);
+      expect(snapshotCalls()).toBe(1);
+
+      clearBuilderCalls();
+      setHomeWidgetDetails(
+        {
+          approvalKey: null,
+          primaryKind: 'running',
+          primaryTitle: 'External detail',
+          waitingAgents: [],
+          scheduledAgents: [],
+        },
+        NOW
+      );
+      publisher.handleSessions([{ ...BASE_ROW }], PUB_CTX);
+      expect(snapshotCalls()).toBe(1);
+      expect(getHomeWidgetDetails().approvalKey).toBe(BASE_ROW.approvalKey);
+    } finally {
+      setFollowedSessionsSource(null);
+      publisher.dispose();
+    }
+  });
+
+  it('expires the entry at the renewal margin and falls back past the row bound', () => {
+    let now = NOW;
+    const { publisher } = makePublisher(() => now);
+    publisher.handleSessions([{ ...BASE_ROW }], PUB_CTX);
+    clearBuilderCalls();
+
+    now += GLANCEABLE_RENEW_MARGIN_MS;
+    publisher.handleSessions([{ ...BASE_ROW }], PUB_CTX);
+    expect(snapshotCalls()).toBeGreaterThan(0);
+    publisher.dispose();
+
+    const large = Array.from({ length: 257 }, (_, index) => ({
+      ...BASE_ROW,
+      id: `ses_${index}`,
+    }));
+    let largeNow = NOW;
+    const bounded = makePublisher(() => largeNow);
+    bounded.publisher.handleSessions(large, PUB_CTX);
+    clearBuilderCalls();
+    largeNow += 1000;
+    bounded.publisher.handleSessions(
+      Array.from(large, row => ({ ...row })),
+      PUB_CTX
+    );
+    expect(snapshotCalls()).toBe(1);
+    expect(detailCalls()).toBe(1);
+    bounded.publisher.dispose();
+  });
+
+  it('invalidates on errors and disposal', () => {
+    const { publisher } = makePublisher();
+    publisher.handleSessions([{ ...BASE_ROW }], PUB_CTX);
+    clearBuilderCalls();
+
+    publisher.handleFetchError(PUB_CTX);
+    publisher.handleSessions([{ ...BASE_ROW }], PUB_CTX);
+    expect(snapshotCalls()).toBe(1);
+
+    publisher.dispose();
+    clearBuilderCalls();
+    publisher.handleSessions([{ ...BASE_ROW }], PUB_CTX);
+    expect(snapshotCalls()).toBe(1);
   });
 });
 

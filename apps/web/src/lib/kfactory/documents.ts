@@ -17,14 +17,19 @@ import {
 } from './idempotency';
 import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
-import { documentRevisions, documents, taskRevisionMilestones } from './schema';
+import { contentVersions, documentRevisions, documents, taskRevisionMilestones } from './schema';
 import {
+  kfactoryTaskRevisionContainsUnits,
   loadKFactoryTaskContext,
+  loadKFactoryTaskRevisionContext,
+  loadKFactoryTaskRevisionWorkflow,
+  loadKFactoryTaskWorkflowPin,
   lockKFactoryTaskContext,
-  type KFactoryTaskContext,
+  lockKFactoryTaskRow,
 } from './task-context';
 import { stableIdSchema } from './tasks';
 import { kfactoryWorkflowNameSchema } from './workflows';
+import { isSupportedKFactoryText, readKFactoryTextStream } from './text';
 
 export const MAX_KFACTORY_DOCUMENT_REQUEST_BYTES = 2 * 1024 * 1024;
 export const MAX_KFACTORY_DOCUMENT_CONTENT_CHARS = 1_000_000;
@@ -53,23 +58,6 @@ function isValidDocumentName(value: string) {
   );
 }
 
-const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-
-function isSupportedDocumentContent(value: string) {
-  if (value.includes('\u0000')) return false;
-  try {
-    return utf8Decoder.decode(utf8Encoder.encode(value)) === value;
-  } catch {
-    return false;
-  }
-}
-
-async function readDocumentTextStream(stream: ReadableStream<Uint8Array>) {
-  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
-  return utf8Decoder.decode(bytes);
-}
-
 const documentNameSchema = z
   .string()
   .refine(isValidDocumentName, 'Document names must be safe logical paths');
@@ -83,7 +71,7 @@ const documentContentSchema = z
   .string()
   .min(1)
   .max(MAX_KFACTORY_DOCUMENT_CONTENT_CHARS)
-  .refine(isSupportedDocumentContent, 'Document content must be UTF-8 text without NUL bytes');
+  .refine(isSupportedKFactoryText, 'Document content must be UTF-8 text without NUL bytes');
 
 export const kfactoryDocumentListStatusSchema = z.enum(['active', 'retired', 'all']);
 export type KFactoryDocumentListStatus = z.infer<typeof kfactoryDocumentListStatusSchema>;
@@ -209,6 +197,11 @@ export const kfactoryDocumentRevisionSchema: z.ZodType<KFactoryDocumentRevision>
 
 export type KFactoryDocumentDownload = {
   stream: ReadableStream<Uint8Array>;
+  fileName: string;
+  mediaType: string;
+};
+
+export type KFactoryDocumentDownloadMetadata = {
   fileName: string;
   mediaType: string;
 };
@@ -359,10 +352,14 @@ type DocumentQueryExecutor = Pick<KFactoryDatabase, 'select'>;
 
 async function documentScopeExists(
   db: DocumentQueryExecutor,
-  context: KFactoryTaskContext,
+  context: { currentRevisionId: string; unitIds?: ReadonlySet<string> },
   { unitId, milestoneId }: { unitId?: string | null; milestoneId?: string | null }
 ) {
-  if (unitId != null) return milestoneId == null && context.unitIds.has(unitId);
+  if (unitId != null) {
+    if (milestoneId != null) return false;
+    if (context.unitIds !== undefined) return context.unitIds.has(unitId);
+    return kfactoryTaskRevisionContainsUnits(db, context.currentRevisionId, [unitId]);
+  }
   if (milestoneId == null) return true;
   const [milestone] = await db
     .select({ id: taskRevisionMilestones.milestoneId })
@@ -454,6 +451,44 @@ async function loadDocumentState(
   return { summary: toDocumentSummary(row), contentId: row.contentId };
 }
 
+type DocumentDetailState = {
+  summary: KFactoryDocumentSummary;
+  contentObjectKey: string | null;
+};
+
+async function loadDocumentDetailState(
+  db: KFactoryDatabase,
+  ownerId: string,
+  taskId: string,
+  documentId: string
+): Promise<DocumentDetailState | null> {
+  const [row] = await db
+    .select({
+      ...documentSummarySelection,
+      contentObjectKey: contentVersions.objectKey,
+    })
+    .from(documents)
+    .innerJoin(documentRevisions, currentRevisionJoin)
+    .leftJoin(
+      contentVersions,
+      and(
+        eq(contentVersions.id, documentRevisions.contentId),
+        eq(contentVersions.ownerId, ownerId),
+        eq(contentVersions.state, 'ready')
+      )
+    )
+    .where(
+      and(
+        eq(documents.id, documentId),
+        eq(documents.ownerId, ownerId),
+        eq(documents.taskId, taskId)
+      )
+    )
+    .limit(1);
+  if (!row) return null;
+  return { summary: toDocumentSummary(row), contentObjectKey: row.contentObjectKey };
+}
+
 function mapRevisionSummary(row: {
   id: string;
   version: number;
@@ -514,7 +549,7 @@ export async function listKFactoryDocuments(
     return { status: 'invalid_request' };
   const status = input.status ?? 'active';
   const limit = input.limit ?? 20;
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
   if (!context || !(await documentScopeExists(db, context, input))) {
     return { status: 'not_found' };
   }
@@ -570,9 +605,12 @@ export async function getKFactoryDocument(
   taskId: string,
   documentId: string
 ): Promise<KFactoryDocument | null> {
-  const current = await loadDocumentState(db, ownerId, taskId, documentId);
+  const current = await loadDocumentDetailState(db, ownerId, taskId, documentId);
   if (!current) return null;
-  const revisionRows = await db
+  if (current.contentObjectKey === null) {
+    throw new Error('KFactory document content is unavailable');
+  }
+  const revisionPromise = db
     .select({
       id: documentRevisions.id,
       version: documentRevisions.version,
@@ -584,9 +622,29 @@ export async function getKFactoryDocument(
     .from(documentRevisions)
     .where(and(eq(documentRevisions.documentId, documentId), eq(documentRevisions.taskId, taskId)))
     .orderBy(asc(documentRevisions.version));
-  const stream = await readKFactoryContent(db, store, ownerId, current.contentId);
+  const streamPromise = store.get(current.contentObjectKey);
+  let acquiredStream: ReadableStream<Uint8Array> | null | undefined;
+  const trackedStreamPromise = streamPromise.then(value => {
+    acquiredStream = value;
+    return value;
+  });
+  let revisionRows: Awaited<typeof revisionPromise>;
+  let stream: ReadableStream<Uint8Array> | null;
+  try {
+    [revisionRows, stream] = await Promise.all([revisionPromise, trackedStreamPromise]);
+  } catch (error) {
+    if (acquiredStream) {
+      await acquiredStream.cancel().catch(() => {});
+    } else {
+      void trackedStreamPromise.then(
+        value => value?.cancel().catch(() => {}),
+        () => {}
+      );
+    }
+    throw error;
+  }
   if (!stream) throw new Error('KFactory document content is unavailable');
-  const content = await readDocumentTextStream(stream);
+  const content = await readKFactoryTextStream(stream);
   return {
     ...current.summary,
     revisions: revisionRows.map(mapRevisionSummary),
@@ -636,7 +694,7 @@ export async function readKFactoryDocumentRevision(
   if (!row) return null;
   const stream = await readKFactoryContent(db, store, ownerId, row.contentId);
   if (!stream) throw new Error('KFactory document content is unavailable');
-  const content = await readDocumentTextStream(stream);
+  const content = await readKFactoryTextStream(stream);
   return {
     id: row.id,
     documentId: row.documentId,
@@ -648,6 +706,50 @@ export async function readKFactoryDocumentRevision(
     createdBy: row.createdBy,
     createdAt: row.createdAt.toISOString(),
   };
+}
+
+export async function getKFactoryDocumentRevisionDownloadMetadata(
+  db: KFactoryDatabase,
+  ownerId: string,
+  taskId: string,
+  documentId: string,
+  revisionId: string
+): Promise<KFactoryDocumentDownloadMetadata | null> {
+  const [row] = await db
+    .select({
+      mediaType: documentRevisions.mediaType,
+      name: documents.name,
+    })
+    .from(documentRevisions)
+    .innerJoin(
+      documents,
+      and(
+        eq(documents.id, documentRevisions.documentId),
+        eq(documents.taskId, documentRevisions.taskId),
+        eq(documents.ownerId, ownerId)
+      )
+    )
+    .innerJoin(
+      contentVersions,
+      and(
+        eq(contentVersions.id, documentRevisions.contentId),
+        eq(contentVersions.ownerId, ownerId),
+        eq(contentVersions.state, 'ready')
+      )
+    )
+    .where(
+      and(
+        eq(documentRevisions.id, revisionId),
+        eq(documentRevisions.documentId, documentId),
+        eq(documentRevisions.taskId, taskId),
+        eq(documents.id, documentId),
+        eq(documents.taskId, taskId)
+      )
+    )
+    .limit(1);
+  if (!row) return null;
+  const fileName = row.name.split('/').at(-1) ?? 'document.txt';
+  return { fileName, mediaType: row.mediaType };
 }
 
 export async function downloadKFactoryDocumentRevision(
@@ -891,12 +993,12 @@ export async function reviseKFactoryDocument(
     return { status: 'document_retired' };
   }
 
-  const context = await loadKFactoryTaskContext(db, input.ownerId, input.taskId);
-  if (!context) return { status: 'not_found' };
   const mediaType = input.input.mediaType ?? current.summary.currentRevision.mediaType;
   const role =
     input.input.role !== undefined ? input.input.role : current.summary.currentRevision.role;
-  if (role !== null && !context.workflow.documentRoles.includes(role)) {
+  const pin = await loadKFactoryTaskWorkflowPin(db, input.ownerId, input.taskId);
+  if (!pin) return { status: 'not_found' };
+  if (role !== null && !pin.workflow.documentRoles.includes(role)) {
     return { status: 'invalid_request' };
   }
 
@@ -910,10 +1012,19 @@ export async function reviseKFactoryDocument(
       ...idempotency,
       responseSchema: kfactoryDocumentSummarySchema,
       write: async tx => {
-        const lockedContext = await lockKFactoryTaskContext(tx, input.ownerId, input.taskId);
-        if (!lockedContext) throw new KFactoryDocumentTaskMissingError();
-        if (role !== null && !lockedContext.workflow.documentRoles.includes(role)) {
-          throw new KFactoryDocumentInvalidContextError();
+        const locked = await lockKFactoryTaskRow(tx, input.ownerId, input.taskId);
+        if (!locked) throw new KFactoryDocumentTaskMissingError();
+        if (locked.currentRevisionId !== pin.currentRevisionId) {
+          const workflow = await loadKFactoryTaskRevisionWorkflow(
+            tx,
+            input.ownerId,
+            input.taskId,
+            locked.currentRevisionId
+          );
+          if (!workflow) throw new KFactoryDocumentTaskMissingError();
+          if (role !== null && !workflow.documentRoles.includes(role)) {
+            throw new KFactoryDocumentInvalidContextError();
+          }
         }
         const now = new Date();
         const nextVersion = input.input.expectedVersion + 1;

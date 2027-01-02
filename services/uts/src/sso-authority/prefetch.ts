@@ -609,15 +609,19 @@ export async function botLeaseGrant(
   return row ?? null;
 }
 
-/** The account and organization a runtime delegation's grant binds. */
-export async function runtimeDelegationBinding(db: UtsDb, id: string): Promise<OrgBinding | null> {
+/** The parent grant can be personal even when the lease names an organization. */
+export async function runtimeDelegationBinding(
+  db: UtsDb,
+  id: string
+): Promise<(OrgBinding & { leaseOrgId: string | null }) | null> {
   const [row] = await db
     .select({
       accountId: runtimeDelegations.accountId,
-      orgId: runtimeDelegations.orgId,
+      orgId: refreshGrants.orgId,
       scopes: refreshGrants.allowedScopes,
       ssoConnectionId: refreshGrants.selectedSsoConnection,
       primaryEmail: accounts.primaryEmail,
+      leaseOrgId: runtimeDelegations.orgId,
     })
     .from(runtimeDelegations)
     .leftJoin(refreshGrants, eq(refreshGrants.id, runtimeDelegations.grantId))
@@ -628,6 +632,7 @@ export async function runtimeDelegationBinding(db: UtsDb, id: string): Promise<O
     : {
         accountId: row.accountId,
         orgId: row.orgId,
+        leaseOrgId: row.leaseOrgId,
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes ?? []),
         ssoConnectionId: row.ssoConnectionId,
         primaryEmail: row.primaryEmail,

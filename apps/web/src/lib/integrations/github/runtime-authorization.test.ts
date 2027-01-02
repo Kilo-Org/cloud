@@ -480,15 +480,10 @@ describe('filterAuthorizedGitHubInstallationIntegrationIds', () => {
       leftJoin: jest.fn().mockReturnThis(),
       where: outerWhere,
     };
-    const subQuery = {
-      from: jest.fn().mockReturnThis(),
-      where: jest.fn().mockReturnValue({}),
-    };
     jest
       .mocked(db.select)
       .mockClear()
-      .mockReturnValueOnce(outerQuery as never)
-      .mockReturnValueOnce(subQuery as never);
+      .mockReturnValueOnce(outerQuery as never);
 
     await expect(
       filterAuthorizedGitHubInstallationIntegrationIds('installation-1', 'lite', [
@@ -501,9 +496,8 @@ describe('filterAuthorizedGitHubInstallationIntegrationIds', () => {
       ])
     ).resolves.toEqual(['integration-1', 'integration-2']);
 
-    // One batched association query plus its notExists canonical-installation subquery,
-    // independent of the number of candidate integrations.
-    expect(db.select).toHaveBeenCalledTimes(2);
+    // One batched association query, independent of the number of candidate integrations.
+    expect(db.select).toHaveBeenCalledTimes(1);
     const query = new PgDialect().sqlToQuery(outerWhere.mock.calls[0][0]);
     expect(query.sql).toContain(' in (');
     expect(query.params).toEqual(
@@ -608,10 +602,9 @@ describe('runtime rejection diagnostics', () => {
       ]);
       expect(JSON.stringify(error)).not.toContain('sensitive blocked reason');
     });
-    // Called twice: once for the outer association query, once for the notExists
-    // canonical-installation subquery that guards unbound associations against shadowing an
+    // One association query guards unbound associations against shadowing an
     // already-canonicalized installation.
-    expect(db.select).toHaveBeenCalledTimes(2);
+    expect(db.select).toHaveBeenCalledTimes(1);
     expect(limit).toHaveBeenCalledTimes(1);
     expect(limit).toHaveBeenCalledWith(2);
   });
@@ -902,15 +895,10 @@ describe('runtime rejection diagnostics', () => {
       leftJoin: jest.fn().mockReturnThis(),
       where: jest.fn().mockResolvedValue([association]),
     };
-    const subQuery = {
-      from: jest.fn().mockReturnThis(),
-      where: jest.fn().mockReturnValue({}),
-    };
     jest
       .mocked(db.select)
       .mockClear()
-      .mockReturnValueOnce(outerQuery as never)
-      .mockReturnValueOnce(subQuery as never);
+      .mockReturnValueOnce(outerQuery as never);
 
     await runWithGitHubRuntimeAuthorizationScope(async () => {
       await expect(
@@ -927,6 +915,6 @@ describe('runtime rejection diagnostics', () => {
       ).resolves.toEqual(['integration-1']);
     });
 
-    expect(db.select).toHaveBeenCalledTimes(2);
+    expect(db.select).toHaveBeenCalledTimes(1);
   });
 });

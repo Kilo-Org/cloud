@@ -1,4 +1,4 @@
-import { isPublicIp } from '@kilocode/worker-utils/egress-allowlist';
+import { isPrivateHostname, isPublicIp } from '@kilocode/worker-utils/egress-allowlist';
 
 /**
  * The one request path to a user-configured GitLab instance. The instance URL was checked when it
@@ -19,16 +19,10 @@ export async function fetchGitLabInstance(
   return fetchImpl(url, { ...init, redirect: 'manual' });
 }
 
-const PRIVATE_NAME_SUFFIXES = ['localhost', 'local', 'internal', 'home.arpa'];
-
 /** `hostname` is a WHATWG URL host, so every IPv4 spelling is already dotted decimal. */
 function isPublicHost(hostname: string): boolean {
   // The URL parser brackets IPv6. No GitLab instance is addressed by an IPv6 literal.
   if (hostname.startsWith('[')) return false;
   if (/^\d+\.\d+\.\d+\.\d+$/.test(hostname)) return isPublicIp(hostname);
-  const name = hostname.replace(/\.$/, '');
-  return (
-    name.includes('.') &&
-    !PRIVATE_NAME_SUFFIXES.some(suffix => name === suffix || name.endsWith(`.${suffix}`))
-  );
+  return hostname.replace(/\.$/, '').includes('.') && !isPrivateHostname(hostname);
 }

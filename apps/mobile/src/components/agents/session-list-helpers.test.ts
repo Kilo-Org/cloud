@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- cohesive unit-test suite for session-list-helpers pure functions */
-import { afterEach, describe, expect, it } from 'vitest';
+import type * as GitUrlProjectModule from '@kilocode/app-shared/git-url-project';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 
@@ -12,6 +13,7 @@ import { parseTimestamp, timeAgo } from '@/lib/utils';
 import {
   activeSessionMetaTimestamp,
   canExitSessionFromList,
+  clearProjectOptionCache,
   composeActiveSessionSpokenMeta,
   composeActiveSessionVisibleMeta,
   expandPlatformFilter,
@@ -20,6 +22,7 @@ import {
   knownPlatformBucket,
   normalisePlatformSelection,
   PLATFORM_FILTERS,
+  projectOptionDisplayName,
   projectOptionKey,
   remoteAgentLabel,
   remoteMeta,
@@ -32,6 +35,19 @@ import {
 } from './session-list-helpers';
 import { sectionAwareTimeMeta } from './session-row-time-meta';
 import { composeSessionProvenanceSubtitle } from './session-provenance-subtitle';
+
+const formatGitUrlProjectSpy = vi.hoisted(() => vi.fn());
+
+vi.mock('@kilocode/app-shared/git-url-project', async importOriginal => {
+  const actual = await importOriginal<typeof GitUrlProjectModule>();
+  formatGitUrlProjectSpy.mockImplementation(actual.formatGitUrlProject);
+  return { ...actual, formatGitUrlProject: formatGitUrlProjectSpy };
+});
+
+beforeEach(() => {
+  clearProjectOptionCache();
+  formatGitUrlProjectSpy.mockClear();
+});
 
 afterEach(async () => {
   await i18n.changeLanguage('en');
@@ -472,6 +488,69 @@ describe('projectOptionKey (visible-label identity)', () => {
   });
 });
 
+describe('projectOption cache', () => {
+  const url = 'https://github.com/org/repo.git';
+
+  it('reuses the parsed display label and key for repeated calls', () => {
+    expect(projectOptionKey(url)).toBe('org/repo');
+    expect(projectOptionDisplayName(url)).toBe('org/repo');
+    expect(projectOptionKey(url)).toBe('org/repo');
+    expect(formatGitUrlProjectSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-folds the cached label on a language change without reparsing the URL', async () => {
+    const upper = 'https://github.com/org/IDEA.git';
+    await i18n.changeLanguage('en');
+    expect(projectOptionKey(upper)).toBe('org/idea');
+    expect(formatGitUrlProjectSpy).toHaveBeenCalledTimes(1);
+
+    await i18n.changeLanguage('tr');
+    expect(projectOptionKey(upper)).toBe('org/ıdea');
+    expect(projectOptionDisplayName(upper)).toBe('org/IDEA');
+    expect(formatGitUrlProjectSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('reparses expired entries after the TTL', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      expect(projectOptionKey(url)).toBe('org/repo');
+      expect(formatGitUrlProjectSpy).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(1_000_000 + 5 * 60_000);
+      expect(projectOptionKey(url)).toBe('org/repo');
+      expect(formatGitUrlProjectSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('evicts the least recently used entry at the cache bound', () => {
+    const cachedUrl = (index: number) => `https://github.com/org/repo-${index}.git`;
+    for (let index = 0; index < 1000; index += 1) {
+      projectOptionKey(cachedUrl(index));
+    }
+    expect(formatGitUrlProjectSpy).toHaveBeenCalledTimes(1000);
+
+    // Touch entry 0 so entry 1 becomes the least recently used.
+    projectOptionKey(cachedUrl(0));
+    projectOptionKey(cachedUrl(1000));
+    expect(formatGitUrlProjectSpy).toHaveBeenCalledTimes(1001);
+
+    projectOptionKey(cachedUrl(0));
+    expect(formatGitUrlProjectSpy).toHaveBeenCalledTimes(1001);
+    projectOptionKey(cachedUrl(1));
+    expect(formatGitUrlProjectSpy).toHaveBeenCalledTimes(1002);
+  });
+
+  it('reparses after the explicit clear', () => {
+    projectOptionKey(url);
+    expect(formatGitUrlProjectSpy).toHaveBeenCalledTimes(1);
+    clearProjectOptionCache();
+    projectOptionKey(url);
+    expect(formatGitUrlProjectSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('repoNameFromGitUrl', () => {
   it('returns null for null', () => {
     expect(repoNameFromGitUrl(null)).toBeNull();
@@ -771,9 +850,6 @@ describe('selectRemoteRowSpokenMeta', () => {
     await i18n.changeLanguage('ar');
     expect(
       selectRemoteRowSpokenMeta({
-        variant: 'list',
-        needsInput: false,
-        scheduled: true,
         scheduledWake: 'wake',
         costSpoken: null,
         timeSpoken: 'activity',
@@ -783,9 +859,6 @@ describe('selectRemoteRowSpokenMeta', () => {
 
   it('keeps cost and activity alongside a scheduled wake', () => {
     const result = selectRemoteRowSpokenMeta({
-      variant: 'list',
-      needsInput: false,
-      scheduled: true,
       scheduledWake: 'tomorrow',
       costSpoken: '12 cents',
       timeSpoken: '5 minutes ago',
@@ -796,39 +869,28 @@ describe('selectRemoteRowSpokenMeta', () => {
   });
 
   it.each([
-    {
-      variant: 'list',
-      needsInput: true,
-      scheduled: false,
-      scheduledWake: null,
-      expected: 'cost 12 cents, 5 minutes ago',
-    },
-    {
-      variant: 'list',
-      needsInput: false,
-      scheduled: true,
-      scheduledWake: null,
-      expected: 'cost 12 cents, 5 minutes ago',
-    },
-    { variant: 'card', needsInput: true, scheduled: false, scheduledWake: null, expected: null },
-    {
-      variant: 'card',
-      needsInput: false,
-      scheduled: true,
-      scheduledWake: 'tomorrow',
-      expected: 'tomorrow',
-    },
-    { variant: 'card', needsInput: false, scheduled: true, scheduledWake: null, expected: null },
+    { scheduledWake: null, expected: 'cost 12 cents, 5 minutes ago' },
+    { scheduledWake: 'tomorrow', expected: 'tomorrow, cost 12 cents, 5 minutes ago' },
   ] as const)(
-    'preserves $variant metadata precedence for needsInput=$needsInput, scheduled=$scheduled, wake=$scheduledWake',
-    ({ expected, ...state }) => {
+    'speaks wake=$scheduledWake before cost and activity',
+    ({ expected, scheduledWake }) => {
       expect(
         selectRemoteRowSpokenMeta({
-          ...state,
+          scheduledWake,
           costSpoken: '12 cents',
           timeSpoken: '5 minutes ago',
         })
       ).toBe(expected);
     }
   );
+
+  it('returns null when there are no clauses', () => {
+    expect(
+      selectRemoteRowSpokenMeta({
+        scheduledWake: null,
+        costSpoken: null,
+        timeSpoken: null,
+      })
+    ).toBeNull();
+  });
 });

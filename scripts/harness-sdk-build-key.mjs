@@ -3,7 +3,7 @@
 // (`rm -rf dist && ttsc -p tsconfig.build.json`).
 //
 // The key covers every repository file of the build program (from
-// `tsgo --listFilesOnly`, so tsconfig.build.json's test/fixture exclusions are
+// `tsrs --listFilesOnly`, so tsconfig.build.json's test/fixture exclusions are
 // honoured), the build configuration, and the lockfile entries of the package's
 // importer closure, which pin every file the build reads under node_modules. A
 // dependency change in another workspace does not move it. Any failure exits
@@ -17,14 +17,14 @@ import { buildKeyInput } from './build-key-inputs.mjs';
 const root = process.cwd();
 const sdk = resolve(root, 'packages/harness-sdk');
 const listed = execFileSync(
-  resolve(root, 'node_modules/.bin/tsgo'),
+  resolve(root, 'node_modules/.bin/tsrs'),
   ['-p', 'tsconfig.build.json', '--listFilesOnly'],
   { cwd: sdk, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
 )
   .split('\n')
   .map(line => line.trim())
   .filter(Boolean);
-if (listed.length === 0) throw new Error('tsgo listed no files for packages/harness-sdk');
+if (listed.length === 0) throw new Error('tsrs listed no files for packages/harness-sdk');
 
 const files = new Set([
   'packages/harness-sdk/package.json',

@@ -1,4 +1,4 @@
-import type { ImportCategory } from '@kilocode/app-shared/agent-profile';
+import { IMPORT_CATEGORIES, type ImportCategory } from '@kilocode/app-shared/agent-profile';
 import type { AgentCreateInput } from '../contracts/agents';
 import type { KiloCommandCreateInput } from '../contracts/kilo-commands';
 import type { SkillCustomInput } from '../contracts/skills';
@@ -25,42 +25,49 @@ export type ImportedInstruction = {
 
 export type ImportIssueSeverity = 'error' | 'warning';
 
-export type ImportIssueCode =
-  | 'invalid-archive'
-  | 'archive-too-large'
-  | 'archive-entry-count-exceeded'
-  | 'archive-expansion-limit-exceeded'
-  | 'duplicate-entry'
-  | 'invalid-entry-path'
-  | 'unreadable-entry'
-  | 'entry-too-large'
-  | 'unmapped-entry'
-  | 'duplicate-definition'
-  | 'invalid-config-json'
-  | 'invalid-config-section'
-  | 'duplicate-config-file'
-  | 'config-entries-exceeded'
-  | 'instruction-glob-limit'
-  | 'instruction-globs-exceeded'
-  | 'invalid-frontmatter'
-  | 'empty-import'
-  | 'missing-skill-manifest'
-  | 'agent-slug-invalid'
-  | 'agent-name-invalid'
-  | 'agent-config-invalid'
-  | 'command-name-invalid'
-  | 'command-template-invalid'
-  | 'command-field-invalid'
-  | 'skill-name-invalid'
-  | 'skill-markdown-invalid'
-  | 'skill-files-invalid'
-  | 'skill-description-invalid'
-  | 'instruction-invalid';
+export const IMPORT_ISSUE_CODES = [
+  'invalid-archive',
+  'archive-too-large',
+  'archive-entry-count-exceeded',
+  'archive-expansion-limit-exceeded',
+  'duplicate-entry',
+  'invalid-entry-path',
+  'unreadable-entry',
+  'entry-too-large',
+  'unmapped-entry',
+  'duplicate-definition',
+  'invalid-config-json',
+  'invalid-config-section',
+  'duplicate-config-file',
+  'config-entries-exceeded',
+  'instruction-glob-limit',
+  'instruction-globs-exceeded',
+  'invalid-frontmatter',
+  'empty-import',
+  'missing-skill-manifest',
+  'agent-slug-invalid',
+  'agent-name-invalid',
+  'agent-config-invalid',
+  'command-name-invalid',
+  'command-template-invalid',
+  'command-field-invalid',
+  'skill-name-invalid',
+  'skill-markdown-invalid',
+  'skill-files-invalid',
+  'skill-description-invalid',
+  'instruction-invalid',
+] as const;
+
+export type ImportIssueCode = (typeof IMPORT_ISSUE_CODES)[number];
+
+export const IMPORT_ISSUE_CATEGORIES = [...IMPORT_CATEGORIES, 'archive', 'config'] as const;
+
+export type ImportIssueCategory = (typeof IMPORT_ISSUE_CATEGORIES)[number];
 
 export type ImportIssue = {
   severity: ImportIssueSeverity;
   code: ImportIssueCode;
-  category: ImportCategory | 'archive' | 'config';
+  category: ImportIssueCategory;
   /** Archive-relative source path, or a `<config>#<section>.<name>` pointer. */
   path: string | null;
   /** Dotted field path inside the mapped item, when the issue is field-scoped. */

@@ -25,7 +25,7 @@ import {
   isNull,
 } from 'drizzle-orm';
 import { AuditLogAction } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
-import type { AuditDetailColumn } from '@kilocode/app-shared/organizations';
+import { canViewOrganizationAuditLogs } from '@kilocode/app-shared/organizations';
 import {
   auditActorEmailFilter,
   canCallerReadStaffAuditActors,
@@ -45,26 +45,6 @@ const ListAuditLogsInputSchema = OrganizationIdInputSchema.extend({
   endTime: z.string().datetime().optional(),
 });
 
-type AuditLogWithPagination = {
-  id: string;
-  action: string;
-  actor_id: string | null;
-  actor_email: string | null;
-  actor_name: string | null;
-  message: string;
-  /** The same event as values, for a reader that renders it in its language. */
-  details: AuditDetailColumn;
-  created_at: string;
-};
-
-type AuditLogsResponse = {
-  logs: AuditLogWithPagination[];
-  hasNext: boolean;
-  hasPrevious: boolean;
-  oldestTimestamp: string | null;
-  newestTimestamp: string | null;
-};
-
 // Audit logs are an Enterprise-only owner surface: customer members must hold
 // the owner role (not billing_manager), and the organization must be on the
 // enterprise plan. Support grants still pass through `organizationBillingProcedure`
@@ -72,7 +52,12 @@ type AuditLogsResponse = {
 // masked staff actors.
 const organizationAuditLogProcedure = organizationBillingProcedure.use(
   async ({ ctx, input, next }) => {
-    if (ctx.organizationAccess.kind === 'member' && ctx.organizationAccess.role !== 'owner') {
+    // Support grants bypass the member role check but are still subject to the
+    // enterprise plan gate; stand them in as owners for the shared rule.
+    const effectiveRole =
+      ctx.organizationAccess.kind === 'support' ? ('owner' as const) : ctx.organizationAccess.role;
+
+    if (!canViewOrganizationAuditLogs(effectiveRole, 'enterprise')) {
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'Only organization owners can view audit logs.',
@@ -85,7 +70,7 @@ const organizationAuditLogProcedure = organizationBillingProcedure.use(
       .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deleted_at)))
       .limit(1);
 
-    if (organization?.plan !== 'enterprise') {
+    if (!canViewOrganizationAuditLogs(effectiveRole, organization?.plan)) {
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'Audit logs are available on the Enterprise plan.',
@@ -185,15 +170,14 @@ export const organizationAuditLogRouter = createTRPCRouter({
       const newestTimestamp =
         maskedLogs.length > 0 ? new Date(maskedLogs[0].created_at).toISOString() : null;
 
-      const response: AuditLogsResponse = {
+      return {
         logs: maskedLogs,
         hasNext,
         hasPrevious,
         oldestTimestamp,
         newestTimestamp,
+        pageSize: PAGE_SIZE,
       };
-
-      return response;
     }),
 
   // Get all possible action types from the AuditLogAction enum

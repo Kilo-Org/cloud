@@ -3,6 +3,7 @@ import 'server-only';
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_UTS_SCOPES,
+  isActiveUserDataExportStatus,
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
   type UserDataExportStatus,
 } from '@kilocode/uts-contracts';
@@ -11,7 +12,10 @@ import { waitUntil } from '@vercel/functions';
 import { TRPCError } from '@trpc/server';
 import { sql } from 'drizzle-orm';
 import * as z from 'zod';
-import { DOWNLOAD_CODE_PATTERN } from '@/app/(app)/data-exports/data-export-contract';
+import {
+  DOWNLOAD_CODE_PATTERN,
+  USER_EXPORTS_STATUS_POLL_MAX_IDS,
+} from '@/app/(app)/data-exports/data-export-contract';
 import { isDataExportDownloadCodeRateLimited } from '@/lib/auth/data-export-download-code-rate-limit';
 import {
   consumeDataExportDownloadCode,
@@ -45,6 +49,7 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   filterOrganizationIdsBySso,
+  ssoProofFromContext,
   type OrganizationSsoProofContext,
 } from '@/lib/organizations/organization-sso-admission';
 
@@ -56,6 +61,9 @@ const DownloadInputSchema = z.object({
   challengeId: z.string().uuid(),
 });
 const ListInputSchema = z.object({ cursor: z.string().uuid().optional() }).optional();
+const StatusesInputSchema = z.object({
+  exportIds: z.array(z.string().uuid()).max(USER_EXPORTS_STATUS_POLL_MAX_IDS),
+});
 const PAGE_SIZE = 20;
 const EXPORT_DATA_CUTOFF = '2026-08-02T08:40:00.000Z';
 
@@ -113,6 +121,17 @@ const EXPORT_COLUMNS = sql`exports.id, exports.subject_type, exports.organizatio
   exports.size_bytes, exports.row_count, exports.last_error_redacted AS failure_message,
   exports.dispatch_generation`;
 
+type ExportVisibilityContext = Pick<
+  TRPCContext,
+  | 'user'
+  | 'signedOrganizationId'
+  | 'utsSignedOrganizationId'
+  | 'utsPersonalScopeOnly'
+  | 'userBearerFamily'
+  | 'utsInteractiveSso'
+  | 'browserSso'
+>;
+
 /**
  * Organizations the caller may export.
  *
@@ -127,16 +146,7 @@ const EXPORT_COLUMNS = sql`exports.id, exports.subject_type, exports.organizatio
  * exports immediately, including ones they requested themselves while they still held it.
  */
 async function exportableOrganizations(
-  ctx: Pick<
-    TRPCContext,
-    | 'user'
-    | 'signedOrganizationId'
-    | 'utsSignedOrganizationId'
-    | 'utsPersonalScopeOnly'
-    | 'userBearerFamily'
-    | 'utsInteractiveSso'
-    | 'browserSso'
-  >
+  ctx: ExportVisibilityContext
 ): Promise<{ id: string; name: string }[]> {
   // A personal MCP grant consented to no organization at all, so it has no exportable
   // organization even if membership rows exist.
@@ -183,19 +193,39 @@ async function exportableOrganizations(
   return filterOrganizationsBySsoPolicy(ctx, scopedRows);
 }
 
+/**
+ * The visibility predicate shared by `list` and `statuses`. Resolves
+ * exportable organizations once per request under the caller's current
+ * membership and SSO policy.
+ */
+async function buildVisibleExportsFilter(ctx: ExportVisibilityContext) {
+  const organizationIds = (await exportableOrganizations(ctx)).map(organization => organization.id);
+  const organizationFilter =
+    organizationIds.length > 0
+      ? sql`(exports.subject_type = 'organization' AND exports.organization_id = ANY(${sql`ARRAY[${sql.join(
+          organizationIds.map(id => sql`${id}::uuid`),
+          sql`, `
+        )}]`}))`
+      : null;
+  const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  const personalFilter =
+    signedOrganizationId === undefined
+      ? sql`(exports.subject_type = 'user' AND exports.kilo_user_id = ${ctx.user.id})`
+      : null;
+  return personalFilter && organizationFilter
+    ? sql`(${personalFilter} OR ${organizationFilter})`
+    : (personalFilter ?? organizationFilter ?? sql`FALSE`);
+}
+
 async function filterOrganizationsBySsoPolicy(
   ctx: OrganizationSsoProofContext,
   organizations: { id: string; name: string }[]
 ): Promise<{ id: string; name: string }[]> {
   if (organizations.length === 0) return organizations;
 
-  // Mirrors assertOrganizationSso / assertOrganizationsSso: an interactive UTS bearer
-  // proves SSO through its own provenance; a browser session through its browser
-  // provenance; credentials with neither carry no SSO proof and are not filtered here.
-  const hasSsoProof =
-    (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) ||
-    ctx.browserSso !== undefined;
-  if (!hasSsoProof) return organizations;
+  // Credentials without verified SSO proof are not filtered here. Proof derivation is
+  // shared with assertOrganizationSso so the two cannot disagree.
+  if (ssoProofFromContext(ctx).kind === 'none') return organizations;
 
   const admitted = new Set(
     await filterOrganizationIdsBySso(
@@ -305,25 +335,22 @@ async function createExportRequest(
       FROM user_data_exports exports
       LEFT JOIN organizations orgs ON orgs.id = exports.organization_id
       WHERE ${scopeFilter}
-        -- Only short-circuit on an in-progress export (return it instead of starting a
-        -- duplicate generation). A completed/ready export must not block requesting a
-        -- fresh one; that is governed solely by the re-request throttle below.
-        AND exports.status IN (${activeStatusesSql})
-      ORDER BY exports.created_at DESC, exports.id DESC
+        AND (
+          -- Only short-circuit on an in-progress export (return it instead of starting a
+          -- duplicate generation). A completed/ready export must not block requesting a
+          -- fresh one; that is governed solely by the re-request throttle.
+          exports.status IN (${activeStatusesSql})
+          OR (
+            exports.status <> 'failed'
+            AND exports.requested_at > now() - interval '24 hours'
+          )
+        )
+      ORDER BY (exports.status IN (${activeStatusesSql})) DESC, exports.created_at DESC, exports.id DESC
       LIMIT 1
     `);
-    if (existing.rows[0]) return existing;
-
-    const recent = await tx.execute<{ requested_at: string }>(sql`
-      SELECT exports.requested_at
-      FROM user_data_exports exports
-      WHERE ${scopeFilter}
-        AND exports.status <> 'failed'
-        AND exports.requested_at > now() - interval '24 hours'
-      ORDER BY exports.requested_at DESC
-      LIMIT 1
-    `);
-    if (recent.rows[0]) {
+    const matched = existing.rows[0];
+    if (matched) {
+      if (isActiveUserDataExportStatus(matched.status)) return existing;
       throw new TRPCError({
         code: 'TOO_MANY_REQUESTS',
         message: isOrg
@@ -559,25 +586,7 @@ export const userExportsRouter = createTRPCRouter({
       // automatically visible: if the organization is SSO-enforced, out of the
       // credential's signed scope, or the role was revoked, its metadata must not be
       // exposed. Personal exports are visible only to personal (unscoped) credentials.
-      const organizationIds = (await exportableOrganizations(ctx)).map(
-        organization => organization.id
-      );
-      const organizationFilter =
-        organizationIds.length > 0
-          ? sql`(exports.subject_type = 'organization' AND exports.organization_id = ANY(${sql`ARRAY[${sql.join(
-              organizationIds.map(id => sql`${id}::uuid`),
-              sql`, `
-            )}]`}))`
-          : null;
-      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
-      const personalFilter =
-        signedOrganizationId === undefined
-          ? sql`(exports.subject_type = 'user' AND exports.kilo_user_id = ${ctx.user.id})`
-          : null;
-      const visibleFilter =
-        personalFilter && organizationFilter
-          ? sql`(${personalFilter} OR ${organizationFilter})`
-          : (personalFilter ?? organizationFilter ?? sql`FALSE`);
+      const visibleFilter = await buildVisibleExportsFilter(ctx);
       // The cursor is resolved under the same visibility predicate as the page itself.
       // Without it, any export id in the table resolves to a position, which pages the
       // caller's own rows relative to a row they cannot see — an ordering and existence
@@ -606,6 +615,61 @@ export const userExportsRouter = createTRPCRouter({
         exports: page.map(serialize),
         nextCursor: rows.length > PAGE_SIZE ? (page.at(-1)?.id ?? null) : null,
       };
+    }),
+
+  /**
+   * Targeted status polling for active export ids. Personal-only polls complete
+   * in one primary-key lookup without resolving organization visibility or SSO
+   * policy. Organization-scoped credentials always go through the shared
+   * visibility predicate and never see personal exports.
+   */
+  statuses: baseProcedure
+    .meta({ mcpExcluded: true })
+    .input(StatusesInputSchema)
+    .query(async ({ ctx, input }) => {
+      requireSignedInSession(ctx);
+      const exportIds = [...new Set(input.exportIds)];
+      if (exportIds.length === 0) return { exports: [] };
+      const idsArray = sql`ARRAY[${sql.join(
+        exportIds.map(id => sql`${id}::uuid`),
+        sql`, `
+      )}]`;
+      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+      if (signedOrganizationId !== undefined) {
+        const visibleFilter = await buildVisibleExportsFilter(ctx);
+        const { rows } = await db.execute<UserExportRow>(sql`
+          SELECT ${EXPORT_COLUMNS}
+          FROM user_data_exports exports
+          LEFT JOIN organizations orgs ON orgs.id = exports.organization_id
+          WHERE exports.id = ANY(${idsArray})
+            AND ${visibleFilter}
+          ORDER BY exports.created_at DESC, exports.id DESC
+        `);
+        return { exports: rows.map(serialize) };
+      }
+      // One primary-key pass that only admits the caller's personal exports plus
+      // organization rows, which are re-checked below only when one is present.
+      const { rows } = await db.execute<UserExportRow>(sql`
+        SELECT ${EXPORT_COLUMNS}
+        FROM user_data_exports exports
+        LEFT JOIN organizations orgs ON orgs.id = exports.organization_id
+        WHERE exports.id = ANY(${idsArray})
+          AND (exports.subject_type = 'organization' OR exports.kilo_user_id = ${ctx.user.id})
+        ORDER BY exports.created_at DESC, exports.id DESC
+      `);
+      if (!rows.some(row => row.subject_type === 'organization')) {
+        return { exports: rows.map(serialize) };
+      }
+      const visibleFilter = await buildVisibleExportsFilter(ctx);
+      const { rows: visibleRows } = await db.execute<UserExportRow>(sql`
+        SELECT ${EXPORT_COLUMNS}
+        FROM user_data_exports exports
+        LEFT JOIN organizations orgs ON orgs.id = exports.organization_id
+        WHERE exports.id = ANY(${idsArray})
+          AND ${visibleFilter}
+        ORDER BY exports.created_at DESC, exports.id DESC
+      `);
+      return { exports: visibleRows.map(serialize) };
     }),
 
   /**

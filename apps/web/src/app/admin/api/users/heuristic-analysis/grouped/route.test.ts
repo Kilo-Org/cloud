@@ -101,6 +101,29 @@ describe('GET /admin/api/users/heuristic-analysis/grouped', () => {
     expect(body.data.map(group => group.groups.model)).toEqual(['model-a', 'model-b']);
   });
 
+  it.each([
+    ['day', { day: '2026-11-01' }],
+    ['week', { week: '2026-10-26 00:00:00+00' }],
+    ['month', { month: '2026-11-01 00:00:00+00' }],
+    ['total', {}],
+  ])('groups usage by %s in UTC', async (timeDimension, expectedGroups) => {
+    const user = await insertTestUser();
+    await insertModelUsage(user.id, ['model-a']);
+    await buildUsageHour();
+
+    const body = await getGrouped(user.id, timeDimension);
+
+    expect(body.data).toEqual([
+      {
+        groups: expectedGroups,
+        count: 1,
+        costDollars: 0.000001,
+        inputTokens: 1,
+        outputTokens: 1,
+      },
+    ]);
+  });
+
   it('caps model groups at 500 and reports truncation', async () => {
     const user = await insertTestUser();
     await insertModelUsage(user.id, padded('model', 501));

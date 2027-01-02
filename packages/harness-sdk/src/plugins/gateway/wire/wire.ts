@@ -58,17 +58,29 @@ type WirePart =
  * One event carries text, or reasoning, or token counts, or a stop reason, or
  * nothing at all.
  */
+interface WireFrame {
+  usage: Partial<ModelUsage> | undefined;
+  stop: StopReason | undefined;
+  model: string | undefined;
+  part: WirePart | undefined;
+}
+
 interface Wire {
   readonly path: string;
   readonly toBody: (request: ModelRequest) => unknown;
   readonly toDelta: (event: unknown) => WirePart | undefined;
   /** Remote providers may interleave multiple tool fragments in one frame. */
   readonly toParts?: (event: unknown) => readonly WirePart[] | undefined;
-  readonly isFailure?: (event: unknown) => boolean;
   readonly toUsage: (event: unknown) => Partial<ModelUsage> | undefined;
   readonly toModel?: (event: unknown) => string | undefined;
   /** Absent until the event that says why the model stopped. */
   readonly toStop: (event: unknown) => StopReason | undefined;
+  /**
+   * Optional single-pass reader. It writes every field of `frame` on every
+   * call so nothing from an earlier frame can survive, and avoids the
+   * per-shape validators when one combined check succeeded.
+   */
+  readonly readFrame?: (event: unknown, frame: WireFrame) => void;
 }
 
 /**
@@ -92,18 +104,21 @@ const stopFrom =
  * been streamed. Letting the frame pass ends the stream on `done` and stores a
  * fragment as a whole answer.
  *
- * The responses shape is the exception: it carries the failure one level down,
- * as `response.error` on a `response.failed` frame, so both places are read.
+ * The responses shape also sends failures without a nested `error` object:
+ * bare `{ type: 'error', message }` frames and
+ * `{ type: 'response.failed', response: { status: 'failed' } }`.
  *
- * Only an `error` object counts. That shape reports `error: null` inside
- * `response` on every call that worked, and null is not an object, so a reply
- * that succeeded does not match.
+ * Only an `error` object or one of those bare failure shapes counts. The
+ * responses shape reports `error: null` inside `response` on every call that
+ * worked, and null is not an object, so a reply that succeeded does not match.
  */
 type FailureEvent =
   | { error: { message?: string; type?: string } }
-  | { response: { error: { message?: string; code?: string } } };
+  | { response: { error: { message?: string; code?: string } } }
+  | { type: 'error'; message: string }
+  | { type: 'response.failed'; response: { status: 'failed' } };
 
 const isFailure = createIs<FailureEvent>();
 
-export type { Wire, WirePart };
+export type { Wire, WireFrame, WirePart };
 export { isFailure, stopFrom };

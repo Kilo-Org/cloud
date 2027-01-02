@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { rejects } from 'node:assert/strict';
 import { createKilo2Harness } from './kilo2-harness.js';
 import { createKilo2Lifecycle } from './kilo2-lifecycle.js';
@@ -93,6 +93,35 @@ it('opens a new Kilo2 session on a fresh allocation without importing native his
     ['POST', '/api/session'],
   ]);
   expect(requests[1]?.body).toEqual({ id: sessionId, location: { directory } });
+});
+
+it('derives worktree children from a supplied session listing without relisting', async () => {
+  const parent = `ses_${'p'.repeat(26)}`;
+  const child = `ses_${'c'.repeat(26)}`;
+  const time = { created: 1, updated: 1 };
+  const { url, requests } = startStub((_request, url) =>
+    url.pathname === '/api/session'
+      ? Response.json({
+          data: [
+            { id: parent, location: { directory }, time },
+            { id: child, parentID: parent, location: { directory }, time },
+          ],
+          cursor: {},
+        })
+      : new Response(null, { status: 404 })
+  );
+  const harness = createHarness(url);
+  const listing = await harness.worktree.listSessions?.(directory);
+  expect(listing).toEqual([
+    { id: parent, directory },
+    { id: child, directory, parentID: parent },
+  ]);
+  const listRequests = () => requests.filter(request => request.pathname === '/api/session').length;
+  expect(listRequests()).toBe(1);
+  expect(await harness.worktree.children(directory, parent, listing)).toEqual([
+    { id: child, directory },
+  ]);
+  expect(listRequests()).toBe(1);
 });
 
 describe('Kilo v2 model lookup before native model calls', () => {
@@ -1585,17 +1614,28 @@ describe('Kilo v2 agent selection', () => {
       log: message => logs.push(message),
       wait: async () => {},
     });
-    const started = Date.now();
-    await harness.submit({ ...input, agent: 'architect' });
-    expect(Date.now() - started).toBeGreaterThanOrEqual(2900);
-    expect(
-      stub.requests
-        .filter(request => request.method === 'POST' && request.pathname.endsWith('/agent'))
-        .map(request => request.body)
-    ).toEqual([{ agent: 'architect' }]);
-    expect(stub.requests.filter(request => request.pathname.endsWith('/prompt'))).toHaveLength(1);
-    expect(logs).toContainEqual(expect.stringContaining('kilo2 agent_catalog_unavailable'));
-    expect(logs).toContainEqual(expect.stringContaining('kilo2 agent_catalog_unconfirmed'));
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeoutSpy = spyOn(AbortSignal, 'timeout').mockImplementation(ms =>
+      originalTimeout(ms === 3_000 ? 50 : ms)
+    );
+    try {
+      const started = Date.now();
+      await harness.submit({ ...input, agent: 'architect' });
+      const elapsed = Date.now() - started;
+      expect(timeoutSpy).toHaveBeenCalledWith(3_000);
+      expect(elapsed).toBeGreaterThanOrEqual(30);
+      expect(elapsed).toBeLessThan(2_000);
+      expect(
+        stub.requests
+          .filter(request => request.method === 'POST' && request.pathname.endsWith('/agent'))
+          .map(request => request.body)
+      ).toEqual([{ agent: 'architect' }]);
+      expect(stub.requests.filter(request => request.pathname.endsWith('/prompt'))).toHaveLength(1);
+      expect(logs).toContainEqual(expect.stringContaining('kilo2 agent_catalog_unavailable'));
+      expect(logs).toContainEqual(expect.stringContaining('kilo2 agent_catalog_unconfirmed'));
+    } finally {
+      timeoutSpy.mockRestore();
+    }
   });
 
   it('preserves architect when the catalog never becomes ready', async () => {

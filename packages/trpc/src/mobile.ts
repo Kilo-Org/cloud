@@ -23,6 +23,8 @@ import { creditsRouter } from '@/routers/credits-router';
 import { codingPlansRouter } from '@/routers/coding-plans-router';
 import { modelsRouter } from '@/routers/models-router';
 import { activeSessionsRouter } from '@/routers/active-sessions-router';
+import { autoRoutingRouter } from '@/routers/auto-routing-router';
+import { customRouterBenchmarksRouter } from '@/routers/custom-router-benchmarks-router';
 import { modelPreferencesRouter } from '@/routers/model-preferences-router';
 import { githubPrReviewRouter } from '@/routers/github-pr-review-router';
 import { providerReviewRouter } from '@/routers/provider-review-router';
@@ -36,6 +38,7 @@ import { usageAnalyticsRouter } from '@/routers/usage-analytics-router';
 import { byokRouter } from '@/routers/byok-router';
 import { userExportsRouter } from '@/routers/user-exports-router';
 import { webhookTriggersRouter } from '@/routers/webhook-triggers-router';
+import { requestLogsRouter } from '@/routers/request-logs-router';
 
 // Mobile subset of `RootRouter`; each key must be mounted in `root-router.ts` (checked below).
 const mobileRouter = createTRPCRouter({
@@ -60,6 +63,8 @@ const mobileRouter = createTRPCRouter({
   credits: creditsRouter,
   codingPlans: codingPlansRouter,
   models: modelsRouter,
+  autoRouting: autoRoutingRouter,
+  customRouterBenchmarks: customRouterBenchmarksRouter,
   activeSessions: activeSessionsRouter,
   modelPreferences: modelPreferencesRouter,
   githubPrReview: githubPrReviewRouter,
@@ -73,6 +78,7 @@ const mobileRouter = createTRPCRouter({
   usageAnalytics: usageAnalyticsRouter,
   byok: byokRouter,
   userExports: userExportsRouter,
+  requestLogs: requestLogsRouter,
   // Cloud Agent webhook/scheduled triggers. The procedures keep the server-side
   // `baseProcedure` auth and their own `ensureOrganizationAccess` checks; this
   // mount only exposes them to the mobile client.

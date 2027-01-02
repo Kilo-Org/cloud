@@ -218,6 +218,21 @@ describe('addAutoRoutingModels', () => {
     ]);
   });
 
+  test('uses preloaded free candidates without looking them up again', async () => {
+    const freeModel = makeModel('kilo-auto/free');
+    const visibleFreeModel = makeModel('poolside/laguna-m.1:free');
+
+    const result = await addAutoRoutingModels([freeModel, visibleFreeModel], undefined, [
+      'poolside/laguna-m.1:free',
+    ]);
+
+    expect(result).toEqual([
+      { ...freeModel, autoRouting: { models: ['poolside/laguna-m.1:free'] } },
+      visibleFreeModel,
+    ]);
+    expect(mockedGetAutoFreeCandidates).not.toHaveBeenCalled();
+  });
+
   test('hides the free auto model when no candidates are visible', async () => {
     const freeModel = makeModel('kilo-auto/free');
     const paidModel = makeModel('openai/gpt-5.4-mini');

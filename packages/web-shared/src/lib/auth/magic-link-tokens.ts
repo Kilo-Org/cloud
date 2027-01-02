@@ -1,4 +1,8 @@
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { sql, eq, and, inArray, isNull, type SQL } from 'drizzle-orm';
 import { kilocode_users, magic_link_tokens } from '@kilocode/db/schema';
 import * as z from 'zod';
@@ -347,14 +351,14 @@ export async function createSignInCode(
  * purposes. Used during expand rollouts so legacy clients' `sign_in_code`
  * challenges continue to resolve cleanly without double-spending attempts.
  */
-export async function findEmailCodeChallengePurpose(
-  email: string,
+async function findEmailCodeChallengePurposeIn(
+  executor: DrizzleConnection,
+  codeEmail: string,
   challengeId: string,
   allowedPurposes: readonly EmailCodePurpose[]
 ): Promise<EmailCodePurpose | null> {
   if (allowedPurposes.length === 0) return null;
-  const codeEmail = getDeliveredEmailAddress(email);
-  const [row] = await db
+  const [row] = await executor
     .select({ purpose: magic_link_tokens.purpose })
     .from(magic_link_tokens)
     .where(
@@ -369,6 +373,19 @@ export async function findEmailCodeChallengePurpose(
     .limit(1);
   if (!row) return null;
   return allowedPurposes.find(purpose => purpose === row.purpose) ?? null;
+}
+
+export async function findEmailCodeChallengePurpose(
+  email: string,
+  challengeId: string,
+  allowedPurposes: readonly EmailCodePurpose[]
+): Promise<EmailCodePurpose | null> {
+  return findEmailCodeChallengePurposeIn(
+    db,
+    getDeliveredEmailAddress(email),
+    challengeId,
+    allowedPurposes
+  );
 }
 
 export type ReserveSignInCodeResult = 'ok' | 'invalid' | 'too_many_attempts' | 'in_progress';
@@ -386,6 +403,101 @@ export type ReserveSignInCodeResult = 'ok' | 'invalid' | 'too_many_attempts' | '
  * code, 'too_many_attempts' when the attempt budget is exhausted, and
  * 'in_progress' when another caller already holds the reservation.
  */
+async function reserveSignInCodeLocked(
+  tx: DrizzleTransaction,
+  email: string,
+  code: string,
+  challengeId: string | undefined,
+  purpose: EmailCodePurpose
+): Promise<ReserveSignInCodeResult> {
+  const codeEmail = getDeliveredEmailAddress(email);
+  const attemptsKey = challengeId ? 'attempts' : 'legacy_attempts';
+  const attemptsColumn = magic_link_tokens[attemptsKey];
+  const token_hash = await hashSignInCode(codeEmail, code, purpose);
+
+  const [row] = await tx
+    .select()
+    .from(magic_link_tokens)
+    .for('update')
+    .where(
+      signInCodeRowWhere({
+        codeEmail,
+        challengeId,
+        purpose,
+        clauses: [sql`${magic_link_tokens.expires_at} > NOW()`],
+      })
+    )
+    .limit(1);
+
+  if (!row) {
+    return 'invalid';
+  }
+
+  // Challenge-bound redemption enforces only `attempts`, so legacy guesses
+  // without a challengeId can never lock out the real challenge holder.
+  // Legacy redemption enforces both `legacy_attempts` and `attempts` so a
+  // code already exhausted by the challenge holder cannot be redeemed via
+  // legacy mode either.
+  if (
+    row.attempts >= SIGN_IN_CODE_MAX_ATTEMPTS ||
+    (!challengeId && row.legacy_attempts >= SIGN_IN_CODE_MAX_ATTEMPTS)
+  ) {
+    return 'too_many_attempts';
+  }
+
+  const isCandidateCode = row.token_hash === token_hash;
+
+  if (isCandidateCode) {
+    const reserved = await tx
+      .update(magic_link_tokens)
+      .set({
+        reserved_until: sql`NOW() + interval '${sql.raw(String(SIGN_IN_CODE_RESERVATION_MINUTES))} minutes'`,
+      })
+      .where(
+        signInCodeWhere({
+          codeEmail,
+          tokenHash: token_hash,
+          challengeId,
+          purpose,
+          clauses: [
+            sql`${magic_link_tokens.expires_at} > NOW()`,
+            sql`${magic_link_tokens.attempts} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`,
+            ...(!challengeId
+              ? [sql`${magic_link_tokens.legacy_attempts} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`]
+              : []),
+            sql`(${magic_link_tokens.reserved_until} IS NULL OR ${magic_link_tokens.reserved_until} < NOW())`,
+          ],
+        })
+      )
+      .returning();
+
+    if (reserved[0]) {
+      return 'ok';
+    }
+
+    if (row.reserved_until && new Date(row.reserved_until) > new Date()) {
+      return 'in_progress';
+    }
+    return 'invalid';
+  }
+
+  const attemptGuard = sql`${attemptsColumn} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`;
+
+  await tx
+    .update(magic_link_tokens)
+    .set({ [attemptsKey]: sql`${attemptsColumn} + 1` })
+    .where(signInCodeRowWhere({ codeEmail, challengeId, purpose, clauses: [attemptGuard] }));
+
+  // ponytail: remove legacy counter and no-challenge path when
+  // native_signin_code_legacy_no_challenge_count drains to 0 for
+  // 7 consecutive days — all shipped clients must send a challengeId.
+  if (!challengeId) {
+    captureMessage('native_signin_code_legacy_no_challenge_count: 1');
+  }
+
+  return 'invalid';
+}
+
 export async function reserveSignInCode(
   email: string,
   code: string,
@@ -393,94 +505,46 @@ export async function reserveSignInCode(
   purpose: EmailCodePurpose = MAGIC_LINK_TOKEN_PURPOSE.signInCode
 ): Promise<ReserveSignInCodeResult> {
   const codeEmail = getDeliveredEmailAddress(email);
-  const attemptsKey = challengeId ? 'attempts' : 'legacy_attempts';
-  const attemptsColumn = magic_link_tokens[attemptsKey];
-  const token_hash = await hashSignInCode(codeEmail, code, purpose);
-
   return db.transaction(async tx => {
     await lockSignInCodeEmail(tx, codeEmail, purpose);
+    return reserveSignInCodeLocked(tx, email, code, challengeId, purpose);
+  });
+}
 
-    const [row] = await tx
-      .select()
-      .from(magic_link_tokens)
-      .for('update')
-      .where(
-        signInCodeRowWhere({
-          codeEmail,
-          challengeId,
-          purpose,
-          clauses: [sql`${magic_link_tokens.expires_at} > NOW()`],
-        })
-      )
-      .limit(1);
+/**
+ * Resolve the active challenge purpose and reserve the code in one locked
+ * transaction, so the purpose cannot change between the lookup and the row
+ * lock. Returns `invalid` when no allowed purpose has an active row, without
+ * touching rows outside the allowlist.
+ */
+export async function reserveSignInCodeForPurposes(
+  email: string,
+  code: string,
+  challengeId: string,
+  allowedPurposes: readonly EmailCodePurpose[]
+): Promise<{ result: ReserveSignInCodeResult; purpose: EmailCodePurpose }> {
+  if (allowedPurposes.length === 0) {
+    return { result: 'invalid', purpose: MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement };
+  }
 
-    if (!row) {
-      return 'invalid';
+  const codeEmail = getDeliveredEmailAddress(email);
+  const lockPurposes = [...new Set(allowedPurposes)].sort();
+
+  return db.transaction(async tx => {
+    for (const candidate of lockPurposes) {
+      await lockSignInCodeEmail(tx, codeEmail, candidate);
     }
-
-    // Challenge-bound redemption enforces only `attempts`, so legacy guesses
-    // without a challengeId can never lock out the real challenge holder.
-    // Legacy redemption enforces both `legacy_attempts` and `attempts` so a
-    // code already exhausted by the challenge holder cannot be redeemed via
-    // legacy mode either.
-    if (
-      row.attempts >= SIGN_IN_CODE_MAX_ATTEMPTS ||
-      (!challengeId && row.legacy_attempts >= SIGN_IN_CODE_MAX_ATTEMPTS)
-    ) {
-      return 'too_many_attempts';
+    const resolved = await findEmailCodeChallengePurposeIn(
+      tx,
+      codeEmail,
+      challengeId,
+      allowedPurposes
+    );
+    if (!resolved) {
+      return { result: 'invalid', purpose: allowedPurposes[0] };
     }
-
-    const isCandidateCode = row.token_hash === token_hash;
-
-    if (isCandidateCode) {
-      const reserved = await tx
-        .update(magic_link_tokens)
-        .set({
-          reserved_until: sql`NOW() + interval '${sql.raw(String(SIGN_IN_CODE_RESERVATION_MINUTES))} minutes'`,
-        })
-        .where(
-          signInCodeWhere({
-            codeEmail,
-            tokenHash: token_hash,
-            challengeId,
-            purpose,
-            clauses: [
-              sql`${magic_link_tokens.expires_at} > NOW()`,
-              sql`${magic_link_tokens.attempts} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`,
-              ...(!challengeId
-                ? [sql`${magic_link_tokens.legacy_attempts} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`]
-                : []),
-              sql`(${magic_link_tokens.reserved_until} IS NULL OR ${magic_link_tokens.reserved_until} < NOW())`,
-            ],
-          })
-        )
-        .returning();
-
-      if (reserved[0]) {
-        return 'ok';
-      }
-
-      if (row.reserved_until && new Date(row.reserved_until) > new Date()) {
-        return 'in_progress';
-      }
-      return 'invalid';
-    }
-
-    const attemptGuard = sql`${attemptsColumn} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`;
-
-    await tx
-      .update(magic_link_tokens)
-      .set({ [attemptsKey]: sql`${attemptsColumn} + 1` })
-      .where(signInCodeRowWhere({ codeEmail, challengeId, purpose, clauses: [attemptGuard] }));
-
-    // ponytail: remove legacy counter and no-challenge path when
-    // native_signin_code_legacy_no_challenge_count drains to 0 for
-    // 7 consecutive days — all shipped clients must send a challengeId.
-    if (!challengeId) {
-      captureMessage('native_signin_code_legacy_no_challenge_count: 1');
-    }
-
-    return 'invalid';
+    const result = await reserveSignInCodeLocked(tx, email, code, challengeId, resolved);
+    return { result, purpose: resolved };
   });
 }
 
@@ -498,16 +562,18 @@ async function settleSignInCode({
   challengeId,
   purpose = MAGIC_LINK_TOKEN_PURPOSE.signInCode,
   requireLiveReservation,
+  fromDb = db,
 }: {
   email: string;
   code: string;
   challengeId?: string;
   purpose?: EmailCodePurpose;
   requireLiveReservation: boolean;
+  fromDb?: DrizzleConnection;
 }): Promise<boolean> {
   const codeEmail = getDeliveredEmailAddress(email);
   const tokenHash = await hashSignInCode(codeEmail, code, purpose);
-  const settled = await db
+  const settled = await fromDb
     .update(magic_link_tokens)
     .set({ consumed_at: sql`NOW()`, reserved_until: null })
     .where(
@@ -538,9 +604,17 @@ export async function commitSignInCode(
   email: string,
   code: string,
   challengeId?: string,
-  purpose: EmailCodePurpose = MAGIC_LINK_TOKEN_PURPOSE.signInCode
+  purpose: EmailCodePurpose = MAGIC_LINK_TOKEN_PURPOSE.signInCode,
+  fromDb: DrizzleConnection = db
 ): Promise<boolean> {
-  return settleSignInCode({ email, code, challengeId, purpose, requireLiveReservation: true });
+  return settleSignInCode({
+    email,
+    code,
+    challengeId,
+    purpose,
+    requireLiveReservation: true,
+    fromDb,
+  });
 }
 
 /**

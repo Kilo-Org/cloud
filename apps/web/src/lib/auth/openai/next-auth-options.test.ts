@@ -25,7 +25,6 @@ import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants'
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 import {
   buildOpenAiAccountInfo,
-  openAiChatGptConnectFailureUrl,
   openAiChatGptConnectOwner,
   openAiChatGptConnectRequiredRoles,
 } from './chatgpt-connection';
@@ -65,11 +64,5 @@ describe('NextAuth ChatGPT connect contracts', () => {
         chatGptScope: 'shared_services',
       })
     ).toEqual({ organizationId: 'org-1', scope: 'shared_services' });
-  });
-
-  it('keeps the organization BYOK failure redirect contract unchanged', () => {
-    expect(openAiChatGptConnectFailureUrl('org-1', 'LINKING-FAILED')).toBe(
-      '/organizations/org-1/byok?openai_error=LINKING-FAILED'
-    );
   });
 });

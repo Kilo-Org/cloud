@@ -9,6 +9,7 @@ const setStringAsync = vi.fn();
 const notificationAsync = vi.fn();
 const toastSuccess = vi.fn();
 const toastError = vi.fn();
+const announceForAccessibility = vi.fn();
 const showActionSheetWithOptions = vi.fn();
 
 vi.mock('react', async importOriginal => ({
@@ -33,6 +34,10 @@ vi.mock('react-native', () => ({
   ActionSheetIOS: {
     showActionSheetWithOptions: (...args: unknown[]) => showActionSheetWithOptions(...args),
   },
+  AccessibilityInfo: {
+    announceForAccessibility: (...args: unknown[]) => announceForAccessibility(...args),
+    sendAccessibilityEvent: vi.fn(),
+  },
 }));
 
 describe('performCopy', () => {
@@ -41,6 +46,7 @@ describe('performCopy', () => {
     notificationAsync.mockReset();
     toastSuccess.mockReset();
     toastError.mockReset();
+    announceForAccessibility.mockReset();
     showActionSheetWithOptions.mockReset();
   });
 
@@ -56,15 +62,17 @@ describe('performCopy', () => {
       duration: expect.any(Number),
     });
     expect(toastError).not.toHaveBeenCalled();
+    expect(announceForAccessibility).toHaveBeenCalledWith('Copied to clipboard');
   });
 
   it('toasts an error on clipboard failure and does not throw (sheet stays open)', async () => {
     setStringAsync.mockRejectedValue(new Error('denied'));
     const { performCopy } = await import('./use-message-copy');
     await expect(performCopy('hello')).resolves.toBeUndefined();
-    expect(toastError).toHaveBeenCalledWith('Could not copy to clipboard');
+    expect(toastError).toHaveBeenCalledWith('Could not copy to clipboard', undefined);
     expect(toastSuccess).not.toHaveBeenCalled();
     expect(notificationAsync).not.toHaveBeenCalled();
+    expect(announceForAccessibility).toHaveBeenCalledWith('Could not copy to clipboard');
   });
 });
 

@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- one suite covers auth-boundary decisions across session operations. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setActiveAccountUserId } from '@/lib/auth/active-account-state';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
 import { type SshHost } from '../hosts';
@@ -14,10 +15,11 @@ import {
   submitPassword,
   submitPrompts,
 } from './manager';
-import { clearSshSessionOwner, setActiveSshAccountUserId } from './owner';
+import { clearSshSessionOwner, recordSshSessionOwner } from './owner';
 import { handleDisconnect } from './server-requests';
 import { clearSessions, patchSession, sessionById, writeSession } from './session-store';
 import { type LiveSession } from './live';
+import type * as LiveModule from './live';
 
 const state = vi.hoisted(() => ({
   live: new Map<string, LiveSession>(),
@@ -67,31 +69,34 @@ vi.mock('./idle-notify', () => ({ forgetIdleNotify: vi.fn() }));
 vi.mock('./attempt', () => ({ attempt: state.attempt }));
 vi.mock('./fail', () => ({ fail: state.fail }));
 vi.mock('./connection', () => ({ forgetSession: vi.fn() }));
-vi.mock('./live', () => ({
-  live: state.live,
-  clearTimer: vi.fn(),
-  createLiveSession: (
-    init: Partial<LiveSession> & Pick<LiveSession, 'id' | 'authEpoch' | 'host'>
-  ) => ({
-    nativeSessionId: null,
-    attempt: 0,
-    reconnecting: false,
-    timer: null,
-    hostKey: null,
-    prompts: null,
-    passwords: new Map(),
-    authHostId: null,
-    jumpSessionIds: [],
-    passphrase: null,
-    connecting: false,
-    attemptAbort: null,
-    connectAttemptId: null,
-    ...init,
-  }),
-  stillOpen: state.stillOpen,
-  canProceedWithSessionWork: state.canProceedWithSessionWork,
-  openingNativeSessionIds: state.openingNativeSessionIds,
-}));
+vi.mock('./live', async importOriginal => {
+  const actual = await importOriginal<typeof LiveModule>();
+  return {
+    ...actual,
+    live: state.live,
+    createLiveSession: (
+      init: Partial<LiveSession> & Pick<LiveSession, 'id' | 'authEpoch' | 'host'>
+    ) => ({
+      nativeSessionId: null,
+      attempt: 0,
+      reconnecting: false,
+      timer: null,
+      hostKey: null,
+      prompts: null,
+      passwords: new Map(),
+      authHostId: null,
+      jumpSessionIds: [],
+      passphrase: null,
+      connecting: false,
+      attemptAbort: null,
+      connectAttemptId: null,
+      ...init,
+    }),
+    stillOpen: state.stillOpen,
+    canProceedWithSessionWork: state.canProceedWithSessionWork,
+    openingNativeSessionIds: state.openingNativeSessionIds,
+  };
+});
 
 const HOST: SshHost = {
   id: 'host',
@@ -123,7 +128,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   setSignOutActive(false);
   state.signOutActive = false;
-  setActiveSshAccountUserId('user-a');
+  setActiveAccountUserId('user-a');
   await clearSshSessionOwner();
   state.secureStore.clear();
   state.live.clear();
@@ -207,7 +212,7 @@ describe('account boundary guards in SSH session manager', () => {
   it('records the active account as owner when opening a session', async () => {
     state.live.clear();
     clearSessions();
-    setActiveSshAccountUserId('user-a');
+    setActiveAccountUserId('user-a');
 
     const id = openSession(HOST);
 
@@ -218,7 +223,7 @@ describe('account boundary guards in SSH session manager', () => {
   });
 
   it('clears credentials, disconnects jump hops when target disconnect rejects, and drops owner on last close', async () => {
-    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    await recordSshSessionOwner('user-a');
     const abortController = new AbortController();
     const entry = sessionEntry();
     entry.jumpSessionIds = ['hop-outer', 'hop-inner'];

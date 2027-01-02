@@ -80,6 +80,9 @@ const mockGetLatestCodeReviewAttempt = jest.fn() as jest.MockedFunction<
 const mockGetCodeReviewAttemptForReview = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.getCodeReviewAttemptForReview
 >;
+const mockGetCodeReviewCallbackContext = jest.fn() as jest.MockedFunction<
+  typeof codeReviewsDbModule.getCodeReviewCallbackContext
+>;
 const mockListCodeReviewAttempts = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.listCodeReviewAttempts
 >;
@@ -166,8 +169,6 @@ const mockMintRetryWorkflowToken = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockDisableCodeReviewForActionRequiredFailure = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const mockDisableCodeReviewForRepeatedCloneTimeoutsToday = jest.fn<any>();
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockClassifyCodeReviewPublication = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockRecordCodeReviewPublicationOutcome = jest.fn<any>();
@@ -232,6 +233,7 @@ jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   transitionCodeReviewCallback: mockTransitionCodeReviewCallback,
   getLatestCodeReviewAttempt: mockGetLatestCodeReviewAttempt,
   getCodeReviewAttemptForReview: mockGetCodeReviewAttemptForReview,
+  getCodeReviewCallbackContext: mockGetCodeReviewCallbackContext,
   listCodeReviewAttempts: mockListCodeReviewAttempts,
   createInfraRetryAttemptIfMissing: mockCreateInfraRetryAttemptIfMissing,
   setCodeReviewCouncilResult: mockSetCodeReviewCouncilResult,
@@ -385,14 +387,25 @@ jest.mock('./callback-auth', () => {
     ) => {
       const headers = new Headers(request.headers);
       if (!headers.has(CODE_REVIEW_ATTEMPT_PROOF_HEADER)) {
-        return Promise.resolve(
-          headers.has('x-callback-token')
-            ? { kind: 'admitted', proofAttempt: null, stsPreloaded: null }
-            : {
-                kind: 'refused',
-                response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
-              }
-        );
+        if (!headers.has('x-callback-token')) {
+          return Promise.resolve({
+            kind: 'refused',
+            response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+          });
+        }
+        return Promise.all([
+          mockGetCodeReviewById(reviewId),
+          mockGetLatestCodeReviewAttempt(reviewId),
+        ]).then(([review, latestAttempt]) => {
+          if (!review || !latestAttempt) {
+            throw new Error('Test callback auth mocks must resolve a review and attempt');
+          }
+          return {
+            kind: 'admitted' as const,
+            proofAttempt: latestAttempt,
+            preloaded: { review, latestAttempt },
+          };
+        });
       }
       return actual.authorizeCodeReviewCallback(request, reviewId, attemptId);
     },
@@ -431,8 +444,6 @@ jest.mock('@/lib/code-reviews/action-required', () => {
     ...actual,
     disableCodeReviewForActionRequiredFailure: (...args: unknown[]) =>
       mockDisableCodeReviewForActionRequiredFailure(...args),
-    disableCodeReviewForRepeatedCloneTimeoutsToday: (...args: unknown[]) =>
-      mockDisableCodeReviewForRepeatedCloneTimeoutsToday(...args),
   };
 });
 
@@ -694,7 +705,6 @@ beforeEach(async () => {
     async (params: {
       codeReviewId: string;
       attemptId?: string;
-      verifiedAttempt?: unknown;
       status: string;
       sessionId?: string;
       cliSessionId?: string;
@@ -710,9 +720,6 @@ beforeEach(async () => {
       const attempt = await mockUpdateCodeReviewAttemptForCallback({
         codeReviewId: params.codeReviewId,
         attemptId: params.attemptId,
-        verifiedAttempt: params.verifiedAttempt as Parameters<
-          typeof mockUpdateCodeReviewAttemptForCallback
-        >[0]['verifiedAttempt'],
         status: params.status as Parameters<
           typeof mockUpdateCodeReviewAttemptForCallback
         >[0]['status'],
@@ -860,7 +867,6 @@ beforeEach(async () => {
       footer.usage || footer.reviewGuidance?.used ? 'body with footer' : body
   );
   mockDisableCodeReviewForActionRequiredFailure.mockResolvedValue(undefined);
-  mockDisableCodeReviewForRepeatedCloneTimeoutsToday.mockResolvedValue(null);
   // Load after the module mocks above are registered so the council persistence write stays mocked.
   ({ deriveCouncilManifestNonce } =
     await import('@/lib/code-reviews/council/finalize-council-result'));
@@ -962,27 +968,29 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
   );
 
   describe('STS callback reads', () => {
-    it('starts the proof attempt, review and latest attempt reads concurrently', async () => {
-      const proofAttemptGate = Promise.withResolvers<CloudAgentCodeReviewAttempt | null>();
-      const proofAttemptStarted = Promise.withResolvers<void>();
+    function makeCallbackContext() {
       const proofAttempt = makeAttempt({
         id: STS_ATTEMPT_ID,
         code_review_id: STS_REVIEW_ID,
         status: 'running',
       });
-      const review = makeReview({ id: STS_REVIEW_ID, status: 'running' });
-      const latestAttempt = makeAttempt({
-        id: STS_ATTEMPT_ID,
-        code_review_id: STS_REVIEW_ID,
-        status: 'running',
-        analytics_enabled_at_dispatch: true,
+      return {
+        review: makeReview({ id: STS_REVIEW_ID, status: 'running' }),
+        proofAttempt,
+        latestAttempt: proofAttempt,
+      };
+    }
+
+    it('reads review, proof attempt, and latest attempt in one context query', async () => {
+      const contextGate =
+        Promise.withResolvers<
+          Awaited<ReturnType<typeof codeReviewsDbModule.getCodeReviewCallbackContext>>
+        >();
+      const contextStarted = Promise.withResolvers<void>();
+      mockGetCodeReviewCallbackContext.mockImplementation(() => {
+        contextStarted.resolve();
+        return contextGate.promise;
       });
-      mockGetCodeReviewAttemptForReview.mockImplementation(() => {
-        proofAttemptStarted.resolve();
-        return proofAttemptGate.promise;
-      });
-      mockGetCodeReviewById.mockResolvedValue(review);
-      mockGetLatestCodeReviewAttempt.mockResolvedValue(latestAttempt);
       mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
       const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
 
@@ -997,85 +1005,74 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         ),
         makeParams(STS_REVIEW_ID)
       );
-      await proofAttemptStarted.promise;
+      await contextStarted.promise;
 
-      // The review reads must be in flight before the proof attempt row resolves;
-      // a serial second round trip would leave both uncalled here.
-      expect(mockGetCodeReviewAttemptForReview).toHaveBeenCalledWith(STS_REVIEW_ID, STS_ATTEMPT_ID);
-      expect(mockGetCodeReviewById).toHaveBeenCalledWith(STS_REVIEW_ID);
-      expect(mockGetLatestCodeReviewAttempt).toHaveBeenCalledWith(STS_REVIEW_ID);
+      expect(mockGetCodeReviewCallbackContext).toHaveBeenCalledWith(STS_REVIEW_ID, STS_ATTEMPT_ID);
+      expect(mockGetCodeReviewAttemptForReview).not.toHaveBeenCalled();
+      expect(mockGetCodeReviewById).not.toHaveBeenCalled();
+      expect(mockGetLatestCodeReviewAttempt).not.toHaveBeenCalled();
 
-      proofAttemptGate.resolve(proofAttempt);
+      contextGate.resolve(makeCallbackContext());
       const response = await pendingResponse;
 
       expect(response.status).toBe(200);
-      expect(mockGetCodeReviewAttemptForReview).toHaveBeenCalledTimes(1);
-      expect(mockGetCodeReviewById).toHaveBeenCalledTimes(1);
+      expect(mockGetCodeReviewCallbackContext).toHaveBeenCalledTimes(1);
+      expect(mockGetCodeReviewAttemptForReview).not.toHaveBeenCalled();
+      expect(mockGetCodeReviewById).not.toHaveBeenCalled();
+      // The transition callback mock performs its own latest-attempt read. A
+      // second call would mean authorization regressed to a split read.
       expect(mockGetLatestCodeReviewAttempt).toHaveBeenCalledTimes(1);
     });
 
     it('returns 401 when the proof attempt row is missing before parsing an invalid body', async () => {
-      mockGetCodeReviewAttemptForReview.mockResolvedValue(null);
-      mockGetCodeReviewById.mockResolvedValue(null);
-      mockGetLatestCodeReviewAttempt.mockResolvedValue(null);
+      mockGetCodeReviewCallbackContext.mockResolvedValue(null);
+      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+      const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
+      const request = makeRequest(
+        { status: 'unknown' },
+        { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+      );
+
+      const response = await POST(request, makeParams(STS_REVIEW_ID));
+
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+      expect(request.bodyUsed).toBe(false);
+      expect(mockGetCodeReviewAttemptForReview).not.toHaveBeenCalled();
+      expect(mockGetCodeReviewById).not.toHaveBeenCalled();
+      expect(mockGetLatestCodeReviewAttempt).not.toHaveBeenCalled();
+    });
+
+    it('surfaces a rejected callback context read as 500', async () => {
+      mockGetCodeReviewCallbackContext.mockRejectedValue(new Error('callback context read failed'));
       mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
       const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
 
       const response = await POST(
         makeRequest(
-          { status: 'unknown' },
+          { status: 'running' },
           { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
         ),
         makeParams(STS_REVIEW_ID)
       );
 
-      expect(response.status).toBe(401);
-      await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toMatchObject({
+        error: 'Failed to process status update',
+      });
     });
 
-    it('returns 401 for a missing proof attempt even when the review preload rejects', async () => {
-      mockGetCodeReviewAttemptForReview.mockResolvedValue(null);
-      mockGetCodeReviewById.mockRejectedValue(new Error('review read failed'));
-      mockGetLatestCodeReviewAttempt.mockResolvedValue(null);
-      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
-      const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
-      const request = makeRequest(
-        { status: 'unknown' },
-        { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
-      );
-
-      const response = await POST(request, makeParams(STS_REVIEW_ID));
-
-      expect(response.status).toBe(401);
-      await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
-      expect(request.bodyUsed).toBe(false);
-    });
-
-    it('returns 401 for a missing proof attempt while the review preload is still pending', async () => {
-      const reviewGate = Promise.withResolvers<CloudAgentCodeReview | null>();
-      mockGetCodeReviewAttemptForReview.mockResolvedValue(null);
-      mockGetCodeReviewById.mockReturnValue(reviewGate.promise);
-      mockGetLatestCodeReviewAttempt.mockResolvedValue(null);
-      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
-      const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
-      const request = makeRequest(
-        { status: 'unknown' },
-        { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
-      );
-
-      const response = await POST(request, makeParams(STS_REVIEW_ID));
-
-      expect(response.status).toBe(401);
-      expect(request.bodyUsed).toBe(false);
-      reviewGate.resolve(null);
-    });
-
-    it('returns 400 for an invalid payload even when the review preload rejects', async () => {
-      mockGetCodeReviewAttemptForReview.mockResolvedValue(
-        makeAttempt({ id: STS_ATTEMPT_ID, code_review_id: STS_REVIEW_ID, status: 'running' })
-      );
-      mockGetCodeReviewById.mockRejectedValue(new Error('review read failed'));
-      mockGetLatestCodeReviewAttempt.mockResolvedValue(null);
+    it('returns 400 for an invalid payload after proof verification', async () => {
+      const proofAttempt = makeAttempt({
+        id: STS_ATTEMPT_ID,
+        code_review_id: STS_REVIEW_ID,
+        status: 'running',
+      });
+      mockGetCodeReviewCallbackContext.mockResolvedValue({
+        review: makeReview({ id: STS_REVIEW_ID, status: 'running' }),
+        proofAttempt,
+        latestAttempt: proofAttempt,
+      });
       mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
       const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
 
@@ -1089,50 +1086,11 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
       expect(response.status).toBe(400);
       await expect(response.json()).resolves.toEqual({ error: 'Invalid callback payload' });
+      expect(mockGetCodeReviewCallbackContext).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['review', 'latestAttempt'] as const)(
-      'surfaces a rejected %s preload as 500 while its sibling read stays pending',
-      async read => {
-        mockGetCodeReviewAttemptForReview.mockResolvedValue(
-          makeAttempt({ id: STS_ATTEMPT_ID, code_review_id: STS_REVIEW_ID, status: 'running' })
-        );
-        const reviewGate = Promise.withResolvers<CloudAgentCodeReview | null>();
-        const latestAttemptGate = Promise.withResolvers<CloudAgentCodeReviewAttempt | null>();
-        if (read === 'review') {
-          mockGetCodeReviewById.mockRejectedValue(new Error('review read failed'));
-          mockGetLatestCodeReviewAttempt.mockReturnValue(latestAttemptGate.promise);
-        } else {
-          mockGetCodeReviewById.mockReturnValue(reviewGate.promise);
-          mockGetLatestCodeReviewAttempt.mockRejectedValue(new Error('latest attempt read failed'));
-        }
-        mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
-        const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
-
-        const response = await POST(
-          makeRequest(
-            { status: 'running' },
-            { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
-          ),
-          makeParams(STS_REVIEW_ID)
-        );
-
-        expect(response.status).toBe(500);
-        await expect(response.json()).resolves.toMatchObject({
-          error: 'Failed to process status update',
-        });
-        reviewGate.resolve(null);
-        latestAttemptGate.resolve(null);
-      }
-    );
-
     it('fails closed before any database read when the proof is invalid', async () => {
-      mockGetCodeReviewById.mockResolvedValue(
-        makeReview({ id: STS_REVIEW_ID, status: 'running', session_id: 'agent-sts' })
-      );
-      mockGetLatestCodeReviewAttempt.mockResolvedValue(
-        makeAttempt({ id: STS_ATTEMPT_ID, code_review_id: STS_REVIEW_ID, status: 'running' })
-      );
+      mockGetCodeReviewCallbackContext.mockResolvedValue(makeCallbackContext());
       mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
       const proof = await makeStsProof(STS_REVIEW_ID, '00000000-0000-4000-8000-000000000799');
 
@@ -1145,17 +1103,25 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
 
       expect(response.status).toBe(401);
+      expect(mockGetCodeReviewCallbackContext).not.toHaveBeenCalled();
       expect(mockGetCodeReviewAttemptForReview).not.toHaveBeenCalled();
       expect(mockGetCodeReviewById).not.toHaveBeenCalled();
       expect(mockGetLatestCodeReviewAttempt).not.toHaveBeenCalled();
     });
+  });
 
-    it('returns 400 for an invalid payload before 404 when the preloaded review is missing', async () => {
-      mockGetCodeReviewAttemptForReview.mockResolvedValue(
-        makeAttempt({ id: STS_ATTEMPT_ID, code_review_id: STS_REVIEW_ID, status: 'running' })
-      );
-      mockGetCodeReviewById.mockResolvedValue(null);
-      mockGetLatestCodeReviewAttempt.mockResolvedValue(null);
+  describe('analytics completion callbacks', () => {
+    it('rejects invalid callback payloads at runtime', async () => {
+      const proofAttempt = makeAttempt({
+        id: STS_ATTEMPT_ID,
+        code_review_id: STS_REVIEW_ID,
+        status: 'running',
+      });
+      mockGetCodeReviewCallbackContext.mockResolvedValue({
+        review: makeReview({ id: STS_REVIEW_ID, status: 'running' }),
+        proofAttempt,
+        latestAttempt: proofAttempt,
+      });
       mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
       const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
 
@@ -1166,16 +1132,6 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         ),
         makeParams(STS_REVIEW_ID)
       );
-
-      expect(response.status).toBe(400);
-      await expect(response.json()).resolves.toEqual({ error: 'Invalid callback payload' });
-      expect(mockGetCodeReviewById).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  describe('analytics completion callbacks', () => {
-    it('rejects invalid callback payloads at runtime', async () => {
-      const response = await POST(makeRequest({ status: 'unknown' }), makeParams(REVIEW_ID));
 
       expect(response.status).toBe(400);
       await expect(response.json()).resolves.toEqual({ error: 'Invalid callback payload' });
@@ -2507,7 +2463,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
-    it('passes the latest attempt read as the verified attempt for its explicit callback', async () => {
+    it('updates the latest attempt for its explicit callback', async () => {
       const verifiedAttemptId = '00000000-0000-4000-8000-000000000515';
       const latestAttempt = makeAttempt({ id: verifiedAttemptId, status: 'running' });
       mockGetCodeReviewById.mockResolvedValue(makeReview());
@@ -2537,12 +2493,11 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
         expect.objectContaining({
           attemptId: verifiedAttemptId,
-          verifiedAttempt: latestAttempt,
         })
       );
     });
 
-    it('passes the STS proof attempt as the verified attempt when it is not the latest read', async () => {
+    it('authorizes an STS proof attempt when a newer attempt is latest', async () => {
       const reviewId = '00000000-0000-4000-8000-000000000591';
       const verifiedAttemptId = '00000000-0000-4000-8000-000000000592';
       const proofAttempt = makeAttempt({
@@ -2551,24 +2506,16 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         status: 'running',
       });
       const laterAttempt = makeAttempt({
-        id: verifiedAttemptId,
+        id: '00000000-0000-4000-8000-000000000593',
         code_review_id: reviewId,
         status: 'failed',
       });
-      mockGetCodeReviewById.mockResolvedValue(
-        makeReview({ id: reviewId, status: 'running', session_id: 'agent-sts' })
-      );
-      mockGetLatestCodeReviewAttempt
-        .mockResolvedValueOnce(
-          makeAttempt({
-            id: '00000000-0000-4000-8000-000000000593',
-            code_review_id: reviewId,
-            status: 'running',
-          })
-        )
-        .mockResolvedValue(laterAttempt);
-      mockGetCodeReviewAttemptForReview.mockResolvedValue(proofAttempt);
-      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(laterAttempt);
+      mockGetCodeReviewCallbackContext.mockResolvedValue({
+        review: makeReview({ id: reviewId, status: 'running', session_id: 'agent-sts' }),
+        proofAttempt,
+        latestAttempt: laterAttempt,
+      });
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(proofAttempt);
       mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
       const proof = await deriveCallbackToken({
         secret: CALLBACK_SECRET,
@@ -2589,11 +2536,10 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
 
       expect(response.status).toBe(200);
-      expect(mockGetCodeReviewAttemptForReview).toHaveBeenCalledWith(reviewId, verifiedAttemptId);
+      expect(mockGetCodeReviewCallbackContext).toHaveBeenCalledWith(reviewId, verifiedAttemptId);
       expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
         expect.objectContaining({
           attemptId: verifiedAttemptId,
-          verifiedAttempt: proofAttempt,
         })
       );
     });
@@ -4904,7 +4850,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
-    it('publishes a normal failure for a below-threshold repository clone timeout', async () => {
+    it('publishes a normal failure for a repository clone timeout', async () => {
       const errorMessage = 'Repository clone timed out: termination hard_timeout, elapsed 300041ms';
       mockGetCodeReviewById.mockResolvedValue(
         makeReview({ status: 'running', session_id: 'agent-clone-timeout-retry' })
@@ -4927,7 +4873,6 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           retry_of_attempt_id: '00000000-0000-0000-0000-000000000450',
         })
       );
-      mockDisableCodeReviewForRepeatedCloneTimeoutsToday.mockResolvedValue(null);
 
       const response = await POST(
         makeRequest({
@@ -4947,12 +4892,6 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'failed',
         expect.objectContaining({ errorMessage, terminalReason: 'sandbox_error' })
       );
-      expect(mockDisableCodeReviewForRepeatedCloneTimeoutsToday).toHaveBeenCalledWith({
-        owner: { type: 'user', id: 'user-1', userId: 'user-1' },
-        platform: 'github',
-        reviewId: REVIEW_ID,
-        errorMessage,
-      });
       expect(mockDisableCodeReviewForActionRequiredFailure).not.toHaveBeenCalled();
       expect(mockUpdateCheckRun).toHaveBeenCalledWith(
         'inst-1',
@@ -4971,141 +4910,6 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'workflow'
       );
       expect(JSON.stringify(mockUpdateCheckRun.mock.calls)).not.toContain(errorMessage);
-    });
-
-    it('publishes action-required GitHub check output on the third repository clone timeout', async () => {
-      const errorMessage = 'Repository clone timed out: termination hard_timeout, elapsed 300041ms';
-      mockGetCodeReviewById.mockResolvedValue(
-        makeReview({ status: 'running', session_id: 'agent-third-clone-timeout' })
-      );
-      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
-        makeAttempt({
-          id: '00000000-0000-0000-0000-000000000461',
-          status: 'failed',
-          session_id: 'agent-third-clone-timeout',
-          retry_reason: 'infra_failure',
-          retry_of_attempt_id: '00000000-0000-0000-0000-000000000460',
-        })
-      );
-      mockGetLatestCodeReviewAttempt.mockResolvedValue(
-        makeAttempt({
-          id: '00000000-0000-0000-0000-000000000461',
-          status: 'failed',
-          session_id: 'agent-third-clone-timeout',
-          retry_reason: 'infra_failure',
-          retry_of_attempt_id: '00000000-0000-0000-0000-000000000460',
-        })
-      );
-      mockDisableCodeReviewForRepeatedCloneTimeoutsToday.mockResolvedValue(
-        'repeated_repository_clone_timeout'
-      );
-
-      const response = await POST(
-        makeRequest({
-          status: 'failed',
-          cloudAgentSessionId: 'agent-third-clone-timeout',
-          errorMessage,
-          terminalReason: 'sandbox_error',
-        }),
-        makeParams(REVIEW_ID)
-      );
-
-      expect(response.status).toBe(200);
-      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
-        REVIEW_ID,
-        'failed',
-        expect.objectContaining({ errorMessage, terminalReason: 'sandbox_error' })
-      );
-      expect(mockDisableCodeReviewForRepeatedCloneTimeoutsToday).toHaveBeenCalledWith({
-        owner: { type: 'user', id: 'user-1', userId: 'user-1' },
-        platform: 'github',
-        reviewId: REVIEW_ID,
-        errorMessage,
-      });
-      expect(mockDisableCodeReviewForActionRequiredFailure).not.toHaveBeenCalled();
-      expect(mockUpdateCheckRun).toHaveBeenCalledWith(
-        'inst-1',
-        'owner',
-        'repo',
-        12345,
-        expect.objectContaining({
-          status: 'completed',
-          conclusion: 'action_required',
-          output: expect.objectContaining({
-            title: 'Code Reviewer disabled: clone timeouts',
-            summary:
-              'Code Reviewer was disabled after three repository clone timeouts today. Contact hi@kilo.ai for help, then enable Code Reviewer again.',
-          }),
-        }),
-        'standard',
-        'int-1',
-        'workflow'
-      );
-    });
-
-    it('publishes action-required GitLab commit status on the third repository clone timeout', async () => {
-      const errorMessage = 'Repository clone timed out: termination hard_timeout, elapsed 300041ms';
-      mockGetCodeReviewById.mockResolvedValue(
-        makeReview({
-          status: 'running',
-          session_id: 'agent-third-gitlab-clone-timeout',
-          platform: 'gitlab',
-          platform_project_id: 42,
-          check_run_id: null,
-        })
-      );
-      mockGetIntegrationById.mockResolvedValue(
-        makeIntegration({ platform: 'gitlab', platform_installation_id: null })
-      );
-      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
-        makeAttempt({
-          id: '00000000-0000-0000-0000-000000000471',
-          status: 'failed',
-          session_id: 'agent-third-gitlab-clone-timeout',
-          retry_reason: 'infra_failure',
-          retry_of_attempt_id: '00000000-0000-0000-0000-000000000470',
-        })
-      );
-      mockGetLatestCodeReviewAttempt.mockResolvedValue(
-        makeAttempt({
-          id: '00000000-0000-0000-0000-000000000471',
-          status: 'failed',
-          session_id: 'agent-third-gitlab-clone-timeout',
-          retry_reason: 'infra_failure',
-          retry_of_attempt_id: '00000000-0000-0000-0000-000000000470',
-        })
-      );
-      mockDisableCodeReviewForRepeatedCloneTimeoutsToday.mockResolvedValue(
-        'repeated_repository_clone_timeout'
-      );
-
-      const response = await POST(
-        makeRequest({
-          status: 'failed',
-          cloudAgentSessionId: 'agent-third-gitlab-clone-timeout',
-          errorMessage,
-          terminalReason: 'sandbox_error',
-        }),
-        makeParams(REVIEW_ID)
-      );
-
-      expect(response.status).toBe(200);
-      expect(mockDisableCodeReviewForRepeatedCloneTimeoutsToday).toHaveBeenCalledWith({
-        owner: { type: 'user', id: 'user-1', userId: 'user-1' },
-        platform: 'gitlab',
-        reviewId: REVIEW_ID,
-        errorMessage,
-      });
-      expect(mockSetCommitStatus).toHaveBeenCalledWith(
-        'mock-token',
-        42,
-        'abc123',
-        'failed',
-        expect.objectContaining({
-          description: 'Code Reviewer disabled: three repository clone timeouts today',
-        }),
-        'https://gitlab.com'
-      );
     });
 
     it('marks the retry attempt failed when retry startup fails', async () => {
@@ -5948,12 +5752,12 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       'returns 503 without persisting a result when the %s secret read fails',
       async (_label, failingRead) => {
         mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
-        mockGetCodeReviewAttemptForReview.mockResolvedValue(
-          makeAttempt({ id: STS_ATTEMPT_ID, code_review_id: STS_REVIEW_ID })
-        );
-        mockGetCodeReviewById.mockResolvedValue(
-          makeCouncilReview('unanimous', { id: STS_REVIEW_ID })
-        );
+        const proofAttempt = makeAttempt({ id: STS_ATTEMPT_ID, code_review_id: STS_REVIEW_ID });
+        mockGetCodeReviewCallbackContext.mockResolvedValue({
+          review: makeCouncilReview('unanimous', { id: STS_REVIEW_ID }),
+          proofAttempt,
+          latestAttempt: proofAttempt,
+        });
         const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
         const previousRead = globalThis.__kilocodeServerSecretRead;
         let callbackSecretReads = 0;
@@ -6046,6 +5850,147 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
       const call = mockSetCommitStatus.mock.calls.at(-1);
       expect(call?.[3]).toBe('success'); // NOT 'failed'
+    });
+
+    it('fails the check for an automated council review when the owner has no agent config', async () => {
+      const user = await insertTestUser();
+      try {
+        mockGetCodeReviewById.mockResolvedValue(
+          makeCouncilReview('unanimous', {
+            owned_by_user_id: user.id,
+            manual_config: null,
+          })
+        );
+        mockGetIntegrationById.mockResolvedValue(makeIntegration({ owned_by_user_id: user.id }));
+
+        const response = await POST(
+          makeRequest({
+            status: 'completed',
+            lastAssistantMessageText: councilManifest([
+              { specialistId: 'security', findings: crit },
+              { specialistId: 'performance', findings: [] },
+            ]),
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+        expect(findCheckRunConclusion()).toBe('failure');
+      } finally {
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+      }
+    });
+
+    it('fails the check for an automated council review when the agent config has no council', async () => {
+      const user = await insertTestUser();
+      await db.insert(agent_configs).values({
+        owned_by_user_id: user.id,
+        agent_type: 'code_review',
+        platform: 'github',
+        config: { gate_threshold: 'off' },
+        is_enabled: true,
+        created_by: user.id,
+      });
+      try {
+        mockGetCodeReviewById.mockResolvedValue(
+          makeCouncilReview('unanimous', {
+            owned_by_user_id: user.id,
+            manual_config: null,
+          })
+        );
+        mockGetIntegrationById.mockResolvedValue(makeIntegration({ owned_by_user_id: user.id }));
+
+        const response = await POST(
+          makeRequest({
+            status: 'completed',
+            lastAssistantMessageText: councilManifest([
+              { specialistId: 'security', findings: [] },
+              { specialistId: 'performance', findings: [] },
+            ]),
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+        expect(findCheckRunConclusion()).toBe('failure');
+      } finally {
+        await db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, user.id));
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+      }
+    });
+
+    it('fails the GitLab commit status for an automated council review when the owner has no agent config', async () => {
+      const user = await insertTestUser();
+      try {
+        mockGetCodeReviewById.mockResolvedValue(
+          makeCouncilReview('unanimous', {
+            owned_by_user_id: user.id,
+            manual_config: null,
+            platform: 'gitlab',
+            platform_project_id: 42,
+            check_run_id: null,
+          })
+        );
+        mockGetIntegrationById.mockResolvedValue(
+          makeIntegration({
+            platform: 'gitlab',
+            platform_installation_id: null,
+            owned_by_user_id: user.id,
+          })
+        );
+
+        const response = await POST(
+          makeRequest({
+            status: 'completed',
+            lastAssistantMessageText: councilManifest([
+              { specialistId: 'security', findings: crit },
+              { specialistId: 'performance', findings: [] },
+            ]),
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+        const call = mockSetCommitStatus.mock.calls.at(-1);
+        expect(call?.[3]).toBe('failed');
+      } finally {
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+      }
+    });
+
+    it('keeps a manual council review green when its manual config has no council', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          review_type: 'council',
+          manual_config: {
+            instructions: null,
+            outputMode: 'provider',
+            agentConfig: {
+              review_style: 'balanced',
+              focus_areas: [],
+              model_slug: 'base/model',
+            },
+          },
+        })
+      );
+
+      const response = await POST(
+        makeRequest({
+          status: 'completed',
+          lastAssistantMessageText: councilManifest([
+            { specialistId: 'security', findings: crit },
+            { specialistId: 'performance', findings: [] },
+          ]),
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+      expect(findCheckRunConclusion()).toBe('success');
     });
 
     it('passes the check when every specialist passes under unanimous governance', async () => {

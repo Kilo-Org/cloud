@@ -27,6 +27,10 @@ async function resetObject(
 }
 
 export async function resetBundleObject(stub: DurableObjectStub): Promise<void> {
+  await runInDurableObject(stub, async (_instance, state) => {
+    const keys = [...state.storage.kv.list({ prefix: 'revalidation-audit:' })].map(([key]) => key);
+    if (keys.length > 0) await state.storage.delete(keys);
+  });
   await resetObject(
     stub,
     ['bundle', 'bundle_delivered_key'],
@@ -50,6 +54,7 @@ export async function resetRefresherObject(stub: DurableObjectStub): Promise<voi
       'manager-fill:',
       'manager-folder-sidecar-v1:',
       'manager-empty-bundle-pushed:',
+      'manager-known-workload:',
     ]) {
       for (const [key] of state.storage.kv.list({ prefix })) {
         state.storage.kv.delete(key);
@@ -59,7 +64,12 @@ export async function resetRefresherObject(stub: DurableObjectStub): Promise<voi
   await resetObject(
     stub,
     ['manager_folder', 'policy_state', 'refresher_state'],
-    ['refresher-seal-key', 'policy-aliases-v1', 'manager-generation']
+    [
+      'refresher-seal-key',
+      'policy-aliases-v1',
+      'manager-generation',
+      'manager-known-workloads-since',
+    ]
   );
 }
 
@@ -79,7 +89,7 @@ export async function resetSecretCrudObject(stub: DurableObjectStub): Promise<vo
 
 /** The key ring goes too, so each test starts from a signer that has never generated a key. */
 export async function resetTokenSignerObject(stub: DurableObjectStub): Promise<void> {
-  await resetObject(stub, [], ['token-key-ring', 'audit-relay-next-at']);
+  await resetObject(stub, [], ['token-key-ring', 'audit-relay-next-at', 'token-key-tombstones']);
 }
 
 /** The key-set object has no tables: its documents and alarm go, then the instance. */
@@ -89,6 +99,8 @@ export async function resetTokenKeySetObject(stub: DurableObjectStub): Promise<v
     await state.storage.delete([...documents.keys()]);
     const snapshotKeys = await state.storage.list({ prefix: 'snapshot-signing-key:' });
     await state.storage.delete([...snapshotKeys.keys()]);
+    const jwksSnapshots = await state.storage.list({ prefix: 'jwks-snapshot:' });
+    await state.storage.delete([...jwksSnapshots.keys()]);
     await state.storage.deleteAlarm();
   });
   await runInDurableObject(stub, (_instance, state) => state.abort('test reset')).catch(
@@ -138,6 +150,8 @@ export async function resetDeployTokenObject(stub: DurableObjectStub): Promise<v
     state.storage.kv.delete('window_check_script_evidence_cursor');
     state.storage.kv.delete('window_check_route_evidence_cursor');
     state.storage.kv.delete('window_check_domain_evidence_cursor');
+    state.storage.kv.delete('cloudflare_hold_until');
+    state.storage.kv.delete('cloudflare_create_hold_until');
   });
   await resetObject(stub, [
     'deploy_token',

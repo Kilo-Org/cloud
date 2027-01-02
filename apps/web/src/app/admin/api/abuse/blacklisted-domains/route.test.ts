@@ -3,7 +3,10 @@ import { cleanupDbForTest, db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { blacklisted_domains } from '@kilocode/db/schema';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { BLACKLIST_STATS_ROW_LIMIT } from '@/lib/abuse/blacklist-domain-stats';
+import {
+  BLACKLIST_STATS_ROW_LIMIT,
+  invalidateEmailHostCountsCache,
+} from '@/lib/abuse/blacklist-domain-stats';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
@@ -25,6 +28,7 @@ async function insertHostUsers(emailHost: string, count: number): Promise<void> 
 describe('GET /admin/api/abuse/blacklisted-domains', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
+    invalidateEmailHostCountsCache();
     jest.clearAllMocks();
     mockedGetUserFromAuth.mockResolvedValue({
       user: defineTestUser({ is_admin: true }),
@@ -33,6 +37,7 @@ describe('GET /admin/api/abuse/blacklisted-domains', () => {
   });
 
   afterEach(() => {
+    invalidateEmailHostCountsCache();
     jest.restoreAllMocks();
   });
 
@@ -66,6 +71,52 @@ describe('GET /admin/api/abuse/blacklisted-domains', () => {
       ],
       totalDomains: 4,
       totalBlockedUsers: 8,
+    });
+  });
+
+  it('reuses cached host counts while reading blacklist changes immediately', async () => {
+    await insertHostUsers('example.com', 1);
+    await insertBlacklistedDomains(['example.com']);
+    const selectSpy = jest.spyOn(readDb, 'select');
+
+    const first = await GET();
+    expect(first.status).toBe(200);
+    expect(selectSpy).toHaveBeenCalledTimes(2);
+    await expect(first.json()).resolves.toEqual({
+      domains: [{ domain: 'example.com', blockedCount: 1 }],
+      totalDomains: 1,
+      totalBlockedUsers: 1,
+    });
+
+    await insertTestUser({ google_user_email: 'second@example.com' });
+    await insertBlacklistedDomains(['example.org']);
+    selectSpy.mockClear();
+
+    const second = await GET();
+    expect(second.status).toBe(200);
+    expect(selectSpy).toHaveBeenCalledTimes(1);
+    await expect(second.json()).resolves.toEqual({
+      domains: [
+        { domain: 'example.com', blockedCount: 1 },
+        { domain: 'example.org', blockedCount: 0 },
+      ],
+      totalDomains: 2,
+      totalBlockedUsers: 1,
+    });
+
+    invalidateEmailHostCountsCache();
+    selectSpy.mockClear();
+
+    const third = await GET();
+    expect(third.status).toBe(200);
+    expect(selectSpy).toHaveBeenCalledTimes(2);
+    await expect(third.json()).resolves.toEqual({
+      domains: [
+        { domain: 'example.com', blockedCount: 2 },
+        { domain: 'example.org', blockedCount: 0 },
+      ],
+      totalDomains: 2,
+      totalBlockedUsers: 2,
     });
   });
 

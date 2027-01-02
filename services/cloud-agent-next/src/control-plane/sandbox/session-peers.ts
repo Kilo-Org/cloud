@@ -54,6 +54,12 @@ import { worktreeSubscriberKey } from './worktree-changes.js';
 
 const OWNER_KEY = 'control_plane_owner';
 const PENDING_WORKSPACE_STOP_PREFIX = 'control_plane_pending_workspace_stop/';
+/** The longest a pending workspace stop may be retained before it is dropped. */
+const PENDING_WORKSPACE_STOP_TTL_MS = 60 * 60 * 1000;
+/** The maximum number of redispatch retries before a pending stop is dropped. */
+const PENDING_WORKSPACE_STOP_MAX_ATTEMPTS = 12;
+/** The retry backoff ceiling; exponential growth never delays a retry further. */
+const PENDING_WORKSPACE_STOP_MAX_BACKOFF_MS = 5 * 60 * 1000;
 
 function absorbLateRejection<T>(promise: Promise<T>): Promise<T> {
   void promise.catch(() => {});
@@ -63,9 +69,15 @@ function absorbLateRejection<T>(promise: Promise<T>): Promise<T> {
 const pendingWorkspaceStopRecordSchema = z.object({
   payload: controlPlaneWorkspaceStoppedPayloadSchema,
   dueAt: z.number().int().nonnegative(),
+  attempts: z.number().int().nonnegative().optional(),
+  expiresAt: z.number().int().nonnegative().optional(),
 });
 
 type PendingWorkspaceStopRecord = z.infer<typeof pendingWorkspaceStopRecordSchema>;
+
+function pendingWorkspaceStopExpiresAt(record: PendingWorkspaceStopRecord): number {
+  return record.expiresAt ?? record.payload.requestedAt + PENDING_WORKSPACE_STOP_TTL_MS;
+}
 
 async function readStoredOwner(storage: DurableObjectStorage): Promise<string | null> {
   const stored = await storage.get<string>(OWNER_KEY);
@@ -245,13 +257,41 @@ export function createSessionPeers(
     return Math.max(1, reads.timers().sessionNotifyDeadlineMs);
   }
 
+  function workspaceStopBackoffMs(attempts: number): number {
+    const base = workspaceStopRetryMs();
+    const exponential = Math.min(
+      PENDING_WORKSPACE_STOP_MAX_BACKOFF_MS,
+      base * 2 ** Math.min(attempts, PENDING_WORKSPACE_STOP_MAX_ATTEMPTS)
+    );
+    return Math.max(base, exponential);
+  }
+
+  function dropPendingWorkspaceStop(
+    key: string,
+    sessionId: string,
+    reason: 'invalid' | 'expired' | 'max_attempts'
+  ): void {
+    storage.kv.delete(key);
+    logger
+      .withFields({
+        sandboxId,
+        sessionId,
+        event: 'pending_workspace_stop_dropped',
+        reason,
+      })
+      .warn('Dropped undeliverable pending workspace stop');
+  }
+
   function rememberPendingWorkspaceStop(
     sessionId: string,
     payload: ControlPlaneWorkspaceStoppedPayload
   ): void {
+    const now = Date.now();
     storage.kv.put(pendingWorkspaceStopKey(sessionId), {
       payload,
-      dueAt: Date.now() + workspaceStopRetryMs(),
+      dueAt: now + workspaceStopRetryMs(),
+      attempts: 0,
+      expiresAt: now + PENDING_WORKSPACE_STOP_TTL_MS,
     } satisfies PendingWorkspaceStopRecord);
   }
 
@@ -271,49 +311,60 @@ export function createSessionPeers(
     storage.kv.delete(key);
   }
 
-  function pendingWorkspaceStops(): Array<{
+  function pendingWorkspaceStops(now = Date.now()): Array<{
     key: string;
     sessionId: string;
     record: PendingWorkspaceStopRecord;
   }> {
     const entries: Array<{ key: string; sessionId: string; record: PendingWorkspaceStopRecord }> =
       [];
-    const invalidKeys: string[] = [];
     for (const [key, value] of storage.kv.list<unknown>({
       prefix: PENDING_WORKSPACE_STOP_PREFIX,
     })) {
+      const sessionId = key.slice(PENDING_WORKSPACE_STOP_PREFIX.length);
       const stored = pendingWorkspaceStopRecordSchema.safeParse(value);
       if (!stored.success) {
-        invalidKeys.push(key);
+        dropPendingWorkspaceStop(key, sessionId, 'invalid');
         continue;
       }
-      entries.push({
-        key,
-        sessionId: key.slice(PENDING_WORKSPACE_STOP_PREFIX.length),
-        record: stored.data,
-      });
+      const record = stored.data;
+      if (pendingWorkspaceStopExpiresAt(record) <= now) {
+        dropPendingWorkspaceStop(key, sessionId, 'expired');
+        continue;
+      }
+      if ((record.attempts ?? 0) >= PENDING_WORKSPACE_STOP_MAX_ATTEMPTS) {
+        dropPendingWorkspaceStop(key, sessionId, 'max_attempts');
+        continue;
+      }
+      entries.push({ key, sessionId, record });
     }
-    for (const key of invalidKeys) storage.kv.delete(key);
     return entries;
   }
 
   function redispatchPendingWorkspaceStops(now = Date.now()): void {
-    for (const entry of pendingWorkspaceStops()) {
+    for (const entry of pendingWorkspaceStops(now)) {
       if (entry.record.dueAt > now) continue;
       notifications.enqueue(entry.sessionId, {
         kind: 'workspace_stopped',
         payload: entry.record.payload,
       });
+      const attempts = (entry.record.attempts ?? 0) + 1;
+      if (attempts >= PENDING_WORKSPACE_STOP_MAX_ATTEMPTS) {
+        dropPendingWorkspaceStop(entry.key, entry.sessionId, 'max_attempts');
+        continue;
+      }
       storage.kv.put(entry.key, {
         payload: entry.record.payload,
-        dueAt: now + workspaceStopRetryMs(),
+        dueAt: now + workspaceStopBackoffMs(attempts),
+        attempts,
+        expiresAt: pendingWorkspaceStopExpiresAt(entry.record),
       } satisfies PendingWorkspaceStopRecord);
     }
   }
 
-  function earliestPendingWorkspaceStopAt(): number | null {
+  function earliestPendingWorkspaceStopAt(now = Date.now()): number | null {
     let earliest: number | null = null;
-    for (const entry of pendingWorkspaceStops()) {
+    for (const entry of pendingWorkspaceStops(now)) {
       if (earliest === null || entry.record.dueAt < earliest) earliest = entry.record.dueAt;
     }
     return earliest;
@@ -357,6 +408,8 @@ export function createSessionPeers(
           .warn('Review publication recovery warning');
       }
     }
+    let contentBytes = 0;
+    let hasEvents = false;
     const events = frame.events
       .filter(event => {
         if (event.type !== CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT) return true;
@@ -364,14 +417,23 @@ export function createSessionPeers(
         return false;
       })
       .flatMap(event => {
-        const bounded = boundIngestEvent(withoutSummaryWriteTelemetry(event));
-        return bounded === null ? [] : [bounded];
+        const measurement = { bytes: 0 };
+        const bounded = boundIngestEvent(withoutSummaryWriteTelemetry(event), measurement);
+        if (bounded === null) return [];
+        if (hasEvents) contentBytes += 1;
+        hasEvents = true;
+        contentBytes += measurement.bytes;
+        return [bounded];
       });
     if (events.length === 0) return;
-    notifications.enqueue(frame.sessionId, {
-      kind: 'events',
-      payload: { events },
-    });
+    notifications.enqueue(
+      frame.sessionId,
+      {
+        kind: 'events',
+        payload: { events },
+      },
+      contentBytes
+    );
   }
 
   /**

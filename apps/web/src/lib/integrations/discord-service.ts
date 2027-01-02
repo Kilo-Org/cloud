@@ -286,7 +286,7 @@ function legacyDiscordGuildCondition(guildId: string) {
  * Rows that record a server: its canonical row, plus a legacy row that carries
  * the server id only in `platform_account_id`.
  */
-function recordsDiscordGuildCondition(guildId: string) {
+export function recordsDiscordGuildCondition(guildId: string) {
   return or(
     eq(platform_integrations.platform_installation_id, guildId),
     legacyDiscordGuildCondition(guildId)
@@ -312,6 +312,37 @@ export async function getInstallationByGuildId(
     // A row that records the server in `platform_installation_id` is the one
     // inbound events resolve to. Prefer it over a legacy row that carries the
     // server id only in `platform_account_id`.
+    .orderBy(
+      sql`${platform_integrations.platform_installation_id} IS NULL`,
+      platform_integrations.id
+    )
+    .limit(1);
+
+  return integration || null;
+}
+
+/**
+ * Narrow sibling of `getInstallationByGuildId` selecting only the fields that
+ * decide whether a connection can act. Inbound gateway events check active
+ * status before any visible side effect, then the bot loads the full row when
+ * it processes the message, so this read avoids detoasting wide JSONB/array
+ * columns just to decide whether to proceed.
+ */
+export async function getInstallationStatusByGuildId(
+  guildId: string
+): Promise<Pick<PlatformIntegration, 'integration_status' | 'suspended_at'> | null> {
+  const [integration] = await db
+    .select({
+      integration_status: platform_integrations.integration_status,
+      suspended_at: platform_integrations.suspended_at,
+    })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.platform, PLATFORM.DISCORD),
+        recordsDiscordGuildCondition(guildId)
+      )
+    )
     .orderBy(
       sql`${platform_integrations.platform_installation_id} IS NULL`,
       platform_integrations.id
@@ -1334,13 +1365,12 @@ export async function postDiscordMessage(
   }
 }
 
-/**
- * Add a reaction to a Discord message using the Bot Token.
- */
-export async function addDiscordReaction(
+async function mutateDiscordReaction(
   channelId: string,
   messageId: string,
-  emoji: string
+  emoji: string,
+  method: 'PUT' | 'DELETE',
+  failureMessage: string
 ): Promise<{ ok: boolean; error?: string }> {
   const botToken = await readDiscordBotToken();
   if (!botToken) {
@@ -1368,7 +1398,7 @@ export async function addDiscordReaction(
         '@me',
       ]),
       {
-        method: 'PUT',
+        method,
         headers: { Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}` },
         signal: AbortSignal.timeout(DISCORD_API_TIMEOUT_MS),
       }
@@ -1380,8 +1410,25 @@ export async function addDiscordReaction(
 
     return { ok: true };
   } catch {
-    return { ok: false, error: 'Discord add reaction request failed' };
+    return { ok: false, error: failureMessage };
   }
+}
+
+/**
+ * Add a reaction to a Discord message using the Bot Token.
+ */
+export async function addDiscordReaction(
+  channelId: string,
+  messageId: string,
+  emoji: string
+): Promise<{ ok: boolean; error?: string }> {
+  return await mutateDiscordReaction(
+    channelId,
+    messageId,
+    emoji,
+    'PUT',
+    'Discord add reaction request failed'
+  );
 }
 
 /**
@@ -1392,44 +1439,11 @@ export async function removeDiscordReaction(
   messageId: string,
   emoji: string
 ): Promise<{ ok: boolean; error?: string }> {
-  const botToken = await readDiscordBotToken();
-  if (!botToken) {
-    return { ok: false, error: 'DISCORD_BOT_TOKEN is not configured' };
-  }
-
-  let validatedChannelId: string;
-  let validatedMessageId: string;
-  try {
-    validatedChannelId = parseDiscordSnowflake(channelId, 'channel ID');
-    validatedMessageId = parseDiscordSnowflake(messageId, 'message ID');
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'Invalid Discord ID' };
-  }
-
-  try {
-    const response = await fetch(
-      buildDiscordApiUrl([
-        'channels',
-        validatedChannelId,
-        'messages',
-        validatedMessageId,
-        'reactions',
-        emoji,
-        '@me',
-      ]),
-      {
-        method: 'DELETE',
-        headers: { Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}` },
-        signal: AbortSignal.timeout(DISCORD_API_TIMEOUT_MS),
-      }
-    );
-
-    if (!response.ok) {
-      return { ok: false, error: `Discord API ${response.status}` };
-    }
-
-    return { ok: true };
-  } catch {
-    return { ok: false, error: 'Discord remove reaction request failed' };
-  }
+  return await mutateDiscordReaction(
+    channelId,
+    messageId,
+    emoji,
+    'DELETE',
+    'Discord remove reaction request failed'
+  );
 }

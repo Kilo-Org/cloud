@@ -95,12 +95,12 @@ pnpm --filter cloudflare-security-auto-analysis exec wrangler queues list
 - `START_CALL_AMBIGUOUS` — ambiguous launch result; retry or fail on max attempts
 - `REQUEUE_TEMPORARY_PRECONDITION` — generic retryable precondition gate
 - `ACTOR_RESOLUTION_FAILED` — no eligible actor; owner blocked
-- `GITHUB_TOKEN_UNAVAILABLE` — actor resolved but no GitHub token
+- `GITHUB_TOKEN_UNAVAILABLE` — actor resolved but no GitHub token; permanent owner/integration failures requeue at the 6h owner cooldown, while per-finding orphans settle terminally as failed
 - `INVALID_CONFIG` — non-retryable config validation issue
 - `MISSING_OWNERSHIP` — invalid owner linkage
 - `PERMISSION_DENIED_PERMANENT` — non-retryable 403/forbidden
 - `UNSUPPORTED_SEVERITY` — unsupported finding severity
-- `INSUFFICIENT_CREDITS` — owner credit block, requeue with cooldown
+- `INSUFFICIENT_CREDITS` — owner credit block; claimed rows settle terminally as failed (no requeue)
 - `STATE_GUARD_REJECTED` — state guard failure (missing finding/session/user/context)
 - `SKIPPED_ALREADY_IN_PROGRESS` — analysis already running elsewhere
 - `SKIPPED_NO_LONGER_ELIGIBLE` — finding/config no longer eligible at launch time
@@ -111,11 +111,12 @@ pnpm --filter cloudflare-security-auto-analysis exec wrangler queues list
 
 - `INSUFFICIENT_CREDITS`
 - `ACTOR_RESOLUTION_FAILED`
+- `GITHUB_TOKEN_UNAVAILABLE` (6h pause)
 - `OPERATOR_PAUSE`
 
 ### Log fields for correlation
 
-- `job_id`, `queue_id`, `finding_id`, `claim_token`
+- `job_id`, `queue_id`, `finding_id`
 - `owned_by_organization_id` or `owned_by_user_id`
 - `from_state`, `to_state`, `attempt_count`, `failure_code`
 - `actor_user_id`, `actor_resolution_mode`
@@ -148,20 +149,78 @@ WHERE (q.queue_status = 'pending' AND q.claimed_at <= now() - interval '15 minut
 ORDER BY q.queue_status, q.claimed_at NULLS LAST;
 ```
 
-For stuck rows, manually transition them:
+For stuck rows, manually transition them. Each statement atomically updates both
+`security_analysis_queue` and the `security_findings` read projection to match the
+reconciler:
 
 ```sql
--- Requeue a stuck pending row
-UPDATE security_analysis_queue
-SET queue_status = 'queued', claim_token = NULL, claimed_at = NULL,
-    claimed_by_job_id = NULL, failure_code = NULL, updated_at = now()
-WHERE id = '<queue_id>' AND queue_status = 'pending';
+-- Fail a stuck pending row whose session registration could not be confirmed
+WITH failed_rows AS (
+  UPDATE security_analysis_queue
+  SET queue_status = 'failed',
+      attempt_count = attempt_count + 1,
+      next_retry_at = NULL,
+      updated_at = now()
+  WHERE id = '<queue_id>'
+    AND queue_status = 'pending'
+    AND claimed_at <= now() - interval '15 minutes'
+    AND failure_code = 'START_CALL_AMBIGUOUS'
+    AND last_error_redacted = 'Session registration could not be confirmed.'
+  RETURNING finding_id
+)
+UPDATE security_findings
+SET analysis_status = 'failed',
+    analysis_error = 'Session registration could not be confirmed.',
+    analysis_completed_at = now(),
+    updated_at = now()
+WHERE id IN (SELECT finding_id FROM failed_rows)
+  AND (ignored_reason IS NULL OR ignored_reason NOT LIKE 'superseded:%');
+
+-- Requeue any other stuck pending row
+WITH requeued_rows AS (
+  UPDATE security_analysis_queue
+  SET queue_status = 'queued',
+      claim_token = NULL,
+      claimed_at = NULL,
+      claimed_by_job_id = NULL,
+      failure_code = NULL,
+      last_error_redacted = NULL,
+      next_retry_at = NULL,
+      updated_at = now()
+  WHERE id = '<queue_id>'
+    AND queue_status = 'pending'
+    AND claimed_at <= now() - interval '15 minutes'
+    AND (failure_code IS DISTINCT FROM 'START_CALL_AMBIGUOUS'
+         OR last_error_redacted IS DISTINCT FROM 'Session registration could not be confirmed.')
+  RETURNING finding_id
+)
+UPDATE security_findings
+SET analysis_status = NULL,
+    updated_at = now()
+WHERE id IN (SELECT finding_id FROM requeued_rows);
 
 -- Fail a stuck running row
-UPDATE security_analysis_queue
-SET queue_status = 'failed', failure_code = 'RUN_LOST',
-    last_error_redacted = 'Manual reconciliation', updated_at = now()
-WHERE id = '<queue_id>' AND queue_status = 'running';
+WITH failed_rows AS (
+  UPDATE security_analysis_queue
+  SET queue_status = 'failed',
+      failure_code = 'RUN_LOST',
+      last_error_redacted = 'Manual reconciliation',
+      updated_at = now()
+  WHERE id = '<queue_id>'
+    AND queue_status = 'running'
+    AND updated_at <= now() - interval '2 hours'
+  RETURNING finding_id
+)
+UPDATE security_findings
+SET analysis_status = 'failed',
+    analysis_error = CASE
+      WHEN analysis_status = 'failed' AND analysis_error IS NOT NULL THEN analysis_error
+      ELSE 'Manual reconciliation'
+    END,
+    analysis_completed_at = coalesce(analysis_completed_at, now()),
+    updated_at = now()
+WHERE id IN (SELECT finding_id FROM failed_rows)
+  AND (ignored_reason IS NULL OR ignored_reason NOT LIKE 'superseded:%');
 ```
 
 Then the next cron run picks the requeued work up.
@@ -209,13 +268,21 @@ WHERE s.block_reason = 'INSUFFICIENT_CREDITS'
 GROUP BY s.owned_by_organization_id, s.owned_by_user_id, s.block_reason, s.blocked_until;
 ```
 
-Do not clear the block until credits are restored. After top-up, clear the block; the next cron run retries.
+Do not clear the block until credits are restored. Credit-gated claimed rows settle terminally as `failed`
+with `INSUFFICIENT_CREDITS` and are not requeued; the block only pauses new findings during the cooldown.
+After top-up, clear the block so new work can launch.
+
+Permanent owner/integration GitHub token failures pause discovery for 6 hours with
+`block_reason = 'GITHUB_TOKEN_UNAVAILABLE'`; a successful token resolution clears the pause. Per-finding
+orphans (missing `platform_integration_id`) fail terminally without pausing the owner.
 
 ### Rollback and kill-switch
 
 **Runtime secrets:** Production reads its runtime secrets from the STS bundle over the `STS`
-binding (caller `security-auto-analysis`); `CALLBACK_TOKEN_SECRET` and `NEXTAUTH_SECRET` resolve
-from production `/shared`. `ENVIRONMENT` fixes the source: `production` reads the bundle only and
+binding (caller `security-auto-analysis`); `NEXTAUTH_SECRET` resolves from production `/shared`.
+Production authenticates callbacks over the service binding, so `CALLBACK_TOKEN_SECRET` is not
+granted to the bundle and only the development `_DEV` binding serves the legacy callback HMAC.
+`ENVIRONMENT` fixes the source: `production` reads the bundle only and
 never falls back to the Secrets Store, `development` reads its own `_DEV` bindings, and any other
 value refuses every read. `INTERNAL_API_SECRET` is not in the bundle: production pins the
 lifecycle push to STS, and only the development binding serves the legacy push.

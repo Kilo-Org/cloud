@@ -19,6 +19,7 @@ let mockActiveTab = 'models';
 let mockCatalog: { id: string; context_length: number }[] | undefined;
 let mockHasUnsavedChanges = false;
 let mockInfoModelIdOverride: string | null | undefined;
+let mockGatewaySettings: { available: true; data_region: string | null } | undefined;
 let mockInfoProviderSlug: string | null = null;
 let mockProviders: unknown[] = [];
 
@@ -102,7 +103,9 @@ jest.mock('./useProvidersAndModelsAllowListsState', () => ({
   }),
 }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: undefined }),
+  useQuery: (options: unknown) => ({
+    data: options === 'gateway-settings' ? mockGatewaySettings : undefined,
+  }),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -191,59 +194,61 @@ jest.mock('@/components/ui/tabs', () => {
 });
 jest.mock('@/components/SetPageTitle', () => ({ SetPageTitle: () => null }));
 jest.mock('./ModelsTab', () => ({
-  ModelsTab: ({
-    canEdit,
-    newModelsDisabledByDefault,
-  }: {
+  ModelsTab: (props: {
     canEdit: boolean;
     newModelsDisabledByDefault: boolean;
-  }) =>
-    createElement('output', {
+    onOpenModelDetails: (modelId: string) => void;
+  }) => {
+    return createElement('output', {
       'data-tab': 'models',
-      'data-canedit': String(canEdit),
-      'data-new-models-disabled-by-default': String(newModelsDisabledByDefault),
-    }),
+      'data-canedit': String(props.canEdit),
+      'data-new-models-disabled-by-default': String(props.newModelsDisabledByDefault),
+    });
+  },
 }));
 jest.mock('./ProvidersTab', () => ({
-  ProvidersTab: ({ canEdit }: { canEdit: boolean }) =>
-    createElement('output', { 'data-tab': 'providers', 'data-canedit': String(canEdit) }),
+  ProvidersTab: (props: {
+    canEdit: boolean;
+    onOpenProviderDetails: (providerSlug: string) => void;
+  }) => {
+    return createElement('output', {
+      'data-tab': 'providers',
+      'data-canedit': String(props.canEdit),
+    });
+  },
 }));
 jest.mock('./ModelDetailsDialog', () => ({
-  ModelDetailsDialog: ({
-    canEdit,
-    infoBaseModel,
-    footer,
-  }: {
+  ModelDetailsDialog: (props: {
     canEdit: boolean;
+    dataRegion: string | null;
     infoBaseModel: { context_length: number | null } | null;
     footer: React.ReactNode;
-  }) =>
-    createElement(
+  }) => {
+    return createElement(
       'output',
       {
         'data-dialog': 'model',
-        'data-canedit': String(canEdit),
-        'data-context': infoBaseModel?.context_length ?? 'unknown',
+        'data-canedit': String(props.canEdit),
+        'data-context': props.infoBaseModel?.context_length ?? 'unknown',
+        'data-region': props.dataRegion ?? 'global',
       },
-      footer
-    ),
+      props.footer
+    );
+  },
 }));
 jest.mock('./ProviderDetailsDialog', () => ({
-  ProviderDetailsDialog: ({
-    canEdit,
-    infoProviderModels,
-    footer,
-  }: {
+  ProviderDetailsDialog: (props: {
     canEdit: boolean;
     infoProviderModels: { modelId: string; variantId: string }[];
     footer: React.ReactNode;
-  }) =>
-    createElement(
+  }) => {
+    return createElement(
       'output',
-      { 'data-dialog': 'provider', 'data-canedit': String(canEdit) },
-      infoProviderModels.map(({ modelId, variantId }) => `[${variantId} policy=${modelId}]`),
-      footer
-    ),
+      { 'data-dialog': 'provider', 'data-canedit': String(props.canEdit) },
+      props.infoProviderModels.map(({ modelId, variantId }) => `[${variantId} policy=${modelId}]`),
+      props.footer
+    );
+  },
 }));
 jest.mock('./AdvancedPoliciesTab', () => ({
   AdvancedPoliciesTab: ({ canEdit }: { canEdit: boolean }) =>
@@ -311,6 +316,8 @@ beforeEach(() => {
   mockHasUnsavedChanges = false;
   mockInfoModelIdOverride = undefined;
   mockInfoProviderSlug = null;
+  mockGatewaySettings = undefined;
+  mockGetGatewaySettingsQueryOptions.mockReturnValue('gateway-settings');
   mockProviders = [];
   mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
 });
@@ -346,6 +353,23 @@ describe('model details context window', () => {
     mockCatalog = catalog;
     expect(renderPage()).toContain(`data-context="${expected}"`);
   });
+});
+
+describe('inference region of the details dialogs', () => {
+  it.each([
+    { gateway: undefined, expected: 'eu' },
+    { gateway: { available: true as const, data_region: 'us' }, expected: 'us' },
+    { gateway: { available: true as const, data_region: null }, expected: 'global' },
+  ])(
+    'uses the stored region only until gateway settings load ($expected)',
+    ({ gateway, expected }) => {
+      mockUseOrganizationWithMembers.mockReturnValue({
+        data: { ...mockOrganization, settings: { data_region: 'eu' } },
+      });
+      mockGatewaySettings = gateway;
+      expect(renderPage()).toContain(`data-region="${expected}"`);
+    }
+  );
 });
 
 describe('provider details model rows', () => {
@@ -451,8 +475,15 @@ describe('OrganizationProvidersAndModelsPage initial render and tab mounting', (
       initialOrganization: { plan: 'enterprise', settings: {} },
     });
 
+    expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org_123');
     expect(html).toContain('data-tab="models"');
     expect(html).not.toContain('data-card="auto-routing"');
+  });
+
+  it('keeps withMembers observed when initialOrganization is omitted', () => {
+    renderPage('member');
+
+    expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org_123');
   });
 
   it('renders the Teams routing view immediately from initialOrganization while withMembers is pending', () => {

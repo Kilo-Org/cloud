@@ -34,7 +34,7 @@ ownership in `.github/CODEOWNERS`:
 
 ## CI Crypto-Regression Guard
 
-`scripts/pqc-crypto-guard.mjs` (executed by `pnpm run test:dependency-security` in CI) enforces a
+`scripts/pqc-crypto-guard.mjs` (executed by `node --test scripts/pqc-crypto-guard.test.mjs` in the `repo-guards` CI job) enforces a
 ratchet across tracked production sources:
 
 - Blocks net-new `MD5`, `SHA-1`, non-PQ `ELBSecurityPolicy-TLS13-1-2-*` policies, `ec_paramgen_curve:P-256`

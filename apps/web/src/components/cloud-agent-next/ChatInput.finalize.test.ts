@@ -1,9 +1,10 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { installLinkedomDom as installLinkedomDomBase } from './linkedom-test-utils';
 
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
+import type * as CloudAgentAttachmentUploadModule from '@/hooks/useCloudAgentAttachmentUpload';
 import type {
   CloudAgentAttachmentFile,
   UseCloudAgentAttachmentUploadReturn,
@@ -17,9 +18,15 @@ jest.mock('sonner', () => ({
   },
 }));
 
-jest.mock('@/hooks/useCloudAgentAttachmentUpload', () => ({
-  useCloudAgentAttachmentUpload: jest.fn(),
-}));
+jest.mock('@/hooks/useCloudAgentAttachmentUpload', () => {
+  const actual = jest.requireActual<typeof CloudAgentAttachmentUploadModule>(
+    '@/hooks/useCloudAgentAttachmentUpload'
+  );
+  return {
+    shouldCancelCloudAgentAttachmentUpload: actual.shouldCancelCloudAgentAttachmentUpload,
+    useCloudAgentAttachmentUpload: jest.fn(),
+  };
+});
 
 // Presentational children pull heavy provider/alias dependencies that the
 // jest module map does not resolve; this test only drives the composer's own
@@ -73,75 +80,17 @@ if (typeof globalThis.cancelAnimationFrame === 'undefined') {
   });
 }
 
-type LinkedomParseHtml = (html: string) => {
-  document: Document;
-  window: typeof globalThis & {
-    Event: typeof Event;
-    HTMLTextAreaElement: typeof HTMLTextAreaElement;
-  };
-};
-
-/** linkedom lives in the monorepo pnpm store (transitive); resolve from here. */
-function installLinkedomDom(): {
-  cleanup: () => void;
-  container: HTMLElement;
-  window: Window;
-} {
-  const requireFromHere = createRequire(__filename);
-  const loadLinkedom = (): { parseHTML: LinkedomParseHtml } => {
-    try {
-      return requireFromHere('linkedom') as { parseHTML: LinkedomParseHtml };
-    } catch {
-      return requireFromHere(
-        '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
-      ) as { parseHTML: LinkedomParseHtml };
-    }
-  };
-  const { parseHTML } = loadLinkedom();
-  const { window, document } = parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-
-  const previous = {
-    window: globalThis.window,
-    document: globalThis.document,
-    HTMLElement: globalThis.HTMLElement,
-    Element: globalThis.Element,
-    Node: globalThis.Node,
-    Event: globalThis.Event,
-    IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
-      .IS_REACT_ACT_ENVIRONMENT,
-  };
-
-  Object.assign(globalThis, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Event: window.Event,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-
+function installLinkedomDom() {
+  const dom = installLinkedomDomBase();
   // Linkedom has no layout, so the slash-command autocomplete's scrollIntoView
   // call would otherwise throw inside its effect.
-  if (!('scrollIntoView' in window.HTMLElement.prototype)) {
-    Object.defineProperty(window.HTMLElement.prototype, 'scrollIntoView', {
+  if (!('scrollIntoView' in dom.window.HTMLElement.prototype)) {
+    Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollIntoView', {
       configurable: true,
       value: () => {},
     });
   }
-
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-
-  return {
-    container: container as unknown as HTMLElement,
-    window: window as unknown as Window,
-    cleanup: () => {
-      Object.assign(globalThis, previous);
-    },
-  };
+  return dom;
 }
 
 function buildMockUpload(
@@ -153,6 +102,7 @@ function buildMockUpload(
     removeAttachment: jest.fn(),
     clearAttachments: jest.fn(),
     replaceAttachments: jest.fn(),
+    discardAttachments: jest.fn(),
     hasUploadingAttachments: false,
     getAttachmentsData: jest.fn<() => CloudAgentAttachments | undefined>(),
     finalizeAttachments: jest.fn(async () => undefined),
@@ -1039,6 +989,63 @@ describe('ChatInput finalize failure', () => {
         });
         dom.cleanup();
         revokePreview.mockRestore();
+      }
+    }
+  );
+
+  it.each(['processing', 'pending', 'uploading'] as const)(
+    'normalizes restored %s attachments as interrupted errors until they finish',
+    async status => {
+      const inFlight: CloudAgentAttachmentFile = {
+        id: 'in-flight',
+        file: new File(['notes'], 'notes.txt', { type: 'text/plain' }),
+        contentType: 'text/plain',
+        kind: 'document',
+        status,
+        progress: 50,
+      };
+      const complete: CloudAgentAttachmentFile = {
+        ...inFlight,
+        id: 'complete',
+        status: 'complete',
+        progress: 100,
+        r2Key: 'owner/cloud-agent/message/notes.txt',
+      };
+      const upload = buildMockUpload({ attachments: [inFlight, complete] });
+      mockedUseCloudAgentAttachmentUpload.mockReturnValue(upload);
+      const dom = installLinkedomDom();
+      let root!: Root;
+      const render = (conversationKey: string) => {
+        act(() => {
+          root.render(
+            createElement(ChatInput, {
+              onSend: jest.fn(async () => true),
+              conversationKey,
+              attachmentUploadOptions: { messageUuid: 'test-message-uuid' },
+            })
+          );
+        });
+      };
+      try {
+        act(() => {
+          root = createRoot(dom.container);
+        });
+        render('chat-a');
+        render('chat-b');
+        render('chat-a');
+
+        const restored = (upload.replaceAttachments as jest.Mock).mock.calls.at(-1)?.[0] as
+          | CloudAgentAttachmentFile[]
+          | undefined;
+        expect(restored).toEqual([
+          { ...inFlight, status: 'error', error: 'Upload interrupted' },
+          complete,
+        ]);
+      } finally {
+        act(() => {
+          root.unmount();
+        });
+        dom.cleanup();
       }
     }
   );

@@ -1,4 +1,5 @@
-import type { WorktreeFileQuery } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import { z } from 'zod';
+import { worktreeChangesScopeSchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 
 export const CHAT_TAB_ID = 'chat' as const;
 
@@ -8,25 +9,36 @@ export type WorkspaceTabId = typeof CHAT_TAB_ID | TerminalTabId | FileTabId;
 export const WORKTREE_FILE_VIEW_MODES = ['diff', 'expanded', 'preview'] as const;
 export type WorktreeFileViewMode = (typeof WORKTREE_FILE_VIEW_MODES)[number];
 
-export type TerminalWorkspaceTab = {
-  id: string;
-  title: string;
-  cloudAgentSessionId: string;
+export const WORKSPACE_TAB_SCOPE_KINDS = ['worktree', 'session'] as const;
+export type WorkspaceTabScopeKind = (typeof WORKSPACE_TAB_SCOPE_KINDS)[number];
+export const workspaceTabScopeSchema = z
+  .string()
+  .regex(new RegExp(`^(?:${WORKSPACE_TAB_SCOPE_KINDS.join('|')}):.+$`));
+export const fileModeSchema = z.enum(WORKTREE_FILE_VIEW_MODES);
+export const terminalTabSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  cloudAgentSessionId: z.string(),
   /** The PTY the tab shows, so that a page load attaches to it again. */
-  ptyId?: string;
-};
+  ptyId: z.string().optional(),
+});
+export const fileTabSchema = z.object({
+  path: z.string(),
+  scope: worktreeChangesScopeSchema.optional(),
+  mode: fileModeSchema.optional(),
+});
+export const workspaceTabsStateSchema = z.object({
+  activeTabId: z.string(),
+  terminals: z.array(terminalTabSchema),
+  files: z.array(fileTabSchema),
+  nextTerminalNumber: z.number(),
+});
 
-export type FileWorkspaceTab = {
-  path: string;
-  scope?: WorktreeFileQuery['scope'];
-  mode?: WorktreeFileViewMode;
-};
-
-export type WorkspaceTabsState = {
+export type TerminalWorkspaceTab = z.infer<typeof terminalTabSchema>;
+export type FileWorkspaceTab = z.infer<typeof fileTabSchema>;
+export type StoredWorkspaceTabsState = z.infer<typeof workspaceTabsStateSchema>;
+export type WorkspaceTabsState = Omit<StoredWorkspaceTabsState, 'activeTabId'> & {
   activeTabId: WorkspaceTabId;
-  terminals: TerminalWorkspaceTab[];
-  files: FileWorkspaceTab[];
-  nextTerminalNumber: number;
 };
 
 export function terminalTabId(terminalId: string): TerminalTabId {
@@ -44,12 +56,16 @@ export function terminalIdFromTabId(tabId: WorkspaceTabId): string | null {
   return tabId.slice('terminal:'.length);
 }
 
+function workspaceTabScope(kind: WorkspaceTabScopeKind, id: string): string {
+  return `${kind}:${id}`;
+}
+
 export function getWorkspaceTabScope(
   worktreeId: string | null | undefined,
   kiloSessionId: string | null | undefined
 ): string | null {
-  if (worktreeId) return `worktree:${worktreeId}`;
-  if (kiloSessionId) return `session:${kiloSessionId}`;
+  if (worktreeId) return workspaceTabScope(WORKSPACE_TAB_SCOPE_KINDS[0], worktreeId);
+  if (kiloSessionId) return workspaceTabScope(WORKSPACE_TAB_SCOPE_KINDS[1], kiloSessionId);
   return null;
 }
 

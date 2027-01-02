@@ -11,12 +11,19 @@ import {
 } from '@kilocode/uts-contracts';
 import { decodeJwt, generateKeyPair, SignJWT } from 'jose';
 import { z } from 'zod';
-import { authDir, stsOrigin, utsOrigin } from '../../../dev/local/auth/paths';
+import {
+  authDir,
+  localAuthOrigins,
+  localServiceOrigin,
+  readLocalPortOffset,
+} from '../../../dev/local/auth/paths';
 import { DEV_ACCOUNT_ID, DEV_SIGN_PATH } from '../src/dev-paths';
 import { dpopKey } from './dpop';
 
+const offset = readLocalPortOffset();
+const { stsOrigin, utsOrigin } = localAuthOrigins(offset);
+const eventService = localServiceOrigin(8809, offset);
 const account = { id: DEV_ACCOUNT_ID, email: 'local-developer@example.test' };
-const eventService = 'http://localhost:8809';
 const scope = EVENT_SERVICE_SUBSCRIBE_SCOPE;
 const localKey = (name: string) =>
   z

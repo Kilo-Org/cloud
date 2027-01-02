@@ -210,8 +210,8 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('scheduled signal tick against Axiom and the KWF intake', () => {

@@ -49,6 +49,8 @@ describe('routing lookup keys', () => {
     expect(query.sql).toContain('ORDER BY value COLLATE "C"');
     expect(query.sql).toContain('WHERE NOT EXISTS');
     expect(query.sql).toContain('ON CONFLICT');
+    expect(query.sql).toContain('DO NOTHING');
+    expect(query.sql).not.toContain('DO UPDATE');
   });
   test('null pairs emit only a typed empty routing dictionary relation without DML', () => {
     const query = new PgDialect().sqlToQuery(

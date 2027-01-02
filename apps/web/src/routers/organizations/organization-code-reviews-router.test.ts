@@ -38,7 +38,9 @@ jest.mock('@/lib/cloud-agent-next/sandbox-allocation-offers', () => ({
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
 import { GATE_THRESHOLDS, REVIEW_STYLES } from '@kilocode/app-shared/code-review';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { organizationReviewAgentRouter } from './organization-code-reviews-router';
 import { runWithConcurrentAgentConfigWrite } from '@/lib/agent-config/db/agent-config-lock-waiter';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -53,6 +55,12 @@ import {
   work_grant_root_retirements,
 } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ reviewAgent: organizationReviewAgentRouter }),
+});
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 const createdOrganizationIds: string[] = [];
 
 async function createFixtureOrganization() {
@@ -326,6 +334,62 @@ describe('organization review agent router: toggleReviewAgent', () => {
     });
 
     expect(seenOptions).toEqual([undefined, undefined]);
+    mockEnrollSelectedGitLabProjects.mockReset();
+  });
+
+  it('restores only the enabled flag when GitLab enable settlement fails', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+      runtime_state: {
+        uts_work_grants: { [`review-installation:${crypto.randomUUID()}`]: 'not-a-uuid' },
+      },
+    });
+    const before = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    mockEnrollSelectedGitLabProjects.mockImplementationOnce(async (...args: unknown[]) => {
+      const onCommitInTx = args[2];
+      if (typeof onCommitInTx !== 'function') throw new Error('missing commit callback');
+      await db.transaction(async tx => {
+        await onCommitInTx(tx);
+      });
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.toggleReviewAgent({
+        organizationId: organization.id,
+        platform: 'gitlab',
+        isEnabled: true,
+      })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Code review could not finish enabling. Try again.',
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.is_enabled).toBe(false);
+    expect(stored?.config_revision).toBe((before?.config_revision ?? 0) + 1);
+    expect(stored?.config).toEqual(before?.config);
     mockEnrollSelectedGitLabProjects.mockReset();
   });
 });
@@ -1950,6 +2014,33 @@ describe('organization review agent router: skip bot pull requests', () => {
         skip_bot_pull_requests: false,
       })
     );
+  });
+
+  it('clamps GitLab capability settings when reading a stored organization config', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      is_enabled: false,
+      created_by: owner.id,
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'all',
+        selected_repository_ids: [101],
+        skip_bot_pull_requests: false,
+      },
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    const returned = await caller.organizations.reviewAgent.getReviewConfig({
+      organizationId: organization.id,
+      platform: 'gitlab',
+    });
+    expect(returned.repositorySelectionMode).toBe('selected');
+    expect(returned.skipBotPullRequests).toBe(true);
   });
 });
 

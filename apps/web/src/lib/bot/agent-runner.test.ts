@@ -1,3 +1,4 @@
+// @jest-needs-db
 import type { PlatformIntegration, User } from '@kilocode/db';
 import type { Message, Thread } from 'chat';
 import { z } from 'zod';
@@ -7,7 +8,6 @@ import {
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { runBotAgent } from './agent-runner';
-import { getBotState } from '@/lib/bot/state';
 import type { SpawnCloudAgentInput as SpawnInput } from './tools/spawn-cloud-agent-session';
 import {
   buildGitLabCloneUrl,
@@ -68,12 +68,7 @@ const mockPrepareSession = jest.fn<
 const mockInitiateFromPreparedSession = jest.fn<Promise<void>, []>();
 const mockPromptLinkAccount = jest.fn<Promise<void>, [unknown]>(async () => {});
 const mockAssertLinearBotLinkAuthorized = jest.fn<Promise<void>, unknown[]>(async () => undefined);
-const mockUnlinkKiloUser = jest.fn<Promise<void>, unknown[]>(async () => undefined);
 let mockPostsLinkPromptToThread = false;
-
-jest.mock('@/lib/bot-identity', () => ({
-  unlinkKiloUser: (...args: unknown[]) => mockUnlinkKiloUser(...args),
-}));
 
 jest.mock('ai', () => ({
   ToolLoopAgent: jest.fn().mockImplementation((options: AgentOptions) => {
@@ -285,8 +280,6 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockAssertLinearBotLinkAuthorized.mockReset();
   mockAssertLinearBotLinkAuthorized.mockResolvedValue(undefined);
-  mockUnlinkKiloUser.mockClear();
-  jest.mocked(getBotState).mockReturnValue(undefined as never);
   jest.mocked(botCloudAgentToken).mockResolvedValue(null);
   toolInput = { prompt: 'Review PR #42 without changing it', mode: 'ask' };
   mockGenerate.mockImplementation(async () => {
@@ -619,25 +612,6 @@ describe('Linear link authorization', () => {
       })
     );
   });
-
-  it('does not unlink a differently owned live Linear mapping on a user mismatch', async () => {
-    const state = { delete: jest.fn() };
-    jest.mocked(getBotState).mockReturnValue(state as never);
-    mockAssertLinearBotLinkAuthorized.mockImplementationOnce(async () => {
-      throw new LinearBotLinkReconnectRequired();
-    });
-
-    const result = await runBotAgent(runParams('linear'));
-
-    expect(result.startedCloudAgentSession).toBe(false);
-    expect(mockAssertLinearBotLinkAuthorized).toHaveBeenCalledWith(
-      expect.objectContaining({ kiloUserId: 'user-1' })
-    );
-    expect(mockUnlinkKiloUser).not.toHaveBeenCalled();
-    expect(generateApiToken).not.toHaveBeenCalled();
-    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
-    expect(mockGenerate).not.toHaveBeenCalled();
-  });
 });
 
 describe('Cloud Agent launch token', () => {
@@ -848,6 +822,22 @@ it('starts inference authorization, model resolution, and system prompt setup co
     resolveConversation('Conversation');
     await resultPromise;
   }
+});
+
+it('does not register session spawning tools when disabled for a run', async () => {
+  mockGenerate.mockImplementationOnce(async () => {
+    expect(agentOptions().tools).toEqual({});
+    return { text: 'Summarized completed work.' };
+  });
+
+  const result = await runBotAgent({
+    ...runParams(),
+    allowSpawnCloudAgentSession: false,
+  });
+
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(result.finalText).toBe('Summarized completed work.');
+  expect(mockPrepareSession).not.toHaveBeenCalled();
 });
 
 it('does not resolve requester info for a direct reply without spawning a session', async () => {

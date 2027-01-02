@@ -59,6 +59,29 @@ describe('affiliate-events', () => {
       .where(eq(user_affiliate_events.user_id, userId));
   }
 
+  function createCountingDatabase() {
+    const queryCounts = {
+      select: 0,
+      update: 0,
+      insert: 0,
+      delete: 0,
+      execute: 0,
+    };
+    const database = new Proxy(db, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && property in queryCounts) {
+          const method = Reflect.get(target, property, receiver) as (...args: unknown[]) => unknown;
+          return (...args: unknown[]) => {
+            queryCounts[property as keyof typeof queryCounts] += 1;
+            return method.apply(target, args);
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    }) as typeof db;
+    return { database, queryCounts };
+  }
+
   async function createQueuedSaleEvent(params?: { stripeChargeId?: string }) {
     const user = await insertTestUser();
     const stripeChargeId = params?.stripeChargeId ?? 'ch_sale_test_123';
@@ -355,6 +378,314 @@ describe('affiliate-events', () => {
     expect(rows.filter(row => row.event_type === 'signup')).toHaveLength(1);
     expect(rows.filter(row => row.event_type === 'trial_start')).toHaveLength(1);
     expect(rows.find(row => row.event_type === 'trial_start')?.delivery_state).toBe('blocked');
+  });
+
+  it('records affiliate attribution and queues the parent event in one database statement', async () => {
+    const user = await insertTestUser();
+    const { recordAffiliateAttributionAndQueueParentEvent } =
+      await import('@/lib/impact/affiliate-events');
+    const { database, queryCounts } = createCountingDatabase();
+
+    const parentEvent = await recordAffiliateAttributionAndQueueParentEvent({
+      database,
+      userId: user.id,
+      provider: 'impact',
+      trackingId: 'impact-click-single-statement',
+      customerEmail: user.google_user_email,
+      eventDate: new Date('2026-04-09T10:00:00.000Z'),
+    });
+
+    expect(queryCounts).toEqual({
+      select: 0,
+      update: 0,
+      insert: 0,
+      delete: 0,
+      execute: 1,
+    });
+    expect(parentEvent).not.toBeNull();
+    expect(parentEvent).toMatchObject({
+      user_id: user.id,
+      provider: 'impact',
+      event_type: 'signup',
+      dedupe_key: `affiliate:impact:signup:${user.id}`,
+      delivery_state: 'queued',
+    });
+    expect(parentEvent?.payload_json).toMatchObject({
+      trackingId: 'impact-click-single-statement',
+      customerId: user.id,
+      orderId: 'IR_AN_64_TS',
+    });
+
+    const attributions = await db
+      .select()
+      .from(user_affiliate_attributions)
+      .where(eq(user_affiliate_attributions.user_id, user.id));
+    expect(attributions).toHaveLength(1);
+    expect(attributions[0]).toMatchObject({
+      provider: 'impact',
+      tracking_id: 'impact-click-single-statement',
+    });
+
+    const events = await getUserAffiliateEvents(user.id);
+    expect(events).toHaveLength(1);
+    expect(events[0].id).toBe(parentEvent?.id);
+  });
+
+  it('returns the existing parent event for an existing attribution with one statement and no rewrite', async () => {
+    const user = await insertTestUser();
+    const { recordAffiliateAttributionAndQueueParentEvent } =
+      await import('@/lib/impact/affiliate-events');
+
+    const firstParentEvent = await recordAffiliateAttributionAndQueueParentEvent({
+      userId: user.id,
+      provider: 'impact',
+      trackingId: 'impact-click-first',
+      customerEmail: user.google_user_email,
+      eventDate: new Date('2026-04-09T10:00:00.000Z'),
+    });
+    expect(firstParentEvent).not.toBeNull();
+
+    const { database, queryCounts } = createCountingDatabase();
+    const repeatedParentEvent = await recordAffiliateAttributionAndQueueParentEvent({
+      database,
+      userId: user.id,
+      provider: 'impact',
+      trackingId: 'impact-click-second',
+      customerEmail: user.google_user_email,
+      eventDate: new Date('2026-04-09T11:00:00.000Z'),
+    });
+
+    expect(queryCounts).toEqual({
+      select: 0,
+      update: 0,
+      insert: 0,
+      delete: 0,
+      execute: 1,
+    });
+    expect(repeatedParentEvent?.id).toBe(firstParentEvent?.id);
+
+    const attributions = await db
+      .select()
+      .from(user_affiliate_attributions)
+      .where(eq(user_affiliate_attributions.user_id, user.id));
+    expect(attributions).toHaveLength(1);
+    expect(attributions[0].tracking_id).toBe('impact-click-first');
+
+    const events = await getUserAffiliateEvents(user.id);
+    expect(events).toHaveLength(1);
+    expect(events[0].payload_json.trackingId).toBe('impact-click-first');
+  });
+
+  it('returns null without creating a parent event when attribution exists without one', async () => {
+    const user = await insertTestUser();
+    await db.insert(user_affiliate_attributions).values({
+      user_id: user.id,
+      provider: 'impact',
+      tracking_id: 'impact-click-existing',
+    });
+    const { recordAffiliateAttributionAndQueueParentEvent } =
+      await import('@/lib/impact/affiliate-events');
+    const { database, queryCounts } = createCountingDatabase();
+
+    const parentEvent = await recordAffiliateAttributionAndQueueParentEvent({
+      database,
+      userId: user.id,
+      provider: 'impact',
+      trackingId: 'impact-click-different',
+      customerEmail: user.google_user_email,
+      eventDate: new Date('2026-04-09T10:00:00.000Z'),
+    });
+
+    expect(parentEvent).toBeNull();
+    expect(queryCounts).toEqual({
+      select: 1,
+      update: 0,
+      insert: 0,
+      delete: 0,
+      execute: 1,
+    });
+    expect(await getUserAffiliateEvents(user.id)).toHaveLength(0);
+
+    const attributions = await db
+      .select()
+      .from(user_affiliate_attributions)
+      .where(eq(user_affiliate_attributions.user_id, user.id));
+    expect(attributions).toHaveLength(1);
+    expect(attributions[0].tracking_id).toBe('impact-click-existing');
+  });
+
+  it('returns the concurrently committed parent event after waiting on an attribution conflict', async () => {
+    const user = await insertTestUser();
+    const { recordAffiliateAttributionAndQueueParentEvent } =
+      await import('@/lib/impact/affiliate-events');
+    const dedupeKey = `affiliate:impact:signup:${user.id}`;
+    const blockerReady = Promise.withResolvers<void>();
+    const blockerGate = Promise.withResolvers<void>();
+    let blockerTx: Promise<string> | undefined;
+    let recordPromise: ReturnType<typeof recordAffiliateAttributionAndQueueParentEvent> | undefined;
+
+    try {
+      let blockerPid = 0;
+      blockerTx = db.transaction(async tx => {
+        const pidResult = await tx.execute<{ pid: number | string }>(
+          sql`SELECT pg_backend_pid() AS pid`
+        );
+        blockerPid = Number(pidResult.rows[0]?.pid);
+        await tx.insert(user_affiliate_attributions).values({
+          user_id: user.id,
+          provider: 'impact',
+          tracking_id: 'impact-click-concurrent-first',
+        });
+        const [event] = await tx
+          .insert(user_affiliate_events)
+          .values({
+            user_id: user.id,
+            provider: 'impact',
+            event_type: 'signup',
+            dedupe_key: dedupeKey,
+            delivery_state: 'queued',
+            payload_json: {
+              trackingId: 'impact-click-concurrent-first',
+              customerId: user.id,
+              customerEmailHash: 'hash',
+              orderId: 'IR_AN_64_TS',
+              eventDate: '2026-04-09T09:00:00.000Z',
+            },
+          })
+          .returning();
+        blockerReady.resolve();
+        await blockerGate.promise;
+        return event.id;
+      });
+
+      await blockerReady.promise;
+      let settled = false;
+      recordPromise = recordAffiliateAttributionAndQueueParentEvent({
+        userId: user.id,
+        provider: 'impact',
+        trackingId: 'impact-click-concurrent-second',
+        customerEmail: user.google_user_email,
+        eventDate: new Date('2026-04-09T10:00:00.000Z'),
+      }).finally(() => {
+        settled = true;
+      });
+
+      const deadline = Date.now() + 5_000;
+      let blockedByBlocker = false;
+      while (!settled && !blockedByBlocker && Date.now() < deadline) {
+        const waiters = await db.execute(
+          sql`SELECT 1 FROM pg_stat_activity WHERE ${blockerPid} = ANY(pg_blocking_pids(pid))`
+        );
+        blockedByBlocker = waiters.rows.length > 0;
+        if (!blockedByBlocker && !settled) {
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      }
+      expect(blockedByBlocker).toBe(true);
+      expect(settled).toBe(false);
+
+      blockerGate.resolve();
+      const existingEventId = await blockerTx;
+      blockerTx = undefined;
+
+      const parentEvent = await recordPromise;
+      expect(parentEvent?.id).toBe(existingEventId);
+      expect(parentEvent?.payload_json.trackingId).toBe('impact-click-concurrent-first');
+
+      const events = await getUserAffiliateEvents(user.id);
+      expect(events).toHaveLength(1);
+      expect(events[0].id).toBe(existingEventId);
+
+      const attributions = await db
+        .select()
+        .from(user_affiliate_attributions)
+        .where(eq(user_affiliate_attributions.user_id, user.id));
+      expect(attributions).toHaveLength(1);
+      expect(attributions[0].tracking_id).toBe('impact-click-concurrent-first');
+    } finally {
+      blockerGate.resolve();
+      await blockerTx?.catch(() => undefined);
+      await recordPromise?.catch(() => undefined);
+    }
+  });
+
+  it('reuses a pre-existing parent event when inserting a new attribution in one statement', async () => {
+    const user = await insertTestUser();
+    const dedupeKey = `affiliate:impact:signup:${user.id}`;
+    const [existingParentEvent] = await db
+      .insert(user_affiliate_events)
+      .values({
+        user_id: user.id,
+        provider: 'impact',
+        event_type: 'signup',
+        dedupe_key: dedupeKey,
+        delivery_state: 'queued',
+        payload_json: {
+          trackingId: 'impact-click-original-parent',
+          customerId: user.id,
+          customerEmailHash: 'hash',
+          orderId: 'IR_AN_64_TS',
+          eventDate: '2026-04-09T09:00:00.000Z',
+        },
+      })
+      .returning();
+    const { recordAffiliateAttributionAndQueueParentEvent } =
+      await import('@/lib/impact/affiliate-events');
+    const { database, queryCounts } = createCountingDatabase();
+
+    const parentEvent = await recordAffiliateAttributionAndQueueParentEvent({
+      database,
+      userId: user.id,
+      provider: 'impact',
+      trackingId: 'impact-click-new-attribution',
+      customerEmail: user.google_user_email,
+      eventDate: new Date('2026-04-09T10:00:00.000Z'),
+    });
+
+    expect(queryCounts).toEqual({
+      select: 0,
+      update: 0,
+      insert: 0,
+      delete: 0,
+      execute: 1,
+    });
+    expect(parentEvent?.id).toBe(existingParentEvent.id);
+
+    const attributions = await db
+      .select()
+      .from(user_affiliate_attributions)
+      .where(eq(user_affiliate_attributions.user_id, user.id));
+    expect(attributions).toHaveLength(1);
+    expect(attributions[0].tracking_id).toBe('impact-click-new-attribution');
+
+    const events = await getUserAffiliateEvents(user.id);
+    expect(events).toHaveLength(1);
+    expect(events[0].payload_json.trackingId).toBe('impact-click-original-parent');
+  });
+
+  it('short-circuits empty tracking IDs without touching the database', async () => {
+    const user = await insertTestUser();
+    const { recordAffiliateAttributionAndQueueParentEvent } =
+      await import('@/lib/impact/affiliate-events');
+    const { database, queryCounts } = createCountingDatabase();
+
+    const parentEvent = await recordAffiliateAttributionAndQueueParentEvent({
+      database,
+      userId: user.id,
+      provider: 'impact',
+      trackingId: '   ',
+      customerEmail: user.google_user_email,
+      eventDate: new Date('2026-04-09T10:00:00.000Z'),
+    });
+
+    expect(parentEvent).toBeNull();
+    expect(queryCounts).toEqual({
+      select: 0,
+      update: 0,
+      insert: 0,
+      delete: 0,
+      execute: 0,
+    });
   });
 
   it('delivers a parent event before its blocked child and leaves the child queued until the processing gap passes', async () => {

@@ -118,7 +118,11 @@ afterEach(() => {
 test('an unexpected authority exception is attributed without leaking request values', async () => {
   const failure = Object.assign(
     new Error(`callback=${callbackPath} reauth=${reauth} cookie=${sessionCookie} state=${state}`),
-    { code: '57014' }
+    {
+      code: '57014',
+      cause: new Error(`cause-state=${state}`),
+      stack: `stack-callback=${callbackPath}`,
+    }
   );
   jest.mocked(readBrowserAuthority).mockRejectedValue(failure);
 
@@ -141,9 +145,27 @@ test('an unexpected authority exception is attributed without leaking request va
   expect(logged).not.toContain(state);
   expect(logged).not.toContain(failure.message);
   expect(captureException).toHaveBeenCalledTimes(1);
-  expect(captureException).toHaveBeenCalledWith(failure, {
-    tags: { route: '/api/auth/uts/start', operation: 'read_authority' },
+  const [captured, options] = jest.mocked(captureException).mock.calls[0] ?? [];
+  expect(captured).toBeInstanceOf(Error);
+  expect(captured).not.toBe(failure);
+  expect((captured as Error).name).toBe('Error');
+  expect((captured as Error).message).toBe('UTS start failed: read_authority');
+  expect((captured as Error).cause).toBeUndefined();
+  expect(options).toEqual({
+    tags: {
+      route: '/api/auth/uts/start',
+      operation: 'read_authority',
+      errorCode: '57014',
+    },
   });
+  const forwarded = `${(captured as Error).stack ?? ''} ${JSON.stringify(captured)} ${JSON.stringify(options)}`;
+  expect(forwarded).not.toContain(callbackPath);
+  expect(forwarded).not.toContain(reauth);
+  expect(forwarded).not.toContain(sessionCookie);
+  expect(forwarded).not.toContain(state);
+  expect(forwarded).not.toContain(failure.message);
+  expect(forwarded).not.toContain(`cause-state=${state}`);
+  expect(forwarded).not.toContain(`stack-callback=${callbackPath}`);
 });
 
 test.each<[string, () => void | Promise<void>]>([
@@ -196,16 +218,21 @@ test.each<[string, () => void | Promise<void>]>([
     operation,
     errorName: 'Error',
   });
-  expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
-    tags: { route: '/api/auth/uts/start', operation },
-  });
+  const [captured, options] = jest.mocked(captureException).mock.calls[0] ?? [];
+  expect(captured).toBeInstanceOf(Error);
+  expect((captured as Error).message).toBe(`UTS start failed: ${operation}`);
+  expect(options).toEqual({ tags: { route: '/api/auth/uts/start', operation } });
 });
 
 test.each([
   ['a non-Error throw', 'sensitive-string-throw', 'NonError'],
   [
     'a malformed error name',
-    Object.assign(new Error('state leak'), { name: 'bad name state=sensitive' }),
+    Object.assign(new Error('state leak'), {
+      name: 'bad name state=sensitive',
+      code: 'NOTSQL',
+      cause: new Error(`callback=${callbackPath}`),
+    }),
     'Error',
   ],
 ])('attributes %s with a bounded error name', async (_label, thrown, expectedName) => {
@@ -217,9 +244,22 @@ test.each([
   expect(events).toHaveLength(1);
   expect(events[0]).toMatchObject({ errorName: expectedName });
   expect(events[0]).not.toHaveProperty('errorCode');
-  expect(captureException).toHaveBeenCalledWith(thrown, {
+  const [captured, options] = jest.mocked(captureException).mock.calls[0] ?? [];
+  expect(captured).toBeInstanceOf(Error);
+  expect(captured).not.toBe(thrown);
+  expect((captured as Error).name).toBe(expectedName);
+  expect((captured as Error).message).toBe('UTS start failed: read_authority');
+  expect((captured as Error).cause).toBeUndefined();
+  expect(options).toEqual({
     tags: { route: '/api/auth/uts/start', operation: 'read_authority' },
   });
+  const forwarded = `${(captured as Error).stack ?? ''} ${JSON.stringify(captured)} ${JSON.stringify(options)}`;
+  expect(forwarded).not.toContain('sensitive-string-throw');
+  expect(forwarded).not.toContain('state leak');
+  expect(forwarded).not.toContain('bad name');
+  expect(forwarded).not.toContain('state=sensitive');
+  expect(forwarded).not.toContain('NOTSQL');
+  expect(forwarded).not.toContain(callbackPath);
 });
 
 test('normal non-throwing 503 and 429 answers do not report errors', async () => {

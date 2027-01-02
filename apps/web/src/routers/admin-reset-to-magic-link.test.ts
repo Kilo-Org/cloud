@@ -57,11 +57,20 @@ import {
   verifyRegistration,
 } from '@/lib/auth/passkey';
 import { getPostgresErrorCode } from '@/lib/db-errors';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { adminRouter } from './admin-router';
 import {
   createPasskeyEnrollmentCode,
   type PasskeyEnrollmentEmailCode,
 } from '@/lib/auth/passkey-enrollment-email-code';
+
+const testRouter = createTRPCRouter({ admin: adminRouter });
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 async function enrollmentCode(user: {
   id: string;

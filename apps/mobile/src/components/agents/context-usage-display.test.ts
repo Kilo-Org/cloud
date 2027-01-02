@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- Migrated getHeaderSummary cases plus new no-info pill/a11y branches. */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { formatPercent } from '@/lib/format';
@@ -9,6 +9,7 @@ import { SUPPORTED_LANGUAGES } from '@/i18n/languages';
 import { type SessionContextInfo } from '@/lib/session-context-info';
 
 import {
+  clearPillSlotSizersCache,
   type ContextTone,
   formatCost,
   formatExactTokens,
@@ -22,6 +23,8 @@ import {
   getPillSlotSizers,
   getRemainingTokens,
   type HeaderPillContent,
+  PILL_SLOT_SIZERS_CACHE_MAX_ENTRIES,
+  PILL_SLOT_SIZERS_CACHE_TTL_MS,
 } from './context-usage-display';
 
 function info(partial: Partial<SessionContextInfo> = {}): SessionContextInfo {
@@ -338,6 +341,79 @@ describe('getPillSlotSizers', () => {
     const sizers = getPillSlotSizers();
     expect(sizers.percentage.length).toBeGreaterThan(0);
     expect(sizers.cost.length).toBeGreaterThan(0);
+  });
+});
+
+describe('getPillSlotSizers cache', () => {
+  afterEach(() => {
+    clearPillSlotSizersCache();
+    vi.restoreAllMocks();
+  });
+
+  it('reuses the cached pair on hit without redundant Intl formatting', () => {
+    clearPillSlotSizersCache();
+    const formatToParts = vi.spyOn(Intl.NumberFormat.prototype, 'formatToParts');
+    const format = vi.spyOn(
+      Intl.NumberFormat.prototype as unknown as { readonly format: unknown },
+      'format',
+      'get'
+    );
+    const first = getPillSlotSizers('en');
+    const partsAfterFirst = formatToParts.mock.calls.length;
+    const formatAfterFirst = format.mock.calls.length;
+    expect(partsAfterFirst).toBeGreaterThan(0);
+    expect(formatAfterFirst).toBeGreaterThan(0);
+
+    const second = getPillSlotSizers('en');
+    expect(second).toBe(first);
+    expect(second).toEqual(first);
+    expect(formatToParts.mock.calls.length).toBe(partsAfterFirst);
+    expect(format.mock.calls.length).toBe(formatAfterFirst);
+  });
+
+  it('expires entries after the TTL and rejects a backwards clock', () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    clearPillSlotSizersCache();
+
+    const first = getPillSlotSizers('en');
+    now += PILL_SLOT_SIZERS_CACHE_TTL_MS - 1;
+    expect(getPillSlotSizers('en')).toBe(first);
+
+    now += 1;
+    const expired = getPillSlotSizers('en');
+    expect(expired).not.toBe(first);
+    expect(expired).toEqual(first);
+
+    now -= 10;
+    const backwards = getPillSlotSizers('en');
+    expect(backwards).not.toBe(expired);
+    expect(backwards).toEqual(expired);
+    clock.mockRestore();
+  });
+
+  it('recomputes after explicit cache invalidation', () => {
+    clearPillSlotSizersCache();
+    const first = getPillSlotSizers('en');
+    clearPillSlotSizersCache();
+    const second = getPillSlotSizers('en');
+    expect(second).not.toBe(first);
+    expect(second).toEqual(first);
+  });
+
+  it('evicts the least recently used locale at the cache bound', () => {
+    clearPillSlotSizersCache();
+    const locales = SUPPORTED_LANGUAGES.slice(0, PILL_SLOT_SIZERS_CACHE_MAX_ENTRIES + 1);
+    expect(locales).toHaveLength(PILL_SLOT_SIZERS_CACHE_MAX_ENTRIES + 1);
+    const initial = locales
+      .slice(0, PILL_SLOT_SIZERS_CACHE_MAX_ENTRIES)
+      .map(locale => getPillSlotSizers(locale));
+
+    expect(getPillSlotSizers(locales[0] ?? 'en')).toBe(initial[0]);
+    getPillSlotSizers(locales[PILL_SLOT_SIZERS_CACHE_MAX_ENTRIES] ?? 'en');
+
+    expect(getPillSlotSizers(locales[0] ?? 'en')).toBe(initial[0]);
+    expect(getPillSlotSizers(locales[1] ?? 'en')).not.toBe(initial[1]);
   });
 });
 

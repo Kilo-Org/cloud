@@ -36,6 +36,7 @@ type ReviewResult =
   | { success: false; error: string };
 
 type PrepareSessionInput = {
+  githubIntegrationId?: string;
   githubRepo: string;
   prompt: string;
   mode: string;
@@ -71,7 +72,7 @@ const mockEnsureOrganizationAccess =
   jest.fn<(ctx: TrpcContextFixture, organizationId: string) => Promise<string>>();
 const mockAssertSignedOrganizationScope =
   jest.fn<(ctx: TrpcContextFixture, organizationId: string | null | undefined) => void>();
-const mockGetIntegrationById =
+const mockGetIntegrationForFixSession =
   jest.fn<(integrationId: string) => Promise<IntegrationFixture | null>>();
 const mockPersonalPrepareSession =
   jest.fn<(input: PrepareSessionInput) => Promise<PrepareSessionOutput>>();
@@ -118,7 +119,7 @@ jest.mock('@/routers/root-router', () => ({
 }));
 
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
-  getIntegrationById: mockGetIntegrationById,
+  getIntegrationForFixSession: mockGetIntegrationForFixSession,
 }));
 
 jest.mock('@/lib/code-reviews/core/session-start-rate-limit', () => ({
@@ -283,7 +284,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
     mockEnsureOrganizationAccess.mockResolvedValue('member');
     mockAssertSignedOrganizationScope.mockReturnValue(undefined);
     mockSuccessfulReview();
-    mockGetIntegrationById.mockResolvedValue(makeIntegration());
+    mockGetIntegrationForFixSession.mockResolvedValue(makeIntegration());
     mockIsSessionStartRateLimited.mockResolvedValue(false);
     mockSelectFixReviewCommentsForReview.mockResolvedValue({
       comments: [SELECTED_COMMENT],
@@ -425,8 +426,8 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
         { user: { id: USER_ID } },
         undefined
       );
-      expect(mockGetIntegrationById).toHaveBeenCalledWith(REVIEW_INTEGRATION_ID);
-      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      expect(mockGetIntegrationForFixSession).toHaveBeenCalledWith(REVIEW_INTEGRATION_ID);
+      expect(mockGetIntegrationForFixSession).toHaveBeenCalledTimes(1);
       expect(mockSelectFixReviewCommentsForReview).toHaveBeenCalledWith({
         repositoryFullName: 'owner/repo',
         pullNumber: PR_NUMBER,
@@ -435,6 +436,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
         integration: makeIntegration(),
       });
       expect(mockPersonalPrepareSession).toHaveBeenCalledWith({
+        githubIntegrationId: REVIEW_INTEGRATION_ID,
         githubRepo: 'owner/repo',
         prompt: expect.any(String),
         mode: DEFAULT_CODE_REVIEW_MODE,
@@ -472,7 +474,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
         owned_by_organization_id: ORG_ID,
         model: RESOLVED_USAGE_MODEL,
       });
-      mockGetIntegrationById.mockResolvedValue(
+      mockGetIntegrationForFixSession.mockResolvedValue(
         makeIntegration({ owned_by_user_id: null, owned_by_organization_id: ORG_ID })
       );
 
@@ -481,10 +483,11 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
 
       expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith({ user: { id: USER_ID } }, ORG_ID);
       expect(mockAssertSignedOrganizationScope).not.toHaveBeenCalled();
-      expect(mockGetIntegrationById).toHaveBeenCalledWith(REVIEW_INTEGRATION_ID);
-      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      expect(mockGetIntegrationForFixSession).toHaveBeenCalledWith(REVIEW_INTEGRATION_ID);
+      expect(mockGetIntegrationForFixSession).toHaveBeenCalledTimes(1);
       expect(mockPersonalPrepareSession).not.toHaveBeenCalled();
       expect(mockOrganizationPrepareSession).toHaveBeenCalledWith({
+        githubIntegrationId: REVIEW_INTEGRATION_ID,
         githubRepo: 'owner/repo',
         prompt: expect.any(String),
         mode: DEFAULT_CODE_REVIEW_MODE,
@@ -538,7 +541,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
         owned_by_user_id: null,
         owned_by_organization_id: ORG_ID,
       });
-      mockGetIntegrationById.mockResolvedValue(
+      mockGetIntegrationForFixSession.mockResolvedValue(
         makeIntegration({ owned_by_user_id: null, owned_by_organization_id: ORG_ID })
       );
 
@@ -669,7 +672,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       const response = await submitFixSession();
 
       expectErrorRedirect(response, 'unsupported_platform');
-      expect(mockGetIntegrationById).not.toHaveBeenCalled();
+      expect(mockGetIntegrationForFixSession).not.toHaveBeenCalled();
       expectNoSessionCreation();
     });
 
@@ -678,7 +681,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
 
       const response = await submitFixSession();
 
-      expect(mockGetIntegrationById).not.toHaveBeenCalled();
+      expect(mockGetIntegrationForFixSession).not.toHaveBeenCalled();
       expect(mockSelectFixReviewCommentsForReview).toHaveBeenCalledWith({
         repositoryFullName: 'owner/repo',
         pullNumber: PR_NUMBER,
@@ -698,12 +701,12 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
     });
 
     it('uses the default bot model when the linked integration was deleted', async () => {
-      mockGetIntegrationById.mockResolvedValue(null);
+      mockGetIntegrationForFixSession.mockResolvedValue(null);
 
       const response = await submitFixSession();
 
-      expect(mockGetIntegrationById).toHaveBeenCalledWith(REVIEW_INTEGRATION_ID);
-      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      expect(mockGetIntegrationForFixSession).toHaveBeenCalledWith(REVIEW_INTEGRATION_ID);
+      expect(mockGetIntegrationForFixSession).toHaveBeenCalledTimes(1);
       expect(mockPersonalPrepareSession).toHaveBeenCalledWith({
         githubRepo: 'owner/repo',
         prompt: expect.any(String),
@@ -738,24 +741,26 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       integrationOverrides: Partial<IntegrationFixture>;
     }>)('redirects invalid linked integrations with $name provenance', async testCase => {
       mockSuccessfulReview(testCase.reviewOverrides);
-      mockGetIntegrationById.mockResolvedValue(makeIntegration(testCase.integrationOverrides));
+      mockGetIntegrationForFixSession.mockResolvedValue(
+        makeIntegration(testCase.integrationOverrides)
+      );
 
       const response = await submitFixSession();
 
       expectErrorRedirect(response, 'fix_session_failed');
-      expect(mockGetIntegrationById).toHaveBeenCalledWith(REVIEW_INTEGRATION_ID);
-      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      expect(mockGetIntegrationForFixSession).toHaveBeenCalledWith(REVIEW_INTEGRATION_ID);
+      expect(mockGetIntegrationForFixSession).toHaveBeenCalledTimes(1);
       expectNoSessionCreation();
     });
 
     it('redirects integration lookup failures without creating a session', async () => {
-      mockGetIntegrationById.mockRejectedValue(new Error('integration unavailable'));
+      mockGetIntegrationForFixSession.mockRejectedValue(new Error('integration unavailable'));
 
       const response = await submitFixSession();
 
       expectErrorRedirect(response, 'fix_session_failed');
-      expect(mockGetIntegrationById).toHaveBeenCalledWith(REVIEW_INTEGRATION_ID);
-      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      expect(mockGetIntegrationForFixSession).toHaveBeenCalledWith(REVIEW_INTEGRATION_ID);
+      expect(mockGetIntegrationForFixSession).toHaveBeenCalledTimes(1);
       expectNoSessionCreation();
     });
 

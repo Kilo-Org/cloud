@@ -95,10 +95,12 @@ const mockEnsureOrganizationAccess = jest.fn();
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
   const actual = jest.requireActual('@kilocode/web-shared/routers/organizations/utils') as {
     assertSignedOrganizationScope: unknown;
+    signedOrganizationIdFromContext: unknown;
   };
   return {
     ensureOrganizationAccess: (...args: unknown[]) => mockEnsureOrganizationAccess(...args),
     assertSignedOrganizationScope: actual.assertSignedOrganizationScope,
+    signedOrganizationIdFromContext: actual.signedOrganizationIdFromContext,
   };
 });
 
@@ -458,7 +460,7 @@ function expectLiveWorktreeJoinedLateralRefreshQuery() {
   expect(lateralQuery.sql).toContain('"cloud_agent_worktrees"."git_branch"');
   expect(lateralQuery.sql).toContain('"pr_head_sha", "pr_observations", "pr_last_synced_at"');
   expect(lateralQuery.sql).not.toContain("? 'summary'");
-  expect(lateralQuery.sql).not.toContain("- 'checks' - 'threads'");
+  expect(lateralQuery.sql).not.toContain("- ARRAY['checks', 'threads']");
   expect(lateralQuery.params).toEqual([1]);
 }
 

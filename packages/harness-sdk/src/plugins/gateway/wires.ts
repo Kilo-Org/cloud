@@ -1,7 +1,12 @@
 import { Effect } from 'effect';
 import { pickKind } from './api-kind.js';
-import { type ApiKind, CatalogError, type ModelCatalogService } from '../../core/catalog.js';
-import { ModelError } from '../../core/model.js';
+import {
+  type ApiKind,
+  CatalogError,
+  type ModelCatalogService,
+  type ModelFacts,
+} from '../../core/catalog.js';
+import { type FactsOutcome, ModelError } from '../../core/model.js';
 import { completionsWire } from './wire/completions.js';
 import { messagesWire } from './wire/messages.js';
 import { responsesWire } from './wire/responses.js';
@@ -20,10 +25,28 @@ const asModelError = (error: CatalogError | ModelError): ModelError =>
     ? new ModelError({ reason: 'unsupported', cause: error.cause })
     : error;
 
-/** Asks the catalog what the model speaks and returns the best wire for it. */
-const wireFor = (catalog: ModelCatalogService, model: string): Effect.Effect<Wire, ModelError> =>
-  catalog.facts(model).pipe(
-    Effect.mapError(asModelError),
+/**
+ * Asks the catalog what the model speaks and returns the best wire for it.
+ * When the session has already resolved the facts for this question, reuses
+ * that answer, including a cached failure, without asking the catalog again.
+ */
+const resolvedFacts = (
+  catalog: ModelCatalogService,
+  model: string,
+  outcome: FactsOutcome | undefined
+): Effect.Effect<ModelFacts, ModelError> => {
+  if (outcome === undefined) {
+    return catalog.facts(model).pipe(Effect.mapError(asModelError));
+  }
+  return outcome.ok ? Effect.succeed(outcome.facts) : Effect.fail(asModelError(outcome.error));
+};
+
+const wireFor = (
+  catalog: ModelCatalogService,
+  model: string,
+  outcome?: FactsOutcome
+): Effect.Effect<Wire, ModelError> =>
+  resolvedFacts(catalog, model, outcome).pipe(
     Effect.flatMap(facts => {
       const kind = pickKind(facts.apiKinds);
       return kind === undefined

@@ -3,7 +3,6 @@ import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { logger } from '../logger.js';
 import { isValidPreviewPort } from '../preview/host.js';
 import { readPreviewParentMarkers } from '../preview/socket-auth.js';
-import { gateResponseBody, utsSocketGate } from '../preview/websocket-bridge.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import {
   PREVIEW_MARKER_ALLOCATION_HEADER,
@@ -56,9 +55,10 @@ import {
   browserMessageFrame,
   browserStreamId,
   offeredProtocols,
-  readBrowserAttachment,
+  readBrowserAttachmentState,
   readTunnelSeq,
   streamTag,
+  writeBrowserAttachment,
   writeTunnelSeq,
   type BrowserSocketAttachment,
 } from './browser-sockets.js';
@@ -97,6 +97,8 @@ export const PREVIEW_TUNNEL_LIMITS: PreviewTunnelLimits = {
 
 const TUNNEL_CLOSED_REASON = 'Preview tunnel closed';
 const UNFORWARDED_HEADERS = new Set(['host', 'upgrade', 'connection']);
+const UTS_LIVE_CHECK_TTL_MS = 1_000;
+const UTS_LIVE_CHECK_MAX_ENTRIES = 128;
 
 type CloseFrame = { code: number; reason: string };
 type OpenTarget = { port: number; path: string; headers: [string, string][] };
@@ -111,12 +113,7 @@ type OpenStreamPipeline<S> = {
   detach(): void;
   abort(): void;
 };
-type BrowserSocketEntry = {
-  stream: number;
-  tunnelSeq: number;
-  expiresAtMs: number | undefined;
-  uts: UtsSocketLivenessState;
-};
+type BrowserSocketEntry = BrowserSocketAttachment & { stream: number };
 
 function tunnelRequestHeaders(headers: Headers): [string, string][] {
   const kept: [string, string][] = [];
@@ -159,6 +156,10 @@ function sendQuietly(socket: WebSocket, data: string | Uint8Array): void {
   }
 }
 
+function isPreviewSessionExpired(expiresAtMs: number | undefined, now = Date.now()): boolean {
+  return expiresAtMs !== undefined && expiresAtMs <= now;
+}
+
 function nextBrowserDeadline(expiresAtMs: number | undefined, uts: UtsSocketLivenessState): number {
   let at = expiresAtMs ?? Infinity;
   const utsAlarm = nextUtsLivenessAlarm(uts);
@@ -188,6 +189,8 @@ export class PreviewTunnel extends DurableObject<Env> {
   private readonly browserMeta = new WeakMap<WebSocket, BrowserSocketEntry>();
   private readonly browsersByStream = new Map<number, WebSocket>();
   private readonly utsChecks = new Map<string, Promise<UtsSocketRevocationOutcome>>();
+  private readonly utsLiveChecks = new Map<string, number>();
+  private utsCacheEpoch = 0;
   private armedAlarmAtMs: number | null = null;
   private alarmEpoch = 0;
   private alarmArmQueue: Promise<void> = Promise.resolve();
@@ -240,7 +243,7 @@ export class PreviewTunnel extends DurableObject<Env> {
       const entry = this.browserMeta.get(socket);
       if (entry === undefined) continue;
       if (socket.readyState !== WebSocket.OPEN || this.releasedBrowsers.has(socket)) continue;
-      if (entry.expiresAtMs !== undefined && entry.expiresAtMs <= now) {
+      if (isPreviewSessionExpired(entry.expiresAtMs, now)) {
         this.onSocketClosed(socket, 1008, 'Preview session expired');
         continue;
       }
@@ -318,22 +321,53 @@ export class PreviewTunnel extends DurableObject<Env> {
     const key = `${record.sub}\0${record.sid}\0${record.issuedAt}\0${record.kid ?? ''}\0${record.org ?? ''}`;
     const existing = this.utsChecks.get(key);
     if (existing !== undefined) return existing;
-    const pending = checkUtsSocketRevocation(
+    const now = Date.now();
+    const liveSince = this.utsLiveChecks.get(key);
+    if (liveSince !== undefined) {
+      if (now >= liveSince && now - liveSince < UTS_LIVE_CHECK_TTL_MS) {
+        return Promise.resolve('live');
+      }
+      this.utsLiveChecks.delete(key);
+    }
+    const epoch = this.utsCacheEpoch;
+    const pending: Promise<UtsSocketRevocationOutcome> = checkUtsSocketRevocation(
       this.env,
       promise => this.ctx.waitUntil(promise),
       record
     ).then(
       outcome => {
-        this.utsChecks.delete(key);
+        if (this.utsChecks.get(key) === pending) this.utsChecks.delete(key);
+        if (outcome === 'live') {
+          if (epoch === this.utsCacheEpoch) this.rememberLiveCheck(key, now);
+        } else if (epoch === this.utsCacheEpoch) {
+          this.utsLiveChecks.delete(key);
+        }
         return outcome;
       },
       error => {
-        this.utsChecks.delete(key);
+        if (this.utsChecks.get(key) === pending) this.utsChecks.delete(key);
+        if (epoch === this.utsCacheEpoch) this.utsLiveChecks.delete(key);
         throw error;
       }
     );
     this.utsChecks.set(key, pending);
     return pending;
+  }
+
+  private rememberLiveCheck(key: string, startedAtMs: number): void {
+    this.utsLiveChecks.delete(key);
+    while (this.utsLiveChecks.size >= UTS_LIVE_CHECK_MAX_ENTRIES) {
+      const oldest = this.utsLiveChecks.keys().next();
+      if (oldest.done === true) break;
+      this.utsLiveChecks.delete(oldest.value);
+    }
+    this.utsLiveChecks.set(key, startedAtMs);
+  }
+
+  private clearUtsCheckCache(): void {
+    this.utsCacheEpoch += 1;
+    this.utsChecks.clear();
+    this.utsLiveChecks.clear();
   }
 
   private persistBrowserUtsPatch(
@@ -342,11 +376,7 @@ export class PreviewTunnel extends DurableObject<Env> {
     patch: Pick<UtsSocketLivenessState, 'utsRevocationCheckedAt'>
   ): void {
     entry.uts = { ...entry.uts, ...patch };
-    socket.serializeAttachment({
-      tunnelSeq: entry.tunnelSeq,
-      expiresAtMs: entry.expiresAtMs,
-      ...entry.uts,
-    });
+    writeBrowserAttachment(socket, entry);
   }
 
   private async browserMayRelay(socket: WebSocket, forceUtsRecheck = false): Promise<boolean> {
@@ -354,7 +384,7 @@ export class PreviewTunnel extends DurableObject<Env> {
     const entry = this.browserMeta.get(socket);
     if (entry === undefined) return false;
     const now = Date.now();
-    if (entry.expiresAtMs !== undefined && entry.expiresAtMs <= now) {
+    if (isPreviewSessionExpired(entry.expiresAtMs, now)) {
       this.onSocketClosed(socket, 1008, 'Preview session expired');
       return false;
     }
@@ -382,13 +412,20 @@ export class PreviewTunnel extends DurableObject<Env> {
 
   /** Socket tags and attachments are the only state that survives hibernation. */
   private restoreAfterWake(): void {
+    this.clearUtsCheckCache();
     let highest = 0;
     let browsers = 0;
+    const invalidBrowsers: Array<{
+      socket: WebSocket;
+      stream: number | null;
+      tunnelSeq: number | null;
+    }> = [];
     for (const socket of this.ctx.getWebSockets()) {
       const tags = this.ctx.getTags(socket);
       if (tags.includes(TUNNEL_TAG)) {
-        const attachment = readBrowserAttachment(socket);
-        if (attachment === null) continue;
+        const state = readBrowserAttachmentState(socket);
+        if (!state.valid) continue;
+        const attachment = state.attachment;
         highest = Math.max(highest, attachment.tunnelSeq);
         if (socket.readyState !== WebSocket.OPEN) continue;
         if (this.tunnel === null || attachment.tunnelSeq > this.tunnel.seq)
@@ -396,19 +433,32 @@ export class PreviewTunnel extends DurableObject<Env> {
         continue;
       }
       if (!tags.includes(BROWSER_TAG)) continue;
-      const attachment = readBrowserAttachment(socket);
-      if (attachment !== null) highest = Math.max(highest, attachment.tunnelSeq);
+      const state = readBrowserAttachmentState(socket);
+      const tunnelSeq = state.valid ? state.attachment.tunnelSeq : state.tunnelSeq;
+      if (tunnelSeq !== null) highest = Math.max(highest, tunnelSeq);
       if (socket.readyState !== WebSocket.OPEN) {
         // A closing browser socket gave its slot back before the wake.
         this.releasedBrowsers.add(socket);
         continue;
       }
       browsers += 1;
-      const id = browserStreamId(tags);
-      if (id !== null && attachment !== null) this.rememberBrowser(socket, id, attachment);
+      const stream = browserStreamId(tags);
+      if (state.valid && stream !== null) {
+        this.rememberBrowser(socket, stream, state.attachment);
+        continue;
+      }
+      invalidBrowsers.push({ socket, stream, tunnelSeq });
     }
     this.nextTunnelSeq = highest + 1;
     this.webSocketSlots.restore(browsers);
+    for (const { socket, stream, tunnelSeq } of invalidBrowsers) {
+      const tunnel =
+        tunnelSeq !== null && this.tunnel !== null && this.tunnel.seq === tunnelSeq
+          ? this.tunnel
+          : null;
+      if (stream === null) this.closeBrowser(socket, 1008, 'Session expired');
+      else this.finishBrowserStream(socket, stream, tunnel, 1008, 'Session expired');
+    }
   }
 
   private rememberBrowser(
@@ -416,12 +466,7 @@ export class PreviewTunnel extends DurableObject<Env> {
     stream: number,
     attachment: BrowserSocketAttachment
   ): void {
-    this.browserMeta.set(socket, {
-      stream,
-      tunnelSeq: attachment.tunnelSeq,
-      expiresAtMs: attachment.expiresAtMs,
-      uts: attachment.uts,
-    });
+    this.browserMeta.set(socket, { stream, ...attachment });
     this.browsersByStream.set(stream, socket);
   }
 
@@ -479,29 +524,32 @@ export class PreviewTunnel extends DurableObject<Env> {
       path: `${url.pathname}${url.search}`,
       headers: tunnelRequestHeaders(request.headers),
     };
-    return request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
-      ? this.proxyWebSocket(request, target)
-      : this.proxyHttp(request, target);
-  }
-
-  private async proxyHttp(request: Request, target: OpenTarget): Promise<Response> {
     const expiryHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
     const expiresAtMs = expiryHeader === null ? undefined : Number(expiryHeader);
-    const parent = readPreviewParentMarkers(request.headers);
     if (
       expiresAtMs !== undefined &&
-      (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now())
+      (!Number.isSafeInteger(expiresAtMs) || isPreviewSessionExpired(expiresAtMs))
     ) {
-      return new Response('Preview session expired', { status: 401 });
+      return previewTunnelFailureResponse('expired');
     }
-    const expired = () => expiresAtMs !== undefined && expiresAtMs <= Date.now();
+    return request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
+      ? this.proxyWebSocket(request, target, expiresAtMs)
+      : this.proxyHttp(request, target, expiresAtMs);
+  }
+
+  private async proxyHttp(
+    request: Request,
+    target: OpenTarget,
+    expiresAtMs: number | undefined
+  ): Promise<Response> {
+    const parent = readPreviewParentMarkers(request.headers);
     const method = request.method;
     const prepared = prepareOpenFrame({ type: 'open', stream: 0, open: { ...target, method } });
     if (!prepared.ok) return previewTunnelFailureResponse(prepared.failure);
     const acquired = await this.httpSlots.acquire();
-    if (expired()) {
+    if (isPreviewSessionExpired(expiresAtMs)) {
       if (acquired) this.httpSlots.release();
-      return new Response('Preview session expired', { status: 401 });
+      return previewTunnelFailureResponse('expired');
     }
     if (!acquired) return previewTunnelFailureResponse('busy');
     let release: (() => void) | null = () => this.httpSlots.release();
@@ -512,6 +560,14 @@ export class PreviewTunnel extends DurableObject<Env> {
           new HttpTunnelStream(this.nextHttpStreamId(tunnel), tunnel, method, {
             expiresAtMs,
             onExpired: () => pipeline.abort(),
+            ...(parent === null
+              ? {}
+              : {
+                  authorization: {
+                    record: parent,
+                    check: (record: UtsSocketRecord) => this.checkUtsRecord(record),
+                  },
+                }),
           }),
         prepared.encoded,
         {
@@ -523,7 +579,7 @@ export class PreviewTunnel extends DurableObject<Env> {
         expiresAtMs
       );
       if (!opened.ok) {
-        if (expired()) return new Response('Preview session expired', { status: 401 });
+        if (isPreviewSessionExpired(expiresAtMs)) return previewTunnelFailureResponse('expired');
         return previewTunnelFailureResponse(opened.failure);
       }
       const stream = opened.stream;
@@ -531,43 +587,20 @@ export class PreviewTunnel extends DurableObject<Env> {
       release = null;
       stream.startHeadBackstop(this.limits.headBackstopMs);
       const head = await stream.headResult();
-      if (head.ok) {
-        const body: ReadableStream<Uint8Array> | null = head.response.body;
-        if (body === null || (expiresAtMs === undefined && parent === null)) {
-          return head.response;
-        }
-        return new Response(
-          gateResponseBody(body, {
-            expiresAtMs,
-            ...(parent === null
-              ? {}
-              : {
-                  gate: utsSocketGate({
-                    record: parent,
-                    check: record => this.checkUtsRecord(record),
-                  }),
-                }),
-          }),
-          { status: head.response.status, headers: head.response.headers }
-        );
-      }
-      if (expired()) return new Response('Preview session expired', { status: 401 });
+      if (head.ok) return head.response;
+      if (isPreviewSessionExpired(expiresAtMs)) return previewTunnelFailureResponse('expired');
       return previewTunnelFailureResponse(head.failure);
     } finally {
       release?.();
     }
   }
 
-  private async proxyWebSocket(request: Request, target: OpenTarget): Promise<Response> {
-    const expiryHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
-    const expiresAtMs = expiryHeader === null ? undefined : Number(expiryHeader);
+  private async proxyWebSocket(
+    request: Request,
+    target: OpenTarget,
+    expiresAtMs: number | undefined
+  ): Promise<Response> {
     const parent = readPreviewParentMarkers(request.headers);
-    if (
-      expiresAtMs !== undefined &&
-      (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now())
-    ) {
-      return new Response('Preview session expired', { status: 401 });
-    }
     const protocols = offeredProtocols(request.headers.get('Sec-WebSocket-Protocol'));
     const prepared = prepareOpenFrame({
       type: 'ws_open',
@@ -613,9 +646,9 @@ export class PreviewTunnel extends DurableObject<Env> {
         return previewTunnelFailureResponse(result.failure);
       }
       if (expiresAtMs !== undefined || parent !== null) {
-        if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+        if (isPreviewSessionExpired(expiresAtMs)) {
           closeAcceptedBrowser?.(1008, 'Preview session expired');
-          return new Response('Preview session expired', { status: 401 });
+          return previewTunnelFailureResponse('expired');
         }
         try {
           if (candidateAlarmAt === undefined) await this.armBrowserAlarm();
@@ -627,9 +660,9 @@ export class PreviewTunnel extends DurableObject<Env> {
             .error('Failed to arm the preview browser liveness alarm');
           return previewTunnelFailureResponse('unavailable');
         }
-        if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+        if (isPreviewSessionExpired(expiresAtMs)) {
           closeAcceptedBrowser?.(1008, 'Preview session expired');
-          return new Response('Preview session expired', { status: 401 });
+          return previewTunnelFailureResponse('expired');
         }
       }
       return result.response;
@@ -656,7 +689,7 @@ export class PreviewTunnel extends DurableObject<Env> {
   ): Promise<Opened<S>> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const wait = await this.currentOrDemandedTunnel();
-      if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+      if (isPreviewSessionExpired(expiresAtMs)) {
         pipeline?.abort();
         return { ok: false, failure: 'expired' };
       }
@@ -888,6 +921,7 @@ export class PreviewTunnel extends DurableObject<Env> {
   /** Ends every stream of a tunnel; a drop after the head errors the body, never a clean end. */
   private dropTunnel(tunnel: TunnelState, close: CloseFrame | null): void {
     if (this.tunnel?.seq === tunnel.seq) this.tunnel = null;
+    this.clearUtsCheckCache();
     if (close !== null) closeWebSocketQuietly(tunnel.socket, close.code, close.reason);
     const streams = [...tunnel.streams.values()];
     for (const stream of streams) stream.fail();

@@ -4,6 +4,10 @@ import type { SerializedMessage, SerializedThread, StateAdapter } from 'chat';
 import * as z from 'zod';
 import { botIdentityRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import {
+  GitHubAppTypeSchema,
+  type GitHubAppType,
+} from '@kilocode/worker-utils/github-authorization';
 import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
 
 const CHAT_SDK_CACHE_KEY_PREFIX = 'chat-sdk:cache:';
@@ -42,7 +46,7 @@ function claimBotIdentityRenewal(rawKey: string): boolean {
   return true;
 }
 
-const COMPARE_AND_DELETE_SCRIPT = `
+export const COMPARE_AND_DELETE_SCRIPT = `
 local deleted = 0
 for i = 1, #KEYS do
   if redis.call('GET', KEYS[i]) == ARGV[i] then
@@ -67,6 +71,47 @@ export type BotIdentityPurgeOptions = {
   signal?: AbortSignal;
   deadlineMs?: number;
 };
+
+function assertWithinBudget(options: BotIdentityPurgeOptions): void {
+  if (options.signal?.aborted) throw new BotIdentityPurgeError('deadline');
+  if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
+    throw new BotIdentityPurgeError('deadline');
+  }
+}
+
+async function readRawSnapshot(
+  client: RedisScanClient,
+  rawKeys: string[]
+): Promise<(string | null)[] | null> {
+  if (typeof client.mGet === 'function') return client.mGet(rawKeys);
+  const get = client.get;
+  if (typeof get === 'function') {
+    return Promise.all(rawKeys.map(rawKey => get.call(client, rawKey)));
+  }
+  return null;
+}
+
+async function compareAndDeleteKeys(
+  client: RedisScanClient,
+  keys: string[],
+  expected: string[]
+): Promise<number> {
+  if (typeof client.eval === 'function') {
+    const deleted = await client.eval(COMPARE_AND_DELETE_SCRIPT, {
+      keys,
+      arguments: expected,
+    });
+    return typeof deleted === 'number' ? deleted : Number(deleted) || 0;
+  }
+  const currentRaw = await readRawSnapshot(client, keys);
+  if (!currentRaw) {
+    await client.del(keys);
+    return keys.length;
+  }
+  const stillMatching = keys.filter((key, index) => currentRaw[index] === expected[index]);
+  if (stillMatching.length > 0) await client.del(stillMatching);
+  return stillMatching.length;
+}
 
 export type BotIdentityTtlBackfillResult = {
   processed: number;
@@ -113,7 +158,7 @@ export type PlatformIdentity = {
   teamId: string;
   /** Platform-specific user ID (e.g. Slack's "U123ABC") */
   userId: string;
-  githubAppType?: 'standard' | 'lite';
+  githubAppType?: GitHubAppType;
 };
 
 type LinkAccountContext = {
@@ -356,52 +401,35 @@ export async function linkKiloUser(
     await state.set(key, kiloUserId, BOT_IDENTITY_TTL_MS);
     return;
   }
-  const inlineMetadata = identity as PlatformIdentity &
-    Partial<LinearBotLinkMetadata> & {
-      authorization?: LinearBotLinkMetadata;
-      linearAuthorization?: LinearBotLinkMetadata;
-    };
-  const resolvedMetadata =
-    linearMetadata ??
-    inlineMetadata.authorization ??
-    inlineMetadata.linearAuthorization ??
-    (inlineMetadata.integrationId && inlineMetadata.organizationId
-      ? (inlineMetadata as LinearBotLinkMetadata)
-      : undefined);
-  if (!resolvedMetadata) {
+  if (!linearMetadata) {
     throw new Error('Linear bot links require authorization metadata');
   }
-  const integrationId = asNonEmptyString(resolvedMetadata.integrationId);
-  const organizationId = asNonEmptyString(resolvedMetadata.organizationId);
+  const integrationId = asNonEmptyString(linearMetadata.integrationId);
+  const organizationId = asNonEmptyString(linearMetadata.organizationId);
   if (!integrationId || !organizationId) {
     throw new Error('Linear bot links require integration and organization bindings');
   }
   const linkedAt =
-    resolvedMetadata.linkedAt !== undefined
-      ? parseDateValue(resolvedMetadata.linkedAt)
+    linearMetadata.linkedAt !== undefined
+      ? parseDateValue(linearMetadata.linkedAt)
       : new Date(Date.now());
   if (!linkedAt) throw new Error('Invalid Linear bot link timestamp');
   const expiresAt =
-    resolvedMetadata.expiresAt !== undefined
-      ? parseDateValue(resolvedMetadata.expiresAt)
+    linearMetadata.expiresAt !== undefined
+      ? parseDateValue(linearMetadata.expiresAt)
       : new Date(linkedAt.getTime() + LINEAR_BOT_LINK_TTL_MS);
   if (!expiresAt) throw new Error('Invalid Linear bot link expiry');
-  const metadata = resolvedMetadata as LinearBotLinkMetadata & {
-    webSessionPepperBinding?: string;
-    apiTokenPepperBinding?: string;
-    sessionPepper?: string | null;
-  };
   const record: StoredLinearBotLink = {
     kiloUserId,
     integrationId,
     organizationId,
     webSessionPepperHash:
-      asNonEmptyString(metadata.webSessionPepperHash ?? metadata.webSessionPepperBinding) ??
-      hashLinearBotLinkPepper(metadata.webSessionPepper ?? metadata.sessionPepper ?? null),
+      asNonEmptyString(linearMetadata.webSessionPepperHash) ??
+      hashLinearBotLinkPepper(linearMetadata.webSessionPepper ?? null),
     apiTokenPepperHash:
-      asNonEmptyString(metadata.apiTokenPepperHash ?? metadata.apiTokenPepperBinding) ??
-      hashLinearBotLinkPepper(metadata.apiTokenPepper ?? null),
-    browserSso: normalizeLinearBotBrowserSso(metadata.browserSso),
+      asNonEmptyString(linearMetadata.apiTokenPepperHash) ??
+      hashLinearBotLinkPepper(linearMetadata.apiTokenPepper ?? null),
+    browserSso: normalizeLinearBotBrowserSso(linearMetadata.browserSso),
     linkedAt: linkedAt.toISOString(),
     expiresAt: expiresAt.toISOString(),
   };
@@ -432,51 +460,17 @@ export async function purgeKiloUserLinksForUsers(
     const client = await state.getClient();
     if (!client) return 0;
 
-    const assertWithinBudget = (): void => {
-      if (options.signal?.aborted) throw new BotIdentityPurgeError('deadline');
-      if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
-        throw new BotIdentityPurgeError('deadline');
-      }
-    };
-
-    const readRawSnapshot = async (rawKeys: string[]): Promise<(string | null)[] | null> => {
-      if (typeof client.mGet === 'function') return client.mGet(rawKeys);
-      const get = client.get;
-      if (typeof get === 'function') {
-        return Promise.all(rawKeys.map(rawKey => get.call(client, rawKey)));
-      }
-      return null;
-    };
-
-    const compareAndDelete = async (keys: string[], expected: string[]): Promise<number> => {
-      if (typeof client.eval === 'function') {
-        const deleted = await client.eval(COMPARE_AND_DELETE_SCRIPT, {
-          keys,
-          arguments: expected,
-        });
-        return typeof deleted === 'number' ? deleted : Number(deleted) || 0;
-      }
-      const currentRaw = await readRawSnapshot(keys);
-      if (!currentRaw) {
-        await client.del(keys);
-        return keys.length;
-      }
-      const stillMatching = keys.filter((key, index) => currentRaw[index] === expected[index]);
-      if (stillMatching.length > 0) await client.del(stillMatching);
-      return stillMatching.length;
-    };
-
     let deletedKeys = 0;
     const processBatch = async (rawKeys: string[]): Promise<void> => {
       const identityKeys = [...new Set(rawKeys.filter(isBotIdentityRawKey))];
       if (identityKeys.length === 0) return;
-      assertWithinBudget();
+      assertWithinBudget(options);
 
-      const rawSnapshot = await readRawSnapshot(identityKeys);
+      const rawSnapshot = await readRawSnapshot(client, identityKeys);
       if (!rawSnapshot) {
         // Adapter without raw access: preserve the previous decode-then-delete behavior.
         for (const rawKey of identityKeys) {
-          assertWithinBudget();
+          assertWithinBudget(options);
           const logicalKey = rawKey.slice(CHAT_SDK_CACHE_KEY_PREFIX.length);
           const linkedUserId = linkedKiloUserIdFromValue(await state.get<unknown>(logicalKey));
           if (linkedUserId !== null && targets.has(linkedUserId)) {
@@ -493,7 +487,7 @@ export async function purgeKiloUserLinksForUsers(
       const decodedValues = await Promise.all(
         logicalKeys.map(logicalKey => state.get<unknown>(logicalKey))
       );
-      assertWithinBudget();
+      assertWithinBudget(options);
 
       const keysToCompare: string[] = [];
       const expectedValues: string[] = [];
@@ -509,16 +503,16 @@ export async function purgeKiloUserLinksForUsers(
         expectedValues.push(expected);
       }
       if (keysToCompare.length === 0) return;
-      deletedKeys += await compareAndDelete(keysToCompare, expectedValues);
+      deletedKeys += await compareAndDeleteKeys(client, keysToCompare, expectedValues);
     };
 
-    assertWithinBudget();
+    assertWithinBudget(options);
     let pendingKeys: string[] = [];
     for await (const scannedKeys of client.scanIterator({
       MATCH: BOT_IDENTITY_KEY_PATTERN,
       COUNT: REDIS_SCAN_BATCH_SIZE,
     })) {
-      assertWithinBudget();
+      assertWithinBudget(options);
       for (const rawKey of Array.isArray(scannedKeys) ? scannedKeys : [scannedKeys]) {
         pendingKeys.push(rawKey);
         if (pendingKeys.length >= REDIS_DELETE_BATCH_SIZE) {
@@ -681,30 +675,14 @@ export async function unlinkTeamKiloUsers(
   let pendingKeys: string[] = [];
   let deletedKeys = 0;
 
-  const assertWithinBudget = (): void => {
-    if (options.signal?.aborted) throw new BotIdentityPurgeError('deadline');
-    if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
-      throw new BotIdentityPurgeError('deadline');
-    }
-  };
-
-  const readRawSnapshot = async (keys: string[]): Promise<(string | null)[] | null> => {
-    if (typeof client.mGet === 'function') return client.mGet(keys);
-    const get = client.get;
-    if (typeof get === 'function') {
-      return Promise.all(keys.map(key => get.call(client, key)));
-    }
-    return null;
-  };
-
   const deletePendingKeys = async (): Promise<void> => {
     if (pendingKeys.length === 0) return;
 
     const keysToDelete = pendingKeys;
     pendingKeys = [];
-    assertWithinBudget();
-    const rawSnapshot = await readRawSnapshot(keysToDelete);
-    assertWithinBudget();
+    assertWithinBudget(options);
+    const rawSnapshot = await readRawSnapshot(client, keysToDelete);
+    assertWithinBudget(options);
     if (rawSnapshot) {
       const liveKeys: string[] = [];
       const expectedValues: string[] = [];
@@ -716,28 +694,19 @@ export async function unlinkTeamKiloUsers(
         expectedValues.push(expected);
       }
       if (liveKeys.length === 0) return;
-      if (typeof client.eval === 'function') {
-        const deleted = await client.eval(COMPARE_AND_DELETE_SCRIPT, {
-          keys: liveKeys,
-          arguments: expectedValues,
-        });
-        deletedKeys += typeof deleted === 'number' ? deleted : Number(deleted) || 0;
-        return;
-      }
-      await client.del(liveKeys);
-      deletedKeys += liveKeys.length;
+      deletedKeys += await compareAndDeleteKeys(client, liveKeys, expectedValues);
       return;
     }
     await client.del(keysToDelete);
     deletedKeys += keysToDelete.length;
   };
 
-  assertWithinBudget();
+  assertWithinBudget(options);
   for await (const scannedKeys of client.scanIterator({
     MATCH: pattern,
     COUNT: REDIS_SCAN_BATCH_SIZE,
   })) {
-    assertWithinBudget();
+    assertWithinBudget(options);
     if (Array.isArray(scannedKeys)) {
       pendingKeys.push(...scannedKeys);
     } else {
@@ -749,7 +718,7 @@ export async function unlinkTeamKiloUsers(
     }
   }
 
-  assertWithinBudget();
+  assertWithinBudget(options);
   await deletePendingKeys();
   return deletedKeys;
 }
@@ -771,7 +740,7 @@ const platformIdentitySchema = z.object({
   platform: z.enum(PLATFORM),
   teamId: z.string(),
   userId: z.string(),
-  githubAppType: z.enum(['standard', 'lite']).optional(),
+  githubAppType: GitHubAppTypeSchema.optional(),
 });
 
 const serializedThreadShape = z.looseObject({

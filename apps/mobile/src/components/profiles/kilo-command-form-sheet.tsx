@@ -4,6 +4,7 @@ import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
+import { type ProfileSaveRefusal, profileSaveRefusalStatus } from './profile-save-failure';
 import {
   buildKiloCommandCreatePayload,
   buildKiloCommandUpdatePayload,
@@ -71,10 +72,7 @@ function nameErrorMessage(
  * The save's refusal: the per-profile command cap, a name the server already
  * has, or any other refusal.
  */
-export type KiloCommandSaveFailure =
-  | { readonly kind: 'limit' }
-  | { readonly kind: 'name-conflict' }
-  | { readonly kind: 'refused' };
+export type KiloCommandSaveFailure = ProfileSaveRefusal<'name-conflict'>;
 
 type KiloCommandFormSheetProps = Readonly<{
   /**
@@ -135,7 +133,8 @@ export function KiloCommandFormSheet({
   // writes `defaultValue` once at mount. A mount-time snapshot is therefore what
   // the field shows, and the draft fallback `useFormDraftRef` reads, so Save
   // submits exactly the text on screen.
-  const [initial] = useState(() => initialKiloCommandFormState(command ?? undefined));
+  const [initialCommand] = useState(() => command);
+  const [initial] = useState(() => initialKiloCommandFormState(initialCommand ?? undefined));
   const scope = draftScope;
   const nameRef = useFormDraftRef(scope, 'name', initial.name);
   const descriptionRef = useFormDraftRef(scope, 'description', initial.description);
@@ -174,7 +173,7 @@ export function KiloCommandFormSheet({
       return;
     }
     setError(null);
-    if (command === null) {
+    if (initialCommand === null) {
       onCreate(buildKiloCommandCreatePayload(state));
     } else {
       onUpdate(buildKiloCommandUpdatePayload(state));
@@ -182,21 +181,15 @@ export function KiloCommandFormSheet({
   };
 
   const nameError = nameErrorMessage(t, error, saveFailure?.kind === 'name-conflict');
-  // The one refusal line: a create past the cap names the cap as a warning, and
-  // any other refusal keeps the error tone.
-  let refusalMessage: string | null = null;
-  let refusalTone: 'warn' | 'error' = 'error';
-  if (saveFailure?.kind === 'limit') {
-    refusalMessage = t('profiles.slashCommands.limitReached', { max: MAX_PROFILE_KILO_COMMANDS });
-    refusalTone = 'warn';
-  } else if (saveFailure?.kind === 'refused') {
-    refusalMessage = t('profiles.slashCommands.saveFailed');
-  }
+  const { message: refusalMessage, tone: refusalTone } = profileSaveRefusalStatus(saveFailure, {
+    limit: t('profiles.slashCommands.limitReached', { max: MAX_PROFILE_KILO_COMMANDS }),
+    saveFailed: t('profiles.slashCommands.saveFailed'),
+  });
 
   return (
     <SessionPageSheet visible onClose={onClose} onRequestDismiss={requestDismiss}>
       <SheetHeader
-        title={command === null ? t('profiles.slashCommands.add') : command.name}
+        title={initialCommand === null ? t('profiles.slashCommands.add') : initialCommand.name}
         onDone={submit}
         onCancel={requestClose}
         doneLabel={t('common.save')}

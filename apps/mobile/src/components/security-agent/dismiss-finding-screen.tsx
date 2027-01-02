@@ -23,7 +23,6 @@ import { FormField } from '@/components/ui/form-field';
 import { Text } from '@/components/ui/text';
 import {
   type DismissFailure,
-  isDismissFailureRetryable,
   resolveDismissFailure,
 } from '@/components/security-agent/dismiss-finding-failure';
 import { useSecurityAgentCapability } from '@/lib/hooks/use-security-agent';
@@ -151,7 +150,9 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
             comment,
             lastError: error.message,
             lastErrorKey: securityMutationCopyKey(error, canManageBilling),
-            retryable: isDismissFailureRetryable(error),
+            // The copy key is the failure's identity; retryability is derived
+            // from it at render so the flag can never contradict the key.
+            retryable: null,
           });
         },
       }

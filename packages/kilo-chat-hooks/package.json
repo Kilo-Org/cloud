@@ -10,7 +10,7 @@
   },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsgo --noEmit"
+    "typecheck": "tsrs --noEmit"
   },
   "peerDependencies": {
     "react": "*",
@@ -24,7 +24,7 @@
     "@types/react": "19.2.14",
     "react": "19.2.6",
     "@tanstack/react-query": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

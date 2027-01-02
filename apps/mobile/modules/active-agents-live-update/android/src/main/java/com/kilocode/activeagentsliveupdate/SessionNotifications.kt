@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -79,11 +80,15 @@ internal object SessionNotifications {
   fun prune(context: Context, keepJson: String) {
     val keep = JSONArray(keepJson).let { array -> (0 until array.length()).map(array::getString) }
     val keepSet = keep.toSet()
-    for (sessionId in storedSessionIds(context)) {
-      if (!keepSet.contains(sessionId)) {
-        cancel(context, sessionId)
-      }
+    val stale = storedSessionIds(context).filterNot { keepSet.contains(it) }
+    if (stale.isEmpty()) {
+      return
     }
+    val editor = state(context).edit()
+    for (sessionId in stale) {
+      cancelWithEditor(context, sessionId, editor)
+    }
+    editor.commitOrReport("Cannot forget the cancelled session card")
   }
 
   /**
@@ -98,23 +103,36 @@ internal object SessionNotifications {
    * it again retires them once more.
    */
   fun cancel(context: Context, sessionId: String) {
-    // Read the card first: its own deep link and approval key are what name the
-    // Open and Approve records, and the removal below drops them.
-    val card = storedCard(context, sessionId)
+    val editor = state(context).edit()
+    cancelWithEditor(context, sessionId, editor)
+    editor.commitOrReport("Cannot forget the cancelled session card")
+  }
+
+  /**
+   * Cancel one session's card and records through the shared [editor]. The
+   * caller commits once after every session it cancels, so pruning a batch of
+   * stale cards pays for a single synchronous SharedPreferences commit.
+   */
+  private fun cancelWithEditor(
+    context: Context,
+    sessionId: String,
+    editor: SharedPreferences.Editor,
+    card: SessionNotificationCard? = storedCard(context, sessionId)
+  ) {
+    // The caller passes the card when the stored entry cannot be read, so a
+    // corrupt entry still retires the Open and Approve records it can name.
     manager(context).cancel(
       SessionNotificationIdentity.tag(sessionId),
       SessionNotificationIdentity.NOTIFICATION_ID
     )
-    state(context)
-      .edit()
+    editor
       .remove(KEY_PREFIX + sessionId)
       .remove(LEGACY_RETIRED_PREFIX + sessionId)
-      .commitOrReport("Cannot forget the cancelled session card")
     alarms(context).cancel(quietIntent(context, sessionId, 0))
     cancelActions(context, sessionId, card)
     // A superseded ask a crash left recorded is not named by the card, so the
     // teardown retires it from its own record.
-    sweepRetiring(context, sessionId)
+    sweepRetiring(context, sessionId, editor = editor)
     cancelLegacy(context, sessionId, card)
   }
 
@@ -253,8 +271,21 @@ internal object SessionNotifications {
    * to it, and the Approve record of the newer ask this call built is dropped
    * because nothing shows it. The superseded ask's record is retired only after
    * the newer card is posted.
+   *
+   * The stored card is the one `shownAt` actually drew, so an elapsed quiet
+   * window changes the stored state once rather than on every later post. A
+   * non-forced post whose effective card, retirement marker, and retirement
+   * backlog already match the stored state returns before any commit, rebuild,
+   * notify, sweep, or alarm work. `force` keeps a restore after process death
+   * and a quiet-alarm delivery rebuilding the card and re-arming the alarm even
+   * when storage already matches.
    */
-  fun post(context: Context, card: SessionNotificationCard, dismissAfterMs: Long) {
+  fun post(
+    context: Context,
+    card: SessionNotificationCard,
+    dismissAfterMs: Long,
+    force: Boolean = false
+  ) {
     // One clock read for the whole post: the card drawn now and the quiet
     // alarm must agree on whether the quiet window has passed.
     val nowMs = System.currentTimeMillis()
@@ -264,18 +295,33 @@ internal object SessionNotifications {
     // Approve record must keep answering the ask it shows.
     val previousJson = state(context).getString(KEY_PREFIX + card.sessionId, null)
     val previousApprovalKey = approvalKeyOf(previousJson)
-    val stored = card.toJson()
+    val shown = card.shownAt(nowMs)
+    val stored = shown.toJson()
     if (timeoutMs > 0) {
       stored.put(FINISHED_UNTIL, nowMs + timeoutMs)
     }
-    state(context)
-      .edit()
-      .putString(KEY_PREFIX + card.sessionId, stored.toString())
-      .commitOrReport("Cannot persist the followed session card")
+    val legacyRetired = state(context).getBoolean(LEGACY_RETIRED_PREFIX + card.sessionId, false)
+    val staleRetiring =
+      retiring(context, card.sessionId) - setOfNotNull(card.approvalKey, previousApprovalKey)
+    if (
+      !force &&
+        timeoutMs == 0L &&
+        previousJson == stored.toString() &&
+        legacyRetired &&
+        staleRetiring.isEmpty()
+    ) {
+      return
+    }
+    if (previousJson != stored.toString()) {
+      state(context)
+        .edit()
+        .putString(KEY_PREFIX + card.sessionId, stored.toString())
+        .commitOrReport("Cannot persist the followed session card")
+    }
     // Retire the earlier build's records before this post builds its own, so
     // the retirement can only act on what the earlier build left behind. The
     // per-session marker skips the repeated no-op cleanup on later updates.
-    if (!state(context).getBoolean(LEGACY_RETIRED_PREFIX + card.sessionId, false)) {
+    if (!legacyRetired) {
       cancelLegacy(context, card.sessionId, card)
       state(context)
         .edit()
@@ -283,7 +329,7 @@ internal object SessionNotifications {
         .commitOrReport("Cannot record the retired legacy card")
     }
     try {
-      val builder = builder(context, card.shownAt(nowMs))
+      val builder = builder(context, shown)
       if (timeoutMs > 0 && Build.VERSION.SDK_INT >= 26) {
         builder.setTimeoutAfter(timeoutMs)
       }
@@ -380,7 +426,8 @@ internal object SessionNotifications {
   private fun sweepRetiring(
     context: Context,
     sessionId: String,
-    keep: Set<String> = emptySet()
+    keep: Set<String> = emptySet(),
+    editor: SharedPreferences.Editor? = null
   ) {
     val cancelled = retiring(context, sessionId) - keep
     if (cancelled.isEmpty()) {
@@ -389,7 +436,7 @@ internal object SessionNotifications {
     for (key in cancelled) {
       ApprovalGate.cancel(context, APPROVE_REQUEST_CODE, sessionId, key)
     }
-    updateRetiring(context, sessionId) { keys -> keys - cancelled }
+    updateRetiring(context, sessionId, editor) { keys -> keys - cancelled }
   }
 
   /** The superseded asks of one session that a later pass still has to retire. */
@@ -408,16 +455,19 @@ internal object SessionNotifications {
   private fun updateRetiring(
     context: Context,
     sessionId: String,
+    editor: SharedPreferences.Editor? = null,
     change: (Set<String>) -> Set<String>
   ) {
     val keys = change(retiring(context, sessionId))
-    val editor = state(context).edit()
+    val target = editor ?: state(context).edit()
     if (keys.isEmpty()) {
-      editor.remove(RETIRING_PREFIX + sessionId)
+      target.remove(RETIRING_PREFIX + sessionId)
     } else {
-      editor.putString(RETIRING_PREFIX + sessionId, JSONArray(keys.toList()).toString())
+      target.putString(RETIRING_PREFIX + sessionId, JSONArray(keys.toList()).toString())
     }
-    editor.commitOrReport("Cannot record the retired session ask")
+    if (editor == null) {
+      target.commitOrReport("Cannot record the retired session ask")
+    }
   }
 
   /**
@@ -425,6 +475,11 @@ internal object SessionNotifications {
    * entry when the shade holds no card of this session to describe.
    */
   private fun restoreStored(context: Context, sessionId: String, previousJson: String?) {
+    val current = state(context).getString(KEY_PREFIX + sessionId, null)
+    val marker = state(context).getBoolean(LEGACY_RETIRED_PREFIX + sessionId, false)
+    if (current == previousJson && (previousJson != null || !marker)) {
+      return
+    }
     val editor = state(context).edit()
     if (previousJson == null) {
       // No card survives, so the retirement marker must not either: it is only
@@ -483,7 +538,7 @@ internal object SessionNotifications {
     if (quietAtMs <= 0 || card.quietAtMs.toLong() != quietAtMs) {
       return
     }
-    post(context, card, 0)
+    post(context, card, 0, force = true)
   }
 
   fun restore(context: Context, sessionId: String) {
@@ -492,7 +547,44 @@ internal object SessionNotifications {
     if (json.has(FINISHED_UNTIL)) {
       return
     }
-    post(context, SessionNotificationCard().apply { fillFromJson(json) }, 0)
+    post(context, SessionNotificationCard().apply { fillFromJson(json) }, 0, force = true)
+  }
+
+  /**
+   * Clear Approve from a restored card when it still shows the answered request,
+   * then repost the card so the old Approve record is retired. A newer ask keeps
+   * its action untouched.
+   */
+  fun clearApproval(context: Context, sessionId: String, approvalKey: String) {
+    val stored = state(context).getString(KEY_PREFIX + sessionId, null) ?: return
+    val json = try {
+      JSONObject(stored)
+    } catch (error: JSONException) {
+      // A corrupt entry cannot name its card's deep link, but the answered ask
+      // is known from the caller and still names its Approve record. Leaving the
+      // entry stored would make every later clear fail the same way, so retire
+      // the card and that record, and forget the entry so a later post or cancel
+      // starts clean.
+      val editor = state(context).edit()
+      cancelWithEditor(
+        context,
+        sessionId,
+        editor,
+        card = SessionNotificationCard().apply { this.approvalKey = approvalKey }
+      )
+      editor.commitOrReport("Cannot forget the unreadable session card")
+      return
+    }
+    if (json.has(FINISHED_UNTIL)) {
+      return
+    }
+    val card = SessionNotificationCard().apply { fillFromJson(json) }
+    if (card.approvalKey != approvalKey) {
+      return
+    }
+    card.approvalKey = null
+    card.approveLabel = null
+    post(context, card, 0, force = true)
   }
 
   private fun quietIntent(context: Context, sessionId: String, quietAtMs: Long): PendingIntent =
@@ -617,7 +709,7 @@ internal object SessionNotifications {
     context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
   /** Stored beside a finished card: the epoch time its window ends. */
-  private const val FINISHED_UNTIL = "finishedUntil"
+  private const val FINISHED_UNTIL = BuildConfig.SESSION_CARD_FINISHED_UNTIL_KEY
 
   // One request code per action kind. The session is named by each Intent's
   // data URI, so the code only has to separate the actions of one session.
@@ -650,50 +742,51 @@ class SessionNotificationCard : Record {
   @Field var color: String = CardStyle.PRIMARY_DAY
 
   fun toJson(): JSONObject = JSONObject().apply {
-    put("sessionId", sessionId)
+    val absent = BuildConfig.SESSION_CARD_ABSENT_OPTIONAL_STRING
+    put(BuildConfig.SESSION_CARD_KEY_SESSION_ID, sessionId)
     // Kept so a restore can place the card in the account it was followed in;
     // never drawn (spec "Android: privacy").
-    put("userId", userId ?: "")
-    put("organizationId", organizationId ?: "")
-    put("title", title)
-    put("text", text)
-    put("subText", subText ?: "")
-    put("expandedText", expandedText ?: "")
-    put("compactText", compactText ?: "")
-    put("openLabel", openLabel)
-    put("openUrl", openUrl)
-    put("approveLabel", approveLabel ?: "")
-    put("approvalKey", approvalKey ?: "")
-    put("whenMs", whenMs)
-    put("chronometer", chronometer)
-    put("quietAtMs", quietAtMs)
-    put("quietWhenMs", quietWhenMs)
-    put("quietText", quietText ?: "")
-    put("promotion", promotion)
-    put("color", color)
+    put(BuildConfig.SESSION_CARD_KEY_USER_ID, userId ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_ORGANIZATION_ID, organizationId ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_TITLE, title)
+    put(BuildConfig.SESSION_CARD_KEY_TEXT, text)
+    put(BuildConfig.SESSION_CARD_KEY_SUB_TEXT, subText ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_EXPANDED_TEXT, expandedText ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_COMPACT_TEXT, compactText ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_OPEN_LABEL, openLabel)
+    put(BuildConfig.SESSION_CARD_KEY_OPEN_URL, openUrl)
+    put(BuildConfig.SESSION_CARD_KEY_APPROVE_LABEL, approveLabel ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_APPROVAL_KEY, approvalKey ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_WHEN_MS, whenMs)
+    put(BuildConfig.SESSION_CARD_KEY_CHRONOMETER, chronometer)
+    put(BuildConfig.SESSION_CARD_KEY_QUIET_AT_MS, quietAtMs)
+    put(BuildConfig.SESSION_CARD_KEY_QUIET_WHEN_MS, quietWhenMs)
+    put(BuildConfig.SESSION_CARD_KEY_QUIET_TEXT, quietText ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_PROMOTION, promotion)
+    put(BuildConfig.SESSION_CARD_KEY_COLOR, color)
   }
 
   /** Read the shape `toJson` writes; the readable half of the persisted pair. */
   fun fillFromJson(json: JSONObject) {
-    userId = optionalString(json, "userId")
-    organizationId = optionalString(json, "organizationId")
-    subText = optionalString(json, "subText")
-    expandedText = optionalString(json, "expandedText")
-    compactText = optionalString(json, "compactText")
-    approveLabel = optionalString(json, "approveLabel")
-    approvalKey = optionalString(json, "approvalKey")
-    sessionId = json.optString("sessionId")
-    title = json.optString("title")
-    text = json.optString("text")
-    openLabel = json.optString("openLabel")
-    openUrl = json.optString("openUrl")
-    whenMs = json.optDouble("whenMs", 0.0)
-    chronometer = json.optBoolean("chronometer")
-    quietAtMs = json.optDouble("quietAtMs", 0.0)
-    quietWhenMs = json.optDouble("quietWhenMs", 0.0)
-    quietText = optionalString(json, "quietText")
-    promotion = json.optBoolean("promotion")
-    color = optionalString(json, "color") ?: CardStyle.PRIMARY_DAY
+    userId = optionalString(json, BuildConfig.SESSION_CARD_KEY_USER_ID)
+    organizationId = optionalString(json, BuildConfig.SESSION_CARD_KEY_ORGANIZATION_ID)
+    subText = optionalString(json, BuildConfig.SESSION_CARD_KEY_SUB_TEXT)
+    expandedText = optionalString(json, BuildConfig.SESSION_CARD_KEY_EXPANDED_TEXT)
+    compactText = optionalString(json, BuildConfig.SESSION_CARD_KEY_COMPACT_TEXT)
+    approveLabel = optionalString(json, BuildConfig.SESSION_CARD_KEY_APPROVE_LABEL)
+    approvalKey = optionalString(json, BuildConfig.SESSION_CARD_KEY_APPROVAL_KEY)
+    sessionId = json.optString(BuildConfig.SESSION_CARD_KEY_SESSION_ID)
+    title = json.optString(BuildConfig.SESSION_CARD_KEY_TITLE)
+    text = json.optString(BuildConfig.SESSION_CARD_KEY_TEXT)
+    openLabel = json.optString(BuildConfig.SESSION_CARD_KEY_OPEN_LABEL)
+    openUrl = json.optString(BuildConfig.SESSION_CARD_KEY_OPEN_URL)
+    whenMs = json.optDouble(BuildConfig.SESSION_CARD_KEY_WHEN_MS, 0.0)
+    chronometer = json.optBoolean(BuildConfig.SESSION_CARD_KEY_CHRONOMETER)
+    quietAtMs = json.optDouble(BuildConfig.SESSION_CARD_KEY_QUIET_AT_MS, 0.0)
+    quietWhenMs = json.optDouble(BuildConfig.SESSION_CARD_KEY_QUIET_WHEN_MS, 0.0)
+    quietText = optionalString(json, BuildConfig.SESSION_CARD_KEY_QUIET_TEXT)
+    promotion = json.optBoolean(BuildConfig.SESSION_CARD_KEY_PROMOTION)
+    color = optionalString(json, BuildConfig.SESSION_CARD_KEY_COLOR) ?: CardStyle.PRIMARY_DAY
   }
 
   /**
@@ -721,6 +814,6 @@ class SessionNotificationCard : Record {
    */
   private fun optionalString(json: JSONObject, key: String): String? {
     if (json.isNull(key)) return null
-    return json.optString(key).ifEmpty { null }
+    return json.optString(key).takeUnless { it == BuildConfig.SESSION_CARD_ABSENT_OPTIONAL_STRING }
   }
 }

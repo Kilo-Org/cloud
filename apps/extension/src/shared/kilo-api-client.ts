@@ -1,5 +1,6 @@
 import {
   getModelVariantKeys,
+  formatShortModelDisplayName,
   modelNameWithRetirement,
   OpenRouterClientCatalogModelSchema,
 } from '@kilocode/app-shared/model-variants';
@@ -84,11 +85,6 @@ const organizationsResponseSchema = z.object({
   organizations: z.array(z.unknown()),
 });
 
-const formatShortModelName = (name: string): string => {
-  const colonIndex = name.indexOf(': ');
-  return colonIndex === -1 ? name : name.slice(colonIndex + 2);
-};
-
 const organizationHeaderName = 'x-kilocode-organizationid';
 
 const withOrganizationHeader = (
@@ -155,7 +151,7 @@ export const parseKiloGatewayModelsResponse = (value: unknown): KiloGatewayModel
       const option: ParsedGatewayModelOption = {
         id: model.data.id,
         isPreferred: model.data.preferredIndex !== undefined,
-        name: formatShortModelName(model.data.name),
+        name: formatShortModelDisplayName(model.data.name),
         variants: getModelVariantKeys(model.data.opencode, model.data.id),
         ...(model.data.retires_on === undefined ? {} : { retires_on: model.data.retires_on }),
         ...(model.data.context_length !== undefined &&

@@ -12,7 +12,7 @@ import {
 } from './cli';
 import { acquireProcessLock } from './process-lock';
 import { currentComposeProject } from './infra-env';
-import { applyPortOffset, portOffset } from './services';
+import { applyPortOffset, getService, portOffset } from './services';
 
 test('reuses a running stack only when every requested service is live', async () => {
   const manifest = {
@@ -344,7 +344,7 @@ test('an occupied infra port on the persisted offset stops the start instead of 
   }
 });
 
-test('an infra conflict away from the persisted offset just moves on', async () => {
+void test('an infra conflict off the persisted offset moves auth to the next candidate', async () => {
   const leases = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-port-lease-'));
   const initialOffset = portOffset;
   try {
@@ -372,6 +372,9 @@ test('an infra conflict away from the persisted offset just moves on', async () 
     );
     assert.equal(scans, 2);
     assert.equal(portOffset, 3100);
+    assert.equal(getService('local-secret-manager').port, 11926);
+    assert.equal(getService('uts').port, 11900);
+    assert.ok(getService('nextjs').command.includes('STS_URL=http://localhost:11925'));
     await releasePortOffsetClaims('/worktree/one', 'missing-session-one', leases);
   } finally {
     applyPortOffset(initialOffset);

@@ -1,0 +1,105 @@
+name: PR test flake gate
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pr-test-flake-gate.yml'
+      - '.github/actions/ci-tools/**'
+      - '.github/actions/pnpm-store/**'
+      - 'scripts/ci/stress-changed-tests.mjs'
+      - 'scripts/ci/resolve-base-sha.mjs'
+      - 'scripts/ci/run-packed-tests.mjs'
+      - 'scripts/ci/pack-selected-tests.mjs'
+      - 'scripts/ci-wiring-suites.mjs'
+      - 'scripts/validate.mjs'
+      - 'scripts/*.test.mjs'
+      - 'scripts/**/*.test.mjs'
+      - 'services/sts/test/worker/*.test.ts'
+      - 'services/sts/test/worker/**/*.test.ts'
+      - 'services/sts/test/repo/*.test.ts'
+      - 'services/sts/test/repo/**/*.test.ts'
+      - 'services/internal-read-proxy/test/worker/*.test.ts'
+      - 'services/internal-read-proxy/test/worker/**/*.test.ts'
+      - 'packages/app-shared/src/*.test.ts'
+      - 'packages/app-shared/src/**/*.test.ts'
+      - 'packages/app-shared/src/*.test.tsx'
+      - 'packages/app-shared/src/**/*.test.tsx'
+      - 'packages/worker-utils/src/*.test.ts'
+      - 'packages/worker-utils/src/**/*.test.ts'
+      - 'packages/sts-contracts/src/*.test.ts'
+      - 'packages/sts-contracts/src/**/*.test.ts'
+      - 'packages/uts-contracts/src/*.test.ts'
+      - 'packages/uts-contracts/src/**/*.test.ts'
+
+permissions:
+  contents: read
+
+env:
+  BLACKSMITH_TEST_SELECTION: '0'
+
+concurrency:
+  group: pr-flake-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flake-gate:
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Resolve diff base
+        id: base
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          sha=$(node scripts/ci/resolve-base-sha.mjs)
+          test -n "$sha"
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Select changed pure unit tests
+        id: select
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE_SHA" ]; then
+            echo "Failed to resolve diff base SHA" >&2
+            exit 1
+          fi
+          node scripts/ci/stress-changed-tests.mjs --base "$BASE_SHA" --plan --github-output "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        if: steps.select.outputs.count != '0'
+        uses: ./.github/actions/ci-tools
+
+      - name: Mount pnpm store
+        if: steps.select.outputs.count != '0'
+        uses: ./.github/actions/pnpm-store
+
+      - name: Install dependencies
+        if: steps.select.outputs.count != '0'
+        env:
+          INSTALL_FILTERS: ${{ steps.select.outputs.install_filters }}
+        run: pnpm install --frozen-lockfile --ignore-scripts $INSTALL_FILTERS
+
+      - name: Stress changed unit tests
+        if: steps.select.outputs.count != '0'
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: node scripts/ci/stress-changed-tests.mjs --base "$BASE_SHA"

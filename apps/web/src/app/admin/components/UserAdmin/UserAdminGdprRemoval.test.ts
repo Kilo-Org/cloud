@@ -26,8 +26,8 @@ jest.mock('next/link', () => ({
   default: ({ children }: { children?: ReactNode }) => createElement('a', null, children),
 }));
 jest.mock('@kilocode/db/user-soft-delete-reasons', () => ({
-  isDeletionInProgressBlockedReason: () => false,
-  isGoneOrDeletingBlockedReason: () => false,
+  isDeletionInProgressBlockedReason: (reason: string | null) => reason === 'in_progress',
+  isGoneOrDeletingBlockedReason: (reason: string | null) => reason === 'in_progress',
 }));
 jest.mock('@/components/ui/card', () => ({
   Card: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
@@ -228,16 +228,29 @@ describe('UserAdminGdprRemoval polling', () => {
     mockAdminFetch.mockImplementation(async () => Response.json(payload));
   }
 
-  async function renderComponent() {
+  function userProps(id: string, blockedReason: string | null = null) {
+    return {
+      id,
+      google_user_email: 'user@example.com',
+      blocked_reason: blockedReason,
+    } as Parameters<typeof UserAdminGdprRemoval>[0];
+  }
+
+  async function renderComponent(userId = 'user-1', blockedReason: string | null = null) {
     await act(async () => {
       root = createRoot(dom.container);
-      root.render(
-        createElement(UserAdminGdprRemoval, {
-          id: 'user-1',
-          google_user_email: 'user@example.com',
-          blocked_reason: null,
-        } as Parameters<typeof UserAdminGdprRemoval>[0])
-      );
+      root.render(createElement(UserAdminGdprRemoval, userProps(userId, blockedReason)));
+    });
+    await flush();
+  }
+
+  async function clickButton(label: string) {
+    const button = Array.from(dom.container.querySelectorAll('button')).find(candidate =>
+      candidate.textContent?.includes(label)
+    );
+    if (!button) throw new Error(`Missing button: ${label}`);
+    await act(async () => {
+      button.dispatchEvent(new Event('click', { bubbles: true }));
     });
     await flush();
   }
@@ -245,6 +258,15 @@ describe('UserAdminGdprRemoval polling', () => {
   async function setVisibility(next: 'visible' | 'hidden') {
     await act(async () => {
       dom.setVisibility(next);
+    });
+    await flush();
+  }
+
+  async function dispatchStorage(key: string, newValue: string, storageArea: unknown = null) {
+    await act(async () => {
+      const event = new Event('storage');
+      Object.assign(event, { key, newValue, storageArea });
+      window.dispatchEvent(event);
     });
     await flush();
   }
@@ -438,6 +460,169 @@ describe('UserAdminGdprRemoval polling', () => {
       await jest.advanceTimersByTimeAsync(0);
     });
     await advance(60_000);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('resets state and reloads by userId when the active user changes', async () => {
+    const user2Response = deferred<Response>();
+    mockAdminFetch.mockImplementation(async url => {
+      if (url.includes('userId=user-2')) {
+        return user2Response.promise;
+      }
+      return Response.json(payload);
+    });
+    await renderComponent();
+    expect(mockAdminFetch.mock.calls[0]?.[0]).toBe('/admin/api/users/gdpr-removal?userId=user-1');
+    expect(dom.container.innerHTML).toContain('Open deletion queue');
+
+    const mountedRoot = root;
+    if (!mountedRoot) throw new Error('Missing React root');
+    await act(async () => {
+      mountedRoot.render(createElement(UserAdminGdprRemoval, userProps('user-2')));
+    });
+    await flush();
+
+    const urls = mockAdminFetch.mock.calls.map(call => call[0]);
+    expect(urls.at(-1)).toBe('/admin/api/users/gdpr-removal?userId=user-2');
+    expect(urls.some(url => url.includes('requestId='))).toBe(false);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(2);
+    expect(dom.container.innerHTML).not.toContain('Open deletion queue');
+
+    await act(async () => {
+      user2Response.resolve(Response.json({ request: null, steps: [] }));
+    });
+    await flush();
+    expect(dom.container.innerHTML).toContain('Request Data Removal');
+  });
+
+  it('ignores a stale refresh response after the active user changes', async () => {
+    const refreshResponse = deferred<Response>();
+    mockAdminFetch.mockImplementation(async url => {
+      if (url.includes('requestId=')) return refreshResponse.promise;
+      if (url.includes('userId=user-2')) {
+        return Response.json({ request: null, steps: [] });
+      }
+      return Response.json(payload);
+    });
+    await renderComponent();
+    expect(dom.container.innerHTML).toContain('Open deletion queue');
+
+    await clickButton('Refresh status');
+    expect(mockAdminFetch.mock.calls.at(-1)?.[0]).toBe(
+      '/admin/api/users/gdpr-removal?requestId=req-1'
+    );
+
+    const mountedRoot = root;
+    if (!mountedRoot) throw new Error('Missing React root');
+    await act(async () => {
+      mountedRoot.render(createElement(UserAdminGdprRemoval, userProps('user-2')));
+    });
+    expect(dom.container.innerHTML).not.toContain('Open deletion queue');
+    expect(dom.container.innerHTML).not.toContain('user@example.com');
+
+    await act(async () => {
+      refreshResponse.resolve(Response.json(payload));
+    });
+    await flush();
+    expect(dom.container.innerHTML).toContain('Request Data Removal');
+    expect(dom.container.innerHTML).not.toContain('Open deletion queue');
+
+    await advance(60_000);
+    const requestIdCalls = mockAdminFetch.mock.calls.filter(call =>
+      String(call[0]).includes('requestId=')
+    );
+    expect(requestIdCalls).toHaveLength(1);
+  });
+
+  it('refreshes by userId when no deletion request is loaded', async () => {
+    respondWithPayload();
+    await renderComponent('user-1', 'in_progress');
+    expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+
+    payload = { request: null, steps: [] };
+    await clickButton('Refresh status');
+    expect(mockAdminFetch.mock.calls[1]?.[0]).toBe('/admin/api/users/gdpr-removal?requestId=req-1');
+
+    await clickButton('Refresh status');
+    expect(mockAdminFetch.mock.calls[2]?.[0]).toBe('/admin/api/users/gdpr-removal?userId=user-1');
+  });
+
+  it('clears deletion state and stops polling on a peer-tab sign-out notice', async () => {
+    respondWithPayload();
+    await renderComponent();
+    expect(dom.container.innerHTML).toContain('Open deletion queue');
+    expect(dom.container.innerHTML).toContain('user@example.com');
+    expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+
+    await dispatchStorage('unrelated-key', 'value');
+    expect(dom.container.innerHTML).toContain('Open deletion queue');
+
+    await dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 }),
+      {}
+    );
+    expect(dom.container.innerHTML).toContain('Open deletion queue');
+
+    await dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 })
+    );
+    expect(dom.container.innerHTML).toBe('');
+    await advance(120_000);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores an in-flight load response that resolves after a peer-tab sign-out notice', async () => {
+    const inFlightLoad = deferred<Response>();
+    mockAdminFetch.mockImplementationOnce(() => inFlightLoad.promise);
+    await renderComponent();
+    expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+
+    await dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 })
+    );
+    expect(dom.container.innerHTML).toBe('');
+
+    await act(async () => {
+      inFlightLoad.resolve(Response.json(payload));
+      await Promise.resolve();
+      await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(0);
+    });
+    await flush();
+    expect(dom.container.innerHTML).toBe('');
+    await advance(120_000);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores an in-flight poll response that resolves after a peer-tab sign-out notice', async () => {
+    const inFlightPoll = deferred<Response>();
+    mockAdminFetch
+      .mockImplementationOnce(async () => Response.json(payload))
+      .mockImplementationOnce(() => inFlightPoll.promise);
+    await renderComponent();
+    expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+
+    await advance(5_000);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(2);
+
+    await dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 })
+    );
+    expect(dom.container.innerHTML).toBe('');
+
+    await act(async () => {
+      inFlightPoll.resolve(Response.json(payload));
+      await Promise.resolve();
+      await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(0);
+    });
+    await flush();
+    expect(dom.container.innerHTML).toBe('');
+    await advance(120_000);
     expect(mockAdminFetch).toHaveBeenCalledTimes(2);
   });
 });

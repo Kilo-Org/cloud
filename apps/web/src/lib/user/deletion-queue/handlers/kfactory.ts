@@ -1,8 +1,11 @@
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
 import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
-import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
-import { openKFactoryDatabase } from '@/lib/kfactory/database';
+import {
+  USER_DELETION_PROVIDER_TIMEOUT_MS,
+  USER_DELETION_RESOURCE_BATCH_SIZE,
+} from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+import { kfactorySafeErrorFields, openKFactoryDatabase } from '@/lib/kfactory/database';
 import { kfactoryBlobStore } from '@/lib/kfactory/blob';
 import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
 import {
@@ -88,7 +91,9 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
 
   let opened: ReturnType<typeof openKFactoryDatabase>;
   try {
-    opened = openKFactoryDatabase(connectionString);
+    opened = openKFactoryDatabase(connectionString, {
+      connectionTimeoutMillis: USER_DELETION_PROVIDER_TIMEOUT_MS,
+    });
   } catch {
     return { kind: 'needs_attention', errorCode: 'configuration_missing', progress };
   }
@@ -116,7 +121,11 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
           cursor,
           USER_DELETION_RESOURCE_BATCH_SIZE
         );
-      } catch {
+      } catch (error) {
+        console.warn('KFactory erasure failed', {
+          phase: 'list_blobs',
+          ...kfactorySafeErrorFields(error),
+        });
         return {
           kind: 'retry',
           errorCode: 'kfactory_erasure_failed',
@@ -170,7 +179,11 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
       let remaining: number;
       try {
         remaining = await countKFactoryOwnerBlobRows(db, ownerIds);
-      } catch {
+      } catch (error) {
+        console.warn('KFactory erasure failed', {
+          phase: 'count_blobs',
+          ...kfactorySafeErrorFields(error),
+        });
         return {
           kind: 'retry',
           errorCode: 'kfactory_erasure_failed',
@@ -206,7 +219,11 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
         if (betweenOwners) return betweenOwners;
         deletedCount += await eraseKFactoryOwnerData(db, ownerIds[ownerIndex]);
       }
-    } catch {
+    } catch (error) {
+      console.warn('KFactory erasure failed', {
+        phase: 'erase_owner_data',
+        ...kfactorySafeErrorFields(error),
+      });
       return {
         kind: 'retry',
         errorCode: 'kfactory_erasure_failed',

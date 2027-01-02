@@ -1,4 +1,5 @@
 import { type MessageInfo, type Part, type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { memo } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -30,6 +31,9 @@ import { TextPartRenderer } from './text-part-renderer';
 import { ToolPartRenderer } from './tool-part-renderer';
 import { type OpenChildSession } from './child-session-section';
 
+// Matches PATCH_FILE_CAP in tool-patch-model.ts without importing the diff parser.
+const PATCH_SUMMARY_MAX_FILES = 50;
+
 type PartRendererProps = {
   part: Part;
   messageInfo?: MessageInfo;
@@ -38,10 +42,14 @@ type PartRendererProps = {
   defaultReasoningExpanded?: boolean;
   onOpenChildSession?: OpenChildSession;
   modelOptions?: SessionModelOption[];
-  resolveRemoteMcpView?: (toolName: string) => RemoteMcpToolView | undefined;
+  resolveRemoteMcpView?: (toolName: string, callId: string) => RemoteMcpToolView | undefined;
 };
 
-export function PartRenderer({
+function renderNestedPart(props: PartRendererProps) {
+  return <PartRenderer {...props} />;
+}
+
+function PartRendererImpl({
   part,
   messageInfo,
   isStreaming,
@@ -68,7 +76,7 @@ export function PartRenderer({
         <ToolPartRenderer
           part={part}
           getChildMessages={getChildMessages}
-          renderPart={props => <PartRenderer {...props} />}
+          renderPart={renderNestedPart}
           onOpenChildSession={onOpenChildSession}
           modelOptions={modelOptions}
           resolveRemoteMcpView={resolveRemoteMcpView}
@@ -111,6 +119,8 @@ export function PartRenderer({
   // If OpenCode ever ships diff text on the part, render it through `DiffLine`.
   if (isPatchPart(part)) {
     const fileCount = part.files.length;
+    const truncated = fileCount > PATCH_SUMMARY_MAX_FILES;
+    const visibleFiles = truncated ? part.files.slice(0, PATCH_SUMMARY_MAX_FILES) : part.files;
     const summary = t('agentChat.partRenderer.updatedFileCount', {
       count: fileCount,
       displayCount: formatNumber(fileCount, i18n.language),
@@ -119,9 +129,9 @@ export function PartRenderer({
       <MessageErrorBoundary>
         <View className="my-1 gap-1">
           <Text className="text-xs text-muted-foreground">{summary}</Text>
-          {part.files.map(file => (
+          {visibleFiles.map((file, index) => (
             <Text
-              key={file}
+              key={`${index}:${file}`}
               className="font-mono text-xs text-muted-foreground"
               numberOfLines={1}
               ellipsizeMode="middle"
@@ -129,6 +139,14 @@ export function PartRenderer({
               {cloudAgentFileLabel(file)}
             </Text>
           ))}
+          {truncated ? (
+            <Text
+              accessibilityLabel={t('common.contentTruncated')}
+              className="text-xs text-muted-foreground"
+            >
+              {t('common.truncated')}
+            </Text>
+          ) : null}
         </View>
       </MessageErrorBoundary>
     );
@@ -136,3 +154,35 @@ export function PartRenderer({
   // step-start, step-finish, snapshot, agent, retry — not rendered
   return null;
 }
+
+function arePartRendererPropsEqual(
+  prev: Readonly<PartRendererProps>,
+  next: Readonly<PartRendererProps>
+): boolean {
+  if (prev.part !== next.part) {
+    return false;
+  }
+  const { part } = prev;
+  if (isCompactionPart(part)) {
+    return prev.messageInfo === next.messageInfo && prev.isStreaming === next.isStreaming;
+  }
+  if (isReasoningPart(part)) {
+    const prevPartStreaming = Boolean(prev.isStreaming) && isPartStreaming(part);
+    const nextPartStreaming = Boolean(next.isStreaming) && isPartStreaming(part);
+    return (
+      prevPartStreaming === nextPartStreaming &&
+      prev.defaultReasoningExpanded === next.defaultReasoningExpanded
+    );
+  }
+  if (isToolPart(part)) {
+    return (
+      prev.getChildMessages === next.getChildMessages &&
+      prev.onOpenChildSession === next.onOpenChildSession &&
+      prev.modelOptions === next.modelOptions &&
+      prev.resolveRemoteMcpView === next.resolveRemoteMcpView
+    );
+  }
+  return true;
+}
+
+export const PartRenderer = memo(PartRendererImpl, arePartRendererPropsEqual);

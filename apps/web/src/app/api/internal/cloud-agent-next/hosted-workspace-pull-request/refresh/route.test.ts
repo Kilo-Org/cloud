@@ -9,17 +9,25 @@ const userId = 'oauth/google:workspace-owner';
 let POST: typeof routeModule.POST;
 let authorized = true;
 
-const mockRefresh =
-  jest.fn<(input: { sessionId: string }) => Promise<{ associatedPr: { number: number } | null }>>();
-const mockCaller = { cliSessionsV2: { refreshAssociatedPullRequest: mockRefresh } };
-const mockCreateCaller = jest.fn<(ctx: unknown) => typeof mockCaller>(() => mockCaller);
+type CandidateRow = { session: { session_id: string } };
+
+const mockRefresh = jest.fn<
+  (
+    ownerUserId: string,
+    row: CandidateRow,
+    sessionId: string
+  ) => Promise<{
+    associatedPr: { number: number } | null;
+  }>
+>();
 const mockFindUserById = jest.fn<(id: string) => Promise<{ id: string; is_admin: boolean } | null>>(
   async () => ({ id: userId, is_admin: false })
 );
-const mockLimit = jest.fn<() => Promise<{ sessionId: string }[]>>();
+const mockLeftJoinLateral = jest.fn(() => ({ where: mockWhere }));
+const mockLimit = jest.fn<() => Promise<CandidateRow[]>>();
 const mockOrderBy = jest.fn(() => ({ limit: mockLimit }));
 const mockWhere = jest.fn(() => ({ orderBy: mockOrderBy }));
-const mockInnerJoin = jest.fn(() => ({ where: mockWhere }));
+const mockInnerJoin = jest.fn(() => ({ leftJoinLateral: mockLeftJoinLateral }));
 const mockFrom = jest.fn(() => ({ innerJoin: mockInnerJoin }));
 const mockSelect = jest.fn(() => ({ from: mockFrom }));
 
@@ -30,10 +38,14 @@ jest.mock('@/lib/internal-api-auth', () => ({
       : new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 }),
 }));
 
-jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
-
-jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
-  createCallerFactory: () => mockCreateCaller,
+jest.mock('@/routers/cli-sessions-v2-router', () => ({
+  associatedPrRefreshRowSelect: { session: {} },
+  joinedMixedSessionAssociatedPrRefresh: {},
+  refreshAssociatedPullRequestForSession: (
+    ownerUserId: string,
+    row: CandidateRow,
+    sessionId: string
+  ) => mockRefresh(ownerUserId, row, sessionId),
 }));
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: mockSelect } }));
@@ -58,7 +70,7 @@ function validBody(overrides: Record<string, unknown> = {}) {
 }
 
 function sessions(...ids: string[]) {
-  mockLimit.mockResolvedValue(ids.map(sessionId => ({ sessionId })));
+  mockLimit.mockResolvedValue(ids.map(sessionId => ({ session: { session_id: sessionId } })));
 }
 
 beforeEach(async () => {
@@ -106,17 +118,19 @@ describe('POST internal hosted workspace PR refresh', () => {
     expect(mockRefresh).not.toHaveBeenCalled();
   });
 
-  it('reuses the existing refresh procedure for the workspace root session', async () => {
+  it('calls the refresh helper directly with the loaded workspace row', async () => {
     const response = await POST(request(validBody()));
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ status: 'refreshed', retryAt: null });
-    expect(mockRefresh).toHaveBeenCalledWith({
-      sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
-    });
-    expect(mockCreateCaller).toHaveBeenCalledWith(
-      expect.objectContaining({ user: { id: userId, is_admin: false } })
+    expect(mockRefresh).toHaveBeenCalledWith(
+      userId,
+      {
+        session: { session_id: 'workspace_11111111-1111-4111-8111-111111111111' },
+      },
+      'workspace_11111111-1111-4111-8111-111111111111'
     );
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
   });
 
   it('reports no PR through one rate-limited refresh attempt', async () => {
@@ -223,7 +237,7 @@ describe('POST internal hosted workspace PR refresh', () => {
     });
   });
 
-  it('propagates validated trace context to the caller and ambient scope', async () => {
+  it('keeps validated trace context active for the refresh helper without forwarding request headers', async () => {
     const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
     const tracestate = 'congo=t61rcWkgMzE,rojo=00f067aa0ba902b7';
     let observed: ReturnType<typeof currentTraceContext> = {
@@ -250,15 +264,11 @@ describe('POST internal hosted workspace PR refresh', () => {
       tracestate,
       traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
     });
-    const context = mockCreateCaller.mock.calls[0]?.[0] as {
-      headersList: Headers;
-    };
-    expect(Array.from(context.headersList.entries())).toEqual([
-      ['traceparent', traceparent],
-      ['tracestate', tracestate],
-    ]);
-    expect(context.headersList.has('authorization')).toBe(false);
-    expect(context.headersList.has('cookie')).toBe(false);
+    expect(mockRefresh).toHaveBeenCalledWith(
+      userId,
+      { session: { session_id: 'workspace_11111111-1111-4111-8111-111111111111' } },
+      'workspace_11111111-1111-4111-8111-111111111111'
+    );
   });
 
   it('drops a malformed tracestate while preserving the trace context', async () => {
@@ -284,10 +294,7 @@ describe('POST internal hosted workspace PR refresh', () => {
       traceparent,
       traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
     });
-    const context = mockCreateCaller.mock.calls[0]?.[0] as {
-      headersList: Headers;
-    };
-    expect(Array.from(context.headersList.entries())).toEqual([['traceparent', traceparent]]);
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
   });
 
   it('drops the entire trace context for a malformed traceparent', async () => {
@@ -309,13 +316,10 @@ describe('POST internal hosted workspace PR refresh', () => {
 
     expect(response.status).toBe(200);
     expect(observed).toBeUndefined();
-    const context = mockCreateCaller.mock.calls[0]?.[0] as {
-      headersList: Headers;
-    };
-    expect(Array.from(context.headersList.entries())).toEqual([]);
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
   });
 
-  it('does not copy non-trace headers onto the caller or set ambient context when untraced', async () => {
+  it('does not set ambient trace context or forward non-trace headers when untraced', async () => {
     let observed: ReturnType<typeof currentTraceContext> = {
       traceparent: 'unset',
       traceId: 'unset',
@@ -335,10 +339,11 @@ describe('POST internal hosted workspace PR refresh', () => {
 
     expect(response.status).toBe(200);
     expect(observed).toBeUndefined();
-    const context = mockCreateCaller.mock.calls[0]?.[0] as {
-      headersList: Headers;
-    };
-    expect(Array.from(context.headersList.entries())).toEqual([]);
+    expect(mockRefresh).toHaveBeenCalledWith(
+      userId,
+      { session: { session_id: 'workspace_11111111-1111-4111-8111-111111111111' } },
+      'workspace_11111111-1111-4111-8111-111111111111'
+    );
   });
 
   it('maps budget unavailability and GitHub failure', async () => {

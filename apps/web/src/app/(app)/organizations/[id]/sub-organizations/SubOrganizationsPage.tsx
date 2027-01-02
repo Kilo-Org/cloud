@@ -51,6 +51,11 @@ export function SubOrganizationsPage({
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const sectionHref = (section: SubOrganizationSection) =>
+    `/organizations/${encodeURIComponent(organizationId)}/sub-organizations/${section}`;
+  const prefetchSection = (section: SubOrganizationSection) => {
+    router.prefetch(sectionHref(section));
+  };
   const [period, setPeriod] = useState<PeriodOption>('30d');
   const [thirtyDayRange] = useState(() => periodToDateRange('30d'));
   const overview = useSubOrganizationOverview(organizationId, {
@@ -107,21 +112,36 @@ export function SubOrganizationsPage({
         value={activeSection}
         onValueChange={value => {
           if (!isSubOrganizationSection(value)) return;
-          router.push(
-            `/organizations/${encodeURIComponent(organizationId)}/sub-organizations/${value}`
-          );
+          router.push(sectionHref(value));
         }}
         className="w-full"
       >
         <div className="overflow-x-auto pb-1">
           <TabsList>
-            <TabsTrigger value="overview">Overview</TabsTrigger>
-            <TabsTrigger value="people">People</TabsTrigger>
-            <TabsTrigger value="usage">Usage</TabsTrigger>
-            <TabsTrigger value="credits">Credits</TabsTrigger>
-            <TabsTrigger value="distribute-funds">Distribute funds</TabsTrigger>
-            <TabsTrigger value="models">Models</TabsTrigger>
-            <TabsTrigger value="permissions">Permissions</TabsTrigger>
+            <TabsTrigger value="overview" onMouseEnter={() => prefetchSection('overview')}>
+              Overview
+            </TabsTrigger>
+            <TabsTrigger value="people" onMouseEnter={() => prefetchSection('people')}>
+              People
+            </TabsTrigger>
+            <TabsTrigger value="usage" onMouseEnter={() => prefetchSection('usage')}>
+              Usage
+            </TabsTrigger>
+            <TabsTrigger value="credits" onMouseEnter={() => prefetchSection('credits')}>
+              Credits
+            </TabsTrigger>
+            <TabsTrigger
+              value="distribute-funds"
+              onMouseEnter={() => prefetchSection('distribute-funds')}
+            >
+              Distribute funds
+            </TabsTrigger>
+            <TabsTrigger value="models" onMouseEnter={() => prefetchSection('models')}>
+              Models
+            </TabsTrigger>
+            <TabsTrigger value="permissions" onMouseEnter={() => prefetchSection('permissions')}>
+              Permissions
+            </TabsTrigger>
           </TabsList>
         </div>
 

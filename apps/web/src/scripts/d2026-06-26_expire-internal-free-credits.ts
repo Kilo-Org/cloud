@@ -27,7 +27,11 @@ import { createWriteStream } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import pLimit from 'p-limit';
-import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  closeAllDrizzleConnections,
+  primaryDatabaseHost,
+} from '@kilocode/web-shared/lib/drizzle';
 import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
 import { and, eq, gt, isNull, sql, inArray, or } from 'drizzle-orm';
 import {
@@ -40,7 +44,6 @@ import { chunkArray } from '@kilocode/worker-utils/chunk-array';
 import {
   confirmProceed,
   formatMicrodollars,
-  getDatabaseHost,
   parseExpiryScriptArgs,
 } from './lib/expire-credits-script-utils';
 
@@ -321,7 +324,7 @@ async function main() {
   }
 
   // Show DB target and ask for confirmation.
-  console.log(`Database: ${getDatabaseHost()}`);
+  console.log(`Database: ${primaryDatabaseHost()}`);
   console.log(`Users holding free credits: ${userIdsWithFree.size}`);
   if (!(await confirmProceed(yes, `\nProceed? (y/N) `))) {
     return;
@@ -338,7 +341,7 @@ async function main() {
     path.join(outputDir, `expire-internal-free-credits-${timestamp}.errors.jsonl`)
   );
   const mutationLog = createWriteStream(
-    path.join(outputDir, `expire-internal-free-credits-${timestamp}.mutations.jsonl`)
+    path.join(outputDir, `expire-internal-free-credits-${timestamp}.internal-mutations.jsonl`)
   );
   console.log(`Output:    ${output.path}`);
   console.log(`Mutations: ${mutationLog.path}`);

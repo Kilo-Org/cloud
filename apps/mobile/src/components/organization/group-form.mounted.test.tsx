@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- the form's create swap, both leave exits and the delete path share one mock harness. */
+import { InfiniteQueryObserver } from '@tanstack/react-query';
 import { createElement, useState } from 'react';
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
@@ -105,6 +106,20 @@ const confirmMock = vi.hoisted(() => vi.fn());
 const picker = vi.hoisted(() => ({
   onToggleMember: undefined as ((id: string, on: boolean) => void) | undefined,
   onToggleAll: undefined as ((on: boolean) => void) | undefined,
+}));
+const foregroundRefresh = vi.hoisted(() => ({
+  calls: [] as {
+    keys: readonly (readonly unknown[])[];
+    options?: { recoveryScope?: boolean; onRefresh?: () => void | Promise<void> };
+  }[],
+}));
+vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
+  useRouteForegroundRefresh: (
+    keys: readonly (readonly unknown[])[],
+    options?: { recoveryScope?: boolean; onRefresh?: () => void | Promise<void> }
+  ) => {
+    foregroundRefresh.calls.push({ keys, options });
+  },
 }));
 
 vi.mock('expo-router', () => ({
@@ -455,6 +470,7 @@ beforeEach(() => {
   memberSearch.error = undefined;
   memberSearch.fetchNextPage.mockReset();
   memberSearch.calls = [];
+  foregroundRefresh.calls = [];
   router.canGoBack.mockReturnValue(true);
   nav.isFocused = true;
   listThenForm({ key: 'form-1', name: 'group-form' });
@@ -1021,6 +1037,68 @@ describe('GroupForm member search', () => {
       expect.anything()
     );
 
+    unmountOnce();
+  });
+});
+
+describe('GroupForm member search foreground refresh', () => {
+  it('reconciles page one of the paged member search on foreground regain', async () => {
+    const { queryClient, unmountOnce } = await mountForm(storedGroup());
+    const registration = foregroundRefresh.calls.findLast(
+      call => call.options?.onRefresh !== undefined
+    );
+    expect(registration?.keys).toEqual([[['organizations', 'groups', 'searchMembers']]]);
+    expect(registration?.options?.recoveryScope).toBe(false);
+    const onRefresh = registration?.options?.onRefresh;
+    if (!onRefresh) {
+      throw new Error('foreground refresh onRefresh handler not registered');
+    }
+
+    const calls: number[] = [];
+    const gate: { release?: () => void } = {};
+    let hold = false;
+    const queryKey = [
+      ['organizations', 'groups', 'searchMembers'],
+      { input: { organizationId: 'org-1', query: '', offset: 0 } },
+    ] as const;
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey,
+      // eslint-disable-next-line require-await -- an async query function is required by InfiniteQueryObserver.
+      queryFn: async ({ pageParam }: { pageParam: number }) => {
+        calls.push(pageParam);
+        if (hold) {
+          await new Promise<void>(resolve => {
+            gate.release = resolve;
+          });
+        }
+        return { members: [{ id: `m${pageParam}` }], hasMore: true };
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: unknown, _pages: unknown[], lastPageParam: number) =>
+        lastPageParam + 1,
+    });
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribe = observer.subscribe(() => {});
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+    calls.length = 0;
+    hold = true;
+
+    const refresh = onRefresh();
+    await vi.waitFor(() => {
+      expect(gate.release).toBeTypeOf('function');
+    });
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+
+    gate.release?.();
+    await refresh;
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(1);
+
+    unsubscribe();
     unmountOnce();
   });
 });

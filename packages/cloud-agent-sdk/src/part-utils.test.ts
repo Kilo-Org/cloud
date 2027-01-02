@@ -10,6 +10,7 @@ import type {
 import { cloudMessagePartSchema } from './cloud-conversation-schemas';
 import {
   getStepFinishRoutedModel,
+  getTaskToolSessionId,
   isSnapshotProgressPart,
   normalizeMissingPartText,
   normalizeMissingPatchFiles,
@@ -785,5 +786,44 @@ describe('isSnapshotProgressPart', () => {
       synthetic: true,
     } as ReasoningPart;
     expect(isSnapshotProgressPart(part)).toBe(false);
+  });
+});
+
+describe('getTaskToolSessionId', () => {
+  const currentId = 'ses_0123456789abABCDEFGHIJKLMN';
+  const taskPart = (status: ToolPart['state']['status'], metadata?: unknown): ToolPart =>
+    ({
+      id: 'p-task',
+      sessionID: 'ses-1',
+      messageID: 'msg-1',
+      type: 'tool',
+      tool: 'task',
+      callID: 'call-1',
+      state: { status, input: {}, metadata },
+    }) as unknown as ToolPart;
+
+  it('returns the session id for running, completed, and error tasks', () => {
+    for (const status of ['running', 'completed', 'error'] as const) {
+      expect(getTaskToolSessionId(taskPart(status, { sessionId: currentId }))).toBe(currentId);
+    }
+  });
+
+  it('accepts legacy short session ids', () => {
+    expect(getTaskToolSessionId(taskPart('completed', { sessionId: 'ses-child' }))).toBe(
+      'ses-child'
+    );
+  });
+
+  it('returns undefined for non-task tools and pending tasks', () => {
+    expect(getTaskToolSessionId(taskPart('pending', { sessionId: currentId }))).toBeUndefined();
+    const readPart = { ...taskPart('completed', { sessionId: currentId }), tool: 'read' };
+    expect(getTaskToolSessionId(readPart)).toBeUndefined();
+  });
+
+  it('returns undefined for missing or malformed metadata and invalid ids', () => {
+    expect(getTaskToolSessionId(taskPart('running'))).toBeUndefined();
+    expect(getTaskToolSessionId(taskPart('running', null))).toBeUndefined();
+    expect(getTaskToolSessionId(taskPart('running', { sessionId: 42 }))).toBeUndefined();
+    expect(getTaskToolSessionId(taskPart('error', { sessionId: 'bad/id' }))).toBeUndefined();
   });
 });

@@ -1053,12 +1053,8 @@ export function ChatSidebar({
     (group: SidebarWorktreeGroup, source?: { branch: string; repository: string } | null) => {
       const branch = source?.branch ?? group.details?.branch ?? group.latestSession.branch ?? null;
       if (!branch) return;
-      const prSession = getSidebarWorktreePrSession(group);
       setStackedWorkspaceTarget({
         worktreeId: group.worktreeId,
-        branch,
-        repository: source?.repository || prSession?.repository || group.latestSession.repository,
-        prNumber: prSession?.associatedPr?.number ?? null,
         organizationId: organizationId ?? null,
       });
       router.push(basePath);
@@ -2066,9 +2062,7 @@ export function ChatSidebar({
                     >
                       {group.label}
                     </div>
-                    {group.items.map(item =>
-                      item.type === 'session' ? renderSession(item.session) : renderWorktree(item)
-                    )}
+                    {group.items.map(item => renderSession(item.session))}
                   </div>
                 ))}
               </>

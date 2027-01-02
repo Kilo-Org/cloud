@@ -1,5 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, sql } from 'drizzle-orm';
 import * as z from 'zod';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -29,35 +29,20 @@ export const MaintenanceWindowInput = z
 
 export const adminMaintenanceRouter = createTRPCRouter({
   list: adminProcedure.query(async () => {
-    const windows = await db
-      .select()
+    return db
+      .select({
+        ...getTableColumns(maintenance_windows),
+        noticed_recipients: sql<number>`(
+          SELECT COUNT(*)::int
+          FROM ${sql.identifier('maintenance_window_notifications')}
+          WHERE ${sql.identifier('maintenance_window_notifications')}.${sql.identifier('window_id')} = ${sql.identifier('maintenance_windows')}.${sql.identifier('id')}
+            AND ${maintenance_window_notifications.kind} = 'notice'
+            AND ${maintenance_window_notifications.sent_at} IS NOT NULL
+        )`,
+      })
       .from(maintenance_windows)
       .orderBy(desc(maintenance_windows.created_at))
       .limit(200);
-
-    const windowIds = windows.map(window => window.id);
-    const noticeCounts =
-      windowIds.length > 0
-        ? await db
-            .select({
-              window_id: maintenance_window_notifications.window_id,
-              count: sql<number>`COUNT(*) FILTER (WHERE ${maintenance_window_notifications.sent_at} IS NOT NULL)::int`,
-            })
-            .from(maintenance_window_notifications)
-            .where(
-              and(
-                inArray(maintenance_window_notifications.window_id, windowIds),
-                eq(maintenance_window_notifications.kind, 'notice')
-              )
-            )
-            .groupBy(maintenance_window_notifications.window_id)
-        : [];
-    const noticedByWindow = new Map(noticeCounts.map(row => [row.window_id, row.count]));
-
-    return windows.map(window => ({
-      ...window,
-      noticed_recipients: noticedByWindow.get(window.id) ?? 0,
-    }));
   }),
 
   create: adminProcedure

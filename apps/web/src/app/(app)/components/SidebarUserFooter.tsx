@@ -14,7 +14,7 @@ import { ChevronsUpDown, FileDown, KeyRound, LogOut, Monitor, Trash2, UserCog } 
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { getInitialsFromName } from '@/lib/utils';
 import { useRouter } from 'next/navigation';
-import { useContext, useEffect, useRef } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { QueryClientContext, useQuery } from '@tanstack/react-query';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 import {
@@ -41,10 +41,14 @@ export default function SidebarUserFooter({ user, isLoading }: SidebarUserFooter
   const trpcClient = useRawTRPCClient();
   const queryClient = useContext(QueryClientContext);
   const hadUserRef = useRef(Boolean(user));
+  const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
     if (hadUserRef.current && user == null) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
+    }
+    if (user == null) {
+      setMenuOpen(false);
     }
     hadUserRef.current = Boolean(user);
   }, [user, queryClient]);
@@ -56,7 +60,7 @@ export default function SidebarUserFooter({ user, isLoading }: SidebarUserFooter
       if (queryClient) pruneSidebarAccessCache(queryClient, 'userExports');
       return result;
     },
-    enabled: !isLoading && !!user,
+    enabled: menuOpen && !isLoading && !!user,
     ...SIDEBAR_ACCESS_QUERY_OPTIONS,
   });
   const showDataExport =
@@ -65,7 +69,13 @@ export default function SidebarUserFooter({ user, isLoading }: SidebarUserFooter
     exportUIAccess.email === user?.google_user_email;
 
   return (
-    <SidebarUserFooterView user={user} isLoading={isLoading} dataExportEnabled={showDataExport} />
+    <SidebarUserFooterView
+      user={user}
+      isLoading={isLoading}
+      dataExportEnabled={showDataExport}
+      open={menuOpen}
+      onOpenChange={setMenuOpen}
+    />
   );
 }
 
@@ -73,7 +83,13 @@ export function SidebarUserFooterView({
   user,
   isLoading,
   dataExportEnabled = false,
-}: SidebarUserFooterProps & { dataExportEnabled?: boolean }) {
+  open,
+  onOpenChange,
+}: SidebarUserFooterProps & {
+  dataExportEnabled?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
   const router = useRouter();
   const queryClient = useContext(QueryClientContext);
   const signOutBrowser = useBrowserSignOut();
@@ -103,7 +119,7 @@ export function SidebarUserFooterView({
           <Skeleton className="h-8 w-8" />
         </div>
       ) : user ? (
-        <DropdownMenu modal={false}>
+        <DropdownMenu modal={false} open={open} onOpenChange={onOpenChange}>
           <DropdownMenuTrigger className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex w-full items-center gap-3 rounded-md p-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <Avatar className="bg-surface-overlay h-8 w-8 overflow-hidden rounded-full border border-border text-foreground">
               <AvatarImage

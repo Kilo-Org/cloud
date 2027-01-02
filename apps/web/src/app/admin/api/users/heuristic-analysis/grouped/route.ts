@@ -40,26 +40,15 @@ function dayString(value: string | Date): string {
 }
 
 /**
- * The UTC day, ISO week (Monday) or month a day falls in, labelled as PostgreSQL prints
- * `DATE(created_at)` and `DATE_TRUNC(...)` under a UTC session.
+ * Labels a UTC day, ISO week (Monday) or month bucket as PostgreSQL prints `DATE(created_at)`
+ * and `DATE_TRUNC(...)` under a UTC session.
  */
-function bucketStart(day: string, dimension: Exclude<TimeDimension, 'total'>): string {
-  if (dimension === 'day') return day;
-  const date = new Date(`${day}T00:00:00.000Z`);
-  if (dimension === 'week') date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
-  if (dimension === 'month') date.setUTCDate(1);
-  return `${date.toISOString().slice(0, 10)} 00:00:00+00`;
-}
-
-function compareNullsLast(a: string | null, b: string | null): number {
-  if (a === b) return 0;
-  if (a === null) return 1;
-  if (b === null) return -1;
-  return a < b ? -1 : 1;
+function timeBucketLabel(date: string, dimension: Exclude<TimeDimension, 'total'>): string {
+  return dimension === 'day' ? date : `${date} 00:00:00+00`;
 }
 
 /**
- * Combine per-day sums into time buckets, newest first, then sort by the selected dimensions.
+ * Reads grouped sums in SQL, newest time bucket first, then by the selected dimensions.
  */
 async function readGroups({
   userId,
@@ -97,51 +86,28 @@ async function readGroups({
           feature: otherDimensions.includes('feature'),
         },
         coverage,
+        timeBucket: timeDimension,
+        limit: MAX_GROUPS + 1,
+        orderBy: otherDimensions,
       })
   );
 
-  // Cost is summed in microdollars and converted once, so weeks and months round like days.
-  const groups = new Map<string, GroupedData & { costMicrodollars: number }>();
-  for (const day of days) {
+  // Cost is summed in microdollars in SQL and converted once, so weeks and months round like days.
+  const groups: GroupedData[] = days.map(day => {
     const groupValues: GroupedData['groups'] = {};
     if (timeDimension !== 'total') {
-      groupValues[timeDimension] = bucketStart(dayString(day.date), timeDimension);
+      groupValues[timeDimension] = timeBucketLabel(dayString(day.date), timeDimension);
     }
     for (const dimension of otherDimensions) groupValues[dimension] = day[dimension] ?? null;
-    const key = JSON.stringify(groupValues);
-    let group = groups.get(key);
-    if (!group) {
-      group = {
-        groups: groupValues,
-        count: 0,
-        costDollars: 0,
-        costMicrodollars: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-      };
-      groups.set(key, group);
-    }
-    group.count += day.request_count;
-    group.costMicrodollars += day.total_cost;
-    group.inputTokens += day.total_input_tokens;
-    group.outputTokens += day.total_output_tokens;
-  }
-
-  const sorted = [...groups.values()]
-    .map(({ costMicrodollars, ...group }) => ({
-      ...group,
-      costDollars: costMicrodollars / 1_000_000,
-    }))
-    .sort(
-      (a, b) =>
-        compareNullsLast(b.groups[timeDimension] ?? null, a.groups[timeDimension] ?? null) ||
-        otherDimensions.reduce(
-          (order, dimension) =>
-            order || compareNullsLast(a.groups[dimension] ?? null, b.groups[dimension] ?? null),
-          0
-        )
-    );
-  return { groups: sorted, coverage };
+    return {
+      groups: groupValues,
+      count: day.request_count,
+      costDollars: day.total_cost / 1_000_000,
+      inputTokens: day.total_input_tokens,
+      outputTokens: day.total_output_tokens,
+    };
+  });
+  return { groups, coverage };
 }
 
 export async function GET(request: NextRequest): Promise<NextResponse<HeuristicAnalysisResponse>> {

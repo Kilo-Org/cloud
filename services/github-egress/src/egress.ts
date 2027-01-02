@@ -25,7 +25,12 @@ import { UpstreamError, type Upstream, type UpstreamResponse } from './upstream'
 /** Default streamed and declared request body bound (design section 7.6). */
 export const DEFAULT_MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 
-/** The request headers that reach GitHub; every other caller header is dropped. */
+/**
+ * Caller request headers copied verbatim to GitHub. Validated W3C `traceparent`/`tracestate`
+ * headers (via `traceHeaders(parseTraceContext(request.headers))`) and validated `content-length`
+ * are forwarded separately; the service sets its own `user-agent` and replaces the caller's; every
+ * other caller header is dropped.
+ */
 const FORWARDED_REQUEST_HEADERS = [
   'authorization',
   'accept',

@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 
 import type { QuestionInfo } from '@/types/opencode';
 import type { QuestionToolCard as QuestionToolCardComponent } from './QuestionToolCard';
-import type { QuestionContextProvider as QuestionContextProviderComponent } from './QuestionContext';
+import type { InteractionContextProvider as InteractionContextProviderComponent } from './QuestionContext';
 
 jest.mock('@/lib/trpc/utils', () => ({
   useRawTRPCClient: () => ({}),
@@ -147,11 +147,11 @@ function createAnswerQuestionMock() {
 }
 
 let QuestionToolCard: typeof QuestionToolCardComponent;
-let QuestionContextProvider: typeof QuestionContextProviderComponent;
+let InteractionContextProvider: typeof InteractionContextProviderComponent;
 
 beforeAll(async () => {
   ({ QuestionToolCard } = await import('./QuestionToolCard'));
-  ({ QuestionContextProvider } = await import('./QuestionContext'));
+  ({ InteractionContextProvider } = await import('./QuestionContext'));
 });
 
 let domCleanup: (() => void) | undefined;
@@ -176,9 +176,8 @@ function renderCard(
   act(() => {
     root?.render(
       createElement(
-        QuestionContextProvider,
+        InteractionContextProvider,
         {
-          questionRequestIds: new Map(),
           cloudAgentSessionId: null,
           organizationId: null,
           answerQuestion,

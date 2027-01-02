@@ -18,7 +18,7 @@ import { SpendingAlertsModal } from './SpendingAlertsModal';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
+import { useOrganizationPaymentSummary } from '@/app/api/organizations/hooks';
 import { AnimatedDollars } from './AnimatedDollars';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { formatDollars } from '@/lib/utils';
@@ -43,7 +43,7 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
   const [timePeriod, setTimePeriod] = useState<TimePeriod>('year');
   const [isSpendingAlertsModalOpen, setIsSpendingAlertsModalOpen] = useState(false);
   const { userRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
-  const { data: organizationData } = useOrganizationWithMembers(organizationId);
+  const { data: organizationData } = useOrganizationPaymentSummary(organizationId);
   const expiringCreditGroups = useExpiringCredits(organizationId);
   const searchParams = useSearchParams();
   const pathname = usePathname();

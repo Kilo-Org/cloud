@@ -5,6 +5,7 @@ import '../lib/load-env';
 import { readdirSync } from 'fs';
 import { join } from 'path';
 import { exitCodeForOutcome } from './lib/script-outcome';
+import { MissingDatabaseConfigError } from '@kilocode/db';
 
 // set this to true so other files can look & see if different config is needed
 // primarily used in the database file to configure database connections
@@ -17,23 +18,12 @@ const folders = readdirSync(scriptsDir, { withFileTypes: true })
 
 const args = process.argv.slice(2);
 
-function isMissingDrizzleConfigError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-
-  return (
-    message.includes('POSTGRES_URL not configured') ||
-    message.includes('POSTGRES_URL_PRODUCTION not configured') ||
-    message.includes('Missing required environment variable POSTGRES_CONNECT_TIMEOUT') ||
-    message.includes('Missing required environment variable POSTGRES_SCRIPT_URL')
-  );
-}
-
 async function closeAllDrizzleConnectionsIfConfigured(): Promise<void> {
   try {
     const { closeAllDrizzleConnections } = await import('@kilocode/web-shared/lib/drizzle');
     await closeAllDrizzleConnections();
   } catch (error) {
-    if (isMissingDrizzleConfigError(error)) {
+    if (error instanceof MissingDatabaseConfigError) {
       return;
     }
 
@@ -75,8 +65,6 @@ if (folders.includes(scriptFolder)) {
           return;
         }
         const outcome: unknown = await res;
-        // Close database pool after successful script completion
-        await closeAllDrizzleConnectionsIfConfigured();
         // Set the code instead of calling process.exit: stdout to a pipe is asynchronous, and an
         // immediate exit truncates the result the operator runner parses. A script can resolve
         // `{ exitCode }` (a ScriptOutcome) to report a non-failure outcome, such as an incomplete
@@ -88,15 +76,17 @@ if (folders.includes(scriptFolder)) {
         process.exitCode = 1;
       }
     })
-    .catch(async err => {
+    .catch(err => {
       console.error(`Error running script ${scriptFile}:`, err);
-      // Close database pool even on error
+      process.exitCode = 1;
+    })
+    .finally(async () => {
       try {
         await closeAllDrizzleConnectionsIfConfigured();
       } catch (closeErr) {
         console.error('Error closing database connections:', closeErr);
+        process.exitCode = 1;
       }
-      process.exitCode = 1;
     });
 } else {
   console.error(

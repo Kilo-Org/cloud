@@ -1,7 +1,13 @@
 import type { AwsFetch } from '@kilocode/worker-utils/aws-client';
 import type { AwsNetworkSecretRef } from '@kilocode/worker-utils/network-secrets';
 import { describe, expect, it, vi } from 'vitest';
-import { createProxyAws, SecretReadError, type InstanceRole } from './proxy-aws.js';
+import {
+  createInstanceRole,
+  createProxyAws,
+  createProxyControlAws,
+  SecretReadError,
+  type InstanceRole,
+} from './proxy-aws.js';
 
 const identity = {
   accountId: '123456789012',
@@ -66,6 +72,28 @@ async function requestName(request: Request): Promise<string> {
   const body = JSON.parse(await request.text()) as { Name: string };
   return body.Name;
 }
+
+type ParameterReader = (name: string, signal?: AbortSignal) => Promise<string | undefined>;
+
+const parameterReaders: Array<{
+  name: string;
+  create: (fetch: AwsFetch) => ParameterReader;
+}> = [
+  {
+    name: 'createProxyAws',
+    create: fetch => {
+      const aws = createProxyAws({ role: testRole(), identity, bucket, fetch });
+      return name => aws.readParameter(name);
+    },
+  },
+  {
+    name: 'createProxyControlAws',
+    create: fetch => {
+      const aws = createProxyControlAws({ role: testRole(), identity, fetch });
+      return (name, signal) => aws.readParameter(name, signal);
+    },
+  },
+];
 
 describe('createProxyAws readSecret', () => {
   it('shares one SSM read across concurrent cold cache misses and serves warm hits from cache', async () => {
@@ -315,5 +343,309 @@ describe('createProxyAws readSecret', () => {
     await expect(Promise.all([...shared, overflowFirst, overflowSecond])).resolves.toHaveLength(
       258
     );
+  });
+});
+
+describe.each(parameterReaders)('$name readParameter', ({ create }) => {
+  it('sends a GetParameter request and returns the value', async () => {
+    let request: Request | undefined;
+    const fetch: AwsFetch = async input => {
+      request = input;
+      return parameterResponse('parameter-value');
+    };
+    const readParameter = create(fetch);
+
+    await expect(readParameter(parameter)).resolves.toBe('parameter-value');
+    expect(request?.url).toBe(`https://ssm.${identity.region}.amazonaws.com/`);
+    expect(request?.method).toBe('POST');
+    expect(request?.headers.get('content-type')).toBe('application/x-amz-json-1.1');
+    expect(request?.headers.get('x-amz-target')).toBe('AmazonSSM.GetParameter');
+    await expect(request?.json()).resolves.toEqual({ Name: parameter, WithDecryption: true });
+  });
+
+  it('returns undefined only for ParameterNotFound and rethrows other errors', async () => {
+    const responses = [errorResponse('ParameterNotFound'), errorResponse('ThrottlingException')];
+    const readParameter = create(async () => responses.shift() ?? errorResponse('Unexpected'));
+
+    await expect(readParameter(parameter)).resolves.toBeUndefined();
+    await expect(readParameter(parameter)).rejects.toMatchObject({
+      name: 'AwsRequestError',
+      code: 'ThrottlingException',
+    });
+  });
+
+  it('rejects responses that do not contain a parameter value', async () => {
+    const readParameter = create(
+      async () =>
+        new Response(JSON.stringify({ Parameter: { Value: 42 } }), {
+          status: 200,
+          headers: { 'content-type': 'application/x-amz-json-1.1' },
+        })
+    );
+
+    await expect(readParameter(parameter)).rejects.toThrow();
+  });
+});
+
+describe('createProxyControlAws readParameter', () => {
+  it('forwards the AbortSignal to the request', async () => {
+    let requestSignal: AbortSignal | undefined;
+    const started = deferred();
+    const release = deferred();
+    const fetch: AwsFetch = async request => {
+      requestSignal = request.signal;
+      started.resolve();
+      await release.promise;
+      return parameterResponse('value');
+    };
+    const control = createProxyControlAws({ role: testRole(), identity, fetch });
+    const controller = new AbortController();
+
+    const read = control.readParameter(parameter, controller.signal);
+    await started.promise;
+    controller.abort();
+    expect(requestSignal?.aborted).toBe(true);
+    release.resolve();
+    await expect(read).resolves.toBe('value');
+  });
+});
+
+describe('createInstanceRole metadata caching', () => {
+  function metadataFetch(
+    onRequest?: (
+      path: string,
+      method: string,
+      token: string | null,
+      call: number
+    ) => Response | undefined
+  ) {
+    const calls: Array<{ path: string; method: string; token: string | null }> = [];
+    let tokenCount = 0;
+    const fetcher: AwsFetch = async request => {
+      const url = new URL(request.url);
+      const token = request.headers.get('x-aws-ec2-metadata-token');
+      calls.push({ path: url.pathname, method: request.method, token });
+      const custom = onRequest?.(url.pathname, request.method, token, calls.length);
+      if (custom) return custom;
+      switch (url.pathname) {
+        case '/latest/api/token':
+          return new Response(`token-${++tokenCount}`);
+        case '/latest/dynamic/instance-identity/document':
+          return new Response(JSON.stringify(identity));
+        case '/latest/meta-data/mac':
+          return new Response('12:34:56:78:9a:bc');
+        case '/latest/meta-data/network/interfaces/macs/12:34:56:78:9a:bc/interface-id':
+          return new Response('eni-0123456789abcdef0');
+        case '/latest/meta-data/network/interfaces/macs/12:34:56:78:9a:bc/local-ipv4s':
+          return new Response('10.0.0.25');
+        case '/latest/meta-data/network/interfaces/macs/12:34:56:78:9a:bc/public-ipv4s':
+          return new Response('203.0.113.7');
+        default:
+          return new Response('missing', { status: 404 });
+      }
+    };
+    return { fetcher, calls };
+  }
+
+  it('caches token, identity, and MAC within bounded TTL and coalesces concurrent loads', async () => {
+    let currentTime = 0;
+    const { fetcher, calls } = metadataFetch();
+    const role = createInstanceRole(fetcher, () => currentTime);
+
+    await expect(Promise.all([role.identity(), role.identity()])).resolves.toEqual([
+      identity,
+      identity,
+    ]);
+    await expect(Promise.all([role.networkState(), role.networkState()])).resolves.toEqual([
+      {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.0.0.25',
+        localIpv4s: ['10.0.0.25'],
+        publicIp: '203.0.113.7',
+      },
+      {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.0.0.25',
+        localIpv4s: ['10.0.0.25'],
+        publicIp: '203.0.113.7',
+      },
+    ]);
+    expect(calls.filter(call => call.path === '/latest/api/token')).toHaveLength(1);
+    expect(
+      calls.filter(call => call.path === '/latest/dynamic/instance-identity/document')
+    ).toHaveLength(1);
+    expect(calls.filter(call => call.path === '/latest/meta-data/mac')).toHaveLength(1);
+
+    const beforeSteadyState = calls.length;
+    await role.identity();
+    await role.networkState();
+    expect(calls.length - beforeSteadyState).toBe(3);
+    expect(
+      calls.filter(call => call.path === '/latest/dynamic/instance-identity/document')
+    ).toHaveLength(1);
+    expect(calls.filter(call => call.path === '/latest/meta-data/mac')).toHaveLength(1);
+
+    currentTime = 55_000;
+    await role.networkState();
+    expect(calls.filter(call => call.path === '/latest/api/token')).toHaveLength(2);
+    expect(
+      calls.filter(call => call.path === '/latest/dynamic/instance-identity/document')
+    ).toHaveLength(1);
+
+    currentTime = 60_000;
+    await role.identity();
+    await role.networkState();
+    expect(
+      calls.filter(call => call.path === '/latest/dynamic/instance-identity/document')
+    ).toHaveLength(2);
+    expect(calls.filter(call => call.path === '/latest/meta-data/mac')).toHaveLength(2);
+  });
+
+  it('invalidates and retries once when IMDS rejects a cached token with 401 or 403', async () => {
+    let rejectOnce = true;
+    const first = metadataFetch(path => {
+      if (path === '/latest/dynamic/instance-identity/document' && rejectOnce) {
+        rejectOnce = false;
+        return new Response(null, { status: 401 });
+      }
+      return undefined;
+    });
+    const role = createInstanceRole(first.fetcher, () => 0);
+
+    await expect(role.identity()).resolves.toEqual(identity);
+    expect(first.calls.filter(call => call.path === '/latest/api/token')).toHaveLength(2);
+    const identityCalls = first.calls.filter(
+      call => call.path === '/latest/dynamic/instance-identity/document'
+    );
+    expect(identityCalls.map(call => call.token)).toEqual(['token-1', 'token-2']);
+
+    const second = metadataFetch(path => {
+      if (path === '/latest/dynamic/instance-identity/document') {
+        return new Response(null, { status: 403 });
+      }
+      return undefined;
+    });
+    const rejected = createInstanceRole(second.fetcher, () => 0);
+    await expect(rejected.identity()).rejects.toThrow('EC2 metadata unavailable');
+    expect(second.calls.filter(call => call.path === '/latest/api/token')).toHaveLength(2);
+    expect(
+      second.calls.filter(call => call.path === '/latest/dynamic/instance-identity/document')
+    ).toHaveLength(2);
+  });
+
+  it('keeps an old-session MAC failure from failing a retry with a refreshed token', async () => {
+    let currentTime = 0;
+    let tokenCount = 0;
+    let releaseOldPrefix!: () => void;
+    const oldPrefixGate = new Promise<void>(resolve => {
+      releaseOldPrefix = resolve;
+    });
+    let releaseOldMac!: () => void;
+    const oldMacGate = new Promise<void>(resolve => {
+      releaseOldMac = resolve;
+    });
+    let markOldPrefixStarted!: () => void;
+    const oldPrefixStarted = new Promise<void>(resolve => {
+      markOldPrefixStarted = resolve;
+    });
+    let markOldMacStarted!: () => void;
+    const oldMacStarted = new Promise<void>(resolve => {
+      markOldMacStarted = resolve;
+    });
+    let markToken3!: () => void;
+    const token3Issued = new Promise<void>(resolve => {
+      markToken3 = resolve;
+    });
+    let token3MacRequested = false;
+    const fetcher: AwsFetch = async request => {
+      const url = new URL(request.url);
+      const token = request.headers.get('x-aws-ec2-metadata-token');
+      if (url.pathname === '/latest/api/token') {
+        const value = `token-${++tokenCount}`;
+        if (tokenCount === 3) markToken3();
+        return new Response(value);
+      }
+      if (url.pathname === '/latest/dynamic/instance-identity/document') {
+        return new Response(JSON.stringify(identity));
+      }
+      if (url.pathname === '/latest/meta-data/mac') {
+        if (token === 'token-2') {
+          markOldMacStarted();
+          await oldMacGate;
+          return new Response(null, { status: 401 });
+        }
+        if (token === 'token-3') {
+          token3MacRequested = true;
+        }
+        return new Response('12:34:56:78:9a:bc');
+      }
+      if (url.pathname.startsWith('/latest/meta-data/network/interfaces/macs/')) {
+        if (token === 'token-2') {
+          markOldPrefixStarted();
+          await oldPrefixGate;
+          return new Response(null, { status: 401 });
+        }
+        if (url.pathname.endsWith('/interface-id')) return new Response('eni-0123456789abcdef0');
+        if (url.pathname.endsWith('/local-ipv4s')) return new Response('10.0.0.25');
+        if (url.pathname.endsWith('/public-ipv4s')) return new Response('203.0.113.7');
+      }
+      return new Response('missing', { status: 404 });
+    };
+    const role = createInstanceRole(fetcher, () => currentTime);
+
+    await role.networkState();
+    currentTime = 55_000;
+    await role.identity();
+    currentTime = 59_000;
+    const heldMacRequest = role.networkState();
+    await oldPrefixStarted;
+    currentTime = 60_000;
+    const firstMacRequest = role.networkState();
+    await oldMacStarted;
+    releaseOldPrefix();
+    await token3Issued;
+    await sleep(0);
+    const token3MacStartedWhileOldMacPending = token3MacRequested;
+    releaseOldMac();
+
+    await expect(heldMacRequest).resolves.toMatchObject({
+      interfaceId: 'eni-0123456789abcdef0',
+      publicIp: '203.0.113.7',
+    });
+    await expect(firstMacRequest).resolves.toMatchObject({
+      interfaceId: 'eni-0123456789abcdef0',
+      publicIp: '203.0.113.7',
+    });
+    expect(token3MacStartedWhileOldMacPending).toBe(true);
+  });
+
+  it('invalidates the cached MAC and retries once when the MAC lookup returns 404', async () => {
+    let currentTime = 0;
+    let failNextMac = false;
+    const { fetcher, calls } = metadataFetch(path => {
+      if (path === '/latest/meta-data/mac' && failNextMac) {
+        failNextMac = false;
+        return new Response(null, { status: 404 });
+      }
+      return undefined;
+    });
+    const role = createInstanceRole(fetcher, () => currentTime);
+    await role.networkState();
+    expect(calls.filter(call => call.path === '/latest/meta-data/mac')).toHaveLength(1);
+
+    currentTime = 60_000;
+    failNextMac = true;
+    await expect(role.networkState()).resolves.toMatchObject({
+      interfaceId: 'eni-0123456789abcdef0',
+      publicIp: '203.0.113.7',
+    });
+    expect(calls.filter(call => call.path === '/latest/meta-data/mac')).toHaveLength(3);
+
+    const failing = metadataFetch(path =>
+      path === '/latest/meta-data/mac' ? new Response(null, { status: 404 }) : undefined
+    );
+    const rejected = createInstanceRole(failing.fetcher, () => 0);
+    await expect(rejected.networkState()).rejects.toThrow('EC2 metadata unavailable');
+    expect(failing.calls.filter(call => call.path === '/latest/meta-data/mac')).toHaveLength(2);
   });
 });

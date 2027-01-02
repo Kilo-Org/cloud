@@ -38,6 +38,22 @@ const assign = jest.fn();
 const setItem = jest.fn((_key: string, _value: string) => undefined);
 let fetchSpy: jest.SpiedFunction<typeof fetch>;
 
+function installSessionStorage(entries: Record<string, string>) {
+  const values = new Map(Object.entries(entries));
+  const removeItem = jest.fn((key: string) => {
+    values.delete(key);
+  });
+  const sessionStorage = {
+    get length() {
+      return values.size;
+    },
+    key: (index: number) => Array.from(values.keys())[index] ?? null,
+    removeItem,
+  };
+  Object.assign(globalThis.window as object, { sessionStorage });
+  return { values, removeItem };
+}
+
 const receipt = 'r'.repeat(43);
 
 function prepared(): Response {
@@ -249,6 +265,31 @@ describe('UTS mode signs out only what the server confirmed', () => {
     expect(mockPosthogReset).not.toHaveBeenCalled();
     expect(assign).toHaveBeenCalledWith('/');
   });
+  test('a confirmed sign-out clears this tab local sessions before navigating', async () => {
+    const { values, removeItem } = installSessionStorage({
+      'cloud-agent:local-sessions:user-a:personal': '[]',
+      'cloud-agent:local-sessions:user-a:org-1': '[]',
+      'unrelated-key': 'keep',
+    });
+    fetchSpy.mockResolvedValueOnce(confirmed());
+
+    await signOutBrowser('uts', { callbackUrl: '/users/sign_in' });
+
+    expect(removeItem.mock.calls.map(([key]) => key)).toEqual(
+      expect.arrayContaining([
+        'cloud-agent:local-sessions:user-a:personal',
+        'cloud-agent:local-sessions:user-a:org-1',
+      ])
+    );
+    expect(removeItem).not.toHaveBeenCalledWith('unrelated-key');
+    expect(values.has('unrelated-key')).toBe(true);
+    expect(removeItem.mock.calls).toHaveLength(2);
+    expect(removeItem.mock.invocationCallOrder[0]).toBeLessThan(
+      assign.mock.invocationCallOrder[0]!
+    );
+    expect(assign).toHaveBeenCalledWith('/users/sign_in');
+  });
+
   test('an analytics reset failure never blocks a confirmed sign-out', async () => {
     mockPosthogReset.mockImplementationOnce(() => {
       throw new Error('analytics unavailable');

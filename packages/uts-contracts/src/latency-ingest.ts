@@ -1,3 +1,5 @@
+import { localServiceOrigin } from '@kilocode/sts-contracts';
+
 /**
  * The canonical latency-ingest contract: the Worker identity, its UTS audience and
  * telemetry-write scope, and the production and local development origins. Worker code,
@@ -18,5 +20,6 @@ export const LATENCY_INGEST_PRODUCTION_HOST = 'latency.kiloapps.io';
 export const LATENCY_INGEST_PRODUCTION_ORIGIN = `https://${LATENCY_INGEST_PRODUCTION_HOST}`;
 
 export const LATENCY_INGEST_DEVELOPMENT_PORT = 8816;
-const LOCAL_LOOPBACK_HOSTNAME = ['local', 'host'].join('');
-export const LATENCY_INGEST_DEVELOPMENT_ORIGIN = `http://${LOCAL_LOOPBACK_HOSTNAME}:${LATENCY_INGEST_DEVELOPMENT_PORT}`;
+export const LATENCY_INGEST_DEVELOPMENT_ORIGIN = localServiceOrigin(
+  LATENCY_INGEST_DEVELOPMENT_PORT
+);

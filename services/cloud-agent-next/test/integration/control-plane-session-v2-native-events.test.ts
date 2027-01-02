@@ -8,7 +8,6 @@ import { PART_TEXT_FLUSH_MS } from '../../src/control-plane/session/part-text-bu
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { seedRegistration } from './helpers/seed-registration.js';
-import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
 import type {
   ControlPlaneEvent,
   ControlPlaneEventsNotification,
@@ -248,7 +247,7 @@ describe('native event delivery', () => {
     let replayApplied = false;
     // The Sandbox DO's dispatcher, sending each batch to the Session DO.
     const notifications = createSandboxNotificationDispatcher({
-      budgetMs: () => CONTROL_PLANE_TIMERS.sandbox.sessionNotifyDeadlineMs,
+      budgetMs: () => 100,
       send: async (_sessionId, notification, deadlineAt) => {
         if (notification.kind !== 'events') return;
         const attempt = attempts.push(notification.payload);
@@ -257,7 +256,7 @@ describe('native event delivery', () => {
         // retry must replay the same delivery identity past the receipt.
         await stub.onEvents(notification.payload);
         if (attempt === 1) {
-          await new Promise(resolve => setTimeout(resolve, deadlineAt - Date.now() + 200));
+          await new Promise(resolve => setTimeout(resolve, deadlineAt - Date.now() + 20));
           throw new Error('Session notification timed out');
         }
         replayApplied = true;
@@ -386,19 +385,24 @@ describe('native event delivery', () => {
 
   it('writes buffered text without a read once the flush interval passes', async () => {
     const { stub, part, delta } = await fixture();
-    await stub.onEvents({
-      events: [
-        { type: 'message.part.updated', properties: { part: { ...part, text: 'x' } } },
-        delta('y'),
-      ],
-    });
-    await new Promise(resolve => setTimeout(resolve, PART_TEXT_FLUSH_MS + 200));
-    await runInDurableObject(stub, (_instance, state) => {
-      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
-      expect(
-        readNativeEventPayload(queries.findByEntityId('part/msg_text/prt_text')?.payload ?? '')
-          ?.properties.part
-      ).toMatchObject({ text: 'xy' });
+    await runInDurableObject(stub, async (instance, state) => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      try {
+        await instance.onEvents({
+          events: [
+            { type: 'message.part.updated', properties: { part: { ...part, text: 'x' } } },
+            delta('y'),
+          ],
+        });
+        await vi.advanceTimersByTimeAsync(PART_TEXT_FLUSH_MS + 200);
+        const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+        expect(
+          readNativeEventPayload(queries.findByEntityId('part/msg_text/prt_text')?.payload ?? '')
+            ?.properties.part
+        ).toMatchObject({ text: 'xy' });
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
@@ -506,20 +510,25 @@ describe('native event delivery', () => {
   it('does not restore buffered kilo2 text over a completed message', async () => {
     const { stub, kiloSessionId } = await fixture();
     const { message, delta } = kilo2Events(kiloSessionId);
-    await stub.onEvents({
-      events: [
-        message([{ type: 'text', text: '' }]),
-        delta('text', 'old'),
-        message([{ type: 'text', text: 'final' }], 3),
-        delta('text', 'late'),
-      ],
-    });
-    await new Promise(resolve => setTimeout(resolve, PART_TEXT_FLUSH_MS + 200));
-    await runInDurableObject(stub, (_instance, state) => {
-      expect(storedMessage(state).message).toMatchObject({
-        time: { completed: 3 },
-        content: [{ type: 'text', text: 'final' }],
-      });
+    await runInDurableObject(stub, async (instance, state) => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      try {
+        await instance.onEvents({
+          events: [
+            message([{ type: 'text', text: '' }]),
+            delta('text', 'old'),
+            message([{ type: 'text', text: 'final' }], 3),
+            delta('text', 'late'),
+          ],
+        });
+        await vi.advanceTimersByTimeAsync(PART_TEXT_FLUSH_MS + 200);
+        expect(storedMessage(state).message).toMatchObject({
+          time: { completed: 3 },
+          content: [{ type: 'text', text: 'final' }],
+        });
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

@@ -4,7 +4,7 @@ import * as Haptics from 'expo-haptics';
 import { notificationHaptic } from '@/lib/haptics';
 import { useCallback } from 'react';
 import { ActionSheetIOS, Platform } from 'react-native';
-import { toast } from 'sonner-native';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 
 import { i18n } from '@/i18n';
 
@@ -68,8 +68,10 @@ export async function performCopy(text: string): Promise<void> {
   try {
     await Clipboard.setStringAsync(text);
     notificationHaptic(Haptics.NotificationFeedbackType.Success);
-    toast.success(i18n.t('common.copiedToClipboard'), { duration: COPY_TOAST_DURATION_MS });
+    announcingToast.success(i18n.t('common.copiedToClipboard'), {
+      duration: COPY_TOAST_DURATION_MS,
+    });
   } catch {
-    toast.error(i18n.t('common.couldNotCopyToClipboard'));
+    announcingToast.error(i18n.t('common.couldNotCopyToClipboard'));
   }
 }

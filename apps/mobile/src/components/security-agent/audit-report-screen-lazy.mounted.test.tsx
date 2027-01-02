@@ -16,7 +16,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
-import '@/i18n';
+import { i18n } from '@/i18n';
 import { AuditReportScreen } from './audit-report-screen';
 
 const personalQueryOptions = vi.hoisted(() => vi.fn());
@@ -118,6 +118,7 @@ vi.mock('react-native-reanimated', () => ({
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/tab-screen', () => ({
@@ -290,14 +291,46 @@ function press(root: I, accessibilityLabel: string) {
   });
 }
 
+function joinText(children: unknown): string | undefined {
+  if (typeof children === 'string') {
+    return children;
+  }
+  if (typeof children === 'number') {
+    return String(children);
+  }
+  if (Array.isArray(children)) {
+    return children.map(child => joinText(child)).join('');
+  }
+  return undefined;
+}
+
 function textStrings(root: I): string[] {
   return (
     root
       // The host-node names this suite mocks in are not part of React's own tag
       // union, so the check compares the runtime string, like the sibling suites.
       .findAll(node => typeof node.type === 'string' && (node.type as string) === 'Text')
-      .map(node => node.props.children)
+      .map(node => joinText(node.props.children))
       .filter((child): child is string => typeof child === 'string')
+  );
+}
+
+function paginatedEvents(prefix: string, count: number) {
+  return Array.from({ length: count }, (_, index) =>
+    auditEvent({
+      id: `${prefix}${index}`,
+      action: 'custom.event',
+      label: `${prefix} event ${index}`,
+    })
+  );
+}
+
+function loadMoreButtons(root: I): I[] {
+  return root.findAll(
+    node =>
+      typeof node.type === 'string' &&
+      (node.type as string) === 'Button' &&
+      node.props.accessibilityLabel === i18n.t('common.loadMore')
   );
 }
 
@@ -322,9 +355,163 @@ beforeEach(() => {
   setReport(makeReport());
 });
 
-afterEach(() => {
+afterEach(async () => {
   act(() => mounted?.unmount());
   mounted = undefined;
+  await i18n.changeLanguage('en');
+});
+
+describe('AuditReportScreen expanded finding event pagination', () => {
+  it('renders only the first page of events and offers load more', () => {
+    const finding = { ...FINDING, events: paginatedEvents('p', 55) };
+    const root = renderScreen(makeReport({ findings: [finding] }));
+    expect(eventTimestampReads()).toBe(1);
+
+    press(root.root, finding.title);
+
+    // One header timestamp plus one per row on the first page.
+    expect(eventTimestampReads()).toBe(1 + 20);
+    expect(textStrings(root.root)).toContain('p event 19');
+    expect(textStrings(root.root)).not.toContain('p event 20');
+    expect(loadMoreButtons(root.root)).toHaveLength(1);
+  });
+
+  it('parses and formats only the newly revealed page on each load more press', () => {
+    const finding = { ...FINDING, events: paginatedEvents('p', 55) };
+    const root = renderScreen(makeReport({ findings: [finding] }));
+    press(root.root, finding.title);
+    formatDateOptions.mockClear();
+
+    press(root.root, i18n.t('common.loadMore'));
+
+    // Rows from the first page are memoized, so only the next 20 format.
+    expect(eventTimestampReads()).toBe(20);
+    expect(textStrings(root.root)).toContain('p event 39');
+    expect(textStrings(root.root)).not.toContain('p event 40');
+    expect(loadMoreButtons(root.root)).toHaveLength(1);
+  });
+
+  it('hides load more once every event is visible', () => {
+    const finding = { ...FINDING, events: paginatedEvents('p', 55) };
+    const root = renderScreen(makeReport({ findings: [finding] }));
+    press(root.root, finding.title);
+
+    press(root.root, i18n.t('common.loadMore'));
+    press(root.root, i18n.t('common.loadMore'));
+
+    expect(textStrings(root.root)).toContain('p event 54');
+    expect(loadMoreButtons(root.root)).toHaveLength(0);
+    expect(eventTimestampReads()).toBe(1 + 55);
+  });
+
+  it('does not show load more when a finding has at most one page of events', () => {
+    const finding = { ...FINDING, events: paginatedEvents('p', 20) };
+    const root = renderScreen(makeReport({ findings: [finding] }));
+
+    press(root.root, finding.title);
+
+    expect(textStrings(root.root)).toContain('p event 19');
+    expect(loadMoreButtons(root.root)).toHaveLength(0);
+    expect(eventTimestampReads()).toBe(1 + 20);
+  });
+
+  it('resets to the first page when a finding collapses and expands again', () => {
+    const finding = { ...FINDING, events: paginatedEvents('p', 55) };
+    const root = renderScreen(makeReport({ findings: [finding] }));
+    press(root.root, finding.title);
+    press(root.root, i18n.t('common.loadMore'));
+    expect(textStrings(root.root)).toContain('p event 39');
+
+    press(root.root, finding.title);
+    formatDateOptions.mockClear();
+    press(root.root, finding.title);
+
+    // The memoized header does not re-render, so only the fresh page formats.
+    expect(eventTimestampReads()).toBe(20);
+    expect(textStrings(root.root)).toContain('p event 19');
+    expect(textStrings(root.root)).not.toContain('p event 20');
+    expect(loadMoreButtons(root.root)).toHaveLength(1);
+  });
+
+  it('keeps page state per finding when cells are recycled', () => {
+    const findingA = {
+      ...FINDING,
+      findingId: 'f1',
+      title: 'Finding A',
+      events: paginatedEvents('a', 55),
+    };
+    const findingB = {
+      ...FINDING,
+      findingId: 'f2',
+      title: 'Finding B',
+      events: paginatedEvents('b', 55),
+    };
+    const root = renderScreen(makeReport({ findings: [findingA, findingB] }));
+    press(root.root, 'Finding A');
+    press(root.root, 'Finding B');
+    // The first Load more belongs to Finding A.
+    press(root.root, i18n.t('common.loadMore'));
+    expect(textStrings(root.root)).toContain('a event 39');
+
+    setReport(makeReport({ findings: [findingB, findingA] }));
+    rerenderScreen();
+
+    const texts = textStrings(root.root);
+    expect(texts).toContain('a event 19');
+    expect(texts).toContain('b event 19');
+    expect(texts).not.toContain('a event 20');
+    expect(texts).not.toContain('b event 20');
+    expect(loadMoreButtons(root.root)).toHaveLength(2);
+  });
+
+  it('preserves another expanded finding page when one finding toggles', () => {
+    const findingA = {
+      ...FINDING,
+      findingId: 'f1',
+      title: 'Finding A',
+      events: paginatedEvents('a', 55),
+    };
+    const findingB = {
+      ...FINDING,
+      findingId: 'f2',
+      title: 'Finding B',
+      events: paginatedEvents('b', 55),
+    };
+    const root = renderScreen(makeReport({ findings: [findingA, findingB] }));
+    press(root.root, 'Finding A');
+    press(root.root, 'Finding B');
+    press(root.root, i18n.t('common.loadMore'));
+    expect(textStrings(root.root)).toContain('a event 39');
+    formatDateOptions.mockClear();
+
+    press(root.root, 'Finding B');
+
+    expect(eventTimestampReads()).toBe(0);
+    expect(textStrings(root.root)).toContain('a event 39');
+    expect(textStrings(root.root)).not.toContain('a event 40');
+    expect(loadMoreButtons(root.root)).toHaveLength(1);
+  });
+
+  it('relabels mounted event rows when the language changes', async () => {
+    const finding = {
+      ...FINDING,
+      events: [auditEvent({ id: 'system', label: 'Imported' })],
+    };
+    const root = renderScreen(makeReport({ findings: [finding] }));
+    press(root.root, finding.title);
+    const hasActor = (label: string) =>
+      textStrings(root.root).some(line => line.endsWith(`· ${label}`));
+    const englishLabel = i18n.t('securityAgent.auditReport.actorSystem');
+    expect(hasActor(englishLabel)).toBe(true);
+
+    await act(async () => {
+      await i18n.changeLanguage('de');
+    });
+
+    const germanLabel = i18n.t('securityAgent.auditReport.actorSystem');
+    expect(germanLabel).not.toBe(englishLabel);
+    expect(hasActor(germanLabel)).toBe(true);
+  });
 });
 
 describe('AuditReportScreen collapsed finding sections', () => {

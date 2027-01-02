@@ -13,6 +13,9 @@ const state = vi.hoisted(() => ({
   create: vi.fn(),
   back: vi.fn(),
   replace: vi.fn(),
+  repositories: [] as { platform: string; fullName: string; isPrivate: boolean }[],
+  recents: [] as { platform: string; fullName: string; isPrivate: boolean }[],
+  providerQueriesResolved: true,
 }));
 
 // This fake mutation toggles isPending around mutateAsync, as the sheet expects.
@@ -111,7 +114,12 @@ vi.mock('@/components/agents/mode-selector', () => ({ ModeSelector: 'ModeSelecto
 vi.mock('@/components/agents/model-selector', () => ({ ModelSelector: 'ModelSelector' }));
 vi.mock('@/components/agents/repo-selector', () => ({ RepoSelector: 'RepoSelector' }));
 vi.mock('@/lib/use-new-session-repos', () => ({
-  useNewSessionRepos: () => ({ repositories: [], recents: [], groups: [] }),
+  useNewSessionRepos: () => ({
+    repositories: state.repositories,
+    recents: state.recents,
+    groups: [],
+    providerQueriesResolved: state.providerQueriesResolved,
+  }),
 }));
 vi.mock('@/lib/hooks/use-organizations-list', () => ({
   useOrganizationsList: () => ({
@@ -123,7 +131,7 @@ vi.mock('@/lib/hooks/use-organizations-list', () => ({
   }),
 }));
 vi.mock('@/lib/hooks/use-available-models', () => ({
-  useAvailableModels: () => ({ models: [], isLoading: false }),
+  useAvailableModels: () => ({ models: [], isLoading: false, isFetched: true }),
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#111111', mutedForeground: '#666666' }),
@@ -177,8 +185,25 @@ type HeaderProps = { onDone: () => void; disabled?: boolean; doneDisabled?: bool
 type TextInputProps = { value: string; onChangeText: (text: string) => void };
 
 let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+let mounted:
+  | {
+      listValue: TodoList | null;
+      options: { organizationId?: string | null; afterCreate?: 'open' | 'back' };
+    }
+  | undefined = undefined;
 
-function renderedTree() {
+function mountedElement() {
+  if (!mounted) {
+    throw new Error('The list settings sheet has not mounted');
+  }
+  return createElement(TodoListSettingsSheet, {
+    listId: mounted.listValue ? mounted.listValue.id : null,
+    organizationId: mounted.options.organizationId ?? null,
+    ...(mounted.options.afterCreate ? { afterCreate: mounted.options.afterCreate } : {}),
+  });
+}
+
+export function renderedTree() {
   if (!renderer) {
     throw new Error('The list settings sheet has not mounted');
   }
@@ -235,14 +260,18 @@ export function mount(
   options: { organizationId?: string | null; afterCreate?: 'open' | 'back' } = {}
 ) {
   state.list = listValue ?? undefined;
+  mounted = { listValue, options };
   act(() => {
-    renderer = TestRenderer.create(
-      createElement(TodoListSettingsSheet, {
-        listId: listValue ? listValue.id : null,
-        organizationId: options.organizationId ?? null,
-        ...(options.afterCreate ? { afterCreate: options.afterCreate } : {}),
-      })
-    );
+    renderer = TestRenderer.create(mountedElement());
+  });
+}
+
+export function rerender() {
+  if (!renderer || !mounted) {
+    throw new Error('The list settings sheet has not mounted');
+  }
+  act(() => {
+    renderer?.update(mountedElement());
   });
 }
 
@@ -275,9 +304,13 @@ export async function resetTodoState() {
   state.create.mockReset();
   state.back.mockReset();
   state.replace.mockReset();
+  state.repositories = [];
+  state.recents = [];
+  state.providerQueriesResolved = true;
 }
 
 export function unmountSuite() {
   renderer?.unmount();
   renderer = undefined;
+  mounted = undefined;
 }

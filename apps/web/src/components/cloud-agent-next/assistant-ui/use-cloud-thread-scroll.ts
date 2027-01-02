@@ -17,6 +17,7 @@ import {
   planResumeAttempt,
   resumeAnchorForTranscript,
   sendTakesOverResume,
+  type ResumeAnchor,
 } from '../resume-anchor';
 import { useTranscriptAutoScroll } from '../transcript-auto-scroll';
 const MAX_RESUME_OLDER_PAGES = 8;
@@ -44,8 +45,11 @@ type ResumeState = {
  * design, so the anchor falls to the nearest rendered group after it instead of
  * looking like an unloaded message. Every probed group is already in the loaded
  * window, so a hit never needs an older page.
+ *
+ * Scan `[data-message-id]` once and resolve every candidate against the map,
+ * keeping the first element per id in document order.
  */
-function findAnchorElement(
+export function findAnchorElement(
   container: HTMLElement,
   selectorIds: readonly string[]
 ): HTMLElement | null {
@@ -65,6 +69,49 @@ function findAnchorElement(
   return null;
 }
 
+export type ResumeAnchorCache = {
+  readonly messages: readonly StoredMessage[];
+  readonly preparationByMessageId: ReadonlyMap<string, readonly PreparationAttempt[]>;
+  readonly commitsAfterMessage: ReadonlyMap<string, readonly SessionCommit[]>;
+  readonly anchorMessageId: string | null;
+  readonly anchor: ResumeAnchor | null;
+};
+
+/**
+ * Single-entry memo for the resume-anchor resolution: reuse the cached anchor
+ * only while every input that shapes transcript grouping is referentially
+ * unchanged, and recompute otherwise.
+ */
+export function cachedResumeAnchorForTranscript(
+  cached: ResumeAnchorCache | null,
+  messages: readonly StoredMessage[],
+  preparationByMessageId: ReadonlyMap<string, readonly PreparationAttempt[]>,
+  commitsAfterMessage: ReadonlyMap<string, readonly SessionCommit[]>,
+  anchorMessageId: string | null
+): ResumeAnchorCache {
+  if (
+    cached &&
+    cached.anchorMessageId === anchorMessageId &&
+    cached.messages === messages &&
+    cached.preparationByMessageId === preparationByMessageId &&
+    cached.commitsAfterMessage === commitsAfterMessage
+  ) {
+    return cached;
+  }
+  return {
+    messages,
+    preparationByMessageId,
+    commitsAfterMessage,
+    anchorMessageId,
+    anchor: resumeAnchorForTranscript(
+      [...messages],
+      preparationByMessageId,
+      commitsAfterMessage,
+      anchorMessageId
+    ),
+  };
+}
+
 type CloudThreadScrollInput = {
   manager: SessionManager;
   sessionIdFromParams: string | null;
@@ -72,8 +119,7 @@ type CloudThreadScrollInput = {
   chatTabActive: boolean;
   transcriptVisible: boolean;
   transcriptReady: boolean;
-  staticMessages: StoredMessage[];
-  dynamicMessages: StoredMessage[];
+  messages: StoredMessage[];
   hasOlderMessages: boolean;
   isLoadingOlderMessages: boolean;
   olderMessagesError: OlderMessagesError | null;
@@ -88,8 +134,7 @@ export function useCloudThreadScroll({
   chatTabActive,
   transcriptVisible,
   transcriptReady,
-  staticMessages,
-  dynamicMessages,
+  messages,
   hasOlderMessages,
   isLoadingOlderMessages,
   olderMessagesError,
@@ -97,7 +142,7 @@ export function useCloudThreadScroll({
   preparationByMessageId,
   commitsAfterMessage,
 }: CloudThreadScrollInput) {
-  const transcriptMessageCount = staticMessages.length + dynamicMessages.length;
+  const transcriptMessageCount = messages.length;
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const messagesContentRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -110,11 +155,7 @@ export function useCloudThreadScroll({
   const olderArrivalNewestKeyRef = useRef<string | null>(null);
   const [olderArrivalAnnouncement, setOlderArrivalAnnouncement] = useState('');
   const resumeStateRef = useRef<ResumeState | null>(null);
-  const combinedResumeMessagesRef = useRef<{
-    staticMessages: StoredMessage[];
-    dynamicMessages: StoredMessage[];
-    messages: StoredMessage[];
-  } | null>(null);
+  const resumeAnchorCacheRef = useRef<ResumeAnchorCache | null>(null);
 
   const setTranscriptFollow = useCallback(
     (follow: boolean) => setChatUI({ shouldAutoScroll: follow }),
@@ -126,7 +167,7 @@ export function useCloudThreadScroll({
     const resumeState = resumeStateRef.current;
     if (resumeState && !resumeState.done) {
       resumeState.done = true;
-      combinedResumeMessagesRef.current = null;
+      resumeAnchorCacheRef.current = null;
     }
   }, []);
   const {
@@ -163,7 +204,7 @@ export function useCloudThreadScroll({
     isProgrammaticScrollRef: isAutoScrollingRef,
     lastScrollTopRef,
     resetKey: sessionIdFromParams,
-    overflowCheckKey: `${chatTabActive}:${staticMessages.length + dynamicMessages.length}`,
+    overflowCheckKey: `${chatTabActive}:${messages.length}`,
     ready: transcriptReady,
     initialPositionedRef: transcriptPositionedRef,
   });
@@ -205,7 +246,7 @@ export function useCloudThreadScroll({
     olderArrivalInitializedRef.current = false;
     olderArrivalCountRef.current = 0;
     olderArrivalNewestKeyRef.current = null;
-    combinedResumeMessagesRef.current = null;
+    resumeAnchorCacheRef.current = null;
     setOlderArrivalAnnouncement('');
     setShowScrollButton(false);
   }, [
@@ -241,14 +282,7 @@ export function useCloudThreadScroll({
   useLayoutEffect(() => {
     if (!transcriptVisible || !chatTabActive || !chatUI.shouldAutoScroll) return;
     scrollToBottomNow();
-  }, [
-    staticMessages,
-    dynamicMessages,
-    chatTabActive,
-    chatUI.shouldAutoScroll,
-    scrollToBottomNow,
-    transcriptVisible,
-  ]);
+  }, [messages, chatTabActive, chatUI.shouldAutoScroll, scrollToBottomNow, transcriptVisible]);
 
   useEffect(() => {
     if (!transcriptVisible || !chatTabActive || !chatUI.shouldAutoScroll) return;
@@ -274,8 +308,7 @@ export function useCloudThreadScroll({
     transcriptVisible,
   ]);
 
-  const newestTranscriptMessageId =
-    dynamicMessages.at(-1)?.info.id ?? staticMessages.at(-1)?.info.id ?? null;
+  const newestTranscriptMessageId = messages.at(-1)?.info.id ?? null;
 
   useEffect(() => {
     if (!transcriptReady) return;
@@ -315,7 +348,7 @@ export function useCloudThreadScroll({
       previous && previous.key === key ? previous : { key, attempts: 0, done: false };
     resumeStateRef.current = state;
     if (state.done) {
-      combinedResumeMessagesRef.current = null;
+      resumeAnchorCacheRef.current = null;
       return;
     }
 
@@ -332,34 +365,21 @@ export function useCloudThreadScroll({
     if (isLoadingOlderMessages && state.attempts > 0) return;
 
     // The snapshot for this session has not painted yet; wait for its commit.
-    if (staticMessages.length === 0 && dynamicMessages.length === 0 && !hasOlderMessages) return;
-
-    const cachedMessages = combinedResumeMessagesRef.current;
-    let combinedMessages: StoredMessage[];
-    if (
-      cachedMessages &&
-      cachedMessages.staticMessages === staticMessages &&
-      cachedMessages.dynamicMessages === dynamicMessages
-    ) {
-      combinedMessages = cachedMessages.messages;
-    } else {
-      combinedMessages = [...staticMessages, ...dynamicMessages];
-      combinedResumeMessagesRef.current = {
-        staticMessages,
-        dynamicMessages,
-        messages: combinedMessages,
-      };
-    }
+    if (messages.length === 0 && !hasOlderMessages) return;
 
     // Group exactly as the transcript renders (same preparation rows and commit
     // anchors), or the anchor resolves against boundaries the renderer does not
-    // have and lands on an earlier rendered group.
-    const anchor = resumeAnchorForTranscript(
-      combinedMessages,
+    // have and lands on an earlier rendered group. Reuse the previous anchor
+    // while those grouping inputs are unchanged.
+    const anchorCache = cachedResumeAnchorForTranscript(
+      resumeAnchorCacheRef.current,
+      messages,
       preparationByMessageId,
       commitsAfterMessage,
       anchorMessageIdFromParams
     );
+    resumeAnchorCacheRef.current = anchorCache;
+    const anchor = anchorCache.anchor;
     const container = scrollContainerRef.current;
     const element = anchor && container ? findAnchorElement(container, anchor.selectorIds) : null;
     if (!element && !transcriptReady) return;
@@ -376,7 +396,7 @@ export function useCloudThreadScroll({
 
     if (step === 'scroll' && element && container) {
       state.done = true;
-      combinedResumeMessagesRef.current = null;
+      resumeAnchorCacheRef.current = null;
       scrollToProgrammaticPosition(element.offsetTop);
       return;
     }
@@ -391,7 +411,7 @@ export function useCloudThreadScroll({
       setFollow(true);
       scheduleScrollToBottom();
       state.done = true;
-      combinedResumeMessagesRef.current = null;
+      resumeAnchorCacheRef.current = null;
       return;
     }
 
@@ -404,7 +424,6 @@ export function useCloudThreadScroll({
     cancelScheduledAutoScroll,
     chatTabActive,
     commitsAfterMessage,
-    dynamicMessages,
     hasOlderMessages,
     isLoading,
     isLoadingOlderMessages,
@@ -414,8 +433,8 @@ export function useCloudThreadScroll({
     scheduleScrollToBottom,
     scrollToProgrammaticPosition,
     sessionIdFromParams,
+    messages,
     setFollow,
-    staticMessages,
     transcriptReady,
     transcriptVisible,
   ]);
@@ -425,7 +444,7 @@ export function useCloudThreadScroll({
     (previous: ResumeState | null) => {
       if (!sendTakesOverResume(previous, resumeStateRef.current)) return;
       if (previous) previous.done = true;
-      combinedResumeMessagesRef.current = null;
+      resumeAnchorCacheRef.current = null;
       setFollow(true);
       scheduleScrollToBottom();
     },

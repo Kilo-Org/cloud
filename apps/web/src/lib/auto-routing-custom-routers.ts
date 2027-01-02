@@ -1,4 +1,5 @@
 import 'server-only';
+import { RELEASE_REDIS_LEASE_SCRIPT, RENEW_REDIS_LEASE_SCRIPT } from '@/lib/redis-lease';
 
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -40,6 +41,7 @@ import {
   type UpdateCustomRouterRequest,
 } from '@kilocode/auto-routing-contracts';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { admitsSsoPolicy, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import {
   auto_routing_custom_routers,
@@ -52,10 +54,6 @@ import {
   runElevatedOrganizationWrite,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
-import {
-  isBrowserSessionCredential,
-  type PrivilegedCredentialKind,
-} from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   getCustomRouterStatus,
   getCustomRouterStatusesBatch,
@@ -71,6 +69,8 @@ import {
   type CustomRouterOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
+import { isExemptNonInteractiveCredential } from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { autoRoutingCustomRouterBenchmarkLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
@@ -92,6 +92,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import * as z from 'zod';
 import { buildEligibleCatalog, type EligibleCatalog } from '@/lib/auto-routing-pool-validation';
+import { isBrowserSessionAuth } from '@/lib/auth/same-origin';
 
 // The entry bounds count UTF-16 code units while this limit counts UTF-8 bytes, so it carries
 // headroom above the ASCII size of a maximal router.
@@ -134,14 +135,6 @@ function isJsonContentType(headers: Headers): boolean {
   if (contentType === null) return false;
   const [mediaType] = contentType.split(';', 1);
   return mediaType.trim().toLowerCase() === 'application/json';
-}
-
-function isBrowserSessionAuth(
-  auth: { credential?: PrivilegedCredentialKind },
-  request: NextRequest
-): boolean {
-  if (isBrowserSessionCredential(auth.credential)) return true;
-  return auth.credential === undefined && !request.headers.has('authorization');
 }
 
 function isWriteMethod(method: string): boolean {
@@ -282,21 +275,11 @@ async function resolveRequestContext(
     headers: request.headers,
     method: request.method,
   });
+  let role: Awaited<ReturnType<typeof ensureOrganizationAccess>>;
   try {
     // Staff without a membership pass only the shared staff guard, with this
     // request's real credential, method and headers.
-    const role = await ensureOrganizationAccess(access, organizationId);
-    return {
-      user: auth.user,
-      organization: {
-        id: organizationId,
-        canEdit: ORGANIZATION_BILLING_ROLES.some(editorRole => editorRole === role),
-        access,
-      },
-      headers: request.headers,
-      bearerFamily,
-      verifiedOrganizationId,
-    };
+    role = await ensureOrganizationAccess(access, organizationId);
   } catch (error) {
     const refusal = staffRefusalResponse(error);
     if (refusal) return refusal;
@@ -305,6 +288,46 @@ async function resolveRequestContext(
     }
     throw error;
   }
+
+  // Legacy human Kilo API bearer tokens carry neither browser SSO provenance nor a UTS
+  // interactive grant, so ensureOrganizationAccess returns before evaluating the
+  // organization's live SSO policy. Enforce it here, after membership and credential-tenant
+  // checks have passed.
+  const isLegacyHumanBearer =
+    access.browserSso === undefined &&
+    auth.userBearerFamily !== 'uts' &&
+    !isExemptNonInteractiveCredential(auth);
+  if (isLegacyHumanBearer) {
+    let policy: Awaited<ReturnType<typeof resolveCachedOrganizationSsoPolicy>>;
+    try {
+      policy = await resolveCachedOrganizationSsoPolicy(organizationId);
+    } catch {
+      return NextResponse.json(
+        {
+          error: {
+            code: 'internal_error',
+            message: 'Organization SSO policy is unavailable',
+          },
+        },
+        { status: 503 }
+      );
+    }
+    if (!admitsSsoPolicy(policy, NO_SSO_PROOF)) {
+      throw new CustomRouterApiError('forbidden', 'This organization requires SSO sign-in');
+    }
+  }
+
+  return {
+    user: auth.user,
+    organization: {
+      id: organizationId,
+      canEdit: ORGANIZATION_BILLING_ROLES.some(editorRole => editorRole === role),
+      access,
+    },
+    headers: request.headers,
+    bearerFamily,
+    verifiedOrganizationId,
+  };
 }
 
 export async function handleCustomRouterRequest(
@@ -516,15 +539,26 @@ function customRouterStatusContext(router: CustomRouterDefinition): CustomRouter
 
 type CustomRouterStatusSnapshot = {
   variants: Map<string, CustomRouterVariantStatus[]>;
+  // Only keys whose status entry carried `aliasTarget` (including explicit null) are stored.
+  aliasTargets: Map<string, string | null>;
   pausedBenchmark: CustomRouterStatusResponse['pausedBenchmark'];
+  activeBenchmark: CustomRouterStatusResponse['activeBenchmark'];
 };
 
 function statusSnapshotFromResponse(
   response: CustomRouterStatusResponse
 ): CustomRouterStatusSnapshot {
+  const variants = new Map<string, CustomRouterVariantStatus[]>();
+  const aliasTargets = new Map<string, string | null>();
+  for (const entry of response.entries) {
+    variants.set(entry.key, entry.variants);
+    if (entry.aliasTarget !== undefined) aliasTargets.set(entry.key, entry.aliasTarget);
+  }
   return {
-    variants: new Map(response.entries.map(entry => [entry.key, entry.variants])),
+    variants,
+    aliasTargets,
     pausedBenchmark: response.pausedBenchmark,
+    activeBenchmark: response.activeBenchmark,
   };
 }
 
@@ -628,11 +662,13 @@ function toSummaryFromStatuses(
   const entries = router.entries.map((entry): CustomRouterListEntry => {
     const key = customRouterEntryKey(entry);
     const variants = statuses?.variants.get(key) ?? [];
+    const hasAliasTarget = statuses?.aliasTargets.has(key) ?? false;
     return {
       key,
       entry,
       needsClientEval: needsClientEval(clientEval.has(key), variants),
       variants,
+      ...(hasAliasTarget ? { aliasTarget: statuses?.aliasTargets.get(key) ?? null } : {}),
     };
   });
   return {
@@ -649,6 +685,9 @@ function toSummaryFromStatuses(
     ...(statuses?.pausedBenchmark === undefined
       ? {}
       : { pausedBenchmark: statuses.pausedBenchmark }),
+    ...(statuses?.activeBenchmark === undefined
+      ? {}
+      : { activeBenchmark: statuses.activeBenchmark }),
   };
 }
 
@@ -1038,15 +1077,6 @@ function routerFenceRetryDelayMs(baseMs: number): number {
   return Math.max(1, Math.round(baseMs * (0.5 + Math.random())));
 }
 
-// Deletes the lease only while this operation still owns it, so a lease that expired cannot
-// release the lock a later operation holds.
-const FENCE_RELEASE_SCRIPT = `
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  return redis.call('DEL', KEYS[1])
-end
-return 0
-`;
-
 // Re-acquiring with the same token succeeds after a lost reply, as in the cron run lock.
 const FENCE_ACQUIRE_SCRIPT = `
 if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then
@@ -1054,15 +1084,6 @@ if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then
 end
 if redis.call('GET', KEYS[1]) == ARGV[1] then
   return 1
-end
-return 0
-`;
-
-// Renews the lease only while this operation still owns it, so a holder that outlives the
-// initial TTL keeps the fence past the Worker call and its recovery pause.
-const FENCE_RENEW_SCRIPT = `
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  return redis.call('PEXPIRE', KEYS[1], ARGV[2])
 end
 return 0
 `;
@@ -1122,7 +1143,7 @@ async function acquireRedisRouterFence(
 async function renewRedisRouterFence(routerId: string, token: string): Promise<boolean> {
   const redis = await getRedisClient();
   const result = await redis.eval(
-    FENCE_RENEW_SCRIPT,
+    RENEW_REDIS_LEASE_SCRIPT,
     [autoRoutingCustomRouterBenchmarkLockRedisKey(routerId)],
     [token, ROUTER_BENCHMARK_FENCE_TTL_MS]
   );
@@ -1133,7 +1154,7 @@ async function releaseRedisRouterFence(routerId: string, token: string): Promise
   try {
     const redis = await getRedisClient();
     await redis.eval(
-      FENCE_RELEASE_SCRIPT,
+      RELEASE_REDIS_LEASE_SCRIPT,
       [autoRoutingCustomRouterBenchmarkLockRedisKey(routerId)],
       [token]
     );
@@ -1275,6 +1296,39 @@ export async function loadCustomRouterBenchmarkSubject(params: {
   slug: string;
 }): Promise<CustomRouterBenchmarkSubject> {
   return benchmarkSubjectFromRow(await findRouterRow(db, params.owner, params.slug));
+}
+
+export type CustomRouterBenchmarkWorkerRef = {
+  routerId: string;
+  ownerType: OwnerType;
+  ownerId: string;
+};
+
+/**
+ * Resolves only the saved router's identity for operations that address the worker without
+ * needing the pool's context or version. Projecting just the id avoids detoasting the wide
+ * `entries` column and hashing the pool on every poll.
+ */
+export async function loadCustomRouterBenchmarkWorkerRef(params: {
+  owner: CustomRouterOwner;
+  slug: string;
+}): Promise<CustomRouterBenchmarkWorkerRef> {
+  const [row] = await db
+    .select({ id: auto_routing_custom_routers.id })
+    .from(auto_routing_custom_routers)
+    .where(
+      and(
+        customRouterOwnerCondition(params.owner),
+        eq(auto_routing_custom_routers.slug, params.slug)
+      )
+    )
+    .limit(1);
+  if (!row) throw routerNotFound();
+  return {
+    routerId: row.id,
+    ownerType: params.owner.type,
+    ownerId: params.owner.id,
+  };
 }
 
 /**

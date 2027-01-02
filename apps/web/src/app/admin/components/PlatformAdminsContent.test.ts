@@ -11,7 +11,8 @@ const mockAdmins = [
     google_user_name: 'Super Admin',
     google_user_image_url: '',
     hosted_domain: 'kilocode.ai',
-    blocked_reason: null,
+    blocked_reason: null as string | null,
+    blocked_at: null as string | null,
     is_super_admin: true,
     can_view_sessions: true,
     can_manage_credits: false,
@@ -25,7 +26,8 @@ const mockAdmins = [
     google_user_name: 'Plain Admin',
     google_user_image_url: '',
     hosted_domain: 'kilocode.ai',
-    blocked_reason: null,
+    blocked_reason: null as string | null,
+    blocked_at: null as string | null,
     is_super_admin: false,
     can_view_sessions: false,
     can_manage_credits: false,
@@ -46,6 +48,12 @@ const mockKFactoryCandidates = {
   isError: false,
   error: null,
 };
+const mockPlatformAdminCandidates = {
+  data: [] as Array<Record<string, unknown>>,
+  isFetching: false,
+  isError: false,
+  error: null,
+};
 const mockMutate = jest.fn();
 const mockInvalidateQueries = jest.fn();
 const mockCancelQueries = jest.fn();
@@ -59,7 +67,9 @@ jest.mock('@tanstack/react-query', () => ({
       ? mockRoster
       : options.kind === 'kfactory-candidates'
         ? mockKFactoryCandidates
-        : { data: [], isFetching: false, isError: false, error: null },
+        : options.kind === 'candidates'
+          ? mockPlatformAdminCandidates
+          : { data: [], isFetching: false, isError: false, error: null },
   useQueryClient: () => ({
     invalidateQueries: mockInvalidateQueries,
     cancelQueries: mockCancelQueries,
@@ -308,6 +318,113 @@ describe('PlatformAdminsContent permission dialog', () => {
     });
   });
 
+  it('renders blocked_at-only accounts as Blocked and unblocked accounts as Active across all three tables', () => {
+    const blockedAt = '2026-01-01T00:00:00.000Z';
+    const originalRoster = mockRoster.data;
+    const originalCandidates = mockPlatformAdminCandidates.data;
+    const originalKFactory = mockKFactoryCandidates.data;
+    const candidateBase = {
+      google_user_image_url: '',
+      hosted_domain: null,
+      is_admin: false,
+      is_super_admin: false,
+      can_view_sessions: false,
+      can_manage_credits: false,
+      can_export_api_request_logs: false,
+      can_use_internal_read_proxy: false,
+      can_access_factory: false,
+    };
+    try {
+      mockRoster.data = {
+        admins: [
+          {
+            ...mockAdmins[0],
+            id: 'blocked-roster',
+            google_user_email: 'blocked-roster@example.com',
+            blocked_reason: null,
+            blocked_at: blockedAt,
+          },
+          {
+            ...mockAdmins[1],
+            id: 'active-roster',
+            google_user_email: 'active-roster@example.com',
+            blocked_reason: null,
+            blocked_at: null,
+          },
+        ],
+        currentUserId: 'viewer',
+      };
+      mockPlatformAdminCandidates.data = [
+        {
+          ...candidateBase,
+          id: 'blocked-candidate',
+          google_user_email: 'blocked-candidate@example.com',
+          google_user_name: 'Blocked Candidate',
+          blocked_reason: null,
+          blocked_at: blockedAt,
+        },
+        {
+          ...candidateBase,
+          id: 'active-candidate',
+          google_user_email: 'active-candidate@example.com',
+          google_user_name: 'Active Candidate',
+          blocked_reason: null,
+          blocked_at: null,
+        },
+      ];
+      mockKFactoryCandidates.data = [
+        {
+          ...candidateBase,
+          id: 'blocked-kfactory',
+          google_user_email: 'blocked-kfactory@example.com',
+          google_user_name: 'Blocked KFactory',
+          blocked_reason: null,
+          blocked_at: blockedAt,
+        },
+        {
+          ...candidateBase,
+          id: 'active-kfactory',
+          google_user_email: 'active-kfactory@example.com',
+          google_user_name: 'Active KFactory',
+          blocked_reason: null,
+          blocked_at: null,
+        },
+      ];
+
+      const platformSearch = container.querySelector(
+        '[data-search-input="platform-admin-candidate-search"]'
+      ) as HTMLButtonElement;
+      const kfactorySearch = container.querySelector(
+        '[data-search-input="kfactory-candidate-search"]'
+      ) as HTMLButtonElement;
+      act(() => platformSearch.click());
+      act(() => kfactorySearch.click());
+
+      for (const email of [
+        'blocked-roster@example.com',
+        'blocked-candidate@example.com',
+        'blocked-kfactory@example.com',
+      ]) {
+        const row = rowFor(email);
+        expect(row.textContent).toContain('Blocked');
+        expect(row.textContent).not.toContain('Active');
+      }
+      for (const email of [
+        'active-roster@example.com',
+        'active-candidate@example.com',
+        'active-kfactory@example.com',
+      ]) {
+        const row = rowFor(email);
+        expect(row.textContent).toContain('Active');
+        expect(row.textContent).not.toContain('Blocked');
+      }
+    } finally {
+      mockRoster.data = originalRoster;
+      mockPlatformAdminCandidates.data = originalCandidates;
+      mockKFactoryCandidates.data = originalKFactory;
+    }
+  });
+
   it('does not require the extra confirmation when Superadmin is turned off', () => {
     openPermissions('super@example.com');
 
@@ -344,6 +461,7 @@ describe('PlatformAdminsContent permission dialog', () => {
       google_user_image_url: '',
       hosted_domain: null,
       blocked_reason: null,
+      blocked_at: null,
       is_admin: false,
       is_super_admin: false,
       can_view_sessions: false,

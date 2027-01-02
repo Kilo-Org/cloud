@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
 import React, { act } from 'react';
 import type * as ReactDOMClient from 'react-dom/client';
@@ -16,11 +16,24 @@ type CapturedQuery = {
 const mockCapturedQueries: CapturedQuery[] = [];
 const mockQueryDataByLabel: Record<string, unknown> = {};
 const mockFindingsCardProps: { value: Record<string, unknown> } = { value: {} };
-const mockInvalidateQueries = jest.fn(async () => undefined);
+const mockFindingDetailDialogProps: { value: Record<string, unknown> } = { value: {} };
+const mockInvalidateQueries = jest.fn(
+  async (_filters: { queryKey: readonly unknown[]; exact?: boolean }) => undefined
+);
+const mockSetQueriesData = jest.fn((_filters: unknown, updater: (data: unknown) => unknown) => {
+  const updated = updater(mockQueryDataByLabel.listFindings);
+  if (updated !== mockQueryDataByLabel.listFindings) {
+    mockQueryDataByLabel.listFindings = updated;
+  }
+  return updated;
+});
 const mockRefetch = jest.fn(async () => ({}));
 const mockRouterReplace = jest.fn();
 const mockRouterPush = jest.fn();
+const mockHistoryReplaceState = jest.fn();
+const mockHistoryState = { __historyState: 'app-router' };
 let mockSearchParams = new URLSearchParams();
+const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
 
 const makeProcedure = (name: string) => ({
   queryOptions: (input?: unknown) => ({
@@ -37,6 +50,7 @@ const mockTrpc = {
     getStats: makeProcedure('getStats'),
     getLastSyncTime: makeProcedure('getLastSyncTime'),
     listFindings: makeProcedure('listFindings'),
+    getAnalysisCapacity: makeProcedure('getAnalysisCapacity'),
   },
   organizations: {
     securityAgent: {
@@ -45,16 +59,18 @@ const mockTrpc = {
       getStats: makeProcedure('getStats'),
       getLastSyncTime: makeProcedure('getLastSyncTime'),
       listFindings: makeProcedure('listFindings'),
+      getAnalysisCapacity: makeProcedure('getAnalysisCapacity'),
     },
   },
 };
 
 const mockSecurityAgentState = {
-  organizationId: undefined,
+  organizationId: undefined as string | undefined,
   isOrg: false,
-  configData: { slaEnabled: true },
+  configData: { slaEnabled: true } as { slaEnabled: boolean } | undefined,
+  configError: null as unknown,
   hasIntegration: true,
-  isEnabled: true,
+  isEnabled: true as boolean | undefined,
   filteredRepositories: [],
   trackUiInteraction: jest.fn(),
   handleSync: jest.fn(),
@@ -96,7 +112,10 @@ jest.mock('@/components/security-agent/SecurityFindingsCard', () => ({
   },
 }));
 jest.mock('@/components/security-agent/FindingDetailDialog', () => ({
-  FindingDetailDialog: () => null,
+  FindingDetailDialog: (props: Record<string, unknown>) => {
+    mockFindingDetailDialogProps.value = props;
+    return null;
+  },
 }));
 jest.mock('@/components/security-agent/DismissFindingDialog', () => ({
   DismissFindingDialog: () => null,
@@ -113,15 +132,7 @@ jest.mock('@tanstack/react-query', () => ({
     const label =
       queryKey[0] === 'mock-trpc' ? String(queryKey[1]) : String(queryKey[0] ?? 'unknown');
     mockCapturedQueries.push({ label, options });
-    const input = queryKey[2];
-    const isCapacityRead =
-      label === 'listFindings' &&
-      typeof input === 'object' &&
-      input !== null &&
-      (input as { limit?: unknown }).limit === 1;
-    const data = isCapacityRead
-      ? (mockQueryDataByLabel.listFindingsCapacity ?? mockQueryDataByLabel[label])
-      : mockQueryDataByLabel[label];
+    const data = mockQueryDataByLabel[label];
     return {
       data,
       isLoading: false,
@@ -132,7 +143,10 @@ jest.mock('@tanstack/react-query', () => ({
       refetch: mockRefetch,
     };
   },
-  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
+  useQueryClient: () => ({
+    invalidateQueries: mockInvalidateQueries,
+    setQueriesData: mockSetQueriesData,
+  }),
 }));
 
 import type {
@@ -199,20 +213,18 @@ function enabledStatusQueries(): CapturedQuery[] {
 }
 
 function mainListFindingsInput(): Record<string, unknown> {
-  const query = capturedQueries('listFindings')
-    .filter(captured => {
-      const input = (captured.options.queryKey as unknown[] | undefined)?.[2] as
-        | { limit?: number }
-        | undefined;
-      return input?.limit !== 1;
-    })
-    .at(-1);
+  const query = capturedQueries('listFindings').at(-1);
   return ((query?.options.queryKey as unknown[] | undefined)?.[2] ?? {}) as Record<string, unknown>;
 }
 
 function parsedReplaceUrl(): URLSearchParams {
-  const url = String(mockRouterReplace.mock.calls.at(-1)?.[0] ?? '');
+  const url = String(mockHistoryReplaceState.mock.calls.at(-1)?.[2] ?? '');
   return new URLSearchParams(url.split('?')[1] ?? '');
+}
+
+function expectShallowUrlReplace(expectedUrl: string) {
+  expect(mockHistoryReplaceState).toHaveBeenLastCalledWith(mockHistoryState, '', expectedUrl);
+  expect(mockRouterReplace).not.toHaveBeenCalled();
 }
 
 function installDom(): { container: HTMLElement; cleanup: () => void } {
@@ -292,16 +304,34 @@ function mountPage(): { root: Root; rerender: () => void; cleanup: () => void } 
 }
 
 beforeEach(() => {
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      history: {
+        state: mockHistoryState,
+        replaceState: (...args: unknown[]) => mockHistoryReplaceState(...args),
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
   mockCapturedQueries.length = 0;
   mockFindingsCardProps.value = {};
+  mockFindingDetailDialogProps.value = {};
   for (const key of Object.keys(mockQueryDataByLabel)) {
     delete mockQueryDataByLabel[key];
   }
   mockInvalidateQueries.mockClear();
+  mockSetQueriesData.mockClear();
   mockRefetch.mockClear();
   mockRouterReplace.mockClear();
   mockRouterPush.mockClear();
+  mockHistoryReplaceState.mockClear();
   mockSearchParams = new URLSearchParams();
+  mockSecurityAgentState.organizationId = undefined;
+  mockSecurityAgentState.isOrg = false;
+  mockSecurityAgentState.configData = { slaEnabled: true };
+  mockSecurityAgentState.configError = null;
+  mockSecurityAgentState.isEnabled = true;
   mockSecurityAgentState.startingAnalysisIds = new Set<string>();
   mockSecurityAgentState.handleStartAnalysis = jest.fn();
   mockQueryDataByLabel.getFinding = undefined;
@@ -313,6 +343,14 @@ beforeEach(() => {
     runningCount: 0,
     concurrencyLimit: 3,
   };
+});
+
+afterEach(() => {
+  if (originalWindowDescriptor) {
+    Object.defineProperty(globalThis, 'window', originalWindowDescriptor);
+  } else {
+    Reflect.deleteProperty(globalThis, 'window');
+  }
 });
 
 describe('SecurityFindingsPage URL filter state', () => {
@@ -389,9 +427,8 @@ describe('SecurityFindingsPage URL filter state', () => {
     }) => void;
     onFiltersChange({ status: 'open' });
 
-    expect(mockRouterReplace).toHaveBeenLastCalledWith(
-      `/security-agent/findings?sortBy=sla_due_at_asc&findingId=${FINDING_ID}`,
-      { scroll: false }
+    expectShallowUrlReplace(
+      `/security-agent/findings?sortBy=sla_due_at_asc&findingId=${FINDING_ID}`
     );
 
     onFiltersChange({
@@ -419,6 +456,60 @@ describe('SecurityFindingsPage URL filter state', () => {
     renderPage();
     (mockFindingsCardProps.value.onSortByChange as (sortBy: string) => void)('severity_desc');
     expect(parsedReplaceUrl().get('sortBy')).toBeNull();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+  });
+
+  it('uses shallow history updates without router navigation for filters, sort, and finding selection', () => {
+    mockSearchParams = new URLSearchParams(
+      `status=open&custom=keep&sortBy=severity_desc&findingId=${FINDING_ID}`
+    );
+    renderPage();
+
+    const onFiltersChange = mockFindingsCardProps.value.onFiltersChange as (filters: {
+      status?: string;
+      severity?: string;
+      overdue?: boolean;
+    }) => void;
+    onFiltersChange({ status: 'closed', severity: 'high', overdue: true });
+    expect(mockHistoryReplaceState).toHaveBeenCalledTimes(1);
+    expect(mockHistoryReplaceState.mock.calls[0]?.[0]).toBe(mockHistoryState);
+    const filterParams = parsedReplaceUrl();
+    expect(filterParams.get('status')).toBe('closed');
+    expect(filterParams.get('severity')).toBe('high');
+    expect(filterParams.get('overdue')).toBe('true');
+    expect(filterParams.get('custom')).toBe('keep');
+    expect(filterParams.get('findingId')).toBe(FINDING_ID);
+
+    (mockFindingsCardProps.value.onSortByChange as (sortBy: string) => void)('sla_due_at_asc');
+    expect(mockHistoryReplaceState).toHaveBeenCalledTimes(2);
+    expect(mockHistoryReplaceState.mock.calls[1]?.[0]).toBe(mockHistoryState);
+    expect(parsedReplaceUrl().get('sortBy')).toBe('sla_due_at_asc');
+
+    mockSearchParams = new URLSearchParams(
+      `status=closed&custom=keep&sortBy=sla_due_at_asc&findingId=${FINDING_ID}`
+    );
+    renderPage();
+    const onOpenFinding = mockFindingDetailDialogProps.value.onOpenFinding as (
+      findingId: string
+    ) => void;
+    onOpenFinding(SECOND_FINDING_ID);
+    expect(mockHistoryReplaceState).toHaveBeenCalledTimes(3);
+    expect(mockHistoryReplaceState.mock.calls[2]?.[0]).toBe(mockHistoryState);
+    const selectionParams = parsedReplaceUrl();
+    expect(selectionParams.get('findingId')).toBe(SECOND_FINDING_ID);
+    expect(selectionParams.get('status')).toBe('closed');
+    expect(selectionParams.get('sortBy')).toBe('sla_due_at_asc');
+    expect(selectionParams.get('custom')).toBe('keep');
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+  });
+
+  it('uses router.push for configuration route navigation', () => {
+    renderPage();
+
+    (mockFindingsCardProps.value.onEnableClick as () => void)();
+
+    expect(mockRouterPush).toHaveBeenCalledWith('/security-agent/config');
+    expect(mockHistoryReplaceState).not.toHaveBeenCalled();
   });
 
   it('falls back to safe defaults for invalid params and passes unset filters as undefined', () => {
@@ -471,6 +562,132 @@ describe('SecurityFindingsPage summary fallback', () => {
   });
 });
 
+describe('SecurityFindingsPage findings query gating', () => {
+  function mainListFindingsQuery(): CapturedQuery | undefined {
+    return capturedQueries('listFindings').at(-1);
+  }
+
+  it('starts findings queries immediately when config has not loaded yet', () => {
+    mockSecurityAgentState.isEnabled = undefined;
+    mockSecurityAgentState.configData = undefined;
+    mockSearchParams = new URLSearchParams(`findingId=${FINDING_ID}`);
+
+    renderPage();
+
+    expect(mainListFindingsQuery()?.options.enabled).toBe(true);
+    expect(capturedQueries('getStats').at(-1)?.options.enabled).toBe(true);
+    expect(capturedQueries('getLastSyncTime').at(-1)?.options.enabled).toBe(true);
+    expect(capturedQueries('getFinding').at(-1)?.options.enabled).toBe(true);
+    expect(mainListFindingsInput()).toMatchObject({
+      sortBy: 'severity_desc',
+      limit: 10,
+      offset: 0,
+    });
+  });
+
+  it('keeps all findings queries disabled when the agent is off', () => {
+    mockSecurityAgentState.isEnabled = false;
+    mockSecurityAgentState.configData = undefined;
+    mockSearchParams = new URLSearchParams(`findingId=${FINDING_ID}`);
+
+    renderPage();
+
+    for (const label of ['listFindings', 'getStats', 'getLastSyncTime', 'getFinding']) {
+      const queries = capturedQueries(label);
+      expect(queries.length).toBeGreaterThan(0);
+      expect(queries.every(query => query.options.enabled === false)).toBe(true);
+    }
+  });
+
+  it('keeps findings queries and hydrated findings disabled when config loading fails', () => {
+    mockSecurityAgentState.isEnabled = undefined;
+    mockSecurityAgentState.configData = undefined;
+    mockSecurityAgentState.configError = new Error('config unavailable');
+    mockQueryDataByLabel.listFindings = {
+      findings: [makeFinding()],
+      totalCount: 1,
+      runningCount: 0,
+      concurrencyLimit: 3,
+    };
+    mockSearchParams = new URLSearchParams(`findingId=${FINDING_ID}`);
+
+    renderPage();
+
+    for (const label of ['listFindings', 'getStats', 'getLastSyncTime', 'getFinding']) {
+      const queries = capturedQueries(label);
+      expect(queries.length).toBeGreaterThan(0);
+      expect(queries.every(query => query.options.enabled === false)).toBe(true);
+    }
+    expect(mockFindingsCardProps.value.findings).toEqual([]);
+    expect(mockFindingsCardProps.value.totalCount).toBe(0);
+  });
+
+  it('keeps severity_asc ungated and preserves its direction when SLA tracking is off', () => {
+    mockSecurityAgentState.isEnabled = undefined;
+    mockSecurityAgentState.configData = undefined;
+    mockSecurityAgentState.configError = null;
+    mockSearchParams = new URLSearchParams('sortBy=severity_asc');
+
+    renderPage();
+    expect(mainListFindingsQuery()?.options.enabled).toBe(true);
+    expect(mainListFindingsInput()).toMatchObject({ sortBy: 'severity_asc' });
+
+    mockSecurityAgentState.isEnabled = true;
+    mockSecurityAgentState.configData = { slaEnabled: false };
+    renderPage();
+    expect(mainListFindingsQuery()?.options.enabled).toBe(true);
+    expect(mainListFindingsInput()).toMatchObject({ sortBy: 'severity_asc' });
+    expect(mockFindingsCardProps.value.sortBy).toBe('severity_asc');
+  });
+
+  it('waits for config only for SLA-only lists and applies the resolved SLA setting', () => {
+    mockSecurityAgentState.isEnabled = undefined;
+    mockSecurityAgentState.configData = undefined;
+    mockSearchParams = new URLSearchParams('overdue=true');
+
+    const { rerender, cleanup } = mountPage();
+    try {
+      expect(mainListFindingsQuery()?.options.enabled).toBe(false);
+      expect(mainListFindingsInput()).toMatchObject({
+        sortBy: 'sla_due_at_asc',
+        overdue: true,
+      });
+      expect(capturedQueries('getStats').at(-1)?.options.enabled).toBe(true);
+      expect(capturedQueries('getLastSyncTime').at(-1)?.options.enabled).toBe(true);
+      expect(mockFindingsCardProps.value.sortBy).toBe('sla_due_at_asc');
+
+      mockSecurityAgentState.configData = { slaEnabled: false };
+      act(() => {
+        rerender();
+      });
+
+      expect(mainListFindingsQuery()?.options.enabled).toBe(true);
+      expect(mainListFindingsInput()).toMatchObject({
+        sortBy: 'severity_desc',
+        overdue: undefined,
+      });
+      expect(mockFindingsCardProps.value.sortBy).toBe('severity_desc');
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('gates SLA sort requests on config while leaving non-SLA lists ungated', () => {
+    mockSecurityAgentState.isEnabled = undefined;
+    mockSecurityAgentState.configData = undefined;
+    mockSearchParams = new URLSearchParams('sortBy=sla_due_at_asc');
+
+    renderPage();
+    expect(mainListFindingsQuery()?.options.enabled).toBe(false);
+    expect(mainListFindingsInput()).toMatchObject({ sortBy: 'sla_due_at_asc' });
+
+    mockSearchParams = new URLSearchParams('sortBy=severity_desc');
+    renderPage();
+    expect(mainListFindingsQuery()?.options.enabled).toBe(true);
+    expect(mainListFindingsInput()).toMatchObject({ sortBy: 'severity_desc' });
+  });
+});
+
 describe('SecurityFindingsPage scoped status polling', () => {
   it('does not poll listFindings and polls lightweight statuses for active visible findings', () => {
     mockQueryDataByLabel.listFindings = {
@@ -482,9 +699,9 @@ describe('SecurityFindingsPage scoped status polling', () => {
 
     renderPage();
 
-    const listFindingsQuery = capturedQueries('listFindings')[0];
-    expect(listFindingsQuery).toBeDefined();
-    expect(listFindingsQuery.options.refetchInterval).toBeUndefined();
+    const listFindingsQueries = capturedQueries('listFindings');
+    expect(listFindingsQueries).toHaveLength(1);
+    expect(listFindingsQueries[0].options.refetchInterval).toBeUndefined();
 
     const statusQueries = enabledStatusQueries();
     expect(statusQueries).toHaveLength(1);
@@ -511,21 +728,18 @@ describe('SecurityFindingsPage scoped status polling', () => {
     renderPage();
 
     const listFindingsQueries = capturedQueries('listFindings');
+    expect(listFindingsQueries).toHaveLength(1);
     expect(listFindingsQueries[0].options.refetchInterval).toBeUndefined();
     expect(enabledStatusQueries()).toHaveLength(0);
 
-    const capacityQuery = listFindingsQueries.find(query => {
-      const input = (query.options.queryKey as unknown[] | undefined)?.[2] as
-        | { limit?: number; offset?: number }
-        | undefined;
-      return input?.limit === 1 && input?.offset === 0;
-    });
+    const capacityQuery = capturedQueries('getAnalysisCapacity').at(-1);
     expect(capacityQuery).toBeDefined();
     expect(capacityQuery?.options.enabled).toBe(true);
+    expect(capacityQuery?.options.staleTime).toBe(0);
     expect(capacityQuery?.options.queryKey).toEqual([
       'mock-trpc',
-      'listFindings',
-      { status: 'open', limit: 1, offset: 0 },
+      'getAnalysisCapacity',
+      undefined,
     ]);
     const refetchInterval = capacityQuery?.options.refetchInterval as (query: {
       state: { data?: { runningCount?: number; concurrencyLimit?: number } };
@@ -563,21 +777,19 @@ describe('SecurityFindingsPage scoped status polling', () => {
     startAnalysis(FINDING_ID);
     expect(mockSecurityAgentState.handleStartAnalysis).toHaveBeenCalledWith(FINDING_ID, undefined);
 
-    mockQueryDataByLabel.listFindingsCapacity = {
-      findings: [],
-      totalCount: 0,
+    mockQueryDataByLabel.getAnalysisCapacity = {
       runningCount: 1,
       concurrencyLimit: 3,
+      canStartAnalysis: true,
       activeAnalysisFindingIds: [SECOND_FINDING_ID],
     };
     renderPage();
     expect(mockFindingsCardProps.value.runningCount).toBe(2);
 
-    mockQueryDataByLabel.listFindingsCapacity = {
-      findings: [],
-      totalCount: 0,
+    mockQueryDataByLabel.getAnalysisCapacity = {
       runningCount: 2,
       concurrencyLimit: 3,
+      canStartAnalysis: false,
       activeAnalysisFindingIds: [FINDING_ID, SECOND_FINDING_ID],
     };
     renderPage();
@@ -596,11 +808,10 @@ describe('SecurityFindingsPage scoped status polling', () => {
       runningCount: 3,
       concurrencyLimit: 3,
     };
-    mockQueryDataByLabel.listFindingsCapacity = {
-      findings: [],
-      totalCount: 0,
+    mockQueryDataByLabel.getAnalysisCapacity = {
       runningCount: 0,
       concurrencyLimit: 3,
+      canStartAnalysis: true,
       activeAnalysisFindingIds: [],
     };
 
@@ -608,6 +819,270 @@ describe('SecurityFindingsPage scoped status polling', () => {
 
     expect(mockFindingsCardProps.value.runningCount).toBe(0);
     expect(mockFindingsCardProps.value.concurrencyLimit).toBe(3);
+  });
+
+  it('patches cached findings when an in-flight analysis status changes without invalidating the list', () => {
+    mockQueryDataByLabel.listFindings = {
+      findings: [makeFinding({ analysis_status: 'pending' })],
+      totalCount: 1,
+      runningCount: 1,
+      concurrencyLimit: 3,
+    };
+    const { rerender, cleanup } = mountPage();
+    try {
+      expect(mockInvalidateQueries).not.toHaveBeenCalled();
+      act(() => {
+        mockQueryDataByLabel.getFindingStatuses = [
+          {
+            id: FINDING_ID,
+            status: 'open',
+            analysisStatus: 'running',
+            remediationStatus: null,
+          },
+        ];
+        rerender();
+      });
+      expect(mockSetQueriesData).toHaveBeenCalledTimes(1);
+      expect(mockSetQueriesData.mock.calls[0][0]).toEqual({
+        queryKey: ['mock-trpc', 'listFindings', undefined],
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledTimes(1);
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'getAnalysisCapacity', undefined],
+        exact: true,
+      });
+      const cached = mockQueryDataByLabel.listFindings as {
+        findings: SecurityFindingWithRemediation[];
+      };
+      expect(cached.findings[0].analysis_status).toBe('running');
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('invalidates cached findings and capacity when analysis reaches a terminal status', () => {
+    mockQueryDataByLabel.listFindings = {
+      findings: [makeFinding({ analysis_status: 'running' })],
+      totalCount: 1,
+      runningCount: 1,
+      concurrencyLimit: 3,
+    };
+    mockQueryDataByLabel.getAnalysisCapacity = {
+      runningCount: 1,
+      concurrencyLimit: 3,
+      activeAnalysisFindingIds: [FINDING_ID],
+      canStartAnalysis: false,
+    };
+    const { rerender, cleanup } = mountPage();
+    try {
+      act(() => {
+        mockQueryDataByLabel.getFindingStatuses = [
+          {
+            id: FINDING_ID,
+            status: 'open',
+            analysisStatus: 'completed',
+            remediationStatus: null,
+          },
+        ];
+        rerender();
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'listFindings', undefined],
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'getAnalysisCapacity', undefined],
+        exact: true,
+      });
+      const cached = mockQueryDataByLabel.listFindings as {
+        findings: SecurityFindingWithRemediation[];
+      };
+      expect(cached.findings[0].analysis_status).toBe('running');
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('invalidates list and stats when a polled lifecycle status changes', () => {
+    mockQueryDataByLabel.listFindings = {
+      findings: [makeFinding({ analysis_status: 'running' })],
+      totalCount: 1,
+      runningCount: 1,
+      concurrencyLimit: 3,
+    };
+    const { rerender, cleanup } = mountPage();
+    try {
+      act(() => {
+        mockQueryDataByLabel.getFindingStatuses = [
+          {
+            id: FINDING_ID,
+            status: 'fixed',
+            analysisStatus: 'completed',
+            remediationStatus: null,
+          },
+        ];
+        rerender();
+      });
+      expect(mockSetQueriesData).not.toHaveBeenCalled();
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'listFindings', undefined],
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'getAnalysisCapacity', undefined],
+        exact: true,
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'getStats', undefined],
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('invalidates the list whenever a remediation status changes', () => {
+    const cachedSummary = {
+      status: 'failed',
+      latestAttempt: { status: 'failed' },
+    } as unknown as SecurityFindingWithRemediation['remediationSummary'];
+    mockQueryDataByLabel.listFindings = {
+      findings: [
+        makeFinding({
+          analysis_status: 'running',
+          remediationSummary: cachedSummary,
+          remediationCapability: {
+            canStart: false,
+            startReason: 'analysis_required',
+            canRetry: true,
+            retryReason: 'retry_not_allowed',
+            canCancel: false,
+            cancelAttemptId: null,
+          },
+        }),
+      ],
+      totalCount: 1,
+      runningCount: 1,
+      concurrencyLimit: 3,
+    };
+    const { rerender, cleanup } = mountPage();
+    try {
+      act(() => {
+        mockQueryDataByLabel.getFindingStatuses = [
+          {
+            id: FINDING_ID,
+            status: 'open',
+            analysisStatus: 'running',
+            remediationStatus: 'running',
+          },
+        ];
+        rerender();
+      });
+      expect(mockSetQueriesData).toHaveBeenCalledTimes(1);
+      expect(mockInvalidateQueries).toHaveBeenCalledTimes(2);
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'listFindings', undefined],
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'getAnalysisCapacity', undefined],
+        exact: true,
+      });
+      const cached = mockQueryDataByLabel.listFindings as {
+        findings: SecurityFindingWithRemediation[];
+      };
+      expect(cached.findings[0].remediationSummary).toBe(cachedSummary);
+      expect(cached.findings[0].remediationCapability.canRetry).toBe(true);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('invalidates list and stats when a polled finding disappears', () => {
+    mockQueryDataByLabel.listFindings = {
+      findings: [makeFinding({ analysis_status: 'running' })],
+      totalCount: 1,
+      runningCount: 1,
+      concurrencyLimit: 3,
+    };
+    const { rerender, cleanup } = mountPage();
+    try {
+      act(() => {
+        mockQueryDataByLabel.getFindingStatuses = [];
+        rerender();
+      });
+      expect(mockSetQueriesData).not.toHaveBeenCalled();
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'listFindings', undefined],
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'getAnalysisCapacity', undefined],
+        exact: true,
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'getStats', undefined],
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('keeps the capacity query disabled when no analysis is running', () => {
+    mockQueryDataByLabel.listFindings = {
+      findings: [makeFinding({ analysis_status: 'completed' })],
+      totalCount: 1,
+      runningCount: 0,
+      concurrencyLimit: 3,
+    };
+
+    renderPage();
+
+    const capacityQuery = capturedQueries('getAnalysisCapacity').at(-1);
+    expect(capacityQuery?.options.enabled).toBe(false);
+  });
+
+  it('scopes capacity queries and invalidation to the organization owner', () => {
+    mockSecurityAgentState.isOrg = true;
+    mockSecurityAgentState.organizationId = 'org-1';
+    mockQueryDataByLabel.listFindings = {
+      findings: [makeFinding({ analysis_status: 'running' })],
+      totalCount: 1,
+      runningCount: 1,
+      concurrencyLimit: 3,
+    };
+    const { rerender, cleanup } = mountPage();
+    try {
+      const listFindingsQuery = capturedQueries('listFindings').at(-1);
+      expect(listFindingsQuery?.options.queryKey).toEqual([
+        'mock-trpc',
+        'listFindings',
+        expect.objectContaining({ organizationId: 'org-1' }),
+      ]);
+      const capacityQuery = capturedQueries('getAnalysisCapacity').at(-1);
+      expect(capacityQuery?.options.enabled).toBe(true);
+      expect(capacityQuery?.options.queryKey).toEqual([
+        'mock-trpc',
+        'getAnalysisCapacity',
+        { organizationId: 'org-1' },
+      ]);
+
+      act(() => {
+        mockQueryDataByLabel.getFindingStatuses = [
+          {
+            id: FINDING_ID,
+            status: 'open',
+            analysisStatus: 'completed',
+            remediationStatus: null,
+          },
+        ];
+        rerender();
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'listFindings', { organizationId: 'org-1' }],
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'getAnalysisCapacity', { organizationId: 'org-1' }],
+        exact: true,
+      });
+    } finally {
+      cleanup();
+    }
   });
 
   it('polls statuses for visible findings with an active remediation', () => {
@@ -711,6 +1186,8 @@ describe('finding status polling helpers', () => {
     });
     expect(disappeared.changed).toBe(true);
     expect(disappeared.activeIds).toEqual([]);
+    expect(disappeared.removedIds).toEqual([FINDING_ID]);
+    expect(disappeared.changedSnapshots).toEqual([]);
     expect(disappeared.invalidation).toEqual({ listFindings: true, stats: true });
   });
 });

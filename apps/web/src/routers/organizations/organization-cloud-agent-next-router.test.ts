@@ -59,6 +59,7 @@ import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-aut
 import { ARTIFACT_PATH_REFUSED_EVENT } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
 import { encodeCloudAgentRootSessionsCursor } from '@kilocode/session-ingest-contracts';
 import type { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
+import type * as OrderRepositoriesModule from '@/lib/cloud-agent/order-repositories';
 
 const ORGANIZATION_ID = '9a283301-b75d-4375-a1ba-e319a02e18b7';
 
@@ -319,6 +320,8 @@ const mockLoadSandboxCapabilities =
   jest.fn<(...args: unknown[]) => Promise<SandboxSelectionCapabilities>>();
 const mockQueryScopedOrganizationSessionMessagesPage =
   jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockCreateScopedOrganizationQuery =
+  jest.fn<(...args: unknown[]) => Promise<(...args: unknown[]) => Promise<unknown>>>();
 
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: mockCreateControlTokenForRequest,
@@ -326,13 +329,25 @@ jest.mock('@/lib/auth/resource-delegation', () => ({
 jest.mock('@/lib/cloud-agent-next/sandbox-allocation-offers', () => ({
   loadSandboxCapabilities: (...args: unknown[]) => mockLoadSandboxCapabilities(...args),
 }));
-jest.mock('@/lib/cloud-agent-next/scoped-browser-read', () => ({
-  ...jest.requireActual<typeof ScopedBrowserReadModule>(
+jest.mock('@/lib/cloud-agent-next/scoped-browser-read', () => {
+  const actual = jest.requireActual<typeof ScopedBrowserReadModule>(
     '@/lib/cloud-agent-next/scoped-browser-read'
-  ),
-  queryScopedOrganizationSessionMessagesPage: (...args: unknown[]) =>
-    mockQueryScopedOrganizationSessionMessagesPage(...args),
-}));
+  );
+  return {
+    ...actual,
+    queryScopedOrganizationSessionMessagesPage: (...args: unknown[]) =>
+      mockQueryScopedOrganizationSessionMessagesPage(...args),
+    createScopedOrganizationQuery: (...args: unknown[]) => {
+      const mocked = mockCreateScopedOrganizationQuery(...args) as Promise<unknown> | undefined;
+      return (
+        mocked ??
+        actual.createScopedOrganizationQuery(
+          ...(args as Parameters<typeof actual.createScopedOrganizationQuery>)
+        )
+      );
+    },
+  };
+});
 
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: mockCreateCloudAgentNextClient,
@@ -394,11 +409,20 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: mockCaptureException,
 }));
 
-jest.mock('@/lib/cloud-agent/order-repositories', () => ({
-  fetchRepositoryUsageByKey: mockFetchRepositoryUsageByKey,
-  orderRepositoriesByUsage: mockOrderRepositoriesByUsage,
-  sortRepositoriesByUsage: mockSortRepositoriesByUsage,
-}));
+jest.mock('@/lib/cloud-agent/order-repositories', () => {
+  const actual = jest.requireActual<typeof OrderRepositoriesModule>(
+    '@/lib/cloud-agent/order-repositories'
+  );
+  return {
+    fetchRepositoryUsageByKey: mockFetchRepositoryUsageByKey,
+    orderRepositoriesByUsage: mockOrderRepositoriesByUsage,
+    sortRepositoriesByUsage: mockSortRepositoriesByUsage,
+    filterRepositoriesBySearch: actual.filterRepositoriesBySearch,
+    paginateRepositories: actual.paginateRepositories,
+    REPOSITORY_SEARCH_MAX_LENGTH: actual.REPOSITORY_SEARCH_MAX_LENGTH,
+    REPOSITORY_PAGE_MAX_LIMIT: actual.REPOSITORY_PAGE_MAX_LIMIT,
+  };
+});
 
 jest.mock('@/lib/cloud-agent/session-ownership', () => ({
   verifyOrgOwnsSessionV2ByCloudAgentId: mockVerifyOrgOwnsSessionV2ByCloudAgentId,
@@ -596,11 +620,29 @@ let createCaller: (
   listGitHubRepositories: (input: {
     organizationId: string;
     forceRefresh: boolean;
-  }) => Promise<unknown>;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => Promise<{
+    repositories: { id: number; name: string; fullName: string; private: boolean }[];
+    integrationInstalled: boolean;
+    syncedAt?: string | null;
+    totalCount?: number;
+    hasMore?: boolean;
+  }>;
   listGitLabRepositories: (input: {
     organizationId: string;
     forceRefresh: boolean;
-  }) => Promise<unknown>;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => Promise<{
+    repositories: { id: number; name: string; fullName: string; private: boolean }[];
+    integrationInstalled: boolean;
+    syncedAt?: string | null;
+    totalCount?: number;
+    hasMore?: boolean;
+  }>;
   getWorktreeChanges: (input: {
     organizationId: string;
     cloudAgentSessionId: string;
@@ -776,6 +818,7 @@ describe('organizationCloudAgentNextRouter.getSessionMessagesPage', () => {
       .mockResolvedValue({ kiloSessionId: page.info.id });
     mockGetSessionMessagesPage.mockReset().mockResolvedValue(page);
     mockQueryScopedOrganizationSessionMessagesPage.mockReset().mockResolvedValue(page);
+    mockCreateScopedOrganizationQuery.mockReset();
   });
 
   it('requires organization membership and ownership then forwards the page input with the request organization', async () => {
@@ -814,25 +857,44 @@ describe('organizationCloudAgentNextRouter.getSessionMessagesPage', () => {
   });
 
   it('reads a scoped browser session under its organization hydration grant and request organization', async () => {
+    const query = jest.fn<(...args: unknown[]) => Promise<unknown>>(async () => page);
+    mockCreateScopedOrganizationQuery.mockResolvedValueOnce(query);
     const ctx = {
       user,
       headersList: new Headers(),
       scopedUtsBrowserSession: true as const,
     };
-    await expect(createCaller(ctx).getSessionMessagesPage(input)).resolves.toEqual(page);
-    expect(mockQueryScopedOrganizationSessionMessagesPage).toHaveBeenCalledWith(
+    const controller = new AbortController();
+    const scopedInput = { ...input, organizationId: ORGANIZATION_ID.toUpperCase() };
+    await expect(
+      createCaller(ctx, { signal: controller.signal }).getSessionMessagesPage(scopedInput)
+    ).resolves.toEqual(page);
+    expect(mockCreateScopedOrganizationQuery).toHaveBeenCalledWith(
       expect.objectContaining({ user, scopedUtsBrowserSession: true }),
-      { sessionId, cursor: 'older', limit: 25 },
-      ORGANIZATION_ID,
+      {
+        scope: 'cloud-agent-next:org-session-history.hydrate',
+        org: ORGANIZATION_ID.toLowerCase(),
+      },
       expect.any(Function),
-      expect.any(AbortSignal)
+      controller.signal
     );
+    expect(query).toHaveBeenCalledWith(
+      'getSessionMessagesPage',
+      {
+        sessionId,
+        cursor: 'older',
+        limit: 25,
+        organizationId: ORGANIZATION_ID.toLowerCase(),
+      },
+      { signal: expect.any(AbortSignal) }
+    );
+    expect(mockQueryScopedOrganizationSessionMessagesPage).not.toHaveBeenCalled();
     expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
     expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
   });
 
   it('does not fall back to a control token when the scoped organization read is refused', async () => {
-    mockQueryScopedOrganizationSessionMessagesPage.mockRejectedValueOnce(
+    mockCreateScopedOrganizationQuery.mockRejectedValueOnce(
       new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent session access denied' })
     );
     await expect(
@@ -842,6 +904,7 @@ describe('organizationCloudAgentNextRouter.getSessionMessagesPage', () => {
         scopedUtsBrowserSession: true,
       }).getSessionMessagesPage(input)
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockQueryScopedOrganizationSessionMessagesPage).not.toHaveBeenCalled();
     expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
     expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
   });
@@ -1630,6 +1693,26 @@ describe('organizationCloudAgentNextRouter.getSandboxStatus', () => {
     expect(mockGetBalanceForOrganizationUser).not.toHaveBeenCalled();
   });
 
+  it('normalizes an uppercase organizationId before authorization and ownership checks', async () => {
+    await expect(
+      createCaller({ user }).getSandboxStatus({
+        ...input,
+        organizationId: ORGANIZATION_ID.toUpperCase(),
+      })
+    ).resolves.toEqual(snapshot);
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ user }),
+      ORGANIZATION_ID
+    );
+    expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).toHaveBeenCalledWith(
+      expect.anything(),
+      ORGANIZATION_ID,
+      user.id,
+      cloudAgentSessionId
+    );
+    expect(mockGetSandboxStatus).toHaveBeenCalledWith(cloudAgentSessionId);
+  });
+
   it('returns a retryable error when the Worker read stalls past the mobile read budget', async () => {
     jest.useFakeTimers();
     try {
@@ -2104,6 +2187,30 @@ describe('organizationCloudAgentNextRouter worktree changes access', () => {
         } finally {
           env.restore();
         }
+      });
+
+      it('answers a failed scoped message-result read with the shared retryable copy', async () => {
+        const query = jest.fn<(...args: unknown[]) => Promise<unknown>>(async () => {
+          throw new Error('scoped read failed');
+        });
+        mockCreateScopedOrganizationQuery.mockResolvedValueOnce(query);
+        const caller = createCaller({
+          user: owner,
+          headersList: new Headers(),
+          scopedUtsBrowserSession: true as const,
+        });
+        await expect(
+          caller.getMessageResult({
+            organizationId: organization.id,
+            cloudAgentSessionId: orgSessionId,
+            expectedWorktreeId: worktreeId,
+            messageId: reviewMessageId,
+          })
+        ).rejects.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Message result is temporarily unavailable. Try again.',
+        });
+        expect(mockGetMessageResult).not.toHaveBeenCalled();
       });
     }
 
@@ -2832,6 +2939,89 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
       );
     }
   );
+
+  it('filters organization repositories before usage lookup and omits metadata for legacy callers', async () => {
+    const repositories = [
+      { id: 1, name: 'api', fullName: 'Acme/API', private: false },
+      { id: 2, name: 'web', fullName: 'acme/web', private: true },
+      { id: 3, name: 'cafe', fullName: 'acme/Café', private: false },
+    ];
+    mockFetchGitHubRepositoriesForOrganization.mockResolvedValue({
+      repositories,
+      integrationInstalled: true,
+      syncedAt: null,
+    });
+    const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
+
+    const filtered = await caller.listGitHubRepositories({
+      organizationId: ORGANIZATION_ID,
+      forceRefresh: false,
+      search: 'cafe',
+    });
+    expect(filtered.repositories).toEqual([repositories[2]]);
+    expect(filtered.totalCount).toBe(1);
+    expect(filtered.hasMore).toBe(false);
+    expect(mockFetchRepositoryUsageByKey).not.toHaveBeenCalled();
+    expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith({
+      platform: 'github',
+      repositories: [repositories[2]],
+      usageByKey: null,
+    });
+
+    jest.clearAllMocks();
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockFetchGitHubRepositoriesForOrganization.mockResolvedValue({
+      repositories,
+      integrationInstalled: true,
+      syncedAt: null,
+    });
+    const legacy = await caller.listGitHubRepositories({
+      organizationId: ORGANIZATION_ID,
+      forceRefresh: false,
+      offset: 0,
+    });
+    expect(legacy).toEqual({
+      repositories,
+      integrationInstalled: true,
+      syncedAt: null,
+    });
+    expect(legacy).not.toHaveProperty('totalCount');
+    expect(legacy).not.toHaveProperty('hasMore');
+  });
+
+  it('paginates organization repositories after usage ordering', async () => {
+    const repositories = [
+      { id: 1, name: 'repo-1', fullName: 'acme/repo-1', private: false },
+      { id: 2, name: 'repo-2', fullName: 'acme/repo-2', private: false },
+      { id: 3, name: 'repo-3', fullName: 'acme/repo-3', private: false },
+      { id: 4, name: 'repo-4', fullName: 'acme/repo-4', private: false },
+    ];
+    const ordered = [repositories[3], repositories[2], repositories[1], repositories[0]];
+    mockFetchGitHubRepositoriesForOrganization.mockResolvedValue({
+      repositories,
+      integrationInstalled: true,
+      syncedAt: null,
+    });
+    mockFetchRepositoryUsageByKey.mockResolvedValueOnce(new Map());
+    mockSortRepositoriesByUsage.mockImplementationOnce((() => ordered) as never);
+    const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
+
+    const result = await caller.listGitHubRepositories({
+      organizationId: ORGANIZATION_ID,
+      forceRefresh: false,
+      limit: 2,
+      offset: 1,
+    });
+
+    expect(result.repositories).toEqual([ordered[1], ordered[2]]);
+    expect(result.totalCount).toBe(4);
+    expect(result.hasMore).toBe(true);
+    expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith({
+      platform: 'github',
+      repositories,
+      usageByKey: new Map(),
+    });
+  });
 
   it('preserves the GitHub app type in organization repository listings', async () => {
     mockFetchGitHubRepositoriesForOrganization.mockResolvedValue({
@@ -5105,4 +5295,58 @@ describe('organizationCloudAgentNextRouter hosted workspace procedures', () => {
       'listHostedWorkspaceRepositories'
     );
   });
+});
+
+describe('organizationCloudAgentNextRouter board and activity input validation', () => {
+  const user = { id: 'oauth/org-board-validation-owner', is_admin: false } as User;
+  const legacyStoredId = 'workspace_legacy-session-id';
+
+  it.each(['getBackgroundActivity', 'getAgentBoard'] as const)(
+    '%s accepts a legacy stored session id and checks ownership with it',
+    async procedure => {
+      mockEnsureOrganizationAccess.mockReset().mockResolvedValue('member');
+      mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockReset().mockResolvedValue(null);
+      mockGetBackgroundActivity.mockReset();
+      mockGetAgentBoard.mockReset();
+      mockCreateCloudAgentNextClient.mockReset();
+
+      await expect(
+        createCaller({ user })[procedure]({
+          organizationId: ORGANIZATION_ID,
+          cloudAgentSessionId: legacyStoredId,
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).toHaveBeenCalledWith(
+        expect.anything(),
+        ORGANIZATION_ID,
+        user.id,
+        legacyStoredId
+      );
+      expect(mockGetBackgroundActivity).not.toHaveBeenCalled();
+      expect(mockGetAgentBoard).not.toHaveBeenCalled();
+      expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['getBackgroundActivity', 'getAgentBoard'] as const)(
+    '%s rejects empty and oversized stored session ids before ownership or Worker lookup',
+    async procedure => {
+      mockEnsureOrganizationAccess.mockReset().mockResolvedValue('member');
+      mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockReset();
+      mockCreateCloudAgentNextClient.mockReset();
+
+      for (const cloudAgentSessionId of ['', 'a'.repeat(257)]) {
+        await expect(
+          createCaller({ user })[procedure]({
+            organizationId: ORGANIZATION_ID,
+            cloudAgentSessionId,
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+
+      expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
+      expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+    }
+  );
 });

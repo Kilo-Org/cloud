@@ -79,11 +79,10 @@ internal object AppActionDispatcher {
    * and registration drains the payload through that same dispatcher.
    */
   fun dispatch(payload: String): Boolean {
-    val active = synchronized(lock) { registration }
-    if (active == null) {
-      synchronized(lock) { buffered.add(payload) }
-      return false
+    val active = synchronized(lock) {
+      registration ?: null.also { buffered.add(payload) }
     }
+    if (active == null) return false
     val invoke = {
       // The JS dispatcher owns its own error reporting (`app-action-dispatch.ts`
       // captures to Sentry), so a throw here only ends this payload's run.

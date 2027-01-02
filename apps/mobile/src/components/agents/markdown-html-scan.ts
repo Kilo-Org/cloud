@@ -6,6 +6,18 @@
  * markdown and copies every other byte verbatim.
  */
 
+import {
+  ATX_HEADING_SOURCE,
+  BLANK_LINE_END_SOURCE,
+  BLANK_LINE_SOURCE,
+  BLOCK_INDENT_SOURCE,
+  FENCE_CLOSE_SOURCE,
+  INDENTED_CODE_SOURCE,
+  matchFenceOpen,
+  SETEXT_UNDERLINE_SOURCE,
+  THEMATIC_BREAK_SOURCE,
+} from './markdown-html-block-syntax';
+
 /**
  * A protected source range `[start, end)`. `block` marks fenced or indented
  * code; `unclosed` marks a code span with no closing run yet, which runs to the
@@ -36,14 +48,15 @@ export type HtmlElement = {
 
 export type HtmlNode = HtmlElement | HtmlText;
 
-const FENCE_OPEN = /^(?:[ \t]*>)*([ \t]*)(`{3,}|~{3,})(.*)$/;
-const FENCE_CLOSE = /^(?:[ \t]*>)*([ \t]*)(`{3,}|~{3,})[ \t]*$/;
-const INDENTED_CODE = /^(?: {4}|\t| {1,3}\t)/;
-const BLANK_LINE = /^[ \t]*$/;
+const FENCE_CLOSE = new RegExp(`^${FENCE_CLOSE_SOURCE}`);
+const INDENTED_CODE = new RegExp(`^${INDENTED_CODE_SOURCE}`);
+const BLANK_LINE = new RegExp(`^${BLANK_LINE_SOURCE}`);
 /** An ATX heading or a thematic break: a line that ends any paragraph. */
-const HEADING_OR_BREAK = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|([-*_])(?:[ \t]*\1){2,}[ \t]*$)/;
+const HEADING_OR_BREAK = new RegExp(
+  `^${BLOCK_INDENT_SOURCE}(?:${ATX_HEADING_SOURCE}|${THEMATIC_BREAK_SOURCE})`
+);
 /** A setext underline: a run of one character, which ends only a paragraph above it. */
-const SETEXT_UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*$/;
+const SETEXT_UNDERLINE = new RegExp(`^${BLOCK_INDENT_SOURCE}${SETEXT_UNDERLINE_SOURCE}`);
 
 /** The indent width of leading spaces and tabs, a tab advancing to the next multiple of four. */
 function indentWidth(indent: string): number {
@@ -85,11 +98,10 @@ function blockCodeRanges(value: string): MaskRange[] {
         codeCanStart = true;
       }
     } else {
-      const open = FENCE_OPEN.exec(line);
-      const marker = open?.[2];
+      const open = matchFenceOpen(line);
       let paragraphLine = false;
-      if (marker && !(marker.startsWith('`') && open[3]?.includes('`'))) {
-        fence = { marker, start: lineStart, indent: indentWidth(open[1] ?? '') };
+      if (open) {
+        fence = { marker: open.marker, start: lineStart, indent: indentWidth(open.indent) };
         inIndented = false;
       } else if (!blank && (codeCanStart || inIndented) && INDENTED_CODE.test(line)) {
         ranges.push({ start: lineStart, end: lineEnd, block: true });
@@ -115,7 +127,7 @@ function blockCodeRanges(value: string): MaskRange[] {
   return ranges;
 }
 
-const PARAGRAPH_BREAK = /\n[ \t]*(?:\n|$)/g;
+const PARAGRAPH_BREAK = new RegExp(`\\n${BLANK_LINE_END_SOURCE}`, 'g');
 
 /** The start of every blank-line separator in `value`, in order. */
 function paragraphBreaks(value: string): number[] {
@@ -215,8 +227,8 @@ function codeSpanAt(value: string, start: number, index: BacktickRunIndex) {
  */
 export function scanMarkdownCode(value: string): MaskRange[] {
   const blocks = blockCodeRanges(value);
-  const breaks = paragraphBreaks(value);
   const ranges: MaskRange[] = [];
+  let breaks: number[] | null = null;
   let blockIndex = 0;
   let breakIndex = 0;
   let spans = 0;
@@ -246,6 +258,9 @@ export function scanMarkdownCode(value: string): MaskRange[] {
         break;
       }
       spans += 1;
+      // Paragraph breaks are only consulted while resolving code spans, so the
+      // index is built on the first span and reused for the rest of the scan.
+      breaks ??= paragraphBreaks(value);
       // The span closes within its inline run: the first blank line at or after
       // it, or the next code block, whichever comes first. Both cursors only
       // move forward, so the whole scan walks each of them once.

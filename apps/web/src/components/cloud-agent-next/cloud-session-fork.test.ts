@@ -384,6 +384,8 @@ describe('parseGitLabProjectPath', () => {
     ['https://gitlab.com/group/project.git', 'group/project'],
     ['https://gitlab.com/group/project', 'group/project'],
     ['https://gitlab.com/group/project/', 'group/project'],
+    ['https://gitlab.com/group/project/.git', 'group/project'],
+    ['https://gitlab.com/group/project/-/tree/main', 'group/project/-/tree/main'],
     ['https://gitlab.example.com/group/subgroup/project.git', 'group/subgroup/project'],
     ['ssh://git@gitlab.com/group/project.git', 'group/project'],
     ['git@gitlab.com:group/project.git', 'group/project'],
@@ -393,6 +395,7 @@ describe('parseGitLabProjectPath', () => {
 
   it.each([
     ['https://gitlab.com/project.git', 'project name has no namespace'],
+    ['https://gitlab.com/group/%70roject.git', 'percent-encoded project name'],
     ['not a url', 'not a URL'],
     ['https://gitlab.com/', 'empty path'],
     ['', 'empty input'],
@@ -425,6 +428,11 @@ describe('parseGitLabProjectPath', () => {
     'https://github.com\\ignored/owner/repo',
   ])('rejects GitHub URL %s', url => {
     expect(parseGitHubRepoFromGitUrl(url)).toBeNull();
+  });
+
+  it('rejects percent-encoded GitHub names and extra path segments', () => {
+    expect(parseGitHubRepoFromGitUrl('https://github.com/owner/%72epo')).toBeNull();
+    expect(parseGitHubRepoFromGitUrl('https://github.com/owner/repo.git/extra')).toBeNull();
   });
 });
 

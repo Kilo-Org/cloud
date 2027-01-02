@@ -1126,15 +1126,24 @@ export default {
                 correlation.ledger
               );
             }
-            if (isTerminalSecurityAgentCommandTransitionOutcome(exhaustionOutcome)) {
-              console.info('Security Agent command delivery already terminal after failure', {
-                command_id: correlation.commandId,
-                command_type: correlation.commandType,
-                owner_type: correlation.ownerType,
-                result_code: exhaustionOutcome.command?.result_code,
-                attempts: message.attempts,
-                ...traceLogFields(trace),
-              });
+            const alreadyTerminal =
+              isTerminalSecurityAgentCommandTransitionOutcome(exhaustionOutcome);
+            const terminalSyncDelivery =
+              syncBody.success && exhaustionOutcome?.transitioned === true;
+            if (alreadyTerminal || terminalSyncDelivery) {
+              console.info(
+                alreadyTerminal
+                  ? 'Security Agent command delivery already terminal after failure'
+                  : 'Security Agent command delivery terminal after failure',
+                {
+                  command_id: correlation.commandId,
+                  command_type: correlation.commandType,
+                  owner_type: correlation.ownerType,
+                  result_code: exhaustionOutcome.command?.result_code,
+                  attempts: message.attempts,
+                  ...traceLogFields(trace),
+                }
+              );
               message.ack();
               continue;
             }

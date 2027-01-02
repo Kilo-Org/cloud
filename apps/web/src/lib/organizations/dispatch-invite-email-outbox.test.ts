@@ -17,6 +17,7 @@ jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
   markInviteEmailDelivered: jest.fn(),
   markInviteEmailFailed: jest.fn(),
   markInviteEmailRetry: jest.fn(),
+  purgeExpiredExternalSideEffectOutbox: jest.fn(),
   reclaimStaleInviteEmails: jest.fn(),
 }));
 
@@ -32,6 +33,7 @@ const {
   markInviteEmailDelivered,
   markInviteEmailFailed,
   markInviteEmailRetry,
+  purgeExpiredExternalSideEffectOutbox,
   reclaimStaleInviteEmails,
 } = jest.requireMock<typeof OutboxModule>('@kilocode/db/external-side-effect-outbox');
 const { sentryLogger } = jest.requireMock<{ sentryLogger: jest.Mock }>(
@@ -49,6 +51,7 @@ const sentryLoggers = jest
 const sendEmail = jest.mocked(sendOrganizationInviteEmail);
 const claim = jest.mocked(claimDueInviteEmails);
 const cleanup = jest.mocked(cleanupInviteEmailOutbox);
+const purge = jest.mocked(purgeExpiredExternalSideEffectOutbox);
 const markDelivered = jest.mocked(markInviteEmailDelivered);
 const markFailed = jest.mocked(markInviteEmailFailed);
 const markRetry = jest.mocked(markInviteEmailRetry);
@@ -90,6 +93,7 @@ function resetMocks() {
   jest.resetAllMocks();
   reclaim.mockResolvedValue([]);
   cleanup.mockResolvedValue({ deleted: 0, redacted: 0, failed: 0 });
+  purge.mockResolvedValue({ delivered: 0, failed: 0, pending: 0 });
   markDelivered.mockImplementation(async (_db, { id }) => makeRow(0, { id, status: 'delivered' }));
   markFailed.mockImplementation(async (_db, { id }) => makeRow(0, { id, status: 'failed' }));
   markRetry.mockResolvedValue({ outcome: 'retried', row: makeRow(0) });
@@ -302,12 +306,14 @@ describe('dispatchQueuedInviteEmails', () => {
     claim.mockResolvedValue([]);
     await dispatchQueuedInviteEmails({ limit: Number.NaN });
     expect(cleanup).toHaveBeenCalledWith(expect.anything(), 100);
+    expect(purge).toHaveBeenCalledWith(expect.anything(), 100);
     expect(claim).toHaveBeenCalledWith(expect.anything(), 100);
 
     resetMocks();
     claim.mockResolvedValue([]);
     await dispatchQueuedInviteEmails({ limit: Number.POSITIVE_INFINITY });
     expect(cleanup).toHaveBeenCalledWith(expect.anything(), 100);
+    expect(purge).toHaveBeenCalledWith(expect.anything(), 100);
     expect(claim).toHaveBeenCalledWith(expect.anything(), 100);
 
     resetMocks();
@@ -319,6 +325,7 @@ describe('dispatchQueuedInviteEmails', () => {
       failed: 0,
     });
     expect(cleanup).not.toHaveBeenCalled();
+    expect(purge).not.toHaveBeenCalled();
     expect(claim).not.toHaveBeenCalled();
 
     resetMocks();
@@ -330,6 +337,7 @@ describe('dispatchQueuedInviteEmails', () => {
       failed: 0,
     });
     expect(cleanup).not.toHaveBeenCalled();
+    expect(purge).not.toHaveBeenCalled();
     expect(claim).not.toHaveBeenCalled();
   });
 

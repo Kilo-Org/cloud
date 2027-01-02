@@ -19,7 +19,10 @@ vi.mock('@/lib/pr-review/viewed-files', () => ({
 }));
 
 function createTrpcStub(infiniteQueryOptions: unknown) {
-  const stub = { githubPrReview: { listFiles: { infiniteQueryOptions } } };
+  const stub = {
+    githubPrReview: { listFiles: { infiniteQueryOptions } },
+    providerReview: { listFiles: { infiniteQueryOptions } },
+  };
   return stub as never;
 }
 
@@ -38,5 +41,67 @@ describe('buildPrReviewFileListQueryOptions', () => {
     });
 
     expect(result.maxPages).toBe(60);
+  });
+
+  it('withholds the next cursor at the 60-page boundary', () => {
+    const infiniteQueryOptions = vi.fn((_input: unknown, options: object) => options);
+    const result = buildPrReviewFileListQueryOptions(createTrpcStub(infiniteQueryOptions), {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      enabled: true,
+    });
+
+    const getNextPageParam = result.getNextPageParam as (
+      lastPage: { nextCursor: string | null },
+      allPages: unknown[]
+    ) => string | undefined;
+    const lastPage = { nextCursor: 'cursor-60' };
+
+    expect(
+      getNextPageParam(
+        lastPage,
+        Array.from({ length: 59 }, () => ({}))
+      )
+    ).toBe('cursor-60');
+    expect(
+      getNextPageParam(
+        lastPage,
+        Array.from({ length: 60 }, () => ({}))
+      )
+    ).toBeUndefined();
+  });
+
+  it('withholds the next provider cursor at the 60-page boundary', () => {
+    const infiniteQueryOptions = vi.fn((_input: unknown, options: object) => options);
+    const result = buildPrReviewFileListQueryOptions(createTrpcStub(infiniteQueryOptions), {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      enabled: true,
+      scope: {
+        ref: { platform: 'gitlab', projectPath: 'group/repo', mrIid: 1 },
+        organizationId: null,
+      },
+    });
+
+    const getNextPageParam = result.getNextPageParam as (
+      lastPage: { nextCursor: string | null },
+      allPages: unknown[]
+    ) => string | undefined;
+    const lastPage = { nextCursor: 'cursor-60' };
+
+    expect(
+      getNextPageParam(
+        lastPage,
+        Array.from({ length: 59 }, () => ({}))
+      )
+    ).toBe('cursor-60');
+    expect(
+      getNextPageParam(
+        lastPage,
+        Array.from({ length: 60 }, () => ({}))
+      )
+    ).toBeUndefined();
   });
 });

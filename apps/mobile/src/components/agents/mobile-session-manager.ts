@@ -33,7 +33,6 @@ import {
   StreamTicketResponseSchema,
 } from '@/lib/cloud-agent-stream-ticket';
 import { trpcClient } from '@/lib/trpc';
-import { CREATION_IN_PROGRESS_MESSAGE } from '@/lib/operation-markers';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isRequestDeadlineError } from '@/lib/telemetry/abort-classification';
 import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-connection-lifecycle';
@@ -147,37 +146,7 @@ export function isStalledTransportError(error: unknown): boolean {
   return isRequestDeadlineError(error);
 }
 
-/**
- * tRPC codes transient enough to keep the same cloud-prepare `operationKey`
- * across a retry. Any other typed code is a terminal rejection and rotates it.
- */
-const CLOUD_PREPARE_TRANSIENT_CODES = new Set([
-  'INTERNAL_SERVER_ERROR',
-  'BAD_GATEWAY',
-  'SERVICE_UNAVAILABLE',
-  'GATEWAY_TIMEOUT',
-  'TIMEOUT',
-  'TOO_MANY_REQUESTS',
-]);
-
-/** Stable message the ledger returns on a same-key in-flight duplicate (plan P1-A-08b). */
-const CLOUD_PREPARE_IN_PROGRESS_MESSAGE = CREATION_IN_PROGRESS_MESSAGE;
-
-/**
- * True when a `prepareSession` failure may be retried with the SAME
- * `operationKey`: `creation_in_progress`, a transient 5xx, or a codeless
- * transport failure (the ledger reconciles the ambiguous prior attempt).
- */
-export function isCloudPrepareRetryableError(error: unknown): boolean {
-  const code = readFetchSessionErrorCode(error);
-  if (code === undefined) {
-    return true;
-  }
-  if (code === 'CONFLICT') {
-    return error instanceof Error && error.message === CLOUD_PREPARE_IN_PROGRESS_MESSAGE;
-  }
-  return CLOUD_PREPARE_TRANSIENT_CODES.has(code);
-}
+export { isCloudPrepareRetryableError } from './cloud-prepare-retryable';
 
 const CANCEL_QUEUED_UPGRADE_REQUIRED_CODE = 'CLI_UPGRADE_REQUIRED';
 
@@ -255,6 +224,50 @@ async function delayOrAbort(ms: number, signal: AbortSignal): Promise<boolean> {
   return cancelled;
 }
 
+type CombinedAbortSignal = {
+  signal: AbortSignal;
+  dispose?: () => void;
+};
+
+/**
+ * Combine two abort signals into one controller without `AbortSignal.any`,
+ * which Hermes lacks. Either source aborts the combined signal with its reason;
+ * dispose removes the listeners once the read that used it settles.
+ */
+function combineAbortSignals(
+  scopeSignal: AbortSignal,
+  callerSignal: AbortSignal | undefined
+): CombinedAbortSignal {
+  if (callerSignal === undefined) {
+    return { signal: scopeSignal };
+  }
+  const controller = new AbortController();
+  const forward = (source: AbortSignal) => () => {
+    if (!controller.signal.aborted) {
+      controller.abort(source.reason);
+    }
+  };
+  const onScopeAbort = forward(scopeSignal);
+  const onCallerAbort = forward(callerSignal);
+  if (scopeSignal.aborted) {
+    onScopeAbort();
+  } else {
+    scopeSignal.addEventListener('abort', onScopeAbort, { once: true });
+  }
+  if (callerSignal.aborted) {
+    onCallerAbort();
+  } else {
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      scopeSignal.removeEventListener('abort', onScopeAbort);
+      callerSignal.removeEventListener('abort', onCallerAbort);
+    },
+  };
+}
+
 /**
  * The first page of a session just cloned onto a remote CLI, re-read while it
  * is empty. The CLI answers `create_session` once the clone is in its own
@@ -274,7 +287,7 @@ async function fetchClonedSessionFirstPage(
   kiloSessionId: KiloSessionId,
   signal: AbortSignal
 ): Promise<SessionSnapshotPageOutcome> {
-  let page = await fetchMobileSessionSnapshotPage(kiloSessionId, {});
+  let page = await fetchMobileSessionSnapshotPage(kiloSessionId, { signal });
   for (
     let attempt = 0;
     attempt < SPAWNED_NOT_FOUND_MAX_ATTEMPTS &&
@@ -290,7 +303,7 @@ async function fetchClonedSessionFirstPage(
       break;
     }
     // eslint-disable-next-line no-await-in-loop -- each re-read waits for the previous one
-    page = await fetchMobileSessionSnapshotPage(kiloSessionId, {});
+    page = await fetchMobileSessionSnapshotPage(kiloSessionId, { signal });
   }
   return page;
 }
@@ -584,6 +597,10 @@ export function createMobileAgentSessionManager({
   // account's scope, so the write path re-checks this epoch. An empty owner
   // skips the memory entirely.
   const resolvedDeliveryOwner = { userId: userId ?? '', authEpoch: currentAuthEpoch() };
+  // The owning root session for attachment cache writes, captured when
+  // `switchSession` starts and cleared when this manager is destroyed. Never
+  // derived from a wire-supplied part's session id.
+  let activeRootSessionId: string | undefined = undefined;
   const manager = createSessionManager({
     store,
     websocketBaseUrl: CLOUD_AGENT_WS_URL,
@@ -597,8 +614,10 @@ export function createMobileAgentSessionManager({
     // Durable memory of retried delivery failures, so the DO's stored-event
     // replay on the next open cannot restore a footer the retry cleared.
     // eslint-disable-next-line @typescript-eslint/promise-function-async -- passthrough returns the promise directly
-    readResolvedDeliveryFailures: (id: KiloSessionId) =>
-      readResolvedDeliveryFailures(resolvedDeliveryOwner.userId, id),
+    readResolvedDeliveryFailures: (id: KiloSessionId) => {
+      activeRootSessionId = id;
+      return readResolvedDeliveryFailures(resolvedDeliveryOwner.userId, id);
+    },
     persistResolvedDeliveryFailure: (id: KiloSessionId, messageId: string) => {
       void persistResolvedDeliveryFailure(resolvedDeliveryOwner, id, messageId);
     },
@@ -635,7 +654,10 @@ export function createMobileAgentSessionManager({
     supportsRemoteAttachmentParts: true,
     isStalledTransportError,
     onToolAttachment: (partId, attachment) => {
-      cacheToolAttachment(partId, attachment);
+      if (activeRootSessionId === undefined) {
+        return;
+      }
+      cacheToolAttachment(activeRootSessionId, partId, attachment);
     },
     onFilePart: (partId, file) => {
       cacheFilePart(partId, file);
@@ -722,7 +744,9 @@ export function createMobileAgentSessionManager({
       // whole session (`getSessionMessages`), which timed out on long sessions.
       // The parent id rides that page payload, so the snapshot needs one read;
       // `readFallbackParentSessionID` is the read for a server older than it.
-      const { outcome: page, parentSessionId } = await readMobileSessionSnapshotPage(id, {});
+      const { outcome: page, parentSessionId } = await readMobileSessionSnapshotPage(id, {
+        signal: readScope.signal,
+      });
       if (page.kind !== 'success') {
         throw new SessionHistoryFailureError(SESSION_HISTORY_FAILURES[page.kind]);
       }
@@ -743,13 +767,21 @@ export function createMobileAgentSessionManager({
         messages: page.messages,
       };
     },
-    fetchSnapshotPage: async (id: KiloSessionId, options: { cursor?: string }) => {
+    fetchSnapshotPage: async (
+      id: KiloSessionId,
+      options: { cursor?: string; signal?: AbortSignal }
+    ) => {
       if (!options.cursor && id === awaitingClonedHistory) {
-        const firstPage = await fetchClonedSessionFirstPage(id, readScope.signal);
-        if (firstPage.kind === 'success') {
-          awaitingClonedHistory = null;
+        const { signal, dispose } = combineAbortSignals(readScope.signal, options.signal);
+        try {
+          const firstPage = await fetchClonedSessionFirstPage(id, signal);
+          if (firstPage.kind === 'success') {
+            awaitingClonedHistory = null;
+          }
+          return firstPage;
+        } finally {
+          dispose?.();
         }
-        return firstPage;
       }
       const outcome = await fetchMobileSessionSnapshotPage(id, options);
       return outcome;
@@ -1000,6 +1032,7 @@ export function createMobileAgentSessionManager({
       applyCatalogSeed(seed);
     },
     destroy: () => {
+      activeRootSessionId = undefined;
       readScope.abort();
       catalogCache = null;
       resolvedReadOnly = null;

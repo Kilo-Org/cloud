@@ -8,6 +8,7 @@ import {
   getUserFromAuth,
   refreshUtsPasskeyVerifiedAt,
   type GetAuthResponse,
+  type VerifiedCloudAgentBearerAuth,
 } from '@kilocode/web-shared/lib/user/server';
 import type {
   KiloApiUtsPolicy,
@@ -139,6 +140,11 @@ export type TRPCContext = {
   user: User;
   deviceSessionId?: string;
   cloudAgentAuthority?: CloudAgentAuthority;
+  /**
+   * The verified Cloud Agent bearer proof for this request, reusable by its control-token
+   * issuance without repeating the bearer, primary user and direct membership reads.
+   */
+  verifiedCloudAgentAuth?: VerifiedCloudAgentBearerAuth;
   // Admin audit signals threaded from the auth layer so `adminProcedure` can
   // emit IP-independent, identity-attributed access telemetry. Optional so the
   // many existing `{ user }` context constructors (tests, scripts) keep working;
@@ -184,6 +190,8 @@ export type TRPCContext = {
    */
   userBearerFamily?: 'uts';
   orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
+  /** True only for a token whose runtime claim the Cloud Agent runtime proxy attested. */
+  cloudAgentRuntimeProxied?: boolean;
   /** The verified grant behind that UTS user bearer, for a receiver that rechecks it later. */
   utsGrant?: {
     sid: string;
@@ -236,8 +244,10 @@ export type TRPCContext = {
    */
   userBearerClientId?: string;
   /**
-   * The signed `org` a verified UTS bearer bound to this request, in canonical spelling: the
-   * route's own organization. Absent for a personal UTS token and every legacy credential.
+   * The organization resolved by authentication for this request: a verified UTS bearer's
+   * signed `org` or route organization, or a legacy API token's signed claim or request
+   * organization header. `createTRPCContext` copies it unconditionally whenever authentication
+   * resolves one; absent only when authentication resolves none, such as a personal credential.
    */
   organizationId?: string;
   /**
@@ -360,8 +370,10 @@ function utsRefusalCode(status: number): TRPCError['code'] {
  * The context's refusal of a selected UTS browser session's final answer (`utsBrowserRefusal`).
  * It keeps the code, message and cause of the refusal it is built from: an ended cookie still asks
  * to sign in, a blocked mobile account stays typed, an unchecked session never signs out. It also
- * carries the shared answer, whose status, body and `no-store`/`Retry-After` headers the route
- * adapters send unchanged (`/api/trpc` in both of its formats, and `handleTRPCRequest`).
+ * carries the shared answer. `handleTRPCRequest` returns that response unchanged. `/api/trpc` in
+ * both of its formats copies its status and `KILO_API_UTS_REFUSAL_HEADERS` (`cache-control`,
+ * `retry-after`, `www-authenticate`) but sends tRPC's own standard error body, including the
+ * JSONL replacement body, rather than the shared response body.
  */
 export class UtsBrowserSessionRefusal extends TRPCError {
   constructor(
@@ -450,6 +462,28 @@ export function contextAuthRefusal(
   });
 }
 
+const WORKSPACE_FOLDERS_GRANT_STATUS_PATH = 'workspaceFolders.grantStatus';
+
+/**
+ * Whether this request is exclusively the `workspaceFolders.grantStatus` query, whose procedure
+ * reuses the verified Cloud Agent bearer proof. Mixed batches and every other procedure keep the
+ * ordinary auth path.
+ */
+function isWorkspaceFoldersGrantStatusQuery(opts: {
+  requestPathname: string | undefined;
+  info?: ControlPlaneRequestInfo;
+}): boolean {
+  if (opts.info?.type !== undefined && opts.info.type !== 'query') return false;
+  const calls = opts.info?.calls;
+  if (calls !== undefined) {
+    if (calls.length !== 1) return false;
+    const callPath = calls[0]?.path;
+    return callPath?.split('?')[0] === WORKSPACE_FOLDERS_GRANT_STATUS_PATH;
+  }
+  const pathname = opts.requestPathname ?? opts.info?.url?.pathname;
+  return pathname === `/api/trpc/${WORKSPACE_FOLDERS_GRANT_STATUS_PATH}`;
+}
+
 /**
  * The context's authentication read, inside the control-plane budget. A REST
  * handler that builds its own REST context reads through it so its auth read
@@ -463,6 +497,7 @@ export function readContextAuth(opts: {
   uts?: KiloApiUtsPolicy;
   resolvedAuth?: GetAuthResponse;
 }) {
+  const verifyBearerForPolicy = opts.uts === undefined && isWorkspaceFoldersGrantStatusQuery(opts);
   return withControlPlaneBudget({
     path: controlPlanePathFromInfo(opts.info),
     type: controlPlaneTypeFromInfo(opts.info),
@@ -480,6 +515,7 @@ export function readContextAuth(opts: {
             // in contextAuthRefusal.
             allowRefusedAccountSelfCleanup: admitsRefusedAccount(opts.info),
             ...(opts.uts !== undefined && { uts: opts.uts }),
+            ...(verifyBearerForPolicy && { verifyBearerForPolicy: true }),
           }),
     startedAt: opts.startedAt,
     surface: 'context',
@@ -504,6 +540,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     deviceSessionId,
     tokenSource,
     cloudAgentAuthority,
+    verifiedCloudAgentAuth,
     internalApiUse,
     webSessionId,
     webSessionPepper,
@@ -515,6 +552,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     utsBrowserSession,
     userBearerFamily,
     orgPendingInteractionsGrant,
+    cloudAgentRuntimeProxied,
     organizationId,
     signedOrganizationId: authSignedOrganizationId,
     utsPersonalScopeOnly,
@@ -570,6 +608,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     user,
     deviceSessionId,
     cloudAgentAuthority,
+    ...(verifiedCloudAgentAuth !== undefined && { verifiedCloudAgentAuth }),
     authViaToken,
     credential: deriveContextCredential({
       authViaToken,
@@ -590,6 +629,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     }),
     ...(utsBrowserSession !== undefined && { utsBrowserSession }),
     userBearerFamily,
+    ...(cloudAgentRuntimeProxied === true && { cloudAgentRuntimeProxied: true as const }),
     ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
     ...(organizationId !== undefined && { organizationId }),
     ...(signedOrganizationId !== undefined && { signedOrganizationId }),

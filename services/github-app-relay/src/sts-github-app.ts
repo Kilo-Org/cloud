@@ -1,6 +1,9 @@
 import {
   GITHUB_API_VERSION,
   GITHUB_APP_JWT_BACKDATE_SECONDS as BACKDATE_SECONDS,
+  GITHUB_APP_TOKEN_MAX_REPOSITORIES,
+  GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES,
+  GITHUB_BARE_REPOSITORY_NAME_REGEX,
   GITHUB_RELAY_ERROR_HEADER,
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
@@ -42,9 +45,7 @@ const MAX_ERROR_MESSAGE_LENGTH = 512;
 /** Independent bound for compensating revocation so caller aborts and POST deadlines cannot cancel it. */
 const REVOKE_TIMEOUT_MS = 10_000;
 
-export const MAX_STS_MINT_BODY_BYTES = 4 * 1024;
-
-const BARE_REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
+export const MAX_STS_MINT_BODY_BYTES = GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES;
 const GITHUB_INSTALLATION_AUTH = /^(?:Bearer|token) +[A-Za-z0-9._~+/-]+=*$/i;
 const RETRY_AFTER_SECONDS = /^[0-9]{1,6}$/;
 const PASSTHROUGH_ERROR_STATUSES = new Set([401, 403, 404, 422, 429]);
@@ -230,7 +231,11 @@ export function parseStsAccessTokensBody(bytes: Uint8Array): ParsedAccessTokensR
     return { ok: false };
   }
   const rawRepos: unknown = Reflect.get(raw, 'repositories');
-  if (!Array.isArray(rawRepos) || rawRepos.length === 0 || rawRepos.length > 32) {
+  if (
+    !Array.isArray(rawRepos) ||
+    rawRepos.length === 0 ||
+    rawRepos.length > GITHUB_APP_TOKEN_MAX_REPOSITORIES
+  ) {
     return { ok: false };
   }
   const repositories: string[] = [];
@@ -238,7 +243,7 @@ export function parseStsAccessTokensBody(bytes: Uint8Array): ParsedAccessTokensR
   for (const entry of rawRepos) {
     if (
       typeof entry !== 'string' ||
-      !BARE_REPO_NAME.test(entry) ||
+      !GITHUB_BARE_REPOSITORY_NAME_REGEX.test(entry) ||
       entry === '.' ||
       entry === '..'
     ) {
@@ -265,7 +270,11 @@ export function parseStsAccessTokensBody(bytes: Uint8Array): ParsedAccessTokensR
 
 type BoundedJsonRead =
   | { ok: true; value: unknown }
-  | { ok: false; reason: 'empty' | 'too_large' | 'aborted' | 'stream_error' | 'invalid_json' };
+  | {
+      ok: false;
+      reason: 'empty' | 'too_large' | 'aborted' | 'stream_error' | 'invalid_json';
+      partialText: string;
+    };
 
 function readFailureReason(error: unknown, signal: AbortSignal): 'aborted' | 'stream_error' {
   if (
@@ -277,47 +286,215 @@ function readFailureReason(error: unknown, signal: AbortSignal): 'aborted' | 'st
   return 'stream_error';
 }
 
+function skipJsonWhitespace(text: string, start: number): number {
+  let i = start;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch !== ' ' && ch !== '\t' && ch !== '\n' && ch !== '\r') break;
+    i += 1;
+  }
+  return i;
+}
+
+function isHexDigit(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x46) ||
+    (code >= 0x61 && code <= 0x66)
+  );
+}
+
+/** Returns the index just past a complete JSON string starting at start, or -1. */
+function readJsonStringEnd(text: string, start: number): number {
+  if (text[start] !== '"') return -1;
+  let i = start + 1;
+  while (i < text.length) {
+    const code = text.charCodeAt(i);
+    if (code === 0x22) return i + 1;
+    if (code < 0x20) return -1;
+    if (code === 0x5c) {
+      i += 1;
+      if (i >= text.length) return -1;
+      const escape = text[i];
+      if (escape === 'u') {
+        if (i + 4 >= text.length) return -1;
+        for (let j = i + 1; j <= i + 4; j += 1) {
+          if (!isHexDigit(text[j])) return -1;
+        }
+        i += 5;
+        continue;
+      }
+      if (
+        escape !== '"' &&
+        escape !== '\\' &&
+        escape !== '/' &&
+        escape !== 'b' &&
+        escape !== 'f' &&
+        escape !== 'n' &&
+        escape !== 'r' &&
+        escape !== 't'
+      ) {
+        return -1;
+      }
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+/** Skips one complete JSON value starting at start, or returns -1 if truncated/malformed. */
+function skipPartialJsonValue(text: string, start: number): number {
+  let i = skipJsonWhitespace(text, start);
+  if (i >= text.length) return -1;
+  const first = text[i];
+  if (first === '"') return readJsonStringEnd(text, i);
+  if (first === '{' || first === '[') {
+    const stack: string[] = [first === '{' ? '}' : ']'];
+    i += 1;
+    while (i < text.length) {
+      const ch = text[i];
+      if (ch === '"') {
+        const end = readJsonStringEnd(text, i);
+        if (end < 0) return -1;
+        i = end;
+        continue;
+      }
+      if (ch === '{' || ch === '[') {
+        stack.push(ch === '{' ? '}' : ']');
+        i += 1;
+        continue;
+      }
+      if (ch === '}' || ch === ']') {
+        if (stack.pop() !== ch) return -1;
+        i += 1;
+        if (stack.length === 0) return i;
+        continue;
+      }
+      i += 1;
+    }
+    return -1;
+  }
+  let end = i;
+  while (end < text.length) {
+    const ch = text[end];
+    if (
+      ch === ' ' ||
+      ch === '\t' ||
+      ch === '\n' ||
+      ch === '\r' ||
+      ch === ',' ||
+      ch === '}' ||
+      ch === ']'
+    ) {
+      break;
+    }
+    end += 1;
+  }
+  if (end === i) return -1;
+  try {
+    JSON.parse(text.slice(i, end));
+  } catch {
+    return -1;
+  }
+  return end;
+}
+
+/**
+ * Extracts a syntactically complete top-level JSON string `token` from a bounded partial body.
+ * Nested objects/arrays and truncated string literals never yield a token.
+ */
+function extractPartialGithubAccessToken(partialText: string): string | null {
+  let i = skipJsonWhitespace(partialText, 0);
+  if (partialText[i] !== '{') return null;
+  i = skipJsonWhitespace(partialText, i + 1);
+  while (i < partialText.length) {
+    if (partialText[i] === '}') return null;
+    if (partialText[i] !== '"') return null;
+    const keyEnd = readJsonStringEnd(partialText, i);
+    if (keyEnd < 0) return null;
+    let key: unknown;
+    try {
+      key = JSON.parse(partialText.slice(i, keyEnd));
+    } catch {
+      return null;
+    }
+    i = skipJsonWhitespace(partialText, keyEnd);
+    if (partialText[i] !== ':') return null;
+    i = skipJsonWhitespace(partialText, i + 1);
+    if (i >= partialText.length) return null;
+    if (key === 'token') {
+      if (partialText[i] !== '"') return null;
+      const valueEnd = readJsonStringEnd(partialText, i);
+      if (valueEnd < 0) return null;
+      let token: unknown;
+      try {
+        token = JSON.parse(partialText.slice(i, valueEnd));
+      } catch {
+        return null;
+      }
+      return extractUnverifiedGithubAccessToken({ token });
+    }
+    const valueEnd = skipPartialJsonValue(partialText, i);
+    if (valueEnd < 0) return null;
+    i = skipJsonWhitespace(partialText, valueEnd);
+    if (partialText[i] !== ',') return null;
+    i = skipJsonWhitespace(partialText, i + 1);
+  }
+  return null;
+}
+
 async function readBoundedJson(
   body: ReadableStream<Uint8Array> | null,
   maxBytes: number,
   signal: AbortSignal
 ): Promise<BoundedJsonRead> {
-  if (body === null) return { ok: false, reason: 'empty' };
+  if (body === null) return { ok: false, reason: 'empty', partialText: '' };
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
   let bytes = 0;
   let text = '';
   let complete = false;
   try {
-    if (signal.aborted) return { ok: false, reason: 'aborted' };
+    if (signal.aborted) return { ok: false, reason: 'aborted', partialText: '' };
     for (;;) {
       let chunk: Awaited<ReturnType<typeof reader.read>>;
       try {
         chunk = await reader.read();
       } catch (error) {
-        return { ok: false, reason: readFailureReason(error, signal) };
+        return { ok: false, reason: readFailureReason(error, signal), partialText: text };
       }
       if (chunk.done) {
         complete = true;
-        if (bytes === 0) return { ok: false, reason: 'empty' };
+        if (bytes === 0) return { ok: false, reason: 'empty', partialText: text };
         let finalText: string;
         try {
           finalText = text + decoder.decode();
         } catch {
-          return { ok: false, reason: 'invalid_json' };
+          return { ok: false, reason: 'invalid_json', partialText: text };
         }
         try {
           return { ok: true, value: JSON.parse(finalText) };
         } catch {
-          return { ok: false, reason: 'invalid_json' };
+          return { ok: false, reason: 'invalid_json', partialText: finalText };
         }
       }
-      bytes += chunk.value.byteLength;
-      if (bytes > maxBytes) return { ok: false, reason: 'too_large' };
+      const nextBytes = bytes + chunk.value.byteLength;
+      if (nextBytes > maxBytes) {
+        const remaining = Math.max(0, maxBytes - bytes);
+        if (remaining > 0) {
+          text += new TextDecoder('utf-8').decode(chunk.value.subarray(0, remaining));
+        }
+        return { ok: false, reason: 'too_large', partialText: text };
+      }
+      bytes = nextBytes;
       try {
         text += decoder.decode(chunk.value, { stream: true });
       } catch {
-        return { ok: false, reason: 'invalid_json' };
+        text += new TextDecoder('utf-8').decode(chunk.value);
+        return { ok: false, reason: 'invalid_json', partialText: text };
       }
     }
   } finally {
@@ -348,7 +525,7 @@ function validateInstallationReply(
   };
 }
 
-function relayErrorResponse(
+export function relayErrorResponse(
   status: number,
   error: string,
   relayError: string,
@@ -567,7 +744,7 @@ export async function forwardStsGithubAppRequest(options: {
   const validated = !parsed.ok
     ? {
         ok: false as const,
-        unverifiedToken: null,
+        unverifiedToken: extractPartialGithubAccessToken(parsed.partialText),
         detail: {
           check: 'invalid_json' as const,
           selection: 'absent' as const,
@@ -590,21 +767,27 @@ export async function forwardStsGithubAppRequest(options: {
           permissions: mintRequest.permissions,
           now: now(),
         });
+  const scheduleRevocation = (token: string): void => {
+    // The 502 does not depend on revocation; keep the in-flight slot and response off the
+    // compensation path while its independent deadline still bounds the attempt.
+    const revocation = revokeUnverifiedToken(options.fetch, githubOrigin, token).catch(
+      () => undefined
+    );
+    options.waitUntil?.(revocation);
+  };
   if (!validated.ok) {
-    if (validated.unverifiedToken !== null) {
-      // The 502 does not depend on revocation; keep the in-flight slot and response off the
-      // compensation path while its independent deadline still bounds the attempt.
-      const revocation = revokeUnverifiedToken(
-        options.fetch,
-        githubOrigin,
-        validated.unverifiedToken
-      ).catch(() => undefined);
-      options.waitUntil?.(revocation);
-    }
+    if (validated.unverifiedToken !== null) scheduleRevocation(validated.unverifiedToken);
     return {
       response: relayErrorResponse(502, 'upstream_unavailable', 'upstream_invalid_response'),
       reason: 'sts_upstream_invalid_response',
       detail: validated.detail,
+    };
+  }
+  if (signal.aborted) {
+    scheduleRevocation(validated.reply.token);
+    return {
+      response: relayErrorResponse(502, 'upstream_unavailable', 'upstream_unavailable'),
+      reason: 'upstream_unavailable',
     };
   }
   return {

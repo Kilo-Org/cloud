@@ -4,7 +4,7 @@ import { deployTokenPolicies } from '../../src/dos/DeployTokenDO';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { bundleFolder, cloudflareDeployGrant, policyFileProblems } from '../../src/policy/schema';
-import { createProvider, providerFetch, signToken, type TestProvider } from './support';
+import { providerFetch, sharedProvider, signToken, type TestProvider } from './support';
 
 // Kilo-Org/kilo-bench's deploy-prod.yml job: one Cloudflare deploy token per run for the dashboard
 // D1 migrations and the two Workers on kiloapps.io (deploy-prod.yml on main, environment
@@ -47,7 +47,7 @@ function claims(
 async function fixture(environment: 'production' | 'development'): Promise<{
   verify: (claims: Record<string, string>) => Promise<VerifyOutcome>;
 }> {
-  const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+  const github: TestProvider = await sharedProvider(GITHUB_ISSUER, STS_ISSUER);
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment,

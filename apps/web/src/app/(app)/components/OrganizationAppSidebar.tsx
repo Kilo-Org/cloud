@@ -37,7 +37,10 @@ import {
   type SidebarNavItem,
   type SidebarMenuMode,
 } from './sidebar-navigation';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganizationBilling,
+  canViewOrganizationAuditLogs,
+} from '@kilocode/app-shared/organizations';
 
 type OrganizationAppSidebarProps = React.ComponentProps<typeof Sidebar> & {
   organizationId: string;
@@ -58,7 +61,8 @@ export default function OrganizationAppSidebar({
   });
   const pathname = usePathname();
   // Fetch full organization data to access settings
-  const { data: organizationData } = useOrganizationWithMembers(organizationId);
+  const { data: organizationData, isLoading: isOrganizationLoading } =
+    useOrganizationWithMembers(organizationId);
   const kiloClawNavStateQuery = useOrgKiloClawNavState(organizationId);
 
   // Get current organization role and data
@@ -182,7 +186,7 @@ export default function OrganizationAppSidebar({
       icon: Sliders,
       url: `/organizations/${organizationId}/custom-modes`,
     },
-    ...(currentRole === 'owner' && currentOrg?.plan === 'enterprise'
+    ...(canViewOrganizationAuditLogs(currentRole, currentOrg?.plan)
       ? [
           {
             title: 'Audit Logs',
@@ -259,6 +263,7 @@ export default function OrganizationAppSidebar({
           <OrganizationSwitcher organizationId={organizationId} />
         ) : null
       }
+      workspaceContextLabel="Organization workspace"
       sidebarMenu={sidebarMenu}
       backItems={backItems}
       kiloClawItems={kiloClawItems}
@@ -266,6 +271,7 @@ export default function OrganizationAppSidebar({
       kiloClawEntryItems={kiloClawEntryItems}
       cloudItems={cloudItems}
       accountItems={accountItems}
+      accountLoading={Boolean(isOrganizationLoading) && !currentOrg}
       allUrls={allUrls}
       user={user}
       isLoading={isLoading}

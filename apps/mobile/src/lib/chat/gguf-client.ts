@@ -10,6 +10,7 @@ import { type ContextParams, type LlamaContext, type TokenData } from 'llama.rn'
 
 import { LocalModelError, type LocalModelProblem } from './local-model-error';
 import { attempt, type GgufModelFile, settled } from './gguf-records';
+import { DeltaAccumulator } from './gguf-stream';
 import { answerOf, type CompletionResult, paramsOf, readCompletion, stopOf } from './gguf-template';
 
 /** The part of a llama.rn context this client drives. */
@@ -283,8 +284,8 @@ export function ggufModelClient({
       sequence += 1;
       const id = `gguf-${sequence}`;
       let state: 'running' | 'over' = 'running';
-      let streamed = '';
-      let thought = '';
+      const streamed = new DeltaAccumulator();
+      const thought = new DeltaAccumulator();
       let handle: GgufContext | undefined = undefined;
       const running = () => state === 'running';
       const stop = (problem: LocalModelProblem, started: boolean) => {
@@ -293,26 +294,34 @@ export function ggufModelClient({
           Queue.failCauseUnsafe(queue, Cause.fail(failure(problem, started)));
         }
       };
-      const say = (text: string) => {
-        // A parser may revise what it already parsed; nothing said is taken back.
-        if (text.length > streamed.length && text.startsWith(streamed)) {
-          Queue.offerUnsafe(queue, { kind: 'delta', text: text.slice(streamed.length) });
-          streamed = text;
+      const emit = (kind: 'delta' | 'reasoning', text: string) => {
+        if (text.length > 0) {
+          Queue.offerUnsafe(queue, { kind, text });
         }
       };
+      const say = (text: string) => {
+        // A parser may revise what it already parsed; nothing said is taken back.
+        emit('delta', streamed.acceptSnapshot(text));
+      };
+      const sayDelta = (text: string) => {
+        emit('delta', streamed.appendDelta(text));
+      };
       const think = (text: string) => {
-        if (text.length > thought.length && text.startsWith(thought)) {
-          Queue.offerUnsafe(queue, { kind: 'reasoning', text: text.slice(thought.length) });
-          thought = text;
-        }
+        emit('reasoning', thought.acceptSnapshot(text));
       };
       const onToken = (data: TokenData) => {
         if (running()) {
           // With thinking on, the parser holds the thinking apart from the answer.
           think(data.reasoning_content ?? '');
-          // With the template's parser running, `content` is the answer without
-          // tool-call markup, and it is absent while only a tool call is written.
-          say(data.accumulated_text === undefined ? streamed + data.token : (data.content ?? ''));
+          if (data.accumulated_text === undefined) {
+            // Raw token callbacks are deltas: emit them directly instead of
+            // rebuilding and rescanning the cumulative answer on every token.
+            sayDelta(data.token);
+          } else {
+            // With the template's parser running, `content` is the answer without
+            // tool-call markup, and it is absent while only a tool call is written.
+            say(data.content ?? '');
+          }
         }
       };
       const finish = (result: CompletionResult) => {
@@ -378,7 +387,7 @@ export function ggufModelClient({
           }
           released = true;
           if (running()) {
-            stop(stoppedProblem(), streamed !== '');
+            stop(stoppedProblem(), streamed.emittedLength > 0);
           }
           if (abandon === giveUp) {
             abandon = undefined;
@@ -410,24 +419,24 @@ export function ggufModelClient({
           noteRelease = noteCause;
           const finished = await settled(completion);
           if (!finished.ok) {
-            stop('failed', streamed !== '');
+            stop('failed', streamed.emittedLength > 0);
             return;
           }
           const result = readCompletion(finished.value);
           if (!result.ok) {
-            stop('failed', streamed !== '');
+            stop('failed', streamed.emittedLength > 0);
             return;
           }
           if (result.value.interrupted) {
             // Stopped by a release: the app went to the background, the model was
             // deleted, or another model was loaded. Only the release that named a
             // cause makes this something other than a model failure.
-            stop(stoppedProblem(), streamed !== '');
+            stop(stoppedProblem(), streamed.emittedLength > 0);
             return;
           }
           finish(result.value);
         } catch {
-          stop('failed', streamed !== '');
+          stop('failed', streamed.emittedLength > 0);
         } finally {
           giveUp();
         }

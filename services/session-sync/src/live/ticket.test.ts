@@ -1228,4 +1228,69 @@ describe('live ticket dependency failure logging', () => {
     ]);
     expectNoLeakage(log, token);
   });
+
+  it('maps verifyTicket signing-key outages to 503 while preserving invalid-ticket refusals', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const limitedEnv: Env = {
+      ...env,
+      USER_REQUEST_LIMITER: {
+        limit: vi.fn(async () => ({ success: true })),
+      } as unknown as Env['USER_REQUEST_LIMITER'],
+    };
+    const signingKey = vi
+      .spyOn(auth, 'syncSigningKey')
+      .mockRejectedValue(new Error(`synthetic signing-key outage ${SECRET}`));
+    const token = await sign(ticketClaims());
+    const upgradeRequest = new Request(`https://session-sync.test/v1/sessions/${SESSION}/live`, {
+      headers: { upgrade: 'websocket', authorization: `Bearer ${token}` },
+    });
+    const authorizeOptions = {
+      audience: 'session-relay' as const,
+      invalidMessage: 'A valid session ticket is required',
+      scope: () => ({ role: 'viewer' as const, sessionID: SESSION }),
+      legacySessionID: SESSION,
+    };
+
+    const mark = log.mock.calls.length;
+    await expect(verifyTicket(token, env, 'session-relay')).rejects.toMatchObject({
+      status: 503,
+      code: 'auth_unavailable',
+      message: 'Authentication is temporarily unavailable',
+    });
+    expect(structuredLogs(log, mark)).toEqual([
+      expect.objectContaining({ operation: 'verify_ticket_signing_key', errorClass: 'Error' }),
+    ]);
+    expectNoLeakage(log, token);
+
+    const response = await authorizeSocketTicket(upgradeRequest, limitedEnv, authorizeOptions);
+    expect(response).toBeInstanceOf(Response);
+    if (!(response instanceof Response)) throw new Error('Expected a 503 response');
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      error: {
+        code: 'auth_unavailable',
+        message: 'Authentication is temporarily unavailable',
+      },
+    });
+
+    signingKey.mockRestore();
+    const expiredToken = await sign(
+      ticketClaims({ iat: nowSeconds() - 120, exp: nowSeconds() - 1 })
+    );
+    expect(await verifyTicket(expiredToken, env, 'session-relay')).toBeUndefined();
+    const refused = await authorizeSocketTicket(
+      new Request(upgradeRequest.url, {
+        headers: { upgrade: 'websocket', authorization: `Bearer ${expiredToken}` },
+      }),
+      limitedEnv,
+      authorizeOptions
+    );
+    expect(refused).toBeInstanceOf(Response);
+    if (!(refused instanceof Response)) throw new Error('Expected a 401 response');
+    expect(refused.status).toBe(401);
+    expect(await refused.json()).toEqual({
+      error: { code: 'invalid_ticket', message: 'A valid session ticket is required' },
+    });
+  });
 });

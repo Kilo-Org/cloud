@@ -1,11 +1,12 @@
 'use client';
 
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, useLayoutEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { extractRepoName, normalizeGithubUrl, parseCsv, type CsvRow, type SkippedRow } from './csv';
-import { downloadCsv } from '@/lib/admin-csv';
+import { downloadCsv, parseCsvRecords } from '@/lib/admin-csv';
+import { adminFetch } from '@/lib/admin/admin-fetch';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -30,13 +31,19 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
-import { getTierName, skippedRowsCsv, sponsorshipsCsv } from './export-csv';
+import { getTierName, skippedRowsCsv } from './export-csv';
+import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import {
   OSS_TIERS,
   OSS_TIER_CONFIG,
   getOssTierName,
   normalizeOssCreditsForTier,
   ossTierAllowsCredits,
+  serializeOssSponsorshipListFilters,
+  type OssSponsorshipListFilters,
+  type OssSponsorshipSortDirection,
+  type OssSponsorshipSortField,
   type OssTier,
 } from '@/lib/oss-sponsorship/constants';
 import {
@@ -61,7 +68,7 @@ type ImportResult = {
   error?: string;
 };
 
-function CsvUploadSection() {
+function CsvUploadSection({ isRetiredRef }: { isRetiredRef: { current: boolean } }) {
   const trpc = useTRPC();
   const [isDragging, setIsDragging] = useState(false);
   const [parsedRows, setParsedRows] = useState<CsvRow[]>([]);
@@ -71,6 +78,7 @@ function CsvUploadSection() {
   const processOssCsvMutation = useMutation(
     trpc.admin.ossSponsorship.processOssCsv.mutationOptions({
       onSuccess: results => {
+        if (isRetiredRef.current) return;
         setImportResults(results);
         const successCount = results.filter(r => r.success).length;
         const failCount = results.length - successCount;
@@ -81,22 +89,28 @@ function CsvUploadSection() {
         }
       },
       onError: error => {
+        if (isRetiredRef.current) return;
         toast.error(error.message || 'Failed to process CSV');
       },
     })
   );
 
-  const handleFile = useCallback((file: File) => {
-    setImportResults(null);
-    const reader = new FileReader();
-    reader.onload = e => {
-      const text = e.target?.result as string;
-      const { rows, skippedRows: skipped } = parseCsv(text);
-      setParsedRows(rows);
-      setSkippedRows(skipped);
-    };
-    reader.readAsText(file);
-  }, []);
+  const handleFile = useCallback(
+    (file: File) => {
+      if (isRetiredRef.current) return;
+      setImportResults(null);
+      const reader = new FileReader();
+      reader.onload = e => {
+        if (isRetiredRef.current) return;
+        const text = e.target?.result as string;
+        const { rows, skippedRows: skipped } = parseCsv(text);
+        setParsedRows(rows);
+        setSkippedRows(skipped);
+      };
+      reader.readAsText(file);
+    },
+    [isRetiredRef]
+  );
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
@@ -178,6 +192,7 @@ function CsvUploadSection() {
           <Input
             type="file"
             accept=".csv,text/csv"
+            aria-label="Upload OSS CSV file"
             onChange={handleInputChange}
             className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
           />
@@ -334,7 +349,7 @@ type SearchResult = {
 
 type SelectedOrg = SearchResult | null;
 
-function AddExistingOrgSection() {
+function AddExistingOrgSection({ isRetiredRef }: { isRetiredRef: { current: boolean } }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState('');
@@ -360,6 +375,7 @@ function AddExistingOrgSection() {
   const addToOssMutation = useMutation(
     trpc.admin.ossSponsorship.addExistingOrgToOss.mutationOptions({
       onSuccess: result => {
+        if (isRetiredRef.current) return;
         const initialGrantMsg = result.addInitialGrant
           ? `, $${result.monthlyTopUpDollars} initial credits`
           : '';
@@ -374,6 +390,7 @@ function AddExistingOrgSection() {
         });
       },
       onError: error => {
+        if (isRetiredRef.current) return;
         toast.error(error.message || 'Failed to add organization to OSS program');
       },
     })
@@ -578,39 +595,24 @@ function AddExistingOrgSection() {
   );
 }
 
-type SortField =
-  | 'organizationName'
-  | 'email'
+type BooleanFilterKey =
   | 'hasKiloAccount'
   | 'hasGitHubIntegration'
   | 'hasCodeReviewsEnabled'
-  | 'isOnboardingComplete'
-  | 'hasCompletedCodeReview'
-  | 'hasKiloClawInstance'
-  | 'lastCodeReviewDate'
-  | 'tier'
-  | 'monthlyCreditsUsd'
-  | 'createdAt';
-
-type SortDirection = 'asc' | 'desc';
+  | 'isOnboardingComplete';
 
 type Filters = {
   search: string;
-  hasKiloAccount: 'all' | 'yes' | 'no';
-  hasGitHubIntegration: 'all' | 'yes' | 'no';
-  hasCodeReviewsEnabled: 'all' | 'yes' | 'no';
-  isOnboardingComplete: 'all' | 'yes' | 'no';
   tier: 'all' | OssTier;
-};
+} & { [K in BooleanFilterKey]: 'all' | NonNullable<OssSponsorshipListFilters[K]> };
 
 const PAGE_SIZE = 50;
-const EXPORT_PAGE_SIZE = 200;
 
-function SponsorshipsTable() {
+function SponsorshipsTable({ isRetiredRef }: { isRetiredRef: { current: boolean } }) {
   const trpc = useTRPC();
 
-  const [sortField, setSortField] = useState<SortField>('createdAt');
-  const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
+  const [sortField, setSortField] = useState<OssSponsorshipSortField>('createdAt');
+  const [sortDirection, setSortDirection] = useState<OssSponsorshipSortDirection>('desc');
   const [filters, setFilters] = useState<Filters>({
     search: '',
     hasKiloAccount: 'all',
@@ -619,7 +621,6 @@ function SponsorshipsTable() {
     isOnboardingComplete: 'all',
     tier: 'all',
   });
-  const queryClient = useQueryClient();
   const [isExporting, setIsExporting] = useState(false);
   const debouncedSearchQuery = useDebouncedValue(filters.search.trim(), 300);
   const filterKey = [
@@ -642,7 +643,7 @@ function SponsorshipsTable() {
     [filterKey]
   );
 
-  const listFilters = {
+  const listFilters: OssSponsorshipListFilters = {
     search: debouncedSearchQuery || undefined,
     tier: filters.tier === 'all' ? undefined : filters.tier,
     hasKiloAccount: filters.hasKiloAccount === 'all' ? undefined : filters.hasKiloAccount,
@@ -667,7 +668,7 @@ function SponsorshipsTable() {
   const sponsorships = useMemo(() => data?.items ?? [], [data]);
   const total = data?.total ?? 0;
 
-  const handleSort = (field: SortField) => {
+  const handleSort = (field: OssSponsorshipSortField) => {
     if (sortField === field) {
       setSortDirection(prev => (prev === 'asc' ? 'desc' : 'asc'));
     } else {
@@ -676,7 +677,7 @@ function SponsorshipsTable() {
     }
   };
 
-  const getSortIcon = (field: SortField) => {
+  const getSortIcon = (field: OssSponsorshipSortField) => {
     if (sortField !== field) {
       return <ArrowUpDown className="ml-1 h-4 w-4 opacity-50" />;
     }
@@ -688,36 +689,39 @@ function SponsorshipsTable() {
   };
 
   const handleExportCsv = async () => {
+    if (isRetiredRef.current) return;
     setIsExporting(true);
     try {
-      const rows: NonNullable<typeof data>['items'] = [];
-      let offset = 0;
-      let exportTotal = 0;
-      do {
-        const result = await queryClient.fetchQuery(
-          trpc.admin.ossSponsorship.listOssSponsorships.queryOptions(
-            {
-              ...listFilters,
-              limit: EXPORT_PAGE_SIZE,
-              offset,
-            },
-            { staleTime: 0 }
-          )
-        );
-        rows.push(...result.items);
-        exportTotal = result.total;
-        offset += result.items.length;
-        if (result.items.length === 0) break;
-      } while (offset < exportTotal);
-      downloadCsv(
-        sponsorshipsCsv(rows),
-        `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`
-      );
-      toast.success(`Exported ${rows.length} sponsorships`);
+      const params = serializeOssSponsorshipListFilters(listFilters);
+      const response = await adminFetch(`/admin/api/oss-sponsorships/export?${params.toString()}`);
+      if (isRetiredRef.current) return;
+      if (!response.ok) {
+        let message = `Failed to export CSV (${response.status})`;
+        try {
+          const body: unknown = await response.json();
+          if (
+            body &&
+            typeof body === 'object' &&
+            'error' in body &&
+            typeof body.error === 'string'
+          ) {
+            message = body.error;
+          }
+        } catch {
+          // Keep the status-based message when the error body is not JSON.
+        }
+        throw new Error(message);
+      }
+      const csv = await response.text();
+      if (isRetiredRef.current) return;
+      downloadCsv(csv, `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`);
+      const rowCount = Math.max(0, parseCsvRecords(csv).length - 1);
+      toast.success(`Exported ${rowCount} sponsorships`);
     } catch (exportError) {
+      if (isRetiredRef.current) return;
       toast.error(exportError instanceof Error ? exportError.message : 'Failed to export CSV');
     } finally {
-      setIsExporting(false);
+      if (!isRetiredRef.current) setIsExporting(false);
     }
   };
 
@@ -1123,7 +1127,7 @@ function SponsorshipsTable() {
   );
 }
 
-function ManualEntrySection() {
+function ManualEntrySection({ isRetiredRef }: { isRetiredRef: { current: boolean } }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const [githubUrl, setGithubUrl] = useState('');
@@ -1142,6 +1146,7 @@ function ManualEntrySection() {
   const processOssCsvMutation = useMutation(
     trpc.admin.ossSponsorship.processOssCsv.mutationOptions({
       onSuccess: results => {
+        if (isRetiredRef.current) return;
         const result = results[0];
         if (result?.success) {
           toast.success(`Successfully created sponsorship for ${repoName}`);
@@ -1157,6 +1162,7 @@ function ManualEntrySection() {
         }
       },
       onError: error => {
+        if (isRetiredRef.current) return;
         toast.error(error.message || 'Failed to create sponsorship');
       },
     })
@@ -1262,6 +1268,80 @@ function ManualEntrySection() {
 }
 
 export default function OssSponsorshipPage() {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const viewer = useBrowserViewer();
+  const utsStatus = useUtsBrowserStatus();
+  const status = viewer.status;
+  const kiloUserId = viewer.kiloUserId;
+  const identityPending = viewer.identityPending;
+  const isAdmin = viewer.isAdmin;
+  const viewerSession = utsStatus?.viewerSession;
+  const retiredRef = useRef(false);
+  const reloadedRef = useRef(false);
+  const [retired, setRetired] = useState(false);
+  const lastKiloUserIdRef = useRef<string | undefined>(undefined);
+  const lastViewerSessionRef = useRef<string | null>(null);
+
+  const cancelAndRemoveQueries = useCallback(() => {
+    const listFilter = trpc.admin.ossSponsorship.listOssSponsorships.pathFilter();
+    void queryClient.cancelQueries(listFilter);
+    queryClient.removeQueries(listFilter);
+    const searchFilter = trpc.admin.ossSponsorship.searchOrganizations.pathFilter();
+    void queryClient.cancelQueries(searchFilter);
+    queryClient.removeQueries(searchFilter);
+  }, [queryClient, trpc]);
+
+  const retire = useCallback(
+    (reload: boolean) => {
+      retiredRef.current = true;
+      cancelAndRemoveQueries();
+      setRetired(true);
+      if (reload && !reloadedRef.current) {
+        reloadedRef.current = true;
+        window.location.reload();
+      }
+    },
+    [cancelAndRemoveQueries]
+  );
+
+  useLayoutEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      retire(true);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [retire]);
+
+  // Unavailable session/viewer reads publish no established identity; keep the last signed-in
+  // values so a transient gap neither retires the view nor hides a later real replacement.
+  const previousKiloUserId = lastKiloUserIdRef.current;
+  const previousViewerSession = lastViewerSessionRef.current;
+  const userIdChanged =
+    previousKiloUserId !== undefined &&
+    kiloUserId !== undefined &&
+    previousKiloUserId !== kiloUserId;
+  const viewerSessionChanged =
+    previousViewerSession !== null &&
+    viewerSession !== null &&
+    viewerSession !== undefined &&
+    previousViewerSession !== viewerSession;
+  const lostAdminRole =
+    status === 'authenticated' && identityPending === false && isAdmin === false;
+  const shouldRetire =
+    status === 'unauthenticated' || userIdChanged || viewerSessionChanged || lostAdminRole;
+
+  useLayoutEffect(() => {
+    if (kiloUserId !== undefined) lastKiloUserIdRef.current = kiloUserId;
+    if (viewerSession !== null && viewerSession !== undefined) {
+      lastViewerSessionRef.current = viewerSession;
+    }
+    if (shouldRetire) retire(false);
+  }, [kiloUserId, viewerSession, shouldRetire, retire]);
+
+  if (retired || retiredRef.current || shouldRetire) return null;
   return (
     <div className="container mx-auto max-w-6xl space-y-8 p-8">
       <div>
@@ -1269,10 +1349,10 @@ export default function OssSponsorshipPage() {
         <p className="text-muted-foreground">Import and manage OSS sponsorships</p>
       </div>
 
-      <CsvUploadSection />
-      <ManualEntrySection />
-      <AddExistingOrgSection />
-      <SponsorshipsTable />
+      <CsvUploadSection isRetiredRef={retiredRef} />
+      <ManualEntrySection isRetiredRef={retiredRef} />
+      <AddExistingOrgSection isRetiredRef={retiredRef} />
+      <SponsorshipsTable isRetiredRef={retiredRef} />
     </div>
   );
 }

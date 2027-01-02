@@ -2,7 +2,10 @@ import { type GlanceableStatusKind } from '@kilocode/app-shared/glanceable-agent
 
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
-import { selectSessionRowStatusKind } from '@/lib/session-row-status';
+import {
+  selectSessionRowLivePresentation,
+  selectSessionRowStatusKind,
+} from '@/lib/session-row-status';
 import { listFormat } from '@/lib/intl-cache';
 import { platformLabel } from '@/lib/platform-label';
 import { parseTimestamp, timeAgo } from '@/lib/utils';
@@ -42,7 +45,10 @@ export function formatSpokenTimeAgo(timestamp: string | null | undefined, nowMs?
  *     Below half a cent the spoken form is the exact humanized reading of
  *     the visible 4-decimal string.
  */
-export function formatSpokenCost(microdollars: number | null | undefined): string | null {
+export function formatSpokenCost(
+  microdollars: number | null | undefined,
+  locale: string = i18n.language
+): string | null {
   const shape = classifySessionCostShape(microdollars);
   if (shape.kind === 'omit') {
     return null;
@@ -50,30 +56,31 @@ export function formatSpokenCost(microdollars: number | null | undefined): strin
   if (shape.kind === 'whole-cents') {
     const cents = Math.round(shape.microdollars / 10_000);
     if (cents < 100) {
-      return `${formatNumber(cents, i18n.language)} ${i18n.t('agents.sessionRow.cent', {
+      return `${formatNumber(cents, locale)} ${i18n.t('agents.sessionRow.cent', {
         count: cents,
+        lng: locale,
       })}`;
     }
     const dollars = Math.floor(cents / 100);
     const remainder = cents % 100;
-    const dollarPart = `${formatNumber(dollars, i18n.language)} ${i18n.t(
-      'agents.sessionRow.dollar',
-      { count: dollars }
-    )}`;
+    const dollarPart = `${formatNumber(dollars, locale)} ${i18n.t('agents.sessionRow.dollar', {
+      count: dollars,
+      lng: locale,
+    })}`;
     if (remainder === 0) {
       return dollarPart;
     }
-    return `${dollarPart} ${formatNumber(remainder, i18n.language)} ${i18n.t(
-      'agents.sessionRow.cent',
-      { count: remainder }
-    )}`;
+    return `${dollarPart} ${formatNumber(remainder, locale)} ${i18n.t('agents.sessionRow.cent', {
+      count: remainder,
+      lng: locale,
+    })}`;
   }
   // Sub-half-cent: fractional cents, 2 dp, trim trailing zeros.
   const fractional = shape.microdollars / 10_000;
   const rounded = Math.round(fractional * 100) / 100;
-  return `${formatNumber(rounded, i18n.language, { maximumFractionDigits: 2 })} ${i18n.t(
+  return `${formatNumber(rounded, locale, { maximumFractionDigits: 2 })} ${i18n.t(
     'agents.sessionRow.cent',
-    { count: rounded }
+    { count: rounded, lng: locale }
   )}`;
 }
 
@@ -175,14 +182,7 @@ export function sessionRowAccessibilityLabel({
     // `meta` and is appended below.
     parts.push(i18n.t('common.scheduled'));
   } else if (status === 'live') {
-    if (statusKind != null) {
-      // Name the state the glyph draws. The ui row renders the running glyph
-      // for any set kind but idle, so a `needsInput` kind with the attention
-      // flag down (acked, or `retry`) draws running and is spoken as working.
-      parts.push(i18n.t(statusKind === 'idle' ? 'common.idle' : 'common.working'));
-    } else {
-      parts.push(i18n.t('agents.sessionList.live'));
-    }
+    parts.push(i18n.t(selectSessionRowLivePresentation(statusKind).labelKey));
   }
   if (subtitle) {
     parts.push(subtitle);

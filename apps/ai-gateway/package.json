@@ -6,7 +6,7 @@
     "dev": "bash scripts/dev.sh",
     "build": "next build",
     "start": "next start",
-    "typecheck": "GOMEMLIMIT=2GiB tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "test:vercel-config": "node --test vercel.test.mjs"
   },
   "dependencies": {
@@ -24,7 +24,7 @@
     "@types/node": "catalog:",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "babel-plugin-react-compiler": "1.0.0",
     "typescript": "catalog:"
   }

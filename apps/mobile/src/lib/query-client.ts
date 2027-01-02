@@ -67,10 +67,23 @@ const EMPTY_ACTIVE_SESSIONS_METADATA: ActiveSessionsQueryMetadata = {
 };
 const activeSessionsMetadata = new WeakMap<Query, ActiveSessionsQueryMetadata>();
 const activeSessionsListeners = new WeakMap<Query, Set<() => void>>();
-const activeSessionsQueryKeySchema = z.tuple([
-  z.tuple([z.literal('activeSessions'), z.literal('list')]),
-  z.object({ type: z.literal('query'), input: z.unknown().optional() }),
-]);
+function isActiveSessionsQueryKey(queryKey: unknown): boolean {
+  if (!Array.isArray(queryKey) || queryKey.length !== 2) {
+    return false;
+  }
+  const path = queryKey[0];
+  if (!Array.isArray(path) || path.length !== 2) {
+    return false;
+  }
+  if (path[0] !== 'activeSessions' || path[1] !== 'list') {
+    return false;
+  }
+  const meta = queryKey[1];
+  return (
+    Object.prototype.toString.call(meta) === '[object Object]' &&
+    (meta as { type?: unknown }).type === 'query'
+  );
+}
 
 export function getActiveSessionsQueryMetadata(
   query: Query | undefined
@@ -139,49 +152,59 @@ function observeActiveSessionsQueryOutcomes(queryCache: QueryCache): void {
   // This client-lifetime subscription survives QueryClient.clear().
   queryCache.subscribe(event => {
     const query: Query = event.query;
-    if (!activeSessionsQueryKeySchema.safeParse(query.queryKey).success) {
-      return;
-    }
-    const previous = getActiveSessionsQueryMetadata(query);
-    // A query reset to its initial state (`resetQueries`) holds no answer at
-    // all, so it keeps no provenance either: a surface must load again rather
-    // than present the reset cache as an accepted empty result.
-    const resetToInitial =
-      event.type === 'updated' &&
-      event.action.type === 'setState' &&
-      activeSessionsMetadata.has(query) &&
-      query.state.status === 'pending' &&
-      query.state.dataUpdatedAt === 0 &&
-      query.state.errorUpdatedAt === 0;
-    if (event.type === 'removed' || resetToInitial) {
-      activeSessionsMetadata.delete(query);
-    } else if (
-      event.type === 'updated' &&
-      event.action.type === 'success' &&
-      !event.action.manual
-    ) {
-      activeSessionsMetadata.set(query, {
-        acceptedRevision: previous.acceptedRevision + 1,
-        acceptedSessionIds: new Set(acceptedActiveSessionsRowIds(event.action.data)),
-        terminalError: null,
-      });
-    } else if (
-      event.type === 'updated' &&
-      event.action.type === 'error' &&
-      !(event.action.error instanceof CancelledError)
-    ) {
-      if (previous.terminalError?.error === event.action.error) {
+    // Reject events that cannot change active-session provenance before
+    // inspecting the query key.
+    if (event.type === 'removed') {
+      if (!isActiveSessionsQueryKey(query.queryKey)) {
         return;
       }
-      activeSessionsMetadata.set(query, {
-        ...previous,
-        terminalError: {
-          error: event.action.error,
-          kind: isTerminalTrpcCode(readTrpcErrorField(event.action.error, 'code'))
-            ? 'non-retryable'
-            : 'retryable',
-        },
-      });
+      activeSessionsMetadata.delete(query);
+    } else if (event.type === 'updated') {
+      const { action } = event;
+      if (action.type === 'success' && !action.manual) {
+        if (!isActiveSessionsQueryKey(query.queryKey)) {
+          return;
+        }
+        const previous = getActiveSessionsQueryMetadata(query);
+        activeSessionsMetadata.set(query, {
+          acceptedRevision: previous.acceptedRevision + 1,
+          acceptedSessionIds: new Set(acceptedActiveSessionsRowIds(action.data)),
+          terminalError: null,
+        });
+      } else if (action.type === 'error' && !(action.error instanceof CancelledError)) {
+        if (!isActiveSessionsQueryKey(query.queryKey)) {
+          return;
+        }
+        const previous = getActiveSessionsQueryMetadata(query);
+        if (previous.terminalError?.error === action.error) {
+          return;
+        }
+        activeSessionsMetadata.set(query, {
+          ...previous,
+          terminalError: {
+            error: action.error,
+            kind: isTerminalTrpcCode(readTrpcErrorField(action.error, 'code'))
+              ? 'non-retryable'
+              : 'retryable',
+          },
+        });
+      } else if (
+        // A query reset to its initial state (`resetQueries`) holds no answer at
+        // all, so it keeps no provenance either: a surface must load again
+        // rather than present the reset cache as an accepted empty result.
+        action.type === 'setState' &&
+        activeSessionsMetadata.has(query) &&
+        query.state.status === 'pending' &&
+        query.state.dataUpdatedAt === 0 &&
+        query.state.errorUpdatedAt === 0
+      ) {
+        if (!isActiveSessionsQueryKey(query.queryKey)) {
+          return;
+        }
+        activeSessionsMetadata.delete(query);
+      } else {
+        return;
+      }
     } else {
       return;
     }
@@ -249,6 +272,34 @@ function dropPermissionDeniedQuery(
  * remaining context. A list still holding the org (role-scoped denial, org
  * intact) changes nothing: the fresh snapshot matches the selection's own.
  */
+
+// Coalesce the staggered wave of org-scoped denials per organization.
+const ORGANIZATIONS_LIST_REFRESH_WINDOW_MS = 10_000;
+const MAX_TRACKED_ORGANIZATIONS = 64;
+const organizationsListRefreshTimes = new WeakMap<QueryClient, Map<unknown, number>>();
+function shouldRefreshOrganizationsList(
+  queryClient: QueryClient,
+  organizationId: unknown,
+  now: number
+): boolean {
+  const refreshes = organizationsListRefreshTimes.get(queryClient) ?? new Map<unknown, number>();
+  organizationsListRefreshTimes.set(queryClient, refreshes);
+  for (const [id, refreshedAt] of refreshes) {
+    if (now - refreshedAt >= ORGANIZATIONS_LIST_REFRESH_WINDOW_MS) {
+      refreshes.delete(id);
+    }
+  }
+  const lastRefresh = refreshes.get(organizationId);
+  if (lastRefresh !== undefined && now - lastRefresh < ORGANIZATIONS_LIST_REFRESH_WINDOW_MS) {
+    return false;
+  }
+  if (refreshes.size >= MAX_TRACKED_ORGANIZATIONS) {
+    refreshes.delete(refreshes.keys().next().value);
+  }
+  refreshes.set(organizationId, now);
+  return true;
+}
+
 function refreshOrganizationsListOnPermissionLoss(
   queryClient: QueryClient,
   error: unknown,
@@ -259,6 +310,9 @@ function refreshOrganizationsListOnPermissionLoss(
   }
   const organizationId = queryKeyInput(query.queryKey)?.organizationId;
   if (organizationId === undefined || organizationId === null) {
+    return;
+  }
+  if (!shouldRefreshOrganizationsList(queryClient, organizationId, Date.now())) {
     return;
   }
   // `cancelRefetch: false` keeps one in-flight list fetch alive when several

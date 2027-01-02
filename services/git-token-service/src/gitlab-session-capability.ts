@@ -15,6 +15,10 @@ import {
   GitLabProjectPathSchema,
   normalizeGitLabInstanceUrl,
 } from '@kilocode/worker-utils/gitlab-url';
+import {
+  GitLabAuthTypeSchema,
+  type GitLabAuthType,
+} from '@kilocode/worker-utils/gitlab-credential';
 
 export type {
   GitLabCapabilityCredentialSource,
@@ -73,6 +77,10 @@ const GITLAB_PROJECT_KEYWORD_SEGMENT_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/;
 const GITLAB_PROJECT_NUMERIC_SEGMENT_PATTERN = /^\d+$/;
 const GITLAB_PROJECT_IDENTIFIER_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/;
 const GITLAB_PROJECT_REPOSITORY_ARCHIVE_PATTERN = /^archive(?:\.(?:tar|tar\.gz|tar\.bz2|zip))?$/i;
+const GITLAB_GIT_ENDPOINT_PATTERN =
+  'info/refs|git-upload-pack|git-receive-pack|info/lfs/(?:objects/batch|locks(?:/verify|/[^/]+/unlock)?)';
+const GITLAB_GIT_ENDPOINT_REGEX = new RegExp(`^(?:${GITLAB_GIT_ENDPOINT_PATTERN})$`);
+const GITLAB_ANY_GIT_ENDPOINT_PATH_REGEX = new RegExp(`\\.git/(?:${GITLAB_GIT_ENDPOINT_PATTERN})$`);
 
 const GITLAB_PROJECT_READ_METHODS: readonly string[] = ['GET', 'HEAD'];
 
@@ -476,7 +484,7 @@ const GitLabSessionCapabilityClaimsBaseSchema = z.object({
   integrationId: z.string().uuid(),
   instanceOrigin: z.string().url().refine(isCanonicalGitLabInstanceUrl),
   projectPath: GitLabProjectPathSchema,
-  authType: z.enum(['oauth', 'pat']),
+  authType: GitLabAuthTypeSchema,
   identity: GitLabSessionIdentitySchema,
   source: GitLabCapabilityCredentialSourceSchema,
   issuedAt: z.number().int().nonnegative(),
@@ -492,7 +500,6 @@ const GitLabSessionCapabilityClaimsSchema = GitLabSessionCapabilityClaimsBaseSch
     claims => claims.expiresAt - claims.issuedAt <= MAX_GITLAB_SCM_SESSION_CAPABILITY_LIFETIME_MS
   );
 
-export type GitLabAuthType = 'oauth' | 'pat';
 export type GitLabSessionCapabilitySubject = {
   userId: string;
   outboundContainerId: string;
@@ -517,19 +524,13 @@ export function validateGitLabSessionCapabilityPath(
 } {
   const method = requestMethod.toUpperCase();
   const repositoryPath = `${basePath}/${session.projectPath}.git`;
-  const gitEndpoint =
-    /^(?:info\/refs|git-upload-pack|git-receive-pack|info\/lfs\/(?:objects\/batch|locks(?:\/verify|\/[^/]+\/unlock)?))$/;
   if (
     pathname.startsWith(`${repositoryPath}/`) &&
-    gitEndpoint.test(pathname.slice(repositoryPath.length + 1))
+    GITLAB_GIT_ENDPOINT_REGEX.test(pathname.slice(repositoryPath.length + 1))
   ) {
     return { failure: null, authSurface: 'git' };
   }
-  if (
-    /\.git\/(?:info\/refs|git-upload-pack|git-receive-pack|info\/lfs\/(?:objects\/batch|locks(?:\/verify|\/[^/]+\/unlock)?))$/.test(
-      pathname
-    )
-  ) {
+  if (GITLAB_ANY_GIT_ENDPOINT_PATH_REGEX.test(pathname)) {
     return { failure: 'repository_mismatch', authSurface: 'git' };
   }
 
@@ -553,9 +554,11 @@ export function validateGitLabSessionCapabilityPath(
         decodedProjectSelector === String(session.source.projectId));
     if (!selectorMatches) return { failure: 'repository_mismatch', authSurface: 'api' };
     // Only the exact project root (no following segments) answers reads only.
-    // Any empty or disallowed segment (rejecting decoded slashes on
-    // keyword/ID segments, backslashes, nested percent-encoding, control
-    // characters, encoded dot segments, and leading dots) is refused.
+    // Empty segments and unsafe decoded segments (exact '.' or '..',
+    // backslashes, nested percent-encoding, and ASCII control characters
+    // <= 0x1f or 0x7f) are refused here. Decoded slashes and leading dots are
+    // rejected only by stricter downstream keyword, ID, identifier, and archive
+    // matchers; encoded-path segments allow dotfiles.
     if (
       remainingSegments.some(segment => segment === '') ||
       decodedSegments.some(segment => isUnsafeDecodedGitLabSegment(segment))

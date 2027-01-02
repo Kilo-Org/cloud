@@ -5,6 +5,7 @@ import { MobileUtsError } from './uts-error';
 import type * as UtsProtocol from './uts-protocol';
 
 const mocks = vi.hoisted(() => ({
+  addUtsAttestation: vi.fn().mockResolvedValue('other'),
   requestTokens: vi.fn(),
   readScopedTokens: vi.fn(),
   revoke: vi.fn(),
@@ -13,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
 vi.mock('./uts-config', () => ({ MOBILE_UTS_REDIRECT: 'kilo://callback' }));
 vi.mock('./uts-attestation', () => ({
-  addUtsAttestation: vi.fn().mockResolvedValue('none'),
+  addUtsAttestation: mocks.addUtsAttestation,
 }));
 vi.mock('./uts-protocol', async importOriginal => {
   const actual = await importOriginal<typeof UtsProtocol>();
@@ -33,6 +34,7 @@ const input = {
   verifier: 'verifier',
   code: 'auth-code',
   initialScopes: ['kilo-api:profile.read'],
+  mode: { kind: 'attested' } as const,
   isSignInActive: () => true,
 };
 
@@ -86,5 +88,31 @@ describe('exchangeMobileCode refresh token validation', () => {
       input.initialScopes
     );
     expect(mocks.revoke).not.toHaveBeenCalled();
+  });
+
+  it('skips device attestation and never retries attestation_required in browser_verified mode', async () => {
+    const tokens = new Map([['kilo-api:profile.read', { value: 'access', expiresAt: 123 }]]);
+    const subject = { userId: 'user_1', grantId: 'grant_1' };
+    mocks.addUtsAttestation.mockReset();
+    mocks.requestTokens.mockReset().mockResolvedValueOnce(tokenResponse(VALID_REFRESH_TOKEN));
+    mocks.readScopedTokens.mockReset().mockReturnValue({ subject, tokens });
+    mocks.revoke.mockReset().mockResolvedValue(undefined);
+
+    const session = await exchangeMobileCode({
+      ...input,
+      mode: { kind: 'browser_verified' },
+    });
+
+    expect(session?.refreshToken).toBe(VALID_REFRESH_TOKEN);
+    expect(mocks.addUtsAttestation).not.toHaveBeenCalled();
+
+    mocks.requestTokens
+      .mockReset()
+      .mockRejectedValueOnce(new MobileUtsError('attestation_required'));
+    await expect(
+      exchangeMobileCode({ ...input, mode: { kind: 'browser_verified' } })
+    ).rejects.toMatchObject({ code: 'attestation_required' });
+    expect(mocks.addUtsAttestation).not.toHaveBeenCalled();
+    expect(mocks.requestTokens).toHaveBeenCalledTimes(1);
   });
 });

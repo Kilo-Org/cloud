@@ -1,4 +1,3 @@
-import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
   kilocode_users,
@@ -19,14 +18,15 @@ import {
   BitbucketWorkspaceAccessTokenCredentialRowSchema,
   BitbucketWorkspaceSlugSchema,
   hasBitbucketAccessTokenFamilyPrefix,
+  hasNonVisibleAscii,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
+  normalizeBitbucketUuid,
   normalizeBitbucketWorkspaceAccessTokenScopes,
   parseBitbucketWorkspaceWorkflowGrantMetadata,
   type BitbucketWorkspaceAccessTokenInvalidationReason,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, exists, isNull, lte, lt, or, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
-import { normalizeBitbucketUuid } from './bitbucket-url.js';
 import {
   decryptGitTokenKmsEnvelope,
   gitTokenKmsDekCacheScope,
@@ -34,7 +34,10 @@ import {
   invalidateGitTokenKmsDekCacheScope,
 } from './kms-envelope.js';
 import { isLastUsedAtFresh, lastUsedAtStaleBefore } from './lib/last-used-at.js';
-import { readDevRsaPrivateKey, type DevRsaPrivateKeyEnv } from './secrets';
+import {
+  loadActiveBitbucketRsaCredentialKeyPair,
+  type BitbucketRsaCredentialKeyPairEnv,
+} from './secrets';
 
 export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
   integrationId: string;
@@ -56,6 +59,8 @@ export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
   workflowGrantSubjectId: string | null;
   /** Whether the metadata carries any grant field, including a null tombstone or partial one. */
   hasWorkflowGrantMetadata: boolean;
+  /** Whether the metadata is the exact disconnect fence written before webhook cleanup. */
+  isDisconnectFenced: boolean;
   tokenEncrypted: string;
   providerCredentialType: string;
   providerScopes: string[];
@@ -111,11 +116,7 @@ export type BitbucketWorkspaceAccessTokenAuthorizationResult =
   | { status: 'reconnect_required' }
   | { status: 'temporarily_unavailable' };
 
-type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE'> &
-  DevRsaPrivateKeyEnv & {
-    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
-    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
-  };
+type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE'> & BitbucketRsaCredentialKeyPairEnv;
 type AuthorizationDependencies = {
   store?: BitbucketWorkspaceAccessTokenAuthorizationStore;
   now?: () => Date;
@@ -139,12 +140,17 @@ function isValidTimestamp(value: string): boolean {
   return Number.isFinite(new Date(value).getTime());
 }
 
-function hasVisibleAsciiOnly(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code < 0x21 || code > 0x7e) return false;
+function isExactBitbucketWorkspaceDisconnectFence(metadata: unknown): boolean {
+  if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) {
+    return false;
   }
-  return true;
+  return (
+    Object.hasOwn(metadata, 'disconnecting') &&
+    (metadata as Record<string, unknown>).disconnecting === true &&
+    Object.hasOwn(metadata, 'workflowGrantSubjectId') &&
+    (metadata as Record<string, unknown>).workflowGrantSubjectId === null &&
+    !Object.hasOwn(metadata, 'workflowGrantId')
+  );
 }
 
 function authorizationFence(
@@ -451,6 +457,7 @@ export function toBitbucketWorkspaceAccessTokenAuthorizationCandidate(
     workflowGrantId: workflowGrant.workflowGrantId,
     workflowGrantSubjectId: workflowGrant.workflowGrantSubjectId,
     hasWorkflowGrantMetadata: workflowGrant.hasWorkflowGrantMetadata,
+    isDisconnectFenced: isExactBitbucketWorkspaceDisconnectFence(candidate.metadata),
     tokenEncrypted: credential.data.token_encrypted,
     providerCredentialType: credential.data.provider_credential_type,
     providerScopes: credential.data.provider_scopes,
@@ -530,7 +537,7 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
 function acceptedWorkspaceToken(
   token: string
 ): { status: 'available'; token: string } | { status: 'unreadable' } {
-  if (!hasBitbucketAccessTokenFamilyPrefix(token) || !hasVisibleAsciiOnly(token)) {
+  if (!hasBitbucketAccessTokenFamilyPrefix(token) || hasNonVisibleAscii(token)) {
     return { status: 'unreadable' };
   }
   return { status: 'available', token };
@@ -552,6 +559,11 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     orgId?: string;
     /** HTTP token release only: refuse a row that carries any grant metadata (tombstone included). */
     requireUnenrolled?: boolean;
+    /**
+     * Disconnect cleanup only: allow the exact disconnect fence written before webhook deletion.
+     * Never combine with a workflow or the HTTP release fallback.
+     */
+    allowDisconnectingWebhookCleanup?: boolean;
     workflow?: {
       grantId: string | null;
       integrationId: string;
@@ -580,6 +592,19 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     }
     if (!candidate) return { status: 'not_connected' };
     const workflow = input.workflow;
+    const hasInvalidGrantMetadata =
+      candidate.workflowGrantId === null &&
+      (candidate.hasWorkflowGrantMetadata || candidate.workflowGrantSubjectId !== null);
+    const isPermittedDisconnectCleanup =
+      input.allowDisconnectingWebhookCleanup === true &&
+      workflow === undefined &&
+      input.requireUnenrolled !== true &&
+      candidate.isDisconnectFenced === true &&
+      candidate.workflowGrantId === null &&
+      candidate.workflowGrantSubjectId === null;
+    if (hasInvalidGrantMetadata && !isPermittedDisconnectCleanup) {
+      return { status: 'reconnect_required' };
+    }
     if (
       input.requireUnenrolled === true &&
       (candidate.workflowGrantId !== null ||
@@ -741,41 +766,9 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     }
     if (this.env.KMS_GCP) return { status: 'reconnect_required' };
 
-    const keyId = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
-    const encodedPublicKey = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
-    let encodedPrivateKey: string;
-    try {
-      encodedPrivateKey = await readDevRsaPrivateKey(
-        this.env,
-        'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY'
-      );
-    } catch {
-      return temporarilyUnavailable('secret_resolution_failed');
-    }
-    if (!keyId || !encodedPublicKey || !encodedPrivateKey) {
-      return temporarilyUnavailable('secret_missing');
-    }
-
-    let privateKeyPem: string;
-    try {
-      const publicKeyPem = Buffer.from(encodedPublicKey, 'base64').toString('utf8');
-      privateKeyPem = Buffer.from(encodedPrivateKey, 'base64').toString('utf8');
-      if (publicKeyPem.includes('PRIVATE KEY')) {
-        return temporarilyUnavailable('public_key_contains_private_key');
-      }
-      const publicKey = createPublicKey(publicKeyPem);
-      const privateKey = createPrivateKey(privateKeyPem);
-      if (publicKey.asymmetricKeyType !== 'rsa' || privateKey.asymmetricKeyType !== 'rsa') {
-        return temporarilyUnavailable('non_rsa_key_material');
-      }
-      const configuredPublicKey = publicKey.export({ type: 'spki', format: 'der' });
-      const derivedPublicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
-      if (!configuredPublicKey.equals(derivedPublicKey)) {
-        return temporarilyUnavailable('key_pair_mismatch');
-      }
-    } catch {
-      return temporarilyUnavailable('key_material_invalid');
-    }
+    const keyPair = await loadActiveBitbucketRsaCredentialKeyPair(this.env);
+    if (keyPair.status === 'unavailable') return temporarilyUnavailable(keyPair.reason);
+    const { keyId, privateKeyPem } = keyPair;
 
     let envelope;
     try {

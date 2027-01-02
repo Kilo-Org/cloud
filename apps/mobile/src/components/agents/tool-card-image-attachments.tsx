@@ -16,6 +16,7 @@ import {
   resolveImagePreviewAspectRatio,
 } from './tool-card-attachments';
 import { isToolCardImagePending, useToolCardImageUri } from './tool-card-image-cache';
+import { useToolAttachmentSessionId } from './tool-attachment-session-context';
 import { getFilename } from './tool-card-utils';
 import { toolInputFields } from './tool-input-fields';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
@@ -50,8 +51,9 @@ function ToolCardImageAttachment({
 }: Readonly<ToolCardImageAttachmentsProps & { label: string }>) {
   const { t } = useTranslation();
   const untrusted = useIsUntrustedTranscript();
-  const uri = useToolCardImageUri(part.id, !untrusted);
-  const pending = !untrusted && isToolCardImagePending(part.id);
+  const sessionId = useToolAttachmentSessionId();
+  const uri = useToolCardImageUri(sessionId, part.id, !untrusted, 'image');
+  const pending = !untrusted && isToolCardImagePending(sessionId, part.id, 'image');
   const [aspectRatio, setAspectRatio] = useState<number | undefined>(undefined);
   const [failedUri, setFailedUri] = useState<string | undefined>(undefined);
   const failed = imageFailed ?? failedUri === uri;

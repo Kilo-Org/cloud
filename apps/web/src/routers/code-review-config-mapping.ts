@@ -1,5 +1,6 @@
 import {
   CODE_REVIEW_PLATFORM_CAPABILITIES,
+  createCodeReviewConfigDefaults,
   type CodeReviewPlatform,
   type GateThreshold,
   type RepositoryExcludedBaseBranchesInput,
@@ -17,7 +18,10 @@ import type {
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { getCodeReviewActionRequiredState } from '@/lib/code-reviews/action-required';
-import { repositoryExcludedBaseBranchesFromStored } from '@/lib/code-reviews/core/branch-exclusion-config';
+import {
+  repositoryExcludedBaseBranchesFromStored,
+  type BranchExclusionWriteFields,
+} from '@/lib/code-reviews/core/branch-exclusion-config';
 import { getReviewMemoryEnabledFromConfig } from '@/lib/code-reviews/review-memory/settings';
 
 type ReviewConfigScope = 'personal' | 'organization';
@@ -65,6 +69,84 @@ export type ReviewConfigWire<TScope extends ReviewConfigScope> = {
   actionRequired: ReviewConfigActionRequired;
 };
 
+// Repository IDs are numeric except for organization Bitbucket, which uses UUID strings.
+function matchesRepositoryId(
+  scope: ReviewConfigScope,
+  platform: CodeReviewPlatform,
+  repositoryId: number | string
+): boolean {
+  const expectsString = scope === 'organization' && platform === PLATFORM.BITBUCKET;
+  return typeof repositoryId === (expectsString ? 'string' : 'number');
+}
+
+function normalizeStoredReviewConfig<TScope extends ReviewConfigScope>(
+  platform: CodeReviewPlatform,
+  scope: TScope,
+  config: ReviewConfigRow
+): Omit<ReviewConfigWire<TScope>, 'isEnabled' | 'actionRequired'> {
+  const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
+  const isOrganization = scope === 'organization';
+  const isBitbucket = platform === PLATFORM.BITBUCKET;
+  const defaults =
+    createCodeReviewConfigDefaults<RepositoryIdForScope<TScope>>(PRIMARY_DEFAULT_MODEL);
+  const cfg = config.config as CodeReviewAgentConfig;
+
+  const selectedRepositoryIds = (cfg.selected_repository_ids ?? []).filter(repositoryId =>
+    matchesRepositoryId(scope, platform, repositoryId)
+  ) as RepositoryIdForScope<TScope>[];
+
+  const repositoryModelOverrides = (cfg.repository_model_overrides ?? [])
+    .filter(override => matchesRepositoryId(scope, platform, override.repository_id))
+    .map(override => ({
+      repositoryId: override.repository_id as RepositoryIdForScope<TScope>,
+      repoFullName: override.repo_full_name,
+      modelSlug: override.model_slug,
+      thinkingEffort: override.thinking_effort ?? null,
+    })) as RepositoryModelOverrideWire<TScope>[];
+
+  return {
+    reviewStyle: cfg.review_style || defaults.reviewStyle,
+    focusAreas: cfg.focus_areas || defaults.focusAreas,
+    customInstructions: cfg.custom_instructions || defaults.customInstructions,
+    modelSlug: cfg.model_slug || defaults.modelSlug,
+    thinkingEffort: cfg.thinking_effort ?? defaults.thinkingEffort,
+    gateThreshold: capabilities.gateRow
+      ? (cfg.gate_threshold ?? defaults.gateThreshold)
+      : defaults.gateThreshold,
+    repositorySelectionMode: capabilities.selectionModePicker
+      ? cfg.repository_selection_mode || 'all'
+      : 'selected',
+    selectedRepositoryIds,
+    manuallyAddedRepositories: isBitbucket ? [] : cfg.manually_added_repositories || [],
+    repositoryModelOverrides,
+    excludedBaseBranches: cfg.excluded_base_branches ?? defaults.excludedBaseBranches,
+    repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesFromStored(
+      cfg.repository_excluded_base_branches
+    ),
+    disableReviewMd: capabilities.reviewMd
+      ? (cfg.disable_review_md ?? defaults.disableReviewMd)
+      : defaults.disableReviewMd,
+    reviewGuidelineSourceRepositories:
+      cfg.review_guideline_source_repositories ?? defaults.reviewGuidelineSourceRepositories,
+    skipBotPullRequests: capabilities.skipBotPullRequests
+      ? (cfg.skip_bot_pull_requests ?? defaults.skipBotPullRequests)
+      : defaults.skipBotPullRequests,
+    autoResolveFixedThreads: isBitbucket
+      ? false
+      : typeof cfg.auto_resolve_fixed_threads === 'boolean'
+        ? cfg.auto_resolve_fixed_threads
+        : defaults.autoResolveFixedThreads,
+    council: capabilities.council ? (cfg.council ?? null) : null,
+    councilEnabledRepositoryIds: capabilities.council
+      ? (cfg.council_enabled_repository_ids ?? [])
+      : [],
+    reviewMemoryEnabled: isBitbucket ? false : getReviewMemoryEnabledFromConfig(config.config),
+    sandboxAllocation: isOrganization
+      ? (cfg.sandbox_allocation ?? defaults.sandboxAllocation)
+      : null,
+  } as Omit<ReviewConfigWire<TScope>, 'isEnabled' | 'actionRequired'>;
+}
+
 export function buildDefaultReviewConfig<TScope extends ReviewConfigScope>(
   platform: CodeReviewPlatform,
   _scope: TScope
@@ -72,26 +154,12 @@ export function buildDefaultReviewConfig<TScope extends ReviewConfigScope>(
   const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
   return {
     isEnabled: false,
-    reviewStyle: 'balanced',
-    focusAreas: [],
-    customInstructions: null,
-    modelSlug: PRIMARY_DEFAULT_MODEL,
-    thinkingEffort: null,
-    gateThreshold: 'off',
+    ...createCodeReviewConfigDefaults<RepositoryIdForScope<TScope>>(PRIMARY_DEFAULT_MODEL),
     repositorySelectionMode: capabilities.selectionModePicker ? 'all' : 'selected',
-    selectedRepositoryIds: [],
     manuallyAddedRepositories: [],
-    repositoryModelOverrides: [],
-    excludedBaseBranches: [],
-    repositoryExcludedBaseBranches: [],
     council: null,
     councilEnabledRepositoryIds: [],
-    disableReviewMd: true,
-    reviewGuidelineSourceRepositories: [],
-    skipBotPullRequests: true,
-    autoResolveFixedThreads: false,
     reviewMemoryEnabled: false,
-    sandboxAllocation: null,
     actionRequired: null,
   } as ReviewConfigWire<TScope>;
 }
@@ -101,78 +169,9 @@ export function mapStoredReviewConfig<TScope extends ReviewConfigScope>(
   scope: TScope,
   config: ReviewConfigRow
 ): ReviewConfigWire<TScope> {
-  const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
-  const isPersonal = scope === 'personal';
-  const isBitbucket = platform === PLATFORM.BITBUCKET;
-  const cfg = config.config as CodeReviewAgentConfig;
-  const rawSelectedRepositoryIds = cfg.selected_repository_ids ?? [];
-  const rawOverrides = cfg.repository_model_overrides ?? [];
-
-  const selectedRepositoryIds = isPersonal
-    ? rawSelectedRepositoryIds.filter(
-        (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-      )
-    : isBitbucket
-      ? rawSelectedRepositoryIds.filter(
-          (repositoryId): repositoryId is string => typeof repositoryId === 'string'
-        )
-      : rawSelectedRepositoryIds.filter(
-          (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-        );
-
-  const repositoryModelOverrides = (
-    isPersonal
-      ? rawOverrides.filter(
-          (override): override is typeof override & { repository_id: number } =>
-            typeof override.repository_id === 'number'
-        )
-      : isBitbucket
-        ? rawOverrides.filter(
-            (override): override is typeof override & { repository_id: string } =>
-              typeof override.repository_id === 'string'
-          )
-        : rawOverrides.filter(
-            (override): override is typeof override & { repository_id: number } =>
-              typeof override.repository_id === 'number'
-          )
-  ).map(override => ({
-    repositoryId: override.repository_id,
-    repoFullName: override.repo_full_name,
-    modelSlug: override.model_slug,
-    thinkingEffort: override.thinking_effort ?? null,
-  }));
-
-  const clampsBitbucket = !isPersonal && isBitbucket;
   return {
     isEnabled: config.is_enabled,
-    reviewStyle: cfg.review_style || 'balanced',
-    focusAreas: cfg.focus_areas || [],
-    customInstructions: cfg.custom_instructions || null,
-    modelSlug: cfg.model_slug || PRIMARY_DEFAULT_MODEL,
-    thinkingEffort: cfg.thinking_effort ?? null,
-    gateThreshold: capabilities.gateRow ? (cfg.gate_threshold ?? 'off') : 'off',
-    repositorySelectionMode: capabilities.selectionModePicker
-      ? cfg.repository_selection_mode || 'all'
-      : 'selected',
-    selectedRepositoryIds,
-    manuallyAddedRepositories: clampsBitbucket ? [] : cfg.manually_added_repositories || [],
-    repositoryModelOverrides,
-    excludedBaseBranches: cfg.excluded_base_branches ?? [],
-    repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesFromStored(
-      cfg.repository_excluded_base_branches
-    ),
-    disableReviewMd: capabilities.reviewMd ? (cfg.disable_review_md ?? true) : true,
-    reviewGuidelineSourceRepositories: cfg.review_guideline_source_repositories ?? [],
-    skipBotPullRequests: cfg.skip_bot_pull_requests ?? true,
-    autoResolveFixedThreads: clampsBitbucket
-      ? false
-      : typeof cfg.auto_resolve_fixed_threads === 'boolean'
-        ? cfg.auto_resolve_fixed_threads
-        : false,
-    council: cfg.council ?? null,
-    councilEnabledRepositoryIds: cfg.council_enabled_repository_ids ?? [],
-    reviewMemoryEnabled: clampsBitbucket ? false : getReviewMemoryEnabledFromConfig(config.config),
-    sandboxAllocation: isPersonal ? null : (cfg.sandbox_allocation ?? null),
+    ...normalizeStoredReviewConfig(platform, scope, config),
     actionRequired: getCodeReviewActionRequiredState(config),
   } as ReviewConfigWire<TScope>;
 }
@@ -183,49 +182,110 @@ export function buildStoredReviewConfigSnapshot(input: {
   cfg: Partial<CodeReviewAgentConfig>;
 }): CodeReviewStoredConfig {
   const { platform, scope, cfg } = input;
-  const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
-  const isOrganization = scope === 'organization';
-  const isBitbucket = platform === PLATFORM.BITBUCKET;
+  const normalized = normalizeStoredReviewConfig(platform, scope, {
+    is_enabled: false,
+    config: cfg,
+  });
 
   const snapshot: CodeReviewStoredConfig = {
-    reviewStyle: cfg.review_style || 'balanced',
-    focusAreas: cfg.focus_areas || [],
-    customInstructions: cfg.custom_instructions ?? null,
-    modelSlug: cfg.model_slug || PRIMARY_DEFAULT_MODEL,
-    thinkingEffort: cfg.thinking_effort ?? null,
-    gateThreshold: isOrganization && !capabilities.gateRow ? 'off' : (cfg.gate_threshold ?? 'off'),
-    repositorySelectionMode:
-      isOrganization && !capabilities.selectionModePicker
-        ? 'selected'
-        : cfg.repository_selection_mode || 'all',
-    selectedRepositoryIds: cfg.selected_repository_ids ?? [],
-    repositoryModelOverrides: (cfg.repository_model_overrides ?? []).map(override => ({
-      repositoryId: override.repository_id,
-      repoFullName: override.repo_full_name,
-      modelSlug: override.model_slug,
-      thinkingEffort: override.thinking_effort ?? null,
-    })),
-    disableReviewMd:
-      isOrganization && !capabilities.reviewMd ? true : (cfg.disable_review_md ?? true),
-    reviewGuidelineSourceRepositories: cfg.review_guideline_source_repositories ?? [],
-    skipBotPullRequests:
-      isOrganization && !capabilities.skipBotPullRequests
-        ? true
-        : (cfg.skip_bot_pull_requests ?? true),
-    autoResolveFixedThreads: cfg.auto_resolve_fixed_threads ?? false,
-    manuallyAddedRepositories:
-      isOrganization && isBitbucket ? [] : cfg.manually_added_repositories || [],
+    reviewStyle: normalized.reviewStyle,
+    focusAreas: normalized.focusAreas,
+    customInstructions: normalized.customInstructions,
+    modelSlug: normalized.modelSlug,
+    thinkingEffort: normalized.thinkingEffort,
+    gateThreshold: normalized.gateThreshold,
+    repositorySelectionMode: normalized.repositorySelectionMode,
+    selectedRepositoryIds: normalized.selectedRepositoryIds,
+    repositoryModelOverrides: normalized.repositoryModelOverrides,
+    excludedBaseBranches: normalized.excludedBaseBranches,
+    repositoryExcludedBaseBranches: normalized.repositoryExcludedBaseBranches,
+    disableReviewMd: normalized.disableReviewMd,
+    reviewGuidelineSourceRepositories: normalized.reviewGuidelineSourceRepositories,
+    skipBotPullRequests: normalized.skipBotPullRequests,
+    autoResolveFixedThreads: normalized.autoResolveFixedThreads,
+    manuallyAddedRepositories: normalized.manuallyAddedRepositories,
   };
 
-  if (isOrganization) {
-    snapshot.council = capabilities.council
-      ? ((cfg.council ?? null) as CodeReviewCouncilConfig | null)
-      : null;
-    snapshot.councilEnabledRepositoryIds = capabilities.council
-      ? (cfg.council_enabled_repository_ids ?? [])
-      : [];
-    snapshot.sandboxAllocation = cfg.sandbox_allocation ?? null;
+  if (scope === 'organization') {
+    snapshot.council = normalized.council;
+    snapshot.councilEnabledRepositoryIds = normalized.councilEnabledRepositoryIds;
+    snapshot.sandboxAllocation = normalized.sandboxAllocation;
   }
 
   return snapshot;
+}
+
+export type StoredReviewConfigSource = Partial<CodeReviewStoredConfig>;
+// Wire/merged-to-JSONB builder shared by all Code Reviewer save and patch mutations.
+export function buildStoredReviewConfig(
+  input: StoredReviewConfigSource & {
+    platform: CodeReviewPlatform;
+    scope: ReviewConfigScope;
+    exclusionFields: BranchExclusionWriteFields;
+  }
+): CodeReviewAgentConfig {
+  const { platform, scope } = input;
+  const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
+  const isOrganization = scope === 'organization';
+  const isBitbucket = platform === PLATFORM.BITBUCKET;
+  const defaults = createCodeReviewConfigDefaults(PRIMARY_DEFAULT_MODEL);
+
+  const repositoryModelOverrides = (input.repositoryModelOverrides ?? [])
+    .filter(override => matchesRepositoryId(scope, platform, override.repositoryId))
+    .map(override => ({
+      repository_id: override.repositoryId,
+      repo_full_name: override.repoFullName,
+      model_slug: override.modelSlug,
+      thinking_effort: override.thinkingEffort ?? null,
+    }));
+
+  const config: CodeReviewAgentConfig = {
+    review_style: input.reviewStyle ?? defaults.reviewStyle,
+    focus_areas: input.focusAreas ?? defaults.focusAreas,
+    custom_instructions: input.customInstructions || defaults.customInstructions,
+    model_slug: input.modelSlug || defaults.modelSlug,
+    thinking_effort: input.thinkingEffort ?? defaults.thinkingEffort,
+    gate_threshold: capabilities.gateRow
+      ? (input.gateThreshold ?? defaults.gateThreshold)
+      : defaults.gateThreshold,
+    repository_selection_mode: capabilities.selectionModePicker
+      ? (input.repositorySelectionMode ?? 'all')
+      : 'selected',
+    selected_repository_ids: (input.selectedRepositoryIds ?? []).filter(repositoryId =>
+      matchesRepositoryId(scope, platform, repositoryId)
+    ),
+    manually_added_repositories: isBitbucket ? [] : (input.manuallyAddedRepositories ?? []),
+    repository_model_overrides: repositoryModelOverrides,
+    ...input.exclusionFields,
+    disable_review_md: capabilities.reviewMd
+      ? (input.disableReviewMd ?? defaults.disableReviewMd)
+      : defaults.disableReviewMd,
+    review_guideline_source_repositories:
+      input.reviewGuidelineSourceRepositories ?? defaults.reviewGuidelineSourceRepositories,
+    skip_bot_pull_requests: capabilities.skipBotPullRequests
+      ? (input.skipBotPullRequests ?? defaults.skipBotPullRequests)
+      : defaults.skipBotPullRequests,
+    ...(input.autoResolveFixedThreads !== undefined
+      ? {
+          auto_resolve_fixed_threads: isBitbucket ? false : input.autoResolveFixedThreads,
+        }
+      : {}),
+    review_memory_enabled: false,
+    review_analytics_enabled: false,
+  };
+
+  if (isOrganization) {
+    config.council = capabilities.council
+      ? ((input.council as CodeReviewCouncilConfig | null | undefined) ?? undefined)
+      : undefined;
+    config.council_enabled_repository_ids = capabilities.council
+      ? [...(input.councilEnabledRepositoryIds ?? [])]
+      : [];
+    if (input.sandboxAllocation !== undefined) {
+      config.sandbox_allocation =
+        input.sandboxAllocation as StoredCodeReviewSandboxAllocation | null;
+    }
+  }
+
+  return config;
 }

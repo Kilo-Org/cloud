@@ -2,7 +2,6 @@ import { describe, expect, it } from '@jest/globals';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { CreditTransaction } from './schema';
 import {
-  computeOutstandingRefundDebtsByOwner,
   creditOwnerKey,
   outstandingRefundDebts,
   outstandingRefundDebtsForOwners,
@@ -235,88 +234,7 @@ describe('outstanding refund debt computation', () => {
     expect(creditOwnerKey({ type: 'user', id: 'User-ABC' })).toBe('user:User-ABC');
   });
 
-  it('excludes reversed refunds and absorbs retired and consumed allocations', () => {
-    const firstRefund = row({
-      id: 'refund-1',
-      amount_microdollars: -100,
-      retired_microdollars: 10,
-      refund_principal_microdollars: -100,
-      created_at: '2026-01-01T00:00:00.000Z',
-    });
-    const secondRefund = row({
-      id: 'refund-2',
-      amount_microdollars: -80,
-      retired_microdollars: 0,
-      refund_principal_microdollars: -80,
-      created_at: '2026-01-02T00:00:00.000Z',
-    });
-    const reversedRefund = row({
-      id: 'refund-3',
-      amount_microdollars: -50,
-      refund_principal_microdollars: -50,
-      created_at: '2026-01-03T00:00:00.000Z',
-    });
-    const owner = { type: 'user' as const, id: 'user-1' };
-
-    const debts = computeOutstandingRefundDebtsByOwner({
-      refunds: [firstRefund, secondRefund, reversedRefund],
-      allocations: [
-        row({
-          id: 'allocation-1',
-          credit_category: refundDebtAllocationCategory('refund-1'),
-          retired_microdollars: 20,
-          consumed_microdollars: 25,
-        }),
-        row({
-          id: 'allocation-2',
-          credit_category: refundDebtAllocationCategory('refund-2'),
-          retired_microdollars: 0,
-          consumed_microdollars: 90,
-        }),
-      ],
-      reversals: [
-        row({
-          id: 'reversal-3',
-          source_transaction_id: 'refund-3',
-          refund_principal_microdollars: 50,
-        }),
-      ],
-    });
-
-    const ownerDebts = debts.get(creditOwnerKey(owner));
-    expect(ownerDebts?.map(debt => [debt.refund.id, debt.amount])).toEqual([
-      ['refund-1', 45],
-      ['refund-2', 0],
-    ]);
-  });
-
-  it('keys organization debts case-insensitively across refunds and allocations', () => {
-    const debts = computeOutstandingRefundDebtsByOwner({
-      refunds: [
-        row({
-          id: 'refund-org',
-          kilo_user_id: 'actor-1',
-          organization_id: 'org-abc',
-          amount_microdollars: -40,
-          refund_principal_microdollars: -40,
-        }),
-      ],
-      allocations: [
-        row({
-          id: 'allocation-org',
-          kilo_user_id: 'actor-1',
-          organization_id: 'ORG-ABC',
-          credit_category: refundDebtAllocationCategory('refund-org'),
-          consumed_microdollars: 15,
-        }),
-      ],
-      reversals: [],
-    });
-
-    expect(debts.get('organization:org-abc')?.map(debt => debt.amount)).toEqual([25]);
-  });
-
-  it('keeps single-owner and batched calculations in parity with partitioned scans', async () => {
+  it('keeps single-owner and batched calculations in parity', async () => {
     const orgRefund = row({
       id: 'refund-org',
       kilo_user_id: 'actor-1',
@@ -354,7 +272,7 @@ describe('outstanding refund debt computation', () => {
     expect(singleUserScan.sql).toContain('"credit_transactions"."organization_id" is null');
     expect(singleUserScan.params).toContain('user-1');
 
-    const batch = fakeTransaction([[orgDebt], [userDebt]]);
+    const batch = fakeTransaction([[orgDebt, userDebt]]);
     const batched = await outstandingRefundDebtsForOwners(batch.tx, [orgOwner, userOwner]);
     expect(
       batched.get(creditOwnerKey(orgOwner))?.map(debt => [debt.refund.id, debt.amount])
@@ -365,7 +283,7 @@ describe('outstanding refund debt computation', () => {
     expect(singleUserDebts.map(debt => [debt.refund.id, debt.amount])).toEqual([
       ['refund-user', 45],
     ]);
-    expect(batch.calls).toHaveLength(2);
+    expect(batch.calls).toHaveLength(1);
 
     const empty = fakeTransaction([]);
     expect((await outstandingRefundDebtsForOwners(empty.tx, [])).size).toBe(0);
@@ -380,14 +298,13 @@ describe('outstanding refund debt computation', () => {
 
     const dialect = new PgDialect();
     const normalize = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase();
-    const organizationScan = dialect.sqlToQuery(batch.calls[0]!.where as never);
-    const userScan = dialect.sqlToQuery(batch.calls[1]!.where as never);
-    expect(organizationScan.sql).toMatch(/"credit_transactions"\."organization_id" in/i);
-    expect(organizationScan.sql).toMatch(/"credit_transactions"\."organization_id" is not null/i);
-    expect(userScan.sql).toMatch(/"credit_transactions"\."kilo_user_id" in/i);
-    expect(userScan.sql).toMatch(/"credit_transactions"\."organization_id" is null/i);
-    expect(organizationScan.params).toEqual(['org-abc', 0, 0]);
-    expect(userScan.params).toEqual(['user-1', 0, 0]);
+    const batchScan = dialect.sqlToQuery(batch.calls[0]!.where as never);
+    expect(batchScan.sql).toMatch(/"credit_transactions"\."organization_id" in/i);
+    expect(batchScan.sql).toMatch(/"credit_transactions"\."organization_id" is not null/i);
+    expect(batchScan.sql).toMatch(/"credit_transactions"\."kilo_user_id" in/i);
+    expect(batchScan.sql).toMatch(/"credit_transactions"\."organization_id" is null/i);
+    expect(batchScan.sql.toLowerCase()).toContain(' or ');
+    expect(batchScan.params).toEqual(['org-abc', 'user-1', 0, 0]);
 
     const selection = batch.calls[0]!.selection?.outstanding_microdollars;
     expect(selection).toBeDefined();

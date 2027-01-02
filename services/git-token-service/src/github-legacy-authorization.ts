@@ -1,4 +1,5 @@
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import type { GitHubAppType } from '@kilocode/worker-utils/github-authorization';
 import type {
   GitHubSessionCapabilityClaims,
   GitHubSessionIdentity,
@@ -77,7 +78,7 @@ type ScopeLegacyUserTokenParams = {
   owner: string;
   repo: string;
   installationId: string;
-  appType: 'standard' | 'lite';
+  appType: GitHubAppType;
   installationPermissions?: Record<string, unknown> | null;
   expectedRepositoryId?: number;
   expectedRepositoryNodeIds?: readonly string[];

@@ -1,4 +1,4 @@
-import { createElement } from 'react';
+import { createElement, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -7,7 +7,7 @@ import {
   segments,
 } from '@/components/agents/agents-tab-badge.test-helpers';
 import { i18n } from '@/i18n';
-import { type ReactTestInstance } from '@/test/renderer';
+import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 type Mount = Awaited<ReturnType<typeof renderWithProviders>>;
@@ -19,6 +19,16 @@ vi.mock('@/components/agents/session-preview-overlay', () => ({
 
 function isHostType(item: ReactTestInstance, type: string) {
   return typeof item.type === 'string' && item.type === type;
+}
+
+let forceRerender: (() => void) | undefined = undefined;
+
+function RerenderableSurfaces() {
+  const [, setVersion] = useState(0);
+  forceRerender = () => {
+    setVersion(version => version + 1);
+  };
+  return createElement(CountSurfaces);
 }
 
 function screenOptions(renderer: Mount['renderer']) {
@@ -114,5 +124,48 @@ describe('Tabs layout with the keyboard raised', () => {
     expect(
       result.renderer.root.findAll(tab => isHostType(tab, 'TabScreen')).map(tab => tab.props.name)
     ).toEqual(['(0_home)', '(2_agents)', '(4_chat)', '(3_profile)']);
+  });
+
+  it('keeps navigator options and listener identities stable across unrelated renders', async () => {
+    const result = await renderWithProviders(createElement(RerenderableSurfaces));
+    mounts.push(result);
+    const read = () => {
+      const tabs = result.renderer.root.find(item => isHostType(item, 'Tabs'));
+      const screens = result.renderer.root.findAll(item => isHostType(item, 'TabScreen'));
+      return {
+        screenOptions: tabs.props.screenOptions,
+        options: screens.map(screen => screen.props.options),
+        listeners: screens.map(screen => screen.props.listeners),
+      };
+    };
+    const profileListeners = () =>
+      result.renderer.root.find(
+        item => isHostType(item, 'TabScreen') && item.props.name === '(3_profile)'
+      ).props.listeners;
+    const first = read();
+    const firstProfileListeners = profileListeners();
+    // A fresh array with the same segment content: the layout must keep the
+    // Profile listener identity because the memo is keyed on content, not the
+    // array reference `useSegments()` returns.
+    segments.current = ['(app)', '(tabs)', '(0_home)'];
+    act(() => {
+      forceRerender?.();
+    });
+    const second = read();
+
+    expect(second.screenOptions).toBe(first.screenOptions);
+    expect(second.options).toHaveLength(first.options.length);
+    expect(second.listeners).toEqual(first.listeners);
+    expect(profileListeners()).toBe(firstProfileListeners);
+    for (const [index, options] of second.options.entries()) {
+      expect(options).toBe(first.options[index]);
+    }
+
+    // Different segment content rebuilds the Profile listeners.
+    segments.current = ['(app)', '(tabs)', '(3_profile)'];
+    act(() => {
+      forceRerender?.();
+    });
+    expect(profileListeners()).not.toBe(firstProfileListeners);
   });
 });

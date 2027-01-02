@@ -15,6 +15,7 @@ import {
 import { ProfileManageSlot } from '@/components/profiles/profile-manage-slot';
 import { selectProfileReadErrorView } from '@/components/profiles/profile-read-error-view';
 import { ProfileSectionHeader } from '@/components/profiles/profile-section-header';
+import { classifyProfileSaveRefusal } from '@/components/profiles/profile-save-failure';
 import { QueryError } from '@/components/query-error';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
@@ -37,7 +38,6 @@ import { MAX_PROFILE_MCP_SERVERS } from '@/lib/agent-profile-forms';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useSheetRowTapGuard } from '@/lib/hooks/use-sheet-row-tap-guard';
-import { readTrpcErrorField } from '@/lib/trpc-error';
 import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
@@ -120,17 +120,7 @@ export function ProfileMcpScreen({
       if (!form.isCurrent(generation)) {
         return;
       }
-      if (readTrpcErrorField(error, 'code') === 'CONFLICT') {
-        form.setNotes({ kind: 'name-conflict' });
-        return;
-      }
-      // Only a create can pass the per-profile cap, and its service refuses it
-      // with this code and no other meaning on that path.
-      if (target === null && readTrpcErrorField(error, 'code') === 'PRECONDITION_FAILED') {
-        form.setNotes({ kind: 'limit' });
-        return;
-      }
-      form.setNotes({ kind: 'refused' });
+      form.setNotes(classifyProfileSaveRefusal(error, target === null, 'name-conflict'));
       return;
     }
     if (form.isCurrent(generation)) {

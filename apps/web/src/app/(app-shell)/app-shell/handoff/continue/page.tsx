@@ -5,7 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import {
   APP_SHELL_EXPIRED_PATH,
   APP_SHELL_HANDOFF_START_PATH,
-  appShellTargetSchema,
+  parseAppShellTarget,
 } from '@/lib/app-shell/shell-paths';
 
 export const metadata: Metadata = {
@@ -23,10 +23,8 @@ type PageProps = {
  * tap on this form starts one. The page never submits the form itself.
  */
 export default async function AppShellContinuePage({ searchParams }: PageProps) {
-  const search = await searchParams;
-  if (Object.values(search).some(value => Array.isArray(value))) redirect(APP_SHELL_EXPIRED_PATH);
-  const target = appShellTargetSchema.safeParse(search);
-  if (!target.success) redirect(APP_SHELL_EXPIRED_PATH);
+  const target = parseAppShellTarget(await searchParams);
+  if (!target) redirect(APP_SHELL_EXPIRED_PATH);
 
   return (
     <Card>
@@ -36,7 +34,7 @@ export default async function AppShellContinuePage({ searchParams }: PageProps) 
       </CardHeader>
       <CardContent className="flex flex-col items-center">
         <form method="get" action={APP_SHELL_HANDOFF_START_PATH}>
-          {Object.entries(target.data).map(([name, value]) => (
+          {Object.entries(target).map(([name, value]) => (
             <input key={name} type="hidden" name={name} value={value} />
           ))}
           <Button type="submit">Continue</Button>

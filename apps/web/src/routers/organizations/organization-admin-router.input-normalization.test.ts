@@ -3,6 +3,7 @@ import {
   OrganizationCreateInputSchema,
   OrganizationListInputSchema,
   SetParentOrganizationInputSchema,
+  UpdateCreditExpiryInputSchema,
   UpdateFreeTrialEndAtInputSchema,
 } from './organization-admin-router';
 
@@ -117,5 +118,50 @@ describe('organization admin router input normalization', () => {
       expect(OrganizationListInputSchema.parse({ plan }).plan).toBe(plan);
     }
     expect(() => OrganizationListInputSchema.parse({ plan: 'free' })).toThrow();
+  });
+
+  it('normalizes UUIDs and validates expiry_date for UpdateCreditExpiryInputSchema', () => {
+    const futureExpiry = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
+    expect(
+      UpdateCreditExpiryInputSchema.parse({
+        organizationId: MIXED_CASE_ORGANIZATION_ID,
+        transactionId: MIXED_CASE_PARENT_ORGANIZATION_ID,
+        expiry_date: futureExpiry,
+        reason: '  Fix typo  ',
+      })
+    ).toEqual({
+      organizationId: ORGANIZATION_ID,
+      transactionId: PARENT_ORGANIZATION_ID,
+      expiry_date: futureExpiry,
+      reason: 'Fix typo',
+    });
+
+    expect(
+      UpdateCreditExpiryInputSchema.parse({
+        organizationId: ORGANIZATION_ID,
+        transactionId: PARENT_ORGANIZATION_ID,
+        expiry_date: null,
+      })
+    ).toEqual({
+      organizationId: ORGANIZATION_ID,
+      transactionId: PARENT_ORGANIZATION_ID,
+      expiry_date: null,
+    });
+
+    expect(() =>
+      UpdateCreditExpiryInputSchema.parse({
+        organizationId: ORGANIZATION_ID,
+        transactionId: PARENT_ORGANIZATION_ID,
+        expiry_date: '2024-01-01T00:00:00.000Z',
+      })
+    ).toThrow('Expiry date must be in the future');
+
+    expect(() =>
+      UpdateCreditExpiryInputSchema.parse({
+        organizationId: ORGANIZATION_ID,
+        transactionId: 'not-a-uuid',
+        expiry_date: null,
+      })
+    ).toThrow();
   });
 });

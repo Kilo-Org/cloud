@@ -57,7 +57,9 @@ describe('StorePurchaseRecoveryMount', () => {
       purchase: expect.objectContaining({ productId: CREDIT_PRODUCT_ID }),
       isConsumable: true,
     });
-    expect(mockedQuery.invalidateQueries).toHaveBeenCalled();
+    expect(mockedQuery.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['balance'] });
+    expect(mockedQuery.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['credits'] });
+    expect(mockedQuery.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['credit-summary'] });
   });
 
   it('skips unrelated transactions and still grants the fresh credit pack', async () => {

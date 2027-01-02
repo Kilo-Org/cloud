@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
-  assertKFactoryContentReady,
+  assertKFactoryContentReadyBatch,
   discardPendingKFactoryContent,
-  publishKFactoryContent,
+  KFactoryContentUnavailableError,
+  publishKFactoryContentBatch,
+  readKFactoryContentTexts,
   stageKFactoryContentBatch,
 } from './content';
 import type { KFactoryBlobStore } from './blob-store';
-import type { KFactoryDatabase, KFactoryTransaction } from './database';
+import { KFACTORY_PG_POOL_MAX, type KFactoryDatabase, type KFactoryTransaction } from './database';
+import { readKFactoryTaskContentTexts } from './task-content-reads';
 import {
   checkKFactoryIdempotentWrite,
   runKFactoryIdempotentWrite,
@@ -539,7 +542,12 @@ type CurrentTaskState = {
 
 type TextSlot =
   | { kind: 'reuse'; contentId: string }
-  | { kind: 'new'; text: string; stagedIndex?: number };
+  | {
+      kind: 'new';
+      text: string;
+      previousContentId?: string;
+      stagedIndex?: number;
+    };
 
 type DraftMilestone = {
   id: string;
@@ -781,6 +789,9 @@ function buildDraftForUpdate(
   const configurationId = input.configurationId ?? previous.configurationId;
   const configurationRevisionId = input.configurationRevisionId ?? previous.configurationRevisionId;
   const previousUnitsById = new Map(previous.units.map(unit => [unit.id, unit]));
+  const previousMilestonesById = new Map(
+    previous.milestones.map(milestone => [milestone.id, milestone])
+  );
   const keptUnitState = (previousState: string | undefined) =>
     previousState !== undefined && workflow.unitMachine.states.includes(previousState)
       ? previousState
@@ -797,7 +808,11 @@ function buildDraftForUpdate(
   return {
     prompt:
       input.prompt !== undefined
-        ? { kind: 'new', text: input.prompt }
+        ? {
+            kind: 'new',
+            text: input.prompt,
+            previousContentId: previous.promptContentId,
+          }
         : { kind: 'reuse', contentId: previous.promptContentId },
     configurationId,
     configurationRevisionId,
@@ -805,16 +820,34 @@ function buildDraftForUpdate(
     taskState: keptTaskState,
     milestones:
       input.milestones !== undefined
-        ? input.milestones.map((milestone, position) => ({
-            id: milestone.id,
-            position,
-            plan: milestone.plan !== undefined ? { kind: 'new', text: milestone.plan } : null,
-            exitCriteria:
-              milestone.exitCriteria !== undefined
-                ? { kind: 'new', text: milestone.exitCriteria }
-                : null,
-            outline: milestone.outline ?? false,
-          }))
+        ? input.milestones.map((milestone, position) => {
+            const previousMilestone = previousMilestonesById.get(milestone.id);
+            return {
+              id: milestone.id,
+              position,
+              plan:
+                milestone.plan !== undefined
+                  ? {
+                      kind: 'new',
+                      text: milestone.plan,
+                      ...(previousMilestone?.planContentId
+                        ? { previousContentId: previousMilestone.planContentId }
+                        : {}),
+                    }
+                  : null,
+              exitCriteria:
+                milestone.exitCriteria !== undefined
+                  ? {
+                      kind: 'new',
+                      text: milestone.exitCriteria,
+                      ...(previousMilestone?.exitCriteriaContentId
+                        ? { previousContentId: previousMilestone.exitCriteriaContentId }
+                        : {}),
+                    }
+                  : null,
+              outline: milestone.outline ?? false,
+            };
+          })
         : previous.milestones.map(milestone => ({
             id: milestone.id,
             position: milestone.position,
@@ -840,7 +873,11 @@ function buildDraftForUpdate(
               id: unit.id,
               position,
               milestoneId: unit.milestoneId ?? null,
-              description: { kind: 'new', text: unit.description },
+              description: {
+                kind: 'new',
+                text: unit.description,
+                ...(previousUnit ? { previousContentId: previousUnit.descriptionContentId } : {}),
+              },
               machineVersion: unit.machineVersion ?? workflow.unitMachine.version,
               state: nextState,
               version: keptUnitVersion(previousUnit, nextState),
@@ -852,7 +889,11 @@ function buildDraftForUpdate(
                 return {
                   id: item.id,
                   position: itemPosition,
-                  label: { kind: 'new', text: item.label },
+                  label: {
+                    kind: 'new',
+                    text: item.label,
+                    ...(previousItem ? { previousContentId: previousItem.labelContentId } : {}),
+                  },
                   done,
                   completedBy: done
                     ? preserveCompletion
@@ -896,6 +937,66 @@ function buildDraftForUpdate(
             };
           }),
   };
+}
+
+type ComparableDraftTextSlot = {
+  slot: Extract<TextSlot, { kind: 'new' }>;
+  previousContentId: string;
+  replace: (slot: TextSlot) => void;
+};
+
+function collectComparableDraftTextSlots(draft: DraftTask): ComparableDraftTextSlot[] {
+  const slots: ComparableDraftTextSlot[] = [];
+  const collect = (slot: TextSlot | null, replace: (slot: TextSlot) => void) => {
+    if (slot?.kind !== 'new' || slot.previousContentId === undefined) return;
+    slots.push({ slot, previousContentId: slot.previousContentId, replace });
+  };
+  collect(draft.prompt, slot => {
+    draft.prompt = slot;
+  });
+  draft.milestones.forEach((milestone, index) => {
+    collect(milestone.plan, slot => {
+      const target = draft.milestones[index];
+      if (target) target.plan = slot;
+    });
+    collect(milestone.exitCriteria, slot => {
+      const target = draft.milestones[index];
+      if (target) target.exitCriteria = slot;
+    });
+  });
+  draft.units.forEach((unit, unitIndex) => {
+    collect(unit.description, slot => {
+      const target = draft.units[unitIndex];
+      if (target) target.description = slot;
+    });
+    unit.checklist.forEach((item, itemIndex) => {
+      collect(item.label, slot => {
+        const target = draft.units[unitIndex]?.checklist[itemIndex];
+        if (target) target.label = slot;
+      });
+    });
+  });
+  return slots;
+}
+
+async function reuseUnchangedDraftTexts(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  draft: DraftTask
+): Promise<void> {
+  const candidates = collectComparableDraftTextSlots(draft);
+  if (candidates.length === 0) return;
+  const previousTextById = await loadReadyTaskContentTextsBestEffort(
+    db,
+    store,
+    ownerId,
+    candidates.map(candidate => candidate.previousContentId)
+  );
+  for (const candidate of candidates) {
+    if (previousTextById.get(candidate.previousContentId) !== candidate.slot.text) continue;
+    candidate.replace({ kind: 'reuse', contentId: candidate.previousContentId });
+  }
 }
 
 function collectDraftTexts(draft: DraftTask): string[] {
@@ -1070,56 +1171,6 @@ function snapshotToDetailed(
   };
 }
 
-function draftToDetailed(
-  draft: DraftTask,
-  previousTextById: ReadonlyMap<string, string>
-): { prompt: string; milestones: KFactoryTaskMilestone[]; units: KFactoryTaskUnit[] } {
-  const text = (slot: TextSlot | null): string | null => {
-    if (!slot) return null;
-    if (slot.kind === 'new') return slot.text;
-    const value = previousTextById.get(slot.contentId);
-    if (value === undefined) throw new Error('KFactory task content is unavailable');
-    return value;
-  };
-  const requiredText = (slot: TextSlot): string => {
-    const value = text(slot);
-    if (value === null) throw new Error('KFactory task content is unavailable');
-    return value;
-  };
-  return {
-    prompt: requiredText(draft.prompt),
-    milestones: draft.milestones.map(milestone => ({
-      id: milestone.id,
-      position: milestone.position,
-      plan: text(milestone.plan),
-      exitCriteria: text(milestone.exitCriteria),
-      outline: milestone.outline,
-    })),
-    units: draft.units.map(unit => ({
-      id: unit.id,
-      position: unit.position,
-      milestoneId: unit.milestoneId,
-      description: requiredText(unit.description),
-      machineVersion: unit.machineVersion,
-      state: unit.state,
-      version: unit.version,
-      checklist: unit.checklist.map(item => ({
-        id: item.id,
-        position: item.position,
-        label: requiredText(item.label),
-        done: item.done,
-        completedBy: item.completedBy,
-        completedAt: item.completedAt ? item.completedAt.toISOString() : null,
-      })),
-      conditions: unit.conditions.map(condition => ({
-        condition: condition.condition,
-        workItemId: condition.workItemId,
-        state: condition.state,
-      })),
-    })),
-  };
-}
-
 function collectSnapshotContentIds(snapshot: KFactoryTaskSnapshot): string[] {
   const ids = new Set<string>([snapshot.promptContentId]);
   for (const milestone of snapshot.milestones) {
@@ -1133,37 +1184,158 @@ function collectSnapshotContentIds(snapshot: KFactoryTaskSnapshot): string[] {
   return [...ids];
 }
 
+function limitSelectConcurrency(db: KFactoryDatabase, limit: number): KFactoryDatabase {
+  let active = 0;
+  const waiters: Array<() => void> = [];
+  const acquire = () =>
+    new Promise<void>(resolve => {
+      if (active < limit) {
+        active += 1;
+        resolve();
+      } else {
+        waiters.push(resolve);
+      }
+    });
+  const release = () => {
+    const next = waiters.shift();
+    if (next) next();
+    else active -= 1;
+  };
+  const wrapBuilder = (builder: object): object =>
+    new Proxy(builder, {
+      get(target, prop) {
+        if (prop === 'then') {
+          return (
+            onFulfilled?: (value: unknown) => unknown,
+            onRejected?: (reason: unknown) => unknown
+          ) =>
+            acquire().then(() =>
+              (target as PromiseLike<unknown>).then(
+                value => {
+                  release();
+                  return onFulfilled ? onFulfilled(value) : value;
+                },
+                reason => {
+                  release();
+                  if (onRejected) return onRejected(reason);
+                  throw reason;
+                }
+              )
+            );
+        }
+        const value = Reflect.get(target, prop, target);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => wrapBuilder(value.apply(target, args) as object);
+      },
+    });
+  return new Proxy(db as object, {
+    get(target, prop) {
+      if (prop === 'select') {
+        return (...args: unknown[]) => {
+          const select = (target as { select: (...selectArgs: unknown[]) => object }).select;
+          return wrapBuilder(select.apply(target, args));
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as KFactoryDatabase;
+}
+
+export const TASK_CONTENT_READ_CONCURRENCY = 4;
+export const TASK_CONTENT_REUSE_FAILURE_BUDGET = 4;
+
+async function loadReadyTaskContentRows(
+  db: Pick<KFactoryDatabase, 'select'>,
+  ownerId: string,
+  contentIds: readonly string[]
+): Promise<Array<{ id: string; objectKey: string }>> {
+  const rows: Array<{ id: string; objectKey: string }> = [];
+  for (const batch of chunkTaskRows([...new Set(contentIds)])) {
+    const batchRows = await db
+      .select({ id: contentVersions.id, objectKey: contentVersions.objectKey })
+      .from(contentVersions)
+      .where(
+        and(
+          inArray(contentVersions.id, batch),
+          eq(contentVersions.ownerId, ownerId),
+          eq(contentVersions.state, 'ready')
+        )
+      );
+    rows.push(...batchRows);
+  }
+  return rows;
+}
+
+async function loadReadyTaskContentTextsBestEffort(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  contentIds: readonly string[]
+): Promise<Map<string, string>> {
+  const uniqueIds = [...new Set(contentIds)];
+  if (uniqueIds.length === 0) return new Map();
+  const versions = await loadReadyTaskContentRows(db, ownerId, uniqueIds);
+  const entriesById = new Map<string, string>();
+  let nextIndex = 0;
+  let failures = 0;
+  let aborted = false;
+  const worker = async () => {
+    while (!aborted) {
+      const index = nextIndex++;
+      if (index >= versions.length) return;
+      const version = versions[index];
+      if (!version) return;
+      try {
+        const stream = await store.get(version.objectKey);
+        if (!stream) continue;
+        entriesById.set(version.id, await new Response(stream).text());
+      } catch {
+        failures += 1;
+        if (failures >= TASK_CONTENT_REUSE_FAILURE_BUDGET) aborted = true;
+      }
+    }
+  };
+  const workerCount = Math.min(TASK_CONTENT_READ_CONCURRENCY, versions.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return entriesById;
+}
+
+async function loadTaskContentTextsByIds(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  contentIds: readonly string[]
+): Promise<Map<string, string>> {
+  const uniqueIds = [...new Set(contentIds)];
+  if (uniqueIds.length === 0) return new Map();
+  const versions = await loadReadyTaskContentRows(db, ownerId, uniqueIds);
+  if (versions.length !== uniqueIds.length) {
+    throw new Error('KFactory task content is unavailable');
+  }
+  const keyById = new Map(versions.map(version => [version.id, version.objectKey]));
+  const items: Array<readonly [string, string]> = uniqueIds.map(id => {
+    const objectKey = keyById.get(id);
+    if (!objectKey) throw new Error('KFactory task content is unavailable');
+    return [id, objectKey] as const;
+  });
+  return readKFactoryTaskContentTexts(db, store, ownerId, items);
+}
+
 async function loadTaskContentTexts(
   db: KFactoryDatabase,
   store: KFactoryBlobStore,
   ownerId: string,
   snapshot: KFactoryTaskSnapshot
 ): Promise<Map<string, string>> {
-  const contentIds = collectSnapshotContentIds(snapshot);
-  const versions = await db
-    .select({ id: contentVersions.id, objectKey: contentVersions.objectKey })
-    .from(contentVersions)
-    .where(
-      and(
-        inArray(contentVersions.id, contentIds),
-        eq(contentVersions.ownerId, ownerId),
-        eq(contentVersions.state, 'ready')
-      )
-    );
-  if (versions.length !== contentIds.length) {
-    throw new Error('KFactory task content is unavailable');
+  try {
+    return await readKFactoryContentTexts(db, store, ownerId, collectSnapshotContentIds(snapshot));
+  } catch (error) {
+    if (error instanceof KFactoryContentUnavailableError) {
+      throw new Error('KFactory task content is unavailable');
+    }
+    throw error;
   }
-  const keyById = new Map(versions.map(version => [version.id, version.objectKey]));
-  const entries = await Promise.all(
-    contentIds.map(async id => {
-      const objectKey = keyById.get(id);
-      if (!objectKey) throw new Error('KFactory task content is unavailable');
-      const stream = await store.get(objectKey);
-      if (!stream) throw new Error('KFactory task content is unavailable');
-      return [id, await new Response(stream).text()] as const;
-    })
-  );
-  return new Map(entries);
 }
 
 async function loadSnapshotRows(
@@ -1178,59 +1350,80 @@ async function loadSnapshotRows(
     machineVersion: number;
     taskState: string;
     createdAt: Date;
-  }
+  },
+  options: { parallel?: boolean } = {}
 ): Promise<KFactoryTaskSnapshot> {
-  const milestoneRows = await db
-    .select({
-      id: taskRevisionMilestones.milestoneId,
-      position: taskRevisionMilestones.position,
-      planContentId: taskRevisionMilestones.planContentId,
-      exitCriteriaContentId: taskRevisionMilestones.exitCriteriaContentId,
-      outline: taskRevisionMilestones.outline,
-    })
-    .from(taskRevisionMilestones)
-    .where(eq(taskRevisionMilestones.revisionId, revision.id))
-    .orderBy(asc(taskRevisionMilestones.position));
+  const loadMilestoneRows = () =>
+    db
+      .select({
+        id: taskRevisionMilestones.milestoneId,
+        position: taskRevisionMilestones.position,
+        planContentId: taskRevisionMilestones.planContentId,
+        exitCriteriaContentId: taskRevisionMilestones.exitCriteriaContentId,
+        outline: taskRevisionMilestones.outline,
+      })
+      .from(taskRevisionMilestones)
+      .where(eq(taskRevisionMilestones.revisionId, revision.id))
+      .orderBy(asc(taskRevisionMilestones.position));
 
-  const unitRows = await db
-    .select({
-      id: taskRevisionUnits.unitId,
-      position: taskRevisionUnits.position,
-      milestoneId: taskRevisionUnits.milestoneId,
-      descriptionContentId: taskRevisionUnits.descriptionContentId,
-      machineVersion: taskRevisionUnits.machineVersion,
-      state: taskRevisionUnits.state,
-      version: taskRevisionUnits.version,
-    })
-    .from(taskRevisionUnits)
-    .where(eq(taskRevisionUnits.revisionId, revision.id))
-    .orderBy(asc(taskRevisionUnits.position));
+  const loadUnitRows = () =>
+    db
+      .select({
+        id: taskRevisionUnits.unitId,
+        position: taskRevisionUnits.position,
+        milestoneId: taskRevisionUnits.milestoneId,
+        descriptionContentId: taskRevisionUnits.descriptionContentId,
+        machineVersion: taskRevisionUnits.machineVersion,
+        state: taskRevisionUnits.state,
+        version: taskRevisionUnits.version,
+      })
+      .from(taskRevisionUnits)
+      .where(eq(taskRevisionUnits.revisionId, revision.id))
+      .orderBy(asc(taskRevisionUnits.position));
 
-  const conditionRows = await db
-    .select({
-      unitId: taskRevisionUnitConditions.unitId,
-      position: taskRevisionUnitConditions.position,
-      condition: taskRevisionUnitConditions.condition,
-      prerequisiteUnitId: taskRevisionUnitConditions.prerequisiteUnitId,
-      prerequisiteState: taskRevisionUnitConditions.prerequisiteState,
-    })
-    .from(taskRevisionUnitConditions)
-    .where(eq(taskRevisionUnitConditions.revisionId, revision.id))
-    .orderBy(asc(taskRevisionUnitConditions.unitId), asc(taskRevisionUnitConditions.position));
+  const loadConditionRows = () =>
+    db
+      .select({
+        unitId: taskRevisionUnitConditions.unitId,
+        position: taskRevisionUnitConditions.position,
+        condition: taskRevisionUnitConditions.condition,
+        prerequisiteUnitId: taskRevisionUnitConditions.prerequisiteUnitId,
+        prerequisiteState: taskRevisionUnitConditions.prerequisiteState,
+      })
+      .from(taskRevisionUnitConditions)
+      .where(eq(taskRevisionUnitConditions.revisionId, revision.id))
+      .orderBy(asc(taskRevisionUnitConditions.unitId), asc(taskRevisionUnitConditions.position));
 
-  const checklistRows = await db
-    .select({
-      unitId: taskRevisionUnitChecklist.unitId,
-      id: taskRevisionUnitChecklist.checklistItemId,
-      position: taskRevisionUnitChecklist.position,
-      labelContentId: taskRevisionUnitChecklist.labelContentId,
-      done: taskRevisionUnitChecklist.done,
-      completedBy: taskRevisionUnitChecklist.completedBy,
-      completedAt: taskRevisionUnitChecklist.completedAt,
-    })
-    .from(taskRevisionUnitChecklist)
-    .where(eq(taskRevisionUnitChecklist.revisionId, revision.id))
-    .orderBy(asc(taskRevisionUnitChecklist.unitId), asc(taskRevisionUnitChecklist.position));
+  const loadChecklistRows = () =>
+    db
+      .select({
+        unitId: taskRevisionUnitChecklist.unitId,
+        id: taskRevisionUnitChecklist.checklistItemId,
+        position: taskRevisionUnitChecklist.position,
+        labelContentId: taskRevisionUnitChecklist.labelContentId,
+        done: taskRevisionUnitChecklist.done,
+        completedBy: taskRevisionUnitChecklist.completedBy,
+        completedAt: taskRevisionUnitChecklist.completedAt,
+      })
+      .from(taskRevisionUnitChecklist)
+      .where(eq(taskRevisionUnitChecklist.revisionId, revision.id))
+      .orderBy(asc(taskRevisionUnitChecklist.unitId), asc(taskRevisionUnitChecklist.position));
+
+  let milestoneRows: Awaited<ReturnType<typeof loadMilestoneRows>>;
+  let unitRows: Awaited<ReturnType<typeof loadUnitRows>>;
+  let conditionRows: Awaited<ReturnType<typeof loadConditionRows>>;
+  let checklistRows: Awaited<ReturnType<typeof loadChecklistRows>>;
+  if (options.parallel) {
+    // The KFactory pool has max: 2 connections, so fan out in waves of two to
+    // avoid queuing a checkout for connectionTimeoutMillis (2s).
+    [milestoneRows, unitRows] = await Promise.all([loadMilestoneRows(), loadUnitRows()]);
+    [conditionRows, checklistRows] = await Promise.all([loadConditionRows(), loadChecklistRows()]);
+  } else {
+    milestoneRows = await loadMilestoneRows();
+    unitRows = await loadUnitRows();
+    conditionRows = await loadConditionRows();
+    checklistRows = await loadChecklistRows();
+  }
 
   const conditionsByUnit = new Map<string, SnapshotCondition[]>();
   for (const row of conditionRows) {
@@ -1280,7 +1473,8 @@ async function loadRevisionSnapshot(
   db: Pick<KFactoryDatabase, 'select'>,
   ownerId: string,
   taskId: string,
-  revisionId: string
+  revisionId: string,
+  options: { parallel?: boolean } = {}
 ): Promise<KFactoryTaskSnapshot | null> {
   const [revision] = await db
     .select({
@@ -1305,7 +1499,86 @@ async function loadRevisionSnapshot(
     )
     .limit(1);
   if (!revision) return null;
-  return loadSnapshotRows(db, revision);
+  return loadSnapshotRows(db, revision, options);
+}
+
+type CurrentRevisionRow = {
+  id: string;
+  taskId: string;
+  version: number;
+  promptContentId: string;
+  configurationId: string;
+  configurationRevisionId: string;
+  machineVersion: number;
+  taskState: string;
+  createdAt: Date;
+};
+
+type CurrentTaskAndRevision = {
+  task: TaskRow;
+  revision: CurrentRevisionRow | null;
+};
+
+async function loadCurrentTaskAndRevision(
+  db: Pick<KFactoryDatabase, 'select'>,
+  ownerId: string,
+  taskId: string
+): Promise<CurrentTaskAndRevision | null> {
+  const [row] = await db
+    .select({
+      ...taskRowSelection,
+      revisionId: taskRevisions.id,
+      revisionTaskId: taskRevisions.taskId,
+      revisionVersion: taskRevisions.version,
+      promptContentId: taskRevisions.promptContentId,
+      configurationId: taskRevisions.configurationId,
+      configurationRevisionId: taskRevisions.configurationRevisionId,
+      machineVersion: taskRevisions.machineVersion,
+      taskState: taskRevisions.taskState,
+      revisionCreatedAt: taskRevisions.createdAt,
+    })
+    .from(tasks)
+    .leftJoin(
+      taskRevisions,
+      and(eq(taskRevisions.id, tasks.currentRevisionId), eq(taskRevisions.taskId, tasks.id))
+    )
+    .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
+    .limit(1);
+  if (!row) return null;
+  const task: TaskRow = {
+    id: row.id,
+    version: row.version,
+    currentRevisionId: row.currentRevisionId,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+  if (
+    row.revisionId === null ||
+    row.revisionTaskId === null ||
+    row.revisionVersion === null ||
+    row.promptContentId === null ||
+    row.configurationId === null ||
+    row.configurationRevisionId === null ||
+    row.machineVersion === null ||
+    row.taskState === null ||
+    row.revisionCreatedAt === null
+  ) {
+    return { task, revision: null };
+  }
+  return {
+    task,
+    revision: {
+      id: row.revisionId,
+      taskId: row.revisionTaskId,
+      version: row.revisionVersion,
+      promptContentId: row.promptContentId,
+      configurationId: row.configurationId,
+      configurationRevisionId: row.configurationRevisionId,
+      machineVersion: row.machineVersion,
+      taskState: row.taskState,
+      createdAt: row.revisionCreatedAt,
+    },
+  };
 }
 
 export async function loadTaskCurrentState(
@@ -1322,6 +1595,42 @@ export async function loadTaskCurrentState(
   const snapshot = await loadRevisionSnapshot(db, ownerId, taskId, task.currentRevisionId);
   if (!snapshot) throw new Error('KFactory task revision is unavailable');
   return { task, snapshot };
+}
+
+export type KFactoryLockedTaskState = {
+  task: {
+    id: string;
+    version: number;
+    currentRevisionId: string;
+    createdAt: Date;
+    updatedAt: Date;
+  };
+  snapshot: KFactoryTaskSnapshot;
+  workflow: KFactoryWorkflowDefinition;
+};
+
+export async function lockKFactoryTaskCurrentState(
+  tx: KFactoryTransaction,
+  ownerId: string,
+  taskId: string
+): Promise<KFactoryLockedTaskState | null> {
+  const [task] = await tx
+    .select(taskRowSelection)
+    .from(tasks)
+    .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
+    .limit(1)
+    .for('update');
+  if (!task) return null;
+  const snapshot = await loadRevisionSnapshot(tx, ownerId, taskId, task.currentRevisionId);
+  if (!snapshot) throw new Error('KFactory task revision is unavailable');
+  const workflow = await resolveConfigurationPinWorkflow(
+    tx,
+    ownerId,
+    snapshot.configurationId,
+    snapshot.configurationRevisionId
+  );
+  if (!workflow) throw new Error('KFactory task workflow pin is unavailable');
+  return { task, snapshot, workflow };
 }
 
 export function resolveKFactoryTaskMachineState(
@@ -1513,20 +1822,84 @@ function normalizeUpdateRequest(taskId: string, input: UpdateKFactoryTaskInput) 
   };
 }
 
+export const DEFAULT_KFACTORY_TASK_LIST_LIMIT = 20;
+export const MAX_KFACTORY_TASK_LIST_LIMIT = 100;
+
+export class KFactoryTaskCursorError extends Error {
+  constructor() {
+    super('KFactory task cursor is invalid');
+  }
+}
+
+export const listKFactoryTasksInputSchema = z.object({
+  limit: z.number().int().min(1).max(MAX_KFACTORY_TASK_LIST_LIMIT).optional(),
+  cursor: z.string().nullish(),
+});
+export type ListKFactoryTasksInput = z.infer<typeof listKFactoryTasksInputSchema>;
+
+export type ListKFactoryTasksResult = {
+  tasks: KFactoryTaskSummary[];
+  nextCursor: string | null;
+};
+
+const taskListCursorSchema = z.uuid();
+
 export async function listKFactoryTasks(
   db: KFactoryDatabase,
-  ownerId: string
-): Promise<KFactoryTaskSummary[]> {
-  const rows = await db
+  ownerId: string,
+  input: ListKFactoryTasksInput = {}
+): Promise<ListKFactoryTasksResult> {
+  const parsedInput = listKFactoryTasksInputSchema.safeParse(input);
+  if (!parsedInput.success) throw new Error('KFactory task list input is invalid');
+  const hasCursor = parsedInput.data.cursor !== undefined && parsedInput.data.cursor !== null;
+  // Callers that omit both pagination parameters keep the legacy complete-list behavior.
+  const paginate = parsedInput.data.limit !== undefined || hasCursor;
+  const limit = parsedInput.data.limit ?? DEFAULT_KFACTORY_TASK_LIST_LIMIT;
+
+  let cursor: string | undefined;
+  if (hasCursor) {
+    const parsedCursor = taskListCursorSchema.safeParse(parsedInput.data.cursor);
+    if (!parsedCursor.success) throw new KFactoryTaskCursorError();
+    const [anchor] = await db
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(and(eq(tasks.id, parsedCursor.data), eq(tasks.ownerId, ownerId)))
+      .limit(1);
+    if (!anchor) throw new KFactoryTaskCursorError();
+    cursor = parsedCursor.data;
+  }
+
+  const query = db
     .select(taskSummarySelection)
     .from(tasks)
     .innerJoin(
       taskRevisions,
       and(eq(taskRevisions.id, tasks.currentRevisionId), eq(taskRevisions.taskId, tasks.id))
     )
-    .where(eq(tasks.ownerId, ownerId))
+    .where(
+      and(
+        eq(tasks.ownerId, ownerId),
+        cursor !== undefined
+          ? sql`(${tasks.createdAt}, ${tasks.id}) > (
+              select anchor.created_at, anchor.id
+              from ${tasks} anchor
+              where anchor.id = ${cursor} and anchor.owner_id = ${ownerId}
+            )`
+          : undefined
+      )
+    )
     .orderBy(asc(tasks.createdAt), asc(tasks.id));
-  return rows.map(toSummaryRow);
+  if (!paginate) {
+    const rows = await query;
+    return { tasks: rows.map(toSummaryRow), nextCursor: null };
+  }
+  const rows = await query.limit(limit + 1);
+  const page = rows.slice(0, limit);
+  const lastTask = page.at(-1);
+  return {
+    tasks: page.map(toSummaryRow),
+    nextCursor: rows.length > limit && lastTask ? lastTask.id : null,
+  };
 }
 
 export type KFactoryTaskTreeItem = KFactoryTaskSummary & { milestoneIds: string[] };
@@ -1574,34 +1947,40 @@ export async function getKFactoryTask(
   ownerId: string,
   taskId: string
 ): Promise<KFactoryTask | null> {
-  const current = await loadTaskCurrentState(db, ownerId, taskId);
+  const readDb = limitSelectConcurrency(db, KFACTORY_PG_POOL_MAX);
+  const current = await loadCurrentTaskAndRevision(readDb, ownerId, taskId);
   if (!current) return null;
-  const revisionRows = await db
-    .select({
-      id: taskRevisions.id,
-      version: taskRevisions.version,
-      configurationId: taskRevisions.configurationId,
-      configurationRevisionId: taskRevisions.configurationRevisionId,
-      machineVersion: taskRevisions.machineVersion,
-      createdAt: taskRevisions.createdAt,
-    })
-    .from(taskRevisions)
-    .where(eq(taskRevisions.taskId, taskId))
-    .orderBy(asc(taskRevisions.version));
-  const workflow = await resolveConfigurationPinWorkflow(
-    db,
-    ownerId,
-    current.snapshot.configurationId,
-    current.snapshot.configurationRevisionId
-  );
+  const revision = current.revision;
+  if (!revision) throw new Error('KFactory task revision is unavailable');
+  const [snapshot, revisionRows, workflow] = await Promise.all([
+    loadSnapshotRows(readDb, revision, { parallel: true }),
+    readDb
+      .select({
+        id: taskRevisions.id,
+        version: taskRevisions.version,
+        configurationId: taskRevisions.configurationId,
+        configurationRevisionId: taskRevisions.configurationRevisionId,
+        machineVersion: taskRevisions.machineVersion,
+        createdAt: taskRevisions.createdAt,
+      })
+      .from(taskRevisions)
+      .where(eq(taskRevisions.taskId, taskId))
+      .orderBy(asc(taskRevisions.version)),
+    resolveConfigurationPinWorkflow(
+      readDb,
+      ownerId,
+      revision.configurationId,
+      revision.configurationRevisionId
+    ),
+  ]);
   if (!workflow) throw new Error('KFactory task workflow pin is unavailable');
-  const textById = await loadTaskContentTexts(db, store, ownerId, current.snapshot);
-  const detailed = snapshotToDetailed(current.snapshot, textById);
+  const textById = await loadTaskContentTexts(readDb, store, ownerId, snapshot);
+  const detailed = snapshotToDetailed(snapshot, textById);
   const summary = toSummary({
     ...current.task,
-    configurationId: current.snapshot.configurationId,
-    configurationRevisionId: current.snapshot.configurationRevisionId,
-    machineVersion: current.snapshot.machineVersion,
+    configurationId: snapshot.configurationId,
+    configurationRevisionId: snapshot.configurationRevisionId,
+    machineVersion: snapshot.machineVersion,
   });
   return {
     ...summary,
@@ -1614,7 +1993,7 @@ export async function getKFactoryTask(
       createdAt: row.createdAt.toISOString(),
     })),
     taskMachineVersion: workflow.taskMachine.version,
-    state: resolveKFactoryTaskMachineState(current.snapshot.taskState, workflow),
+    state: resolveKFactoryTaskMachineState(snapshot.taskState, workflow),
     prompt: detailed.prompt,
     milestones: detailed.milestones,
     units: detailed.units,
@@ -1629,7 +2008,9 @@ export async function readKFactoryTaskRevision(
   taskId: string,
   revisionId: string
 ): Promise<KFactoryTaskRevision | null> {
-  const snapshot = await loadRevisionSnapshot(db, ownerId, taskId, revisionId);
+  const snapshot = await loadRevisionSnapshot(db, ownerId, taskId, revisionId, {
+    parallel: true,
+  });
   if (!snapshot) return null;
   const workflow = await resolveConfigurationPinWorkflow(
     db,
@@ -1638,7 +2019,12 @@ export async function readKFactoryTaskRevision(
     snapshot.configurationRevisionId
   );
   if (!workflow) throw new Error('KFactory task workflow pin is unavailable');
-  const textById = await loadTaskContentTexts(db, store, ownerId, snapshot);
+  const textById = await loadTaskContentTextsByIds(
+    db,
+    store,
+    ownerId,
+    collectSnapshotContentIds(snapshot)
+  );
   const detailed = snapshotToDetailed(snapshot, textById);
   return {
     id: snapshot.revisionId,
@@ -1802,12 +2188,8 @@ export async function createKFactoryTask(
       write: async tx => {
         const taskId = randomUUID();
         const revisionId = randomUUID();
-        for (const contentId of uniqueNewContentIds) {
-          await publishKFactoryContent(tx, input.ownerId, contentId);
-        }
-        for (const contentId of uniqueReusedContentIds) {
-          await assertKFactoryContentReady(tx, input.ownerId, contentId);
-        }
+        await publishKFactoryContentBatch(tx, input.ownerId, uniqueNewContentIds);
+        await assertKFactoryContentReadyBatch(tx, input.ownerId, uniqueReusedContentIds);
         const [task] = await tx
           .insert(tasks)
           .values({
@@ -1857,6 +2239,265 @@ export async function createKFactoryTask(
   }
 }
 
+function collectPreviewContentIds(snapshot: KFactoryTaskSnapshot, draft: DraftTask): string[] {
+  const contentIds = new Set<string>();
+  const addComparison = (oldContentId: string | null, slot: TextSlot | null) => {
+    if (!slot) return;
+    if (slot.kind === 'new') {
+      if (oldContentId !== null) contentIds.add(oldContentId);
+      return;
+    }
+    if (oldContentId !== null && oldContentId !== slot.contentId) {
+      contentIds.add(oldContentId);
+      contentIds.add(slot.contentId);
+    }
+  };
+
+  addComparison(snapshot.promptContentId, draft.prompt);
+  const previousMilestones = new Map(
+    snapshot.milestones.map(milestone => [milestone.id, milestone])
+  );
+  for (const milestone of draft.milestones) {
+    const previous = previousMilestones.get(milestone.id);
+    if (!previous) continue;
+    addComparison(previous.planContentId, milestone.plan);
+    addComparison(previous.exitCriteriaContentId, milestone.exitCriteria);
+  }
+  const previousUnits = new Map(snapshot.units.map(unit => [unit.id, unit]));
+  for (const unit of draft.units) {
+    const previous = previousUnits.get(unit.id);
+    if (!previous) continue;
+    addComparison(previous.descriptionContentId, unit.description);
+    const previousChecklist = new Map(previous.checklist.map(item => [item.id, item] as const));
+    for (const item of unit.checklist) {
+      const previousItem = previousChecklist.get(item.id);
+      if (!previousItem) continue;
+      addComparison(previousItem.labelContentId, item.label);
+    }
+  }
+  return [...contentIds];
+}
+
+function buildPreviewDetails(
+  snapshot: KFactoryTaskSnapshot,
+  draft: DraftTask,
+  textById: ReadonlyMap<string, string>
+): {
+  previous: { prompt: string; milestones: KFactoryTaskMilestone[]; units: KFactoryTaskUnit[] };
+  proposed: { prompt: string; milestones: KFactoryTaskMilestone[]; units: KFactoryTaskUnit[] };
+} {
+  const text = (contentId: string): string => {
+    const value = textById.get(contentId);
+    if (value === undefined) throw new Error('KFactory task content is unavailable');
+    return value;
+  };
+  const requireText = (value: string | null): string => {
+    if (value === null) throw new Error('KFactory task content is unavailable');
+    return value;
+  };
+  const compare = (
+    oldContentId: string | null,
+    slot: TextSlot | null
+  ): { previous: string | null; proposed: string | null } => {
+    if (!slot) {
+      return { previous: oldContentId === null ? null : oldContentId, proposed: null };
+    }
+    if (slot.kind === 'new') {
+      return {
+        previous: oldContentId === null ? null : text(oldContentId),
+        proposed: slot.text,
+      };
+    }
+    if (oldContentId === slot.contentId) {
+      return { previous: slot.contentId, proposed: slot.contentId };
+    }
+    if (oldContentId === null) {
+      return { previous: null, proposed: slot.contentId };
+    }
+    return { previous: text(oldContentId), proposed: text(slot.contentId) };
+  };
+  const slotText = (slot: TextSlot | null): string | null => {
+    if (!slot) return null;
+    return slot.kind === 'new' ? slot.text : slot.contentId;
+  };
+
+  const prompt = compare(snapshot.promptContentId, draft.prompt);
+  const previousMilestoneById = new Map(
+    snapshot.milestones.map(milestone => [milestone.id, milestone] as const)
+  );
+  const draftMilestoneById = new Map(
+    draft.milestones.map(milestone => [milestone.id, milestone] as const)
+  );
+  const previousUnitById = new Map(snapshot.units.map(unit => [unit.id, unit] as const));
+  const draftUnitById = new Map(draft.units.map(unit => [unit.id, unit] as const));
+
+  const previousMilestones = snapshot.milestones.map(milestone => {
+    const draftMilestone = draftMilestoneById.get(milestone.id);
+    const plan = draftMilestone
+      ? compare(milestone.planContentId, draftMilestone.plan)
+      : { previous: milestone.planContentId };
+    const exitCriteria = draftMilestone
+      ? compare(milestone.exitCriteriaContentId, draftMilestone.exitCriteria)
+      : { previous: milestone.exitCriteriaContentId };
+    return {
+      id: milestone.id,
+      position: milestone.position,
+      plan: plan.previous,
+      exitCriteria: exitCriteria.previous,
+      outline: milestone.outline,
+    };
+  });
+  const proposedMilestones = draft.milestones.map(milestone => {
+    const previousMilestone = previousMilestoneById.get(milestone.id);
+    if (!previousMilestone) {
+      return {
+        id: milestone.id,
+        position: milestone.position,
+        plan: slotText(milestone.plan),
+        exitCriteria: slotText(milestone.exitCriteria),
+        outline: milestone.outline,
+      };
+    }
+    const plan = compare(previousMilestone.planContentId, milestone.plan);
+    const exitCriteria = compare(previousMilestone.exitCriteriaContentId, milestone.exitCriteria);
+    return {
+      id: milestone.id,
+      position: milestone.position,
+      plan: plan.proposed,
+      exitCriteria: exitCriteria.proposed,
+      outline: milestone.outline,
+    };
+  });
+
+  const previousUnits = snapshot.units.map(unit => {
+    const draftUnit = draftUnitById.get(unit.id);
+    if (!draftUnit) {
+      return {
+        id: unit.id,
+        position: unit.position,
+        milestoneId: unit.milestoneId,
+        description: unit.descriptionContentId,
+        machineVersion: unit.machineVersion,
+        state: unit.state,
+        version: unit.version,
+        checklist: unit.checklist.map(item => ({
+          id: item.id,
+          position: item.position,
+          label: item.labelContentId,
+          done: item.done,
+          completedBy: item.completedBy,
+          completedAt: item.completedAt ? item.completedAt.toISOString() : null,
+        })),
+        conditions: unit.conditions.map(condition => ({
+          condition: condition.condition,
+          workItemId: condition.prerequisiteUnitId,
+          state: condition.prerequisiteState,
+        })),
+      };
+    }
+    const description = compare(unit.descriptionContentId, draftUnit.description);
+    const draftChecklist = new Map(draftUnit.checklist.map(item => [item.id, item] as const));
+    return {
+      id: unit.id,
+      position: unit.position,
+      milestoneId: unit.milestoneId,
+      description: requireText(description.previous),
+      machineVersion: unit.machineVersion,
+      state: unit.state,
+      version: unit.version,
+      checklist: unit.checklist.map(item => {
+        const draftItem = draftChecklist.get(item.id);
+        const label = draftItem
+          ? compare(item.labelContentId, draftItem.label)
+          : { previous: item.labelContentId };
+        return {
+          id: item.id,
+          position: item.position,
+          label: requireText(label.previous),
+          done: item.done,
+          completedBy: item.completedBy,
+          completedAt: item.completedAt ? item.completedAt.toISOString() : null,
+        };
+      }),
+      conditions: unit.conditions.map(condition => ({
+        condition: condition.condition,
+        workItemId: condition.prerequisiteUnitId,
+        state: condition.prerequisiteState,
+      })),
+    };
+  });
+  const proposedUnits = draft.units.map(unit => {
+    const previousUnit = previousUnitById.get(unit.id);
+    if (!previousUnit) {
+      return {
+        id: unit.id,
+        position: unit.position,
+        milestoneId: unit.milestoneId,
+        description: requireText(slotText(unit.description)),
+        machineVersion: unit.machineVersion,
+        state: unit.state,
+        version: unit.version,
+        checklist: unit.checklist.map(item => ({
+          id: item.id,
+          position: item.position,
+          label: requireText(slotText(item.label)),
+          done: item.done,
+          completedBy: item.completedBy,
+          completedAt: item.completedAt ? item.completedAt.toISOString() : null,
+        })),
+        conditions: unit.conditions.map(condition => ({
+          condition: condition.condition,
+          workItemId: condition.workItemId,
+          state: condition.state,
+        })),
+      };
+    }
+    const description = compare(previousUnit.descriptionContentId, unit.description);
+    const previousChecklist = new Map(previousUnit.checklist.map(item => [item.id, item] as const));
+    return {
+      id: unit.id,
+      position: unit.position,
+      milestoneId: unit.milestoneId,
+      description: requireText(description.proposed),
+      machineVersion: unit.machineVersion,
+      state: unit.state,
+      version: unit.version,
+      checklist: unit.checklist.map(item => {
+        const previousItem = previousChecklist.get(item.id);
+        const label = previousItem
+          ? compare(previousItem.labelContentId, item.label)
+          : { proposed: slotText(item.label) };
+        return {
+          id: item.id,
+          position: item.position,
+          label: requireText(label.proposed),
+          done: item.done,
+          completedBy: item.completedBy,
+          completedAt: item.completedAt ? item.completedAt.toISOString() : null,
+        };
+      }),
+      conditions: unit.conditions.map(condition => ({
+        condition: condition.condition,
+        workItemId: condition.workItemId,
+        state: condition.state,
+      })),
+    };
+  });
+
+  return {
+    previous: {
+      prompt: requireText(prompt.previous),
+      milestones: previousMilestones,
+      units: previousUnits,
+    },
+    proposed: {
+      prompt: requireText(prompt.proposed),
+      milestones: proposedMilestones,
+      units: proposedUnits,
+    },
+  };
+}
+
 export async function previewKFactoryTask(
   db: KFactoryDatabase,
   store: KFactoryBlobStore,
@@ -1892,9 +2533,13 @@ export async function previewKFactoryTask(
     return { status: 'invalid_request' };
   }
 
-  const previousTextById = await loadTaskContentTexts(db, store, input.ownerId, current.snapshot);
-  const previous = snapshotToDetailed(current.snapshot, previousTextById);
-  const proposed = draftToDetailed(draft, previousTextById);
+  const previewTextById = await loadTaskContentTextsByIds(
+    db,
+    store,
+    input.ownerId,
+    collectPreviewContentIds(current.snapshot, draft)
+  );
+  const { previous, proposed } = buildPreviewDetails(current.snapshot, draft, previewTextById);
   const changes = diffTaskSnapshots(current.snapshot, previous, draft, proposed);
   return {
     status: 'preview',
@@ -2156,6 +2801,7 @@ export async function reviseKFactoryTask(
   if (!validateDraftStructure(draft, { taskId: input.taskId, workflow })) {
     return { status: 'invalid_request' };
   }
+  await reuseUnchangedDraftTexts(db, store, input.ownerId, draft);
 
   const stagedIds = await stageKFactoryContentBatch(
     db,
@@ -2191,12 +2837,8 @@ export async function reviseKFactoryTask(
           .returning(taskRowSelection);
         if (!updated) throw new KFactoryTaskStaleError();
 
-        for (const contentId of uniqueNewContentIds) {
-          await publishKFactoryContent(tx, input.ownerId, contentId);
-        }
-        for (const contentId of uniqueReusedContentIds) {
-          await assertKFactoryContentReady(tx, input.ownerId, contentId);
-        }
+        await publishKFactoryContentBatch(tx, input.ownerId, uniqueNewContentIds);
+        await assertKFactoryContentReadyBatch(tx, input.ownerId, uniqueReusedContentIds);
         await tx.insert(taskRevisions).values({
           id: revisionId,
           taskId: input.taskId,

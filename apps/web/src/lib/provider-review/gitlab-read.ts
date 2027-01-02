@@ -298,6 +298,35 @@ export async function getMergeRequest(
   }
 }
 
+/**
+ * The MR's merge state and head sha only. Merge reconciliation compares these
+ * against an in-flight merge, so this reader never requests the head commit
+ * or walks diff pages. The head sha matches the write-path fence: the diff
+ * head sha, falling back to the detail sha when diff refs are absent.
+ */
+export async function getMergeRequestStateAndHead(
+  owner: GitLabReviewOwner,
+  projectPath: string,
+  mrIid: number,
+  instanceHint?: string
+): Promise<Pick<ProviderPrSummary, 'state' | 'headSha'>> {
+  const access = await authorizeProject(owner, projectPath, instanceHint);
+  try {
+    const detail = await fetchGitLabMergeRequest({
+      accessToken: access.accessToken,
+      projectId: access.projectPath,
+      mrIid,
+      instanceUrl: access.instanceUrl,
+    });
+    return {
+      state: mapMergeRequestState(detail.state),
+      headSha: detail.diff_refs?.head_sha || detail.sha,
+    };
+  } catch (error) {
+    throw classifyGitLabErrorForOwner(error, owner);
+  }
+}
+
 /** One page of changed files. `cursor` is the opaque page token from a prior call. */
 export async function listChangedFiles(
   owner: GitLabReviewOwner,

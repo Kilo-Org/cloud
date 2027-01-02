@@ -7,6 +7,7 @@ import { TRPCError } from '@trpc/server';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
 import {
   DEFAULT_SESSION_SORT,
+  storedCloudAgentSessionIdSchema,
   timestampSessionSortBySchema,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -24,6 +25,12 @@ import {
 } from '@/lib/r2/cli-sessions';
 import { escapeLikePattern } from '@/lib/sql-like';
 import {
+  COMPOSITE_TIMESTAMP_CURSOR_PATTERN,
+  LEGACY_TIMESTAMP_CURSOR_PATTERN,
+  formatPgTimestampToUtcIso,
+  timestampCursorSchema,
+} from '@/lib/timestamp-cursor';
+import {
   blobUrlColumns,
   copySessionBlobs,
   deleteShareBlobsWithRetry,
@@ -39,12 +46,10 @@ import {
   withOwnerCopyTurn,
   type CopiedSessionBlobUrls,
 } from '@/lib/cli-sessions/session-copies';
+import type { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import {
-  assertSignedOrganizationScope,
-  ensureOrganizationAccess,
-} from '@kilocode/web-shared/routers/organizations/utils';
-import {
-  resolveAccessibleOrganizationIds,
+  assertCliSessionTenant,
+  resolveSessionTenants,
   tenantCondition,
   type AccessibleOrganizationsContext,
 } from './accessible-organizations';
@@ -111,30 +116,15 @@ const organizationIdField = z.uuid().nullable().optional();
 
 const sessionIdField = z.uuid();
 
-const cloudAgentSessionIdField = z.string().min(1).max(255);
-
-// Portable flag-free patterns shared verbatim by Zod and the generated MCP JSON Schema:
-// valid Gregorian UTC ISO 8601 datetime excluding year 0000 (which PostgreSQL rejects on
-// timestamptz cast), paired with the same RFC 9562 / nil / max UUID grammar as `z.uuid()`.
-const NON_ZERO_YEAR_SOURCE = '(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])';
-const NON_ZERO_LEAP_YEAR_SOURCE =
-  '(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)';
-const UTC_ISO_DATETIME_SOURCE = `(?:${NON_ZERO_LEAP_YEAR_SOURCE}-02-29|${NON_ZERO_YEAR_SOURCE}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z`;
-const UUID_SOURCE =
-  '(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)';
-
-const LEGACY_LIST_CURSOR_PATTERN = new RegExp(`^${UTC_ISO_DATETIME_SOURCE}$`);
-const COMPOSITE_LIST_CURSOR_PATTERN = new RegExp(`^${UTC_ISO_DATETIME_SOURCE}\\|${UUID_SOURCE}$`);
-
 type ParsedListCursor =
   | { kind: 'timestamp'; timestamp: string }
   | { kind: 'composite'; timestamp: string; sessionId: string };
 
 function parseListCursor(cursor: string): ParsedListCursor | null {
-  if (LEGACY_LIST_CURSOR_PATTERN.test(cursor)) {
+  if (LEGACY_TIMESTAMP_CURSOR_PATTERN.test(cursor)) {
     return { kind: 'timestamp', timestamp: cursor };
   }
-  if (!COMPOSITE_LIST_CURSOR_PATTERN.test(cursor)) {
+  if (!COMPOSITE_TIMESTAMP_CURSOR_PATTERN.test(cursor)) {
     return null;
   }
   const separator = cursor.indexOf('|');
@@ -145,41 +135,14 @@ function parseListCursor(cursor: string): ParsedListCursor | null {
   };
 }
 
-/**
- * Normalize a PostgreSQL timestamptz string to UTC ISO 8601 without losing
- * sub-millisecond microseconds (`Date#toISOString` truncates to milliseconds).
- */
-export function formatPgTimestampToUtcIso(pgTimestamp: string): string {
-  const match =
-    /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)$/.exec(
-      pgTimestamp.trim()
-    );
-  if (!match) {
-    return new Date(pgTimestamp).toISOString();
-  }
-  const [, datePart, timePart, fractionalPart, rawOffset] = match;
-  let offset = rawOffset;
-  if (/^[+-]\d{2}$/.test(offset)) {
-    offset = `${offset}:00`;
-  } else if (/^[+-]\d{4}$/.test(offset)) {
-    offset = `${offset.slice(0, 3)}:${offset.slice(3)}`;
-  }
-  const wholeSecondUtc = new Date(`${datePart}T${timePart}${offset}`).toISOString().slice(0, 19);
-  const trimmedFraction = fractionalPart ? fractionalPart.slice(0, 6).replace(/0+$/, '') : '';
-  return trimmedFraction ? `${wholeSecondUtc}.${trimmedFraction}Z` : `${wholeSecondUtc}Z`;
-}
+export { formatPgTimestampToUtcIso };
 
 function encodeListCursor(pgTimestamp: string, sessionId: string): string {
   return `${formatPgTimestampToUtcIso(pgTimestamp)}|${sessionId}`;
 }
 
-const ListSessionsCursorSchema = z.union([
-  z.string().regex(LEGACY_LIST_CURSOR_PATTERN, 'Invalid pagination cursor'),
-  z.string().regex(COMPOSITE_LIST_CURSOR_PATTERN, 'Invalid pagination cursor'),
-]);
-
 const ListSessionsInputSchema = z.object({
-  cursor: ListSessionsCursorSchema.optional(),
+  cursor: timestampCursorSchema.optional(),
   limit: sessionListLimitSchema,
   createdOnPlatform: createdOnPlatformFilter.optional(),
   orderBy: timestampSessionSortBySchema.optional().default(DEFAULT_SESSION_SORT),
@@ -205,7 +168,7 @@ const CreateSessionInputSchema = z.object({
   last_model: lastModelField,
   organization_id: organizationIdField,
   parent_session_id: z.uuid().nullable().optional(),
-  cloud_agent_session_id: cloudAgentSessionIdField.optional(),
+  cloud_agent_session_id: storedCloudAgentSessionIdSchema.optional(),
 });
 
 const GetSessionInputSchema = z.object({
@@ -521,48 +484,6 @@ async function assertCloudAgentSessionOwnership(
   }
 }
 
-/**
- * The stored row's tenant decides: a signed or personal-only delegated
- * credential acts only in its own tenant, and an organization row also needs
- * live membership. Ownership (`kilo_user_id`) alone never admits.
- */
-async function assertCliSessionTenant(
-  ctx: CliSessionTenantContext,
-  session: { organization_id: string | null }
-): Promise<void> {
-  assertSignedOrganizationScope(ctx, session.organization_id ?? undefined);
-  if (session.organization_id) {
-    await ensureOrganizationAccess(ctx, session.organization_id);
-  }
-}
-
-/**
- * The tenants a list may read, where `null` is the personal tenant: a
- * personal-only delegated grant reads personal rows only, a signed organization
- * credential reads its own organization, and any named organization needs live
- * access. An unfiltered list reads personal rows and the live organizations
- * whose SSO policy admits the credential.
- */
-async function resolveCliSessionListTenants(
-  ctx: CliSessionScopeContext,
-  organizationId: string | null | undefined
-): Promise<(string | null)[]> {
-  if (ctx.utsPersonalScopeOnly === true) {
-    assertSignedOrganizationScope(ctx, organizationId ?? undefined);
-    return [null];
-  }
-  if (organizationId === null) {
-    assertSignedOrganizationScope(ctx, undefined);
-    return [null];
-  }
-  const scopedOrganizationId = organizationId ?? ctx.signedOrganizationId;
-  if (scopedOrganizationId === undefined) {
-    return [null, ...(await resolveAccessibleOrganizationIds(ctx))];
-  }
-  await ensureOrganizationAccess(ctx, scopedOrganizationId);
-  return [scopedOrganizationId];
-}
-
 /** The tenant predicate a session write binds to the tenant it authorized. */
 function sessionTenantCondition(organizationId: string | null): SQL {
   return organizationId === null
@@ -574,18 +495,11 @@ async function createCliSession(
   ctx: CliSessionScopeContext & { user: { id: string } },
   input: z.infer<typeof CreateSessionInputSchema>
 ) {
-  assertSignedOrganizationScope(ctx, input.organization_id ?? undefined);
-  if (input.organization_id) {
-    await ensureOrganizationAccess(ctx, input.organization_id);
-  }
+  await assertCliSessionTenant(ctx, input.organization_id ?? null);
 
   if (input.parent_session_id) {
     const parentSession = await getSessionWithExistsCheck(input.parent_session_id, ctx.user.id);
-    assertSignedOrganizationScope(ctx, parentSession.organization_id ?? undefined);
-
-    if (parentSession.organization_id) {
-      await ensureOrganizationAccess(ctx, parentSession.organization_id);
-    }
+    await assertCliSessionTenant(ctx, parentSession.organization_id);
   }
 
   if (input.cloud_agent_session_id) {
@@ -613,7 +527,7 @@ async function createCliSession(
 export const cliSessionsRouter = createTRPCRouter({
   list: baseProcedure.input(ListSessionsInputSchema).query(async ({ ctx, input }) => {
     const { cursor, limit, createdOnPlatform, orderBy, gitUrl } = input;
-    const tenants = await resolveCliSessionListTenants(ctx, input.organizationId);
+    const tenants = await resolveSessionTenants(ctx, input.organizationId);
 
     const whereConditions: SQL[] = [
       eq(cliSessions.kilo_user_id, ctx.user.id),
@@ -663,7 +577,7 @@ export const cliSessionsRouter = createTRPCRouter({
 
   search: baseProcedure.input(SearchInputSchema).query(async ({ ctx, input }) => {
     const { search_string, limit, offset, createdOnPlatform, gitUrl } = input;
-    const tenants = await resolveCliSessionListTenants(ctx, input.organizationId);
+    const tenants = await resolveSessionTenants(ctx, input.organizationId);
     const escapedSearch = escapeLikePattern(search_string);
 
     const whereCondition = and(
@@ -675,21 +589,31 @@ export const cliSessionsRouter = createTRPCRouter({
       ...buildScopeConditions({ tenants, createdOnPlatform, gitUrl })
     );
 
-    const [[countResult], results] = await Promise.all([
-      db
-        .select({ count: sql<string>`count(*)` })
-        .from(cliSessions)
-        .where(whereCondition),
-      db
-        .select(commonSessionFields)
-        .from(cliSessions)
-        .where(whereCondition)
-        .orderBy(desc(cliSessions.created_at))
-        .limit(limit)
-        .offset(offset),
-    ]);
+    const rows = await db
+      .select({
+        ...commonSessionFields,
+        total_count: sql<number>`count(*) over()`,
+      })
+      .from(cliSessions)
+      .where(whereCondition)
+      .orderBy(desc(cliSessions.created_at))
+      .limit(limit)
+      .offset(offset);
 
-    const total = countResult?.count ? Number(countResult.count) : 0;
+    if (rows.length === 0) {
+      let total = 0;
+      if (offset > 0) {
+        const [countRow] = await db
+          .select({ total: sql<string>`count(*)` })
+          .from(cliSessions)
+          .where(whereCondition);
+        total = countRow?.total ? Number(countRow.total) : 0;
+      }
+      return { results: [], total, limit, offset };
+    }
+
+    const total = Number(rows[0]?.total_count ?? 0);
+    const results = rows.map(({ total_count: _totalCount, ...session }) => session);
 
     return {
       results,
@@ -713,7 +637,7 @@ export const cliSessionsRouter = createTRPCRouter({
     const { session_id, include_blob_urls } = input;
 
     const session = await getSessionWithExistsCheck(session_id, ctx.user.id, include_blob_urls);
-    await assertCliSessionTenant(ctx, session);
+    await assertCliSessionTenant(ctx, session.organization_id);
     return session;
   }),
 
@@ -721,15 +645,12 @@ export const cliSessionsRouter = createTRPCRouter({
     const { session_id, ...fields } = input;
 
     const existingSession = await getSessionWithExistsCheck(session_id, ctx.user.id);
-    await assertCliSessionTenant(ctx, existingSession);
+    await assertCliSessionTenant(ctx, existingSession.organization_id);
     const organizationChanged =
       input.organization_id !== undefined &&
       input.organization_id !== existingSession.organization_id;
     if (input.organization_id !== undefined) {
-      assertSignedOrganizationScope(ctx, input.organization_id ?? undefined);
-      if (input.organization_id) {
-        await ensureOrganizationAccess(ctx, input.organization_id);
-      }
+      await assertCliSessionTenant(ctx, input.organization_id);
       if (organizationChanged && existingSession.cloud_agent_session_id) {
         await assertCloudAgentSessionOwnership(
           ctx,
@@ -772,7 +693,7 @@ export const cliSessionsRouter = createTRPCRouter({
     const { session_id } = input;
 
     const existing = await getSessionWithExistsCheck(session_id, ctx.user.id);
-    await assertCliSessionTenant(ctx, existing);
+    await assertCliSessionTenant(ctx, existing.organization_id);
 
     const shareCopyIds = await db.transaction(async tx => {
       const [locked] = await tx
@@ -821,10 +742,11 @@ export const cliSessionsRouter = createTRPCRouter({
       });
     }
 
-    await deleteShareBlobsWithRetry(shareCopyIds).catch(() => {
+    const shareCopyCleanup = deleteShareBlobsWithRetry(shareCopyIds).catch(() => {
       errorExceptInTest('Failed to clean up deleted session share copies', { shareCopyIds });
     });
-    await deleteBlobs(session_id, sessionBlobRefs('sessions'));
+    const sessionBlobCleanup = deleteBlobs(session_id, sessionBlobRefs('sessions'));
+    await Promise.all([shareCopyCleanup, sessionBlobCleanup]);
 
     return { success: true, session_id };
   }),
@@ -833,7 +755,7 @@ export const cliSessionsRouter = createTRPCRouter({
     const { session_id, shared_state } = input;
 
     const existing = await getSessionWithExistsCheck(session_id, ctx.user.id);
-    await assertCliSessionTenant(ctx, existing);
+    await assertCliSessionTenant(ctx, existing.organization_id);
 
     return publishSharedSessionCopy({
       kiloUserId: ctx.user.id,
@@ -845,7 +767,7 @@ export const cliSessionsRouter = createTRPCRouter({
 
   fork: baseProcedure.input(ForkSessionInputSchema).mutation(async ({ ctx, input }) => {
     const forkableSession = await getForkableSession(input, ctx.user.id);
-    await assertCliSessionTenant(ctx, forkableSession);
+    await assertCliSessionTenant(ctx, forkableSession.organization_id);
 
     const title = forkableSession.title
       ? `Forked from "${forkableSession.title}"`
@@ -872,7 +794,7 @@ export const cliSessionsRouter = createTRPCRouter({
     .input(
       z.object({
         kilo_session_id: sessionIdField,
-        cloud_agent_session_id: cloudAgentSessionIdField,
+        cloud_agent_session_id: storedCloudAgentSessionIdSchema,
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -892,7 +814,7 @@ export const cliSessionsRouter = createTRPCRouter({
           message: 'Kilo session not found',
         });
       }
-      await assertCliSessionTenant(ctx, existing);
+      await assertCliSessionTenant(ctx, existing.organization_id);
       await assertCloudAgentSessionOwnership(
         ctx,
         existing.organization_id,
@@ -925,7 +847,7 @@ export const cliSessionsRouter = createTRPCRouter({
   getByCloudAgentSessionId: baseProcedure
     .input(
       z.object({
-        cloud_agent_session_id: cloudAgentSessionIdField,
+        cloud_agent_session_id: storedCloudAgentSessionIdSchema,
       })
     )
     .query(async ({ input, ctx }) => {
@@ -946,7 +868,7 @@ export const cliSessionsRouter = createTRPCRouter({
         });
       }
 
-      await assertCliSessionTenant(ctx, session);
+      await assertCliSessionTenant(ctx, session.organization_id);
       return session;
     }),
 
@@ -954,7 +876,7 @@ export const cliSessionsRouter = createTRPCRouter({
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithExistsCheck(input.session_id, ctx.user.id);
-      await assertCliSessionTenant(ctx, session);
+      await assertCliSessionTenant(ctx, session.organization_id);
 
       if (!session.ui_messages_blob_url) {
         return { messages: [] };
@@ -969,7 +891,7 @@ export const cliSessionsRouter = createTRPCRouter({
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithExistsCheck(input.session_id, ctx.user.id);
-      await assertCliSessionTenant(ctx, session);
+      await assertCliSessionTenant(ctx, session.organization_id);
 
       if (!session.git_state_blob_url) {
         return null;
@@ -984,7 +906,7 @@ export const cliSessionsRouter = createTRPCRouter({
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithExistsCheck(input.session_id, ctx.user.id);
-      await assertCliSessionTenant(ctx, session);
+      await assertCliSessionTenant(ctx, session.organization_id);
 
       if (!session.api_conversation_history_blob_url) {
         return { history: [] };
@@ -1023,9 +945,9 @@ export const cliSessionsRouter = createTRPCRouter({
         });
       }
 
-      assertSignedOrganizationScope(ctx, review.owned_by_organization_id ?? undefined);
+      await assertCliSessionTenant(ctx, review.owned_by_organization_id);
       if (review.owned_by_organization_id) {
-        await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
+        // Organization access was verified by assertCliSessionTenant above.
       } else if (review.owned_by_user_id) {
         if (review.owned_by_user_id !== ctx.user.id) {
           throw new TRPCError({

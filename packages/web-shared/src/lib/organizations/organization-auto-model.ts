@@ -51,11 +51,15 @@ import {
 export {
   getOrganizationAutoRoute,
   hasOrganizationAutoRoute,
+  isOrganizationAutoConfigured,
+  isOrganizationAutoEligible,
+  isOrganizationAutoEnabled,
   isOrganizationAutoTargetModel,
   MAX_ORGANIZATION_AUTO_ROUTES,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import {
   hasActiveOrganizationModelPolicy,
+  isOrganizationAutoEligible,
   isOrganizationAutoTargetModel,
   organizationCustomRouterTargetReference,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
@@ -288,10 +292,6 @@ export const DEFAULT_ORGANIZATION_AUTO_MODEL_SETTINGS: OrganizationAutoModelSett
   fallback_model: KILO_AUTO_BALANCED_MODEL.id,
 };
 
-export function isOrganizationAutoEligible(organization: Pick<Organization, 'plan'>): boolean {
-  return hasEnforcedModelRestrictions(organization);
-}
-
 // The rollout is actor-scoped so flagged admins can configure eligible organizations early.
 export async function assertOrganizationAutoWriteEnabled(userId: string): Promise<void> {
   if (
@@ -312,17 +312,6 @@ export function assertOrganizationAutoEligible(organization: Pick<Organization, 
       message: 'Organization Auto is only available for Enterprise organizations.',
     });
   }
-}
-
-export function isOrganizationAutoConfigured(organization: Organization): boolean {
-  return isOrganizationAutoEligible(organization) && !!organization.settings.org_auto_model;
-}
-
-export function isOrganizationAutoEnabled(organization: Organization): boolean {
-  return (
-    isOrganizationAutoConfigured(organization) &&
-    organization.settings.default_model === ORG_AUTO_MODEL.id
-  );
 }
 
 export function getOrganizationAutoSettings(

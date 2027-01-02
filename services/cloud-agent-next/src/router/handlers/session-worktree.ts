@@ -58,6 +58,7 @@ import { generateSessionId } from '../../session-identity.js';
 import { buildControlPlaneSandboxSelection } from '../../session/control-plane-session-input.js';
 import { createMessageId } from '../../session/message-id.js';
 import { preflightAndQueuePromptMessage } from '../../session/queue-message.js';
+import { fetchSessionMetadata } from '../../session/metadata.js';
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { classifyStoredInitialTurn } from '../../session/initial-turn-outcome.js';
 import {
@@ -451,7 +452,7 @@ export async function loadWorkspaceSource(
   ctx: TRPCContext,
   workspaceId: CloudAgentWorktreeId,
   organizationId: string | undefined,
-  options?: { allowInteractiveOrigin?: boolean }
+  options?: { allowInteractiveOrigin?: boolean; verifiedOrganizationId?: string | undefined }
 ): Promise<WorktreeSource> {
   if (ctx.botId !== undefined || ctx.cloudAgentAuthority !== undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
@@ -459,7 +460,10 @@ export async function loadWorkspaceSource(
   const normalizedOrganizationId =
     organizationId === undefined ? undefined : canonicalOrganizationId(organizationId);
   assertHostedTenant(effectiveHostedTenant(ctx), normalizedOrganizationId);
-  if (normalizedOrganizationId) {
+  if (
+    normalizedOrganizationId &&
+    !sameOrganizationId(options?.verifiedOrganizationId, normalizedOrganizationId)
+  ) {
     await assertOrganizationMembership(db, ctx.userId, normalizedOrganizationId);
   }
 
@@ -1927,12 +1931,33 @@ const createWorktreeChatHandler = cloudAgentManagedProcedure
       })
     );
     if (authority) {
+      const verifiedAuthority =
+        result.replayed !== true &&
+        authority.ownerId === ctx.userId &&
+        sameOrganizationId(source.ownership.organizationId, authority.organizationId)
+          ? authority
+          : undefined;
+      const stub = getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId);
+      const hint = {
+        cloudAgentSessionId: result.cloudAgentSessionId,
+        worktreeId: result.worktreeId,
+      };
       try {
-        await getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId).recordChild({
-          cloudAgentSessionId: result.cloudAgentSessionId,
-          worktreeId: result.worktreeId,
+        await stub.recordChild({
+          ...hint,
+          ...(verifiedAuthority === undefined ? {} : { authority: verifiedAuthority }),
         });
       } catch {
+        if (verifiedAuthority !== undefined) {
+          // A rejected verified write must still leave a discovery hint; the
+          // verification retry can repair it later.
+          try {
+            await stub.recordChild(hint);
+            return result;
+          } catch {
+            // fall through to the diagnostic
+          }
+        }
         logControlDiagnostic(
           'worktree_chat_child_registry_write_failed',
           { cloudAgentSessionId: result.cloudAgentSessionId, worktreeId: result.worktreeId },
@@ -2113,6 +2138,8 @@ export async function createWorkspaceCallbackSession(input: {
   userId: string;
   authToken: string;
   organizationId: string | undefined;
+  /** Organization membership established by this callback's workspace delegation. */
+  verifiedOrganizationId?: string;
   workspaceId: CloudAgentWorktreeId;
   operationKey: string;
   siblingSessionId: string;
@@ -2130,6 +2157,9 @@ export async function createWorkspaceCallbackSession(input: {
   };
   const source = await loadWorkspaceSource(db, ctx, input.workspaceId, input.organizationId, {
     allowInteractiveOrigin: true,
+    ...(input.verifiedOrganizationId === undefined
+      ? {}
+      : { verifiedOrganizationId: input.verifiedOrganizationId }),
   });
   const fingerprint = await sha256Hex(
     JSON.stringify({
@@ -2141,6 +2171,14 @@ export async function createWorkspaceCallbackSession(input: {
     })
   );
   const deliver = async (progress: OperationProgress, rowId: string): Promise<void> => {
+    const destinationMetadata = fetchSessionMetadata(
+      ctx.env,
+      ctx.userId,
+      progress.cloudAgentSessionId
+    ).then(
+      metadata => ({ ok: true as const, metadata }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
     const state = await initialTurnState(ctx, progress, input.messageId);
     if (state === 'admitted') return;
     if (state === 'failed') {
@@ -2151,6 +2189,9 @@ export async function createWorkspaceCallbackSession(input: {
       }).catch(() => undefined);
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'session_creation_failed' });
     }
+    const metadataOutcome = await destinationMetadata;
+    if (!metadataOutcome.ok) throw metadataOutcome.error;
+    const prefetchedMetadata = metadataOutcome.metadata;
     try {
       await preflightAndQueuePromptMessage(
         {
@@ -2162,6 +2203,7 @@ export async function createWorkspaceCallbackSession(input: {
           executionCtx: ctx.executionCtx,
           userId: ctx.userId,
           authToken: ctx.authToken,
+          prefetchedMetadata,
         },
         'workspace_callback'
       );

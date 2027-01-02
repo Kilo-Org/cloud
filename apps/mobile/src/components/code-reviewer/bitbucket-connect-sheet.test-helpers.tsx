@@ -224,11 +224,6 @@ vi.mock('@/components/code-reviewer/bitbucket-oauth-management', async () => {
   return {
     BitbucketOAuthManagement: (props: Record<string, unknown>) =>
       h('BitbucketOAuthManagement', props),
-    isBitbucketOAuthAttentionStatus: (
-      status: { method?: string; status?: string } | undefined
-    ): boolean =>
-      status?.method === 'oauth' &&
-      (status.status === 'workspace_selection_required' || status.status === 'reconnect_required'),
   };
 });
 

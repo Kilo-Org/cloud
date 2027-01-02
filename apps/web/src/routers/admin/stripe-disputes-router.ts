@@ -17,6 +17,7 @@ import {
   stripeDisputeDashboardUrl,
 } from '@/lib/stripe/disputes';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import {
   DISPUTE_OWNER_FILTER_VALUES,
   DISPUTE_STATUS_FILTER_VALUES,
@@ -282,7 +283,7 @@ export const adminStripeDisputesRouter = createTRPCRouter({
     };
   }),
 
-  accept: adminProcedure
+  accept: creditManagerProcedure
     .meta({
       adminAudit: {
         kind: 'declarative',

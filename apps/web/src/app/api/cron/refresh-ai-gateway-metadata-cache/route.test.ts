@@ -47,6 +47,7 @@ describe('GET /api/cron/refresh-ai-gateway-metadata-cache', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(summary);
+    expect(mockRefreshMetadataCache).toHaveBeenCalledWith({ skipFresh: true });
     expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith({ outcome: 'succeeded', ...summary });
   });
 

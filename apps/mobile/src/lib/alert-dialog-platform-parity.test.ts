@@ -187,21 +187,12 @@ describe('one implementation for both platforms on the alert dialog path', () =>
     }
   });
 
-  it('keeps the alert dialog theme when the styles file has no style yet', async () => {
-    // styles.xml can reach the mod without a `<style>` array (the plugin's
-    // fallback path). Pushing the overlay into a throwaway array there would
-    // silently drop it, so the mod must write the array back to modResults.
+  it('rejects a styles file missing the activity theme', async () => {
     const config = loadConfig();
     const androidMods = config.mods.android ?? {};
 
-    const styles = await runAndroidMod(config, androidMods.styles, { resources: {} });
-
-    expect(styles.resources.style?.map(style => style.$.name)).toEqual([
-      'AppAlertDialogButton',
-      'AppAlertDialogTheme',
-    ]);
-    expect(styleValue(styles, 'AppAlertDialogTheme', 'colorAccent')).toBe(
-      '@color/app_dialog_action'
+    await expect(runAndroidMod(config, androidMods.styles, { resources: {} })).rejects.toThrow(
+      /withAndroidAlertDialogTheme.*missing.*AppTheme/
     );
   });
 

@@ -153,6 +153,26 @@ describe('todoLinkCandidates', () => {
       })
     ).toEqual([]);
   });
+
+  it('excludes sessions from a different provider when the list names a provider URL', () => {
+    const mixedProviderSessions = [
+      ...sessions,
+      { session_id: 's-gitlab', git_url: 'https://gitlab.com/drain-labs/notes.git' },
+      { session_id: 's-bitbucket', git_url: 'https://bitbucket.org/drain-labs/notes' },
+    ];
+    expect(
+      todoLinkCandidates(mixedProviderSessions, {
+        repository: 'https://gitlab.com/drain-labs/notes',
+        linkedSessionIds: linkedNone,
+      }).map(session => session.session_id)
+    ).toEqual(['s-gitlab']);
+    expect(
+      todoLinkCandidates(mixedProviderSessions, {
+        repository: 'https://github.com/drain-labs/notes',
+        linkedSessionIds: linkedNone,
+      }).map(session => session.session_id)
+    ).toEqual(['s-https', 's-ssh']);
+  });
 });
 
 describe('list repository mapping', () => {
@@ -169,12 +189,55 @@ describe('list repository mapping', () => {
     expect(todoListRepoSelection('other/repo', repositories)).toBe('github:other/repo');
   });
 
+  it('ignores rows with non-canonical providers', () => {
+    expect(
+      todoListRepoSelection('owner/repo', [
+        { platform: 'gitea', fullName: 'Owner/Repo' },
+        { platform: 'gitlab', fullName: 'Owner/Repo' },
+      ])
+    ).toBe('gitlab:Owner/Repo');
+  });
+
+  it('retains a GitLab-only matching row', () => {
+    expect(todoListRepoSelection('owner/repo', repositories.slice(0, 1))).toBe('gitlab:Owner/Repo');
+  });
+
   it('is empty without a repository', () => {
     expect(todoListRepoSelection(null, repositories)).toBe('');
   });
 
-  it('stores the full name of a picker value', () => {
-    expect(todoListGitUrl('gitlab:group/project')).toBe('group/project');
+  it('preserves the provider in a canonical repository URL', () => {
+    expect(todoListGitUrl('github:owner/repo')).toBe('https://github.com/owner/repo');
+    expect(todoListGitUrl('gitlab:group/project')).toBe('https://gitlab.com/group/project');
+    expect(todoListGitUrl('gitlab:group/sub/project')).toBe('https://gitlab.com/group/sub/project');
+    expect(todoListGitUrl('bitbucket:workspace/repo')).toBe('https://bitbucket.org/workspace/repo');
     expect(todoListGitUrl('')).toBeNull();
+  });
+
+  it('rejects unqualified, empty-name, and unknown-provider values', () => {
+    expect(todoListGitUrl('group/project')).toBeNull();
+    expect(todoListGitUrl('github:')).toBeNull();
+    expect(todoListGitUrl('gitea:group/project')).toBeNull();
+  });
+
+  it('selects only the matching provider row for a provider URL', () => {
+    expect(todoListRepoSelection('https://gitlab.com/owner/repo', repositories)).toBe(
+      'gitlab:Owner/Repo'
+    );
+    expect(todoListRepoSelection('https://github.com/owner/repo', repositories)).toBe(
+      'github:Owner/Repo'
+    );
+    expect(todoListRepoSelection('git@bitbucket.org:owner/repo.git', repositories)).toBe(
+      'bitbucket:owner/repo'
+    );
+  });
+
+  it('keeps the URL provider when no row matches, never falling back to GitHub', () => {
+    expect(todoListRepoSelection('https://gitlab.com/group/sub/project', repositories)).toBe(
+      'gitlab:group/sub/project'
+    );
+    expect(todoListRepoSelection('https://bitbucket.org/group/project', repositories)).toBe(
+      'bitbucket:group/project'
+    );
   });
 });

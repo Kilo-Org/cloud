@@ -36,6 +36,8 @@ import { useTRPC } from '@/lib/trpc';
 import { parseTimestamp } from '@/lib/utils';
 
 export type BriefingReport = inferRouterOutputs<MobileRouter>['agentBriefing']['get'];
+export type BriefingListItem =
+  inferRouterOutputs<MobileRouter>['agentBriefing']['list']['reports'][number];
 export type BriefingPreferences = inferRouterOutputs<MobileRouter>['agentBriefing']['preferences'];
 export const BRIEFING_PATH = '/(app)/agent-briefing' as const;
 
@@ -181,7 +183,7 @@ export function useBriefingDismissals() {
   return {
     ...query,
     save,
-    dismiss: (report: BriefingReport) => {
+    dismiss: (report: Pick<BriefingListItem, 'id' | 'context' | 'morningEndAt'>) => {
       if (client.getQueryData<BriefingDismissal[]>(queryKey) === undefined) {
         return;
       }

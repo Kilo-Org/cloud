@@ -31,33 +31,43 @@ export async function beginGitHubAppInstall(
   >,
   input: { organizationId?: string; returnTo: string | null; flow?: 'shell' }
 ): Promise<{ token: string; appType: GitHubAppType }> {
+  let appType: GitHubAppType;
   if (input.organizationId) {
-    await ensureMemberOrganizationAccess(ctx.user, input.organizationId, ORGANIZATION_MANAGE_ROLES);
-    await assertOrganizationSso(ctx, input.organizationId.toLowerCase());
-  }
-  const owner: Owner = input.organizationId
-    ? { type: 'org', id: input.organizationId }
-    : { type: 'user', id: ctx.user.id };
-
-  if (owner.type === 'org' && !canOrganizationUseMultipleGitHubInstallations(owner.id)) {
-    // The single-installation slot belongs to the organization's live
-    // workflow connection. Anything else still leaves the slot free to
-    // start an installation from: a pending request awaiting a GitHub
-    // organization admin's approval carries no installation id yet, and a
-    // suspended association is a connection GitHub will not serve until it
-    // is restored, so neither is a reason to refuse the install page. A
-    // locally disconnected row keeps relinquishing its slot, which the
-    // connection's health predicate already expresses.
-    const workflowConnection = await getPrimaryGitHubIntegrationForOrganization(owner.id);
-    if (workflowConnection) {
+    const organizationId = input.organizationId;
+    const [membership, sso, primaryConnection] = await Promise.allSettled([
+      ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_MANAGE_ROLES),
+      assertOrganizationSso(ctx, organizationId.toLowerCase()),
+      // The single-installation slot belongs to the organization's live
+      // workflow connection. Anything else still leaves the slot free to
+      // start an installation from: a pending request awaiting a GitHub
+      // organization admin's approval carries no installation id yet, and a
+      // suspended association is a connection GitHub will not serve until it
+      // is restored, so neither is a reason to refuse the install page. A
+      // locally disconnected row keeps relinquishing its slot, which the
+      // connection's health predicate already expresses.
+      Promise.resolve().then(() =>
+        canOrganizationUseMultipleGitHubInstallations(organizationId)
+          ? null
+          : getPrimaryGitHubIntegrationForOrganization(organizationId)
+      ),
+    ]);
+    if (membership.status === 'rejected') throw membership.reason;
+    if (sso.status === 'rejected') throw sso.reason;
+    if (primaryConnection.status === 'rejected') throw primaryConnection.reason;
+    if (primaryConnection.value) {
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'This organization already has a GitHub installation',
       });
     }
+    appType = await getGitHubAppTypeForOrganization(organizationId);
+  } else {
+    appType = 'standard';
   }
+  const owner: Owner = input.organizationId
+    ? { type: 'org', id: input.organizationId }
+    : { type: 'user', id: ctx.user.id };
 
-  const appType = await getGitHubAppTypeForOrganization(input.organizationId ?? null);
   const token = await createInstallState({
     kiloUserId: ctx.user.id,
     ownerType: owner.type,

@@ -17,12 +17,12 @@ import {
 const STS = 'https://sts.test';
 
 describe('@vercel/oidc workspace pin', () => {
-  it('pins the catalog to 6.0.0 for every consumer', () => {
+  it('pins the catalog to 6.0.3 for every consumer', () => {
     const workspace = readFileSync(
       new URL('../../../pnpm-workspace.yaml', import.meta.url),
       'utf8'
     );
-    expect(/^ {2}'@vercel\/oidc':\s*(\S+)\s*$/m.exec(workspace)?.[1]).toBe('6.0.0');
+    expect(/^ {2}'@vercel\/oidc':\s*(\S+)\s*$/m.exec(workspace)?.[1]).toBe('6.0.3');
   });
 });
 

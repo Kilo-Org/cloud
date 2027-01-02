@@ -146,17 +146,20 @@ describe('StytchClient', () => {
     expect(entry.replace).toHaveBeenCalledWith('/get-started');
   });
 
-  it.each(['//evil.example', 'https://evil.example', '/\\evil.example'])(
-    'rejects unsafe redirectUrl %s',
-    async redirectUrl => {
-      mockFetch.mockResolvedValue(makeFetchResponse(200, { redirectUrl }));
-      const entry = mountClient();
+  it.each([
+    '//evil.example',
+    'https://evil.example',
+    '/\\evil.example',
+    '/get-started\t',
+    '/get-started/\u00e9',
+  ])('rejects unsafe redirectUrl %s', async redirectUrl => {
+    mockFetch.mockResolvedValue(makeFetchResponse(200, { redirectUrl }));
+    const entry = mountClient();
 
-      await triggerTelemetryLoad();
+    await triggerTelemetryLoad();
 
-      expect(entry.replace).not.toHaveBeenCalled();
-    }
-  );
+    expect(entry.replace).not.toHaveBeenCalled();
+  });
 
   it('does nothing when Stytch returns a null telemetry id (no reload loop)', async () => {
     const entry = mountClient();

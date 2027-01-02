@@ -1238,6 +1238,254 @@ async function settleOperationInTransaction(
 }
 
 /**
+ * Settles multiple ledger rows in one atomic set-based statement.
+ *
+ * Rows are locked in ascending `id` order before update so concurrent batches
+ * are deadlock-free. Sandbox rows are excluded because their claim-token fence
+ * requires the locked single-row path, and only non-terminal rows are updated.
+ * Outbox rows are inserted in the same statement for rows that were actually
+ * settled with `ON CONFLICT (event_uuid) DO NOTHING`, preserving the
+ * settle-plus-outbox atomicity of `settleOperation`. Inputs that require a
+ * locked single-row path, or rows already locked and non-terminal that are
+ * rejected by the conservative canonical-result guards, fall back to
+ * `settleOperation` sequentially for the whole batch before any row is
+ * written, preserving single-row eligibility, validation, and error order.
+ */
+export async function settleOperationsBatch(
+  database: LedgerDatabase,
+  inputs: SettleOperationInput[]
+): Promise<OperationLedgerRow[]> {
+  if (inputs.length === 0) return [];
+
+  const prepared: Array<{
+    rowId: string;
+    status: TerminalOperationStatus;
+    outcomeCode: string | null;
+    patchJson: string;
+    patchBytes: number;
+    outbox: PreparedOutboxInsert | null;
+  }> = [];
+  const seenRowIds = new Set<string>();
+  let needsFallback = false;
+
+  for (const input of inputs) {
+    const patch = canonicalPatchToSqlMerge(input.canonicalResult);
+    const usable =
+      isCanonicalLowercaseUuid(input.rowId) &&
+      isWellFormedUnicode(input.status) &&
+      (input.outcomeCode === undefined ||
+        input.outcomeCode === null ||
+        isWellFormedUnicode(input.outcomeCode)) &&
+      input.expectedClaimToken === undefined &&
+      patch !== null &&
+      !seenRowIds.has(input.rowId);
+    if (!usable || !patch) {
+      needsFallback = true;
+      break;
+    }
+    seenRowIds.add(input.rowId);
+
+    let outbox: PreparedOutboxInsert | null = null;
+    if (input.outboxEvent) {
+      outbox = await prepareFastOutboxInsert(input.rowId, input.outboxEvent);
+      if (!outbox) {
+        needsFallback = true;
+        break;
+      }
+    }
+
+    prepared.push({
+      rowId: input.rowId,
+      status: input.status,
+      outcomeCode: input.outcomeCode ?? null,
+      patchJson: patch.json,
+      patchBytes: patch.bytes,
+      outbox,
+    });
+  }
+
+  if (needsFallback) {
+    const rows: OperationLedgerRow[] = [];
+    for (const input of inputs) {
+      const result = await settleOperation(database, input);
+      if (result.settled) rows.push(result.row);
+    }
+    return rows;
+  }
+
+  const batchJson = JSON.stringify(
+    prepared.map(item => ({
+      row_id: item.rowId,
+      status: item.status,
+      outcome_code: item.outcomeCode,
+      canonical_patch: JSON.parse(item.patchJson) as unknown,
+      patch_bytes: item.patchBytes,
+    }))
+  );
+  const outboxRows = prepared.flatMap(item =>
+    item.outbox
+      ? [
+          {
+            row_id: item.rowId,
+            event_uuid: item.outbox.eventUuid,
+            event_name: item.outbox.eventName,
+            distinct_id: item.outbox.distinctId,
+            properties: JSON.parse(item.outbox.propertiesJson) as unknown,
+          },
+        ]
+      : []
+  );
+  const outboxJson = JSON.stringify(outboxRows);
+  const outboxCte =
+    outboxRows.length > 0
+      ? sql`, outbox_insert AS (
+    INSERT INTO analytics_event_outbox (
+      event_uuid, event_name, distinct_id, properties, status, attempts
+    )
+    SELECT
+      outbox_rows.event_uuid,
+      outbox_rows.event_name,
+      outbox_rows.distinct_id,
+      outbox_rows.properties,
+      'pending',
+      0
+    FROM jsonb_to_recordset(${outboxJson}::jsonb) AS outbox_rows(
+      row_id uuid,
+      event_uuid uuid,
+      event_name text,
+      distinct_id text,
+      properties jsonb
+    )
+    JOIN updated ON updated.id = outbox_rows.row_id
+    ON CONFLICT (event_uuid) DO NOTHING
+  )`
+      : sql``;
+  const now = new Date().toISOString();
+  const result = await database.execute(sql`
+    WITH batch_input AS (
+      SELECT *
+      FROM jsonb_to_recordset(${batchJson}::jsonb) AS batch_input(
+        row_id uuid,
+        status text,
+        outcome_code text,
+        canonical_patch jsonb,
+        patch_bytes integer
+      )
+    ),
+    locked AS MATERIALIZED (
+      SELECT ol.id, ol.status, ol.canonical_result
+      FROM operation_ledgers AS ol
+      JOIN batch_input AS input ON input.row_id = ol.id
+      WHERE ol.domain <> 'sandbox_v1'
+      ORDER BY ol.id
+      FOR UPDATE OF ol
+    ),
+    needs_fallback AS MATERIALIZED (
+      SELECT EXISTS (
+        SELECT 1
+        FROM locked
+        JOIN batch_input AS input ON input.row_id = locked.id
+        WHERE locked.status IN (${nonTerminalStatusListSql()})
+          AND (
+            (locked.canonical_result IS NOT NULL
+              AND jsonb_typeof(locked.canonical_result) <> 'object')
+            OR octet_length(coalesce(locked.canonical_result, '{}'::jsonb)::text)
+              + input.patch_bytes > ${MAX_CANONICAL_RESULT_BYTES}::integer
+          )
+      ) AS needed
+    ),
+    updated AS (
+      UPDATE operation_ledgers AS ol
+      SET
+        status = input.status,
+        outcome_code = input.outcome_code,
+        canonical_result =
+          coalesce(ol.canonical_result, '{}'::jsonb) || coalesce(input.canonical_patch, '{}'::jsonb),
+        settled_at = ${now}::timestamptz
+      FROM locked
+      JOIN batch_input AS input ON input.row_id = locked.id
+      WHERE ol.id = locked.id
+        AND ol.status IN (${nonTerminalStatusListSql()})
+        AND (ol.canonical_result IS NULL OR jsonb_typeof(ol.canonical_result) = 'object')
+        AND octet_length(coalesce(ol.canonical_result, '{}'::jsonb)::text) + input.patch_bytes
+          <= ${MAX_CANONICAL_RESULT_BYTES}::integer
+        AND NOT (SELECT needed FROM needs_fallback)
+      RETURNING
+        ol.id,
+        ol.operation_key,
+        ol.domain,
+        ol.intent,
+        ol.kilo_user_id,
+        ol.organization_id,
+        ol.resource_key,
+        ol.provider_ref,
+        ol.taxonomy,
+        ol.status,
+        ol.outcome_code,
+        ol.canonical_result,
+        ol.admitted_at,
+        ol.settled_at,
+        ol.lease_expires_at,
+        ol.expires_at
+    )${outboxCte}
+    SELECT
+      true AS batch_updated,
+      updated.id,
+      updated.operation_key,
+      updated.domain,
+      updated.intent,
+      updated.kilo_user_id,
+      updated.organization_id,
+      updated.resource_key,
+      updated.provider_ref,
+      updated.taxonomy,
+      updated.status,
+      updated.outcome_code,
+      updated.canonical_result,
+      updated.admitted_at,
+      updated.settled_at,
+      updated.lease_expires_at,
+      updated.expires_at,
+      (SELECT needed FROM needs_fallback) AS batch_fallback_needed
+    FROM updated
+    UNION ALL
+    SELECT
+      false AS batch_updated,
+      NULL::uuid,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::jsonb,
+      NULL::timestamptz,
+      NULL::timestamptz,
+      NULL::timestamptz,
+      NULL::timestamptz,
+      (SELECT needed FROM needs_fallback)
+    WHERE NOT EXISTS (SELECT 1 FROM updated)
+      AND (SELECT needed FROM needs_fallback)
+  `);
+  const needsLockedFallback = result.rows.some(row => row.batch_fallback_needed === true);
+  if (needsLockedFallback) {
+    const rows: OperationLedgerRow[] = [];
+    for (const input of inputs) {
+      const settled = await settleOperation(database, input);
+      if (settled.settled) rows.push(settled.row);
+    }
+    return rows;
+  }
+  return result.rows
+    .filter(row => row.batch_updated === true)
+    .map(row => mapSqlOperationLedgerRow(row));
+}
+
+/**
  * Marks a row `reconcile_pending`, CAS from `admitted`. May emit an
  * `outcome: 'ambiguous'` outbox event (a ledger state change, not an HTTP
  * receipt). The transition also makes the reconciliation lease immediately

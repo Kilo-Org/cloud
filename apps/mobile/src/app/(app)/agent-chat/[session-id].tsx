@@ -34,11 +34,14 @@ import { isAddressableStoredSessionId } from '@/lib/session-id-shape';
 import { useRestoredRouteOpen } from '@/lib/hooks/use-restored-route-open';
 import { useSessionHeaderBack } from '@/lib/navigation/back-to-agents-sessions';
 import { useSessionRouteBack } from '@/lib/navigation/session-route-back';
-import { sessionDisplayTitle } from '@/lib/session-display-title';
 import { parseResumeAnchor } from '@/lib/session-resume';
 import { useRestoredAccountId } from '@/lib/hooks/use-restored-account-id';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { shouldRetrySessionNotFound } from '@/lib/spawned-not-found-retry';
+import {
+  foregroundMetadataRefreshOptions,
+  refreshForegroundQueryIfStale,
+} from '@/lib/query/foreground-refresh-policy';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
 type SessionRuntimeStateResult = Awaited<
@@ -70,15 +73,14 @@ export default function SessionDetailScreen() {
     via?: string;
     /**
      * C3b: set to `'1'` by the new-agent screen's `kilo remote` happy
-     * path. A transient `NOT_FOUND` from `cliSessionsV2.getWithRuntimeState` (the
-     * ingest row has not been written yet) is retried up to 8 times at
-     * 1s each before falling through to the permanent not-found screen —
-     * whether or not this param is present. The param only marks the
-     * spawn flow itself; every other open — including an open that began on
-     * the identity restored from storage — gets the same window, because the
-     * retry callback below applies `shouldRetrySessionNotFound` to every
-     * open. Access denials stay immediate because `UNAUTHORIZED`/`FORBIDDEN`
-     * are never retried.
+     * path. Together with `cloned=1`, it marks a pending-ingest open: a
+     * transient `NOT_FOUND` from `cliSessionsV2.getWithRuntimeState` (the
+     * ingest row has not been written yet) is retried up to 8 times at 1s
+     * each before falling through to the permanent not-found screen. Every
+     * other open treats `NOT_FOUND` as terminal on the first response, so
+     * stale or deleted sessions do not repeat the metadata read. Access
+     * denials stay immediate because `UNAUTHORIZED`/`FORBIDDEN` are never
+     * retried.
      */
     spawned?: string;
     /** `'1'` when the spawn cloned a session onto a remote CLI; its first page waits for the sync. */
@@ -109,6 +111,10 @@ export default function SessionDetailScreen() {
   const shareId = parseParam(rawShareId) ?? undefined;
   const autoSendParam = Array.isArray(autoSendRaw) ? autoSendRaw[0] : autoSendRaw;
   const spawnedMode = Array.isArray(modeParam) ? modeParam[0] : modeParam;
+  // A pending-ingest open is one the spawn/clone flow created while its
+  // ingest row may still be pending. It shares the retry window and the
+  // composer placeholder decision below.
+  const pendingIngest = spawned === '1' || cloned === '1';
   const resumeAt = parseResumeAnchor(resumeAtRaw);
   // Whether the relaunch repair opened this destination. It is keyed on the
   // destination this screen renders, never on the focused route's pathname: a
@@ -174,10 +180,10 @@ export default function SessionDetailScreen() {
     metadataQueryInput,
     {
       retry: (failureCount, error) => {
-        // One predicate answers for every open: a `NOT_FOUND` repeats
-        // within the shared 8×1s budget, whichever screen or link started
-        // the open, including an open that began on the identity restored
-        // from storage. The account boundary stays immediate because an
+        // Only pending-ingest opens repeat a transient `NOT_FOUND` within
+        // the shared 8×1s budget. Every other open treats it as terminal on
+        // the first response, so stale or deleted sessions perform a single
+        // metadata read. The account boundary stays immediate because an
         // access denial is `UNAUTHORIZED`/`FORBIDDEN`, which the predicate
         // never retries.
         const errorCode =
@@ -186,6 +192,7 @@ export default function SessionDetailScreen() {
         return shouldRetrySessionNotFound({
           attempt: failureCount,
           errorCode,
+          pendingIngest,
         });
       },
       // kilocode_change - C3b: TanStack Query's default retryDelay is
@@ -215,8 +222,9 @@ export default function SessionDetailScreen() {
   // One in-flight refresh per metadata snapshot identity (owner generation,
   // account, auth epoch, session, route organization, and query enabled state).
   // The coordinator keeps no completed result: once settled its in-flight
-  // entries clear, so the next return refetches, while overlapping
-  // focus/foreground callers share one request.
+  // entries clear, so overlapping focus/foreground/content callers share one
+  // request while the next return goes back through the QueryClient freshness
+  // policy.
   const refreshSnapshotIdentity = `${providerKey}:${metadataQueryHash}:${
     metadataQueryEnabled ? '1' : '0'
   }`;
@@ -333,34 +341,41 @@ export default function SessionDetailScreen() {
     [refreshSnapshot]
   );
 
-  const refreshSessionMetadata = useCallback((): Promise<SessionRuntimeStateResult> => {
-    const { coordinator: refreshCoordinator, target } = refreshSnapshot;
-    if (refreshCoordinator.refreshInFlight !== null) {
-      return refreshCoordinator.refreshInFlight;
-    }
-    const request = (async () => {
-      try {
-        if (target !== null) {
-          // Reuse the route's account-scoped query entry without a second
-          // request: fetchQuery targets the same queryHash, shares the raw read
-          // through the coordinator, and writes the result (or its retryable
-          // error) into the route's metadata cache.
-          return await queryClient.fetchQuery({
-            ...target.options,
-            queryKey: target.queryKey,
-            queryHash: target.queryHash,
-            staleTime: 0,
-            queryFn: fetchSessionMetadata,
-          });
-        }
-        return await fetchSessionMetadata();
-      } finally {
-        refreshCoordinator.refreshInFlight = null;
+  const refreshSessionMetadata = useCallback(
+    (options?: { staleTime?: number }): Promise<SessionRuntimeStateResult> => {
+      const { coordinator: refreshCoordinator, target } = refreshSnapshot;
+      if (refreshCoordinator.refreshInFlight !== null) {
+        return refreshCoordinator.refreshInFlight;
       }
-    })();
-    refreshCoordinator.refreshInFlight = request;
-    return request;
-  }, [fetchSessionMetadata, queryClient, refreshSnapshot]);
+      const request = (async () => {
+        try {
+          if (target !== null) {
+            // Reuse the route's account-scoped query entry without a second
+            // request: fetchQuery targets the same queryHash, shares the raw
+            // read through the coordinator, and writes the result (or its
+            // retryable error) into the route's metadata cache. Leaving
+            // `staleTime` unset honors the route query's effective QueryClient
+            // freshness policy, while the content's forced PR follow-up passes
+            // `staleTime: 0` to bypass it. `retry: false` keeps the
+            // pending-ingest NOT_FOUND budget out of foreground refreshes.
+            return await queryClient.fetchQuery({
+              ...foregroundMetadataRefreshOptions(target.options),
+              ...(options?.staleTime === undefined ? {} : { staleTime: options.staleTime }),
+              queryKey: target.queryKey,
+              queryHash: target.queryHash,
+              queryFn: fetchSessionMetadata,
+            });
+          }
+          return await fetchSessionMetadata();
+        } finally {
+          refreshCoordinator.refreshInFlight = null;
+        }
+      })();
+      refreshCoordinator.refreshInFlight = request;
+      return request;
+    },
+    [fetchSessionMetadata, queryClient, refreshSnapshot]
+  );
 
   const subscribeSessionMetadata = useCallback((listener: SessionMetadataRefreshListener) => {
     const listeners = sessionMetadataListenersRef.current?.listeners;
@@ -408,10 +423,7 @@ export default function SessionDetailScreen() {
     {
       onRefresh: async () => {
         if (resolvedPreferenceQueryKey !== null) {
-          void queryClient.invalidateQueries({
-            queryKey: resolvedPreferenceQueryKey,
-            exact: true,
-          });
+          void refreshForegroundQueryIfStale(queryClient, resolvedPreferenceQueryKey);
         }
         if (canRefreshMetadata) {
           try {
@@ -458,13 +470,14 @@ export default function SessionDetailScreen() {
   // store issued.
   const addressable = isAddressableStoredSessionId(sessionId);
 
-  // The remote-spawn params mark the opens the spawn itself created for a
-  // writer (`kilo remote`, and the clone onto its live CLI). Every other open
-  // here has no metadata row yet (this window implies `sessionQuery` has no
-  // data) and no resolved kind, so its bottom slot reserves the read-only
-  // footer's shape — the bar and the continue control a stored session ends in
-  // — rather than painting a composer the session may not get.
-  const isPendingWritable = spawned === '1' || cloned === '1';
+  // The pending-ingest marker holds the composer for the opens the spawn
+  // itself created for a writer (`kilo remote`, and the clone onto its live
+  // CLI). Every other open here has no metadata row yet (this window implies
+  // `sessionQuery` has no data) and no resolved kind, so its bottom slot
+  // reserves the read-only footer's shape — the bar and the continue control a
+  // stored session ends in — rather than painting a composer the session may
+  // not get.
+  const isPendingWritable = pendingIngest;
 
   if (
     !identityFailed &&
@@ -640,7 +653,7 @@ export default function SessionDetailScreen() {
     >
       <SessionDetailContent
         sessionId={sessionId as KiloSessionId}
-        cachedTitle={sessionDisplayTitle(sessionQuery.data?.title)}
+        cachedTitle={sessionQuery.data?.title ?? undefined}
         displayScope={displayScope}
         refreshSessionMetadata={refreshSessionMetadata}
         subscribeSessionMetadata={subscribeSessionMetadata}

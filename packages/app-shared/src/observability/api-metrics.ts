@@ -4,6 +4,20 @@ import { INFERENCE_PROVIDER_NAMES } from '../inference-provider-names';
 
 export const API_METRICS_INGEST_PATH = '/ingest/api-metrics';
 
+/**
+ * Cloudflare Pipelines limits the records in one send. The sender and receiver
+ * share these bounds so a batch accepted by the ingest route can be exported
+ * with the same record count and serialized payload budget.
+ */
+export const API_METRICS_MAX_BATCH_RECORDS = 1_000;
+export const API_METRICS_MAX_BATCH_BYTES = 1_000_000;
+
+const utf8Encoder = new TextEncoder();
+
+function serializedUtf8ByteLength(value: unknown): number {
+  return utf8Encoder.encode(JSON.stringify(value)).byteLength;
+}
+
 type ColumnMap<Entries extends readonly (readonly [string, string])[]> = {
   readonly [E in Entries[number] as E[0]]: E[1];
 };
@@ -140,3 +154,17 @@ export const ApiMetricsParamsSchema = z.object({
 
 /** Input shape of the wire contract; `inferenceProvider` stays optional for senders. */
 export type ApiMetricsParams = z.input<typeof ApiMetricsParamsSchema>;
+
+/** A bounded, nonempty batch of metrics; every member is validated before any write. */
+export const ApiMetricsBatchSchema = z
+  .array(ApiMetricsParamsSchema)
+  .min(1)
+  .max(API_METRICS_MAX_BATCH_RECORDS)
+  .refine(batch => serializedUtf8ByteLength(batch) <= API_METRICS_MAX_BATCH_BYTES, {
+    message: 'metric batch exceeds the serialized byte limit',
+  });
+
+/** The ingest route accepts the legacy single object and bounded batches. */
+export const ApiMetricsIngestSchema = z.union([ApiMetricsParamsSchema, ApiMetricsBatchSchema]);
+export type ApiMetricsBatch = z.infer<typeof ApiMetricsBatchSchema>;
+export type ApiMetricsIngest = z.infer<typeof ApiMetricsIngestSchema>;

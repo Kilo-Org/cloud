@@ -1,6 +1,10 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { payment_methods, type PaymentMethod } from '@kilocode/db/schema';
-import { describePaymentMethods, hasPaymentMethod } from './admin-utils-serverside';
+import {
+  describePaymentMethods,
+  getPaymentStatusByUserIds,
+  hasPaymentMethod,
+} from './admin-utils-serverside';
 import { createTestPaymentMethod } from '@kilocode/web-shared/tests/helpers/payment-method.helper';
 import {
   PAYMENT_METHOD_STATUS,
@@ -103,6 +107,42 @@ describe('admin-utils-serverside', () => {
         expect(PAYMENT_METHOD_STATUS).toContain(status);
       }
     );
+  });
+
+  describe('getPaymentStatusByUserIds', () => {
+    it('groups rows by user and only selects the payment status columns', async () => {
+      const userId = crypto.randomUUID();
+      const otherUserId = crypto.randomUUID();
+      await db.insert(payment_methods).values([
+        {
+          ...createTestPaymentMethod(userId),
+          stripe_data: { secret: 'wide-jsonb-payload' },
+        },
+        {
+          ...createTestPaymentMethod(userId),
+          deleted_at: new Date().toISOString(),
+          eligible_for_free_credits: false,
+          stripe_data: { secret: 'another-wide-jsonb-payload' },
+        },
+        createTestPaymentMethod(otherUserId),
+      ]);
+
+      const result = await getPaymentStatusByUserIds([userId]);
+
+      expect(Object.keys(result)).toEqual([userId]);
+      expect(result[userId]).toHaveLength(2);
+      for (const row of result[userId] ?? []) {
+        expect(Object.keys(row).sort()).toEqual([
+          'deleted_at',
+          'eligible_for_free_credits',
+          'user_id',
+        ]);
+        expect(row.user_id).toBe(userId);
+        expect(row).not.toHaveProperty('stripe_data');
+      }
+      expect(result[userId]?.filter(row => row.deleted_at === null)).toHaveLength(1);
+      expect(result[userId]?.filter(row => row.deleted_at !== null)).toHaveLength(1);
+    });
   });
 
   describe('hasPaymentMethod', () => {

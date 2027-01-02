@@ -2,7 +2,7 @@
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
-import { useState, Fragment } from 'react';
+import { useEffect, useState, Fragment } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { parseISO, format } from 'date-fns';
@@ -19,11 +19,27 @@ type Props = {
 };
 
 export function UserAdminReferrals({ kilo_user_id, className }: Props) {
+  const [pageState, setPageState] = useState<{
+    userId: string;
+    cursors: Array<string | null>;
+  }>({ userId: kilo_user_id, cursors: [null] });
+  const cursorStack = pageState.userId === kilo_user_id ? pageState.cursors : [null];
+
+  useEffect(() => {
+    if (pageState.userId !== kilo_user_id) {
+      setPageState({ userId: kilo_user_id, cursors: [null] });
+    }
+  }, [kilo_user_id, pageState.userId]);
+
+  const cursor = cursorStack[cursorStack.length - 1] ?? null;
+
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['admin-user-referrals', kilo_user_id],
+    queryKey: ['admin-user-referrals', kilo_user_id, cursor],
     queryFn: async (): Promise<AdminUserReferralsResponse> => {
+      const params = new URLSearchParams({ limit: '50' });
+      if (cursor) params.set('cursor', cursor);
       const response = await adminFetch(
-        `/admin/api/users/${encodeURIComponent(kilo_user_id)}/referrals`
+        `/admin/api/users/${encodeURIComponent(kilo_user_id)}/referrals?${params.toString()}`
       );
       if (!response.ok) {
         const payload = await response.json().catch(() => ({ error: 'Failed' }));
@@ -87,11 +103,14 @@ export function UserAdminReferrals({ kilo_user_id, className }: Props) {
 
   const renderReferredUsersSection = () => {
     const users = data?.referredUsers ?? [];
+    const hasPagination = cursorStack.length > 1 || data?.hasMore === true;
 
     return (
       <>
         <h4 className="text-muted-foreground my-2 text-sm font-medium">
-          User referred {users.length} other users
+          {hasPagination
+            ? `Referred users (page ${cursorStack.length})`
+            : `User referred ${users.length} other users`}
         </h4>
         <div className="bg-muted/50 grid max-w-max grid-cols-[max-content_minmax(5em,auto)_minmax(max-content,auto)_auto] items-baseline gap-2 rounded-md border p-2 text-sm empty:hidden">
           <span className="col-span-2 text-center font-bold">User</span>
@@ -127,6 +146,41 @@ export function UserAdminReferrals({ kilo_user_id, className }: Props) {
             </Fragment>
           ))}
         </div>
+        {hasPagination && (
+          <div className="mt-2 flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={cursorStack.length <= 1}
+              onClick={() => {
+                setPageState(current => {
+                  const stack = current.userId === kilo_user_id ? current.cursors : [null];
+                  return { userId: kilo_user_id, cursors: stack.slice(0, -1) };
+                });
+              }}
+            >
+              Previous
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!data?.hasMore}
+              onClick={() => {
+                const nextCursor = data?.nextCursor;
+                if (!nextCursor) return;
+                setPageState(current => {
+                  const stack = current.userId === kilo_user_id ? current.cursors : [null];
+                  return {
+                    userId: kilo_user_id,
+                    cursors: [...stack, nextCursor],
+                  };
+                });
+              }}
+            >
+              Next
+            </Button>
+          </div>
+        )}
       </>
     );
   };

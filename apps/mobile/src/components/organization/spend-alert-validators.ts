@@ -38,15 +38,6 @@ export const DEFAULT_WINDOW_HOURS: SpendAlertWindowHours = SPEND_ALERT_WINDOW_HO
 /** A scope that has never chosen a multiplier starts at double its usual rate. */
 export const DEFAULT_MULTIPLIER = 2;
 
-/**
- * The value the save payload carries for an alert kind the owner has switched
- * off. The wire requires a limit and a multiplier whichever kinds are enabled,
- * so a switched-off kind submits the smallest value its schema accepts rather
- * than making the owner fill in a field for an alert that will not fire.
- */
-export const DISABLED_THRESHOLD_USD = 1;
-export const DISABLED_MULTIPLIER = MULTIPLIER_BOUNDS.minimum;
-
 /** Parse a USD limit: out-of-range values are `null` (no limit), never clamped. */
 export function parseThreshold(value: string): number | null {
   return readAmountWithin(value, THRESHOLD_BOUNDS).amount;

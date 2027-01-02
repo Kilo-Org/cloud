@@ -39,20 +39,39 @@ describe('deleteErrorMessage', () => {
 
 describe('metadataFormKey', () => {
   it('is stable when only the profile timestamp changes', () => {
-    expect(metadataFormKey({ name: 'Backend', description: 'Old' })).toBe(
-      metadataFormKey({ name: 'Backend', description: 'Old' })
+    expect(metadataFormKey({ id: 'profile-1', name: 'Backend', description: 'Old' })).toBe(
+      metadataFormKey({ id: 'profile-1', name: 'Backend', description: 'Old' })
     );
   });
 
   it('changes when the name or the description changes', () => {
-    const base = metadataFormKey({ name: 'Backend', description: 'Old' });
-    expect(metadataFormKey({ name: 'Renamed', description: 'Old' })).not.toBe(base);
-    expect(metadataFormKey({ name: 'Backend', description: 'New' })).not.toBe(base);
+    const base = metadataFormKey({ id: 'profile-1', name: 'Backend', description: 'Old' });
+    expect(metadataFormKey({ id: 'profile-1', name: 'Renamed', description: 'Old' })).not.toBe(
+      base
+    );
+    expect(metadataFormKey({ id: 'profile-1', name: 'Backend', description: 'New' })).not.toBe(
+      base
+    );
+  });
+
+  it('changes when the profile identity changes with the same metadata', () => {
+    expect(metadataFormKey({ id: 'profile-2', name: 'Backend', description: 'Old' })).not.toBe(
+      metadataFormKey({ id: 'profile-1', name: 'Backend', description: 'Old' })
+    );
+  });
+
+  it('ignores surrounding whitespace the form trims', () => {
+    expect(metadataFormKey({ id: 'profile-1', name: ' Backend ', description: ' Old ' })).toBe(
+      metadataFormKey({ id: 'profile-1', name: 'Backend', description: 'Old' })
+    );
   });
 
   it('treats an absent description as an empty one', () => {
-    expect(metadataFormKey({ name: 'Backend', description: null })).toBe(
-      metadataFormKey({ name: 'Backend', description: '' })
+    expect(metadataFormKey({ id: 'profile-1', name: 'Backend', description: null })).toBe(
+      metadataFormKey({ id: 'profile-1', name: 'Backend', description: '' })
+    );
+    expect(metadataFormKey({ id: 'profile-1', name: 'Backend', description: '   ' })).toBe(
+      metadataFormKey({ id: 'profile-1', name: 'Backend', description: '' })
     );
   });
 });

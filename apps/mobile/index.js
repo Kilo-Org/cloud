@@ -24,6 +24,7 @@ require('./src/lib/protected-data-native').installProtectedDataSource();
 require('./src/lib/dev-logbox').applyDevLogBoxFilters(LogBox);
 
 if (Platform.OS === 'android') {
+  const HOME_WIDGET_CONTRACT = require('./plugins/home-widget-contract.json');
   const { registerWidgetTaskHandler } = require('react-native-android-widget');
   const {
     APPROVE_WORKER_TASK_KEY,
@@ -36,7 +37,7 @@ if (Platform.OS === 'android') {
   });
 
   AppRegistry.registerHeadlessTask(
-    'HomeWidgetRefresh',
+    HOME_WIDGET_CONTRACT.refreshTaskKey,
     () => require('./src/glanceable-android/register').handleHomeWidgetRefresh
   );
 

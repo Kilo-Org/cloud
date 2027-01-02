@@ -1,0 +1,2 @@
+ALTER TABLE "security_analysis_owner_state" DROP CONSTRAINT "security_analysis_owner_state_block_reason_check";--> statement-breakpoint
+ALTER TABLE "security_analysis_owner_state" ADD CONSTRAINT "security_analysis_owner_state_block_reason_check" CHECK ("security_analysis_owner_state"."block_reason" IS NULL OR "security_analysis_owner_state"."block_reason" IN ('INSUFFICIENT_CREDITS', 'ACTOR_RESOLUTION_FAILED', 'OPERATOR_PAUSE', 'GITHUB_TOKEN_UNAVAILABLE'));

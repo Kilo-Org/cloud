@@ -60,14 +60,12 @@ export const SESSION_LIVE_FAILURE_KINDS = ['provider', 'tool', 'cancelled', 'oth
 export type SessionLiveFailureKind = (typeof SESSION_LIVE_FAILURE_KINDS)[number];
 
 /**
- * The todo statuses `sessionLivePlan` classifies: it leaves `cancelled` out of
- * the count, counts `completed` as done, and shows the first `in_progress` step
- * as the current one. They are the values the `todowrite` field description
- * names, not values its schema enforces, so a plan can also carry a status
- * outside this set. Such an entry is still a task the session has to do, so it
- * counts toward the total and is neither done nor current. The mobile task list
- * reads such an entry as an outstanding task the same way; the web todo
- * projection leaves it out, so the two can differ for that input.
+ * The todo statuses the session surfaces classify: `sessionLivePlan` leaves
+ * `cancelled` out of the count, counts `completed` as done, and shows the
+ * first `in_progress` step as the current one. They are the values the
+ * `todowrite` field description names, not values its schema enforces, so an
+ * entry can also carry an unknown or missing status. Every surface normalizes
+ * such an entry to `pending` (an outstanding task in the plan).
  */
 export const SESSION_LIVE_TODO_STATUSES = [
   'pending',
@@ -77,6 +75,14 @@ export const SESSION_LIVE_TODO_STATUSES = [
 ] as const;
 
 export type SessionLiveTodoStatus = (typeof SESSION_LIVE_TODO_STATUSES)[number];
+
+/** Parse a todo status, normalizing unknown or missing values to `pending`. */
+export const sessionLiveTodoStatusSchema = z.enum(SESSION_LIVE_TODO_STATUSES).catch('pending');
+
+/** Normalize a raw todo status to a classified status (`pending` fallback). */
+export function normalizeSessionLiveTodoStatus(status: unknown): SessionLiveTodoStatus {
+  return SESSION_LIVE_TODO_STATUSES.find(candidate => candidate === status) ?? 'pending';
+}
 
 /** The longest step target (a file basename or a short tool target). */
 export const SESSION_LIVE_TARGET_LIMIT = 40;
@@ -442,23 +448,15 @@ const TODO_STATUS_ROLES = {
   Record<SessionLiveTodoStatus, 'skipped' | 'done' | 'current' | 'outstanding'>
 >;
 
-/** Whether the status is one this projection classifies, narrowing it to the set. */
-function isClassifiedTodoStatus(status: string): status is SessionLiveTodoStatus {
-  return SESSION_LIVE_TODO_STATUSES.some(candidate => candidate === status);
-}
-
-const todoSchema = z.object({ content: z.string(), status: z.string() });
+const todoSchema = z.object({ content: z.string(), status: sessionLiveTodoStatusSchema });
 const todoInputSchema = z.object({ todos: z.array(z.unknown()) });
 
 /**
  * `todowrite` input: completed count, total (cancelled excluded) and the active
  * step. `SESSION_LIVE_TODO_STATUSES` and `TODO_STATUS_ROLES` are the one place a
- * status's meaning is written down; the loop only reads the role. The producer's
- * schema declares `status` as a free string (its field description names the four
- * values rather than enforcing them), so a status outside the set is possible: it
- * counts toward `total` as an outstanding task that is neither done nor current.
- * The mobile task list reads such an entry the same way; the web todo projection
- * leaves it out, so the two can differ for that input. Null when no entry counts,
+ * status's meaning is written down; the loop only reads the role. Unknown or
+ * missing statuses normalize to `pending`, so they count toward `total` as an
+ * outstanding task that is neither done nor current. Null when no entry counts,
  * which is an empty list and a list of only cancelled entries.
  */
 export function sessionLivePlan(input: Record<string, unknown>): SessionLivePlan | null {
@@ -470,10 +468,7 @@ export function sessionLivePlan(input: Record<string, unknown>): SessionLivePlan
   for (const raw of parsed.data.todos) {
     const todo = todoSchema.safeParse(raw);
     if (!todo.success) continue;
-    const { status } = todo.data;
-    // An unclassified status reads as outstanding: it still counts, so a task
-    // the plan cannot place is shown rather than dropped from the total.
-    const role = isClassifiedTodoStatus(status) ? TODO_STATUS_ROLES[status] : 'outstanding';
+    const role = TODO_STATUS_ROLES[todo.data.status];
     if (role === 'skipped') continue;
     total++;
     if (role === 'done') done++;

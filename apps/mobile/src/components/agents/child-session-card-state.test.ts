@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- test file with many fixtures */
 import {
+  getTaskToolSessionId,
   type KiloSessionId,
   type Part,
   type StoredMessage,
@@ -11,7 +12,6 @@ import {
   getChildSessionActivityLabel,
   getChildSessionCardState,
   getChildSessionStreaming,
-  getTaskToolSessionId,
 } from './child-session-card-state';
 
 const subagentSessionId = 'ses-child' as KiloSessionId;

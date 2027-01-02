@@ -47,6 +47,7 @@ import {
   GitHubCredentialRejectionError,
   GitHubRateLimitError,
   hasPRCommentWithMarker,
+  invalidateGitHubRepositoryVerificationTokenCache,
   readKiloReviewCommentIfFresh,
   updateCheckRun,
   updateKiloReviewComment,
@@ -57,6 +58,11 @@ import { GitHubRuntimeAuthorizationError } from '../../github/runtime-authorizat
 describe('GitHub installation authorization', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    invalidateGitHubRepositoryVerificationTokenCache();
+    mockRepository.mockReset();
+    mockRepository.mockImplementation(async ({ owner, repo }: { owner: string; repo: string }) => ({
+      data: { id: Number(repo.replace(/^repo-/, '')), full_name: `${owner}/${repo}` },
+    }));
     jest.mocked(getGitHubAppCredentials).mockResolvedValue({
       appId: '123',
       privateKey: 'private-key',
@@ -688,6 +694,317 @@ describe('GitHub installation authorization', () => {
     await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(false);
     mockRepository.mockResolvedValueOnce({ data: { id: 41, full_name: 'fixture/repo' } });
     await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+  });
+
+  function repositoryCandidate(
+    overrides: Partial<Parameters<typeof verifyGitHubInstallationRepository>[0]> = {}
+  ) {
+    const repositoryId = overrides.repositoryId ?? 41;
+    return {
+      installationId: 'installation-1',
+      integrationId: 'pi_1',
+      appType: 'standard' as const,
+      repositoryId,
+      repositoryFullName: `fixture/repo-${repositoryId}`,
+      ...overrides,
+    };
+  }
+
+  it('reuses a cached installation token across repeated live repository verifications', async () => {
+    const candidate = repositoryCandidate();
+
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+
+    expect(mockAuth).toHaveBeenCalledTimes(1);
+    expect(mockAuthorize).toHaveBeenCalledTimes(2);
+    expect(mockRepository).toHaveBeenCalledTimes(2);
+  });
+
+  it('isolates cached tokens by installation, app type, integration, and repository', async () => {
+    const candidates = [
+      repositoryCandidate(),
+      repositoryCandidate({ installationId: 'installation-2' }),
+      repositoryCandidate({ appType: 'lite' }),
+      repositoryCandidate({ integrationId: 'pi_2' }),
+      repositoryCandidate({ repositoryId: 42 }),
+    ];
+
+    for (const candidate of candidates) {
+      await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+    }
+    expect(mockAuth).toHaveBeenCalledTimes(candidates.length);
+
+    for (const candidate of candidates) {
+      await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+    }
+    expect(mockAuth).toHaveBeenCalledTimes(candidates.length);
+    expect(mockAuthorize).toHaveBeenCalledTimes(candidates.length * 2);
+    expect(mockRepository).toHaveBeenCalledTimes(candidates.length * 2);
+  });
+
+  it('expires cached tokens after the five-minute cache TTL', async () => {
+    const now = 1_800_000_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      mockAuth.mockResolvedValue({
+        token: 'ttl-token',
+        expiresAt: new Date(now + 30 * 60_000).toISOString(),
+      });
+      const candidate = repositoryCandidate();
+
+      await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+      await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+      expect(mockAuth).toHaveBeenCalledTimes(1);
+
+      nowSpy.mockReturnValue(now + 5 * 60_000 - 1);
+      await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+      expect(mockAuth).toHaveBeenCalledTimes(1);
+
+      nowSpy.mockReturnValue(now + 5 * 60_000);
+      await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+      expect(mockAuth).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('caps cache lifetime at sixty seconds before expires_at', async () => {
+    const now = 1_800_000_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      mockAuth.mockResolvedValue({
+        token: 'short-lived-token',
+        expiresAt: new Date(now + 2 * 60_000).toISOString(),
+      });
+      const candidate = repositoryCandidate();
+
+      await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+      nowSpy.mockReturnValue(now + 60_000 - 1);
+      await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+      expect(mockAuth).toHaveBeenCalledTimes(1);
+
+      nowSpy.mockReturnValue(now + 60_000);
+      await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+      expect(mockAuth).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('does not cache tokens with missing, within-buffer, or unparseable expiry', async () => {
+    const now = 1_800_000_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const candidate = repositoryCandidate();
+      const expiries: Array<string | null> = [
+        new Date(now + 60_000).toISOString(),
+        'not-a-date',
+        null,
+      ];
+      for (const expiresAt of expiries) {
+        mockAuth.mockResolvedValue({ token: 'uncached-token', expiresAt });
+        await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+        await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+      }
+      expect(mockAuth).toHaveBeenCalledTimes(expiries.length * 2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('evicts the least recently used entry when the cache exceeds its bound', async () => {
+    const now = 1_800_000_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      mockAuth.mockImplementation(async () => ({
+        token: 'bounded-token',
+        expiresAt: new Date(now + 30 * 60_000).toISOString(),
+      }));
+      for (let index = 1; index <= 512; index += 1) {
+        await expect(
+          verifyGitHubInstallationRepository(repositoryCandidate({ repositoryId: index }))
+        ).resolves.toBe(true);
+      }
+      expect(mockAuth).toHaveBeenCalledTimes(512);
+
+      await expect(
+        verifyGitHubInstallationRepository(repositoryCandidate({ repositoryId: 1 }))
+      ).resolves.toBe(true);
+      expect(mockAuth).toHaveBeenCalledTimes(512);
+
+      await expect(
+        verifyGitHubInstallationRepository(repositoryCandidate({ repositoryId: 513 }))
+      ).resolves.toBe(true);
+      expect(mockAuth).toHaveBeenCalledTimes(513);
+
+      await expect(
+        verifyGitHubInstallationRepository(repositoryCandidate({ repositoryId: 2 }))
+      ).resolves.toBe(true);
+      expect(mockAuth).toHaveBeenCalledTimes(514);
+
+      await expect(
+        verifyGitHubInstallationRepository(repositoryCandidate({ repositoryId: 1 }))
+      ).resolves.toBe(true);
+      await expect(
+        verifyGitHubInstallationRepository(repositoryCandidate({ repositoryId: 513 }))
+      ).resolves.toBe(true);
+      expect(mockAuth).toHaveBeenCalledTimes(514);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('invalidates cached tokens explicitly by scope or in full', async () => {
+    const first = repositoryCandidate();
+    const second = repositoryCandidate({
+      installationId: 'installation-2',
+      appType: 'lite',
+    });
+    const third = repositoryCandidate({ integrationId: 'pi_3' });
+    const fourth = repositoryCandidate({ repositoryId: 42 });
+    const all = [first, second, third, fourth];
+    for (const candidate of all) {
+      await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+    }
+    expect(mockAuth).toHaveBeenCalledTimes(4);
+
+    invalidateGitHubRepositoryVerificationTokenCache({ installationId: 'installation-2' });
+    await expect(verifyGitHubInstallationRepository(second)).resolves.toBe(true);
+    await expect(verifyGitHubInstallationRepository(first)).resolves.toBe(true);
+    expect(mockAuth).toHaveBeenCalledTimes(5);
+
+    invalidateGitHubRepositoryVerificationTokenCache({ appType: 'lite' });
+    await expect(verifyGitHubInstallationRepository(second)).resolves.toBe(true);
+    await expect(verifyGitHubInstallationRepository(first)).resolves.toBe(true);
+    expect(mockAuth).toHaveBeenCalledTimes(6);
+
+    invalidateGitHubRepositoryVerificationTokenCache({ integrationId: 'pi_3' });
+    await expect(verifyGitHubInstallationRepository(third)).resolves.toBe(true);
+    await expect(verifyGitHubInstallationRepository(first)).resolves.toBe(true);
+    expect(mockAuth).toHaveBeenCalledTimes(7);
+
+    invalidateGitHubRepositoryVerificationTokenCache({ repositoryId: 42 });
+    await expect(verifyGitHubInstallationRepository(fourth)).resolves.toBe(true);
+    await expect(verifyGitHubInstallationRepository(first)).resolves.toBe(true);
+    expect(mockAuth).toHaveBeenCalledTimes(8);
+
+    invalidateGitHubRepositoryVerificationTokenCache({
+      installationId: 'installation-1',
+      appType: 'standard',
+      integrationId: 'pi_1',
+      repositoryId: 41,
+    });
+    await expect(verifyGitHubInstallationRepository(first)).resolves.toBe(true);
+    expect(mockAuth).toHaveBeenCalledTimes(9);
+
+    invalidateGitHubRepositoryVerificationTokenCache();
+    for (const candidate of all) {
+      await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+    }
+    expect(mockAuth).toHaveBeenCalledTimes(13);
+  });
+
+  it('invalidates cached tokens when runtime authorization denies the installation', async () => {
+    const candidate = repositoryCandidate();
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+    expect(mockAuth).toHaveBeenCalledTimes(1);
+
+    mockAuthorize.mockRejectedValueOnce(new GitHubRuntimeAuthorizationError());
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(false);
+    expect(mockRepository).toHaveBeenCalledTimes(1);
+
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+    expect(mockAuth).toHaveBeenCalledTimes(2);
+    expect(mockRepository).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached tokens on non-rate-limit 403, 404, and 422 responses', async () => {
+    const candidate = repositoryCandidate();
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+    let expectedMints = 1;
+    for (const status of [403, 404, 422]) {
+      mockRepository.mockRejectedValueOnce({ status, message: 'Repository access denied' });
+      await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(false);
+      expect(mockAuth).toHaveBeenCalledTimes(expectedMints);
+
+      await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+      expectedMints += 1;
+      expect(mockAuth).toHaveBeenCalledTimes(expectedMints);
+    }
+  });
+
+  it('keeps cached tokens on rate-limit, server, and transport errors', async () => {
+    const candidate = repositoryCandidate();
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+    expect(mockAuth).toHaveBeenCalledTimes(1);
+
+    mockRepository.mockRejectedValueOnce({
+      status: 403,
+      message: 'API rate limit exceeded',
+      response: { headers: {} },
+    });
+    await expect(verifyGitHubInstallationRepository(candidate)).rejects.toBeInstanceOf(
+      GitHubRateLimitError
+    );
+
+    mockRepository.mockRejectedValueOnce({ status: 502, message: 'Bad Gateway' });
+    await expect(verifyGitHubInstallationRepository(candidate)).rejects.toEqual({
+      status: 502,
+      message: 'Bad Gateway',
+    });
+
+    mockRepository.mockRejectedValueOnce(new Error('network timeout'));
+    await expect(verifyGitHubInstallationRepository(candidate)).rejects.toThrow('network timeout');
+
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+    expect(mockAuth).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries once with a freshly minted token when a cached token answers 401', async () => {
+    const candidate = repositoryCandidate();
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+    expect(mockAuth).toHaveBeenCalledTimes(1);
+
+    mockAuth.mockResolvedValueOnce({
+      token: 'fresh-token',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    });
+    mockRepository
+      .mockRejectedValueOnce({ status: 401, message: 'Bad credentials' })
+      .mockResolvedValueOnce({ data: { id: 41, full_name: 'fixture/repo-41' } });
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+    expect(mockAuth).toHaveBeenCalledTimes(2);
+    expect(mockRepository).toHaveBeenCalledTimes(3);
+
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+    expect(mockAuth).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns false without looping when a fresh mint or cached retry answers 401', async () => {
+    const candidate = repositoryCandidate();
+
+    mockRepository.mockRejectedValueOnce({ status: 401, message: 'Bad credentials' });
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(false);
+    expect(mockAuth).toHaveBeenCalledTimes(1);
+    expect(mockRepository).toHaveBeenCalledTimes(1);
+
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+    expect(mockAuth).toHaveBeenCalledTimes(2);
+
+    mockAuth.mockResolvedValueOnce({
+      token: 'fresh-token',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    });
+    mockRepository
+      .mockRejectedValueOnce({ status: 401, message: 'Bad credentials' })
+      .mockRejectedValueOnce({ status: 401, message: 'Bad credentials' });
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(false);
+    expect(mockAuth).toHaveBeenCalledTimes(3);
+    expect(mockRepository).toHaveBeenCalledTimes(4);
+
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
+    expect(mockAuth).toHaveBeenCalledTimes(4);
   });
 
   it('uses default token authorization for collaborator permission lookups', async () => {

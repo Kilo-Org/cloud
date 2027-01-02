@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Share, View } from 'react-native';
 import { toast } from 'sonner-native';
 
+import { COPY_TOAST_DURATION_MS } from '@/components/agents/copy-toast-duration';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Copy, Share2 } from '@/components/ui/icons';
@@ -22,8 +23,26 @@ export function SshPublicKeyBlock({ name, publicKey, fingerprint }: SshPublicKey
   const colors = useThemeColors();
 
   async function copy() {
-    await Clipboard.setStringAsync(publicKey);
-    toast.success(t('ssh.keys.copied'));
+    let copied = false;
+    try {
+      copied = await Clipboard.setStringAsync(publicKey);
+    } catch {
+      toast.error(t('common.couldNotCopyToClipboard'));
+      return;
+    }
+    if (!copied) {
+      toast.error(t('common.couldNotCopyToClipboard'));
+      return;
+    }
+    toast.success(t('ssh.keys.copied'), { duration: COPY_TOAST_DURATION_MS });
+  }
+
+  async function share() {
+    try {
+      await Share.share({ message: publicKey });
+    } catch {
+      toast.error(t('common.somethingWentWrong'));
+    }
   }
 
   return (
@@ -48,7 +67,7 @@ export function SshPublicKeyBlock({ name, publicKey, fingerprint }: SshPublicKey
             variant="outline"
             size="sm"
             onPress={() => {
-              void Share.share({ message: publicKey });
+              void share();
             }}
           >
             <Share2 size={14} color={colors.foreground} />

@@ -15,8 +15,7 @@ import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { encodeRouteSegment } from '@/lib/route-params';
-import { classifyListBody } from '@/lib/query/list-body-state';
-import { classifyReadFailureKind, readFailureKindVariant } from '@/lib/query/read-failure-variant';
+import { classifyOrganizationScopeList } from '@/lib/query/organization-scope-list-state';
 
 export function ScopeListScreen() {
   const pushOnce = useSinglePushRoute();
@@ -36,25 +35,15 @@ export function ScopeListScreen() {
   // cached rows must not push a banner above them. Only a read that failed with
   // nothing delivered owns the banner, and a failed read names its cause with
   // Retry instead of silently dropping the section.
-  const orgsBody = classifyListBody({
-    rowCount: orgs?.length ?? 0,
-    hasDeliveredData: orgs !== undefined,
+  const { body: orgsBody, failureVariant } = classifyOrganizationScopeList({
+    orgs,
+    error,
     isError,
     isFetching,
     fetchStatus,
-    connectivityKnown: connectivity !== 'unknown',
+    connectivity,
+    errorOnlyWhenUndelivered: false,
   });
-  // The read settles instead of pausing, so `classifyListBody` can no longer
-  // reach its paused cause here: the failure's own cause decides the copy. The
-  // kind orders a control-plane deadline first, then the connection, so a
-  // slow-but-reachable server never reads as an unreachable one.
-  const failureVariant = readFailureKindVariant(
-    classifyReadFailureKind({
-      errors: error ? [error] : [],
-      isPaused: false,
-      connectivity,
-    })
-  );
 
   return (
     <View className="flex-1 bg-background">

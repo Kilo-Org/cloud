@@ -8,8 +8,9 @@ import {
   type GlanceableAgentsSnapshot,
   type GlanceableSnapshotStatusOverride,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
+import { CLOUD_AGENT_CONNECTION_ID } from '@kilocode/app-shared/cloud-agent';
 import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
+import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import {
   _resetHomeWidgetDataForTests,
@@ -39,9 +40,11 @@ import {
   registerGlanceableSink,
   setGlanceableDelivery,
   unregisterGlanceableSink,
+  writeGlanceableFrame,
 } from '@/lib/glanceable/sink-registry';
 import {
   _resetWaitingAskForTests,
+  getWaitingAsk,
   recordWaitingAsk,
   type WaitingAsk,
 } from '@/lib/glanceable/waiting-ask';
@@ -301,6 +304,7 @@ beforeEach(() => {
   _setHomeWidgetStoreForTests(secureStoreMock);
   _resetWaitingAskForTests();
   _resetGlanceablePersistForTests();
+  rememberSnapshotRows(buildOpaqueScopeKey(CTX), []);
   secureStore.clear();
   _setSecureStoreForTests(secureStoreMock);
   mockAppState.currentState = 'active';
@@ -339,7 +343,7 @@ describe('iosSink start and update', () => {
     expect(mockState.snapshots.at(-1)).toMatchObject({ statusLine: 'No agents waiting' });
     expect(subscriptions).toEqual(new Set(['scope']));
 
-    publisher.applySnapshot(snapshotFor([{ status: 'busy' }], 1), CTX);
+    publisher.handleSessions([{ status: 'busy' }], CTX);
     expect(mockState.started).toMatchObject([{ ended: false, props: { running: 1 } }]);
     expect(subscriptions).toEqual(new Set(['scope', 'activity']));
     publisher.dispose();
@@ -693,6 +697,272 @@ describe('iosSink start and update', () => {
     await failUpdate(3);
     expect(events).toHaveLength(2);
     expect(mockState.started).toHaveLength(0);
+  });
+});
+
+describe('iosSink coordinated frame delivery', () => {
+  afterEach(() => {
+    setFollowedSessionsSource(null);
+  });
+
+  it('starts one card and registers its token without repeating native work', () => {
+    const snapshot = snapshotFor([{ status: 'busy' }], 0);
+
+    expect(writeGlanceableFrame([iosSink], snapshot, CTX)).toBe(true);
+
+    expect(mockState.snapshots).toHaveLength(1);
+    expect(mockState.started).toHaveLength(1);
+    expect(mockState.updated).toHaveLength(0);
+    // One reconciliation read plus the post-start duplicate check.
+    expect(mockState.getInstancesCalls).toBe(2);
+    expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+    expect(delivery.registerTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ revision: snapshot.revision }),
+      CTX.organizationId,
+      CTX.userId,
+      expect.anything()
+    );
+  });
+
+  it('updates an existing card with one enumeration and one native update', () => {
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 0), CTX);
+    mockState.getInstancesCalls = 0;
+    mockState.updated.length = 0;
+    delivery.registerTokens.mockClear();
+    const next = snapshotFor([{ status: 'busy' }, { status: 'busy' }], 1);
+
+    expect(writeGlanceableFrame([iosSink], next, CTX)).toBe(true);
+
+    expect(mockState.started).toHaveLength(1);
+    expect(mockState.getInstancesCalls).toBe(1);
+    expect(mockState.updated).toHaveLength(1);
+    expect(mockState.updated[0]).toMatchObject({ running: 2 });
+    expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+    expect(mockState.snapshots).toHaveLength(2);
+  });
+
+  it('keeps revision ordering when an older context frame arrives', () => {
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 1), CTX);
+    mockState.updated.length = 0;
+    const older = snapshotFor([{ status: 'busy' }, { status: 'busy' }], 0);
+
+    writeGlanceableFrame([iosSink], older, CTX);
+
+    expect(mockState.started).toHaveLength(1);
+    expect(mockState.updated).toHaveLength(0);
+  });
+
+  it('does not raise a card when followed counts remove all aggregate work', () => {
+    setFollowedSessionsSource({
+      ids: () => ['ses_1'],
+      counts: () => ({ running: 1, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 0), CTX);
+
+    expect(mockState.started).toHaveLength(0);
+    expect(mockState.updated).toHaveLength(0);
+    expect(delivery.registerTokens).not.toHaveBeenCalled();
+  });
+
+  it('dismisses the aggregate card when a followed-only frame leaves no work', async () => {
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 0), CTX);
+    mockState.updated.length = 0;
+    setFollowedSessionsSource({
+      ids: () => ['ses_1'],
+      counts: () => ({ running: 1, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 1), CTX);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(1);
+    expect(mockState.started[0]?.ended).toBe(true);
+    expect(mockState.updated).toHaveLength(0);
+    expect(mockState.ended).toHaveLength(1);
+  });
+
+  it('dismisses immediately on a terminal context frame', async () => {
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 0), CTX);
+    mockState.updated.length = 0;
+
+    writeGlanceableFrame([iosSink], snapshotFor([], 1, 'privacy'), CTX);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(1);
+    expect(mockState.ended).toHaveLength(1);
+    expect(mockState.ended[0]?.policy).toBe('immediate');
+    expect(mockState.ended[0]?.props).toMatchObject({ status: 'privacy' });
+    expect(mockState.updated).toHaveLength(0);
+  });
+
+  it('still reconciles ActivityKit and later sinks when the widget write throws', () => {
+    const updateSpy = vi.spyOn(ActiveAgentsWidget, 'updateSnapshot').mockImplementationOnce(() => {
+      throw new Error('widget unavailable');
+    });
+    const otherSink = {
+      publish: vi.fn(),
+      startOrUpdate: vi.fn(),
+      endImmediate: vi.fn(),
+    };
+    try {
+      const ok = writeGlanceableFrame(
+        [iosSink, otherSink],
+        snapshotFor([{ status: 'busy' }], 0),
+        CTX
+      );
+
+      expect(ok).toBe(false);
+      expect(mockState.started).toHaveLength(1);
+      expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+      expect(otherSink.publish).toHaveBeenCalledTimes(1);
+      expect(otherSink.startOrUpdate).toHaveBeenCalledTimes(1);
+    } finally {
+      updateSpy.mockRestore();
+    }
+  });
+
+  it('still publishes the widget when the widget succeeds but ActivityKit discovery fails', () => {
+    mockState.instancesFailures = 2;
+
+    const ok = writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 0), CTX);
+
+    expect(ok).toBe(false);
+    expect(mockState.snapshots).toHaveLength(1);
+    expect(mockState.started).toHaveLength(0);
+    expect(mockState.getInstancesCalls).toBe(2);
+  });
+
+  it('does not fail the frame when Live Activities are switched off or denied', () => {
+    setLiveActivityEnabledValue(false);
+    mockState.instancesFailures = 2;
+
+    expect(writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 0), CTX)).toBe(true);
+    expect(mockState.getInstancesCalls).toBe(0);
+    expect(mockState.started).toHaveLength(0);
+
+    setLiveActivityEnabledValue(true);
+    mockState.systemAllows = false;
+    mockState.instancesFailures = 2;
+
+    expect(writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 1), CTX)).toBe(true);
+    expect(mockState.getInstancesCalls).toBe(0);
+    expect(mockState.started).toHaveLength(0);
+  });
+
+  it('does not fail an idle-only frame with no known card when discovery fails', () => {
+    mockState.instancesError = {
+      code: 'ERR_ACTIVITY_TRANSIENT',
+      message: 'native discovery failed',
+    };
+
+    const ok = writeGlanceableFrame([iosSink], snapshotFor([{ status: 'idle' }], 0), CTX);
+
+    expect(ok).toBe(true);
+    expect(mockState.getInstancesCalls).toBe(1);
+    expect(mockState.started).toHaveLength(0);
+  });
+
+  it('retries discovery for an existing card with idle-only work and reports failure', () => {
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 0), CTX);
+    mockState.getInstancesCalls = 0;
+    mockState.instancesFailures = 2;
+
+    const ok = writeGlanceableFrame([iosSink], snapshotFor([{ status: 'idle' }], 1), CTX);
+
+    expect(ok).toBe(false);
+    expect(mockState.getInstancesCalls).toBe(2);
+  });
+
+  it('refreshes a deferred start before discovery fails', async () => {
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }, { status: 'busy' }], 2), CTX);
+    mockState.instancesFailures = 2;
+
+    const newer = snapshotFor([{ status: 'question' }, { status: 'question' }], 3);
+    expect(writeGlanceableFrame([iosSink], newer, CTX)).toBe(false);
+
+    await iosSink.waitForNativeTerminal?.();
+    expect(mockState.started).toHaveLength(2);
+    expect(mockState.started[1]?.props).toMatchObject({ needsInput: 2, running: 0 });
+  });
+
+  it('refreshes a deferred start from a newer context-less publish', async () => {
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }, { status: 'busy' }], 2), CTX);
+
+    iosSink.publish(snapshotFor([{ status: 'question' }, { status: 'question' }], 3));
+
+    await iosSink.waitForNativeTerminal?.();
+    expect(mockState.started).toHaveLength(2);
+    expect(mockState.started[1]?.props).toMatchObject({ needsInput: 2, running: 0 });
+  });
+
+  it('opens a deferred context frame with the reduced followed card', async () => {
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    await vi.waitFor(() => {
+      expect(mockState.started[0]?.ended).toBe(true);
+    });
+    setFollowedSessionsSource({
+      ids: () => ['ses_1'],
+      counts: () => ({ running: 1, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }, { status: 'busy' }], 2), CTX);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(2);
+    expect(mockState.started[1]).toMatchObject({
+      ended: false,
+      props: { running: 1, needsInput: 0 },
+    });
+  });
+
+  it('cancels a deferred start when a newer terminal frame arrives', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    await vi.waitFor(() => {
+      expect(mockState.started[0]?.ended).toBe(true);
+    });
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 2), CTX);
+    // A reconcile frame with no eligible work takes the terminal branch before
+    // discovery; it must still drop the deferred start instead of letting a
+    // stale card open once the earlier dismissal settles.
+    iosSink.publish(snapshotFor([], 3), CTX);
+    await vi.advanceTimersByTimeAsync(0);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(1);
+  });
+
+  it('does not rewind an adopted card when a deferred start settles after a newer frame', async () => {
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }, { status: 'busy' }], 2), CTX);
+    // A push-to-start card appears while the replacement waits out the dismissal.
+    const adopted = {
+      getInfo: () => ({ id: 'adopted-push', state: 'active' }),
+      getPushToken: vi.fn().mockResolvedValue(null),
+      update: vi.fn().mockResolvedValue(undefined),
+      end: vi.fn(),
+    };
+    mockState.instances.push(adopted);
+
+    const newer = snapshotFor([{ status: 'question' }, { status: 'question' }], 3);
+    expect(writeGlanceableFrame([iosSink], newer, CTX)).toBe(true);
+
+    await iosSink.waitForNativeTerminal?.();
+    expect(adopted.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({ needsInput: 2, running: 0 }),
+      expect.any(Number),
+      expect.any(Number)
+    );
   });
 });
 
@@ -1622,6 +1892,43 @@ describe('iosSink followed sessions', () => {
     );
   });
 
+  it('updates only the Live Activity on a follow-change republish', () => {
+    const snapshot = startableSnapshotForAccount('u1', 'org-a', 0);
+    iosSink.publish(snapshot, ACCOUNT_A);
+    const snapshotsBefore = mockState.snapshots.length;
+    const timelineBefore = mockState.timeline;
+    const updatesBefore = mockState.updated.length;
+
+    _setLastGlanceableSnapshotForTests(startableSnapshotForAccount('u1', 'org-a', 1));
+    republishAggregateCard();
+
+    expect(mockState.updated.length).toBeGreaterThan(updatesBefore);
+    expect(mockState.snapshots).toHaveLength(snapshotsBefore);
+    expect(mockState.timeline).toBe(timelineBefore);
+  });
+
+  it('clears the retained context when a republish sees a terminal snapshot', async () => {
+    iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+    _setLastGlanceableSnapshotForTests(
+      buildGlanceableSnapshot({
+        sessions: [],
+        userId: 'u1',
+        organizationId: 'org-a',
+        now: NOW,
+        previousRevision: 1,
+        status: 'privacy',
+      })
+    );
+    republishAggregateCard();
+    await iosSink.waitForNativeTerminal?.();
+
+    _setLastGlanceableSnapshotForTests(startableSnapshotForAccount('u1', 'org-a', 2));
+    republishAggregateCard();
+
+    expect(mockState.started).toHaveLength(1);
+    expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+  });
+
   it('draws the wait and wake times of the sessions it still counts, not the followed ones', () => {
     const rows = [
       {
@@ -1696,6 +2003,37 @@ describe('iosSink followed sessions', () => {
     expect(mockState.started[0]?.props).toMatchObject({ running: 1 });
     expect(counts).toHaveBeenCalledTimes(1);
     expect(ids).toHaveBeenCalledTimes(1);
+  });
+
+  it('republishes the reduced card for a same-revision follow change', () => {
+    const rows = [
+      { id: 'followed', status: 'busy' },
+      { id: 'other', status: 'busy' },
+    ];
+    setFollowedSessionsSource({
+      ids: () => [],
+      counts: () => ({ running: 0, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+    writeGlanceableFrame([iosSink], snapshot, CTX);
+    expect(mockState.started[0]?.props).toMatchObject({ running: 2 });
+    mockState.updated.length = 0;
+
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 1, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+    _setLastGlanceableSnapshotForTests(snapshot);
+    republishAggregateCard();
+
+    expect(mockState.updated.length).toBeGreaterThan(0);
+    expect(mockState.updated.at(-1)).toMatchObject({ running: 1 });
   });
 
   it('does not reuse cached rows when a same-count snapshot carries a different wait time', () => {
@@ -1800,6 +2138,231 @@ describe('iosSink followed sessions', () => {
       needsInput: 1,
       needsApproval: 2,
     });
+  });
+
+  it('replaces the recorded waiting ask with an unfollowed session after following the active ask', () => {
+    const rows = [
+      {
+        id: 'followed',
+        status: 'permission',
+        connectionId: CLOUD_AGENT_CONNECTION_ID,
+        cloudAgentSessionId: 'agent_followed',
+        statusUpdatedAt: new Date(NOW - 120_000).toISOString(),
+      },
+      {
+        id: 'remaining',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 60_000).toISOString(),
+      },
+    ];
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+    iosSink.publish(snapshot, CTX);
+    recordWaitingAsk({
+      kiloSessionId: 'followed',
+      status: 'permission',
+      isCloudAgent: true,
+      scopeKey: snapshot.scopeKey,
+      organizationId: null,
+      userId: 'u1',
+      recordedAt: NOW,
+      statusUpdatedAt: rows[0]?.statusUpdatedAt ?? null,
+      boundPermissionId: 'perm_followed',
+      cloudAgentSessionId: 'agent_followed',
+    });
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 1, idle: 0, scheduled: 0 }),
+    });
+    _setLastGlanceableSnapshotForTests(snapshot);
+
+    republishAggregateCard();
+
+    expect(getWaitingAsk()).toMatchObject({
+      kiloSessionId: 'remaining',
+      status: 'question',
+      isCloudAgent: false,
+      boundPermissionId: null,
+    });
+    expect(mockState.updated.at(-1)).toMatchObject({ needsInput: 1, canApprove: false });
+  });
+
+  it('clears the recorded waiting ask when following the only waiting session', () => {
+    const rows = [
+      { id: 'followed', status: 'permission', connectionId: CLOUD_AGENT_CONNECTION_ID },
+    ];
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+    iosSink.publish(snapshot, CTX);
+    recordWaitingAsk({
+      kiloSessionId: 'followed',
+      status: 'permission',
+      isCloudAgent: true,
+      scopeKey: snapshot.scopeKey,
+      organizationId: null,
+      userId: 'u1',
+      recordedAt: NOW,
+      statusUpdatedAt: null,
+      boundPermissionId: 'perm_followed',
+    });
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 1, idle: 0, scheduled: 0 }),
+    });
+    _setLastGlanceableSnapshotForTests(snapshot);
+
+    republishAggregateCard();
+
+    expect(getWaitingAsk()).toBeNull();
+  });
+
+  it('preserves the recorded waiting ask and binding when following another session', () => {
+    const rows = [
+      { id: 'waiting', status: 'permission', connectionId: CLOUD_AGENT_CONNECTION_ID },
+      { id: 'busy', status: 'busy' },
+    ];
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+    iosSink.publish(snapshot, CTX);
+    recordWaitingAsk({
+      kiloSessionId: 'waiting',
+      status: 'permission',
+      isCloudAgent: true,
+      scopeKey: snapshot.scopeKey,
+      organizationId: null,
+      userId: 'u1',
+      recordedAt: NOW,
+      statusUpdatedAt: null,
+      boundPermissionId: 'perm_waiting',
+    });
+    setFollowedSessionsSource({
+      ids: () => ['busy'],
+      counts: () => ({ running: 1, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+    _setLastGlanceableSnapshotForTests(snapshot);
+
+    republishAggregateCard();
+
+    expect(getWaitingAsk()).toMatchObject({
+      kiloSessionId: 'waiting',
+      boundPermissionId: 'perm_waiting',
+    });
+  });
+
+  it('reselects an unfollowed waiting session when it returns to the candidate pool', () => {
+    const rows = [
+      {
+        id: 'older',
+        status: 'permission',
+        statusUpdatedAt: new Date(NOW - 120_000).toISOString(),
+      },
+      {
+        id: 'newer',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 60_000).toISOString(),
+      },
+    ];
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+    setFollowedSessionsSource({
+      ids: () => ['older'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+    iosSink.publish(snapshot, CTX);
+    recordWaitingAsk({
+      kiloSessionId: 'newer',
+      status: 'question',
+      isCloudAgent: false,
+      scopeKey: snapshot.scopeKey,
+      organizationId: null,
+      userId: 'u1',
+      recordedAt: NOW,
+      statusUpdatedAt: rows[1]?.statusUpdatedAt ?? null,
+      boundPermissionId: null,
+    });
+    setFollowedSessionsSource({
+      ids: () => [],
+      counts: () => ({ running: 0, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+    _setLastGlanceableSnapshotForTests(snapshot);
+
+    republishAggregateCard();
+
+    expect(getWaitingAsk()).toMatchObject({
+      kiloSessionId: 'older',
+      status: 'permission',
+      boundPermissionId: null,
+    });
+  });
+
+  it('only clears a followed ask from a stale snapshot without selecting a new one', () => {
+    const rows = [
+      { id: 'followed', status: 'permission', connectionId: CLOUD_AGENT_CONNECTION_ID },
+      { id: 'other', status: 'question' },
+    ];
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+      status: 'stale',
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 1, idle: 0, scheduled: 0 }),
+    });
+    recordWaitingAsk({
+      kiloSessionId: 'other',
+      status: 'question',
+      isCloudAgent: false,
+      scopeKey: snapshot.scopeKey,
+      organizationId: null,
+      userId: 'u1',
+      recordedAt: NOW,
+      statusUpdatedAt: null,
+      boundPermissionId: null,
+    });
+    _setLastGlanceableSnapshotForTests(snapshot);
+
+    republishAggregateCard();
+
+    expect(getWaitingAsk()).toMatchObject({ kiloSessionId: 'other' });
+
+    recordWaitingAsk({
+      kiloSessionId: 'followed',
+      status: 'permission',
+      isCloudAgent: true,
+      scopeKey: snapshot.scopeKey,
+      organizationId: null,
+      userId: 'u1',
+      recordedAt: NOW,
+      statusUpdatedAt: null,
+      boundPermissionId: 'perm_followed',
+    });
+    republishAggregateCard();
+
+    expect(getWaitingAsk()).toBeNull();
   });
 
   it('keeps Home widget action feedback when the followed aggregate card has no needs-input work', () => {
@@ -1921,7 +2484,11 @@ describe('iosSink Approve gate', () => {
   it('carries canApprove only while a cloud-agent permission ask waits', () => {
     recordWaitingAsk(recordedAsk());
     iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
-    expect(mockState.started.at(-1)?.props).toMatchObject({ canApprove: true });
+    expect(mockState.started.at(-1)?.props).toMatchObject({
+      canApprove: true,
+      approveSessionId: 'session-1',
+      approvePermissionId: 'perm_1',
+    });
 
     // A question ask resolves to `none`, so the layout must not offer Approve.
     recordWaitingAsk(recordedAsk({ status: 'question' }));
@@ -1941,6 +2508,35 @@ describe('iosSink Approve gate', () => {
     recordWaitingAsk(null);
     iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 4), CTX);
     expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approveSessionId');
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approvePermissionId');
+  });
+
+  it('binds the non-empty recorded ask ids onto the content state', () => {
+    recordWaitingAsk(
+      recordedAsk({
+        kiloSessionId: 'ses:bound',
+        boundPermissionId: 'perm:bound',
+      })
+    );
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
+    expect(mockState.started.at(-1)?.props).toMatchObject({
+      canApprove: true,
+      approveSessionId: 'ses:bound',
+      approvePermissionId: 'perm:bound',
+    });
+
+    recordWaitingAsk(recordedAsk({ kiloSessionId: '' }));
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 1), CTX);
+    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approveSessionId');
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approvePermissionId');
+
+    recordWaitingAsk(recordedAsk({ boundPermissionId: '' }));
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 2), CTX);
+    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approveSessionId');
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approvePermissionId');
   });
 
   it('carries the flag through a publish update', () => {
@@ -2550,15 +3146,19 @@ describe('toWidgetProps', () => {
 
 describe('iosSink stray sweep', () => {
   /** A card this process never started, as native discovery reports it. */
-  function nativeStray(): { end: ReturnType<typeof vi.fn>; updated: unknown[] } {
+  function nativeStray(getPushToken: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue(null)): {
+    end: ReturnType<typeof vi.fn>;
+    getPushToken: ReturnType<typeof vi.fn>;
+    updated: unknown[];
+  } {
     const end = vi.fn();
     const updated: unknown[] = [];
     mockState.instances.push({
-      getPushToken: vi.fn().mockResolvedValue(null),
+      getPushToken,
       update: (next: unknown) => updated.push(next),
       end,
     });
-    return { end, updated };
+    return { end, getPushToken, updated };
   }
 
   /** A persisted snapshot stamped now, so its claim has not expired. */
@@ -2586,6 +3186,20 @@ describe('iosSink stray sweep', () => {
     });
     // The single survivor is adopted, never replaced by a second start.
     expect(mockState.started).toHaveLength(0);
+  });
+
+  it('ends strays without waiting on a push-token lookup', async () => {
+    const neverSettling = vi.fn(() => new Promise<string | null>(() => undefined));
+    const cards = [nativeStray(neverSettling), nativeStray(neverSettling)];
+    _setLastGlanceableSnapshotForTests(freshSnapshot());
+
+    sweepStrayActivities();
+
+    await vi.waitFor(() => {
+      expect(endedCount(cards)).toBe(1);
+    });
+    const ended = cards.find(card => card.end.mock.calls.length > 0);
+    expect(ended?.getPushToken).not.toHaveBeenCalled();
   });
 
   it('keeps one card for an empty unexpired snapshot, for a push-to-start it has not adopted', async () => {

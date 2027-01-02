@@ -6,6 +6,11 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import {
+  CLOUD_BILLING_SKU_DESCRIPTION_MAX_LENGTH,
+  CLOUD_BILLING_SKU_ID_MAX_LENGTH,
+  CLOUD_BILLING_SKU_MAX_EXAMPLE_MINUTES,
+  CLOUD_BILLING_SKU_NAME_MAX_LENGTH,
+  CLOUD_BILLING_SKU_UNIT,
   createCloudBillingSkuInputSchema,
   multiplyCloudBillingRate,
   type CreateCloudBillingSkuInput,
@@ -73,7 +78,7 @@ export default function CloudBillingSkuForm({ pending, serverErrors, onSubmit }:
       id: raw.id.trim(),
       name: raw.name.trim(),
       description: raw.description.trim() || null,
-      unit: 'second',
+      unit: CLOUD_BILLING_SKU_UNIT,
       rate_cents_per_unit: raw.rate,
     });
     if (!parsed.success) {
@@ -104,7 +109,7 @@ export default function CloudBillingSkuForm({ pending, serverErrors, onSubmit }:
             ref={idRef}
             autoFocus
             value={raw.id}
-            maxLength={80}
+            maxLength={CLOUD_BILLING_SKU_ID_MAX_LENGTH}
             disabled={pending}
             placeholder="cloud-agent-standard-2026-07"
             aria-describedby={errors.id ? 'sku-id-help sku-id-error' : 'sku-id-help'}
@@ -130,7 +135,7 @@ export default function CloudBillingSkuForm({ pending, serverErrors, onSubmit }:
             id="sku-name"
             ref={nameRef}
             value={raw.name}
-            maxLength={120}
+            maxLength={CLOUD_BILLING_SKU_NAME_MAX_LENGTH}
             disabled={pending}
             placeholder="Cloud Agent Standard"
             aria-describedby={errors.name ? 'sku-name-error' : undefined}
@@ -153,7 +158,7 @@ export default function CloudBillingSkuForm({ pending, serverErrors, onSubmit }:
             id="sku-description"
             ref={descriptionRef}
             value={raw.description}
-            maxLength={1000}
+            maxLength={CLOUD_BILLING_SKU_DESCRIPTION_MAX_LENGTH}
             disabled={pending}
             placeholder="What reports this SKU and when it should be selected."
             aria-describedby={errors.description ? 'sku-description-error' : undefined}
@@ -204,7 +209,7 @@ export default function CloudBillingSkuForm({ pending, serverErrors, onSubmit }:
             type="number"
             min="1"
             step="1"
-            max="525600"
+            max={CLOUD_BILLING_SKU_MAX_EXAMPLE_MINUTES}
             value={raw.exampleMinutes}
             disabled={pending}
             onChange={event =>
@@ -228,7 +233,7 @@ export default function CloudBillingSkuForm({ pending, serverErrors, onSubmit }:
             {exampleMinutes > 0 ? `${exampleMinutes} minute example` : 'Example'}
           </p>
           <p className="mt-1 tabular-nums type-code">
-            {exampleMinutes > 0 && exampleMinutes <= 525_600
+            {exampleMinutes > 0 && exampleMinutes <= CLOUD_BILLING_SKU_MAX_EXAMPLE_MINUTES
               ? preview(raw.rate, exampleMinutes * 60)
               : '—'}
           </p>

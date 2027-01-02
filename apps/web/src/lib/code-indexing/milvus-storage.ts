@@ -16,6 +16,27 @@ import { createHash } from 'crypto';
 
 export const DEFAULT_COLLECTION_NAME = 'org_code_indexing';
 
+type MilvusClient = Awaited<ReturnType<typeof getMilvusClient>>;
+type ResolveMilvusClient = () => Promise<MilvusClient>;
+
+type MilvusPoint = {
+  id: string;
+  vector: number[];
+  organization_id: string;
+  project_id: string;
+  file_path: string;
+  file_hash: string;
+  start_line: number;
+  end_line: number;
+  git_branch: string;
+  created_at: number;
+};
+
+export type PreparedMilvusBatch = {
+  data: MilvusPoint[];
+  chunkCount: number;
+};
+
 function escapeFilterValue(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
@@ -32,12 +53,19 @@ export class MilvusIndexStorage {
     this.scoreThreshold = 0.6;
   }
 
-  async deleteByFilePath(params: DeleteByFilePathParams): Promise<void> {
+  createUploadSession(): MilvusUploadSession {
+    return new MilvusUploadSession(this);
+  }
+
+  async deleteByFilePath(
+    params: DeleteByFilePathParams,
+    resolveClient: ResolveMilvusClient = getMilvusClient
+  ): Promise<void> {
     const filter = `organization_id == "${escapeFilterValue(params.organizationId)}" && project_id == "${escapeFilterValue(params.projectId)}" && git_branch == "${escapeFilterValue(params.gitBranch)}" && file_path == "${escapeFilterValue(params.filePath)}"`;
 
     const start = Date.now();
     await (
-      await getMilvusClient()
+      await resolveClient()
     ).delete({
       collection_name: this.collectionName,
       filter,
@@ -143,8 +171,10 @@ export class MilvusIndexStorage {
       );
   }
 
-  async processBatch(chunks: ChunkWithMetadata[]): Promise<number> {
-    if (chunks.length === 0) return 0;
+  async prepareBatch(chunks: ChunkWithMetadata[]): Promise<PreparedMilvusBatch> {
+    if (chunks.length === 0) {
+      return { data: [], chunkCount: 0 };
+    }
     const created_at = Date.now();
 
     const texts = chunks.map(chunk => chunk.text);
@@ -169,17 +199,32 @@ export class MilvusIndexStorage {
       };
     });
 
+    return { data, chunkCount: chunks.length };
+  }
+
+  async upsertPrepared(
+    prepared: PreparedMilvusBatch,
+    resolveClient: ResolveMilvusClient = getMilvusClient
+  ): Promise<number> {
+    if (prepared.chunkCount === 0) return 0;
+
     const start = Date.now();
     await (
-      await getMilvusClient()
+      await resolveClient()
     ).upsert({
       collection_name: this.collectionName,
-      data,
+      data: prepared.data,
     });
 
-    console.log(`[milvus] - inserted ${chunks.length} chunks in ${Date.now() - start}ms`);
+    console.log(`[milvus] - inserted ${prepared.chunkCount} chunks in ${Date.now() - start}ms`);
 
-    return chunks.length;
+    return prepared.chunkCount;
+  }
+
+  async processBatch(chunks: ChunkWithMetadata[]): Promise<number> {
+    if (chunks.length === 0) return 0;
+    const prepared = await this.prepareBatch(chunks);
+    return await this.upsertPrepared(prepared);
   }
 
   async search(params: SearchParams): Promise<SearchResult[]> {
@@ -325,5 +370,30 @@ export class MilvusIndexStorage {
       totalAILines,
       percentageOfAILines,
     };
+  }
+}
+
+/**
+ * Per-upload scope that resolves one Milvus client lazily and reuses it for
+ * that upload's delete and vector upserts only.
+ */
+export class MilvusUploadSession {
+  private clientPromise: Promise<MilvusClient> | undefined;
+
+  constructor(private readonly storage: MilvusIndexStorage) {}
+
+  private readonly resolveClient: ResolveMilvusClient = () =>
+    (this.clientPromise ??= getMilvusClient());
+
+  deleteByFilePath(params: DeleteByFilePathParams): Promise<void> {
+    return this.storage.deleteByFilePath(params, this.resolveClient);
+  }
+
+  prepareBatch(chunks: ChunkWithMetadata[]): Promise<PreparedMilvusBatch> {
+    return this.storage.prepareBatch(chunks);
+  }
+
+  upsertPrepared(prepared: PreparedMilvusBatch): Promise<number> {
+    return this.storage.upsertPrepared(prepared, this.resolveClient);
   }
 }

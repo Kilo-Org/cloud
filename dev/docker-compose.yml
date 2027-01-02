@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: postgres
+      POSTGRES_DB: ${KILO_POSTGRES_DB:-postgres}
     # Increase /dev/shm so parallel aggregates (e.g. rollup SUM over large
     # microdollar_usage JOINs) don't fail with "could not resize shared
     # memory segment" on default 64M tmpfs.
@@ -12,7 +12,7 @@ services:
     # dev/.env sets these per worktree; see dev/local/infra-env.ts. Compose
     # reads dev/.env by default because dev/ is this file's project directory.
     ports:
-      - '${KILO_POSTGRES_PORT:-5432}:5432'
+      - '127.0.0.1:${KILO_POSTGRES_PORT:-5432}:5432'
     volumes:
       - postgres_data:/var/lib/postgresql
     healthcheck:
@@ -25,7 +25,7 @@ services:
   redis:
     image: redis:7
     ports:
-      - '${KILO_REDIS_PORT:-6379}:6379'
+      - '127.0.0.1:${KILO_REDIS_PORT:-6379}:6379'
     volumes:
       - redis_data:/data
     restart: unless-stopped
@@ -33,7 +33,7 @@ services:
   redis-http:
     image: hiett/serverless-redis-http:latest
     ports:
-      - '${KILO_REDIS_HTTP_PORT:-8079}:80'
+      - '127.0.0.1:${KILO_REDIS_HTTP_PORT:-8079}:80'
     environment:
       SRH_MODE: env
       SRH_TOKEN: example_token
@@ -49,7 +49,7 @@ services:
       KMS_ACCOUNT_ID: '111122223333'
       KMS_REGION: eu-west-1
     ports:
-      - '${KILO_KMS_PORT:-8900}:8080'
+      - '127.0.0.1:${KILO_KMS_PORT:-8900}:8080'
     volumes:
       - ./byok-kms/seed.yaml:/init/seed.yaml:ro
     restart: unless-stopped
@@ -66,7 +66,7 @@ services:
       GRAFANA_CLICKHOUSE_SECURE: ${GRAFANA_CLICKHOUSE_SECURE:-true}
       GRAFANA_CLICKHOUSE_SKIP_TLS_VERIFY: ${GRAFANA_CLICKHOUSE_SKIP_TLS_VERIFY:-false}
     ports:
-      - '${KILO_GRAFANA_PORT:-4000}:3000'
+      - '127.0.0.1:${KILO_GRAFANA_PORT:-4000}:3000'
     volumes:
       - grafana_storage:/var/lib/grafana
       - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro

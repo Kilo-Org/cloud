@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState } from 'react';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { useAddMember, useSearchParentMembers } from '@/app/admin/api/organizations/hooks';
 import { useSearchUsers } from '@/app/admin/api/users/hooks';
@@ -26,12 +26,7 @@ import { ORGANIZATION_ROLE_LABELS, ORGANIZATION_ROLES } from '@kilocode/app-shar
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { Loader2, Search } from 'lucide-react';
 import { toast } from 'sonner';
-
-type User = {
-  id: string;
-  google_user_email: string;
-  google_user_name: string | null;
-};
+import { useDebouncedUserSearch } from './use-debounced-user-search';
 
 type AddMemberDialogProps = {
   open: boolean;
@@ -46,11 +41,9 @@ export function AddMemberDialog({
   organizationId,
   onMemberAdded,
 }: AddMemberDialogProps) {
-  const [email, setEmail] = useState('');
   const [role, setRole] = useState<OrganizationRole>('member');
-  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
-  const [selectedUser, setSelectedUser] = useState<User | null>(null);
-  const debounceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const { email, selectedUser, searchTerm, handleEmailChange, handleUserSelect, reset } =
+    useDebouncedUserSearch(open);
 
   const { data: organizationData, isLoading: isOrganizationLoading } =
     useOrganizationWithMembers(organizationId);
@@ -59,12 +52,12 @@ export function AddMemberDialog({
   const currentMemberEmails = new Set(currentMembers.map(member => member.email));
   const parentMembersQuery = useSearchParentMembers(
     organizationId,
-    debouncedSearchTerm,
-    open && parentOrganizationId !== null
+    searchTerm,
+    parentOrganizationId !== null
   );
 
   const searchUsersQuery = useSearchUsers(
-    open && organizationData && !parentOrganizationId ? debouncedSearchTerm : ''
+    organizationData && !parentOrganizationId ? searchTerm : ''
   );
 
   const filteredSearchResults = parentOrganizationId
@@ -77,39 +70,6 @@ export function AddMemberDialog({
     : isOrganizationLoading || searchUsersQuery.isFetching;
 
   const addMemberMutation = useAddMember(organizationId);
-
-  const handleEmailChange = (value: string) => {
-    setEmail(value);
-    setSelectedUser(null);
-
-    if (debounceTimeoutRef.current) {
-      clearTimeout(debounceTimeoutRef.current);
-    }
-
-    debounceTimeoutRef.current = setTimeout(() => {
-      setDebouncedSearchTerm(value);
-    }, 300);
-  };
-
-  const clearDebounceTimeout = () => {
-    if (debounceTimeoutRef.current) {
-      clearTimeout(debounceTimeoutRef.current);
-      debounceTimeoutRef.current = null;
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      clearDebounceTimeout();
-    };
-  }, []);
-
-  const handleUserSelect = (user: User) => {
-    clearDebounceTimeout();
-    setSelectedUser(user);
-    setEmail(user.google_user_email);
-    setDebouncedSearchTerm(''); // Clear search results
-  };
 
   const handleAddMember = () => {
     if (!selectedUser) {
@@ -138,11 +98,8 @@ export function AddMemberDialog({
   };
 
   const handleReset = () => {
-    clearDebounceTimeout();
-    setEmail('');
+    reset();
     setRole('member');
-    setSelectedUser(null);
-    setDebouncedSearchTerm('');
   };
 
   const handleClose = () => {

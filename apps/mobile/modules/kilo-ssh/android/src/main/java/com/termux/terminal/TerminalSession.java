@@ -18,6 +18,9 @@ public final class TerminalSession extends TerminalOutput {
     /** Buffer to write translate code points into utf8 before writing to the transport */
     private final byte[] mUtf8InputBuffer = new byte[5];
 
+    /** Reusable buffer for batching multiple code points into one transport write. */
+    private byte[] mUtf8InputBatchBuffer = new byte[0];
+
     /** Callback which gets notified when a session finishes or changes title. */
     TerminalSessionClient mClient;
 
@@ -26,6 +29,7 @@ public final class TerminalSession extends TerminalOutput {
 
     private final Integer mTranscriptRows;
     private final TerminalTransport mTransport;
+    private final int[] mDefaultColors;
 
     private boolean mClosed;
     private int mExitStatus;
@@ -33,9 +37,14 @@ public final class TerminalSession extends TerminalOutput {
     private static final String LOG_TAG = "TerminalSession";
 
     public TerminalSession(TerminalTransport transport, TerminalSessionClient client, Integer transcriptRows) {
+        this(transport, client, transcriptRows, TerminalColors.COLOR_SCHEME.mDefaultColors);
+    }
+
+    public TerminalSession(TerminalTransport transport, TerminalSessionClient client, Integer transcriptRows, int[] defaultColors) {
         mTransport = transport;
         mClient = client;
         mTranscriptRows = transcriptRows;
+        mDefaultColors = defaultColors;
     }
 
     /**
@@ -71,7 +80,7 @@ public final class TerminalSession extends TerminalOutput {
      * @param rows    The number of rows in the terminal window.
      */
     public void initializeEmulator(int columns, int rows) {
-        mEmulator = new TerminalEmulator(this, columns, rows, mTranscriptRows, mClient);
+        mEmulator = new TerminalEmulator(this, columns, rows, mTranscriptRows, mClient, mDefaultColors);
         mTransport.resize(columns, rows);
     }
 
@@ -83,29 +92,68 @@ public final class TerminalSession extends TerminalOutput {
 
     /** Write the Unicode code point to the terminal encoded in UTF-8. */
     public void writeCodePoint(boolean prependEscape, int codePoint) {
+        validateCodePoint(codePoint);
+        int bufferPosition = encodeCodePoint(mUtf8InputBuffer, 0, prependEscape, codePoint);
+        write(mUtf8InputBuffer, 0, bufferPosition);
+    }
+
+    /**
+     * Write the Unicode code points to the terminal encoded in UTF-8.
+     * <p>
+     * Small batches use a single transport write. Large batches are chunked so the reusable
+     * buffer stays bounded regardless of the IME commit size.
+     */
+    public void writeCodePoints(boolean prependEscape, int[] codePoints, int count) {
+        if (count <= 0) return;
+
+        for (int i = 0; i < count; i++) {
+            validateCodePoint(codePoints[i]);
+        }
+
+        final int maxBatchBytes = 5120;
+        int requiredCapacity = count > maxBatchBytes / 5 ? maxBatchBytes : count * 5;
+        if (mUtf8InputBatchBuffer.length < requiredCapacity) {
+            mUtf8InputBatchBuffer = new byte[requiredCapacity];
+        }
+
+        int maxChunkCount = mUtf8InputBatchBuffer.length / 5;
+        int offset = 0;
+        while (offset < count) {
+            int chunkCount = Math.min(count - offset, maxChunkCount);
+            int bufferPosition = 0;
+            for (int i = 0; i < chunkCount; i++) {
+                bufferPosition = encodeCodePoint(mUtf8InputBatchBuffer, bufferPosition, prependEscape, codePoints[offset + i]);
+            }
+            write(mUtf8InputBatchBuffer, 0, bufferPosition);
+            offset += chunkCount;
+        }
+    }
+
+    private static void validateCodePoint(int codePoint) {
         if (codePoint > 1114111 || (codePoint >= 0xD800 && codePoint <= 0xDFFF)) {
             throw new IllegalArgumentException("Invalid code point: " + codePoint);
         }
+    }
 
-        int bufferPosition = 0;
-        if (prependEscape) mUtf8InputBuffer[bufferPosition++] = 27;
+    private static int encodeCodePoint(byte[] buffer, int bufferPosition, boolean prependEscape, int codePoint) {
+        if (prependEscape) buffer[bufferPosition++] = 27;
 
         if (codePoint <= /* 7 bits */0b1111111) {
-            mUtf8InputBuffer[bufferPosition++] = (byte) codePoint;
+            buffer[bufferPosition++] = (byte) codePoint;
         } else if (codePoint <= /* 11 bits */0b11111111111) {
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b11000000 | (codePoint >> 6));
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
+            buffer[bufferPosition++] = (byte) (0b11000000 | (codePoint >> 6));
+            buffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
         } else if (codePoint <= /* 16 bits */0b1111111111111111) {
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b11100000 | (codePoint >> 12));
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 6) & 0b111111));
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
+            buffer[bufferPosition++] = (byte) (0b11100000 | (codePoint >> 12));
+            buffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 6) & 0b111111));
+            buffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
         } else {
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b11110000 | (codePoint >> 18));
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 12) & 0b111111));
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 6) & 0b111111));
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
+            buffer[bufferPosition++] = (byte) (0b11110000 | (codePoint >> 18));
+            buffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 12) & 0b111111));
+            buffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 6) & 0b111111));
+            buffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
         }
-        write(mUtf8InputBuffer, 0, bufferPosition);
+        return bufferPosition;
     }
 
     public TerminalEmulator getEmulator() {
@@ -120,14 +168,25 @@ public final class TerminalSession extends TerminalOutput {
     /** Feed bytes received from the transport into the emulator. Must be called on the main thread. */
     public void appendOutput(byte[] data, int offset, int count) {
         if (mEmulator == null) return;
-        if (offset == 0 && count == data.length) {
-            mEmulator.append(data, count);
-        } else {
-            byte[] slice = new byte[count];
-            System.arraycopy(data, offset, slice, 0, count);
-            mEmulator.append(slice, count);
-        }
+        mEmulator.append(data, offset, count);
         notifyScreenUpdate();
+    }
+
+    /** Feed the first range of a batched drain without notifying the client yet. */
+    public void appendOutputDeferred(byte[] data, int offset, int count) {
+        if (mEmulator == null) return;
+        mEmulator.append(data, offset, count);
+    }
+
+    /** Feed a subsequent range of the same logical drain without resetting per-append budgets. */
+    public void appendOutputContinuation(byte[] data, int offset, int count) {
+        if (mEmulator == null) return;
+        mEmulator.appendContinued(data, offset, count);
+    }
+
+    /** Notify the client once after a batched drain finishes appending its segments. */
+    public void notifyOutputDrained() {
+        if (mEmulator != null) notifyScreenUpdate();
     }
 
     /** Reset state for terminal emulator state. */

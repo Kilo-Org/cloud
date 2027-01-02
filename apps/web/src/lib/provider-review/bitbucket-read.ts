@@ -784,6 +784,29 @@ export async function getPullRequest(
   }
 }
 
+/**
+ * The PR's merge state and head sha only. Merge reconciliation compares these
+ * against an in-flight merge, so this reader reads the PR detail and never
+ * scans diffstat pages.
+ */
+export async function getPullRequestStateAndHead(
+  owner: BitbucketReviewOwner,
+  workspaceSlug: string,
+  repoSlug: string,
+  prId: number
+): Promise<Pick<ProviderPrSummary, 'state' | 'headSha'>> {
+  const access = await authorizeRepository(owner, workspaceSlug, repoSlug);
+  try {
+    const detail = await fetchPullRequestDetail(access, prId);
+    return {
+      state: mapPullRequestState(detail.state),
+      headSha: detail.source?.commit?.hash ?? '',
+    };
+  } catch (error) {
+    throw classifyBitbucketError(error);
+  }
+}
+
 /** One page of changed files. `cursor` is the opaque page token from a prior call. */
 export async function listChangedFiles(
   owner: BitbucketReviewOwner,

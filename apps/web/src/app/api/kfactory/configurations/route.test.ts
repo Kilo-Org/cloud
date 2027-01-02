@@ -159,14 +159,21 @@ describe('KFactory configuration routes', () => {
 
   it('returns 503 with a fixed warning on list failure without leaking details', async () => {
     mockListKFactoryConfigurationsForOwner.mockRejectedValue(
-      new Error('postgres://secret-host/factory?password=secret')
+      Object.assign(new Error('private storage detail should not be logged'), {
+        code: '57P01',
+      })
     );
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { GET } = await collectionRoute();
     const response = await GET(jsonRequest(`https://example.com/api/kfactory/configurations`));
     await expectErrorResponse(response, 503, 'unavailable');
-    expect(warn).toHaveBeenCalledWith('KFactory configurations read unavailable');
-    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
+    expect(warn).toHaveBeenCalledWith('KFactory configurations read unavailable', {
+      route: '/api/kfactory/configurations',
+      operation: 'read',
+      errorName: 'Error',
+      code: '57P01',
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private storage detail');
   });
 
   it('validates create keys bodies and payload limits before storage', async () => {
@@ -538,7 +545,9 @@ describe('KFactory configuration routes', () => {
   });
 
   it('maps create storage failures to 503 without storage details', async () => {
-    mockCreateKFactoryConfigurationForOwner.mockRejectedValue(new Error('private blob URL secret'));
+    mockCreateKFactoryConfigurationForOwner.mockRejectedValue(
+      Object.assign(new Error('private storage detail should not be logged'), { code: '08006' })
+    );
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { POST } = await collectionRoute();
     const response = await POST(
@@ -548,8 +557,13 @@ describe('KFactory configuration routes', () => {
       })
     );
     await expectErrorResponse(response, 503, 'unavailable');
-    expect(warn).toHaveBeenCalledWith('KFactory configuration write unavailable');
-    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
+    expect(warn).toHaveBeenCalledWith('KFactory configuration write unavailable', {
+      route: '/api/kfactory/configurations',
+      operation: 'write',
+      errorName: 'Error',
+      code: '08006',
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private storage detail');
   });
 
   it('reads one configuration for the admitted owner and hides missing or invalid IDs', async () => {

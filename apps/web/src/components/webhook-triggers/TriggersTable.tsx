@@ -29,22 +29,23 @@ import { describeCron } from './describe-cron';
 export type TriggerItem = {
   id: string;
   triggerId: string;
-  targetType?: string;
-  activationMode?: TriggerActivationMode | null;
-  cronExpression?: string | null;
-  cronTimezone?: string | null;
+  targetType: string;
+  activationMode: TriggerActivationMode;
+  cronExpression: string | null;
+  cronTimezone: string | null;
   githubRepo: string | null;
   isActive: boolean;
   createdAt: string;
   webhookAuthConfigured?: boolean | null;
   webhookAuthHeader?: string | null;
+  canRun?: boolean | null;
 };
 
 type TriggersTableProps = {
   triggers: TriggerItem[];
-  onCopyUrl: (triggerId: string) => void;
+  onCopyUrl?: (triggerId: string) => void;
   onDelete?: (triggerId: string, githubRepo: string) => void;
-  copiedTriggerId: string | null;
+  copiedTriggerId?: string | null;
   getEditUrl: (triggerId: string) => string;
   showCopy?: boolean;
   showEdit?: boolean;
@@ -76,7 +77,8 @@ export const TriggersTable = memo(function TriggersTable({
   invokingTriggerId,
   isInvokeDisabled,
 }: TriggersTableProps) {
-  const hasActions = showCopy || showEdit || showDelete || onInvoke !== undefined;
+  const copyEnabled = showCopy && onCopyUrl !== undefined;
+  const hasActions = copyEnabled || showEdit || showDelete || onInvoke !== undefined;
   const showAuthColumn = triggers.some(trigger => trigger.webhookAuthConfigured != null);
 
   return (
@@ -103,7 +105,7 @@ export const TriggersTable = memo(function TriggersTable({
               isCopied={copiedTriggerId === trigger.triggerId}
               editUrl={getEditUrl(trigger.triggerId)}
               showAuthColumn={showAuthColumn}
-              showCopy={showCopy}
+              showCopy={copyEnabled}
               showEdit={showEdit}
               showDelete={showDelete}
               editLabel={editLabel}
@@ -122,7 +124,7 @@ export const TriggersTable = memo(function TriggersTable({
 
 type TriggerRowProps = {
   trigger: TriggerItem;
-  onCopyUrl: (triggerId: string) => void;
+  onCopyUrl?: (triggerId: string) => void;
   onDelete?: (triggerId: string, githubRepo: string) => void;
   isCopied: boolean;
   editUrl: string;
@@ -230,7 +232,7 @@ const TriggerRow = memo(function TriggerRow({
               <Button
                 variant="ghost"
                 size="icon"
-                onClick={() => onCopyUrl(trigger.triggerId)}
+                onClick={() => onCopyUrl?.(trigger.triggerId)}
                 title="Copy Webhook URL"
               >
                 {isCopied ? (
@@ -247,16 +249,22 @@ const TriggerRow = memo(function TriggerRow({
                 size="icon"
                 type="button"
                 onClick={() => onInvoke(trigger.triggerId)}
-                disabled={!trigger.isActive || isInvoking || isInvokeDisabled}
+                disabled={
+                  !trigger.isActive || trigger.canRun !== true || isInvoking || isInvokeDisabled
+                }
                 title={
-                  trigger.isActive
-                    ? `Invoke ${trigger.triggerId} now`
-                    : `Resume ${trigger.triggerId} before invoking it`
+                  trigger.canRun !== true
+                    ? `You do not have permission to invoke ${trigger.triggerId}`
+                    : !trigger.isActive
+                      ? `Resume ${trigger.triggerId} before invoking it`
+                      : `Invoke ${trigger.triggerId} now`
                 }
                 aria-label={
-                  trigger.isActive
-                    ? `Invoke ${trigger.triggerId} now`
-                    : `Resume ${trigger.triggerId} before invoking it`
+                  trigger.canRun !== true
+                    ? `You do not have permission to invoke ${trigger.triggerId}`
+                    : !trigger.isActive
+                      ? `Resume ${trigger.triggerId} before invoking it`
+                      : `Invoke ${trigger.triggerId} now`
                 }
               >
                 {isInvokingThisTrigger ? (

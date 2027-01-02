@@ -135,6 +135,7 @@ type LiveTicketOperation =
   | 'mint_ticket'
   | 'mint_ticket_verify_grant'
   | 'verify_live_ticket_signing_key'
+  | 'verify_ticket_signing_key'
   | 'redeem_live_ticket_feed_auth';
 
 /**
@@ -204,12 +205,13 @@ async function signTicket(
   env: Env,
   claims: LiveTicket,
   typ: string,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  key?: Uint8Array
 ): Promise<string> {
   try {
     return await new SignJWT(claims)
       .setProtectedHeader({ alg: 'HS256', typ })
-      .sign(await syncSigningKey(env, ctx));
+      .sign(key ?? (await syncSigningKey(env, ctx)));
   } catch (error) {
     logLiveTicketDependencyFailure('sign_ticket', error);
     throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
@@ -298,6 +300,25 @@ export async function mintTicket(
   );
 }
 
+/** Mints a ticket from a credential and signing key the route already verified. */
+export async function mintTicketFromCredential(
+  env: Env,
+  credential: SyncCredential,
+  audience: LiveAudience,
+  role: LiveRole,
+  sessionID?: string,
+  ctx?: SecretsExecutionContext,
+  signingKey?: Uint8Array
+): Promise<{ ticket: string; expiresAt: string }> {
+  return mintSignedLiveTicket(
+    env,
+    credential,
+    { audience, role, ...(sessionID === undefined ? {} : { sessionID }) },
+    ctx,
+    signingKey
+  );
+}
+
 export async function mintCloudAgentRunnerTicket(
   env: Env,
   credential: SyncCredential & { instanceID: NonNullable<LiveTicket['runnerInstanceID']> },
@@ -323,7 +344,8 @@ async function mintSignedLiveTicket(
   env: Env,
   { principal, expiresAt }: SyncCredential,
   scope: Omit<TicketSubject, 'tenant' | 'userID' | 'sid'>,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  key?: Uint8Array
 ): Promise<{ ticket: string; expiresAt: string }> {
   const claims = ticketClaims(
     env,
@@ -335,7 +357,7 @@ async function mintSignedLiveTicket(
     expiresAt
   );
   return {
-    ticket: await signTicket(env, claims, LEGACY_TICKET_TYPE, ctx),
+    ticket: await signTicket(env, claims, LEGACY_TICKET_TYPE, ctx, key),
     expiresAt: new Date(claims.exp * 1000).toISOString(),
   };
 }
@@ -497,7 +519,13 @@ export async function authorizeSocketTicket(
       request: await forwardLiveTicket(request, env, ticket, options.ctx),
     };
   }
-  const ticket = await verifyTicket(token, env, options.audience, options.ctx);
+  let ticket: LiveTicket | undefined;
+  try {
+    ticket = await verifyTicket(token, env, options.audience, options.ctx);
+  } catch (error) {
+    if (!(error instanceof LiveTicketError)) throw error;
+    return socketTicketError(error.code, error.message, error.status);
+  }
   if (!ticket) return invalid();
   const metrics = requestMetrics(request);
   if (metrics) metrics.tenant = ticket.tenant.type;
@@ -607,6 +635,12 @@ export async function verifyTicket(
   source: 'client' | 'upgrade' | 'command' = 'client'
 ): Promise<LiveTicket | undefined> {
   if (!env.ENVIRONMENT) return undefined;
-  const key = await syncSigningKey(env, ctx);
+  let key: Uint8Array;
+  try {
+    key = await syncSigningKey(env, ctx);
+  } catch (error) {
+    logLiveTicketDependencyFailure('verify_ticket_signing_key', error);
+    throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
+  }
   return verifySignedTicket(token, env, key, audience, source);
 }

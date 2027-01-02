@@ -12,13 +12,20 @@ import {
   acrOfAmr,
   audienceOfScope,
   plainRpcResult,
+  utsRpcAuthBucketEndMs,
   utsScopeEntry,
   wireScopeOf,
 } from '@kilocode/uts-contracts';
-import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import {
+  MIN_STUB_RETRY_TIMEOUT_MS,
+  stubRetryForDeadline,
+  withCallScope,
+} from '@kilocode/worker-utils';
+import {
+  KEYS_READ_TIMEOUT_MS,
   UTS_SIGNER_DO_CLASS,
   doRpcAuthParam,
+  doRpcSecretSource,
   mintDoRpcAuth,
   signerRpcIdentity,
 } from '../dos/rpc-auth';
@@ -132,6 +139,119 @@ export type SignerAccess = (
 /** Each signing call, retries included, ends by this deadline (the signer-read bound). */
 export const SIGNER_SIGN_DEADLINE_MS = 5 * 1000;
 
+/** Upper bound on the DO RPC bundle read a signing call may trigger before its own deadline. */
+export const SIGNER_DO_RPC_MINT_TIMEOUT_MS = KEYS_READ_TIMEOUT_MS;
+
+/** At most one runtime replay of a stateless signer RPC within its deadline. */
+const SIGNER_RPC_MAX_RETRIES = 1;
+
+/** The runtime retry budget for one signer RPC, bounded by the signing deadline. */
+function signerStubRetry(deadlineAt: number) {
+  const retry = stubRetryForDeadline(deadlineAt);
+  return 'timeoutMs' in retry ? { ...retry, maxRetries: SIGNER_RPC_MAX_RETRIES } : retry;
+}
+
+const AUTH_CACHE_MAX_ENTRIES = 64;
+
+/** A bounded LRU map whose entries carry an absolute expiry and are invalidated explicitly. */
+class BucketCache<T> {
+  readonly #entries = new Map<string, { value: T; expiresAt: number }>();
+  #generation = 0;
+
+  constructor(readonly maxEntries: number) {}
+
+  /** The current invalidation generation; captures prevent in-flight writes after a clear. */
+  get generation(): number {
+    return this.#generation;
+  }
+
+  get(key: string, nowMs: number): T | undefined {
+    const entry = this.#entries.get(key);
+    if (entry === undefined) return undefined;
+    if (entry.expiresAt <= nowMs) {
+      this.#entries.delete(key);
+      return undefined;
+    }
+    this.#entries.delete(key);
+    this.#entries.set(key, entry);
+    return entry.value;
+  }
+
+  set(
+    key: string,
+    value: T,
+    expiresAt: number,
+    generation: number,
+    nowMs: number = Date.now()
+  ): void {
+    if (generation !== this.#generation || expiresAt <= nowMs) return;
+    this.#entries.delete(key);
+    this.#entries.set(key, { value, expiresAt });
+    while (this.#entries.size > this.maxEntries) {
+      const oldest = this.#entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.#entries.delete(oldest);
+    }
+  }
+
+  invalidate(): void {
+    this.#generation += 1;
+    this.#entries.clear();
+  }
+}
+
+const signerDoRpcTokens = new BucketCache<string>(AUTH_CACHE_MAX_ENTRIES);
+
+const encoder = new TextEncoder();
+
+/**
+ * A collision-free cache fingerprint of the given parts. The map keys hold only this digest, never
+ * a plaintext secret, and JSON encoding prevents delimiter collisions between parts.
+ */
+async function cacheFingerprint(parts: readonly string[]): Promise<string> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(parts)))
+  );
+  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** Explicit invalidation for the signer DO RPC token cache. */
+export function invalidateSignerAuthCache(): void {
+  signerDoRpcTokens.invalidate();
+}
+
+/** Mints one DO RPC token per target, secret source and bucket, caching only successes. */
+async function mintSignerDoRpcAuth(
+  env: Env,
+  config: UtsConfig,
+  ctx: SecretsExecutionContext | undefined,
+  target: { class: string; method: string; object: string },
+  startedAt: number,
+  deadlineAt: number
+): Promise<string> {
+  const generation = signerDoRpcTokens.generation;
+  const key = await cacheFingerprint([
+    target.class,
+    target.method,
+    target.object,
+    doRpcSecretSource(env),
+  ]);
+  const cached = signerDoRpcTokens.get(key, startedAt);
+  if (cached !== undefined) return cached;
+  const remainingMs = deadlineAt - Date.now();
+  const mintBudgetMs = remainingMs - MIN_STUB_RETRY_TIMEOUT_MS;
+  if (mintBudgetMs <= 0) return 'unavailable';
+  const minted = await mintDoRpcAuth(env, config, ctx, target, {
+    nowMs: startedAt,
+    bundleTimeoutMs: Math.min(SIGNER_DO_RPC_MINT_TIMEOUT_MS, mintBudgetMs),
+  });
+  const auth = doRpcAuthParam(minted);
+  if (auth !== 'unavailable') {
+    signerDoRpcTokens.set(key, auth, utsRpcAuthBucketEndMs(startedAt), generation);
+  }
+  return auth;
+}
+
 export function signerAccess(
   env: Env,
   config: UtsConfig,
@@ -141,20 +261,27 @@ export function signerAccess(
     const signer = signerForGrant(grantId);
     let result: SignManyResult;
     try {
-      const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
-      const auth = doRpcAuthParam(
-        await mintDoRpcAuth(env, config, ctx, {
+      const startedAt = Date.now();
+      const deadlineAt = startedAt + SIGNER_SIGN_DEADLINE_MS;
+      const auth = await mintSignerDoRpcAuth(
+        env,
+        config,
+        ctx,
+        {
           class: UTS_SIGNER_DO_CLASS,
           method: 'signMany',
           object: signerRpcIdentity(config, signer),
-        })
+        },
+        startedAt,
+        deadlineAt
       );
-      if (auth === 'unavailable') return { status: 'unavailable' };
+      if (auth === 'unavailable' || Date.now() >= deadlineAt) return { status: 'unavailable' };
       result = await withCallScope({ deadlineAt }, () =>
         plainRpcResult(
-          getSignerStub(env, config, signer, { retry: stubRetryForDeadline(deadlineAt) }).signMany(
+          getSignerStub(env, config, signer, { retry: signerStubRetry(deadlineAt) }).signMany(
             claims,
-            auth
+            auth,
+            deadlineAt
           )
         )
       );
@@ -271,20 +398,26 @@ export function signerWithIdTokenAccess(
     const signer = signerForGrant(grantId);
     let result: SignManyWithIdTokenResult;
     try {
-      const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
-      const auth = doRpcAuthParam(
-        await mintDoRpcAuth(env, config, ctx, {
+      const startedAt = Date.now();
+      const deadlineAt = startedAt + SIGNER_SIGN_DEADLINE_MS;
+      const auth = await mintSignerDoRpcAuth(
+        env,
+        config,
+        ctx,
+        {
           class: UTS_SIGNER_DO_CLASS,
           method: 'signManyWithIdToken',
           object: signerRpcIdentity(config, signer),
-        })
+        },
+        startedAt,
+        deadlineAt
       );
-      if (auth === 'unavailable') return { status: 'unavailable' };
+      if (auth === 'unavailable' || Date.now() >= deadlineAt) return { status: 'unavailable' };
       result = await withCallScope({ deadlineAt }, () =>
         plainRpcResult(
           getSignerStub(env, config, signer, {
-            retry: stubRetryForDeadline(deadlineAt),
-          }).signManyWithIdToken(claims, idClaims, auth, options)
+            retry: signerStubRetry(deadlineAt),
+          }).signManyWithIdToken(claims, idClaims, auth, { ...options, deadlineAt })
         )
       );
     } catch (error) {
@@ -415,21 +548,28 @@ async function signRelyingPartyToken(
   const event = method === 'signIdToken' ? 'uts.mint.id_token_sign' : 'uts.mint.logout_token_sign';
   let result: SignResult;
   try {
-    const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
-    const auth = doRpcAuthParam(
-      await mintDoRpcAuth(env, config, ctx, {
+    const startedAt = Date.now();
+    const deadlineAt = startedAt + SIGNER_SIGN_DEADLINE_MS;
+    const auth = await mintSignerDoRpcAuth(
+      env,
+      config,
+      ctx,
+      {
         class: UTS_SIGNER_DO_CLASS,
         method,
         object: signerRpcIdentity(config, signer),
-      })
+      },
+      startedAt,
+      deadlineAt
     );
-    if (auth === 'unavailable') return { status: 'unavailable' };
+    if (auth === 'unavailable' || Date.now() >= deadlineAt) return { status: 'unavailable' };
+    const signOptions = { ...options, deadlineAt };
     result = await withCallScope({ deadlineAt }, () => {
-      const stub = getSignerStub(env, config, signer, { retry: stubRetryForDeadline(deadlineAt) });
+      const stub = getSignerStub(env, config, signer, { retry: signerStubRetry(deadlineAt) });
       return plainRpcResult(
         method === 'signIdToken'
-          ? stub.signIdToken(claims, auth, options)
-          : stub.signLogoutToken(claims, auth, options)
+          ? stub.signIdToken(claims, auth, signOptions)
+          : stub.signLogoutToken(claims, auth, signOptions)
       );
     });
   } catch (error) {

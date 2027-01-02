@@ -9,6 +9,7 @@ import {
   getMagicLinkUrl,
   releaseSignInCode,
   reserveSignInCode,
+  reserveSignInCodeForPurposes,
   SIGN_IN_CODE_EXPIRY_MINUTES,
   SIGN_IN_CODE_MAX_ATTEMPTS,
   verifyAndConsumeMagicLinkToken,
@@ -333,11 +334,15 @@ describe('Magic Link Tokens', () => {
     });
 
     it('should not verify expired tokens', async () => {
-      // Create a token with very short expiration (0.06 minutes = ~3.6 seconds)
-      const created = await createMagicLinkToken(testEmail, 0.06);
-
-      // Wait for it to expire
-      await new Promise(resolve => setTimeout(resolve, 4000));
+      // Backdate both created_at and expires_at to satisfy check_expires_at_future (expires_at > created_at).
+      const created = await createMagicLinkToken(testEmail);
+      await db
+        .update(magic_link_tokens)
+        .set({
+          created_at: new Date(Date.now() - 20 * 60 * 1000).toISOString(),
+          expires_at: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+        })
+        .where(eq(magic_link_tokens.token_hash, created.token_hash));
 
       const verified = await verifyAndConsumeMagicLinkToken(created.plaintext_token);
       expect(verified).toBeNull();
@@ -1283,6 +1288,38 @@ describe('Magic Link Tokens', () => {
       expect(
         await commitSignInCode(testEmail, signIn.code, signIn.challengeId, 'sign_in_code')
       ).toBe(true);
+    });
+
+    it('returns invalid without touching a code when no purpose is allowed', async () => {
+      const passkey = await createSignInCode(testEmail, { purpose: 'passkey_management' });
+
+      const reserved = await reserveSignInCodeForPurposes(
+        testEmail,
+        passkey.code,
+        passkey.challengeId,
+        []
+      );
+
+      expect(reserved.result).toBe('invalid');
+      expect(
+        await reserveSignInCode(testEmail, passkey.code, passkey.challengeId, 'passkey_management')
+      ).toBe('ok');
+    });
+
+    it('does not reserve a passkey management code when it is not allowed', async () => {
+      const passkey = await createSignInCode(testEmail, { purpose: 'passkey_management' });
+
+      const reserved = await reserveSignInCodeForPurposes(
+        testEmail,
+        passkey.code,
+        passkey.challengeId,
+        ['account_deletion', 'account_link']
+      );
+
+      expect(reserved.result).toBe('invalid');
+      expect(
+        await reserveSignInCode(testEmail, passkey.code, passkey.challengeId, 'passkey_management')
+      ).toBe('ok');
     });
   });
 });

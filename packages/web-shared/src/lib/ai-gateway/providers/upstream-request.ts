@@ -70,11 +70,17 @@ type UpstreamFetchFailureFamily =
  * only the design bound covers a slow usage endpoint, so the cap is not raised:
  * a function killed at maxDuration loses its usage record.
  *
- * There is no separate header timer here: Node's fetch (undici) already fails a
- * header wait after 300s (`headersTimeout`, surfaced as UND_ERR_HEADERS_TIMEOUT
- * and classified `headers_timeout`), and that limit stops once headers arrive.
+ * Non-streamed requests wait for their whole response before headers arrive, so
+ * the shared connection pools keep undici's default 300s `headersTimeout` for
+ * them. A streamed request instead gets a per-request 90s header timer below,
+ * cleared as soon as the response headers arrive; it stops a stuck stream from
+ * holding Lambda memory for five minutes without cutting off a slow non-streamed
+ * reasoning call.
  */
 export const UPSTREAM_DURATION_BUDGET_MS = 1600 * 1000;
+
+/** How long a streamed request waits for response headers before the gateway aborts it. */
+export const STREAM_HEADERS_TIMEOUT_MS = 90_000;
 
 /** Keep the known refusal rather than starting another attempt with too little time. */
 export const MIN_RETRY_BUDGET_MS = 30_000;
@@ -456,6 +462,8 @@ type UpstreamFetchInput = {
   traceContext?: TraceContext;
   reasoningEffort?: string | null;
   requestErrorMessage?: string;
+  /** The request asks for a stream, so response headers are due promptly. */
+  streaming?: boolean;
   /**
    * Hard cap on the call, from the fetch through the last body byte. It must leave the route's
    * `maxDuration` room for the deferred usage work; see `UPSTREAM_DURATION_BUDGET_MS`.
@@ -481,6 +489,7 @@ async function sendUpstreamFetch({
   traceContext,
   reasoningEffort = null,
   requestErrorMessage,
+  streaming = false,
   durationBudgetMs,
 }: UpstreamFetchInput & {
   /** Reported with fetch failures, along with `path`. */
@@ -503,6 +512,29 @@ async function sendUpstreamFetch({
   // AbortSignal.timeout keeps its timer unref'd; re-aborting through our own
   // controller lets the abort reason say which phase the budget ran out in.
   const timeoutController = new AbortController();
+  const streamHeadersController = streaming ? new AbortController() : undefined;
+  let streamHeadersTimeoutReached = false;
+  let streamHeadersTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearStreamHeadersTimer = () => {
+    if (streamHeadersTimer !== undefined) {
+      clearTimeout(streamHeadersTimer);
+      streamHeadersTimer = undefined;
+    }
+  };
+  const armStreamHeadersTimer = () => {
+    if (!streamHeadersController) return;
+    clearStreamHeadersTimer();
+    streamHeadersTimer = setTimeout(() => {
+      streamHeadersTimeoutReached = true;
+      const reason = new UpstreamTimeoutError(STREAM_HEADERS_TIMEOUT_MS, null);
+      errorExceptInTest(`[upstreamRequest] ${reason.message}`, {
+        vercelRequestId: vercelRequestId ?? '<none>',
+        phase: 'headers',
+        ...traceLogMetadata(traceContext),
+      });
+      streamHeadersController.abort(reason);
+    }, STREAM_HEADERS_TIMEOUT_MS);
+  };
   const budgetSignal = AbortSignal.timeout(durationBudgetMs);
   const onBudgetExceeded = () => {
     const reason = new UpstreamTimeoutError(durationBudgetMs, headersReceivedAfterMs);
@@ -518,8 +550,14 @@ async function sendUpstreamFetch({
     budgetSignal.removeEventListener('abort', onBudgetExceeded);
   });
   const combinedSignal = signal
-    ? AbortSignal.any([signal, timeoutController.signal])
-    : timeoutController.signal;
+    ? AbortSignal.any([
+        signal,
+        timeoutController.signal,
+        ...(streamHeadersController ? [streamHeadersController.signal] : []),
+      ])
+    : streamHeadersController
+      ? AbortSignal.any([timeoutController.signal, streamHeadersController.signal])
+      : timeoutController.signal;
 
   const headers = new Headers();
   for (const [key, value] of Object.entries(ATTRIBUTION_HEADERS)) {
@@ -681,15 +719,24 @@ async function sendUpstreamFetch({
         notInvoked: true,
       };
     }
+    const runTimedFetch: typeof fetch = async (input, init) => {
+      armStreamHeadersTimer();
+      try {
+        return await fetch(input, init);
+      } finally {
+        clearStreamHeadersTimer();
+      }
+    };
     const response =
       provider.type === 'claude-billing'
         ? await fetchClaudeWithRetry(
             outgoing.url,
             async () => requestOptions,
             status => status === 503,
-            combinedSignal
+            combinedSignal,
+            runTimedFetch
           )
-        : await fetch(outgoing.url, requestOptions);
+        : await runTimedFetch(outgoing.url, requestOptions);
     headersReceivedAfterMs = performance.now() - fetchStartedAt;
     const redirectRejection = enforceUrlPolicy
       ? await rejectUpstreamRedirect({
@@ -762,7 +809,9 @@ async function sendUpstreamFetch({
       const causeMessage = reportedErrorMessage === undefined ? getCauseMessage(cause) : undefined;
       failureFamily = abortedByClient
         ? 'abort'
-        : classifyUpstreamFetchFailure({ errorName, causeCode, causeName });
+        : streamHeadersTimeoutReached
+          ? 'headers_timeout'
+          : classifyUpstreamFetchFailure({ errorName, causeCode, causeName });
       const reportedName = reportedErrorMessage === undefined ? errorName : 'Error';
       const failureMetadata = {
         providerId: provider.type,
@@ -877,6 +926,7 @@ export async function upstreamRequest({
     signal,
     vercelRequestId,
     traceContext,
+    streaming: request.body.stream === true,
     reasoningEffort,
     durationBudgetMs,
   });

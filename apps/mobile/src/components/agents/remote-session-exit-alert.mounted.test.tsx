@@ -126,6 +126,38 @@ describe('useRemoteSessionExitConfirmation', () => {
     });
   });
 
+  it('answers "keep running" when a newer confirmation supersedes a pending one', async () => {
+    const { renderer, result } = mount();
+    const answers: { first?: boolean } = {};
+    const calls: { first?: Promise<boolean>; second?: Promise<boolean> } = {};
+
+    act(() => {
+      calls.first = result.confirmExit();
+      calls.second = result.confirmExit();
+    });
+    const { first, second } = calls;
+    if (!first || !second) {
+      throw new Error('confirmExit did not return promises');
+    }
+
+    await Promise.race([
+      first.then(answer => {
+        answers.first = answer;
+        return true;
+      }),
+      Promise.resolve(),
+    ]);
+    expect(answers.first).toBe(false);
+
+    act(() => {
+      currentDialog()?.onConfirm();
+    });
+    await expect(second).resolves.toBe(true);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
   it('answers "keep running" when the host unmounts with the confirm open', async () => {
     const { renderer, result } = mount();
     const { promise: confirmation } = openExit(result);

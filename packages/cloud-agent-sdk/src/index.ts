@@ -48,6 +48,9 @@ export type {
   NativePendingQuestion,
 } from './native-conversation-source';
 
+export { parseRuntimeContinuation, RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
+export type { RuntimeContinuation, RuntimeContinuationReason } from './runtime-continuation';
+
 export { isStreamError, isValidCloudAgentEvent } from './schemas';
 export type { CloudAgentEvent, StreamError, StreamErrorCode } from './schemas';
 
@@ -220,13 +223,21 @@ export type { JotaiSessionStorage, JotaiStore } from './storage/jotai';
 export type { SessionStorage, SessionSubscriptionKey } from './storage/types';
 
 export {
+  getStepFinishRoutedModel,
+  getTaskToolSessionId,
   isSnapshotProgressPart,
   shouldEmitToolAttachment,
   stripPartContentIfFile,
-  getStepFinishRoutedModel,
 } from './part-utils';
 export type { RoutedModelRef } from './part-utils';
 export { splitByContiguousPrefix } from './array-utils';
+
+export { getSessionUsageSummary } from './session-usage';
+export type {
+  SessionUsageSummary,
+  SessionUsageSummaryModel,
+  SessionUsageSummaryTokens,
+} from './session-usage';
 
 export {
   selectOlderMessagesHeaderState,
@@ -334,6 +345,7 @@ export type { CloudSessionMessagesWirePage } from './schemas';
 export {
   buildStreamTicketRequestBody,
   CLOUD_AGENT_STREAM_TICKET_PATH,
+  StreamTicketFetchError,
   StreamTicketHttpError,
   parseStreamTicketResponse,
   readStreamTicketRefusalMessage,

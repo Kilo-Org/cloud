@@ -115,7 +115,14 @@ const mockCloudAgentNext = {
 const mockGetWithRuntimeState = { queryOptions: (input: unknown) => input };
 const mockTrpc = {
   cloudAgentNext: mockCloudAgentNext,
-  organizations: { cloudAgentNext: mockCloudAgentNext },
+  organizations: {
+    cloudAgentNext: mockCloudAgentNext,
+    effectivePolicies: {
+      getPermissionPolicy: {
+        queryOptions: (input: unknown) => ({ queryKey: [['permissionPolicy'], input] }),
+      },
+    },
+  },
   cliSessionsV2: {
     getWithRuntimeState: mockGetWithRuntimeState,
     worktreeParent: { queryOptions: mockParentQueryOptions },
@@ -148,6 +155,9 @@ jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: { queryKey: unknown[] }) => {
     const queryScope = options.queryKey[0];
     if ((queryScope as unknown[] | undefined)?.[0] === 'getWorkspaceSnapshotRecovery') {
+      return { data: undefined };
+    }
+    if ((queryScope as unknown[] | undefined)?.[0] === 'permissionPolicy') {
       return { data: undefined };
     }
     mockParentQuery(options);
@@ -392,13 +402,12 @@ jest.mock('@/components/SetPageTitle', () => ({
   },
 }));
 jest.mock('./QuestionContext', () => ({
-  QuestionContextProvider: ({ children }: { children: ReactNode }) => children,
+  InteractionContextProvider: ({ children }: { children: ReactNode }) => children,
 }));
 jest.mock('./QuestionToolCard', () => ({
   QuestionToolCard: () => createElement('div', { 'data-question-pending': true }),
 }));
 jest.mock('./PermissionCard', () => ({
-  PermissionContextProvider: ({ children }: { children: ReactNode }) => children,
   PermissionCard: () => createElement('div', { 'data-permission-pending': true }),
 }));
 jest.mock('./SuggestionCard', () => ({

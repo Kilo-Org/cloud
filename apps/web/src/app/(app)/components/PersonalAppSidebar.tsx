@@ -163,6 +163,7 @@ export default function PersonalAppSidebar({
     <AppSidebarShell
       {...props}
       organizationSwitcher={<OrganizationSwitcher />}
+      workspaceContextLabel="Personal workspace"
       sidebarMenu={sidebarMenu}
       backItems={backItems}
       kiloClawItems={kiloClawItems}

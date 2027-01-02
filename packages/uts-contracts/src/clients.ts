@@ -164,6 +164,15 @@ export const KILO_MOBILE_REDIRECT_URI = 'com.kilocode.kiloapp:/oauth/callback';
 /** Where the web BFF receives the authorization code, on its own origin. */
 export const KILO_WEB_CALLBACK_PATH = '/api/auth/uts/callback';
 
+/** The `kilo-web` sign-in start boundary route. */
+export const KILO_WEB_START_PATH = '/api/auth/uts/start';
+
+/** The `kilo-web` route that expires competing browser sign-in cookies. */
+export const KILO_WEB_RESET_BROWSER_PATH = '/api/auth/uts/reset-browser';
+
+/** The `kilo-web` WorkOS IdP-initiated SSO boundary route. */
+export const KILO_WEB_SSO_INITIATE_PATH = '/api/auth/uts/sso/initiate';
+
 /**
  * The Web BFF callback on a development loopback: plain HTTP on `localhost` or `127.0.0.1`, any
  * port, exactly `KILO_WEB_CALLBACK_PATH`, no credentials, query or fragment. The parsed form must

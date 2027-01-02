@@ -1,4 +1,12 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { useMemo } from 'react';
+
 import { PrReviewFileList } from '@/components/pr-review/diff/pr-diff-file-list';
+import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
+import { buildPrReviewFileListQueryOptions } from '@/lib/pr-review/diff/pr-review-file-list-state';
+import { useProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
+import { useTRPC } from '@/lib/trpc';
 
 type PrReviewFilesTabProps = {
   readonly owner: string;
@@ -31,6 +39,26 @@ export function PrReviewFilesTab({
   changedFiles,
   onRequestOverview,
 }: PrReviewFilesTabProps) {
+  const queryClient = useQueryClient();
+  const trpc = useTRPC();
+  const scope = useProviderPrScope({ owner, repo, number });
+  const queryKey = useMemo(
+    () =>
+      buildPrReviewFileListQueryOptions(trpc, { owner, repo, number, enabled: true, scope })
+        .queryKey,
+    [owner, repo, number, scope, trpc]
+  );
+  // The review layout keeps retained pages out of prefix invalidation so a
+  // foreground regain honors their staleTime; the mounted Files tab refreshes
+  // page one itself while keeping the retained pages until it arrives.
+  useRouteForegroundRefresh(
+    [[['githubPrReview', 'listFiles']], [['providerReview', 'listFiles']]],
+    {
+      recoveryScope: false,
+      onRefresh: () => reconcileFirstPage(queryClient, queryKey, { exact: true }),
+    }
+  );
+
   return (
     <PrReviewFileList
       owner={owner}

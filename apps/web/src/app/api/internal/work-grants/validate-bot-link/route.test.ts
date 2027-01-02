@@ -1,17 +1,22 @@
 import { validateBotGrant } from '@/lib/bot-grants';
+import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
-  verifyServiceToken: jest.fn(async () => ({ ok: true })),
-  webStsDeployment: jest.fn(async () => ({
-    environment: 'development',
-    issuer: 'https://uts.example.test',
-    origin: 'https://app.example.test',
+  verifyInternalServiceCall: jest.fn(async () => ({
+    ok: true,
+    deployment: {
+      environment: 'development',
+      issuer: 'https://uts.example.test',
+      origin: 'https://app.example.test',
+    },
   })),
 }));
 jest.mock('@/lib/bot-grants', () => ({
   validateBotGrant: jest.fn(async () => true),
 }));
+
+const admission = jest.mocked(verifyInternalServiceCall);
 
 const url = 'https://app.example.test/work-grants/validate-bot-link';
 const subject = crypto.randomUUID();
@@ -38,6 +43,22 @@ function post(payload: Record<string, unknown> = body) {
 
 beforeEach(() => {
   jest.mocked(validateBotGrant).mockClear();
+  admission.mockClear();
+});
+
+it('returns the shared admission response when the request is not admitted', async () => {
+  admission.mockResolvedValueOnce({
+    ok: false,
+    response: Response.json(
+      { error: 'temporarily_unavailable' },
+      { status: 503, headers: { 'Cache-Control': 'no-store' } }
+    ),
+  });
+  const response = await post();
+  expect(response.status).toBe(503);
+  expect(response.headers.get('Cache-Control')).toBe('no-store');
+  await expect(response.json()).resolves.toEqual({ error: 'temporarily_unavailable' });
+  expect(validateBotGrant).not.toHaveBeenCalled();
 });
 
 it.each([

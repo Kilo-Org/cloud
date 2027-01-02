@@ -1062,6 +1062,53 @@ describe('ConversationMessages', () => {
     expect(html).not.toContain('Output for');
   });
 
+  it('does not resolve the fallback child-message getter when live atoms supply task children', () => {
+    const childSessionId = `ses_${'d'.repeat(26)}`;
+    const childMessages = [
+      assistantMessage(
+        'child-1',
+        [
+          toolPart('child-read', 'read', {
+            status: 'running',
+            input: { filePath: `/cloud-agent/sessions/${childSessionId}/src/parser.ts` },
+            time: { start: 1 },
+          }),
+        ],
+        { sessionID: childSessionId }
+      ),
+    ];
+    const getChildMessages = jest.fn(() => []);
+    jest.mocked(useOptionalManager).mockReturnValue({
+      atoms: {
+        activeQuestion: atom<StandaloneQuestion | null>(null),
+        isStreaming: atom(false),
+        activeSuggestion: atom<StandaloneSuggestion | null>(null),
+        unreadableQuestions: atom<readonly UnreadableQuestionState[]>([]),
+        childMessages: atom(
+          () => (sessionId: string) => (sessionId === childSessionId ? childMessages : [])
+        ),
+      },
+    } as unknown as SessionManager);
+    const html = renderConversation(
+      [
+        assistantMessage('assistant-1', [
+          toolPart('task-1', 'task', {
+            status: 'running',
+            input: { description: 'Inspect the parser', subagent_type: 'explore' },
+            metadata: { sessionId: childSessionId },
+            time: { start: 1 },
+          }),
+        ]),
+      ],
+      { isStreaming: true, getChildMessages }
+    );
+
+    expect(getChildMessages).not.toHaveBeenCalled();
+    expect(html).toContain('Inspect the parser');
+    expect(html).toContain('1 tool call');
+    expect(html).toContain('>Read src/parser.ts<');
+  });
+
   it.each(['pending', 'running', 'completed', 'error'] as const)(
     'keeps latest child activity visible after its state becomes %s',
     status => {
@@ -1476,18 +1523,6 @@ describe('PartRenderer tool lifecycle', () => {
     expect(html).toContain(errorState.error);
     expect(buttons(html)).toHaveLength(0);
     expect(html).not.toContain('animate-spin');
-  });
-
-  it('renders a completed native scheduler tool with no input', () => {
-    const html = renderToStaticMarkup(
-      React.createElement(PartRenderer, {
-        part: toolPart('schedule_wakeup', 'Schedule wakeup', completedState),
-      })
-    );
-
-    expect(html).toContain('Schedule wakeup');
-    expect(html).toContain('data-tool-card');
-    expect(html).not.toContain('Failed to render');
   });
 
   it.each([

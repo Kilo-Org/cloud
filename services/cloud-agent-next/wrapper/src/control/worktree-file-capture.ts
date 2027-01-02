@@ -29,6 +29,8 @@ export type WorktreeFileState = {
   deleted: boolean;
 };
 
+const canonicalStates = new WeakSet<WorktreeFileState>();
+
 export function sameFile(before: Stats | undefined, after: Stats | undefined): boolean {
   if (!before || !after) return before === after;
   return (
@@ -85,6 +87,17 @@ export type PinnedDirectoryWalk = {
   parents: Array<{ path: string; stat: Stats }>;
 };
 
+export function canonicalWorktreeFileState(
+  path: string,
+  parents: PinnedDirectoryWalk['parents'],
+  stat: Stats,
+  deleted = false
+): WorktreeFileState {
+  const state: WorktreeFileState = { path, parents, stat, deleted };
+  canonicalStates.add(state);
+  return state;
+}
+
 export function openPinnedDirectoryPath(
   root: string,
   relativePath: string,
@@ -108,7 +121,12 @@ export function openPinnedDirectoryPath(
       const opened = openPinnedDirectoryAtResult(currentFd, part);
       closePinnedDescriptor(currentFd);
       currentFd = -1;
-      if (!opened.ok) directoryOpenError(opened.code, reason);
+      if (!opened.ok) {
+        if (opened.code === 'ELOOP' || opened.code === 'ENOTDIR') {
+          throw new WorktreeFileCaptureError('unsupported');
+        }
+        directoryOpenError(opened.code, reason);
+      }
       currentFd = opened.fd;
       const stat = fs.fstatSync(currentFd);
       if (!stat.isDirectory()) throw new WorktreeFileCaptureError(reason);
@@ -158,17 +176,26 @@ function isCanonicalAncestor(ancestor: string, deepest: string): boolean {
   return ancestor === deepest || ancestor === '/' || deepest.startsWith(`${ancestor}/`);
 }
 
+function assertCanonicalAncestorPaths(
+  existing: WorktreeFileState['parents'],
+  reason: FileOmissionReason
+): void {
+  if (existing.length === 0) return;
+  const deepest = existing[existing.length - 1].path;
+  if (!existing.every(parent => isCanonicalAncestor(parent.path, deepest))) {
+    throw new WorktreeFileCaptureError(reason);
+  }
+}
+
 async function assertCanonicalParents(
   existing: WorktreeFileState['parents'],
   reason: FileOmissionReason
 ): Promise<void> {
   if (existing.length === 0) return;
+  assertCanonicalAncestorPaths(existing, reason);
   const deepest = existing[existing.length - 1].path;
   const resolved = await realpath(deepest);
   if (resolved !== deepest) throw new WorktreeFileCaptureError(reason);
-  if (!existing.every(parent => isCanonicalAncestor(parent.path, deepest))) {
-    throw new WorktreeFileCaptureError(reason);
-  }
 }
 
 export async function inspectWorktreeFile(
@@ -221,7 +248,9 @@ export async function inspectWorktreeFile(
     await assertCanonicalParents(existing, 'unsupported');
     if (missing) {
       if (!deleted) throw new WorktreeFileCaptureError('inconsistent');
-      return { path: join(root, path), parents, stat: undefined, deleted };
+      const state = { path: join(root, path), parents, stat: undefined, deleted };
+      canonicalStates.add(state);
+      return state;
     }
     const fullPath = join(root, path);
     let stat: Stats | undefined;
@@ -239,7 +268,9 @@ export async function inspectWorktreeFile(
       stat = result.stat;
       if (!stat.isFile()) throw new WorktreeFileCaptureError('unsupported');
     }
-    return { path: fullPath, parents, stat, deleted };
+    const state = { path: fullPath, parents, stat, deleted };
+    canonicalStates.add(state);
+    return state;
   } finally {
     if (currentFd >= 0) closePinnedDescriptor(currentFd);
   }
@@ -284,7 +315,12 @@ export async function verifyWorktreeFile(state: WorktreeFileState): Promise<void
       }
       existing.push({ path: parent.path, stat: parent.stat });
     }
-    await assertCanonicalParents(existing, 'inconsistent');
+    if (canonicalStates.has(state)) {
+      assertCanonicalAncestorPaths(existing, 'inconsistent');
+    } else {
+      await assertCanonicalParents(existing, 'inconsistent');
+      canonicalStates.add(state);
+    }
     if (missing) {
       if (!state.deleted) throw new WorktreeFileCaptureError('inconsistent');
       return;

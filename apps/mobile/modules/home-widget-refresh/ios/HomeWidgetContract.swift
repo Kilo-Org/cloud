@@ -4,6 +4,7 @@ import Foundation
 /// Keep the checked-in copy in sync; prebuild rewrites the widget target copy.
 enum HomeWidgetContract {
   static let widgetName = "ActiveAgentsWidget"
+  static let keychainAccessGroupInfoPlistKey = "HomeWidgetKeychainAccessGroup"
   static let pendingActionKey = "pendingAction"
   static let pendingApprovalKey = "pendingApprovalKey"
   static let pendingActionAtKey = "pendingActionAt"

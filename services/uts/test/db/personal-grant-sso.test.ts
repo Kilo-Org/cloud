@@ -1,11 +1,14 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { UTS_GRANT_TYPES, utsScopeEntry } from '@kilocode/uts-contracts';
 import type pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { identityStoreAccount } from '../../src/account/store';
 import { identityStoreAttestations } from '../../src/attest/store';
 import { IdentityStore } from '../../src/db/client';
-import { personalGrantRefOf } from '../../src/grants/personal-sso';
+import {
+  personalGrantRefOf,
+  resetObservePersonalDomainSsoCache,
+} from '../../src/grants/personal-sso';
 import { lookupPatHash } from '../../src/pat/lookup';
 import { lookupPat } from '../../src/db/lookups';
 import {
@@ -57,6 +60,7 @@ beforeAll(async () => {
   });
 });
 afterAll(() => db.drop());
+beforeEach(() => resetObservePersonalDomainSsoCache());
 
 const environment = 'development' as const;
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
@@ -685,6 +689,7 @@ describe('personal grant domain SSO', () => {
   it('allows a domain-answer failure under observe and retries it under enforce', async () => {
     const accountId = await insertAccountWithEmail(`user-${randomUUID()}@plain.example`);
     const fixture = await personalGrant(observeGrants, accountId);
+    resetObservePersonalDomainSsoCache();
     const unavailablePorts = { orgs: authorityFixture.orgs, sso: unavailableSsoAuthority };
     const observeUnavailable = identityStoreGrants(new IdentityStore(app), unavailablePorts);
     const enforceUnavailable = identityStoreGrants(new IdentityStore(app), unavailablePorts, {

@@ -57,10 +57,10 @@ export function createTestSessionSyncDouble(storage: StorageLike): Fetcher {
           status: 501,
         });
       }
-      const body = (await request.json()) as {
+      const body = await request.json<{
         tenant?: SessionSyncTenant;
         cloudAgentOnly?: boolean;
-      };
+      }>();
       if (body.tenant === undefined) {
         return new Response('tenant is required', { status: 400 });
       }

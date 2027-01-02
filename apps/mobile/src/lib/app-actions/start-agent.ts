@@ -27,6 +27,8 @@ import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   noRepositoryFailure,
   preflightStartAgent,
+  retryableStartFailure,
+  startCancelledResult,
   unsupportedRepositoryFailure,
 } from '@/lib/app-actions/start-agent-preflight';
 import { type StartAgentRuntime } from '@/lib/app-actions/start-agent-runtime';
@@ -152,6 +154,7 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
         message: failedToCreate,
       };
     }
+    const selectedModel = selection.selection;
     if (userIdResult.status === 'rejected') {
       throw userIdResult.reason;
     }
@@ -159,24 +162,34 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
     if (userId === null) {
       return retryableStartFailure();
     }
-    const outcome = await prepareAgentSession(
-      sessionIntent(input, sessionId, {
-        repository: repository.repository,
-        model: selection.selection.model,
-        variant: selection.selection.variant,
-      }),
-      {
-        getKey: (fingerprint: string) => runtime.getKey(fingerprint),
-        rotateKey: () => {
-          runtime.rotateKey();
-        },
-        authEpoch,
-        ...(input.canManageBilling === undefined
-          ? {}
-          : { canManageBilling: input.canManageBilling }),
-        ...runtime.createOutbox(userId),
+    const outcome = await (async (): Promise<PrepareAgentSessionOutcome> => {
+      const outbox = runtime.createOutbox(userId);
+      try {
+        return await prepareAgentSession(
+          sessionIntent(input, sessionId, {
+            repository: repository.repository,
+            model: selectedModel.model,
+            variant: selectedModel.variant,
+          }),
+          {
+            getKey: (fingerprint: string) => runtime.getKey(fingerprint),
+            rotateKey: () => {
+              runtime.rotateKey();
+            },
+            authEpoch,
+            ...(input.canManageBilling === undefined
+              ? {}
+              : { canManageBilling: input.canManageBilling }),
+            whenLoaded: outbox.whenLoaded,
+            getStoredOperationKey: outbox.getStoredOperationKey,
+            writeSafeRetry: outbox.writeSafeRetry,
+            removeOutboxRow: outbox.removeOutboxRow,
+          }
+        );
+      } finally {
+        outbox.dispose();
       }
-    );
+    })();
     if (isStale()) {
       return startCancelledResult();
     }
@@ -268,28 +281,6 @@ function successResult(
     // No catalog key names a started agent yet, and this slice adds none: the
     // result carries the id and the href the surfaces open.
     message: i18n.t('common.done'),
-  };
-}
-
-/** A cancelled start reports no error and invites no retry. */
-function startCancelledResult(): AppActionResult {
-  return {
-    ok: false,
-    action: 'StartAgent',
-    retryable: false,
-    code: 'start-cancelled',
-    message: i18n.t('common.cancelled'),
-  };
-}
-
-/** A `start-failed` result the user can retry. */
-function retryableStartFailure(): AppActionResult {
-  return {
-    ok: false,
-    action: 'StartAgent',
-    code: 'start-failed',
-    retryable: true,
-    message: i18n.t('agentChat.session.serviceUnavailable'),
   };
 }
 

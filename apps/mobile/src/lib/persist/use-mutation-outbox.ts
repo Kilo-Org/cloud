@@ -179,18 +179,24 @@ export function useMutationOutbox() {
 
   const whenLoaded = useCallback((): Promise<boolean> => {
     const waitForCurrent = async (current: MutationOutboxStore): Promise<boolean> => {
+      const lifecycleEpoch = current.getLifecycleEpoch();
       if (binding.resolve(userId, generation) !== current || current.isRetired()) {
         return false;
       }
       await current.waitUntilLoaded();
-      if (binding.resolve(userId, generation) !== current || current.isRetired()) {
+      if (
+        binding.resolve(userId, generation) !== current ||
+        current.isRetired() ||
+        current.getLifecycleEpoch() !== lifecycleEpoch
+      ) {
         // An identity switch retires the old store; never follow the new
-        // binding. An unmounted hook's waiter also fails instead of passing.
+        // binding. A detached waiter also fails if the same instance is
+        // revived by a later hook instead of passing against its new load.
         return false;
       }
       if (!current.getSnapshot().loaded) {
-        // A revival or identity reset cleared the loaded snapshot while this
-        // waiter resumed; follow the new load instead of passing as loaded.
+        // An identity reset cleared the loaded snapshot while this waiter
+        // resumed; follow the new load instead of passing as loaded.
         return waitForCurrent(current);
       }
       // A failed read must never pass as "no stored rows"; re-read so the
@@ -199,7 +205,11 @@ export function useMutationOutbox() {
         return true;
       }
       const outcome = await current.reload();
-      if (binding.resolve(userId, generation) !== current || current.isRetired()) {
+      if (
+        binding.resolve(userId, generation) !== current ||
+        current.isRetired() ||
+        current.getLifecycleEpoch() !== lifecycleEpoch
+      ) {
         return false;
       }
       if (!current.getSnapshot().loaded) {

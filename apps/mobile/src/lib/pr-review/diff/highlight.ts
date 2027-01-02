@@ -284,6 +284,15 @@ function collectText(node: HastNode): string {
   return result;
 }
 
+export type HighlightLineOptions = {
+  /**
+   * Set to `false` for provisional streaming fragments that grow on every
+   * publish: re-highlighting a growing suffix should not insert every
+   * intermediate prefix into the shared line cache. Defaults to `true`.
+   */
+  cache?: boolean;
+};
+
 /**
  * Highlight a single line of source code into a flat list of
  * `{text, className}` tokens. The highlighter is run per-line so
@@ -294,12 +303,19 @@ function collectText(node: HastNode): string {
  * Returns a single plain-text run if the language is unknown or the
  * highlighter throws on malformed input.
  */
-export function highlightLine(text: string, language: string | null): HighlightToken[] {
+export function highlightLine(
+  text: string,
+  language: string | null,
+  options?: HighlightLineOptions
+): HighlightToken[] {
   if (!language) {
     return [{ text, className: null }];
   }
+  const cacheEnabled = options?.cache !== false;
   const cacheKey =
-    text.length <= HIGHLIGHT_CACHE_MAX_LINE_LENGTH ? `${language}\u0000${text}` : null;
+    cacheEnabled && text.length <= HIGHLIGHT_CACHE_MAX_LINE_LENGTH
+      ? `${language}\u0000${text}`
+      : null;
   if (cacheKey !== null) {
     const cached = highlightCache.get(cacheKey);
     if (cached !== undefined) {

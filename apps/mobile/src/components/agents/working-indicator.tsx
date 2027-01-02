@@ -15,6 +15,8 @@ import { type BlockingInteraction } from './agent-interaction-policy';
 
 type WorkingIndicatorProps = {
   messages: StoredMessage[];
+  /** The live assistant message, when an answer is arriving and visible. */
+  liveMessage?: StoredMessage | null;
   isStreaming: boolean;
   /**
    * The ask on screen that blocks the agent, when there is one. A blocked agent
@@ -32,6 +34,7 @@ type WorkingIndicatorProps = {
 
 export function WorkingIndicator({
   messages,
+  liveMessage = null,
   isStreaming,
   blockingInteraction = 'none',
   announceInitial = true,
@@ -80,11 +83,15 @@ export function WorkingIndicator({
   // before the response block, so a reasoning stream reads "Thinking" instead
   // of "Writing response".
   let messageStatus = i18n.t('agentChat.computeStatus.consideringNextSteps');
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const msg = messages[i];
-    if (msg?.info.role === 'assistant' && msg.parts.length > 0) {
-      messageStatus = computeMessageStatus(msg.parts);
-      break;
+  if (liveMessage !== null && liveMessage.parts.length > 0) {
+    messageStatus = computeMessageStatus(liveMessage.parts);
+  } else {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i];
+      if (msg?.info.role === 'assistant' && msg.parts.length > 0) {
+        messageStatus = computeMessageStatus(msg.parts);
+        break;
+      }
     }
   }
   const statusText =

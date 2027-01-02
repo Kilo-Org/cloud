@@ -136,7 +136,13 @@ jest.mock('@/components/ui/popover', () => {
 
 jest.mock('@/components/ui/tooltip', () => {
   const PassThrough = ({ children }: { children?: React.ReactNode }) => children;
-  return { Tooltip: PassThrough, TooltipTrigger: PassThrough, TooltipContent: PassThrough };
+  return {
+    Tooltip: PassThrough,
+    TooltipRoot: PassThrough,
+    TooltipProvider: PassThrough,
+    TooltipTrigger: PassThrough,
+    TooltipContent: PassThrough,
+  };
 });
 
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
@@ -378,20 +384,6 @@ describe('MCP and custom tool policy editing helpers', () => {
     expect('by_os' in permissionSet).toBe(false);
     expect(permissionSet).not.toBe(document);
   });
-
-  it('reorders rules without mutating them and ignores invalid moves', () => {
-    const rules = [
-      { pattern: 'first', action: 'allow' as const },
-      { pattern: 'second', action: 'ask' as const },
-      { pattern: 'third', action: 'deny' as const },
-    ];
-
-    expect(editorModule.moveCategoryRule(rules, 0, 2)).toEqual([rules[1], rules[2], rules[0]]);
-    expect(editorModule.moveCategoryRule(rules, 1, 1)).toEqual(rules);
-    expect(editorModule.moveCategoryRule(rules, 0, -1)).toEqual(rules);
-    expect(editorModule.moveCategoryRule(rules, 4, 0)).toEqual(rules);
-    expect(rules.map(rule => rule.pattern)).toEqual(['first', 'second', 'third']);
-  });
 });
 
 describe('McpCustomToolsEditor', () => {
@@ -530,10 +522,14 @@ describe('McpCustomToolsEditor', () => {
       },
     } satisfies AgentPermissionsV2Document;
     const { container, changes } = mountEditor(crossOsDocument);
-    const osButton = byLabel(container, 'Operating system for pattern 1 for MCP tools: Linux');
-    const moveSelect = osButton
-      .closest<HTMLElement>('[data-dropdown-menu]')
-      ?.querySelector<HTMLSelectElement>('select[data-os-move]');
+    const osButton = byLabel<HTMLButtonElement>(
+      container,
+      'Operating system for pattern 1 for MCP tools: Linux'
+    );
+    click(osButton);
+    const moveSelect = container.querySelector<HTMLSelectElement>(
+      '[data-dropdown-menu] select[data-os-move]'
+    );
     if (!moveSelect) throw new Error('Rule OS selector missing');
 
     changeSelect(moveSelect, 'macos');
@@ -563,9 +559,15 @@ describe('McpCustomToolsEditor', () => {
     const os = container.querySelector<HTMLSelectElement>('select[id$="-os"]');
     if (!search || !os) throw new Error('Rules toolbar missing');
     function tryMove() {
-      const move = byLabel(container, 'Operating system for pattern 1 for MCP tools: All OS')
-        .closest('[data-dropdown-menu]')
-        ?.querySelector<HTMLSelectElement>('select[data-os-move]');
+      click(
+        byLabel<HTMLButtonElement>(
+          container,
+          'Operating system for pattern 1 for MCP tools: All OS'
+        )
+      );
+      const move = container.querySelector<HTMLSelectElement>(
+        '[data-dropdown-menu] select[data-os-move]'
+      );
       if (!move) throw new Error('Rule OS selector missing');
       changeSelect(move, 'linux');
       expect(container.querySelector('[role="alert"]')?.textContent).toContain(

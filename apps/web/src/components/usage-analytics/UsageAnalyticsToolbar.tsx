@@ -1,4 +1,5 @@
 'use client';
+import type { RefObject } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -274,7 +275,11 @@ export function UsageAnalyticsMobileFilterBar({
   onClearAllFilters,
   labelForDimensionValue,
   onOpenFilters,
-}: UsageAnalyticsSidebarProps & { onOpenFilters: () => void }) {
+  filtersButtonRef,
+}: UsageAnalyticsSidebarProps & {
+  onOpenFilters: () => void;
+  filtersButtonRef?: RefObject<HTMLButtonElement | null>;
+}) {
   const { showPersonalViewSelector, showOrgScopeSelector, personalViewLabel, orgScopeLabel } =
     deriveUsageScopeControls({
       context,
@@ -307,6 +312,7 @@ export function UsageAnalyticsMobileFilterBar({
       data-slot="usage-analytics-mobile-filter-bar"
     >
       <Button
+        ref={filtersButtonRef}
         variant="outline"
         size="sm"
         className="min-h-11 shrink-0 gap-2"

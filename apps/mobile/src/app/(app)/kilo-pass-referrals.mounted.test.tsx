@@ -1,10 +1,14 @@
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
+import { collectText } from '@/test/mounted-tree.test-helpers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { isolateLtrBidiText } from '@/lib/bidi';
-import { type KiloPassReferralRewardSummary } from '@/lib/kilo-pass/referrals';
+import {
+  formatKiloPassReferralUsd,
+  type KiloPassReferralRewardSummary,
+} from '@/lib/kilo-pass/referrals';
 
 import KiloPassReferralsRoute from './kilo-pass-referrals';
 
@@ -102,23 +106,6 @@ async function renderRoute(): Promise<TestRenderer.ReactTestRenderer> {
   return renderer;
 }
 
-function allText(renderer: TestRenderer.ReactTestRenderer): string {
-  const texts: string[] = [];
-  const walk = (instance: TestRenderer.ReactTestInstance): void => {
-    for (const child of instance.children) {
-      if (typeof child === 'string') {
-        texts.push(child);
-      } else if (typeof child === 'number') {
-        texts.push(String(child));
-      } else {
-        walk(child);
-      }
-    }
-  };
-  walk(renderer.root);
-  return texts.join(' ');
-}
-
 function nodesOfType(
   renderer: TestRenderer.ReactTestRenderer,
   type: string
@@ -159,7 +146,7 @@ describe('KiloPassReferralsRoute', () => {
   it('shows the error state and retries the query', async () => {
     const renderer = await renderRoute();
     mounted = renderer;
-    expect(allText(renderer)).toContain(i18n.t('kiloPass.referrals.errorTitle'));
+    expect(collectText(renderer.root)).toContain(i18n.t('kiloPass.referrals.errorTitle'));
     const retry = nodesOfType(renderer, 'Button')[0];
     expect(retry?.props.accessibilityLabel).toBe(i18n.t('common.retry'));
     if (!retry) {
@@ -186,7 +173,9 @@ describe('KiloPassReferralsRoute', () => {
     });
     const renderer = await renderRoute();
     mounted = renderer;
-    expect(allText(renderer)).toContain(i18n.t('kiloPass.referrals.eligibilityNoPassTitle'));
+    expect(collectText(renderer.root)).toContain(
+      i18n.t('kiloPass.referrals.eligibilityNoPassTitle')
+    );
     const empty = nodesOfType(renderer, 'EmptyState')[0];
     expect(empty?.props.title).toBe(i18n.t('kiloPass.referrals.noRewardsTitle'));
     expect(nodesOfType(renderer, 'KvRow').some(row => row.props.value === '0')).toBe(true);
@@ -196,7 +185,9 @@ describe('KiloPassReferralsRoute', () => {
     mocks.summary.data = summary();
     const renderer = await renderRoute();
     mounted = renderer;
-    expect(allText(renderer)).toContain(i18n.t('kiloPass.referrals.eligibilityActiveTitle'));
+    expect(collectText(renderer.root)).toContain(
+      i18n.t('kiloPass.referrals.eligibilityActiveTitle')
+    );
     const rows = nodesOfType(renderer, 'KvRow');
     const rewardRow = rows.find(
       row => row.props.label === i18n.t('kiloPass.referrals.roleReferrer')
@@ -218,7 +209,123 @@ describe('KiloPassReferralsRoute', () => {
       tone: 'good',
     });
     expect(rewardRow?.props.caption).toContain('Nov 5, 2026');
-    expect(allText(renderer)).not.toContain(i18n.t('kiloPass.referrals.referrerCapReachedTitle'));
+    expect(collectText(renderer.root)).not.toContain(
+      i18n.t('kiloPass.referrals.referrerCapReachedTitle')
+    );
+  });
+
+  it('calls router.back once when the sheet close control finishes', async () => {
+    mocks.summary.data = summary();
+    const renderer = await renderRoute();
+    mounted = renderer;
+    const header = nodesOfType(renderer, 'SheetHeader')[0];
+    expect(header).toBeDefined();
+    if (!header) {
+      throw new Error('Expected sheet header');
+    }
+    act(() => {
+      (header.props.onDone as () => void)();
+    });
+    expect(mockRouter.back).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps each summary row to its own distinct totals and referrer cap fields', async () => {
+    mocks.summary.data = summary({
+      totals: {
+        totalRewards: 7,
+        pendingRewards: 3,
+        appliedRewards: 4,
+        totalRewardAmountUsd: 120.5,
+        pendingRewardAmountUsd: 45.25,
+        appliedRewardAmountUsd: 75.25,
+      },
+      referrerCap: {
+        grantedRewards: 6,
+        limit: 9,
+        reached: false,
+      },
+    });
+    const renderer = await renderRoute();
+    mounted = renderer;
+    const rows = nodesOfType(renderer, 'KvRow');
+    const valueByLabel = new Map<unknown, unknown>();
+    for (const row of rows) {
+      valueByLabel.set(row.props.label, row.props.value);
+    }
+
+    expect(valueByLabel.get(i18n.t('kiloPass.referrals.totalRewards'))).toBe('7');
+    expect(valueByLabel.get(i18n.t('kiloPass.referrals.pendingRewards'))).toBe('3');
+    expect(valueByLabel.get(i18n.t('kiloPass.referrals.appliedRewards'))).toBe('4');
+    expect(valueByLabel.get(i18n.t('kiloPass.referrals.totalBonusValue'))).toBe(
+      formatKiloPassReferralUsd(120.5)
+    );
+    expect(valueByLabel.get(i18n.t('kiloPass.referrals.pendingBonusValue'))).toBe(
+      formatKiloPassReferralUsd(45.25)
+    );
+    expect(valueByLabel.get(i18n.t('kiloPass.referrals.appliedBonusValue'))).toBe(
+      formatKiloPassReferralUsd(75.25)
+    );
+    expect(valueByLabel.get(i18n.t('kiloPass.referrals.referrerRewardsGranted'))).toBe(
+      i18n.t('kiloPass.referrals.referrerRewardsGrantedValue', { granted: 6, limit: 9 })
+    );
+
+    const bonusLabels = [
+      i18n.t('kiloPass.referrals.totalBonusValue'),
+      i18n.t('kiloPass.referrals.pendingBonusValue'),
+      i18n.t('kiloPass.referrals.appliedBonusValue'),
+    ];
+    const bonusRows = rows.filter(row => {
+      const label: unknown = row.props.label;
+      return typeof label === 'string' && bonusLabels.includes(label);
+    });
+    expect(bonusRows).toHaveLength(bonusLabels.length);
+    expect(bonusRows.every(row => row.props.valueDirection === 'ltr')).toBe(true);
+  });
+
+  it('renders expires, review-required, and earned fallback reward timing captions', async () => {
+    const baseReward: ReferralReward = {
+      id: 'reward-expires',
+      role: 'referrer' as ReferralReward['role'],
+      status: 'review_required' as ReferralReward['status'],
+      rewardAmountUsd: 10,
+      earnedAt: '2026-10-05T12:00:00.000Z',
+      appliedAt: null,
+      expiresAt: '2026-12-05T12:00:00.000Z',
+      sourceTier: 'tier_49',
+      reviewReason: null,
+    };
+    mocks.summary.data = summary({
+      rewards: [
+        baseReward,
+        {
+          ...baseReward,
+          id: 'reward-review',
+          status: 'review_required' as ReferralReward['status'],
+          expiresAt: null,
+        },
+        {
+          ...baseReward,
+          id: 'reward-earned',
+          status: 'earned' as ReferralReward['status'],
+          expiresAt: null,
+        },
+      ],
+    });
+    const renderer = await renderRoute();
+    mounted = renderer;
+    const captions = nodesOfType(renderer, 'KvRow')
+      .map(row => row.props.caption)
+      .filter((caption): caption is string => typeof caption === 'string');
+
+    expect(captions).toHaveLength(3);
+    expect(captions[0]).toContain(
+      i18n.t('kiloPass.referrals.rewardExpires', { date: 'Dec 5, 2026' })
+    );
+    expect(captions[0]).not.toContain(i18n.t('kiloPass.referrals.rewardReviewRequired'));
+    expect(captions[1]).toContain(i18n.t('kiloPass.referrals.rewardReviewRequired'));
+    expect(captions[2]).toContain(
+      i18n.t('kiloPass.referrals.rewardEarned', { date: 'Oct 5, 2026' })
+    );
   });
 
   it('shows the referrer cap reached banner when the cap is reached', async () => {
@@ -231,8 +338,10 @@ describe('KiloPassReferralsRoute', () => {
     });
     const renderer = await renderRoute();
     mounted = renderer;
-    expect(allText(renderer)).toContain(i18n.t('kiloPass.referrals.referrerCapReachedTitle'));
-    expect(allText(renderer)).toContain(
+    expect(collectText(renderer.root)).toContain(
+      i18n.t('kiloPass.referrals.referrerCapReachedTitle')
+    );
+    expect(collectText(renderer.root)).toContain(
       i18n.t('kiloPass.referrals.referrerCapReachedDescription', { granted: 5, limit: 5 })
     );
     const capRow = nodesOfType(renderer, 'KvRow').find(

@@ -1,5 +1,10 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { bulkUserCreditsRouter } from './bulk-user-credits-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { admin_action_audit_logs, credit_transactions } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
@@ -16,6 +21,12 @@ import {
   getCachedCreditCategoryStats,
   invalidateCreditCategoryStatsCache,
 } from '@/lib/admin/credit-category-stats';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ bulkUserCredits: bulkUserCreditsRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => {
   const actual = jest.requireActual<typeof PromotionalCreditsModule>(

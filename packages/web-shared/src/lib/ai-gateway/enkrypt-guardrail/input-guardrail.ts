@@ -443,6 +443,7 @@ export function startEnkryptInputGuardrail(
           unavailable_reason: verdict.action === 'unavailable' ? verdict.reason : null,
           added_latency_ms: latency,
           deadline_ms: limits.timeout_ms,
+          max_scan_characters: limits.max_scan_characters,
           scans,
         };
       },

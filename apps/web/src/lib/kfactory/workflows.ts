@@ -23,8 +23,16 @@ export const KFACTORY_CONSUMER_CHANGE_POLICIES = [
   'revalidate',
   'block',
 ] as const;
+export const KFACTORY_WORKFLOW_CONDITION_IMPLEMENTATIONS = [
+  'manual:assertion',
+  'builtin:document_role',
+  'builtin:handoff_present',
+  'builtin:artifact_accepted',
+  'builtin:work_item_state',
+] as const;
 
 export const kfactoryHandoffKindSchema = z.enum(KFACTORY_HANDOFF_KINDS);
+export const kfactoryConsumerChangePolicySchema = z.enum(KFACTORY_CONSUMER_CHANGE_POLICIES);
 export type KFactoryHandoffKind = z.infer<typeof kfactoryHandoffKindSchema>;
 
 const workflowNameSchema = z
@@ -44,35 +52,35 @@ export const kfactoryWorkflowConditionSchema = z.discriminatedUnion('implementat
   z
     .object({
       ...kfactoryWorkflowConditionBase,
-      implementation: z.literal('manual:assertion'),
+      implementation: z.literal(KFACTORY_WORKFLOW_CONDITION_IMPLEMENTATIONS[0]),
       bindings: z.object({}).strict(),
     })
     .strict(),
   z
     .object({
       ...kfactoryWorkflowConditionBase,
-      implementation: z.literal('builtin:document_role'),
+      implementation: z.literal(KFACTORY_WORKFLOW_CONDITION_IMPLEMENTATIONS[1]),
       bindings: z.object({ role: workflowNameSchema }).strict(),
     })
     .strict(),
   z
     .object({
       ...kfactoryWorkflowConditionBase,
-      implementation: z.literal('builtin:handoff_present'),
+      implementation: z.literal(KFACTORY_WORKFLOW_CONDITION_IMPLEMENTATIONS[2]),
       bindings: z.object({ kind: kfactoryHandoffKindSchema }).strict(),
     })
     .strict(),
   z
     .object({
       ...kfactoryWorkflowConditionBase,
-      implementation: z.literal('builtin:artifact_accepted'),
+      implementation: z.literal(KFACTORY_WORKFLOW_CONDITION_IMPLEMENTATIONS[3]),
       bindings: z.object({ role: workflowNameSchema }).strict(),
     })
     .strict(),
   z
     .object({
       ...kfactoryWorkflowConditionBase,
-      implementation: z.literal('builtin:work_item_state'),
+      implementation: z.literal(KFACTORY_WORKFLOW_CONDITION_IMPLEMENTATIONS[4]),
       bindings: z.object({ state: workflowNameSchema }).strict(),
     })
     .strict(),
@@ -333,7 +341,7 @@ const kfactoryWorkflowDefinitionBaseSchema = z
   .object({
     schemaVersion: z.literal(KFACTORY_WORKFLOW_SCHEMA_VERSION),
     decompositionStrategy: z.enum(KFACTORY_DECOMPOSITION_STRATEGIES),
-    consumerChangePolicy: z.enum(KFACTORY_CONSUMER_CHANGE_POLICIES),
+    consumerChangePolicy: kfactoryConsumerChangePolicySchema,
     documentRoles: z.array(workflowNameSchema).max(MAX_KFACTORY_WORKFLOW_DOCUMENT_ROLES),
     contextSelectors: z
       .array(kfactoryWorkflowContextSelectorSchema)

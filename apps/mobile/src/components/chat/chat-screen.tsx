@@ -2,7 +2,7 @@
 import { type ListRenderItem } from '@shopify/flash-list';
 import { type RemoteModelState, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { type Href, useRouter } from 'expo-router';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useTranslation } from 'react-i18next';
@@ -12,19 +12,23 @@ import { MessageBubble } from '@/components/agents/message-bubble';
 import { SessionContextMetrics } from '@/components/agents/session-context-metrics';
 import { getHeaderPillWidth } from '@/components/agents/context-usage-display';
 import { MessageDetailsSheet } from '@/components/agents/message-details-sheet';
+import { type MessageDeliveryStatement } from '@/components/agents/message-failure-state';
 import { PartDetailSheetHost } from '@/components/agents/part-detail-sheet-host';
 import { SessionSkeletonMessages } from '@/components/agents/session-detail-skeleton';
 import { SessionMessageList } from '@/components/agents/session-message-list';
 import { ScreenHeader } from '@/components/screen-header';
 import { Wrench } from '@/components/ui/icons';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
-import { useSessionModelOptions } from '@/lib/hooks/use-session-model-options';
+import {
+  type SessionModelOption,
+  useSessionModelOptions,
+} from '@/lib/hooks/use-session-model-options';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrganization } from '@/lib/organization-context';
-import { useChat, useChatList, useChatPlace } from '@/lib/chat/use-chat';
+import { useChat, useChatAnswer, useChatPlace, useChatSummary } from '@/lib/chat/use-chat';
 import { remoteServerView } from '@/lib/chat/remote-mcp-surface';
 import { CHAT_UNAVAILABLE_KEY } from '@/lib/chat/state';
-import { asMessages } from '@/lib/chat/turns';
+import { asTranscript, liveAnswerMessage } from '@/lib/chat/turns';
 import { getChatBackendsHasLoaded, useChatBackends } from '@/lib/chat/backend-store';
 import { useTargetSupportsImages } from '@/lib/chat/backend-capabilities';
 import { CREDITS_FAILURE_KEY, resolveChatTarget } from '@/lib/chat/backend-target';
@@ -115,11 +119,9 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   const { organizationId } = useOrganization();
   const place = useChatPlace();
   const { state, send, stop, retry, selectTarget } = useChat(place, opened);
-  const { chats, rename } = useChatList(place);
-  const chatsById = useMemo(() => new Map(chats.map(chat => [chat.sessionId, chat])), [chats]);
+  const { summary, rename } = useChatSummary(place, state.sessionId);
   // A chat is listed once its session is written. Until then it has no row to name.
-  const summary = chatsById.get(state.sessionId);
-  const title = summary === undefined || summary.title === '' ? t('common.chat') : summary.title;
+  const title = summary === null || summary.title === '' ? t('common.chat') : summary.title;
   // The sheet's whole model — the Kilo control, the settings-tools group switch
   // and the remote servers — is read here. The header draws its dot from the
   // Kilo view, so the control and the sheet cannot disagree.
@@ -183,11 +185,39 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
 
   // The picker bridge and a disclosure Alert can hold this screen's earlier
   // callbacks until after the chat moved or the catalog changed, so the target
-  // is resolved against the current snapshot and options when it applies.
-  const latest = useRef({ state, availableOptionsById, modelsById, selectTarget });
-  latest.current = { state, availableOptionsById, modelsById, selectTarget };
+  // is resolved against the current snapshot and options when it applies. The
+  // action callbacks read everything else they need through this same ref so
+  // their identities stay stable across streamed deltas.
+  const latest = useRef({
+    state,
+    availableOptionsById,
+    modelsById,
+    selectTarget,
+    t,
+    backends,
+    send,
+    stop,
+    retry,
+    refetchModels,
+    model,
+    effort,
+  });
+  latest.current = {
+    state,
+    availableOptionsById,
+    modelsById,
+    selectTarget,
+    t,
+    backends,
+    send,
+    stop,
+    retry,
+    refetchModels,
+    model,
+    effort,
+  };
 
-  const selectModel = (modelId: string, variantId: string | null) => {
+  const selectModel = useCallback((modelId: string, variantId: string | null) => {
     const current = latest.current;
     const currentModel =
       current.state.selection === null ? current.state.model : current.state.selection.model;
@@ -195,7 +225,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
       currentModel,
       nextModel: modelId,
       nextModelName: current.availableOptionsById.get(modelId)?.name ?? modelId,
-      t,
+      t: current.t,
       accept: () => {
         const now = latest.current;
         const option = now.availableOptionsById.get(modelId);
@@ -212,26 +242,31 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
         now.selectTarget({ model: modelId, effort: nextEffort, variant: variantId });
       },
     });
-  };
+  }, []);
 
   // The provider control chooses the model this chat sends to, so the choice
   // goes through the same disclosure-protected switch the model picker uses. It
   // picks no thinking variant, so the chat's stored effort resolves the variant
   // the chosen model offers.
-  const selectProviderModel = (modelId: string) => {
-    selectModel(modelId, null);
-  };
+  const selectProviderModel = useCallback(
+    (modelId: string) => {
+      selectModel(modelId, null);
+    },
+    [selectModel]
+  );
 
   // Where the account buys the credit a refused send needs. Both the failed
   // question and the row above the composer reach it through this one action.
   const addCredits = useChatAddCredits(place);
 
-  const messages = useMemo(
+  // The settled transcript is built only when structural chat state changes;
+  // the live answer is isolated in its own subscribing rows below.
+  const transcript = useMemo(
     () =>
-      asMessages({
+      asTranscript({
         sessionId: state.sessionId,
         turns: state.turns,
-        answering: state.answering,
+        answering: [],
         asked: state.asked,
         askedImages: state.askedImages,
         askedFrom: state.askedFrom,
@@ -242,7 +277,6 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
     [
       state.sessionId,
       state.turns,
-      state.answering,
       state.asked,
       state.askedImages,
       state.askedFrom,
@@ -251,8 +285,33 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
       state.waiting,
     ]
   );
+  const messages = useMemo(
+    () =>
+      transcript.waiting.length === 0
+        ? transcript.base
+        : [...transcript.base, ...transcript.waiting],
+    [transcript]
+  );
+  const listItems = useMemo<ChatTranscriptItem[]>(() => {
+    if (state.status !== 'working') {
+      return messages;
+    }
+    return [
+      ...transcript.base,
+      { chatLiveAnswerSessionId: state.sessionId },
+      ...transcript.waiting,
+    ];
+  }, [messages, state.sessionId, state.status, transcript]);
+  const keyExtractor = useCallback((item: ChatTranscriptItem) => {
+    if (isLiveAnswerItem(item)) {
+      return `${item.chatLiveAnswerSessionId}:answering`;
+    }
+    return item.info.id;
+  }, []);
   const actions = useChatMessageActions(state, messages, { retry, addCredits });
   const { actionsFor } = actions;
+  const { liveAnswer: detailsLiveAnswer, ...messageDetails } = actions.details;
+  const handleCloseDetails = messageDetails.onClose;
   const details = useChatDetails({
     model: state.model === '' ? model : state.model,
     record: state.record,
@@ -262,10 +321,19 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
     hasMessages: messages.length > 0,
   });
 
-  const renderItem: ListRenderItem<StoredMessage> = useCallback(
-    ({ item }) => (
-      <MessageBubble message={item} {...actionsFor(item)} resolveRemoteMcpView={remoteServerView} />
-    ),
+  const renderItem: ListRenderItem<ChatTranscriptItem> = useCallback(
+    ({ item }) => {
+      if (isLiveAnswerItem(item)) {
+        return <LiveChatAnswer sessionId={item.chatLiveAnswerSessionId} actionsFor={actionsFor} />;
+      }
+      return (
+        <MessageBubble
+          message={item}
+          {...actionsFor(item)}
+          resolveRemoteMcpView={remoteServerView}
+        />
+      );
+    },
     [actionsFor]
   );
 
@@ -273,36 +341,46 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   // are on screen even when the person had scrolled up to read.
   const [followTailNonce, setFollowTailNonce] = useState(0);
 
-  const handleSend = useCallback(
-    (text: string, options?: ChatComposerSendOptions) => {
-      // Before the stored profiles load, every custom target looks deleted. The
-      // registry waits for the load and validates the target itself.
-      try {
-        if (getChatBackendsHasLoaded()) {
-          resolveChatTarget(model, backends);
-        }
-      } catch (error) {
-        Alert.alert(
-          t('modelChat.backends.title'),
-          error instanceof Error ? error.message : t('modelChat.backends.invalidTarget'),
-          // Android back dismisses the error; the composer keeps the draft.
-          undefined,
-          { cancelable: true }
-        );
-        throw error;
+  const handleSend = useCallback((text: string, options?: ChatComposerSendOptions) => {
+    const current = latest.current;
+    // Before the stored profiles load, every custom target looks deleted. The
+    // registry waits for the load and validates the target itself.
+    try {
+      if (getChatBackendsHasLoaded()) {
+        resolveChatTarget(current.model, current.backends);
       }
-      // The question is on screen the moment it is asked, so the composer
-      // empties now rather than when the answer lands.
-      options?.onOptimisticSend?.();
-      setFollowTailNonce(count => count + 1);
-      void send(text, { model, effort }, options?.images ?? []);
-    },
-    [backends, effort, model, send, t]
-  );
+    } catch (error) {
+      Alert.alert(
+        current.t('modelChat.backends.title'),
+        error instanceof Error ? error.message : current.t('modelChat.backends.invalidTarget'),
+        // Android back dismisses the error; the composer keeps the draft.
+        undefined,
+        { cancelable: true }
+      );
+      throw error;
+    }
+    // The question is on screen the moment it is asked, so the composer
+    // empties now rather than when the answer lands.
+    options?.onOptimisticSend?.();
+    setFollowTailNonce(count => count + 1);
+    void current.send(
+      text,
+      { model: current.model, effort: current.effort },
+      options?.images ?? []
+    );
+  }, []);
 
   const handleStop = useCallback(() => {
-    void stop();
-  }, [stop]);
+    void latest.current.stop();
+  }, []);
+
+  const handleRetry = useCallback(() => {
+    void latest.current.retry();
+  }, []);
+
+  const handleRetryModels = useCallback(() => {
+    void latest.current.refetchModels();
+  }, []);
 
   // A chat that settled with a failure and no transcript has nothing to read:
   // the failure is the transcript. The area draws it once, in place of the
@@ -340,7 +418,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
         <ChatTranscriptFailure
           failureKey={transcriptFailure}
           retryable={retryable}
-          onRetry={() => void retry()}
+          onRetry={handleRetry}
           onBack={() => {
             // POP_TO keeps the list's scroll position when the chat was opened
             // from it, and puts the list on the stack when it was not.
@@ -354,11 +432,11 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
     }
     // The host lets a folded thinking row open its text in the part sheet.
     return (
-      <PartDetailSheetHost messages={messages}>
-        <SessionMessageList<StoredMessage>
+      <ChatTranscriptHost sessionId={state.sessionId} messages={messages}>
+        <SessionMessageList<ChatTranscriptItem>
           sessionId={state.sessionId}
-          items={messages}
-          keyExtractor={message => message.info.id}
+          items={listItems}
+          keyExtractor={keyExtractor}
           hasOlderMessages={false}
           isLoadingOlderMessages={false}
           olderMessagesError={null}
@@ -367,7 +445,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
           renderItem={renderItem}
           followTailNonce={followTailNonce}
         />
-      </PartDetailSheetHost>
+      </ChatTranscriptHost>
     );
   }
 
@@ -382,11 +460,12 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
             the same screen. It returns as soon as the chat has a transcript. */}
         {transcriptFailure === null ? (
           <ChatComposerArea
+            sessionId={state.sessionId}
             status={state.status}
             messages={messages}
             failureKey={rowFailureKey}
             retryable={retryable}
-            onRetry={() => void retry()}
+            onRetry={handleRetry}
             addCredits={addCredits}
             onSend={handleSend}
             composerControlRef={actions.composerControlRef}
@@ -396,7 +475,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
             onModelSelect={selectModel}
             modelOptions={availableOptions}
             isLoadingModels={modelOptions.isLoading}
-            onRetryModels={() => void refetchModels()}
+            onRetryModels={handleRetryModels}
             attachmentsEnabled={imagesSupported}
             organizationId={organizationId ?? undefined}
             disabled={modelsFailed && availableOptions.length === 0}
@@ -414,7 +493,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
           <ChatTitle
             title={title}
             initialValue={summary?.title ?? ''}
-            canRename={summary !== undefined}
+            canRename={summary !== null}
             onRename={async name => {
               await rename(state.sessionId, name);
             }}
@@ -463,8 +542,96 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
         settings={mcp}
         webSearch={webSearch}
       />
-      <MessageDetailsSheet {...actions.details} modelOptions={modelOptions.options} />
+      <ChatMessageDetailsSheet
+        sessionId={state.sessionId}
+        live={detailsLiveAnswer}
+        visible={messageDetails.visible}
+        message={messageDetails.message}
+        {...(messageDetails.deliveryState === undefined
+          ? {}
+          : { deliveryState: messageDetails.deliveryState })}
+        onClose={handleCloseDetails}
+        modelOptions={modelOptions.options}
+      />
       <ChatDetailsSheet {...details.sheet} organizationId={organizationId ?? undefined} />
     </View>
+  );
+}
+
+type LiveAnswerItem = { readonly chatLiveAnswerSessionId: string };
+type ChatTranscriptItem = StoredMessage | LiveAnswerItem;
+
+function isLiveAnswerItem(item: ChatTranscriptItem): item is LiveAnswerItem {
+  return 'chatLiveAnswerSessionId' in item;
+}
+
+function LiveChatAnswer({
+  sessionId,
+  actionsFor,
+}: Readonly<{
+  sessionId: string;
+  actionsFor: ReturnType<typeof useChatMessageActions>['actionsFor'];
+}>) {
+  const answering = useChatAnswer(sessionId);
+  const message = liveAnswerMessage(sessionId, answering);
+  if (message === null) {
+    return null;
+  }
+  return (
+    <MessageBubble
+      message={message}
+      {...actionsFor(message)}
+      resolveRemoteMcpView={remoteServerView}
+    />
+  );
+}
+
+function ChatTranscriptHost({
+  sessionId,
+  messages,
+  children,
+}: Readonly<{
+  sessionId: string;
+  messages: StoredMessage[];
+  children: ReactNode;
+}>) {
+  const answering = useChatAnswer(sessionId);
+  const liveMessage = liveAnswerMessage(sessionId, answering);
+  return (
+    <PartDetailSheetHost messages={messages} liveMessage={liveMessage}>
+      {children}
+    </PartDetailSheetHost>
+  );
+}
+
+function ChatMessageDetailsSheet({
+  sessionId,
+  live,
+  visible,
+  message,
+  deliveryState,
+  onClose,
+  modelOptions,
+}: Readonly<{
+  sessionId: string;
+  live: boolean;
+  visible: boolean;
+  message: StoredMessage | null;
+  deliveryState?: MessageDeliveryStatement;
+  onClose: () => void;
+  modelOptions: SessionModelOption[];
+}>) {
+  // The live answer subscribes only while its details are shown, and the same
+  // host stays mounted across live and settled messages so dismissal animates.
+  const answering = useChatAnswer(sessionId, live);
+  const shownMessage = live ? liveAnswerMessage(sessionId, answering) : message;
+  return (
+    <MessageDetailsSheet
+      visible={visible}
+      message={shownMessage}
+      onClose={onClose}
+      modelOptions={modelOptions}
+      {...(live || deliveryState === undefined ? {} : { deliveryState })}
+    />
   );
 }

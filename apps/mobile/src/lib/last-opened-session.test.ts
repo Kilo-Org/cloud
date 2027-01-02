@@ -192,12 +192,18 @@ describe('last opened session hydration', () => {
     expect(getItemAsync).toHaveBeenCalledTimes(4);
     expect(getLastOpenedSessionSnapshot()).toBeNull();
 
-    // The keychain answers again. The next reader reads once and restores the
-    // record: the spent budget did not become this run's answer.
+    // A reader inside the cooldown returns without touching the keychain.
+    expect(getLastOpenedSession('u1')).toBeNull();
+    await flushMirror();
+    expect(getItemAsync).toHaveBeenCalledTimes(4);
+
+    // The keychain answers again after the cooldown. The next reader reads once
+    // and restores the record: the spent budget did not become this run's answer.
     getItemAsync.mockImplementation(async (key: string) => {
       await Promise.resolve();
       return store.get(key) ?? null;
     });
+    await vi.advanceTimersByTimeAsync(5_000);
 
     expect(getLastOpenedSession('u1')).toBeNull();
     await flushMirror();
@@ -236,21 +242,99 @@ describe('last opened session hydration', () => {
       await flushRetryBudget();
       expect(getItemAsync).toHaveBeenCalledTimes(4);
 
-      // Every later reader — the launcher mount re-reads on each render — tries
-      // once and stays silent, so one broken keychain is one event.
+      // Every later reader inside the cooldown — the launcher mount re-reads on
+      // each render — returns without touching the keychain, so one broken
+      // keychain is one event and one native budget per window.
       expect(getLastOpenedSession('u1')).toBeNull();
       await flushMirror();
       expect(getLastOpenedSession('u1')).toBeNull();
       await flushMirror();
       expect(getLastOpenedSession('u1')).toBeNull();
       await flushMirror();
-      expect(getItemAsync).toHaveBeenCalledTimes(7);
+      expect(getItemAsync).toHaveBeenCalledTimes(4);
 
       expect(events).toHaveLength(1);
       expect(events[0]?.fingerprint).toEqual(['secure-store-failure', 'read']);
     } finally {
       setTelemetrySink(null);
     }
+  });
+
+  it('gates repeated readers inside the backoff window and retries once per window', async () => {
+    store.set(KEY, recordFor('s7', 'u1'));
+    getItemAsync.mockImplementation(() => refusedRead('keychain unavailable'));
+
+    // The first read spends the reported budget and starts the 5s cooldown.
+    expect(getLastOpenedSession('u1')).toBeNull();
+    await flushRetryBudget();
+    expect(getItemAsync).toHaveBeenCalledTimes(4);
+
+    // Readers and subscriptions inside the window add no native reads.
+    for (let i = 0; i < 5; i += 1) {
+      expect(getLastOpenedSession('u1')).toBeNull();
+    }
+    const unsubscribe = subscribeLastOpenedSession(vi.fn<() => void>());
+    unsubscribe();
+    await flushMirror();
+    expect(getItemAsync).toHaveBeenCalledTimes(4);
+
+    // The cooldown expires: the next reader makes exactly one silent attempt
+    // and its failure re-arms a longer window.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(getLastOpenedSession('u1')).toBeNull();
+    await flushMirror();
+    expect(getItemAsync).toHaveBeenCalledTimes(5);
+
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(getLastOpenedSession('u1')).toBeNull();
+    await flushMirror();
+    expect(getItemAsync).toHaveBeenCalledTimes(5);
+
+    // Expiry permits one more attempt, which recovers the mirrored record.
+    getItemAsync.mockImplementation(async (key: string) => {
+      await Promise.resolve();
+      return store.get(key) ?? null;
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(getLastOpenedSession('u1')).toBeNull();
+    await flushMirror();
+    expect(getLastOpenedSession('u1')).toBe('s7');
+    expect(getLastOpenedSessionSnapshot()).toBe('s7');
+    expect(getItemAsync).toHaveBeenCalledTimes(6);
+  });
+
+  it('caps the failure backoff at one minute', async () => {
+    getItemAsync.mockImplementation(() => refusedRead('keychain unavailable'));
+
+    // Each failed window doubles: 5s, 10s, 20s, 40s, then the 60s cap.
+    expect(getLastOpenedSession('u1')).toBeNull();
+    await flushRetryBudget();
+    expect(getItemAsync).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(getLastOpenedSession('u1')).toBeNull();
+    await flushMirror();
+    await vi.advanceTimersByTimeAsync(10_100);
+    expect(getLastOpenedSession('u1')).toBeNull();
+    await flushMirror();
+    await vi.advanceTimersByTimeAsync(20_100);
+    expect(getLastOpenedSession('u1')).toBeNull();
+    await flushMirror();
+    await vi.advanceTimersByTimeAsync(40_100);
+    expect(getLastOpenedSession('u1')).toBeNull();
+    await flushMirror();
+    expect(getItemAsync).toHaveBeenCalledTimes(8);
+
+    // The fifth window is capped at 60s rather than doubling to 80s: it is
+    // still gated after 59s and expires by 61s.
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(getLastOpenedSession('u1')).toBeNull();
+    await flushMirror();
+    expect(getItemAsync).toHaveBeenCalledTimes(8);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(getLastOpenedSession('u1')).toBeNull();
+    await flushMirror();
+    expect(getItemAsync).toHaveBeenCalledTimes(9);
   });
 
   it('reads again at the unlock when the device refused the read while locked', async () => {

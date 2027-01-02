@@ -52,6 +52,8 @@ export function AcceptInviteConfirmation({
             callbackPath={callbackPath}
             requireSso={state.requiresSso}
             expectedUserId={state.userId}
+            isSigningOut={isSigningOut}
+            onSigningOutChange={setIsSigningOut}
           />
         </div>
       </div>
@@ -81,7 +83,8 @@ export function AcceptInviteConfirmation({
           expectedUserId={userId}
           variant="secondary"
           disabled={isPending}
-          onBusyChange={setIsSigningOut}
+          isSigningOut={isSigningOut}
+          onSigningOutChange={setIsSigningOut}
         />
       </div>
     </div>

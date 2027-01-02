@@ -12,6 +12,8 @@
 // `buildFixWithKiloHref`, whose `shareId` makes the new-session composer
 // render the staged text on its first render.
 
+import { type CommentKind } from '@kilocode/app-shared/pr-review';
+
 import {
   type ProviderPrLink,
   type ProviderPrPlatform,
@@ -30,7 +32,7 @@ import { type Href } from 'expo-router';
  * model folds both into one `commentId`, so the anchor is the only thing
  * that still needs the distinction.
  */
-export type PrCommentKind = 'review' | 'conversation';
+export type PrCommentKind = CommentKind;
 
 /**
  * The fragment the provider's own page uses for one comment, or `null` when

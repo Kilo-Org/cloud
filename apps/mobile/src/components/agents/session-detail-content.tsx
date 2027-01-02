@@ -23,7 +23,7 @@ import {
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { MessageSquare, RotateCcw } from '@/components/ui/icons';
 import { DirectionalArrowLeft } from '@/components/ui/directional-icons';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic } from '@/lib/haptics';
 import { Platform, type TextInstance, View } from 'react-native';
@@ -201,7 +201,9 @@ import {
   releaseChildSessionSheet,
 } from '@/components/agents/child-session-sheet-state';
 import { PartDetailSheetHost } from '@/components/agents/part-detail-sheet-host';
+import { ToolAttachmentSessionContext } from '@/components/agents/tool-attachment-session-context';
 import { ToolDetailScopeContext } from '@/components/agents/tool-detail-scope-context';
+import { type ToolDetailScope } from '@/components/agents/tool-part-detail-state';
 import { PartRenderer } from '@/components/agents/part-renderer';
 import { CondensedToolRunRow } from '@/components/agents/tool-run-rows';
 import { ToolRunSheetHost } from '@/components/agents/tool-run-sheet-host';
@@ -279,6 +281,8 @@ import { trpcClient } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { SessionHandoffAdvertiser } from '@/lib/session-handoff';
 
+const MemoizedChatComposer = memo(ChatComposer);
+
 const GOAL_ACTION_LABEL_KEY = {
   edit: 'agentChat.goal.edit',
   pause: 'agentChat.goal.pause',
@@ -301,7 +305,9 @@ type SessionDetailContentProps = {
    * `getWithRuntimeState` request and both route metadata and PR badge update
    * from its result. Standalone mounts fall back to the direct query.
    */
-  refreshSessionMetadata?: () => Promise<SessionMetadataRefreshResult>;
+  refreshSessionMetadata?: (options?: {
+    staleTime?: number;
+  }) => Promise<SessionMetadataRefreshResult>;
   /** Receives every coordinated metadata refresh result for this session. */
   subscribeSessionMetadata?: (
     listener: (result: SessionMetadataRefreshResult) => void
@@ -349,6 +355,22 @@ type ContinueOpen = 'idle' | 'pending' | 'failed';
 
 const EMPTY_IDS: ReadonlySet<string> = new Set();
 
+function DetailScopeProviders({
+  sessionId,
+  scope,
+  children,
+}: Readonly<{
+  sessionId: KiloSessionId;
+  scope: ToolDetailScope | null;
+  children: ReactNode;
+}>) {
+  return (
+    <ToolAttachmentSessionContext.Provider value={sessionId}>
+      <ToolDetailScopeContext.Provider value={scope}>{children}</ToolDetailScopeContext.Provider>
+    </ToolAttachmentSessionContext.Provider>
+  );
+}
+
 export function SessionDetailContent({
   sessionId,
   refreshSessionMetadata,
@@ -385,6 +407,11 @@ export function SessionDetailContent({
   // Session-route navigation only: `replace` in one native-stack commit crashes
   // Android Fabric (KILO-APP-25). Other `router` uses here are unaffected.
   const sessionRouter = useStackSafeReplace();
+  // Like `routerRef`, read the navigation object at call time so callbacks the
+  // memoized composer receives keep their identity when the navigator returns a
+  // fresh wrapper on an unrelated render.
+  const sessionRouterRef = useRef(sessionRouter);
+  sessionRouterRef.current = sessionRouter;
   // A Back that lands while one of the composer's pickers is still opening is
   // delivered to this screen by the native stack; it closes the picker instead.
   usePickerAboveLeaveGuard();
@@ -900,11 +927,30 @@ export function SessionDetailContent({
       ? { sessionId, ownerConnectionId: remoteModelState.ownerConnectionId }
       : null
   );
-  const { profileAgents: effectiveProfileAgents } = useEffectiveProfileCustomModes(
+  // Read the session's recorded profile when it has one; otherwise let the
+  // server resolve the effective default under the omitted-`profileId` key,
+  // instead of switching keys when the profile list resolves that default.
+  const { profileAgents: reportedProfileAgents } = useEffectiveProfileCustomModes(
     organizationId,
-    activeSessionProfileId,
+    recordedSessionProfileId ?? undefined,
     { enabled: sessionDataLoaded }
   );
+  // The profile hook rebuilds its projection array on every render even when
+  // the same agents come back. Hold the previous reference while the members
+  // are unchanged so the role view (and the composer's mode control) keeps its
+  // identity across transcript-only publishes.
+  const effectiveProfileAgentsRef = useRef(reportedProfileAgents);
+  const effectiveProfileAgents = useMemo(() => {
+    const previous = effectiveProfileAgentsRef.current;
+    if (
+      previous.length === reportedProfileAgents.length &&
+      previous.every((agent, index) => agent === reportedProfileAgents[index])
+    ) {
+      return previous;
+    }
+    effectiveProfileAgentsRef.current = reportedProfileAgents;
+    return reportedProfileAgents;
+  }, [reportedProfileAgents]);
   const roleView = useMemo(
     () =>
       resolveSessionRoleView({
@@ -974,6 +1020,22 @@ export function SessionDetailContent({
       applyCloudAgentModelOverride(mode);
     },
     [setCurrentMode, sessionConfig, setSessionConfig, applyCloudAgentModelOverride]
+  );
+  const composerModeControl = useMemo(
+    () => ({ mode: currentMode, onModeChange: handleModeChange, customOptions }),
+    [currentMode, handleModeChange, customOptions]
+  );
+  const handleAcceptSuggestion = useCallback(
+    async (requestId: string, index: number) => {
+      await manager.acceptSuggestion(requestId, index);
+    },
+    [manager]
+  );
+  const handleDismissSuggestion = useCallback(
+    async (requestId: string) => {
+      await manager.dismissSuggestion(requestId);
+    },
+    [manager]
   );
 
   const viewTrackedRef = useRef<string | null>(null);
@@ -1047,14 +1109,21 @@ export function SessionDetailContent({
         scheduleFollowUp(result.associatedPr);
       }
 
-      const fetchMetadata = () =>
-        refreshSessionMetadata
-          ? refreshSessionMetadata()
-          : trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: sessionId });
+      // Only the delayed pending-review follow-up bypasses the route cache's
+      // freshness gate; focus regain honors the route's effective `staleTime`.
+      const fetchMetadata = (forceFresh: boolean) => {
+        if (!refreshSessionMetadata) {
+          return trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: sessionId });
+        }
+        if (forceFresh) {
+          return refreshSessionMetadata({ staleTime: 0 });
+        }
+        return refreshSessionMetadata();
+      };
 
       async function refetch(allowFollowUp: boolean) {
         try {
-          const result = await fetchMetadata();
+          const result = await fetchMetadata(!allowFollowUp);
           if (cancelled || subscribeSessionMetadata) {
             return;
           }
@@ -2014,6 +2083,11 @@ export function SessionDetailContent({
     }
   }, [manager, refetchCatalog, sessionModels.source]);
 
+  // Persisting the picked model reads the active organization through the
+  // preference hook. Read the latest setter at call time so a wrapper the hook
+  // rebuilds on an unrelated render does not churn the composer's callback.
+  const savePersistedModelRef = useRef(savePersistedModel);
+  savePersistedModelRef.current = savePersistedModel;
   const handleModelSelect = useCallback(
     (value: string, variant: string, pickerSelection?: ModelPickerSelection) => {
       if (activeSessionType === 'remote') {
@@ -2037,9 +2111,9 @@ export function SessionDetailContent({
         model: value,
         ...(variant ? { variant } : {}),
       });
-      savePersistedModel({ model: value, ...(variant ? { variant } : {}) });
+      savePersistedModelRef.current({ model: value, ...(variant ? { variant } : {}) });
     },
-    [activeSessionType, manager, modelOptions, savePersistedModel]
+    [activeSessionType, manager, modelOptions]
   );
 
   const shouldShowLoading =
@@ -2442,6 +2516,13 @@ export function SessionDetailContent({
     contextInfo === undefined &&
     terminalError === null &&
     !isSessionChromePending;
+  const handleOpenContextSheet = useCallback(() => {
+    setOpenContextSheetIdentity({
+      sessionId,
+      providerID: contextInfo?.providerID,
+      modelID: contextInfo?.modelID,
+    });
+  }, [sessionId, contextInfo?.providerID, contextInfo?.modelID]);
   const headerRight = (
     // The pill leads and the Follow control takes the trailing edge. The pill
     // reserves the width of both readings, so a session that starts reporting
@@ -2465,17 +2546,7 @@ export function SessionDetailContent({
         // transcript is still loading and after a failed open. A state that
         // hides the control locks the user out of the settings behind it; the
         // one state with neither settings nor usage to open is excluded above.
-        onPress={
-          contextPillHasNothingToReport
-            ? undefined
-            : () => {
-                setOpenContextSheetIdentity({
-                  sessionId,
-                  providerID: contextInfo?.providerID,
-                  modelID: contextInfo?.modelID,
-                });
-              }
-        }
+        onPress={contextPillHasNothingToReport ? undefined : handleOpenContextSheet}
       />
       <SessionFollowButton sessionId={sessionId} />
     </View>
@@ -2788,14 +2859,14 @@ export function SessionDetailContent({
     // tick, and the agents tab refetches on focus.
     const result = await createAndNavigateAgentSession({
       create: manager.createRemoteSession.bind(manager),
-      router: sessionRouter,
+      router: sessionRouterRef.current,
       organizationId,
       onError: message => {
         toast.error(message);
       },
     });
     return result.success;
-  }, [manager, sessionRouter, organizationId, sessionDataLoaded]);
+  }, [manager, organizationId, sessionDataLoaded]);
 
   const handleRestartSession = useCallback(async () => {
     // Restart opens a replacement session in the same organization, so it waits
@@ -2806,14 +2877,14 @@ export function SessionDetailContent({
     const result = await restartAgentSession({
       create: manager.createRemoteSession.bind(manager),
       exit: manager.exitRemoteSession.bind(manager),
-      router: sessionRouter,
+      router: sessionRouterRef.current,
       organizationId,
       onError: message => {
         toast.error(message);
       },
     });
     return result.success;
-  }, [manager, sessionRouter, organizationId, sessionDataLoaded]);
+  }, [manager, organizationId, sessionDataLoaded]);
 
   const handleExitSession = useCallback(
     async (
@@ -2830,7 +2901,7 @@ export function SessionDetailContent({
           setExitFailure(null);
           onAccepted();
         },
-        router,
+        router: routerRef.current,
         lock,
         settleVoiceInput,
         onRetryableFailure: setExitFailure,
@@ -2839,7 +2910,7 @@ export function SessionDetailContent({
         },
       });
     },
-    [manager, router]
+    [manager]
   );
 
   const handleRetryExit = useCallback(() => {
@@ -3076,7 +3147,7 @@ export function SessionDetailContent({
   );
 
   return (
-    <ToolDetailScopeContext.Provider value={toolDetailScope}>
+    <DetailScopeProviders sessionId={sessionId} scope={toolDetailScope}>
       <PartDetailSheetHost messages={messages}>
         <ToolRunSheetHost messages={messages}>
           <View className="flex-1 bg-background">
@@ -3183,7 +3254,7 @@ export function SessionDetailContent({
                 visible={sheetMountState.visible}
                 info={sheetMountState.info}
                 sessionId={sessionId}
-                cloudAgentSessionId={cloudAgentSessionId}
+                cloudAgentSessionId={sessionDataLoaded ? cloudAgentSessionId : undefined}
                 organizationId={organizationId}
                 anchorMessageId={anchor ?? resumeAnchor}
                 sessionTitle={rename.title}
@@ -3305,7 +3376,7 @@ export function SessionDetailContent({
         </ToolRunSheetHost>
         {dialog}
       </PartDetailSheetHost>
-    </ToolDetailScopeContext.Provider>
+    </DetailScopeProviders>
   );
 
   function renderKeyboardBody() {
@@ -3516,7 +3587,7 @@ export function SessionDetailContent({
               selectionScope={modelPickerSelectionScope}
               isSelectionCurrent={isModelPickerSelectionCurrent}
             >
-              <ChatComposer
+              <MemoizedChatComposer
                 key={`${composerAccount.epoch}:${sessionId}`}
                 onSend={handleSend}
                 onSendCommand={handleSendCommand}
@@ -3532,11 +3603,7 @@ export function SessionDetailContent({
                   canInterrupt && statusIndicator?.message === WORKSPACE_STOP_RETRY_MESSAGE
                 }
                 placeholder={composerPlaceholder}
-                modeControl={{
-                  mode: currentMode,
-                  onModeChange: handleModeChange,
-                  customOptions,
-                }}
+                modeControl={composerModeControl}
                 model={displayModel}
                 variant={displayVariant}
                 modelOptions={modelOptionsForToolbar}
@@ -3559,12 +3626,8 @@ export function SessionDetailContent({
                 onDeliveredDraftConsumed={consumeDeliveredDraft}
                 sessionId={sessionId}
                 suggestion={activeSuggestion}
-                onAcceptSuggestion={async (requestId, index) => {
-                  await manager.acceptSuggestion(requestId, index);
-                }}
-                onDismissSuggestion={async requestId => {
-                  await manager.dismissSuggestion(requestId);
-                }}
+                onAcceptSuggestion={handleAcceptSuggestion}
+                onDismissSuggestion={handleDismissSuggestion}
                 controlRef={composerControlRef}
                 onInputBottomInsetChange={handleComposerBottomInsetChange}
               />

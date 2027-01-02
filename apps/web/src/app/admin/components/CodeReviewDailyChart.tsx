@@ -13,6 +13,7 @@ import {
   Legend,
 } from 'recharts';
 import { format, parseISO } from 'date-fns';
+import { computeCodeReviewTerminalRates } from '@/app/admin/api/code-reviews/contracts';
 
 type DailyData = {
   day: string;
@@ -126,7 +127,7 @@ export function CodeReviewDailyChart({ data }: { data: DailyData[] }) {
     inProgress: item.inProgress,
     billingErrors: item.billingErrors,
     total: item.total,
-    successRate: item.total > 0 ? (item.completed / item.total) * 100 : 0,
+    successRate: computeCodeReviewTerminalRates(item).successRate,
   }));
 
   const maxValue = Math.max(...chartData.map(d => d.total), 1);

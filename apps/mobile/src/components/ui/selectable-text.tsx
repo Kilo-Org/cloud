@@ -8,6 +8,7 @@ import {
 import { useContext } from 'react';
 
 import { Text, TextClassContext } from '@/components/ui/text';
+import { joinAccessibleName } from '@/lib/a11y/accessible-name';
 import { cn } from '@/lib/utils';
 
 type SelectableTextProps = {
@@ -93,13 +94,19 @@ export function SelectableText({
       />
     );
   }
+  // Android maps `accessibilityLabel` to TalkBack's content description, which
+  // replaces the child text instead of prefixing it. Compose the caller's label
+  // with the visible value so TalkBack announces both.
+  const androidAccessibilityLabel = accessibilityLabel
+    ? joinAccessibleName([accessibilityLabel, children])
+    : undefined;
   return (
     <Text
       className={classes}
       style={style}
       direction="auto"
       selectable
-      accessibilityLabel={accessibilityLabel}
+      accessibilityLabel={androidAccessibilityLabel}
       accessibilityHint={accessibilityHint}
       onLayout={onLayout}
     >

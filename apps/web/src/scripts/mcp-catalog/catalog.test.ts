@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { z } from 'zod';
 import { rootRouter } from '@/routers/root-router';
 import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
+import { STORED_SESSION_ID_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import {
   CATALOG_JSON_DISPLAY_PATH,
   CATALOG_JSON_PATH,
@@ -297,6 +298,25 @@ describe('mcp-catalog catalog', () => {
           'autoRouting.customRouterEvalCase',
         ])
       );
+    });
+
+    it('withholds web-only organization summary projections from the MCP catalog', () => {
+      const withheld = ['organizations.getSummary', 'organizations.getPaymentSummary'];
+      const leaves = collectCatalogLeaves(rootRouter);
+      for (const path of withheld) {
+        expect(leaves).toContainEqual(expect.objectContaining({ path, mcpExcluded: true }));
+      }
+      const { rows, missing } = buildCatalogRows(leaves, readCommittedSummaries());
+      const paths = [...rows, ...missing].map(row => row.path);
+      for (const path of withheld) expect(paths).not.toContain(path);
+    });
+
+    it('withholds the web-only profile selector summary projection from the MCP catalog', () => {
+      const path = 'agentProfiles.listSelectorSummaries';
+      const leaves = collectCatalogLeaves(rootRouter);
+      expect(leaves).toContainEqual(expect.objectContaining({ path, mcpExcluded: true }));
+      const { rows, missing } = buildCatalogRows(leaves, readCommittedSummaries());
+      expect([...rows, ...missing].some(row => row.path === path)).toBe(false);
     });
 
     it('withholds paid benchmark confirmation while keeping reads and pause', () => {
@@ -710,6 +730,22 @@ describe('mcp-catalog catalog', () => {
       expect(properties).toEqual(expect.arrayContaining(['organizationId', 'name', 'color']));
     });
 
+    it('publishes the exactly-one-target preview options contract', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        { inputSchema?: { anyOf?: Array<Record<string, unknown>> } } | undefined
+      >;
+      const branches = catalog['cloudAgentNext.getPreviewOptions']?.inputSchema?.anyOf;
+      expect(Array.isArray(branches)).toBe(true);
+      expect(branches).toHaveLength(2);
+      expect(branches?.map(branch => branch['required'])).toEqual(
+        expect.arrayContaining([['worktreeId'], ['cloudAgentSessionId']])
+      );
+      for (const branch of branches ?? []) {
+        expect(branch['additionalProperties']).toBe(false);
+      }
+    });
+
     it('publishes the bounded activeSessions.list sessionId contract', () => {
       const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
         string,
@@ -718,7 +754,7 @@ describe('mcp-catalog catalog', () => {
       expect(catalog['activeSessions.list']?.inputSchema?.properties?.['sessionId']).toMatchObject({
         type: 'string',
         minLength: 1,
-        maxLength: 200,
+        maxLength: STORED_SESSION_ID_MAX_LENGTH,
       });
     });
 
@@ -757,6 +793,37 @@ describe('mcp-catalog catalog', () => {
       expect(row?.searchBlob).toContain('profileId');
     });
 
+    it('publishes the optional expectedPolicyRevision for organizations.groups.updateDetails', () => {
+      type Schema = {
+        properties?: Record<string, unknown>;
+        required?: string[];
+        allOf?: Schema[];
+      };
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        | {
+            inputSchema?: Schema;
+            tags?: string[];
+            searchBlob?: string;
+          }
+        | undefined
+      >;
+      const row = catalog['organizations.groups.updateDetails'];
+      const branches = row?.inputSchema?.allOf ?? (row?.inputSchema ? [row.inputSchema] : []);
+      const property = branches
+        .map(branch => branch.properties?.['expectedPolicyRevision'])
+        .find(value => value !== undefined);
+      expect(property).toMatchObject({
+        type: 'integer',
+        minimum: 0,
+      });
+      expect(branches.flatMap(branch => branch.required ?? [])).not.toContain(
+        'expectedPolicyRevision'
+      );
+      expect(row?.tags).toContain('expectedpolicyrevision');
+      expect(row?.searchBlob).toContain('expectedPolicyRevision');
+    });
+
     it('publishes the bounded excludePushTypes notification-history contract', () => {
       const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
         string,
@@ -779,6 +846,29 @@ describe('mcp-catalog catalog', () => {
         },
       });
       expect(schema?.required ?? []).not.toContain('excludePushTypes');
+    });
+
+    it('publishes the optional includeDependabotAlerts switch for repository reads in both scopes', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        | {
+            inputSchema?: {
+              properties?: Record<string, unknown>;
+              required?: string[];
+            };
+          }
+        | undefined
+      >;
+      for (const path of [
+        'securityAgent.getRepositories',
+        'organizations.securityAgent.getRepositories',
+      ]) {
+        const schema = catalog[path]?.inputSchema;
+        expect(schema?.properties?.['includeDependabotAlerts']).toMatchObject({
+          type: 'boolean',
+        });
+        expect(schema?.required ?? []).not.toContain('includeDependabotAlerts');
+      }
     });
   });
 

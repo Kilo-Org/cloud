@@ -124,7 +124,10 @@ describe('useUsageDashboardState account filter persistence', () => {
 
   function renderHook(defaultState?: Partial<DashboardState>) {
     let latest: ReturnType<typeof dashboardState.useUsageDashboardState> | undefined;
+    let rerenderProbe: (() => void) | undefined;
     function Probe() {
+      const [, setRevision] = React.useState(0);
+      rerenderProbe = () => setRevision(revision => revision + 1);
       latest = dashboardState.useUsageDashboardState(defaultState);
       return null;
     }
@@ -132,10 +135,17 @@ describe('useUsageDashboardState account filter persistence', () => {
       root.render(createElement(Probe));
     });
     if (!latest) throw new Error('Hook did not render');
-    return () => {
+    const current = () => {
       if (!latest) throw new Error('Hook did not render');
       return latest;
     };
+    return Object.assign(current, {
+      rerender: () => {
+        act(() => {
+          rerenderProbe?.();
+        });
+      },
+    });
   }
 
   it('hydrates the account filter from the accounts search param', () => {
@@ -254,6 +264,37 @@ describe('useUsageDashboardState account filter persistence', () => {
       new URL(String(mockReplaceState.mock.calls[0]?.[2] ?? '')).searchParams.get('accounts')
     ).toBe('people');
     expect(mockRouterReplace).not.toHaveBeenCalled();
+  });
+
+  it('re-syncs the full state on same-page search param navigation without rewriting the URL', () => {
+    const current = renderHook({ orgScope: 'org-1' });
+
+    mockSearchParams = new URLSearchParams(
+      'period=30d&granularity=day&group=model&accounts=bots&view=ai-usage'
+    );
+    location.search = `?${mockSearchParams.toString()}`;
+    current.rerender();
+
+    expect(current().state).toMatchObject({
+      period: '30d',
+      granularity: 'day',
+      groupBy: 'model',
+      accountFilter: 'bots',
+      usageView: 'ai-usage',
+    });
+    expect(mockReplaceState).not.toHaveBeenCalled();
+
+    mockSearchParams = new URLSearchParams('period=7d');
+    location.search = '?period=7d';
+    current.rerender();
+
+    expect(current().state).toMatchObject({
+      period: '7d',
+      groupBy: 'none',
+      accountFilter: 'all',
+      usageView: 'overview',
+    });
+    expect(mockReplaceState).not.toHaveBeenCalled();
   });
 
   it('keeps state updates working when history.replaceState throws', () => {

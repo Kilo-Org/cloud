@@ -24,6 +24,7 @@ import { _setStoredContextReaderForTests } from './session-stored-context';
 const mocks = vi.hoisted(() => ({
   postSessionCard: vi.fn(),
   dismissSessionCard: vi.fn(),
+  clearSessionApproval: vi.fn(),
   pruneSessionCards: vi.fn(),
   restoreSessionCard: vi.fn(),
   getStoredSessionCards: vi.fn<
@@ -38,6 +39,9 @@ const mocks = vi.hoisted(() => ({
   registerAndroidSessionToken: vi.fn(async () => {
     await Promise.resolve();
   }),
+  registerAndroidSessionTokens: vi.fn(async () => {
+    await Promise.resolve();
+  }),
   releaseAndroidSessionToken: vi.fn(async (_sessionId: string) => {
     await Promise.resolve();
   }),
@@ -50,6 +54,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('./session-notification', () => ({
   postSessionCard: mocks.postSessionCard,
   dismissSessionCard: mocks.dismissSessionCard,
+  clearSessionApproval: mocks.clearSessionApproval,
   pruneSessionCards: mocks.pruneSessionCards,
   restoreSessionCard: mocks.restoreSessionCard,
   getStoredSessionCards: mocks.getStoredSessionCards,
@@ -61,6 +66,7 @@ vi.mock('./ensure-notification-channels', () => ({
 
 vi.mock('@/lib/glanceable/session-activity-tokens-android', () => ({
   registerAndroidSessionToken: mocks.registerAndroidSessionToken,
+  registerAndroidSessionTokens: mocks.registerAndroidSessionTokens,
   releaseAndroidSessionToken: mocks.releaseAndroidSessionToken,
   retryAndroidSessionTokens: mocks.retryAndroidSessionTokens,
   setAndroidSessionScope: mocks.setAndroidSessionScope,
@@ -188,7 +194,7 @@ describe('restoreFollowedSessionCardsFromStorage', () => {
     mocks.getStoredSessionCards.mockReturnValue([
       { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1', approvalKey: null },
     ]);
-    _setStoredContextReaderForTests(() => 'unavailable');
+    _setStoredContextReaderForTests(() => ({ kind: 'unreadable' }));
 
     await expect(restoreFollowedSessionCardsFromStorage()).resolves.toBe(false);
 
@@ -202,7 +208,7 @@ describe('restoreFollowedSessionCardsFromStorage', () => {
     mocks.getStoredSessionCards.mockReturnValue([
       { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1', approvalKey: null },
     ]);
-    _setStoredContextReaderForTests(() => null);
+    _setStoredContextReaderForTests(() => ({ kind: 'signedOut' }));
 
     await expect(restoreFollowedSessionCardsFromStorage()).resolves.toBe(true);
 
@@ -229,6 +235,7 @@ describe('a finished card in its window', () => {
 
     expect(isSessionFollowed('session-1')).toBe(false);
     expect(mocks.registerAndroidSessionToken).not.toHaveBeenCalled();
+    expect(mocks.registerAndroidSessionTokens).not.toHaveBeenCalled();
     // Kept in the store, so the next prune or teardown can still cancel it.
     expect(mocks.pruneSessionCards).toHaveBeenCalledWith(['session-1']);
     expect(mocks.dismissSessionCard).not.toHaveBeenCalled();

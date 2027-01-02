@@ -293,7 +293,8 @@ import { processLinkedMessage } from '@/lib/bot/run';
 import { getBotPlatform } from '@/lib/bot/platforms';
 import { handleWebhook } from '@/lib/bot/webhook-handler';
 import { MAX_GITHUB_WEBHOOK_BODY_BYTES } from '@/lib/webhook-body';
-import { getBot, restoreBotThread } from './bot';
+import { getBot, handleVerifiedGitHubWebhook, restoreBotThread } from './bot';
+import { verifyStandardAppDelivery } from '@/lib/bot/github-adapter';
 import { LinearBotLinkReconnectRequired } from '@/lib/bot/linear-link-authorization';
 
 const mockedResolveKiloUserId = jest.mocked(resolveKiloUserId);
@@ -794,10 +795,8 @@ describe('Linear bot mention authorization', () => {
     expect(mockedProcessLinkedMessage).not.toHaveBeenCalled();
   });
 
-  it('unlinks a stale Linear link and prompts reconnect instead of running the message', async () => {
-    const reconnectError = new LinearBotLinkReconnectRequired();
-    (reconnectError as { linkUnlinked: boolean }).linkUnlinked = false;
-    mockAssertLinearBotLinkAuthorized.mockRejectedValueOnce(reconnectError);
+  it('prompts reconnect without unlinking when Linear authorization requires reconnect', async () => {
+    mockAssertLinearBotLinkAuthorized.mockRejectedValueOnce(new LinearBotLinkReconnectRequired());
 
     await getLinearMentionHandler()(makeThread(), makeMessage());
 
@@ -809,7 +808,7 @@ describe('Linear bot mention authorization', () => {
         platformIntegration: integration,
       })
     );
-    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity);
+    expect(mockedUnlinkKiloUser).not.toHaveBeenCalled();
     expect(mockLinearBotPlatform.promptLinkAccount).toHaveBeenCalledWith(
       expect.objectContaining({ identity, platformIntegration: integration })
     );
@@ -1077,6 +1076,62 @@ describe('bot initialization recovery', () => {
     );
     expect(oversized.status).toBe(413);
     expect(adapter.handleWebhook).toHaveBeenCalledTimes(2);
+  });
+
+  it('dispatches an already-verified GitHub delivery without re-reading or re-verifying it', async () => {
+    process.env.GITHUB_APP_PRIVATE_KEY = 'fixture-github-private-key-verified';
+    process.env.GITHUB_APP_ID = 'fixture-github-app-id-verified';
+    const bot = await getBot('github');
+    const initialize = mockChatInitializers[mockChatInitializers.length - 1]!;
+    const adapter = bot.getAdapter('github') as unknown as MockGithubAdapter;
+    adapter.handleWebhook.mockClear();
+    initialize.mockClear();
+
+    const rawBody = '{"action":"created","comment":{"body":"@kilo fix"}}';
+    const request = new Request('https://example.test/api/webhooks/github', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: 'tampered',
+    });
+    await request.text();
+    const options = { waitUntil: jest.fn() };
+    adapter.handleWebhook.mockImplementationOnce(async receivedRequest => {
+      const verified = await verifyStandardAppDelivery(receivedRequest, rawBody);
+      return new Response(String(verified), { status: 200 });
+    });
+
+    const response = await handleVerifiedGitHubWebhook(request, rawBody, options);
+
+    expect(response.status).toBe(200);
+    await expect(response.text()).resolves.toBe('true');
+    expect(initialize).toHaveBeenCalledTimes(1);
+    expect(adapter.handleWebhook).toHaveBeenCalledTimes(1);
+    expect(adapter.handleWebhook).toHaveBeenCalledWith(request, options);
+  });
+
+  it('initializes the GitHub bot and evicts it when initialization fails', async () => {
+    process.env.GITHUB_APP_PRIVATE_KEY = 'fixture-github-private-key-verified-init';
+    process.env.GITHUB_APP_ID = 'fixture-github-app-id-verified-init';
+    const oldBot = await getBot('github');
+    const initialize = mockChatInitializers[mockChatInitializers.length - 1]!;
+    const adapter = oldBot.getAdapter('github') as unknown as MockGithubAdapter;
+    adapter.handleWebhook.mockClear();
+    initialize.mockRejectedValueOnce(new Error('fixture verified github init failure'));
+
+    await expect(
+      handleVerifiedGitHubWebhook(
+        new Request('https://example.test/api/webhooks/github', {
+          method: 'POST',
+          body: '{}',
+        }),
+        '{}'
+      )
+    ).rejects.toThrow('fixture verified github init failure');
+    expect(adapter.handleWebhook).not.toHaveBeenCalled();
+
+    const newBot = await getBot('github');
+    expect(newBot).not.toBe(oldBot);
+    expect(newBot.getState()).toBe(oldBot.getState());
   });
 
   it('keeps Slack webhooks working after a Linear initialization failure', async () => {

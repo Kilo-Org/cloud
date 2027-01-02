@@ -24,7 +24,7 @@ import {
 } from 'react-native';
 import { useAppLockStatus } from '@/lib/app-unlock-status-context';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
-import { textActionTargetClass, TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
+import { platformTargetDp, textActionTargetClass, TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
 import { CornerDownLeft } from '@/components/ui/icons';
 import { toast } from 'sonner-native';
 import { useTranslation } from 'react-i18next';
@@ -68,7 +68,8 @@ import { resolveAlphaColor } from '@/lib/theme-color';
 import { cn } from '@/lib/utils';
 import {
   applyVoiceDraftAtSelection,
-  type VoiceInputSelection,
+  type PreparedVoiceInsertion,
+  prepareVoiceInsertion,
 } from '@/lib/voice-input/voice-input-draft';
 import { useVoiceInput } from '@/lib/voice-input/use-voice-input';
 import { describeClassificationFailure } from '@/lib/agent-attachments/validate';
@@ -95,8 +96,6 @@ const PROMPT_TOP_CLIP_EDGE = Platform.OS === 'ios' ? 0 : NEW_SESSION_PROMPT_VERT
 /** A sub-pixel scroll is not a hidden line above the field. */
 const PROMPT_SCROLLED_THRESHOLD = 0.5;
 const PROMPT_INPUT_MAX_CHARS = CLOUD_AGENT_PROMPT_MAX_LENGTH;
-/** Minimum pressable size: 44pt on iOS, 48dp on Android (WCAG 2.5.8 AA). */
-const PROMPT_HIT_TARGET = Platform.OS === 'android' ? 48 : 44;
 // LinearGradient is not NativeWind-mapped; the physical style objects follow
 // the skeleton.tsx overlay pattern. The band starts at the clip edge, where a
 // scrolled field cuts its topmost line, and its height comes from the scroll
@@ -247,13 +246,12 @@ export function NewSessionPrompt({
   // Last caret the input reported. Paste inserts here so the button behaves
   // like the platform paste.
   const promptSelectionRef = useRef<ComposerSelection | null>(null);
-  // Selection-aware dictation state: the caret captured at session start, the
-  // draft the last speech result produced, and the abort trigger. A user edit
-  // (including an IME edit, which fires onChangeText) diverges the live draft
-  // from the expected draft, so the next speech result aborts instead of
-  // inserting into the edit.
-  const voiceBaseDraftRef = useRef('');
-  const voiceBaseSelectionRef = useRef<VoiceInputSelection | null>(null);
+  // Selection-aware dictation state: the insertion cuts prepared once at
+  // session start, the draft the last speech result produced, and the abort
+  // trigger. A user edit (including an IME edit, which fires onChangeText)
+  // diverges the live draft from the expected draft, so the next speech result
+  // aborts instead of inserting into the edit.
+  const voicePreparedInsertionRef = useRef<PreparedVoiceInsertion | null>(null);
   const voiceExpectedDraftRef = useRef('');
   const abortVoiceInputRef = useRef<(() => Promise<boolean>) | null>(null);
   const promptLineHeight = NEW_SESSION_PROMPT_LINE_HEIGHT * fontScale;
@@ -302,9 +300,30 @@ export function NewSessionPrompt({
   // lines past the third and the caret were hidden. The iOS field always scrolls:
   // a text view whose content fits does not take a vertical drag, so the form
   // still gets it.
-  const [contentHeight, setContentHeight] = useState(0);
-  const promptScrolls =
-    Platform.OS === 'ios' || shouldEnableComposerInputScroll(contentHeight, promptHeight);
+  // The rounded content height is kept in a ref, not state: only the gate's
+  // boolean transition is rendered, so a height report that does not cross the
+  // threshold does not re-render the toolbar, strip, and controls.
+  const contentHeightRef = useRef(0);
+  const [promptScrolls, setPromptScrolls] = useState(Platform.OS === 'ios');
+  const promptScrollsEnabled =
+    Platform.OS === 'ios' ||
+    shouldEnableComposerInputScroll(contentHeightRef.current, promptHeight);
+  if (promptScrollsEnabled !== promptScrolls) {
+    // A frame or keyboard fit change can move the threshold without another
+    // native content-size event. Sync during render (not in a passive effect) so
+    // the commit that consumes the new height already uses the updated gate.
+    setPromptScrolls(promptScrollsEnabled);
+  }
+  const syncPromptScrollGate = useCallback(
+    (nextContentHeight: number, nextPromptHeight: number) => {
+      const nextScrolls =
+        Platform.OS === 'ios' ||
+        shouldEnableComposerInputScroll(nextContentHeight, nextPromptHeight);
+      setPromptScrolls(current => (current === nextScrolls ? current : nextScrolls));
+      return nextScrolls;
+    },
+    []
+  );
   // The fade band over the clipped top line, driven from the field's scroll
   // offset. It lives in a shared value, not React state: a drag reports a frame
   // per few pixels, and this card's toolbar, attachment strip and controls are
@@ -364,6 +383,7 @@ export function NewSessionPrompt({
     includeFontPadding: false,
     fontSize: PROMPT_INPUT_FONT_SIZE * fontScale,
     lineHeight: promptLineHeight,
+    paddingVertical: NEW_SESSION_PROMPT_VERTICAL_INSET,
     textAlignVertical: 'top',
   } satisfies TextStyle;
   // The one-line floor is shorter than the touch target. The slop makes the
@@ -404,23 +424,29 @@ export function NewSessionPrompt({
   const voiceInput = useVoiceInput({
     disabled: isCloneEntry || isCreating,
     getDraft: () => {
-      // The controller calls getDraft exactly once, at session start, to
-      // snapshot the base draft. Capture the caret at the same instant so the
-      // selection-aware insert path knows where to splice the transcript.
-      voiceBaseDraftRef.current = promptRef.current;
-      voiceBaseSelectionRef.current = promptSelectionRef.current;
-      voiceExpectedDraftRef.current = promptRef.current;
-      return promptRef.current;
+      // Voice input calls getDraft once at session start to snapshot the base
+      // draft. Capture the caret and prepare the insertion cuts at the same
+      // instant so each result reuses them.
+      const baseDraft = promptRef.current;
+      voicePreparedInsertionRef.current = prepareVoiceInsertion({
+        baseDraft,
+        baseSelection: promptSelectionRef.current,
+        maxLength: PROMPT_INPUT_MAX_CHARS,
+      });
+      voiceExpectedDraftRef.current = baseDraft;
+      return baseDraft;
     },
-    onDraftChange: draft => {
+    onTranscript: transcript => {
+      const preparedInsertion = voicePreparedInsertionRef.current;
+      if (preparedInsertion === null) {
+        return;
+      }
       const result = applyVoiceDraftAtSelection({
-        baseDraft: voiceBaseDraftRef.current,
-        baseSelection: voiceBaseSelectionRef.current,
+        preparedInsertion,
         currentDraft: promptRef.current,
         expectedDraft: voiceExpectedDraftRef.current,
-        mergedDraft: draft,
+        transcript,
         input: promptInputRef.current,
-        maxLength: PROMPT_INPUT_MAX_CHARS,
         onChangeText: handlePromptChange,
       });
       if (result.kind === 'aborted') {
@@ -431,6 +457,7 @@ export function NewSessionPrompt({
         return;
       }
       voiceExpectedDraftRef.current = result.draft;
+      promptSelectionRef.current = result.selection;
     },
   });
   abortVoiceInputRef.current = voiceInput.abort;
@@ -624,7 +651,7 @@ export function NewSessionPrompt({
               // the Start button's own spinner. An edit made mid-flight is not
               // discarded: the creator cancels the attempt before it dispatches
               // and keeps this draft (see `createSessionFromDraft`).
-              className="w-full px-2 py-2 text-base leading-[1.5rem] text-foreground"
+              className="w-full px-2 text-base text-foreground"
               style={[
                 promptInputStyle,
                 promptHeightStyle,
@@ -641,7 +668,8 @@ export function NewSessionPrompt({
               }
               onContentSizeChange={event => {
                 const next = Math.round(event.nativeEvent.contentSize.height * 100) / 100;
-                setContentHeight(current => (current === next ? current : next));
+                contentHeightRef.current = next;
+                syncPromptScrollGate(next, promptHeight);
                 if (!shouldEnableComposerInputScroll(next, promptHeight)) {
                   // The draft fits again: the field is back at its top, where the
                   // first line is whole.
@@ -650,7 +678,7 @@ export function NewSessionPrompt({
                 }
               }}
               onScroll={handlePromptScroll}
-              scrollEnabled={promptScrolls}
+              scrollEnabled={promptScrollsEnabled}
               inputAccessoryViewID={Platform.OS === 'ios' ? accessoryId : undefined}
               maxLength={PROMPT_INPUT_MAX_CHARS}
               returnKeyType={returnSendsMessage ? 'send' : 'default'}
@@ -722,7 +750,7 @@ export function NewSessionPrompt({
                     accessibilityRole="button"
                     accessibilityLabel={t('agentChat.composer.insertNewline')}
                     accessibilityState={{ disabled: control.draftMutationLocked }}
-                    style={{ minHeight: PROMPT_HIT_TARGET, minWidth: PROMPT_HIT_TARGET }}
+                    style={{ minHeight: platformTargetDp(), minWidth: platformTargetDp() }}
                     className={cn(
                       'items-center justify-center rounded-full active:opacity-70',
                       control.draftMutationLocked && 'opacity-50'

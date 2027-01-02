@@ -1,5 +1,10 @@
 import type OpenAI from 'openai';
-import type { Effort, ModelRequest } from '../../../core/model.js';
+import {
+  type CompletionTokenField,
+  type Effort,
+  type ModelRequest,
+  defaultCompletionTokenField,
+} from '../../../core/model.js';
 import type { PromptMessage, PromptPart } from '../../../core/prompt.js';
 import type { ToolDefinition } from '../../../core/tool.js';
 import { dataUri, resultText } from './parts.js';
@@ -161,7 +166,7 @@ const effortFields = (
 const toBody = (
   { prompt, model, maxTokens, effort, tools }: ModelRequest,
   remote = false,
-  completionTokenField: 'max_completion_tokens' | 'max_tokens' = 'max_completion_tokens'
+  completionTokenField: CompletionTokenField = defaultCompletionTokenField
 ): unknown =>
   ({
     model,
@@ -181,7 +186,7 @@ const toBody = (
 
 const remoteCompletionsBody = (
   request: ModelRequest,
-  completionTokenField: 'max_completion_tokens' | 'max_tokens' = 'max_completion_tokens'
+  completionTokenField: CompletionTokenField = defaultCompletionTokenField
 ): unknown => toBody(request, true, completionTokenField);
 
 export { toBody, remoteCompletionsBody };

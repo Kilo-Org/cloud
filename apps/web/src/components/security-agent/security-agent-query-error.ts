@@ -1,4 +1,9 @@
 import { getQueryErrorCode, NON_RETRYABLE_QUERY_ERROR_CODES } from '@/lib/trpc/query-error';
+import { CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  readTrpcErrorEnvelopeField,
+  readTrpcErrorTopLevelCode,
+} from '@kilocode/app-shared/control-plane';
 
 export type SecurityAgentQueryOperation = 'permission' | 'config';
 
@@ -18,12 +23,7 @@ export type SecurityAgentQueryErrorPresentation = {
 };
 
 function getStructuredErrorCode(error: unknown): string | undefined {
-  if (typeof error !== 'object' || error === null) return undefined;
-
-  const directCode = Reflect.get(error, 'code');
-  if (typeof directCode === 'string') return directCode;
-
-  return getQueryErrorCode(error);
+  return getQueryErrorCode(error) ?? readTrpcErrorTopLevelCode(error);
 }
 
 function getErrorHttpStatus(error: unknown): number | undefined {
@@ -38,64 +38,18 @@ function getErrorHttpStatus(error: unknown): number | undefined {
     }
   }
 
-  const data = Reflect.get(error, 'data');
-  if (typeof data === 'object' && data !== null) {
-    const status = Reflect.get(data, 'httpStatus');
-    if (typeof status === 'number' && Number.isFinite(status)) return status;
-  }
-
-  const shape = Reflect.get(error, 'shape');
-  if (typeof shape === 'object' && shape !== null) {
-    const shapeData = Reflect.get(shape, 'data');
-    if (typeof shapeData === 'object' && shapeData !== null) {
-      const status = Reflect.get(shapeData, 'httpStatus');
-      if (typeof status === 'number' && Number.isFinite(status)) return status;
-    }
-  }
-
-  return undefined;
+  const status = readTrpcErrorEnvelopeField(error, 'httpStatus');
+  return typeof status === 'number' && Number.isFinite(status) ? status : undefined;
 }
 
 function codeForHttpStatus(status: number | undefined): string | undefined {
-  switch (status) {
-    case 400:
-      return 'BAD_REQUEST';
-    case 401:
-      return 'UNAUTHORIZED';
-    case 403:
-      return 'FORBIDDEN';
-    case 404:
-      return 'NOT_FOUND';
-    case 405:
-      return 'METHOD_NOT_SUPPORTED';
-    case 413:
-      return 'PAYLOAD_TOO_LARGE';
-    default:
-      return undefined;
-  }
+  if (status === undefined) return undefined;
+  const code = (CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE as Record<number, string | undefined>)[status];
+  return code !== undefined && NON_RETRYABLE_QUERY_ERROR_CODES.has(code) ? code : undefined;
 }
 
 function isAuthRequiredError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-
-  const data = Reflect.get(error, 'data');
-  if (typeof data === 'object' && data !== null && Reflect.get(data, 'authRequired') === true) {
-    return true;
-  }
-
-  const shape = Reflect.get(error, 'shape');
-  if (typeof shape === 'object' && shape !== null) {
-    const shapeData = Reflect.get(shape, 'data');
-    if (
-      typeof shapeData === 'object' &&
-      shapeData !== null &&
-      Reflect.get(shapeData, 'authRequired') === true
-    ) {
-      return true;
-    }
-  }
-
-  return false;
+  return readTrpcErrorEnvelopeField(error, 'authRequired') === true;
 }
 
 export function getSecurityAgentQueryErrorCode(error: unknown): string | undefined {

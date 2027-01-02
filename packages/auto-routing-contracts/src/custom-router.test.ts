@@ -728,9 +728,19 @@ describe('internal custom router context', () => {
     expect(
       CustomRouterStatusRequestSchema.safeParse({ ...context, routerId: 'nope' }).success
     ).toBe(false);
-    const statusResponse = { entries: [], pausedBenchmark: paused };
+    const statusResponse = {
+      entries: [],
+      pausedBenchmark: paused,
+      activeBenchmark: { status: 'preparing' as const },
+    };
     expect(CustomRouterStatusResponseSchema.safeParse(statusResponse).success).toBe(true);
     expect(CustomRouterStatusResponseSchema.safeParse({ entries: [] }).success).toBe(true);
+    expect(
+      CustomRouterStatusResponseSchema.safeParse({
+        entries: [],
+        activeBenchmark: { status: 'paused' },
+      }).success
+    ).toBe(false);
     expect(
       CustomRouterStatusResponseSchema.safeParse({ ...statusResponse, pausedBenchmark: null })
         .success
@@ -761,6 +771,49 @@ describe('internal custom router context', () => {
     );
     expect(
       CustomRouterSummarySchema.safeParse({ ...summary, pausedBenchmark: { reason: null } }).success
+    ).toBe(false);
+  });
+
+  it('accepts an optional resolved alias target on status and list entries', () => {
+    const key = 'gateway:~vendor/latest';
+    for (const aliasTarget of ['vendor/model-3', null]) {
+      expect(
+        CustomRouterStatusResponseSchema.safeParse({
+          entries: [{ key, aliasTarget, variants: [] }],
+        }).success
+      ).toBe(true);
+    }
+    expect(
+      CustomRouterStatusResponseSchema.safeParse({
+        entries: [{ key, aliasTarget: 42, variants: [] }],
+      }).success
+    ).toBe(false);
+    const summary = {
+      id: '00000000-0000-4000-8000-000000000001',
+      scope: 'user',
+      slug: 'my-router',
+      name: 'My Router',
+      modelId: 'kilo-auto/custom/user/my-router',
+      baseRouter: 'efficient',
+      mode: 'cost_per_accuracy',
+      defaultEntryKey: key,
+      canEdit: true,
+      entries: [
+        {
+          key,
+          entry: { kind: 'gateway', model: '~vendor/latest' },
+          needsClientEval: false,
+          aliasTarget: null,
+          variants: [],
+        },
+      ],
+    };
+    expect(CustomRouterSummarySchema.safeParse(summary).success).toBe(true);
+    expect(
+      CustomRouterSummarySchema.safeParse({
+        ...summary,
+        entries: [{ ...summary.entries[0], aliasTarget: 42 }],
+      }).success
     ).toBe(false);
   });
 

@@ -18,7 +18,7 @@ import {
   organization_audit_logs,
   transactional_email_log,
 } from '@kilocode/db/schema';
-import { and, count, eq } from 'drizzle-orm';
+import { and, count, eq, sql } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
 import type { OrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 import type Stripe from 'stripe';
@@ -450,9 +450,7 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
     expect(result).toBe('cus_race_condition');
   });
 
-  test('should throw error when database update returns no rows', async () => {
-    // This test simulates a race condition where another process updates the organization
-    // between the initial check and the update operation
+  test('should return and preserve the committed stripe_customer_id when another process wins the race', async () => {
     const mockStripeCustomer: Stripe.Customer = {
       id: 'cus_test_race',
       object: 'customer',
@@ -484,7 +482,132 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
       return mockStripeCustomer;
     };
 
-    // This should throw an error because the update will return no rows
+    await expect(
+      getOrCreateStripeCustomerIdForOrganization(freshOrg.id, mockCreateStripeCustomer)
+    ).resolves.toBe('cus_other_process');
+
+    const updatedOrg = await db.query.organizations.findFirst({
+      where: eq(organizations.id, freshOrg.id),
+    });
+    expect(updatedOrg?.stripe_customer_id).toBe('cus_other_process');
+  });
+
+  test('does not hold an advisory lock or idle transaction while the Stripe customer is being created', async () => {
+    const freshOrg = await createOrganization('No Lock Org', testUser.id);
+    let advisoryLocks = -1;
+    let idleInTransaction = -1;
+
+    const mockCreateStripeCustomer = async (): Promise<Stripe.Customer> => {
+      const { rows } = await db.execute<{
+        advisory_locks: number;
+        idle_in_transaction: number;
+      }>(sql`SELECT
+        (SELECT count(*)::int
+          FROM pg_locks locks
+          JOIN pg_stat_activity activity ON activity.pid = locks.pid
+          WHERE locks.locktype = 'advisory'
+            AND activity.datname = current_database()
+            AND activity.pid <> pg_backend_pid()) AS advisory_locks,
+        (SELECT count(*)::int
+          FROM pg_stat_activity
+          WHERE state = 'idle in transaction'
+            AND datname = current_database()
+            AND application_name = current_setting('application_name')
+            AND query ILIKE '%stripe_customer_id%'
+            AND pid <> pg_backend_pid()) AS idle_in_transaction`);
+      advisoryLocks = rows[0].advisory_locks;
+      idleInTransaction = rows[0].idle_in_transaction;
+      return { id: 'cus_no_lock' } as Stripe.Customer;
+    };
+
+    await expect(
+      getOrCreateStripeCustomerIdForOrganization(freshOrg.id, mockCreateStripeCustomer)
+    ).resolves.toBe('cus_no_lock');
+    expect(advisoryLocks).toBe(0);
+    expect(idleInTransaction).toBe(0);
+  });
+
+  test('passes a deterministic parameter-scoped idempotency key to Stripe customer creation', async () => {
+    const freshOrg = await createOrganization('Idempotency Org', testUser.id);
+    const keys: string[] = [];
+
+    const makeCallback =
+      (expectedName: string) =>
+      async (
+        params: { name: string; metadata: { organizationId: string; rootOrganizationId?: string } },
+        requestOptions?: Stripe.RequestOptions
+      ): Promise<Stripe.Customer> => {
+        expect(params.name).toBe(expectedName);
+        const idempotencyKey = requestOptions?.idempotencyKey;
+        if (!idempotencyKey) {
+          throw new Error('Expected an idempotency key for Stripe customer creation');
+        }
+        expect(idempotencyKey.length).toBeLessThanOrEqual(255);
+        keys.push(idempotencyKey);
+        throw new Error('Stripe create failed for test');
+      };
+
+    const payerFamily: OrganizationPayerFamily = {
+      payerRootOrganizationId: '00000000-0000-0000-0000-000000000001',
+      payerRootCreatedAt: '2024-01-01T00:00:00.000Z',
+      payerRootFreeTrialEndAt: null,
+      payerRootSsoDomain: null,
+      payerMicrodollarsUsed: 0,
+      payerTotalMicrodollarsAcquired: 0,
+      payerTrustedOrganization: true,
+    };
+    const changedRootFamily: OrganizationPayerFamily = {
+      ...payerFamily,
+      payerRootOrganizationId: '00000000-0000-0000-0000-000000000002',
+    };
+
+    const baseOptions = {
+      organization: { ...freshOrg, name: 'Idempotency Org', stripe_customer_id: null },
+      payerFamily,
+    };
+
+    await expect(
+      getOrCreateStripeCustomerIdForOrganization(
+        freshOrg.id,
+        makeCallback('Idempotency Org'),
+        baseOptions
+      )
+    ).rejects.toThrow('Stripe create failed for test');
+    await expect(
+      getOrCreateStripeCustomerIdForOrganization(freshOrg.id, makeCallback('Renamed Org'), {
+        ...baseOptions,
+        organization: { ...baseOptions.organization, name: 'Renamed Org' },
+      })
+    ).rejects.toThrow('Stripe create failed for test');
+    await expect(
+      getOrCreateStripeCustomerIdForOrganization(freshOrg.id, makeCallback('Renamed Org'), {
+        ...baseOptions,
+        organization: { ...baseOptions.organization, name: 'Renamed Org' },
+        payerFamily: changedRootFamily,
+      })
+    ).rejects.toThrow('Stripe create failed for test');
+    await expect(
+      getOrCreateStripeCustomerIdForOrganization(freshOrg.id, makeCallback('Renamed Org'), {
+        ...baseOptions,
+        organization: { ...baseOptions.organization, name: 'Renamed Org' },
+        payerFamily: changedRootFamily,
+      })
+    ).rejects.toThrow('Stripe create failed for test');
+
+    expect(keys).toHaveLength(4);
+    expect(keys[1]).not.toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[1]);
+    expect(keys[3]).toBe(keys[2]);
+  });
+
+  test('rejects when the organization is deleted before the claim update', async () => {
+    const freshOrg = await createOrganization('Deleted Org', testUser.id);
+
+    const mockCreateStripeCustomer = async (): Promise<Stripe.Customer> => {
+      await db.delete(organizations).where(eq(organizations.id, freshOrg.id));
+      return { id: 'cus_deleted_org' } as Stripe.Customer;
+    };
+
     await expect(
       getOrCreateStripeCustomerIdForOrganization(freshOrg.id, mockCreateStripeCustomer)
     ).rejects.toThrow('Failed to create Stripe customer for organization');

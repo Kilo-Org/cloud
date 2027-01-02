@@ -350,6 +350,115 @@ describe('error mapping', () => {
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: 'Directory sync write failed' });
   });
+
+  test('server logs redact SQL and bound parameters from a database failure', async () => {
+    const canaryEmail = 'canary-redaction@example.com';
+    const canarySql = `insert into directory_user (email) values ('${canaryEmail}')`;
+    const dbError = Object.assign(new Error(canarySql), {
+      name: 'DrizzleQueryError',
+      cause: { code: '23505', message: canaryEmail },
+    });
+    jest.mocked(directorySync.upsertDirectoryOrganization).mockRejectedValueOnce(dbError);
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const response = await putOrganization(request(organizationBody), organizationParams);
+
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: 'Directory sync write failed' });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy).toHaveBeenCalledWith('[scim] directory sync write failed', {
+        operation: 'upsert organization',
+        identifier: 'directory_123',
+        errorName: 'DrizzleQueryError',
+        code: '23505',
+      });
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(canaryEmail);
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(canarySql);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  test('server logs allowlist error names and drop provider messages', async () => {
+    const canaryName = 'Canary Display Name';
+    const providerError = new Error(`provider rejected user ${canaryName}`);
+    providerError.name = 'ProviderError';
+    jest.mocked(directorySync.upsertDirectoryUser).mockRejectedValueOnce(providerError);
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const response = await putUser(
+        request({
+          directoryId: userBody.directoryId,
+          email: userBody.email,
+          firstName: userBody.firstName,
+          lastName: userBody.lastName,
+        }),
+        userParams
+      );
+
+      expect(response.status).toBe(500);
+      expect(errorSpy).toHaveBeenCalledWith('[scim] directory sync write failed', {
+        operation: 'upsert user',
+        identifier: 'directory_user_1',
+        errorName: 'Error',
+        code: null,
+      });
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(canaryName);
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('ProviderError');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  test('server logs redact a thrown non-error value', async () => {
+    const canary = 'canary-thrown-value@example.com';
+    jest.mocked(directorySync.addDirectoryMembership).mockRejectedValueOnce(canary);
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const response = await putMembership(request(membershipBody));
+
+      expect(response.status).toBe(500);
+      expect(errorSpy).toHaveBeenCalledWith(
+        '[scim] directory sync write failed',
+        expect.objectContaining({ operation: 'add membership', errorName: 'UnknownError' })
+      );
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(canary);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  test('server logs redact conflict messages while preserving the 409 body', async () => {
+    const canary = 'canary-conflict-group@example.com';
+    jest
+      .mocked(directorySync.upsertDirectorySubOrganization)
+      .mockRejectedValueOnce(
+        new directorySync.DirectorySyncConflictError('directory_not_found', `Missing ${canary}`)
+      );
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const response = await putSubOrganization(request(subOrganizationBody), groupParams);
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        error: `Missing ${canary}`,
+        code: 'directory_not_found',
+      });
+      expect(errorSpy).toHaveBeenCalledWith('[scim] directory sync write failed', {
+        operation: 'upsert sub-organization',
+        identifier: 'directory_group_123',
+        errorName: 'DirectorySyncConflictError',
+        code: 'directory_not_found',
+      });
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(canary);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });
 
 describe('path parameters', () => {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   useSecurityAgentCapability,
+  useSecurityAgentRepositories,
   useSecurityAgentRepositoryCount,
   useSecurityAnalysisCapacity,
 } from './use-security-agent';
@@ -19,7 +20,7 @@ vi.mock('@/lib/hooks/use-security-agent-mutations', () => ({
 
 type OrgListEntry = { organizationId: string; role: string };
 
-/** The `listFindings` counters the analysis-capacity hook reads. */
+/** The capacity counters the analysis-capacity hook reads. */
 type CapacityCounts = {
   runningCount?: number;
   concurrencyLimit?: number;
@@ -52,14 +53,32 @@ vi.mock('@/lib/trpc', () => ({
     organizations: {
       list: { queryOptions: () => ({}) },
       securityAgent: {
-        listFindings: { queryOptions: () => ({}) },
+        listFindings: { queryOptions: () => ({ queryName: 'listFindings' }) },
+        getAnalysisCapacity: {
+          queryOptions: () => ({ queryName: 'orgAnalysisCapacity' }),
+        },
+        getRepositories: {
+          queryOptions: (input: { organizationId: string; includeDependabotAlerts?: boolean }) => ({
+            procedure: 'orgRepositories',
+            input,
+          }),
+        },
         getRepositoryCount: {
           queryOptions: (input: { organizationId: string }) => ({ procedure: 'orgCount', input }),
         },
       },
     },
     securityAgent: {
-      listFindings: { queryOptions: () => ({}) },
+      listFindings: { queryOptions: () => ({ queryName: 'listFindings' }) },
+      getAnalysisCapacity: {
+        queryOptions: () => ({ queryName: 'personalAnalysisCapacity' }),
+      },
+      getRepositories: {
+        queryOptions: (input: { includeDependabotAlerts?: boolean }) => ({
+          procedure: 'personalRepositories',
+          input,
+        }),
+      },
       getRepositoryCount: { queryOptions: () => ({ procedure: 'personalCount' }) },
     },
   }),
@@ -95,6 +114,44 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe('useSecurityAgentRepositories', () => {
+  it('skips Dependabot availability probes in personal and organization scopes', () => {
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- mocked hooks have no React state
+    const personalResult = useSecurityAgentRepositories('personal');
+    expect(queryState.options).toEqual([
+      {
+        procedure: 'personalRepositories',
+        input: { includeDependabotAlerts: false },
+        enabled: true,
+      },
+      {
+        procedure: 'orgRepositories',
+        input: { organizationId: 'personal', includeDependabotAlerts: false },
+        enabled: false,
+      },
+    ]);
+    expect(personalResult).toEqual(queryState.options[0]);
+
+    queryState.options.length = 0;
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- mocked hooks have no React state
+    const orgResult = useSecurityAgentRepositories(organizationId);
+    expect(queryState.options).toEqual([
+      {
+        procedure: 'personalRepositories',
+        input: { includeDependabotAlerts: false },
+        enabled: false,
+      },
+      {
+        procedure: 'orgRepositories',
+        input: { organizationId, includeDependabotAlerts: false },
+        enabled: true,
+      },
+    ]);
+    expect(orgResult).toEqual(queryState.options[1]);
+  });
+});
+
 describe('useSecurityAgentRepositoryCount', () => {
   it('enables and returns only the personal count query in personal scope', () => {
     // eslint-disable-next-line react-hooks/rules-of-hooks -- mocked hooks have no React state
@@ -116,6 +173,25 @@ describe('useSecurityAgentRepositoryCount', () => {
       expect(result).toEqual(org);
     }
   );
+
+  it('disables the personal count query when enabled is false', () => {
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- mocked hooks have no React state
+    const result = useSecurityAgentRepositoryCount('personal', { enabled: false });
+    const personal = { procedure: 'personalCount', enabled: false };
+    const org = { procedure: 'orgCount', enabled: false, input: { organizationId: 'personal' } };
+    expect(queryState.options).toEqual([personal, org]);
+    expect(result).toEqual(personal);
+  });
+
+  it('disables both organization count queries when enabled is false', () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- mocked hooks have no React state
+    const result = useSecurityAgentRepositoryCount(organizationId, { enabled: false });
+    const personal = { procedure: 'personalCount', enabled: false };
+    const org = { procedure: 'orgCount', enabled: false, input: { organizationId } };
+    expect(queryState.options).toEqual([personal, org]);
+    expect(result).toEqual(org);
+  });
 });
 
 describe('useSecurityAgentCapability status derivation', () => {
@@ -277,6 +353,43 @@ describe('useSecurityAnalysisCapacity', () => {
       state: { data, error: failed ? new Error('read') : null },
     });
   }
+
+  it('queries the lightweight capacity procedure for personal and organization scopes', () => {
+    capacityFor('personal');
+    expect(queryState.options).toEqual([
+      {
+        queryName: 'personalAnalysisCapacity',
+        enabled: true,
+        refetchInterval: expect.any(Function),
+      },
+      {
+        queryName: 'orgAnalysisCapacity',
+        enabled: false,
+        refetchInterval: expect.any(Function),
+      },
+    ]);
+
+    queryState.options.length = 0;
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    capacityFor(organizationId);
+    expect(queryState.options).toEqual([
+      {
+        queryName: 'personalAnalysisCapacity',
+        enabled: false,
+        refetchInterval: expect.any(Function),
+      },
+      {
+        queryName: 'orgAnalysisCapacity',
+        enabled: true,
+        refetchInterval: expect.any(Function),
+      },
+    ]);
+    expect(
+      queryState.options.some(
+        option => (option as { queryName?: string }).queryName === 'listFindings'
+      )
+    ).toBe(false);
+  });
 
   it('exposes the derived state next to the raw counters', () => {
     queryState.data = { runningCount: 1, concurrencyLimit: 3 };

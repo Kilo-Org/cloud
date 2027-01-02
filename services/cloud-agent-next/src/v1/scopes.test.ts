@@ -55,6 +55,7 @@ describe('the /v1 route-scope map', () => {
       expect(route.path).not.toContain('/previews');
       expect(route.path).not.toContain('/processes');
       expect(route.path).not.toContain('/changes/file');
+      expect(route.path).not.toContain('/tools/');
       expect(route.path).not.toContain('/start');
       expect(route.path).not.toContain('/stop');
       expect(route.path).not.toMatch(/\/chats\/:id\/messages$/);
@@ -147,6 +148,7 @@ describe('the /v1 route-scope map', () => {
       SANDBOX_V1_SCOPES.use,
       SANDBOX_V1_SCOPES.read,
     ]);
+    expect(scopesForRoute('GET /v1/chats/:id/tools/:ref')).toEqual([SANDBOX_V1_SCOPES.use]);
   });
 
   it('publishes an OpenAPI 3.1 document with one operation per route', () => {

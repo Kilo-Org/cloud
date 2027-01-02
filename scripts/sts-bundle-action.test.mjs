@@ -229,7 +229,7 @@ test('serves the external callers keys declared in action.yml', () => {
     ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_INFISICAL_TOKEN'],
     ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_STRIPE_KEY'],
     ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_SUPABASE_TOKEN'],
-    ['ci-infra-byok-apply', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
+    ['ci-infra-bouncer-drift', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
   ]) {
     const result = run({
       sts: [
@@ -251,7 +251,7 @@ test('serves the external callers keys declared in action.yml', () => {
 
 test('serves existing bouncer keys while the Infisical key is missing', () => {
   const key = 'BOUNCER_INFRA_AXIOM_TOKEN';
-  for (const workload of ['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift']) {
+  for (const workload of ['ci-infra-bouncer-apply', 'ci-infra-private-drift']) {
     const body = bundle({
       workload,
       missing: ['BOUNCER_INFRA_INFISICAL_TOKEN'],

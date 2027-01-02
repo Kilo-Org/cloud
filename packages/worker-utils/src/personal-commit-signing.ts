@@ -1,3 +1,8 @@
+import type { WorkerDb } from '@kilocode/db/client';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
+import { and, eq, inArray } from 'drizzle-orm';
+import { liveOrganizationCondition } from './organization-membership';
+
 /**
  * Rollout allowlist for personal GitHub commit signing, shared by the Web app
  * and `git-token-service` so both make one decision from one value.
@@ -12,6 +17,34 @@
  * is no wildcard; an entry that is not a UUID is dropped, so it can never reach
  * a query that casts it.
  */
+
+/** Axiom event for a rollout check that could not read organization membership. */
+export const GITHUB_PERSONAL_COMMIT_SIGNING_ALLOWLIST_UNAVAILABLE_EVENT =
+  'github_personal_commit_signing_allowlist_unavailable';
+
+/**
+ * The membership read for allowlisted organizations, unexecuted so callers can
+ * either await it or wrap it in `exists(...)`. Soft-deleted organizations never
+ * grant personal commit-signing access.
+ */
+export function buildPersonalCommitSigningMembershipQuery(
+  db: Pick<WorkerDb, 'select'>,
+  kiloUserId: string,
+  organizationIds: readonly string[]
+) {
+  return db
+    .select({ id: organization_memberships.id })
+    .from(organization_memberships)
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .where(
+      and(
+        eq(organization_memberships.kilo_user_id, kiloUserId),
+        inArray(organization_memberships.organization_id, [...organizationIds]),
+        liveOrganizationCondition(organizations)
+      )
+    )
+    .limit(1);
+}
 
 /** Canonical hyphenated UUID; any hexadecimal digit and either case. */
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

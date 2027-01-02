@@ -243,7 +243,11 @@ export function ReviewMemoryScreen({ scope }: Readonly<{ scope: string }>) {
           </>
         }
         onEndReached={() => {
-          if (proposalsQuery.hasNextPage && !proposalsQuery.isFetchingNextPage) {
+          if (
+            proposalsQuery.hasNextPage &&
+            !proposalsQuery.isFetchingNextPage &&
+            !proposalsQuery.isFetchNextPageError
+          ) {
             void proposalsQuery.fetchNextPage();
           }
         }}

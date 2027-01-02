@@ -36,4 +36,24 @@ describe('security sync log redaction', () => {
       error_class: 'GitHubApiError',
     });
   });
+
+  it('keeps allowlisted typed error codes and reasons without exposing messages', () => {
+    const conflict = Object.assign(new Error('raw private/acme/widgets details'), {
+      name: 'FindingRenameConflictError',
+      error_code: 'FINDING_RENAME_CONFLICT',
+      reason: 'legacy_finding_conflict',
+    });
+    expect(errorClass(conflict)).toEqual({
+      error_class: 'FindingRenameConflictError',
+      error_code: 'FINDING_RENAME_CONFLICT',
+      reason: 'legacy_finding_conflict',
+    });
+    expect(JSON.stringify(errorClass(conflict))).not.toContain('private');
+
+    const unknown = Object.assign(new Error('raw private/acme/widgets details'), {
+      error_code: 'PRIVATE_CUSTOM_CODE',
+      reason: 'customer@example.com',
+    });
+    expect(errorClass(unknown)).toEqual({ error_class: 'Error' });
+  });
 });

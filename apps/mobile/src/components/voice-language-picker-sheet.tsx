@@ -66,28 +66,30 @@ type VoiceLanguageOption = {
   tag: string | null;
   label: string;
   description: string;
-  /** Extra terms the search matches, e.g. the English name in device mode. */
-  searchTerms: readonly string[];
+  /**
+   * Folded label, description and extra search terms (e.g. the English name in
+   * device mode), built with the option so a filter pass never refolds them.
+   */
+  foldedSearchText: readonly string[];
 };
 
+function buildFoldedSearchText(label: string, description: string, searchTerms: readonly string[]) {
+  return [label, description, ...searchTerms].map(value => foldForSearch(value));
+}
+
 function automaticOption(t: TFunction, description: string): VoiceLanguageOption {
+  const label = t('voiceLanguage.automatic');
   return {
     tag: null,
-    label: t('voiceLanguage.automatic'),
+    label,
     description,
-    searchTerms: [],
+    foldedSearchText: buildFoldedSearchText(label, description, []),
   };
 }
 
-function matchesQuery(option: VoiceLanguageOption, query: string): boolean {
+function matchesQuery(option: VoiceLanguageOption, needle: string): boolean {
   // Fold like the app language picker so "espanol" finds "Español".
-  const needle = foldForSearch(query.trim());
-  if (needle.length === 0) {
-    return true;
-  }
-  return [option.label, option.description, ...option.searchTerms].some(value =>
-    foldForSearch(value).includes(needle)
-  );
+  return option.foldedSearchText.some(value => value.includes(needle));
 }
 
 function VoiceLanguageList({
@@ -106,14 +108,14 @@ function VoiceLanguageList({
   const colors = useThemeColors();
   const sideInsetMarginStyle = useSideInsetMarginStyle();
   const listRef = useRef<FlashListRef<VoiceLanguageOption>>(null);
-  // `matchesQuery` folds the label, the description and every search term of
-  // every option, so the filter only reruns when the option array or the query
-  // changes. An unrelated parent re-render then hands the list the same `data`
-  // identity and no mounted row re-renders.
-  const filtered = useMemo(
-    () => options.filter(option => matchesQuery(option, query)),
-    [options, query]
-  );
+  // Options carry their folded search text, so each filter pass folds only the
+  // query needle and only reruns when the option array or the query changes. An
+  // unrelated parent re-render then hands the list the same `data` identity and
+  // no mounted row re-renders.
+  const filtered = useMemo(() => {
+    const needle = foldForSearch(query.trim());
+    return needle.length === 0 ? options : options.filter(option => matchesQuery(option, needle));
+  }, [options, query]);
   // A query change draws a shorter list under the current offset, so a deep
   // scroll would leave the matching rows above the viewport.
   // `repository-rows-list` carries the same reset.
@@ -203,18 +205,32 @@ function DeviceVoiceLanguages({
         const searchTerms = [englishName, localizedName].filter(
           (name): name is string => name !== undefined
         );
+        const label = voiceInputLanguageDisplayName(tag);
         return {
           tag,
-          label: voiceInputLanguageDisplayName(tag),
+          label,
           description: tag,
           // The endonym and the tag are already searchable; the English name
           // and the UI language's own name are what a user who does not read
           // the native name will type.
-          searchTerms,
+          foldedSearchText: buildFoldedSearchText(label, tag, searchTerms),
         };
       }),
     ],
     [t, languages, uiLanguage]
+  );
+
+  // The fetched locale list and the chosen tag are stable across search
+  // keystrokes, so the selection resolution is reused instead of re-normalizing
+  // every locale tag on each filter pass. Built above the early returns so the
+  // hook order is identical in every state.
+  const selection = useMemo(
+    () =>
+      resolveVoiceInputLanguageSelection(chosen, {
+        status: 'ready',
+        tags: languages,
+      }),
+    [chosen, languages]
   );
 
   if (isLoading) {
@@ -239,10 +255,6 @@ function DeviceVoiceLanguages({
   // The stored tag may have been chosen in gateway mode (an app language), so
   // resolve it through the active-mode resolver before checking a row: the
   // settings row uses the same resolver, so the two can never drift.
-  const selection = resolveVoiceInputLanguageSelection(chosen, {
-    status: 'ready',
-    tags: languages,
-  });
   return (
     <VoiceLanguageList
       options={options}
@@ -305,10 +317,25 @@ export function VoiceLanguagePickerSheet() {
         // The row already shows the endonym and English name; the generated
         // UI-language name and the tag are searchable too, so "Arabisch" and
         // "zh-Hant" find a language whose endonym the user cannot type.
-        searchTerms: [row.tag, ...row.searchNames],
+        foldedSearchText: buildFoldedSearchText(row.endonym, row.englishName, [
+          row.tag,
+          ...row.searchNames,
+        ]),
       })),
     ],
     [t, uiLanguage]
+  );
+
+  // The stored tag can map to a different spelling in the active mode; resolve
+  // it once per stored value instead of on every query keystroke. The settings
+  // row and session start use the same resolver, so the two can never drift.
+  const gatewaySelection = useMemo(
+    () =>
+      resolveVoiceInputLanguageSelection(chosen, {
+        status: 'ready',
+        tags: SUPPORTED_LANGUAGES,
+      }),
+    [chosen]
   );
 
   // The SecureStore reads resolve after mount; until both settle the mode and
@@ -318,22 +345,17 @@ export function VoiceLanguagePickerSheet() {
   // never runs in gateway mode.
   let content: ReactNode = <SkeletonRows />;
   if (gatewayTranscriptionLoaded && chosenLoaded) {
-    if (engine === 'gateway') {
-      const selection = resolveVoiceInputLanguageSelection(chosen, {
-        status: 'ready',
-        tags: SUPPORTED_LANGUAGES,
-      });
-      content = (
+    content =
+      engine === 'gateway' ? (
         <VoiceLanguageList
           options={gatewayOptions}
-          chosen={selection.status === 'language' ? selection.tag : null}
+          chosen={gatewaySelection.status === 'language' ? gatewaySelection.tag : null}
           query={query}
           onSelect={onSelect}
         />
+      ) : (
+        <DeviceVoiceLanguages chosen={chosen} query={query} onSelect={onSelect} />
       );
-    } else {
-      content = <DeviceVoiceLanguages chosen={chosen} query={query} onSelect={onSelect} />;
-    }
   }
 
   return (

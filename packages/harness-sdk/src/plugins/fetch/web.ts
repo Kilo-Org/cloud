@@ -20,6 +20,7 @@ import type { FetchLike } from '../../core/fetch.js';
 /** Only what this file reads. A runtime's own types are wider and compatible. */
 interface Body {
   readonly [Symbol.asyncIterator]: () => AsyncIterator<Uint8Array>;
+  readonly cancel?: () => Promise<void>;
 }
 
 interface Reply {
@@ -45,6 +46,8 @@ interface Decoder {
 declare const fetch: (url: string, request: Sent) => Promise<Reply>;
 declare const TextDecoder: new () => Decoder;
 
+const noBodyCancel = (): Promise<void> => Promise.resolve();
+
 const decoded = async function* decoded(body: Body): AsyncIterable<string> {
   const decoder = new TextDecoder();
   for await (const chunk of body) {
@@ -66,11 +69,30 @@ const webFetch: FetchLike = async (url, request) => {
   });
   /* Named once, so the narrowing holds inside the closure below. */
   const { body } = response;
+  if (body === null) {
+    return {
+      ok: response.ok,
+      status: response.status,
+      text: () => response.text(),
+      cancel: noBodyCancel,
+    };
+  }
+  const stream = () => decoded(body);
+  const { cancel } = body;
+  if (cancel === undefined) {
+    return {
+      ok: response.ok,
+      status: response.status,
+      text: () => response.text(),
+      stream,
+    };
+  }
   return {
     ok: response.ok,
     status: response.status,
     text: () => response.text(),
-    ...(body === null ? {} : { stream: () => decoded(body) }),
+    stream,
+    cancel: () => cancel.call(body),
   };
 };
 

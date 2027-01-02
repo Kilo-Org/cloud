@@ -105,7 +105,59 @@ describe('runtime contract mirror parity', () => {
       agent({ config: { permission: 'allow' } }),
       agent({ config: { permission: { edit: 'deny', bash: { 'git *': 'allow' } } } }),
       agent({ config: { permission: { edit: null } } }),
+      agent({
+        config: {
+          permission: Object.fromEntries(
+            Array.from({ length: 64 }, (_, index) => [`tool-${index}`, 'allow'])
+          ),
+        },
+      }),
+      agent({
+        config: {
+          permission: Object.fromEntries(
+            Array.from({ length: 65 }, (_, index) => [`tool-${index}`, 'allow'])
+          ),
+        },
+      }),
+      agent({ config: { permission: { ['k'.repeat(257)]: 'allow' } } }),
+      agent({
+        config: {
+          permission: {
+            bash: Object.fromEntries(
+              Array.from({ length: 128 }, (_, index) => [`pattern-${index}`, 'allow'])
+            ),
+          },
+        },
+      }),
+      agent({
+        config: {
+          permission: {
+            bash: Object.fromEntries(
+              Array.from({ length: 129 }, (_, index) => [`pattern-${index}`, 'allow'])
+            ),
+          },
+        },
+      }),
       agent({ config: { options: { foo: 'bar' } } }),
+      agent({
+        config: {
+          options: Object.fromEntries(
+            Array.from({ length: 64 }, (_, index) => [`key-${index}`, index])
+          ),
+        },
+      }),
+      agent({
+        config: {
+          options: Object.fromEntries(
+            Array.from({ length: 65 }, (_, index) => [`key-${index}`, index])
+          ),
+        },
+      }),
+      agent({ config: { options: { list: Array.from({ length: 2047 }, () => 0) } } }),
+      agent({ config: { options: { list: Array.from({ length: 2048 }, () => 0) } } }),
+      agent({ config: { options: { ['k'.repeat(257)]: 'value' } } }),
+      agent({ config: { options: { value: Number.POSITIVE_INFINITY } } }),
+      agent({ config: { options: { text: 'x'.repeat(70_000) } } }),
       agent({ config: { extra: 'field' } }),
       agent({ config: { timeout: undefined } }),
       { ...agent(), extra: 'field' },

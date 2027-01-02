@@ -1,4 +1,5 @@
 const mockGithubWebhook = jest.fn();
+const mockHandleVerifiedGitHubWebhook = jest.fn();
 const mockHandleGitHubWebhookWithContext = jest.fn();
 const mockAssertRuntimeAuthorized = jest.fn();
 const mockNextRequestCalls: unknown[][] = [];
@@ -26,7 +27,11 @@ jest.mock('@/lib/bot', () => {
       github: (request: Request, options: unknown) => mockGithubWebhook(request, options),
     },
   };
-  return { getBot: async () => bot };
+  return {
+    getBot: async () => bot,
+    handleVerifiedGitHubWebhook: (request: Request, rawBody: string, options: unknown) =>
+      mockHandleVerifiedGitHubWebhook(request, rawBody, options),
+  };
 });
 
 jest.mock('@/lib/integrations/platforms/github/webhook-handler', () => ({
@@ -88,7 +93,7 @@ describe('GitHub webhook route', () => {
     mockNextRequestCalls.length = 0;
     jest.clearAllMocks();
     mockHandleGitHubWebhookWithContext.mockResolvedValue(webhookContext());
-    mockGithubWebhook.mockResolvedValue(new Response('bot ok'));
+    mockHandleVerifiedGitHubWebhook.mockResolvedValue(new Response('bot ok'));
     mockAssertRuntimeAuthorized.mockResolvedValue(undefined);
   });
 
@@ -139,13 +144,19 @@ describe('GitHub webhook route', () => {
     expect(textMock).not.toHaveBeenCalled();
     expect(parseCallsAfterPost).toBe(0);
     expect(mockGithubWebhook).not.toHaveBeenCalled();
+    expect(mockHandleVerifiedGitHubWebhook).not.toHaveBeenCalled();
     expect(mockNextRequestCalls).toHaveLength(1);
 
     await flushAfterCallbacks();
 
-    expect(mockGithubWebhook).toHaveBeenCalledTimes(1);
-    const botRequest = mockGithubWebhook.mock.calls[0][0] as Request;
+    expect(mockHandleVerifiedGitHubWebhook).toHaveBeenCalledTimes(1);
+    const [botRequest, verifiedBody] = mockHandleVerifiedGitHubWebhook.mock.calls[0] as [
+      Request,
+      string,
+    ];
+    expect(verifiedBody).toBe(rawBody);
     expect(await botRequest.text()).toBe(rawBody);
+    expect(mockGithubWebhook).not.toHaveBeenCalled();
   });
 
   it('dispatches to the bot adapter for an authorized delivery without a second authorization query', async () => {
@@ -165,13 +176,18 @@ describe('GitHub webhook route', () => {
     expect(await response.text()).toBe('legacy ok');
     expect(mockAssertRuntimeAuthorized).not.toHaveBeenCalled();
     expect(mockNextRequestCalls).toHaveLength(1);
-    expect(mockGithubWebhook).not.toHaveBeenCalled();
+    expect(mockHandleVerifiedGitHubWebhook).not.toHaveBeenCalled();
 
     await flushAfterCallbacks();
 
-    expect(mockGithubWebhook).toHaveBeenCalledTimes(1);
-    const botRequest = mockGithubWebhook.mock.calls[0][0] as Request;
+    expect(mockHandleVerifiedGitHubWebhook).toHaveBeenCalledTimes(1);
+    const [botRequest, verifiedBody] = mockHandleVerifiedGitHubWebhook.mock.calls[0] as [
+      Request,
+      string,
+    ];
+    expect(verifiedBody).toBe(rawBody);
     expect(await botRequest.text()).toBe(rawBody);
+    expect(mockGithubWebhook).not.toHaveBeenCalled();
   });
 
   it('returns the handler response without authorization or bot dispatch when unauthorized', async () => {
@@ -188,6 +204,7 @@ describe('GitHub webhook route', () => {
     expect(mockAssertRuntimeAuthorized).not.toHaveBeenCalled();
     expect(mockNextRequestCalls).toHaveLength(0);
     expect(mockGithubWebhook).not.toHaveBeenCalled();
+    expect(mockHandleVerifiedGitHubWebhook).not.toHaveBeenCalled();
   });
 
   it('skips authorization and bot dispatch when the handler reports no installation', async () => {
@@ -200,6 +217,7 @@ describe('GitHub webhook route', () => {
     expect(mockAssertRuntimeAuthorized).not.toHaveBeenCalled();
     expect(mockNextRequestCalls).toHaveLength(0);
     expect(mockGithubWebhook).not.toHaveBeenCalled();
+    expect(mockHandleVerifiedGitHubWebhook).not.toHaveBeenCalled();
   });
 
   it('returns non-ok handler responses without authorization or cloning', async () => {
@@ -216,6 +234,7 @@ describe('GitHub webhook route', () => {
     expect(mockAssertRuntimeAuthorized).not.toHaveBeenCalled();
     expect(mockNextRequestCalls).toHaveLength(0);
     expect(mockGithubWebhook).not.toHaveBeenCalled();
+    expect(mockHandleVerifiedGitHubWebhook).not.toHaveBeenCalled();
   });
 
   it('runs the fallback authorization query for unchecked deliveries', async () => {
@@ -231,7 +250,8 @@ describe('GitHub webhook route', () => {
     expect(response.status).toBe(200);
     expect(mockAssertRuntimeAuthorized).toHaveBeenCalledWith('98765', 'standard');
     expect(mockNextRequestCalls).toHaveLength(1);
-    expect(mockGithubWebhook).toHaveBeenCalledTimes(1);
+    expect(mockHandleVerifiedGitHubWebhook).toHaveBeenCalledTimes(1);
+    expect(mockGithubWebhook).not.toHaveBeenCalled();
   });
 
   it('runs route authorization and the chat adapter after() callback in the handler request scope', async () => {
@@ -243,7 +263,7 @@ describe('GitHub webhook route', () => {
     mockAssertRuntimeAuthorized.mockImplementation(async () => {
       observedScopes.push(getGitHubRuntimeAuthorizationScope());
     });
-    mockGithubWebhook.mockImplementation(async () => {
+    mockHandleVerifiedGitHubWebhook.mockImplementation(async () => {
       observedScopes.push(getGitHubRuntimeAuthorizationScope());
       return new Response('bot ok');
     });
@@ -277,6 +297,7 @@ describe('GitHub webhook route', () => {
     expect(response.status).toBe(200);
     expect(mockNextRequestCalls).toHaveLength(0);
     expect(mockGithubWebhook).not.toHaveBeenCalled();
+    expect(mockHandleVerifiedGitHubWebhook).not.toHaveBeenCalled();
   });
 
   it('returns retryable failure when Chat authorization infrastructure fails', async () => {
@@ -290,6 +311,7 @@ describe('GitHub webhook route', () => {
     expect(response.status).toBe(503);
     expect(mockNextRequestCalls).toHaveLength(0);
     expect(mockGithubWebhook).not.toHaveBeenCalled();
+    expect(mockHandleVerifiedGitHubWebhook).not.toHaveBeenCalled();
   });
 
   it.each(['push', 'pull_request'])(
@@ -309,6 +331,7 @@ describe('GitHub webhook route', () => {
       await flushAfterCallbacks();
       expect(mockNextRequestCalls).toHaveLength(0);
       expect(mockGithubWebhook).not.toHaveBeenCalled();
+      expect(mockHandleVerifiedGitHubWebhook).not.toHaveBeenCalled();
     }
   );
 
@@ -327,6 +350,7 @@ describe('GitHub webhook route', () => {
     expect(mockAssertRuntimeAuthorized).not.toHaveBeenCalled();
     expect(mockNextRequestCalls).toHaveLength(0);
     expect(mockGithubWebhook).not.toHaveBeenCalled();
+    expect(mockHandleVerifiedGitHubWebhook).not.toHaveBeenCalled();
   });
 
   it('dispatches pull_request_review_comment deliveries once via after() with the exact raw body', async () => {
@@ -343,13 +367,18 @@ describe('GitHub webhook route', () => {
 
     expect(response.status).toBe(200);
     expect(afterCallbacks).toHaveLength(1);
-    expect(mockGithubWebhook).not.toHaveBeenCalled();
+    expect(mockHandleVerifiedGitHubWebhook).not.toHaveBeenCalled();
 
     await flushAfterCallbacks();
 
-    expect(mockGithubWebhook).toHaveBeenCalledTimes(1);
-    const botRequest = mockGithubWebhook.mock.calls[0][0] as Request;
+    expect(mockHandleVerifiedGitHubWebhook).toHaveBeenCalledTimes(1);
+    const [botRequest, verifiedBody] = mockHandleVerifiedGitHubWebhook.mock.calls[0] as [
+      Request,
+      string,
+    ];
+    expect(verifiedBody).toBe(rawBody);
     expect(await botRequest.text()).toBe(rawBody);
+    expect(mockGithubWebhook).not.toHaveBeenCalled();
   });
 });
 

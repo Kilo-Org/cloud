@@ -294,7 +294,7 @@ describe(`POST ${EXA_USAGE_WRITE_PATH}`, () => {
       reason: 'queue_limit',
     });
     expect(acquire).toHaveBeenCalledWith('queue', record.id, {
-      maxWaitMs: 250,
+      maxWaitMs: 1_500,
       signal: expect.any(AbortSignal),
     });
     expect(transaction).not.toHaveBeenCalled();

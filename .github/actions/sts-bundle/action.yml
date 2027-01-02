@@ -41,16 +41,16 @@ outputs:
     description: 'Read-only Axiom query token for Bouncer deployment health checks'
     value: ${{ steps.bundle.outputs.BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN }}
   BOUNCER_INFRA_AXIOM_TOKEN:
-    description: 'Read-only Axiom token of the bouncer OpenTofu root infra/axiom (Kilo-Org/bouncer/.github/workflows/infra-apply.yml, ci-infra-bouncer-apply)'
+    description: 'Read-only Axiom token for the OpenTofu root roots/axiom (Kilo-Org/infra, ci-infra-bouncer-apply / ci-infra-private-drift)'
     value: ${{ steps.bundle.outputs.BOUNCER_INFRA_AXIOM_TOKEN }}
   BOUNCER_INFRA_INFISICAL_TOKEN:
-    description: 'Read-only Infisical token for bouncer OpenTofu apply and drift (infra/infisical)'
+    description: 'Read-only Infisical token for the OpenTofu root roots/infisical (Kilo-Org/infra, ci-infra-bouncer-apply / ci-infra-private-drift)'
     value: ${{ steps.bundle.outputs.BOUNCER_INFRA_INFISICAL_TOKEN }}
   BOUNCER_INFRA_STRIPE_KEY:
-    description: 'Read-only Stripe key of the bouncer OpenTofu root infra/stripe (Kilo-Org/bouncer/.github/workflows/infra-apply.yml, ci-infra-bouncer-apply)'
+    description: 'Read-only Stripe key for the OpenTofu root roots/stripe (Kilo-Org/infra, ci-infra-bouncer-apply / ci-infra-private-drift)'
     value: ${{ steps.bundle.outputs.BOUNCER_INFRA_STRIPE_KEY }}
   BOUNCER_INFRA_SUPABASE_TOKEN:
-    description: 'Read-only Supabase token of the bouncer OpenTofu root infra/supabase (Kilo-Org/bouncer/.github/workflows/infra-apply.yml, ci-infra-bouncer-apply)'
+    description: 'Read-only Supabase token for the OpenTofu root roots/supabase (Kilo-Org/infra, ci-infra-bouncer-apply / ci-infra-private-drift)'
     value: ${{ steps.bundle.outputs.BOUNCER_INFRA_SUPABASE_TOKEN }}
   KWF_SLACK_ALERT_WEBHOOK_URL:
     description: 'Shared Slack alert webhook for infrastructure drift and Bouncer deployment alerts'

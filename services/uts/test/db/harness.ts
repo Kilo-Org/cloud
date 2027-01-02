@@ -35,6 +35,16 @@ export class TestDatabase {
     return new TestDatabase(name);
   }
 
+  static async createFromTemplate(templateName: string): Promise<TestDatabase> {
+    const name = `uts_t_${randomBytes(6).toString('hex')}`;
+    await withAdmin(undefined, client =>
+      client.query(
+        `CREATE DATABASE ${pg.escapeIdentifier(name)} TEMPLATE ${pg.escapeIdentifier(templateName)}`
+      )
+    );
+    return new TestDatabase(name);
+  }
+
   url(login?: LoginRole): string {
     return databaseUrl(
       this.name,

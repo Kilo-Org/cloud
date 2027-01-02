@@ -1,0 +1,9 @@
+[
+  "InvalidArgument",
+  "NoActivity",
+  "NoPresenter",
+  "Canceled",
+  "Unavailable",
+  "MissingToken",
+  "Failed"
+]

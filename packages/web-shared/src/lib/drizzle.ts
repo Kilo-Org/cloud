@@ -1,4 +1,4 @@
-import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   KNOWN_READ_REPLICA_NAMES,
   readReplicaInventory,
@@ -16,6 +16,7 @@ import {
   computeDatabaseUrl,
   DatabaseTlsPolicyError,
   getDatabaseClientConfig,
+  MissingDatabaseConfigError,
   postgresConnectionTarget,
   selectedPostgresUrlVariable,
 } from '@kilocode/db';
@@ -25,58 +26,10 @@ import { sql as drizzleSql } from 'drizzle-orm';
 import { attachDatabasePool } from '@vercel/functions';
 import { parseIPv6 } from '@kilocode/web-shared/lib/cloudflare-ip';
 import { firstForwardedHop } from '@kilocode/web-shared/lib/http/forwarded-hop';
-export const { Client, Pool } = pg;
+export { getTouchedDbNames, markDbTouched, resetDbTouched, wasDbTouched } from './db-touch';
+export const Client = pg.Client;
+export const Pool = pg.Pool;
 const { VERCEL_REGION, NODE_ENV } = process.env;
-
-// Shared through globalThis so jest.resetModules() / jest.isolateModules() cannot lose
-// dirty-database tracking: a module copy dropped from the registry still leaves the flag.
-const DB_TOUCHED = Symbol.for('kilocode.test.dbTouched');
-const PG_TOUCH_TRACKED = Symbol.for('kilocode.test.pgTouchTracked');
-
-type GlobalStore = { [key: symbol]: boolean | undefined };
-
-/** Marks that this process ran a real Postgres query or opened a connection. */
-export function markDbTouched(): void {
-  (globalThis as unknown as GlobalStore)[DB_TOUCHED] = true;
-}
-
-/** Whether any real Postgres query or connection ran since the last reset. */
-export function wasDbTouched(): boolean {
-  return (globalThis as unknown as GlobalStore)[DB_TOUCHED] === true;
-}
-
-/** Clears the lazy DB-touch flag, so a unit-only test file can skip database cleanup. */
-export function resetDbTouched(): void {
-  (globalThis as unknown as GlobalStore)[DB_TOUCHED] = false;
-}
-
-// Every real query goes through a Pool or Client prototype, whether it comes from drizzle,
-// a transaction, raw SQL, or a directly constructed pg client. Wrapping the prototypes marks
-// every database use without false negatives; each wrapper forwards the call unchanged.
-type TouchedPgPrototype = {
-  query: (this: object, ...args: unknown[]) => unknown;
-  connect: (this: object, ...args: unknown[]) => unknown;
-};
-
-function trackPgTouches(prototype: object): void {
-  const tracked = prototype as unknown as { [key: symbol]: boolean | undefined };
-  if (tracked[PG_TOUCH_TRACKED]) return;
-  tracked[PG_TOUCH_TRACKED] = true;
-  const target = prototype as unknown as TouchedPgPrototype;
-  const query = target.query;
-  const connect = target.connect;
-  target.query = function (this: object, ...args: unknown[]) {
-    markDbTouched();
-    return Reflect.apply(query, this, args);
-  };
-  target.connect = function (this: object, ...args: unknown[]) {
-    markDbTouched();
-    return Reflect.apply(connect, this, args);
-  };
-}
-
-trackPgTouches(pg.Pool.prototype);
-trackPgTouches(pg.Client.prototype);
 
 // Environment validation. A missing required variable fails at module load through
 // `requireEnv`, and a malformed one fails through `requireIntegerEnv`, so every
@@ -93,9 +46,16 @@ const queryLogger =
     ? { logQuery: (query: string) => console.log('Query:', query) }
     : false;
 
+function requireDatabaseEnv(name: string, value: string | undefined): string {
+  if (!value) {
+    throw new MissingDatabaseConfigError(name, `Missing required environment variable ${name}`);
+  }
+  return value;
+}
+
 /** A required environment variable parsed once into the integer the module uses. */
 export function requireIntegerEnv(name: string, value: string | undefined): number {
-  const trimmed = requireEnv(name, value).trim();
+  const trimmed = requireDatabaseEnv(name, value).trim();
   if (!/^[0-9]+$/.test(trimmed) || !Number.isSafeInteger(Number(trimmed))) {
     throw new Error(
       `Invalid required environment variable ${name}: expected a non-negative integer number of milliseconds, received ${JSON.stringify(value)}`
@@ -126,7 +86,7 @@ function environmentPostgresUrl(): string {
   const postgresUrl = computeDatabaseUrl();
   if (!IS_SCRIPT) return postgresUrl;
   // For scripts, we use a different connection string to avoid conflicts with the main app
-  return requireEnv('POSTGRES_SCRIPT_URL', getEnvVariable('POSTGRES_SCRIPT_URL'));
+  return requireDatabaseEnv('POSTGRES_SCRIPT_URL', getEnvVariable('POSTGRES_SCRIPT_URL'));
 }
 
 const appName = IS_SCRIPT ? 'kilocode-script' : 'kilocode-web';
@@ -992,10 +952,19 @@ export const auto_deleted_at = { deleted_at: drizzleSql`now()` };
  * An EventEmitter listener does not keep the event loop alive, so keeping
  * the listener does not block process exit.
  */
+declare global {
+  var __kilocodeDrizzleClosers: Set<() => Promise<void>> | undefined;
+}
+
 export async function closeAllDrizzleConnections(): Promise<void> {
+  globalThis.__kilocodeDrizzleClosers?.delete(closeAllDrizzleConnections);
   for (const databasePool of databases.openPools()) {
     await databasePool.end();
   }
+}
+
+if (process.env.JEST_WORKER_ID) {
+  (globalThis.__kilocodeDrizzleClosers ??= new Set()).add(closeAllDrizzleConnections);
 }
 
 export type DrizzleTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -1034,8 +1003,11 @@ export type CleanupVacuumAttempt = {
  * qualified-name form. A partitioned table has no pages of its own: its leaves hold every row, so
  * each requested relation is followed through `pg_inherits` to the physical heaps.
  */
-async function untruncatedHeaps(tables: readonly string[]): Promise<string[]> {
-  const { rows } = await primaryDb.execute<{ name: string }>(drizzleSql`
+async function untruncatedHeaps(
+  database: DrizzleDatabase,
+  tables: readonly string[]
+): Promise<string[]> {
+  const { rows } = await database.execute<{ name: string }>(drizzleSql`
     WITH RECURSIVE requested AS (
       SELECT c.oid, format('%I.%I', n.nspname, c.relname) AS name
       FROM pg_class c
@@ -1068,6 +1040,7 @@ async function untruncatedHeaps(tables: readonly string[]): Promise<string[]> {
  * while it finishes.
  */
 async function vacuumEmptyHeaps(
+  database: DrizzleDatabase,
   tables: readonly string[],
   onVacuumAttempt?: (attempt: CleanupVacuumAttempt) => void | Promise<void>
 ): Promise<void> {
@@ -1077,7 +1050,7 @@ async function vacuumEmptyHeaps(
   // of files. Pages left behind are harmless: the next cleanup selects tables by
   // pg_relation_size, never by emptiness alone. Passing onVacuumAttempt opts into the retries.
   if (process.env.CI === 'true' && onVacuumAttempt === undefined) {
-    await primaryDb.execute(drizzleSql.raw(`VACUUM ${tables.join(', ')}`));
+    await database.execute(drizzleSql.raw(`VACUUM ${tables.join(', ')}`));
     return;
   }
   // The seeded tables keep a restored row, so their pages are expected and cannot reach zero.
@@ -1091,39 +1064,26 @@ async function vacuumEmptyHeaps(
       setTimeout(resolve, VACUUM_TRUNCATE_RETRY_MS);
       await promise;
     }
-    await primaryDb.execute(drizzleSql.raw(`VACUUM ${pending.join(', ')}`));
-    pending = (await untruncatedHeaps(pending)).filter(name => !seeded.has(name));
+    await database.execute(drizzleSql.raw(`VACUUM ${pending.join(', ')}`));
+    pending = (await untruncatedHeaps(database, pending)).filter(name => !seeded.has(name));
     await onVacuumAttempt?.({ attempt, untruncated: pending });
     if (pending.length === 0) return;
   }
 }
 
-/**
- * Leaves the database as `TRUNCATE <every application table> RESTART IDENTITY CASCADE`
- * would: every application table and partition empty, every owned identity/serial sequence
- * restarted. Sequence restarts roll back with the deletes if cleanup fails.
- * Migration-seeded runtime controls are restored to their initial state.
- * TRUNCATE recreates the files of all ~250 tables and their indexes on every
- * call; this only deletes from tables whose heap has pages. A table without
- * pages holds no tuples, so the set never misses rows.
- * Like TRUNCATE RESTART IDENTITY, sequence restarts wait for transactions using
- * those sequences to finish. Each Jest worker has its own database.
- *
- * `session_replication_role = replica` skips FK checks and ON DELETE actions,
- * which is safe because every table holding rows is emptied in the same
- * transaction. It needs a superuser, as the test and dev Postgres roles are.
- */
-export async function cleanupDbForTest({
-  onVacuumAttempt,
-}: {
+export type CleanupDbForTestOptions = {
   /**
    * Observes each truncation attempt. A reader that holds an older snapshot can release it here,
    * so the retry path runs without a timing race.
    */
   onVacuumAttempt?: (attempt: CleanupVacuumAttempt) => void | Promise<void>;
-} = {}): Promise<void> {
-  // Use primary for test cleanup to ensure consistency
-  const emptied = await primaryDb.transaction(async tx => {
+};
+
+async function cleanupDatabaseForTest(
+  database: DrizzleDatabase,
+  { onVacuumAttempt }: CleanupDbForTestOptions = {}
+): Promise<void> {
+  const emptied = await database.transaction(async tx => {
     const { rows: roots } = await tx.execute<{ name: string }>(drizzleSql`
       WITH ${cleanupRoots}
       SELECT format('%I.%I', nspname, relname) AS name FROM roots ORDER BY nspname, relname
@@ -1184,5 +1144,45 @@ export async function cleanupDbForTest({
 
   // Shrinks the emptied heaps back to zero pages, as TRUNCATE leaves them, so the
   // next file inserts into a fresh heap and the next cleanup skips these tables.
-  await vacuumEmptyHeaps(emptied, onVacuumAttempt);
+  await vacuumEmptyHeaps(database, emptied, onVacuumAttempt);
+}
+
+/**
+ * Leaves the database as `TRUNCATE <every application table> RESTART IDENTITY CASCADE`
+ * would: every application table and partition empty, every owned identity/serial sequence
+ * restarted. Sequence restarts roll back with the deletes if cleanup fails.
+ * Migration-seeded runtime controls are restored to their initial state.
+ * TRUNCATE recreates the files of all ~250 tables and their indexes on every
+ * call; this only deletes from tables whose heap has pages. A table without
+ * pages holds no tuples, so the set never misses rows.
+ * Like TRUNCATE RESTART IDENTITY, sequence restarts wait for transactions using
+ * those sequences to finish. Each Jest worker has its own database.
+ *
+ * `session_replication_role = replica` skips FK checks and ON DELETE actions,
+ * which is safe because every table holding rows is emptied in the same
+ * transaction. It needs a superuser, as the test and dev Postgres roles are.
+ */
+export async function cleanupDbForTest(options: CleanupDbForTestOptions = {}): Promise<void> {
+  await cleanupDatabaseForTest(primaryDb, options);
+}
+
+/**
+ * Runs the cleanup over a fresh single-use pool after the caller closed all suite connections.
+ * A leaked suite connection could otherwise keep holding snapshots or transactions against it.
+ */
+export async function cleanupDbForTestWithFreshConnection(
+  connectionString: string,
+  options: CleanupDbForTestOptions = {}
+): Promise<void> {
+  const client = createDrizzleClient({
+    connectionString,
+    poolConfig: primaryPoolConfig,
+    logger: queryLogger,
+    onPoolError: POOL_ERROR_LISTENERS.primary,
+  });
+  try {
+    await cleanupDatabaseForTest(client.db, options);
+  } finally {
+    await client.pool.end();
+  }
 }

@@ -314,4 +314,118 @@ describe('admin webhook request policy', () => {
       message: 'Failed to fetch trigger configuration',
     });
   });
+
+  it('returns trigger metadata for scheduled and webhook triggers', async () => {
+    const owner = await insertTestUser();
+    const admin = await insertTestUser({ is_admin: true });
+    const profileId = crypto.randomUUID();
+    await db.insert(agent_environment_profiles).values({
+      id: profileId,
+      name: 'Webhook test',
+      owned_by_user_id: owner.id,
+      owned_by_organization_id: null,
+    });
+    await db.insert(cloud_agent_webhook_triggers).values([
+      {
+        trigger_id: 'scheduled-trigger',
+        user_id: owner.id,
+        organization_id: null,
+        target_type: 'cloud_agent',
+        github_repo: 'example/repository',
+        profile_id: profileId,
+        activation_mode: 'scheduled',
+        cron_expression: '0 9 * * *',
+        cron_timezone: 'Europe/Berlin',
+      },
+      {
+        trigger_id: 'webhook-trigger',
+        user_id: owner.id,
+        organization_id: null,
+        target_type: 'cloud_agent',
+        github_repo: 'example/repository',
+        profile_id: profileId,
+      },
+    ]);
+
+    const rows = await createCaller({
+      user: admin,
+      credential: 'session',
+      webSessionId: 'webhook-session',
+    }).list({ scope: 'user', userId: owner.id });
+
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          triggerId: 'scheduled-trigger',
+          targetType: 'cloud_agent',
+          activationMode: 'scheduled',
+          cronExpression: '0 9 * * *',
+          cronTimezone: 'Europe/Berlin',
+        }),
+        expect.objectContaining({
+          triggerId: 'webhook-trigger',
+          targetType: 'cloud_agent',
+          activationMode: 'webhook',
+          cronExpression: null,
+          cronTimezone: 'UTC',
+        }),
+      ])
+    );
+    for (const row of rows) {
+      expect(row).not.toHaveProperty('inboundUrl');
+    }
+  });
+
+  it('omits the inbound URL from trigger details', async () => {
+    const owner = await insertTestUser();
+    const admin = await insertTestUser({ is_admin: true });
+    const profileId = crypto.randomUUID();
+    await db.insert(agent_environment_profiles).values({
+      id: profileId,
+      name: 'Webhook test',
+      owned_by_user_id: owner.id,
+      owned_by_organization_id: null,
+    });
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: 'webhook-trigger',
+      user_id: owner.id,
+      organization_id: null,
+      target_type: 'cloud_agent',
+      github_repo: 'example/repository',
+      profile_id: profileId,
+    });
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        triggerId: 'webhook-trigger',
+        isActive: true,
+        githubRepo: 'example/repository',
+        profileId,
+        mode: 'cloud_agent',
+        model: 'example-model',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        webhookAuthConfigured: false,
+        webhookAuthHeader: null,
+        promptTemplate: 'prompt',
+        autoCommit: false,
+        condenseOnComplete: false,
+        skipIfRunning: false,
+      },
+    });
+
+    const trigger = await createCaller({
+      user: admin,
+      credential: 'session',
+      webSessionId: 'webhook-session',
+    }).get({ scope: 'user', userId: owner.id, triggerId: 'webhook-trigger' });
+
+    expect(trigger).toEqual(
+      expect.objectContaining({
+        triggerId: 'webhook-trigger',
+        canEdit: true,
+        canRun: true,
+      })
+    );
+    expect(trigger).not.toHaveProperty('inboundUrl');
+  });
 });

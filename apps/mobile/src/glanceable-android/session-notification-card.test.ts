@@ -53,8 +53,7 @@ describe('buildSessionNotificationCard', () => {
   it('names the stop reason and the stop time on a failed card', () => {
     const card = buildSessionNotificationCard(
       content({ statusKind: 'failed', failure: { kind: 'provider' } }),
-      SCOPE,
-      NOW
+      SCOPE
     );
 
     expect(card.text).toBe(
@@ -64,27 +63,28 @@ describe('buildSessionNotificationCard', () => {
   });
 
   it('falls back to the plain stop reason when the failure has no class', () => {
-    const card = buildSessionNotificationCard(content({ statusKind: 'failed' }), SCOPE, NOW);
+    const card = buildSessionNotificationCard(content({ statusKind: 'failed' }), SCOPE);
 
     expect(card.text.startsWith(i18n.t('glanceable.failure.other'))).toBe(true);
   });
 
-  it('shows the quiet warning once the quiet window has passed, timed from the last activity', () => {
+  it('keeps the quiet form armed for the native side after the quiet window has passed', () => {
     const lastActivityAt = new Date(NOW - SESSION_CARD_QUIET_AFTER_MS - 60_000).toISOString();
-    const card = buildSessionNotificationCard(content({ lastActivityAt }), SCOPE, NOW);
+    const card = buildSessionNotificationCard(content({ lastActivityAt }), SCOPE);
 
-    expect(card.text).toBe(`${i18n.t('common.working')} · ${i18n.t('glanceable.noActivityFor')}`);
     expect(card).toMatchObject({
+      text: i18n.t('common.working'),
       chronometer: true,
-      whenMs: Date.parse(lastActivityAt),
-      quietAtMs: 0,
-      quietText: null,
+      whenMs: Date.parse('2026-10-12T10:00:00.000Z'),
+      quietAtMs: Date.parse(lastActivityAt) + SESSION_CARD_QUIET_AFTER_MS,
+      quietWhenMs: Date.parse(lastActivityAt),
+      quietText: `${i18n.t('common.working')} · ${i18n.t('glanceable.noActivityFor')}`,
     });
   });
 
   it('arms the quiet form for the native side while the window is still open', () => {
     const lastActivityAt = new Date(NOW - 60_000).toISOString();
-    const card = buildSessionNotificationCard(content({ lastActivityAt }), SCOPE, NOW);
+    const card = buildSessionNotificationCard(content({ lastActivityAt }), SCOPE);
 
     expect(card).toMatchObject({
       text: i18n.t('common.working'),
@@ -97,7 +97,7 @@ describe('buildSessionNotificationCard', () => {
   });
 
   it('arms no quiet form for a Working card with no known activity', () => {
-    const card = buildSessionNotificationCard(content({}), SCOPE, NOW);
+    const card = buildSessionNotificationCard(content({}), SCOPE);
 
     expect(card).toMatchObject({ text: i18n.t('common.working'), quietAtMs: 0, quietText: null });
   });
@@ -111,8 +111,7 @@ describe('buildSessionNotificationCard', () => {
         approvalKey: 'a'.repeat(64),
         permissionCommand: 'pnpm test',
       }),
-      SCOPE,
-      NOW
+      SCOPE
     );
 
     expect(card.text).toBe(
@@ -131,13 +130,11 @@ describe('buildSessionNotificationCard', () => {
 
     const plan = buildSessionNotificationCard(
       content({ plan: { done: 3, total: 7, current: null } }),
-      SCOPE,
-      NOW
+      SCOPE
     );
     const cost = buildSessionNotificationCard(
       content({ statusKind: 'idle', costMicrodollars: 840_000 }),
-      SCOPE,
-      NOW
+      SCOPE
     );
 
     expect(plan.subText).toBe(i18n.t('glanceable.planProgress', { done: '۳', total: '۷' }));
@@ -150,8 +147,7 @@ describe('buildSessionNotificationCard', () => {
 
     const card = buildSessionNotificationCard(
       content({ plan: { done: 3, total: 7, current: null } }),
-      SCOPE,
-      NOW
+      SCOPE
     );
 
     // The catalog puts the total inside a circumposition, so the template
@@ -166,8 +162,7 @@ describe('buildSessionNotificationCard', () => {
         plan: { done: 3, total: 7, current: null },
         costMicrodollars: 840_000,
       }),
-      SCOPE,
-      NOW
+      SCOPE
     );
 
     expect(card.expandedText).toBe('\u2066$0.84\u2069');
@@ -184,8 +179,7 @@ describe('buildSessionNotificationCard', () => {
   ])('draws a small cost of %i microdollars truthfully, or not at all', (micros, expected) => {
     const card = buildSessionNotificationCard(
       content({ statusKind: 'idle', costMicrodollars: micros }),
-      SCOPE,
-      NOW
+      SCOPE
     );
 
     expect(card.expandedText).toBe(expected);
@@ -193,11 +187,10 @@ describe('buildSessionNotificationCard', () => {
   });
 
   it('carries the account and scope it was followed under without drawing them', () => {
-    const card = buildSessionNotificationCard(
-      content({ statusKind: 'needsInput' }),
-      { userId: 'user-1', organizationId: 'org-1' },
-      NOW
-    );
+    const card = buildSessionNotificationCard(content({ statusKind: 'needsInput' }), {
+      userId: 'user-1',
+      organizationId: 'org-1',
+    });
 
     // The record a restore reads back, and nothing the card shows.
     expect(card).toMatchObject({ userId: 'user-1', organizationId: 'org-1' });
@@ -209,8 +202,7 @@ describe('buildSessionNotificationCard', () => {
   it('keeps the cost off the header when the session has no plan', () => {
     const card = buildSessionNotificationCard(
       content({ statusKind: 'idle', costMicrodollars: 840_000 }),
-      SCOPE,
-      NOW
+      SCOPE
     );
 
     expect(card.subText).toBeNull();
@@ -218,8 +210,8 @@ describe('buildSessionNotificationCard', () => {
   });
 
   it('uses the warn token for a waiting card and the primary token otherwise', () => {
-    const waiting = buildSessionNotificationCard(content({ statusKind: 'needsInput' }), SCOPE, NOW);
-    const running = buildSessionNotificationCard(content({ statusKind: 'running' }), SCOPE, NOW);
+    const waiting = buildSessionNotificationCard(content({ statusKind: 'needsInput' }), SCOPE);
+    const running = buildSessionNotificationCard(content({ statusKind: 'running' }), SCOPE);
 
     expect(waiting.color).toBe(lightColors.warn);
     expect(running.color).toBe(lightColors.primary);

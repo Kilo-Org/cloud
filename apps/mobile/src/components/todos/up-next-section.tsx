@@ -13,10 +13,23 @@ import { ListTodo, Play } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
 import { NEUTRAL_TINT } from '@/lib/agent-color';
+import {
+  TODO_LIST_DEFAULTS,
+  type TodoListDefaults,
+  type TodoUpNextItem,
+} from '@/lib/todos/todo-types';
 import { useTodoLists, useUpNextTodos } from '@/lib/hooks/use-todos';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { todoItemPath } from '@/lib/todos/todo-routes';
 import { cn } from '@/lib/utils';
+
+/** A row as returned by an older server, before the joined list defaults existed. */
+type TodoUpNextRow = Omit<TodoUpNextItem, keyof TodoListDefaults> & Partial<TodoListDefaults>;
+
+/** Whether an Up Next row carries the joined list defaults, including present nulls. */
+function hasJoinedListDefaults(item: TodoUpNextRow): item is TodoUpNextRow & TodoListDefaults {
+  return TODO_LIST_DEFAULTS.every(key => key in item);
+}
 
 /** Open points at the newest linked session once one has run; Start leads otherwise. */
 function UpNextGlyph({ hasSession, color }: Readonly<{ hasSession: boolean; color: string }>) {
@@ -39,10 +52,11 @@ export function UpNextSection({
   const router = useRouter();
   const colors = useThemeColors();
   const upNext = useUpNextTodos(organizationId, enabled);
-  const lists = useTodoLists(organizationId, enabled);
+  const items: TodoUpNextRow[] = upNext.data ?? [];
+  const needsLists = items.some(item => !hasJoinedListDefaults(item));
+  const lists = useTodoLists(organizationId, enabled && needsLists);
   const { review, startNow, isStarting } = useStartTodo();
   const navigateToSession = useAgentSessionNavigator();
-  const items = upNext.data ?? [];
 
   if (items.length === 0) {
     return null;
@@ -51,7 +65,9 @@ export function UpNextSection({
     <Section label={t('todos.upNext')}>
       <RowGroup leadingTile>
         {items.map(item => {
-          const list = lists.data?.find(candidate => candidate.id === item.listId);
+          const list = hasJoinedListDefaults(item)
+            ? item
+            : lists.data?.find(candidate => candidate.id === item.listId);
           const newestSession = item.sessions[0] ?? null;
           const canPress = !isStarting(item.id) && (newestSession !== null || list !== undefined);
           const actionLabel = newestSession

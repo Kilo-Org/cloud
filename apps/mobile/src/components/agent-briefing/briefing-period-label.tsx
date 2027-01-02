@@ -2,11 +2,11 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { Text } from '@/components/ui/text';
-import { type BriefingReport } from '@/lib/agent-briefing';
+import { type BriefingListItem } from '@/lib/agent-briefing';
 import { useBriefingLocale } from './briefing-locale';
 import { formatBriefingTimestamp } from './briefing-window';
 
-export function BriefingPeriodLabel({ report }: { readonly report: BriefingReport }) {
+export function BriefingPeriodLabel({ report }: { readonly report: BriefingListItem }) {
   const { t } = useTranslation();
   const locale = useBriefingLocale();
   // All three instants are formatted in one zone, so the nightly window's own

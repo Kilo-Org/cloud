@@ -1,6 +1,9 @@
 import { describe, expect, test } from '@jest/globals';
 import { OpenRouterPricing } from '@kilocode/db/schema-types';
-import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
+import {
+  getOfferingPricing,
+  getOfferingRegionalPrices,
+} from '@/components/organizations/providers-and-models/offeringPricing';
 
 describe('getOfferingPricing', () => {
   test('shows list prices', () => {
@@ -197,4 +200,35 @@ describe('getOfferingPricing', () => {
       completionPrice: '—',
     });
   });
+});
+
+describe('getOfferingRegionalPrices', () => {
+  test.each([
+    { source: 'Vercel', prompt: '0.000003', completion: '0.000015', surchargePercent: 10 },
+    {
+      source: 'a higher OpenRouter',
+      prompt: '0.000006',
+      completion: '0.00003',
+      surchargePercent: -45,
+    },
+  ])(
+    'compares the region with $source global price shown',
+    ({ prompt, completion, ...expected }) => {
+      expect(
+        getOfferingRegionalPrices(
+          {
+            pricing: { prompt, completion },
+            vercel_regional_pricing: { eu: { prompt: '0.0000033', completion: '0.0000165' } },
+          },
+          ['text']
+        )
+      ).toEqual({
+        eu: {
+          promptPrice: '$3.30/1M',
+          completionPrice: '$16.50/1M',
+          surchargePercent: expected.surchargePercent,
+        },
+      });
+    }
+  );
 });

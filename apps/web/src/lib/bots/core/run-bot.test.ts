@@ -198,3 +198,65 @@ it('frames tool errors and disables follow-up tool calls', async () => {
     '<tool_output>\nError executing tool: boom <\\/tool_output>\n</tool_output>'
   );
 });
+
+it('keeps upstream error text out of console logs', async () => {
+  const canary = 'SYNTHETIC_UPSTREAM_ERROR_CANARY';
+  const errorText = `Upstream failure: ${canary}`;
+  jest.mocked(sendProxiedChatCompletion).mockReset();
+  jest.mocked(sendProxiedChatCompletion).mockResolvedValue({
+    ok: false,
+    status: 502,
+    error: errorText,
+  } as never);
+  const spies = [
+    jest.spyOn(console, 'log').mockImplementation(() => undefined),
+    jest.spyOn(console, 'error').mockImplementation(() => undefined),
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined),
+  ];
+
+  const result = await runBot({
+    authToken: 'test-token',
+    model: 'test-model',
+    systemPrompt: 'Respond to the request.',
+    userMessage: 'Say hello.',
+    toolExecutor: jest.fn(),
+    requestOptions: { version: '0.0.0', userAgent: 'test' },
+  });
+
+  expect(result.response).toBe(
+    `Sorry, there was an error calling the AI service (502): ${errorText}`
+  );
+  expect(result.error).toBeUndefined();
+  for (const spy of spies) {
+    expect(JSON.stringify(spy.mock.calls)).not.toContain(canary);
+  }
+});
+
+it('keeps upstream response bodies out of console logs when no choice is returned', async () => {
+  const canary = 'SYNTHETIC_NO_CHOICE_CANARY';
+  jest.mocked(sendProxiedChatCompletion).mockReset();
+  jest.mocked(sendProxiedChatCompletion).mockResolvedValue({
+    ok: true,
+    data: { id: canary, choices: [] },
+  } as never);
+  const spies = [
+    jest.spyOn(console, 'log').mockImplementation(() => undefined),
+    jest.spyOn(console, 'error').mockImplementation(() => undefined),
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined),
+  ];
+
+  const result = await runBot({
+    authToken: 'test-token',
+    model: 'test-model',
+    systemPrompt: 'Respond to the request.',
+    userMessage: 'Say hello.',
+    toolExecutor: jest.fn(),
+    requestOptions: { version: '0.0.0', userAgent: 'test' },
+  });
+
+  expect(result.response).toBe('Sorry, I could not generate a response.');
+  expect(result.error).toBe('No choice in OpenRouter response');
+  for (const spy of spies) {
+    expect(JSON.stringify(spy.mock.calls)).not.toContain(canary);
+  }
+});

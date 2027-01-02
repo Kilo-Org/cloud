@@ -16,7 +16,9 @@ export const INGEST_CHUNK_MAX_ITEMS = 128;
 // staged batch, and the digest input at once.
 export const CLONE_WINDOW_MAX_BYTES = 4 * 1024 * 1024;
 
-// Largest body the request handler accepts before staging. Matches the queue
-// consumer's per-item cap, so a payload the consumer is built to chunk is never
-// rejected at the edge; bodies are counted during multipart storage with flat memory.
-export const STAGING_MAX_BYTES = MAX_SINGLE_ITEM_BYTES;
+// Largest whole request body the edge accepts for multipart R2 staging. This is
+// independent of the queue consumer's per-item cap: a body can carry many items
+// whose combined size exceeds MAX_SINGLE_ITEM_BYTES, and staging streams the body
+// with flat memory while the consumer splits it into chunks and skips any single
+// item above MAX_SINGLE_ITEM_BYTES.
+export const STAGING_MAX_BYTES = 200 * 1024 * 1024;

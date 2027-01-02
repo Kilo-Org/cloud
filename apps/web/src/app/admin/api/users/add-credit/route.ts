@@ -79,18 +79,37 @@ export const POST = auditedAdminRoute(
       }
       return NextResponse.json({ error: message }, { status: force200 ? 200 : 400 });
     }
+    const target = lookup.target;
     const email = requestData?.email;
+    let recipientLabel: string;
 
-    if (typeof email !== 'string') {
-      return warnAndCreateErrorResponse('Invalid email parameter');
+    if (target.kind === 'id') {
+      if (!target.valid) return warnAndCreateErrorResponse('Invalid kilo_user_id parameter');
+      recipientLabel = target.id;
+    } else {
+      if (typeof email !== 'string') {
+        return warnAndCreateErrorResponse('Invalid email parameter');
+      }
+      recipientLabel = email;
     }
 
     const user = lookup.recipient;
-    if (!user) return warnAndCreateErrorResponse(`User with email ${email} not found in database`);
+    if (!user) {
+      return warnAndCreateErrorResponse(
+        target.kind === 'id'
+          ? `User with id ${recipientLabel} not found in database`
+          : `User with email ${recipientLabel} not found in database`
+      );
+    }
     auditTarget = userActionTarget(user.id);
     setAdminAuditTarget(auditTarget);
-    if (isBlockedAccount(user))
-      return warnAndCreateErrorResponse(`User with email ${email} is blocked`);
+    if (isBlockedAccount(user)) {
+      return warnAndCreateErrorResponse(
+        target.kind === 'id'
+          ? `User with id ${user.id} is blocked`
+          : `User with email ${recipientLabel} is blocked`
+      );
+    }
     const rawCreditCategory = requestData?.credit_category ?? requestData?.idempotencyKey;
     const credit_category = typeof rawCreditCategory === 'string' ? rawCreditCategory : undefined;
     if (!credit_category) {
@@ -101,10 +120,16 @@ export const POST = auditedAdminRoute(
       return warnAndCreateErrorResponse('Invalid credit kind');
     }
     const creditKind: 'paid' | 'promotional' = rawCreditKind;
+    const rawNeverExpire = requestData?.never_expire;
+    if (rawNeverExpire !== undefined && typeof rawNeverExpire !== 'boolean') {
+      return warnAndCreateErrorResponse('never_expire must be a boolean');
+    }
+    const neverExpire = rawNeverExpire === true;
+    const ignoresPromotionalExpiry = creditKind === 'promotional' && neverExpire;
     const rawCreditExpiryDate = requestData?.credit_expiry_date ?? requestData?.creditExpiryDate;
     const credit_expiry_date =
       typeof rawCreditExpiryDate === 'string' ? rawCreditExpiryDate : undefined;
-    if (creditKind === 'promotional' && credit_expiry_date) {
+    if (creditKind === 'promotional' && !ignoresPromotionalExpiry && credit_expiry_date) {
       const expiryTime = new Date(credit_expiry_date).getTime();
       if (Number.isNaN(expiryTime)) {
         return warnAndCreateErrorResponse('Credit expiry date is not a valid date');
@@ -130,7 +155,7 @@ export const POST = auditedAdminRoute(
               .limit(1);
             if (existing) {
               return warnAndCreateErrorResponse(
-                `Code ${credit_category} ${GRANT_MSG_ALREADY_APPLIED} to ${email}.`
+                `Code ${credit_category} ${GRANT_MSG_ALREADY_APPLIED} to ${target.kind === 'id' ? user.id : recipientLabel}.`
               );
             }
           }
@@ -144,6 +169,7 @@ export const POST = auditedAdminRoute(
     // the supplied expiry, so its supplied hours have no effect here.
     if (
       creditKind === 'promotional' &&
+      !ignoresPromotionalExpiry &&
       requested_expiry_hours != null &&
       (amount_usd == null || amount_usd > 0)
     ) {
@@ -164,13 +190,16 @@ export const POST = auditedAdminRoute(
       creditKind,
       description,
       credit_expiry_date:
-        creditKind === 'promotional' && credit_expiry_date
+        creditKind === 'promotional' && !ignoresPromotionalExpiry && credit_expiry_date
           ? new Date(credit_expiry_date)
           : undefined,
       expiry_hours:
-        creditKind === 'promotional' && typeof requested_expiry_hours === 'number'
+        creditKind === 'promotional' &&
+        !ignoresPromotionalExpiry &&
+        typeof requested_expiry_hours === 'number'
           ? requested_expiry_hours
           : undefined,
+      never_expire: neverExpire,
       credit_category: credit_category,
       counts_as_selfservice: false,
       created_by_kilo_user_id: operator.id,
@@ -216,7 +245,7 @@ export const POST = auditedAdminRoute(
         // before the idempotent replay check refuses the debit.
         invalidateCreditCategoryStatsCache('credits_expired');
         return warnAndCreateErrorResponse(
-          `Code ${credit_category} ${GRANT_MSG_ALREADY_APPLIED} to ${email}.`
+          `Code ${credit_category} ${GRANT_MSG_ALREADY_APPLIED} to ${target.kind === 'id' ? user.id : recipientLabel}.`
         );
       }
       invalidateCreditCategoryStatsCache(credit_category);
@@ -232,6 +261,10 @@ export const POST = auditedAdminRoute(
       });
     }
     const result = await grantCreditForCategory(user, options);
+    const effectiveExpiryDate = result.success
+      ? (result.expiry_date ?? null)
+      : (options.credit_expiry_date?.toISOString() ?? null);
+    const effectiveNeverExpire = ignoresPromotionalExpiry && !effectiveExpiryDate;
 
     console.log(
       redactEmailAddressesInAuditText(
@@ -239,8 +272,18 @@ export const POST = auditedAdminRoute(
           result.success ? '[SUCCESS]' : '[FAILURE]',
           `Recipient user id: ${user.id}`,
           `Credit amount: $${options.amount_usd}`,
-          `Credit expiry date: ${options.credit_expiry_date?.toISOString() ?? '<no expiry>'}`,
-          `Expiry hours: ${options.expiry_hours ?? '<no expiry hours>'}`,
+          `Credit expiry date: ${
+            effectiveExpiryDate ?? (effectiveNeverExpire ? '<never expire>' : '<no expiry>')
+          }`,
+          `Expiry hours: ${
+            effectiveNeverExpire
+              ? '<never expire>'
+              : options.expiry_hours != null
+                ? options.expiry_hours
+                : effectiveExpiryDate
+                  ? '<from expiry date>'
+                  : '<no expiry hours>'
+          }`,
           `Credit Category: ${options.credit_category ?? '<no credit category>'}`,
           `Message: ${result.message}`,
         ].join(' | ')
@@ -272,8 +315,15 @@ export const POST = auditedAdminRoute(
   }
 );
 
+type RecipientTarget = { kind: 'id'; id: string; valid: boolean } | { kind: 'email' };
+
 type RecipientLookup =
-  | { ok: true; requestData: Record<string, unknown> | null; recipient: User | undefined }
+  | {
+      ok: true;
+      requestData: Record<string, unknown> | null;
+      recipient: User | undefined;
+      target: RecipientTarget;
+    }
   | { ok: false; error: unknown; recipient: undefined };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -292,12 +342,41 @@ async function readRecipient(request: NextRequest): Promise<RecipientLookup> {
   } catch (error) {
     return { ok: false, error, recipient: undefined };
   }
-  if (!isRecord(rawBody)) return { ok: true, requestData: null, recipient: undefined };
+  if (!isRecord(rawBody)) {
+    return { ok: true, requestData: null, recipient: undefined, target: { kind: 'email' } };
+  }
   const requestData = rawBody;
+  if (Object.hasOwn(requestData, 'kilo_user_id') && requestData.kilo_user_id !== undefined) {
+    const rawKiloUserId = requestData.kilo_user_id;
+    if (typeof rawKiloUserId !== 'string' || rawKiloUserId.trim().length === 0) {
+      return {
+        ok: true,
+        requestData,
+        recipient: undefined,
+        target: {
+          kind: 'id',
+          id: typeof rawKiloUserId === 'string' ? rawKiloUserId : '',
+          valid: false,
+        },
+      };
+    }
+    const kiloUserId = rawKiloUserId;
+    const recipient = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, kiloUserId),
+    });
+    return {
+      ok: true,
+      requestData,
+      recipient,
+      target: { kind: 'id', id: kiloUserId, valid: true },
+    };
+  }
   const email: unknown = requestData.email;
-  if (typeof email !== 'string') return { ok: true, requestData, recipient: undefined };
+  if (typeof email !== 'string') {
+    return { ok: true, requestData, recipient: undefined, target: { kind: 'email' } };
+  }
   const recipient = await db.query.kilocode_users.findFirst({
     where: eq(kilocode_users.google_user_email, email),
   });
-  return { ok: true, requestData, recipient };
+  return { ok: true, requestData, recipient, target: { kind: 'email' } };
 }

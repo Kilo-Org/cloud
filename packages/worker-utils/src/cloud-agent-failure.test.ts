@@ -16,6 +16,7 @@ import {
   CloudAgentSessionFailureSchema,
   classifyCloudAgentFailure,
   isWorkspaceFailureSubtype,
+  parseExecutionCallbackStatus,
   userVisibleFailureMessage,
   WORKSPACE_FAILURE_SUBTYPES,
   type CloudAgentAdmissionFailureCode,
@@ -179,6 +180,50 @@ describe('ExecutionCallbackPayloadSchema', () => {
         status: 'running',
       }).success
     ).toBe(false);
+  });
+
+  it('discards malformed summary evidence without rejecting the payload', () => {
+    const parsed = ExecutionCallbackPayloadSchema.parse({
+      sessionId: 'session-1',
+      cloudAgentSessionId: 'agent-1',
+      executionId: 'execution-1',
+      status: 'completed',
+      lastAssistantMessageText: 7,
+      recentActivity: { text: 'not a string' },
+    });
+    expect(parsed.lastAssistantMessageText).toBeUndefined();
+    expect(parsed.recentActivity).toBeUndefined();
+  });
+
+  it('accepts activity at the exact bound and discards oversized activity', () => {
+    const atBound = ExecutionCallbackPayloadSchema.parse({
+      sessionId: 'session-1',
+      cloudAgentSessionId: 'agent-1',
+      executionId: 'execution-1',
+      status: 'completed',
+      recentActivity: 'x'.repeat(12_000),
+    });
+    expect(atBound.recentActivity).toHaveLength(12_000);
+
+    const oversized = ExecutionCallbackPayloadSchema.parse({
+      sessionId: 'session-1',
+      cloudAgentSessionId: 'agent-1',
+      executionId: 'execution-1',
+      status: 'completed',
+      recentActivity: 'x'.repeat(12_001),
+    });
+    expect(oversized.recentActivity).toBeUndefined();
+  });
+});
+
+describe('parseExecutionCallbackStatus', () => {
+  it.each([
+    ['completed', 'completed'],
+    ['interrupted', 'interrupted'],
+    ['failed', 'failed'],
+    ['unknown', 'failed'],
+  ] as const)('normalizes %s to %s', (status, expected) => {
+    expect(parseExecutionCallbackStatus(status)).toBe(expected);
   });
 });
 

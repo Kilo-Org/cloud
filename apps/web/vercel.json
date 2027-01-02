@@ -7,6 +7,11 @@
       "path": "/api/cron/cleanup-environment-setup-runs",
       "requestMethod": "GET"
     },
+    "cleanup-impact-attribution-touches": {
+      "schedule": "25 4 * * *",
+      "path": "/api/cron/cleanup-impact-attribution-touches",
+      "requestMethod": "GET"
+    },
     "sync-model-stats": {
       "schedule": "0 */6 * * *",
       "path": "/api/cron/sync-model-stats",
@@ -260,6 +265,11 @@
     "reap-abandoned-cloud-agent-uploads": {
       "schedule": "0 * * * *",
       "path": "/api/cron/reap-abandoned-cloud-agent-uploads",
+      "requestMethod": "GET"
+    },
+    "reap-abandoned-kfactory-uploads": {
+      "schedule": "37 * * * *",
+      "path": "/api/cron/reap-abandoned-kfactory-uploads",
       "requestMethod": "GET"
     },
     "usage-partition-maintenance": {

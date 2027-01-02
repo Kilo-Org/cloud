@@ -27,6 +27,8 @@ internal data class SessionTarget(
   val viaSessionId: String?,
 )
 
+internal class SessionEntry(val session: SshSession, val target: SessionTarget)
+
 /** A forward together with what it was asked to do, so it can be described later. */
 internal class ForwardEntry(
   val sessionId: String,
@@ -119,8 +121,7 @@ internal object SshRegistry {
 
   private val connecting = ConcurrentHashMap<String, Job>()
 
-  private val sessions = ConcurrentHashMap<String, SshSession>()
-  private val targets = ConcurrentHashMap<String, SessionTarget>()
+  private val sessions = ConcurrentHashMap<String, SessionEntry>()
   private val shells = ConcurrentHashMap<String, SshShellSource>()
   private val sftps = ConcurrentHashMap<String, SftpEntry>()
   private val forwards = ConcurrentHashMap<String, ForwardEntry>()
@@ -153,7 +154,7 @@ internal object SshRegistry {
 
   fun sessionCount(): Int = sessions.size
 
-  fun session(sessionId: String): SshSession? = sessions[sessionId]
+  fun session(sessionId: String): SshSession? = sessions[sessionId]?.session
 
   @Synchronized
   fun beginConnect(sessionId: String, job: Job) {
@@ -164,8 +165,7 @@ internal object SshRegistry {
   fun finishConnect(sessionId: String, session: SshSession, target: SessionTarget): Boolean {
     val job = connecting.remove(sessionId) ?: return false
     if (!job.isActive) return false
-    targets[sessionId] = target
-    sessions[sessionId] = session
+    sessions[sessionId] = SessionEntry(session, target)
     return true
   }
 
@@ -175,9 +175,7 @@ internal object SshRegistry {
   }
 
   fun removeSession(sessionId: String): SshSession? = synchronized(this) {
-    targets.remove(sessionId)
-
-    sessions.remove(sessionId)
+    sessions.remove(sessionId)?.session
   }
 
   fun shell(shellId: String): SshShellSource? = shells[shellId]
@@ -282,9 +280,8 @@ internal object SshRegistry {
 
   /** Everything a fresh runtime needs to rebuild its view of the sessions. */
   fun sessionRecords(): List<SessionInfoRecord> =
-    sessions.keys.mapNotNull { sessionId ->
-      val target = targets[sessionId] ?: return@mapNotNull null
-
+    sessions.map { (sessionId, entry) ->
+      val target = entry.target
       SessionInfoRecord(
         sessionId = sessionId,
         appSessionId = target.appSessionId,
@@ -324,8 +321,7 @@ internal object SshRegistry {
     val ownedSftps = mutableListOf<SftpClient>()
     val ownedForwards = mutableListOf<ForwardEntry>()
     val session = synchronized(this) {
-      val active = sessions.remove(sessionId) ?: return null
-      targets.remove(sessionId)
+      val active = sessions.remove(sessionId)?.session ?: return null
       shells.filterValues { it.sessionId == sessionId }.keys.toList().forEach { shellId ->
         shells.remove(shellId)?.let { source -> ownedShells.add(shellId to source) }
       }

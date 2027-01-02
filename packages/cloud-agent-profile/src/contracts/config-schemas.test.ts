@@ -16,6 +16,7 @@ import {
   createProfileBodySchema,
   environmentRepositorySelectionSchema,
   environmentRepositorySelectionListSchema,
+  environmentRepositoryFilterSchema,
 } from '../index';
 import * as canonical from './config-schemas';
 
@@ -158,6 +159,31 @@ describe('environment input contracts', () => {
     ).toBe(false);
   });
 
+  test('accept repository filters with optional Bitbucket fullName bounds', () => {
+    const github = { platform: 'github' as const, fullName: 'acme/widgets' };
+    const gitlab = { platform: 'gitlab' as const, projectPath: 'group/project' };
+    const bitbucketWithoutName = {
+      platform: 'bitbucket' as const,
+      workspaceUuid: ID,
+      repositoryUuid: '00000000-0000-4000-8000-000000000002',
+    };
+    const bitbucketWithName = { ...bitbucketWithoutName, fullName: 'team/repo' };
+
+    for (const filter of [github, gitlab, bitbucketWithoutName]) {
+      expect(environmentRepositoryFilterSchema.safeParse(filter).success).toBe(true);
+    }
+    expect(environmentRepositoryFilterSchema.parse(bitbucketWithName)).toEqual(bitbucketWithName);
+    expect(
+      environmentRepositoryFilterSchema.safeParse({ ...bitbucketWithName, fullName: '' }).success
+    ).toBe(false);
+    expect(
+      environmentRepositoryFilterSchema.safeParse({
+        ...bitbucketWithName,
+        fullName: 'x'.repeat(501),
+      }).success
+    ).toBe(false);
+  });
+
   test('keep environment request egress policy strict for auditing', () => {
     expect(createEnvironmentBodySchema.safeParse({ name: 'prod' }).success).toBe(true);
     expect(createEnvironmentBodySchema.safeParse({ name: 'prod', egressAudit: true }).success).toBe(
@@ -248,6 +274,18 @@ describe('profile input contracts', () => {
     expect(
       createProfileBodySchema.safeParse({
         name: 'default',
+        commands: [...atCap, '   ', '\t', ''],
+      }).success
+    ).toBe(true);
+    expect(
+      createProfileBodySchema.safeParse({
+        name: 'default',
+        commands: Array.from({ length: MAX_PROFILE_COMMANDS + 1 }, () => ''),
+      }).success
+    ).toBe(false);
+    expect(
+      createProfileBodySchema.safeParse({
+        name: 'default',
         commands: [...atCap, 'echo over'],
       }).success
     ).toBe(false);
@@ -255,6 +293,29 @@ describe('profile input contracts', () => {
       createProfileBodySchema.safeParse({
         name: 'default',
         commands: [`x`.repeat(501)],
+      }).success
+    ).toBe(false);
+  });
+
+  test('enforce canonical environment key and secret value length limits on profile vars', () => {
+    const atKeyLimit = 'K'.repeat(ENVIRONMENT_LIMITS.MAX_KEY_LENGTH);
+    const atValueLimit = 'v'.repeat(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH);
+    expect(
+      createProfileBodySchema.safeParse({
+        name: 'default',
+        vars: [{ key: atKeyLimit, value: atValueLimit, isSecret: true }],
+      }).success
+    ).toBe(true);
+    expect(
+      createProfileBodySchema.safeParse({
+        name: 'default',
+        vars: [{ key: `${atKeyLimit}K`, value: 'value', isSecret: false }],
+      }).success
+    ).toBe(false);
+    expect(
+      createProfileBodySchema.safeParse({
+        name: 'default',
+        vars: [{ key: 'KEY', value: `${atValueLimit}v`, isSecret: false }],
       }).success
     ).toBe(false);
   });

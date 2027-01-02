@@ -43,8 +43,9 @@ import {
   type EnvironmentBuildStatus,
   type EnvironmentBuildSummary,
 } from './environment-build-display';
+import { useHideSessionDollarValues } from './session-dollar-visibility';
 
-function BuildComputePrice({ organizationId }: { organizationId?: string }) {
+function BuildComputePriceContent({ organizationId }: { organizationId?: string }) {
   const presentationOf = useComputeRatePresentation(organizationId);
   const price = formatBuildComputePrice(
     presentationOf(getSandboxAllocationRequest(CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION)),
@@ -56,6 +57,12 @@ function BuildComputePrice({ organizationId }: { organizationId?: string }) {
       Kilo-hosted builds · {price}. Your provider bills builds in your own cloud.
     </p>
   );
+}
+
+function BuildComputePrice({ organizationId }: { organizationId?: string }) {
+  const hideDollarValues = useHideSessionDollarValues();
+  if (hideDollarValues) return null;
+  return <BuildComputePriceContent organizationId={organizationId} />;
 }
 
 type EnvironmentBuildPanelProps = {

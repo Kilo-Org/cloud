@@ -43,6 +43,7 @@ interface WorkflowRunnerDeps {
   evalInTab(tabId: number, code: string, expectedOrigin: string): Promise<EvalTabResult>;
   getTabUrl(tabId: number): Promise<string>;
   navigateTab(tabId: number, url: string): Promise<void>;
+  navigationRecoveryFallbackMs?: number;
   waitForNavigation?(tabId: number, options: WaitForNavigationOptions): Promise<void>;
 }
 
@@ -575,7 +576,7 @@ interface RunWorkflowOptions {
 
 const isRunStopped = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
 
-const NAVIGATION_RECOVERY_FALLBACK_MS = 1500;
+export const NAVIGATION_RECOVERY_FALLBACK_MS = 1500;
 
 /**
  * Wait for the navigation a click started. Callers with a tab-event transport
@@ -616,7 +617,10 @@ const waitForNavigationOrFallback = async (
       signal?.removeEventListener('abort', finish);
       resolve();
     };
-    timeoutHandle = setTimeout(finish, NAVIGATION_RECOVERY_FALLBACK_MS);
+    timeoutHandle = setTimeout(
+      finish,
+      deps.navigationRecoveryFallbackMs ?? NAVIGATION_RECOVERY_FALLBACK_MS
+    );
     if (signal?.aborted === true) {
       finish();
       return;

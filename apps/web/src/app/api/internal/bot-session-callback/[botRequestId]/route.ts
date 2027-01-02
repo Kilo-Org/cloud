@@ -42,18 +42,18 @@ import {
 } from '@/lib/bot/callback-lookups';
 import type { Thread } from 'chat';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
-import { ExecutionCallbackPayloadSchema as SharedExecutionCallbackPayloadSchema } from '@kilocode/worker-utils/cloud-agent-failure';
+import {
+  ExecutionCallbackPayloadSchema as SharedExecutionCallbackPayloadSchema,
+  MAX_CALLBACK_TEXT_LENGTH,
+  parseExecutionCallbackStatus,
+} from '@kilocode/worker-utils/cloud-agent-failure';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
-const MAX_CALLBACK_TEXT_LENGTH = 12_000;
 const ExecutionCallbackPayloadSchema = SharedExecutionCallbackPayloadSchema.extend({
   sessionId: z.string().optional(),
   status: z.string().min(1),
-  lastAssistantMessageText: z.string().optional().catch(undefined),
-  recentActivity: z.string().max(MAX_CALLBACK_TEXT_LENGTH).optional().catch(undefined),
 });
 type ExecutionCallbackPayload = z.infer<typeof ExecutionCallbackPayloadSchema>;
-type TerminalCallbackStatus = 'completed' | 'failed' | 'interrupted';
 const MISSING_FINAL_SUMMARY = 'missing-final-summary';
 
 async function getBotRequest(botRequestId: string) {
@@ -68,10 +68,6 @@ async function getBotRequest(botRequestId: string) {
 
 function logCallback(message: string, extra?: Record<string, unknown>) {
   console.log('[BotSessionCallback]', message, extra ?? {});
-}
-
-function parseTerminalCallbackStatus(status: string): TerminalCallbackStatus {
-  return status === 'completed' || status === 'interrupted' ? status : 'failed';
 }
 
 async function completeBotRequest(params: { botRequestId: string; responseTimeMs: number }) {
@@ -206,6 +202,7 @@ async function continueBotAgentAfterCallback(params: {
         user: params.user,
         botRequestId: params.botRequestId,
         prompt: params.continuationPrompt,
+        allowSpawnCloudAgentSession: false,
         completedStepCount: params.completedStepCount,
         initialSteps: params.requestRow.steps ?? [],
       });
@@ -348,56 +345,29 @@ async function handleCompletedCallback(
 
   const sessions = trackedGroupSessions;
 
-  const failedSessions = sessions.filter(session => session.status !== 'completed');
-  if (failedSessions.length > 0) {
-    const errorMessage = formatTerminalGroupFailureMessage(sessions);
-    const updated = await failBotRequest({
+  if (sessions.some(session => session.status !== 'completed')) {
+    return await failBotRequestForCallbackProcessingError({
       botRequestId,
-      errorMessage,
-      responseTimeMs: Date.now() - startedAt,
+      platformIntegration,
+      thread,
+      startedAt,
+      errorMessage: formatTerminalGroupFailureMessage(sessions),
+      logMessage: 'Completed callback found failed sibling sessions',
     });
-
-    logCallback('Completed callback found failed sibling sessions', {
-      botRequestId,
-      updated: Boolean(updated),
-      failedSessionIds: failedSessions.map(session => session.cloud_agent_session_id),
-    });
-
-    if (updated) {
-      await postBotThreadMessage({
-        thread,
-        markdown: errorMessage,
-        platformIntegration,
-      });
-    }
-    return Boolean(updated);
   }
 
   let results: CloudAgentResultForPrompt[];
   try {
     results = getStoredCompletedSessionResults(sessions);
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    const updated = await failBotRequest({
+    return await failBotRequestForCallbackProcessingError({
       botRequestId,
-      errorMessage,
-      responseTimeMs: Date.now() - startedAt,
+      platformIntegration,
+      thread,
+      startedAt,
+      errorMessage: error instanceof Error ? error.message : String(error),
+      logMessage: 'Completed callback found missing stored session results',
     });
-
-    logCallback('Completed callback found missing stored session results', {
-      botRequestId,
-      updated: Boolean(updated),
-      errorMessage,
-    });
-
-    if (updated) {
-      await postBotThreadMessage({
-        thread,
-        markdown: errorMessage,
-        platformIntegration,
-      });
-    }
-    return Boolean(updated);
   }
 
   logCallback('Loaded final messages from stored Cloud Agent session rows', {
@@ -451,7 +421,7 @@ async function handleCompletedCallback(
   }
 
   const userMessageTag = PROMPT_CONTEXT_TAGS.userMessage;
-  const continuationPrompt = `One or more Cloud Agent sessions you started have completed. Continue from their results and decide the next step.
+  const continuationPrompt = `One or more Cloud Agent sessions you started have completed. Summarize their results for the user and ask the user to confirm before doing any follow-up work. Do not start a new Cloud Agent session during this callback.
 
 Original user request:
 <${userMessageTag}>${escapeClosingTag(userMessageTag, requestRow.user_message)}</${userMessageTag}>
@@ -528,32 +498,14 @@ async function handleFailedCallback(
     errorMessage,
   });
 
-  const updated = await failBotRequest({
+  return await failBotRequestForCallbackProcessingError({
     botRequestId,
-    errorMessage,
-    responseTimeMs: Date.now() - startedAt,
-  });
-
-  logCallback('Failed callback attempted terminal DB update', {
-    botRequestId,
-    updated: Boolean(updated),
-  });
-
-  if (!updated) {
-    logCallback('Skipping callback message post because failed update returned no row', {
-      botRequestId,
-      requestStatus: requestRow.status,
-      callbackCloudAgentSessionId: payload.cloudAgentSessionId,
-    });
-    return false;
-  }
-
-  await postBotThreadMessage({
-    thread,
-    markdown: errorMessage,
     platformIntegration,
+    thread,
+    startedAt,
+    errorMessage,
+    logMessage: 'Failed callback attempted terminal DB update',
   });
-  return true;
 }
 
 export async function POST(
@@ -667,7 +619,7 @@ export async function POST(
       return NextResponse.json({ success: true, message: 'Untracked callback ignored' });
     }
 
-    const childSessionStatus = parseTerminalCallbackStatus(payload.status);
+    const childSessionStatus = parseExecutionCallbackStatus(payload.status);
 
     if (requestRow.status === 'completed' || requestRow.status === 'error') {
       logCallback('Ignoring callback because bot request already finalized', {
@@ -898,22 +850,14 @@ export async function POST(
             : undefined,
         });
         if (!authorization) {
-          const updated = await failBotRequest({
+          await failBotRequestForCallbackProcessingError({
             botRequestId,
+            platformIntegration,
+            thread,
+            startedAt,
             errorMessage: REVOKED_ACCESS_MESSAGE,
-            responseTimeMs: Date.now() - startedAt,
+            logMessage: 'Failed bot request because requester access was revoked',
           });
-          logCallback('Failed bot request because requester access was revoked', {
-            botRequestId,
-            updated: Boolean(updated),
-          });
-          if (updated) {
-            await postBotThreadMessage({
-              thread,
-              markdown: REVOKED_ACCESS_MESSAGE,
-              platformIntegration,
-            });
-          }
           return;
         }
 

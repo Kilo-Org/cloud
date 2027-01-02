@@ -1,5 +1,10 @@
 /* eslint-disable max-lines -- one mounted suite: the preview transcript's row-press wiring to the read-only part detail sheet */
-import { type Part, type StoredMessage, type ToolPart } from '@kilocode/cloud-agent-sdk';
+import {
+  type FilePart,
+  type Part,
+  type StoredMessage,
+  type ToolPart,
+} from '@kilocode/cloud-agent-sdk';
 import { createElement, type ReactElement, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -15,10 +20,11 @@ import { SessionPreviewTranscript } from './session-preview-transcript';
 
 const TRANSLATION_MODEL = { id: 'kilo-auto/small', name: 'Auto Small' };
 
-const { requestMock, readMock, writeMock } = vi.hoisted(() => ({
+const { requestMock, readMock, writeMock, cachedImagePartIds } = vi.hoisted(() => ({
   requestMock: vi.fn(),
   readMock: vi.fn(),
   writeMock: vi.fn(),
+  cachedImagePartIds: new Set<string>(),
 }));
 
 // The row asks the runtime for a translation of its label; the runtime's client
@@ -31,6 +37,10 @@ vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   writeToolSummaryTranslations: writeMock,
 }));
 
+// The real patch preview imports FlashList, whose native view modules load
+// React Native internals outside this suite's stubbed surface; no fixture here
+// opens a parseable patch preview.
+vi.mock('@shopify/flash-list', () => ({ FlashList: 'FlashList' }));
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false },
   Keyboard: { dismiss: vi.fn() },
@@ -86,6 +96,9 @@ vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'Activ
 // The image surface is expo-image wrapped by nativewind, which loads the Expo
 // runtime; nothing here renders an image.
 vi.mock('@/components/ui/image', () => ({ Image: 'Image' }));
+// The image preview's loading shimmer reaches expo-linear-gradient, which needs
+// native processColor; the shimmer is unrelated to these fixtures.
+vi.mock('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }));
 vi.mock('@/components/ui/eyebrow', () => ({ Eyebrow: 'Eyebrow' }));
 vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
@@ -146,7 +159,10 @@ vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('sonner-native', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('./tool-card-image-cache', () => ({
   isToolCardImagePending: () => false,
-  useToolCardImageUri: () => undefined,
+  useToolCardImageUri: (sessionId: string | null, id: string) =>
+    sessionId !== null && cachedImagePartIds.has(id)
+      ? `file:///cached/${sessionId}/${id}.png`
+      : undefined,
 }));
 // The markdown and file surfaces are native-backed and irrelevant to a row of
 // tool cards; their modules still load with the bubble, so they are stubs.
@@ -212,6 +228,34 @@ function makeBashPart(id: string, command: string, output: string): ToolPart {
       title: 'bash',
       metadata: {},
       time: { start: 1, end: 2 },
+    },
+  };
+}
+
+function makeReadImagePart(id: string): ToolPart {
+  const attachment: FilePart = {
+    id: `${id}-attachment`,
+    sessionID: 's1',
+    messageID: 'm1',
+    type: 'file',
+    mime: 'image/png',
+    url: '',
+  };
+  return {
+    id,
+    sessionID: 's1',
+    messageID: 'm1',
+    type: 'tool',
+    callID: `call-${id}`,
+    tool: 'read',
+    state: {
+      status: 'completed',
+      input: { filePath: 'preview.png' },
+      output: 'Image read successfully',
+      title: 'read',
+      metadata: {},
+      time: { start: 1, end: 2 },
+      attachments: [attachment],
     },
   };
 }
@@ -302,10 +346,13 @@ function propOf(instance: TestRenderer.ReactTestInstance, key: string): unknown 
   /* eslint-enable typescript-eslint/no-unsafe-member-access */
 }
 
-/** The bash row's own Pressable, named by the label the card composes. */
-function toolRow(renderer: TestRenderer.ReactTestRenderer): TestRenderer.ReactTestInstance {
+/** The tool row's own Pressable, named by the label the card composes. */
+function toolRow(
+  renderer: TestRenderer.ReactTestRenderer,
+  name = COMMAND
+): TestRenderer.ReactTestInstance {
   const label = i18n.t('agentChat.toolCard.accessibilityLabel', {
-    name: COMMAND,
+    name,
     status: i18n.t('common.completed'),
   });
   const rows = renderer.root.findAll(
@@ -343,6 +390,7 @@ afterEach(() => {
   requestMock.mockClear();
   readMock.mockClear();
   writeMock.mockClear();
+  cachedImagePartIds.clear();
 });
 
 async function settleTranslation(): Promise<void> {
@@ -373,6 +421,49 @@ describe('SessionPreviewTranscript part detail', () => {
     expect(renderer.root.findAll(node => (node.type as string) === 'McpAppToolCard')).toHaveLength(
       0
     );
+  });
+
+  it('resolves cached images in an authenticated transcript preview', () => {
+    cachedImagePartIds.add('read-image');
+    const renderer = mountTranscript([
+      makeAssistantMessage('m1', [makeReadImagePart('read-image')]),
+    ]);
+
+    act(() => {
+      (propOf(toolRow(renderer, 'preview.png'), 'onPress') as () => void)();
+    });
+
+    const images = renderer.root.findAll(
+      node => typeof node.type === 'string' && (node.type as string) === 'Image'
+    );
+    expect(images.map(image => propOf(image, 'source'))).toContainEqual({
+      uri: 'file:///cached/s1/read-image.png',
+    });
+  });
+
+  it('keeps cached images unavailable in a shared transcript preview', () => {
+    cachedImagePartIds.add('read-image-shared');
+    const renderer = mountTranscript(
+      [makeAssistantMessage('m1', [makeReadImagePart('read-image-shared')])],
+      undefined,
+      true
+    );
+
+    act(() => {
+      (propOf(toolRow(renderer, 'preview.png'), 'onPress') as () => void)();
+    });
+
+    const unavailable = renderer.root.findAll(
+      node =>
+        typeof node.type === 'string' &&
+        (node.type as string) === 'Text' &&
+        propOf(node, 'children') === i18n.t('agentChat.filePart.imagePreviewUnavailableInSession')
+    );
+    expect(unavailable.length).toBeGreaterThan(0);
+    const images = renderer.root.findAll(
+      node => typeof node.type === 'string' && (node.type as string) === 'Image'
+    );
+    expect(images).toHaveLength(0);
   });
 
   it('opens the part detail sheet from a tool row press', () => {

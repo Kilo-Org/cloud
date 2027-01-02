@@ -1,6 +1,7 @@
 import {
   APP_SHELL_HANDOFF_PATH,
   APP_SHELL_PREFIX,
+  appShellTargetSchema,
   isAppShellPlatform,
   type AppShellTarget,
   type AppShellPlatform,
@@ -55,6 +56,30 @@ export const APP_SHELL_PLATFORM_LABELS = {
  */
 export function organizationIdOfTarget(target: AppShellTarget): string | null {
   return 'organizationId' in target && target.organizationId ? target.organizationId : null;
+}
+
+interface RecordLikeSearchParams {
+  [key: string]: string | string[] | undefined;
+}
+
+/**
+ * The validated hand-off target, or null when a field is missing, invalid or
+ * repeated. Accepts either URL search params (from the start route and sign-in
+ * callback) or Next.js page search params (where a repeated key arrives as an
+ * array).
+ */
+export function parseAppShellTarget(
+  input: URLSearchParams | RecordLikeSearchParams
+): AppShellTarget | null {
+  if (input instanceof URLSearchParams) {
+    const keys = [...input.keys()];
+    if (new Set(keys).size !== keys.length) return null;
+    const parsed = appShellTargetSchema.safeParse(Object.fromEntries(input));
+    return parsed.success ? parsed.data : null;
+  }
+  if (Object.values(input).some(value => Array.isArray(value))) return null;
+  const parsed = appShellTargetSchema.safeParse(input);
+  return parsed.success ? parsed.data : null;
 }
 
 function integrationPath(platform: AppShellPlatform, organizationId?: string): string {

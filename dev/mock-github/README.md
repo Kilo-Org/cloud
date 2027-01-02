@@ -13,7 +13,9 @@ pnpm dev:mock-github
 
 The server binds to loopback and prints the port it uses (`MOCK_GITHUB_PORT`,
 default `4790`). Set `GITHUB_API_BASE_URL` to that address in the root
-environment file, then restart the web app and the git-token service.
+environment file for PR review, and set `FACTORY_GITHUB_DEV_ORIGIN` to the same
+address for local Git Token Service Factory inventory use, then restart the web
+app and the git-token service.
 
 `MOCK_GITHUB_MERGE_MODE=success` makes a merge call report a completed merge.
 The branch-delete request still fails, which surfaces the partial-success
@@ -31,7 +33,19 @@ branches on:
 
 Repository and pull-request reads, check runs, commit statuses, files, and the
 overview, review-thread, and conversation GraphQL queries are answered for the
-`acme/widgets` fixture repository.
+`acme/widgets` fixture repository. The mock also answers `GET /user` with the
+`octocat` profile and `/search/issues` with an empty result set.
+
+## Factory inventory routes
+
+The server exposes synthetic installation inventories for local Factory
+qualification:
+
+| Route | Response |
+|---|---|
+| `GET /app/installations/ready` | readiness contract `factory-mock-github-v1` |
+| `GET /app/installations/1001/repositories` | `example-alpha/first` and `example-alpha/not-selected` |
+| `GET /app/installations/2002/repositories` | `example-beta/second` and `example-beta/not-selected` |
 
 ## Sign in the dev user
 
@@ -43,4 +57,16 @@ repository.
 ## Expected client calls
 
 The server logs nothing; an unexpected request answers 404 with the path, so a
-missing route is visible in the app's error state.
+missing route is visible in the app's error state. Supported routes are:
+
+- `GET /app/installations/ready`
+- `GET /app/installations/{1001,2002}/repositories`
+- `POST /graphql`
+- `GET /user`
+- `GET /repos/{owner}/{repo}`
+- `GET /repos/{owner}/{repo}/pulls/{number}`
+- `GET /repos/{owner}/{repo}/pulls/{number}/files` (paginated)
+- `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
+- `GET /repos/{owner}/{repo}/commits/{sha}/check-runs`
+- `GET /repos/{owner}/{repo}/commits/{sha}/statuses`
+- `GET /search/issues`

@@ -9,6 +9,7 @@ import {
   CloudAgentBillingError,
   currentPaymentReturnPath,
 } from './CloudAgentBillingError';
+import { SessionDollarVisibilityProvider } from './session-dollar-visibility';
 
 type BillingErrorProps = ComponentProps<typeof CloudAgentBillingError>;
 
@@ -129,5 +130,33 @@ describe('CloudAgentBillingError', () => {
         minimumRequiredMicrodollars: 5_000_000,
       })
     ).toBe('Available: $5.00 · Need at least $5.00');
+  });
+});
+
+describe('CloudAgentBillingError hidden session dollars', () => {
+  it('hides balance amounts while keeping the message and action', () => {
+    const html = renderToStaticMarkup(
+      createElement(SessionDollarVisibilityProvider, {
+        hideDollarValues: true,
+        children: createElement(CloudAgentBillingError, {
+          failure: {
+            code: 'INSUFFICIENT_CREDITS',
+            payer: { type: 'user', id: 'u1' },
+            retryable: false,
+            remainingMicrodollars: 1_250_000,
+            minimumRequiredMicrodollars: 2_000_000,
+          },
+          presentation: personal,
+        }),
+      })
+    );
+
+    expect(html).toContain(
+      'Your account needs more credits for Cloud Agent compute. Add credits, then send a new message.'
+    );
+    expect(html).toContain('Add credits');
+    expect(html).not.toContain('$');
+    expect(html).not.toContain('Available:');
+    expect(html).not.toContain('Need at least');
   });
 });

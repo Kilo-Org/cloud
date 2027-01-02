@@ -10,6 +10,7 @@ import { Alert, Platform } from 'react-native';
 import { i18n } from '@/i18n';
 import { createSecureStorePreference } from '@/lib/hooks/secure-store-preference';
 import { TRACKING_PROMPT_DISMISSED_KEY } from '@/lib/storage-keys';
+import { resetTrackingDecision, resolveTrackingDecision } from '@/lib/telemetry/tracking-decision';
 
 /**
  * Remembers the user's "Not now" choice on the install-attribution pre-prompt.
@@ -26,6 +27,7 @@ const dismissedStore = createSecureStorePreference<boolean>({
 /** Reset the remembered "Not now" choice (sign-out teardown). */
 export function clearTrackingPromptDismissed(): void {
   dismissedStore.clear();
+  resetTrackingDecision();
 }
 
 /**
@@ -48,6 +50,7 @@ export function useTrackingPermissionPrompt(enabled: boolean): void {
         // mark them unreachable.
         await dismissedStore.whenLoaded();
         if (dismissedStore.get()) {
+          resolveTrackingDecision();
           return;
         }
 
@@ -68,10 +71,12 @@ export function useTrackingPermissionPrompt(enabled: boolean): void {
               'error.operation': 'get_permission',
             },
           });
+          resolveTrackingDecision();
           return;
         }
 
         if (currentStatus !== PermissionStatus.UNDETERMINED) {
+          resolveTrackingDecision();
           return;
         }
 
@@ -85,6 +90,8 @@ export function useTrackingPermissionPrompt(enabled: boolean): void {
 
           try {
             await requestTrackingPermissionsAsync();
+            // The OS-level ATT outcome is final, even if the effect unmounted.
+            resolveTrackingDecision();
           } catch (error) {
             Sentry.captureException(error, {
               tags: {
@@ -102,7 +109,13 @@ export function useTrackingPermissionPrompt(enabled: boolean): void {
               i18n.t('consent.installAttributionRequestFailedTitle'),
               i18n.t('consent.installAttributionRequestFailedMessage'),
               [
-                { text: i18n.t('common.cancel'), style: 'cancel' },
+                {
+                  text: i18n.t('common.cancel'),
+                  style: 'cancel',
+                  onPress: () => {
+                    resolveTrackingDecision();
+                  },
+                },
                 {
                   text: i18n.t('common.retry'),
                   onPress: () => {
@@ -124,6 +137,7 @@ export function useTrackingPermissionPrompt(enabled: boolean): void {
               style: 'cancel',
               onPress: () => {
                 dismissedStore.set(true);
+                resolveTrackingDecision();
               },
             },
             {

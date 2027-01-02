@@ -501,6 +501,7 @@ export async function handleUsageEndpointRequest<Body>(
     model: requestedModelLowerCased,
   });
   if (upstreamErrorResponse) {
+    void response.body?.cancel().catch(() => undefined);
     emitGatewayApiMetrics({ ...metricsParams, completeRequestMs: ttfbMs });
     return upstreamErrorResponse;
   }

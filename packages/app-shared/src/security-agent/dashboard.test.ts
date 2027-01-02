@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   buildSecurityDashboardMetricValues,
   buildSecurityDashboardMetrics,
+  getActionPostureCounts,
+  getSlaComplianceTone,
   type DashboardStats,
 } from './dashboard';
 
@@ -32,6 +34,75 @@ function makeStats(overrides: Partial<DashboardStats> = {}): DashboardStats {
     ...overrides,
   } satisfies DashboardStats;
 }
+
+describe('getSlaComplianceTone', () => {
+  it('maps compliance percentages to the canonical tone boundaries', () => {
+    expect(getSlaComplianceTone(0)).toBe('danger');
+    expect(getSlaComplianceTone(69)).toBe('danger');
+    expect(getSlaComplianceTone(70)).toBe('warning');
+    expect(getSlaComplianceTone(89)).toBe('warning');
+    expect(getSlaComplianceTone(90)).toBe('neutral');
+    expect(getSlaComplianceTone(100)).toBe('neutral');
+  });
+});
+
+describe('getActionPostureCounts', () => {
+  it('derives posture counts and decision percentage from analysis totals', () => {
+    expect(
+      getActionPostureCounts({
+        total: 10,
+        exploitable: 2,
+        needsReview: 3,
+        triageComplete: 1,
+        analyzing: 1,
+        notAnalyzed: 1,
+        failed: 1,
+      })
+    ).toEqual({
+      total: 10,
+      exploitable: 2,
+      decisionsPending: 3,
+      analysisIncomplete: 4,
+      noImmediateAction: 1,
+      decisionPercentage: 30,
+    });
+  });
+
+  it('returns zero percentage and no immediate action when no findings exist', () => {
+    expect(
+      getActionPostureCounts({
+        total: 0,
+        exploitable: 0,
+        needsReview: 0,
+        triageComplete: 0,
+        analyzing: 0,
+        notAnalyzed: 0,
+        failed: 0,
+      })
+    ).toEqual({
+      total: 0,
+      exploitable: 0,
+      decisionsPending: 0,
+      analysisIncomplete: 0,
+      noImmediateAction: 0,
+      decisionPercentage: 0,
+    });
+  });
+
+  it('clamps noImmediateAction at zero when buckets exceed the total', () => {
+    const counts = getActionPostureCounts({
+      total: 2,
+      exploitable: 2,
+      needsReview: 2,
+      triageComplete: 1,
+      analyzing: 0,
+      notAnalyzed: 0,
+      failed: 0,
+    });
+
+    expect(counts.noImmediateAction).toBe(0);
+  });
+});
 
 describe('buildSecurityDashboardMetricValues', () => {
   it('derives shared counts, severity buckets, percentage, and tones once', () => {

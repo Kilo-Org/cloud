@@ -132,4 +132,74 @@ describe('answerParts', () => {
       ])
     ).toEqual([]);
   });
+
+  it('updates the trailing streaming part without traversing the copied prefix twice', () => {
+    let reads = 0;
+    const countingArray = (items: readonly Part[]): readonly Part[] => {
+      const target = [...items];
+      const wrap = (array: Part[]): readonly Part[] =>
+        new Proxy(array, {
+          get(value, property, receiver) {
+            if (property === 'slice') {
+              return (start?: number, end?: number) => {
+                const sliced = value.slice(start, end);
+                reads += sliced.length;
+                return wrap(sliced);
+              };
+            }
+            if (property === Symbol.iterator) {
+              return function* iterate() {
+                for (const item of value) {
+                  reads += 1;
+                  yield item;
+                }
+              };
+            }
+            return Reflect.get(value, property, receiver);
+          },
+        });
+      return wrap(target);
+    };
+
+    const original: readonly Part[] = [
+      {
+        id: 's1:answering:0',
+        sessionID: 's1',
+        messageID: 's1:answering',
+        type: 'text',
+        text: 'a',
+      },
+      {
+        id: 's1:answering:1',
+        sessionID: 's1',
+        messageID: 's1:answering',
+        type: 'text',
+        text: 'b',
+      },
+      {
+        id: 's1:answering:2',
+        sessionID: 's1',
+        messageID: 's1:answering',
+        type: 'text',
+        text: 'c',
+      },
+    ];
+    const parts = countingArray(original);
+
+    const next = answerParts({
+      sessionId: 's1',
+      parts,
+      event: { kind: 'delta', text: 'd' },
+      now: 1,
+    });
+
+    expect(reads).toBe(original.length);
+    expect(next).toHaveLength(original.length);
+    expect(next[2]).toMatchObject({ id: 's1:answering:2', text: 'cd' });
+    expect(next[2]).not.toBe(original[2]);
+    expect(original[2]).toMatchObject({ text: 'c' });
+    expect(next).not.toBe(parts);
+    expect(next[0]).toBe(original[0]);
+    expect(next[1]).toBe(original[1]);
+  });
 });

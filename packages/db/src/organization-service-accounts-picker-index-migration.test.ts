@@ -1,0 +1,149 @@
+/**
+ * Guards the concurrent partial composite index that serves the org-picker
+ * service-account query ordering and active filter. Like
+ * `migration-journal.test.ts` this reads the generated files and schema
+ * definitions only, so it runs without a database.
+ */
+import { describe, expect, it } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as schema from './schema';
+
+const MIGRATION_TAG = '0639_organization_service_accounts_picker_index';
+const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
+const INDEX_NAME = 'IDX_organization_service_accounts_org_active_name_user';
+
+type WhereQuery = { sql: string; params: unknown[] };
+
+function indexDefinitions(table: PgTable) {
+  const config = getTableConfig(table);
+  const dialect = new PgDialect();
+  return new Map(
+    config.indexes.map(index => {
+      const where = index.config.where;
+      return [
+        index.config.name,
+        {
+          columns: index.config.columns.map(column => {
+            const name = (column as { name?: unknown }).name;
+            return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+          }),
+          unique: index.config.unique,
+          concurrently: index.config.concurrently,
+          where: where ? (dialect.sqlToQuery(where) as WhereQuery) : null,
+        },
+      ];
+    })
+  );
+}
+
+function readMigrationSql(): string {
+  return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
+}
+
+describe('organization service accounts picker index', () => {
+  it('declares the active picker index as concurrent in the schema', () => {
+    const indexes = indexDefinitions(schema.organization_service_accounts);
+    expect(indexes.get(INDEX_NAME)).toEqual({
+      columns: ['organization_id', 'name', 'kilo_user_id'],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: '"organization_service_accounts"."status" = \'active\' AND "organization_service_accounts"."deleted_at" IS NULL',
+        params: [],
+      },
+    });
+    expect(indexes.get('IDX_organization_service_accounts_org_id')).toEqual({
+      columns: ['organization_id'],
+      unique: false,
+      concurrently: undefined,
+      where: null,
+    });
+    expect(indexes.get('IDX_organization_service_accounts_org_active')).toEqual({
+      columns: ['organization_id'],
+      unique: false,
+      concurrently: undefined,
+      where: {
+        sql: '"organization_service_accounts"."deleted_at" IS NULL',
+        params: [],
+      },
+    });
+  });
+
+  it('links the generated snapshot to the previous migration and records the index', () => {
+    const migrationsDir = path.join(__dirname, 'migrations');
+    const journal = JSON.parse(
+      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
+    ) as { entries: { idx: number; when: number; tag: string }[] };
+    const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
+    expect(entry).toBeDefined();
+    if (!entry) throw new Error('missing journal entry');
+    expect(entry.idx).toBe(639);
+    expect(entry.when).toBeGreaterThan(1798557614439);
+    for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+      expect(entry.when).toBeGreaterThan(earlier.when);
+    }
+
+    const previousSnapshot = JSON.parse(
+      fs.readFileSync(path.join(migrationsDir, 'meta', '0638_snapshot.json'), 'utf-8')
+    ) as { id: string };
+    const currentSnapshot = JSON.parse(
+      fs.readFileSync(path.join(migrationsDir, 'meta', '0639_snapshot.json'), 'utf-8')
+    ) as {
+      prevId: string;
+      tables: Record<string, { indexes: Record<string, unknown> }>;
+    };
+    expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+    const table = currentSnapshot.tables['public.organization_service_accounts'];
+    const indexes = Object.keys(table?.indexes ?? {});
+    expect(indexes).toContain(INDEX_NAME);
+    expect(indexes).toContain('IDX_organization_service_accounts_org_id');
+    expect(indexes).toContain('IDX_organization_service_accounts_org_active');
+    expect(table?.indexes[INDEX_NAME]).toMatchObject({
+      name: INDEX_NAME,
+      columns: [
+        { expression: 'organization_id', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'name', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' },
+      ],
+      isUnique: false,
+      where:
+        '"organization_service_accounts"."status" = \'active\' AND "organization_service_accounts"."deleted_at" IS NULL',
+      concurrently: true,
+      method: 'btree',
+    });
+  });
+
+  it('records the migration in the migration journal', () => {
+    const migrationsDir = path.join(__dirname, 'migrations');
+    const journal = JSON.parse(
+      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
+    ) as { entries: { idx: number; tag: string }[] };
+    expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
+  });
+
+  it('breaks out a retry-safe concurrent index build with no blocking DDL', () => {
+    const sql = readMigrationSql();
+    const tokens = sql.split('--> statement-breakpoint').map(token => token.trim());
+    expect(tokens).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      `DROP INDEX CONCURRENTLY IF EXISTS "${INDEX_NAME}";`,
+      `CREATE INDEX CONCURRENTLY "${INDEX_NAME}" ON "organization_service_accounts" USING btree ("organization_id","name","kilo_user_id") WHERE "organization_service_accounts"."status" = 'active' AND "organization_service_accounts"."deleted_at" IS NULL;`,
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
+
+    const withoutConcurrent = sql
+      .replace(/DROP INDEX CONCURRENTLY IF EXISTS "[^"]+"/g, '')
+      .replace(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY/g, '');
+    expect(withoutConcurrent).not.toMatch(/CREATE (?:UNIQUE )?INDEX\b/);
+    expect(withoutConcurrent).not.toMatch(/DROP INDEX\b/);
+    expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
+    expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
+  });
+});

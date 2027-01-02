@@ -1097,6 +1097,7 @@ describe('startEnkryptInputGuardrail', () => {
       unavailable_reason: null,
       added_latency_ms: 237,
       deadline_ms: 60_000,
+      max_scan_characters: 100_000,
       scans: [
         {
           ...scanReport,
@@ -1188,6 +1189,7 @@ describe('startEnkryptInputGuardrail', () => {
       unavailable_reason: null,
       added_latency_ms: null,
       deadline_ms: 60_000,
+      max_scan_characters: 100_000,
       scans: [],
     });
   });
@@ -1718,6 +1720,7 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
     expect(enkryptCallRateLimiter.tryAcquire).toHaveBeenCalledWith(23);
     const report = await guardrail.report();
     expect(report?.deadline_ms).toBe(2_000);
+    expect(report?.max_scan_characters).toBe(30_000);
     expect(report?.scans[0]).toMatchObject({
       error: 'rate_limited',
       attempts: 0,

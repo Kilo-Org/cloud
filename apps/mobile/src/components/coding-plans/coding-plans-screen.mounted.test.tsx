@@ -9,6 +9,7 @@ import { renderWithProviders } from '@/test/render-with-providers';
 import { CodingPlansListView } from './coding-plans-screen';
 import { formatTimestamp, subscription, texts } from './coding-plans-screen.test-helpers';
 
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScreenScrollView' }));

@@ -35,6 +35,20 @@ export function codingPlanStatusLabelKey(status: CodingPlanDisplayStatus): strin
   return STATUS_LABEL_KEYS[status];
 }
 
+export const CODING_PLAN_STATUS_BADGE_CLASS = {
+  active: 'border-good-tile-border bg-good-tile-bg',
+  pending_cancellation: 'border-warn-tile-border bg-warn-tile-bg',
+  past_due: 'border-danger-tile-border bg-danger-tile-bg',
+  canceled: 'border-border bg-hair-soft',
+} satisfies Record<CodingPlanDisplayStatus, string>;
+
+export const CODING_PLAN_STATUS_BADGE_TEXT_CLASS = {
+  active: 'text-good',
+  pending_cancellation: 'text-warn',
+  past_due: 'text-destructive',
+  canceled: 'text-muted-foreground',
+} satisfies Record<CodingPlanDisplayStatus, string>;
+
 const BILLING_DATE_LABEL_KEYS = {
   ended: 'codingPlans.billingDateEndedAt',
   grace: 'codingPlans.billingDateGraceExpires',
@@ -113,6 +127,44 @@ export function partitionCodingPlanSubscriptions(
     return left.id.localeCompare(right.id);
   });
   return { live, ended };
+}
+
+/** Whether the card offers the destructive cancel-at-period-end action. */
+export function canCancelCodingPlan(
+  subscription: Pick<CodingPlanSubscription, 'status' | 'cancelAtPeriodEnd'>
+): boolean {
+  return subscription.status === 'active' && !subscription.cancelAtPeriodEnd;
+}
+
+/** The detail screen's one content state: loading, first-load error, empty, or the subscription. */
+export type CodingPlanDetailState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | { readonly kind: 'empty' }
+  | { readonly kind: 'ready'; readonly subscription: CodingPlanSubscription };
+
+/**
+ * Derive the detail screen's visible state from its read. A pending first read
+ * shows the loading skeleton, a failed read with no payload shows the error
+ * state, a missing payload shows the empty state, and any settled subscription
+ * is ready — even while a background refetch is failing.
+ */
+export function deriveCodingPlanDetailState({
+  isPending,
+  isError,
+  data,
+}: Readonly<{
+  isPending: boolean;
+  isError: boolean;
+  data: CodingPlanSubscription | null | undefined;
+}>): CodingPlanDetailState {
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  if (data == null) {
+    return isError ? { kind: 'error' } : { kind: 'empty' };
+  }
+  return { kind: 'ready', subscription: data };
 }
 
 /** The screen's one content state: loading, first-load error, empty, or rows (possibly stale). */

@@ -5,6 +5,7 @@ import {
   buildHomeWidgetPresentation,
   buildHomeWidgetPresentationTimeline,
   emptyHomeWidgetDetails,
+  homeWidgetPresentationTimelineBoundaries,
   glanceableSessionTitle,
   homeWidgetRefreshAt,
   homeWidgetDataSchema,
@@ -644,6 +645,28 @@ describe('native Home presentation timeline', () => {
     expect(buildHomeWidgetPresentationTimeline(data, now + GLANCEABLE_STALE_MS)).toHaveLength(2);
     data.snapshot.status = 'privacy';
     expect(buildHomeWidgetPresentationTimeline(data, now)).toHaveLength(1);
+  });
+
+  it('computes the timeline boundaries independently of presentation building', () => {
+    const data = buildHomeWidgetData({
+      ...scope,
+      sessions: [{ status: 'scheduled', scheduledAt: '2026-10-09T10:05:00Z' }],
+    });
+    const wake = now + 5 * 60 * 1000;
+    const boundaries = homeWidgetPresentationTimelineBoundaries(data, now);
+    expect(boundaries).toEqual([now, wake, wake + 15 * 60 * 1000, now + GLANCEABLE_STALE_MS]);
+    expect(boundaries).toEqual(
+      buildHomeWidgetPresentationTimeline(data, now).map(entry => entry.at)
+    );
+  });
+
+  it('preserves the existing timeline entries for a non-finite now', () => {
+    const data = buildHomeWidgetData({ ...scope, sessions: [] });
+    const timeline = buildHomeWidgetPresentationTimeline(data, Number.NaN);
+    expect(timeline).toHaveLength(1);
+    expect(Number.isNaN(timeline[0]?.at)).toBe(true);
+    expect(timeline[0]?.home).toEqual(buildHomeWidgetPresentation(data, Number.NaN));
+    expect(homeWidgetPresentationTimelineBoundaries(data, Number.NaN)).toHaveLength(1);
   });
 
   it('publishes one wake and its strictly later retry, never a duplicate instant', () => {

@@ -10,13 +10,6 @@ import {
   InternalReadProxyMintRequestSchema,
   InternalReadProxyRevokeRequestSchema,
   InternalReadProxyRevokeSubjectRequestSchema,
-  STS_INTERNAL_READ_PROXY_AXIOM_READ,
-  STS_INTERNAL_READ_PROXY_BILLING_READ,
-  STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
-  STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
-  STS_INTERNAL_READ_PROXY_POSTHOG_READ,
-  STS_INTERNAL_READ_PROXY_PYLON_READ,
-  STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_SCOPE_WORKLOADS,
   UTS_STAFF_AUTHORIZATION_HEADER,
@@ -44,7 +37,13 @@ import {
 import { AuditDO } from './audit-do';
 import { signDoRpcCall } from './do-rpc-auth';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env, type ProxyConfig } from './env';
-import { findRoute, type AuthenticatedToken, type RouteDeps } from './routes';
+import {
+  findRoute,
+  type AuthenticatedToken,
+  type RouteConnectionRefusal,
+  type RouteDeps,
+  type RouteExecutor,
+} from './routes';
 import {
   buildQueryAuditEvent,
   jsonResponse,
@@ -83,107 +82,6 @@ const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
   retryAfterSeconds: 10,
 };
 
-type WorkloadDataRoute = Readonly<{
-  service: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
-  scope: string;
-  workloads: readonly string[];
-}>;
-
-const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
-  string,
-  WorkloadDataRoute
->([
-  [
-    INTERNAL_READ_PROXY_PATHS.axiomApl,
-    {
-      service: 'axiom',
-      scope: STS_INTERNAL_READ_PROXY_AXIOM_READ.scope,
-      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_AXIOM_READ.scope],
-    },
-  ],
-  [
-    INTERNAL_READ_PROXY_PATHS.dbExplain,
-    {
-      service: 'db',
-      scope: STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope,
-      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope],
-    },
-  ],
-  ...(
-    [
-      INTERNAL_READ_PROXY_PATHS.sentryProjectsList,
-      INTERNAL_READ_PROXY_PATHS.sentryIssuesList,
-      INTERNAL_READ_PROXY_PATHS.sentryIssuesGet,
-      INTERNAL_READ_PROXY_PATHS.sentryIssuesEvents,
-      INTERNAL_READ_PROXY_PATHS.sentryEventsGet,
-      INTERNAL_READ_PROXY_PATHS.sentryReleasesGet,
-      INTERNAL_READ_PROXY_PATHS.sentryStatsGet,
-    ] as const
-  ).map((path): readonly [string, WorkloadDataRoute] => [
-    path,
-    {
-      service: 'sentry',
-      scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
-      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_SENTRY_READ.scope],
-    },
-  ]),
-  ...(
-    [
-      INTERNAL_READ_PROXY_PATHS.posthogFlagsList,
-      INTERNAL_READ_PROXY_PATHS.posthogFlagsGet,
-      INTERNAL_READ_PROXY_PATHS.posthogFlagsStatus,
-      INTERNAL_READ_PROXY_PATHS.posthogFlagsDependents,
-      INTERNAL_READ_PROXY_PATHS.posthogFlagsScheduledChanges,
-    ] as const
-  ).map((path): readonly [string, WorkloadDataRoute] => [
-    path,
-    {
-      service: 'posthog',
-      scope: STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope,
-      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope],
-    },
-  ]),
-  ...(
-    [
-      INTERNAL_READ_PROXY_PATHS.billingCloudflareUsage,
-      INTERNAL_READ_PROXY_PATHS.billingVercelCharges,
-      INTERNAL_READ_PROXY_PATHS.billingAwsCost,
-      INTERNAL_READ_PROXY_PATHS.billingAxiomIngest,
-    ] as const
-  ).map((path): readonly [string, WorkloadDataRoute] => [
-    path,
-    {
-      service: 'billing',
-      scope: STS_INTERNAL_READ_PROXY_BILLING_READ.scope,
-      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_BILLING_READ.scope],
-    },
-  ]),
-  ...(
-    [
-      INTERNAL_READ_PROXY_PATHS.pylonIssuesSearch,
-      INTERNAL_READ_PROXY_PATHS.pylonIssuesGet,
-      INTERNAL_READ_PROXY_PATHS.pylonIssuesMessages,
-    ] as const
-  ).map((path): readonly [string, WorkloadDataRoute] => [
-    path,
-    {
-      service: 'pylon',
-      scope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
-      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_PYLON_READ.scope],
-    },
-  ]),
-  ...(
-    [INTERNAL_READ_PROXY_PATHS.cloudflarePprof, INTERNAL_READ_PROXY_PATHS.tracesWaterfall] as const
-  ).map((path): readonly [string, WorkloadDataRoute] => [
-    path,
-    {
-      service: 'perf-profile',
-      scope: STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope,
-      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope],
-    },
-  ]),
-]);
-
 function ledgerAuth(
   env: Env,
   stub: DurableObjectStub<TokenLedgerDO>,
@@ -215,6 +113,33 @@ async function recordQueryAuditShard(
   }
 }
 
+function classifyPreparedDispatch(
+  connection: RouteExecutor | RouteConnectionRefusal | undefined,
+  requestAttributes: AuditEvent['data']['attributes'] | undefined
+): PreparedDispatch {
+  return typeof connection === 'function' && requestAttributes !== undefined
+    ? { kind: 'ready', executor: connection, requestAttributes }
+    : {
+        kind: 'refused',
+        refusal:
+          connection === undefined || typeof connection === 'function'
+            ? { status: 'unavailable', retryAfterSeconds: 30 }
+            : connection,
+      };
+}
+
+function queryAuditRecorder(
+  env: Env,
+  config: ProxyConfig,
+  tokenId: string
+): (event: AuditEvent) => Promise<void> {
+  return async event => {
+    if (!(await recordQueryAuditShard(env, config, tokenId, event))) {
+      throw new Error('audit_record_refused');
+    }
+  };
+}
+
 // Bounded isolate cache of strictly immutable token metadata (tokenId, subject, service,
 // permissionGeneration, createdAt, allowedBuckets) and per-token rate-window deadlines. NEVER
 // caches authorization, liveness, revocation, or eligibility: every request still verifies live
@@ -230,8 +155,20 @@ type CachedTokenMeta = {
 };
 const tokenMetaCache = new Map<string, CachedTokenMeta>();
 
+/** Reads an entry and marks it most recently used so eviction follows LRU, not insertion order. */
+function getCachedTokenMeta(tokenHash: string): CachedTokenMeta | undefined {
+  const entry = tokenMetaCache.get(tokenHash);
+  if (entry !== undefined) {
+    tokenMetaCache.delete(tokenHash);
+    tokenMetaCache.set(tokenHash, entry);
+  }
+  return entry;
+}
+
 function setCachedTokenMeta(tokenHash: string, entry: CachedTokenMeta): void {
-  if (!tokenMetaCache.has(tokenHash) && tokenMetaCache.size >= MAX_TOKEN_META_CACHE) {
+  if (tokenMetaCache.has(tokenHash)) {
+    tokenMetaCache.delete(tokenHash);
+  } else if (tokenMetaCache.size >= MAX_TOKEN_META_CACHE) {
     const oldestKey = tokenMetaCache.keys().next().value;
     if (oldestKey !== undefined) tokenMetaCache.delete(oldestKey);
   }
@@ -239,7 +176,7 @@ function setCachedTokenMeta(tokenHash: string, entry: CachedTokenMeta): void {
 }
 
 function rememberTokenMeta(tokenHash: string, token: AuthenticatedToken): void {
-  const existing = tokenMetaCache.get(tokenHash);
+  const existing = getCachedTokenMeta(tokenHash);
   setCachedTokenMeta(tokenHash, {
     token,
     service: token.service,
@@ -254,9 +191,10 @@ function rememberRateLimited(
   service: InternalReadProxyKnownService,
   rateLimitedUntilMs: number
 ): void {
-  const existing = tokenMetaCache.get(tokenHash);
+  const existing = getCachedTokenMeta(tokenHash);
   if (existing !== undefined) {
     existing.rateLimitedUntilMs = rateLimitedUntilMs;
+    setCachedTokenMeta(tokenHash, existing);
     return;
   }
   setCachedTokenMeta(tokenHash, { service, rateLimitedUntilMs });
@@ -522,6 +460,9 @@ async function handleRequestWithTrace(
       if (!isInternalReadProxyServiceEnabled(parsed.data.service)) {
         return manageResponse({ status: 'forbidden', reason: 'service_not_enabled' });
       }
+      if (parsed.data.allowedGrants !== undefined && !config.r2GrantsV2Enabled) {
+        return manageResponse({ status: 'forbidden', reason: 'r2_grants_v2_disabled' });
+      }
       prefetchWebEligibilityToken(env, waitUntil);
       const eligibility = await authDeps.checkWebEligibility(subject, waitUntil);
       if (!eligibility.ok) {
@@ -739,11 +680,11 @@ async function handleRequestWithTrace(
     const { service, operation } = route;
     const rawToken = extractBearer(request, 'authorization');
     // STS workload branch: a non-`kilo_irp_` bearer reaches workload verification ONLY on routes
-    // explicitly listed in `WORKLOAD_DATA_ROUTES`. Every other route refuses before reading the
-    // body, calling the verifier, or touching any ledger.
+    // that opt in with `allowWorkload: true`. Every other route refuses before reading the body,
+    // calling the verifier, or touching any ledger.
     if (rawToken !== null && !rawToken.startsWith(INTERNAL_READ_PROXY_TOKEN_PREFIX)) {
-      const workloadRoute = WORKLOAD_DATA_ROUTES.get(url.pathname);
-      if (workloadRoute === undefined || workloadRoute.service !== service) {
+      const workloadRouteAuth = route.workloadAuth;
+      if (workloadRouteAuth === undefined) {
         return jsonResponse({ status: 'unauthorized' }, 401);
       }
       authDeps.verifier.warm({ waitUntil, issuers: 'sts' });
@@ -758,7 +699,7 @@ async function handleRequestWithTrace(
       const workloadRouteRequest = workloadRouteParsed.request;
       const workloadAuth = await verifyQueryWorkloadToken(
         request,
-        { scope: workloadRoute.scope, workloads: workloadRoute.workloads },
+        { scope: workloadRouteAuth.scope, workloads: workloadRouteAuth.workloads },
         authDeps.verifier,
         waitUntil
       );
@@ -772,7 +713,7 @@ async function handleRequestWithTrace(
           : jsonResponse({ status: 'unauthorized' }, 401);
       }
       const workloadTokenId = workloadAuth.jti;
-      const workloadService = workloadRoute.service;
+      const workloadService = workloadRouteAuth.service;
       let workloadLedger = tokenLedgerStub(env, config, workloadService);
       const workloadNowMs = deps.nowMs?.();
       const workloadClock = workloadNowMs === undefined ? {} : { nowMs: workloadNowMs };
@@ -785,16 +726,7 @@ async function handleRequestWithTrace(
           .catch(() => undefined),
         workloadRouteRequest.buildAuditMetadata().catch(() => undefined),
       ]);
-      const dispatch: PreparedDispatch =
-        typeof connection === 'function' && requestAttributes !== undefined
-          ? { kind: 'ready', executor: connection, requestAttributes }
-          : {
-              kind: 'refused',
-              refusal:
-                connection === undefined || typeof connection === 'function'
-                  ? { status: 'unavailable', retryAfterSeconds: 30 }
-                  : connection,
-            };
+      const dispatch = classifyPreparedDispatch(connection, requestAttributes);
       const admittedEvent =
         dispatch.kind === 'ready'
           ? buildQueryAuditEvent(
@@ -917,11 +849,7 @@ async function handleRequestWithTrace(
         auditTokenId: workloadTokenId,
         lease: fencedLease,
         dispatch,
-        recordAudit: async event => {
-          if (!(await recordQueryAuditShard(env, config, workloadTokenId, event))) {
-            throw new Error('audit_record_refused');
-          }
-        },
+        recordAudit: queryAuditRecorder(env, config, workloadTokenId),
         waitUntil,
         releaseLease: async (outcomeEvent, options) => {
           try {
@@ -1077,11 +1005,7 @@ async function handleRequestWithTrace(
         auditTokenId: authToken.tokenId,
         lease,
         dispatch,
-        recordAudit: async event => {
-          if (!(await recordQueryAuditShard(env, config, authToken.tokenId, event))) {
-            throw new Error('audit_record_refused');
-          }
-        },
+        recordAudit: queryAuditRecorder(env, config, authToken.tokenId),
         waitUntil,
         releaseLease: async (outcomeEvent, options) => {
           try {
@@ -1138,16 +1062,7 @@ async function handleRequestWithTrace(
       }
 
       const [connection, requestAttributes] = await Promise.all([connectPromise, metadataPromise]);
-      const dispatch: PreparedDispatch =
-        typeof connection === 'function' && requestAttributes !== undefined
-          ? { kind: 'ready', executor: connection, requestAttributes }
-          : {
-              kind: 'refused',
-              refusal:
-                connection === undefined || typeof connection === 'function'
-                  ? { status: 'unavailable', retryAfterSeconds: 30 }
-                  : connection,
-            };
+      const dispatch = classifyPreparedDispatch(connection, requestAttributes);
       return { kind: 'authorized', authority, dispatch };
     };
 
@@ -1165,7 +1080,7 @@ async function handleRequestWithTrace(
           )
         : undefined;
 
-    let liveCachedMeta = tokenMetaCache.get(tokenHash);
+    let liveCachedMeta = getCachedTokenMeta(tokenHash);
     if (liveCachedMeta !== undefined) {
       if (liveCachedMeta.token !== undefined && effectiveNowMs >= liveCachedMeta.token.expiresAt) {
         tokenMetaCache.delete(tokenHash);
@@ -1177,6 +1092,9 @@ async function handleRequestWithTrace(
       ) {
         tokenMetaCache.delete(tokenHash);
         liveCachedMeta = undefined;
+      } else if (liveCachedMeta.service === service) {
+        // Refresh recency so live entries for this service behave as an LRU cache.
+        setCachedTokenMeta(tokenHash, liveCachedMeta);
       }
     }
     const rateLimitedResponse = (retryAfterSeconds: number) =>

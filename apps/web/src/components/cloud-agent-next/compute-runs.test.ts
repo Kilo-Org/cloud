@@ -49,6 +49,28 @@ describe('formatComputeRunTime', () => {
     expect(normalize(text)).toBe('3:10 PM – now');
   });
 
+  it('shows an open run as ending now even when the legacy flag is false', () => {
+    const text = formatComputeRunTime(
+      { startedAt: '2026-11-12T15:10:00.000Z', stoppedAt: null, running: false },
+      now,
+      'UTC'
+    );
+    expect(normalize(text)).toBe('3:10 PM – now');
+  });
+
+  it('uses the recorded stop time even when the legacy running flag is true', () => {
+    const text = formatComputeRunTime(
+      {
+        startedAt: '2026-11-12T13:00:00.000Z',
+        stoppedAt: '2026-11-12T13:52:00.000Z',
+        running: true,
+      },
+      now,
+      'UTC'
+    );
+    expect(normalize(text)).toBe('1:00 – 1:52 PM');
+  });
+
   it('includes the date for earlier days and for runs that cross midnight', () => {
     expect(
       normalize(

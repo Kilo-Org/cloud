@@ -67,7 +67,8 @@ vi.mock('../router/handlers/organization-membership.js', () => ({
   assertOrganizationMembership: membership,
 }));
 vi.mock('../sandbox-selection.js', () => ({ getSandboxSelectionCapabilities: offers }));
-const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
+const { authMiddleware, clearScopedAdmissionCaches, sessionReaderResourceMetadata } =
+  await import('./auth.js');
 const { validateKiloToken } = await import('../validate-kilo-token.js');
 
 describe('UTS allocation-offers admission', () => {
@@ -84,6 +85,7 @@ describe('UTS allocation-offers admission', () => {
     (await fixture).mint({ ...claims, ...overrides });
 
   beforeEach(() => {
+    clearScopedAdmissionCaches();
     vi.clearAllMocks();
     vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });

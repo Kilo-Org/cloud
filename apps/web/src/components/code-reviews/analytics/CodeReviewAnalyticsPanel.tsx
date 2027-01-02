@@ -461,7 +461,6 @@ export function CodeReviewAnalyticsPanel({
               }
             : previous
         );
-        void queryClient.invalidateQueries(scopeFilter);
         toast.success(
           result.enabled ? 'Analytics collection enabled' : 'Analytics collection paused'
         );

@@ -9,13 +9,8 @@ import {
   type ToolCallMessagePartProps,
   type EnrichedPartState,
 } from '@assistant-ui/react';
-import {
-  TextPartRenderer,
-  ReasoningPartRenderer,
-  FilePartRenderer,
-  SubtaskPartRenderer,
-  UnknownPartRenderer,
-} from '../part-content';
+import { TextPartRenderer, FilePartRenderer } from '../chat-part-content';
+import { ReasoningPartRenderer, SubtaskPartRenderer, UnknownPartRenderer } from '../part-content';
 import { MessageErrorBoundary } from '../MessageErrorBoundary';
 import { isPartStreaming, type Part } from '../types';
 import { AgentWorkGroup } from './AgentWorkGroup';

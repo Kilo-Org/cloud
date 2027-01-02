@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { nextFixtureId } from '@kilocode/web-shared/tests/helpers/fixture-id.helper';
 import { insertTestModelStats } from '@/tests/helpers/model-stats.helper';
 import { modelStats } from '@kilocode/db/schema';
 import type { ModelStatsChartData } from '@kilocode/db/schema';
@@ -10,7 +11,7 @@ import { syncInternalUsageStats } from './sync-internal-data';
 jest.mock('@/lib/posthog-query', () => ({ posthogQuery: jest.fn() }));
 
 const mockPosthogQuery = jest.mocked(posthogQuery);
-const suffix = Math.random().toString(36).slice(2, 8);
+const suffix = nextFixtureId('fixture');
 const normalizedName = `claude-internal-sync-${suffix}`;
 const openrouterId = `anthropic/${normalizedName}`;
 const oldUpdatedAt = '2000-01-01T00:00:00.000Z';

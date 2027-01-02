@@ -237,6 +237,36 @@ export function AccountCredentialsCard({
   const restoreDoneFocus = useRef(false);
   const headerCreate = useRef<HTMLButtonElement | null>(null);
   const refreshButton = useRef<HTMLButtonElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const revokeOpenerRef = useRef<HTMLElement | null>(null);
+  const revokeConfirmedRef = useRef(false);
+  const revokeSucceededRef = useRef(false);
+  const restoreRevokeFocus = useRef(false);
+  const revokeFocusWatchRef = useRef<(() => void) | null>(null);
+  const clearRevokeFocusWatch = useCallback(() => {
+    if (revokeFocusWatchRef.current) {
+      document.removeEventListener('focusin', revokeFocusWatchRef.current, true);
+      revokeFocusWatchRef.current = null;
+    }
+  }, []);
+  const watchRevokeFocus = useCallback(() => {
+    if (revokeFocusWatchRef.current) return;
+    const cancel = () => {
+      restoreRevokeFocus.current = false;
+      document.removeEventListener('focusin', cancel, true);
+      if (revokeFocusWatchRef.current === cancel) revokeFocusWatchRef.current = null;
+    };
+    revokeFocusWatchRef.current = cancel;
+    document.addEventListener('focusin', cancel, true);
+  }, []);
+  const canFocus = (element: HTMLElement | null): element is HTMLElement =>
+    element !== null &&
+    element.isConnected &&
+    element !== document.body &&
+    element !== document.documentElement &&
+    !(element as { disabled?: unknown }).disabled;
+  const fallbackFocusTarget = () =>
+    [headerCreate.current, refreshButton.current, cardRef.current].find(canFocus) ?? null;
   const focusCreate = useCallback((field: HTMLInputElement | null) => {
     if (field && restoreCreateFocus.current) {
       restoreCreateFocus.current = false;
@@ -256,21 +286,33 @@ export function AccountCredentialsCard({
   const reset = useCallback(() => {
     restoreCreateFocus.current = false;
     restoreDoneFocus.current = false;
+    revokeOpenerRef.current = null;
+    revokeConfirmedRef.current = false;
+    revokeSucceededRef.current = false;
+    restoreRevokeFocus.current = false;
+    clearRevokeFocusWatch();
     setSecret(undefined);
     setCopied(false);
     setRevoke(undefined);
     setChangeState({ status: 'idle' });
-  }, []);
+  }, [clearRevokeFocusWatch]);
+  useEffect(
+    () => () => {
+      clearRevokeFocusWatch();
+    },
+    [clearRevokeFocusWatch]
+  );
   const { retired, retire, lifetime } = useUtsCardLifecycle(queryKey, reset);
   const seedUsable = initialKeys !== undefined && !invalidatedInitialKeys.has(initialKeys);
-  const keys = useQuery({
+  const keys = useQuery<Load>({
     queryKey,
     enabled: !retired && sessionRef !== null,
     gcTime: 0,
     retry: false,
     initialData: seedUsable ? { status: 'ready' as const, keys: initialKeys } : undefined,
     initialDataUpdatedAt: seedUsable ? (initialKeysFetchedAt ?? Date.now()) : undefined,
-    staleTime: seedUsable ? INITIAL_KEYS_STALE_TIME_MS : 0,
+    staleTime: query => (query.state.data?.status === 'ready' ? INITIAL_KEYS_STALE_TIME_MS : 0),
+    refetchOnWindowFocus: false,
     queryFn: async ({
       signal,
     }): Promise<{ status: 'stale' } | Extract<Load, { status: 'ready' }>> => {
@@ -310,9 +352,36 @@ export function AccountCredentialsCard({
     createAvailable && (createOpen ?? (load.status === 'ready' && load.keys.length === 0));
 
   useEffect(() => {
+    if (restoreRevokeFocus.current) {
+      if (pending) {
+        watchRevokeFocus();
+        return undefined;
+      }
+      clearRevokeFocusWatch();
+      restoreRevokeFocus.current = false;
+      const opener = revokeOpenerRef.current;
+      const target =
+        !revokeSucceededRef.current && canFocus(opener) ? opener : fallbackFocusTarget();
+      revokeOpenerRef.current = null;
+      revokeConfirmedRef.current = false;
+      const active = document.activeElement;
+      if (
+        active &&
+        active.isConnected &&
+        active !== document.body &&
+        active !== document.documentElement
+      ) {
+        return undefined;
+      }
+      if (canFocus(target)) target.focus();
+      return undefined;
+    }
     if (!restoreDoneFocus.current) return undefined;
-    const target = headerCreate.current ?? refreshButton.current;
-    if (pending || target === null || target.disabled) {
+    const target: HTMLElement | null =
+      [headerCreate.current as HTMLElement | null, refreshButton.current].find(
+        (element): element is HTMLElement => element !== null && element.isConnected
+      ) ?? (canFocus(cardRef.current) ? cardRef.current : null);
+    if (pending || target === null || Boolean((target as { disabled?: unknown }).disabled)) {
       // Wait for an enabled target, but yield to any other focus the user gives the page first.
       if (!pending && target === null) {
         restoreDoneFocus.current = false;
@@ -325,7 +394,12 @@ export function AccountCredentialsCard({
       return () => document.removeEventListener('focusin', cancel, true);
     }
     const active = document.activeElement;
-    if (active && active !== document.body && active !== document.documentElement) {
+    if (
+      active &&
+      active.isConnected &&
+      active !== document.body &&
+      active !== document.documentElement
+    ) {
       restoreDoneFocus.current = false;
       return undefined;
     }
@@ -348,6 +422,9 @@ export function AccountCredentialsCard({
     const signal = lifetime.current?.signal;
     if (sessionRef === null || !signal || signal.aborted || busy.current) return;
     restoreDoneFocus.current = false;
+    restoreRevokeFocus.current = false;
+    clearRevokeFocusWatch();
+    revokeSucceededRef.current = false;
     busy.current = true;
     setChangeState({ status: 'pending' });
     setSecret(undefined);
@@ -434,6 +511,9 @@ export function AccountCredentialsCard({
         setSecret(created.token);
       }
       await keys.refetch();
+      if (change.action === 'revoke' && failedMessage === null) {
+        revokeSucceededRef.current = true;
+      }
       if (failedMessage !== null && !signal.aborted) {
         setChangeState({ status: 'failed', message: failedMessage });
       }
@@ -500,7 +580,12 @@ export function AccountCredentialsCard({
   }
 
   return (
-    <Card id={organization ? undefined : 'personal-access-tokens'}>
+    <Card
+      ref={cardRef}
+      id={organization ? undefined : 'personal-access-tokens'}
+      tabIndex={-1}
+      className="outline-none"
+    >
       <CardHeader className="sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-1.5">
           <CardTitle className="flex items-center gap-2">
@@ -980,8 +1065,13 @@ export function AccountCredentialsCard({
                           className="min-h-11 hover:border-status-destructive-border hover:bg-status-destructive-surface hover:text-status-destructive"
                           disabled={pending}
                           aria-label={`Revoke ${key.name}`}
-                          onClick={() => {
+                          onClick={event => {
                             restoreDoneFocus.current = false;
+                            restoreRevokeFocus.current = false;
+                            clearRevokeFocusWatch();
+                            revokeOpenerRef.current = event.currentTarget;
+                            revokeConfirmedRef.current = false;
+                            revokeSucceededRef.current = false;
                             setRevoke(key);
                           }}
                         >
@@ -1007,7 +1097,35 @@ export function AccountCredentialsCard({
             if (!open) setRevoke(undefined);
           }}
         >
-          <AlertDialogContent>
+          <AlertDialogContent
+            onCloseAutoFocus={event => {
+              const opener = revokeOpenerRef.current;
+              const confirmed = revokeConfirmedRef.current;
+              if (!confirmed) {
+                revokeOpenerRef.current = null;
+                if (canFocus(opener)) {
+                  event.preventDefault();
+                  opener.focus();
+                }
+                return;
+              }
+              if (pending) {
+                restoreRevokeFocus.current = true;
+                watchRevokeFocus();
+                event.preventDefault();
+                return;
+              }
+              clearRevokeFocusWatch();
+              revokeOpenerRef.current = null;
+              revokeConfirmedRef.current = false;
+              const target =
+                revokeSucceededRef.current || !canFocus(opener) ? fallbackFocusTarget() : opener;
+              if (canFocus(target)) {
+                event.preventDefault();
+                target.focus();
+              }
+            }}
+          >
             <AlertDialogHeader>
               <AlertDialogTitle>Revoke {credential}?</AlertDialogTitle>
               <AlertDialogDescription>
@@ -1020,6 +1138,7 @@ export function AccountCredentialsCard({
                 className="min-h-11"
                 variant="destructive"
                 onClick={() => {
+                  revokeConfirmedRef.current = true;
                   if (revoke) void changeKey({ action: 'revoke', id: revoke.id });
                   setRevoke(undefined);
                 }}

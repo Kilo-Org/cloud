@@ -695,7 +695,7 @@ async function observe(flags: Flags): Promise<void> {
       `fake-LLM observation failed: HTTP ${requests.status}`
     );
   }
-  const counts = (await requests.json()) as { chatCompletions?: unknown };
+  const counts = await requests.json<{ chatCompletions?: unknown }>();
   const observation: Record<string, unknown> = {
     schemaVersion: 1,
     runId: descriptor.runId,
@@ -711,7 +711,7 @@ async function observe(flags: Flags): Promise<void> {
         `fake-LLM gate observation failed: HTTP ${status.status}`
       );
     }
-    const body = (await status.json()) as { engaged?: unknown };
+    const body = await status.json<{ engaged?: unknown }>();
     observation.gate = { tag, engaged: body.engaged === true };
   }
   console.log(JSON.stringify(observation, null, 2));
@@ -729,7 +729,7 @@ async function gate(flags: Flags): Promise<void> {
   while (Date.now() < deadline) {
     const status = await fakeAdminFetch(`${base}/test/gate-status?tag=${encodeURIComponent(tag)}`);
     if (status.ok) {
-      const body = (await status.json()) as { engaged?: unknown };
+      const body = await status.json<{ engaged?: unknown }>();
       if (body.engaged === true) {
         engaged = true;
         break;

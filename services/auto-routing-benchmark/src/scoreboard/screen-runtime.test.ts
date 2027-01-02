@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -100,6 +100,25 @@ describe('screen worker runtime', () => {
       const third = checkpoint();
       await Promise.all([first, second, third]);
       expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ completed: 3 });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('continues checkpointing after an earlier write fails', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'candidate-screen-'));
+    try {
+      const nested = join(directory, 'nested');
+      const path = join(nested, 'screen.json');
+      let completed = 1;
+      const checkpoint = createScreenCheckpoint(path, () => ({ completed }));
+
+      await expect(checkpoint()).rejects.toThrow();
+
+      await mkdir(nested);
+      completed = 2;
+      await expect(checkpoint()).resolves.toBeUndefined();
+      expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ completed: 2 });
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

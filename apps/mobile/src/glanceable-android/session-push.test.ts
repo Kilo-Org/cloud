@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   _resetLiveActivitySwitchForTests,
   setLiveActivityEnabledValue,
@@ -7,22 +8,27 @@ import {
 } from '@/lib/glanceable/live-activity-switch';
 
 import {
+  _peekFollowedContentForTests,
   _resetSessionFollowForTests,
   applySessionLiveUpdate,
   approveFollowedSession,
   dismissFinishedSessionCard,
+  endAllSessionCards,
   followSession,
   isSessionFollowed,
+  restoreFollowedSessionCards,
   syncFollowedSessionCards,
 } from './session-follow';
 
 const mocks = vi.hoisted(() => ({
   postSessionCard: vi.fn(),
   dismissSessionCard: vi.fn(),
+  clearSessionApproval: vi.fn(),
   pruneSessionCards: vi.fn(),
   restoreSessionCard: vi.fn(),
   getStoredSessionCards: vi.fn<() => unknown[]>(() => []),
   registerAndroidSessionToken: vi.fn(),
+  registerAndroidSessionTokens: vi.fn(),
   releaseAndroidSessionToken: vi.fn(async () => {
     await Promise.resolve();
   }),
@@ -36,6 +42,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('./session-notification', () => ({
   postSessionCard: mocks.postSessionCard,
   dismissSessionCard: mocks.dismissSessionCard,
+  clearSessionApproval: mocks.clearSessionApproval,
   pruneSessionCards: mocks.pruneSessionCards,
   restoreSessionCard: mocks.restoreSessionCard,
   getStoredSessionCards: mocks.getStoredSessionCards,
@@ -43,6 +50,7 @@ vi.mock('./session-notification', () => ({
 
 vi.mock('@/lib/glanceable/session-activity-tokens-android', () => ({
   registerAndroidSessionToken: mocks.registerAndroidSessionToken,
+  registerAndroidSessionTokens: mocks.registerAndroidSessionTokens,
   releaseAndroidSessionToken: mocks.releaseAndroidSessionToken,
   retryAndroidSessionTokens: mocks.retryAndroidSessionTokens,
   setAndroidSessionScope: mocks.setAndroidSessionScope,
@@ -68,6 +76,20 @@ const RUNNING = {
   status: 'busy',
   statusUpdatedAt: '2026-10-12T09:48:00.000Z',
 };
+const OTHER_CTX = { userId: 'user-2', organizationId: 'org-2' };
+
+function permissionUpdate(approvalKey: string, updatedAt: string, title = RUNNING.title) {
+  return {
+    sessionId: 'session-1',
+    title,
+    statusKind: 'needsInput' as const,
+    statusSince: '2026-10-12T09:55:00.000Z',
+    scheduledAt: null,
+    awaitingPermission: true,
+    approvalKey,
+    updatedAt,
+  };
+}
 
 /** The card the module last handed to the native post. */
 function lastCard(): Record<string, unknown> {
@@ -161,6 +183,197 @@ describe('approveFollowedSession', () => {
     followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
 
     await expect(approveFollowedSession('session-1', 'd'.repeat(64))).resolves.toBe(false);
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
+  });
+
+  it('ignores an approval that resolves after the cards were ended', async () => {
+    const approvalKey = 'a'.repeat(64);
+    followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
+    await applySessionLiveUpdate(
+      'update',
+      permissionUpdate(approvalKey, '2026-10-12T10:01:00.000Z')
+    );
+    const deferred = Promise.withResolvers<{ kind: 'approved' }>();
+    mocks.runGlanceableApprove.mockReturnValueOnce(deferred.promise);
+
+    const pending = approveFollowedSession('session-1', approvalKey);
+    endAllSessionCards();
+    mocks.postSessionCard.mockClear();
+    mocks.clearSessionApproval.mockClear();
+    deferred.resolve({ kind: 'approved' });
+
+    await expect(pending).resolves.toBe(false);
+    expect(isSessionFollowed('session-1')).toBe(false);
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
+  });
+
+  it('ignores an approval for a restored card that resolves after the cards were ended', async () => {
+    const approvalKey = 'a'.repeat(64);
+    mocks.getStoredSessionCards.mockReturnValue([
+      { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1', approvalKey },
+    ]);
+    restoreFollowedSessionCards(CTX);
+    const deferred = Promise.withResolvers<{ kind: 'approved' }>();
+    mocks.runGlanceableApprove.mockReturnValueOnce(deferred.promise);
+
+    const pending = approveFollowedSession('session-1', approvalKey);
+    endAllSessionCards();
+    mocks.postSessionCard.mockClear();
+    mocks.clearSessionApproval.mockClear();
+    deferred.resolve({ kind: 'approved' });
+
+    await expect(pending).resolves.toBe(false);
+    expect(isSessionFollowed('session-1')).toBe(false);
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
+  });
+
+  it('ignores an approval that resolves after the session was re-followed under another scope', async () => {
+    const approvalKey = 'a'.repeat(64);
+    followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
+    await applySessionLiveUpdate(
+      'update',
+      permissionUpdate(approvalKey, '2026-10-12T10:01:00.000Z')
+    );
+    const deferred = Promise.withResolvers<{ kind: 'approved' }>();
+    mocks.runGlanceableApprove.mockReturnValueOnce(deferred.promise);
+
+    const pending = approveFollowedSession('session-1', approvalKey);
+    endAllSessionCards();
+    followSession({ ...RUNNING, title: 'Another account session' }, OTHER_CTX, NOW);
+    mocks.postSessionCard.mockClear();
+    deferred.resolve({ kind: 'approved' });
+
+    await expect(pending).resolves.toBe(false);
+    expect(isSessionFollowed('session-1')).toBe(true);
+    expect(_peekFollowedContentForTests('session-1')).toMatchObject({
+      title: 'Another account session',
+    });
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
+  });
+
+  it('ignores an approval that resolves after the session was re-followed in the same scope', async () => {
+    const approvalKey = 'a'.repeat(64);
+    followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
+    await applySessionLiveUpdate(
+      'update',
+      permissionUpdate(approvalKey, '2026-10-12T10:01:00.000Z')
+    );
+    const deferred = Promise.withResolvers<{ kind: 'approved' }>();
+    mocks.runGlanceableApprove.mockReturnValueOnce(deferred.promise);
+
+    const pending = approveFollowedSession('session-1', approvalKey);
+    endAllSessionCards();
+    followSession({ ...RUNNING, title: 'Fresh follow' }, CTX, NOW);
+    mocks.postSessionCard.mockClear();
+    deferred.resolve({ kind: 'approved' });
+
+    await expect(pending).resolves.toBe(false);
+    expect(isSessionFollowed('session-1')).toBe(true);
+    expect(_peekFollowedContentForTests('session-1')).toMatchObject({ title: 'Fresh follow' });
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+  });
+
+  it('ignores an approval that resolves after the auth epoch changed', async () => {
+    const approvalKey = 'a'.repeat(64);
+    followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
+    await applySessionLiveUpdate(
+      'update',
+      permissionUpdate(approvalKey, '2026-10-12T10:01:00.000Z')
+    );
+    const deferred = Promise.withResolvers<{ kind: 'approved' }>();
+    mocks.runGlanceableApprove.mockReturnValueOnce(deferred.promise);
+
+    const pending = approveFollowedSession('session-1', approvalKey);
+    bumpAuthEpoch();
+    mocks.postSessionCard.mockClear();
+    mocks.clearSessionApproval.mockClear();
+    deferred.resolve({ kind: 'approved' });
+
+    await expect(pending).resolves.toBe(false);
+    expect(_peekFollowedContentForTests('session-1')).toMatchObject({
+      awaitingPermission: true,
+      approvalKey,
+    });
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
+  });
+
+  it('preserves newer pushed content and a newer ask while recording the answered key', async () => {
+    const approvalKey = 'a'.repeat(64);
+    const newerKey = 'b'.repeat(64);
+    followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
+    await applySessionLiveUpdate(
+      'update',
+      permissionUpdate(approvalKey, '2026-10-12T10:01:00.000Z')
+    );
+    const deferred = Promise.withResolvers<{ kind: 'approved' }>();
+    mocks.runGlanceableApprove.mockReturnValueOnce(deferred.promise);
+
+    const pending = approveFollowedSession('session-1', approvalKey);
+    await applySessionLiveUpdate(
+      'update',
+      permissionUpdate(newerKey, '2026-10-12T10:02:00.000Z', 'Newer title')
+    );
+    mocks.postSessionCard.mockClear();
+    deferred.resolve({ kind: 'approved' });
+
+    await expect(pending).resolves.toBe(true);
+    expect(_peekFollowedContentForTests('session-1')).toMatchObject({
+      title: 'Newer title',
+      awaitingPermission: true,
+      approvalKey: newerKey,
+    });
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
+  });
+
+  it('records the answered key on a restored follow so a tray sync ignores the stale ask', async () => {
+    const approvalKey = 'f'.repeat(64);
+    mocks.getStoredSessionCards.mockReturnValue([
+      { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1', approvalKey },
+    ]);
+    restoreFollowedSessionCards(CTX);
+    mocks.runGlanceableApprove.mockResolvedValueOnce({ kind: 'approved' });
+
+    await expect(approveFollowedSession('session-1', approvalKey)).resolves.toBe(true);
+    expect(mocks.clearSessionApproval).toHaveBeenCalledWith('session-1', approvalKey);
+
+    syncFollowedSessionCards([{ ...RUNNING, status: 'permission' }], NOW);
+    expect(lastCard()).toMatchObject({ approvalKey: null });
+  });
+
+  it('drops the old scope follow identity when a restore carries the same session id', async () => {
+    const approvalKey = 'a'.repeat(64);
+    followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
+    await applySessionLiveUpdate(
+      'update',
+      permissionUpdate(approvalKey, '2026-10-12T10:01:00.000Z')
+    );
+    const deferred = Promise.withResolvers<{ kind: 'approved' }>();
+    mocks.runGlanceableApprove.mockReturnValueOnce(deferred.promise);
+
+    const pending = approveFollowedSession('session-1', approvalKey);
+    mocks.getStoredSessionCards.mockReturnValue([
+      {
+        sessionId: 'session-1',
+        userId: OTHER_CTX.userId,
+        organizationId: OTHER_CTX.organizationId,
+        approvalKey,
+      },
+    ]);
+    restoreFollowedSessionCards(OTHER_CTX);
+    mocks.postSessionCard.mockClear();
+    mocks.clearSessionApproval.mockClear();
+    deferred.resolve({ kind: 'approved' });
+
+    await expect(pending).resolves.toBe(false);
+    expect(_peekFollowedContentForTests('session-1')).toBeNull();
+    expect(mocks.releaseAndroidSessionToken).toHaveBeenCalledWith('session-1');
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
   });
 });
 

@@ -40,6 +40,7 @@ import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient, type ManagerEntry, type ManagerFolder } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
+import { runWithRpcTraceContext, type RpcTraceContext } from '../trace';
 import {
   PolicySnapshotSchema,
   bundleFolder,
@@ -232,12 +233,14 @@ function dueAt(state: RefresherState): number {
  * when a GitHub policy here needs it, together every 4 minutes, sooner after a signed
  * `secrets.modified` webhook (merged per 30-second window) or a policy change, and with backoff
  * after a failure of `/workloads` or `/shared`. A failed `/ci` read leaves CI bundles on their last
- * copy, marked stale, and holds back nothing else. Each read rebuilds every workload's bundle from
- * policy and pushes it to that workload's object. Concurrent reads, including the logins they need,
- * merge into one. It also owns the policy-change, reference and duplicate-value audit events. A stub can
- * call every prototype method, so everything but `ensureStarted`, `webhookSecret`,
- * `requestWebhookRefresh`, `buildBundleV2`, `knownWorkloads`, `refreshAll` and `alarm` is
- * ECMAScript-private: no caller reaches the folder seal key or the manager's folders.
+ * copy, marked stale, and holds back nothing else. Only `#refreshAll` (called by the alarm and
+ * `refreshAll`) rebuilds every workload's bundle via `#pushAll` and pushes it to that workload's
+ * object; on-demand `buildBundleV2` fills build only the requested workload. Concurrent reads,
+ * including the logins they need, merge into one. It also owns the policy-change, reference and
+ * duplicate-value audit events. A stub can call every prototype method, so everything but
+ * `ensureStarted`, `webhookSecret`, `requestWebhookRefresh`, `buildBundleV2`, `knownWorkloads`,
+ * `refreshAll` and `alarm` is ECMAScript-private: no caller reaches the folder seal key or the
+ * manager's folders.
  */
 export class RefresherDO extends DurableObject<Env> {
   /** The policies this object serves; a test fixture's subclass sets its own. */
@@ -307,11 +310,27 @@ export class RefresherDO extends DurableObject<Env> {
     });
   }
 
+  /** Counts in-flight refresher calls and alarms so test teardown can observe them. */
+  activeWork = 0;
+
+  #track<T>(work: () => Promise<T>): Promise<T> {
+    this.activeWork += 1;
+    return work().finally(() => {
+      this.activeWork -= 1;
+    });
+  }
+
   /**
    * Makes sure the alarm loop runs and records a policy change the last deploy introduced. Bundle
-   * objects call it in the background at most once a minute; it never sits on a read.
+   * objects call it in the background at most once per `REFRESHER_CHECK_INTERVAL_MS` (5 minutes:
+   * the 4-minute refresh interval plus 1 minute), and pushes or touches from the refresher suppress
+   * that check; it never sits on a read.
    */
-  async ensureStarted(capability?: string): Promise<void> {
+  ensureStarted(capability?: string): Promise<void> {
+    return this.#track(() => this.#ensureStarted(capability));
+  }
+
+  async #ensureStarted(capability?: string): Promise<void> {
     if (
       await doCapabilityRefused(
         this.env,
@@ -359,7 +378,11 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   /** Called by the Worker after it verified a `secrets.modified` webhook for this environment. */
-  async requestWebhookRefresh(capability?: string): Promise<void> {
+  requestWebhookRefresh(capability?: string): Promise<void> {
+    return this.#track(() => this.#requestWebhookRefresh(capability));
+  }
+
+  async #requestWebhookRefresh(capability?: string): Promise<void> {
     if (
       await doCapabilityRefused(
         this.env,
@@ -376,7 +399,19 @@ export class RefresherDO extends DurableObject<Env> {
     await this.#scheduleAlarm(now, false);
   }
 
-  async buildBundleV2(raw: BuildBundleRequest, capability?: string): Promise<VersionedFillResult> {
+  buildBundleV2(
+    raw: BuildBundleRequest,
+    capability?: string,
+    traceContext?: RpcTraceContext
+  ): Promise<VersionedFillResult> {
+    return this.#track(() => this.#buildBundleV2(raw, capability, traceContext));
+  }
+
+  async #buildBundleV2(
+    raw: BuildBundleRequest,
+    capability?: string,
+    traceContext?: RpcTraceContext
+  ): Promise<VersionedFillResult> {
     if (
       await doCapabilityRefused(
         this.env,
@@ -388,8 +423,10 @@ export class RefresherDO extends DurableObject<Env> {
     ) {
       return { status: 'unavailable' };
     }
-    const { workload, fillId } = BuildBundleRequestSchema.parse(raw);
-    return await this.#buildBundle(workload, fillId);
+    return await runWithRpcTraceContext(traceContext, async () => {
+      const { workload, fillId } = BuildBundleRequestSchema.parse(raw);
+      return await this.#buildBundle(workload, fillId);
+    });
   }
 
   /**
@@ -522,7 +559,11 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   /** One refresh now, regardless of the schedule. The alarm calls `#refreshAll` when due. */
-  async refreshAll(capability?: string): Promise<void> {
+  refreshAll(capability?: string): Promise<void> {
+    return this.#track(() => this.#refreshAllCalls(capability));
+  }
+
+  async #refreshAllCalls(capability?: string): Promise<void> {
     if (
       await doCapabilityRefused(
         this.env,
@@ -564,7 +605,7 @@ export class RefresherDO extends DurableObject<Env> {
   readonly #alarmRuns = new AlarmRuns();
 
   alarm(): Promise<void> {
-    return this.#alarmRuns.run(() => this.#runAlarm());
+    return this.#track(() => this.#alarmRuns.run(() => this.#runAlarm()));
   }
 
   async #runAlarm(): Promise<void> {

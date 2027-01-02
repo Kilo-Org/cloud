@@ -12,6 +12,7 @@ jest.mock('@/components/payment/CreditExpiryNotice', () => ({
   CreditExpiryNotice: () => null,
 }));
 jest.mock('@/components/subscriptions/helpers', () => ({
+  ...(jest.requireActual('@/components/subscriptions/helpers') as object),
   formatKiloPassCadenceLabel: () => 'Billed monthly',
 }));
 
@@ -123,6 +124,8 @@ describe('KiloPassSubscribeCard', () => {
     expect(html).toContain('ring-border-strong');
     expect(html).toContain('rounded-xl');
     expect(html).toContain('text-foreground text-2xl font-semibold tabular-nums');
+    expect(html).toMatch(/>\$\d+\.\d{2}</);
+    expect(html).toMatch(/>\/month</);
     expect(html).not.toContain('border-border/60');
     expect(html).not.toContain('shadow-sm');
   });

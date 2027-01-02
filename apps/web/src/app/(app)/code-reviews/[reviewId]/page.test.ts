@@ -1,27 +1,37 @@
 import React from 'react';
-import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
+import { QueryClient } from '@tanstack/react-query';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.helper';
 
 const REVIEW_ID = '00000000-0000-0000-0000-000000000000';
 const QUERY_KEY = ['codeReviews', 'get', { reviewId: REVIEW_ID }];
 const STREAM_QUERY_KEY = ['codeReviews', 'getReviewStreamInfo', { reviewId: REVIEW_ID }];
-const REVIEW_DETAIL_DATA = {
-  success: true,
-  review: { id: REVIEW_ID },
-  attempts: [],
-  tokenUsage: { input: 0, output: 0, cached: 0 },
-};
 const STREAM_INFO_DATA = {
   success: true,
   cloudAgentSessionId: '00000000-0000-4000-8000-000000000001',
   status: 'running',
   agentVersion: 'v2',
 };
+const REVIEW_DETAIL_DATA = {
+  success: true,
+  review: { id: REVIEW_ID },
+  attempts: [],
+  tokenUsage: { input: 0, output: 0, cached: 0 },
+  streamInfo: STREAM_INFO_DATA,
+};
+const RESOLVED_AUTH = { user: { id: 'user-1' } };
+let detailQueryExecutions = 0;
+let streamQueryExecutions = 0;
 
-const mockGetUserFromAuthOrRedirect =
-  jest.fn<(path?: string) => Promise<{ id: string; google_user_name: string }>>();
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockGetServerComponentUserOrRedirect = jest.fn<
+  (path?: string) => Promise<{
+    auth: Record<string, unknown>;
+    user: { id: string; google_user_name: string };
+  }>
+>();
+const mockCreateTRPCContext =
+  jest.fn<(options?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockHeaders = jest.fn<() => Promise<Headers>>();
 const mockCodeReviewDetailClient = jest.fn((_props: { reviewId: string }) => null);
@@ -31,14 +41,20 @@ type MockQueryOptions = {
 };
 const defaultGetQueryOptions = (_input: { reviewId: string }): MockQueryOptions => ({
   queryKey: QUERY_KEY,
-  queryFn: () => Promise.resolve(REVIEW_DETAIL_DATA),
+  queryFn: () => {
+    detailQueryExecutions += 1;
+    return Promise.resolve(REVIEW_DETAIL_DATA);
+  },
 });
 const defaultStreamInfoQueryOptions = (_input: {
   reviewId: string;
   attemptId?: string;
 }): MockQueryOptions => ({
   queryKey: STREAM_QUERY_KEY,
-  queryFn: () => Promise.resolve(STREAM_INFO_DATA),
+  queryFn: () => {
+    streamQueryExecutions += 1;
+    return Promise.resolve(STREAM_INFO_DATA);
+  },
 });
 const mockGetQueryOptions = jest.fn(defaultGetQueryOptions);
 const mockGetStreamInfoQueryOptions = jest.fn(defaultStreamInfoQueryOptions);
@@ -62,32 +78,14 @@ jest.mock('@trpc/tanstack-react-query', () => ({
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
 }));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentUserOrRedirect: mockGetServerComponentUserOrRedirect,
 }));
 jest.mock('./CodeReviewDetailClient', () => ({
   CodeReviewDetailClient: mockCodeReviewDetailClient,
 }));
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
-
-type PageElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
-type PageElement = React.ReactElement<PageElementProps>;
-
-function collectElements(node: React.ReactNode): PageElement[] {
-  if (!React.isValidElement<PageElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
-
-function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
-  if (!boundary) throw new Error('missing HydrationBoundary');
-  const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
-  const data = client.getQueryData(key);
-  client.clear();
-  return data;
-}
 
 async function loadPage() {
   return (await import('./page')).default;
@@ -101,9 +99,11 @@ async function renderPage() {
 describe('CodeReviewDetailPage prefetch', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockGetUserFromAuthOrRedirect.mockResolvedValue({
-      id: 'user-1',
-      google_user_name: 'Test User',
+    detailQueryExecutions = 0;
+    streamQueryExecutions = 0;
+    mockGetServerComponentUserOrRedirect.mockResolvedValue({
+      auth: RESOLVED_AUTH,
+      user: { id: 'user-1', google_user_name: 'Test User' },
     });
     mockHeaders.mockResolvedValue(new Headers());
     mockCreateTRPCContext.mockResolvedValue({
@@ -117,10 +117,11 @@ describe('CodeReviewDetailPage prefetch', () => {
   it('prefetches code review detail with the full request context and hydrates it', async () => {
     const page = await renderPage();
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith(
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith(
       `/users/sign_in?callbackPath=/code-reviews/${REVIEW_ID}`
     );
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: RESOLVED_AUTH });
     expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledWith(
       expect.objectContaining({
         router: {},
@@ -133,6 +134,8 @@ describe('CodeReviewDetailPage prefetch', () => {
     );
     expect(mockGetQueryOptions).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
     expect(mockGetStreamInfoQueryOptions).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
+    expect(detailQueryExecutions).toBe(1);
+    expect(streamQueryExecutions).toBe(0);
     expect(hydratedQueryData(page, QUERY_KEY)).toEqual(REVIEW_DETAIL_DATA);
     expect(hydratedQueryData(page, STREAM_QUERY_KEY)).toEqual(STREAM_INFO_DATA);
     const client = collectElements(page).find(
@@ -156,7 +159,7 @@ describe('CodeReviewDetailPage prefetch', () => {
   });
 
   it('redirects on unauthenticated requests before creating a tRPC context', async () => {
-    mockGetUserFromAuthOrRedirect.mockRejectedValueOnce(new Error('NEXT_REDIRECT'));
+    mockGetServerComponentUserOrRedirect.mockRejectedValueOnce(new Error('NEXT_REDIRECT'));
 
     await expect(renderPage()).rejects.toThrow('NEXT_REDIRECT');
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();

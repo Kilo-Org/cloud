@@ -8,6 +8,7 @@ import type {
   pendingLinkErrorMessage as PendingLinkErrorMessageFn,
 } from './PendingLinkForm';
 import { installLinkedom } from '@/tests/setup/installLinkedom';
+import { SHARED_AUTH_ERRORS } from './auth-error-classification';
 
 // @swc/jest compiles JSX with the classic runtime, so React must be global
 // for the component and these mock factories.
@@ -167,6 +168,15 @@ describe('pendingLinkErrorMessage', () => {
     expect(message.length).toBeGreaterThan(0);
     expect(message).not.toBe(pendingLinkErrorMessage('SOMETHING-UNKNOWN'));
   });
+
+  test.each(['LINKING-FAILED', 'ACCOUNT-ALREADY-LINKED', 'PROVIDER-ALREADY-LINKED'] as const)(
+    'uses the canonical shared error guidance for %s',
+    code => {
+      const body = SHARED_AUTH_ERRORS[code].body;
+      expect(body.kind).toBe('text');
+      expect(pendingLinkErrorMessage(code)).toBe(body.kind === 'text' ? body.text : '');
+    }
+  );
 
   test('falls back to a generic retryable message for unknown codes', () => {
     expect(pendingLinkErrorMessage('SOMETHING-UNKNOWN')).toContain('Try again');

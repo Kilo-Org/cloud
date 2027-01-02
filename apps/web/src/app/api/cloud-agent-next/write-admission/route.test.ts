@@ -102,6 +102,7 @@ test('checks the resolved organization payer rather than the caller balance', as
   jest.mocked(getBalanceAndOrgSettings).mockResolvedValueOnce({ balance: 0.5, payer });
   expect((await post()).status).toBe(402);
   expect((await post()).status).toBe(204);
+  expect(getBalanceAndOrgSettings).toHaveBeenCalledTimes(2);
   expect(getBalanceAndOrgSettings).toHaveBeenCalledWith(
     ORG,
     expect.objectContaining({ id: 'fixture-user' })
@@ -127,6 +128,24 @@ test.each([
         user: { id: 'fixture-user' },
       })
     );
+  }
+);
+
+test.each([
+  { label: 'sufficient balance', balance: 2, hasUserByokAvailable: false },
+  { label: 'low balance', balance: 0.5, hasUserByokAvailable: false },
+  { label: 'BYOK available', balance: 0.5, hasUserByokAvailable: true },
+])(
+  'refuses a model requiring billing reconnection with 403 when $label',
+  async ({ balance, hasUserByokAvailable }) => {
+    jest.mocked(getBalanceAndOrgSettings).mockResolvedValueOnce({ balance, payer });
+    jest.mocked(computeCloudAgentNextBalanceCheckEligibility).mockResolvedValueOnce({
+      isFree: false,
+      hasUserByokAvailable,
+      reconnectRequired: 'claude_billing',
+    });
+
+    expect((await post(ORG, true, 'anthropic/claude')).status).toBe(403);
   }
 );
 

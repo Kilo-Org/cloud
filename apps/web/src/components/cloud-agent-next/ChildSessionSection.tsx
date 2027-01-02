@@ -19,7 +19,6 @@ import {
   type ToolPartCountSnapshot,
 } from './child-session-status';
 import type { SessionStatus } from '@kilocode/cloud-agent-sdk/schemas';
-import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
 
 const MAX_NESTING_DEPTH = 5;
 const EMPTY_CHILD_MESSAGES: StoredMessage[] = [];
@@ -92,7 +91,28 @@ export function ChildSessionSection(props: ChildSessionSectionProps) {
       />
     );
   }
-  return <ChildSessionSectionBody {...props} />;
+  return <FallbackChildSessionSection {...props} />;
+}
+
+function FallbackChildSessionSection({
+  childMessages,
+  sessionId,
+  getChildMessages,
+  ...props
+}: ChildSessionSectionProps) {
+  const resolvedChildMessages = useMemo(() => {
+    if (childMessages !== undefined) return childMessages;
+    if (!sessionId || !getChildMessages) return EMPTY_CHILD_MESSAGES;
+    return getChildMessages(sessionId);
+  }, [childMessages, sessionId, getChildMessages]);
+  return (
+    <ChildSessionSectionBody
+      {...props}
+      sessionId={sessionId}
+      childMessages={resolvedChildMessages}
+      getChildMessages={getChildMessages}
+    />
+  );
 }
 
 function LiveChildSessionSection({
@@ -351,21 +371,6 @@ function getTaskModel(toolPart?: ToolPart): string | undefined {
   if (typeof providerID !== 'string' || providerID.length === 0) return undefined;
   if (typeof modelID !== 'string' || modelID.length === 0) return undefined;
   return formatModelRefName({ providerID, modelID });
-}
-
-/**
- * Extract the child session ID from a task tool part.
- * The session ID is stored in state.metadata.sessionId.
- */
-export function getTaskToolSessionId(toolPart: ToolPart): KiloSessionId | undefined {
-  if (toolPart.tool !== 'task') return undefined;
-  const state = toolPart.state;
-  if (state.status === 'running' || state.status === 'completed') {
-    const metadata = state.metadata;
-    const sessionId = getStringProperty(metadata, 'sessionId');
-    return sessionIdSchema.safeParse(sessionId).success ? (sessionId as KiloSessionId) : undefined;
-  }
-  return undefined;
 }
 
 function getLatestToolActivity(childMessages: StoredMessage[]): string | undefined {

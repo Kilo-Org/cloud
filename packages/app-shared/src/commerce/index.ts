@@ -13,6 +13,7 @@ export * from './credit-grant-kind';
 export * from './invoice-status';
 export * from './purchase-presentation';
 export * from './kilo-pass-org';
+export * from './kilo-pass-referrals';
 export * from './kilo-pass-tiers';
 export * from './store-purchase-messages';
 export * from './credit-expiry';

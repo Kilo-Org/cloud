@@ -15,14 +15,12 @@ export function AppTopbar({
 }: {
   initialOrganizationId?: string | null;
 }) {
-  const { title, subtitle, icon, extras, actions, hideTopbar } = usePageTitle();
-
-  if (hideTopbar) return null;
+  const { title, subtitle, icon, extras, actions } = usePageTitle();
 
   return (
     <header className="bg-background sticky top-0 z-10 h-14 shrink-0 border-b flex items-center">
       <div className="flex aspect-square h-14 items-center justify-center">
-        <SidebarTrigger className="-ml-1" />
+        <SidebarTrigger />
       </div>
 
       {title && (

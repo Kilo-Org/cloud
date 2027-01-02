@@ -55,9 +55,10 @@ describe('/enkrypt-usage ingress specifics', () => {
     );
   });
 
-  it('logs trace_id on a traced batch without changing the strict envelope', async () => {
+  it('attaches batch trace context and logs trace_id for a valid trace', async () => {
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const traceparent = `00-${traceId}-00f067aa0ba902b7-01`;
+    const tracestate = 'kilo=test';
     const second = {
       ...enkryptRecord,
       id: '1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b',
@@ -69,7 +70,7 @@ describe('/enkrypt-usage ingress specifics', () => {
         JSON.stringify({ records: [enkryptRecord, second] }),
         `Bearer ${taggedUsagePublishSecret}`,
         'POST',
-        { traceparent, tracestate: 'kilo=test' }
+        { traceparent, tracestate }
       ),
       ingress.env()
     );
@@ -79,11 +80,14 @@ describe('/enkrypt-usage ingress specifics', () => {
         kind: 'enkrypt_usage_batch',
         v: 1,
         record: { records: [enkryptRecord, second] },
+        trace_context: { traceparent, tracestate },
       },
       { contentType: 'json' }
     );
     expect(ingress.logs()[0]).toMatchObject({ trace_id: traceId });
     expect(ingress.logs()[1]).toMatchObject({ trace_id: traceId });
+    expect(JSON.stringify(ingress.logs())).not.toContain(traceparent);
+    expect(JSON.stringify(ingress.logs())).not.toContain(tracestate);
   });
 
   it('rejects a batch over the maximum number of records', async () => {

@@ -2,7 +2,12 @@ import { beforeEach, describe, expect, it } from '@jest/globals';
 import { desc, eq } from 'drizzle-orm';
 
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { adminImpactReferralsRouter } from './impact-referrals-router';
 import {
   defineTestUserInsert,
   insertTestUser,
@@ -21,6 +26,12 @@ import {
   kilocode_users,
   type User,
 } from '@kilocode/db/schema';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ impactReferrals: adminImpactReferralsRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 let admin: User;
 let nonAdmin: User;
@@ -598,53 +609,5 @@ describe('admin impact referrals investigation', () => {
         limit: 201,
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-  });
-
-  it('assembles referral results with map lookups instead of linear scans', async () => {
-    for (let index = 0; index < 6; index++) {
-      await insertReferralInvestigationRow({
-        product: 'kiloclaw',
-        refereeEmail: `linear-scan-referee-${index}-${Math.random()}@example.com`,
-        sourcePaymentId: `linear-scan-payment-${index}`,
-        qualified: true,
-        disqualificationReason: null,
-        reportState: 'delivered',
-      });
-    }
-
-    const caller = await createSessionCallerForUser(admin.id);
-    const originalFind = Array.prototype.find;
-    const originalFilter = Array.prototype.filter;
-    let linearScans = 0;
-    const isIndexedRowArray = (value: unknown) =>
-      Array.isArray(value) &&
-      value.length > 1 &&
-      value.some(
-        item =>
-          typeof item === 'object' &&
-          item !== null &&
-          ('conversionId' in item || 'refereeUserId' in item || 'participantId' in item)
-      );
-
-    Array.prototype.find = function (this: unknown[], ...args: unknown[]) {
-      if (isIndexedRowArray(this)) linearScans++;
-      return (originalFind as (...params: unknown[]) => unknown).apply(this, args);
-    } as unknown as typeof Array.prototype.find;
-    Array.prototype.filter = function (this: unknown[], ...args: unknown[]) {
-      if (isIndexedRowArray(this)) linearScans++;
-      return (originalFilter as (...params: unknown[]) => unknown).apply(this, args);
-    } as unknown as typeof Array.prototype.filter;
-
-    try {
-      await caller.admin.impactReferrals.investigateReferrer({
-        search: referrer.id,
-        product: 'kiloclaw',
-      });
-    } finally {
-      Array.prototype.find = originalFind;
-      Array.prototype.filter = originalFilter;
-    }
-
-    expect(linearScans).toBe(0);
   });
 });

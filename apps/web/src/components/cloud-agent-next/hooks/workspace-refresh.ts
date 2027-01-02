@@ -17,11 +17,48 @@ export async function refreshWorkspaceTabQueries(
       const pending = query.state.fetchStatus === 'fetching' ? query.promise : undefined;
       // Preserve a pending next page, but do not let its older response absorb this refresh.
       if (pending) await Promise.allSettled([pending]);
-      if (!canRefetch() || cache.get(query.queryHash) !== query) return;
-      await queryClient.refetchQueries(
-        { queryKey: query.queryKey, exact: true, type: 'active' },
-        { cancelRefetch: false, throwOnError: true }
-      );
+      if (
+        !canRefetch() ||
+        cache.get(query.queryHash) !== query ||
+        !query.isActive() ||
+        query.isDisabled() ||
+        query.isStatic()
+      ) {
+        return;
+      }
+      const fetchOptions = { cancelRefetch: false };
+      let promise: Promise<unknown>;
+      let restoreOptions: (() => void) | undefined;
+      if (query.queryType === 'infinite') {
+        // Refetch only the first page so later pages are dropped after success, not before.
+        const previousOptions = query.options;
+        const firstPageOptions = { ...previousOptions, pages: 1 } as typeof previousOptions;
+        promise = query.fetch(firstPageOptions, fetchOptions);
+        // `fetch` only applies the new options when it starts the fetch; overlapping calls reuse
+        // the in-flight fetch and must not restore or overwrite its options.
+        const appliedOptions = query.options;
+        if (appliedOptions !== previousOptions) {
+          // Keep first-page options through retries and paused resumes, which re-read query.options.
+          // Restore only if no newer options replaced ours while the fetch was pending or paused.
+          restoreOptions = () => {
+            if (query.options === appliedOptions) query.setOptions(previousOptions);
+          };
+        }
+      } else {
+        promise = query.fetch(undefined, fetchOptions);
+      }
+      if (query.state.fetchStatus === 'paused') {
+        void promise.then(
+          () => restoreOptions?.(),
+          () => restoreOptions?.()
+        );
+        return;
+      }
+      try {
+        await promise;
+      } finally {
+        restoreOptions?.();
+      }
     })
   );
   if (results.some(result => result.status === 'rejected')) {

@@ -9,7 +9,6 @@ import type { ExampleEntry } from './types';
 import { serviceUrl } from '../mobile-env';
 import { getService, portOffset } from '../services';
 import { renderLocalWorker } from '../auth/worker';
-import { stsOrigin } from '../auth/paths';
 
 const workerDir = 'services/cloud-agent-next';
 
@@ -91,7 +90,12 @@ test('local webhook dispatch mints only against the loopback broker and calls th
   );
   assert.equal(vars.ENVIRONMENT, 'development');
   assert.equal(vars.STS_ENVIRONMENT, 'development');
-  assert.equal(vars.STS_ISSUER, 'http://localhost:8825');
+  assert.equal(vars.STS_ISSUER, `http://localhost:${getService('sts').port}`);
+  assert.equal(vars.KILOCLAW_API_URL, `http://localhost:${getService('kiloclaw').port}`);
+  assert.equal(
+    vars.WEBHOOK_AGENT_URL,
+    `http://localhost:${getService('cloudflare-webhook-agent-ingest').port}`
+  );
   assert.deepEqual(
     services.find(binding => binding.binding === 'STS'),
     {
@@ -475,7 +479,7 @@ test('auto-creates blank shared callback secrets before syncing worker dev vars'
 
 test('model eval uses only the local issuer and no Secrets Store bindings', () => {
   const rendered = renderStrictWorker('services/model-eval-ingest');
-  assert.equal(rendered.vars.STS_ISSUER, stsOrigin);
+  assert.equal(rendered.vars.STS_ISSUER, `http://localhost:${getService('sts').port}`);
   assert.equal(
     rendered.vars.STS_RESOURCE_ORIGIN,
     `http://localhost:${getService('cloudflare-model-eval-ingest').port}`
@@ -488,7 +492,7 @@ test('renders the native session sync worker from its strict local profile', () 
   const rendered = renderStrictWorker(syncDir);
   const caller = rendered.services.find(binding => binding.binding === 'STS')?.props?.caller;
   assert.equal(rendered.vars.SECRETS_SOURCE, 'sts');
-  assert.equal(rendered.vars.STS_ISSUER, stsOrigin);
+  assert.equal(rendered.vars.STS_ISSUER, `http://localhost:${getService('sts').port}`);
   assert.equal(
     rendered.vars.STS_RESOURCE_ORIGIN,
     `http://localhost:${getService('cloudflare-session-sync').port}`

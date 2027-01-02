@@ -10,10 +10,13 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
+import {
+  canonicalOrLegacyGitHubInstallationSql,
+  organizationWorkflowGitHubConnectionSql,
+} from '@kilocode/db';
 import { hasGitHubReviewRepositoryAssignmentForOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { and, eq, inArray, isNull, notExists, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import { getGitHubRuntimeAuthorizationScope } from './runtime-authorization-scope';
 
 export type GitHubRuntimeAuthorizationRejectionReason =
@@ -270,33 +273,7 @@ function queryRuntimeAssociations(params: {
         // ambiguous). getGitHubRuntimeAssociationRejectionReason below still re-checks the same
         // association-level health fields so it stays correct for callers that fetch an
         // association through a different, unfiltered path (for example prepare-review-payload).
-        or(
-          and(
-            isNull(platform_integrations.github_installation_id),
-            // An unbound association must not be shadowing an already-canonicalized
-            // installation for this same raw installationId+appType; if one exists, this row
-            // is stale and must not be treated as a valid candidate.
-            notExists(
-              db
-                .select({ id: github_app_installations.id })
-                .from(github_app_installations)
-                .where(
-                  and(
-                    eq(github_app_installations.github_app_type, appType),
-                    eq(github_app_installations.installation_id, installationId)
-                  )
-                )
-            )
-          ),
-          and(
-            eq(github_app_installations.github_app_type, appType),
-            eq(github_app_installations.installation_id, installationId),
-            eq(github_app_installations.lifecycle_state, 'active'),
-            isNull(github_app_installations.suspended_at),
-            isNull(github_app_installations.deleted_at),
-            isNull(github_app_installations.auth_invalid_at)
-          )
-        )
+        canonicalOrLegacyGitHubInstallationSql()
       )
     );
 }

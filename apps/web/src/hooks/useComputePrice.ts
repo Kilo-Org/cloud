@@ -8,8 +8,9 @@ import { useComputeRatePresentation } from './useComputeRatePresentation';
 
 /** Prices Kilo-hosted containers. Other providers bill compute themselves, so they get no price. */
 export function useComputePrice(
-  organizationId?: string
+  organizationId?: string,
+  enabled = true
 ): (destination: SandboxAllocationRequest | SandboxDestination | undefined) => string | undefined {
-  const presentationOf = useComputeRatePresentation(organizationId);
+  const presentationOf = useComputeRatePresentation(organizationId, enabled);
   return destination => formatComputeRatePresentation(presentationOf(destination));
 }

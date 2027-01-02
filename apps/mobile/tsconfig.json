@@ -11,17 +11,19 @@
       "@/assets/*": ["./assets/*"]
     }
   },
-  // src/lib/env-keys.js, src/lib/android-notification-channels.js and
-  // src/lib/splash-branding.js carry @ts-check JSDoc contracts (env keys,
-  // silent Android channels, splash branding) read by app.config.ts and
-  // scripts/assert-expo-config.mjs. Explicitly listed so the check does not
-  // depend on some .ts file happening to import them.
+  // src/lib/env-keys.js, src/lib/android-notification-channels.js,
+  // src/lib/splash-branding.js and src/i18n/permission-prompt-keys.js carry
+  // @ts-check JSDoc contracts (env keys, silent Android channels, splash
+  // branding, iOS permission prompt keys) read by app.config.ts, its assertion
+  // script, and the artifact inspector. Explicitly listed so the check does
+  // not depend on some .ts file happening to import them.
   "include": [
     "**/*.ts",
     "**/*.tsx",
     "src/lib/env-keys.js",
     "src/lib/android-notification-channels.js",
     "src/lib/splash-branding.js",
+    "src/i18n/permission-prompt-keys.js",
     ".expo/types/**/*.ts",
     "expo-env.d.ts",
     "nativewind-env.d.ts"

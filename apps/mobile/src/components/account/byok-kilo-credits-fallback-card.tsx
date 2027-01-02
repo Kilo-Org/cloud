@@ -9,11 +9,12 @@ import { RotateCcw } from '@/components/ui/icons';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
-import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
-  assertCurrentMutationEpoch,
+  ensureMutationEpoch,
+  getMutationEpoch,
   isCurrentMutationEpoch,
-  settleCurrentMutation,
+  recordMutationEpoch,
+  withMutationAuthFence,
 } from '@/lib/hooks/mutation-auth-fence';
 import {
   isLatestMutationGeneration,
@@ -23,10 +24,6 @@ import { isRetryableTrpcError, readTrpcErrorField } from '@/lib/trpc-error';
 import { useTRPC } from '@/lib/trpc';
 
 type KiloCreditsFallback = { enabled: boolean };
-
-// Keep the epoch beside the original variables, never in the mutation input.
-// Weak keys survive a hook render without retaining completed operations.
-const operationEpochs = new WeakMap<object, number>();
 
 function FallbackTrailing({
   enabled,
@@ -201,8 +198,7 @@ export function ByokKiloCreditsFallbackCard({
 
   const setFallbackOptions = trpc.byok.setKiloCreditsFallback.mutationOptions({
     onMutate: async input => {
-      const authEpoch = operationEpochs.get(input) ?? currentAuthEpoch();
-      operationEpochs.set(input, authEpoch);
+      const authEpoch = ensureMutationEpoch(input);
       if (!isCurrentMutationEpoch(authEpoch)) {
         return undefined;
       }
@@ -221,7 +217,7 @@ export function ByokKiloCreditsFallbackCard({
       return { previous, generation, authEpoch };
     },
     onError: (error, input, context) => {
-      const authEpoch = context?.authEpoch ?? operationEpochs.get(input);
+      const authEpoch = context?.authEpoch ?? getMutationEpoch(input);
       if (
         context &&
         isCurrentMutationEpoch(authEpoch) &&
@@ -236,7 +232,7 @@ export function ByokKiloCreditsFallbackCard({
     },
     // eslint-disable-next-line max-params -- React Query passes (data, error, variables, context)
     onSettled: (_result, _error, input, context) => {
-      const authEpoch = context?.authEpoch ?? operationEpochs.get(input);
+      const authEpoch = context?.authEpoch ?? getMutationEpoch(input);
       if (isCurrentMutationEpoch(authEpoch)) {
         void queryClient.invalidateQueries({ queryKey });
       }
@@ -245,18 +241,8 @@ export function ByokKiloCreditsFallbackCard({
 
   const setFallback = useMutation({
     ...setFallbackOptions,
-    mutationFn: async (input, context) => {
-      const epoch = operationEpochs.get(input);
-      assertCurrentMutationEpoch(epoch);
-      if (!setFallbackOptions.mutationFn) {
-        throw new Error('No mutationFn found');
-      }
-      const result = await settleCurrentMutation(
-        epoch,
-        setFallbackOptions.mutationFn(input, context)
-      );
-      return result;
-    },
+    mutationFn: (input, context) =>
+      withMutationAuthFence(input, context, { mutationFn: setFallbackOptions.mutationFn }),
   });
 
   const enabled = query.data?.enabled;
@@ -282,8 +268,7 @@ export function ByokKiloCreditsFallbackCard({
         }
         const variables: { organizationId?: string; enabled: boolean } =
           organizationId === undefined ? { enabled: next } : { organizationId, enabled: next };
-        operationEpochs.set(variables, currentAuthEpoch());
-        setFallback.mutate(variables);
+        setFallback.mutate(recordMutationEpoch(variables));
       }}
     />
   );

@@ -13,6 +13,7 @@ import {
   MAX_IMPORT_ZIP_BYTES,
   type ImportCategory,
 } from '@kilocode/cloud-agent-profile/import';
+import type { ConfigImportPreview } from '@kilocode/cloud-agent-profile';
 import { useProfileMutations } from '@/hooks/useCloudAgentProfiles';
 import { createSelectionGuard, decodedBase64ByteLength, encodeArchiveFile } from './config-import';
 import {
@@ -27,12 +28,7 @@ import {
   type ImportSelectionState,
 } from './config-import-selection';
 import { ImportConfigCommands } from './ImportConfigCommands';
-import {
-  ImportIssues,
-  ImportSection,
-  type CategoryDiffData,
-  type ImportIssueView,
-} from './ImportConfigDiff';
+import { ImportIssues, ImportSection } from './ImportConfigDiff';
 
 type Props = {
   profileId: string;
@@ -41,10 +37,6 @@ type Props = {
 };
 
 type Status = 'idle' | 'reading' | 'previewing' | 'applying';
-
-type ServerPreview = Record<ImportCategory, CategoryDiffData<unknown>> & {
-  issues: ImportIssueView[];
-};
 
 const SECTION_TITLES: Record<ImportCategory, string> = {
   agents: 'Agents',
@@ -68,7 +60,7 @@ export function ImportConfigTab({ profileId, organizationId, readOnly = false }:
 
   const [fileName, setFileName] = useState<string | null>(null);
   const [archiveBody, setArchiveBody] = useState<string | null>(null);
-  const [preview, setPreview] = useState<ServerPreview | null>(null);
+  const [preview, setPreview] = useState<ConfigImportPreview | null>(null);
   const [selection, setSelection] = useState<ImportSelectionState>(NO_SELECTION);
   const [status, setStatus] = useState<Status>('idle');
   const [dragDepth, setDragDepth] = useState(0);
@@ -82,7 +74,7 @@ export function ImportConfigTab({ profileId, organizationId, readOnly = false }:
     ? IMPORT_CATEGORIES.some(category => selectableIds[category].length > 0)
     : false;
 
-  const showPreview = (result: ServerPreview) => {
+  const showPreview = (result: ConfigImportPreview) => {
     setPreview(result);
     setSelection(selectAll(getSelectableIds(result)));
   };

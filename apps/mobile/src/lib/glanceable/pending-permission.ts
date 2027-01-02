@@ -2,12 +2,11 @@ import { deriveApprovalKey } from '@kilocode/app-shared/approval-key';
 import { type ConnectionConfig, createConnection } from '@kilocode/cloud-agent-sdk';
 import { z } from 'zod';
 
+import { buildCloudAgentStreamConfig } from '@/lib/cloud-agent-stream';
 import {
   fetchCloudAgentStreamTicket,
   type FetchStreamTicketOptions,
 } from '@/lib/cloud-agent-stream-ticket';
-import { CLOUD_AGENT_WS_URL, WEB_BASE_URL } from '@/lib/config';
-import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-connection-lifecycle';
 
 import { PendingPermissionUnreadableError } from './pending-permission-unreadable-error';
 
@@ -166,34 +165,31 @@ export function readPendingPermissionIds(
       if (settled) {
         return;
       }
-      const url = new URL('/stream', CLOUD_AGENT_WS_URL);
-      url.searchParams.set('cloudAgentSessionId', input.cloudAgentSessionId);
-      connection = openConnection({
-        websocketUrl: url.toString(),
-        ticket,
-        websocketHeaders: { Origin: WEB_BASE_URL },
-        lifecycleHooks: createNativeUserWebConnectionLifecycleHooks(),
-        onEvent: event => {
-          if (event.streamEventType !== 'connected') {
-            return;
-          }
-          // A frame that lands after the deadline is not an answer.
-          if (now() >= deadlineAt) {
-            fail(new PendingPermissionTimeoutError());
-            return;
-          }
-          const parsed = connectedInteractionsSchema.safeParse(event.data);
-          if (!parsed.success) {
-            // An unreadable projection is no proof that nothing is pending.
-            fail(new PendingPermissionUnreadableError());
-            return;
-          }
-          settle(parsed.data.pendingInteractions.permissions.map(permission => permission.id));
-        },
-        onConnected: () => undefined,
-        onDisconnected: () => undefined,
-        onError: () => undefined,
-      });
+      connection = openConnection(
+        buildCloudAgentStreamConfig(input.cloudAgentSessionId, {
+          ticket,
+          onEvent: event => {
+            if (event.streamEventType !== 'connected') {
+              return;
+            }
+            // A frame that lands after the deadline is not an answer.
+            if (now() >= deadlineAt) {
+              fail(new PendingPermissionTimeoutError());
+              return;
+            }
+            const parsed = connectedInteractionsSchema.safeParse(event.data);
+            if (!parsed.success) {
+              // An unreadable projection is no proof that nothing is pending.
+              fail(new PendingPermissionUnreadableError());
+              return;
+            }
+            settle(parsed.data.pendingInteractions.permissions.map(permission => permission.id));
+          },
+          onConnected: () => undefined,
+          onDisconnected: () => undefined,
+          onError: () => undefined,
+        })
+      );
       // `createConnection` builds the transport; the caller opens it.
       connection.connect();
     } catch (error) {

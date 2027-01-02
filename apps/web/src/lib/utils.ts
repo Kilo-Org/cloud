@@ -1,7 +1,6 @@
 import type { PaymentMethodInfo } from './stripePaymentMethodInfo';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import type { ZodType } from 'zod';
 
 export { formatCents, formatDollars } from '@kilocode/app-shared/utils';
 
@@ -167,37 +166,6 @@ export function isValidUUID(str: string): boolean {
   return uuidRegex.test(str);
 }
 
-export async function parseResultJsonWithZodSchema<T>(
-  response: Response,
-  schema: ZodType<T>
-): Promise<T> {
-  if (!response.ok) {
-    let errorMessage = `Failed to fetch data: ${response.statusText}`;
-
-    try {
-      const errorData = await response.json();
-
-      // Check for API error message
-      if (
-        errorData &&
-        typeof errorData === 'object' &&
-        'error' in errorData &&
-        typeof errorData.error === 'string'
-      ) {
-        errorMessage = errorData.error;
-      }
-    } catch (_jsonError) {
-      // Keep the default error message if JSON parsing fails
-    }
-
-    throw new Error(errorMessage);
-  }
-
-  const jsonData = await response.json();
-
-  return schema.parse(jsonData);
-}
-
 /**
  * Converts the first character of a string to uppercase.
  * Note: This is NOT full title-casing (e.g., "hello world" → "Hello world", not "Hello World")
@@ -249,4 +217,23 @@ export function formatPaymentMethodDescription(info: PaymentMethodInfo): string 
     return `${brand} ending in ${info.last4}`;
   }
   return '';
+}
+
+/**
+ * Converts a Next.js searchParams object into URLSearchParams, preserving
+ * repeated array values in order and skipping entries whose value is undefined.
+ * Empty strings are preserved.
+ */
+export function toURLSearchParams(
+  search: Record<string, string | string[] | undefined> | undefined
+): URLSearchParams {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(search ?? {})) {
+    if (Array.isArray(value)) {
+      for (const item of value) params.append(key, item);
+    } else if (value !== undefined) {
+      params.set(key, value);
+    }
+  }
+  return params;
 }

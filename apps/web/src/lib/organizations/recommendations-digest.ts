@@ -1,6 +1,7 @@
 import pLimit from 'p-limit';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { unblockedAccountSql } from '@kilocode/db';
 import {
   organizations,
   organization_memberships,
@@ -9,7 +10,9 @@ import {
 } from '@kilocode/db/schema';
 import { getOrganizationRecommendations } from './recommendations';
 import { sendRecommendationsDigestEmail } from '@kilocode/web-shared/lib/email';
+import { redactEmailAddressesInAuditText } from '@kilocode/web-shared/lib/redact-email-addresses-in-text';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
 // Cap the number of recommendations listed in the email; the rest live on the
 // dashboard the email links to.
@@ -88,7 +91,8 @@ type DigestRecipient = {
 };
 
 // Resolve recipients from the primary immediately before delivery so a recent
-// membership removal cannot leak organization details through replica lag.
+// membership removal or account block cannot leak organization details through
+// replica lag.
 export async function getOrganizationOwnerRecipients(
   organizationId: string
 ): Promise<DigestRecipient[]> {
@@ -103,7 +107,8 @@ export async function getOrganizationOwnerRecipients(
       and(
         eq(organization_memberships.organization_id, organizationId),
         eq(organization_memberships.role, 'owner'),
-        eq(kilocode_users.is_bot, false)
+        eq(kilocode_users.is_bot, false),
+        unblockedAccountSql()
       )
     );
   return rows.flatMap(row => (row.email ? [{ userId: row.userId, email: row.email }] : []));
@@ -120,6 +125,11 @@ export type RecommendationsDigestDispatchSummary = {
 };
 
 type RecipientSendOutcome = 'sent' | 'duplicate' | 'failed';
+
+function scrubRecipientDeliveryError(error: unknown, recipientEmail: string): string {
+  const sanitized = sanitizeErrorForTelemetry(error, [recipientEmail]);
+  return redactEmailAddressesInAuditText(sanitized.message);
+}
 
 // Claim (org, recipient, week) before sending so the same owner can't get two
 // digests for one week. The unique (email_type, idempotency_key) index makes the
@@ -160,7 +170,7 @@ async function sendDigestToRecipientOnce(
     errorExceptInTest('[recommendationsDigest] recipient send failed', {
       organizationId,
       recipientUserId: recipient.userId,
-      error,
+      error: scrubRecipientDeliveryError(error, recipient.email),
     });
   }
 

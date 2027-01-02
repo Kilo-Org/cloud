@@ -308,6 +308,14 @@ describe('AWS BYOC connection authority', () => {
       reason: 'byoc_aws_not_ready',
       retryable: false,
     });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 422 }))
+    );
+    await expect(fetchAwsByocConnection(env, source)).rejects.toMatchObject({
+      reason: 'byoc_aws_not_ready',
+      retryable: false,
+    });
   });
   describe('production STS', () => {
     const MINTED = 'minted.byoc.token';

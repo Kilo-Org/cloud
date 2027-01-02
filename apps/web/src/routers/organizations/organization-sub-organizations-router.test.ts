@@ -19,10 +19,16 @@ import {
   addUserToOrganization,
   createOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import type { createCallerForUser as CreateCallerForUser } from '@/routers/test-utils';
+import type { RouterCaller } from '@/routers/router-test-caller';
+import type { organizationSubOrganizationsRouter as OrganizationSubOrganizationsRouterType } from './organization-sub-organizations-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
-let createCallerForUser: typeof CreateCallerForUser;
+type TestCaller = {
+  organizations: {
+    subOrganizations: RouterCaller<typeof OrganizationSubOrganizationsRouterType>;
+  };
+};
+let createCallerForUser: (userId: string) => Promise<TestCaller>;
 
 const mockAuthorizeAndPlan = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockQueryUsage = jest.fn<(...args: unknown[]) => Promise<unknown>>();
@@ -103,7 +109,19 @@ describe('organization sub-organizations router', () => {
   let unrelatedOrganization: Organization;
 
   beforeAll(async () => {
-    ({ createCallerForUser } = await import('@/routers/test-utils'));
+    const [
+      { createTRPCRouter },
+      { createCallerForRouter },
+      { organizationSubOrganizationsRouter },
+    ] = await Promise.all([
+      import('@kilocode/web-shared/lib/trpc/init'),
+      import('@/routers/router-test-caller'),
+      import('./organization-sub-organizations-router'),
+    ]);
+    const testRouter = createTRPCRouter({
+      organizations: createTRPCRouter({ subOrganizations: organizationSubOrganizationsRouter }),
+    });
+    createCallerForUser = (userId: string) => createCallerForRouter(testRouter, userId);
     const suffix = crypto.randomUUID();
     [
       owner,

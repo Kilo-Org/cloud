@@ -5,6 +5,7 @@ import type * as AnthropicModule from '@kilocode/web-shared/lib/ai-gateway/provi
 import type * as GoogleModule from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import type * as QwenModule from '@kilocode/web-shared/lib/ai-gateway/providers/qwen';
 import type * as CustomPricingModule from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
+import type * as AutoFreeConfigConstantsModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config.constants';
 import type * as ModelUtilsModule from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 
 jest.mock('server-only', () => {
@@ -43,12 +44,18 @@ describe('client-safe model imports', () => {
       const customPricing = jest.requireActual<typeof CustomPricingModule>(
         '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants'
       );
+      const autoFreeConfigConstants = jest.requireActual<typeof AutoFreeConfigConstantsModule>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config.constants'
+      );
       const modelUtils = jest.requireActual<typeof ModelUtilsModule>(
         '@kilocode/web-shared/lib/ai-gateway/model-utils'
       );
       expect(customPricing.EMPTY_CUSTOM_PRICING_CONFIG).toEqual({
         free_models: [],
         expensive_models: [],
+      });
+      expect(autoFreeConfigConstants.AUTO_FREE_FALLBACK_CONFIG).toEqual({
+        models: [{ model: 'openrouter/free', weight: 1, reasoning: { enabled: true } }],
       });
       expect(modelUtils.normalizeModelId(google.GEMMA_4_26B_A4B_IT_FREE_ID)).toBe(
         google.GEMMA_4_26B_A4B_IT_ID

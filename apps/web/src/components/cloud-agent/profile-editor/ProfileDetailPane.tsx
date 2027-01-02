@@ -18,7 +18,7 @@ import {
 } from '@/hooks/useCloudAgentProfiles';
 import type { ProfileOwnerType } from '@kilocode/cloud-agent-profile';
 import { OverviewTab } from './OverviewTab';
-import { getActiveProfileCollection } from './profile-tab-collections';
+import { PROFILE_COLLECTION_TABS, getActiveProfileCollection } from './profile-tab-collections';
 import { VarsTab } from './VarsTab';
 import { CommandsTab } from './CommandsTab';
 import { McpServersTab } from './McpServersTab';
@@ -149,23 +149,32 @@ export function ProfileDetailPane({
           {(
             [
               { id: 'overview', label: 'Overview', count: null },
-              { id: 'vars', label: 'Variables', count: overview.varCount },
+              { id: PROFILE_COLLECTION_TABS.vars, label: 'Variables', count: overview.varCount },
               {
-                id: 'commands',
+                id: PROFILE_COLLECTION_TABS.commands,
                 label: 'Setup',
                 count: overview.commandCount,
                 title: 'Setup Commands',
               },
               {
-                id: 'kilo-commands',
+                id: PROFILE_COLLECTION_TABS.kiloCommands,
                 label: 'Slash Cmds',
                 count: overview.kiloCommandCount,
                 title: 'Slash Commands',
               },
-              { id: 'mcps', label: 'MCP', count: overview.mcpServerCount, title: 'MCP servers' },
-              { id: 'skills', label: 'Skills', count: overview.skillCount },
-              { id: 'agents', label: 'Agents', count: overview.agentCount },
-              { id: 'instructions', label: 'Instructions', count: overview.instructionCount },
+              {
+                id: PROFILE_COLLECTION_TABS.mcpServers,
+                label: 'MCP',
+                count: overview.mcpServerCount,
+                title: 'MCP servers',
+              },
+              { id: PROFILE_COLLECTION_TABS.skills, label: 'Skills', count: overview.skillCount },
+              { id: PROFILE_COLLECTION_TABS.agents, label: 'Agents', count: overview.agentCount },
+              {
+                id: PROFILE_COLLECTION_TABS.instructions,
+                label: 'Instructions',
+                count: overview.instructionCount,
+              },
               { id: 'import', label: 'Import', count: null },
             ] as const
           ).map(tab => (
@@ -200,7 +209,7 @@ export function ProfileDetailPane({
             readOnly={readOnly}
           />
         </TabsContent>
-        <TabsContent value="vars" className="mt-0">
+        <TabsContent value={PROFILE_COLLECTION_TABS.vars} className="mt-0">
           {varsQuery.isLoading ? (
             <TabLoading />
           ) : varsQuery.error || !varsQuery.data ? (
@@ -215,7 +224,7 @@ export function ProfileDetailPane({
             />
           )}
         </TabsContent>
-        <TabsContent value="commands" className="mt-0">
+        <TabsContent value={PROFILE_COLLECTION_TABS.commands} className="mt-0">
           {commandsQuery.isLoading ? (
             <TabLoading />
           ) : commandsQuery.error || !commandsQuery.data ? (
@@ -230,7 +239,7 @@ export function ProfileDetailPane({
             />
           )}
         </TabsContent>
-        <TabsContent value="mcps" className="mt-0">
+        <TabsContent value={PROFILE_COLLECTION_TABS.mcpServers} className="mt-0">
           {mcpsQuery.isLoading ? (
             <TabLoading />
           ) : mcpsQuery.error || !mcpsQuery.data ? (
@@ -244,7 +253,7 @@ export function ProfileDetailPane({
             />
           )}
         </TabsContent>
-        <TabsContent value="skills" className="mt-0">
+        <TabsContent value={PROFILE_COLLECTION_TABS.skills} className="mt-0">
           {skillsQuery.isLoading ? (
             <TabLoading />
           ) : skillsQuery.error || !skillsQuery.data ? (
@@ -258,7 +267,7 @@ export function ProfileDetailPane({
             />
           )}
         </TabsContent>
-        <TabsContent value="agents" className="mt-0">
+        <TabsContent value={PROFILE_COLLECTION_TABS.agents} className="mt-0">
           {agentsQuery.isLoading ? (
             <TabLoading />
           ) : agentsQuery.error || !agentsQuery.data ? (
@@ -272,7 +281,7 @@ export function ProfileDetailPane({
             />
           )}
         </TabsContent>
-        <TabsContent value="kilo-commands" className="mt-0">
+        <TabsContent value={PROFILE_COLLECTION_TABS.kiloCommands} className="mt-0">
           {kiloCommandsQuery.isLoading ? (
             <TabLoading />
           ) : kiloCommandsQuery.error || !kiloCommandsQuery.data ? (
@@ -286,7 +295,7 @@ export function ProfileDetailPane({
             />
           )}
         </TabsContent>
-        <TabsContent value="instructions" className="mt-0">
+        <TabsContent value={PROFILE_COLLECTION_TABS.instructions} className="mt-0">
           {instructionsQuery.isLoading ? (
             <TabLoading />
           ) : instructionsQuery.error || !instructionsQuery.data ? (

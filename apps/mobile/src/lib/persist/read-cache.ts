@@ -147,35 +147,53 @@ const briefingDetailCacheInputSchema = z.object({ reportId: z.string().min(1) })
 // whether it holds organization data. Only a payload every part of which names
 // no organization is restored: an organization snapshot is read from the
 // server, which owns the access decision, and never painted from this cache.
-const briefingContextPayloadSchema = z.object({ organizationId: z.string().nullable() });
-const briefingContextRefPayloadSchema = z.object({ context: briefingContextPayloadSchema });
-const briefingListPageSchema = z.object({ reports: z.array(briefingContextRefPayloadSchema) });
-const briefingListPagesSchema = z.object({ pages: z.array(briefingListPageSchema) });
-const briefingPreferencesPayloadSchema = z.object({
-  contexts: z.array(briefingContextRefPayloadSchema),
-});
+//
+// These validators run on every persist and restore instead of caching by
+// object reference: query payloads are mutable, and a cache could keep a
+// personal decision after a payload is updated in place to name an
+// organization. The checks stay allocation-free so the security predicate is
+// cheap to re-evaluate.
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return value instanceof Object && !Array.isArray(value);
+}
 
-function isPersonalBriefingPage(page: z.infer<typeof briefingListPageSchema>): boolean {
-  return page.reports.every(report => report.context.organizationId === null);
+function isPersonalBriefingContextRef(value: unknown): boolean {
+  if (!isRecordValue(value)) {
+    return false;
+  }
+  const context = value.context;
+  if (!isRecordValue(context)) {
+    return false;
+  }
+  return context.organizationId === null;
+}
+
+function isPersonalBriefingPage(page: unknown): boolean {
+  if (!isRecordValue(page) || !Array.isArray(page.reports)) {
+    return false;
+  }
+  return page.reports.every(isPersonalBriefingContextRef);
 }
 
 function isPersonalBriefingList(data: unknown): boolean {
-  const pages = briefingListPagesSchema.safeParse(data);
-  if (pages.success) {
-    return pages.data.pages.every(isPersonalBriefingPage);
+  if (!isRecordValue(data)) {
+    return false;
   }
-  const page = briefingListPageSchema.safeParse(data);
-  return page.success && isPersonalBriefingPage(page.data);
+  if (Array.isArray(data.pages)) {
+    return data.pages.every(isPersonalBriefingPage);
+  }
+  return isPersonalBriefingPage(data);
 }
 
 function isPersonalBriefingReport(data: unknown): boolean {
-  const parsed = briefingContextRefPayloadSchema.safeParse(data);
-  return parsed.success && parsed.data.context.organizationId === null;
+  return isPersonalBriefingContextRef(data);
 }
 
 function isPersonalBriefingPreferences(data: unknown): boolean {
-  const parsed = briefingPreferencesPayloadSchema.safeParse(data);
-  return parsed.success && parsed.data.contexts.every(item => item.context.organizationId === null);
+  if (!isRecordValue(data) || !Array.isArray(data.contexts)) {
+    return false;
+  }
+  return data.contexts.every(isPersonalBriefingContextRef);
 }
 
 // Initial allowlist. Verified against the mobile tRPC router
@@ -573,6 +591,24 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
     readCachedUserId(queryClient) === userId &&
     !(__DEV__ && isForceStateHoldingReadCache());
 
+  // Cleanup that follows a read must prove the read is still current: the
+  // cold-start mount bumps the generation on takeover, and an auth epoch or
+  // sign-out change invalidates the persister's scope. During cold-start
+  // restore the authoritative identity has not hydrated yet (the cached id is
+  // null), which is allowed; any other cached id must still be this owner.
+  const isStaleCleanupAllowed = (generation: number): boolean => {
+    if (
+      generation !== coldStartGeneration ||
+      isSignOutActive() ||
+      !isCurrentAuthEpoch(epoch) ||
+      (__DEV__ && isForceStateHoldingReadCache())
+    ) {
+      return false;
+    }
+    const cachedUserId = readCachedUserId(queryClient);
+    return cachedUserId === null || cachedUserId === userId;
+  };
+
   // `lastPersisted` keys only the queries this persister instance actually
   // wrote (so their live `data` references are comparable with `Object.is`).
   // `knownEntryHashes` also carries hashes read from an existing manifest on
@@ -611,15 +647,12 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
       // Sweep prefixed entry rows the loaded manifest does not reference. This
       // removes rows left behind by an earlier crash, a corrupt or legacy
       // manifest that could not name its entries, or stale deletions that did
-      // not finish before the manifest was replaced.
-      const entries = await encryptedKv.listEntries(scope);
-      const orphanKeys = entries
-        .map(entry => entry.k)
-        .filter(
-          key =>
-            key.startsWith(READ_CACHE_ENTRY_KEY_PREFIX) &&
-            !parsedHashes.has(key.slice(READ_CACHE_ENTRY_KEY_PREFIX.length))
-        );
+      // not finish before the manifest was replaced. The prefix-bounded range
+      // query skips unrelated rows in the shared scope.
+      const entryKeys = await encryptedKv.listKeysByPrefix(scope, READ_CACHE_ENTRY_KEY_PREFIX);
+      const orphanKeys = entryKeys.filter(
+        key => !parsedHashes.has(key.slice(READ_CACHE_ENTRY_KEY_PREFIX.length))
+      );
       if (orphanKeys.length > 0) {
         // The sweep is destructive and the read yielded: a fence failure
         // means teardown or an auth epoch change raced the reads, so leave the
@@ -829,6 +862,7 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
 
   const storage: AsyncStorage<PersistedClient> = {
     getItem: async manifestKey => {
+      const generation = coldStartGeneration;
       const raw = await encryptedKv.getItem(scope, manifestKey);
       if (raw === null) {
         return null;
@@ -837,6 +871,24 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
       if (manifest) {
         const hashes = Object.keys(manifest.queries);
         const entryKeys = hashes.map(hash => entryKeyForQueryHash(hash));
+        if (Date.now() - manifest.timestamp > READ_CACHE_MAX_AGE_MS) {
+          // A stale manifest is discarded before any entry is read, parsed, or
+          // validated. The conditional delete only removes the exact value this
+          // read observed: if takeover or a newer save replaced the manifest
+          // while the read was in flight, the newer snapshot and its entries
+          // are left untouched.
+          if (!isStaleCleanupAllowed(generation)) {
+            return null;
+          }
+          const removed = await encryptedKv.removeItemIfValue(scope, manifestKey, raw);
+          if (!removed || !isStaleCleanupAllowed(generation)) {
+            return null;
+          }
+          if (entryKeys.length > 0) {
+            await encryptedKv.removeItems(scope, entryKeys);
+          }
+          return null;
+        }
         const entries =
           entryKeys.length > 0
             ? await encryptedKv.getItems(scope, entryKeys)
@@ -852,7 +904,10 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
           }
         }
         if (queries.length === 0) {
-          await encryptedKv.removeItem(scope, manifestKey);
+          if (!isStaleCleanupAllowed(generation)) {
+            return null;
+          }
+          await encryptedKv.removeItemIfValue(scope, manifestKey, raw);
           return null;
         }
         return {
@@ -905,10 +960,8 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
       try {
         // Sweep every prefixed row unconditionally: a valid manifest can still
         // coexist with orphans left by a prior crash or partial write.
-        for (const entry of await encryptedKv.listEntries(scope)) {
-          if (entry.k.startsWith(READ_CACHE_ENTRY_KEY_PREFIX)) {
-            entryKeys.add(entry.k);
-          }
+        for (const key of await encryptedKv.listKeysByPrefix(scope, READ_CACHE_ENTRY_KEY_PREFIX)) {
+          entryKeys.add(key);
         }
       } catch {
         // Best effort: the manifest and any referenced or tracked keys still go.

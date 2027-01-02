@@ -10,7 +10,7 @@ import { tapTargetReachDp, textActionTargetClass, TOUCH_TARGET_DP } from '@/lib/
 type VoiceInputOptions = {
   disabled: boolean;
   getDraft: () => string;
-  onDraftChange: (draft: string) => void;
+  onTranscript: (transcript: string) => void;
 };
 
 const voice = vi.hoisted(() => ({
@@ -169,7 +169,7 @@ describe('VoiceTestField', () => {
     expect(voice.options.getDraft()).toBe('');
 
     act(() => {
-      voice.options?.onDraftChange('hello');
+      voice.options?.onTranscript('hello');
     });
     expect(applyVoiceDraftToInput).toHaveBeenCalledWith(
       expect.objectContaining({ draft: 'hello' })

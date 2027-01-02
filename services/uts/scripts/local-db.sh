@@ -16,14 +16,22 @@ source "$script_dir/local-postgres.env"
 
 container="${UTS_PG_CONTAINER:-uts-store-postgres}"
 port="${UTS_PG_PORT:-$DEFAULT_UTS_PG_PORT}"
+admin_database="${UTS_PG_DATABASE:-$LOCAL_ADMIN_DATABASE}"
+admin_user="${UTS_ADMIN_USER:-$LOCAL_ADMIN_USER}"
+admin_login="${UTS_ADMIN_PASSWORD:-$LOCAL_ADMIN_PASSWORD}"
+superuser_password="${UTS_PG_SUPERUSER_PASSWORD:-uts-local-superuser}"
 default_image="postgres:17.12"
 # OCI index digest for postgres:17.12, used by the CI service container.
 pinned_image="postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
 image="${UTS_PG_IMAGE:-$default_image}"
-superuser_password="uts-local-superuser"
 
 case "${1:-}" in
   up)
+    identifier='^[A-Za-z_][A-Za-z0-9_]*$'
+    if [[ ! $admin_user =~ $identifier || ! $admin_database =~ $identifier ]]; then
+      echo 'UTS_ADMIN_USER and UTS_PG_DATABASE must be valid local identifiers' >&2
+      exit 1
+    fi
     if docker container inspect "$container" >/dev/null 2>&1; then
       running_image="$(docker container inspect --format '{{.Config.Image}}' "$container")"
       if [[ "$running_image" != "$default_image" && "$running_image" != "$pinned_image" && "$running_image" != "$image" ]]; then
@@ -31,9 +39,10 @@ case "${1:-}" in
         exit 1
       fi
     else
-      docker run --detach --name "$container" \
+      POSTGRES_PASSWORD="$superuser_password" docker run --detach --name "$container" \
+        --label "kilo.isolated.instance=${KILO_ISOLATED_INSTANCE:-none}" \
         --publish "${LOCAL_ADMIN_HOST}:${port}:5432" \
-        --env POSTGRES_PASSWORD="$superuser_password" \
+        --env POSTGRES_PASSWORD \
         "$image" -c max_connections=200 >/dev/null
     fi
     docker start "$container" >/dev/null
@@ -41,11 +50,11 @@ case "${1:-}" in
     until docker exec "$container" pg_isready --quiet --host "$LOCAL_ADMIN_HOST" --username postgres; do
       sleep 0.5
     done
-    docker exec --interactive "$container" \
+    UTS_ADMIN_PASSWORD="$admin_login" docker exec --interactive --env UTS_ADMIN_PASSWORD "$container" \
       psql --quiet --set ON_ERROR_STOP=1 --host "$LOCAL_ADMIN_HOST" --username postgres \
-        --set admin_user="$LOCAL_ADMIN_USER" \
-        --set admin_login="$LOCAL_ADMIN_PASSWORD" \
-        --set admin_database="$LOCAL_ADMIN_DATABASE" <<'SQL'
+        --set admin_user="$admin_user" \
+        --set admin_database="$admin_database" <<'SQL'
+\getenv admin_login UTS_ADMIN_PASSWORD
 SELECT format('CREATE ROLE %I LOGIN CREATEROLE CREATEDB PASSWORD %L', :'admin_user', :'admin_login')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'admin_user')
 \gexec
@@ -53,8 +62,6 @@ SELECT format('CREATE DATABASE %I OWNER %I', :'admin_database', :'admin_user')
 WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'admin_database')
 \gexec
 SQL
-    admin_userinfo="${LOCAL_ADMIN_USER}:${LOCAL_ADMIN_PASSWORD}"
-    echo "UTS_MIGRATION_DATABASE_URL=postgres://${admin_userinfo}@${LOCAL_ADMIN_HOST}:${port}/${LOCAL_ADMIN_DATABASE}"
     ;;
   down)
     docker rm --force "$container" >/dev/null

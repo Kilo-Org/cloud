@@ -42,6 +42,7 @@ import {
   getSandboxAllocationRequest,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { encodeWebhookTriggerCursor } from '@kilocode/app-shared/utils';
 
 const mockEnsureOrganizationAccess =
   jest.fn<typeof OrganizationsUtilsModule.ensureOrganizationAccess>();
@@ -98,6 +99,8 @@ const mockSelectKilocodeUser = jest.fn<() => Promise<Array<Record<string, unknow
 const mockSelectOutboxMarker = jest.fn<() => Promise<Array<Record<string, unknown>>>>();
 const mockFindAdmin = jest.fn<() => Promise<Partial<User> | undefined>>();
 const mockSelectWhere = jest.fn<(condition?: SQL) => Promise<Array<Record<string, unknown>>>>();
+const mockSelectLimit = jest.fn<(limit?: number) => void>();
+const mockSelectOrderBy = jest.fn<(...order: unknown[]) => void>();
 const mockSelectV1Sessions = jest.fn<() => Promise<Array<Record<string, unknown>>>>(() =>
   Promise.resolve([])
 );
@@ -140,10 +143,16 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
           else if (table === external_side_effect_outbox) result = mockSelectOutboxMarker();
           else result = mockSelectWhere(condition);
           const builder = {
-            limit: () => result,
+            limit: (limit?: number) => {
+              mockSelectLimit(limit);
+              return result;
+            },
             // `orderBy` keeps the chain: the owner/tenant-scoped manifest lookup orders before
             // it limits, and the suite must model that builder shape.
-            orderBy: () => builder,
+            orderBy: (...order: unknown[]) => {
+              mockSelectOrderBy(...order);
+              return builder;
+            },
             for: () => result,
             then: result.then.bind(result),
           };
@@ -419,6 +428,7 @@ describe('webhook trigger variant inputs', () => {
         id: '00000000-0000-4000-8000-000000000002',
         activation_mode: 'webhook',
         target_type: 'cloud_agent',
+        updated_at: '2026-01-01 00:00:00.123456+00',
       },
     ]);
     mockCreateWorkerTrigger.mockResolvedValue({
@@ -484,6 +494,29 @@ describe('webhook trigger variant inputs', () => {
     );
   });
 
+  it('forwards errorsOnly for personal request logs', async () => {
+    mockGetWebhookRequestLogs.mockResolvedValue({
+      logs: [],
+      transcript: null,
+      processStatus: 'captured',
+      logsReady: true,
+      nextCursor: 'k2:cursor',
+    });
+    await createCaller({ user }).getRequestLogs({
+      triggerId: 'trigger-id',
+      requestId: '00000000-0000-4000-8000-000000000005',
+      cursor: 'k2:cursor',
+      errorsOnly: true,
+    });
+    expect(mockGetWebhookRequestLogs).toHaveBeenCalledWith(
+      user.id,
+      undefined,
+      'trigger-id',
+      '00000000-0000-4000-8000-000000000005',
+      { cursor: 'k2:cursor', errorsOnly: true }
+    );
+  });
+
   it('requires admin session viewing permission for request logs', async () => {
     mockFindAdmin.mockResolvedValue({
       id: user.id,
@@ -532,6 +565,24 @@ describe('webhook trigger variant inputs', () => {
       organizationId,
       'trigger-id',
       '00000000-0000-4000-8000-000000000005'
+    );
+  });
+
+  it('forwards errorsOnly for admin request logs', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    await createAdminSessionCaller().getRequestLogs({
+      scope: 'organization',
+      organizationId,
+      triggerId: 'trigger-id',
+      requestId: '00000000-0000-4000-8000-000000000005',
+      errorsOnly: true,
+    });
+    expect(mockGetWebhookRequestLogs).toHaveBeenCalledWith(
+      undefined,
+      organizationId,
+      'trigger-id',
+      '00000000-0000-4000-8000-000000000005',
+      { errorsOnly: true }
     );
   });
 
@@ -1466,6 +1517,176 @@ describe('webhook trigger variant inputs', () => {
       'trigger-id',
       expect.objectContaining({ variant: null })
     );
+  });
+
+  it('returns the registry updatedAt timestamp from get as UTC ISO', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        updated_at: '2026-01-01 00:00:00.123456+00',
+      },
+    ]);
+
+    await expect(createCaller({ user }).get({ triggerId: 'trigger-id' })).resolves.toMatchObject({
+      updatedAt: '2026-01-01T00:00:00.123456Z',
+    });
+  });
+
+  it('returns get updatedAt in UTC when the session timezone is not UTC', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        updated_at: '2026-01-01 00:00:00.123456-05',
+      },
+    ]);
+
+    await expect(createCaller({ user }).get({ triggerId: 'trigger-id' })).resolves.toMatchObject({
+      updatedAt: '2026-01-01T05:00:00.123456Z',
+    });
+  });
+
+  it('rejects a stale updatedAt precondition before updating', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        updated_at: '2026-01-01T00:00:00.123456Z',
+      },
+    ]);
+
+    await expect(
+      createCaller({ user }).update({
+        triggerId: 'trigger-id',
+        promptTemplate: 'Updated prompt',
+        expectedUpdatedAt: '2026-01-01T00:00:00.000000Z',
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockDbUpdate).not.toHaveBeenCalled();
+  });
+
+  it('rejects a stale active-state precondition before updating', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        updated_at: '2026-01-01T00:00:00.123456Z',
+      },
+    ]);
+
+    await expect(
+      createCaller({ user }).update({
+        triggerId: 'trigger-id',
+        promptTemplate: 'Updated prompt',
+        expectedUpdatedAt: '2026-01-01T00:00:00.123456Z',
+        expectedIsActive: false,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockDbUpdate).not.toHaveBeenCalled();
+  });
+
+  it('rejects a sub-millisecond updatedAt mismatch before updating', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        updated_at: '2026-01-01 00:00:00.123456+00',
+      },
+    ]);
+
+    await expect(
+      createCaller({ user }).update({
+        triggerId: 'trigger-id',
+        promptTemplate: 'Updated prompt',
+        expectedUpdatedAt: '2026-01-01T00:00:00.123789Z',
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockDbUpdate).not.toHaveBeenCalled();
+  });
+
+  it('accepts matching preconditions and omits them from the worker update', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        updated_at: '2026-01-01 00:00:00.123456+00',
+      },
+    ]);
+
+    await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      promptTemplate: 'Updated prompt',
+      expectedUpdatedAt: '2026-01-01T00:00:00.123456Z',
+      expectedIsActive: true,
+    });
+
+    expect(mockUpdateWorkerTrigger).toHaveBeenCalledTimes(1);
+    const workerUpdate = mockUpdateWorkerTrigger.mock.calls[0][3];
+    expect(workerUpdate).toEqual(expect.objectContaining({ promptTemplate: 'Updated prompt' }));
+    expect(workerUpdate).not.toHaveProperty('expectedUpdatedAt');
+    expect(workerUpdate).not.toHaveProperty('expectedIsActive');
+  });
+
+  it('accepts a matching precondition from a non-UTC session timezone', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        updated_at: '2026-01-01 00:00:00.123456-05',
+      },
+    ]);
+
+    await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      promptTemplate: 'Updated prompt',
+      expectedUpdatedAt: '2026-01-01T05:00:00.123456Z',
+    });
+
+    expect(mockUpdateWorkerTrigger).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a preconditioned deactivation eligible as a deactivation-only update', async () => {
+    const updatedAt = '2026-01-01T00:00:00.123456Z';
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: 'another-user', isActive: true },
+    });
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        updated_at: updatedAt,
+      },
+    ]);
+
+    await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      organizationId,
+      isActive: false,
+      expectedUpdatedAt: updatedAt,
+      expectedIsActive: true,
+    });
+
+    expect(mockUpdateWorkerTrigger).toHaveBeenCalledTimes(1);
+    const workerUpdate = mockUpdateWorkerTrigger.mock.calls[0][3];
+    expect(workerUpdate).toEqual(expect.objectContaining({ isActive: false }));
+    expect(workerUpdate).not.toHaveProperty('expectedUpdatedAt');
+    expect(workerUpdate).not.toHaveProperty('expectedIsActive');
+    expect(mockDbInsert).toHaveBeenCalledWith(organization_audit_logs);
   });
 
   it.each(sandboxAllocationSchema.options)(
@@ -2734,6 +2955,7 @@ describe('webhook trigger request listing', () => {
         id: '00000000-0000-4000-8000-000000000002',
         activation_mode: 'webhook',
         target_type: 'cloud_agent',
+        updated_at: '2026-01-01 00:00:00.123456+00',
       },
     ]);
     mockEnsureOrganizationAccess.mockResolvedValue('owner');
@@ -3176,7 +3398,9 @@ describe('webhook trigger list editability', () => {
   it('marks personal rows writable without any worker request', async () => {
     const rows = await createCaller({ user }).list({ withEditability: true });
 
-    expect(rows).toEqual([expect.objectContaining({ canEdit: true, canEditReason: null })]);
+    expect(rows).toEqual([
+      expect.objectContaining({ canEdit: true, canEditReason: null, canRun: true }),
+    ]);
     expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
@@ -3196,7 +3420,9 @@ describe('webhook trigger list editability', () => {
 
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
-    expect(rows).toEqual([expect.objectContaining({ canEdit: true, canEditReason: null })]);
+    expect(rows).toEqual([
+      expect.objectContaining({ canEdit: true, canEditReason: null, canRun: true }),
+    ]);
     expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
@@ -3223,8 +3449,8 @@ describe('webhook trigger list editability', () => {
     ]);
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
-    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null, canRun: true });
+    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run', canRun: false });
   });
 
   it('falls back to per-trigger worker reads for workers without the batch endpoint', async () => {
@@ -3244,21 +3470,25 @@ describe('webhook trigger list editability', () => {
 
     expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledTimes(1);
     expect(mockGetWorkerTrigger).toHaveBeenCalledTimes(2);
-    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
-    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null, canRun: true });
+    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run', canRun: false });
   });
 
   it('marks a personal row writable without reading the worker', async () => {
     const rows = await createCaller({ user }).list({});
 
-    expect(rows).toEqual([expect.objectContaining({ canEdit: true, canEditReason: null })]);
+    expect(rows).toEqual([
+      expect.objectContaining({ canEdit: true, canEditReason: null, canRun: true }),
+    ]);
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
 
   it('reports unknown editability when the caller does not ask for it', async () => {
     const rows = await createCaller({ user }).list({ organizationId });
 
-    expect(rows).toEqual([expect.objectContaining({ canEdit: null, canEditReason: null })]);
+    expect(rows).toEqual([
+      expect.objectContaining({ canEdit: null, canEditReason: null, canRun: null }),
+    ]);
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
 
@@ -3271,7 +3501,7 @@ describe('webhook trigger list editability', () => {
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
     expect(rows).toEqual([
-      expect.objectContaining({ canEdit: false, canEditReason: 'creator_run' }),
+      expect.objectContaining({ canEdit: false, canEditReason: 'creator_run', canRun: false }),
     ]);
   });
 
@@ -3283,7 +3513,11 @@ describe('webhook trigger list editability', () => {
     for (const role of ['owner', 'admin'] as const) {
       mockEnsureOrganizationAccess.mockResolvedValueOnce(role);
       const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
-      expect(rows[0]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+      expect(rows[0]).toMatchObject({
+        canEdit: false,
+        canEditReason: 'creator_run',
+        canRun: false,
+      });
     }
   });
 
@@ -3294,7 +3528,7 @@ describe('webhook trigger list editability', () => {
       executionUserIds: new Map([['trigger-id', user.id]]),
     });
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
-    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null, canRun: true });
   });
 
   it('refuses every row for a role outside the write roles', async () => {
@@ -3304,7 +3538,7 @@ describe('webhook trigger list editability', () => {
 
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
-    expect(rows[0]).toMatchObject({ canEdit: false, canEditReason: 'role' });
+    expect(rows[0]).toMatchObject({ canEdit: false, canEditReason: 'role', canRun: false });
     expect(mockEnsureOrganizationAccess.mock.calls.map(call => call[2])).toEqual([
       ['owner', 'admin', 'member'],
       undefined,
@@ -3318,7 +3552,7 @@ describe('webhook trigger list editability', () => {
 
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
-    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null, canRun: true });
     expect(mockEnsureOrganizationAccess.mock.calls.map(call => call[2])).toEqual([
       ['owner', 'admin', 'member'],
     ]);
@@ -3330,7 +3564,7 @@ describe('webhook trigger list editability', () => {
 
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
-    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null, canRun: true });
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
 
@@ -3350,8 +3584,8 @@ describe('webhook trigger list editability', () => {
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
-    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null, canRun: true });
+    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run', canRun: false });
   });
 
   it("keeps the rest of the list when a fallback row's worker read rejects", async () => {
@@ -3369,8 +3603,182 @@ describe('webhook trigger list editability', () => {
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
-    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null, canRun: true });
+    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run', canRun: false });
+  });
+});
+
+describe('webhook trigger list pagination', () => {
+  const organizationId = '00000000-0000-4000-8000-000000000003';
+  const cursorId = '00000000-0000-4000-8000-000000000010';
+  const cursorTimestamp = '2026-01-01 00:00:00.123456+00';
+  const cursor = encodeWebhookTriggerCursor({ createdAt: cursorTimestamp, id: cursorId });
+  const cursorDate = new Date('2026-01-01T00:00:00.000Z');
+  const listRow = {
+    id: '00000000-0000-4000-8000-000000000002',
+    triggerId: 'trigger-id',
+    targetType: 'cloud_agent',
+    githubRepo: 'owner/repo',
+    kiloclawInstanceId: null,
+    isActive: true,
+    activationMode: 'webhook',
+    cronExpression: null,
+    cronTimezone: null,
+    createdAt: cursorDate,
+    updatedAt: cursorDate,
+  };
+  const nextRow = {
+    ...listRow,
+    id: '00000000-0000-4000-8000-000000000011',
+    triggerId: 'next-trigger',
+    createdAt: new Date('2026-01-02T00:00:00.000Z'),
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSelectWhere.mockResolvedValue([listRow]);
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([
+        ['trigger-id', null],
+        ['next-trigger', null],
+      ]),
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('rejects limits and malformed cursors', async () => {
+    const caller = createCaller({ user });
+    await expect(caller.list({ limit: 0 })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(caller.list({ limit: 101 })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(caller.list({ cursor: 'not-a-cursor' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(caller.list({ cursor: `${cursorTimestamp}|not-a-uuid` })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(mockSelectWhere).not.toHaveBeenCalled();
+  });
+
+  it('keeps unpaginated callers on one owner-scoped select ordered by (created_at, id)', async () => {
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    const dialect = new PgDialect();
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(rows).toEqual([expect.objectContaining({ triggerId: 'trigger-id' })]);
+    expect(mockSelectWhere).toHaveBeenCalledTimes(1);
+    expect(mockSelectLimit).not.toHaveBeenCalled();
+    const where = dialect.sqlToQuery(mockSelectWhere.mock.calls[0]?.[0] as SQL);
+    expect(where.sql).toContain('"organization_id" =');
+    expect(where.params).toContain(organizationId);
+    expect(
+      mockSelectOrderBy.mock.calls.flatMap(args =>
+        args.map(arg => dialect.sqlToQuery(arg as SQL).sql)
+      )
+    ).toEqual([
+      '"cloud_agent_webhook_triggers"."created_at" asc',
+      '"cloud_agent_webhook_triggers"."id" asc',
+    ]);
+  });
+
+  it('limits the selected page and resolves editability only for returned rows', async () => {
+    mockSelectWhere.mockResolvedValueOnce([nextRow]);
+    const rows = await createCaller({ user }).list({
+      organizationId,
+      withEditability: true,
+      limit: 25,
+    });
+
+    expect(rows).toEqual([expect.objectContaining({ triggerId: 'next-trigger' })]);
+    expect(mockSelectWhere).toHaveBeenCalledTimes(1);
+    expect(mockSelectLimit).toHaveBeenCalledTimes(1);
+    expect(mockSelectLimit).toHaveBeenCalledWith(25);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledWith(organizationId, [
+      'next-trigger',
+    ]);
+  });
+
+  it('compares the immutable cursor keyset with owner scope and full timestamp precision', async () => {
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    const dialect = new PgDialect();
+    mockSelectWhere.mockResolvedValueOnce([nextRow]);
+    const rows = await createCaller({ user }).list({
+      organizationId,
+      withEditability: true,
+      cursor,
+      limit: 25,
+    });
+
+    expect(rows).toEqual([expect.objectContaining({ triggerId: 'next-trigger' })]);
+    expect(mockSelectWhere).toHaveBeenCalledTimes(1);
+    expect(mockSelectLimit).toHaveBeenCalledWith(25);
+    const page = dialect.sqlToQuery(mockSelectWhere.mock.calls[0]?.[0] as SQL);
+    // The cursor is a self-contained keyset snapshot, so no anchor subquery or
+    // dependence on the anchor row still existing remains. Both tuple columns
+    // and both decoded values are asserted so a single-column regression fails.
+    expect(page.sql).not.toMatch(/\bselect\b/i);
+    const tieBreak =
+      /"cloud_agent_webhook_triggers"\."created_at",\s*"cloud_agent_webhook_triggers"\."id"\)\s*>\s*\(\$\d+::timestamptz,\s*\$\d+::uuid\)/;
+    expect(page.sql).toMatch(tieBreak);
+    expect(page.sql).toContain('"organization_id" =');
+    expect(page.params).toEqual(
+      expect.arrayContaining([organizationId, cursorTimestamp, cursorId])
+    );
+    expect(page.params.some(param => param instanceof Date)).toBe(false);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledWith(organizationId, [
+      'next-trigger',
+    ]);
+  });
+
+  it('scopes a personal cursor comparison to the caller', async () => {
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    const dialect = new PgDialect();
+    mockSelectWhere.mockResolvedValueOnce([nextRow]);
+    const rows = await createCaller({ user }).list({ cursor, limit: 25 });
+
+    expect(rows).toEqual([expect.objectContaining({ triggerId: 'next-trigger' })]);
+    expect(mockSelectWhere).toHaveBeenCalledTimes(1);
+    expect(mockSelectLimit).toHaveBeenCalledWith(25);
+    const page = dialect.sqlToQuery(mockSelectWhere.mock.calls[0]?.[0] as SQL);
+    expect(page.sql).not.toMatch(/\bselect\b/i);
+    expect(page.sql).toMatch(
+      /"cloud_agent_webhook_triggers"\."created_at",\s*"cloud_agent_webhook_triggers"\."id"\)\s*>\s*\(\$\d+::timestamptz,\s*\$\d+::uuid\)/
+    );
+    expect(page.sql).toContain('"user_id" =');
+    expect(page.sql).toContain('"organization_id" is null');
+    expect(page.params).toEqual(expect.arrayContaining([user.id, cursorTimestamp, cursorId]));
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
+  });
+
+  it('orders and compares newest-first when the caller requests descending pages', async () => {
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    const dialect = new PgDialect();
+    mockSelectWhere.mockResolvedValueOnce([nextRow]);
+
+    await createCaller({ user }).list({
+      organizationId,
+      withEditability: true,
+      order: 'desc',
+      cursor,
+      limit: 25,
+    });
+
+    const page = dialect.sqlToQuery(mockSelectWhere.mock.calls[0]?.[0] as SQL);
+    expect(page.sql).toMatch(
+      /"cloud_agent_webhook_triggers"\."created_at",\s*"cloud_agent_webhook_triggers"\."id"\)\s*<\s*\(\$\d+::timestamptz,\s*\$\d+::uuid\)/
+    );
+    expect(
+      mockSelectOrderBy.mock.calls.flatMap(args =>
+        args.map(arg => dialect.sqlToQuery(arg as SQL).sql)
+      )
+    ).toEqual([
+      '"cloud_agent_webhook_triggers"."created_at" desc',
+      '"cloud_agent_webhook_triggers"."id" desc',
+    ]);
   });
 });
 
@@ -3526,6 +3934,7 @@ describe('webhook trigger combined capabilities read', () => {
     activation_mode: 'webhook',
     target_type: 'cloud_agent',
     github_repo: 'owner/repo',
+    updated_at: '2026-01-01 00:00:00.123456+00',
   };
 
   beforeEach(() => {

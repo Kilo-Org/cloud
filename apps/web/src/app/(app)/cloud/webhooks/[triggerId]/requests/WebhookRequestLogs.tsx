@@ -8,7 +8,11 @@ import { Button } from '@/components/ui/button';
 import { SharedSessionTranscript } from '@/app/s/[sessionId]/shared-session-transcript';
 import { LegacyMessageBubble } from '@/components/cloud-agent-next/LegacyMessageBubble';
 import { MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
-import { useTRPC } from '@/lib/trpc/utils';
+import {
+  SessionDollarVisibilityProvider,
+  useSessionDollarVisibility,
+} from '@/components/cloud-agent-next/session-dollar-visibility';
+import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
 import { isActiveWebhookProcessStatus } from '@kilocode/worker-utils/webhook-trigger-target';
 import {
@@ -38,62 +42,63 @@ export function WebhookRequestLogs({
   adminScope,
 }: WebhookRequestLogsProps) {
   const trpc = useTRPC();
+  const trpcClient = useRawTRPCClient();
+  const hideDollarValues = useSessionDollarVisibility(adminScope ? null : (organizationId ?? null));
   const reconciliation = useRef<{ key: string; until: number }>({ key: '', until: 0 });
   const scrollRef = useRef<HTMLDivElement>(null);
   const autoScroll = useRef(true);
-  const queryOptions = adminScope
-    ? trpc.admin.webhookTriggers.getRequestLogs.queryOptions({
+  const queryKey = adminScope
+    ? trpc.admin.webhookTriggers.getRequestLogs.queryKey({
         ...adminScope,
         triggerId,
         requestId,
+        errorsOnly: true,
       })
-    : trpc.webhookTriggers.getRequestLogs.queryOptions({
+    : trpc.webhookTriggers.getRequestLogs.queryKey({
         triggerId,
         requestId,
         organizationId,
+        errorsOnly: true,
       });
-  const queryKey = queryOptions.queryKey;
-  const rawQueryFn = queryOptions.queryFn;
-  const queryFn =
-    typeof rawQueryFn === 'function'
-      ? async (context: QueryFunctionContext) => {
-          const previous = context.client.getQueryData<WebhookRequestLogsResult>(queryKey);
-          const cursor = previous?.logsReady ? previous.nextCursor : undefined;
-          const fetchFull = async () =>
-            (await rawQueryFn(context as never)) as WebhookRequestLogsResult;
-          const fetchWithCursor = async (cursorValue: string) => {
-            const cursorOptions = adminScope
-              ? trpc.admin.webhookTriggers.getRequestLogs.queryOptions({
-                  ...adminScope,
-                  triggerId,
-                  requestId,
-                  cursor: cursorValue,
-                })
-              : trpc.webhookTriggers.getRequestLogs.queryOptions({
-                  triggerId,
-                  requestId,
-                  organizationId,
-                  cursor: cursorValue,
-                });
-            const cursorQueryFn = cursorOptions.queryFn;
-            if (typeof cursorQueryFn !== 'function') return fetchFull();
-            return (await cursorQueryFn({
-              ...context,
-              queryKey: cursorOptions.queryKey,
-            } as never)) as WebhookRequestLogsResult;
-          };
-          const raw = cursor ? await fetchWithCursor(cursor) : await fetchFull();
-          const merged = mergeWebhookRequestLogs(previous, raw);
-          if (merged) return merged;
-          // An incremental delta without a matching cached snapshot cannot be
-          // shown on its own; replace the cache with a cursorless full read.
-          return fetchFull();
-        }
-      : rawQueryFn;
+  const queryFn = async (context: QueryFunctionContext) => {
+    const previous = context.client.getQueryData<WebhookRequestLogsResult>(queryKey);
+    const cursor = previous?.logsReady ? previous.nextCursor : undefined;
+    const signal = context.signal;
+    const fetchLogs = async (cursorValue?: string): Promise<WebhookRequestLogsResult> => {
+      const options = signal ? { signal } : undefined;
+      if (adminScope) {
+        return trpcClient.admin.webhookTriggers.getRequestLogs.query(
+          {
+            ...adminScope,
+            triggerId,
+            requestId,
+            ...(cursorValue ? { cursor: cursorValue } : {}),
+            errorsOnly: true,
+          },
+          options
+        );
+      }
+      return trpcClient.webhookTriggers.getRequestLogs.query(
+        {
+          triggerId,
+          requestId,
+          organizationId,
+          ...(cursorValue ? { cursor: cursorValue } : {}),
+          errorsOnly: true,
+        },
+        options
+      );
+    };
+    const raw = cursor ? await fetchLogs(cursor) : await fetchLogs();
+    const merged = mergeWebhookRequestLogs(previous, raw);
+    if (merged) return merged;
+    // An incremental delta without a matching cached snapshot cannot be
+    // shown on its own; replace the cache with a cursorless full read.
+    return fetchLogs();
+  };
   const { data, dataUpdatedAt, error, isLoading, isFetching, refetch } = useQuery({
-    ...queryOptions,
     queryKey,
-    ...(queryFn ? { queryFn } : {}),
+    queryFn,
     refetchOnMount: 'always',
     refetchInterval: query => {
       // The worker's processStatus can turn terminal (success/failed) before
@@ -132,7 +137,13 @@ export function WebhookRequestLogs({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 text-sm font-medium">
           Conversation
-          {isActive && <span className="text-muted-foreground text-xs">Auto-refreshing</span>}
+          <span
+            role="status"
+            aria-live="polite"
+            className={isActive ? 'text-muted-foreground text-xs' : 'sr-only'}
+          >
+            {isActive ? 'Auto-refreshing' : ''}
+          </span>
         </h3>
         <Button
           variant="ghost"
@@ -149,8 +160,11 @@ export function WebhookRequestLogs({
       <div
         ref={scrollRef}
         tabIndex={0}
-        role="region"
+        role="log"
         aria-label="Cloud agent execution output"
+        aria-live="polite"
+        aria-atomic="false"
+        aria-relevant="additions text"
         className="bg-background min-h-0 flex-1 overflow-auto overscroll-contain rounded-md border px-4 py-3 text-sm max-sm:[&_pre]:break-all max-sm:[&_pre]:whitespace-pre-wrap sm:px-6"
         onScroll={event => {
           const element = event.currentTarget;
@@ -179,13 +193,15 @@ export function WebhookRequestLogs({
             {hasTranscript && data.transcript ? (
               <div className="mx-auto max-w-3xl break-words">
                 <MessageErrorBoundary resetKey={dataUpdatedAt}>
-                  {data.transcript.version === 'v2' ? (
-                    <SharedSessionTranscript messages={data.transcript.messages} />
-                  ) : (
-                    data.transcript.messages.map((message, index) => (
-                      <LegacyMessageBubble key={`${message.ts}-${index}`} message={message} />
-                    ))
-                  )}
+                  <SessionDollarVisibilityProvider hideDollarValues={hideDollarValues}>
+                    {data.transcript.version === 'v2' ? (
+                      <SharedSessionTranscript messages={data.transcript.messages} />
+                    ) : (
+                      data.transcript.messages.map((message, index) => (
+                        <LegacyMessageBubble key={`${message.ts}-${index}`} message={message} />
+                      ))
+                    )}
+                  </SessionDollarVisibilityProvider>
                 </MessageErrorBoundary>
               </div>
             ) : null}

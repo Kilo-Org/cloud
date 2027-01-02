@@ -1,5 +1,7 @@
 import { type Href } from 'expo-router';
 
+import { encodeRouteSegment } from '@/lib/route-params';
+
 /**
  * The Profile tab's root route: the first screen of the tab's Stack, and the
  * destination a header's Back lands on when a screen in that tab opens with no
@@ -15,11 +17,15 @@ export const PROFILE_TAB_HREF = '/(app)/(tabs)/(3_profile)' as Href;
 export const CREDIT_HISTORY_HREF = '/(app)/(tabs)/(3_profile)/credit-history' as Href;
 
 /**
- * The Coding Plans subscription list in the Profile tab's Stack. The list is
- * read-only: it shows owned subscriptions and leaves purchase and cancellation
- * to the web billing surface.
+ * The Coding Plans subscription list in the Profile tab's Stack. Each owned
+ * subscription opens its detail screen, where it can be canceled at period end.
  */
 export const CODING_PLANS_HREF = '/(app)/(tabs)/(3_profile)/coding-plans' as Href;
+
+/** One Coding Plan subscription's detail screen in the Profile tab's Stack. */
+export function codingPlanDetailHref(subscriptionId: string): Href {
+  return `/(app)/(tabs)/(3_profile)/coding-plans/${encodeRouteSegment(subscriptionId)}` as Href;
+}
 
 /**
  * The Connected services screen in the Profile tab's Stack, where a person
@@ -27,10 +33,12 @@ export const CODING_PLANS_HREF = '/(app)/(tabs)/(3_profile)/coding-plans' as Hre
  * rides as `org`, so an empty state opened in an organization's scope lands on
  * that organization's services instead of the personal ones.
  */
+export const CONNECTED_SERVICES_HREF = '/(app)/(tabs)/(3_profile)/integrations';
+
 export function connectedServicesHref(organizationId?: string): Href {
   return (
     organizationId === undefined
-      ? '/(app)/(tabs)/(3_profile)/integrations'
-      : `/(app)/(tabs)/(3_profile)/integrations?org=${organizationId}`
+      ? CONNECTED_SERVICES_HREF
+      : `${CONNECTED_SERVICES_HREF}?org=${encodeURIComponent(organizationId)}`
   ) as Href;
 }

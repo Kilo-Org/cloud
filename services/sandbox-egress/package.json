@@ -6,7 +6,7 @@
   "scripts": {
     "build": "bun build src/stack-proxy.ts --target=node --outfile=dist/stack-proxy.mjs",
     "test": "vitest run",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/sandbox-egress/src"
   },
   "dependencies": {
@@ -15,7 +15,7 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "vitest": "catalog:"
   }
 }

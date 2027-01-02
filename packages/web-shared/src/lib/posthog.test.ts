@@ -6,12 +6,15 @@
 const mockCapture = jest.fn();
 const mockFlush = jest.fn();
 const mockShutdown = jest.fn();
+const mockOn = jest.fn();
+let mockErrorListener: ((error: unknown) => void) | undefined;
 
 jest.mock('posthog-node', () => ({
   PostHog: jest.fn(() => ({
     capture: mockCapture,
     flush: mockFlush,
     shutdown: mockShutdown,
+    on: mockOn,
   })),
 }));
 
@@ -21,9 +24,8 @@ jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
 
 import type { PostHogBatchEvent } from '@kilocode/web-shared/lib/posthog';
 
-// `workerSetup.ts` imports this module before the test file's mocks register, so
-// load a fresh copy in an isolated registry to exercise `capturePostHogBatch`
-// against the mocked `posthog-node` instead of the cached real client.
+// Load a fresh copy in an isolated registry to exercise `capturePostHogBatch`
+// against the mocked `posthog-node` instead of any real module instance.
 async function loadCapturePostHogBatch(): Promise<
   (events: readonly PostHogBatchEvent[]) => Promise<void>
 > {
@@ -68,6 +70,12 @@ describe('capturePostHogBatch', () => {
     mockFlush.mockResolvedValue(undefined);
     mockShutdown.mockReset();
     mockShutdown.mockResolvedValue(undefined);
+    mockOn.mockReset();
+    mockOn.mockImplementation((event: string, listener: (error: unknown) => void) => {
+      if (event === 'error') mockErrorListener = listener;
+      return jest.fn();
+    });
+    mockErrorListener = undefined;
     MockPostHog.mockClear();
     setNodeEnv('production');
   });
@@ -104,6 +112,17 @@ describe('capturePostHogBatch', () => {
     const capturePostHogBatch = await loadCapturePostHogBatch();
 
     await expect(capturePostHogBatch(events)).rejects.toThrow('flush failed');
+    expect(mockShutdown).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates a delivery failure reported on the error event after shutdown', async () => {
+    mockFlush.mockImplementation(async () => {
+      mockErrorListener?.(new Error('delivery failed'));
+    });
+    const capturePostHogBatch = await loadCapturePostHogBatch();
+
+    await expect(capturePostHogBatch(events)).rejects.toThrow('delivery failed');
+    expect(mockOn).toHaveBeenCalledWith('error', expect.any(Function));
     expect(mockShutdown).toHaveBeenCalledTimes(1);
   });
 

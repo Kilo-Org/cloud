@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { NextRequest } from 'next/server';
-import { captureException } from '@sentry/nextjs';
+import { KILO_WEB_CALLBACK_PATH } from '@kilocode/uts-contracts';
 import {
   browserProblemResponse,
   browserSessionResponse,
@@ -33,7 +33,8 @@ import {
   prepareBrowserSessionRetirement,
   reconcileBrowserSessionRetirements,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-retirement';
-const ROUTE = '/api/auth/uts/callback';
+import { reportAuthRouteError } from '@/lib/auth/report-auth-route-error';
+const ROUTE = KILO_WEB_CALLBACK_PATH;
 
 type CallbackOperation =
   | 'complete_sign_in'
@@ -45,24 +46,16 @@ type CallbackOperation =
   | 'attribution_proof'
   | 'dbsc_registration';
 
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
-
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
-}
-
 /** One structured line per unexpected callback exception: bounded operation and error name only. */
 function reportCallbackError(operation: CallbackOperation, error: unknown): void {
-  console.error(
-    JSON.stringify({
-      event: 'uts.callback.error',
-      route: ROUTE,
-      operation,
-      errorName: sanitizedErrorName(error),
-    })
-  );
-  captureException(error, { tags: { route: ROUTE, operation } });
+  reportAuthRouteError({
+    event: 'uts.callback.error',
+    route: ROUTE,
+    operation,
+    error,
+    message: ({ operation: failedOperation }) => `UTS callback failed during ${failedOperation}`,
+    preserveStack: true,
+  });
 }
 
 /** One structured line per retryable 503: a fixed reason code only, never request values. */

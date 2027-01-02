@@ -247,8 +247,29 @@ export async function ggufUrlSource(url: string, name: string): Promise<GgufDown
   return { kind: 'url', fileId: `url-${digest.slice(0, 16)}`, name, url };
 }
 
-const subscribe = (listener: () => void) => ggufStore().subscribe(listener);
-const current = () => ggufStore().snapshot();
+const initialSnapshot = downloads.snapshot();
+
+/**
+ * Subscribes without touching the filesystem: the lazy load runs here, in
+ * React's passive effect phase after commit, rather than inside render through
+ * a snapshot getter. The listener is registered before the load so the publish
+ * that follows reaches this subscriber.
+ */
+const subscribe = (listener: () => void) => {
+  const notification = { notified: false };
+  const unsubscribe = downloads.subscribe(() => {
+    notification.notified = true;
+    listener();
+  });
+  ensureGgufStore();
+  if (!notification.notified && downloads.snapshot() !== initialSnapshot) {
+    // A sibling in the same commit may have loaded the store after this view
+    // rendered the initial snapshot. Notify it so it does not stay stale.
+    listener();
+  }
+  return unsubscribe;
+};
+const current = () => downloads.snapshot();
 
 function useGgufSelector<T>(
   select: (snapshot: GgufDownloadsSnapshot) => T,
@@ -282,8 +303,8 @@ function useGgufSelector<T>(
   return useSyncExternalStore(subscribe, getSelection, getSelection);
 }
 
-const currentModelRecords = () => ggufStore().snapshot().models;
-const currentDownloading = () => ggufStore().snapshot().download !== null;
+const currentModelRecords = () => downloads.snapshot().models;
+const currentDownloading = () => downloads.snapshot().download !== null;
 
 /** Downloaded models only, stable across download progress ticks. */
 export function useGgufModelRecords(): readonly GgufModelRecord[] {

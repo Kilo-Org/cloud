@@ -154,4 +154,23 @@ describe('useThemePreference store', () => {
     expect(setItemAsync).toHaveBeenCalledWith('theme-preference', 'system');
     expect(setColorScheme).toHaveBeenCalledWith('unspecified');
   });
+
+  it('restores Appearance to the durable preference when persisting a new choice fails', async () => {
+    getItemAsync.mockResolvedValue('system');
+    const { getThemePreference, setThemePreference } = await import('./use-theme-preference');
+    await vi.waitFor(() => {
+      expect(getItemAsync).toHaveBeenCalledWith('theme-preference');
+    });
+    await flushMicrotasks();
+    setColorScheme.mockClear();
+
+    setItemAsync.mockRejectedValueOnce(new Error('save failed'));
+    setThemePreference('dark');
+    expect(setColorScheme).toHaveBeenCalledWith('dark');
+
+    await vi.waitFor(() => {
+      expect(setColorScheme).toHaveBeenLastCalledWith('unspecified');
+    });
+    expect(getThemePreference()).toBe('system');
+  });
 });

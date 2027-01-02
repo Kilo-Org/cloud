@@ -6,6 +6,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { isValidGitLabProjectPath, isValidGitLabUsername } from '@/lib/integrations/core/schemas';
 import type { Owner, PlatformRepository } from '@/lib/integrations/core/types';
+import { ownerCondition } from '@/lib/integrations/db/predicates';
 import {
   platform_access_token_credentials,
   platform_integrations,
@@ -35,6 +36,7 @@ import { buildGitLabPlatformRepositoryId, isDefaultGitLabInstanceUrl } from './i
 import {
   ensureStoredProjectTokensSettledBeforeInstanceChange,
   gitLabCredentialActor,
+  invalidateGitLabCredentialStatusCache,
   settleStoredProjectTokens,
 } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -58,12 +60,6 @@ export type StoreGitLabOAuthIntegrationResult = {
   instanceChanged: boolean;
   accountChanged: boolean;
 };
-
-function ownerCondition(owner: Owner) {
-  return owner.type === 'user'
-    ? eq(platform_integrations.owned_by_user_id, owner.id)
-    : eq(platform_integrations.owned_by_organization_id, owner.id);
-}
 
 function generateWebhookSecret(): string {
   return randomBytes(32).toString('hex');
@@ -242,7 +238,6 @@ export async function storeGitLabOAuthIntegration(
             changedInstance || changedAccount
               ? generateWebhookSecret()
               : (currentWebhookSecret ?? generateWebhookSecret()),
-          auth_type: 'oauth',
           ...oauthMetadata.set,
           ...(retirement.set ?? {}),
         },
@@ -251,6 +246,7 @@ export async function storeGitLabOAuthIntegration(
           'refresh_token',
           'token_expires_at',
           'client_secret',
+          'auth_type',
           ...retirement.delete,
           ...oauthMetadata.delete,
           ...(changedInstance || changedAccount ? ['configured_webhooks'] : []),
@@ -345,6 +341,8 @@ export async function storeGitLabOAuthIntegration(
       });
     });
 
+    invalidateGitLabCredentialStatusCache(integrationId);
+
     if (changedAccount) {
       const retirement = await retireProjectCredentialsForReplacedAccount({
         integration: { id: integrationId, metadata: replacedAccountMetadata },
@@ -368,7 +366,6 @@ export async function storeGitLabOAuthIntegration(
 
   const metadata: Record<string, unknown> = {
     webhook_secret: generateWebhookSecret(),
-    auth_type: 'oauth',
     ...gitLabOAuthMetadataFields(input).set,
   };
 

@@ -3,7 +3,7 @@ import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { securityConfigFixture } from './security-config.test-fixture';
 import { onlineManager, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
-import { createElement } from 'react';
+import { createElement, useState } from 'react';
 import { act, type TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -115,6 +115,7 @@ vi.mock('@/components/organization/scope-access-denied-screen', () => ({
   ScopeAccessDeniedScreen: 'ScopeAccessDeniedScreen',
 }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -128,10 +129,25 @@ function host(root: TestRenderer.ReactTestInstance, type: string) {
 function procedureFor(input: RequestInfo | URL) {
   return new URL(input instanceof Request ? input.url : input).pathname.split('.').at(-1) ?? '';
 }
+function repositoryCountRequests() {
+  return transport.mock.calls.filter(([input]) => procedureFor(input) === 'getRepositoryCount');
+}
 async function advanceBy() {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(10);
   });
+}
+let changeScope: ((scope: string) => void) | undefined = undefined;
+function currentRoot() {
+  if (!renderer) {
+    throw new Error('expected mounted renderer');
+  }
+  return renderer.root;
+}
+function SwitchableScopeEntry({ scope }: { scope: string }) {
+  const [currentScope, setCurrentScope] = useState(scope);
+  changeScope = setCurrentScope;
+  return createElement(ScopeEntryScreen, { scope: currentScope });
 }
 async function mount(scope = 'personal', Screen = ScopeEntryScreen) {
   const mounted = await renderWithProviders(
@@ -146,6 +162,10 @@ async function mount(scope = 'personal', Screen = ScopeEntryScreen) {
   renderer = mounted.renderer;
   await advanceBy();
   return renderer.root;
+}
+async function switchMountedScope(scope: string) {
+  act(() => changeScope?.(scope));
+  await advanceBy();
 }
 async function retry(root: TestRenderer.ReactTestInstance) {
   const onRetry = host(root, 'PlatformErrorScreen')[0]?.props.onRetry as () => void;
@@ -232,6 +252,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
+  changeScope = undefined;
   queryClient.clear();
   onlineManager.setOnline(previousOnline);
   vi.clearAllTimers();
@@ -341,6 +362,93 @@ describe('ScopeEntryScreen names the scope it acts on', () => {
     expect(header?.props.title).toBe('Security Agent');
     expect(header?.props.subtitle).toBe('Organization');
     releaseHeld?.();
+  });
+});
+
+describe('ScopeEntryScreen repository count scoping', () => {
+  it.each([
+    [
+      'dashboard',
+      () => {
+        configData.isEnabled = true;
+      },
+    ],
+    [
+      'connect-github',
+      () => {
+        permissionData = { hasIntegration: false, hasPermissions: false, reauthorizeUrl: null };
+      },
+    ],
+    [
+      'reauthorize',
+      () => {
+        permissionData = {
+          hasIntegration: true,
+          hasPermissions: false,
+          reauthorizeUrl: 'https://github.test/install',
+        };
+      },
+    ],
+  ] as const)(
+    'does not request the repository count on personal %s entry',
+    async (_view, arrange) => {
+      arrange();
+      await mount('personal');
+      expect(repositoryCountRequests()).toHaveLength(0);
+    }
+  );
+
+  it('keeps loading the repository count on personal disabled-settings entry', async () => {
+    const root = await mount('personal');
+    expect(host(root, 'TabScreenScrollView')).toHaveLength(1);
+    expect(repositoryCountRequests()).toHaveLength(1);
+  });
+
+  it('still requests the repository count on organization scope entry', async () => {
+    configData.isEnabled = true;
+    await mount('org_123');
+    expect(repositoryCountRequests()).toHaveLength(1);
+  });
+
+  it('does not request the repository count on personal loading entry', async () => {
+    const held = Promise.withResolvers<boolean>();
+    configHold = held.promise;
+    const root = await mount('personal');
+    expect(host(root, 'DashboardLoadingView')).toHaveLength(1);
+    expect(repositoryCountRequests()).toHaveLength(0);
+    held.resolve(false);
+    await advanceBy();
+  });
+
+  it('does not request the repository count on personal error entry', async () => {
+    deniedProcedures = new Set(['getPermissionStatus', 'getConfig']);
+    const root = await mount('personal');
+    expect(host(root, 'PlatformErrorScreen')).toHaveLength(1);
+    expect(repositoryCountRequests()).toHaveLength(0);
+  });
+
+  it('switches the count gate when a mounted screen moves between scopes', async () => {
+    configData.isEnabled = true;
+    const root = await mount('personal', SwitchableScopeEntry);
+    expect(host(root, 'DashboardScreen')).toHaveLength(1);
+    expect(repositoryCountRequests()).toHaveLength(0);
+
+    await switchMountedScope('org_123');
+    expect(repositoryCountRequests()).toHaveLength(1);
+
+    await switchMountedScope('personal');
+    expect(repositoryCountRequests()).toHaveLength(1);
+  });
+
+  it('does not show a stale repository count denial after switching to personal scope', async () => {
+    configData.isEnabled = true;
+    deniedProcedures = new Set(['getRepositoryCount']);
+    const root = await mount('org_123', SwitchableScopeEntry);
+    expect(host(root, 'ScopeAccessDeniedScreen')).toHaveLength(1);
+
+    await switchMountedScope('personal');
+    expect(host(currentRoot(), 'ScopeAccessDeniedScreen')).toHaveLength(0);
+    expect(host(currentRoot(), 'DashboardScreen')).toHaveLength(1);
   });
 });
 
@@ -474,6 +582,15 @@ describe('ScopeEntryScreen organization access', () => {
     expect(host(root, 'PlatformErrorScreen')).toHaveLength(0);
   });
 
+  it('ignores a repository count denial on personal scope entry', async () => {
+    configData.isEnabled = true;
+    deniedProcedures = new Set(['getRepositoryCount']);
+    const root = await mount('personal');
+    expect(host(root, 'ScopeAccessDeniedScreen')).toHaveLength(0);
+    expect(host(root, 'DashboardScreen')).toHaveLength(1);
+    expect(repositoryCountRequests()).toHaveLength(0);
+  });
+
   it('shows the no-access state when only the repository count query is denied', async () => {
     configData.isEnabled = true;
     deniedProcedures = new Set(['getRepositoryCount']);
@@ -554,6 +671,12 @@ describe.each([
       onlineManager.setOnline(false);
       const root = await mount('personal', Screen);
       await retry(root);
+      if (presentation === 'inline') {
+        // The offline entry retry excludes the disabled repository count; the
+        // mounted settings screen owns that read and resumes it once online.
+        onlineManager.setOnline(true);
+        await advanceBy();
+      }
       expect(host(root, 'CenteredState')).toHaveLength(0);
       expect(host(root, 'TabScreenScrollView')).toHaveLength(1);
       expect(host(root, 'Switch')[0]?.props.value).toBe(false);
@@ -642,6 +765,45 @@ describe.each([
 });
 
 describe('ScopeEntryScreen retry recovery', () => {
+  it('does not refetch the disabled repository count after personal GitHub setup', async () => {
+    configData.isEnabled = true;
+    permissionData = { hasIntegration: false, hasPermissions: false, reauthorizeUrl: null };
+    const root = await mount('personal');
+    expect(host(root, 'SecurityAgentSetup')).toHaveLength(1);
+    expect(repositoryCountRequests()).toHaveLength(0);
+    const requestCount = (procedure: string) =>
+      transport.mock.calls.filter(([input]) => procedureFor(input) === procedure).length;
+    const permissionRequests = requestCount('getPermissionStatus');
+    const configRequests = requestCount('getConfig');
+
+    permissionData = { hasIntegration: true, hasPermissions: true, reauthorizeUrl: null };
+    const onConnected = host(root, 'SecurityAgentSetup')[0]?.props
+      .onConnected as () => Promise<void>;
+    await act(onConnected);
+    await advanceBy();
+
+    expect(requestCount('getPermissionStatus')).toBeGreaterThan(permissionRequests);
+    expect(requestCount('getConfig')).toBeGreaterThan(configRequests);
+    expect(host(root, 'DashboardScreen')).toHaveLength(1);
+    expect(repositoryCountRequests()).toHaveLength(0);
+  });
+
+  it('does not refetch the disabled repository count when retrying personal entry', async () => {
+    configData.isEnabled = true;
+    deniedProcedures = new Set(['getConfig']);
+    const root = await mount('personal');
+    expect(host(root, 'PlatformErrorScreen')).toHaveLength(1);
+    expect(repositoryCountRequests()).toHaveLength(0);
+
+    deniedProcedures = new Set();
+    await retry(root);
+    await advanceBy();
+    await advanceBy();
+
+    expect(host(root, 'DashboardScreen')).toHaveLength(1);
+    expect(repositoryCountRequests()).toHaveLength(0);
+  });
+
   it('shows progress while a retry runs and a fresh message when it fails again', async () => {
     unreachableProcedures = new Set(['getConfig']);
     const root = await mount('personal');

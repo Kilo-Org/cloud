@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeBitbucketUuid, parseBitbucketCloneUrl } from './bitbucket-url.js';
+import { parseBitbucketCloneUrl } from './bitbucket-url.js';
 
 describe('parseBitbucketCloneUrl', () => {
   it('parses a canonical credential-free Bitbucket clone URL', () => {
@@ -52,27 +52,5 @@ describe('parseBitbucketCloneUrl', () => {
       success: false,
       reason: 'invalid_bitbucket_url',
     });
-  });
-});
-
-describe('normalizeBitbucketUuid', () => {
-  it.each([
-    ['A07D5C40-2D2D-4E79-A812-6A47824A77D6', 'a07d5c40-2d2d-4e79-a812-6a47824a77d6'],
-    ['{a07d5c40-2d2d-4e79-a812-6a47824a77d6}', 'a07d5c40-2d2d-4e79-a812-6a47824a77d6'],
-    ['{A07D5C40-2D2D-4E79-A812-6A47824A77D6}', 'a07d5c40-2d2d-4e79-a812-6a47824a77d6'],
-  ])('normalizes provider UUID %s', (providerUuid, expected) => {
-    expect(normalizeBitbucketUuid(providerUuid)).toBe(expected);
-  });
-
-  it.each([
-    '',
-    '{}',
-    '{a07d5c40-2d2d-4e79-a812-6a47824a77d6',
-    'a07d5c40-2d2d-4e79-a812-6a47824A77D6}',
-    '{a07d5c40-2d2d-4e79-a812-6a47824a77d6}}',
-    'not-a-uuid',
-    'a07d5c402d2d4e79a8126a47824a77d6',
-  ])('rejects malformed provider UUID %s', providerUuid => {
-    expect(normalizeBitbucketUuid(providerUuid)).toBeNull();
   });
 });

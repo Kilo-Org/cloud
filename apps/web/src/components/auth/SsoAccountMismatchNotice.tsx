@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { signOutBrowser, useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
+import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { usePinnedViewerUserId } from '@/components/auth/UtsSessionProvider';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -27,7 +27,7 @@ export function SsoAccountMismatchNotice({
   searchParams,
   expectedUserId,
 }: SsoAccountMismatchNoticeProps) {
-  const mode = useBrowserSessionMode();
+  const attemptSignOut = useBrowserSignOut();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
   // An action started before the provider resolved the account would be unbound, and a newer
@@ -36,19 +36,23 @@ export function SsoAccountMismatchNotice({
 
   const handleSignOutAndContinue = async () => {
     if (isSigningOut || identityPending) return;
-    setIsSigningOut(true);
     setSignOutFailed(false);
 
     try {
       // Signing out and continuing is the action that fixes the mismatch. Switching accounts ends
       // only this browser's session: the account's other browsers and devices stay signed in. An
       // unconfirmed step keeps the session, and a failure (a transient network error) must not
-      // strand the visitor on a disabled "Signing out…" button, so the catch below clears the
-      // loading state and shows the retryable inline error instead.
-      await signOutBrowser(mode, {
+      // strand the visitor on a disabled "Signing out…" button, so the unfinished callback clears
+      // the loading state and shows the retryable inline error instead.
+      await attemptSignOut({
         callbackUrl: buildSsoAccountSwitchHref(searchParams, mismatch.expectedEmail),
         revokeAllBrowsers: false,
         ...(pinnedUserId === undefined ? {} : { expectedUserId: pinnedUserId }),
+        onStart: () => setIsSigningOut(true),
+        onUnfinished: () => {
+          setIsSigningOut(false);
+          setSignOutFailed(true);
+        },
       });
     } catch {
       setIsSigningOut(false);

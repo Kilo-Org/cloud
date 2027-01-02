@@ -4,7 +4,7 @@ import { Suspense } from 'react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { getServerComponentUserOrRedirect } from '@/lib/auth/server-component-auth';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { Button } from '@/components/ui/button';
@@ -97,7 +97,7 @@ export async function UserIntegrationDetailPage({
   const detailPlatform = getIntegrationDetailPlatform(platform);
   if (detailPlatform === PLATFORM.BITBUCKET) notFound();
   const entry = getIntegrationDetailConfig(detailPlatform);
-  await getUserFromAuthOrRedirect('/users/sign_in');
+  await getServerComponentUserOrRedirect('/users/sign_in');
   const search = await searchParams;
   const returnTo = search.returnTo ? validateReturnPath(search.returnTo) : null;
 

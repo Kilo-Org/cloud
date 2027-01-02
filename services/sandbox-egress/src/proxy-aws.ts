@@ -24,6 +24,18 @@ import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy'
 import type { AwsNetworkSecretRef } from '@kilocode/worker-utils/network-secrets';
 const METADATA_ORIGIN = 'http://169.254.169.254';
 const CREDENTIAL_REFRESH_MS = 5 * 60_000;
+const IMDS_TOKEN_TTL_SECONDS = 60;
+const IMDS_TOKEN_TTL_MS = IMDS_TOKEN_TTL_SECONDS * 1_000;
+const IMDS_TOKEN_REFRESH_MARGIN_MS = 5_000;
+const IDENTITY_CACHE_MS = 60_000;
+const MAC_CACHE_MS = 60_000;
+
+class MetadataFetchError extends Error {
+  constructor(readonly status: number) {
+    super('EC2 metadata unavailable');
+    this.name = 'MetadataFetchError';
+  }
+}
 /** A parameter version never changes, so the cache only bounds how long a value stays in memory. */
 const SECRET_CACHE_MS = 60_000;
 const SECRET_CACHE_ENTRIES = 256;
@@ -79,6 +91,16 @@ const roleCredentialsSchema = z.object({
 export function createInstanceRole(fetcher: AwsFetch = fetch, now = Date.now): InstanceRole {
   let cached: { credentials: AwsCredentials; refreshAt: number } | undefined;
   let loading: Promise<AwsCredentials> | undefined;
+  let tokenCache: { value: string; refreshAt: number } | undefined;
+  let tokenLoading: Promise<string> | undefined;
+  let identityCache: { value: InstanceIdentity; refreshAt: number } | undefined;
+  let identityLoading: Promise<InstanceIdentity> | undefined;
+  let macCache: { value: string; refreshAt: number } | undefined;
+  let macLoading: { session: string; promise?: Promise<string> } | undefined;
+
+  function isTokenRejection(error: unknown): error is MetadataFetchError {
+    return error instanceof MetadataFetchError && (error.status === 401 || error.status === 403);
+  }
 
   async function metadataOptional(path: string, token?: string): Promise<string | undefined> {
     const response = await fetcher(
@@ -86,7 +108,7 @@ export function createInstanceRole(fetcher: AwsFetch = fetch, now = Date.now): I
         method: token ? 'GET' : 'PUT',
         headers: token
           ? { 'x-aws-ec2-metadata-token': token }
-          : { 'x-aws-ec2-metadata-token-ttl-seconds': '60' },
+          : { 'x-aws-ec2-metadata-token-ttl-seconds': String(IMDS_TOKEN_TTL_SECONDS) },
         redirect: 'error',
         signal: AbortSignal.timeout(2_000),
       })
@@ -97,22 +119,76 @@ export function createInstanceRole(fetcher: AwsFetch = fetch, now = Date.now): I
     }
     if (!response.ok) {
       await response.body?.cancel();
-      throw new Error('EC2 metadata unavailable');
+      throw new MetadataFetchError(response.status);
     }
     return readAwsResponse(response, 32_768);
   }
   async function metadata(path: string, token?: string) {
     const value = await metadataOptional(path, token);
-    if (value === undefined) throw new Error('EC2 metadata unavailable');
+    if (value === undefined) throw new MetadataFetchError(404);
+    return value;
+  }
+  function invalidateToken() {
+    tokenCache = undefined;
+  }
+  async function fetchToken() {
+    const value = await metadata('/latest/api/token');
+    if (!value || value.length > 4096) throw new Error('EC2 metadata token unavailable');
+    tokenCache = { value, refreshAt: now() + IMDS_TOKEN_TTL_MS - IMDS_TOKEN_REFRESH_MARGIN_MS };
     return value;
   }
   async function token() {
-    const value = await metadata('/latest/api/token');
-    if (!value || value.length > 4096) throw new Error('EC2 metadata token unavailable');
-    return value;
+    if (tokenCache && tokenCache.refreshAt > now()) return tokenCache.value;
+    tokenLoading ??= fetchToken().finally(() => (tokenLoading = undefined));
+    return tokenLoading;
   }
-  async function load() {
+  async function withTokenRetry<T>(operation: (session: string) => Promise<T>): Promise<T> {
     const session = await token();
+    try {
+      return await operation(session);
+    } catch (error) {
+      if (!isTokenRejection(error)) throw error;
+      invalidateToken();
+      const refreshed = await token();
+      return operation(refreshed);
+    }
+  }
+  function parseMac(value: string) {
+    return z
+      .string()
+      .regex(/^[0-9a-f:]{11,32}$/i)
+      .parse(value.split('\n')[0]?.trim());
+  }
+  async function fetchMac(session: string) {
+    try {
+      return parseMac(await metadata('/latest/meta-data/mac', session));
+    } catch (error) {
+      if (!(error instanceof MetadataFetchError) || error.status !== 404) throw error;
+      return parseMac(await metadata('/latest/meta-data/mac', session));
+    }
+  }
+  async function primaryMac(session: string) {
+    if (macCache && macCache.refreshAt > now()) return macCache.value;
+    if (macLoading?.session === session && macLoading.promise) return macLoading.promise;
+    const entry: { session: string; promise?: Promise<string> } = { session };
+    macLoading = entry;
+    const promise = fetchMac(session)
+      .then(value => {
+        if (macLoading === entry) macCache = { value, refreshAt: now() + MAC_CACHE_MS };
+        return value;
+      })
+      .finally(() => {
+        if (macLoading === entry) macLoading = undefined;
+      });
+    entry.promise = promise;
+    return promise;
+  }
+  async function fetchIdentity(session: string) {
+    return identitySchema.parse(
+      JSON.parse(await metadata('/latest/dynamic/instance-identity/document', session))
+    );
+  }
+  async function load(session: string) {
     const role = z
       .string()
       .regex(/^[A-Za-z0-9+=,.@_-]{1,128}$/)
@@ -134,46 +210,48 @@ export function createInstanceRole(fetcher: AwsFetch = fetch, now = Date.now): I
 
   return {
     async identity(): Promise<InstanceIdentity> {
-      const session = await token();
-      return identitySchema.parse(
-        JSON.parse(await metadata('/latest/dynamic/instance-identity/document', session))
-      );
+      if (identityCache && identityCache.refreshAt > now()) return identityCache.value;
+      identityLoading ??= withTokenRetry(fetchIdentity)
+        .then(value => {
+          identityCache = { value, refreshAt: now() + IDENTITY_CACHE_MS };
+          return value;
+        })
+        .finally(() => (identityLoading = undefined));
+      return identityLoading;
     },
     async credentials(): Promise<AwsCredentials> {
       if (cached && cached.refreshAt > now()) return cached.credentials;
-      loading ??= load().finally(() => (loading = undefined));
+      loading ??= withTokenRetry(load).finally(() => (loading = undefined));
       return loading;
     },
     async networkState(): Promise<InstanceNetworkState> {
-      const session = await token();
-      const mac = z
-        .string()
-        .regex(/^[0-9a-f:]{11,32}$/i)
-        .parse((await metadata('/latest/meta-data/mac', session)).split('\n')[0]?.trim());
-      const prefix = `/latest/meta-data/network/interfaces/macs/${mac}`;
-      const [interfaceIdText, localIpv4sText, publicIpv4sText] = await Promise.all([
-        metadata(`${prefix}/interface-id`, session),
-        metadata(`${prefix}/local-ipv4s`, session),
-        metadataOptional(`${prefix}/public-ipv4s`, session),
-      ]);
-      const interfaceId = awsEc2NetworkInterfaceIdSchema.parse(interfaceIdText.trim());
-      const localIpv4s = localIpv4sText
-        .split(/\r?\n/)
-        .map(line => line.trim())
-        .filter(Boolean)
-        .map(ip => z.ipv4().parse(ip));
-      if (localIpv4s.length === 0) throw new Error('EC2 metadata local-ipv4s empty');
-      const firstPublic = publicIpv4sText
-        ?.split(/\r?\n/)
-        .map(line => line.trim())
-        .find(Boolean);
-      const publicIp = firstPublic ? z.ipv4().parse(firstPublic) : undefined;
-      return {
-        interfaceId,
-        primaryPrivateIp: localIpv4s[0],
-        localIpv4s,
-        ...(publicIp ? { publicIp } : {}),
-      };
+      return withTokenRetry(async session => {
+        const mac = await primaryMac(session);
+        const prefix = `/latest/meta-data/network/interfaces/macs/${mac}`;
+        const [interfaceIdText, localIpv4sText, publicIpv4sText] = await Promise.all([
+          metadata(`${prefix}/interface-id`, session),
+          metadata(`${prefix}/local-ipv4s`, session),
+          metadataOptional(`${prefix}/public-ipv4s`, session),
+        ]);
+        const interfaceId = awsEc2NetworkInterfaceIdSchema.parse(interfaceIdText.trim());
+        const localIpv4s = localIpv4sText
+          .split(/\r?\n/)
+          .map(line => line.trim())
+          .filter(Boolean)
+          .map(ip => z.ipv4().parse(ip));
+        if (localIpv4s.length === 0) throw new Error('EC2 metadata local-ipv4s empty');
+        const firstPublic = publicIpv4sText
+          ?.split(/\r?\n/)
+          .map(line => line.trim())
+          .find(Boolean);
+        const publicIp = firstPublic ? z.ipv4().parse(firstPublic) : undefined;
+        return {
+          interfaceId,
+          primaryPrivateIp: localIpv4s[0],
+          localIpv4s,
+          ...(publicIp ? { publicIp } : {}),
+        };
+      });
     },
   };
 }
@@ -183,6 +261,49 @@ async function ssmErrorCode(response: Response) {
     .object({ __type: z.string() })
     .safeParse(JSON.parse(await readAwsResponse(response, 8_192)));
   return body.success ? body.data.__type.split('#').pop() : undefined;
+}
+
+type SsmTarget = { region: string; role: InstanceRole; fetch?: AwsFetch };
+
+async function callSsm(
+  target: SsmTarget,
+  action: string,
+  body: object,
+  signal?: AbortSignal
+): Promise<unknown> {
+  const client = createAwsClient({
+    region: target.region,
+    service: 'ssm',
+    credentials: await target.role.credentials(),
+    fetch: target.fetch,
+    readErrorCode: ssmErrorCode,
+  });
+  const response = await client.request(`https://ssm.${target.region}.amazonaws.com/`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/x-amz-json-1.1',
+      'x-amz-target': `AmazonSSM.${action}`,
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+  return JSON.parse(await readAwsResponse(response, 65_536)) as unknown;
+}
+
+async function readSsmParameter(
+  target: SsmTarget,
+  name: string,
+  signal?: AbortSignal
+): Promise<string | undefined> {
+  try {
+    const parsed = z
+      .object({ Parameter: z.object({ Value: z.string() }) })
+      .parse(await callSsm(target, 'GetParameter', { Name: name, WithDecryption: true }, signal));
+    return parsed.Parameter.Value;
+  } catch (error) {
+    if (error instanceof AwsRequestError && error.code === 'ParameterNotFound') return undefined;
+    throw error;
+  }
 }
 
 function invalidCloudFormationError(): never {
@@ -220,13 +341,13 @@ export function createProxyAws(input: {
   const secretFlights = new Map<string, SecretFlight>();
   const { region, accountId } = input.identity;
   const bucket = awsBucketSchema.parse(input.bucket);
+  const ssmTarget = { region, role: input.role, fetch: input.fetch };
   const client = async (service: string) =>
     createAwsClient({
       region,
       service,
       credentials: await input.role.credentials(),
       fetch: input.fetch,
-      readErrorCode: service === 'ssm' ? ssmErrorCode : undefined,
     });
   const objectUrl = (kind: 'launch' | 'stopped', grant: AwsStackProxyGrant) =>
     `https://${bucket}.s3.${region}.amazonaws.com/${awsEc2HostObjectKey({
@@ -236,29 +357,17 @@ export function createProxyAws(input: {
       instanceId: grant.instanceId,
       allocationId: grant.allocationId,
     })}`;
-  async function ssm(action: string, body: object, signal?: AbortSignal) {
-    const response = await (
-      await client('ssm')
-    ).request(`https://ssm.${region}.amazonaws.com/`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/x-amz-json-1.1',
-        'x-amz-target': 'AmazonSSM.' + action,
-      },
-      body: JSON.stringify(body),
-      signal,
-    });
-    return JSON.parse(await readAwsResponse(response, 65_536)) as unknown;
-  }
-
   async function fetchSecret(name: string, signal: AbortSignal): Promise<string> {
-    const answer = await ssm('GetParameter', { Name: name, WithDecryption: true }, signal).catch(
-      (error: unknown) => {
-        throw new SecretReadError(
-          !(error instanceof AwsRequestError && FINAL_SECRET_ERRORS.has(error.code))
-        );
-      }
-    );
+    const answer = await callSsm(
+      ssmTarget,
+      'GetParameter',
+      { Name: name, WithDecryption: true },
+      signal
+    ).catch((error: unknown) => {
+      throw new SecretReadError(
+        !(error instanceof AwsRequestError && FINAL_SECRET_ERRORS.has(error.code))
+      );
+    });
     const parsed = z
       .object({ Parameter: z.object({ Value: z.string().min(1).max(8192) }) })
       .safeParse(answer);
@@ -371,21 +480,12 @@ export function createProxyAws(input: {
       return awaitSecretFlight(name, flight, signal);
     },
     async readParameter(name: string): Promise<string | undefined> {
-      try {
-        const parsed = z
-          .object({ Parameter: z.object({ Value: z.string() }) })
-          .parse(await ssm('GetParameter', { Name: name, WithDecryption: true }));
-        return parsed.Parameter.Value;
-      } catch (error) {
-        if (error instanceof AwsRequestError && error.code === 'ParameterNotFound')
-          return undefined;
-        throw error;
-      }
+      return readSsmParameter(ssmTarget, name);
     },
     /** Returns false when another writer created the parameter first. */
     async createParameter(name: string, value: string, keyId: string): Promise<boolean> {
       try {
-        await ssm('PutParameter', {
+        await callSsm(ssmTarget, 'PutParameter', {
           Name: name,
           Value: value,
           Type: 'SecureString',
@@ -456,6 +556,7 @@ export function createProxyControlAws(input: {
   fetch?: AwsFetch;
 }): ProxyControlAws {
   const { region } = input.identity;
+  const ssmTarget = { region, role: input.role, fetch: input.fetch };
   async function ec2Query(
     action: string,
     parameters: Record<string, string>,
@@ -579,32 +680,7 @@ export function createProxyControlAws(input: {
       await response.body?.cancel();
     },
     async readParameter(name, signal) {
-      const client = createAwsClient({
-        region,
-        service: 'ssm',
-        credentials: await input.role.credentials(),
-        fetch: input.fetch,
-        readErrorCode: ssmErrorCode,
-      });
-      try {
-        const response = await client.request(`https://ssm.${region}.amazonaws.com/`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/x-amz-json-1.1',
-            'x-amz-target': 'AmazonSSM.GetParameter',
-          },
-          body: JSON.stringify({ Name: name, WithDecryption: true }),
-          signal,
-        });
-        const parsed = z
-          .object({ Parameter: z.object({ Value: z.string() }) })
-          .parse(JSON.parse(await readAwsResponse(response, 65_536)));
-        return parsed.Parameter.Value;
-      } catch (error) {
-        if (error instanceof AwsRequestError && error.code === 'ParameterNotFound')
-          return undefined;
-        throw error;
-      }
+      return readSsmParameter(ssmTarget, name, signal);
     },
   };
 }

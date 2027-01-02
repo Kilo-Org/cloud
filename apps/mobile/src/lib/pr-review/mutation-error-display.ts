@@ -16,10 +16,20 @@ import { type ProviderPrPlatform } from '@/lib/pr-review/provider-pr-ref';
 import {
   isPrOperationAmbiguous,
   isPrOperationPersistenceFailed,
+  PR_OPERATION_NOT_RECORDED_COPY_KEY,
+  prMutationRetryableMessage,
+  type PrMutationSurface,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
 export type MutationErrorDisplaySurface = 'composer' | 'conversation' | 'submit' | 'edit-comment';
+
+const MUTATION_SURFACE_BY_DISPLAY = {
+  composer: 'create-comment',
+  conversation: 'pr-comment',
+  submit: 'submit-review',
+  'edit-comment': 'edit-comment',
+} satisfies Record<MutationErrorDisplaySurface, PrMutationSurface>;
 
 /**
  * The inline-error kinds the display helper can return. `not-found` is the
@@ -113,7 +123,7 @@ export function mutationErrorDisplay(
   // `reconcile_pending`. Use the bad-request kind (no retry CTA) with the
   // honest server copy, not the surface-specific validation copy.
   if (isPrOperationPersistenceFailed(rawError)) {
-    return { kind: 'bad-request', message: i18n.t('common.actionNotRecorded') };
+    return { kind: 'bad-request', message: i18n.t(PR_OPERATION_NOT_RECORDED_COPY_KEY) };
   }
   if (classification.kind === 'forbidden') {
     // The conversation surface words its own refusal; every other surface
@@ -149,14 +159,10 @@ export function mutationErrorDisplay(
   if (readTrpcErrorField(rawError, 'code') === 'CONFLICT') {
     return { kind: 'retryable', message: i18n.t('prReview.mutationError.conflict') };
   }
-  if (surface === 'submit') {
-    return { kind: 'retryable', message: i18n.t('prReview.mutationError.couldNotSubmitReview') };
-  }
-  const message =
-    surface === 'edit-comment'
-      ? i18n.t('prReview.discussion.commentEditFailed')
-      : i18n.t('prReview.mutationError.couldNotPostComment');
-  return { kind: 'retryable', message };
+  return {
+    kind: 'retryable',
+    message: prMutationRetryableMessage(MUTATION_SURFACE_BY_DISPLAY[surface]),
+  };
 }
 
 /**

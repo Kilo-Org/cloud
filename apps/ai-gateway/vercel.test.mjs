@@ -97,6 +97,11 @@ test('emits wildcard CORS headers on public gateway routes and excludes internal
     );
     assert.match(headers['access-control-expose-headers'] ?? '', /WWW-Authenticate/, pathname);
     assert.match(headers['access-control-expose-headers'] ?? '', /x-kilo-resolved-model/, pathname);
+    assert.match(
+      headers['access-control-expose-headers'] ?? '',
+      /x-kilo-credits-fallback/,
+      pathname
+    );
     assert.match(headers['access-control-expose-headers'] ?? '', /retry-after-ms/, pathname);
     assert.match(headers['access-control-expose-headers'] ?? '', /request-id/, pathname);
     assert.equal(headers['access-control-allow-credentials'], undefined, pathname);
@@ -163,5 +168,92 @@ for (const [name, env, expected] of configTargets) {
       )
     );
     assert.deepEqual(config, expected);
+  });
+}
+
+const sentryConfigScript = [
+  "import { registerHooks } from 'node:module';",
+  'registerHooks({',
+  '  resolve(specifier, context, nextResolve) {',
+  "    if (specifier === '@sentry/nextjs/config') {",
+  '      return {',
+  "        url: 'data:text/javascript,export function withSentryConfig(c,o){return {...c,__sentryWrapped:true,__sentryConfig:o}}',",
+  '        shortCircuit: true,',
+  '      };',
+  '    }',
+  '    return nextResolve(specifier, context);',
+  '  },',
+  '});',
+  "const { default: config } = await import('./next.config.mjs');",
+  'console.log(JSON.stringify({ wrapped: config.__sentryWrapped === true, options: config.__sentryConfig }));',
+].join('\n');
+
+function loadSentryConfig(env) {
+  return JSON.parse(
+    execFileSync(process.execPath, ['--input-type=module', '-e', sentryConfigScript], {
+      cwd: import.meta.dirname,
+      env: { PATH: process.env.PATH, ...env },
+      encoding: 'utf8',
+    })
+  );
+}
+
+const sentryCases = [
+  [
+    'production wraps Sentry',
+    {
+      NODE_ENV: 'production',
+      SENTRY_ORG: 'kilo',
+      SENTRY_PROJECT: 'ai-gateway',
+      SENTRY_AUTH_TOKEN: 'token',
+    },
+    true,
+  ],
+  ['development leaves Sentry unwrapped', { NODE_ENV: 'development' }, false],
+  [
+    'CI_SKIP_SENTRY without a token skips Sentry',
+    { NODE_ENV: 'production', CI_SKIP_SENTRY: '1' },
+    false,
+  ],
+  [
+    'CI_SKIP_SENTRY with a token keeps Sentry',
+    { NODE_ENV: 'production', CI_SKIP_SENTRY: '1', SENTRY_AUTH_TOKEN: 'token' },
+    true,
+  ],
+  ['non-1 CI_SKIP_SENTRY keeps Sentry', { NODE_ENV: 'production', CI_SKIP_SENTRY: '0' }, true],
+  [
+    'CI disables Sentry silent mode',
+    {
+      NODE_ENV: 'production',
+      CI: '1',
+      SENTRY_ORG: 'kilo',
+      SENTRY_PROJECT: 'ai-gateway',
+      SENTRY_AUTH_TOKEN: 'token',
+    },
+    true,
+  ],
+];
+
+for (const [name, env, expected] of sentryCases) {
+  test(`${name}`, () => {
+    const config = loadSentryConfig(env);
+    assert.equal(config.wrapped, expected);
+    if (expected) {
+      assert.deepEqual(
+        config.options,
+        JSON.parse(
+          JSON.stringify({
+            org: env.SENTRY_ORG,
+            project: env.SENTRY_PROJECT,
+            authToken: env.SENTRY_AUTH_TOKEN,
+            silent: !env.CI,
+            bundleSizeOptimizations: {
+              excludeDebugStatements: true,
+            },
+            telemetry: false,
+          })
+        )
+      );
+    }
   });
 }

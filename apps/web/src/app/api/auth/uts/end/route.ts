@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { captureException } from '@sentry/nextjs';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { kilocode_users } from '@kilocode/db/schema';
@@ -59,12 +58,32 @@ import {
 } from '@/lib/auth/uts-sign-out-everywhere';
 import { SIGN_OUT_CLEAR_SITE_DATA } from '@/lib/auth/sign-out-scope';
 import * as utsEndContract from '@/lib/auth/uts-end-contract';
-import { getPostgresErrorCode } from '@/lib/db-errors';
+import { reportAuthRouteError } from '@/lib/auth/report-auth-route-error';
 
 const scopeSchema = z.enum(['end', 'end_all']);
 
 const ROUTE = '/api/auth/uts/end';
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const KNOWN_ERROR_NAMES = new Set([
+  'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'ReferenceError',
+  'URIError',
+  'EvalError',
+  'AggregateError',
+  'AbortError',
+  'TimeoutError',
+  'DOMException',
+  'DrizzleQueryError',
+  'DatabaseError',
+  'PostgresError',
+  'NeonDbError',
+  'ZodError',
+  'BoundedJsonTooLargeError',
+  'ReplyError',
+  'FetchError',
+]);
 const RECEIPT_LIFETIME_SECONDS = 120;
 const MAX_UTS_END_BODY_BYTES = 16 * 1024;
 
@@ -83,24 +102,18 @@ type EndOperation =
   | 'retire_authority'
   | 'record_sign_out';
 
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
-}
-
 /** One structured line per unexpected end exception: bounded operation and error metadata only. */
 function reportEndError(operation: EndOperation, error: unknown): void {
-  const errorCode = getPostgresErrorCode(error);
-  console.error(
-    JSON.stringify({
-      event: 'uts.end.error',
-      route: ROUTE,
-      operation,
-      errorName: sanitizedErrorName(error),
-      ...(errorCode === null ? {} : { errorCode }),
-    })
-  );
-  captureException(error, { tags: { route: ROUTE, operation } });
+  reportAuthRouteError({
+    event: 'uts.end.error',
+    route: ROUTE,
+    operation,
+    error,
+    errorNameOptions: { allowedNames: KNOWN_ERROR_NAMES },
+    includeErrorCode: true,
+    message: ({ operation: failedOperation, errorName, errorCode }) =>
+      `uts.end.error:${failedOperation}:${errorName}${errorCode === null ? '' : `:${errorCode}`}`,
+  });
 }
 
 function newEndReceipt(): string {

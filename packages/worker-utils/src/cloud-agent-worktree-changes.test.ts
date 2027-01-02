@@ -624,6 +624,11 @@ describe('saved worktree file contracts', () => {
   it('accepts only exact safe paths and positive expected revisions for saved queries', () => {
     const input = { path: 'parent/ leading\tline\n"back\\slash-é-漢 ', expectedRevision: 3 };
     expect(worktreeFileQuerySchema.parse(input)).toEqual(input);
+    expect(worktreeFileQuerySchema.parse({ path: input.path })).toEqual({ path: input.path });
+    expect(worktreeFileQuerySchema.parse({ path: input.path, scope: 'uncommitted' })).toEqual({
+      path: input.path,
+      scope: 'uncommitted',
+    });
     expect(
       worktreeFileQuerySchema.safeParse({
         path: file.path,
@@ -636,8 +641,11 @@ describe('saved worktree file contracts', () => {
       { ...input, expectedRevision: 1.5 },
       { ...input, expectedRevision: Number.MAX_SAFE_INTEGER + 1 },
       { ...input, expectedRevision: '3' },
+      { path: input.path, expectedRevision: 0 },
       { ...input, path: '../outside' },
       { ...input, path: '' },
+      { path: input.path, scope: 'combined' },
+      { path: input.path, directory: '/outside' },
       { ...input, directory: '/outside' },
       { ...input, baseRef: 'main' },
       { ...input, sessionId: 'other-session' },

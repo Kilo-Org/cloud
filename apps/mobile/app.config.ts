@@ -20,6 +20,10 @@ import APP_INTENT_COPY from './plugins/app-intent-copy.json';
 // The iOS app group and File Provider testing-mode contract shared by the app
 // config, prebuild plugins, JS mirror paths and build assertions.
 import IOS_APP_CONTRACT from './plugins/ios-app-contract.json';
+// The single canonical mobile EAS project ID shared with config/env/targets.yaml,
+// the secret sync script, and the config assertions. It lives in the app tree so
+// the mobile release and CI change detection cover it.
+import EAS_PROJECT from './eas-project.json';
 // The Home widget name and press-marker contract shared by the iOS and Android
 // widget targets, the prebuild plugins, and runtime press handling.
 import HOME_WIDGET_CONTRACT from './plugins/home-widget-contract.json';
@@ -123,17 +127,6 @@ if (isProductionBuild && !process.env[OPTIONAL_ENV_KEYS.playIntegrityProjectNumb
   );
 }
 
-// Google OAuth client IDs are public identifiers (committed .env, all EAS
-// environments). The conditional below tolerates their absence so the app still builds when a
-// checkout lacks them; the native Google button hides itself when undefined.
-const googleIosClientId = process.env[OPTIONAL_ENV_KEYS.googleIosClientId];
-const googleIosUrlScheme = googleIosClientId
-  ? `com.googleusercontent.apps.${googleIosClientId.replace(/\.apps\.googleusercontent\.com$/, '')}`
-  : undefined;
-const googleSignInPlugins: NonNullable<ExpoConfig['plugins']> = googleIosUrlScheme
-  ? [['@react-native-google-signin/google-signin', { iosUrlScheme: googleIosUrlScheme }]]
-  : [];
-
 // Prebuild-time native copy, one `ios` entry per supported language. Expo's
 // built-in `withLocales` plugin writes the usage-description keys into
 // `<tag>.lproj/InfoPlist.strings`. The `ios` key is the capability, not a
@@ -206,7 +199,7 @@ const config: ExpoConfig = {
       dark: './assets/images/logo-dark.png',
       tinted: './assets/images/logo-tinted.png',
     },
-    bundleIdentifier: 'com.kilocode.kiloapp',
+    bundleIdentifier: IOS_APP_CONTRACT.bundleIdentifier,
     // Apple deprecated `UIRequiresFullScreen` in iOS 27: it no longer opts an
     // app out of resizing, it asks for discrete resizing only. `false` keeps
     // continuous resizing, which the shared geometry helpers already serve
@@ -360,10 +353,8 @@ const config: ExpoConfig = {
           // (KILO-APP-6H; react/react-native#58299).
           // Compile the registration and mounting guards in patches/react-native@0.88.1.patch.
           buildReactNativeFromSource: true,
-          // GoogleSignIn is a Swift static lib that imports GoogleUtilities/RecaptchaInterop
-          // (pulled transitively alongside expo-iap's AppCheckCore); those pods don't define
-          // modules, so pod install fails unless we force module maps on them. Unconditional
-          // because the google-signin pod autolinks whether or not the OAuth client is set.
+          // Keep modular_headers on GoogleUtilities/RecaptchaInterop for the local
+          // KiloGoogleSignIn Swift static framework (GoogleSignIn ~> 10.1.0) and AppCheckCore.
           extraPods: [
             { name: 'GoogleUtilities', modular_headers: true },
             { name: 'RecaptchaInterop', modular_headers: true },
@@ -566,7 +557,7 @@ const config: ExpoConfig = {
       'expo-widgets',
       {
         groupIdentifier: IOS_APP_CONTRACT.appGroupIdentifier,
-        bundleIdentifier: 'com.kilocode.kiloapp.ExpoWidgetsTarget',
+        bundleIdentifier: `${IOS_APP_CONTRACT.bundleIdentifier}.ExpoWidgetsTarget`,
         enablePushNotifications: true,
         widgets: [
           {
@@ -619,9 +610,16 @@ const config: ExpoConfig = {
     ],
     // No-op until slice `and` writes src/glanceable-android/widget-config.json.
     './plugins/withActiveAgentsAndroidWidget',
-    // Registered only when GOOGLE_IOS_CLIENT_ID is set — a guard for checkouts
-    // whose environment does not provide it.
-    ...googleSignInPlugins,
+    // Registers the reversed GOOGLE_IOS_CLIENT_ID URL scheme in Info.plist so
+    // GoogleSignIn-iOS receives OAuth callbacks via KiloGoogleSignInAppDelegateSubscriber.
+    ...(process.env[OPTIONAL_ENV_KEYS.googleIosClientId]
+      ? [
+          [
+            './plugins/withGoogleIosUrlScheme',
+            { iosClientId: process.env[OPTIONAL_ENV_KEYS.googleIosClientId] },
+          ] as [string, { iosClientId: string }],
+        ]
+      : []),
   ],
   experiments: {
     typedRoutes: true,
@@ -644,7 +642,7 @@ const config: ExpoConfig = {
     router: { headOrigin: `https://${APP_HOST}` },
     isProductionBuild,
     eas: {
-      projectId: '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4',
+      projectId: EAS_PROJECT.projectId.join('-'),
     },
   },
 };

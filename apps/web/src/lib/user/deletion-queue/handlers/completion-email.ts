@@ -5,16 +5,13 @@ import {
 } from '@kilocode/db/schema-types';
 import { sendAccountDeletionCompletedEmail } from '@kilocode/web-shared/lib/email';
 import {
-  USER_DELETION_PROVIDER_TIMEOUT_MS,
-  USER_DELETION_STOP_STARTING_RESERVE_MS,
-} from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
-import {
   deletionNotifyChannelForTicket,
   deletionNotifyStepSkipped,
   type DeletionHandlerContext,
 } from '@/lib/user/deletion-queue/deletion-types';
 import {
   continueIfLowTime,
+  providerTimeoutMs,
   requireTargetEmail,
   saveProgress,
   type DeletionHandler,
@@ -31,13 +28,7 @@ async function sendWithProviderTimeout(
   context: DeletionHandlerContext,
   email: string
 ): Promise<Awaited<ReturnType<typeof sendAccountDeletionCompletedEmail>>> {
-  const timeoutMs = Math.max(
-    1,
-    Math.min(
-      USER_DELETION_PROVIDER_TIMEOUT_MS,
-      context.remainingMs() - USER_DELETION_STOP_STARTING_RESERVE_MS
-    )
-  );
+  const timeoutMs = providerTimeoutMs(context);
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   let abortHandler: (() => void) | undefined;
   try {

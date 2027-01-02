@@ -1,19 +1,45 @@
-import { afterAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterAll, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
-import { createCallerFactory, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createCallerFactory,
+  createTRPCContext,
+  createTRPCRouter,
+} from '@kilocode/web-shared/lib/trpc/init';
 import { isGuardedMcpTarget } from '@kilocode/uts-contracts';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
+import type * as JsYaml from 'js-yaml';
 
 import { MARKETPLACE_CATALOG_URLS } from '@/lib/marketplace/catalog-urls';
 import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
-import { marketplaceRouter } from './marketplace-router';
-import { rootRouter } from './root-router';
-import { createCallerForUser } from './test-utils';
+import type { invalidateMarketplaceCatalogCache as InvalidateMarketplaceCatalogCache } from './marketplace-router';
+import type { marketplaceRouter as MarketplaceRouter } from './marketplace-router';
+import type { createCallerForRouter as CreateCallerForRouter } from './router-test-caller';
 
+let invalidateMarketplaceCatalogCache: typeof InvalidateMarketplaceCatalogCache;
+let marketplaceRouter: typeof MarketplaceRouter;
+let createCallerForRouter: typeof CreateCallerForRouter;
+let testRouter: ReturnType<typeof buildTestRouter>;
+
+function buildTestRouter(router: typeof MarketplaceRouter) {
+  return createTRPCRouter({ marketplace: router });
+}
+
+let mockYamlParseCount = 0;
 const mockGetUserFromAuth = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const fetchMock = jest.fn<typeof fetch>();
 const originalFetch = global.fetch;
+
+jest.mock('js-yaml', () => {
+  const actual = jest.requireActual<typeof JsYaml>('js-yaml');
+  return {
+    ...actual,
+    load: (...args: Parameters<typeof actual.load>) => {
+      mockYamlParseCount += 1;
+      return actual.load(...args);
+    },
+  };
+});
 
 jest.mock('next/headers', () => ({
   ...jest.requireActual<Record<string, unknown>>('next/headers'),
@@ -59,8 +85,6 @@ jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
     },
 }));
 
-const createRootCaller = createCallerFactory(rootRouter);
-
 const PROCEDURES = [
   ['listAgents', 'agents'],
   ['listMcps', 'mcps'],
@@ -73,7 +97,15 @@ const PROCEDURE_PATHS = PROCEDURES.map(([method]) => `marketplace.${method}`);
 
 let user: User;
 
+beforeAll(async () => {
+  ({ invalidateMarketplaceCatalogCache, marketplaceRouter } = await import('./marketplace-router'));
+  ({ createCallerForRouter } = await import('./router-test-caller'));
+  testRouter = buildTestRouter(marketplaceRouter);
+});
+
 beforeEach(async () => {
+  mockYamlParseCount = 0;
+  invalidateMarketplaceCatalogCache();
   mockGetUserFromAuth.mockReset();
   fetchMock.mockReset();
   global.fetch = fetchMock as unknown as typeof fetch;
@@ -89,9 +121,24 @@ afterAll(() => {
   global.fetch = originalFetch;
 });
 
+function deferredResponse() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>(res => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+async function waitForFetchCount(count: number) {
+  for (let attempt = 0; attempt < 10 && fetchMock.mock.calls.length < count; attempt += 1) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  expect(fetchMock).toHaveBeenCalledTimes(count);
+}
+
 describe('marketplaceRouter', () => {
   test('exposes five live, unguarded, non-denylisted catalog queries', () => {
-    const procedures = rootRouter._def.procedures as Record<string, { _def?: { type?: string } }>;
+    const procedures = testRouter._def.procedures as Record<string, { _def?: { type?: string } }>;
 
     expect(Object.keys(marketplaceRouter._def.procedures).sort()).toEqual([
       'listAgents',
@@ -112,11 +159,224 @@ describe('marketplaceRouter', () => {
     const req = new Request('https://example.com/api/trpc/marketplace.listAgents', {
       method: 'POST',
     });
-    const caller = createRootCaller(() => createTRPCContext({ req }));
+    const caller = createCallerFactory(testRouter)(() => createTRPCContext({ req }));
 
     await expect(caller.marketplace.listAgents()).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
+  });
+
+  test('reuses one parsed and validated catalog across repeated requests', async () => {
+    fetchMock.mockResolvedValue(
+      new Response('items:\n  - id: cached\n    nested:\n      values: [1, 2]\n', {
+        status: 200,
+      })
+    );
+    const caller = await createCallerForRouter(testRouter, user.id);
+
+    const expected = {
+      items: [{ id: 'cached', nested: { values: [1, 2] } }],
+      total: 1,
+      offset: 0,
+    };
+    await expect(caller.marketplace.listAgents()).resolves.toEqual(expected);
+    await expect(caller.marketplace.listAgents()).resolves.toEqual(expected);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mockYamlParseCount).toBe(1);
+  });
+
+  test('deduplicates concurrent loads per catalog while loading different catalogs independently', async () => {
+    const agentsResponse = deferredResponse();
+    const mcpsResponse = deferredResponse();
+    fetchMock.mockImplementation((url: Parameters<typeof fetch>[0]) => {
+      return String(url) === MARKETPLACE_CATALOG_URLS.agents
+        ? agentsResponse.promise
+        : mcpsResponse.promise;
+    });
+    const caller = await createCallerForRouter(testRouter, user.id);
+
+    const firstAgents = caller.marketplace.listAgents();
+    const secondAgents = caller.marketplace.listAgents();
+    const mcps = caller.marketplace.listMcps();
+    await waitForFetchCount(2);
+
+    agentsResponse.resolve(new Response('items:\n  - id: shared-agent\n', { status: 200 }));
+    const [firstResult, secondResult] = await Promise.all([firstAgents, secondAgents]);
+    expect(firstResult).toEqual({
+      items: [{ id: 'shared-agent' }],
+      total: 1,
+      offset: 0,
+    });
+    expect(secondResult).toEqual(firstResult);
+
+    mcpsResponse.resolve(new Response('items:\n  - id: separate-mcp\n', { status: 200 }));
+    await expect(mcps).resolves.toEqual({
+      items: [{ id: 'separate-mcp' }],
+      total: 1,
+      offset: 0,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(mockYamlParseCount).toBe(2);
+  });
+
+  test('reloads after the one-hour TTL expires and never falls back to expired data', async () => {
+    let version = 0;
+    fetchMock.mockImplementation(async () => {
+      version += 1;
+      return new Response(`items:\n  - id: v${version}\n`, { status: 200 });
+    });
+    const caller = await createCallerForRouter(testRouter, user.id);
+    let now = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now');
+    nowSpy.mockImplementation(() => now);
+
+    try {
+      await expect(caller.marketplace.listAgents()).resolves.toEqual({
+        items: [{ id: 'v1' }],
+        total: 1,
+        offset: 0,
+      });
+      now += 3_600_000 - 1;
+      await expect(caller.marketplace.listAgents()).resolves.toEqual({
+        items: [{ id: 'v1' }],
+        total: 1,
+        offset: 0,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      now += 1;
+      fetchMock.mockRejectedValueOnce(new Error('upstream unavailable'));
+      await expect(caller.marketplace.listAgents()).rejects.toMatchObject({
+        code: 'BAD_GATEWAY',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      await expect(caller.marketplace.listAgents()).resolves.toEqual({
+        items: [{ id: 'v2' }],
+        total: 1,
+        offset: 0,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(mockYamlParseCount).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  test('invalidates completed entries', async () => {
+    let version = 0;
+    fetchMock.mockImplementation(async () => {
+      version += 1;
+      return new Response(`items:\n  - id: v${version}\n`, { status: 200 });
+    });
+    const caller = await createCallerForRouter(testRouter, user.id);
+
+    await expect(caller.marketplace.listAgents()).resolves.toEqual({
+      items: [{ id: 'v1' }],
+      total: 1,
+      offset: 0,
+    });
+    invalidateMarketplaceCatalogCache();
+    await expect(caller.marketplace.listAgents()).resolves.toEqual({
+      items: [{ id: 'v2' }],
+      total: 1,
+      offset: 0,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(mockYamlParseCount).toBe(2);
+  });
+
+  test('invalidating an in-flight load prevents it from repopulating the cache or removing a newer load', async () => {
+    const oldResponse = deferredResponse();
+    const newResponse = deferredResponse();
+    const responses = [oldResponse, newResponse];
+    let callIndex = 0;
+    fetchMock.mockImplementation(() => responses[callIndex++].promise);
+    const caller = await createCallerForRouter(testRouter, user.id);
+
+    const oldLoad = caller.marketplace.listAgents();
+    await waitForFetchCount(1);
+    invalidateMarketplaceCatalogCache();
+    const newLoad = caller.marketplace.listAgents();
+    await waitForFetchCount(2);
+
+    oldResponse.resolve(new Response('items:\n  - id: old\n', { status: 200 }));
+    await expect(oldLoad).resolves.toEqual({
+      items: [{ id: 'old' }],
+      total: 1,
+      offset: 0,
+    });
+
+    newResponse.resolve(new Response('items:\n  - id: new\n', { status: 200 }));
+    await expect(newLoad).resolves.toEqual({
+      items: [{ id: 'new' }],
+      total: 1,
+      offset: 0,
+    });
+
+    await expect(caller.marketplace.listAgents()).resolves.toEqual({
+      items: [{ id: 'new' }],
+      total: 1,
+      offset: 0,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(mockYamlParseCount).toBe(2);
+  });
+
+  test('retries after fetch or validation failure instead of caching the failure', async () => {
+    fetchMock
+      .mockRejectedValueOnce(new Error('network unavailable'))
+      .mockResolvedValueOnce(new Response('foo: bar\n', { status: 200 }))
+      .mockResolvedValueOnce(new Response('items:\n  - id: recovered\n', { status: 200 }));
+    const caller = await createCallerForRouter(testRouter, user.id);
+
+    await expect(caller.marketplace.listMcps()).rejects.toMatchObject({ code: 'BAD_GATEWAY' });
+    await expect(caller.marketplace.listMcps()).rejects.toMatchObject({ code: 'BAD_GATEWAY' });
+    await expect(caller.marketplace.listMcps()).resolves.toEqual({
+      items: [{ id: 'recovered' }],
+      total: 1,
+      offset: 0,
+    });
+    await expect(caller.marketplace.listMcps()).resolves.toEqual({
+      items: [{ id: 'recovered' }],
+      total: 1,
+      offset: 0,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(mockYamlParseCount).toBe(2);
+  });
+
+  test('copies only the selected page so nested mutations do not alter later pages', async () => {
+    const items = Array.from({ length: 6 }, (_, index) => ({
+      id: `item-${index}`,
+      nested: { tags: [`tag-${index}`] },
+    }));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ items }), { status: 200 }));
+    const caller = await createCallerForRouter(testRouter, user.id);
+
+    const first = await caller.marketplace.listAgents({ limit: 2, offset: 0 });
+    expect(first).toEqual({ items: items.slice(0, 2), total: 6, offset: 0 });
+
+    const firstItem = first.items[0] as unknown as { nested: { tags: string[] } };
+    firstItem.nested.tags.push('mutated');
+    expect(firstItem.nested.tags).toEqual(['tag-0', 'mutated']);
+
+    await expect(caller.marketplace.listAgents({ limit: 2, offset: 0 })).resolves.toEqual({
+      items: items.slice(0, 2),
+      total: 6,
+      offset: 0,
+    });
+    await expect(caller.marketplace.listAgents({ limit: 2, offset: 4 })).resolves.toEqual({
+      items: items.slice(4, 6),
+      total: 6,
+      offset: 4,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mockYamlParseCount).toBe(1);
   });
 
   test.each(PROCEDURES)(
@@ -125,7 +385,7 @@ describe('marketplaceRouter', () => {
       fetchMock.mockResolvedValueOnce(
         new Response(`items:\n  - id: sample-${catalog}\n    enabled: true\n`, { status: 200 })
       );
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       const procedure = caller.marketplace[method] as () => Promise<unknown>;
 
       const result = await procedure();
@@ -150,7 +410,7 @@ describe('marketplaceRouter', () => {
     fetchMock.mockImplementation(
       async () => new Response(JSON.stringify({ items }), { status: 200 })
     );
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await expect(caller.marketplace.listAgents()).resolves.toEqual({
       items: items.slice(0, 20),
@@ -168,7 +428,7 @@ describe('marketplaceRouter', () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ items: [{ id: 'one' }, { id: 'two' }] }), { status: 200 })
     );
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await expect(caller.marketplace.listSkills({ offset: 10 })).resolves.toEqual({
       items: [],
@@ -181,7 +441,7 @@ describe('marketplaceRouter', () => {
     { limit: 101, offset: 0 },
     { limit: 1, offset: -1 },
   ])('rejects invalid page input %j with BAD_REQUEST', async input => {
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await expect(caller.marketplace.listAgents(input)).rejects.toMatchObject({
       code: 'BAD_REQUEST',
@@ -203,7 +463,7 @@ describe('marketplaceRouter', () => {
     'throws BAD_GATEWAY for %s without leaking the upstream body',
     async (_label, fetch) => {
       fetchMock.mockImplementation(fetch);
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
 
       const error = await caller.marketplace.listMcps().catch((caught: unknown) => caught);
 

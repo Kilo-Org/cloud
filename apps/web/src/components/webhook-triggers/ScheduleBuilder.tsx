@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
@@ -76,6 +76,13 @@ export const ScheduleBuilder = memo(function ScheduleBuilder({
   timezone,
   disabled,
 }: ScheduleBuilderProps) {
+  const idPrefix = useId();
+  const frequencyTriggerId = `${idPrefix}-frequency-trigger`;
+  const intervalInputId = `${idPrefix}-interval-input`;
+  const hourTriggerId = `${idPrefix}-hour-trigger`;
+  const minuteTriggerId = `${idPrefix}-minute-trigger`;
+  const monthDayTriggerId = `${idPrefix}-month-day-trigger`;
+
   // Determine if the current cron can be shown in simple mode
   const parsedSchedule = useMemo(() => cronToSchedule(cronExpression), [cronExpression]);
   const canShowSimple = parsedSchedule !== null || !cronExpression.trim();
@@ -150,7 +157,9 @@ export const ScheduleBuilder = memo(function ScheduleBuilder({
       {/* Frequency */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <Label className="text-xs">Repeat</Label>
+          <Label htmlFor={frequencyTriggerId} className="text-xs">
+            Repeat
+          </Label>
           <Button
             type="button"
             variant="ghost"
@@ -167,7 +176,7 @@ export const ScheduleBuilder = memo(function ScheduleBuilder({
           onValueChange={(v: Frequency) => updateSchedule({ frequency: v })}
           disabled={disabled}
         >
-          <SelectTrigger className="w-full">
+          <SelectTrigger id={frequencyTriggerId} className="w-full">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -183,9 +192,12 @@ export const ScheduleBuilder = memo(function ScheduleBuilder({
       {/* Interval for every-n-minutes */}
       {schedule.frequency === 'every-n-minutes' && (
         <div className="space-y-2">
-          <Label className="text-xs">Every</Label>
+          <Label htmlFor={intervalInputId} className="text-xs">
+            Every
+          </Label>
           <div className="flex items-center gap-2">
             <Input
+              id={intervalInputId}
               type="number"
               min={1}
               max={59}
@@ -206,14 +218,16 @@ export const ScheduleBuilder = memo(function ScheduleBuilder({
       {/* Time picker */}
       {showTimeFields && (
         <div className="space-y-2">
-          <Label className="text-xs">At</Label>
+          <Label htmlFor={hourTriggerId} className="text-xs">
+            At
+          </Label>
           <div className="flex items-center gap-2">
             <Select
               value={String(schedule.hour)}
               onValueChange={v => updateSchedule({ hour: parseInt(v, 10) })}
               disabled={disabled}
             >
-              <SelectTrigger className="w-[100px]">
+              <SelectTrigger id={hourTriggerId} aria-label="Hour" className="w-[100px]">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="max-h-[200px]">
@@ -230,7 +244,7 @@ export const ScheduleBuilder = memo(function ScheduleBuilder({
               onValueChange={v => updateSchedule({ minute: parseInt(v, 10) })}
               disabled={disabled}
             >
-              <SelectTrigger className="w-[80px]">
+              <SelectTrigger id={minuteTriggerId} aria-label="Minute" className="w-[80px]">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="max-h-[200px]">
@@ -263,6 +277,8 @@ export const ScheduleBuilder = memo(function ScheduleBuilder({
                   updateSchedule({ days: newDays });
                 }}
                 title={DAY_NAMES[i]}
+                aria-label={DAY_NAMES[i]}
+                aria-pressed={schedule.days[i]}
                 className={cn(
                   'flex h-8 w-8 items-center justify-center rounded-full text-xs font-medium transition-colors',
                   schedule.days[i]
@@ -280,13 +296,15 @@ export const ScheduleBuilder = memo(function ScheduleBuilder({
       {/* Day of month */}
       {schedule.frequency === 'monthly' && (
         <div className="space-y-2">
-          <Label className="text-xs">Day of month</Label>
+          <Label htmlFor={monthDayTriggerId} className="text-xs">
+            Day of month
+          </Label>
           <Select
             value={String(schedule.monthDay)}
             onValueChange={v => updateSchedule({ monthDay: parseInt(v, 10) })}
             disabled={disabled}
           >
-            <SelectTrigger className="w-[80px]">
+            <SelectTrigger id={monthDayTriggerId} className="w-[80px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent className="max-h-[200px]">

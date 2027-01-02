@@ -2,9 +2,11 @@ import { isProtectedDataAvailable } from '@/lib/protected-data';
 import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
 
 /**
- * Tracks which authenticated account owns live native SSH sessions.
+ * Tracks which authenticated account owns live native SSH sessions. The
+ * currently signed-in account itself lives in
+ * `@/lib/auth/active-account-state`; this module owns only the durable owner
+ * mirror and pre-runtime verification state.
  *
- * - `activeAccountUserId`: the user currently signed into the app.
  * - `preRuntimeOwnerState`: the persisted owner read from SecureStore before
  *   this JavaScript runtime ever overwrites {@link SSH_SESSION_OWNER_KEY}.
  * - `preRuntimeVerified`: stays `false` until initial rehydration finishes
@@ -22,8 +24,8 @@ type OwnerState =
   | { readonly kind: 'unknown' }
   | { readonly kind: 'known'; readonly userId: string | null };
 
-let activeAccountUserId: string | null = null;
 let preRuntimeOwnerState: OwnerState = { kind: 'unknown' };
+let persistedOwnerState: OwnerState = { kind: 'unknown' };
 let preRuntimeLoad: Promise<string | null> | null = null;
 let preRuntimeVerified = false;
 let currentOwnerState: OwnerState = { kind: 'unknown' };
@@ -79,16 +81,6 @@ export function isSshSessionOwnerClearCurrent(generation: number): boolean {
   return generation === clearGeneration;
 }
 
-/** Updates the currently signed-in account id used to stamp new SSH sessions. */
-export function setActiveSshAccountUserId(userId: string | null | undefined): void {
-  activeAccountUserId = normalizeUserId(userId);
-}
-
-/** Returns the currently signed-in account id, or `null` when signed out. */
-export function getActiveSshAccountUserId(): string | null {
-  return activeAccountUserId;
-}
-
 function chainMirror(operation: () => Promise<void>): Promise<void> {
   const previous = mirrorTail;
   const next: Promise<void> = (async () => {
@@ -130,6 +122,9 @@ function ensurePreRuntimeOwnerLoaded(): Promise<string | null> {
       }
       const resolved = normalizeUserId(raw);
       preRuntimeOwnerState = { kind: 'known', userId: resolved };
+      if (persistedOwnerState.kind === 'unknown') {
+        persistedOwnerState = { kind: 'known', userId: resolved };
+      }
       if (readCurrentState().kind === 'unknown') {
         currentOwnerState = { kind: 'known', userId: resolved };
       }
@@ -164,10 +159,14 @@ async function writeOwnerMirror(userId: string, version: number): Promise<void> 
     if (version !== ownerMutationVersion || !isProtectedDataAvailable()) {
       return;
     }
+    if (persistedOwnerState.kind === 'known' && persistedOwnerState.userId === userId) {
+      return;
+    }
     if (readPreRuntimeState().kind === 'unknown') {
       preRuntimeOwnerState = { kind: 'known', userId: null };
     }
     await SecureStore.setItemAsync(SSH_SESSION_OWNER_KEY, userId);
+    persistedOwnerState = { kind: 'known', userId };
   } catch {
     // Best-effort durable mirror; in-memory state remains authoritative for
     // this runtime and a missing mirror fails closed on a later reload.
@@ -181,7 +180,11 @@ async function deleteOwnerMirror(): Promise<void> {
   try {
     // Loaded lazily for the same native-module boundary as ensurePreRuntimeOwnerLoaded.
     const SecureStore = await import('expo-secure-store');
+    if (persistedOwnerState.kind === 'known' && persistedOwnerState.userId === null) {
+      return;
+    }
     await SecureStore.deleteItemAsync(SSH_SESSION_OWNER_KEY);
+    persistedOwnerState = { kind: 'known', userId: null };
   } catch {
     // Best-effort cleanup; never blocks sign-out or session close.
   }

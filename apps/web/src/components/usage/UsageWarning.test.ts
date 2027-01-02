@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { UsageWarning } from './UsageWarning';
 
-// Classic JSX runtime resolution, mirroring MetricCard.test.ts.
+// Classic JSX runtime resolution for components compiled with Next.js automatic runtime.
 (globalThis as { React?: typeof React }).React = React;
 
 describe('UsageWarning', () => {

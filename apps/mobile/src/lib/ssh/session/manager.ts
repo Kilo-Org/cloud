@@ -1,3 +1,4 @@
+import { getActiveAccountUserId } from '@/lib/auth/active-account-state';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
@@ -11,13 +12,13 @@ import { attempt } from './attempt';
 import { fail } from './fail';
 import {
   canProceedWithSessionWork,
-  clearTimer,
   createLiveSession,
   live,
   type LiveSession,
   openingNativeSessionIds,
   stillOpen,
 } from './live';
+import { clearCredentials, clearLiveSessionRuntime } from './live-runtime';
 import {
   cancelPromptsQuietlySync,
   closeShellQuietlySync,
@@ -25,11 +26,7 @@ import {
   disconnectSequentially,
   rejectHostKeyQuietlySync,
 } from './native-teardown';
-import {
-  clearCurrentSshSessionOwner,
-  getActiveSshAccountUserId,
-  recordSshSessionOwner,
-} from './owner';
+import { clearCurrentSshSessionOwner, recordSshSessionOwner } from './owner';
 import {
   answerPrompts,
   handleDisconnect,
@@ -53,7 +50,7 @@ export function openSession(host: SshHost): string {
   if (isSignOutActive()) {
     return id;
   }
-  const activeUserId = getActiveSshAccountUserId();
+  const activeUserId = getActiveAccountUserId();
   if (activeUserId !== null) {
     void recordSshSessionOwner(activeUserId);
   }
@@ -99,20 +96,14 @@ export async function closeSession(id: string): Promise<void> {
   }
   const hostKeyRequestId = entry.hostKey?.requestId ?? null;
   const promptsRequestId = entry.prompts?.requestId ?? null;
-  clearTimer(entry);
-  entry.attemptAbort?.abort();
-  entry.passwords.clear();
-  entry.passphrase = null;
-  entry.authHostId = null;
-  entry.hostKey = null;
-  entry.prompts = null;
+  const shellId = sessionById(id)?.shellId ?? null;
+  const nativeSessionId = entry.nativeSessionId;
+  const jumps = entry.jumpSessionIds;
+  clearLiveSessionRuntime(entry);
   if (entry.reconnecting) {
     entry.reconnecting = false;
     trackSshReconnect('abandoned');
   }
-  const shellId = sessionById(id)?.shellId ?? null;
-  const nativeSessionId = entry.nativeSessionId;
-  const jumps = entry.jumpSessionIds;
   live.delete(id);
   dropSession(id);
   forgetIdleNotify(id);
@@ -150,9 +141,7 @@ export function retrySession(id: string): void {
     return;
   }
   entry.attempt = 0;
-  entry.passwords.clear();
-  entry.authHostId = null;
-  entry.passphrase = null;
+  clearCredentials(entry);
   void attempt(entry);
 }
 

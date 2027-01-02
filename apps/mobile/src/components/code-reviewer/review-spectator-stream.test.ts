@@ -32,6 +32,7 @@ function okTicketResponseFetchInit() {
   return {
     ok: true,
     json: vi.fn().mockResolvedValue(ticketResponse),
+    text: vi.fn().mockResolvedValue(JSON.stringify(ticketResponse)),
   };
 }
 

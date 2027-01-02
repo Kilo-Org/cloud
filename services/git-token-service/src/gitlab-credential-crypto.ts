@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
   classifyEnvelope,
   decryptKeyedEnvelope,
@@ -16,12 +16,12 @@ import {
   gitTokenKmsDekCacheStoreFor,
   prepareGitTokenKmsSeals,
 } from './kms-envelope.js';
-import { readDevRsaPrivateKey, type DevRsaPrivateKeyEnv } from './secrets';
+import {
+  loadActiveBitbucketRsaCredentialKeyPair,
+  type BitbucketRsaCredentialKeyPairEnv,
+} from './secrets';
 
-export type GitLabCredentialCryptoEnv = DevRsaPrivateKeyEnv & {
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
-};
+export type GitLabCredentialCryptoEnv = BitbucketRsaCredentialKeyPairEnv;
 
 export type GitLabCredentialEnvelopeScheme =
   | typeof GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME
@@ -113,41 +113,10 @@ export class GitLabCredentialCrypto {
     /** Row identity that owns the cached DEK, used to invalidate on refresh or revocation. */
     credentialId?: string;
   }): Promise<GitLabCredentialDecryptionResult> {
-    // A `gcp-kms` envelope carries no per-credential scheme: `input.scheme` binds a
-    // KMS row only through `input.aad`, whose GitLab builders embed the scheme. A row
-    // sealed under one credential type's AAD fails under another's at Cloud KMS.
-    if (classifyEnvelope(input.ciphertext) === 'gcp-kms') {
-      const result = await decryptGitTokenKmsEnvelope(this.env, input.ciphertext, input.aad, {
-        dekCacheStore: gitTokenKmsDekCacheStoreFor(
-          input.credentialId === undefined
-            ? 'gitlab:unscoped'
-            : gitTokenKmsDekCacheScope('gitlab', input.credentialId)
-        ),
-      });
-      if (result.status === 'available') return { status: 'available', token: result.plaintext };
-      if (result.status === 'unreadable') return { status: 'unreadable' };
-      return { status: 'temporarily_unavailable' };
-    }
-    if (this.env.KMS_GCP) return { status: 'unreadable' };
-
-    const key = await this.loadActiveKey();
-    if (key.status !== 'available') return key;
-
-    try {
-      const envelope = parseKeyedEnvelope(input.ciphertext, input.scheme);
-      if (envelope.keyId !== key.keyId) return { status: 'unreadable' };
-      return {
-        status: 'available',
-        token: decryptKeyedEnvelope(
-          input.ciphertext,
-          input.scheme,
-          { active: { keyId: key.keyId, privateKeyPem: key.privateKeyPem } },
-          input.aad
-        ),
-      };
-    } catch {
-      return { status: 'unreadable' };
-    }
+    const result = await this.decryptEnvelope(input, true);
+    if (result.status === 'available') return result;
+    if (result.status === 'configuration_error') return { status: 'temporarily_unavailable' };
+    return { status: 'unreadable' };
   }
 
   async auditDecrypt(input: {
@@ -155,10 +124,38 @@ export class GitLabCredentialCrypto {
     scheme: GitLabCredentialEnvelopeScheme;
     aad: string;
   }): Promise<GitLabCredentialAuditDecryptionResult> {
+    // Audit reads stay intentionally uncached: verify live decryptability against
+    // Cloud KMS so a disabled key version or revoked permission is observed now.
+    return this.decryptEnvelope(input, false);
+  }
+
+  private async decryptEnvelope(
+    input: {
+      ciphertext: string;
+      scheme: GitLabCredentialEnvelopeScheme;
+      aad: string;
+      credentialId?: string;
+    },
+    cacheDek: boolean
+  ): Promise<GitLabCredentialAuditDecryptionResult> {
+    // A `gcp-kms` envelope carries no per-credential scheme: `input.scheme` binds a
+    // KMS row only through `input.aad`, whose GitLab builders embed the scheme. A row
+    // sealed under one credential type's AAD fails under another's at Cloud KMS.
     if (classifyEnvelope(input.ciphertext) === 'gcp-kms') {
-      // Audit reads stay intentionally uncached: verify live decryptability against
-      // Cloud KMS so a disabled key version or revoked permission is observed now.
-      const result = await decryptGitTokenKmsEnvelope(this.env, input.ciphertext, input.aad);
+      const result = await decryptGitTokenKmsEnvelope(
+        this.env,
+        input.ciphertext,
+        input.aad,
+        cacheDek
+          ? {
+              dekCacheStore: gitTokenKmsDekCacheStoreFor(
+                input.credentialId === undefined
+                  ? 'gitlab:unscoped'
+                  : gitTokenKmsDekCacheScope('gitlab', input.credentialId)
+              ),
+            }
+          : undefined
+      );
       if (result.status === 'available') return { status: 'available', token: result.plaintext };
       if (result.status === 'unreadable') return { status: 'decrypt_failed' };
       return { status: 'configuration_error' };
@@ -201,49 +198,12 @@ export class GitLabCredentialCrypto {
       }
     | { status: 'temporarily_unavailable' }
   > {
-    const keyId = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
-    const encodedPublicKey = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
-    let encodedPrivateKey: string;
-    try {
-      encodedPrivateKey = await readDevRsaPrivateKey(
-        this.env,
-        'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY'
-      );
-    } catch {
-      return { status: 'temporarily_unavailable' };
-    }
-    if (!keyId || !encodedPublicKey || !encodedPrivateKey) {
-      return { status: 'temporarily_unavailable' };
-    }
-
-    let publicKeyPem: string;
-    let privateKeyPem: string;
-    let configuredPublicKey: Buffer;
-    try {
-      publicKeyPem = Buffer.from(encodedPublicKey, 'base64').toString('utf8');
-      privateKeyPem = Buffer.from(encodedPrivateKey, 'base64').toString('utf8');
-      if (publicKeyPem.includes('PRIVATE KEY')) return { status: 'temporarily_unavailable' };
-
-      const publicKey = createPublicKey(publicKeyPem);
-      const privateKey = createPrivateKey(privateKeyPem);
-      if (publicKey.asymmetricKeyType !== 'rsa' || privateKey.asymmetricKeyType !== 'rsa') {
-        return { status: 'temporarily_unavailable' };
-      }
-      configuredPublicKey = publicKey.export({ type: 'spki', format: 'der' });
-      const derivedPublicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
-      if (!configuredPublicKey.equals(derivedPublicKey)) {
-        return { status: 'temporarily_unavailable' };
-      }
-    } catch {
-      return { status: 'temporarily_unavailable' };
-    }
-
+    const keyPair = await loadActiveBitbucketRsaCredentialKeyPair(this.env);
+    if (keyPair.status === 'unavailable') return { status: 'temporarily_unavailable' };
+    const { publicKeyDer, ...credentials } = keyPair;
     return {
-      status: 'available',
-      keyId,
-      publicKeyPem,
-      privateKeyPem,
-      publicKeySha256: createHash('sha256').update(configuredPublicKey).digest('hex'),
+      ...credentials,
+      publicKeySha256: createHash('sha256').update(publicKeyDer).digest('hex'),
     };
   }
 }

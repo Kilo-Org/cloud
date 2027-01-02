@@ -302,4 +302,70 @@ describe('AlertingTable baseline rendering', () => {
     expect(html).toContain('Loading...');
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Loading\.\.\.<\/button>/);
   });
+
+  it('exposes unique accessible names for row switches and threshold inputs', () => {
+    const html = renderToStaticMarkup(
+      createElement(AlertingTable, {
+        configs: [{ model: 'model-a' }, { model: 'model-b' }],
+        drafts: {
+          'model-a': {
+            enabled: true,
+            errorRatePercent: '2.5',
+            minRequestsPerWindow: '10',
+          },
+          'model-b': {
+            enabled: false,
+            errorRatePercent: '4',
+            minRequestsPerWindow: '20',
+          },
+        },
+        baselines: {},
+        savingAll: false,
+        deletingModelId: null,
+        onToggleEnabled: noop,
+        onErrorRateChange: noop,
+        onMinRequestsChange: noop,
+        onLoadBaseline: noop,
+        onSuggestDefaults: noop,
+        onDelete: noop,
+      })
+    );
+    const requireFromHere = createRequire(__filename);
+    let linkedom: LinkedomModule;
+    try {
+      linkedom = requireFromHere('linkedom') as LinkedomModule;
+    } catch {
+      linkedom = requireFromHere(
+        '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
+      ) as LinkedomModule;
+    }
+    const { document } = linkedom.parseHTML(`<!doctype html><html><body>${html}</body></html>`);
+
+    const switches = Array.from(document.querySelectorAll('button[role="switch"]'));
+    expect(switches.map(element => element.getAttribute('aria-label'))).toEqual([
+      'Enable alerting for model-a',
+      'Enable alerting for model-b',
+    ]);
+    expect(switches.map(element => element.getAttribute('aria-checked'))).toEqual([
+      'true',
+      'false',
+    ]);
+    expect(switches.every(element => element.getAttribute('tabindex') !== '-1')).toBe(true);
+
+    const inputs = Array.from(document.querySelectorAll('input[type="number"]'));
+    const labels = inputs.map(element => element.getAttribute('aria-label'));
+    expect(labels).toEqual([
+      'Error rate (%) for model-a',
+      'Min requests for model-a',
+      'Error rate (%) for model-b',
+      'Min requests for model-b',
+    ]);
+    expect(new Set(labels).size).toBe(labels.length);
+    expect(labels.every(label => Boolean(label))).toBe(true);
+    expect(inputs.every(element => element.getAttribute('tabindex') !== '-1')).toBe(true);
+    expect(switches.map(element => element.getAttribute('aria-label')).every(Boolean)).toBe(true);
+    expect(new Set(switches.map(element => element.getAttribute('aria-label'))).size).toBe(
+      switches.length
+    );
+  });
 });

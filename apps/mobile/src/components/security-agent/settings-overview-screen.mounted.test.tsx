@@ -231,9 +231,17 @@ describe.each([
       const response = Promise.withResolvers<undefined>();
       gates.set(procedure, response.promise);
       const root = await mount(scope);
+      const personalInlineCount =
+        presentation === 'inline' && scope === 'personal' && procedure === 'getRepositoryCount';
       await retry(root);
+      if (personalInlineCount) {
+        // Personal scope entry recovers the config first; the mounted settings
+        // screen owns the count read and its retry.
+        await retry(root);
+      }
       if (procedure === 'getRepositoryCount') {
-        const progress = presentation === 'inline' ? 'Skeleton' : 'ActivityIndicator';
+        const progress =
+          presentation === 'inline' && !personalInlineCount ? 'Skeleton' : 'ActivityIndicator';
         expect(host(root, progress).length).toBeGreaterThan(0);
       } else if (presentation === 'inline') {
         // The entry screen replaces its failure page with a pending frame while

@@ -1,4 +1,5 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -14,6 +15,10 @@ import { and, eq, inArray } from 'drizzle-orm';
 import type { User } from '@kilocode/db/schema';
 import { CLOUD_AGENT_CONNECTION_ID, activeSessionsRouter } from './active-sessions-router';
 import { resolveCloudCandidateStatus } from '@/lib/active-sessions-list';
+
+const testRouter = createTRPCRouter({ activeSessions: activeSessionsRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
   const actual: Record<string, unknown> = jest.requireActual(
@@ -798,21 +803,36 @@ describe('active-sessions-router.list cloud merge', () => {
     });
 
     fetchSpy = mockWorkerSessions([]);
-    const selectSpy = jest.spyOn(db, 'select');
+    const originalSelect = db.select.bind(db);
+    const isCloudSelect = (fields: unknown): boolean =>
+      fields !== null && typeof fields === 'object' && 'run_open' in fields;
+    const isEnrichmentSelect = (fields: unknown): boolean =>
+      fields !== null &&
+      typeof fields === 'object' &&
+      'session_id' in fields &&
+      !isCloudSelect(fields);
+    let cloudSelects = 0;
+    let enrichmentSelects = 0;
+    const selectSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
+      if (isCloudSelect(fields)) cloudSelects++;
+      if (isEnrichmentSelect(fields)) enrichmentSelects++;
+      return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
+    });
 
     try {
       const caller = await createCallerForUser(regularUser.id);
       const result = await caller.activeSessions.list({ includeCloudAgentSessions: true });
 
       expect(result.sessions.map(s => s.id)).toEqual([sessionId]);
-      // Exactly one select (cloud candidates) — enrichment skipped when ids empty.
-      expect(selectSpy).toHaveBeenCalledTimes(1);
+      // Exactly one cloud-candidates select — enrichment skipped when ids are empty.
+      expect(cloudSelects).toBe(1);
+      expect(enrichmentSelects).toBe(0);
     } finally {
       selectSpy.mockRestore();
     }
   });
 
-  it('enrichment fails + cloud healthy → unfiltered still gets cloud rows', async () => {
+  it('enrichment fails + cloud healthy → unfiltered fails closed', async () => {
     const hbId = nextId('hb-enrich-fail');
     const cloudId = nextId('cloud-ok');
     const casId = nextId('cas');
@@ -846,16 +866,13 @@ describe('active-sessions-router.list cloud merge', () => {
 
     try {
       const caller = await createCallerForUser(regularUser.id);
-      const result = await caller.activeSessions.list({ includeCloudAgentSessions: true });
 
-      const ids = result.sessions.map(s => s.id).sort();
-      expect(ids).toEqual([cloudId, hbId].sort());
-      // Heartbeat unenriched (no organizationId enrichment path — passthrough).
-      const hb = result.sessions.find(s => s.id === hbId)!;
-      expect(hb.connectionId).toBe('c1');
-      expect(hb).not.toHaveProperty('createdOnPlatform');
-      const cloud = result.sessions.find(s => s.id === cloudId)!;
-      expect(cloud.connectionId).toBe(CLOUD_AGENT_CONNECTION_ID);
+      await expect(
+        caller.activeSessions.list({ includeCloudAgentSessions: true })
+      ).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Failed to resolve the organization context for active sessions',
+      });
     } finally {
       selectSpy.mockRestore();
     }

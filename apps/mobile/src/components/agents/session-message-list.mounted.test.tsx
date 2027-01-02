@@ -8,7 +8,11 @@ import {
   type SessionListOpenSettleState,
   useSessionListOpenSettleState,
 } from './use-session-list-open-settle';
-import { getSessionTranscriptItemKey, type SessionTranscriptItem } from './session-transcript';
+import {
+  getSessionTranscriptItemKey,
+  type getSessionTranscriptItemMessageId as getTranscriptItemMessageId,
+  type SessionTranscriptItem,
+} from './session-transcript';
 import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
 import { MAX_RESUME_OLDER_LOADS } from '@/lib/session-resume';
 import { SurfaceClearsSideInsets } from '@/lib/screen-insets';
@@ -20,6 +24,20 @@ const flashListProps = vi.hoisted(() => ({ current: null as Record<string, unkno
 const scrollMock = vi.hoisted(() => ({ scrollToEnd: vi.fn(), scrollToIndex: vi.fn() }));
 const insets = vi.hoisted(() => ({ left: 0, right: 0 }));
 const platform = vi.hoisted(() => ({ OS: 'ios' }));
+const transcriptMessageIdCalls = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock('@/components/agents/session-transcript', async importOriginal => {
+  const actual = await importOriginal<{
+    getSessionTranscriptItemMessageId: typeof getTranscriptItemMessageId;
+  }>();
+  return {
+    ...actual,
+    getSessionTranscriptItemMessageId: (item: Parameters<typeof getTranscriptItemMessageId>[0]) => {
+      transcriptMessageIdCalls.count += 1;
+      return actual.getSessionTranscriptItemMessageId(item);
+    },
+  };
+});
 
 // The real `useSessionListAutoScroll` hook is exercised here (not a stub), so
 // the ref it hands FlashList must expose `scrollToEnd` for the auto-scroll
@@ -166,6 +184,7 @@ afterEach(() => {
   insets.left = 0;
   insets.right = 0;
   platform.OS = 'ios';
+  transcriptMessageIdCalls.count = 0;
   vi.useRealTimers();
 });
 
@@ -587,6 +606,36 @@ describe('SessionMessageList resume anchor', () => {
     expect(scrollMock.scrollToEnd).toHaveBeenCalled();
   });
 
+  it('skips anchor id mapping during streaming updates without an active anchor', () => {
+    transcriptMessageIdCalls.count = 0;
+    const renderer = mountResumeList({ items: [resumeItem('msg-1')] });
+    expect(transcriptMessageIdCalls.count).toBe(0);
+
+    act(() => {
+      renderer.update(resumeElement({ items: [resumeItem('msg-1'), resumeItem('msg-2')] }));
+    });
+    act(() => {
+      renderer.update(
+        resumeElement({
+          items: [resumeItem('msg-1'), resumeItem('msg-2'), resumeItem('msg-3')],
+        })
+      );
+    });
+    expect(transcriptMessageIdCalls.count).toBe(0);
+
+    for (const resumeAt of [null, '', '   ']) {
+      act(() => {
+        renderer.update(
+          resumeElement({
+            items: [resumeItem('msg-1'), resumeItem('msg-2'), resumeItem('msg-3')],
+            resumeAt,
+          })
+        );
+      });
+      expect(transcriptMessageIdCalls.count).toBe(0);
+    }
+  });
+
   it('scrolls to the anchor row index once the rows are present', () => {
     vi.useFakeTimers();
     mountResumeList({
@@ -892,6 +941,49 @@ describe('SessionMessageList anchor reporting', () => {
     });
     expect(onAnchorChange).toHaveBeenCalledTimes(2);
     expect(onAnchorChange).toHaveBeenLastCalledWith('msg-2');
+  });
+
+  it('cancels a pending report when a new resume link arrives', () => {
+    vi.useFakeTimers();
+    const onAnchorChange = vi.fn<(messageId: string) => void>();
+    const first = resumeItem('msg-1');
+    const second = resumeItem('msg-2');
+    const props = {
+      ...anchorBaseProps,
+      items: [first, second],
+      onAnchorChange,
+      resumeAt: null as string | null,
+    };
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      ref.current = TestRenderer.create(
+        createElement(SessionMessageList<SessionTranscriptItem>, props)
+      );
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    mounted.push(renderer);
+
+    fireViewability([{ item: first, index: 0 }]);
+    expect(onAnchorChange).toHaveBeenLastCalledWith('msg-1');
+
+    fireViewability([{ item: second, index: 1 }]);
+    expect(onAnchorChange).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      renderer.update(
+        createElement(SessionMessageList<SessionTranscriptItem>, {
+          ...props,
+          resumeAt: 'msg-2',
+        })
+      );
+    });
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(onAnchorChange).toHaveBeenCalledTimes(1);
   });
 
   it('drops a scheduled report when the viewport settles back on the last reported row', () => {

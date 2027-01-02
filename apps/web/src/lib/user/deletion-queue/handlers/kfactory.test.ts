@@ -1,3 +1,5 @@
+import { DrizzleQueryError } from 'drizzle-orm';
+import pg from 'pg';
 import type { UserDeletionRequest, UserDeletionStep } from '@kilocode/db/schema';
 import {
   UserDeletionCloudSubjectResolution,
@@ -6,10 +8,18 @@ import {
   type UserDeletionTaskProgress,
 } from '@kilocode/db/schema-types';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+import {
+  USER_DELETION_PROVIDER_TIMEOUT_MS,
+  USER_DELETION_RESOURCE_BATCH_SIZE,
+} from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { kfactoryBlobStore } from '@/lib/kfactory/blob';
 import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
-import { openKFactoryDatabase, type KFactoryDatabase } from '@/lib/kfactory/database';
+import {
+  kfactoryPgConfig,
+  kfactorySafeErrorFields,
+  openKFactoryDatabase,
+  type KFactoryDatabase,
+} from '@/lib/kfactory/database';
 import {
   countKFactoryOwnerBlobRows,
   decodeKFactoryErasureCursor,
@@ -24,7 +34,10 @@ import { handleKfactoryData } from '@/lib/user/deletion-queue/handlers/kfactory'
 
 jest.mock('@kilocode/web-shared/lib/server-secret', () => ({ readServerSecret: jest.fn() }));
 jest.mock('@/lib/kfactory/blob', () => ({ kfactoryBlobStore: jest.fn() }));
-jest.mock('@/lib/kfactory/database', () => ({ openKFactoryDatabase: jest.fn() }));
+jest.mock('@/lib/kfactory/database', () => ({
+  ...jest.requireActual('@/lib/kfactory/database'),
+  openKFactoryDatabase: jest.fn(),
+}));
 jest.mock('@/lib/kfactory/erasure', () => {
   const actual = jest.requireActual('@/lib/kfactory/erasure');
   return {
@@ -560,6 +573,138 @@ describe('handleKfactoryData', () => {
 
     expect(outcome).toEqual({ kind: 'continue', progress: { processed_count: 0 } });
     expect(eraseOwnerMock).not.toHaveBeenCalled();
+  });
+
+  it('opens the KFactory pool with the deletion provider connect timeout for Neon cold starts', async () => {
+    listBatchMock.mockResolvedValue({ rows: [] });
+    countRowsMock.mockResolvedValue(0);
+    eraseOwnerMock.mockResolvedValue(0);
+
+    await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step({}),
+      context: handlerContext(),
+    });
+
+    expect(openKFactoryDatabaseMock).toHaveBeenCalledWith('factory', {
+      connectionTimeoutMillis: USER_DELETION_PROVIDER_TIMEOUT_MS,
+    });
+  });
+
+  it.each(['list_blobs', 'count_blobs', 'erase_owner_data'] as const)(
+    'logs sanitized SQLSTATE diagnostics on %s failure without emitting canary text',
+    async phase => {
+      const canary = 'SYNTHETIC_CANARY_KFACTORY_SQL_DO_NOT_EMIT';
+      const cause = Object.assign(new pg.DatabaseError(`function missing ${canary}`, 0, 'error'), {
+        code: '42883',
+      });
+      const wrapped = new DrizzleQueryError(`SELECT '${canary}'`, [canary], cause);
+
+      if (phase === 'list_blobs') {
+        listBatchMock.mockRejectedValueOnce(wrapped);
+      } else {
+        listBatchMock.mockResolvedValue({ rows: [] });
+      }
+      if (phase === 'count_blobs') {
+        countRowsMock.mockRejectedValueOnce(wrapped);
+      } else if (phase === 'erase_owner_data') {
+        countRowsMock.mockResolvedValue(0);
+        eraseOwnerMock.mockRejectedValueOnce(wrapped);
+      }
+
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      const outcome = await handleKfactoryData({
+        request: { user_id: `owner-${canary}` } as UserDeletionRequest,
+        step: step({}),
+        context: handlerContext(),
+      });
+
+      expect(outcome).toEqual({
+        kind: 'retry',
+        errorCode: 'kfactory_erasure_failed',
+        httpStatusClass: 'error',
+        progress: {},
+      });
+      expect(warn).toHaveBeenCalledWith('KFactory erasure failed', {
+        phase,
+        errorName: 'DrizzleQueryError',
+        code: '42883',
+      });
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(canary);
+      expect(JSON.stringify(outcome)).not.toContain(canary);
+    }
+  );
+});
+
+describe('kfactoryPgConfig timeout override and kfactorySafeErrorFields', () => {
+  it('defaults connect timeout to 2s and accepts positive finite overrides', () => {
+    const parsed = new URL('postgres://neon.example/factory');
+    parsed.username = 'fixture-user';
+    parsed.password = 'fixture-password';
+    const url = parsed.toString();
+    expect(kfactoryPgConfig(url).connectionTimeoutMillis).toBe(2_000);
+    expect(kfactoryPgConfig(url, { connectionTimeoutMillis: 8_000 }).connectionTimeoutMillis).toBe(
+      8_000
+    );
+    expect(kfactoryPgConfig(url, { connectionTimeoutMillis: 0 }).connectionTimeoutMillis).toBe(
+      2_000
+    );
+    expect(kfactoryPgConfig(url, { connectionTimeoutMillis: -50 }).connectionTimeoutMillis).toBe(
+      2_000
+    );
+    expect(
+      kfactoryPgConfig(url, { connectionTimeoutMillis: Number.NaN }).connectionTimeoutMillis
+    ).toBe(2_000);
+  });
+
+  it('extracts sanitized SQLSTATE, errno, TLS codes, and pg timeout kinds across Drizzle cause chains', () => {
+    const canary = 'SYNTHETIC_CANARY_NEVER_LOG';
+    const pgTimeout = new Error('timeout exceeded when trying to connect');
+    const drizzleTimeout = new DrizzleQueryError(`SELECT '${canary}'`, [canary], pgTimeout);
+    expect(kfactorySafeErrorFields(drizzleTimeout)).toEqual({
+      errorName: 'DrizzleQueryError',
+      timeoutKind: 'connect_timeout',
+    });
+
+    const dbErr = Object.assign(new pg.DatabaseError(`permission denied ${canary}`, 0, 'error'), {
+      code: '42501',
+    });
+    expect(kfactorySafeErrorFields(dbErr)).toEqual({
+      errorName: 'DatabaseError',
+      code: '42501',
+    });
+
+    expect(
+      kfactorySafeErrorFields(new Error('Connection terminated due to connection timeout'))
+    ).toEqual({
+      errorName: 'Error',
+      timeoutKind: 'connect_timeout',
+    });
+    expect(kfactorySafeErrorFields(new Error('Query read timeout'))).toEqual({
+      errorName: 'Error',
+      timeoutKind: 'query_timeout',
+    });
+    expect(
+      kfactorySafeErrorFields(Object.assign(new Error(canary), { code: 'ETIMEDOUT' }))
+    ).toEqual({
+      errorName: 'Error',
+      code: 'ETIMEDOUT',
+    });
+    expect(
+      kfactorySafeErrorFields(Object.assign(new Error(canary), { code: 'CERT_HAS_EXPIRED' }))
+    ).toEqual({
+      errorName: 'Error',
+      code: 'CERT_HAS_EXPIRED',
+    });
+
+    const unsafe = Object.assign(new Error(canary), {
+      name: `Bad Name ${canary}`,
+      code: canary,
+    });
+    unsafe.cause = unsafe;
+    expect(kfactorySafeErrorFields(unsafe)).toEqual({ errorName: 'Error' });
+    expect(kfactorySafeErrorFields('raw string secret')).toEqual({ errorName: 'NonErrorThrow' });
   });
 });
 

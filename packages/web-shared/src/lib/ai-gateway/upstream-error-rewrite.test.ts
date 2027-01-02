@@ -606,29 +606,82 @@ describe('makeErrorReadable', () => {
     ],
     [403, 422, 'The model provider refused this request.'],
   ] as const)(
-    'answers an upstream %i on a Kilo route with %i and no upstream error codes',
+    'answers an upstream %i on a Kilo route with %i and drops upstream codes and message text',
     async (status, expectedStatus, error) => {
+      const response = Response.json(
+        {
+          type: 'error',
+          error: { type: 'permission_error', message: 'Provider refused the request.' },
+        },
+        { status }
+      );
+      const cloneSpy = jest.spyOn(response, 'clone');
       const result = await makeErrorReadable({
         provider: 'vercel',
         requestedModel: 'anthropic/claude-sonnet-5',
         request,
-        response: Response.json(
-          {
-            type: 'error',
-            error: { type: 'permission_error', message: 'Provider refused the request.' },
-          },
-          { status }
-        ),
+        response,
         userByokProviderIds: null,
       });
 
-      const message = `${error} Provider message: Provider refused the request.`;
+      expect(cloneSpy).not.toHaveBeenCalled();
       expect(result?.status).toBe(expectedStatus);
       await expect(result?.json()).resolves.toEqual({
-        error: message,
+        error,
         error_type: 'upstream_error',
-        message,
+        message: error,
       });
+    }
+  );
+
+  it.each(['openrouter', 'vercel', 'custom-public', 'custom', 'partner', 'dev-tools'] as const)(
+    'never forwards upstream 401 or 403 provider messages on provider-managed %s routes',
+    async provider => {
+      const leakedBody = {
+        error: {
+          message:
+            'Key limit exceeded (daily limit). Manage it using https://openrouter.ai/workspaces/default/keys/synthetic-key-hash $250.02 of $250.00 used; resets 2026-12-31T00:00:00.000Z. Limit: Per-API key limit.',
+          code: 403,
+        },
+      };
+      const overflowSpoofBody = {
+        error: {
+          message:
+            'The maximum context length is 1024 tokens. Manage it using https://openrouter.ai/workspaces/default/keys/synthetic-key-hash',
+        },
+      };
+      for (const status of [401, 403] as const) {
+        const spoofResponse = Response.json(overflowSpoofBody, { status });
+        const spoofResult = await makeErrorReadable({
+          provider,
+          requestedModel: 'synthetic-model',
+          request,
+          response: spoofResponse,
+          userByokProviderIds: null,
+        });
+        expect(spoofResult?.status).toBe(status === 401 ? 502 : 422);
+        expect(JSON.stringify(await spoofResult?.json())).not.toContain('synthetic-key-hash');
+      }
+      for (const status of [401, 403] as const) {
+        const response = Response.json(leakedBody, { status });
+        const cloneSpy = jest.spyOn(response, 'clone');
+        const result = await makeErrorReadable({
+          provider,
+          requestedModel: 'synthetic-model',
+          request,
+          response,
+          userByokProviderIds: null,
+        });
+
+        expect(cloneSpy).not.toHaveBeenCalled();
+        expect(result?.status).toBe(status === 401 ? 502 : 422);
+        const body = await result?.json();
+        const serialized = JSON.stringify(body);
+        expect(serialized).not.toContain('Provider message:');
+        expect(serialized).not.toContain('openrouter.ai');
+        expect(serialized).not.toContain('synthetic-key-hash');
+        expect(serialized).not.toContain('250.00');
+      }
     }
   );
 
@@ -706,9 +759,9 @@ describe('makeErrorReadable', () => {
     }
   );
 
-  it('drops an oversized upstream 403 body instead of buffering it', async () => {
+  it('drops an oversized upstream 403 body instead of buffering it on a caller-managed route', async () => {
     const result = await makeErrorReadable({
-      provider: 'openrouter',
+      provider: 'openai-chatgpt',
       requestedModel: 'synthetic-model',
       request,
       response: Response.json({ error: { message: 'x'.repeat(64 * 1024) } }, { status: 403 }),

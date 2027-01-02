@@ -10,13 +10,26 @@ import {
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import {
+  readTurnComparison,
+  TurnComparisonInputSchema,
+  TurnComparisonOutputSchema,
+} from '@/lib/auto-routing-analytics/read-turn-comparison';
 import { getCachedSavingsBaselines } from '@/lib/auto-routing-analytics/savings-baseline-cache';
 import { estimateSavingsBreakdown } from '@/lib/auto-routing-analytics/savings-breakdown';
 import {
   baselineCostPerAnswerMicrodollars,
   estimateDailySavings,
+  savingsRouter,
+  type SavingsAnswerRow,
   type SavingsCell,
+  type SavingsEstimate,
 } from '@/lib/auto-routing-analytics/savings-estimate';
+import {
+  estimatePeriodSavings,
+  type PeriodClassifierCharges,
+  type PeriodSavings,
+} from '@/lib/auto-routing-analytics/savings-period';
 import {
   readSavingsCoverage,
   readSavingsStart,
@@ -30,24 +43,15 @@ import {
   hasTaskFilters,
   taskRowSource,
 } from '@/lib/auto-routing-analytics/task-row-source';
-import { usageSelectionSql } from '@/lib/auto-routing-analytics/usage-selection';
-import {
-  dimensionColumn,
-  groupedUsageSql,
-  measureSumsSql,
-  metricSql,
-  splitAtBuiltEnd,
-  type UsageSource,
-} from '@/lib/usage-analytics/query';
+import { loadUsageSelectionSql } from '@/lib/auto-routing-analytics/usage-selection';
+import { measureSumsSql, splitAtBuiltEnd, type UsageSource } from '@/lib/usage-analytics/query';
 import {
   authorizeAndPlan,
-  breakdownUserLabel,
   isOrgScope,
   isSalesDemoScope,
   queryUsage,
   resolveBreakdownUserLabels,
   scopeOrganizationIds,
-  stringValue,
   toSafeNumber,
   type UsagePlan,
 } from '@/lib/usage-analytics/read';
@@ -65,6 +69,8 @@ import {
   DailySavingsOutputSchema,
   SavingsBreakdownInputSchema,
   SavingsBreakdownOutputSchema,
+  SavingsInputSchema,
+  SavingsOutputSchema,
   USAGE_SELECTIONS,
   type AutoRoutingBreakdownDimension,
   type AutoRoutingDimension,
@@ -72,19 +78,27 @@ import {
   type AutoRoutingSummaryOutput,
   type DailySavingsOutput,
   type SavingsBreakdownOutput,
+  type SavingsOutput,
   type UsageSelection,
   type UsageSelectionBucket,
   type UsageSelectionUserBucket,
 } from '@/routers/auto-routing-analytics-schemas';
-import { assertTimeseriesRowLimit, TIMESERIES_QUERY_LIMIT } from '@/routers/timeseries-limits';
+import {
+  buildBreakdownSql,
+  buildTableSql,
+  buildTimeseriesSql,
+  formatBreakdown,
+  mapBreakdownValues,
+  mapSummaryRow,
+  mapTableRows,
+  mapTimeseriesRows,
+  ratioSafe,
+} from '@/routers/analytics-query-helpers';
+import { assertTimeseriesRowLimit } from '@/routers/timeseries-limits';
 import {
   UsageAnalyticsFiltersSchema,
   type UsageAnalyticsFilters,
 } from '@/routers/usage-analytics-schemas';
-
-function ratioSafe(numerator: number, denominator: number): number {
-  return denominator === 0 ? 0 : numerator / denominator;
-}
 
 function selectionBucket(row: Record<string, unknown> | undefined): UsageSelectionBucket {
   const costMicrodollars = toSafeNumber(row?.cost);
@@ -121,42 +135,8 @@ function summaryFromRows(
     if (r !== row && isUsageSelection(r.selection)) bySelection.set(r.selection, r);
   }
 
-  const costMicrodollars = toSafeNumber(row?.cost);
-  const requestCount = toSafeNumber(row?.request_count);
-  const inputTokens = toSafeNumber(row?.input_tokens);
-  const outputTokens = toSafeNumber(row?.output_tokens);
-  const cacheWriteTokens = toSafeNumber(row?.cache_write_tokens);
-  const cacheHitTokens = toSafeNumber(row?.cache_hit_tokens);
-  const errorCount = toSafeNumber(row?.error_count);
-  const totalLatencyMs = toSafeNumber(row?.latency_ms_sum);
-  const latencyCount = toSafeNumber(row?.latency_count);
-  const totalGenerationTimeMs = toSafeNumber(row?.generation_time_ms_sum);
-  const generationTimeCount = toSafeNumber(row?.generation_time_count);
-  const totalTokens = inputTokens + outputTokens;
-
   return {
-    costMicrodollars,
-    requestCount,
-    inputTokens,
-    outputTokens,
-    cacheWriteTokens,
-    cacheHitTokens,
-    errorCount,
-    cancelledCount: toSafeNumber(row?.cancelled_count),
-    totalLatencyMs,
-    totalGenerationTimeMs,
-    latencyCount,
-    generationTimeCount,
-    totalTokens,
-    distinctUsers: toSafeNumber(row?.distinct_users),
-    errorRate: ratioSafe(errorCount, requestCount),
-    avgLatencyMs: ratioSafe(totalLatencyMs, latencyCount),
-    avgGenerationTimeMs: ratioSafe(totalGenerationTimeMs, generationTimeCount),
-    costPerRequest: ratioSafe(costMicrodollars, requestCount),
-    tokensPerRequest: ratioSafe(totalTokens, requestCount),
-    cacheHitRatio: ratioSafe(cacheHitTokens, inputTokens + cacheHitTokens),
-    outputInputRatio: ratioSafe(outputTokens, inputTokens),
-    effectiveGranularity: filters.granularity,
+    ...mapSummaryRow(row, filters),
     usageSelection: {
       auto: selectionUserBucket(bySelection.get('auto')),
       manual: selectionUserBucket(bySelection.get('manual')),
@@ -306,27 +286,62 @@ async function baselinesOutput(
   });
 }
 
+const USAGE_READ_FAILED = 'Usage data temporarily unavailable';
+
+/**
+ * `isSalesDemoScope` with a failure logged without its message and returned as the generic read
+ * error of `timedUsageQuery`, since a database error message names the query and its parameters.
+ */
+async function readIsSalesDemoScope(
+  organizationIds: string[],
+  route: string,
+  queryLabel: string
+): Promise<boolean> {
+  try {
+    return await isSalesDemoScope(organizationIds);
+  } catch {
+    console.error(
+      JSON.stringify({
+        type: 'usage_query_error',
+        route,
+        queryLabel: `${queryLabel}_sales_demo`,
+        scope: 'org',
+        reason: 'query_failed',
+      })
+    );
+    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: USAGE_READ_FAILED });
+  }
+}
+
 /**
  * The confirmed answers and hour coverage of a savings read, from one
  * statement, with the current baselines. Access is decided by
  * `authorizeAndPlan` alone, and the window ends at the built end. A live
  * window and a sales demo scope read as empty without a savings start; a
- * window without built hours reads as empty with it.
+ * window without built hours reads as empty with it. The window is widened to
+ * whole UTC days unless `granularity` is `hour`. With `classifierCharges`, the
+ * same statement also reads the classifier charges.
  */
 async function readSavings(
   ctx: TRPCContext,
   input: z.infer<typeof DailySavingsInputSchema>,
   route: string,
   queryLabel: string,
-  split?: SavingsSplit
+  {
+    split,
+    classifierCharges = false,
+    granularity = 'day',
+  }: { split?: SavingsSplit; classifierCharges?: boolean; granularity?: 'hour' | 'day' } = {}
 ) {
-  const filters: UsageAnalyticsFilters = { ...input, granularity: 'day', costSource: 'cost' };
-  const plan = await authorizeAndPlan(ctx, filters, route);
+  const filters: UsageAnalyticsFilters = { ...input, granularity, costSource: 'cost' };
+  const plan = await authorizeAndPlan(ctx, filters, route, organizationIds =>
+    readIsSalesDemoScope(organizationIds, route, queryLabel)
+  );
   if (plan?.mode === 'live') return { empty: true as const, dataAvailableSince: null };
   if (!plan) {
     // A null plan is also how a sales demo scope reads a window without live hours.
     const organizationIds = scopeOrganizationIds(filters);
-    if (organizationIds && (await isSalesDemoScope(organizationIds))) {
+    if (organizationIds && (await readIsSalesDemoScope(organizationIds, route, queryLabel))) {
       return { empty: true as const, dataAvailableSince: null };
     }
     return { empty: true as const, dataAvailableSince: await readSavingsStart() };
@@ -338,7 +353,7 @@ async function readSavings(
     readSavingsStart(),
     getCachedSavingsBaselines(),
   ]);
-  const read = savingsRead(built, savingsStart, split);
+  const read = savingsRead(built, savingsStart, { split, classifierCharges });
   const rows = await queryUsage(
     {
       ctx,
@@ -351,9 +366,11 @@ async function readSavings(
     },
     read.statement
   );
-  // A scope that matches nothing reads no answers, so its coverage cannot disagree with them.
-  const { answers, coverage } = read.result(rows) ?? {
+  // A scope that matches nothing has no rows, so it has no answers or classifier charges, and its
+  // coverage cannot disagree with them.
+  const result = read.result(rows) ?? {
     answers: [],
+    classifierCharges: [],
     coverage: await timedUsageQuery(
       {
         db: readDb,
@@ -368,7 +385,145 @@ async function readSavings(
   };
   const routerBaselines =
     baselines.status === 'ok' ? baselines.baselines : { efficient: null, frontier: null };
-  return { empty: false as const, answers, coverage, savingsStart, baselines, routerBaselines };
+  return { empty: false as const, ...result, built, savingsStart, baselines, routerBaselines };
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+type ShownBaseline = Awaited<ReturnType<typeof baselinesOutput>>[number];
+
+/** The baseline model key of `baselinesOutput`, which is present only for an admitted admin. */
+function baselineModelKey(shown: ShownBaseline | undefined): { model?: string } {
+  if (!shown) return {};
+  const {
+    router: _router,
+    benchmarkVersion: _version,
+    minAccuracy: _bar,
+    subtasks: _s,
+    ...key
+  } = shown;
+  return key;
+}
+
+/**
+ * Rethrows the partial history refusal of `authorizeAndPlan` with a way to recover that
+ * `getSavings` accepts: it has no `allowPartialHistory`, so the only one is a later start, with an
+ * end after it, since a range wholly before coverage needs a new end too. Any other error is
+ * rethrown as is.
+ */
+function rephrasePartialHistoryRefusal(error: unknown): never {
+  if (!(error instanceof TRPCError) || error.code !== 'PRECONDITION_FAILED') throw error;
+  const coverageStart = /available from (\S+?),/.exec(error.message)?.[1];
+  throw new TRPCError({
+    code: 'PRECONDITION_FAILED',
+    message: coverageStart
+      ? `Usage history is only available from ${coverageStart}, so savings from an earlier startDate would be incomplete. Choose a window that starts on or after ${coverageStart} and ends after its start.`
+      : 'Usage history does not reach back to this startDate, so savings would be incomplete. Choose a window that starts on or after the date usage history begins and ends after its start.',
+  });
+}
+
+const sumCost = (answers: readonly SavingsAnswerRow[]) =>
+  answers.reduce((sum, answer) => sum + answer.answerCostMicrodollars, 0);
+
+/**
+ * The `getSavings` output for `router`, from one period estimate. A tier is unavailable when a
+ * built day has a null cumulative cost, which `buildPeriodSavings` gives only for an unavailable
+ * baseline or no match with paid answers; the daily series then starts at null instead of zero.
+ */
+function savingsOutput(input: {
+  router: AutoRouter;
+  window: { startDate: string; endDate: string };
+  built: { start: string; end: string };
+  savingsStart: string | null;
+  answers: readonly SavingsAnswerRow[];
+  estimate: SavingsEstimate;
+  period: PeriodSavings;
+  charges: PeriodClassifierCharges;
+  baseline: SavingsBaseline | null;
+  shown: ShownBaseline | undefined;
+  baselineUnavailableReason: SavingsOutput['baselineUnavailableReason'];
+}): SavingsOutput {
+  const { router, window, period, charges } = input;
+  const tierAnswers = input.answers.filter(answer => savingsRouter(answer.autoModel) === router);
+  const answerSpend = sumCost(tierAnswers);
+  const { summary, days } = period.routers[router];
+  const unavailable = days.some(
+    day => day.builtHourCount > 0 && day.cumulativeActualAnswerCostMicrodollars === null
+  );
+  const matchedByDay = new Map<string, number>();
+  for (const cell of input.estimate.cells) {
+    if (cell.router !== router || cell.baselineCostMicrodollars === null) continue;
+    matchedByDay.set(cell.day, (matchedByDay.get(cell.day) ?? 0) + (cell.answerCount ?? 0));
+  }
+  let matched = 0;
+  const daily = days.map(day => {
+    matched += matchedByDay.get(day.day) ?? 0;
+    const cumulativeActual = day.cumulativeActualAnswerCostMicrodollars;
+    return {
+      day: day.day,
+      at: new Date(
+        Math.min(Date.parse(`${day.day}T00:00:00.000Z`) + DAY_MS, Date.parse(input.built.end))
+      ).toISOString(),
+      actualAnswerCost: cumulativeActual,
+      estimatedAnswerCost: day.cumulativeEstimatedAnswerCostMicrodollars,
+      matchedAnswerCount: cumulativeActual === null ? null : matched,
+      builtHourCount: day.builtHourCount,
+      partial: day.partial,
+    };
+  });
+  const usageStart =
+    input.savingsStart && Math.max(Date.parse(input.built.start), Date.parse(input.savingsStart));
+  const routerCharges = charges.routers[router];
+  const origin = unavailable ? null : 0;
+  return {
+    router,
+    dataAvailableSince: input.savingsStart,
+    usageWindow:
+      period.builtHourCount > 0 && usageStart && usageStart < Date.parse(input.built.end)
+        ? { startDate: new Date(usageStart).toISOString(), endDate: input.built.end }
+        : null,
+    answerSpendMicrodollars: answerSpend,
+    classifierChargesMicrodollars: routerCharges.chargesMicrodollars,
+    unlabelledClassifierChargesMicrodollars: routerCharges.unlabelledChargesMicrodollars,
+    totalAutoSpendMicrodollars: answerSpend + routerCharges.chargesMicrodollars,
+    notEstimatedCostMicrodollars: answerSpend - (summary.actualAnswerCostMicrodollars ?? 0),
+    unattributedAnswerCostMicrodollars: sumCost(
+      input.answers.filter(answer => savingsRouter(answer.autoModel) === null)
+    ),
+    unattributedClassifierChargesMicrodollars: charges.unattributed.chargesMicrodollars,
+    baselines: [
+      {
+        kind: 'kilo-wide',
+        ...baselineModelKey(input.shown),
+        benchmarkVersion: input.baseline?.benchmarkVersion ?? null,
+        minimumBenchmarkAccuracy: input.baseline?.minAccuracy ?? null,
+        totals: {
+          actualAnswerCost: summary.actualAnswerCostMicrodollars,
+          estimatedAnswerCost: summary.estimatedAnswerCostMicrodollars,
+          estimatedSavings: summary.estimatedSavingsMicrodollars,
+        },
+        coverage: {
+          totalAnswerCount: tierAnswers.reduce((sum, answer) => sum + answer.answerCount, 0),
+          matchedAnswerCount: matched,
+          builtHourCount: period.builtHourCount,
+          expectedHourCount: period.expectedHourCount,
+        },
+        daily: [
+          {
+            day: null,
+            at: window.startDate,
+            actualAnswerCost: origin,
+            estimatedAnswerCost: origin,
+            matchedAnswerCount: origin,
+            builtHourCount: 0,
+            partial: false,
+          },
+          ...daily,
+        ],
+      },
+    ],
+    baselineUnavailableReason: input.baselineUnavailableReason,
+  };
 }
 
 /**
@@ -381,17 +536,29 @@ async function readSavings(
  * only and does not return `taskLabelsAvailableSince`.
  */
 export const autoRoutingAnalyticsRouter = createTRPCRouter({
+  // The initial comparison is web tRPC only. MCP and UTS bearer exposure need separate admission.
+  getTurnComparison: baseProcedure
+    .meta({ mcpExcluded: true })
+    .use(({ next }) => {
+      if (process.env.AUTO_ROUTING_TURN_COMPARISON_ENABLED !== 'true') {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Turn comparison is unavailable' });
+      }
+      return next();
+    })
+    .input(TurnComparisonInputSchema)
+    .output(TurnComparisonOutputSchema)
+    .query(({ input, ctx }) => readTurnComparison(ctx, input)),
+
   /**
-   * The Usage summary's totals, split by the Auto alias recorded
+   * The Usage summary's totals, split by selection
    * (`USAGE_SELECTION_DESCRIPTION`). One statement returns the totals and one
    * row per selection. Each bucket carries cost, requests and errors, which add
    * up to the totals, and figures derived from them (`costPerRequest`,
    * `requestsWithoutErrors`). The Auto, manual and unknown buckets also carry
    * their distinct users, which do not add up to the total: a user active in
    * more than one bucket counts in each. Tokens and latency are totals only.
-   * FIM and Edit requests are included and count as manual unless an
-   * Auto alias was saved. Custom-pool usage stays unknown until custom pools
-   * are reported separately.
+   * Manual estimates direct gateway usage from 2026-11-24 UTC. The retained
+   * fields can make historical Edit look like eligible FIM.
    */
   getSummary: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
@@ -402,6 +569,8 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
       const plan = await authorizeAndPlan(ctx, input, route);
       if (!plan) return summaryFromRows([], input);
 
+      // Only sales demos use a live plan. Ordinary live hours belong to a rollup plan.
+      const selection = await loadUsageSelectionSql({ isSalesDemo: plan.mode === 'live' });
       const rows = await queryTaskUsage(
         {
           ctx,
@@ -421,7 +590,7 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
             u.selection,
             ${measureSumsSql(input.costSource)},
             COUNT(DISTINCT u.user_numeric_id) AS distinct_users
-          FROM (SELECT u.*, ${usageSelectionSql()} AS selection FROM ${source.from}) u
+          FROM (SELECT u.*, ${selection} AS selection FROM ${source.from}) u
           GROUP BY GROUPING SETS ((u.selection), ())
         `
       );
@@ -453,15 +622,13 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
             groupsByHour: input.granularity === 'hour',
           },
           source =>
-            groupedUsageSql({
+            buildTimeseriesSql({
               source,
               costSource: input.costSource,
               granularity: input.granularity,
-              dimensions: splitBy ? [splitBy] : [],
+              metric: input.metric,
+              splitBy,
               registry: AUTO_ROUTING_DIMENSIONS,
-              select: sql`${metricSql(input.metric)} AS value`,
-              orderBy: splitBy ? sql`1, 2` : sql`1`,
-              limit: TIMESERIES_QUERY_LIMIT,
             })
         ),
         availability,
@@ -469,14 +636,7 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
       assertTimeseriesRowLimit(rows.length);
 
       return {
-        timeseries: rows.map(row => {
-          const label = splitBy ? row[dimensionColumn(splitBy)] : undefined;
-          return {
-            datetime: stringValue(row.bucket),
-            value: toSafeNumber(row.value),
-            label: typeof label === 'string' ? label : undefined,
-          };
-        }),
+        timeseries: mapTimeseriesRows(rows, splitBy),
         effectiveGranularity: input.granularity,
         ...labels,
       };
@@ -499,7 +659,6 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
         };
       }
 
-      const keyColumn = dimensionColumn(input.dimension);
       const [rows, labels] = await Promise.all([
         queryTaskUsage(
           {
@@ -512,25 +671,19 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
             groupsByHour: false,
           },
           source =>
-            groupedUsageSql({
+            buildBreakdownSql({
               source,
               costSource: input.costSource,
-              granularity: null,
-              dimensions: [input.dimension],
-              registry: AUTO_ROUTING_DIMENSIONS,
-              select: sql`${metricSql(input.metric)} AS value`,
-              orderBy: sql`value DESC, 1`,
+              metric: input.metric,
+              dimension: input.dimension,
               limit: input.limit,
+              registry: AUTO_ROUTING_DIMENSIONS,
             })
         ),
         availability,
       ]);
 
-      const values = rows.map(row => {
-        return { key: stringValue(row[keyColumn]), value: toSafeNumber(row.value) };
-      });
-      // Percentages are relative to the *returned* rows (limited by input.limit).
-      const totalValue = values.reduce((s, r) => s + r.value, 0);
+      const { values, totalValue } = mapBreakdownValues(rows, input.dimension);
 
       // `authorizeAndPlan` already authorized the scope and decided whether
       // the caller is owner/billing_manager of it, so a user breakdown resolves
@@ -547,14 +700,7 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
           : undefined;
 
       return {
-        breakdown: values.map(r => ({
-          key: r.key,
-          label: breakdownUserLabel(r.key, userLabelsById),
-          value: r.value,
-          percentage: totalValue > 0 ? (r.value / totalValue) * 100 : 0,
-        })),
-        totalValue,
-        effectiveGranularity: input.granularity,
+        ...formatBreakdown(values, totalValue, input.granularity, userLabelsById),
         ...labels,
       };
     }),
@@ -584,45 +730,20 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
             groupsByHour: input.granularity === 'hour',
           },
           source =>
-            groupedUsageSql({
+            buildTableSql({
               source,
               costSource: input.costSource,
               granularity: input.granularity,
-              dimensions: groupBy,
-              registry: AUTO_ROUTING_DIMENSIONS,
-              select: sql`
-              COALESCE(SUM(agg.cost), 0)::float8 AS cost,
-              COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
-              COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
-              COALESCE(SUM(agg.output_tokens), 0)::float8 AS output_tokens,
-              COALESCE(SUM(agg.cache_write_tokens), 0)::float8 AS cache_write_tokens,
-              COALESCE(SUM(agg.cache_hit_tokens), 0)::float8 AS cache_hit_tokens,
-              COALESCE(SUM(agg.error_count), 0)::float8 AS error_count`,
-              orderBy: sql`1 DESC, cost DESC`,
+              groupBy,
               limit: input.limit,
+              registry: AUTO_ROUTING_DIMENSIONS,
             })
         ),
         availability,
       ]);
 
       return {
-        rows: rows.map(row => {
-          const dimensions: Record<string, string> = {};
-          for (const dimension of groupBy) {
-            dimensions[dimension] = stringValue(row[dimensionColumn(dimension)]);
-          }
-          return {
-            datetime: stringValue(row.bucket),
-            dimensions,
-            costMicrodollars: toSafeNumber(row.cost),
-            requestCount: toSafeNumber(row.request_count),
-            inputTokens: toSafeNumber(row.input_tokens),
-            outputTokens: toSafeNumber(row.output_tokens),
-            cacheWriteTokens: toSafeNumber(row.cache_write_tokens),
-            cacheHitTokens: toSafeNumber(row.cache_hit_tokens),
-            errorCount: toSafeNumber(row.error_count),
-          };
-        }),
+        rows: mapTableRows(rows, groupBy),
         effectiveGranularity: input.granularity,
         ...labels,
       };
@@ -685,7 +806,7 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
         filters,
         'autoRoutingAnalytics.getSavingsBreakdown',
         `savings_breakdown_by_${splitBy}`,
-        splitBy
+        { split: splitBy }
       );
       if (read.empty) {
         return {
@@ -724,5 +845,76 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
         baselines: await baselinesOutput(ctx, routerBaselines, totals.cells),
         baselineUnavailableReason: baselines.status === 'ok' ? null : baselines.reason,
       };
+    }),
+  /**
+   * Period savings of one organization for one Auto tier (`SAVINGS_DESCRIPTION`), read org-wide
+   * and authorized as `getDailySavings`, over the exact hours of the window. The answers, coverage
+   * and classifier charges come from one statement, so they count the same verified hours. Usage
+   * filters are not accepted. The baseline model key is omitted unless `canSeeBaselineModel`
+   * admits the caller, and the tRPC route marks the response `private, no-store`.
+   */
+  getSavings: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(SavingsInputSchema)
+    .output(SavingsOutputSchema)
+    .query(async ({ input, ctx }): Promise<SavingsOutput> => {
+      const { router, organizationId, startDate, endDate } = input;
+      const read = await readSavings(
+        ctx,
+        { organizationId, startDate, endDate, viewAs: 'org-wide', personalScope: 'personal-only' },
+        'autoRoutingAnalytics.getSavings',
+        `savings_${router}`,
+        { classifierCharges: true, granularity: 'hour' }
+      ).catch(rephrasePartialHistoryRefusal);
+      if (read.empty) {
+        return {
+          router,
+          dataAvailableSince: read.dataAvailableSince,
+          usageWindow: null,
+          answerSpendMicrodollars: 0,
+          classifierChargesMicrodollars: 0,
+          unlabelledClassifierChargesMicrodollars: 0,
+          totalAutoSpendMicrodollars: 0,
+          notEstimatedCostMicrodollars: 0,
+          unattributedAnswerCostMicrodollars: 0,
+          unattributedClassifierChargesMicrodollars: 0,
+          baselines: [],
+          baselineUnavailableReason: null,
+        };
+      }
+      const { answers, coverage, classifierCharges, savingsStart, baselines, routerBaselines } =
+        read;
+      const {
+        estimate,
+        period,
+        classifierCharges: charges,
+      } = estimatePeriodSavings({
+        answers,
+        coverage,
+        classifierCharges,
+        baselines: routerBaselines,
+        dataAvailableSince: savingsStart,
+      });
+      const baseline = routerBaselines[router];
+      const [shown] = await baselinesOutput(
+        ctx,
+        router === 'efficient'
+          ? { efficient: baseline, frontier: null }
+          : { efficient: null, frontier: baseline },
+        []
+      );
+      return savingsOutput({
+        router,
+        window: { startDate, endDate },
+        built: read.built,
+        savingsStart,
+        answers,
+        estimate,
+        period,
+        charges,
+        baseline,
+        shown,
+        baselineUnavailableReason: baselines.status === 'ok' ? null : baselines.reason,
+      });
     }),
 });

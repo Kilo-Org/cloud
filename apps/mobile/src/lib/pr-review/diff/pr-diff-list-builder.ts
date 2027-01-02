@@ -225,12 +225,15 @@ function buildFileSlice(input: {
   return items;
 }
 
-export function buildFileItems(args: DiffFileItemsArgs): ListItem[] {
+export function buildFileItems(
+  args: DiffFileItemsArgs,
+  trailingItems: readonly ListItem[] = []
+): ListItem[] {
   const now = Date.now();
   const viewMode = args.viewMode ?? 'unified';
   const showTruncation = shouldShowTruncationBanner(args.changedFiles);
   const slices: (readonly ListItem[])[] = [];
-  let totalLength = showTruncation ? 1 : 0;
+  let totalLength = (showTruncation ? 1 : 0) + trailingItems.length;
 
   for (const file of args.files) {
     const expanded = args.expanded[file.path] ?? false;
@@ -273,6 +276,15 @@ export function buildFileItems(args: DiffFileItemsArgs): ListItem[] {
     }
     sliceIndex += 1;
   }
+  let trailingIndex = 0;
+  while (trailingIndex < trailingItems.length) {
+    const item = trailingItems[trailingIndex];
+    if (item) {
+      items[index] = item;
+      index += 1;
+    }
+    trailingIndex += 1;
+  }
 
   return items;
 }
@@ -296,9 +308,7 @@ function prFileItemsArgs(args: BuildItemsArgs): DiffFileItemsArgs {
 }
 
 export function buildItems(args: BuildItemsArgs): ListItem[] {
-  const items = buildFileItems(prFileItemsArgs(args));
-  items.push(buildPaginationItem(args));
-  return items;
+  return buildFileItems(prFileItemsArgs(args), [buildPaginationItem(args)]);
 }
 
 export { buildPaginationItem };

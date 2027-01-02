@@ -50,10 +50,18 @@ jest.mock('@/lib/trpc/utils', () => {
     getOrganizationSessionMessagesPage: jest.fn(),
   };
   probe.getSessionMessagesPage.mockImplementation((input: unknown) => ({
-    queryKey: ['cloudAgentNext', 'getSessionMessagesPage', JSON.stringify(input)],
+    queryKey: [
+      'cloudAgentNext',
+      'getSessionMessagesPage',
+      typeof input === 'symbol' ? 'skip' : JSON.stringify(input),
+    ],
   }));
   probe.getOrganizationSessionMessagesPage.mockImplementation((input: unknown) => ({
-    queryKey: ['organizations', 'getSessionMessagesPage', JSON.stringify(input)],
+    queryKey: [
+      'organizations',
+      'getSessionMessagesPage',
+      typeof input === 'symbol' ? 'skip' : JSON.stringify(input),
+    ],
   }));
   return {
     __probe: probe,
@@ -111,16 +119,16 @@ describe('useSessionSharing', () => {
     expect(trpcProbe.getQueryOptions).toHaveBeenCalledWith({ session_id: 'ses_synthetic' });
     expect(queryProbe.keys).toEqual([
       'cliSessionsV2:get:{"session_id":"ses_synthetic"}',
-      'session-sharing-history-skip',
+      'cloudAgentNext:getSessionMessagesPage:skip',
     ]);
-    expect(trpcProbe.getSessionMessagesPage).not.toHaveBeenCalled();
+    expect(trpcProbe.getSessionMessagesPage).toHaveBeenCalledWith(skipToken);
     expect(trpcProbe.getOrganizationSessionMessagesPage).not.toHaveBeenCalled();
   });
 
   it('keeps sharing enabled for v1 workspace sessions without fetching history', () => {
     queryProbe.metadataState = { data: { version: 1 }, isError: false };
     expect(renderSharing(workspaceProps)).toBeUndefined();
-    expect(trpcProbe.getSessionMessagesPage).not.toHaveBeenCalled();
+    expect(trpcProbe.getSessionMessagesPage).toHaveBeenCalledWith(skipToken);
   });
 
   it('checks the conversation source when the persisted version is unknown', () => {
@@ -159,7 +167,7 @@ describe('useSessionSharing', () => {
 
   it('reports loading until the session version arrives', () => {
     expect(renderSharing(workspaceProps)).toBe('Checking session sharing availability…');
-    expect(trpcProbe.getSessionMessagesPage).not.toHaveBeenCalled();
+    expect(trpcProbe.getSessionMessagesPage).toHaveBeenCalledWith(skipToken);
   });
 
   it('reports a check failure unless the session is already known to be v2', () => {
@@ -196,14 +204,19 @@ describe('useSessionSharing', () => {
     ]);
     expect(queryProbe.keys).toEqual([
       'cliSessionsV2:get:skip',
-      'session-sharing-history-skip',
+      'cloudAgentNext:getSessionMessagesPage:skip',
       'cliSessionsV2:get:skip',
-      'session-sharing-history-skip',
+      'cloudAgentNext:getSessionMessagesPage:skip',
       'cliSessionsV2:get:skip',
-      'session-sharing-history-skip',
+      'cloudAgentNext:getSessionMessagesPage:skip',
       'cliSessionsV2:get:skip',
-      'session-sharing-history-skip',
+      'cloudAgentNext:getSessionMessagesPage:skip',
     ]);
-    expect(trpcProbe.getSessionMessagesPage).not.toHaveBeenCalled();
+    expect(trpcProbe.getSessionMessagesPage.mock.calls).toEqual([
+      [skipToken],
+      [skipToken],
+      [skipToken],
+      [skipToken],
+    ]);
   });
 });

@@ -1,6 +1,6 @@
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
 import process from 'node:process';
+
+import '../lib/load-env';
 
 type ScriptOptions = {
   email: string;
@@ -8,25 +8,6 @@ type ScriptOptions = {
   invoiceId: string;
   includeBaseCredits: boolean;
 };
-
-function loadLocalEnv(): void {
-  for (const envPath of [
-    resolve(process.cwd(), '../../.env.local'),
-    resolve(process.cwd(), '.env.local'),
-  ]) {
-    if (existsSync(envPath)) {
-      process.loadEnvFile(envPath);
-      break;
-    }
-  }
-
-  Object.assign(process.env, { NODE_ENV: 'development' });
-  process.env.IS_IN_AUTOMATED_TEST ??= 'true';
-  process.env.POSTGRES_CONNECT_TIMEOUT ??= '30000';
-  process.env.POSTGRES_SCRIPT_URL ??= process.env.POSTGRES_URL;
-  process.env.NEXT_PUBLIC_KILO_CHAT_URL ??= 'http://localhost:8788';
-  process.env.NEXT_PUBLIC_EVENT_SERVICE_URL ??= 'http://localhost:8789';
-}
 
 function printUsage(): void {
   console.log(`Usage:
@@ -70,8 +51,6 @@ function assertIssueMonth(issueMonth: string): void {
 }
 
 async function main(): Promise<void> {
-  loadLocalEnv();
-
   const [
     drizzleOrm,
     balanceCache,

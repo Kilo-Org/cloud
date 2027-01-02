@@ -2,10 +2,10 @@
 # only: the `dev` block binds no STS and reads the _DEV store names. It pushes a finding's lifecycle
 # event to the web app's /api/internal/security-agent/notifications with a
 # web:security-notifications.lifecycle token over its `STS` SecretsBroker binding. It reads its
-# runtime secrets over the same binding; production reads
-# STS only and has no fallback to the Secrets Store. All names resolve from /shared:
-# CODE_REVIEW_CALLBACK_TOKEN_SECRET (preferred for callbacks), CALLBACK_TOKEN_SECRET (rollout
-# fallback) and NEXTAUTH_SECRET. INTERNAL_API_SECRET is not granted: only the
+# runtime secrets over the same binding; production reads STS only and has no fallback to the
+# Secrets Store. NEXTAUTH_SECRET resolves from /shared. CALLBACK_TOKEN_SECRET is not granted:
+# production authenticates callbacks over the service binding, and only the development Secrets
+# Store binding serves the legacy callback HMAC. INTERNAL_API_SECRET is not granted: only the
 # development Secrets Store binding serves the legacy lifecycle push.
 #
 # Over the same binding it mints the two GitHub egress service tokens. Its repository lookup, PR
@@ -17,12 +17,7 @@ environments:
 identity:
   kind: worker-binding
 secrets:
-  - CALLBACK_TOKEN_SECRET
   - NEXTAUTH_SECRET
-environmentGrants:
-  production:
-    secrets:
-      - CODE_REVIEW_CALLBACK_TOKEN_SECRET
 scopes:
   - web:security-notifications.lifecycle
   - session-ingest:security-analysis.result.read

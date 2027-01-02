@@ -56,7 +56,8 @@ async function discardOptionalTelemetry(epoch: number): Promise<void> {
  * When a rebuild is needed, a client already running under another account, or
  * another consent state, is torn down first: its queue may hold events the
  * current consent forbids, and the capture options are constructor-only. A cold
- * start has no client, so its storage survives.
+ * start has no client, so its storage survives and `resumePostHog()` unseals
+ * immediately without waiting for a teardown debounce.
  *
  * `initPostHog` then creates the client the current consent allows — capture on
  * with optional consent, flags-only without it. A flags-only client still

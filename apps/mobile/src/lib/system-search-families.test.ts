@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { SYSTEM_SEARCH_APP_SCHEME_PREFIX } from '../../modules/kilo-system-search/src/system-search-contract';
+import { currentRouteHref } from './current-route-href';
 import {
   APP_SCHEME,
   canonicalSystemSearchId,
@@ -49,6 +51,36 @@ describe('isSystemSearchFamilyLink', () => {
     ]);
   });
 
+  it('shares the retired security-agent mapping with currentRouteHref', () => {
+    expect(currentRouteHref('/(app)/(tabs)/(3_profile)/security-agent')).toBe(
+      '/(app)/security-agent'
+    );
+    expect(currentRouteHref('/(app)/(tabs)/(3_profile)/security-agent?tab=findings')).toBe(
+      '/(app)/security-agent?tab=findings'
+    );
+    expect(currentRouteHref('/(app)/(tabs)/(3_profile)/security-agent-extra')).toBe(
+      '/(app)/(tabs)/(3_profile)/security-agent-extra'
+    );
+  });
+
+  it('rewrites retired routes from the shared system-search contract', async () => {
+    vi.resetModules();
+    vi.doMock('../../modules/kilo-system-search/src/system-search-contract', () => ({
+      SYSTEM_SEARCH_MOVED_HREF_PREFIXES: [
+        ['/(app)/(tabs)/(3_profile)/shared-probe', '/(app)/shared-probe'],
+      ],
+    }));
+    try {
+      const shared = await import('./current-route-href');
+      expect(shared.currentRouteHref('/(app)/(tabs)/(3_profile)/shared-probe?tab=1')).toBe(
+        '/(app)/shared-probe?tab=1'
+      );
+    } finally {
+      vi.doUnmock('../../modules/kilo-system-search/src/system-search-contract');
+      vi.resetModules();
+    }
+  });
+
   it('maps an id indexed before a route moved to the current prefix', () => {
     expect(
       canonicalSystemSearchId('/(app)/(tabs)/(3_profile)/security-agent/org-1/findings/f-1')
@@ -60,6 +92,6 @@ describe('isSystemSearchFamilyLink', () => {
   });
 
   it('names the scheme the indexed links carry', () => {
-    expect(APP_SCHEME).toBe('kiloapp://');
+    expect(APP_SCHEME).toBe(SYSTEM_SEARCH_APP_SCHEME_PREFIX);
   });
 });

@@ -13,7 +13,18 @@ jest.mock('@/hooks/useAwsComputeAccess', () => ({
   useAwsComputeAccess: (options: unknown) => mockUseAwsComputeAccess(options),
 }));
 jest.mock('./AwsComputeSettings', () => ({
-  AwsComputeSettings: () => createElement('div', { 'data-section': 'aws-compute' }),
+  AwsComputeSettings: ({
+    organizationId,
+    currentUserId,
+  }: {
+    organizationId?: string;
+    currentUserId?: string;
+  }) =>
+    createElement('div', {
+      'data-section': 'aws-compute',
+      'data-organization-id': organizationId ?? '',
+      'data-current-user-id': currentUserId ?? '',
+    }),
 }));
 const mockCombinedProfiles = jest.fn<
   () => {
@@ -287,11 +298,16 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
     act(() => root.unmount());
   });
 
-  function renderDialog(organizationId?: string, initialSection?: 'compute'): void {
+  function renderDialog(
+    organizationId?: string,
+    initialSection?: 'compute',
+    currentUserId?: string
+  ): void {
     act(() => {
       root.render(
         createElement(CloudAgentSettingsDialog, {
           organizationId,
+          currentUserId,
           open: true,
           onOpenChange: () => undefined,
           initialSection,
@@ -431,6 +447,15 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       'Compute'
     );
     expect(mockUseAwsComputeAccess).toHaveBeenCalledWith({ organizationId, enabled: true });
+  });
+
+  it('forwards the current user id to AWS compute settings', () => {
+    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
+    mockUseAwsComputeAccess.mockReturnValue(true);
+    renderDialog('org-1', 'compute', 'user-1');
+    const panel = domDocument.querySelector('[data-section="aws-compute"]');
+    expect(panel?.getAttribute('data-current-user-id')).toBe('user-1');
+    expect(panel?.getAttribute('data-organization-id')).toBe('org-1');
   });
 
   it('hides compute without AWS access, including deep links', () => {

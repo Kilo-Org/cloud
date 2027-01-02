@@ -6,23 +6,26 @@ import { clearFormDraft, readFormDraft, writeFormDraft } from '@/lib/form-draft'
 /**
  * The one per-scope Setup commands draft.
  *
- * It owns the displayed list (including blank draft rows), the list last
- * reconciled with the server or persisted, the field generation that remounts
- * uncontrolled inputs, the last server snapshot observed (contents and query
- * update timestamp, so a genuine remote revert is not mistaken for a cached
- * copy), the number of saves currently queued or in flight, and the latest
- * server snapshot seen while a save was pending. Edits, saves, server
- * reconciliation, remount restoration and clearing all go through this record,
- * so a save that settles after unmount advances the same baseline the next
- * mount reads and a remount still sees the pending write.
+ * It owns the displayed list (including blank draft rows), the stable row ids
+ * that key those rows across edits so untouched uncontrolled inputs stay
+ * mounted, the list last reconciled with the server or persisted, the last
+ * server snapshot observed (contents and query update timestamp, so a genuine
+ * remote revert is not mistaken for a cached copy), the number of saves
+ * currently queued or in flight, and the latest server snapshot seen while a
+ * save was pending. Edits, saves, server reconciliation, remount restoration
+ * and clearing all go through this record, so a save that settles after
+ * unmount advances the same baseline the next mount reads and a remount still
+ * sees the pending write.
  */
 type CommandsDraftRecord = Readonly<{
   /** The rows on screen, blank draft rows included. */
   commands: readonly string[];
+  /** Stable identity per row, parallel to `commands`, so rows travel through edits. */
+  rowIds: readonly number[];
+  /** Next id to allocate; monotonic within a record so ids are never reused. */
+  nextRowId: number;
   /** The last server truth or saved command list this draft was reconciled with. */
   baseline: readonly string[];
-  /** Bumped whenever rows must remount their uncontrolled fields. */
-  generation: number;
   /** The last query snapshot already reconciled, so a stale copy cannot roll back the baseline. */
   observedServer: readonly string[] | null;
   /** The query's update timestamp for `observedServer`; a new fetch gets a new timestamp. */
@@ -39,9 +42,23 @@ type CommandsDraftRecord = Readonly<{
   pendingServerUpdatedAt: number | undefined;
 }>;
 
+/** The persisted shape; older records predate row ids and are normalized on read. */
+type StoredCommandsDraftShape = Readonly<{
+  commands: readonly string[];
+  rowIds?: readonly number[];
+  nextRowId?: number;
+  baseline: readonly string[];
+  observedServer: readonly string[] | null;
+  observedServerUpdatedAt: number | undefined;
+  pendingSaves: number;
+  pendingServer: readonly string[] | null;
+  pendingServerUpdatedAt: number | undefined;
+}>;
+
 const RECORD_NAME = 'record';
 
 const listenersByScope = new Map<string, Set<() => void>>();
+const normalizedDrafts = new WeakMap<object, CommandsDraftRecord>();
 
 function notify(scope: string): void {
   const listeners = listenersByScope.get(scope);
@@ -65,6 +82,11 @@ function subscribeCommandsDraft(scope: string, listener: () => void): () => void
   };
 }
 
+/** Fresh row ids for `count` rows, starting at `start`. */
+function allocateRowIds(count: number, start: number): readonly number[] {
+  return Array.from({ length: count }, (_, index) => start + index);
+}
+
 /** Seed a fresh draft from the server snapshot, when the query already has one. */
 function createCommandsDraft(
   server: readonly string[] | null,
@@ -73,8 +95,9 @@ function createCommandsDraft(
   const commands = server === null ? [] : [...server];
   return {
     commands,
+    rowIds: allocateRowIds(commands.length, 0),
+    nextRowId: commands.length,
     baseline: [...commands],
-    generation: 0,
     observedServer: server === null ? null : [...commands],
     observedServerUpdatedAt: serverUpdatedAt,
     pendingSaves: 0,
@@ -83,9 +106,39 @@ function createCommandsDraft(
   };
 }
 
+/** Fill row identity onto a record persisted before row ids existed. */
+function normalizeStoredCommandsDraft(stored: StoredCommandsDraftShape): CommandsDraftRecord {
+  if (
+    Array.isArray(stored.rowIds) &&
+    stored.rowIds.length === stored.commands.length &&
+    stored.nextRowId !== undefined &&
+    Number.isInteger(stored.nextRowId)
+  ) {
+    return stored as CommandsDraftRecord;
+  }
+  const cached = normalizedDrafts.get(stored);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const normalized: CommandsDraftRecord = {
+    commands: stored.commands,
+    rowIds: allocateRowIds(stored.commands.length, 0),
+    nextRowId: stored.commands.length,
+    baseline: stored.baseline,
+    observedServer: stored.observedServer,
+    observedServerUpdatedAt: stored.observedServerUpdatedAt,
+    pendingSaves: stored.pendingSaves,
+    pendingServer: stored.pendingServer,
+    pendingServerUpdatedAt: stored.pendingServerUpdatedAt,
+  };
+  normalizedDrafts.set(stored, normalized);
+  return normalized;
+}
+
 /** Read the canonical record for one scope, or `undefined` when none is stored. */
 export function readStoredCommandsDraft(scope: string): CommandsDraftRecord | undefined {
-  return readFormDraft<CommandsDraftRecord | undefined>(scope, RECORD_NAME, undefined);
+  const stored = readFormDraft<StoredCommandsDraftShape | undefined>(scope, RECORD_NAME, undefined);
+  return stored === undefined ? undefined : normalizeStoredCommandsDraft(stored);
 }
 
 /** Read the canonical record for one scope, falling back only when none exists. */
@@ -165,10 +218,10 @@ function sameServerSnapshot(
  * — same contents and same query update timestamp — is stale for this draft
  * and changes nothing; a genuine remote revert has a newer timestamp and is
  * accepted. Otherwise, a clean draft takes the server list (blank draft rows
- * included) when the non-blank commands differ, while unsaved edits stay on
- * screen and only the baseline advances to server truth so a later revert is
- * recognized as clean. A refetch with unchanged commands keeps the rows and
- * their generation mounted.
+ * included) when the non-blank commands differ, allocating fresh row ids so
+ * uncontrolled fields reseed, while unsaved edits stay on screen and only the
+ * baseline advances to server truth so a later revert is recognized as clean.
+ * A refetch with unchanged commands keeps the rows and their ids mounted.
  */
 function reconcileCommandsDraft(
   draft: CommandsDraftRecord,
@@ -190,8 +243,9 @@ function reconcileCommandsDraft(
   return {
     ...draft,
     commands: replaceCommands ? [...server] : draft.commands,
+    rowIds: replaceCommands ? allocateRowIds(server.length, draft.nextRowId) : draft.rowIds,
+    nextRowId: replaceCommands ? draft.nextRowId + server.length : draft.nextRowId,
     baseline: [...server],
-    generation: replaceCommands ? draft.generation + 1 : draft.generation,
     observedServer: [...server],
     observedServerUpdatedAt: serverUpdatedAt,
   };
@@ -253,10 +307,13 @@ export function useCommandsDraft(
   } else if (server !== null && lastViewRef.current !== null) {
     const previous = lastViewRef.current;
     const sameRows = sameCommands(previous.commands, draft.commands);
-    draft = {
-      ...draft,
-      generation: sameRows ? previous.generation : previous.generation + 1,
-    };
+    draft = sameRows
+      ? { ...draft, rowIds: previous.rowIds, nextRowId: previous.nextRowId }
+      : {
+          ...draft,
+          rowIds: allocateRowIds(draft.commands.length, previous.nextRowId),
+          nextRowId: previous.nextRowId + draft.commands.length,
+        };
   }
   lastViewRef.current = draft;
 

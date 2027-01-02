@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- the sheet states and locked-role checks share one mounted harness. */
+import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -42,6 +43,7 @@ const query = vi.hoisted(() => ({
   isError: false,
   isFetching: false,
   refetch: vi.fn(),
+  enabledCalls: [] as (boolean | undefined)[],
 }));
 
 const mutations = vi.hoisted(() => ({
@@ -57,6 +59,7 @@ const notification = vi.hoisted(() => vi.fn());
 vi.mock('expo-haptics', () => ({
   NotificationFeedbackType: { Success: 'success' },
 }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
 vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
@@ -84,9 +87,12 @@ vi.mock('@/lib/hooks/use-organization-mutations', () => ({
 }));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   isActiveOrgMember: (member: { status: string }) => member.status === 'active',
-  isMoneyRole: (role: string) => role === 'owner' || role === 'admin' || role === 'billing_manager',
+  isMoneyRole: canManageOrganizationBilling,
   useOrgBoundary: () => boundary,
-  useOrgWithMembers: () => query,
+  useOrgWithMembers: (_organizationId: string | null, enabled?: boolean) => {
+    query.enabledCalls.push(enabled);
+    return query;
+  },
 }));
 vi.mock('@/lib/utils', () => ({
   firstNonEmpty: (...args: (string | null | undefined)[]) =>
@@ -131,6 +137,7 @@ beforeEach(() => {
   query.isError = false;
   query.isFetching = false;
   query.refetch.mockReset();
+  query.enabledCalls.length = 0;
   mutations.setChildMemberships.mutate.mockReset();
   mutations.setChildMemberships.isPending = false;
   popOnce.mockReset();
@@ -207,12 +214,26 @@ describe('MemberChildOrgsSheet states', () => {
     const denied = await renderSheet();
     expect(nodesOf(denied.renderer, 'PermissionDenied')).toHaveLength(1);
     expect(nodesOf(denied.renderer, 'PreferenceRow')).toHaveLength(0);
+    expect(query.enabledCalls).toEqual([false]);
     denied.unmount();
 
     boundary.role = 'billing_manager';
+    query.enabledCalls.length = 0;
     const allowed = await renderSheet();
     expect(nodesOf(allowed.renderer, 'PreferenceRow')).toHaveLength(3);
+    expect(query.enabledCalls).toEqual([true]);
     allowed.unmount();
+  });
+
+  it('denies a non-billing role even while a disabled membership query is pending', async () => {
+    boundary.role = 'member';
+    query.isPending = true;
+    const { renderer, unmount } = await renderSheet();
+
+    expect(query.enabledCalls).toEqual([false]);
+    expect(nodesOf(renderer, 'PermissionDenied')).toHaveLength(1);
+    expect(nodesOf(renderer, 'RowSkeleton')).toHaveLength(0);
+    unmount();
   });
 
   it('keeps the context boundary outside a scroller when the org is unavailable', async () => {

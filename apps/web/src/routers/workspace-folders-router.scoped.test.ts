@@ -18,6 +18,7 @@ import {
   createTRPCRouter,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
+import type { VerifiedCloudAgentBearerAuth } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 jest.mock('@/lib/cloud-agent/session-events', () => ({ queueWorkspaceUpdates: jest.fn() }));
@@ -75,11 +76,16 @@ function authorityFor(organizationId: string | null): CloudAgentAuthority {
   };
 }
 
-function callerFor(cloudAgentAuthority?: CloudAgentAuthority, account = user) {
+function callerFor(
+  cloudAgentAuthority?: CloudAgentAuthority,
+  account = user,
+  verifiedCloudAgentAuth?: VerifiedCloudAgentBearerAuth
+) {
   return createCaller({
     user: account,
     cloudAgentAuthority,
     headersList: new Headers({ authorization: 'Bearer scoped-token' }),
+    ...(verifiedCloudAgentAuth === undefined ? {} : { verifiedCloudAgentAuth }),
   } as TRPCContext);
 }
 
@@ -195,6 +201,31 @@ beforeEach(async () => {
 });
 
 describe('scoped workspace folder grant status', () => {
+  it('forwards the verified Cloud Agent bearer proof to control token creation', async () => {
+    const verifiedCloudAgentAuth = {
+      fixture: 'verified-cloud-agent-auth',
+    } as unknown as VerifiedCloudAgentBearerAuth;
+    mockWorkspaceSidebarStatus.mockResolvedValueOnce({ allowed: true });
+
+    await expect(
+      callerFor(
+        authorityFor(ORGANIZATION_ID),
+        user,
+        verifiedCloudAgentAuth
+      ).workspaceFolders.grantStatus({ organizationId: ORGANIZATION_ID })
+    ).resolves.toEqual({ allowed: true });
+
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledWith(
+      user,
+      'cloud-agent-next',
+      expect.objectContaining({
+        organizationId: ORGANIZATION_ID,
+        tokenSource: 'cloud-agent',
+        verifiedCloudAgentAuth,
+      })
+    );
+  });
+
   it('reports the live grant status read through the worker', async () => {
     mockWorkspaceSidebarStatus.mockResolvedValueOnce({ allowed: true });
     await expect(
@@ -689,7 +720,24 @@ describe('scoped workspace folder listing', () => {
     expect(mockAuthorizeWorkspaceSidebar).not.toHaveBeenCalled();
   });
 
-  it('forwards the caller signal to worker revalidation and stops before reading', async () => {
+  it('starts the readability query before worker authorization resolves', async () => {
+    const folder = await createFolder();
+    const pending = Promise.withResolvers<unknown>();
+    mockAuthorizeWorkspaceSidebar.mockImplementationOnce(() => pending.promise);
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      const promise = callerFor(authorityFor(null)).workspaceFolders.list({ organizationId: null });
+      await flushTicks();
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+      pending.resolve({ proof: 'fixture-sidebar-proof' });
+      await expect(promise).resolves.toEqual({ folders: [{ ...folder, worktreeIds: [] }] });
+      expect(selectSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('forwards the caller signal to worker revalidation and skips folder reads', async () => {
     await createFolder();
     const controller = new AbortController();
     const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
@@ -706,12 +754,13 @@ describe('scoped workspace folder listing', () => {
         .catch(error => error);
       await flushTicks();
       expect(receivedSignal).toBe(controller.signal);
+      expect(selectSpy).toHaveBeenCalledTimes(1);
       controller.abort(abort);
       pending.resolve({ proof: 'fixture-sidebar-proof' });
       const rejection = await promise;
       expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
       expect((rejection as { cause?: unknown }).cause).toBe(abort);
-      expect(selectSpy).not.toHaveBeenCalled();
+      expect(selectSpy).toHaveBeenCalledTimes(1);
       expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledWith(
         { operation: { type: 'list' } },
         { signal: controller.signal }

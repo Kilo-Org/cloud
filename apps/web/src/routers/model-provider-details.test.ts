@@ -375,7 +375,7 @@ describe('modelProviderDetails', () => {
         provider('allowlisted', { url: 'https://openrouter.ai/images/icons/OpenAI.svg' }),
         provider('untrusted', { url: 'https://attacker.invalid/pixel.png' }),
         provider('insecure', {
-          url: 'https://t0.gstatic.com/favicon.ico',
+          url: 'https://t0.gstatic.com/faviconV2?url=https://example.com',
           darkUrl: 'http://openrouter.ai/images/mono-dark.svg',
         }),
       ],
@@ -391,7 +391,9 @@ describe('modelProviderDetails', () => {
     });
     expect(bySlug.get('untrusted')).not.toHaveProperty('icon');
     // Only the rejected darkUrl drops; the allowlisted url stays.
-    expect(bySlug.get('insecure')?.icon).toEqual({ url: 'https://t0.gstatic.com/favicon.ico' });
+    expect(bySlug.get('insecure')?.icon).toEqual({
+      url: 'https://t0.gstatic.com/faviconV2?url=https://example.com',
+    });
   });
 
   test('returns the same projection object for the same snapshot object', () => {

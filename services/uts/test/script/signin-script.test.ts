@@ -1901,6 +1901,60 @@ describe('one decision per form', () => {
     expect(page.element('consent-form').submits).toBe(2);
   });
 
+  it('lets Deny bypass a pending Turnstile token on confirm-app-form while Continue waits for Turnstile', async () => {
+    const response = confirmAppPage({
+      appName: 'Kilo',
+      redirectUri: 'com.kilocode.kiloapp:/oauth/callback',
+      allowDenial: true,
+      turnstile: { siteKey: '0x4AAAAAAA-test', action: 'mobile-authorize' },
+    });
+    const page = await load(response, { capabilities: { relatedOrigins: true } });
+    // Continue waits for Turnstile when no token is ready yet.
+    const blocked = await page.submitForm('confirm-app-form', 'confirm-app');
+    expect(blocked.defaultPrevented).toBe(true);
+    expect(page.element('status').textContent).toContain('Checking your browser');
+
+    // Reload a fresh page and verify Deny submits immediately without waiting on Turnstile.
+    const denyPage = await load(
+      confirmAppPage({
+        appName: 'Kilo',
+        redirectUri: 'com.kilocode.kiloapp:/oauth/callback',
+        allowDenial: true,
+        turnstile: { siteKey: '0x4AAAAAAA-test', action: 'mobile-authorize' },
+      }),
+      { capabilities: { relatedOrigins: true } }
+    );
+    const denied = await denyPage.submitForm('confirm-app-form', 'confirm-app-deny');
+    expect(denied.defaultPrevented).toBe(false);
+    expect(denyPage.element('confirm-app-form').buttons.every(button => button.disabled)).toBe(
+      true
+    );
+    expect(denyPage.element('status').textContent).toBe('');
+    expect(denyPage.hiddenInputs()).toContainEqual(
+      expect.objectContaining({ name: 'decision', value: 'deny' })
+    );
+
+    // Older browsers (Safari < 15.4) omit SubmitEvent.submitter; clicking Deny must still bypass Turnstile.
+    const legacyDenyPage = await load(
+      confirmAppPage({
+        appName: 'Kilo',
+        redirectUri: 'com.kilocode.kiloapp:/oauth/callback',
+        allowDenial: true,
+        turnstile: { siteKey: '0x4AAAAAAA-test', action: 'mobile-authorize' },
+      }),
+      { capabilities: { relatedOrigins: true } }
+    );
+    await legacyDenyPage.click('confirm-app-deny');
+    const legacyDenied = await legacyDenyPage.submitForm('confirm-app-form');
+    expect(legacyDenied.defaultPrevented).toBe(false);
+    expect(
+      legacyDenyPage.element('confirm-app-form').buttons.every(button => button.disabled)
+    ).toBe(true);
+    expect(legacyDenyPage.hiddenInputs()).toContainEqual(
+      expect.objectContaining({ name: 'decision', value: 'deny' })
+    );
+  });
+
   it('disables Allow and Deny together once either is chosen, and keeps the choice', async () => {
     const page = await load(consent('ask'), { capabilities: { relatedOrigins: true } });
     await page.submitForm('consent-form', 'consent-deny');

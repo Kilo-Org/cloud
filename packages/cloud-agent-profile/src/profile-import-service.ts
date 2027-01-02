@@ -1,12 +1,11 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
-  agent_environment_profiles,
   agent_environment_profile_agents,
   agent_environment_profile_skills,
   agent_environment_profile_kilo_commands,
   agent_environment_profile_instructions,
 } from '@kilocode/db/schema';
-import { StoredAgentConfigSchema } from '@kilocode/db/schema-types';
+import { SKILL_SOURCE_TYPES, StoredAgentConfigSchema } from '@kilocode/db/schema-types';
 import { eq, max, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -24,7 +23,7 @@ import { listAgentsForProfile } from './profile-agents-service';
 import { listSkillsForProfile } from './profile-skills-service';
 import { listKiloCommandsForProfile } from './profile-kilo-commands-service';
 import { listInstructionsForProfile } from './profile-instructions-service';
-import { verifyProfileOwnership } from './profile-utils';
+import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import type {
   ProfileAgentResponse,
   ProfileInstructionResponse,
@@ -32,15 +31,17 @@ import type {
   ProfileOwner,
   ProfileSkillResponse,
 } from './types';
-import type {
-  ImportCategory,
-  ImportedAgent,
-  ImportedInstruction,
-  ImportedKiloCommand,
-  ImportedSkill,
-  ImportIssue,
-  ImportPreview,
-  ParsedLocalConfig,
+import {
+  IMPORT_ISSUE_CATEGORIES,
+  IMPORT_ISSUE_CODES,
+  type ImportCategory,
+  type ImportedAgent,
+  type ImportedInstruction,
+  type ImportedKiloCommand,
+  type ImportedSkill,
+  type ImportIssue,
+  type ImportPreview,
+  type ParsedLocalConfig,
 } from './import/types';
 
 /**
@@ -50,7 +51,7 @@ import type {
  * diff instead of being silently overwritten. Command order is not part of the
  * shape: apply keeps an existing command's position and appends new ones.
  */
-export type PostImportAgent = ImportedAgent;
+export type PostImportAgent = z.infer<typeof postImportAgentSchema>;
 
 export type PostImportKiloCommand = {
   name: string;
@@ -62,15 +63,7 @@ export type PostImportKiloCommand = {
   enabled: boolean;
 };
 
-export type PostImportSkill = {
-  name: string;
-  description: string | null;
-  rawMarkdown: string;
-  files: Record<string, string>;
-  enabled: boolean;
-  sourceType: 'marketplace' | 'custom' | 'skills-sh';
-  sourceUrl: string | null;
-};
+export type PostImportSkill = z.infer<typeof postImportSkillSchema>;
 
 export type PostImportInstruction = {
   name: string;
@@ -119,8 +112,8 @@ export type ConfigImportPreview = {
 
 export const importFieldChangeSchema = z.object({
   field: z.string(),
-  before: z.unknown(),
-  after: z.unknown(),
+  before: z.any(),
+  after: z.any(),
 });
 
 export const postImportAgentSchema = z.object({
@@ -145,7 +138,7 @@ export const postImportSkillSchema = z.object({
   rawMarkdown: z.string(),
   files: z.record(z.string(), z.string()),
   enabled: z.boolean(),
-  sourceType: z.enum(['marketplace', 'custom', 'skills-sh']),
+  sourceType: z.enum(SKILL_SOURCE_TYPES),
   sourceUrl: z.string().nullable(),
 });
 
@@ -157,8 +150,8 @@ export const postImportInstructionSchema = z.object({
 
 export const importIssueSchema = z.object({
   severity: z.enum(['error', 'warning']),
-  code: z.string(),
-  category: z.string(),
+  code: z.enum(IMPORT_ISSUE_CODES),
+  category: z.enum(IMPORT_ISSUE_CATEGORIES),
   path: z.string().nullable(),
   field: z.string().nullable(),
   message: z.string(),
@@ -651,19 +644,12 @@ export async function applyImport(
   parsed: ParsedLocalConfig,
   owner: ProfileOwner
 ): Promise<void> {
-  await verifyProfileOwnership(db, profileId, owner);
-
   const commands = parsed.commands.map(importedCommandToPostImport);
   const skills = parsed.skills.map(importedSkillToPostImport);
   const instructions = parsed.instructions.map(importedInstructionToPostImport);
 
   await db.transaction(async tx => {
-    await tx
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.id, profileId))
-      .for('update')
-      .limit(1);
+    await lockProfileOwnership(tx, profileId, owner);
 
     await assertWithinCaps(tx, profileId, parsed);
 

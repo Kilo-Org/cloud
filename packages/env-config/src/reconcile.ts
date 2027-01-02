@@ -163,7 +163,8 @@ function desiredProductionMap(target: ResolvedTarget): Map<string, string> {
 }
 
 /**
- * Computes a stable SHA-256 digest of one target's resolved `production` env vars.
+ * Computes a stable SHA-256 digest of one target's sorted definition metadata and
+ * sorted resolved `production` env var entries.
  * Used by deploy gates (e.g. `vercel-app-decision.mjs`) to rebuild only affected apps when
  * a manifest var changes.
  */

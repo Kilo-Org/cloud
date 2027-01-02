@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, type ReactNode } from 'react';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useSecurityAgent } from './SecurityAgentContext';
@@ -125,6 +125,7 @@ describe('SecurityAgentGitHubInstallCta', () => {
     expect(html).toContain('Connect GitHub to get started');
     expect(html).toContain('GitHub onboarding');
     expect(html).toContain('bg-card');
+    expect(html).not.toContain('sm:flex-row sm:items-end sm:justify-between');
     expect(html).not.toContain('border-dashed');
     expect(html).not.toContain('bg-brand-primary');
     expect(html).toContain('Install GitHub App');
@@ -201,6 +202,26 @@ describe('Security Agent query error handling', () => {
     expect(isNonRetryableSecurityAgentQueryError(error)).toBe(true);
     expect(shouldRetrySecurityAgentQuery(0, error)).toBe(false);
     expect(getSecurityAgentQueryErrorPresentation(error, 'permission').retryable).toBe(false);
+  });
+
+  it('prefers envelope codes over a conflicting top-level code and honors shaped authRequired', () => {
+    const direct = Object.assign(new Error('direct'), {
+      code: 'INTERNAL_SERVER_ERROR',
+      data: { code: 'FORBIDDEN' },
+    });
+    expect(getSecurityAgentQueryErrorCode(direct)).toBe('FORBIDDEN');
+    expect(isNonRetryableSecurityAgentQueryError(direct)).toBe(true);
+
+    const shaped = Object.assign(new Error('shaped'), {
+      code: 'FORBIDDEN',
+      shape: { data: { code: 'UNAUTHORIZED', authRequired: true } },
+    });
+    expect(getSecurityAgentQueryErrorCode(shaped)).toBe('UNAUTHORIZED');
+    expect(getSecurityAgentQueryErrorPresentation(shaped, 'permission', true)).toMatchObject({
+      kind: 'unauthorized',
+      title: 'Sign in to view Security Agent',
+      retryable: false,
+    });
   });
 
   it('retries transient errors once and then stops', () => {
@@ -413,7 +434,7 @@ describe('SecurityConfigPage states', () => {
     expect(props.initialConfig).toMatchObject({
       slaConfig: { critical: 7, high: 30, medium: 45, low: 90 },
       slaEnabled: true,
-      repositorySelectionMode: 'selected',
+      repositorySelectionMode: 'all',
       selectedRepositoryIds: [],
       triageModelSlug: 'triage-override',
       analysisModelSlug: 'legacy-model',
@@ -450,10 +471,10 @@ describe('SecurityConfigPage states', () => {
     expect(props.initialConfig).toMatchObject({
       slaConfig: { critical: 15, high: 30, medium: 45, low: 90 },
       slaEnabled: true,
-      repositorySelectionMode: 'selected',
+      repositorySelectionMode: 'all',
       selectedRepositoryIds: [],
       analysisMode: 'auto',
-      autoRemediationRequireApproval: true,
+      autoRemediationRequireApproval: false,
       slaNotificationsEnabled: false,
       slaNotificationWarningDays: 3,
     });
@@ -536,38 +557,24 @@ describe('SecurityConfigPage states', () => {
   });
 
   it('invokes permission refetch once from the retry action', async () => {
-    const requireFromHere = createRequire(__filename);
-    const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-    const { parseHTML } = requireFromNext('linkedom') as {
-      parseHTML: (html: string) => { window: Window & typeof globalThis; document: Document };
-    };
-    const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
-    const container = document.getElementById('root');
-    if (!container) throw new Error('Missing config page test root');
-
-    const globals = {
-      window,
-      document,
-      HTMLElement: window.HTMLElement,
-      Element: window.Element,
-      Node: window.Node,
-      requestAnimationFrame: jest.fn(() => 1),
-      cancelAnimationFrame: jest.fn(),
-      IS_REACT_ACT_ENVIRONMENT: true,
-    };
-    const previous = Object.fromEntries(
-      Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)])
-    );
-    Object.assign(globalThis, globals);
-    const root = createRoot(container);
+    const { window, container, cleanup } = installLinkedom({
+      html: '<html><body><div id="root"></div></body></html>',
+      globals: {
+        requestAnimationFrame: jest.fn(() => 1),
+        cancelAnimationFrame: jest.fn(),
+      },
+    });
     const refetchPermission = jest.fn(async () => undefined);
     const error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
+    let root: ReturnType<typeof createRoot> | undefined;
 
     try {
+      const mountedRoot = createRoot(container);
+      root = mountedRoot;
       mockUseSecurityAgent.mockReturnValue(
         contextValue({ permissionError: error, refetchPermission })
       );
-      await act(() => root.render(React.createElement(SecurityConfigPage)));
+      await act(() => mountedRoot.render(React.createElement(SecurityConfigPage)));
 
       const retryButton = [...container.querySelectorAll('button')].find(button =>
         button.textContent?.includes('Try again')
@@ -582,15 +589,21 @@ describe('SecurityConfigPage states', () => {
       mockUseSecurityAgent.mockReturnValue(
         contextValue({ permissionError: error, refetchPermission, isFetchingPermission: true })
       );
-      await act(() => root.render(React.createElement(SecurityConfigPage)));
+      await act(() => mountedRoot.render(React.createElement(SecurityConfigPage)));
 
       const retryingButton = [...container.querySelectorAll('button')].find(button =>
         button.textContent?.includes('Retrying...')
       );
       expect(retryingButton?.hasAttribute('disabled')).toBe(true);
     } finally {
-      await act(() => root.unmount());
-      Object.assign(globalThis, previous);
+      try {
+        if (root) {
+          const mountedRoot = root;
+          await act(() => mountedRoot.unmount());
+        }
+      } finally {
+        cleanup();
+      }
     }
   });
 });

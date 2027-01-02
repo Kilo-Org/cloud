@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { KFactoryDatabase } from './database';
 import {
@@ -13,24 +14,33 @@ import {
   KFactoryTaskTransitionStaleError,
   KFACTORY_WORK_ITEM_STATE_CONDITION,
   loadTaskCurrentState,
+  lockKFactoryTaskCurrentState,
   resolveConfigurationPinWorkflow,
   resolveKFactoryTaskMachineState,
+  stableIdSchema,
   type KFactoryTaskSnapshot,
   type KFactoryTaskWaitingReason,
 } from './tasks';
-import { loadKFactoryTaskContext, lockKFactoryTaskContext } from './task-context';
+import {
+  loadKFactoryTaskContext,
+  loadKFactoryTaskRevisionWorkflow,
+  lockKFactoryTaskRow,
+} from './task-context';
 import {
   assertionSummary,
   evaluateTransitionCondition,
-  readConsumerDrift,
+  prefetchTransitionConditionData,
   readLatestManualAssertionVersion,
-  readLatestManualAssertions,
-  readSimulationCurrency,
+  readSimulationCurrencies,
   type KFactoryConditionTarget,
   type KFactoryTransitionConditionEvaluation,
+  type KFactoryTransitionConditionData,
 } from './transition-conditions';
+import { taskRevisionUnits } from './schema';
 import { manualAssertions } from './transition-schema';
 import {
+  KFACTORY_WORKFLOW_CONDITION_IMPLEMENTATIONS,
+  kfactoryConsumerChangePolicySchema,
   kfactoryWorkflowNameSchema,
   type KFactoryWorkflowDefinition,
   type KFactoryWorkflowMachine,
@@ -39,15 +49,6 @@ import {
 type KFactoryQuery = Pick<KFactoryDatabase, 'select' | 'selectDistinctOn'>;
 
 export const MAX_KFACTORY_TRANSITION_REQUEST_BYTES = 64 * 1024;
-
-const stableUnitIdSchema = z
-  .string()
-  .min(1)
-  .max(100)
-  .regex(
-    /^[A-Za-z0-9][A-Za-z0-9._-]*$/,
-    'Unit IDs must start with a letter or digit and contain only letters, digits, dots, underscores and dashes'
-  );
 
 const simulationLabelSchema = z
   .string()
@@ -65,7 +66,7 @@ const simulationLabelSchema = z
 
 const transitionTargetSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('task') }).strict(),
-  z.object({ kind: z.literal('unit'), unitId: stableUnitIdSchema }).strict(),
+  z.object({ kind: z.literal('unit'), unitId: stableIdSchema }).strict(),
 ]);
 
 const assertionSimulationInputSchema = z
@@ -123,16 +124,10 @@ export const kfactoryTransitionInputSchema = z
   });
 export type KFactoryTransitionInput = z.infer<typeof kfactoryTransitionInputSchema>;
 
-const consumerChangePolicySchema = z.enum(['notify', 'acknowledge', 'revalidate', 'block']);
-
 const conditionImplementationSchema = z.enum([
-  'manual:assertion',
-  'builtin:document_role',
-  'builtin:handoff_present',
-  'builtin:artifact_accepted',
-  'builtin:work_item_state',
+  ...KFACTORY_WORKFLOW_CONDITION_IMPLEMENTATIONS,
   'unavailable',
-]);
+] as const);
 
 const evidenceSchema = z.record(z.string(), z.unknown());
 
@@ -210,8 +205,8 @@ const driftItemSchema = z
     pinnedPublicationVersion: z.number().int().min(1),
     latestPublicationId: z.uuid(),
     latestPublicationVersion: z.number().int().min(1),
-    policy: consumerChangePolicySchema,
-    requiredAction: consumerChangePolicySchema,
+    policy: kfactoryConsumerChangePolicySchema,
+    requiredAction: kfactoryConsumerChangePolicySchema,
     acknowledged: z.boolean(),
     blocking: z.boolean(),
     reason: z.string().nullable(),
@@ -227,8 +222,8 @@ const driftWaitingReasonSchema = z
     pinnedPublicationVersion: z.number().int().min(1),
     latestPublicationId: z.uuid(),
     latestPublicationVersion: z.number().int().min(1),
-    policy: consumerChangePolicySchema,
-    requiredAction: consumerChangePolicySchema,
+    policy: kfactoryConsumerChangePolicySchema,
+    requiredAction: kfactoryConsumerChangePolicySchema,
     acknowledged: z.boolean(),
     reason: z.string(),
   })
@@ -285,8 +280,8 @@ const taskTransitionsReadSchema = z
     currentRevisionId: z.uuid(),
     configurationId: z.uuid(),
     configurationRevisionId: z.uuid(),
-    consumerChangePolicy: consumerChangePolicySchema,
-    readyUnits: z.array(stableUnitIdSchema),
+    consumerChangePolicy: kfactoryConsumerChangePolicySchema,
+    readyUnits: z.array(stableIdSchema),
     task: targetReadSchema,
     units: z.array(targetReadSchema),
   })
@@ -467,7 +462,7 @@ async function evaluateTargetRead(
     snapshot: KFactoryTaskSnapshot;
     target: KFactoryConditionTarget;
     taskVersion: number;
-    latestAssertions?: Array<typeof manualAssertions.$inferSelect>;
+    data: KFactoryTransitionConditionData;
   }
 ): Promise<KFactoryTargetRead> {
   const target = input.target;
@@ -495,14 +490,7 @@ async function evaluateTargetRead(
   const dependencies = unit === null ? [] : dependencyWaitingReasons(unit, unitById);
   const graphReady = dependencies.length === 0;
   const drift =
-    targetUnitId === null
-      ? []
-      : await readConsumerDrift(db, {
-          ownerId: input.ownerId,
-          taskId: input.taskId,
-          unitId: targetUnitId,
-          policy: input.workflow.consumerChangePolicy,
-        });
+    targetUnitId === null ? [] : (input.data.consumerDriftByUnitId.get(targetUnitId) ?? []);
   const driftBlockingReasons = drift.filter(item => item.blocking).map(driftWaitingReason);
   const conditionsById = new Map(machine.conditions.map(condition => [condition.id, condition]));
   const outgoing = machine.transitions
@@ -525,6 +513,7 @@ async function evaluateTargetRead(
               snapshot: input.snapshot,
               target,
               condition,
+              preloaded: input.data,
             })
           : Promise.resolve({
               conditionId,
@@ -567,13 +556,7 @@ async function evaluateTargetRead(
     });
   }
 
-  const latestAssertions =
-    input.latestAssertions ??
-    (await readLatestManualAssertions(db, {
-      ownerId: input.ownerId,
-      taskId: input.taskId,
-    }));
-  const assertions = latestAssertions
+  const assertions = input.data.latestAssertions
     .filter(row =>
       targetUnitId === null
         ? row.targetKind === 'task' && row.unitId === null
@@ -624,9 +607,16 @@ export async function getKFactoryTaskTransitions(
     current.snapshot.configurationRevisionId
   );
   if (!workflow) throw new Error('KFactory task workflow pin is unavailable');
-  const latestAssertions = await readLatestManualAssertions(db, {
+  const targets: KFactoryConditionTarget[] = [
+    { kind: 'task' },
+    ...current.snapshot.units.map(unit => ({ kind: 'unit' as const, unitId: unit.id })),
+  ];
+  const data = await prefetchTransitionConditionData(db, {
     ownerId: input.ownerId,
     taskId: input.taskId,
+    snapshot: current.snapshot,
+    workflow,
+    targets,
   });
   const task = await evaluateTargetRead(db, {
     ownerId: input.ownerId,
@@ -635,7 +625,7 @@ export async function getKFactoryTaskTransitions(
     snapshot: current.snapshot,
     target: { kind: 'task' },
     taskVersion: current.task.version,
-    latestAssertions,
+    data,
   });
   const units: KFactoryTargetRead[] = [];
   for (const unit of current.snapshot.units) {
@@ -647,7 +637,7 @@ export async function getKFactoryTaskTransitions(
         snapshot: current.snapshot,
         target: { kind: 'unit', unitId: unit.id },
         taskVersion: current.task.version,
-        latestAssertions,
+        data,
       })
     );
   }
@@ -696,33 +686,38 @@ export async function assertKFactoryCondition(
   if (preflight.status === 'replayed') return preflight;
   if (preflight.status === 'conflict') return preflight;
 
-  const context = await loadKFactoryTaskContext(db, input.ownerId, input.taskId);
-  if (!context) return { status: 'not_found' };
-  if (input.input.target.kind === 'unit' && !context.unitIds.has(input.input.target.unitId)) {
-    return { status: 'not_found' };
-  }
-
   try {
     return await runKFactoryIdempotentWrite({
       ...idempotency,
       responseSchema: assertionResponseSchema,
       write: async tx => {
-        const locked = await lockKFactoryTaskContext(tx, input.ownerId, input.taskId);
+        const locked = await lockKFactoryTaskRow(tx, input.ownerId, input.taskId);
         if (!locked) throw new TransitionCommandError('not_found');
-        const current = await loadTaskCurrentState(tx, input.ownerId, input.taskId);
-        if (!current) throw new TransitionCommandError('not_found');
+        const workflow = await loadKFactoryTaskRevisionWorkflow(
+          tx,
+          input.ownerId,
+          input.taskId,
+          locked.currentRevisionId
+        );
+        if (!workflow) throw new TransitionCommandError('not_found');
         const target = input.input.target;
-        if (
-          target.kind === 'unit' &&
-          !current.snapshot.units.some(unit => unit.id === target.unitId)
-        ) {
-          throw new TransitionCommandError('not_found');
+        if (target.kind === 'unit') {
+          const [unit] = await tx
+            .select({ unitId: taskRevisionUnits.unitId })
+            .from(taskRevisionUnits)
+            .where(
+              and(
+                eq(taskRevisionUnits.revisionId, locked.currentRevisionId),
+                eq(taskRevisionUnits.unitId, target.unitId)
+              )
+            )
+            .limit(1);
+          if (!unit) throw new TransitionCommandError('not_found');
         }
-        if (current.task.version !== input.input.expectedVersion) {
+        if (locked.version !== input.input.expectedVersion) {
           throw new TransitionCommandError('stale_version');
         }
-        const machine =
-          target.kind === 'task' ? locked.workflow.taskMachine : locked.workflow.unitMachine;
+        const machine = target.kind === 'task' ? workflow.taskMachine : workflow.unitMachine;
         const condition = machine.conditions.find(item => item.id === input.input.conditionId);
         if (!condition || condition.implementation !== 'manual:assertion') {
           throw new TransitionCommandError('invalid_request');
@@ -744,12 +739,14 @@ export async function assertKFactoryCondition(
           build: string;
         } | null = null;
         if (input.input.simulation) {
-          const currency = await readSimulationCurrency(tx, {
+          const currencies = await readSimulationCurrencies(tx, {
             ownerId: input.ownerId,
             taskId: input.taskId,
-            publicationId: input.input.simulation.contractPublicationId,
+            publicationIds: [input.input.simulation.contractPublicationId],
           });
+          const currency = currencies.get(input.input.simulation.contractPublicationId);
           if (
+            !currency ||
             !currency.found ||
             !currency.current ||
             currency.role === null ||
@@ -790,7 +787,7 @@ export async function assertKFactoryCondition(
         const response: KFactoryManualAssertion = {
           id: row.id,
           taskId: input.taskId,
-          taskVersion: current.task.version,
+          taskVersion: locked.version,
           target,
           conditionId: row.conditionId,
           implementation: 'manual:assertion',
@@ -808,7 +805,7 @@ export async function assertKFactoryCondition(
           target: `condition:${input.input.conditionId}`,
           outcome: input.input.asserted ? 'asserted' : 'withdrawn',
           taskId: input.taskId,
-          taskRevisionId: current.snapshot.revisionId,
+          taskRevisionId: locked.currentRevisionId,
           unitId: target.kind === 'unit' ? target.unitId : null,
           conditionId: input.input.conditionId,
           version: row.version,
@@ -912,17 +909,16 @@ export async function advanceKFactoryTransition(
       ...idempotency,
       responseSchema: transitionResponseSchema,
       write: async tx => {
-        const locked = await lockKFactoryTaskContext(tx, input.ownerId, input.taskId);
+        const locked = await lockKFactoryTaskCurrentState(tx, input.ownerId, input.taskId);
         if (!locked) throw new TransitionCommandError('not_found');
-        const current = await loadTaskCurrentState(tx, input.ownerId, input.taskId);
-        if (!current) throw new TransitionCommandError('not_found');
-        if (current.task.version !== input.input.expectedVersion) {
+        const { task: currentTask, snapshot, workflow } = locked;
+        if (currentTask.version !== input.input.expectedVersion) {
           throw new TransitionCommandError('stale_version');
         }
         const target = input.input.target;
         const unit =
           target.kind === 'unit'
-            ? current.snapshot.units.find(item => item.id === target.unitId)
+            ? snapshot.units.find(item => item.id === target.unitId)
             : undefined;
         if (target.kind === 'unit') {
           if (!unit) throw new TransitionCommandError('not_found');
@@ -930,13 +926,21 @@ export async function advanceKFactoryTransition(
             throw new TransitionCommandError('stale_unit_version');
           }
         }
+        const data = await prefetchTransitionConditionData(tx, {
+          ownerId: input.ownerId,
+          taskId: input.taskId,
+          snapshot,
+          workflow,
+          targets: [target],
+        });
         const targetRead = await evaluateTargetRead(tx, {
           ownerId: input.ownerId,
           taskId: input.taskId,
-          workflow: locked.workflow,
-          snapshot: current.snapshot,
+          workflow,
+          snapshot,
           target,
-          taskVersion: current.task.version,
+          taskVersion: currentTask.version,
+          data,
         });
         const conditionalEdges = targetRead.pendingEdges.filter(
           edge => edge.kind === 'conditional'
@@ -953,12 +957,12 @@ export async function advanceKFactoryTransition(
               conditionsMet && requested.waitingReasons.length > 0 ? 'blocked' : 'waiting';
             return buildNoFireResponse({
               taskId: input.taskId,
-              taskVersion: current.task.version,
-              revisionId: current.snapshot.revisionId,
+              taskVersion: currentTask.version,
+              revisionId: snapshot.revisionId,
               target,
               targetRead,
-              snapshot: current.snapshot,
-              workflow: locked.workflow,
+              snapshot,
+              workflow,
               unitVersion: unit?.version ?? null,
               reason,
             });
@@ -969,12 +973,12 @@ export async function advanceKFactoryTransition(
           if (!firedEdge) {
             return buildNoFireResponse({
               taskId: input.taskId,
-              taskVersion: current.task.version,
-              revisionId: current.snapshot.revisionId,
+              taskVersion: currentTask.version,
+              revisionId: snapshot.revisionId,
               target,
               targetRead,
-              snapshot: current.snapshot,
-              workflow: locked.workflow,
+              snapshot,
+              workflow,
               unitVersion: unit?.version ?? null,
               reason: noFireReason(targetRead, conditionalEdges),
             });
@@ -988,14 +992,14 @@ export async function advanceKFactoryTransition(
         const nextTaskState =
           target.kind === 'task'
             ? firedEdge.to
-            : resolveKFactoryTaskMachineState(current.snapshot.taskState, locked.workflow);
+            : resolveKFactoryTaskMachineState(snapshot.taskState, workflow);
         let revision: { revisionId: string; version: number };
         try {
           revision = await appendKFactoryTaskTransitionRevision(tx, {
             ownerId: input.ownerId,
             taskId: input.taskId,
-            expectedVersion: current.task.version,
-            snapshot: current.snapshot,
+            expectedVersion: currentTask.version,
+            snapshot,
             taskState: nextTaskState,
             ...(unitChange !== undefined ? { unitChange } : {}),
           });

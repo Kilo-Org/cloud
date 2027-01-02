@@ -307,25 +307,32 @@ describe('fenceInstallationWorkGrants', () => {
     expect(noRemoved.updates).toHaveLength(0);
   });
 
-  it('falls back to an unscoped query when no integrations exist', async () => {
+  it('returns early without touching agent_configs when no integrations exist', async () => {
     const { tx, selects, updates, inserts } = makeTx({
       owners: [],
       rows: [{ id: configId, state: makeState() }],
     });
     await fenceInstallationWorkGrants(tx, [integrationId]);
-    expect(selects).toHaveLength(2);
+    expect(selects).toHaveLength(1);
     expect(selects[0]?.table).toBe(platform_integrations);
-    const agentSelects = agentSelectOf(selects);
-    expect(agentSelects).toHaveLength(1);
-    expect(agentSelects[0]?.whereText).not.toContain('owned_by_organization_id');
-    expect(agentSelects[0]?.whereText).not.toContain('owned_by_user_id');
-    expect(updates).toHaveLength(1);
-    expect(inserts).toEqual([
-      { grant_id: grantId, target: 'target:affected', authorizer_id: 'authorizer-a' },
-    ]);
+    expect(agentSelectOf(selects)).toHaveLength(0);
+    expect(updates).toHaveLength(0);
+    expect(inserts).toHaveLength(0);
   });
 
-  it('falls back to an unscoped query when an affected integration is missing', async () => {
+  it('returns early when resolved rows have no owner', async () => {
+    const { tx, selects, updates, inserts } = makeTx({
+      owners: [{ id: integrationId, owned_by_organization_id: null, owned_by_user_id: null }],
+      rows: [{ id: configId, state: makeState() }],
+    });
+    await fenceInstallationWorkGrants(tx, [integrationId]);
+    expect(selects).toHaveLength(1);
+    expect(agentSelectOf(selects)).toHaveLength(0);
+    expect(updates).toHaveLength(0);
+    expect(inserts).toHaveLength(0);
+  });
+
+  it('preserves owner scoping when an affected integration is missing', async () => {
     const { tx, selects } = makeTx({
       owners: [{ id: integrationId, owned_by_organization_id: orgId, owned_by_user_id: null }],
       rows: [{ id: configId, state: makeState() }],
@@ -333,7 +340,12 @@ describe('fenceInstallationWorkGrants', () => {
     await fenceInstallationWorkGrants(tx, [integrationId, otherIntegrationId]);
     const agentSelects = agentSelectOf(selects);
     expect(agentSelects).toHaveLength(1);
-    expect(agentSelects[0]?.whereText).not.toContain('owned_by_organization_id');
-    expect(agentSelects[0]?.whereText).not.toContain('owned_by_user_id');
+    const whereText = agentSelects[0]?.whereText ?? '';
+    expect(whereText).toContain('owned_by_organization_id');
+    expect(whereText).toContain('IN (');
+    expect(whereText).not.toContain('owned_by_user_id');
+    // Both requested ids stay in the grant reference filter.
+    expect(whereText).toContain(integrationId);
+    expect(whereText).toContain(otherIntegrationId);
   });
 });

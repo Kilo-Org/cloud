@@ -165,7 +165,6 @@ describe('ProfilePage', () => {
     mockKiloPassGetState.mockResolvedValue({
       subscription: null,
       isEligibleForFirstMonthPromo: true,
-      averageMonthlyUsageUsd: 12.5,
     });
     mockKiloPassGetAverageUsage.mockResolvedValue({ averageMonthlyUsageUsd: 12.5 });
     mockUserGetCreditSummary.mockResolvedValue({
@@ -607,7 +606,7 @@ describe('ProfilePage', () => {
     expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
   });
 
-  it('prefetches state and recommendation in one query for a non-subscriber', async () => {
+  it('prefetches state under its shared cache key and the recommendation separately for a non-subscriber', async () => {
     const user = { id: 'profile-user', personal_account_disabled: false };
     const auth = { user };
     mockCredentialIssuance.mockResolvedValue(auth);
@@ -624,22 +623,19 @@ describe('ProfilePage', () => {
       expect.objectContaining({ router: {}, ctx: { user } })
     );
     expect(mockKiloPassGetState).toHaveBeenCalledTimes(1);
-    expect(mockKiloPassGetState).toHaveBeenCalledWith({
-      includeAverageMonthlyUsageLast3Months: true,
-    });
-    expect(mockKiloPassGetStateQueryOptions).toHaveBeenCalledWith({
-      includeAverageMonthlyUsageLast3Months: true,
-    });
-    expect(mockKiloPassGetAverageQueryOptions).not.toHaveBeenCalled();
-    expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
-    expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
+    expect(mockKiloPassGetState).toHaveBeenCalledWith(undefined);
+    expect(mockKiloPassGetStateQueryOptions).toHaveBeenCalledWith(undefined);
+    expect(mockKiloPassGetAverageQueryOptions).toHaveBeenCalledWith(undefined);
+    expect(mockKiloPassGetAverageUsage).toHaveBeenCalledTimes(1);
+    expect(collectPropsByType(page, mockProfileKiloPassSection)).toEqual([
+      { usageUnavailable: false },
+    ]);
     expect(hydratedKiloPass(page)).toEqual({
       state: {
         subscription: null,
         isEligibleForFirstMonthPromo: true,
-        averageMonthlyUsageUsd: 12.5,
       },
-      usage: undefined,
+      usage: { averageMonthlyUsageUsd: 12.5 },
     });
   });
 
@@ -652,7 +648,6 @@ describe('ProfilePage', () => {
     mockKiloPassGetState.mockResolvedValue({
       subscription: { status: 'canceled' },
       isEligibleForFirstMonthPromo: false,
-      averageMonthlyUsageUsd: 12.5,
     });
     const { default: ProfilePage } = await import('./page');
 
@@ -661,21 +656,18 @@ describe('ProfilePage', () => {
       searchParams: Promise.resolve({}),
     });
 
-    expect(mockKiloPassGetState).toHaveBeenCalledWith({
-      includeAverageMonthlyUsageLast3Months: true,
-    });
-    expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
+    expect(mockKiloPassGetState).toHaveBeenCalledWith(undefined);
+    expect(mockKiloPassGetAverageUsage).toHaveBeenCalledTimes(1);
     expect(hydratedKiloPass(page)).toEqual({
       state: {
         subscription: { status: 'canceled' },
         isEligibleForFirstMonthPromo: false,
-        averageMonthlyUsageUsd: 12.5,
       },
-      usage: undefined,
+      usage: { averageMonthlyUsageUsd: 12.5 },
     });
   });
 
-  it('requests the recommendation option for active subscribers without a second query', async () => {
+  it('skips the recommendation query for active subscribers', async () => {
     const user = { id: 'profile-user', personal_account_disabled: false };
     const auth = { user };
     mockCredentialIssuance.mockResolvedValue(auth);
@@ -693,9 +685,7 @@ describe('ProfilePage', () => {
     });
 
     expect(mockKiloPassGetState).toHaveBeenCalledTimes(1);
-    expect(mockKiloPassGetState).toHaveBeenCalledWith({
-      includeAverageMonthlyUsageLast3Months: true,
-    });
+    expect(mockKiloPassGetState).toHaveBeenCalledWith(undefined);
     expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
     expect(hydratedKiloPass(page)).toEqual({
       state: { subscription: { status: 'active' }, isEligibleForFirstMonthPromo: false },
@@ -703,36 +693,38 @@ describe('ProfilePage', () => {
     });
   });
 
-  it('preserves the hydrated state when the usage rollup is unavailable', async () => {
-    const user = { id: 'profile-user', personal_account_disabled: false };
-    const auth = { user };
-    mockCredentialIssuance.mockResolvedValue(auth);
-    mockGetCredentialCardReference.mockResolvedValue(null);
-    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
-    mockKiloPassGetState.mockResolvedValue({
-      subscription: null,
-      isEligibleForFirstMonthPromo: true,
-      averageMonthlyUsageUsd: null,
-    });
-    const { default: ProfilePage } = await import('./page');
+  it.each(['SERVICE_UNAVAILABLE', 'TIMEOUT'] as const)(
+    'preserves the hydrated state when the usage rollup is unavailable with %s',
+    async code => {
+      const user = { id: 'profile-user', personal_account_disabled: false };
+      const auth = { user };
+      mockCredentialIssuance.mockResolvedValue(auth);
+      mockGetCredentialCardReference.mockResolvedValue(null);
+      mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+      mockKiloPassGetAverageUsage.mockRejectedValue(
+        new TRPCError({ code, message: 'usage unavailable' })
+      );
+      const { default: ProfilePage } = await import('./page');
 
-    const page = await ProfilePage({
-      params: Promise.resolve(undefined),
-      searchParams: Promise.resolve({}),
-    });
+      const page = await ProfilePage({
+        params: Promise.resolve(undefined),
+        searchParams: Promise.resolve({}),
+      });
 
-    expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
-    expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
-    expect(hydratedKiloPass(page)).toEqual({
-      state: {
-        subscription: null,
-        isEligibleForFirstMonthPromo: true,
-        averageMonthlyUsageUsd: null,
-      },
-      usage: undefined,
-    });
-    expect(mockCaptureException).not.toHaveBeenCalled();
-  });
+      expect(mockKiloPassGetAverageUsage).toHaveBeenCalledTimes(1);
+      expect(collectPropsByType(page, mockProfileKiloPassSection)).toEqual([
+        { usageUnavailable: true },
+      ]);
+      expect(hydratedKiloPass(page)).toEqual({
+        state: {
+          subscription: null,
+          isEligibleForFirstMonthPromo: true,
+        },
+        usage: undefined,
+      });
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    }
+  );
 
   it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
     'renders without reporting expected %s state prefetch refusals',
@@ -771,12 +763,14 @@ describe('ProfilePage', () => {
       searchParams: Promise.resolve({}),
     });
 
-    expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
+    expect(collectPropsByType(page, mockProfileKiloPassSection)).toEqual([
+      { usageUnavailable: false },
+    ]);
     expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
     expect(mockCaptureException).toHaveBeenCalledWith(failure);
   });
 
-  it('bounds a slow combined prefetch at 1500ms without hydrating or reporting', async () => {
+  it('bounds a slow state prefetch at 1500ms without hydrating or reporting', async () => {
     jest.useFakeTimers();
     try {
       const user = { id: 'profile-user', personal_account_disabled: false };
@@ -787,7 +781,6 @@ describe('ProfilePage', () => {
       const state = Promise.withResolvers<{
         subscription: null;
         isEligibleForFirstMonthPromo: boolean;
-        averageMonthlyUsageUsd: number | null;
       }>();
       mockKiloPassGetState.mockReturnValue(state.promise);
       const { default: ProfilePage } = await import('./page');
@@ -799,16 +792,15 @@ describe('ProfilePage', () => {
       await jest.advanceTimersByTimeAsync(1500);
       const page = await pagePromise;
 
-      expect(mockKiloPassGetState).toHaveBeenCalledWith({
-        includeAverageMonthlyUsageLast3Months: true,
-      });
-      expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
+      expect(mockKiloPassGetState).toHaveBeenCalledWith(undefined);
+      expect(collectPropsByType(page, mockProfileKiloPassSection)).toEqual([
+        { usageUnavailable: true },
+      ]);
       expect(hydratedKiloPass(page)).toEqual({ state: undefined, usage: undefined });
 
       state.resolve({
         subscription: null,
         isEligibleForFirstMonthPromo: true,
-        averageMonthlyUsageUsd: null,
       });
       await jest.advanceTimersByTimeAsync(0);
       expect(mockKiloPassGetState).toHaveBeenCalledTimes(1);
@@ -819,20 +811,89 @@ describe('ProfilePage', () => {
     }
   });
 
-  it('caps the combined usage read below the 1500ms prefetch deadline', async () => {
+  it('marks usage unavailable when the deadline elapses before the recommendation starts', async () => {
+    jest.useFakeTimers();
+    try {
+      const user = { id: 'profile-user', personal_account_disabled: false };
+      const auth = { user };
+      mockCredentialIssuance.mockResolvedValue(auth);
+      mockGetCredentialCardReference.mockResolvedValue(null);
+      mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+      const state = Promise.withResolvers<{
+        subscription: null;
+        isEligibleForFirstMonthPromo: boolean;
+      }>();
+      mockKiloPassGetState.mockReturnValue(state.promise);
+      const { default: ProfilePage } = await import('./page');
+
+      const pagePromise = ProfilePage({
+        params: Promise.resolve(undefined),
+        searchParams: Promise.resolve({}),
+      });
+      await jest.advanceTimersByTimeAsync(1001);
+      state.resolve({
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+      });
+      const page = await pagePromise;
+
+      expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
+      expect(collectPropsByType(page, mockProfileKiloPassSection)).toEqual([
+        { usageUnavailable: true },
+      ]);
+      expect(hydratedKiloPass(page)).toEqual({
+        state: { subscription: null, isEligibleForFirstMonthPromo: true },
+        usage: undefined,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('marks usage unavailable when an unavailability signal loses to the outer prefetch timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      const user = { id: 'profile-user', personal_account_disabled: false };
+      const auth = { user };
+      mockCredentialIssuance.mockResolvedValue(auth);
+      mockGetCredentialCardReference.mockResolvedValue(null);
+      mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+      mockKiloPassGetAverageUsage.mockRejectedValue(
+        new TRPCError({ code: 'TIMEOUT', message: 'usage unavailable' })
+      );
+      mockUserGetCreditSummary.mockReturnValue(new Promise(() => {}));
+      const { default: ProfilePage } = await import('./page');
+
+      const pagePromise = ProfilePage({
+        params: Promise.resolve(undefined),
+        searchParams: Promise.resolve({}),
+      });
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+
+      expect(mockKiloPassGetAverageUsage).toHaveBeenCalledTimes(1);
+      expect(collectPropsByType(page, mockProfileKiloPassSection)).toEqual([
+        { usageUnavailable: true },
+      ]);
+      expect(hydratedKiloPass(page)).toEqual({
+        state: { subscription: null, isEligibleForFirstMonthPromo: true },
+        usage: undefined,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('caps the usage read below the 1500ms prefetch deadline', async () => {
     const user = { id: 'profile-user', personal_account_disabled: false };
     const auth = { user };
     mockCredentialIssuance.mockResolvedValue(auth);
     mockGetCredentialCardReference.mockResolvedValue(null);
     mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
     let remainingTimeoutMs: number | undefined;
-    mockKiloPassGetState.mockImplementation(async () => {
+    mockKiloPassGetAverageUsage.mockImplementation(async () => {
       remainingTimeoutMs = currentUsageReadScope()?.remainingTimeoutMs();
-      return {
-        subscription: null,
-        isEligibleForFirstMonthPromo: true,
-        averageMonthlyUsageUsd: 12.5,
-      };
+      return { averageMonthlyUsageUsd: 12.5 };
     });
     const { default: ProfilePage } = await import('./page');
 
@@ -848,9 +909,8 @@ describe('ProfilePage', () => {
       state: {
         subscription: null,
         isEligibleForFirstMonthPromo: true,
-        averageMonthlyUsageUsd: 12.5,
       },
-      usage: undefined,
+      usage: { averageMonthlyUsageUsd: 12.5 },
     });
   });
 

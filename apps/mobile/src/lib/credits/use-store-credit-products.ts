@@ -5,6 +5,7 @@ import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useTRPC } from '@/lib/trpc';
 import { getCreditStorefront } from './storefront';
 import {
+  getStoreCreditCatalogQueryOptions,
   getStoreCreditProductsState,
   type StoreCreditProduct,
   type StoreCreditProductListing,
@@ -107,6 +108,13 @@ export function useStoreCreditProducts(options: StoreCreditProductsOptions) {
   // banner shows can never come from two different platform branches.
   const storefront = getCreditStorefront();
   const storeConnectionTimeoutKey = getStoreUnavailableCopyKeys(storefront).failureBodyKey;
+  // The backend catalog is the same payload for both the loader and the
+  // fallback subscription, so both read/write the cache entry with the catalog's
+  // 5-minute freshness window instead of the app's 30s default.
+  const backendProductsQueryOptions = {
+    ...getStoreCreditCatalogQueryOptions(trpc),
+    staleTime: STORE_CREDIT_PRODUCTS_STALE_TIME_MS,
+  };
 
   const productsQuery = useQuery({
     queryKey: creditStoreProductsKey(userId),
@@ -114,9 +122,7 @@ export function useStoreCreditProducts(options: StoreCreditProductsOptions) {
       const loadedProducts = await loadStoreCreditProducts({
         fetchStoreProducts: options.fetchStoreProducts,
         loadBackendProducts: async () => {
-          const backendResponse = await queryClient.query(
-            trpc.credits.getMobileStoreProducts.queryOptions({ supportsCreditExpiry: true })
-          );
+          const backendResponse = await queryClient.query(backendProductsQueryOptions);
           return backendResponse;
         },
         storefront,
@@ -161,7 +167,7 @@ export function useStoreCreditProducts(options: StoreCreditProductsOptions) {
   // the pack amounts to render. The loader reads the same query through the
   // cache, so this is a subscription, not a second fetch.
   const backendProductsQuery = useQuery({
-    ...trpc.credits.getMobileStoreProducts.queryOptions({ supportsCreditExpiry: true }),
+    ...backendProductsQueryOptions,
     enabled: userId != null,
   });
 

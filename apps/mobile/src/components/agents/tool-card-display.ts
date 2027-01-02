@@ -7,12 +7,13 @@ import { formatNumber } from '@/lib/format';
 import { getToolFileAttachments, getToolImageAttachments } from './tool-card-attachments';
 import { getDirectoryName, getFilename, truncateText } from './tool-card-utils';
 import { toolInputFields } from './tool-input-fields';
-import { TOOL_LABEL_KEYS } from './tool-label-keys';
+import { getToolLabelKey, TOOL_LABEL_KEYS } from './tool-label-keys';
 import { countResultRows } from './tool-list-model';
 import { toolPartInput } from './tool-part-input';
 import { markerPatchFilePaths } from './tool-patch-marker-paths';
 import { listPatchFilePaths } from './tool-patch-model';
 import { suggestionToolMetadataSchema } from './suggestion-card-state';
+import { resolveToolPresentationKind } from './tool-presentation';
 import {
   agentNoticeDisplay,
   readToolBadge,
@@ -45,6 +46,11 @@ function formatBadgeCount(count: number, truncated: boolean): string {
   return truncated ? `${formatted}+` : formatted;
 }
 
+function genericToolDisplay(part: ToolPart): ToolDisplay {
+  const labelKey = getToolLabelKey(part.tool);
+  return summaryToolDisplay(part, labelKey ? i18n.t(labelKey) : part.tool);
+}
+
 /**
  * Pure row projection for a tool part. The strings and badge rules are copied
  * verbatim from the tool-card bodies so the fixed row renders exactly what the
@@ -55,7 +61,39 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
   const includeBadge = options?.includeBadge !== false;
   const fields = toolInputFields(part);
 
-  switch (part.tool) {
+  if (part.tool === 'send_file') {
+    // The attachment names the file once the delivery completes; until then
+    // the input path is the only name the call carries.
+    const attachmentName = getToolFileAttachments(part)[0]?.filename ?? '';
+    const path = fields.filePath ?? fields.path;
+    const pathName = path ? getFilename(cloudAgentFileLabel(path)) : '';
+    // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- an empty attachment name must fall through to the input path; ?? would keep the blank
+    const name = attachmentName || pathName;
+    const subtitle = name === '' ? undefined : name;
+    // Only a finished call reports the outcome. A call that is still running,
+    // or that failed, carries the tool's own action label, like the read,
+    // edit and write rows, so it never claims a delivery that did not happen.
+    if (status !== 'completed') {
+      return {
+        title: i18n.t('agentChat.toolCard.toolSendFileAction'),
+        subtitle,
+        translatable: name !== '',
+      };
+    }
+    return {
+      title: i18n.t('agentChat.toolCard.toolSendFile'),
+      subtitle,
+      translatable: name !== '',
+      // The sheet body's file chip already names the file, so the header
+      // shows this label alone rather than repeating the name below it.
+      headerTitleOnly: true,
+    };
+  }
+  if (part.tool === 'agent_notice') {
+    return agentNoticeDisplay(part);
+  }
+
+  switch (resolveToolPresentationKind(part.tool)) {
     case 'read': {
       const filePath = fields.filePath ?? '';
       const offset = fields.offset;
@@ -160,36 +198,7 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
         translatable: resolvedPath !== '',
       };
     }
-    case 'send_file': {
-      // The attachment names the file once the delivery completes; until then
-      // the input path is the only name the call carries.
-      const attachmentName = getToolFileAttachments(part)[0]?.filename ?? '';
-      const path = fields.filePath ?? fields.path;
-      const pathName = path ? getFilename(cloudAgentFileLabel(path)) : '';
-      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- an empty attachment name must fall through to the input path; ?? would keep the blank
-      const name = attachmentName || pathName;
-      const subtitle = name === '' ? undefined : name;
-      // Only a finished call reports the outcome. A call that is still running,
-      // or that failed, carries the tool's own action label, like the read,
-      // edit and write rows, so it never claims a delivery that did not happen.
-      if (status !== 'completed') {
-        return {
-          title: i18n.t('agentChat.toolCard.toolSendFileAction'),
-          subtitle,
-          translatable: name !== '',
-        };
-      }
-      return {
-        title: i18n.t('agentChat.toolCard.toolSendFile'),
-        subtitle,
-        translatable: name !== '',
-        // The sheet body's file chip already names the file, so the header
-        // shows this label alone rather than repeating the name below it.
-        headerTitleOnly: true,
-      };
-    }
-    case 'patch':
-    case 'apply_patch': {
+    case 'patch': {
       const patchText = fields.patchText ?? '';
       // A preview keeps every patched path in the marker summary even when a
       // large patchText is shortened before its closing envelope line.
@@ -211,25 +220,16 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
       };
     }
     case 'websearch': {
-      return searchToolDisplay('websearch', fields);
+      return searchToolDisplay(part.tool, fields);
     }
-    case 'codesearch': {
-      return searchToolDisplay('codesearch', fields);
-    }
-    case 'webfetch': {
-      return searchToolDisplay('webfetch', fields);
-    }
-    case 'todoread': {
+    case 'todo': {
+      const isWrite = part.tool === 'todowrite';
+      const subtitleKey = isWrite
+        ? 'agentChat.toolCard.updateTodos'
+        : 'agentChat.toolCard.readTodos';
       return {
-        title: i18n.t(TOOL_LABEL_KEYS.todoread),
-        subtitle: i18n.t('agentChat.toolCard.readTodos'),
-        translatable: false,
-      };
-    }
-    case 'todowrite': {
-      return {
-        title: i18n.t(TOOL_LABEL_KEYS.todowrite),
-        subtitle: i18n.t('agentChat.toolCard.updateTodos'),
+        title: i18n.t(isWrite ? TOOL_LABEL_KEYS.todowrite : TOOL_LABEL_KEYS.todoread),
+        subtitle: i18n.t(subtitleKey),
         translatable: false,
       };
     }
@@ -263,44 +263,11 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
           status !== 'error' && !dismissed && suggestionText !== '' && suggestionText !== title,
       };
     }
-    case 'browser_open': {
-      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.browser_open));
-    }
-    case 'notebook_read':
-    case 'notebook_edit':
-    case 'notebook_execute': {
-      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.notebook_read));
-    }
-    case 'board_read':
-    case 'board_post': {
-      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.board_read));
-    }
-    case 'lsp': {
-      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.lsp));
-    }
-    case 'recall': {
-      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.recall));
-    }
-    case 'repo_clone': {
-      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.repo_clone));
-    }
-    case 'repo_overview': {
-      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.repo_overview));
-    }
-    case 'semantic_search': {
-      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.semantic_search));
-    }
-    case 'skill': {
-      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.skill));
-    }
-    case 'question': {
-      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.question));
-    }
-    case 'agent_notice': {
-      return agentNoticeDisplay(part);
+    case 'generic': {
+      return genericToolDisplay(part);
     }
     default: {
-      return summaryToolDisplay(part, part.tool);
+      return genericToolDisplay(part);
     }
   }
 }

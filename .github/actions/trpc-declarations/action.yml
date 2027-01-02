@@ -2,7 +2,7 @@ name: tRPC declarations
 description: >-
   Restore packages/trpc/dist from the cache, or build it. The cache key hashes
   every repository file in the tRPC declaration program (from
-  `tsgo --listFilesOnly`), the build configuration, and the lockfile entries of
+  `tsrs --listFilesOnly`), the build configuration, and the lockfile entries of
   the package's importer closure, which pin every file the build reads under
   node_modules. A hit therefore restores exactly what the build would write. The
   dist is a TypeScript declaration emit, so one entry serves every runner
@@ -82,18 +82,14 @@ runs:
         fi
         echo "usable=$usable" >> "$GITHUB_OUTPUT"
 
-    # The build script keeps tsgo under 2 GiB for memory-capped sandboxes. CI
-    # runners have at least 8 GB, where that limit only slows the build down.
     - name: Build trpc types
       if: steps.probe.outputs.types_changed != 'false' && steps.restored.outputs.usable != 'true'
       shell: bash
-      env:
-        GOMEMLIMIT: 'off'
       run: |
         set -euo pipefail
         rm -rf packages/trpc/dist
         cd packages/trpc
-        ./node_modules/.bin/tsgo -p tsconfig.build.json
+        ./node_modules/.bin/tsrs -p tsconfig.build.json
         TRPC_ROLLUP_ENTRY=index ./node_modules/.bin/rollup -c rollup.config.mjs &
         index_pid=$!
         TRPC_ROLLUP_ENTRY=mobile ./node_modules/.bin/rollup -c rollup.config.mjs &

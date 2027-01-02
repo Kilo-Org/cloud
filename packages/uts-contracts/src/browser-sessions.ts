@@ -13,7 +13,9 @@ import {
   STS_SECRET_CRUD_APPROVE,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
-import { UTS_MAX_TOKENS_PER_CALL, UtsScopeSchema } from './token';
+import { KILO_WEB_CLIENT_ID } from './client-ids';
+import { PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS } from './scopes';
+import { UTS_MAX_TOKENS_PER_CALL, UtsScopeSchema, type UtsAccessTokenClaims } from './token';
 import { IssuedTokenSchema, UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER } from './oauth';
 import { TicketResponseSchema } from './signin';
 import { SubjectSchema } from './subjects';
@@ -191,6 +193,36 @@ export function hasInteractiveBrowserSignIn(amr: readonly string[] | undefined):
     amr !== undefined &&
     !amr.includes(LEGACY_SESSION_AMR) &&
     amr.some(method => Object.hasOwn(INTERACTIVE_BROWSER_AMR, method))
+  );
+}
+
+export type PersonalRuntimeControlAdmissionInput = {
+  clientId: string;
+  org: string | null | undefined;
+  actor: unknown;
+  claims: Pick<UtsAccessTokenClaims, 'req' | 'bot_user' | 'cloud_session' | 'exp' | 'iat' | 'amr'>;
+  expectedCloudSession?: string;
+  hasOrganizationHeader: boolean;
+};
+
+/** One canonical admission predicate for a personal-runtime-control token. */
+export function isPersonalRuntimeControlAdmitted(
+  input: PersonalRuntimeControlAdmissionInput
+): boolean {
+  const { clientId, org, actor, claims, expectedCloudSession, hasOrganizationHeader } = input;
+  return (
+    clientId === KILO_WEB_CLIENT_ID &&
+    org == null &&
+    actor == null &&
+    claims.req === undefined &&
+    claims.bot_user === undefined &&
+    typeof claims.cloud_session === 'string' &&
+    claims.cloud_session.length > 0 &&
+    (expectedCloudSession === undefined || claims.cloud_session === expectedCloudSession) &&
+    claims.exp > claims.iat &&
+    claims.exp - claims.iat <= PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS &&
+    hasInteractiveBrowserSignIn(claims.amr) &&
+    !hasOrganizationHeader
   );
 }
 

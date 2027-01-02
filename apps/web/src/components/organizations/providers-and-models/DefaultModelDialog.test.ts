@@ -1,10 +1,18 @@
+import { createRequire } from 'node:module';
 import { afterAll, beforeAll, expect, it, jest } from '@jest/globals';
-import React, { createElement, type ReactNode } from 'react';
+import React, { act, createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import type { Root } from 'react-dom/client';
 import type { DefaultModelDialog as DefaultModelDialogComponent } from './DefaultModelDialog';
 
 const mockUseModelSelectorList = jest.fn();
 let DefaultModelDialog: typeof DefaultModelDialogComponent;
+let mockDialogContentProps:
+  | {
+      children?: ReactNode;
+      onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+    }
+  | undefined;
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
   useModelSelectorList: (...args: unknown[]) => mockUseModelSelectorList(...args),
@@ -29,7 +37,13 @@ jest.mock('@/components/ui/dialog', () => {
   const renderChildren = ({ children }: { children: ReactNode }) => children;
   return {
     Dialog: renderChildren,
-    DialogContent: renderChildren,
+    DialogContent: (props: {
+      children?: ReactNode;
+      onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+    }) => {
+      mockDialogContentProps = props;
+      return props.children;
+    },
     DialogDescription: 'p',
     DialogFooter: renderChildren,
     DialogHeader: renderChildren,
@@ -111,4 +125,107 @@ it('fetches the catalog and renders options when open', () => {
   });
   expect(html).toContain('anthropic/claude-sonnet-4');
   expect(html).toContain('kilo-auto/balanced');
+});
+
+async function mountDialog(open: boolean) {
+  const { parseHTML } = createRequire(__filename)('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  };
+  const { window, document } = parseHTML(
+    '<html><body><button id="opener">Open</button></body></html>'
+  );
+  const globals = {
+    React,
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(
+    Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
+  );
+  Object.assign(globalThis, globals);
+  const { createRoot } = await import('react-dom/client');
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root: Root = createRoot(container);
+  const opener = document.getElementById('opener') as HTMLElement;
+  const rerender = async (nextOpen: boolean) => {
+    await act(async () => {
+      root.render(createElement(DefaultModelDialog, { ...baseProps, open: nextOpen }));
+    });
+  };
+  await rerender(open);
+  return {
+    document,
+    opener,
+    rerender,
+    unmount: () => {
+      act(() => root.unmount());
+      for (const [key, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+    },
+  };
+}
+
+it('restores focus to the opening element when closed', async () => {
+  mockUseModelSelectorList.mockReset();
+  mockUseModelSelectorList.mockReturnValue(cachedCatalog);
+  const mounted = await mountDialog(false);
+  try {
+    const focusSpy = jest.fn();
+    Object.defineProperty(mounted.opener, 'focus', {
+      value: focusSpy,
+      configurable: true,
+    });
+    const activeElement: Element | null = mounted.opener;
+    Object.defineProperty(mounted.document, 'activeElement', {
+      configurable: true,
+      get: () => activeElement,
+    });
+    await mounted.rerender(true);
+
+    const preventDefault = jest.fn();
+    act(() => {
+      mockDialogContentProps!.onCloseAutoFocus!({ preventDefault });
+    });
+    expect(preventDefault).toHaveBeenCalled();
+    expect(focusSpy).toHaveBeenCalled();
+
+    focusSpy.mockClear();
+    preventDefault.mockClear();
+    await mounted.rerender(false);
+    await mounted.rerender(true);
+    mounted.opener.remove();
+    act(() => {
+      mockDialogContentProps!.onCloseAutoFocus!({ preventDefault });
+    });
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(focusSpy).not.toHaveBeenCalled();
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it('does not restore focus when the dialog opened with body focused', async () => {
+  mockUseModelSelectorList.mockReset();
+  mockUseModelSelectorList.mockReturnValue(cachedCatalog);
+  const mounted = await mountDialog(false);
+  try {
+    const preventDefault = jest.fn();
+    Object.defineProperty(mounted.document, 'activeElement', {
+      configurable: true,
+      get: () => mounted.document.body,
+    });
+    await mounted.rerender(true);
+    act(() => {
+      mockDialogContentProps!.onCloseAutoFocus!({ preventDefault });
+    });
+    expect(preventDefault).not.toHaveBeenCalled();
+  } finally {
+    mounted.unmount();
+  }
 });

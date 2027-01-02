@@ -21,6 +21,7 @@ import {
   sameCouncilState,
   scheduleCouncilSend,
 } from '@/lib/hooks/council-save-senders';
+import { notifyReviewConfigSaveState } from '@/lib/hooks/review-config-save-senders';
 import { settleReviewerWrite } from '@/lib/hooks/reviewer-settled-refresh';
 import { useReviewerBillingRefusal } from '@/lib/hooks/reviewer-refusal';
 import { trpcClient } from '@/lib/trpc';
@@ -31,33 +32,66 @@ import {
   useReviewConfigQueryKey,
 } from './use-code-reviewer';
 
+type CouncilSaveResult = Awaited<
+  ReturnType<typeof trpcClient.organizations.reviewAgent.patchReviewConfig.mutate>
+>;
+
+// Reservations made synchronously when a council save is dispatched, keyed by
+// the dispatched vars so the mutation pipeline can await the already-registered
+// save-chain slot instead of registering a second one behind a reviewer toggle.
+const councilChainReservations = new WeakMap<CouncilSaveVars, Promise<CouncilSaveResult>>();
+
 function useSaveCouncilConfig(scope: string, platform: ReviewerPlatform) {
   const queryClient = useQueryClient();
   const queryKey = useReviewConfigQueryKey(scope, platform);
   const senderKey = `${scope}:${platform}`;
   const refusal = useReviewerBillingRefusal(scope);
 
-  return useMutation({
+  const sendCouncil = async (vars: CouncilSaveVars) => {
+    if (!isCouncilSaveEpochCurrent(vars.authEpoch)) {
+      throw new Error('Council save belongs to an inactive account');
+    }
+    const result = await trpcClient.organizations.reviewAgent.patchReviewConfig.mutate({
+      organizationId: scope,
+      platform,
+      ...vars.patch,
+    });
+    if (!isCouncilSaveEpochCurrent(vars.authEpoch)) {
+      throw new Error('Council save belongs to an inactive account');
+    }
+    if (!result.success) {
+      throw new Error(i18n.t('codeReviewer.configSaveFailed'));
+    }
+    return result;
+  };
+
+  const reserveChain = (vars: CouncilSaveVars) => {
+    if (councilChainReservations.has(vars)) {
+      return;
+    }
+    const reservation = chainAccountSave(senderKey, () => sendCouncil(vars));
+    councilChainReservations.set(vars, reservation);
+    // The mutation pipeline normally awaits this reservation; keep an early
+    // rejection handled if the mutation never runs its mutationFn.
+    void (async () => {
+      try {
+        await reservation;
+      } catch {
+        // Reported by the mutation pipeline when it runs.
+      }
+    })();
+  };
+
+  const mutation = useMutation({
     networkMode: 'always',
     // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
-    mutationFn: (vars: CouncilSaveVars) =>
-      chainAccountSave(senderKey, async () => {
-        if (!isCouncilSaveEpochCurrent(vars.authEpoch)) {
-          throw new Error('Council save belongs to an inactive account');
-        }
-        const result = await trpcClient.organizations.reviewAgent.patchReviewConfig.mutate({
-          organizationId: scope,
-          platform,
-          ...vars.patch,
-        });
-        if (!isCouncilSaveEpochCurrent(vars.authEpoch)) {
-          throw new Error('Council save belongs to an inactive account');
-        }
-        if (!result.success) {
-          throw new Error(i18n.t('codeReviewer.configSaveFailed'));
-        }
-        return result;
-      }),
+    mutationFn: (vars: CouncilSaveVars) => {
+      const reservation = councilChainReservations.get(vars);
+      if (reservation !== undefined) {
+        return reservation;
+      }
+      return chainAccountSave(senderKey, () => sendCouncil(vars));
+    },
     onError: (error, vars) => {
       if (!isCouncilSaveEpochCurrent(vars.authEpoch)) {
         return;
@@ -86,6 +120,7 @@ function useSaveCouncilConfig(scope: string, platform: ReviewerPlatform) {
           );
         }
         sender.pendingState = null;
+        notifyReviewConfigSaveState();
       } else {
         reconcilePendingCouncilSave(sender);
       }
@@ -112,6 +147,7 @@ function useSaveCouncilConfig(scope: string, platform: ReviewerPlatform) {
       await settleReviewerWrite(queryClient, scope, queryKey);
     },
   });
+  return { mutation, reserveChain };
 }
 
 /**
@@ -124,12 +160,20 @@ export function useCouncilConfigSave(scope: string, platform: ReviewerPlatform) 
   const queryKey = useReviewConfigQueryKey(scope, platform);
   const senderKey = `${scope}:${platform}`;
   const readConfig = useReviewConfigCacheReader(scope, platform);
-  const save = useSaveCouncilConfig(scope, platform);
+  const { mutation: save, reserveChain } = useSaveCouncilConfig(scope, platform);
   const epoch = currentAuthEpoch();
 
   // The mutate trigger is published only while the mount's epoch is current.
   if (isCouncilSaveEpochCurrent(epoch)) {
-    getCouncilSaveSender(senderKey, epoch).mutate = save.mutate;
+    const sender = getCouncilSaveSender(senderKey, epoch);
+    sender.mutate = vars => {
+      reserveChain(vars);
+      save.mutate(vars);
+    };
+    sender.mutateAsync = async vars => {
+      reserveChain(vars);
+      await save.mutateAsync(vars);
+    };
   }
   const queryKeyHash = hashKey(queryKey);
 
@@ -167,6 +211,7 @@ export function useCouncilConfigSave(scope: string, platform: ReviewerPlatform) 
         storedCouncil,
         councilEnabledRepositoryIds: fetchedIds,
       };
+      notifyReviewConfigSaveState();
       const pending = sender.pendingState;
       if (pending === null) {
         return;
@@ -197,6 +242,7 @@ export function useCouncilConfigSave(scope: string, platform: ReviewerPlatform) 
         // The intent now matches the confirmed snapshot and nothing is in
         // flight, so clear it rather than mistaking it for live user intent.
         sender.pendingState = null;
+        notifyReviewConfigSaveState();
       }
     });
     // eslint-disable-next-line react/exhaustive-deps -- queryKey is derived from queryKeyHash; re-subscribing on every render would churn the cache listener
@@ -217,6 +263,7 @@ export function useCouncilConfigSave(scope: string, platform: ReviewerPlatform) 
       };
     }
     sender.pendingState = next;
+    notifyReviewConfigSaveState();
     queryClient.setQueryData<ReviewConfigData>(queryKey, old =>
       old
         ? {

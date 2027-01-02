@@ -112,9 +112,10 @@ export async function handleDirectIngestRequest(
   // Bodies entering staging are measured against a staging ceiling. When the
   // rollout config is unreadable, the same ceiling applies. Declared lengths
   // above the direct cap still stage, measured against this ceiling, and the
-  // queue consumer splits them into chunks. The ceiling matches the queue's
-  // per-item cap; bodies are counted during bounded multipart storage, keeping
-  // memory flat as the request is staged.
+  // queue consumer splits them into chunks and skips any single oversized item.
+  // The whole-body ceiling is independent of the per-item cap; bodies are
+  // counted during bounded multipart storage, keeping memory flat as the request
+  // is staged.
   const stagingCeiling = STAGING_MAX_BYTES;
   const stagingBudget = configResult.ok ? configResult.config.maxBytes : stagingCeiling;
 

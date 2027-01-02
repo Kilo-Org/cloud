@@ -20,7 +20,7 @@ import {
   unmountAll,
 } from './reply-input.test-helpers';
 import { type useReplyToCommentMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
-import { providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
+import { providerPrRefKey, ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
 import { clearDraft, clearDraftIfStill } from '@/lib/persist/drafts';
 import { clearUgcTermsAcceptanceCache } from '@/lib/pr-review/ugc-terms-cache';
 
@@ -80,7 +80,7 @@ vi.mock('@/lib/persist/drafts', () => ({
 }));
 
 vi.mock('@/lib/persist/use-draft-load', () => ({
-  useFencedDraftLoad: () => draftLoad.value,
+  useFencedReplyDraftLoad: () => draftLoad.value,
 }));
 
 vi.mock('@/lib/persist/use-draft-flush', () => ({ useDraftFlushOnBackground: vi.fn() }));
@@ -227,7 +227,31 @@ describe('ReplyInput submit', () => {
       commentNodeId: '9001',
       body: 'hello',
     });
-    expect(clearDraft).toHaveBeenCalledWith('u1', `pr-reply:key@${providerPrRefKey(GITLAB_REF)}`);
+    expect(clearDraft).toHaveBeenCalledWith(
+      'u1',
+      `pr-reply:key@${providerPrRefKey(GITLAB_REF)}@org:null`
+    );
+  });
+
+  it('scopes the provider reply draft key to the live organization', async () => {
+    const mutateAsync = vi.fn<() => Promise<unknown>>();
+    mutateAsync.mockResolvedValue({});
+    const renderer = await mount(
+      <ProviderPrScopeProvider value={{ ref: GITLAB_REF, organizationId: 'org-1' }}>
+        {createElement(ReplyInput, {
+          ...baseProps,
+          reply: makeReply(mutateAsync),
+          provider: { ref: GITLAB_REF, threadId: 'D-77', commentNodeId: '9001' },
+        })}
+      </ProviderPrScopeProvider>
+    );
+    typeBody(renderer, 'hello');
+    await pressReplyAndSettle(renderer);
+
+    expect(clearDraft).toHaveBeenCalledWith(
+      'u1',
+      `pr-reply:key@${providerPrRefKey(GITLAB_REF)}@org:${JSON.stringify('org-1')}`
+    );
   });
 
   it('posts nothing when the thread unmounts during the Terms read', async () => {

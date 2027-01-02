@@ -13,6 +13,7 @@ import {
   GITHUB_EGRESS_CLIENT_FAILED_EVENT,
   GITHUB_EGRESS_DENIED_EVENT,
   GITHUB_EGRESS_GIT_AUDIENCE,
+  GITHUB_EGRESS_HOSTS,
   GITHUB_EGRESS_ORGANIZATION_HEADER,
   GITHUB_EGRESS_REASONS,
   GITHUB_EGRESS_REFUSAL_HEADER,
@@ -199,10 +200,20 @@ describe('audience mapping', () => {
   });
 
   it('maps api.github.com to the REST audience and github.com to the git audience', () => {
+    expect(GITHUB_EGRESS_HOSTS).toEqual(['api.github.com', 'github.com']);
     expect(githubEgressAudience('api.github.com')).toBe('github-egress-rest');
     expect(githubEgressAudience('github.com')).toBe('github-egress-git');
     expect(githubEgressAudience('gist.github.com')).toBeNull();
     expect(githubEgressAudience('example.com')).toBeNull();
+  });
+
+  it('maps every allowed host to a known audience and rejects prototype keys', () => {
+    for (const host of GITHUB_EGRESS_HOSTS) {
+      expect(GITHUB_EGRESS_AUDIENCES).toContain(githubEgressAudience(host));
+    }
+    for (const key of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+      expect(githubEgressAudience(key)).toBeNull();
+    }
   });
 
   it('mints one token per host with the caller in its scope', async () => {

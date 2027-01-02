@@ -31,6 +31,45 @@ describe('live activity switch', () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
+  it('updates silently when the initial value is not yet confirmed', () => {
+    const listener = vi.fn<() => void>();
+    subscribeLiveActivityEnabled(listener);
+
+    setLiveActivityEnabledValue(false, { notify: false });
+
+    expect(getLiveActivityEnabled()).toBe(false);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('notifies a listener of the first confirmed value after a silent fail-closed update', () => {
+    const listener = vi.fn<() => void>();
+    subscribeLiveActivityEnabled(listener);
+
+    setLiveActivityEnabledValue(false, { notify: false });
+    expect(listener).not.toHaveBeenCalled();
+
+    setLiveActivityEnabledValue(false);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    setLiveActivityEnabledValue(false);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconciles a listener that subscribed while the switch was silently held off', () => {
+    const listener = vi.fn<() => void>();
+
+    setLiveActivityEnabledValue(false, { notify: false });
+    subscribeLiveActivityEnabled(listener);
+
+    setLiveActivityEnabledValue(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(getLiveActivityEnabled()).toBe(true);
+
+    setLiveActivityEnabledValue(false);
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(getLiveActivityEnabled()).toBe(false);
+  });
+
   it('stops notifying an unsubscribed listener', () => {
     const listener = vi.fn<() => void>();
     const unsubscribe = subscribeLiveActivityEnabled(listener);

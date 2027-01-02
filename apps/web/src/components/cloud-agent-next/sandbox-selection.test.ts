@@ -100,4 +100,36 @@ describe('getSandboxSelectionOptions', () => {
     expect(getSandboxSelectionOptions(undefined)).toEqual([]);
     expect(getSandboxSelectionOptions({ enabled: false, options: [] })).toEqual([]);
   });
+
+  it('orders destination-shaped unresolved allocations without losing the provider order', () => {
+    const options = [
+      { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3') },
+      { allocation: { provider: { id: 'mystery', account: 'kilo' }, instanceType: 'custom' } },
+      { allocation: awsLarge },
+      { allocation: null },
+    ];
+    expect(getSandboxSelectionOptions({ enabled: true, options })).toEqual([
+      options[2],
+      options[0],
+      options[1],
+      options[3],
+    ]);
+  });
+});
+
+describe('inherited object keys', () => {
+  it('does not resolve inherited object properties as instance labels', () => {
+    const destination = {
+      provider: { id: 'aws-ec2', account: 'byoc' },
+      instanceType: 'toString',
+    };
+    expect(formatSandboxCapacity(destination)).toBe('toString');
+    expect(formatSandboxInstance(destination)).toBe('toString');
+    expect(
+      formatSandboxCapacity({
+        provider: { id: 'vercel', account: 'byoc' },
+        instanceType: 'constructor',
+      })
+    ).toBe('constructor');
+  });
 });

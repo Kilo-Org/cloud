@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react';
 import { FilePlus } from 'lucide-react';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
 import { ToolCardShell } from './ToolCardShell';
@@ -10,18 +11,24 @@ type WriteToolCardProps = {
   toolPart: ToolPart;
 };
 
-export function WriteToolCard({ toolPart }: WriteToolCardProps) {
+export const WriteToolCard = memo(function WriteToolCard({ toolPart }: WriteToolCardProps) {
   const state = toolPart.state;
   const input = state.input;
-  const metadata = readFileToolMetadata(state.status === 'pending' ? undefined : state.metadata);
-  const filePath =
-    [metadata.filediff?.file, input.filePath].find(
-      (path): path is string =>
-        typeof path === 'string' && path.trim().length > 0 && cloudAgentFileLabel(path) !== '.'
-    ) ?? metadata.filediff?.file;
+  const rawMetadata = state.status === 'pending' ? undefined : state.metadata;
+  const metadata = useMemo(() => readFileToolMetadata(rawMetadata), [rawMetadata]);
+  const metadataFilePath = metadata.filediff?.file;
+  const filePath = useMemo(
+    () =>
+      [metadataFilePath, input.filePath].find(
+        (path): path is string =>
+          typeof path === 'string' && path.trim().length > 0 && cloudAgentFileLabel(path) !== '.'
+      ) ?? metadataFilePath,
+    [metadataFilePath, input.filePath]
+  );
   const displayFilePath = filePath ? cloudAgentFileLabel(filePath) : undefined;
   const content = typeof input.content === 'string' ? input.content : undefined;
-  const patch = getUnifiedPatch(metadata.filediff?.patch);
+  const metadataPatch = metadata.filediff?.patch;
+  const patch = useMemo(() => getUnifiedPatch(metadataPatch), [metadataPatch]);
   const error = state.status === 'error' ? state.error : undefined;
 
   return (
@@ -37,6 +44,7 @@ export function WriteToolCard({ toolPart }: WriteToolCardProps) {
       )}
       <ToolDiff
         patch={patch}
+        patchValidated
         original={content !== undefined ? '' : undefined}
         modified={content}
         filePath={displayFilePath}
@@ -60,4 +68,4 @@ export function WriteToolCard({ toolPart }: WriteToolCardProps) {
       )}
     </ToolCardShell>
   );
-}
+});

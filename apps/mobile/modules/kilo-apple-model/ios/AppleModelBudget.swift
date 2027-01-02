@@ -1,3 +1,62 @@
+struct AppleModelAccountingImage: Equatable, Sendable {
+  let media: String
+  let data: String
+}
+
+struct AppleModelAccountingCall: Equatable, Sendable {
+  let id: String
+  let name: String
+  let arguments: String
+}
+
+struct AppleModelAccountingMessage: Equatable, Sendable {
+  let role: String
+  let text: String
+  let images: [AppleModelAccountingImage]
+  let calls: [AppleModelAccountingCall]
+  let callId: String
+  let name: String
+
+  init(
+    role: String = "",
+    text: String = "",
+    images: [AppleModelAccountingImage] = [],
+    calls: [AppleModelAccountingCall] = [],
+    callId: String = "",
+    name: String = ""
+  ) {
+    self.role = role
+    self.text = text
+    self.images = images
+    self.calls = calls
+    self.callId = callId
+    self.name = name
+  }
+}
+
+struct AppleModelAccountingTool: Equatable, Sendable {
+  let name: String
+  let description: String
+  let parameters: String
+
+  init(name: String = "", description: String = "", parameters: String = "") {
+    self.name = name
+    self.description = description
+    self.parameters = parameters
+  }
+}
+
+struct AppleModelCountedInput: Equatable, Sendable {
+  let tokens: Int
+  let entryKeys: [String]
+}
+
+enum AppleModelInputPlan: Equatable {
+  case reuse(Int)
+  case incremental(base: Int, start: Int)
+  case full
+}
+
 enum AppleModelBudget {
   static func outputCeiling(contextSize: Int) -> Int {
     contextSize / 2
@@ -11,17 +70,82 @@ enum AppleModelBudget {
     return limit > 0 ? limit : nil
   }
 
-  // The provider tokenizer count used to size the response capacity also
-  // describes the input tokens of the completed turn when generation added no
-  // transcript entries (for example, no tool calls or tool outputs). Reusing
-  // it avoids tokenizing the same input entries a second time. Byte estimates
-  // before the tokenizer API never pass a counted input, so they stay nil.
-  static func reusableInputTokens(
-    countedInputTokens: Int?,
-    countedEntries: Int,
-    consumedEntries: Int
-  ) -> Int? {
-    guard let countedInputTokens, countedEntries == consumedEntries else { return nil }
-    return countedInputTokens
+  // A stable request identity lets resumed rounds prove that the JavaScript
+  // request being counted is the same transcript the native session holds.
+  // Counts or entry lengths alone are not identity: a changed request can have
+  // the same number of entries.
+  static func requestIdentity(
+    system: String,
+    tools: [AppleModelAccountingTool],
+    messages: [AppleModelAccountingMessage]
+  ) -> String {
+    var low: UInt32 = 2166136261
+    var high: UInt32 = 2166136261 ^ 2654435769
+
+    func mix(_ value: UInt32) {
+      low = (low ^ value) &* 16777619
+      high = (high ^ (value &+ 0x85ebca6b)) &* 16777619
+    }
+
+    func feedString(_ value: String) {
+      mix(UInt32(value.unicodeScalars.count))
+      for scalar in value.unicodeScalars {
+        mix(UInt32(scalar.value))
+      }
+    }
+
+    func hex(_ value: UInt32) -> String {
+      let text = String(value, radix: 16)
+      return String(repeating: "0", count: max(0, 8 - text.count)) + text
+    }
+
+    feedString(system)
+    mix(UInt32(tools.count))
+    for tool in tools {
+      feedString(tool.name)
+      feedString(tool.description)
+      feedString(tool.parameters)
+    }
+    mix(UInt32(messages.count))
+    for message in messages {
+      feedString(message.role)
+      feedString(message.text)
+      mix(UInt32(message.images.count))
+      for image in message.images {
+        feedString(image.media)
+        feedString(image.data)
+      }
+      mix(UInt32(message.calls.count))
+      for call in message.calls {
+        feedString(call.id)
+        feedString(call.name)
+        feedString(call.arguments)
+      }
+      feedString(message.callId)
+      feedString(message.name)
+    }
+    return hex(low) + hex(high)
+  }
+
+  // Reuse is only safe for the exact counted prefix. A changed, reordered, or
+  // shortened transcript falls back to counting the whole consumed input.
+  static func inputPlan(
+    counted: AppleModelCountedInput?,
+    consumedKeys: [String]
+  ) -> AppleModelInputPlan {
+    guard let counted, consumedKeys.count >= counted.entryKeys.count,
+          Array(consumedKeys.prefix(counted.entryKeys.count)) == counted.entryKeys else {
+      return .full
+    }
+    if counted.entryKeys.count == consumedKeys.count {
+      return .reuse(counted.tokens)
+    }
+    return .incremental(base: counted.tokens, start: counted.entryKeys.count)
+  }
+
+  // Transcript token counts compose exactly only when the provider reports the
+  // same total for a split transcript as the sum of its parts.
+  static func compositionIsExact(prefixTail: Int, appended: Int, combined: Int) -> Bool {
+    prefixTail >= 0 && appended >= 0 && combined == prefixTail + appended
   }
 }

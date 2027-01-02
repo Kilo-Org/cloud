@@ -1,17 +1,29 @@
 import {
+  BITBUCKET_MAX_COMMENT_PAGES,
+  BITBUCKET_MAX_COMMENTS,
+  BITBUCKET_SUMMARY_AUTHOR_KIND,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   isBitbucketCodeReviewSummaryBody,
   parseBitbucketCodeReviewWebhookCallbackPath,
 } from '@kilocode/worker-utils';
-import { BitbucketWorkspaceSlugSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  BitbucketWorkspaceSlugSchema,
+  CanonicalBitbucketUuidSchema,
+  hasNonVisibleAscii,
+  normalizeBitbucketUuid,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { z } from 'zod';
 import {
   BitbucketWorkspaceAccessTokenAuthorizationService,
   type BitbucketWorkspaceAccessTokenAuthorization,
   type BitbucketWorkspaceAccessTokenAuthorizationResult,
 } from './bitbucket-workspace-access-token-authorization-service.js';
-import { normalizeBitbucketUuid } from './bitbucket-url.js';
-import { ResponseTooLargeError, readBoundedJsonBody } from './lib/bounded-read.js';
+import {
+  BitbucketApiError,
+  cancelBitbucketResponseBody,
+  isBitbucketRedirectResponse,
+  readBitbucketJsonResponse,
+} from './bitbucket-api.js';
 
 const BITBUCKET_API_ORIGIN = 'https://api.bitbucket.org';
 const BITBUCKET_API_PREFIX = `${BITBUCKET_API_ORIGIN}/2.0`;
@@ -22,16 +34,7 @@ const BITBUCKET_WEBHOOK_PAGE_LENGTH = 50;
 const BITBUCKET_MAX_WEBHOOK_PAGES = 10;
 const BITBUCKET_MAX_WEBHOOK_ITEMS = 200;
 const BITBUCKET_COMMENT_PAGE_LENGTH = 50;
-const BITBUCKET_MAX_COMMENT_PAGES = 50;
-const BITBUCKET_MAX_COMMENTS = 1_000;
 const BITBUCKET_COMMENT_PAGE_MAX_BYTES = 1_024 * 1_024;
-/**
- * The Code Reviewer summary is the durable top-level comment the sandbox CLI
- * writes as the workspace access token account. The body predicate and author
- * check match the CLI's own summary (isBitbucketCodeReviewSummaryBody), so the
- * read layer accepts exactly the comment the write layer owns.
- */
-const BITBUCKET_SUMMARY_AUTHOR_KIND = 'workspace_access_token';
 
 export const BITBUCKET_CODE_REVIEW_WEBHOOK_EVENTS = [
   'pullrequest:created',
@@ -40,10 +43,6 @@ export const BITBUCKET_CODE_REVIEW_WEBHOOK_EVENTS = [
   'pullrequest:rejected',
 ] as const;
 
-const CanonicalBitbucketUuidSchema = z
-  .string()
-  .uuid()
-  .refine(value => normalizeBitbucketUuid(value) === value);
 const BitbucketPathSegmentSchema = BitbucketWorkspaceSlugSchema;
 const BitbucketRepositoryFullNameSchema = z
   .string()
@@ -361,14 +360,6 @@ function providerTransportErrorClass(error: unknown): ProviderTransportFailure['
   return name === 'AbortError' || name === 'TimeoutError' || name === 'TypeError' ? name : 'other';
 }
 
-function hasNonVisibleAscii(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code < 0x21 || code > 0x7e) return true;
-  }
-  return false;
-}
-
 function hasExactWebhookEvents(events: readonly string[]): boolean {
   return (
     events.length === BITBUCKET_CODE_REVIEW_WEBHOOK_EVENTS.length &&
@@ -380,27 +371,6 @@ function callbackMatchesIntegration(callbackUrl: string, integrationId: string):
   return (
     parseBitbucketCodeReviewWebhookCallbackPath(new URL(callbackUrl).pathname) === integrationId
   );
-}
-
-async function readBoundedJson(response: Response, maxBytes: number): Promise<unknown> {
-  if (!response.body) throw new BitbucketCodeReviewProviderError('invalid_response');
-
-  try {
-    return await readBoundedJsonBody(response.body, maxBytes);
-  } catch (error) {
-    if (error instanceof ResponseTooLargeError) {
-      throw new BitbucketCodeReviewProviderError('response_too_large');
-    }
-    throw new BitbucketCodeReviewProviderError('invalid_response');
-  }
-}
-
-async function cancelResponseBody(response: Response): Promise<void> {
-  try {
-    await response.body?.cancel();
-  } catch {
-    return;
-  }
 }
 
 function normalizePullRequestSide(
@@ -934,7 +904,9 @@ export class BitbucketCodeReviewService {
       return { success: false, reason: 'invalid_request' };
     }
 
-    const authorized = await this.authorizeWorkspace(parsed.data);
+    const authorized = await this.authorizeWorkspace(parsed.data, {
+      allowDisconnectingWebhookCleanup: true,
+    });
     if (!authorized.success) return authorized;
 
     try {
@@ -986,14 +958,19 @@ export class BitbucketCodeReviewService {
   }
 
   private async authorizeWorkspace(
-    target: BitbucketWorkspaceTarget
+    target: BitbucketWorkspaceTarget,
+    options: { allowDisconnectingWebhookCleanup?: boolean } = {}
   ): Promise<
     | { success: true; workspace: AuthorizedWorkspace }
     | { success: false; reason: BitbucketCodeReviewFailureReason }
   > {
     let authorization: BitbucketWorkspaceAccessTokenAuthorizationResult;
     try {
-      authorization = await this.authorizationService.getAuthorization(target.owner);
+      authorization = await this.authorizationService.getAuthorization(
+        options.allowDisconnectingWebhookCleanup === true
+          ? { ...target.owner, allowDisconnectingWebhookCleanup: true }
+          : target.owner
+      );
     } catch {
       return { success: false, reason: 'temporarily_unavailable' };
     }
@@ -1114,27 +1091,23 @@ export class BitbucketCodeReviewService {
     } catch {
       throw new BitbucketCodeReviewProviderError('request_failed');
     }
-    if (
-      (response.status >= 300 && response.status < 400) ||
-      response.redirected ||
-      (response.url !== '' && response.url !== endpoint)
-    ) {
-      await cancelResponseBody(response);
+    if (isBitbucketRedirectResponse(response, endpoint)) {
+      await cancelBitbucketResponseBody(response);
       throw new BitbucketCodeReviewProviderError('redirect_rejected');
     }
     if (response.status === 401) {
-      await cancelResponseBody(response);
+      await cancelBitbucketResponseBody(response);
       throw new BitbucketCodeReviewProviderError('authentication_rejected', response.status);
     }
     if (response.status === 403) {
-      await cancelResponseBody(response);
+      await cancelBitbucketResponseBody(response);
       throw new BitbucketCodeReviewProviderError('insufficient_permissions', response.status);
     }
     if (response.status !== 204 && response.status !== 404) {
-      await cancelResponseBody(response);
+      await cancelBitbucketResponseBody(response);
       throw new BitbucketCodeReviewProviderError('request_failed', response.status);
     }
-    await cancelResponseBody(response);
+    await cancelBitbucketResponseBody(response);
   }
 
   private async requestJson(
@@ -1190,48 +1163,37 @@ export class BitbucketCodeReviewService {
       });
     }
 
-    if (
-      (response.status >= 300 && response.status < 400) ||
-      response.redirected ||
-      (response.url !== '' && response.url !== endpoint)
-    ) {
-      await cancelResponseBody(response);
+    if (isBitbucketRedirectResponse(response, endpoint)) {
+      await cancelBitbucketResponseBody(response);
       throw new BitbucketCodeReviewProviderError('redirect_rejected');
     }
     if (response.status === 401) {
-      await cancelResponseBody(response);
+      await cancelBitbucketResponseBody(response);
       throw new BitbucketCodeReviewProviderError('authentication_rejected', response.status);
     }
     if (response.status === 403) {
-      await cancelResponseBody(response);
+      await cancelBitbucketResponseBody(response);
       throw new BitbucketCodeReviewProviderError('insufficient_permissions', response.status);
     }
     if (response.status === 404) {
-      await cancelResponseBody(response);
+      await cancelBitbucketResponseBody(response);
       throw new BitbucketCodeReviewProviderError('not_found', response.status);
     }
     if (response.status < 200 || response.status >= 300) {
-      await cancelResponseBody(response);
+      await cancelBitbucketResponseBody(response);
       throw new BitbucketCodeReviewProviderError('request_failed', response.status);
     }
 
-    const contentType = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
-    if (contentType !== 'application/json') {
-      await cancelResponseBody(response);
-      throw new BitbucketCodeReviewProviderError('invalid_response');
-    }
-    const contentLength = response.headers.get('Content-Length');
-    if (contentLength) {
-      if (!/^[0-9]+$/.test(contentLength)) {
-        await cancelResponseBody(response);
-        throw new BitbucketCodeReviewProviderError('invalid_response');
+    try {
+      return await readBitbucketJsonResponse(response, maxBytes);
+    } catch (error) {
+      if (error instanceof BitbucketApiError) {
+        throw new BitbucketCodeReviewProviderError(
+          error.code === 'response_too_large' ? 'response_too_large' : 'invalid_response'
+        );
       }
-      if (Number(contentLength) > maxBytes) {
-        await cancelResponseBody(response);
-        throw new BitbucketCodeReviewProviderError('response_too_large');
-      }
+      throw error;
     }
-    return readBoundedJson(response, maxBytes);
   }
 
   private async mapProviderFailure(

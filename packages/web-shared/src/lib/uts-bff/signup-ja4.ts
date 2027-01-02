@@ -47,6 +47,8 @@ export type SignupJa4Dependencies = {
   fetchImpl?: typeof fetch;
   /** Test seam for the shared deadline; deployed callers keep the one short default. */
   deadlineMs?: number;
+  /** Caller cancellation, used when the browser-authority write rejects or does not admit. */
+  signal?: AbortSignal;
 };
 
 /**
@@ -99,8 +101,11 @@ function signupJa4Body(
 /**
  * Forwards the admitted request's JA4 for the transaction in `location` to UTS, fail-open: it
  * never throws and never answers past the one short deadline, so a failure cannot delay or alter
- * the browser redirect the caller is about to return. Callers invoke it only on the final
- * redirect to UTS, never on a speculative, binding-bootstrap, signed-in or fallback answer.
+ * the browser redirect the caller is about to return. Callers invoke it only once the start
+ * transaction exists, alongside the browser-authority write whose success admits the redirect,
+ * and never on a speculative, binding-bootstrap, signed-in or pre-transaction fallback answer.
+ * Callers cancel it through `signal` when that write rejects or answers without admitting, so a
+ * fallback answer does not leave an orphan registration for an unredeemed transaction.
  */
 export async function registerSignupJa4(
   request: Request,
@@ -115,6 +120,8 @@ export async function registerSignupJa4(
   if (ja4 === null) return;
   const target = signupJa4Body(setup, location, ja4);
   if (target === null) return;
+  const callerSignal = dependencies.signal;
+  if (callerSignal?.aborted) return;
 
   const deadlineMs = dependencies.deadlineMs ?? SIGNUP_JA4_DEADLINE_MS;
   const mint: SignupJa4Mint =
@@ -131,10 +138,16 @@ export async function registerSignupJa4(
   const controller = new AbortController();
   const { promise: expired, reject: rejectExpired } = Promise.withResolvers<never>();
   expired.catch(() => undefined);
-  const timer = setTimeout(() => {
+  const cancel = (reason: string) => {
     controller.abort();
-    rejectExpired(new Error('signup-ja4 deadline'));
-  }, deadlineMs);
+    rejectExpired(new Error(reason));
+  };
+  const timer = setTimeout(() => cancel('signup-ja4 deadline'), deadlineMs);
+  const abortFromCaller = () => cancel('signup-ja4 aborted');
+  if (callerSignal !== undefined) {
+    if (callerSignal.aborted) abortFromCaller();
+    else callerSignal.addEventListener('abort', abortFromCaller, { once: true });
+  }
   try {
     const startedAt = Date.now();
     const token = await Promise.race([
@@ -165,5 +178,6 @@ export async function registerSignupJa4(
     // Fail open: STS, UTS, network and deadline failures never reach the browser redirect.
   } finally {
     clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', abortFromCaller);
   }
 }

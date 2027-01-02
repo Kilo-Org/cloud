@@ -11,7 +11,18 @@ import {
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { adminRequestLoggingOptInsRouter } from './request-logging-opt-ins-router';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ requestLoggingOptIns: adminRequestLoggingOptInsRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

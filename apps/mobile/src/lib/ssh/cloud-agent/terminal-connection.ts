@@ -30,6 +30,15 @@ type TerminalSize = { cols: number; rows: number };
 /** Leading-edge cooldown window for coalescing rapid geometry bursts. */
 const RESIZE_COALESCE_MS = 100;
 
+/** Fixed deadline for coalescing terminal output before crossing to native. */
+const OUTPUT_COALESCE_MS = 16;
+/** Byte ceiling for one output batch; reaching it flushes immediately. */
+const MAX_OUTPUT_BYTES = 64 * 1024;
+/** Chunk ceiling for one output batch; reaching it flushes immediately. */
+const MAX_OUTPUT_CHUNKS = 64;
+
+const UTF8_ENCODER = new TextEncoder();
+
 /** The control-plane calls a terminal is made of, scoped by the caller. */
 export type TerminalOperations = {
   create: (size: { cols?: number; rows?: number }) => Promise<{ ptyId: string; wsUrl: string }>;
@@ -72,6 +81,9 @@ export class TerminalConnection {
   private consecutiveHandshakeCloses = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  private outputTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingChunks: Uint8Array[] = [];
+  private pendingBytes = 0;
   private lastResized: { ptyId: string; cols: number; rows: number } | null = null;
   private stoppedBy: 'unmount' | 'sleep' | null = null;
   private socketOpen = false;
@@ -215,6 +227,7 @@ export class TerminalConnection {
       return;
     }
 
+    this.flushPendingOutput();
     this.socketOpen = false;
     const socket = this.socketFor(url);
     this.socket = socket;
@@ -234,13 +247,17 @@ export class TerminalConnection {
       if (this.socket !== socket || isPtyControlFrame(frame)) {
         return;
       }
-      this.options.onData(
-        frame.kind === 'text' ? new TextEncoder().encode(frame.text) : new Uint8Array(frame.data)
+      this.bufferOutput(
+        frame.kind === 'text' ? UTF8_ENCODER.encode(frame.text) : new Uint8Array(frame.data)
       );
     });
 
     socket.onError(() => {
-      if (this.socket === socket && !this.socketOpen) {
+      if (this.socket !== socket) {
+        return;
+      }
+      this.flushPendingOutput();
+      if (!this.socketOpen) {
         this.publish({ kind: 'reconnecting', attempt: this.attempt });
       }
     });
@@ -249,6 +266,7 @@ export class TerminalConnection {
       if (this.socket !== socket) {
         return;
       }
+      this.flushPendingOutput();
       const wasOpen = this.socketOpen;
       this.socket = null;
       this.socketOpen = false;
@@ -413,7 +431,72 @@ export class TerminalConnection {
     this.lastResized = null;
   }
 
+  private bufferOutput(bytes: Uint8Array): void {
+    if (bytes.byteLength >= MAX_OUTPUT_BYTES) {
+      this.flushPendingOutput();
+      this.options.onData(bytes);
+      return;
+    }
+
+    this.pendingChunks.push(bytes);
+    this.pendingBytes += bytes.byteLength;
+
+    if (this.pendingBytes >= MAX_OUTPUT_BYTES || this.pendingChunks.length >= MAX_OUTPUT_CHUNKS) {
+      this.flushPendingOutput();
+      return;
+    }
+
+    if (this.outputTimer === null) {
+      const timer = setTimeout(() => {
+        if (this.outputTimer !== timer) {
+          return;
+        }
+        this.outputTimer = null;
+        this.flushPendingOutput();
+      }, OUTPUT_COALESCE_MS);
+      this.outputTimer = timer;
+    }
+  }
+
+  private flushPendingOutput(): void {
+    this.clearOutputTimer();
+    const chunks = this.pendingChunks;
+    if (chunks.length === 0) {
+      return;
+    }
+    this.pendingChunks = [];
+    this.pendingBytes = 0;
+
+    if (chunks.length === 1) {
+      const only = chunks[0];
+      if (only !== undefined) {
+        this.options.onData(only);
+      }
+      return;
+    }
+
+    let total = 0;
+    for (const chunk of chunks) {
+      total += chunk.byteLength;
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    this.options.onData(merged);
+  }
+
+  private clearOutputTimer(): void {
+    if (this.outputTimer !== null) {
+      clearTimeout(this.outputTimer);
+      this.outputTimer = null;
+    }
+  }
+
   private closeSocket(reason: string): void {
+    this.flushPendingOutput();
     const socket = this.socket;
     this.socket = null;
     this.socketOpen = false;

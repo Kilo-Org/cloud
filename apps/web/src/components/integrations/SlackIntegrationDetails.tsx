@@ -277,7 +277,7 @@ export function SlackIntegrationDetails({
 
   const isInstalled = installationData?.installed;
   const installation = installationData?.installation;
-  const isSuspended = installation?.status === 'suspended';
+  const isSuspended = installation?.status === 'suspended' || installation?.suspendedAt != null;
   const missingScopes = installation?.missingScopes ?? [];
 
   return (

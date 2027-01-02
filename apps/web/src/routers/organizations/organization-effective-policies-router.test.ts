@@ -4,7 +4,8 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import { organization_guardrails } from '@kilocode/db/schema';
+import { organization_guardrails, organizations } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { KILO_AUTO_FREE_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { getNamedPolicyV2MemberSnapshot } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
@@ -178,10 +179,11 @@ describe('organizations.effectivePolicies router', () => {
       organizationId: organization.id,
       kiloUserId: owner.id,
       executionOs: 'windows',
+      membershipAccess: 'effective',
     });
   });
 
-  test('getPermissionPolicy defaults execution OS and requires a direct member', async () => {
+  test('getPermissionPolicy defaults execution OS and rejects non-members', async () => {
     const owner = await insertTestUser();
     const member = await insertTestUser();
     const outsider = await insertTestUser();
@@ -198,6 +200,7 @@ describe('organizations.effectivePolicies router', () => {
       organizationId: organization.id,
       kiloUserId: member.id,
       executionOs: undefined,
+      membershipAccess: 'effective',
     });
 
     const outsiderCaller = await createCallerForUser(outsider.id);
@@ -206,5 +209,29 @@ describe('organizations.effectivePolicies router', () => {
         organizationId: organization.id,
       })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  test('getPermissionPolicy resolves inherited parent-organization members', async () => {
+    const parentOwner = await insertTestUser();
+    const childOwner = await insertTestUser();
+    const parent = await createTestOrganization('Parent permission policy', parentOwner.id, 0);
+    const child = await createTestOrganization('Child permission policy', childOwner.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+
+    const caller = await createCallerForUser(parentOwner.id);
+    await expect(
+      caller.organizations.effectivePolicies.getPermissionPolicy({
+        organizationId: child.id,
+      })
+    ).resolves.toMatchObject({ organization_id: child.id });
+    expect(mockedGetNamedPolicyV2MemberSnapshot).toHaveBeenCalledWith({
+      organizationId: child.id,
+      kiloUserId: parentOwner.id,
+      executionOs: undefined,
+      membershipAccess: 'effective',
+    });
   });
 });

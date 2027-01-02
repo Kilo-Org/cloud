@@ -12,13 +12,6 @@ export const formatDate = (timestamp: number) => {
   });
 };
 
-export const formatCurrency = (amount: number) => {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-  }).format(amount / 100); // Stripe amounts are in cents
-};
-
 /** True for roles that may manage billing (owner or billing_manager). */
 export const canManageBilling = canManageOrganizationBilling;
 
@@ -27,13 +20,8 @@ export function findPaidSeatItem(
   items: Stripe.SubscriptionItem[],
   paidSeatItemId?: string | null
 ): Stripe.SubscriptionItem | undefined {
-  if (paidSeatItemId) {
-    const bound = items.find(
-      item => item.id === paidSeatItemId && (item.price?.unit_amount ?? 0) > 0
-    );
-    if (bound) return bound;
-  }
-  return items.find(item => (item.price?.unit_amount ?? 0) > 0);
+  if (!paidSeatItemId) return undefined;
+  return items.find(item => item.id === paidSeatItemId && (item.price?.unit_amount ?? 0) > 0);
 }
 
 /**

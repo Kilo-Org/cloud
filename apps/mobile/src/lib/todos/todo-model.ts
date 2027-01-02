@@ -6,8 +6,19 @@ import {
   TODO_TITLE_MAX_LENGTH,
 } from '@kilocode/app-shared/utils';
 
-import { projectOptionKey } from '@/components/agents/session-list-helpers';
+import { detectRepositoryPlatform } from '@/components/agents/new-session-repository-state';
+import {
+  projectOptionDisplayName,
+  projectOptionKey,
+} from '@/components/agents/session-list-helpers';
 import { parseGitHubPrUrl } from '@/lib/github-pr-url';
+import {
+  DEFAULT_REPOSITORY_PLATFORM,
+  isRepositoryPlatform,
+  parseRepositorySelectionKey,
+  type RepositoryKeyPlatform,
+  toRepositorySelectionKey,
+} from '@/lib/repo-key';
 
 export {
   TODO_LIST_EMOJI_MAX_LENGTH,
@@ -88,9 +99,10 @@ export function todoFromDraft(draft: string): { title: string; notes: string | n
 
 /**
  * The repository picker's `platform:fullName` value for a list's stored
- * `owner/repo`. A GitHub row wins, matching how the new-session prefill
- * resolves `prefillRepo`; an unknown repository still names GitHub so the
- * selector shows what the list holds.
+ * repository. A provider-qualified URL is authoritative: only rows on that
+ * provider may match, and an unmatched URL keeps the same provider. Legacy
+ * bare `owner/repo` values prefer a GitHub row, an unknown repository still
+ * names GitHub so the selector shows what the list holds.
  */
 export function todoListRepoSelection(
   gitUrl: string | null,
@@ -99,10 +111,27 @@ export function todoListRepoSelection(
   if (!gitUrl) {
     return '';
   }
+  const platform = detectRepositoryPlatform(gitUrl);
+  if (platform !== undefined) {
+    const lower = projectOptionDisplayName(gitUrl).toLowerCase();
+    const match = repositories.find(
+      (repo): repo is { platform: RepositoryKeyPlatform; fullName: string } =>
+        repo.platform === platform &&
+        projectOptionDisplayName(repo.fullName).toLowerCase() === lower
+    );
+    return toRepositorySelectionKey(
+      match ?? { platform, fullName: projectOptionDisplayName(gitUrl) }
+    );
+  }
   const lower = gitUrl.toLowerCase();
-  const matches = repositories.filter(repo => repo.fullName.toLowerCase() === lower);
-  const match = matches.find(repo => repo.platform === 'github') ?? matches[0];
-  return match ? `${match.platform}:${match.fullName}` : `github:${gitUrl}`;
+  const matches = repositories.filter(
+    (repo): repo is { platform: RepositoryKeyPlatform; fullName: string } =>
+      repo.fullName.toLowerCase() === lower && isRepositoryPlatform(repo.platform)
+  );
+  const match = matches.find(repo => repo.platform === DEFAULT_REPOSITORY_PLATFORM) ?? matches[0];
+  return toRepositorySelectionKey(
+    match ?? { platform: DEFAULT_REPOSITORY_PLATFORM, fullName: gitUrl }
+  );
 }
 
 /**
@@ -116,17 +145,28 @@ export function todoLinkCandidates<T extends { session_id: string; git_url: stri
   options: { repository: string | null; linkedSessionIds: ReadonlySet<string> }
 ): T[] {
   const repository = options.repository ? projectOptionKey(options.repository) : null;
+  const platform = options.repository ? detectRepositoryPlatform(options.repository) : undefined;
   return sessions.filter(
     session =>
       !options.linkedSessionIds.has(session.session_id) &&
       (repository === null ||
-        (session.git_url !== null && projectOptionKey(session.git_url) === repository))
+        (session.git_url !== null &&
+          projectOptionKey(session.git_url) === repository &&
+          (platform === undefined || detectRepositoryPlatform(session.git_url) === platform)))
   );
 }
 
-/** The `owner/repo` a list stores for a picker `platform:fullName` value. */
+const PROVIDER_HOSTS = {
+  github: 'github.com',
+  gitlab: 'gitlab.com',
+  bitbucket: 'bitbucket.org',
+} satisfies Record<RepositoryKeyPlatform, string>;
+
+/** The canonical provider URL a list stores for a picker `platform:fullName` value. */
 export function todoListGitUrl(selection: string): string | null {
-  const colon = selection.indexOf(':');
-  const fullName = colon === -1 ? selection : selection.slice(colon + 1);
-  return fullName.length > 0 ? fullName : null;
+  const parsed = parseRepositorySelectionKey(selection);
+  if (parsed === null) {
+    return null;
+  }
+  return `https://${PROVIDER_HOSTS[parsed.platform]}/${parsed.fullName}`;
 }

@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- @swc/jest does not hoist `jest.mock` above imports, so mocked modules are required after the mocks register. */
 import * as React from 'react';
+import { act } from 'react';
 import type { ReactNode } from 'react';
 import type { EnvironmentResponse } from '@kilocode/cloud-agent-profile';
 import type { SetupRunResponse } from '@/lib/cloud-agent/environment-setup/response';
@@ -19,10 +20,24 @@ let mockProfiles: Array<{ id: string; name: string; isDefault?: boolean }>;
 let mockBindings: Array<{ platform: string; repoFullName: string; profileId: string }>;
 let mockBaseProfile: { id: string; name: string; vars: Array<{ key: string; value?: string }> };
 let mockTopProfile: { id: string; name: string; vars: Array<{ key: string; value?: string }> };
+let mockUpdatePayload: Record<string, unknown> | undefined;
+let mockBrowserViewer: { status: string; kiloUserId?: string } = { status: 'loading' };
+let mockUtsStatus: {
+  viewerAttempt: string | null;
+  viewerSession: string | null;
+} | null = null;
+const mockUpdateEnvironment = jest.fn(async (input: Record<string, unknown>) => {
+  mockUpdatePayload = input;
+  return { configurationRevision: 2 };
+});
+
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => mockBrowserViewer,
+  useUtsBrowserStatus: () => mockUtsStatus,
+}));
 
 jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
   useEnvironmentSetupEnabled: () => ({ data: { enabled: false, canStart: false } }),
-  useEnvironmentSetupRunsForEnvironment: () => ({ data: [] }),
   useEnvironmentSetupRunMutations: () => ({
     resolveSecretRequests: { isPending: false, mutateAsync: jest.fn() },
   }),
@@ -37,7 +52,7 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => ({
   }),
   useCloudAgentEnvironmentMutations: () => ({
     createEnvironment: { isPending: false, mutateAsync: async () => undefined },
-    updateEnvironment: { isPending: false, mutateAsync: async () => undefined },
+    updateEnvironment: { isPending: false, mutateAsync: mockUpdateEnvironment },
     deleteEnvironment: { isPending: false, mutateAsync: async () => undefined },
   }),
 }));
@@ -197,7 +212,11 @@ jest.mock('./EnvironmentBuildPanel', () => {
 jest.mock('./EnvironmentDeleteDialog', () => {
   const react = jest.requireActual<typeof React>('react');
   return {
-    EnvironmentDeleteDialog: () => react.createElement('div', { 'data-testid': 'delete' }),
+    EnvironmentDeleteDialog: ({ disabled }: { disabled: boolean }) =>
+      react.createElement('div', {
+        'data-testid': 'delete',
+        'data-disabled': String(disabled),
+      }),
   };
 });
 
@@ -238,15 +257,18 @@ jest.mock('./EnvironmentScriptsEditor', () => {
     EnvironmentScriptsEditor: ({
       script,
       onChange,
+      readOnly,
     }: {
       script: string;
       onChange: (script: string) => void;
+      readOnly: boolean;
     }) =>
       react.createElement(
         'button',
         {
           type: 'button',
           'data-testid': 'edit-script',
+          'data-readonly': String(readOnly),
           onClick: () => onChange(`${script}\necho changed`),
         },
         'edit script'
@@ -261,15 +283,21 @@ jest.mock('./EnvironmentVariablesEditor', () => {
       text,
       onChange,
       error,
+      readOnly,
     }: {
       text: string;
       onChange: (text: string) => void;
       error: string | null;
+      readOnly: boolean;
     }) =>
       react.createElement(
         'div',
         null,
-        react.createElement('pre', { 'data-testid': 'variables-text' }, text),
+        react.createElement(
+          'pre',
+          { 'data-testid': 'variables-text', 'data-readonly': String(readOnly) },
+          text
+        ),
         error &&
           react.createElement('p', { 'data-testid': 'variables-error', role: 'alert' }, error),
         react.createElement(
@@ -289,6 +317,24 @@ jest.mock('./EnvironmentVariablesEditor', () => {
             onClick: () => onChange('BROKEN LINE'),
           },
           'break variables'
+        ),
+        react.createElement(
+          'button',
+          {
+            type: 'button',
+            'data-testid': 'change-variable',
+            onClick: () => onChange('NODE_ENV="changed"'),
+          },
+          'change variable'
+        ),
+        react.createElement(
+          'button',
+          {
+            type: 'button',
+            'data-testid': 'clear-variables',
+            onClick: () => onChange(''),
+          },
+          'clear variables'
         )
       ),
   };
@@ -302,15 +348,22 @@ jest.mock('./NetworkSecretsEditor', () => {
       onChange,
       form,
       onFormChange,
+      readOnly,
     }: {
       value: Array<{ key: string; allowedHosts: string[]; locations: string[]; value?: string }>;
       onChange: (value: unknown[]) => void;
       form: { key: string };
       onFormChange: (form: unknown) => void;
+      readOnly: boolean;
     }) =>
       react.createElement(
         'div',
         null,
+        react.createElement(
+          'pre',
+          { 'data-testid': 'network-editor-state', 'data-readonly': String(readOnly) },
+          JSON.stringify({ value, form })
+        ),
         react.createElement(
           'button',
           {
@@ -403,6 +456,10 @@ const topProfile = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockUpdateEnvironment.mockClear();
+  mockUpdatePayload = undefined;
+  mockBrowserViewer = { status: 'loading' };
+  mockUtsStatus = null;
   mockEnvironment = environmentDetail;
   mockProfiles = [
     { id: 'base', name: baseProfile.name, isDefault: false },
@@ -529,6 +586,58 @@ describe('environment editor parsing and profile impact work', () => {
     }
   });
 
+  test('saving unchanged plaintext variables omits plainVars from the update', async () => {
+    const mounted = mount(dialogElement());
+    try {
+      await act(async () => {
+        clickButton(dialogContent(mounted.container), 'Save environment');
+      });
+
+      expect(mockUpdateEnvironment).toHaveBeenCalledTimes(1);
+      expect(mockUpdatePayload).toBeDefined();
+      expect(mockUpdatePayload).not.toHaveProperty('plainVars');
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('saving when a plaintext value changes into a secret sends the updated plainVars map', async () => {
+    const mounted = mount(dialogElement());
+    try {
+      clickButton(dialogContent(mounted.container), 'Environment variables');
+      clickTestId(dialogContent(mounted.container), 'change-variable');
+      await act(async () => {
+        clickButton(dialogContent(mounted.container), 'Save environment');
+      });
+
+      expect(mockUpdateEnvironment).toHaveBeenCalledTimes(1);
+      expect(mockUpdatePayload).toMatchObject({
+        plainVars: {},
+        secrets: expect.arrayContaining([{ key: 'NODE_ENV', value: 'changed' }]),
+      });
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('saving when a saved plaintext variable is removed sends the retained plaintext map', async () => {
+    const mounted = mount(dialogElement());
+    try {
+      clickButton(dialogContent(mounted.container), 'Environment variables');
+      clickTestId(dialogContent(mounted.container), 'clear-variables');
+      await act(async () => {
+        clickButton(dialogContent(mounted.container), 'Save environment');
+      });
+
+      expect(mockUpdateEnvironment).toHaveBeenCalledTimes(1);
+      expect(mockUpdatePayload).toMatchObject({
+        plainVars: {},
+      });
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
   test('seeded setup secrets are omitted only when seeded keys exist', () => {
     const setupRun = {
       id: 'run-1',
@@ -571,6 +680,205 @@ describe('environment editor parsing and profile impact work', () => {
       expect(buildEnvironmentVariableChanges.mock.calls[0]?.[0]).not.toContain('FIRST=');
       expect(buildNetworkSecretChanges).not.toHaveBeenCalled();
       expect(describeEnvironmentProfileImpact).toHaveBeenCalledTimes(1);
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('newly polled pending setup secrets are seeded without overwriting edits', () => {
+    const secretRequest = (key: string) => ({
+      key,
+      state: 'pending' as const,
+      reason: 'Required for setup',
+      references: [],
+      highPrivilege: false,
+      requestedAt: createdAt,
+    });
+    const setupRun = (keys: string[]) =>
+      ({
+        id: 'run-1',
+        environmentName: 'Kilo Environment',
+        secretRequests: keys.map(secretRequest),
+      }) as unknown as SetupRunResponse;
+    const mounted = mount(dialogElement(setupRun(['FIRST']), 'variables'));
+    try {
+      const content = () => dialogContent(mounted.container);
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toContain(
+        'FIRST='
+      );
+
+      clickTestId(content(), 'append-variable');
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toContain(
+        'NEW_VAR=entered-value'
+      );
+
+      omitUnresolvedSeededSecrets.mockClear();
+      mounted.rerender(dialogElement(setupRun(['FIRST', 'SECOND']), 'variables'));
+
+      const text = content().querySelector('[data-testid="variables-text"]')?.textContent ?? '';
+      expect(text).toContain('FIRST=');
+      expect(text).toContain('SECOND=');
+      expect(text).toContain('NEW_VAR=entered-value');
+      expect(omitUnresolvedSeededSecrets).toHaveBeenLastCalledWith(
+        expect.stringContaining('SECOND='),
+        ['FIRST', 'SECOND'],
+        []
+      );
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('defers seeding newly polled pending setup secrets while variables text is invalid', () => {
+    const secretRequest = (key: string) => ({
+      key,
+      state: 'pending' as const,
+      reason: 'Required for setup',
+      references: [],
+      highPrivilege: false,
+      requestedAt: createdAt,
+    });
+    const setupRun = (keys: string[]) =>
+      ({
+        id: 'run-1',
+        environmentName: 'Kilo Environment',
+        secretRequests: keys.map(secretRequest),
+      }) as unknown as SetupRunResponse;
+    const mounted = mount(dialogElement(setupRun(['FIRST']), 'variables'));
+    try {
+      const content = () => dialogContent(mounted.container);
+      clickTestId(content(), 'break-variables');
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toBe(
+        'BROKEN LINE'
+      );
+      expect(content().querySelector('[data-testid="variables-error"]')?.textContent).toBe(
+        'Line 1: use KEY=value.'
+      );
+
+      expect(() =>
+        mounted.rerender(dialogElement(setupRun(['FIRST', 'SECOND']), 'variables'))
+      ).not.toThrow();
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toBe(
+        'BROKEN LINE'
+      );
+
+      clickTestId(content(), 'change-variable');
+      const text = content().querySelector('[data-testid="variables-text"]')?.textContent ?? '';
+      expect(text).toContain('NODE_ENV="changed"');
+      expect(text).toContain('SECOND=');
+      expect(content().querySelector('[data-testid="variables-error"]')).toBeNull();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('clears environment variable and network secret drafts on a peer sign-out notice', () => {
+    const mounted = mount(dialogElement(undefined, 'variables'));
+    try {
+      const content = () => dialogContent(mounted.container);
+      const editorState = () =>
+        content().querySelector('[data-testid="network-editor-state"]')?.textContent ?? '';
+      const dispatchStorage = (
+        key: string | null,
+        newValue: string | null,
+        storageArea: unknown = null
+      ) => {
+        act(() => {
+          const event = new window.Event('storage');
+          Object.assign(event, { key, newValue, storageArea });
+          window.dispatchEvent(event);
+        });
+      };
+
+      clickTestId(content(), 'append-variable');
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toContain(
+        'NEW_VAR=entered-value'
+      );
+      click(content().querySelector('[aria-label="Back to environment"]'));
+      clickButton(content(), 'Network secrets');
+      clickTestId(content(), 'edit-network-form');
+      clickTestId(content(), 'add-network-secret');
+      expect(editorState()).toContain('synthetic-network-secret');
+
+      dispatchStorage('unrelated-key', 'changed');
+      dispatchStorage(
+        'nextauth.message',
+        JSON.stringify({ event: 'session', data: { trigger: 'signin' } })
+      );
+      dispatchStorage(
+        'nextauth.message',
+        JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+        {}
+      );
+      expect(editorState()).toContain('synthetic-network-secret');
+      expect(editorState()).toContain('PENDING_TOKEN');
+
+      dispatchStorage(
+        'nextauth.message',
+        JSON.stringify({ event: 'session', data: { trigger: 'signout' } })
+      );
+
+      expect(editorState()).not.toContain('synthetic-network-secret');
+      expect(editorState()).not.toContain('PENDING_TOKEN');
+      expect(editorState()).toContain('"value":[]');
+      expect(
+        content()
+          .querySelector('[data-testid="network-editor-state"]')
+          ?.getAttribute('data-readonly')
+      ).toBe('true');
+      expect(content().querySelector('fieldset')?.hasAttribute('disabled')).toBe(true);
+
+      const save = Array.from(content().querySelectorAll('button')).find(
+        button => button.textContent === 'Save environment'
+      );
+      expect(save?.disabled).toBe(true);
+      click(save);
+      expect(mockUpdateEnvironment).not.toHaveBeenCalled();
+
+      click(content().querySelector('[aria-label="Back to environment"]'));
+      expect(content().querySelector('[data-testid="delete"]')?.getAttribute('data-disabled')).toBe(
+        'true'
+      );
+      clickButton(content(), 'Environment variables');
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toBe('');
+      expect(
+        content().querySelector('[data-testid="variables-text"]')?.getAttribute('data-readonly')
+      ).toBe('true');
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('retires drafts when the viewer identity changes without a storage notice', () => {
+    const mounted = mount(dialogElement(undefined, 'variables'));
+    try {
+      const content = () => dialogContent(mounted.container);
+      clickTestId(content(), 'append-variable');
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toContain(
+        'NEW_VAR=entered-value'
+      );
+
+      mockBrowserViewer = { status: 'authenticated', kiloUserId: 'first' };
+      mockUtsStatus = { viewerAttempt: 'attempt-1', viewerSession: 'uts:first' };
+      mounted.rerender(dialogElement(undefined, 'variables'));
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toContain(
+        'NEW_VAR=entered-value'
+      );
+      expect(content().querySelector('fieldset')?.hasAttribute('disabled')).not.toBe(true);
+
+      mockBrowserViewer = { status: 'authenticated', kiloUserId: 'second' };
+      mockUtsStatus = { viewerAttempt: 'attempt-2', viewerSession: 'uts:second' };
+      mounted.rerender(dialogElement(undefined, 'variables'));
+
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toBe('');
+      expect(content().querySelector('fieldset')?.hasAttribute('disabled')).toBe(true);
+      expect(
+        content().querySelector('[data-testid="variables-text"]')?.getAttribute('data-readonly')
+      ).toBe('true');
+      const save = Array.from(content().querySelectorAll('button')).find(
+        button => button.textContent === 'Save environment'
+      );
+      expect(save?.disabled).toBe(true);
     } finally {
       mounted.cleanup();
     }

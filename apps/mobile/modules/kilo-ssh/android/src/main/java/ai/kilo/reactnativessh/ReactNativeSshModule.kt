@@ -29,6 +29,7 @@ import android.content.Context
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
@@ -36,15 +37,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CompletableDeferred
-
-internal const val EVENT_HOST_KEY = "onHostKey"
-internal const val EVENT_KEYBOARD_INTERACTIVE = "onKeyboardInteractive"
-internal const val EVENT_DISCONNECT = "onDisconnect"
-internal const val EVENT_SESSIONS_CHANGED = "onSessionsChanged"
-internal const val EVENT_COMMAND_FINISHED = "onCommandFinished"
-internal const val EVENT_DISCONNECT_ALL = "onDisconnectAll"
-internal const val EVENT_TRANSFER_PROGRESS = "onTransferProgress"
-internal const val EVENT_FORWARD_ERROR = "onForwardError"
 
 /**
  * The JavaScript surface. Every resource lives in [SshRegistry], which outlives
@@ -88,15 +80,17 @@ class ReactNativeSshModule : Module() {
       GeneratedKeyRecord(key.privateKeyOpenssh, key.publicKeyOpenssh, key.fingerprintSha256)
     }
 
-    Function("parsePrivateKey") { pem: String, passphrase: String? ->
-      val key = translateFailures { parsePrivateKey(pem, passphrase) }
+    AsyncFunction("parsePrivateKey").SuspendBody { pem: String, passphrase: String? ->
+      withContext(Dispatchers.IO) {
+        val key = translateFailures { parsePrivateKey(pem, passphrase) }
 
-      ParsedKeyRecord(
-        algorithm = key.algorithm,
-        publicKeyOpenssh = key.publicKeyOpenssh,
-        fingerprintSha256 = key.fingerprintSha256,
-        encrypted = key.encrypted,
-      )
+        ParsedKeyRecord(
+          algorithm = key.algorithm,
+          publicKeyOpenssh = key.publicKeyOpenssh,
+          fingerprintSha256 = key.fingerprintSha256,
+          encrypted = key.encrypted,
+        )
+      }
     }
 
     AsyncFunction("encryptExport") { plaintextJson: String, passphrase: String ->

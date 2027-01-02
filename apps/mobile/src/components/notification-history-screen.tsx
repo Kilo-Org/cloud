@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- one screen: the paged list, its state scroller with the refresh band, the chip filter and the push banner share the read state */
 import { FlashList } from '@shopify/flash-list';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -32,6 +32,7 @@ import {
   notificationHistoryTarget,
 } from '@/lib/notification-history';
 import { useInfiniteRetentionRefresh } from '@/lib/hooks/use-infinite-retention-refresh';
+import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { useNotificationMasterGate } from '@/lib/hooks/use-notification-master-gate';
 import { isRetiredPushType, RETIRED_PUSH_TYPE_LIST } from '@/lib/retired-push-types';
 import { type HistoryRow, HistoryRowView } from '@/components/notification-history-row';
@@ -42,6 +43,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import {
   hasRetentionBudget,
+  reconcileFirstPage,
   stoppedAtRetentionBound,
   withInfiniteRetention,
 } from '@/lib/query/infinite-retention';
@@ -189,47 +191,44 @@ function NotificationHistoryView({
   const { t } = useTranslation();
   const now = useRelativeTimeNow();
   const paddingBottom = useTabBarBottomPadding();
+  const queryClient = useQueryClient();
+  const input = useMemo(
+    () => ({
+      category: category ?? undefined,
+      excludePushTypes: RETIRED_PUSH_TYPE_LIST,
+      limit: PAGE_SIZE,
+    }),
+    [category]
+  );
   const queryKey = useMemo(
-    () =>
-      trpc.user.getNotificationHistory.infiniteQueryKey({
-        category: category ?? undefined,
-        excludePushTypes: RETIRED_PUSH_TYPE_LIST,
-        limit: PAGE_SIZE,
-      }),
-    [category, trpc]
+    () => trpc.user.getNotificationHistory.infiniteQueryKey(input),
+    [input, trpc]
   );
   const pathKey = useMemo(() => trpc.user.getNotificationHistory.pathKey(), [trpc]);
 
   const query = useInfiniteQuery(
     withInfiniteRetention(
-      trpc.user.getNotificationHistory.infiniteQueryOptions(
-        {
-          category: category ?? undefined,
-          excludePushTypes: RETIRED_PUSH_TYPE_LIST,
-          limit: PAGE_SIZE,
-        },
-        {
-          enabled: hasSession,
-          // A cached entry's reopen reads page one through the reconcile
-          // effect below, not React Query's mount refetch: on an entry that
-          // holds pages, the mount refetch re-requests every retained page (up
-          // to the bound), one after another.
-          refetchOnMount: false,
-          // A newest-first list reaches its retention bound by refusing the
-          // next page: `maxPages` alone would drop index 0, which is the newest
-          // page.
-          getNextPageParam: (lastPage, pages) =>
-            hasRetentionBudget(pages.length, MAX_PAGES)
-              ? (lastPage.nextCursor ?? undefined)
-              : undefined,
-          // A paused first load leaves the skeleton on screen with no retry.
-          ...SETTLE_WHILE_OFFLINE,
-          // Reconnect is owned by the online-manager subscription below, which
-          // reconciles page one instead of letting React Query re-request every
-          // retained page serially.
-          refetchOnReconnect: false,
-        }
-      ),
+      trpc.user.getNotificationHistory.infiniteQueryOptions(input, {
+        enabled: hasSession,
+        // A cached entry's reopen reads page one through the reconcile
+        // effect below, not React Query's mount refetch: on an entry that
+        // holds pages, the mount refetch re-requests every retained page (up
+        // to the bound), one after another.
+        refetchOnMount: false,
+        // A newest-first list reaches its retention bound by refusing the
+        // next page: `maxPages` alone would drop index 0, which is the newest
+        // page.
+        getNextPageParam: (lastPage, pages) =>
+          hasRetentionBudget(pages.length, MAX_PAGES)
+            ? (lastPage.nextCursor ?? undefined)
+            : undefined,
+        // A paused first load leaves the skeleton on screen with no retry.
+        ...SETTLE_WHILE_OFFLINE,
+        // Reconnect is owned by the online-manager subscription below, which
+        // reconciles page one instead of letting React Query re-request every
+        // retained page serially.
+        refetchOnReconnect: false,
+      }),
       MAX_PAGES
     )
   );
@@ -241,6 +240,13 @@ function NotificationHistoryView({
     exact: true,
     staleOnly: true,
     enabled: hasSession,
+  });
+  // Foreground and focus regain refresh page one of the visible category rather
+  // than invalidating the whole procedure prefix (which would refetch every
+  // retained page). The profile layout's recovery scope still covers this read.
+  useRouteForegroundRefresh([[['user', 'getNotificationHistory']]], {
+    recoveryScope: false,
+    onRefresh: () => reconcileFirstPage(queryClient, queryKey, { exact: true }),
   });
 
   const flatItems = useMemo(

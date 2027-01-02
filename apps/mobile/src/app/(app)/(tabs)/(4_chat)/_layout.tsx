@@ -2,11 +2,14 @@ import { Stack } from 'expo-router';
 import { appSceneLayout } from '@/components/app-screen-layout';
 
 import { TabStackErrorBoundary } from '@/components/tab-stack-error-boundary';
+import { CHAT_SUMMARY_QUERY_PREFIX, CHATS_QUERY_PREFIX } from '@/lib/chat/use-chat';
+import { AVAILABLE_MODELS_QUERY_PREFIX } from '@/lib/hooks/use-available-models';
 import { settleTabSwitchInput } from '@/lib/tab-switch-input-gate';
 
 const CHAT_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
-  ['chats'],
-  ['available-models'],
+  CHATS_QUERY_PREFIX,
+  CHAT_SUMMARY_QUERY_PREFIX,
+  AVAILABLE_MODELS_QUERY_PREFIX,
 ];
 
 export const unstable_settings = {

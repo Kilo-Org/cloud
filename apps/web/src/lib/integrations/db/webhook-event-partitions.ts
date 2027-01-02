@@ -213,11 +213,24 @@ export async function provisionWebhookEventPartitions(
         await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${CREATE_PARTITION_LOCK_TIMEOUT}'`));
         // Explicit +00 bounds: a bare date would be read in the session time zone.
         // No IF NOT EXISTS: an existing table of this name must not pass as created.
+        // Creation and revocation share one statement so a leaf partition inherits no
+        // default privileges and is never committed with PUBLIC or API role access.
         await tx.execute(
           sql.raw(
-            `CREATE TABLE "public"."${name}" PARTITION OF "public"."${PARENT_TABLE}" ` +
+            'DO $$\n' +
+              'DECLARE\n' +
+              '  api_role text;\n' +
+              'BEGIN\n' +
+              `  CREATE TABLE "public"."${name}" PARTITION OF "public"."${PARENT_TABLE}" ` +
               `FOR VALUES FROM ('${isoDay(day)} 00:00:00+00') TO ('${isoDay(nextDay)} 00:00:00+00') ` +
-              `WITH (fillfactor = 90)`
+              'WITH (fillfactor = 90);\n' +
+              `  REVOKE ALL ON TABLE "public"."${name}" FROM PUBLIC RESTRICT;\n` +
+              "  FOREACH api_role IN ARRAY ARRAY['anon', 'authenticated', 'service_role']::text[] LOOP\n" +
+              '    IF pg_catalog.to_regrole(api_role) IS NOT NULL THEN\n' +
+              `      EXECUTE pg_catalog.format('REVOKE ALL ON TABLE %I.%I FROM %I RESTRICT', 'public', '${name}', api_role);\n` +
+              '    END IF;\n' +
+              '  END LOOP;\n' +
+              'END $$;'
           )
         );
       });

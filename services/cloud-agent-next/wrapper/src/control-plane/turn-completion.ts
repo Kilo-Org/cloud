@@ -250,7 +250,7 @@ export function createTurnCompletion(input: CompletionInput) {
           transportBudget === undefined &&
           !http &&
           !marker &&
-          input.runtime()?.liveTreeExecutions(turn.route.kiloSessionId)?.length === 0;
+          input.runtime()?.hasLiveTreeExecutions(turn.route.kiloSessionId) === false;
         if (!quiet) clearQuietTimer();
         else if (quietTimer === undefined)
           quietTimer = scheduler.setTimeout(
@@ -605,30 +605,16 @@ export function createTurnCompletion(input: CompletionInput) {
         if (request.abort.signal.aborted) onRequestAbort();
         if (autoCommit) {
           const beforeCommit = (signal: AbortSignal): Promise<boolean> =>
-            new Promise<boolean>((resolve, reject) => {
-              const abort = () => {
-                signal.removeEventListener('abort', abort);
-                reject(signal.reason ?? new Error('Completion cancelled'));
-              };
-              if (signal.aborted) {
-                abort();
-                return;
-              }
-              signal.addEventListener('abort', abort, { once: true });
-              void branchGate.promise.then(accepted => {
-                signal.removeEventListener('abort', abort);
-                if (signal.aborted) {
-                  reject(signal.reason ?? new Error('Completion cancelled'));
-                  return;
-                }
-                const proceed =
+            cancellable(
+              branchGate.promise.then(
+                accepted =>
                   accepted &&
                   !timedOut &&
                   isCurrent(turn, request) &&
-                  ownsNativeClient(turn, request);
-                resolve(proceed);
-              });
-            });
+                  ownsNativeClient(turn, request)
+              ),
+              signal
+            );
           track(
             signal => input.autoCommit(request.client, signal, beforeCommit, branchGate.promise),
             branchGate.promise
@@ -934,7 +920,7 @@ export function createTurnCompletion(input: CompletionInput) {
         // Native background jobs can outlive every foreground execution. Keep
         // their drain active, but let a live user-blocked tree retain its idle policy.
         (turn.completion?.waiter?.active === true &&
-          input.runtime()?.liveTreeExecutions(turn.route.kiloSessionId)?.length === 0) ||
+          input.runtime()?.hasLiveTreeExecutions(turn.route.kiloSessionId) === false) ||
         turn.completion?.pair?.timed() === true ||
         turn.completion?.waiter?.waitingToRetry === true
       );

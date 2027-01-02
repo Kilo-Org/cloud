@@ -6,7 +6,7 @@ const {
 } = require('expo/config-plugins');
 const { assignColorValue } = AndroidConfig.Colors;
 const { darkColors, lightColors } = require('../src/lib/hooks/theme-colors.generated.ts');
-const { setStyleItem: setItem } = require('./android-style-helpers');
+const { requireAppTheme, setStyleItem: setItem } = require('./android-style-helpers');
 const {
   ANDROID_ALERT_DIALOG_BUTTON_STYLE_NAME,
   ensureAndroidAlertDialogButtonStyle,
@@ -62,7 +62,6 @@ const {
 
 const BACKGROUND_COLOR_NAME = 'app_dialog_background';
 const ACTION_COLOR_NAME = 'app_dialog_action';
-const THEME_NAME = 'AppTheme';
 const DIALOG_THEME_NAME = 'AppAlertDialogTheme';
 const DIALOG_THEME_PARENT = 'ThemeOverlay.AppCompat.Dialog.Alert';
 const ALERT_DIALOG_THEME_ITEM = 'alertDialogTheme';
@@ -103,13 +102,9 @@ function withAlertDialogColorsNight(config) {
 function withAlertDialogStyles(config) {
   return withAndroidStyles(config, config => {
     const resources = config.modResults.resources;
-    // Assigned back, not just defaulted: a styles.xml without a `<style>` yet
-    // would otherwise take the throwaway `[]` and drop the overlay below.
     resources.style = resources.style ?? [];
-    const appTheme = resources.style.find(theme => theme.$?.name === THEME_NAME);
-    if (appTheme) {
-      setItem(appTheme, ALERT_DIALOG_THEME_ITEM, `@style/${DIALOG_THEME_NAME}`);
-    }
+    const appTheme = requireAppTheme(resources.style, 'withAndroidAlertDialogTheme');
+    setItem(appTheme, ALERT_DIALOG_THEME_ITEM, `@style/${DIALOG_THEME_NAME}`);
     // The dialog's action buttons read their caps from this style, so it must
     // exist before the theme names it. The shared helper keeps the prebuild
     // idempotent and match the button-case plugin's definition.

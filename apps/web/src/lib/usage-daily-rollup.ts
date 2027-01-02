@@ -3,10 +3,8 @@ import { sql } from 'drizzle-orm';
 import {
   USAGE_HOURLY_START,
   USAGE_HOURS_PER_DAY,
-  buildLeaderboardUsageDeleteQuery,
   buildLeaderboardUsageRebuildQuery,
   buildUsageDailyDaysToBuildQuery,
-  buildUsageDailyDeleteQuery,
   buildUsageDailyLockQuery,
   buildUsageDailyRebuildQuery,
 } from '@kilocode/db';
@@ -60,14 +58,11 @@ export async function rebuildUsageDailyDay(
       // flight and none of the day's hours is recorded while the day is read.
       // The key is the day number since the epoch.
       await tx.execute(buildUsageDailyLockQuery(day));
-      // The delete always runs, even for a day without a `usage_daily_days`
-      // row, so a missing row cannot make a rebuild duplicate the day. On a
-      // first build it matches nothing and, through the BRIN index on `day`,
-      // only scans the partition's not yet summarized tail.
-      await tx.execute(buildUsageDailyDeleteQuery(day));
-      // Reads are scoped by organization or user. Inserting in that order keeps
-      // a scope's rows from one day on few heap pages, instead of scattered
-      // among every other scope's.
+      // The rebuild folds the day's delete into the same statement, even for a
+      // day without a `usage_daily_days` row, so a missing row cannot make a
+      // rebuild duplicate the day. Reads are scoped by organization or user;
+      // inserting in that order keeps a scope's rows from one day on few heap
+      // pages, instead of scattered among every other scope's.
       const result = await tx.execute<{ rows: number }>(buildUsageDailyRebuildQuery(day));
       const [recordedDay] = result.rows;
       if (!recordedDay) {
@@ -76,7 +71,6 @@ export async function rebuildUsageDailyDay(
           `usage_hourly_hours does not have all ${USAGE_HOURS_PER_DAY} hours of ${day}`
         );
       }
-      await tx.execute(buildLeaderboardUsageDeleteQuery(day));
       await tx.execute(buildLeaderboardUsageRebuildQuery(day));
       return Number(recordedDay.rows);
     });

@@ -48,6 +48,7 @@ export function perfProfileRoutes(
       INTERNAL_READ_PROXY_PATHS.cloudflarePprof,
       defineRoute({
         service: 'perf-profile',
+        allowWorkload: true,
         operation: 'cloudflare.pprof',
         bodySchema: InternalReadProxyCloudflarePprofRequestSchema,
         invalidBodyMessage: 'invalid Cloudflare pprof body',
@@ -60,6 +61,7 @@ export function perfProfileRoutes(
       INTERNAL_READ_PROXY_PATHS.tracesWaterfall,
       defineRoute({
         service: 'perf-profile',
+        allowWorkload: true,
         operation: 'traces.waterfall',
         bodySchema: InternalReadProxyTraceWaterfallRequestSchema,
         invalidBodyMessage: 'invalid trace waterfall body',

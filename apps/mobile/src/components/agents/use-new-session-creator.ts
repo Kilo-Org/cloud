@@ -14,7 +14,7 @@ import { invalidateAgentSessionQueries } from '@/lib/agent-session-cache';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { captureEvent, SESSION_CREATED_EVENT } from '@/lib/analytics/posthog';
-import { useHoistedOperationKey } from '@/lib/operation-key';
+import { getKey, rotateKey } from '@/lib/app-actions/start-agent-operation-key';
 import { useMutationOutbox } from '@/lib/persist/use-mutation-outbox';
 import { type useAgentAttachmentUpload } from '@/lib/agent-attachments/use-agent-attachment-upload';
 import { prepareAgentSession } from '@/lib/app-actions/prepare-agent-session';
@@ -122,9 +122,8 @@ export function useNewSessionCreator({
   // render that started it.
   const attachmentDraftRef = useRef('');
   attachmentDraftRef.current = attachmentDraftSignature(attachments.attachments);
-  // P1-A-08b: one `operationKey` per submit intent, so a retry of the same
-  // intent dedupes on the ledger instead of spawning a second session.
-  const { getKey, rotateKey } = useHoistedOperationKey();
+  // P1-A-08b: one `operationKey` per submit intent, shared with the headless
+  // StartAgent path so a retry or completion on either side sees the same key.
   // P1-E-40c: persist the safe-retry row across relaunch so a crash mid-flight
   // reuses the same key instead of minting a duplicate session.
   const {
@@ -348,8 +347,6 @@ export function useNewSessionCreator({
     router,
     attachments,
     setIsCreating,
-    getKey,
-    rotateKey,
     getStoredOperationKey,
     writeSafeRetry,
     removeOutboxRow,

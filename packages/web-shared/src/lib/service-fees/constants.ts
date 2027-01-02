@@ -6,12 +6,39 @@ export const SERVICE_FEE_METADATA_TYPE = 'kilo-service-fee';
 export const SERVICE_FEE_VERSION = '2026-11-01-v1';
 export const SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE = 50;
 
+export const SERVICE_FEE_ROLLBACK_ROW_STATUSES = [
+  'refunded',
+  'already_refunded',
+  'skipped',
+  'failed',
+  'outcome_unknown',
+  'claimed_elsewhere',
+] as const;
+
+export type ServiceFeeRollbackRowStatus = (typeof SERVICE_FEE_ROLLBACK_ROW_STATUSES)[number];
+
+export const SERVICE_FEE_ROLLBACK_RECONCILE_STATUSES = [
+  'succeeded',
+  'failed',
+  'pending',
+  'error',
+] as const;
+
+export type ServiceFeeRollbackReconcileStatus =
+  (typeof SERVICE_FEE_ROLLBACK_RECONCILE_STATUSES)[number];
+
+export type ServiceFeeRollbackStatus =
+  | ServiceFeeRollbackRowStatus
+  | ServiceFeeRollbackReconcileStatus;
+
 export const ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH = 3;
 export const ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH = 500;
 
 export const SERVICE_FEE_ASSESSMENT_METADATA_KEYS = {
   RATE_DEVIATION: 'service_fee_rate_deviation',
   REFUND_ALLOCATION_UNRESOLVED: 'refund_allocation_unresolved',
+  PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS: 'pre_settlement_charge_refunded_gross_minor',
+  PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS: 'pre_settlement_credit_note_refunds',
 } as const;
 
 export type ServiceFeeAssessmentMetadataKey =
@@ -21,7 +48,20 @@ export const SERVICE_FEE_ASSESSMENT_METADATA_KEY_LIST = Object.values(
   SERVICE_FEE_ASSESSMENT_METADATA_KEYS
 ) as readonly ServiceFeeAssessmentMetadataKey[];
 
-export type ServiceFeeAssessmentMetadata = Partial<Record<ServiceFeeAssessmentMetadataKey, true>>;
+export type ServiceFeePreSettlementCreditNoteRefund = {
+  grossMinor: number;
+  productMinor: number;
+  feeMinor: number;
+  complete: boolean;
+  chargeRefundedMinor?: number;
+};
+
+export type ServiceFeeAssessmentMetadata = {
+  service_fee_rate_deviation?: true;
+  refund_allocation_unresolved?: true;
+  pre_settlement_charge_refunded_gross_minor?: number;
+  pre_settlement_credit_note_refunds?: Record<string, ServiceFeePreSettlementCreditNoteRefund>;
+};
 
 export const SERVICE_FEE_FAILURE_APPLICATION = 'fee_application_failed' as const;
 export const SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY =

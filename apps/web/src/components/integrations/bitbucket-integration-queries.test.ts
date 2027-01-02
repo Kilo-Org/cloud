@@ -53,6 +53,10 @@ describe('bitbucket integration queries', () => {
       repositories: ['organizations', 'org-1', 'cloudAgentNext', 'listBitbucketRepositories'],
       readiness: ['organizations', 'org-1', 'reviewAgent', 'getBitbucketReadiness'],
     });
+    expect(trpc.organizations.bitbucket.getStatus.queryKey).toHaveBeenCalledWith({
+      organizationId: 'org-1',
+      includeRepositoriesPreview: true,
+    });
   });
 
   it('invalidates status, repository-list, and readiness keys by default', async () => {

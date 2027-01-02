@@ -14,12 +14,14 @@ import {
   previewState,
   resetPreviewHolder,
   resetPreviewStore,
+  setOverlayLockStatus,
   targetWith,
   textWith,
 } from './session-preview-overlay.test-helpers';
 import {
   clearSessionPreviewStore,
   closeSessionPreviewStore,
+  getSessionPreviewOpenEpoch,
   getSessionPreviewSnapshot,
   releaseSessionPreviewStore,
 } from './session-preview-state';
@@ -237,6 +239,7 @@ describe('SessionPreviewOverlay', () => {
       refetchIntervalInBackground: false,
     });
     expect(previewState.rowOptions).toMatchObject({
+      retry: false,
       enabled: true,
       refetchIntervalInBackground: false,
     });
@@ -322,6 +325,24 @@ describe('SessionPreviewOverlay', () => {
     expect(previewState.transcriptOptions?.enabled).toBe(false);
     expect(previewState.transcriptOptions?.refetchInterval).toBe(false);
     expect(previewState.transcriptOptions?.refetchIntervalInBackground).toBe(false);
+  });
+
+  it('stops polling the live row after the query errors', () => {
+    previewState.row.data = {
+      status: 'running',
+      status_updated_at: '2026-07-01T00:00:00.000Z',
+      total_cost_microdollars: null,
+    };
+    previewState.row.status = 'error';
+    const renderer = mountOverlay();
+    openPreview(targetWith({ live: true }));
+
+    expect(renderer.root.findAllByType('MessageBubble')).toHaveLength(0);
+    expect(liveRowRefetchInterval()).toBe(false);
+
+    previewState.row.data = undefined;
+    openPreview(targetWith({ live: true }));
+    expect(liveRowRefetchInterval()).toBe(false);
   });
 
   it('never enables or polls the live row for a non-live preview', () => {
@@ -638,6 +659,95 @@ describe('SessionPreviewOverlay', () => {
 
     pressByLabel(renderer, i18n.t('common.cancel'));
     clearSessionPreviewStore();
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(restoreFocus).not.toHaveBeenCalled();
+  });
+
+  it.each(['locked', 'preference-loading'] as const)(
+    'renders nothing, starts no queries, and clears the preview while %s',
+    appLockStatus => {
+      const renderer = mountOverlay(appLockStatus);
+      openPreview(
+        targetWith({
+          onRename: vi.fn<(title: string) => void>(),
+          onDelete: vi.fn<() => void>(),
+        })
+      );
+
+      expect(textWith(renderer, BASE_TARGET.title)).toHaveLength(0);
+      expect(renderer.root.findAllByProps({ accessibilityViewIsModal: true })).toHaveLength(0);
+      expect(renderer.root.findAllByType('RenameModal')).toHaveLength(0);
+      expect(renderer.root.findAllByType('DestructiveConfirmDialog')).toHaveLength(0);
+      expect(previewState.transcriptOptions).toBeUndefined();
+      expect(previewState.rowOptions).toBeUndefined();
+      expect(isModalSurfacePresented()).toBe(false);
+      expect(getSessionPreviewSnapshot()).toEqual({ target: null, visible: false });
+    }
+  );
+
+  it('unmounts an open preview when locked and does not reopen it on unlock', () => {
+    const renderer = mountOverlay();
+    openPreview(
+      targetWith({
+        onRename: vi.fn<(title: string) => void>(),
+        onDelete: vi.fn<() => void>(),
+      })
+    );
+    expect(textWith(renderer, BASE_TARGET.title)).toHaveLength(1);
+    expect(isModalSurfacePresented()).toBe(true);
+
+    setOverlayLockStatus(renderer, 'locked');
+
+    expect(textWith(renderer, BASE_TARGET.title)).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ accessibilityViewIsModal: true })).toHaveLength(0);
+    expect(previewState.transcriptOptions?.enabled).not.toBe(true);
+    expect(previewState.rowOptions?.enabled).not.toBe(true);
+    expect(isModalSurfacePresented()).toBe(false);
+    expect(getSessionPreviewSnapshot()).toEqual({ target: null, visible: false });
+
+    setOverlayLockStatus(renderer, 'unlocked');
+
+    expect(textWith(renderer, BASE_TARGET.title)).toHaveLength(0);
+    expect(isModalSurfacePresented()).toBe(false);
+    expect(getSessionPreviewSnapshot()).toEqual({ target: null, visible: false });
+  });
+
+  it('fences a deferred focus restore when the app locks mid-dismissal', async () => {
+    const restoreFocus = vi.fn<() => void>();
+    previewState.deferCloseAnimation = true;
+    const renderer = mountOverlay();
+    openPreview(targetWith({ restoreFocus }));
+
+    pressByLabel(renderer, i18n.t('common.cancel'));
+    setOverlayLockStatus(renderer, 'locked');
+    expect(getSessionPreviewSnapshot().target).toBeNull();
+
+    await act(async () => {
+      previewState.pendingAnimationCallbacks.shift()?.();
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(restoreFocus).not.toHaveBeenCalled();
+  });
+
+  it('drops a deferred focus restore when the app locks after the preview closes', async () => {
+    const restoreFocus = vi.fn<() => void>();
+    const renderer = mountOverlay();
+    openPreview(targetWith({ restoreFocus }));
+
+    pressByLabel(renderer, i18n.t('common.cancel'));
+    expect(getSessionPreviewSnapshot().target).toBeNull();
+    const epochWhileUnlocked = getSessionPreviewOpenEpoch();
+    setOverlayLockStatus(renderer, 'locked');
+    expect(getSessionPreviewOpenEpoch()).toBeGreaterThan(epochWhileUnlocked);
+
     await act(async () => {
       await new Promise<void>(resolve => {
         setTimeout(resolve, 0);

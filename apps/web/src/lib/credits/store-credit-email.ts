@@ -11,6 +11,7 @@ import {
   kilocode_users,
   transactional_email_log,
 } from '@kilocode/db/schema';
+import { unblockedAccountSql } from '@kilocode/db';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sendStoreCreditWebTipEmail } from '@kilocode/web-shared/lib/store-credit-web-tip-email';
 import {
@@ -41,7 +42,7 @@ const restoration = alias(credit_transactions, 'store_restoration');
 
 function recipientEligibilitySql(refundPrefix: SQL) {
   return and(
-    isNull(kilocode_users.blocked_reason),
+    unblockedAccountSql(),
     eq(kilocode_users.is_bot, false),
     eq(kilocode_users.personal_account_disabled, false),
     isNull(kilocode_users.account_deletion_requested_at),

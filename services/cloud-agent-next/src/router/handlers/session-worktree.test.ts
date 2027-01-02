@@ -17,6 +17,7 @@ import {
 import { t } from '../auth.js';
 import { parseSessionMetadata, type SessionMetadata } from '../../persistence/session-metadata.js';
 import { shouldCaptureCloudAgentException } from '../../sentry.js';
+import type * as ModelValidation from '../../model-validation.js';
 import type * as SessionPlane from '../../session-identity.js';
 import type { TRPCContext } from '../../types.js';
 import type { WorktreeChatAdmission } from '../../worktree-chat-admission.js';
@@ -27,10 +28,52 @@ import {
   continuedSiblingIntentFingerprint,
   createContinuedWorkspaceSibling,
   createSessionWorktreeHandlers,
+  createWorkspaceCallbackSession,
+  loadWorkspaceSource,
   runSiblingCreate,
   type SiblingCreateRun,
   type WorktreeSource,
 } from './session-worktree.js';
+import { createMessageId } from '../../session/message-id.js';
+
+describe('loadWorkspaceSource organization membership', () => {
+  const LETTERED_ORGANIZATION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+  function sourceContext(): TRPCContext {
+    return {
+      userId: USER_ID,
+      request: { headers: new Headers() } as Request,
+      env: {},
+    } as unknown as TRPCContext;
+  }
+
+  it('reuses a case-insensitively matching verified organization id', async () => {
+    const db = makeDb([[]]);
+
+    await expect(
+      loadWorkspaceSource(db, sourceContext(), WORKTREE_ID, LETTERED_ORGANIZATION_ID, {
+        verifiedOrganizationId: LETTERED_ORGANIZATION_ID.toUpperCase(),
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
+  });
+
+  it('still checks membership when the verified organization id differs', async () => {
+    const db = makeDb([[]]);
+
+    await expect(
+      loadWorkspaceSource(db, sourceContext(), WORKTREE_ID, LETTERED_ORGANIZATION_ID, {
+        verifiedOrganizationId: OTHER_ORGANIZATION_ID,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledTimes(1);
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(
+      db,
+      USER_ID,
+      LETTERED_ORGANIZATION_ID
+    );
+  });
+});
 
 describe('worktree chat refusal contract', () => {
   it('pins the stable wire marker values', () => {
@@ -39,6 +82,14 @@ describe('worktree chat refusal contract', () => {
     expect(WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE).toBe('worktree_chat_registration_failed');
   });
 });
+
+const assertCloudAgentManagementRequestMock = vi.hoisted(() =>
+  vi.fn().mockResolvedValue(undefined)
+);
+vi.mock('../../cloud-agent-child-management.js', () => ({
+  assertCloudAgentManagementRequest: assertCloudAgentManagementRequestMock,
+  listCloudAgentChildSessions: vi.fn(),
+}));
 
 const {
   admitOperationMock,
@@ -55,6 +106,7 @@ const {
   sealRuntimeAuthorizationMock,
   verifyKiloTokenForPolicyMock,
   logControlDiagnosticMock,
+  assertKiloModelAvailableMock,
 } = vi.hoisted(() => ({
   admitOperationMock: vi.fn(),
   markReconcilePendingMock: vi.fn(),
@@ -70,7 +122,13 @@ const {
   sealRuntimeAuthorizationMock: vi.fn(),
   verifyKiloTokenForPolicyMock: vi.fn(),
   logControlDiagnosticMock: vi.fn(),
+  assertKiloModelAvailableMock: vi.fn(),
 }));
+
+vi.mock('../../model-validation.js', async importOriginal => {
+  const actual = await importOriginal<typeof ModelValidation>();
+  return { ...actual, assertKiloModelAvailable: assertKiloModelAvailableMock };
+});
 
 vi.mock('@kilocode/db/operation-ledger', () => ({
   admitOperation: admitOperationMock,
@@ -303,6 +361,7 @@ function fixture(options?: {
   omitNextAuthSecret?: boolean;
   worktreeChatAdmission?: WorktreeChatAdmission;
   legacyTokenOrganizationId?: string;
+  cloudAgentAuthority?: TRPCContext['cloudAgentAuthority'];
 }) {
   const userId = options?.userId ?? USER_ID;
   const metadata =
@@ -324,9 +383,22 @@ function fixture(options?: {
   };
   const destinationStub = {
     getMetadata: vi.fn().mockResolvedValue(null),
+    getMessageResult: vi.fn().mockResolvedValue({ type: 'message-not-found' }),
     getRuntimeAuthorizationStatus: vi.fn().mockResolvedValue('legacy'),
     registerSessionFromMetadata: vi.fn().mockResolvedValue({ success: true }),
     createSessionWithInitialAdmission: vi.fn(),
+    send: vi.fn().mockResolvedValue({ type: 'ok' }),
+  };
+  const workspaceStub = {
+    authorizeChildChat: vi.fn().mockResolvedValue({
+      tokens: {
+        'kilo-api': 'child-kilo-api-token',
+        'kilo-gateway': 'child-kilo-gateway-token',
+        'session-ingest': 'child-session-ingest-token',
+      },
+      seal: 'child-seal',
+    }),
+    recordChild: vi.fn().mockResolvedValue({ success: true }),
   };
   const sandboxSessionNamespace = {
     idFromName: vi.fn((name: string) => name),
@@ -346,6 +418,7 @@ function fixture(options?: {
     ...(options?.worktreeChatAdmission
       ? { worktreeChatAdmission: options.worktreeChatAdmission }
       : {}),
+    ...(options?.cloudAgentAuthority ? { cloudAgentAuthority: options.cloudAgentAuthority } : {}),
     ...(options?.botId ? { botId: options.botId } : {}),
     ...(options?.legacyTokenOrganizationId
       ? { legacyTokenOrganizationId: options.legacyTokenOrganizationId }
@@ -362,6 +435,10 @@ function fixture(options?: {
         : { NEXTAUTH_SECRET: 'runtime-authorization-test-secret' }),
       HYPERDRIVE: { connectionString: 'postgres://worktree-handler-test' },
       SANDBOX_SESSION: sandboxSessionNamespace,
+      CLOUD_AGENT_WORKSPACE: {
+        idFromName: vi.fn((name: string) => name),
+        get: vi.fn(() => workspaceStub),
+      },
       CLOUD_AGENT_SESSION: legacySessionNamespace,
       SANDBOX_CONTROL: sandboxControlNamespace,
       SESSION_INGEST: {
@@ -387,6 +464,7 @@ function fixture(options?: {
     source,
     sourceStub,
     destinationStub,
+    workspaceStub,
     sandboxSessionNamespace,
     legacySessionNamespace,
     sandboxControlNamespace,
@@ -428,6 +506,7 @@ beforeEach(() => {
   settleOperationMock.mockResolvedValue({ settled: true });
   deleteSessionForCloudAgentMock.mockResolvedValue(undefined);
   verifyKiloTokenForPolicyMock.mockResolvedValue({ claims: {} });
+  assertKiloModelAvailableMock.mockResolvedValue(undefined);
   createRuntimeAuthorizationMock.mockResolvedValue({
     authorization: { id: 'destination-authorization', state: 'active' },
     tokens: {
@@ -538,6 +617,80 @@ describe('createWorktreeChat request validation and authorization', () => {
     await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(getPgDbMock).not.toHaveBeenCalled();
     expect(admitOperationMock).not.toHaveBeenCalled();
+  });
+
+  it('records a freshly registered scoped worktree chat as verified and replays without verification', async () => {
+    const authority = {
+      version: 1 as const,
+      ownerId: USER_ID,
+      parentSessionId: SOURCE_WORKSPACE_ID,
+      organizationId: null,
+      authorizationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    };
+    const chatHash = await sha256Hex(
+      `child-chat:${USER_ID}:${authority.parentSessionId}:${OPERATION_KEY}`
+    );
+    const chatSessionId =
+      `workspace_${chatHash.slice(0, 8)}-${chatHash.slice(8, 12)}-4${chatHash.slice(13, 16)}-` +
+      `8${chatHash.slice(17, 20)}-${chatHash.slice(20, 32)}`;
+    const fresh = fixture({ cloudAgentAuthority: authority });
+    await expect(fresh.caller.createWorktreeChat(fresh.input)).resolves.toMatchObject({
+      cloudAgentSessionId: chatSessionId,
+      worktreeId: WORKTREE_ID,
+    });
+    expect(fresh.workspaceStub.recordChild).toHaveBeenCalledWith({
+      cloudAgentSessionId: chatSessionId,
+      worktreeId: WORKTREE_ID,
+      authority,
+    });
+
+    const replay = fixture({ cloudAgentAuthority: authority });
+    const replayProgress = await progressFor(replay.input);
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_settled',
+      row: ledgerRow({
+        status: 'completed',
+        canonical_result: {
+          ...replayProgress,
+          cloudAgentSessionId: chatSessionId,
+          createIntentFingerprint: await sha256Hex(
+            `${replayProgress.createIntentFingerprint}:${authority.parentSessionId}`
+          ),
+        },
+      }),
+    });
+    await expect(replay.caller.createWorktreeChat(replay.input)).resolves.toMatchObject({
+      cloudAgentSessionId: chatSessionId,
+      worktreeId: WORKTREE_ID,
+      replayed: true,
+    });
+    expect(replay.workspaceStub.recordChild).toHaveBeenCalledWith({
+      cloudAgentSessionId: chatSessionId,
+      worktreeId: WORKTREE_ID,
+    });
+  });
+
+  it('falls back to a hint-only child registry write when verified recording is rejected', async () => {
+    const authority = {
+      version: 1 as const,
+      ownerId: USER_ID,
+      parentSessionId: SOURCE_WORKSPACE_ID,
+      organizationId: null,
+      authorizationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    };
+    const { caller, input, workspaceStub } = fixture({ cloudAgentAuthority: authority });
+    workspaceStub.recordChild
+      .mockRejectedValueOnce(new Error('Cloud Agent parent authority denied'))
+      .mockResolvedValue({ success: true });
+
+    await expect(caller.createWorktreeChat(input)).resolves.toMatchObject({
+      worktreeId: WORKTREE_ID,
+    });
+    expect(workspaceStub.recordChild).toHaveBeenCalledTimes(2);
+    expect(workspaceStub.recordChild.mock.calls[0]?.[0]).toMatchObject({ authority });
+    expect(workspaceStub.recordChild.mock.calls[1]?.[0]).not.toHaveProperty('authority');
   });
 
   it('creates a worktree chat for an owned source without an internal API key', async () => {
@@ -2471,5 +2624,143 @@ describe('runSiblingCreate clone registration rollback', () => {
       kiloUserId: USER_ID,
       onlyIfEmpty: true,
     });
+  });
+});
+
+describe('createWorkspaceCallbackSession', () => {
+  function callbackFixture(options?: { initialTurn?: () => Promise<unknown> }) {
+    const workspace = fixture({
+      organizationId: ORGANIZATION_ID,
+      ownershipResults: [
+        [{ organizationId: ORGANIZATION_ID, deletionStartedAt: null }],
+        [
+          ownershipRow({
+            organizationId: ORGANIZATION_ID,
+            profileId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          }),
+        ],
+      ],
+    });
+    workspace.destinationStub.getMetadata.mockResolvedValue(
+      destinationMetadata(workspace.metadata)
+    );
+    if (options?.initialTurn) {
+      workspace.destinationStub.getMessageResult.mockImplementation(options.initialTurn);
+    }
+    const messageId = createMessageId();
+    return {
+      workspace,
+      messageId,
+      input: {
+        env: workspace.context.env,
+        userId: USER_ID,
+        authToken: 'callback-runtime-token',
+        organizationId: ORGANIZATION_ID,
+        workspaceId: WORKTREE_ID as WorktreeSource['worktreeId'],
+        operationKey: OPERATION_KEY,
+        siblingSessionId: DESTINATION_WORKSPACE_ID,
+        messageId,
+        prompt: 'Child result',
+        title: 'Child result',
+        runtimeAuthorization: {
+          token: 'callback-runtime-token',
+          tokens: {
+            'kilo-api': 'callback-kilo-api',
+            'kilo-gateway': 'callback-kilo-gateway',
+            'session-ingest': 'callback-session-ingest',
+          },
+          seal: 'callback-runtime-seal',
+        },
+      },
+    };
+  }
+
+  it('starts the destination metadata read alongside the initial-message check and reuses it', async () => {
+    const { workspace, input } = callbackFixture();
+    let metadataStarted = false;
+    workspace.destinationStub.getMetadata.mockImplementation(async () => {
+      metadataStarted = true;
+      return destinationMetadata(workspace.metadata);
+    });
+    workspace.destinationStub.getMessageResult.mockImplementation(async () => {
+      if (!metadataStarted) {
+        throw new Error('Destination metadata read did not overlap the initial-message check');
+      }
+      return { type: 'message-not-found' };
+    });
+
+    await expect(createWorkspaceCallbackSession(input)).resolves.toMatchObject({
+      cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
+      kiloSessionId: DESTINATION_KILO_SESSION_ID,
+    });
+    expect(workspace.destinationStub.getMetadata).toHaveBeenCalledTimes(1);
+    expect(workspace.destinationStub.getMessageResult).toHaveBeenCalledTimes(1);
+    expect(workspace.destinationStub.send).toHaveBeenCalledTimes(1);
+    expect(workspace.destinationStub.send.mock.calls[0]?.[0]).toMatchObject({
+      messageId: input.messageId,
+    });
+  });
+
+  it('rejects a speculative metadata read failure when the message is missing', async () => {
+    const { workspace, input } = callbackFixture();
+    workspace.destinationStub.getMetadata.mockRejectedValue(new Error('metadata unavailable'));
+
+    await expect(createWorkspaceCallbackSession(input)).rejects.toThrow('metadata unavailable');
+    expect(workspace.destinationStub.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps an already-admitted initial message successful when metadata fails', async () => {
+    const { workspace, messageId, input } = callbackFixture({
+      initialTurn: async () => ({
+        type: 'found',
+        result: { messageId, status: 'queued' },
+      }),
+    });
+    workspace.destinationStub.getMetadata.mockRejectedValue(new Error('metadata unavailable'));
+
+    await expect(createWorkspaceCallbackSession(input)).resolves.toMatchObject({
+      cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
+      kiloSessionId: DESTINATION_KILO_SESSION_ID,
+    });
+    expect(workspace.destinationStub.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps a failed initial message failure when metadata fails', async () => {
+    const { workspace, messageId, input } = callbackFixture();
+    workspace.destinationStub.getMessageResult.mockResolvedValue({
+      type: 'found',
+      result: { messageId, status: 'failed' },
+    });
+    workspace.destinationStub.getMetadata.mockRejectedValue(new Error('metadata unavailable'));
+
+    await expect(createWorkspaceCallbackSession(input)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'session_creation_failed',
+    });
+    expect(workspace.destinationStub.send).not.toHaveBeenCalled();
+    expect(settleOperationMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'failed', outcomeCode: 'initial_turn_failed' })
+    );
+  });
+
+  it('reuses verified membership from the callback delegation only for the same organization', async () => {
+    const verified = callbackFixture();
+    await createWorkspaceCallbackSession({
+      ...verified.input,
+      verifiedOrganizationId: ORGANIZATION_ID,
+    });
+    expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
+
+    const unverified = callbackFixture();
+    await createWorkspaceCallbackSession({
+      ...unverified.input,
+      verifiedOrganizationId: OTHER_ORGANIZATION_ID,
+    });
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(
+      unverified.workspace.db,
+      USER_ID,
+      ORGANIZATION_ID
+    );
   });
 });

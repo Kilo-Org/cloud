@@ -14,36 +14,29 @@ import {
 import { Label } from '@/components/ui/label';
 import { HelpCircle } from 'lucide-react';
 import type { SlashCommand } from '@/lib/cloud-agent/slash-commands';
-import { useSlashCommandSets } from '@/hooks/useSlashCommandSets';
 import { selectBrowseCommandSets } from './browse-command-sets';
 
 type BrowseCommandsDialogProps = {
-  trigger?: React.ReactNode;
-  /** Explicit command list. When provided, the dialog renders exactly these
-   *  commands so callers (NewSessionPanel, ChatInput) can keep browse and
-   *  autocomplete in sync. Without it, the dialog falls back to the active
-   *  session's hook-derived command sets. */
-  commands?: SlashCommand[];
+  /** Explicit command list. The dialog renders exactly these commands so callers
+   *  (NewSessionPanel, CloudComposer) can keep browse and autocomplete in sync. */
+  commands: SlashCommand[];
 };
 
-export function BrowseCommandsDialog({ trigger, commands }: BrowseCommandsDialogProps) {
-  const { allSets } = useSlashCommandSets();
+export function BrowseCommandsDialog({ commands }: BrowseCommandsDialogProps) {
   const [open, setOpen] = useState(false);
-  const displayedSets = selectBrowseCommandSets(allSets, commands);
+  const displayedSets = selectBrowseCommandSets(commands);
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        {trigger || (
-          <button
-            type="button"
-            className="text-muted-foreground inline-flex items-center gap-1 text-xs hover:text-gray-300"
-            title="Browse available slash commands"
-          >
-            <HelpCircle className="h-3 w-3" />
-            Commands
-          </button>
-        )}
+        <button
+          type="button"
+          className="text-muted-foreground inline-flex items-center gap-1 text-xs hover:text-gray-300"
+          title="Browse available slash commands"
+        >
+          <HelpCircle className="h-3 w-3" />
+          Commands
+        </button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-[600px]">
         <DialogHeader>

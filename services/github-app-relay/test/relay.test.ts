@@ -1,14 +1,18 @@
 import {
+  GITHUB_APP_PERMISSION_NAMES,
+  GITHUB_APP_TOKEN_MAX_PERMISSIONS,
+  GITHUB_APP_TOKEN_MAX_REPOSITORIES,
+  GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES,
   GITHUB_RELAY_ERROR_HEADER,
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
+  GITHUB_REPOSITORY_NAME_MAX_LENGTH,
   STS_GITHUB_APP_RELAY,
   STS_GITHUB_APP_RELAY_INSTALLATIONS,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_INTERNAL_WORKLOAD,
 } from '@kilocode/sts-contracts';
-import { createVerifier, type JwksSource } from '@kilocode/verify';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
+import { generateKeyPair, jwtVerify } from 'jose';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -20,7 +24,6 @@ import {
   type RelayDeps,
   type RelayLog,
   type RelayRequest,
-  type StsVerifier,
 } from '../src/relay';
 import { createRelayServer } from '../src/server';
 import {
@@ -29,71 +32,24 @@ import {
   matchStsGithubAppTarget,
   validateStsAppAssertion,
 } from '../src/sts-github-app';
+import {
+  DEVELOPMENT_ISSUER,
+  PRODUCTION_ISSUER,
+  createIssuer,
+  stsAppAssertion as createStsAppAssertion,
+  stsToken,
+  verifierOf,
+  type Issuer,
+} from './sts-fixture';
 
-const PRODUCTION_ISSUER = 'https://sts.test';
-const DEVELOPMENT_ISSUER = 'https://sts-development.test';
 const INSTALLATION_TOKEN = ['ghs', 'installationtokenvalue'].join('_');
-
-type Issuer = {
-  issuer: string;
-  environment: 'development' | 'production';
-  kid: string;
-  key: CryptoKey;
-  jwks: JwksSource;
-};
-
-async function issuer(url: string, environment: Issuer['environment']): Promise<Issuer> {
-  const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  const kid = await calculateJwkThumbprint(jwk);
-  const body = { keys: [{ ...jwk, kid, alg: 'EdDSA', use: 'sig' }] };
-  return {
-    issuer: url,
-    environment,
-    kid,
-    key: privateKey,
-    jwks: async () => ({ body, age: 0, oldestAge: 0 }),
-  };
-}
 
 let production: Issuer;
 let development: Issuer;
 beforeAll(async () => {
-  production = await issuer(PRODUCTION_ISSUER, 'production');
-  development = await issuer(DEVELOPMENT_ISSUER, 'development');
+  production = await createIssuer(PRODUCTION_ISSUER, 'production');
+  development = await createIssuer(DEVELOPMENT_ISSUER, 'development');
 });
-
-async function stsToken(from: Issuer, overrides: Record<string, unknown> = {}): Promise<string> {
-  const now = Math.floor(Date.now() / 1000);
-  return await new SignJWT({
-    iss: from.issuer,
-    exp: now + 300,
-    aud: STS_GITHUB_APP_RELAY_STS_MINT.audience,
-    sub: `service:${STS_INTERNAL_WORKLOAD}`,
-    client_id: STS_INTERNAL_WORKLOAD,
-    iat: now,
-    jti: crypto.randomUUID(),
-    scope: STS_GITHUB_APP_RELAY_STS_MINT.scope,
-    req: STS_INTERNAL_WORKLOAD,
-    env: from.environment,
-    ...overrides,
-  })
-    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: from.kid })
-    .sign(from.key);
-}
-
-function verifierOf(from: Issuer): StsVerifier {
-  return {
-    issuer: from.issuer,
-    environment: from.environment,
-    verifier: createVerifier({
-      audience: STS_GITHUB_APP_RELAY_STS_MINT.audience,
-      environment: from.environment,
-      resourceMetadataUrl: 'https://github-app-relay.test/.well-known/oauth-protected-resource',
-      sts: { issuer: from.issuer, jwks: from.jwks },
-    }),
-  };
-}
 
 type Upstream = { url: string; init: RequestInit };
 
@@ -151,17 +107,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
   const STS_EXPIRY = new Date(STS_NOW + 3_600_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
   function stsAppAssertion(claims: Record<string, unknown> = {}, alg = 'RS256'): string {
-    const nowSeconds = Math.floor(STS_NOW / 1000);
-    const header = Buffer.from(JSON.stringify({ alg, typ: 'JWT' })).toString('base64url');
-    const payload = Buffer.from(
-      JSON.stringify({
-        iss: STS_GITHUB_APP_RELAY.clientId,
-        iat: nowSeconds - 60,
-        exp: nowSeconds + 540,
-        ...claims,
-      })
-    ).toString('base64url');
-    return `Bearer ${header}.${payload}.signature`;
+    return createStsAppAssertion(STS_NOW, claims, alg);
   }
 
   async function stsMintToken(
@@ -239,6 +185,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     const rejected = await mint(STS_NOW + 3_720_001);
     expect(rejected.status).toBe(502);
     expect(rejected.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_invalid_response');
+    expect(rejected.headers.get('cache-control')).toBe('no-store');
   });
 
   it('relays production STS installation lookup, mint and revoke end to end over HTTP without logging secrets', async () => {
@@ -867,6 +814,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       );
       expect(response.status).toBe(403);
       expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('path_not_allowed');
+      expect(response.headers.get('cache-control')).toBe('no-store');
       expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
       expect(upstream).toEqual([]);
     }
@@ -965,6 +913,8 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     );
     expect(response.status).toBe(405);
     expect(response.headers.get('allow')).toBe(allow);
+    expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('method_not_allowed');
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(upstream).toEqual([]);
   });
 
@@ -1311,6 +1261,109 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     });
   });
 
+  it('forwards the largest valid contract mint payload instead of refusing it as too large', async () => {
+    const repositories = Array.from({ length: GITHUB_APP_TOKEN_MAX_REPOSITORIES }, (_, index) =>
+      `${index}`.padStart(GITHUB_REPOSITORY_NAME_MAX_LENGTH, 'a')
+    );
+    const permissions = Object.fromEntries(
+      [...GITHUB_APP_PERMISSION_NAMES]
+        .sort((left, right) => right.length - left.length)
+        .slice(0, GITHUB_APP_TOKEN_MAX_PERMISSIONS)
+        .map(name => [name, 'write'])
+    );
+    const body = { repositories, permissions };
+    expect(new TextEncoder().encode(JSON.stringify(body)).byteLength).toBe(
+      GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES
+    );
+    expect(MAX_STS_MINT_BODY_BYTES).toBe(GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES);
+    const { relay, upstream } = setup(
+      async () =>
+        Response.json(
+          {
+            token: INSTALLATION_TOKEN,
+            expires_at: STS_EXPIRY,
+            permissions,
+            repositories: repositories.map(name => ({ full_name: `Kilo-Org/${name}` })),
+            repository_selection: 'selected',
+          },
+          { status: 201 }
+        ),
+      { now: () => STS_NOW }
+    );
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          authorization: stsAppAssertion(),
+        },
+        { method: 'POST', ...jsonBody(body) }
+      )
+    );
+    expect(response.status).toBe(201);
+    expect(upstream.length).toBe(1);
+  });
+
+  it.each([
+    [
+      'too many repositories',
+      Array.from({ length: GITHUB_APP_TOKEN_MAX_REPOSITORIES + 1 }, (_, index) => `repo-${index}`),
+    ],
+    ['repository name too long', ['a'.repeat(GITHUB_REPOSITORY_NAME_MAX_LENGTH + 1)]],
+  ])('refuses a mint request with %s', async (_label, repositories) => {
+    const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
+      now: () => STS_NOW,
+    });
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          authorization: stsAppAssertion(),
+        },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories, permissions: { contents: 'read' } }),
+        }
+      )
+    );
+    expect(response.status).toBe(400);
+    expect(upstream).toEqual([]);
+  });
+
+  it('refuses a mint body one byte over the derived limit with 413', async () => {
+    const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
+      now: () => STS_NOW,
+    });
+    const body = new TextEncoder().encode(
+      JSON.stringify({
+        repositories: ['kilocode'],
+        permissions: { contents: 'read' },
+        padding: 'x'.repeat(MAX_STS_MINT_BODY_BYTES),
+      })
+    );
+    expect(body.byteLength).toBeGreaterThan(MAX_STS_MINT_BODY_BYTES);
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          authorization: stsAppAssertion(),
+        },
+        {
+          method: 'POST',
+          hasBody: true,
+          readBody: async maxBytes => {
+            if (body.byteLength > maxBytes) throw new BodyTooLargeError();
+            return body;
+          },
+        }
+      )
+    );
+    expect(response.status).toBe(413);
+    expect(upstream).toEqual([]);
+  });
+
   it('refuses oversized Content-Length before reading the body', async () => {
     let readCalled = false;
     const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
@@ -1376,6 +1429,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     expect(second.status).toBe(503);
     expect(second.headers.get('retry-after')).toBe('1');
     expect(second.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('busy');
+    expect(second.headers.get('cache-control')).toBe('no-store');
     gate.resolve();
     expect((await first).status).toBe(200);
   });
@@ -1455,6 +1509,276 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       expect(logs).toHaveLength(1);
       expect(logs[0]?.reason).toBe('sts_upstream_invalid_response');
       expect(logs[0]?.detail?.check).toBe('extra_permission');
+    }
+  );
+
+  it.each([
+    ['mid-stream error', 'mid_stream'],
+    ['truncated JSON', 'truncated_json'],
+    ['invalid UTF-8', 'invalid_utf8'],
+    ['oversized body', 'too_large'],
+  ] as const)(
+    'revokes a token extracted before a %s failed mint read without leaking it',
+    async (_label, failure) => {
+      const token = ['ghs', `failed_read_${failure}_synthetic_06`].join('_');
+      const prefix = `{"token":"${token}","expires_at":"${STS_EXPIRY}"`;
+      const encoder = new TextEncoder();
+      const revocationSignals: (AbortSignal | null | undefined)[] = [];
+      const { relay, upstream, logs, background } = setup(
+        async (_url, init) => {
+          if (init.method === 'DELETE') {
+            if (init.signal?.aborted) throw new Error('compensating revocation was aborted');
+            revocationSignals.push(init.signal);
+            return new Response(null, { status: 204 });
+          }
+          if (failure === 'mid_stream') {
+            let pulls = 0;
+            const stream = new ReadableStream<Uint8Array>({
+              pull(controller) {
+                pulls += 1;
+                if (pulls === 1) {
+                  controller.enqueue(encoder.encode(prefix));
+                } else {
+                  controller.error(new Error('mid_stream_failure'));
+                }
+              },
+            });
+            return new Response(stream, { status: 201 });
+          }
+          if (failure === 'truncated_json') {
+            return new Response(prefix, { status: 201 });
+          }
+          if (failure === 'invalid_utf8') {
+            const bytes = new Uint8Array([...encoder.encode(prefix), 0xff]);
+            return new Response(bytes, { status: 201 });
+          }
+          const oversized = new Uint8Array(512 * 1024 + 1).fill(0x20);
+          oversized.set(encoder.encode(prefix), 0);
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(oversized);
+            },
+          });
+          return new Response(stream, { status: 201 });
+        },
+        { now: () => STS_NOW }
+      );
+      const response = await relay(
+        request(
+          STS_MINT_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+            authorization: stsAppAssertion(),
+          },
+          {
+            method: 'POST',
+            ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+          }
+        )
+      );
+      const responseText = await response.text();
+      await Promise.all(background);
+      expect(response.status).toBe(502);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_invalid_response');
+      expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+      expect(upstream.map(call => call.init.method)).toEqual(['POST', 'DELETE']);
+      expect(new Headers(upstream[1]?.init.headers).get('authorization')).toBe(`token ${token}`);
+      expect(revocationSignals).toHaveLength(1);
+      expect(revocationSignals[0]?.aborted).toBe(false);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]?.reason).toBe('sts_upstream_invalid_response');
+      expect(responseText).not.toContain(token);
+      expect(JSON.stringify(logs)).not.toContain(token);
+    }
+  );
+
+  it.each(['caller disconnect', 'POST deadline expiry'] as const)(
+    'revokes a partial token when %s aborts a failed mint read between chunks',
+    async trigger => {
+      const triggerName = trigger === 'caller disconnect' ? 'caller' : 'deadline';
+      const token = ['ghs', `aborted_read_${triggerName}_synthetic_07`].join('_');
+      const caller = new AbortController();
+      let fireDeadline: (() => void) | undefined;
+      const prefix = `{"token":"${token}","expires_at":"${STS_EXPIRY}"`;
+      const encoder = new TextEncoder();
+      const { relay, upstream, logs, background } = setup(
+        async (_url, init) => {
+          if (init.method === 'DELETE') {
+            if (init.signal?.aborted) throw new Error('compensating revocation was aborted');
+            return new Response(null, { status: 204 });
+          }
+          let pulls = 0;
+          const stream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pulls += 1;
+              if (pulls === 1) {
+                controller.enqueue(encoder.encode(prefix));
+                return;
+              }
+              if (trigger === 'caller disconnect') {
+                caller.abort(new Error('caller_disconnect'));
+              } else {
+                fireDeadline?.();
+              }
+              controller.error(new Error('upstream_stream_aborted'));
+            },
+          });
+          return new Response(stream, { status: 201 });
+        },
+        {
+          now: () => STS_NOW,
+          armDeadline: (_ms, fire) => {
+            fireDeadline = fire;
+            return () => undefined;
+          },
+        }
+      );
+      const response = await relay(
+        request(
+          STS_MINT_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+            authorization: stsAppAssertion(),
+          },
+          {
+            method: 'POST',
+            signal: caller.signal,
+            ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+          }
+        )
+      );
+      const responseText = await response.text();
+      await Promise.all(background);
+      expect(response.status).toBe(502);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_invalid_response');
+      expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+      expect(upstream.map(call => call.init.method)).toEqual(['POST', 'DELETE']);
+      expect(new Headers(upstream[1]?.init.headers).get('authorization')).toBe(`token ${token}`);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]?.reason).toBe('sts_upstream_invalid_response');
+      expect(responseText).not.toContain(token);
+      expect(JSON.stringify(logs)).not.toContain(token);
+    }
+  );
+
+  it.each([
+    ['truncated token literal', 'truncated_literal'],
+    ['nested token field', 'nested_token'],
+  ] as const)(
+    'does not schedule revocation for a %s in a failed mint read',
+    async (_label, shape) => {
+      const token = ['ghs', `not_extractable_${shape}_synthetic_08`].join('_');
+      const body =
+        shape === 'truncated_literal'
+          ? `{"token":"${token.slice(0, -3)}`
+          : `{"nested":{"token":"${token}"},"expires_at":`;
+      const { relay, upstream, logs, background } = setup(
+        async (_url, init) => {
+          if (init.method === 'DELETE') return new Response(null, { status: 204 });
+          return new Response(body, { status: 201 });
+        },
+        { now: () => STS_NOW }
+      );
+      const response = await relay(
+        request(
+          STS_MINT_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+            authorization: stsAppAssertion(),
+          },
+          {
+            method: 'POST',
+            ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+          }
+        )
+      );
+      await Promise.all(background);
+      expect(response.status).toBe(502);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_invalid_response');
+      expect(upstream.map(call => call.init.method)).toEqual(['POST']);
+      expect(background).toEqual([]);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]?.reason).toBe('sts_upstream_invalid_response');
+      expect(JSON.stringify(logs)).not.toContain(token);
+    }
+  );
+
+  it.each(['caller disconnect', 'POST deadline expiry'] as const)(
+    'revokes a validated token and returns 502 upstream_unavailable when %s fires before the 201',
+    async trigger => {
+      const triggerName = trigger === 'caller disconnect' ? 'caller' : 'deadline';
+      const token = ['ghs', `aborted_valid_${triggerName}_synthetic_09`].join('_');
+      const caller = new AbortController();
+      let fireDeadline: (() => void) | undefined;
+      const encoded = new TextEncoder().encode(
+        JSON.stringify({
+          token,
+          expires_at: STS_EXPIRY,
+          repository_selection: 'selected',
+          repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+          permissions: { contents: 'read', metadata: 'read' },
+        })
+      );
+      const revocationSignals: (AbortSignal | null | undefined)[] = [];
+      const { relay, upstream, logs, background } = setup(
+        async (_url, init) => {
+          if (init.method === 'DELETE') {
+            if (init.signal?.aborted) throw new Error('compensating revocation was aborted');
+            revocationSignals.push(init.signal);
+            return new Response(null, { status: 204 });
+          }
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(encoded);
+              },
+              pull(controller) {
+                controller.close();
+                if (trigger === 'caller disconnect') {
+                  caller.abort(new Error('caller_disconnect'));
+                } else {
+                  fireDeadline?.();
+                }
+              },
+            }),
+            { status: 201, headers: { 'content-type': 'application/json' } }
+          );
+        },
+        {
+          now: () => STS_NOW,
+          armDeadline: (_ms, fire) => {
+            fireDeadline = fire;
+            return () => undefined;
+          },
+        }
+      );
+      const response = await relay(
+        request(
+          STS_MINT_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+            authorization: stsAppAssertion(),
+          },
+          {
+            method: 'POST',
+            signal: caller.signal,
+            ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+          }
+        )
+      );
+      const responseText = await response.text();
+      await Promise.all(background);
+      expect(response.status).toBe(502);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_unavailable');
+      expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+      expect(upstream.map(call => call.init.method)).toEqual(['POST', 'DELETE']);
+      expect(new Headers(upstream[1]?.init.headers).get('authorization')).toBe(`token ${token}`);
+      expect(revocationSignals).toHaveLength(1);
+      expect(revocationSignals[0]?.aborted).toBe(false);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]?.reason).toBe('upstream_unavailable');
+      expect(responseText).not.toContain(token);
+      expect(JSON.stringify(logs)).not.toContain(token);
     }
   );
 

@@ -1,15 +1,34 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   FORWARDED_UPSTREAM_HEADERS,
+  INFERENCE_BODY_LIMIT,
   RETRY_HEADERS,
   SECURE_PROXY_BODY_KEY,
+  SECURE_PROXY_MAX_REQUEST_BYTES,
   SecureProxyRequestBodySchema,
   UPSTREAM_STREAMING_PROTECTION_HEADERS,
+  UpstreamAddressUnverifiedError,
   buildUpstreamOutputHeaders,
+  familyOfIp,
   isIpAddress,
   isPublicIp,
   normalizeUpstreamHostname,
+  pickSystemResolverError,
+  requestedAddressFamily,
+  resolveUpstreamHostWithRetry,
+  selectPinnedUpstreamAddresses,
+  untilAborted,
+  validatePinnedUpstreamAddresses,
+  validateUpstreamUrlHost,
 } from './index';
+
+describe('inference body limit', () => {
+  it('shares the gateway limit and derives the secure proxy headroom from it', () => {
+    expect(INFERENCE_BODY_LIMIT).toEqual({ maxBytes: 64 * 1024 * 1024, deadlineMs: 120_000 });
+    expect(SECURE_PROXY_MAX_REQUEST_BYTES).toBe(65 * 1024 * 1024);
+    expect(SECURE_PROXY_MAX_REQUEST_BYTES).toBe(INFERENCE_BODY_LIMIT.maxBytes + 1024 * 1024);
+  });
+});
 
 describe('forwarded upstream response headers', () => {
   it('derives the allowlist from the retry headers', () => {
@@ -109,5 +128,130 @@ describe('shared upstream IP and hostname policy helpers', () => {
     expect(isPublicIp('fd00:ec2::254')).toBe(false);
     expect(isPublicIp('2001:100::1')).toBe(false);
     expect(normalizeUpstreamHostname('LLM.Example.COM.')).toBe('llm.example.com');
+  });
+
+  it('validates public hosts and rejects local or non-public literals', () => {
+    expect(validateUpstreamUrlHost('LLM.Example.COM.')).toEqual({
+      allowed: true,
+      hostname: 'llm.example.com',
+      literalAddress: null,
+    });
+    const publicIpv6 = ['2606', '4700', '4700', '0', '0', '0', '0', '1111'].join(':');
+    expect(validateUpstreamUrlHost(`[${publicIpv6}]`)).toEqual({
+      allowed: true,
+      hostname: `[${publicIpv6}]`,
+      literalAddress: publicIpv6,
+    });
+    expect(validateUpstreamUrlHost('localhost')).toEqual({
+      allowed: false,
+      violation: 'non_public_host',
+    });
+    expect(validateUpstreamUrlHost('api.localhost')).toEqual({
+      allowed: false,
+      violation: 'non_public_host',
+    });
+    expect(validateUpstreamUrlHost('127.0.0.1')).toEqual({
+      allowed: false,
+      violation: 'non_public_host',
+    });
+  });
+});
+
+describe('upstream DNS retry policy', () => {
+  it('retries a transient resolver failure once and returns the addresses', async () => {
+    const resolve = vi
+      .fn<(hostname: string, signal: AbortSignal) => Promise<string[]>>()
+      .mockRejectedValueOnce(Object.assign(new Error('servfail'), { code: 'SERVFAIL' }))
+      .mockResolvedValueOnce(['2001:db8::1']);
+
+    await expect(
+      resolveUpstreamHostWithRetry('llm.example.com', resolve, undefined)
+    ).resolves.toEqual(['2001:db8::1']);
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry a definitive no-records answer', async () => {
+    const resolve = vi
+      .fn<(hostname: string, signal: AbortSignal) => Promise<string[]>>()
+      .mockRejectedValue(Object.assign(new Error('not found'), { code: 'ENOTFOUND' }));
+
+    await expect(
+      resolveUpstreamHostWithRetry('missing.example.com', resolve, undefined)
+    ).resolves.toBeNull();
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects immediately when the caller signal is aborted', async () => {
+    const resolve = vi.fn<(hostname: string, signal: AbortSignal) => Promise<string[]>>();
+    const reason = new Error('cancelled');
+
+    await expect(
+      resolveUpstreamHostWithRetry('llm.example.com', resolve, AbortSignal.abort(reason))
+    ).rejects.toBe(reason);
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('prioritizes a transient resolver failure over a no-records answer', () => {
+    const noRecords = Object.assign(new Error('not found'), { code: 'ENODATA' });
+    const transient = Object.assign(new Error('servfail'), { code: 'SERVFAIL' });
+
+    expect(pickSystemResolverError('llm.example.com', [noRecords, transient])).toBe(transient);
+    expect(pickSystemResolverError('llm.example.com', [])).toMatchObject({ code: 'ENODATA' });
+  });
+});
+
+describe('shared pinned upstream address helpers', () => {
+  it('identifies IP families and requested families', () => {
+    expect(familyOfIp('203.0.113.10')).toBe(4);
+    expect(familyOfIp('::1')).toBe(6);
+    expect(requestedAddressFamily(4)).toBe(4);
+    expect(requestedAddressFamily('IPv6')).toBe(6);
+    expect(requestedAddressFamily(0)).toBeNull();
+  });
+
+  it('validates that pinned addresses are present and public', () => {
+    expect(() =>
+      validatePinnedUpstreamAddresses('llm.example.com', ['203.0.113.10'], {
+        isPublicAddress: () => true,
+      })
+    ).not.toThrow();
+    expect(() => validatePinnedUpstreamAddresses('llm.example.com', [])).toThrow(
+      UpstreamAddressUnverifiedError
+    );
+    expect(() => validatePinnedUpstreamAddresses('llm.example.com', ['127.0.0.1'])).toThrow(
+      '127.0.0.1 is not a public address'
+    );
+  });
+
+  it('selects pinned addresses matching the requested family', () => {
+    expect(selectPinnedUpstreamAddresses('llm.example.com', ['203.0.113.10', '::1'], 6)).toEqual([
+      '::1',
+    ]);
+    expect(() =>
+      selectPinnedUpstreamAddresses('llm.example.com', ['203.0.113.10'], 4)
+    ).not.toThrow();
+    expect(() => selectPinnedUpstreamAddresses('llm.example.com', ['203.0.113.10'], 6)).toThrow(
+      'no verified IPv6 address'
+    );
+    expect(() => selectPinnedUpstreamAddresses('llm.example.com', [], null)).toThrow(
+      'no verified address'
+    );
+  });
+
+  it('builds the shared unverified address error shape', () => {
+    const error = new UpstreamAddressUnverifiedError('llm.example.com', 'no verified addresses');
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('UpstreamAddressUnverifiedError');
+    expect(error.code).toBe('ERR_UPSTREAM_ADDRESS_UNVERIFIED');
+    expect(error.message).toBe(
+      'The upstream host llm.example.com was not verified: no verified addresses.'
+    );
+  });
+
+  it('rejects with the abort reason when the signal is already aborted', async () => {
+    const reason = new Error('cancelled');
+    const work = Promise.withResolvers<void>();
+
+    await expect(untilAborted(work.promise, AbortSignal.abort(reason))).rejects.toBe(reason);
   });
 });

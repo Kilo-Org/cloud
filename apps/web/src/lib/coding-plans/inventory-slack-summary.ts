@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { CodingPlanCredentialStatus } from '@kilocode/db/schema-types';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getCodingPlanAvailabilityIntentCounts, getKeyInventoryCounts } from '@/lib/coding-plans';
 import { getCodingPlanCatalog } from '@/lib/coding-plans/pricing';
@@ -41,13 +42,7 @@ export type CodingPlanInventoryTotals = {
   revoked: number;
 };
 
-const KNOWN_STATUSES = new Set([
-  'assigned',
-  'available',
-  'revocation_pending',
-  'revocation_failed',
-  'revoked',
-]);
+const KNOWN_STATUSES = new Set<string>(Object.values(CodingPlanCredentialStatus));
 
 function statusCount(summary: InventoryPlanSummary, status: string): number {
   return summary.statusCounts[status] ?? 0;
@@ -137,12 +132,15 @@ function inventoryTotals(summaries: InventoryPlanSummary[]): CodingPlanInventory
   return summaries.reduce<CodingPlanInventoryTotals>(
     (totals, summary) => ({
       loaded: totals.loaded + summary.loaded,
-      assigned: totals.assigned + statusCount(summary, 'assigned'),
-      available: totals.available + statusCount(summary, 'available'),
+      assigned: totals.assigned + statusCount(summary, CodingPlanCredentialStatus.Assigned),
+      available: totals.available + statusCount(summary, CodingPlanCredentialStatus.Available),
       waitlist: totals.waitlist + summary.waitlist,
-      revocationPending: totals.revocationPending + statusCount(summary, 'revocation_pending'),
-      revocationFailed: totals.revocationFailed + statusCount(summary, 'revocation_failed'),
-      revoked: totals.revoked + statusCount(summary, 'revoked'),
+      revocationPending:
+        totals.revocationPending +
+        statusCount(summary, CodingPlanCredentialStatus.RevocationPending),
+      revocationFailed:
+        totals.revocationFailed + statusCount(summary, CodingPlanCredentialStatus.RevocationFailed),
+      revoked: totals.revoked + statusCount(summary, CodingPlanCredentialStatus.Revoked),
     }),
     {
       loaded: 0,
@@ -177,7 +175,7 @@ function groupSummariesByProvider(
 function formatProviderSummary(providerName: string, summaries: InventoryPlanSummary[]): string {
   const planLines = summaries.map(
     summary =>
-      `${escapeSlackLabel(summary.displayName)} · Available ${formatCount(statusCount(summary, 'available'))} · Assigned ${formatCount(statusCount(summary, 'assigned'))} · Loaded ${formatCount(summary.loaded)} · Waitlist ${formatCount(summary.waitlist)}`
+      `${escapeSlackLabel(summary.displayName)} · Available ${formatCount(statusCount(summary, CodingPlanCredentialStatus.Available))} · Assigned ${formatCount(statusCount(summary, CodingPlanCredentialStatus.Assigned))} · Loaded ${formatCount(summary.loaded)} · Waitlist ${formatCount(summary.waitlist)}`
   );
 
   return [`*${escapeSlackLabel(providerName)}*`, ...planLines].join('\n');
@@ -230,7 +228,7 @@ export function buildCodingPlanInventorySlackNotification(
   const planAvailability = summaries
     .map(
       summary =>
-        `${summary.providerName} ${summary.displayName}: ${formatCount(statusCount(summary, 'available'))} available, ${formatCount(statusCount(summary, 'assigned'))} assigned, ${formatCount(summary.loaded)} loaded, ${formatCount(summary.waitlist)} waitlist`
+        `${summary.providerName} ${summary.displayName}: ${formatCount(statusCount(summary, CodingPlanCredentialStatus.Available))} available, ${formatCount(statusCount(summary, CodingPlanCredentialStatus.Assigned))} assigned, ${formatCount(summary.loaded)} loaded, ${formatCount(summary.waitlist)} waitlist`
     )
     .join('. ');
   const attentionFallback = [

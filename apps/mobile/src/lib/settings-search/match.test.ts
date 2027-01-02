@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { prepareSettingsSearch, type SettingsSearchText } from './match';
 
@@ -52,6 +52,11 @@ describe('prepareSettingsSearch', () => {
     it('keeps astral characters outside a following label match', () => {
       const [result] = search([{ label: '😀 Theme' }], 'theme', 'en');
       expect(result?.ranges).toEqual([{ start: 3, end: 8 }]);
+    });
+
+    it('maps ASCII characters one-to-one with locale lowercasing', () => {
+      const [result] = search([{ label: 'ISIK' }], 'ısık', 'tr');
+      expect(result?.ranges).toEqual([{ start: 0, end: 4 }]);
     });
   });
 
@@ -275,6 +280,15 @@ describe('prepareSettingsSearch', () => {
       ];
       expect(matchedLabels(entries, 'theme')).toEqual(['Theme', 'Sign out', 'Appearance']);
     });
+
+    it('shares folded contexts and keywords across entries', () => {
+      const entries = [
+        { label: 'Alpha', context: 'Appearance', keywords: ['Theme'] },
+        { label: 'Beta', context: 'Appearance', keywords: ['Theme'] },
+      ];
+      expect(matchedLabels(entries, 'appearance')).toEqual(['Alpha', 'Beta']);
+      expect(matchedLabels(entries, 'theme')).toEqual(['Alpha', 'Beta']);
+    });
   });
 
   describe('ranges and queries', () => {
@@ -300,6 +314,44 @@ describe('prepareSettingsSearch', () => {
       expect(search([{ label: 'Theme' }], 'volume', 'en')).toEqual([]);
       expect(search([{ label: 'Theme' }], '', 'en')).toEqual([]);
       expect(search([{ label: 'Theme' }], '   ', 'en')).toEqual([]);
+    });
+  });
+
+  describe('normalization work', () => {
+    it('folds ASCII text without calling Unicode normalization', () => {
+      const normalize = vi.spyOn(String.prototype, 'normalize');
+      try {
+        const query = prepareSettingsSearch(
+          [{ label: 'Theme', context: 'Settings', keywords: ['dark'] }],
+          'tr'
+        );
+        expect(query('theme')).toHaveLength(1);
+        expect(query('dark')).toHaveLength(1);
+        expect(normalize).not.toHaveBeenCalled();
+      } finally {
+        normalize.mockRestore();
+      }
+    });
+
+    it('folds each shared context and keyword once', () => {
+      const normalize = vi.spyOn(String.prototype, 'normalize');
+      try {
+        prepareSettingsSearch([{ label: 'Theme', context: 'Über', keywords: ['é'] }], 'en');
+        const single = normalize.mock.calls.length;
+        normalize.mockClear();
+        prepareSettingsSearch(
+          Array.from({ length: 8 }, (_, index) => ({
+            label: `Theme ${index}`,
+            context: 'Über',
+            keywords: ['é'],
+          })),
+          'en'
+        );
+        expect(single).toBeGreaterThan(0);
+        expect(normalize).toHaveBeenCalledTimes(single);
+      } finally {
+        normalize.mockRestore();
+      }
     });
   });
 });

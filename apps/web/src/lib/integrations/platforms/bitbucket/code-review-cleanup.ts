@@ -1,11 +1,8 @@
 import 'server-only';
 
 import { CODE_REVIEW_CANCELLATION_MESSAGES } from '@kilocode/app-shared/code-review';
-import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
-import {
-  disableBitbucketCodeReviewerForIntegration,
-  type CancelledReviewRow,
-} from '@/lib/code-reviews/db/code-reviews';
+import { disableBitbucketCodeReviewerForIntegration } from '@/lib/code-reviews/db/code-reviews';
+import { interruptCancelledReviews } from './code-review-lifecycle';
 import { revokeBitbucketCodeReviewGrants } from './code-review-grant';
 import { deleteBitbucketCodeReviewWorkspaceWebhooksBestEffort } from './code-review-webhooks';
 
@@ -20,23 +17,6 @@ type BitbucketCodeReviewerIntegrationCleanupInput = {
   workspace?: BitbucketCodeReviewerCleanupWorkspace | null;
 };
 
-async function interruptDisabledBitbucketReviews(
-  cancelledReviews: CancelledReviewRow[]
-): Promise<void> {
-  await Promise.allSettled(
-    cancelledReviews
-      .filter(review => review.prevStatus === 'queued' || review.prevStatus === 'running')
-      .map(review =>
-        codeReviewWorkerClient.cancelReview(
-          review.id,
-          CODE_REVIEW_CANCELLATION_MESSAGES.bitbucketReviewerDisabled,
-          review.latestActiveAttemptId ?? undefined,
-          'user_cancelled'
-        )
-      )
-  );
-}
-
 export async function cleanupBitbucketCodeReviewerForIntegration(
   input: BitbucketCodeReviewerIntegrationCleanupInput
 ): Promise<void> {
@@ -44,7 +24,10 @@ export async function cleanupBitbucketCodeReviewerForIntegration(
     organizationId: input.organizationId,
     integrationId: input.integrationId,
   });
-  const reviewCancellation = interruptDisabledBitbucketReviews(cancelledReviews);
+  const reviewCancellation = interruptCancelledReviews(cancelledReviews, {
+    message: CODE_REVIEW_CANCELLATION_MESSAGES.bitbucketReviewerDisabled,
+    terminalReason: 'user_cancelled',
+  });
   const webhookDeletion = input.workspace
     ? deleteBitbucketCodeReviewWorkspaceWebhooksBestEffort({
         organizationId: input.organizationId,

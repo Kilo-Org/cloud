@@ -211,6 +211,49 @@ describe('useSessionConfigSync mode seeding', () => {
     expect(seen.current).toBe('plan');
   });
 
+  it('falls back when the live sessionConfig clears its mode', async () => {
+    const { renderer, seen } = await mountProbe(
+      spawnedRemoteInputs({
+        spawnedMode: 'reviewer',
+        sessionConfig: { mode: 'debug', model: null, variant: null },
+      })
+    );
+    expect(seen.current).toBe('debug');
+
+    await updateProbe(
+      renderer,
+      spawnedRemoteInputs({
+        spawnedMode: 'reviewer',
+        sessionConfig: { mode: null, model: null, variant: null },
+      }),
+      seen
+    );
+
+    expect(seen.current).toBe('reviewer');
+  });
+
+  it('does not keep the previous session mode when switching to a session with no mode', async () => {
+    const { renderer, seen } = await mountProbe(
+      spawnedRemoteInputs({
+        sessionId: 'k1',
+        sessionConfig: { mode: 'debug', model: null, variant: null },
+      })
+    );
+    expect(seen.current).toBe('debug');
+
+    await updateProbe(
+      renderer,
+      spawnedRemoteInputs({
+        sessionId: 'k2',
+        fetchedData: { mode: null, model: null, variant: null },
+        sessionConfig: null,
+      }),
+      seen
+    );
+
+    expect(seen.current).toBe('code');
+  });
+
   it('does not carry one cloud-agent session model or variant into another', async () => {
     const { renderer, seen } = await mountProbe({
       activeSessionType: 'cloud-agent',

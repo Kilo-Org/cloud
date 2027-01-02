@@ -6,6 +6,16 @@ import { trialRefusalMessage } from '@/lib/trial-refusal-copy';
 export const remoteSpawnFilesNotSupportedToast = () =>
   i18n.t('agentChat.composer.cannotReceiveFiles');
 
+export type CliAttachmentsCapabilities = { attachments?: boolean } | null | undefined;
+
+/**
+ * Optimistic CLI attachments gate: only an explicit `attachments: false`
+ * marks the CLI incapable; an unknown capability stays capable.
+ */
+export function isCliAttachmentsCapable(capabilities: CliAttachmentsCapabilities): boolean {
+  return capabilities?.attachments !== false;
+}
+
 /** The plan-state fields of one membership row from `organizations.list`. */
 export type OrganizationPlanState = {
   organizationId: string;
@@ -107,10 +117,7 @@ export function resolveRemoteSpawnAdmission(input: {
   if (payload === null) {
     return { allowed: true };
   }
-  // Optimistic CLI-capability gate: an instance whose `attachments`
-  // capability is still unknown (`undefined`) may receive files; only an
-  // explicit `attachments: false` blocks the file payload.
-  if (payload.files.length > 0 && instance.capabilities?.attachments === false) {
+  if (payload.files.length > 0 && !isCliAttachmentsCapable(instance.capabilities)) {
     return {
       allowed: false,
       toast: remoteSpawnFilesNotSupportedToast(),

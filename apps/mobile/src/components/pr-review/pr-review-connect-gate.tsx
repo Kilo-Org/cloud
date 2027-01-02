@@ -1,7 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useSegments } from 'expo-router';
 import { PlugZap, ShieldAlert } from '@/components/ui/icons';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -16,7 +16,7 @@ import { ProviderConnectGate } from '@/components/pr-review/pr-review-provider-c
 import { QueryError } from '@/components/query-error';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { launchConnectGateBrowser } from '@/lib/pr-review/connect-gate-platform';
+import { useConnectGateBrowserLaunch } from '@/lib/pr-review/use-connect-gate-browser-launch';
 import {
   PR_REVIEW_GATE_ICON_TILE_CLASS,
   usePrReviewGateIconColor,
@@ -100,7 +100,6 @@ function GitHubConnectGate({
   prRef,
 }: Readonly<{ children: ReactNode; prRef?: ProviderPrRef }>) {
   const trpc = useTRPC();
-  const queryClient = useQueryClient();
   // The current route segments: an arm must not tear down a presented sheet
   // (see `PrReviewGateSurface`).
   const segments = useSegments();
@@ -115,48 +114,32 @@ function GitHubConnectGate({
     })
   );
 
-  const [connecting, setConnecting] = useState(false);
-  const connectAbort = useRef<AbortController | null>(null);
-  useEffect(() => () => connectAbort.current?.abort(), []);
+  const { connecting, launch } = useConnectGateBrowserLaunch();
 
-  const handleConnect = async () => {
-    // A retry supersedes the attempt still waiting: abort it first, so its late
-    // report cannot speak for this one.
-    connectAbort.current?.abort();
-    const controller = new AbortController();
-    connectAbort.current = controller;
-    setConnecting(true);
-    try {
-      const result = await connect.mutateAsync();
-      await launchConnectGateBrowser(result.authorizationUrl, {
-        signal: controller.signal,
-        onOpenFailure: () => void announcingToast.error(t('authErrors.couldNotOpenBrowser')),
-        onReturn: () => {
-          // Detached on purpose: the sheet closing is the user's edge, so the
-          // CTA returns to idle as soon as it happens. A status read that stays
-          // pending (the default `networkMode: 'online'` never settles while the
-          // online manager reports offline) must not keep Connect disabled — the
-          // read's own states carry the outcome, and a real failure renders the
-          // retryable QueryError below.
-          void authorization
-            .refetch()
-            .then(() =>
-              queryClient.invalidateQueries({
-                queryKey: trpc.githubApps.getUserAuthorization.queryKey(),
-              })
-            )
-            .catch(() => undefined);
-          return Promise.resolve();
-        },
-      });
-    } catch {
-      // mutateAsync toasted the server error; keep the gate showing.
-    } finally {
-      if (!controller.signal.aborted) {
-        setConnecting(false);
-      }
-    }
-  };
+  const handleConnect = () =>
+    launch({
+      resolveUrl: async () => {
+        const result = await connect.mutateAsync();
+        return result.authorizationUrl;
+      },
+      onOpenFailure: () => void announcingToast.error(t('authErrors.couldNotOpenBrowser')),
+      onReturn: () => {
+        // Detached on purpose: the sheet closing is the user's edge, so the
+        // CTA returns to idle as soon as it happens. A status read that stays
+        // pending (the default `networkMode: 'online'` never settles while the
+        // online manager reports offline) must not keep Connect disabled — the
+        // read's own states carry the outcome, and a real failure renders the
+        // retryable QueryError below.
+        void (async () => {
+          try {
+            await authorization.refetch();
+          } catch {
+            // Detached on purpose; the query state carries the read's outcome.
+          }
+        })();
+        return Promise.resolve();
+      },
+    });
 
   // A live connection whose grant the server reports as requiring a reconnect (a refused grant,
   // or the unenrolled fallback switched off) cannot mint a token, so the gate offers the

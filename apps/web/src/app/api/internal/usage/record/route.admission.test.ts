@@ -161,7 +161,7 @@ it('awaits a delayed slot grant and persists once a held writer completes', asyn
     expect(response.status).toBe(200);
     expect(persist).toHaveBeenCalledTimes(9);
     expect(acquire).toHaveBeenCalledWith('queue', payload.core.id, {
-      maxWaitMs: 250,
+      maxWaitMs: 1_500,
       signal: expect.any(AbortSignal),
     });
   } finally {
@@ -174,7 +174,7 @@ it('returns the unchanged 429 body when no slot frees within the wait', async ()
   try {
     const startedAt = Date.now();
     const response = await POST(request('queue'));
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(200);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_200);
     expect(response.status).toBe(429);
     await expect(response.json()).resolves.toEqual({
       error: 'Usage writer overloaded',

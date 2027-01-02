@@ -1,6 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import * as z from 'zod';
 import {
+  EndpointInferenceRegionPricingSchema,
   EndpointInferenceRegionSchema,
   EndpointPricingSchema,
   EndpointSchema,
@@ -37,7 +38,9 @@ export function getOpenRouterAliasTarget(
   models: GatewayModelMap,
   modelId: string
 ): string | undefined {
-  return isLatestAliasId(modelId) ? models[modelId]?.alias_target?.slug : undefined;
+  return isLatestAliasId(modelId) && Object.hasOwn(models, modelId)
+    ? models[modelId]?.alias_target?.slug
+    : undefined;
 }
 
 export const NO_ENDPOINTS_RESOURCE = 'no-endpoints-resource';
@@ -145,13 +148,16 @@ export function gatewayModelEndpointsSource(
  * Keeps only `keys` of a jsonb object, so the query returns about as much data as the parsed models
  * hold rather than the raw upstream bodies. Absent keys stay absent, null values stay null, and
  * non-object values pass through unchanged, so the schemas see what they would in the raw body.
- * `nested` picks keys of object members, and `nestedArrays` of each element of array members.
+ * `nested` picks keys of object members, and `nestedArrays` of each element of array members and
+ * of the elements' own object members.
  */
 function pickJsonbKeys(
   value: SQL,
   keys: readonly string[],
   nested: Partial<Record<string, readonly string[]>> = {},
-  nestedArrays: Partial<Record<string, readonly string[]>> = {}
+  nestedArrays: Partial<
+    Record<string, { keys: readonly string[]; nested?: Partial<Record<string, readonly string[]>> }>
+  > = {}
 ): SQL {
   const object = sql`(${value})`;
   const otherKeys = sql`(
@@ -164,12 +170,12 @@ function pickJsonbKeys(
       THEN jsonb_build_object(${key}::text, ${pickJsonbKeys(member, nestedKeys)})
       ELSE '{}'::jsonb END`;
   });
-  const nestedArrayPicks = Object.entries(nestedArrays).map(([key, elementKeys = []]) => {
+  const nestedArrayPicks = Object.entries(nestedArrays).map(([key, element]) => {
     const member = sql`${object}->${key}::text`;
     return sql` || CASE WHEN jsonb_typeof(${member}) = 'array'
       THEN jsonb_build_object(${key}::text, (
         SELECT coalesce(jsonb_agg(
-          ${pickJsonbKeys(sql`elements.element`, elementKeys)} ORDER BY elements.ordinality
+          ${pickJsonbKeys(sql`elements.element`, element?.keys ?? [], element?.nested)} ORDER BY elements.ordinality
         ), '[]'::jsonb)
         FROM jsonb_array_elements(${member}) WITH ORDINALITY AS elements(element, ordinality)
       ))
@@ -190,7 +196,12 @@ function projectEndpoint(endpoint: SQL) {
     endpoint,
     EndpointSchema.keyof().options.filter(key => key !== 'supports_tools'),
     { pricing: EndpointPricingSchema.keyof().options },
-    { inference_regions: EndpointInferenceRegionSchema.keyof().options }
+    {
+      inference_regions: {
+        keys: EndpointInferenceRegionSchema.keyof().options,
+        nested: { pricing: EndpointInferenceRegionPricingSchema.keyof().options },
+      },
+    }
   );
   const parameters = sql`(${endpoint}->'supported_parameters')`;
   return sql`CASE WHEN jsonb_typeof(${parameters}) = 'array'

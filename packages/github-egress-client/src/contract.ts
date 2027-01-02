@@ -35,21 +35,19 @@ export const GITHUB_EGRESS_AUDIENCES = [
 
 export type GitHubEgressAudience = (typeof GITHUB_EGRESS_AUDIENCES)[number];
 
-/** The exact hosts the egress forwards to. A host outside this list is refused. */
-export const GITHUB_EGRESS_HOSTS = ['api.github.com', 'github.com'] as const;
+const HOST_AUDIENCES = {
+  'api.github.com': GITHUB_EGRESS_REST_AUDIENCE,
+  'github.com': GITHUB_EGRESS_GIT_AUDIENCE,
+} as const satisfies Record<string, GitHubEgressAudience>;
 
-export type GitHubEgressHost = (typeof GITHUB_EGRESS_HOSTS)[number];
+/** The exact hosts the egress forwards to. A host outside this list is refused. */
+export const GITHUB_EGRESS_HOSTS = Object.keys(HOST_AUDIENCES) as readonly GitHubEgressHost[];
+
+export type GitHubEgressHost = keyof typeof HOST_AUDIENCES;
 
 /** The audience for a GitHub host, or null when the egress does not serve it. */
 export function githubEgressAudience(host: string): GitHubEgressAudience | null {
-  switch (host) {
-    case 'api.github.com':
-      return GITHUB_EGRESS_REST_AUDIENCE;
-    case 'github.com':
-      return GITHUB_EGRESS_GIT_AUDIENCE;
-    default:
-      return null;
-  }
+  return Object.hasOwn(HOST_AUDIENCES, host) ? HOST_AUDIENCES[host as GitHubEgressHost] : null;
 }
 
 /** A lowercase slug: the caller path segment and the scope's permission part. */
@@ -57,6 +55,36 @@ export const GITHUB_EGRESS_CALLER_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 /** The organization and request id formats the egress accepts. */
 export const GITHUB_EGRESS_UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Bound on the time from sending the request to receiving the egress response headers, not a
+ * streamed body. It must cover the egress setup/upload wait, its upstream response deadline and a
+ * response margin so the service's own typed answer wins over this client's timeout.
+ */
+export const GITHUB_EGRESS_TIMEOUT_MS = 40_000;
+
+/** Reserved for transport between the caller and the egress and writing the response headers. */
+export const GITHUB_EGRESS_TIMEOUT_MARGIN_MS = 1_000;
+
+/**
+ * The service's default connect budget: DNS, setup (queueing, connect, TLS) and the complete
+ * upload share it.
+ */
+export const GITHUB_EGRESS_DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+
+/**
+ * The largest upstream response deadline that still lets the egress answer before the client times
+ * out, for a given connect budget. DNS, setup and the upload can consume the connect timeout
+ * before the upstream deadline starts.
+ */
+export function githubEgressMaxUpstreamTimeoutMs(connectTimeoutMs: number): number {
+  return GITHUB_EGRESS_TIMEOUT_MS - GITHUB_EGRESS_TIMEOUT_MARGIN_MS - connectTimeoutMs;
+}
+
+/** The largest upstream deadline with the default connect budget. */
+export const GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS = githubEgressMaxUpstreamTimeoutMs(
+  GITHUB_EGRESS_DEFAULT_CONNECT_TIMEOUT_MS
+);
 
 /** Carries the STS service token; `Authorization` carries the GitHub credential. */
 export const GITHUB_EGRESS_AUTHORIZATION_HEADER = 'kilo-egress-authorization';

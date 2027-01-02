@@ -18,7 +18,6 @@ import {
 
 interface AdminTablePaginationProps {
   pagination: PaginationMetadata;
-  pageSize: PageSize;
   onPageChange: (page: number) => void;
   onPageSizeChange: (pageSize: PageSize) => void;
   isLoading: boolean;
@@ -26,16 +25,15 @@ interface AdminTablePaginationProps {
 
 export function AdminTablePagination({
   pagination,
-  pageSize,
   onPageChange,
   onPageSizeChange,
   isLoading,
 }: AdminTablePaginationProps) {
-  const { page, total, totalPages } = pagination;
+  const { page, total, totalPages, limit } = pagination;
   const { hasNext, hasPrev } = getPaginationHelpers(pagination);
 
-  const startItem = total === 0 ? 0 : (page - 1) * pageSize + 1;
-  const endItem = Math.min(page * pageSize, total);
+  const startItem = total === 0 ? 0 : (page - 1) * limit + 1;
+  const endItem = Math.min(page * limit, total);
 
   return (
     <div className="flex items-center justify-between px-2">
@@ -43,12 +41,12 @@ export function AdminTablePagination({
         <div className="flex items-center space-x-2">
           <p className="text-sm font-medium">Rows per page</p>
           <Select
-            value={pageSize.toString()}
+            value={limit.toString()}
             onValueChange={value => onPageSizeChange(parseInt(value) as PageSize)}
             disabled={isLoading}
           >
             <SelectTrigger className="h-8 w-[70px]">
-              <SelectValue placeholder={pageSize.toString()} />
+              <SelectValue placeholder={limit.toString()} />
             </SelectTrigger>
             <SelectContent side="top">
               {PAGE_SIZE_OPTIONS.map(size => (

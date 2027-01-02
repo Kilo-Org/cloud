@@ -37,9 +37,10 @@ export function DevAddGitHubInstallationCard({
         setAccountLogin('Kilo-Org');
         // Invalidate queries to refresh the installation status
         void queryClient.invalidateQueries({
-          queryKey: trpc.githubApps.getInstallation.queryKey(
-            organizationId ? { organizationId } : undefined
-          ),
+          queryKey: trpc.githubApps.getInstallation.queryKey({
+            ...(organizationId ? { organizationId } : {}),
+            includeRepositoriesPreview: true,
+          }),
         });
         void queryClient.invalidateQueries({
           queryKey: trpc.githubApps.listIntegrations.queryKey(),

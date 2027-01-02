@@ -44,7 +44,11 @@ const status = vi.hoisted(() => ({
   connected: true,
   gitlabConnected: false,
   loading: false,
+  githubLoading: null as boolean | null,
+  gitlabLoading: null as boolean | null,
   errorCode: null as string | null,
+  hasData: true,
+  fetching: false,
   pending: false,
   mutate: vi.fn(),
   refetch: vi.fn(),
@@ -235,19 +239,21 @@ function reviewerPermission() {
 vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   PERSONAL_SCOPE: 'personal',
   useGitHubStatus: () => ({
-    data: { connected: status.connected },
-    isLoading: status.loading,
+    data: status.hasData ? { connected: status.connected } : undefined,
+    isLoading: status.githubLoading ?? status.loading,
     isError: status.errorCode !== null,
     error: { data: { code: status.errorCode } },
-    isFetching: false,
+    isFetching: status.fetching,
+    isRefetching: status.fetching,
     refetch: status.refetch,
   }),
   useGitLabStatus: () => ({
-    data: { connected: status.gitlabConnected },
-    isLoading: status.loading,
+    data: status.hasData ? { connected: status.gitlabConnected } : undefined,
+    isLoading: status.gitlabLoading ?? status.loading,
     isError: status.errorCode !== null,
     error: { data: { code: status.errorCode } },
-    isFetching: false,
+    isFetching: status.fetching,
+    isRefetching: status.fetching,
     refetch: status.refetch,
   }),
   useReviewConfig: (scope: string, platform: string, options?: { enabled?: boolean }) => {
@@ -391,7 +397,11 @@ beforeEach(() => {
   status.connected = true;
   status.gitlabConnected = false;
   status.loading = false;
+  status.githubLoading = null;
+  status.gitlabLoading = null;
   status.errorCode = null;
+  status.hasData = true;
+  status.fetching = false;
   status.pending = false;
   status.mutate.mockReset();
   status.refetch.mockClear();
@@ -508,6 +518,23 @@ describe.each(['android', 'ios'] as const)('ManualReviewScreen primary action on
     unmount();
   });
 
+  it('holds the loading skeleton for a paused pending status with no cached data', async () => {
+    status.loading = false;
+    status.githubLoading = false;
+    status.gitlabLoading = false;
+    status.hasData = false;
+    status.fetching = false;
+    status.connected = false;
+    status.gitlabConnected = false;
+    const { renderer, unmount } = await renderScreen();
+
+    expect(findAllOfType(renderer.root, 'RowGroup')).toHaveLength(1);
+    expect(findAllOfType(renderer.root, 'Skeleton').length).toBeGreaterThan(0);
+    expect(findAllOfType(renderer.root, 'EmptyState')).toHaveLength(0);
+    expect(findAllOfType(renderer.root, 'ScrollView')).toHaveLength(0);
+    unmount();
+  });
+
   it('holds the connect state’s shape while provider status loads', async () => {
     status.loading = true;
     status.connected = false;
@@ -547,6 +574,7 @@ describe.each(['android', 'ios'] as const)('ManualReviewScreen primary action on
     ['BAD_REQUEST', false, 'not-found'],
   ])('preserves the recovery action for %s', async (code, retryable, variant) => {
     status.connected = false;
+    status.hasData = false;
     status.errorCode = code;
     const { renderer, unmount } = await renderScreen();
     const error = only(findAllOfType(renderer.root, 'QueryError'), 'provider error');
@@ -607,11 +635,87 @@ describe('ManualReviewScreen query gating', () => {
   it('keeps both queries disabled when provider status checks fail', async () => {
     status.connected = false;
     status.gitlabConnected = false;
+    status.hasData = false;
     status.errorCode = 'INTERNAL_SERVER_ERROR';
     const { unmount } = await renderScreen();
 
     expect(hookCalls.reviewConfigCalls.every(call => call.enabled === false)).toBe(true);
     expect(hookCalls.reviewerModelsCalls.every(call => call.enabled === false)).toBe(true);
+
+    unmount();
+  });
+
+  it('keeps cached connected status and the form after a background refetch error', async () => {
+    status.connected = true;
+    status.gitlabConnected = false;
+    status.errorCode = 'INTERNAL_SERVER_ERROR';
+    const { renderer, unmount } = await renderScreen();
+
+    expect(findAllOfType(renderer.root, 'QueryError')).toHaveLength(0);
+    expect(findAllOfType(renderer.root, 'ScrollView').length).toBeGreaterThan(0);
+    expect(hookCalls.reviewConfigCalls.filter(call => call.enabled === true)).toEqual([
+      { scope: 'personal', platform: 'github', enabled: true },
+    ]);
+    expect(hookCalls.reviewerModelsCalls.some(call => call.enabled === true)).toBe(true);
+
+    unmount();
+  });
+
+  it('starts the config and model queries when GitHub settles connected while GitLab still loads', async () => {
+    status.githubLoading = false;
+    status.gitlabLoading = true;
+    status.connected = true;
+    status.gitlabConnected = false;
+    const { renderer, unmount } = await renderScreen();
+
+    expect(hookCalls.reviewConfigCalls.filter(call => call.enabled === true)).toEqual([
+      { scope: 'personal', platform: 'github', enabled: true },
+    ]);
+    expect(hookCalls.reviewerModelsCalls.some(call => call.enabled === true)).toBe(true);
+    expect(findAllOfType(renderer.root, 'ScrollView')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('starts the GitLab config and model queries when GitLab settles connected while GitHub still loads', async () => {
+    status.githubLoading = true;
+    status.gitlabLoading = false;
+    status.connected = false;
+    status.gitlabConnected = true;
+    const { renderer, unmount } = await renderScreen();
+
+    expect(hookCalls.reviewConfigCalls.filter(call => call.enabled === true)).toEqual([
+      { scope: 'personal', platform: 'gitlab', enabled: true },
+    ]);
+    expect(hookCalls.reviewerModelsCalls.some(call => call.enabled === true)).toBe(true);
+    expect(findAllOfType(renderer.root, 'ScrollView')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('keeps both queries disabled when one status settles disconnected while the other loads', async () => {
+    status.githubLoading = false;
+    status.gitlabLoading = true;
+    status.connected = false;
+    status.gitlabConnected = true;
+    const { unmount } = await renderScreen();
+
+    expect(hookCalls.reviewConfigCalls.every(call => call.enabled === false)).toBe(true);
+    expect(hookCalls.reviewerModelsCalls.every(call => call.enabled === false)).toBe(true);
+
+    unmount();
+  });
+
+  it('does not treat cached connected data on a loading status as connected', async () => {
+    status.githubLoading = true;
+    status.gitlabLoading = false;
+    status.connected = true;
+    status.gitlabConnected = false;
+    const { renderer, unmount } = await renderScreen();
+
+    expect(hookCalls.reviewConfigCalls.every(call => call.enabled === false)).toBe(true);
+    expect(hookCalls.reviewerModelsCalls.every(call => call.enabled === false)).toBe(true);
+    expect(findAllOfType(renderer.root, 'ScrollView')).toHaveLength(0);
 
     unmount();
   });
@@ -1269,6 +1373,54 @@ describe('ManualReviewScreen URL validation', () => {
       expect.objectContaining({ url: subPageUrl }),
       expect.anything()
     );
+
+    unmount();
+  });
+
+  it.each([
+    'http://github.com/drain-e2e-labs/notes/pull/42',
+    'https://github.com/drain-e2e-labs/notes/pull/0',
+  ] as const)('rejects a GitHub URL the server would refuse: %s', async invalidUrl => {
+    platformState.OS = 'android';
+    const { renderer, unmount } = await renderScreen();
+
+    act(() => {
+      (propOf(findUrlField(renderer.root), 'onChangeText') as (next: string) => void)(invalidUrl);
+    });
+    const action = only(findAllOfType(renderer.root, 'Button'), 'primary action');
+    act(() => {
+      (propOf(action, 'onPress') as () => void)();
+    });
+
+    const [statusText] = findVisibleStatusTexts(renderer.root);
+    expect(statusText?.props.children).toBe(i18n.t('codeReviewer.manualReview.invalidUrl'));
+    expect(status.mutate).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it.each([
+    'http://gitlab.com/group/project/-/merge_requests/42',
+    'https://gitlab.com/group/project/-/merge_requests/0',
+  ] as const)('rejects a GitLab URL the server would refuse: %s', async invalidUrl => {
+    platformState.OS = 'android';
+    status.connected = false;
+    status.gitlabConnected = true;
+    const { renderer, unmount } = await renderScreen();
+
+    act(() => {
+      (propOf(findUrlField(renderer.root), 'onChangeText') as (next: string) => void)(invalidUrl);
+    });
+    const action = only(findAllOfType(renderer.root, 'Button'), 'primary action');
+    act(() => {
+      (propOf(action, 'onPress') as () => void)();
+    });
+
+    const [statusText] = findVisibleStatusTexts(renderer.root);
+    expect(statusText?.props.children).toBe(
+      i18n.t('codeReviewer.manualReview.invalidMergeRequestUrl')
+    );
+    expect(status.mutate).not.toHaveBeenCalled();
 
     unmount();
   });

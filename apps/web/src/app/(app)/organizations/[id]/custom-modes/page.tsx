@@ -8,18 +8,24 @@ import { rootRouter } from '@/routers/root-router';
 import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
 import { CustomModesLayout } from '@/components/organizations/custom-modes/CustomModesLayout';
+import { toClientOrganizationSettings } from '@/lib/organizations/client-organization';
+import type { Organization } from '@kilocode/db/schema';
 
 async function OrganizationCustomModesPageContent({
   organizationId,
   role,
+  initialOrganization,
 }: {
   organizationId: string;
   role: OrganizationRole;
+  initialOrganization: Pick<Organization, 'id' | 'name' | 'plan' | 'settings'>;
 }) {
   // Seed the modes query so a deep-link reload paints the mode lists on first
   // render instead of flashing loading or error states. A failed or slow
   // prefetch is non-fatal: the client query still fetches and retries.
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   await runBoundedServerPrefetch({
     queryClient,
     prefetch: async ({ isTimedOut, deadlineAt }) => {
@@ -41,9 +47,16 @@ async function OrganizationCustomModesPageContent({
     },
   });
 
+  const dehydratedState = dehydrate(queryClient);
+  queryClient.clear();
+
   return (
-    <HydrationBoundary state={dehydrate(queryClient)}>
-      <CustomModesLayout organizationId={organizationId} role={role} />
+    <HydrationBoundary state={dehydratedState}>
+      <CustomModesLayout
+        organizationId={organizationId}
+        role={role}
+        initialOrganization={initialOrganization}
+      />
     </HydrationBoundary>
   );
 }
@@ -58,7 +71,16 @@ export default async function OrganizationCustomModesPage({
       params={params}
       render={({ organization, role }) => (
         <Suspense>
-          <OrganizationCustomModesPageContent organizationId={organization.id} role={role} />
+          <OrganizationCustomModesPageContent
+            organizationId={organization.id}
+            role={role}
+            initialOrganization={{
+              id: organization.id,
+              name: organization.name,
+              plan: organization.plan,
+              settings: toClientOrganizationSettings(organization.plan, organization.settings),
+            }}
+          />
         </Suspense>
       )}
     />

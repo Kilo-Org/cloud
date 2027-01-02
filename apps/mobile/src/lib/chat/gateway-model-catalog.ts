@@ -92,6 +92,7 @@ function scopeKeyOf(organizationId: string | null | undefined): string {
  * reaches a model that would refuse it and tools keep their default.
  */
 let catalogs = new Map<string, GatewayModelCatalog>();
+let sources = new Map<string, readonly GatewayModelInput[]>();
 const EMPTY_CATALOG: GatewayModelCatalog = new Map();
 const listeners = new Set<() => void>();
 
@@ -104,27 +105,35 @@ export function replaceGatewayModelCatalog(
   byOrganization: Iterable<readonly [string | undefined, readonly GatewayModelInput[]]>
 ): void {
   const next = new Map<string, GatewayModelCatalog>();
+  const nextSources = new Map<string, readonly GatewayModelInput[]>();
   let changed = false;
   for (const [organizationId, models] of byOrganization) {
     const key = scopeKeyOf(organizationId);
-    const projected: GatewayModelCatalog = new Map(
-      models.map(model => [model.id, capabilitiesFrom(model)])
-    );
+    nextSources.set(key, models);
     const held = catalogs.get(key);
-    if (held !== undefined && sameCatalog(held, projected)) {
+    if (held !== undefined && sources.get(key) === models) {
       next.set(key, held);
     } else {
-      next.set(key, projected);
-      changed = true;
+      const projected: GatewayModelCatalog = new Map(
+        models.map(model => [model.id, capabilitiesFrom(model)])
+      );
+      if (held !== undefined && sameCatalog(held, projected)) {
+        next.set(key, held);
+      } else {
+        next.set(key, projected);
+        changed = true;
+      }
     }
   }
   if (!changed && next.size !== catalogs.size) {
     changed = true;
   }
   if (!changed) {
+    sources = nextSources;
     return;
   }
   catalogs = next;
+  sources = nextSources;
   for (const listener of listeners) {
     listener();
   }

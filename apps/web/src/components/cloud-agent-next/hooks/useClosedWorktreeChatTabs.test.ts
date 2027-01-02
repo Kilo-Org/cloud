@@ -31,7 +31,6 @@ const CURRENT_FALLBACK_KEY = [
 ];
 const mockClose = jest.fn();
 const mockReopen = jest.fn();
-const mockReorder = jest.fn();
 const mockReplace = jest.fn();
 const mockImport = jest.fn();
 const mockError = jest.fn();
@@ -46,9 +45,6 @@ const mockTrpc = {
     },
     reopenWorkspaceTab: {
       mutationOptions: () => ({ mutationFn: (input: unknown) => mockReopen(input) }),
-    },
-    reorderWorkspaceTab: {
-      mutationOptions: () => ({ mutationFn: (input: unknown) => mockReorder(input) }),
     },
     replaceWorkspaceTab: {
       mutationOptions: () => ({ mutationFn: (input: unknown) => mockReplace(input) }),
@@ -179,7 +175,7 @@ describe('server-backed workspace chat tabs', () => {
   afterAll(() => dom.cleanup());
   beforeEach(() => {
     jest.clearAllMocks();
-    for (const mutation of [mockClose, mockReopen, mockReorder, mockReplace, mockImport]) {
+    for (const mutation of [mockClose, mockReopen, mockReplace, mockImport]) {
       mutation.mockReset().mockResolvedValue({ worktreeIds: [WORKTREE] });
     }
     mockSummaries.mockReset().mockResolvedValue({ workspaces: [] });
@@ -275,9 +271,17 @@ describe('server-backed workspace chat tabs', () => {
       [SUMMARY_PATH, { input: { organizationId: null } }],
       OTHER_USER_ID
     );
+    const summaryKeyWithoutOrganization = sidebarUserQueryKey(
+      [SUMMARY_PATH, { input: {} }],
+      USER_ID
+    );
+    const oldWithoutOrganization = workspaceSummaryFixture({ name: 'Personal workspace' });
     const tabKeyA = sidebarUserQueryKey(TAB_KEY, USER_ID);
     const tabKeyB = sidebarUserQueryKey(TAB_KEY, OTHER_USER_ID);
     queryClient.setQueryData(summaryKeyA, { workspaces: [oldA] });
+    queryClient.setQueryData(summaryKeyWithoutOrganization, {
+      workspaces: [oldWithoutOrganization],
+    });
     queryClient.setQueryData(summaryKeyB, { workspaces: [oldB] });
     queryClient.setQueryData(tabKeyA, { chats: [] });
     queryClient.setQueryData(tabKeyB, { chats: [] });
@@ -287,6 +291,9 @@ describe('server-backed workspace chat tabs', () => {
     await flush();
 
     expect(queryClient.getQueryData(summaryKeyA)).toMatchObject({
+      workspaces: [{ name: 'Refreshed workspace' }],
+    });
+    expect(queryClient.getQueryData(summaryKeyWithoutOrganization)).toMatchObject({
       workspaces: [{ name: 'Refreshed workspace' }],
     });
     expect(queryClient.getQueryData(summaryKeyB)).toMatchObject({
@@ -372,25 +379,6 @@ describe('server-backed workspace chat tabs', () => {
       worktreeId: WORKTREE,
       oldSessionId: 'b',
       newSessionId: 'pending',
-    });
-  });
-
-  it('sends relative reorder operations', async () => {
-    mockReorder.mockImplementation(async () => {
-      queryClient.setQueryData(SELECTED_TABS_KEY, {
-        workspaces: [summary(['b', 'a'], ['closed'])],
-      });
-      return { worktreeIds: [WORKTREE] };
-    });
-    await render();
-    await act(async () => probe?.reorderChatTab(WORKTREE, 'b', 'a'));
-    await flush();
-    expect(probe?.sessionOrderByWorktree[WORKTREE]).toEqual(['b', 'a']);
-    expect(mockReorder).toHaveBeenCalledWith({
-      organizationId: null,
-      worktreeId: WORKTREE,
-      sessionId: 'b',
-      beforeSessionId: 'a',
     });
   });
 

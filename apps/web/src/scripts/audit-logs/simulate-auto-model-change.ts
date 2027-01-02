@@ -28,7 +28,7 @@ import { organization_audit_logs, organizations } from '@kilocode/db/schema';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { computeSnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
 import {
-  buildAutoChangeMessage,
+  buildAutoChangeAuditEntry,
   computeRelevantChangesForOrg,
   relevantChangesIsEmpty,
 } from '@/lib/organizations/auto-model-change-log';
@@ -143,17 +143,10 @@ export async function run(orgId?: string, scenarioArg?: string): Promise<ScriptO
     return { exitCode: 1 };
   }
 
-  const message = buildAutoChangeMessage(changes);
-  console.log(`Message: ${message}`);
+  const entry = buildAutoChangeAuditEntry(organization.id, changes);
+  console.log(`Message: ${entry.message}`);
 
-  const log = await createAuditLog({
-    action: 'organization.settings.auto_change',
-    actor_id: null,
-    actor_email: null,
-    actor_name: null,
-    message,
-    organization_id: organization.id,
-  });
+  const log = await createAuditLog(entry);
 
   console.log('');
   console.log(`Wrote audit log row id=${log.id} at ${log.created_at}`);

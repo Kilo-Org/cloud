@@ -20,6 +20,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import {
   MAX_ORGANIZATION_SEATS,
+  MAX_ORGANIZATION_SEATS_MESSAGE,
   MIN_ORGANIZATION_SEATS,
   annualDiscountPercent,
   clampOrganizationSeatCount,
@@ -45,7 +46,7 @@ export function SeatsSubscribeCard({
   currentPlan: OrganizationPlan;
   initialUsedSeats?: number;
 }) {
-  const [selectedPlan, setSelectedPlan] = useState<OrganizationPlan>(currentPlan);
+  const [selectedPlanOverride, setSelectedPlanOverride] = useState<OrganizationPlan | null>(null);
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('annual');
   const [seatCount, setSeatCount] = useState<number | null>(null);
   const seededFromDefaults = useRef(false);
@@ -57,10 +58,6 @@ export function SeatsSubscribeCard({
   const resubscribeDefaultsQuery = useResubscribeDefaults(organizationId);
   const subscriptionLink = useOrganizationSubscriptionLink();
   const usedSeats = initialUsedSeats ?? seatUsageQuery.data?.usedSeats;
-
-  useEffect(() => {
-    setSelectedPlan(currentPlan);
-  }, [currentPlan]);
 
   useEffect(() => {
     if (seededFromDefaults.current) return;
@@ -76,8 +73,11 @@ export function SeatsSubscribeCard({
     setSeatCount(Math.max(resubscribeDefaults.defaultSeatCount, usedSeats));
   }, [resubscribeDefaultsQuery.data, usedSeats]);
 
-  const defaultSeatCount = clampOrganizationSeatCount(usedSeats ?? MIN_ORGANIZATION_SEATS);
+  const defaultSeatCount = Math.max(usedSeats ?? MIN_ORGANIZATION_SEATS, MIN_ORGANIZATION_SEATS);
   const effectiveSeatCount = seatCount ?? defaultSeatCount;
+  const exceedsSeatMaximum =
+    effectiveSeatCount > MAX_ORGANIZATION_SEATS || (usedSeats ?? 0) > MAX_ORGANIZATION_SEATS;
+  const selectedPlan = selectedPlanOverride ?? currentPlan;
   const selectedPlanName = selectedPlan === 'teams' ? 'Teams' : 'Enterprise';
   const annualSavingsPercent = annualDiscountPercent(selectedPlan);
   const isPending = subscriptionLink.isPending;
@@ -113,7 +113,7 @@ export function SeatsSubscribeCard({
 
   const decrementDisabled = effectiveSeatCount <= MIN_ORGANIZATION_SEATS || isPending;
   const incrementDisabled = effectiveSeatCount >= MAX_ORGANIZATION_SEATS || isPending;
-  const purchaseDisabled = isPending || usedSeats === undefined;
+  const purchaseDisabled = isPending || usedSeats === undefined || exceedsSeatMaximum;
 
   return (
     <Card className="border-border/60 w-full overflow-hidden rounded-xl shadow-sm">
@@ -169,7 +169,7 @@ export function SeatsSubscribeCard({
             features={TEAMS_FEATURES}
             isSelected={selectedPlan === 'teams'}
             currentPlan={currentPlan}
-            onSelect={() => setSelectedPlan('teams')}
+            onSelect={() => setSelectedPlanOverride('teams')}
           />
 
           <PlanCard
@@ -179,7 +179,7 @@ export function SeatsSubscribeCard({
             features={ENTERPRISE_FEATURES}
             isSelected={selectedPlan === 'enterprise'}
             currentPlan={currentPlan}
-            onSelect={() => setSelectedPlan('enterprise')}
+            onSelect={() => setSelectedPlanOverride('enterprise')}
           />
         </div>
 
@@ -239,6 +239,12 @@ export function SeatsSubscribeCard({
             </div>
           </div>
         </div>
+
+        {exceedsSeatMaximum && (
+          <p role="alert" className="text-center text-sm text-red-400">
+            {MAX_ORGANIZATION_SEATS_MESSAGE}
+          </p>
+        )}
 
         <div className="space-y-3">
           <div className="flex justify-center">

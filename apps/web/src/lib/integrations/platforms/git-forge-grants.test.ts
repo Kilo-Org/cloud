@@ -1,6 +1,3 @@
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
-import { webStsDeployment } from '@/lib/internal-api-auth';
-import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import {
   decodeBrowserSessionCookie,
   existingBrowserSessionSetup,
@@ -9,12 +6,6 @@ import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
 import { createGitForgeGrant, resolveGitForgeGrantSession } from './git-forge-grants';
-
-jest.mock('@/lib/internal-api-auth', () => ({ webStsDeployment: jest.fn() }));
-
-jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
-  stsServiceTokenFrom: jest.fn(),
-}));
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   existingBrowserSessionSetup: jest.fn(),
@@ -33,7 +24,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
   ...jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/lib/uts-bff/browser-session-config'
   ),
-  utsBrowserSessionServingEnvironment: jest.fn(() => 'production'),
   isBrowserSessionBindingCurrent: jest.fn(),
 }));
 
@@ -41,29 +31,14 @@ const USER = 'user-1';
 const ORG = '123e4567-e89b-12d3-a456-426614174030';
 const SCOPE = 'git-token-service:github-user-authorizations.read';
 
-const mockWebStsDeployment = jest.mocked(webStsDeployment);
-const mockStsServiceTokenFrom = jest.mocked(stsServiceTokenFrom);
 const mockExistingBrowserSessionSetup = jest.mocked(existingBrowserSessionSetup);
 const mockDecodeBrowserSessionCookie = jest.mocked(decodeBrowserSessionCookie);
 const mockIsBrowserSessionBindingCurrent = jest.mocked(isBrowserSessionBindingCurrent);
 const mockReadBrowserAuthority = jest.mocked(readBrowserAuthority);
 const mockReadWebSessionPepper = jest.mocked(readWebSessionPepper);
 
-let fetchSpy: jest.SpyInstance;
-
 beforeEach(() => {
   jest.clearAllMocks();
-  fetchSpy = jest.spyOn(globalThis, 'fetch');
-  mockWebStsDeployment.mockResolvedValue({
-    environment: 'production',
-    issuer: STS_ISSUERS.production,
-    origin: 'https://app.example.test',
-  });
-  mockStsServiceTokenFrom.mockResolvedValue('synthetic-sts-token');
-});
-
-afterEach(() => {
-  fetchSpy.mockRestore();
 });
 
 describe('resolveGitForgeGrantSession', () => {

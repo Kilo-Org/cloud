@@ -3,6 +3,7 @@ import {
   decodeWrapperTunnelFrame,
   encodePreviewTunnelFrame,
   PREVIEW_TUNNEL_DATA_MAX_BYTES,
+  PREVIEW_TUNNEL_FRAME_HEADER_BYTES,
   PREVIEW_TUNNEL_WINDOW_BYTES,
 } from './preview-tunnel-protocol.js';
 import {
@@ -104,6 +105,50 @@ describe('InboundBody', () => {
     expect(internals(body).single).toBeNull();
   });
 
+  it('adopts a near-sized decoded data frame without copying its payload', async () => {
+    const body = new InboundBody({ onConsumed: () => {}, onCancel: () => {} });
+    const payload = new Uint8Array(PREVIEW_TUNNEL_DATA_MAX_BYTES);
+    payload[0] = 1;
+    payload[payload.length - 1] = 2;
+    const encoded = encodePreviewTunnelFrame({ type: 'data', stream: 1, bytes: payload });
+    const decoded = decodeWrapperTunnelFrame(encoded);
+    if (!decoded.ok || decoded.frame.type !== 'data') throw new Error('Expected DATA frame');
+    const frameBytes = decoded.frame.bytes;
+    expect(frameBytes.buffer.byteLength - frameBytes.byteLength).toBe(
+      PREVIEW_TUNNEL_FRAME_HEADER_BYTES
+    );
+    expect(body.push(frameBytes)).toBe(true);
+    const single = internals(body).single;
+    expect(single).toBe(frameBytes);
+    expect(single?.buffer).toBe(frameBytes.buffer);
+    expectBytesEqual(single!, payload);
+    const next = await body.stream.getReader().read();
+    expect(next.value).toBe(frameBytes);
+    expectBytesEqual(next.value!, payload);
+    expect(internals(body).single).toBeNull();
+  });
+
+  it('coalesces an adopted frame with a following frame', async () => {
+    const body = new InboundBody({ onConsumed: () => {}, onCancel: () => {} });
+    const firstPayload = new Uint8Array([1, 2, 3, 4]);
+    const secondPayload = new Uint8Array([5, 6, 7]);
+    const first = decodeWrapperTunnelFrame(
+      encodePreviewTunnelFrame({ type: 'data', stream: 1, bytes: firstPayload })
+    );
+    if (!first.ok || first.frame.type !== 'data') throw new Error('Expected DATA frame');
+    expect(body.push(first.frame.bytes)).toBe(true);
+    expect(internals(body).single).toBe(first.frame.bytes);
+    const second = decodeWrapperTunnelFrame(
+      encodePreviewTunnelFrame({ type: 'data', stream: 1, bytes: secondPayload })
+    );
+    if (!second.ok || second.frame.type !== 'data') throw new Error('Expected DATA frame');
+    expect(body.push(second.frame.bytes)).toBe(true);
+    expect(internals(body).single).toBeNull();
+    body.end();
+    const next = await new Response(body.stream).arrayBuffer();
+    expectBytesEqual(new Uint8Array(next), Uint8Array.from([...firstPayload, ...secondPayload]));
+  });
+
   it('grows the receive ring geometrically and linearizes wrapped bytes', async () => {
     const body = new InboundBody({ onConsumed: () => {}, onCancel: () => {} });
     const first = new Uint8Array(60_000).fill(1);
@@ -180,7 +225,8 @@ describe('InboundBody', () => {
     });
     for (const byte of expected) {
       template[template.byteLength - 1] = byte;
-      const decoded = decodeWrapperTunnelFrame(template);
+      // Each decoded frame is a single-use view of its own message buffer.
+      const decoded = decodeWrapperTunnelFrame(template.slice());
       if (!decoded.ok || decoded.frame.type !== 'data' || !body.push(decoded.frame.bytes)) {
         throw new Error('A DATA frame within the receive window must be accepted');
       }
@@ -275,6 +321,76 @@ describe('InboundBody', () => {
     body.push(new Uint8Array(10));
     await body.stream.cancel();
     expect(cancelled).toBe(true);
+    expect(body.buffered).toBe(0);
+  });
+
+  it('discards an ended body when the caller requires discard', async () => {
+    const body = new InboundBody({ onConsumed: () => {}, onCancel: () => {} });
+    body.push(new Uint8Array(10));
+    body.end();
+    body.fail(new Error('authorization expired'), true);
+    expect(body.buffered).toBe(0);
+    await expect(body.stream.getReader().read()).rejects.toThrow('authorization expired');
+  });
+
+  it('delivers synchronously when beforeRead allows and waits when it returns a promise', async () => {
+    let calls = 0;
+    const deferred = Promise.withResolvers<string | null>();
+    const body = new InboundBody({
+      onConsumed: () => {},
+      onCancel: () => {},
+      beforeRead: () => {
+        calls += 1;
+        return calls === 1 ? null : deferred.promise;
+      },
+      onAuthorizationFailure: () => {},
+    });
+    body.push(new Uint8Array([1]));
+    const reader = body.stream.getReader();
+    expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+    expect(calls).toBe(1);
+
+    body.push(new Uint8Array([2]));
+    const read = reader.read();
+    await Promise.resolve();
+    expect(calls).toBe(2);
+    deferred.resolve(null);
+    expect((await read).value).toEqual(new Uint8Array([2]));
+  });
+
+  it('rejects synchronously from beforeRead and reports the authorization failure', async () => {
+    const reasons: string[] = [];
+    const body = new InboundBody({
+      onConsumed: () => {},
+      onCancel: () => {},
+      beforeRead: () => 'Session revoked',
+      onAuthorizationFailure: reason => reasons.push(reason),
+    });
+    body.push(new Uint8Array([1]));
+    await expect(body.stream.getReader().read()).rejects.toThrow('Session revoked');
+    expect(reasons).toEqual(['Session revoked']);
+    expect(body.buffered).toBe(0);
+  });
+
+  it('does not deliver bytes when cancelled while a pre-read check is pending', async () => {
+    const deferred = Promise.withResolvers<string | null>();
+    const body = new InboundBody({
+      onConsumed: () => {},
+      onCancel: () => {},
+      beforeRead: () => deferred.promise,
+      onAuthorizationFailure: () => {},
+    });
+    body.push(new Uint8Array([1]));
+    const reader = body.stream.getReader();
+    const read = reader.read();
+    await Promise.resolve();
+    await reader.cancel();
+    deferred.resolve(null);
+    const outcome = await read.then(
+      next => (next.done ? 'done' : 'value'),
+      () => 'rejected'
+    );
+    expect(outcome).not.toBe('value');
     expect(body.buffered).toBe(0);
   });
 });

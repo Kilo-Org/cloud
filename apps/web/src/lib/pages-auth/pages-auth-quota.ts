@@ -1,12 +1,5 @@
 import 'server-only';
 
-import { and, eq, isNull, sql } from 'drizzle-orm';
-import { organization_memberships, organizations } from '@kilocode/db/schema';
-import {
-  billingOrganization,
-  billingOrganizationJoin,
-  latestBillingOrganizationSeatPurchaseStatus,
-} from '@kilocode/db/organization-entitlement';
 import type { EffectiveOrganizationSsoPolicy } from '@kilocode/app-shared/organizations/sso-policy';
 import type { OrganizationEntitlementSettings } from '@kilocode/organization-entitlement';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
@@ -23,12 +16,29 @@ export type PagesAuthQuotaSignals = {
   paidOrganizationIds: ReadonlySet<string>;
 };
 
-export const EMPTY_PAGES_AUTH_QUOTA_SIGNALS: PagesAuthQuotaSignals = {
-  hasActiveKiloPass: false,
-  paidOrganizationIds: new Set<string>(),
+/**
+ * The subset of a profile organization row needed to classify its paid status.
+ * Structurally compatible with `ProfileOrganizationRow`.
+ */
+export type ProfileOrganizationEntitlementRow = {
+  organization: { id: string };
+  billingEntitlement: {
+    created_at: string;
+    free_trial_end_at: string | null;
+    require_seats: boolean;
+    settings?: OrganizationEntitlementSettings | null;
+  } | null;
+  latestSeatPurchaseStatus: string | null;
 };
 
-async function readHasActiveKiloPass(userId: string, fromDb: DrizzleConnection): Promise<boolean> {
+/**
+ * Loads the user's Kilo Pass status. Fails open so a transient database error
+ * never blocks Pages sign-in or token exchange.
+ */
+export async function loadHasActiveKiloPass(
+  userId: string,
+  fromDb: DrizzleConnection = db
+): Promise<boolean> {
   try {
     const state = await getKiloPassStateForUser(fromDb, userId);
     return state !== null && !isStripeSubscriptionEnded(state.status);
@@ -41,85 +51,33 @@ async function readHasActiveKiloPass(userId: string, fromDb: DrizzleConnection):
   }
 }
 
-async function readPaidOrganizationIdsForUser(
-  userId: string,
-  fromDb: DrizzleConnection,
-  now: Date
-): Promise<ReadonlySet<string>> {
-  try {
-    const billingEntitlementSettings = sql<OrganizationEntitlementSettings>`CASE
-      WHEN ${billingOrganization.id} IS NULL THEN NULL
-      ELSE jsonb_strip_nulls(jsonb_build_object(
-        'oss_sponsorship_tier', ${billingOrganization.settings}->'oss_sponsorship_tier',
-        'suppress_trial_messaging', ${billingOrganization.settings}->'suppress_trial_messaging'
-      ))
-    END`;
-
-    const rows = await fromDb
-      .select({
-        organizationId: organizations.id,
-        billingOrganizationId: billingOrganization.id,
-        billingCreatedAt: billingOrganization.created_at,
-        billingFreeTrialEndAt: billingOrganization.free_trial_end_at,
-        billingRequireSeats: billingOrganization.require_seats,
-        billingSettings: billingEntitlementSettings,
-        latestSeatPurchaseStatus: latestBillingOrganizationSeatPurchaseStatus(),
-      })
-      .from(organization_memberships)
-      .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
-      .leftJoin(billingOrganization, billingOrganizationJoin())
-      .where(
-        and(eq(organization_memberships.kilo_user_id, userId), isNull(organizations.deleted_at))
-      );
-
-    const paidIds = new Set<string>();
-    for (const row of rows) {
-      if (
-        row.billingOrganizationId === null ||
-        row.billingCreatedAt === null ||
-        row.billingRequireSeats === null
-      ) {
-        continue;
-      }
-      const entitlement = classifyOrganizationEntitlement({
-        organization: {
-          created_at: row.billingCreatedAt,
-          free_trial_end_at: row.billingFreeTrialEndAt,
-          require_seats: row.billingRequireSeats,
-          settings: row.billingSettings ?? {},
-        },
-        latestSeatPurchaseStatus: row.latestSeatPurchaseStatus,
-        now,
-      });
-      if (entitlement.displayStatus === 'subscribed') {
-        paidIds.add(row.organizationId.toLowerCase());
-      }
-    }
-    return paidIds;
-  } catch (error) {
-    warnExceptInTest(
-      '[pages-auth/quota] Organization entitlement lookup failed; continuing without paid org tier:',
-      error instanceof Error ? error.name : 'UnknownError'
-    );
-    return new Set<string>();
-  }
-}
-
 /**
- * Loads the user's Kilo Pass status and paid organization memberships in parallel.
- * Both lookups fail open so a transient database error never blocks Pages sign-in
- * or token exchange.
+ * Classifies paid organizations from rows already fetched by
+ * `readProfileOrganizationRows`, avoiding a second primary-database join.
  */
-export async function loadPagesAuthQuotaSignals(
-  userId: string,
-  fromDb: DrizzleConnection = db,
+export function paidOrganizationIdsFromProfileRows(
+  rows: readonly ProfileOrganizationEntitlementRow[],
   now: Date = new Date()
-): Promise<PagesAuthQuotaSignals> {
-  const [hasActiveKiloPass, paidOrganizationIds] = await Promise.all([
-    readHasActiveKiloPass(userId, fromDb),
-    readPaidOrganizationIdsForUser(userId, fromDb, now),
-  ]);
-  return { hasActiveKiloPass, paidOrganizationIds };
+): ReadonlySet<string> {
+  const paidIds = new Set<string>();
+  for (const row of rows) {
+    const billingEntitlement = row.billingEntitlement;
+    if (billingEntitlement === null) {
+      continue;
+    }
+    const entitlement = classifyOrganizationEntitlement({
+      organization: {
+        ...billingEntitlement,
+        settings: billingEntitlement.settings ?? {},
+      },
+      latestSeatPurchaseStatus: row.latestSeatPurchaseStatus,
+      now,
+    });
+    if (entitlement.displayStatus === 'subscribed') {
+      paidIds.add(row.organization.id.toLowerCase());
+    }
+  }
+  return paidIds;
 }
 
 /**

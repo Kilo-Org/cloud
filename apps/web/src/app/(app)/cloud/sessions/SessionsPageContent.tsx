@@ -16,6 +16,7 @@ import { SetPageTitle } from '@/components/SetPageTitle';
 import type { SessionsListItem } from '@/components/cloud-agent/SessionsList';
 import { SessionsList } from '@/components/cloud-agent/SessionsList';
 import { extractRepoFromGitUrl } from '@/components/cloud-agent-next/utils/git-utils';
+import { extractOrganizationIdFromPathname } from '@/lib/organizations/organization-pathname';
 import {
   Dialog,
   DialogContent,
@@ -93,7 +94,8 @@ export function SessionsPageContent({
 
   // Determine if we're in an organization context; the server-passed prop wins so
   // the client query key matches the prefetched `organization.id`.
-  const organizationId = organizationIdProp ?? pathname.match(/^\/organizations\/([^/]+)/)?.[1];
+  const organizationId =
+    organizationIdProp ?? extractOrganizationIdFromPathname(pathname) ?? undefined;
 
   const handleSessionsDeleted = useCallback(
     (event: SessionDeletionEvent) => {

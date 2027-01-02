@@ -42,6 +42,7 @@ type BackendAction = keyof typeof FAILURE_KEYS;
 export function useBackendFormActions({
   fields,
   approvedUrl,
+  bindCredentials,
   onSave,
   setBusy,
   setStatus,
@@ -49,6 +50,7 @@ export function useBackendFormActions({
 }: Readonly<{
   fields: RefObject<BackendFormFields>;
   approvedUrl: RefObject<string | null>;
+  bindCredentials: () => void;
   onSave: (draft: ChatBackendDraft) => void;
   setBusy: (busy: boolean) => void;
   setStatus: (status: string | null) => void;
@@ -60,6 +62,7 @@ export function useBackendFormActions({
   useEffect(() => () => pending.current?.abort(), []);
 
   async function run(action: BackendAction, modelKey?: string, approved = false): Promise<void> {
+    bindCredentials();
     if (!isCurrentAuthEpoch(epoch.current)) {
       setStatus('modelChat.backends.staleBackend');
       return;

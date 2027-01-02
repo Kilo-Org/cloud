@@ -4,8 +4,7 @@ import { useState, useCallback, type KeyboardEvent } from 'react';
 
 import { Loader2, Check, Send, X, AlertCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { useRawTRPCClient } from '@/lib/trpc/utils';
-import { useQuestionContext } from './QuestionContext';
+import { useCloudAgentInteraction } from './QuestionContext';
 import type { QuestionInfo } from '@/types/opencode';
 
 type QuestionToolCardProps = {
@@ -182,13 +181,7 @@ export function QuestionToolCard({ questions, requestId }: QuestionToolCardProps
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const trpcClient = useRawTRPCClient();
-  const {
-    cloudAgentSessionId: sessionId,
-    organizationId,
-    answerQuestion: ctxAnswerQuestion,
-    rejectQuestion: ctxRejectQuestion,
-  } = useQuestionContext();
+  const { answerQuestion, rejectQuestion } = useCloudAgentInteraction();
 
   const questionCount = questions.length;
 
@@ -301,38 +294,13 @@ export function QuestionToolCard({ questions, requestId }: QuestionToolCardProps
     setSubmitError(null);
 
     try {
-      if (ctxAnswerQuestion) {
-        await ctxAnswerQuestion(requestId, answers);
-      } else {
-        if (!sessionId) return;
-        if (organizationId) {
-          await trpcClient.organizations.cloudAgentNext.answerQuestion.mutate(
-            { sessionId, questionId: requestId, answers, organizationId },
-            { context: { skipBatch: true } }
-          );
-        } else {
-          await trpcClient.cloudAgentNext.answerQuestion.mutate(
-            { sessionId, questionId: requestId, answers },
-            { context: { skipBatch: true } }
-          );
-        }
-      }
+      await answerQuestion(requestId, answers);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Failed to submit answer');
     } finally {
       setIsSubmitting(false);
     }
-  }, [
-    requestId,
-    sessionId,
-    organizationId,
-    questions,
-    getEffectiveAnswers,
-    hasAnyAnswer,
-    isSubmitting,
-    trpcClient,
-    ctxAnswerQuestion,
-  ]);
+  }, [requestId, questions, getEffectiveAnswers, hasAnyAnswer, isSubmitting, answerQuestion]);
 
   const handleCustomInputKeyDown = useCallback(
     (questionIndex: number, event: KeyboardEvent<HTMLInputElement>) => {
@@ -358,28 +326,13 @@ export function QuestionToolCard({ questions, requestId }: QuestionToolCardProps
     setSubmitError(null);
 
     try {
-      if (ctxRejectQuestion) {
-        await ctxRejectQuestion(requestId);
-      } else {
-        if (!sessionId) return;
-        if (organizationId) {
-          await trpcClient.organizations.cloudAgentNext.rejectQuestion.mutate(
-            { sessionId, questionId: requestId, organizationId },
-            { context: { skipBatch: true } }
-          );
-        } else {
-          await trpcClient.cloudAgentNext.rejectQuestion.mutate(
-            { sessionId, questionId: requestId },
-            { context: { skipBatch: true } }
-          );
-        }
-      }
+      await rejectQuestion(requestId);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Failed to dismiss question');
     } finally {
       setIsSubmitting(false);
     }
-  }, [requestId, sessionId, organizationId, isSubmitting, trpcClient, ctxRejectQuestion]);
+  }, [requestId, isSubmitting, rejectQuestion]);
 
   // Active question: always expanded, interactive (only if we have a requestId to submit answers)
   if (requestId) {

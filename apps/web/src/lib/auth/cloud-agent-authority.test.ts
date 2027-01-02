@@ -2,6 +2,8 @@ import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import type { User } from '@kilocode/db/schema';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
+import type * as KiloTokenPolicy from '@kilocode/worker-utils/kilo-token-policy';
 import { validateAuthorizationHeader } from '@kilocode/web-shared/lib/tokens';
 import {
   getUserFromAuth,
@@ -9,10 +11,12 @@ import {
 } from '@kilocode/web-shared/lib/user/server';
 import {
   baseProcedure,
+  createCallerFactory,
   createTRPCContext,
   createTRPCRouter,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
+import { workspaceFoldersRouter } from '@/routers/workspace-folders-router';
 import {
   createControlTokenForRequest,
   getResourceDelegationAuthority,
@@ -32,7 +36,24 @@ const mockDirectMembership = jest.fn();
 const mockGetServerSession = jest.fn();
 const mockResolver = jest.fn();
 const mockSsoPolicy = jest.fn();
+const mockWorkspaceSidebarStatus = jest.fn<Promise<{ allowed: boolean }>, []>();
 
+jest.mock('@kilocode/worker-utils/kilo-token-policy', () => {
+  const actual = jest.requireActual<typeof KiloTokenPolicy>(
+    '@kilocode/worker-utils/kilo-token-policy'
+  );
+  return {
+    ...actual,
+    verifyKiloTokenForPolicy: jest.fn(actual.verifyKiloTokenForPolicy),
+  };
+});
+jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
+  createCloudAgentNextClient: () => ({ workspaceSidebarStatus: mockWorkspaceSidebarStatus }),
+  rethrowCloudAgentError: (error: unknown) => {
+    throw error;
+  },
+}));
+jest.mock('@/lib/cloud-agent/session-events', () => ({ queueWorkspaceUpdates: jest.fn() }));
 jest.mock('next/headers', () => ({ headers: () => mockHeaders(), cookies: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'http://localhost:3000',
@@ -181,6 +202,7 @@ beforeEach(() => {
   mockFindUser.mockResolvedValue(user);
   mockMembership.mockResolvedValue(true);
   mockDirectMembership.mockResolvedValue([{ id: 'fixture-membership' }]);
+  mockWorkspaceSidebarStatus.mockResolvedValue({ allowed: true });
   mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
   mockGetServerSession.mockResolvedValue({ kiloUserId: user.id });
   mockResolver.mockResolvedValue('launched');
@@ -491,6 +513,155 @@ describe('scope-preserving control token exchange', () => {
     await expect(
       createControlTokenForRequest(user, 'cloud-agent-next', { headers: bearer(claims) })
     ).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('verified Cloud Agent bearer proof reuse', () => {
+  const orgScope: CloudAgentAuthority = { ...scope, organizationId };
+  const orgHeaders = () => bearer(scopedClaims({ organizationId, cloudAgentAuthority: orgScope }));
+
+  async function verifiedCloudAgentAuthFor(headers: Headers) {
+    const auth = await getUserFromAuth({
+      adminOnly: false,
+      requestHeaders: headers,
+      requestPathname: '/api/trpc/workspaceFolders.grantStatus',
+      verifyBearerForPolicy: true,
+    });
+    return auth.user ? auth.verifiedCloudAgentAuth : undefined;
+  }
+
+  it('runs JWT verification, primary user and direct membership reads once for an org-scoped grantStatus poll', async () => {
+    const headers = orgHeaders();
+    const req = new Request('https://fixture.invalid/api/trpc/workspaceFolders.grantStatus', {
+      headers,
+    });
+    const ctx = await createTRPCContext({
+      req,
+      info: { type: 'query', calls: [{ path: 'workspaceFolders.grantStatus' }] },
+    });
+    expect(ctx.cloudAgentAuthority).toEqual(orgScope);
+    expect(ctx.verifiedCloudAgentAuth).toBeDefined();
+
+    const caller = createCallerFactory(
+      createTRPCRouter({ workspaceFolders: workspaceFoldersRouter })
+    )(ctx);
+    await expect(caller.workspaceFolders.grantStatus({ organizationId })).resolves.toEqual({
+      allowed: true,
+    });
+
+    expect(jest.mocked(verifyKiloTokenForPolicy)).toHaveBeenCalledTimes(1);
+    expect(mockFindUser).toHaveBeenCalledTimes(1);
+    expect(mockDirectMembership).toHaveBeenCalledTimes(1);
+    expect(mockMembership).not.toHaveBeenCalled();
+  });
+
+  it('reuses the verified bearer, primary user and direct membership proof when minting control tokens', async () => {
+    const headers = orgHeaders();
+    const proof = await verifiedCloudAgentAuthFor(headers);
+    expect(proof).toBeDefined();
+    jest.mocked(verifyKiloTokenForPolicy).mockClear();
+    mockFindUser.mockClear();
+    mockDirectMembership.mockClear();
+
+    const issued = await createControlTokenForRequest(user, 'cloud-agent-next', {
+      headers,
+      organizationId,
+      verifiedCloudAgentAuth: proof,
+    });
+
+    expect(jwt.verify(issued.token, secret)).toMatchObject({
+      organizationId,
+      cloudAgentAuthority: orgScope,
+    });
+    expect(jest.mocked(verifyKiloTokenForPolicy)).not.toHaveBeenCalled();
+    expect(mockFindUser).not.toHaveBeenCalled();
+    expect(mockDirectMembership).not.toHaveBeenCalled();
+  });
+
+  it('falls back to full verification and primary reads for an unbranded proof', async () => {
+    const headers = bearer();
+    const issued = await createControlTokenForRequest(user, 'cloud-agent-next', {
+      headers,
+      verifiedCloudAgentAuth: {
+        verifiedBearer: {},
+        user,
+        directOrganizationId: null,
+        bearerDigest: '00',
+      } as never,
+    });
+
+    expect(issued.token).toEqual(expect.any(String));
+    expect(jest.mocked(verifyKiloTokenForPolicy)).toHaveBeenCalledTimes(1);
+    expect(mockFindUser).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to full verification and primary reads when the proof was minted for another bearer', async () => {
+    const proof = await verifiedCloudAgentAuthFor(bearer());
+    expect(proof).toBeDefined();
+    const differentBearer = bearer(scopedClaims({ iat: now - 1 }));
+    jest.mocked(verifyKiloTokenForPolicy).mockClear();
+    mockFindUser.mockClear();
+
+    const issued = await createControlTokenForRequest(user, 'cloud-agent-next', {
+      headers: differentBearer,
+      verifiedCloudAgentAuth: proof,
+    });
+
+    expect(issued.token).toEqual(expect.any(String));
+    expect(jest.mocked(verifyKiloTokenForPolicy)).toHaveBeenCalledTimes(1);
+    expect(mockFindUser).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to full verification and primary reads when the proof belongs to another user', async () => {
+    const headers = bearer();
+    const proof = await verifiedCloudAgentAuthFor(headers);
+    expect(proof).toBeDefined();
+    jest.mocked(verifyKiloTokenForPolicy).mockClear();
+    mockFindUser.mockClear();
+
+    const issued = await createControlTokenForRequest(
+      { ...user, id: 'oauth/other-fixture-user' },
+      'cloud-agent-next',
+      { headers, verifiedCloudAgentAuth: proof }
+    );
+
+    expect(issued.token).toEqual(expect.any(String));
+    expect(jest.mocked(verifyKiloTokenForPolicy)).toHaveBeenCalledTimes(1);
+    expect(mockFindUser).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses inherited parent-org membership without direct membership under verifyBearerForPolicy', async () => {
+    const headers = orgHeaders();
+    mockDirectMembership.mockResolvedValue([]);
+    mockMembership.mockResolvedValue(true);
+
+    const auth = await getUserFromAuth({
+      adminOnly: false,
+      requestHeaders: headers,
+      requestPathname: '/api/user',
+      verifyBearerForPolicy: true,
+    });
+
+    expect(auth.user).toBeNull();
+    expect(auth.authFailedResponse?.status).toBe(403);
+    expect(mockDirectMembership).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an expired scoped token for grantStatus with 401', async () => {
+    const headers = orgHeaders();
+    mockFindUser.mockImplementation(async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(scope.expiresAt * 1000);
+      return user;
+    });
+
+    await expect(
+      createTRPCContext({
+        req: new Request('https://fixture.invalid/api/trpc/workspaceFolders.grantStatus', {
+          headers,
+        }),
+        info: { type: 'query', calls: [{ path: 'workspaceFolders.grantStatus' }] },
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 });
 

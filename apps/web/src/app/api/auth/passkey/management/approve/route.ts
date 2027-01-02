@@ -5,7 +5,7 @@ import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 
-import { readBoundedRequestBytes } from '@/lib/auth/bounded-json';
+import { BoundedJsonTooLargeError, readBoundedFormData } from '@/lib/auth/bounded-json';
 import { approvePasskeyManagementSsoRequest } from '@/lib/auth/passkey-management';
 import {
   buildPasskeyApprovalUrl,
@@ -39,19 +39,13 @@ export const POST = withRestTiming(PASSKEY_APPROVAL_ACTION_PATH, async (request:
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
   }
 
-  const read = await readBoundedRequestBytes(request, MAX_APPROVE_BODY_BYTES);
-  if (!read.ok) {
-    if (read.reason === 'too_large') {
-      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
-    }
-    return NextResponse.redirect(approvalPageUrl('', { error: 'invalid_request' }), 303);
+  let form: FormData | undefined;
+  try {
+    form = await readBoundedFormData(request, MAX_APPROVE_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
   }
-  const contentType = request.headers.get('content-type');
-  const form = contentType
-    ? await new Response(read.bytes, { headers: { 'content-type': contentType } })
-        .formData()
-        .catch(() => undefined)
-    : undefined;
   const parsed = formSchema.safeParse({
     [PASSKEY_APPROVAL_REQUEST_PARAM]: form?.get(PASSKEY_APPROVAL_REQUEST_PARAM),
   });

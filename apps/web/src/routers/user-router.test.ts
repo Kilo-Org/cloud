@@ -1,5 +1,13 @@
 import '@/tests/setup/mock-device-session-realtime';
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { userRouter } from './user-router';
+import { adminRouter } from './admin-router';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   admin_action_audit_logs,
@@ -35,6 +43,12 @@ import type * as FindUserByIdModule from '@kilocode/web-shared/lib/user/find-use
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
 import type * as OrganizationsModule from '@kilocode/web-shared/lib/organizations/organizations';
+
+const testRouter = createTRPCRouter({ user: userRouter, admin: adminRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/email', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/email');
@@ -190,7 +204,12 @@ describe('user router - updateProfile', () => {
       linkedin_url: 'https://linkedin.com/in/testuser',
     });
 
-    expect(result).toEqual({ success: true });
+    expect(result).toEqual({
+      success: true,
+      display_name: testUser.google_user_name,
+      linkedin_url: 'https://linkedin.com/in/testuser',
+      github_url: null,
+    });
 
     const updated = await db.query.kilocode_users.findFirst({
       where: eq(kilocode_users.id, testUser.id),
@@ -205,7 +224,12 @@ describe('user router - updateProfile', () => {
       github_url: 'https://github.com/testuser',
     });
 
-    expect(result).toEqual({ success: true });
+    expect(result).toEqual({
+      success: true,
+      display_name: testUser.google_user_name,
+      linkedin_url: null,
+      github_url: 'https://github.com/testuser',
+    });
 
     const updated = await db.query.kilocode_users.findFirst({
       where: eq(kilocode_users.id, testUser.id),
@@ -221,7 +245,12 @@ describe('user router - updateProfile', () => {
       github_url: 'https://github.com/testuser',
     });
 
-    expect(result).toEqual({ success: true });
+    expect(result).toEqual({
+      success: true,
+      display_name: testUser.google_user_name,
+      linkedin_url: 'https://linkedin.com/in/testuser',
+      github_url: 'https://github.com/testuser',
+    });
 
     const updated = await db.query.kilocode_users.findFirst({
       where: eq(kilocode_users.id, testUser.id),
@@ -242,7 +271,12 @@ describe('user router - updateProfile', () => {
       linkedin_url: null,
     });
 
-    expect(result).toEqual({ success: true });
+    expect(result).toEqual({
+      success: true,
+      display_name: testUser.google_user_name,
+      linkedin_url: null,
+      github_url: null,
+    });
 
     const updated = await db.query.kilocode_users.findFirst({
       where: eq(kilocode_users.id, testUser.id),
@@ -282,11 +316,48 @@ describe('user router - updateProfile', () => {
     ).rejects.toThrow();
   });
 
-  it('returns success when no fields are provided', async () => {
+  it('returns success with the current fields when no fields are provided', async () => {
+    await db
+      .update(kilocode_users)
+      .set({
+        linkedin_url: 'https://linkedin.com/in/current',
+        github_url: 'https://github.com/current',
+      })
+      .where(eq(kilocode_users.id, testUser.id));
+
     const caller = await createCallerForUser(testUser.id);
     const result = await caller.user.updateProfile({});
 
-    expect(result).toEqual({ success: true });
+    expect(result).toEqual({
+      success: true,
+      display_name: testUser.google_user_name,
+      linkedin_url: 'https://linkedin.com/in/current',
+      github_url: 'https://github.com/current',
+    });
+  });
+
+  it('returns the updated display name and preserves untouched fields', async () => {
+    await db
+      .update(kilocode_users)
+      .set({ linkedin_url: 'https://linkedin.com/in/kept' })
+      .where(eq(kilocode_users.id, testUser.id));
+
+    const caller = await createCallerForUser(testUser.id);
+    const result = await caller.user.updateProfile({
+      display_name: 'Renamed Profile User',
+    });
+
+    expect(result).toEqual({
+      success: true,
+      display_name: 'Renamed Profile User',
+      linkedin_url: 'https://linkedin.com/in/kept',
+      github_url: null,
+    });
+
+    await db
+      .update(kilocode_users)
+      .set({ google_user_name: testUser.google_user_name })
+      .where(eq(kilocode_users.id, testUser.id));
   });
 });
 
@@ -1936,6 +2007,28 @@ describe('user router - register push token', () => {
     expect(await caller.user.getMyPushTokens()).toEqual([
       { token, platform: 'ios', appVersion: '1.0.1', locale: null },
     ]);
+  });
+
+  it('looks up an owned Expo token with its locale and app version', async () => {
+    const owner = await createCallerForUser(tokenUser.id);
+    const otherCaller = await createCallerForUser(otherTokenUser.id);
+    const token = 'ExponentPushToken[lookup-fields]';
+    await owner.user.registerPushToken({
+      token,
+      platform: 'android',
+      appVersion: '1.2.3',
+      locale: 'es',
+    });
+
+    const { expo } = await owner.user.lookupDeliveryRegistrations({ expoToken: token });
+    expect(expo).toMatchObject({ locale: 'es', appVersion: '1.2.3' });
+
+    await expect(
+      otherCaller.user.lookupDeliveryRegistrations({ expoToken: token })
+    ).resolves.toEqual({ expo: null, activity: [] });
+    await expect(
+      owner.user.lookupDeliveryRegistrations({ expoToken: 'ExponentPushToken[missing]' })
+    ).resolves.toEqual({ expo: null, activity: [] });
   });
 
   it('can retire the current installation when the notification capability read fails', async () => {

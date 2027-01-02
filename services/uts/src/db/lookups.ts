@@ -66,16 +66,19 @@ export type PatLookupTarget = {
 /**
  * Look up a PAT by hash, optionally filtered by a target.
  *
- * With a target, the audience filter is derived from the matched stored scope (`split_part(scope,
- * ':', 1)`), and the row must match `target.scopes` (any overlap) when present or `target.scope`
- * otherwise; `scopes` takes precedence if both are set. The returned `scope` and `audience` are
- * re-resolved from the first matched stored scope, and the stored `scopes` are narrowed to the
- * matching ones. Expiry is checked with a one-second rounding guard.
+ * With a target that defines `scopes` or `scope`, the query's audience check
+ * (`audience = split_part(scope, ':', 1)`) runs against the stored primary `scope`, and the row
+ * must match `target.scopes` (any overlap) when defined or `target.scope` otherwise; `scopes`
+ * takes precedence if both are set, and an empty `target.scopes` array is defined and matches
+ * nothing. The returned `scope` and `audience` are re-resolved from the first matched stored
+ * scope, and the stored `scopes` are narrowed to the matching ones. Expiry is checked with a
+ * one-second rounding guard.
  *
- * Without a target, the stored function `uts.lookup_pat_v4` still filters by active status,
- * token expiry, and active account, and the row must still satisfy the stored audience filter
- * (`audience = split_part(scope, ':', 1)`). Only the target-derived scope filter and the
- * one-second expiry guard are skipped.
+ * Without a target, or with a target that defines neither `scope` nor `scopes`, the stored
+ * function `uts.lookup_pat_v4` still filters by active status, token expiry, and active account,
+ * and the row must still satisfy the stored audience filter (`audience = split_part(scope, ':',
+ * 1)`). Scope filtering, scope narrowing, and the one-second expiry rounding guard are skipped,
+ * and the row is returned with all stored `scopes`.
  */
 export async function lookupPat(
   store: IdentityStore,

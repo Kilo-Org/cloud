@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act } from 'react';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type * as ModelOptionModule from '@/components/shared/model-option';
@@ -114,10 +114,10 @@ describe('SecurityConfigForm config round-trip', () => {
     expect(buildSecurityConfigSavePayload(formState).autoRemediationRequireApproval).toBe(false);
   });
 
-  it('defaults autoRemediationRequireApproval to true when the config omits it', () => {
+  it('defaults autoRemediationRequireApproval to false when the config omits it', () => {
     const formState = buildSecurityConfigFormState(undefined);
 
-    expect(formState.autoRemediationRequireApproval).toBe(true);
+    expect(formState.autoRemediationRequireApproval).toBe(false);
   });
 });
 
@@ -135,7 +135,7 @@ describe('normalizeSecurityConfigData', () => {
       isEnabled: true,
       autoRemediationEnabledAt: null,
       analysisModelSlug: 'analysis-model',
-      autoRemediationRequireApproval: true,
+      autoRemediationRequireApproval: false,
     });
     expect(normalized?.triageModelSlug).toBeUndefined();
     expect(normalized?.remediationModelSlug).toBeUndefined();
@@ -224,7 +224,7 @@ describe('buildSecurityConfigSaveMutationInput', () => {
 it('shows the repository picker before Security Agent is enabled', () => {
   const html = renderToStaticMarkup(
     React.createElement(SecurityConfigForm, {
-      initialConfig: buildSecurityConfigFormState(undefined),
+      initialConfig: buildSecurityConfigFormState({ repositorySelectionMode: 'selected' }),
       repositories: [
         { id: 1, fullName: 'o/r', name: 'r', private: true, dependabotAlerts: 'enabled' },
       ],
@@ -262,29 +262,13 @@ it('shows repository loading states instead of the empty state while repositorie
 });
 
 it('resets to the shared default form state from the Reset defaults action', async () => {
-  const requireFromHere = createRequire(__filename);
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  const { parseHTML } = requireFromNext('linkedom') as {
-    parseHTML: (html: string) => { window: Window & typeof globalThis; document: Document };
-  };
-  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
-  const container = document.getElementById('root');
-  if (!container) throw new Error('Missing settings form test root');
-
-  const globals = {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    requestAnimationFrame: jest.fn(() => 1),
-    cancelAnimationFrame: jest.fn(),
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const previous = Object.fromEntries(
-    Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)])
-  );
-  Object.assign(globalThis, globals);
+  const dom = installLinkedom({
+    globals: {
+      requestAnimationFrame: jest.fn(() => 1),
+      cancelAnimationFrame: jest.fn(),
+    },
+  });
+  const { window, container } = dom;
   const root = createRoot(container);
   const onSave = jest.fn();
 
@@ -329,36 +313,20 @@ it('resets to the shared default form state from the Reset defaults action', asy
     );
   } finally {
     await act(() => root.unmount());
-    Object.assign(globalThis, previous);
+    dom.cleanup();
   }
 });
 
 it('shows a saved form after enable persists the only draft change', async () => {
-  const requireFromHere = createRequire(__filename);
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  const { parseHTML } = requireFromNext('linkedom') as {
-    parseHTML: (html: string) => { window: Window & typeof globalThis; document: Document };
-  };
-  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
-  const container = document.getElementById('root');
-  if (!container) throw new Error('Missing settings form test root');
-
-  const globals = {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    requestAnimationFrame: jest.fn(() => 1),
-    cancelAnimationFrame: jest.fn(),
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const previous = Object.fromEntries(
-    Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)])
-  );
-  Object.assign(globalThis, globals);
+  const dom = installLinkedom({
+    globals: {
+      requestAnimationFrame: jest.fn(() => 1),
+      cancelAnimationFrame: jest.fn(),
+    },
+  });
+  const { window, container } = dom;
   const root = createRoot(container);
-  const initialConfig = buildSecurityConfigFormState(undefined);
+  const initialConfig = buildSecurityConfigFormState({ repositorySelectionMode: 'selected' });
   const render = (enabled: boolean, config: SecurityConfigFormState) =>
     act(() =>
       root.render(
@@ -394,7 +362,7 @@ it('shows a saved form after enable persists the only draft change', async () =>
     expect(container.textContent).toContain('All changes saved');
   } finally {
     await act(() => root.unmount());
-    Object.assign(globalThis, previous);
+    dom.cleanup();
   }
 });
 
@@ -443,29 +411,13 @@ describe('SecurityConfigForm model catalog gating', () => {
   });
 
   it('loads mapped models immediately when enabled toggles from false to true', async () => {
-    const requireFromHere = createRequire(__filename);
-    const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-    const { parseHTML } = requireFromNext('linkedom') as {
-      parseHTML: (html: string) => { window: Window & typeof globalThis; document: Document };
-    };
-    const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
-    const container = document.getElementById('root');
-    if (!container) throw new Error('Missing settings form test root');
-
-    const globals = {
-      window,
-      document,
-      HTMLElement: window.HTMLElement,
-      Element: window.Element,
-      Node: window.Node,
-      requestAnimationFrame: jest.fn(() => 1),
-      cancelAnimationFrame: jest.fn(),
-      IS_REACT_ACT_ENVIRONMENT: true,
-    };
-    const previous = Object.fromEntries(
-      Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)])
-    );
-    Object.assign(globalThis, globals);
+    const dom = installLinkedom({
+      globals: {
+        requestAnimationFrame: jest.fn(() => 1),
+        cancelAnimationFrame: jest.fn(),
+      },
+    });
+    const { container } = dom;
     const root = createRoot(container);
     const initialConfig = buildSecurityConfigFormState(undefined);
     const render = (enabled: boolean) =>
@@ -500,7 +452,7 @@ describe('SecurityConfigForm model catalog gating', () => {
       expect(models).toContain('openai/gpt:GPT');
     } finally {
       await act(() => root.unmount());
-      Object.assign(globalThis, previous);
+      dom.cleanup();
     }
   });
 });

@@ -10,7 +10,9 @@ import {
   INTERNAL_READ_PROXY_PATHS,
   INTERNAL_READ_PROXY_R2_BUCKETS,
   INTERNAL_READ_PROXY_SQL_MAX_BYTES,
+  POSTHOG_API_BASE,
   POSTHOG_MAX_OFFSET,
+  POSTHOG_PROJECT_ID,
   InternalReadProxyAxiomAplRequestSchema,
   InternalReadProxyAeSqlRequestSchema,
   InternalReadProxyDbQueryRequestSchema,
@@ -108,6 +110,11 @@ describe('internal-read-proxy CLI shared contract', () => {
     expect(internalReadProxyCliContract.tokenPattern).toBe(
       `^kilo_irp_(${internalReadProxyCliContract.services.join('|')})_[A-Za-z0-9_-]{43}$`
     );
+  });
+
+  it('exports the canonical PostHog host and project', () => {
+    expect(POSTHOG_API_BASE).toBe('https://us.posthog.com');
+    expect(POSTHOG_PROJECT_ID).toBe('141915');
   });
 
   it('enforces the shared Pylon window and limit bounds', () => {

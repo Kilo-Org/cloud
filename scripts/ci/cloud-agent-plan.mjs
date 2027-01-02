@@ -17,12 +17,13 @@ export const CAN_TARGETED_TEST_PATTERNS = [
   CAN_POSTGRES_TEST_RE,
 ];
 
+export const CLOUD_AGENT_WORKERS_SHARD_COUNT = 96;
 export const CLOUD_AGENT_UNIT_PARTS = Object.freeze(
   Array.from({ length: 8 }, (_, index) => `unit-${index + 1}`)
 );
 export const CLOUD_AGENT_FULL_PARTS = Object.freeze([
   ...CLOUD_AGENT_UNIT_PARTS,
-  ...Array.from({ length: 48 }, (_, index) => `workers-${index + 1}`),
+  ...Array.from({ length: CLOUD_AGENT_WORKERS_SHARD_COUNT }, (_, index) => `workers-${index + 1}`),
   'wrapper-process',
   ...Array.from({ length: 8 }, (_, index) => `wrapper-other-${index + 1}`),
   'other',
@@ -34,10 +35,16 @@ export const CLOUD_AGENT_TARGETED_PARTS = Object.freeze([
   'wrapper-targeted',
 ]);
 
-// Median seconds per logical part inside the row runner step, from six
-// successful merge-group runs that ran the full plan (2026-12-28): a part's
-// seconds run from the step start, or the previous part's terminal line, to
-// its own terminal line. A part with no entry packs at the default.
+// Weight in seconds per logical part for row packing. Unit, wrapper, and
+// other-* entries come from median row-runner timings across six successful
+// full-plan merge-group runs (2026-12-28); wrapper-other-7 is recalibrated to
+// its solo shard cost (turn.test.ts dominates it), so it never packs beside
+// wrapper-other-8; `other` was remeasured at 21s after its six checks run in
+// parallel (2027-01-01); workers-1..96 entries come from the measured standalone
+// suite durations under the 96-shard weighted LPT workers sequencer plus the
+// ~18s per-invocation Vitest/workerd startup, floored at the 22s pack target so
+// no two worker shards stack onto one sequential row (2027-01-02). A part with
+// no entry packs at default.
 export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
   'unit-1': 26,
   'unit-2': 23,
@@ -47,54 +54,102 @@ export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
   'unit-6': 29,
   'unit-7': 27,
   'unit-8': 26,
-  'workers-1': 54,
-  'workers-2': 32,
-  'workers-3': 48,
-  'workers-4': 46,
-  'workers-5': 44,
-  'workers-6': 58,
-  'workers-7': 42,
-  'workers-8': 46,
-  'workers-9': 31,
-  'workers-10': 36,
-  'workers-11': 46,
-  'workers-12': 28,
-  'workers-13': 52,
-  'workers-14': 32,
-  'workers-15': 46,
-  'workers-16': 42,
-  'workers-17': 54,
-  'workers-18': 37,
-  'workers-19': 58,
-  'workers-20': 46,
-  'workers-21': 64,
-  'workers-22': 34,
-  'workers-23': 35,
-  'workers-24': 35,
-  'workers-25': 62,
-  'workers-26': 30,
-  'workers-27': 46,
-  'workers-28': 32,
+  'workers-1': 47,
+  'workers-2': 47,
+  'workers-3': 47,
+  'workers-4': 45,
+  'workers-5': 45,
+  'workers-6': 45,
+  'workers-7': 45,
+  'workers-8': 45,
+  'workers-9': 45,
+  'workers-10': 44,
+  'workers-11': 44,
+  'workers-12': 42,
+  'workers-13': 42,
+  'workers-14': 41,
+  'workers-15': 41,
+  'workers-16': 40,
+  'workers-17': 40,
+  'workers-18': 40,
+  'workers-19': 39,
+  'workers-20': 39,
+  'workers-21': 38,
+  'workers-22': 38,
+  'workers-23': 38,
+  'workers-24': 38,
+  'workers-25': 37,
+  'workers-26': 37,
+  'workers-27': 37,
+  'workers-28': 37,
   'workers-29': 37,
-  'workers-30': 52,
-  'workers-31': 42,
-  'workers-32': 61,
-  'workers-33': 44,
-  'workers-34': 30,
-  'workers-35': 60,
-  'workers-36': 33,
-  'workers-37': 46,
-  'workers-38': 31,
-  'workers-39': 54,
-  'workers-40': 36,
-  'workers-41': 49,
-  'workers-42': 26,
-  'workers-43': 33,
-  'workers-44': 43,
-  'workers-45': 51,
-  'workers-46': 42,
-  'workers-47': 66,
-  'workers-48': 45,
+  'workers-30': 37,
+  'workers-31': 36,
+  'workers-32': 36,
+  'workers-33': 36,
+  'workers-34': 36,
+  'workers-35': 36,
+  'workers-36': 36,
+  'workers-37': 35,
+  'workers-38': 35,
+  'workers-39': 35,
+  'workers-40': 35,
+  'workers-41': 35,
+  'workers-42': 34,
+  'workers-43': 34,
+  'workers-44': 34,
+  'workers-45': 34,
+  'workers-46': 33,
+  'workers-47': 33,
+  'workers-48': 33,
+  'workers-49': 33,
+  'workers-50': 32,
+  'workers-51': 31,
+  'workers-52': 30,
+  'workers-53': 30,
+  'workers-54': 30,
+  'workers-55': 29,
+  'workers-56': 28,
+  'workers-57': 28,
+  'workers-58': 27,
+  'workers-59': 26,
+  'workers-60': 26,
+  'workers-61': 26,
+  'workers-62': 26,
+  'workers-63': 25,
+  'workers-64': 25,
+  'workers-65': 25,
+  'workers-66': 25,
+  'workers-67': 25,
+  'workers-68': 25,
+  'workers-69': 24,
+  'workers-70': 24,
+  'workers-71': 23,
+  'workers-72': 23,
+  'workers-73': 23,
+  'workers-74': 23,
+  'workers-75': 23,
+  'workers-76': 23,
+  'workers-77': 23,
+  'workers-78': 23,
+  'workers-79': 23,
+  'workers-80': 23,
+  'workers-81': 22,
+  'workers-82': 22,
+  'workers-83': 22,
+  'workers-84': 22,
+  'workers-85': 22,
+  'workers-86': 22,
+  'workers-87': 22,
+  'workers-88': 22,
+  'workers-89': 22,
+  'workers-90': 22,
+  'workers-91': 22,
+  'workers-92': 22,
+  'workers-93': 22,
+  'workers-94': 22,
+  'workers-95': 22,
+  'workers-96': 22,
   'wrapper-process': 5,
   'wrapper-other-1': 27,
   'wrapper-other-2': 42,
@@ -102,15 +157,30 @@ export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
   'wrapper-other-4': 31,
   'wrapper-other-5': 31,
   'wrapper-other-6': 7,
-  'wrapper-other-7': 9,
+  'wrapper-other-7': 30,
   'wrapper-other-8': 23,
-  other: 50,
+  other: 21,
   'other-pg-1': 31,
   'other-pg-2': 40,
   'other-pg-3': 34,
 });
 export const CLOUD_AGENT_DEFAULT_PART_SECONDS = 45;
 export const CLOUD_AGENT_ROW_CAP_SECONDS = 75;
+// Wrapper-other parts are light enough to pack under a higher target
+// without approaching the 47s heaviest worker shard. At 35s the 42s
+// wrapper-other-2 runs solo while the lighter shards still pack cleanly.
+export const CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS = 35;
+
+// Planner pairing target in measured seconds. At the 75s row cap a paired
+// row ran a 68-75s step plus ~20s of setup, so one physical job took 86-89s.
+// At 22s no two measured worker or unit shards pair (the lightest sums
+// exceed it), so each part runs in its own parallel job bounded by its own
+// seconds; a single part over the target still runs alone, and
+// wrapper-other uses its own higher target.
+// Native planning can pass CLOUD_AGENT_LANES=true to pair worker shards into
+// two concurrent lanes; the GHA workflow leaves it unset, so its rows run
+// sequentially.
+export const CLOUD_AGENT_PACK_TARGET_SECONDS = 22;
 
 export function cloudAgentPartSeconds(part) {
   return CLOUD_AGENT_PART_SECONDS[part] ?? CLOUD_AGENT_DEFAULT_PART_SECONDS;
@@ -209,7 +279,7 @@ function packWorkerLanes(members) {
     let fullest = null;
     for (const bin of bins) {
       for (let lane = 0; lane < 2; lane++) {
-        if (bin.totals[lane] > 0 && bin.totals[lane] + seconds > CLOUD_AGENT_ROW_CAP_SECONDS)
+        if (bin.totals[lane] > 0 && bin.totals[lane] + seconds > CLOUD_AGENT_PACK_TARGET_SECONDS)
           continue;
         if (fullest === null || bin.totals[lane] > fullest.total)
           fullest = { bin, lane, total: bin.totals[lane] };
@@ -235,10 +305,10 @@ function packWorkerLanes(members) {
 // Keep the selected logical parts as the source of truth and pack them only
 // for execution. Numeric shards of one family share the runner's per-row
 // setup and services, so packing stays inside a family. Longest first, each
-// part joins the fullest row that stays at or under the cap, which keeps the
-// longest row near the cap with as few rows as the cap allows. A single part
-// over the cap runs alone. Packing covers exactly the selected parts, so it
-// never widens a partial selection.
+// part joins the fullest row that stays at or under the planner's pairing
+// target, which keeps the longest row near the target with as few rows as
+// the target allows. A single part over the target runs alone. Packing
+// covers exactly the selected parts, so it never widens a partial selection.
 export function packCloudAgentParts(parts, { lanes = false } = {}) {
   if (!isValidCloudAgentParts(parts)) return [];
   const selected = new Set(parts);
@@ -249,6 +319,10 @@ export function packCloudAgentParts(parts, { lanes = false } = {}) {
     const members = CANONICAL_CLOUD_AGENT_PARTS.filter(
       part => selected.has(part) && packableFamily(part) === family
     );
+    const packTarget =
+      family === 'wrapper-other'
+        ? CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS
+        : CLOUD_AGENT_PACK_TARGET_SECONDS;
     if (lanes && family === 'workers') {
       for (const row of packWorkerLanes(members))
         pushRow(
@@ -269,7 +343,7 @@ export function packCloudAgentParts(parts, { lanes = false } = {}) {
       const seconds = cloudAgentPartSeconds(part);
       let fullest = null;
       for (const bin of bins) {
-        if (bin.total + seconds > CLOUD_AGENT_ROW_CAP_SECONDS) continue;
+        if (bin.total + seconds > packTarget) continue;
         if (fullest === null || bin.total > fullest.total) fullest = bin;
       }
       if (fullest === null) {

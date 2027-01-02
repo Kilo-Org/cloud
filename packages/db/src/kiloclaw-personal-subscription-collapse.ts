@@ -133,9 +133,10 @@ function compareRowsByCreatedAtAndIdDescending(
 
 async function listPersonalSubscriptionRows(
   executor: PersonalSubscriptionCollapseWriter,
-  userId: string
+  userId: string,
+  options?: { forUpdate?: boolean }
 ): Promise<PersonalSubscriptionRow[]> {
-  const rows = await executor
+  const query = executor
     .select({
       subscription: kiloclaw_subscriptions,
       instance: {
@@ -155,6 +156,9 @@ async function listPersonalSubscriptionRows(
       )
     )
     .orderBy(kiloclaw_subscriptions.created_at, kiloclaw_subscriptions.id);
+  const rows = options?.forUpdate
+    ? await query.for('update', { of: kiloclaw_subscriptions })
+    : await query;
 
   return rows.map(row => ({
     subscription: row.subscription,
@@ -199,29 +203,66 @@ export function isAccessGrantingSubscription(
   return false;
 }
 
+type PersonalSubscriptionCollapseProtectionShape = Pick<
+  KiloClawSubscription,
+  | 'status'
+  | 'suspended_at'
+  | 'trial_ends_at'
+  | 'stripe_subscription_id'
+  | 'stripe_schedule_id'
+  | 'scheduled_plan'
+  | 'pending_conversion'
+  | 'transferred_to_subscription_id'
+>;
+
+/**
+ * Whether a personal subscription row carries entitlement or billing authority
+ * that a destroy collapse must never drop or demote. Only terminal,
+ * non-granting rows (`canceled` / `unpaid`) or expired non-granting trialing
+ * rows with no Stripe subscription, Stripe schedule, or scheduled plan
+ * transition are safe to collapse away.
+ */
+function isProtectedPersonalSubscriptionRow(
+  row: PersonalSubscriptionCollapseProtectionShape,
+  now: Date
+): boolean {
+  if (
+    row.stripe_subscription_id !== null ||
+    row.stripe_schedule_id !== null ||
+    row.scheduled_plan !== null ||
+    row.pending_conversion
+  ) {
+    return true;
+  }
+  if (row.status === 'canceled' || row.status === 'unpaid') return false;
+  if (row.status === 'trialing') return isAccessGrantingSubscription(row, now);
+  return true;
+}
+
 function getHeadSelectionPriority(
-  row: Pick<
-    KiloClawSubscription,
-    'plan' | 'status' | 'stripe_subscription_id' | 'suspended_at' | 'trial_ends_at'
-  >,
+  row: Pick<KiloClawSubscription, 'plan'> & PersonalSubscriptionCollapseProtectionShape,
   now: Date
 ): number {
+  const protectedBonus =
+    row.transferred_to_subscription_id === null && isProtectedPersonalSubscriptionRow(row, now)
+      ? 5
+      : 0;
   if (row.stripe_subscription_id !== null) {
-    return 4;
+    return protectedBonus + 4;
   }
   if (row.plan === 'commit' && row.status === 'active') {
-    return 3;
+    return protectedBonus + 3;
   }
   if (row.plan === 'standard' && row.status === 'active') {
-    return 2;
+    return protectedBonus + 2;
   }
   if (
     (row.status === 'trialing' && row.suspended_at === null && row.trial_ends_at === null) ||
     (row.status !== 'active' && isAccessGrantingSubscription(row, now))
   ) {
-    return 1;
+    return protectedBonus + 1;
   }
-  return 0;
+  return protectedBonus;
 }
 
 function compareRowsByHeadSelectionPriority(
@@ -475,22 +516,36 @@ export async function collapseOrphanPersonalSubscriptionsOnDestroy(params: {
   reason: string;
   userId: string;
 }): Promise<{ updatedSubscriptionIds: string[] }> {
+  const now = new Date();
   const personalRows = await listPersonalSubscriptionRows(params.executor, params.userId);
   const attachedPersonalRows = getAttachedPersonalRows(personalRows);
   const currentRows = getCurrentRows(attachedPersonalRows);
   const aliveCurrentRows = getAliveCurrentRows(attachedPersonalRows);
-
-  if (aliveCurrentRows.length > 1) {
-    throw new PersonalSubscriptionDestroyConflictError({
-      userId: params.userId,
-      instanceId: params.destroyedInstanceId,
-      aliveCount: aliveCurrentRows.length,
-    });
-  }
-
+  const conflictingAliveRows = aliveCurrentRows.filter(row =>
+    isProtectedPersonalSubscriptionRow(row.subscription, now)
+  );
   const aliveRowsAfterDestroy = aliveCurrentRows.filter(
     row => row.instance?.id !== params.destroyedInstanceId
   );
+  const destroyedInstanceHasProtectedCurrentRow = currentRows.some(
+    row =>
+      row.instance?.id === params.destroyedInstanceId &&
+      isProtectedPersonalSubscriptionRow(row.subscription, now)
+  );
+  const hasMultipleProtectedAliveRows = conflictingAliveRows.length > 1;
+
+  if (
+    hasMultipleProtectedAliveRows ||
+    (destroyedInstanceHasProtectedCurrentRow && aliveRowsAfterDestroy.length > 0)
+  ) {
+    throw new PersonalSubscriptionDestroyConflictError({
+      userId: params.userId,
+      instanceId: params.destroyedInstanceId,
+      aliveCount: hasMultipleProtectedAliveRows
+        ? conflictingAliveRows.length
+        : aliveCurrentRows.length,
+    });
+  }
 
   if (aliveRowsAfterDestroy.length > 0) {
     return { updatedSubscriptionIds: [] };
@@ -500,7 +555,6 @@ export async function collapseOrphanPersonalSubscriptionsOnDestroy(params: {
     return { updatedSubscriptionIds: [] };
   }
 
-  const now = new Date();
   const transferPlan = buildTransferPlan({
     rows: personalRows,
     headCandidateRows: attachedPersonalRows,
@@ -515,8 +569,9 @@ export async function collapseOrphanPersonalSubscriptionsOnDestroy(params: {
   const demotionCandidate = updates.find(
     update =>
       attachedPersonalSubscriptionIds.has(update.before.id) &&
+      update.before.transferred_to_subscription_id === null &&
       update.transferredToSubscriptionId !== null &&
-      getHeadSelectionPriority(update.before, now) > 0
+      isProtectedPersonalSubscriptionRow(update.before, now)
   );
 
   if (demotionCandidate) {
@@ -577,6 +632,9 @@ export async function markInstanceDestroyedWithPersonalSubscriptionCollapse(para
   reason: string;
   userId: string;
 }): Promise<DestroyedInstanceRow | null> {
+  const lockedPersonalRows = await listPersonalSubscriptionRows(params.executor, params.userId, {
+    forUpdate: true,
+  });
   const [instanceBefore] = await params.executor
     .select({
       id: kiloclaw_instances.id,
@@ -601,14 +659,25 @@ export async function markInstanceDestroyedWithPersonalSubscriptionCollapse(para
   }
 
   if (instanceBefore.organizationId === null) {
-    const aliveCurrentRows = getAliveCurrentRows(
-      await listPersonalSubscriptionRows(params.executor, params.userId)
+    const now = new Date();
+    const aliveCurrentRows = getAliveCurrentRows(lockedPersonalRows);
+    const conflictingAliveRows = aliveCurrentRows.filter(row =>
+      isProtectedPersonalSubscriptionRow(row.subscription, now)
     );
-    if (aliveCurrentRows.length > 1) {
+    const targetInstanceHasProtectedRow = aliveCurrentRows.some(
+      row =>
+        row.instance?.id === params.instanceId &&
+        isProtectedPersonalSubscriptionRow(row.subscription, now)
+    );
+    const hasOtherAliveRow = aliveCurrentRows.some(row => row.instance?.id !== params.instanceId);
+    const hasMultipleProtectedAliveRows = conflictingAliveRows.length > 1;
+    if (hasMultipleProtectedAliveRows || (targetInstanceHasProtectedRow && hasOtherAliveRow)) {
       throw new PersonalSubscriptionDestroyConflictError({
         userId: params.userId,
         instanceId: params.instanceId,
-        aliveCount: aliveCurrentRows.length,
+        aliveCount: hasMultipleProtectedAliveRows
+          ? conflictingAliveRows.length
+          : aliveCurrentRows.length,
       });
     }
   }

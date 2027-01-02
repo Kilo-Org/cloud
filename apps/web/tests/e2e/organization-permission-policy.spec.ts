@@ -468,7 +468,7 @@ permissionPolicyTest.describe('Enterprise organization lock API', () => {
       });
       async function expectClientContext(
         lockedOrganization: typeof managed | null,
-        bothManaged: boolean
+        managedStates: { managed: boolean; disabled: boolean }
       ) {
         const response = await getProfile('/api/profile?client_context=v1');
         expect(response.status).toBe(200);
@@ -490,15 +490,16 @@ permissionPolicyTest.describe('Enterprise organization lock API', () => {
         expect(clientContext.organizations).toHaveLength(2);
         expect(clientContext.organizations).toEqual(
           expect.arrayContaining([
-            { id: managed.id, managed: true },
-            { id: disabled.id, managed: bothManaged },
+            { id: managed.id, managed: managedStates.managed },
+            { id: disabled.id, managed: managedStates.disabled },
           ])
         );
       }
 
+      await expectClientContext(null, { managed: false, disabled: false });
       const clearManagedLock = await permissionFixture.attachOrganizationLock(managed.id);
       const clearSecondLock = await permissionFixture.attachOrganizationLock(disabled.id);
-      await expectClientContext(managed, false);
+      await expectClientContext(managed, { managed: true, disabled: false });
       expect(isDeepStrictEqual(await readPlainProfile(), plainProfile)).toBe(true);
 
       await permissionFixture.allowPermissionPolicyForDisabledOrganization();
@@ -518,9 +519,9 @@ permissionPolicyTest.describe('Enterprise organization lock API', () => {
       expect(isDeepStrictEqual(await readPlainProfile(), plainProfile)).toBe(true);
 
       await clearSecondLock();
-      await expectClientContext(managed, true);
+      await expectClientContext(managed, { managed: true, disabled: false });
       await clearManagedLock();
-      await expectClientContext(null, true);
+      await expectClientContext(null, { managed: false, disabled: false });
     }
   );
 });

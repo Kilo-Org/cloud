@@ -3,14 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { randomOAuthValue, sha256Base64url } from './uts-dpop';
 import { MobileUtsError } from './uts-error';
-import { createWidgetSigner } from './uts-login';
 import {
   completeNativeSignIn,
   passkeyResponseSchema,
   requestNativeChallenge,
   startNativeEmailSignIn,
 } from './uts-native-signin';
-import { deleteUtsWidgetKey } from './uts-widget-key';
+import { createUtsWidgetKey, deleteUtsWidgetKey, widgetUtsSupported } from './uts-widget-key';
 
 const native = vi.hoisted(() => ({
   attestation: vi.fn(),
@@ -18,6 +17,8 @@ const native = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
+vi.mock('./admission', () => ({ hasAttestationCapability: () => true }));
+vi.mock('./uts-browser', () => ({ openMobileUtsBrowser: vi.fn() }));
 vi.mock('./uts-config', () => ({
   MOBILE_UTS_REDIRECT: 'com.kilocode.kiloapp:/oauth/callback',
   PROFILE_SCOPE: 'kilo-api:profile.read',
@@ -33,14 +34,20 @@ vi.mock('./uts-attestation', () => ({
   buildEmailStartAttestation: native.attestation,
 }));
 vi.mock('./uts-protocol', () => ({
+  nativeWidgetKeySchema: {
+    safeParse: (value: string) => ({ success: value.startsWith('native:') }),
+  },
   readScopedTokens: vi.fn(),
   refreshGrantSchema: { safeParse: (value: string) => ({ success: true, data: value }) },
   requestUtsTokens: vi.fn(),
   revokeMobileGrant: vi.fn(),
   tokenSelection: vi.fn(),
 }));
-vi.mock('./uts-login', () => ({ createWidgetSigner: vi.fn() }));
-vi.mock('./uts-widget-key', () => ({ deleteUtsWidgetKey: vi.fn() }));
+vi.mock('./uts-widget-key', () => ({
+  widgetUtsSupported: vi.fn(),
+  createUtsWidgetKey: vi.fn(),
+  deleteUtsWidgetKey: vi.fn(),
+}));
 vi.mock('./uts-dpop', () => ({
   createDpopKey: vi.fn(),
   dpopThumbprint: vi.fn(),
@@ -272,8 +279,10 @@ describe('native sign-in completion', () => {
   const signal = new AbortController().signal;
 
   beforeEach(() => {
-    vi.mocked(createWidgetSigner).mockReset();
-    vi.mocked(createWidgetSigner).mockResolvedValue({
+    vi.mocked(widgetUtsSupported).mockReset();
+    vi.mocked(widgetUtsSupported).mockResolvedValue(true);
+    vi.mocked(createUtsWidgetKey).mockReset();
+    vi.mocked(createUtsWidgetKey).mockResolvedValue({
       key: 'widget-key',
       thumbprint: 'thumbprint',
     });
@@ -324,5 +333,30 @@ describe('native sign-in completion', () => {
 
     expect(native.fetch).toHaveBeenCalledTimes(1);
     expect(deleteUtsWidgetKey).toHaveBeenCalledExactlyOnceWith('widget-key');
+  });
+
+  it('maps X-Kilo-Attestation-Refused on native email start to device_attestation_refused without reclassifying ordinary invalid_grant', async () => {
+    native.attestation.mockResolvedValue({
+      kind: 'other',
+      attestation: { type: 'play_integrity', proof: 'token' },
+    });
+    native.fetch
+      .mockResolvedValueOnce(jsonResponse(emailChallenge('A'.repeat(43), 'B'.repeat(43))))
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: 'invalid_grant', error_description: 'the device attestation was refused' },
+          { status: 400, headers: { 'X-Kilo-Attestation-Refused': '1' } }
+        )
+      );
+    await expect(startNativeEmailSignIn(EMAIL)).rejects.toMatchObject({
+      code: 'device_attestation_refused',
+    });
+
+    native.fetch
+      .mockResolvedValueOnce(jsonResponse(emailChallenge('C'.repeat(43), 'D'.repeat(43))))
+      .mockResolvedValueOnce(refusal('invalid_grant'));
+    await expect(startNativeEmailSignIn(EMAIL)).rejects.toMatchObject({
+      code: 'invalid_grant',
+    });
   });
 });

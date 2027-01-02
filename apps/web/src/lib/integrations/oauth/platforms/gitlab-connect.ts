@@ -29,11 +29,7 @@ import {
   type SignedOrganizationScopeCredential,
 } from '@/lib/integrations/oauth/common';
 import type { InteractiveOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import {
-  APP_SHELL_FLOW_COOKIE,
-  appShellFlowCookieOptions,
-  createAppShellFlowToken,
-} from '@/lib/integrations/oauth/app-shell-flow';
+import { attachAppShellFlowCookie } from '@/lib/integrations/oauth/app-shell-flow';
 import { APP_SHELL_PREFIX, buildAppShellIntegrationPath } from '@/lib/app-shell/shell-paths';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
 import type { AppShellSession } from '@/lib/app-shell/session';
@@ -143,14 +139,7 @@ export async function startGitLabOAuthConnect(
 
   const response = NextResponse.redirect(url);
   if (shellSession) {
-    response.cookies.set(
-      APP_SHELL_FLOW_COOKIE,
-      await createAppShellFlowToken({
-        session: shellSession,
-        state,
-      }),
-      appShellFlowCookieOptions()
-    );
+    await attachAppShellFlowCookie(response, { session: shellSession, state });
   }
   return response;
 }
@@ -254,14 +243,7 @@ export async function startGitLabOAuthConnectPost(
 
     const response = NextResponse.json({ url });
     if (shellSession) {
-      response.cookies.set(
-        APP_SHELL_FLOW_COOKIE,
-        await createAppShellFlowToken({
-          session: shellSession,
-          state,
-        }),
-        appShellFlowCookieOptions()
-      );
+      await attachAppShellFlowCookie(response, { session: shellSession, state });
     }
     return response;
   } catch (error) {
@@ -366,7 +348,11 @@ async function resolveGitLabOAuthOwner(
   // exists. Asking for the same role set on every start keeps the decision
   // independent of the current row state. Binding a credential is
   // membership-only: a staff or support grant never stands in.
-  await ensureMemberOrganizationAccess(user, organizationId, ORGANIZATION_BILLING_ROLES);
-  await assertOAuthOrganizationSso(ssoContext, organizationId);
+  const [membership, sso] = await Promise.allSettled([
+    ensureMemberOrganizationAccess(user, organizationId, ORGANIZATION_BILLING_ROLES),
+    assertOAuthOrganizationSso(ssoContext, organizationId),
+  ]);
+  if (membership.status === 'rejected') throw membership.reason;
+  if (sso.status === 'rejected') throw sso.reason;
   return { type: 'org', id: organizationId };
 }

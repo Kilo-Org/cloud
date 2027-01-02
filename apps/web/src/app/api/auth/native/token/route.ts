@@ -37,10 +37,8 @@ import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import type { User } from '@kilocode/db/schema';
-import {
-  checkDomainSignInEligibility,
-  type DomainSignInEligibility,
-} from '@/lib/auth/email-signin-eligibility';
+import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import { domainSignInEligibilityResponse } from '@/lib/auth/email-signin-eligibility-response';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import {
   countAdmissionCondition,
@@ -128,18 +126,6 @@ async function revokeAbandonedSession(sessionId: string | undefined) {
   }
 }
 
-function eligibilityResponse(eligibility: Exclude<DomainSignInEligibility, { ok: true }>) {
-  return NextResponse.json(
-    {
-      error: eligibility.errorCode,
-      ...(eligibility.ssoOrganizationId
-        ? { ssoOrganizationId: eligibility.ssoOrganizationId }
-        : {}),
-    },
-    { status: eligibility.status }
-  );
-}
-
 /**
  * A refused user settlement. An unavailable signup is retryable (503); a step-up names the
  * sign-in methods that can finish the signup. An eligible DIFFERENT-OAUTH answers the pending
@@ -166,7 +152,7 @@ async function settlementFailureResponse(
             expiresAt: new Date(row.expires_at).toISOString(),
           },
         },
-        { status: 403 }
+        { status: 403, headers: { 'Cache-Control': 'no-store' } }
       );
     }
   }
@@ -269,7 +255,7 @@ async function checkProviderIdentity(
     throw eligibilityResult.reason;
   }
   if (!eligibilityResult.value.ok) {
-    return eligibilityResponse(eligibilityResult.value);
+    return domainSignInEligibilityResponse(eligibilityResult.value);
   }
   if (linkedResult.status === 'rejected') {
     throw linkedResult.reason;
@@ -294,7 +280,7 @@ async function checkProviderIdentity(
       knownExistingUser: { google_user_email: user.google_user_email },
     });
     if (!accountEligibility.ok) {
-      return eligibilityResponse(accountEligibility);
+      return domainSignInEligibilityResponse(accountEligibility);
     }
   }
   return undefined;
@@ -340,7 +326,7 @@ async function settleNativeSignIn(params: {
       ok: false,
       response: eligibility.ok
         ? NextResponse.json({ error: 'SSO_ERROR' }, { status: 403 })
-        : eligibilityResponse(eligibility),
+        : domainSignInEligibilityResponse(eligibility),
     };
   }
   if (!result.success) {
@@ -364,7 +350,7 @@ async function settleNativeSignIn(params: {
       : {}),
   });
   if (!resolvedEligibility.ok) {
-    return { ok: false, response: eligibilityResponse(resolvedEligibility) };
+    return { ok: false, response: domainSignInEligibilityResponse(resolvedEligibility) };
   }
 
   // A key bound to another account cannot sign this one in. Refused before
@@ -662,7 +648,7 @@ async function deliverNativeSignIn(params: {
     );
     return NextResponse.json(
       { token, created, ...(pendingLink ? { pendingLink } : {}) },
-      { status: 200 }
+      { status: 200, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 
@@ -674,7 +660,7 @@ async function deliverNativeSignIn(params: {
       created,
       ...(pendingLink ? { pendingLink } : {}),
     },
-    { status: 200 }
+    { status: 200, headers: { 'Cache-Control': 'no-store' } }
   );
 }
 
@@ -896,7 +882,7 @@ async function passkeySignIn(
     ...(ssoAuthority !== undefined ? { preloadedSsoAuthority: ssoAuthority } : {}),
   });
   if (!eligibility.ok) {
-    return eligibilityResponse(eligibility);
+    return domainSignInEligibilityResponse(eligibility);
   }
 
   const rateLimited = await userRateLimitResponse(request, user.id);
@@ -1001,7 +987,7 @@ async function emailCodeSignIn(
       : await checkDomainSignInEligibility(email);
     if (!eligibility.ok) {
       phase = 'release';
-      return eligibilityResponse(eligibility);
+      return domainSignInEligibilityResponse(eligibility);
     }
 
     const emailDomain = email.split('@')[1];

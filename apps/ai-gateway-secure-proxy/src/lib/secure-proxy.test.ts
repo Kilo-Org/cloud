@@ -473,7 +473,7 @@ describe('handleSecureProxyRequest', () => {
     );
   });
 
-  it('resolves DNS once and pins the validated IP so a rebinding second lookup cannot occur', async () => {
+  it('resolves DNS once and forwards only the validated IP so a rebinding second lookup cannot occur', async () => {
     const resolveMock = vi
       .fn<ResolveHostAddresses>()
       .mockResolvedValueOnce([PUBLIC_IP])
@@ -486,12 +486,6 @@ describe('handleSecureProxyRequest', () => {
     expect(resolveMock).toHaveBeenCalledTimes(1);
     const call = onlyUpstreamCall(sendMock);
     expect(call.addresses).toEqual([PUBLIC_IP]);
-
-    const answeredAll: unknown[] = [];
-    call.lookup('llm.example.com', { all: true }, (error, addresses) => {
-      answeredAll.push([error, addresses]);
-    });
-    expect(answeredAll).toEqual([[null, [{ address: PUBLIC_IP, family: 4 }]]]);
     expect(resolveMock).toHaveBeenCalledTimes(1);
   });
 

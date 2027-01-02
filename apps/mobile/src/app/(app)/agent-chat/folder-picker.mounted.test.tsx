@@ -1,17 +1,20 @@
-import { act } from '@/test/renderer';
-import { beforeEach, describe, expect, it } from 'vitest';
-
 import {
+  backHandlers,
   bridge,
   bridgeGone,
   findByType,
+  flashListRowCounts,
+  folderPickerSlotClear,
   listFn,
   mount,
+  navigation,
   propOf,
   resetFolderPickerHarness,
   router,
   settle,
 } from './__tests__/folder-picker.mounted.test-helpers';
+import { act } from '@/test/renderer';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 describe('FolderPickerScreen body', () => {
   beforeEach(() => {
@@ -191,4 +194,163 @@ describe('FolderPickerScreen body', () => {
     bridge.currentPath = '';
   });
 });
-// Hardware Back behavior lives in folder-picker.back.mounted.test.tsx.
+
+describe('FolderPickerScreen hardware Back', () => {
+  beforeEach(() => {
+    resetFolderPickerHarness();
+  });
+
+  it('arms exactly one hardware-back listener for the mount lifetime', async () => {
+    listFn.mockResolvedValueOnce({ ok: true, path: '', directories: [] });
+    const renderer = await mount();
+
+    expect(backHandlers.listeners.size).toBe(1);
+    act(() => {
+      renderer.unmount();
+    });
+    expect(backHandlers.listeners.size).toBe(0);
+  });
+
+  it('at the launch frame dismisses the route without committing a folder', async () => {
+    listFn.mockResolvedValueOnce({ ok: true, path: '', directories: [] });
+    const renderer = await mount();
+
+    const results = backHandlers.press();
+    expect(results).toEqual([true]);
+    expect(router.back).toHaveBeenCalledTimes(1);
+    expect(bridge.onSelect).not.toHaveBeenCalled();
+    expect(folderPickerSlotClear).not.toHaveBeenCalled();
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('at a nested frame pops the drill first and keeps the sheet open', async () => {
+    listFn.mockResolvedValueOnce({
+      ok: true,
+      path: '',
+      directories: [{ name: 'src', path: 'src' }],
+    });
+    listFn.mockResolvedValueOnce({ ok: true, path: 'src', directories: [] });
+    const renderer = await mount();
+    const folder = findByType(renderer.root, 'Pressable')[0];
+    if (!folder) {
+      throw new Error('folder row did not mount');
+    }
+    const pressFolder = folder.props.onPress as () => void;
+    act(() => {
+      pressFolder();
+    });
+    await settle();
+
+    // Back at a nested frame: consumed by the drill (sheet stays open).
+    expect(backHandlers.press()).toEqual([true]);
+    expect(router.back).not.toHaveBeenCalled();
+    await settle();
+    // The drill restored the parent listing: the launch frame's rows are back.
+    expect(findByType(renderer.root, 'FlashList')).toHaveLength(1);
+
+    // A second Back at the launch frame dismisses the route.
+    expect(backHandlers.press()).toEqual([true]);
+    expect(router.back).toHaveBeenCalledTimes(1);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('pops each nested frame synchronously for rapid Back presses and restores the root listing', async () => {
+    listFn.mockResolvedValueOnce({
+      ok: true,
+      path: '',
+      directories: [{ name: 'src', path: 'src' }],
+    });
+    listFn.mockResolvedValueOnce({
+      ok: true,
+      path: 'src',
+      directories: [{ name: 'lib', path: 'src/lib' }],
+    });
+    listFn.mockResolvedValueOnce({ ok: true, path: 'src/lib', directories: [] });
+    const renderer = await mount();
+
+    const rootFolder = findByType(renderer.root, 'Pressable')[0];
+    if (!rootFolder) {
+      throw new Error('root folder row did not mount');
+    }
+    act(() => {
+      (rootFolder.props.onPress as () => void)();
+    });
+    await settle();
+    const childFolder = findByType(renderer.root, 'Pressable')[0];
+    if (!childFolder) {
+      throw new Error('child folder row did not mount');
+    }
+    act(() => {
+      (childFolder.props.onPress as () => void)();
+    });
+    await settle();
+
+    expect(backHandlers.press()).toEqual([true]);
+    expect(backHandlers.press()).toEqual([true]);
+    await settle();
+
+    // Both rapid presses popped a frame: the launch listing (served from
+    // cache) is on screen, not a skeleton.
+    expect(findByType(renderer.root, 'Skeleton')).toHaveLength(0);
+    const restored = findByType(renderer.root, 'Pressable');
+    expect(restored).toHaveLength(1);
+    expect(propOf(restored[0], 'accessibilityLabel')).toBe('src');
+    expect(listFn.mock.calls.map(call => call[2])).toEqual([undefined, 'src', 'src/lib']);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('restores a cached parent in one ready commit without a skeleton frame', async () => {
+    listFn.mockResolvedValueOnce({
+      ok: true,
+      path: '',
+      directories: [{ name: 'src', path: 'src' }],
+    });
+    listFn.mockResolvedValueOnce({
+      ok: true,
+      path: 'src',
+      directories: [{ name: 'lib', path: 'src/lib' }],
+    });
+    const renderer = await mount();
+    const folder = findByType(renderer.root, 'Pressable')[0];
+    if (!folder) {
+      throw new Error('folder row did not mount');
+    }
+    await act(() => {
+      (folder.props.onPress as () => void)();
+    });
+    await settle();
+
+    flashListRowCounts.length = 0;
+    act(() => {
+      backHandlers.press();
+    });
+    await settle();
+
+    // A cached parent renders its rows on the first commit; no intermediate
+    // skeleton commit (row count 0) may precede them.
+    expect(flashListRowCounts).toEqual([1]);
+    expect(findByType(renderer.root, 'Skeleton')).toHaveLength(0);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('ignores hardware Back while the route is not focused', async () => {
+    listFn.mockResolvedValueOnce({ ok: true, path: '', directories: [] });
+    const renderer = await mount();
+    navigation.state.focused = false;
+
+    const results = backHandlers.press();
+    expect(results).toEqual([false]);
+    expect(router.back).not.toHaveBeenCalled();
+    act(() => {
+      renderer.unmount();
+    });
+  });
+});

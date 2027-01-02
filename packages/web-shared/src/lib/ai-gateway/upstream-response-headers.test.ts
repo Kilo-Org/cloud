@@ -5,10 +5,26 @@ import {
 } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import {
   FORWARDED_UPSTREAM_HEADERS,
+  KILO_CREDITS_FALLBACK_HEADER,
   RETRY_HEADERS,
   getOutputHeaders,
+  setKiloCreditsFallbackHeader,
   wrapInSafeNextResponse,
 } from './upstream-response-headers';
+
+describe('setKiloCreditsFallbackHeader', () => {
+  it('marks a response that fell back to Kilo credits', () => {
+    const response = setKiloCreditsFallbackHeader(new Response(null), true);
+
+    expect(response.headers.get(KILO_CREDITS_FALLBACK_HEADER)).toBe('true');
+  });
+
+  it('omits the header when the request did not fall back', () => {
+    const response = setKiloCreditsFallbackHeader(new Response(null), false);
+
+    expect(response.headers.get(KILO_CREDITS_FALLBACK_HEADER)).toBeNull();
+  });
+});
 
 describe('wrapInSafeNextResponse', () => {
   it.each<Record<string, string>>([{}, { 'content-type': '' }])(

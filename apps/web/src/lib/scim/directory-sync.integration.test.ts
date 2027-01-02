@@ -24,6 +24,10 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
 import { ensureAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/ensure';
 import { readCachedOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import {
+  clearProfileRedirectPathCache,
+  readCachedProfileRedirectPath,
+} from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 
 import {
@@ -223,6 +227,7 @@ beforeEach(() => {
   mockDestroy.mockReset();
   mockDestroy.mockResolvedValue({ ok: true });
   jest.mocked(invalidateOrganizationSessionAccess).mockClear();
+  clearProfileRedirectPathCache();
   jest.mocked(closeCloudAgentOrgStreams).mockClear();
   jest.mocked(disconnectLeavingFamilyReviewLinks).mockReset();
   jest.mocked(disconnectLeavingFamilyReviewLinks).mockResolvedValue(undefined);
@@ -2585,6 +2590,34 @@ describe('upsertDirectoryUser', () => {
     expect(row.external_id).toBe(`directory_user_A_${suffix}`);
   });
 
+  test('binds an unbound legacy account whose null normalized email is an alias', async () => {
+    await seedOrganizationWithDomain('example.test');
+    const directoryEmail = `legacy-alias-${suffix}@example.test`;
+    const legacy = await insertTestUser({
+      google_user_email: `legacy-alias-${suffix}+old@example.test`,
+      google_user_name: 'Legacy Aliased',
+      normalized_email: null,
+    });
+    createdUserIds.push(legacy.id);
+
+    const result = await upsertDirectoryUser(externalId, {
+      directoryId,
+      email: directoryEmail,
+      firstName: 'Legacy',
+      lastName: 'Aliased',
+    });
+
+    expect(result).toEqual({ id: legacy.id, created: false });
+    const shadow = await db
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.google_user_email, directoryEmail));
+    expect(shadow).toHaveLength(0);
+    const [row] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, legacy.id));
+    expect(row.external_id).toBe(externalId);
+    expect(row.google_user_email).toBe(`legacy-alias-${suffix}+old@example.test`);
+  });
+
   test('keeps the refused address out of the error it returns', async () => {
     const organizationId = await seedOrganization();
     await db.insert(organization_sso_domains).values({
@@ -3401,6 +3434,19 @@ describe('directory membership', () => {
 });
 
 describe('revokeAllDirectoryMemberships', () => {
+  function landingPathLoader() {
+    let loads = 0;
+    return {
+      load: async () => {
+        loads += 1;
+        return { path: `/profile?load=${loads}`, relatedOrganizationIds: [] };
+      },
+      get loads() {
+        return loads;
+      },
+    };
+  }
+
   async function seedMemberOfManyGroups() {
     const parentId = await seedOrganization();
     const userId = await seedUser();
@@ -3430,6 +3476,10 @@ describe('revokeAllDirectoryMemberships', () => {
 
   test('cleans up after the committed chunks when a later chunk fails', async () => {
     const { userId } = await seedMemberOfManyGroups();
+    const loader = landingPathLoader();
+    await readCachedProfileRedirectPath(userId, false, loader.load);
+    await readCachedProfileRedirectPath(userId, false, loader.load);
+    expect(loader.loads).toBe(1);
     const invalidate = jest.mocked(invalidateOrganizationSessionAccess);
     invalidate.mockClear();
     const transaction = db.transaction.bind(db);
@@ -3446,6 +3496,9 @@ describe('revokeAllDirectoryMemberships', () => {
       intercept.mockRestore();
     }
 
+    await readCachedProfileRedirectPath(userId, false, loader.load);
+    expect(loader.loads).toBe(2);
+
     const remaining = await db
       .select({ id: organization_memberships.organization_id })
       .from(organization_memberships)
@@ -3454,6 +3507,24 @@ describe('revokeAllDirectoryMemberships', () => {
     expect(remaining.length).toBeGreaterThan(0);
     expect(cleaned.size).toBe(72 - remaining.length);
     expect(remaining.filter(({ id }) => cleaned.has(id))).toEqual([]);
+  });
+
+  test('invalidates the user profile redirect path cache after revoking memberships', async () => {
+    await seedOrganization();
+    await seedSubOrganization();
+    const userId = await seedUser();
+    await addDirectoryMembership({ directoryGroupId, externalId });
+    const loader = landingPathLoader();
+    await readCachedProfileRedirectPath(userId, false, loader.load);
+    await readCachedProfileRedirectPath(userId, false, loader.load);
+    expect(loader.loads).toBe(1);
+
+    const result = await revokeAllDirectoryMemberships(externalId, { directoryId });
+    expect(result.kiloUserId).toBe(userId);
+    expect(result.revokedOrganizationIds.length).toBeGreaterThan(0);
+
+    await readCachedProfileRedirectPath(userId, false, loader.load);
+    expect(loader.loads).toBe(2);
   });
 
   test('revokes more groups than one chunk holds, and the parent last', async () => {
@@ -4519,6 +4590,71 @@ describe('deleteDirectoryOrganization', () => {
       .from(organizations)
       .where(eq(organizations.id, groupId));
     expect(groupRow.deletedAt).not.toBeNull();
+  });
+
+  test('disconnects review links for stranded customer-created sub-organizations on root deletion', async () => {
+    const parentId = await seedOrganization();
+    const groupId = await seedSubOrganization();
+    const [firstStrandedId, secondStrandedId] = await seedManualChildren(parentId, 2, 'stranded');
+    jest
+      .mocked(disconnectLeavingFamilyReviewLinks)
+      .mockRejectedValueOnce(new Error('unlink failed'));
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(deleteDirectoryOrganization(directoryId)).resolves.toEqual({
+        id: parentId,
+        deleted: true,
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    const calls = jest.mocked(disconnectLeavingFamilyReviewLinks).mock.calls.map(([arg]) => arg);
+    expect(calls).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ organizationId: parentId, previousRootOrganizationId: parentId }),
+        expect.objectContaining({ organizationId: groupId, previousRootOrganizationId: parentId }),
+        expect.objectContaining({
+          organizationId: firstStrandedId,
+          previousRootOrganizationId: parentId,
+        }),
+        expect.objectContaining({
+          organizationId: secondStrandedId,
+          previousRootOrganizationId: parentId,
+        }),
+      ])
+    );
+  });
+
+  test('does not disconnect review links for unbound children when releasing an adopted root', async () => {
+    const adoptedDomain = `disconnect-adopted-stranded-${suffix}.test`;
+    const adoptedRoot = await createOrganization(`Adopted Root ${suffix}`, null);
+    trackOrganization(adoptedRoot.id);
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: adoptedRoot.id, domain: adoptedDomain });
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [{ domain: adoptedDomain, state: 'verified', verificationStrategy: 'dns' }],
+    });
+    await expect(
+      upsertDirectoryOrganization(directoryId, {
+        workOSOrganizationId,
+        name: `Ignored ${suffix}`,
+      })
+    ).resolves.toEqual({ id: adoptedRoot.id, created: false });
+    const [unboundChildId] = await seedManualChildren(adoptedRoot.id, 1, 'adopted-stranded');
+
+    await expect(deleteDirectoryOrganization(directoryId)).resolves.toEqual({
+      id: adoptedRoot.id,
+      deleted: true,
+    });
+
+    const calls = jest.mocked(disconnectLeavingFamilyReviewLinks).mock.calls.map(([arg]) => arg);
+    expect(calls).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ organizationId: unboundChildId })])
+    );
   });
 
   test('releases an adopted root and a manually bound child without deleting them', async () => {

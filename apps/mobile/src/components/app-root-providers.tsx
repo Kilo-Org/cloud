@@ -6,7 +6,6 @@ import { View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useTranslation } from 'react-i18next';
 
-import { AppLockStatusPublisher } from '@/components/app-lock-status-publisher';
 import { AppToaster } from '@/components/app-toaster';
 import { AppUnlockAnnouncements } from '@/components/app-unlock-screen';
 import { DeviceLanguageFollow } from '@/components/device-language-follow';
@@ -14,6 +13,7 @@ import { OfflineBanner } from '@/components/offline-banner';
 import { SheetTouchGuard } from '@/components/sheet-touch-guard';
 import { KeyboardMotionProvider } from '@/components/keyboard-motion-provider';
 import { AppUnlockProvider } from '@/lib/app-unlock-context';
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { SystemFontScaleProvider } from '@/lib/font-scale/system-font-scale';
 import { AuthProvider } from '@/lib/auth/auth-context';
 import { OrganizationProvider } from '@/lib/organization-context';
@@ -52,7 +52,6 @@ export function AppRootProviders({
                 <AppUnlockProvider
                   promptMessage={languageReady ? t('preferences.biometricUnlock') : null}
                 >
-                  <AppLockStatusPublisher />
                   {languageReady ? <AppUnlockAnnouncements /> : null}
                   <OrganizationProvider>
                     <ToolSummaryTranslationRuntimeBootstrap />
@@ -99,6 +98,11 @@ export function AppRootProviders({
  */
 function AppCoveredContent({ children }: Readonly<{ children: ReactNode }>) {
   const modalSurface = useModalSurfacePresented();
+  const appUnlocked = useAppUnlocked();
+  // The lock surface lives inside this view. While locked the portal host is
+  // unmounted, so a modal surface that is still held has no visible controls to
+  // dismiss it; veiling the tree would leave the unlock surface unreachable.
+  const veiled = modalSurface && appUnlocked;
   return (
     <SheetTouchGuard>
       <View
@@ -106,15 +110,15 @@ function AppCoveredContent({ children }: Readonly<{ children: ReactNode }>) {
         // styles, and a collapsed view drops its accessibility props, so the
         // hiding would silently no-op. The scene gate escapes it the same way.
         collapsable={false}
-        accessibilityElementsHidden={modalSurface}
-        importantForAccessibility={modalSurface ? 'no-hide-descendants' : 'auto'}
-        pointerEvents={modalSurface ? 'none' : 'auto'}
+        accessibilityElementsHidden={veiled}
+        importantForAccessibility={veiled ? 'no-hide-descendants' : 'auto'}
+        pointerEvents={veiled ? 'none' : 'auto'}
         className="flex-1"
       >
         {children}
         <OfflineBanner />
       </View>
-      <PortalHost />
+      {appUnlocked ? <PortalHost /> : null}
     </SheetTouchGuard>
   );
 }

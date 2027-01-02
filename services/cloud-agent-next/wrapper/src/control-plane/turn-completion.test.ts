@@ -64,6 +64,8 @@ function fixture(
   let active = true;
   let finalizations = 0;
   let executions: number[] | undefined = [];
+  let liveTreeScans = 0;
+  let liveTreePresenceChecks = 0;
   let attemptId: string | undefined = '11111111-1111-4111-8111-111111111111';
   const tokens: string[] = [];
   const prompts =
@@ -110,7 +112,14 @@ function fixture(
     isRestarting: () => false,
     isUnavailable: () => false,
     isRetiredClient: () => options.retiredClient?.() === true,
-    liveTreeExecutions: () => executions,
+    hasLiveTreeExecutions: () => {
+      liveTreePresenceChecks += 1;
+      return executions === undefined ? undefined : executions.length > 0;
+    },
+    liveTreeExecutions: () => {
+      liveTreeScans += 1;
+      return executions;
+    },
     sessionState: () => undefined,
   } as unknown as TurnKiloRuntime;
   const completion = createTurnCompletion({
@@ -185,6 +194,8 @@ function fixture(
     observedBranches,
     timers,
     finalizations: () => finalizations,
+    liveTreeScans: () => liveTreeScans,
+    liveTreePresenceChecks: () => liveTreePresenceChecks,
     setExecutions(value: number[] | undefined) {
       executions = value;
     },
@@ -1388,6 +1399,28 @@ describe('completed assistant turn drain', () => {
     await settle();
     expect(h.outcomes).toEqual([{ status: 'failed', reason: 'completion_unconfirmed' }]);
     expect(h.warnings[0]).toContain('completion history is incomplete');
+    h.completion.dispose();
+  });
+
+  it('uses O(1) tree presence on repeated pending-drain refreshes', async () => {
+    const h = fixture(() => new Promise(() => undefined));
+    const quietTimers = () => h.timers.filter(timer => timer.ms === QUIET_DRAIN_MS);
+    h.setExecutions(undefined);
+    h.completion.request('runtime');
+    await settle();
+    expect(quietTimers()).toEqual([]);
+    h.setExecutions([1]);
+    h.completion.refresh();
+    expect(quietTimers()).toEqual([]);
+    h.setExecutions([]);
+    h.completion.refresh();
+    expect(quietTimers()).toHaveLength(1);
+    const scans = h.liveTreeScans();
+    const presenceChecks = h.liveTreePresenceChecks();
+    for (let index = 0; index < 50; index += 1) h.completion.refresh();
+    expect(h.liveTreeScans()).toBe(scans);
+    expect(h.liveTreePresenceChecks()).toBe(presenceChecks + 50);
+    expect(quietTimers()).toHaveLength(1);
     h.completion.dispose();
   });
 });

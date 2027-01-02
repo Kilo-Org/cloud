@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, type ElementType, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -7,7 +8,9 @@ import ChatLayout, {
   unstable_settings as chatUnstableSettings,
 } from '@/app/(app)/(tabs)/(4_chat)/_layout';
 import HomeLayout from '@/app/(app)/(tabs)/(0_home)/_layout';
-import AgentsLayout from '@/app/(app)/(tabs)/(2_agents)/_layout';
+import AgentsLayout, {
+  unstable_settings as agentsUnstableSettings,
+} from '@/app/(app)/(tabs)/(2_agents)/_layout';
 import CodeReviewerEditLayout from '@/app/(app)/code-reviewer/[scope]/[platform]/(edit)/_layout';
 import CodeReviewerPlatformLayout from '@/app/(app)/code-reviewer/[scope]/[platform]/_layout';
 import SecurityAgentScopeLayout from '@/app/(app)/security-agent/[scope]/_layout';
@@ -26,11 +29,38 @@ vi.mock('@/components/invalid-route-state', () => ({ InvalidRouteState: 'Invalid
 vi.mock('@/components/tab-stack-error-boundary', () => ({
   TabStackErrorBoundary: ({ children }: { children: ReactElement }) => children,
 }));
+vi.mock('@/lib/chat/use-chat', () => ({
+  CHATS_QUERY_PREFIX: ['chats'],
+  CHAT_SUMMARY_QUERY_PREFIX: ['chat-summary'],
+}));
+vi.mock('@/lib/hooks/use-available-models', () => ({
+  AVAILABLE_MODELS_QUERY_PREFIX: ['available-models'],
+}));
 vi.mock('@/components/security-agent/security-agent-command-observer', () => ({
   SecurityAgentCommandObserver: 'SecurityAgentCommandObserver',
 }));
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
   useRouteForegroundRefresh: () => undefined,
+}));
+// The profile layout reads the shared invoice key prefixes for its refresh
+// exclusion list; the sentinel keeps this suite off the tRPC client graph.
+const invoicesQueryKeysSentinel = vi.hoisted(() => ({
+  ORGANIZATION_INVOICES_QUERY_KEY: [['organizations', 'invoicesPageSentinel']] as const,
+  PERSONAL_INVOICES_QUERY_KEY: [['user', 'invoicesPageSentinel']] as const,
+}));
+vi.mock('@/lib/invoices-query-key', () => invoicesQueryKeysSentinel);
+const creditTransactionsQueryKeySentinel = vi.hoisted(
+  () => [['organizations', 'creditTransactionsPageSentinel']] as const
+);
+vi.mock('@/lib/credit-transactions-query-key', () => ({
+  CREDIT_TRANSACTIONS_QUERY_KEY: creditTransactionsQueryKeySentinel,
+}));
+const creditHistoryForegroundRefreshKeysSentinel = vi.hoisted(() => [
+  [['user', 'getCreditDeductionHistorySentinel']] as const,
+  [['user', 'getCreditPurchaseHistorySentinel']] as const,
+]);
+vi.mock('@/lib/credit-history-query-key', () => ({
+  CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS: creditHistoryForegroundRefreshKeysSentinel,
 }));
 // The code-reviewer layouts validate the pair once and publish it to the
 // screens below; the shared shape stands in for both halves so each layout
@@ -139,9 +169,12 @@ function gate(renderer: TestRenderer.ReactTestRenderer) {
 }
 
 function mount(layout: LayoutComponent) {
+  const queryClient = new QueryClient();
   const mounted: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
-    mounted.current = TestRenderer.create(createElement(layout));
+    mounted.current = TestRenderer.create(
+      createElement(QueryClientProvider, { client: queryClient }, createElement(layout))
+    );
   });
   const renderer = mounted.current;
   if (!renderer) {
@@ -158,6 +191,12 @@ it('anchors the chat stack at its index route', () => {
   expect(chatUnstableSettings.anchor).toBe('index');
   expect(chatUnstableSettings).not.toHaveProperty('initialRouteName');
   expect(chatUnstableSettings.screenErrorBoundary).toBeNull();
+});
+
+it('anchors the agents stack at its index route', () => {
+  expect(agentsUnstableSettings.anchor).toBe('index');
+  expect(agentsUnstableSettings).not.toHaveProperty('initialRouteName');
+  expect(agentsUnstableSettings.screenErrorBoundary).toBeNull();
 });
 
 it.each(layouts)('hides a covered %s scene from screen readers', (_name, Layout) => {

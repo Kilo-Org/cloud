@@ -41,38 +41,6 @@ export function permissionRulesOf(
   return undefined;
 }
 
-/**
- * Match a command or pattern with the CLI's rule syntax. A permission rule is
- * anchored at both ends of the whole value, `*` matches any run of characters,
- * and `?` matches one.
- */
-const COMPILED_PERMISSION_PATTERN_CACHE = new Map<string, RegExp>();
-const MAX_COMPILED_PERMISSION_PATTERN_CACHE = 16_384;
-
-function compileKiloPermissionPattern(pattern: string): RegExp {
-  const cached = COMPILED_PERMISSION_PATTERN_CACHE.get(pattern);
-  if (cached) return cached;
-  let escaped = pattern
-    .replaceAll('\\', '/')
-    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*/g, '.*')
-    .replace(/\?/g, '.');
-  if (escaped.endsWith(' .*')) {
-    escaped = `${escaped.slice(0, -3)}( .*)?`;
-  }
-  const compiled = new RegExp(`^${escaped}$`, 's');
-  if (COMPILED_PERMISSION_PATTERN_CACHE.size >= MAX_COMPILED_PERMISSION_PATTERN_CACHE) {
-    const oldest = COMPILED_PERMISSION_PATTERN_CACHE.keys().next().value;
-    if (oldest !== undefined) COMPILED_PERMISSION_PATTERN_CACHE.delete(oldest);
-  }
-  COMPILED_PERMISSION_PATTERN_CACHE.set(pattern, compiled);
-  return compiled;
-}
-
-export function matchesKiloPermissionPattern(input: string, pattern: string): boolean {
-  return compileKiloPermissionPattern(pattern).test(input.replaceAll('\\', '/'));
-}
-
 type GlobToken = { kind: 'literal'; value: string } | { kind: 'one' } | { kind: 'run' };
 
 /**
@@ -106,13 +74,148 @@ function tokensEqual(left: readonly GlobToken[], right: readonly GlobToken[]): b
   return true;
 }
 
+function globSegmentLength(tokens: readonly GlobToken[]): number {
+  let length = 0;
+  for (const token of tokens) {
+    length += token.kind === 'literal' ? token.value.length : 1;
+  }
+  return length;
+}
+
+function matchGlobSegmentAt(input: string, start: number, tokens: readonly GlobToken[]): boolean {
+  let position = start;
+  for (const token of tokens) {
+    if (token.kind === 'run') continue;
+    if (token.kind === 'one') {
+      if (position >= input.length) return false;
+      position += 1;
+      continue;
+    }
+    if (position + token.value.length > input.length || !input.startsWith(token.value, position)) {
+      return false;
+    }
+    position += token.value.length;
+  }
+  return true;
+}
+
+function findGlobSegment(
+  input: string,
+  tokens: readonly GlobToken[],
+  from: number,
+  end: number
+): number {
+  const length = globSegmentLength(tokens);
+  if (length === 0) return from <= end ? from : -1;
+  if (from + length > end) return -1;
+  let probeValue: string | undefined;
+  let probeOffset = 0;
+  let offset = 0;
+  for (const token of tokens) {
+    if (
+      token.kind === 'literal' &&
+      (probeValue === undefined || token.value.length > probeValue.length)
+    ) {
+      probeValue = token.value;
+      probeOffset = offset;
+    }
+    offset += token.kind === 'literal' ? token.value.length : 1;
+  }
+  if (probeValue === undefined) return from;
+  const lastProbeStart = end - length + probeOffset;
+  let probe = from + probeOffset;
+  while (probe <= lastProbeStart) {
+    const found = input.indexOf(probeValue, probe);
+    if (found < 0 || found > lastProbeStart) return -1;
+    const start = found - probeOffset;
+    if (matchGlobSegmentAt(input, start, tokens)) return start;
+    probe = found + 1;
+  }
+  return -1;
+}
+
+function matchGlobBranch(input: string, tokens: readonly GlobToken[]): boolean {
+  const startsWithRun = tokens[0]?.kind === 'run';
+  const endsWithRun = tokens[tokens.length - 1]?.kind === 'run';
+  const segments: GlobToken[][] = [];
+  let segment: GlobToken[] = [];
+  for (const token of tokens) {
+    if (token.kind === 'run') {
+      if (segment.length > 0) segments.push(segment);
+      segment = [];
+    } else {
+      segment.push(token);
+    }
+  }
+  if (segment.length > 0) segments.push(segment);
+  if (segments.length === 0) return tokens.length === 0 ? input.length === 0 : true;
+  if (!startsWithRun && !endsWithRun && segments.length === 1) {
+    const only = segments[0];
+    return globSegmentLength(only) === input.length && matchGlobSegmentAt(input, 0, only);
+  }
+  let position = 0;
+  let end = input.length;
+  let firstSegment = 0;
+  let lastSegment = segments.length - 1;
+  if (!startsWithRun) {
+    const prefix = segments[0];
+    if (!matchGlobSegmentAt(input, 0, prefix)) return false;
+    position = globSegmentLength(prefix);
+    firstSegment = 1;
+  }
+  if (!endsWithRun) {
+    const suffix = segments[segments.length - 1];
+    const suffixLength = globSegmentLength(suffix);
+    const suffixStart = input.length - suffixLength;
+    if (suffixStart < position || suffixStart < 0) return false;
+    if (!matchGlobSegmentAt(input, suffixStart, suffix)) return false;
+    end = suffixStart;
+    lastSegment = segments.length - 2;
+  }
+  for (let index = firstSegment; index <= lastSegment; index++) {
+    const part = segments[index];
+    const start = findGlobSegment(input, part, position, end);
+    if (start < 0) return false;
+    position = start + globSegmentLength(part);
+  }
+  return true;
+}
+
+/**
+ * Match a command or pattern with the CLI's rule syntax. A permission rule is
+ * anchored at both ends of the whole value, `*` matches any run of characters,
+ * and `?` matches one. A trailing ` *` is optional, as tokenized.
+ */
+export function matchesKiloPermissionPattern(input: string, pattern: string): boolean {
+  const normalized = input.replaceAll('\\', '/');
+  return tokenizeGlobPattern(pattern).some(tokens => matchGlobBranch(normalized, tokens));
+}
+
 function isWildcardAll(tokens: readonly GlobToken[]): boolean {
   return tokens.length === 1 && tokens[0]?.kind === 'run';
 }
 
-function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): boolean {
+/** Caps that keep the overlap DFS bounded for adversarial glob patterns. */
+const MAX_GLOBS_OVERLAP_TOKENS = 256;
+const MAX_GLOBS_OVERLAP_WORK = 10_000;
+const MAX_GLOBS_OVERLAP_WORK_PER_CONTEXT = 50_000;
+
+type OverlapWorkBudget = {
+  remaining: number;
+  generation: number;
+  visited: Uint16Array | undefined;
+};
+
+function globsOverlap(
+  left: readonly GlobToken[],
+  right: readonly GlobToken[],
+  contextBudget: OverlapWorkBudget
+): boolean {
   const leftLength = left.length;
   const rightLength = right.length;
+  if (leftLength > MAX_GLOBS_OVERLAP_TOKENS || rightLength > MAX_GLOBS_OVERLAP_TOKENS) {
+    return true;
+  }
   if (leftLength === 0) return rightLength === 0 || isWildcardAll(right);
   if (rightLength === 0) return isWildcardAll(left);
   if (isWildcardAll(left) || isWildcardAll(right)) return true;
@@ -135,17 +238,33 @@ function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): 
     return false;
   }
 
+  if (contextBudget.remaining <= 0) return true;
+  contextBudget.generation += 1;
+  if (contextBudget.generation > 0xffff) {
+    contextBudget.visited?.fill(0);
+    contextBudget.generation = 1;
+  }
+  const stamp = contextBudget.generation;
+  const visited =
+    contextBudget.visited ??
+    (contextBudget.visited = new Uint16Array(
+      (MAX_GLOBS_OVERLAP_TOKENS + 1) * (MAX_GLOBS_OVERLAP_TOKENS + 1)
+    ));
   const width = rightLength + 1;
-  const visited = new Uint8Array((leftLength + 1) * width);
   const stack: number[] = [0];
-  visited[0] = 1;
+  visited[0] = stamp;
+  let work = 0;
   const push = (i: number, j: number): void => {
     const state = i * width + j;
-    if (visited[state] !== 0) return;
-    visited[state] = 1;
+    if (visited[state] === stamp) return;
+    visited[state] = stamp;
     stack.push(state);
   };
   while (stack.length > 0) {
+    work += 1;
+    if (work > MAX_GLOBS_OVERLAP_WORK) return true;
+    if (contextBudget.remaining <= 0) return true;
+    contextBudget.remaining -= 1;
     const state = stack.pop() as number;
     const i = Math.floor(state / width);
     const j = state - i * width;
@@ -175,9 +294,12 @@ function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): 
 /** Two anchored patterns describe a common command only when their globs overlap. */
 function patternsMayCover(
   leftTokens: readonly GlobToken[][],
-  rightTokens: readonly GlobToken[][]
+  rightTokens: readonly GlobToken[][],
+  contextBudget: OverlapWorkBudget
 ): boolean {
-  return leftTokens.some(left => rightTokens.some(right => globsOverlap(left, right)));
+  return leftTokens.some(left =>
+    rightTokens.some(right => globsOverlap(left, right, contextBudget))
+  );
 }
 
 /** Caps that keep the NFA-by-DFA subset search bounded for adversarial patterns. */
@@ -493,6 +615,11 @@ function createPolicyContext(session: PermissionMap): PolicyContext {
     return result;
   };
   const overlapCache = new Map<string, Map<string, boolean>>();
+  const overlapBudget: OverlapWorkBudget = {
+    remaining: MAX_GLOBS_OVERLAP_WORK_PER_CONTEXT,
+    generation: 0,
+    visited: undefined,
+  };
   const mayCover = (left: string, right: string): boolean => {
     let row = overlapCache.get(left);
     if (row === undefined) {
@@ -501,7 +628,7 @@ function createPolicyContext(session: PermissionMap): PolicyContext {
     }
     let result = row.get(right);
     if (result === undefined) {
-      result = patternsMayCover(tokens(left), tokens(right));
+      result = patternsMayCover(tokens(left), tokens(right), overlapBudget);
       row.set(right, result);
     }
     return result;

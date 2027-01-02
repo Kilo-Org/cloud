@@ -10,7 +10,7 @@ import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tokenIssuedEvent } from '../../src/audit/events';
 import { AuditLog } from '../../src/audit/log';
-import { RELAY_RETRY_MS, TOKEN_AUDIT_RETENTION_MS } from '../../src/constants';
+import { RELAY_DELAY_MS, RELAY_RETRY_MS, TOKEN_AUDIT_RETENTION_MS } from '../../src/constants';
 import { getTokenSignerStub } from '../../src/dos/stubs';
 import { TokenSignerDO, type TokenSignRequest } from '../../src/dos/TokenSignerDO';
 import { handleRequest } from '../../src/http';
@@ -173,6 +173,64 @@ describe('token signer', () => {
       status: 'unavailable',
     });
     expect(await issuedEvents()).toEqual([]);
+  });
+
+  it('schedules prune alarms for oldest-row expiry instead of polling on idle rows', async () => {
+    const retention = { retentionMs: 10_000, pruneIntervalMs: 2_000 };
+    await runInDurableObject(signer(), (_instance, state) => {
+      const { sql } = state.storage;
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE, retention);
+      const insert = (createdAt: number): number =>
+        sql
+          .exec<{ seq: number }>(
+            'INSERT INTO audit_event (event, created_at) VALUES (?, ?) RETURNING seq',
+            '{}',
+            createdAt
+          )
+          .one().seq;
+      const relayThrough = (seq: number): void => {
+        sql.exec(
+          `INSERT INTO audit_watermark (id, relayed_seq) VALUES (1, ?)
+           ON CONFLICT (id) DO UPDATE SET relayed_seq = excluded.relayed_seq`,
+          seq
+        );
+      };
+      const recordPrune = (prunedAt: number): void => {
+        sql.exec(
+          `INSERT INTO audit_prune (id, pruned_at) VALUES (1, ?)
+           ON CONFLICT (id) DO UPDATE SET pruned_at = excluded.pruned_at`,
+          prunedAt
+        );
+      };
+
+      expect(log.nextAlarmAt(10_000, false)).toBeNull();
+
+      const firstSeq = insert(5_000);
+      expect(log.nextAlarmAt(10_000, false)).toBe(10_000 + RELAY_DELAY_MS);
+      expect(log.nextAlarmAt(10_000, true)).toBe(10_000 + RELAY_RETRY_MS);
+      relayThrough(firstSeq);
+
+      const expiry = 5_000 + retention.retentionMs + 1;
+      expect(log.nextAlarmAt(10_000, false)).toBe(expiry);
+      recordPrune(5_000);
+      expect(log.nextAlarmAt(10_000, false)).toBe(expiry);
+      recordPrune(14_000);
+      expect(log.nextAlarmAt(14_000, false)).toBe(16_000);
+      recordPrune(0);
+      expect(log.nextAlarmAt(20_000, false)).toBe(21_000);
+
+      const secondSeq = insert(8_000);
+      relayThrough(secondSeq);
+      recordPrune(0);
+      expect(log.nextAlarmAt(10_000, false)).toBe(expiry);
+      log.pruneIfDue(expiry);
+      expect(
+        sql.exec<{ seq: number }>('SELECT seq FROM audit_event ORDER BY seq').toArray()
+      ).toEqual([{ seq: secondSeq }]);
+      expect(log.nextAlarmAt(expiry, false)).toBe(8_000 + retention.retentionMs + 1);
+      log.pruneIfDue(8_000 + retention.retentionMs + 1);
+      expect(log.nextAlarmAt(8_000 + retention.retentionMs + 1, false)).toBeNull();
+    });
   });
 
   it('counts only committed rows after a prepareAppend transaction rolls back', async () => {

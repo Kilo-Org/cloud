@@ -119,71 +119,44 @@ it('lets delivery cleanup procedures use the leaving grant during sign-out', asy
   }
 });
 
-it('mints a personal token for an organization procedure', async () => {
+it('uses the request organization for session reads and writes, not the stored selection', async () => {
   const client = createTRPCClient<MobileRouter>({
     links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
   });
-  deps.fetch.mockResolvedValue(Response.json([{ result: { data: {} } }]));
-  deps.mobileAccessToken.mockResolvedValue('personal-credential');
+  deps.fetch.mockImplementation(() => Promise.resolve(Response.json({ result: { data: {} } })));
+  deps.mobileAccessToken.mockClear().mockResolvedValue('org-credential');
+  deps.getStoredValue.mockResolvedValue('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+  const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const epoch = currentAuthEpoch();
+  const options = { context: { mobileAuthEpoch: epoch } };
+  const input = { organizationId, cloudAgentSessionId: 'session-1' };
 
-  await client.organizations.cloudAgentNext.getSession.query(
-    { organizationId: 'organization-1', cloudAgentSessionId: 'session-1' },
-    { context: { mobileAuthEpoch: epoch } }
-  );
-
-  expect(deps.getStoredValue).not.toHaveBeenCalled();
-  expect(deps.mobileAccessToken).toHaveBeenCalledWith(
-    'kilo-api:cloud-agent.sessions.read',
-    'http://localhost:3000',
-    epoch
-  );
-});
-
-it('mints a personal token for a policy procedure in an organization router', async () => {
-  const client = createTRPCClient<MobileRouter>({
-    links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
-  });
-  deps.fetch.mockResolvedValue(Response.json([{ result: { data: {} } }]));
-  deps.mobileAccessToken.mockResolvedValue('personal-credential');
-  deps.getStoredValue.mockResolvedValue('organization-1');
-  const epoch = currentAuthEpoch();
-
-  await client.organizations.cloudAgentNext.getSandboxStatus.query(
-    { organizationId: 'organization-1', cloudAgentSessionId: 'session-1' },
-    { context: { mobileAuthEpoch: epoch } }
-  );
-
-  expect(deps.getStoredValue).not.toHaveBeenCalled();
-  expect(deps.mobileAccessToken).toHaveBeenCalledWith(
-    'kilo-api:cloud-agent.sessions.read',
-    'http://localhost:3000',
-    epoch
-  );
-});
-
-it('mints a personal token when no organization is selected', async () => {
-  const client = createTRPCClient<MobileRouter>({
-    links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
-  });
-  deps.fetch.mockResolvedValue(Response.json([{ result: { data: {} } }]));
-  deps.mobileAccessToken.mockResolvedValue('personal-credential');
+  await client.organizations.cloudAgentNext.getSession.query(input, options);
+  await client.organizations.cloudAgentNext.getSandboxStatus.query(input, options);
   deps.getStoredValue.mockResolvedValue(null);
-  const epoch = currentAuthEpoch();
-
   await client.organizations.cloudAgentNext.answerPermission.mutate(
-    {
-      organizationId: 'organization-1',
-      sessionId: 'session-1',
-      permissionId: 'p',
-      response: 'once',
-    },
-    { context: { mobileAuthEpoch: epoch } }
+    { organizationId, sessionId: 'session-1', permissionId: 'p', response: 'once' },
+    options
+  );
+  await client.organizations.cloudAgentNext.prepareSession.mutate(
+    { organizationId, githubRepo: 'org/repo', mode: 'code', model: 'model', prompt: 'Start' },
+    options
   );
 
-  expect(deps.mobileAccessToken).toHaveBeenCalledWith(
-    'kilo-api:cloud-agent.sessions.write',
-    'http://localhost:3000',
-    epoch
+  expect(deps.getStoredValue).not.toHaveBeenCalled();
+  expect(deps.mobileAccessToken.mock.calls).toEqual(
+    ['read', 'read', 'write', 'write'].map(action => [
+      `kilo-api:cloud-agent.sessions.${action}`,
+      'http://localhost:3000',
+      epoch,
+      { organizationId },
+    ])
+  );
+  expect(deps.fetch).toHaveBeenCalledWith(
+    'http://localhost:3000/api/trpc/organizations.cloudAgentNext.prepareSession',
+    expect.objectContaining({
+      method: 'POST',
+      headers: expect.objectContaining({ Authorization: 'Bearer org-credential' }),
+    })
   );
 });

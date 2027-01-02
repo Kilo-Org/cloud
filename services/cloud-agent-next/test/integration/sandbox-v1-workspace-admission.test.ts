@@ -12,7 +12,7 @@ import {
 } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import { waitFor } from './wait-for.js';
 import { DEADLINE_MS } from '../../src/sandbox-control/deadlines.js';
-import { alarmAt, sandboxDb, seedAllocation } from './helpers/sandbox-control.js';
+import { alarmAt, sandboxDb, seedAllocation, watchBackground } from './helpers/sandbox-control.js';
 import { setComputeAdmission, setTimers } from './helpers/sandbox-seams.js';
 import {
   DIRECTORY,
@@ -252,16 +252,42 @@ describe('sandbox v1 admission and previews without chats', () => {
     const { stub, provider } = await adoptedStub({ factoryGrantId: crypto.randomUUID() });
     const { wrapper, allocationId } = await prepareToReady(stub, provider);
     const leaseKey = 'workspace_provider_lease';
-    await runInDurableObject(stub, (instance, state) => {
-      const now = Date.now();
-      state.storage.kv.put(leaseKey, { allocationId, retryUntil: now });
-      state.storage.kv.put('workspace_compute_admission_check', now);
-      setComputeAdmission(instance, async () => {
-        await new Promise(resolve => setTimeout(resolve, 3_200));
-        return { ok: true };
-      });
+    await runInDurableObject(stub, async (instance, state) => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      try {
+        const now = Date.now();
+        state.storage.kv.put(leaseKey, { allocationId, retryUntil: now });
+        state.storage.kv.put('workspace_compute_admission_check', now);
+        let admissionStarted = false;
+        setComputeAdmission(instance, async () => {
+          admissionStarted = true;
+          await new Promise(resolve => setTimeout(resolve, 3_200));
+          return { ok: true };
+        });
+        const watch = watchBackground(state);
+        let alarm: Promise<void> | undefined;
+        try {
+          await state.storage.deleteAlarm();
+          alarm = instance.alarm();
+          // Attach a rejection observer so an assertion failure before
+          // `await alarm` never leaves an unhandled rejection.
+          void alarm.catch(() => {});
+          for (let index = 0; index < 50 && !admissionStarted; index += 1) {
+            await vi.advanceTimersByTimeAsync(0);
+          }
+          expect(admissionStarted).toBe(true);
+          await vi.advanceTimersByTimeAsync(3_200);
+          await alarm;
+          await watch.settled('some');
+        } finally {
+          await vi.advanceTimersByTimeAsync(10_000).catch(() => {});
+          await alarm?.catch(() => {});
+          watch.stop();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
     });
-    await alarmAt(stub);
     await runInDurableObject(stub, (_instance, state) => {
       expect(state.storage.kv.get(leaseKey)).toMatchObject({
         allocationId,

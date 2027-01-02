@@ -19,17 +19,13 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: uts-production-migrations
-  cancel-in-progress: false
-  queue: max
-
 jobs:
   # Installs the launcher's packages without lifecycle scripts and without id-token, and hands
-  # the installed trees to the migrate job, which installs nothing.
+  # the installed trees to the migrate job, which installs nothing. Detection runs without the
+  # migration write lock so unrelated main pushes never wait behind a migration.
   build:
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -88,11 +84,32 @@ jobs:
           # Already zstd-compressed.
           compression-level: 0
 
+  # A verified no-op push still needs an exact-SHA receipt, but it writes nothing: this
+  # read-only job runs on a small runner without the migration write lock, so receipts on
+  # unrelated main pushes never queue behind a migration. Indeterminate detection yields
+  # run_migrate=true and routes to the locked migrate job instead.
+  noop:
+    needs: [build]
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && needs.build.outputs.run_migrate == 'false'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Record verified no-op migration receipt
+        run: |
+          echo "No UTS migration inputs changed since a verified migrated base; skipping apply."
+
   migrate:
     needs: [build]
-    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && needs.build.outputs.run_migrate != 'false'
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 15
+    # Serialize only the write job. Pending migration calls stay queued so a newer push never
+    # replaces an earlier pending receipt.
+    concurrency:
+      group: uts-production-migrations
+      cancel-in-progress: false
+      queue: max
     environment:
       name: uts-production-migrations
       deployment: false
@@ -131,6 +148,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' && github.event_name == 'workflow_dispatch' && inputs.mode == 'apply' }}
@@ -139,13 +162,6 @@ jobs:
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ github.sha }}
-
-      # The migrate job must still conclude success when no migration inputs changed, because
-      # require-uts-migrations.sh accepts only a successful uts-migrations / migrate job.
-      - name: No UTS migration inputs changed
-        if: needs.build.outputs.run_migrate == 'false'
-        run: |
-          echo "No UTS migration inputs changed since the verified migrated base; skipping."
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: needs.build.outputs.run_migrate != 'false'

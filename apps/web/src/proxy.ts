@@ -1,10 +1,14 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import {
+  FOREIGN_RSC_RESPONSE_HEADERS,
+  FOREIGN_RSC_SEC_FETCH_SITES,
+} from '../foreign-rsc-rewrite.mjs';
+import {
   getAdminEdgePathClassification,
   withAdminEdgePathGuard,
 } from './middleware/withAdminEdgePathGuard';
 import { withAuthenticatedAdminApiRoutes } from './middleware/withAuthenticatedAdminApiRoutes';
-import { withKiloEditorCookie } from './middleware/withKiloEditorCookie';
+import { normalizeRequestPathname, withKiloEditorCookie } from './middleware/withKiloEditorCookie';
 import { withPaymentReturnUrlCookie } from './middleware/withPaymentReturnUrlCookie';
 import { addressedOrigin } from '@/lib/auth/same-origin';
 import { getConfiguredContentSecurityPolicyHeader } from '@/lib/security-headers';
@@ -12,6 +16,12 @@ import {
   canonicalAdminPath,
   classifyAdminEdgePath,
 } from '@kilocode/web-shared/lib/admin/admin-network-policy';
+import {
+  KILO_WEB_CALLBACK_PATH,
+  KILO_WEB_RESET_BROWSER_PATH,
+  KILO_WEB_SSO_INITIATE_PATH,
+  KILO_WEB_START_PATH,
+} from '@kilocode/uts-contracts';
 
 /**
  * The self-contained UTS HTML documents (`browserSessionResponse`/`renderUtsHtmlPage` in
@@ -19,10 +29,11 @@ import {
  * the wire, so the proxy's generic CSP must not be layered over it (not even in enforce mode).
  */
 const UTS_SELF_CONTAINED_HTML_PATHS: Record<string, true> = {
-  '/api/auth/uts/start': true,
-  '/api/auth/uts/callback': true,
-  '/api/auth/uts/reset-browser': true,
-  '/api/auth/uts/sso/initiate': true,
+  '/api/auth/pending-link/complete': true,
+  [KILO_WEB_START_PATH]: true,
+  [KILO_WEB_CALLBACK_PATH]: true,
+  [KILO_WEB_RESET_BROWSER_PATH]: true,
+  [KILO_WEB_SSO_INITIATE_PATH]: true,
   '/kfactory-auth': true,
   '/pages-auth': true,
 };
@@ -168,7 +179,7 @@ function isForeignOrMalformedRscRequest(request: NextRequest): boolean {
   }
   if (request.headers.get('rsc') !== '1') return false;
   const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase() ?? null;
-  if (secFetchSite === 'same-site' || secFetchSite === 'cross-site') return true;
+  if (secFetchSite !== null && FOREIGN_RSC_SEC_FETCH_SITES.includes(secFetchSite)) return true;
   return hasForeignReferer(request, secFetchSite);
 }
 
@@ -187,10 +198,7 @@ export function baseProxy(request: NextRequest) {
   if (isForeignOrMalformedRscRequest(request)) {
     return new NextResponse(null, {
       status: 204,
-      headers: {
-        'Cache-Control': 'no-store',
-        Vary: 'RSC, Sec-Fetch-Site, Referer',
-      },
+      headers: FOREIGN_RSC_RESPONSE_HEADERS,
     });
   }
   const requestHeaders = new Headers(request.headers);
@@ -221,13 +229,7 @@ export function baseProxy(request: NextRequest) {
     },
   });
 
-  let decodedPath = pathname;
-  try {
-    decodedPath = decodeURIComponent(decodedPath);
-  } catch {
-    // Keep the raw pathname when percent-encoding is malformed.
-  }
-  const normalizedPath = decodedPath.replace(/\/+$/, '') || '/';
+  const normalizedPath = normalizeRequestPathname(pathname);
 
   // Every magic-link privacy header keys on the one normalized path, so a
   // trailing-slash or percent-encoded spelling of the verification page gets

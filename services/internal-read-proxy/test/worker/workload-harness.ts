@@ -17,7 +17,8 @@ export const STS_BEARER = 'sts-workload-jwt-token';
 
 type StsVerifierOptions = {
   workload: string;
-  jti?: string;
+  jti?: string | (() => string);
+  tokenScope?: string;
   expOffsetSeconds?: number;
   credential?: string;
   issuerKind?: string;
@@ -27,8 +28,11 @@ type StsVerifierOptions = {
 export function createStsVerifier(options: StsVerifierOptions) {
   const { workload } = options;
   const targetEnv = options.env ?? env;
-  const jti = options.jti ?? crypto.randomUUID();
+  const fallbackJti = options.jti === undefined ? crypto.randomUUID() : undefined;
   const verify = vi.fn(async (_input: string, route: { scope: string }) => {
+    if (options.tokenScope !== undefined && route.scope !== options.tokenScope) {
+      return { ok: false as const, status: 401, reason: 'scope_mismatch' };
+    }
     const now = Math.floor(Date.now() / 1000);
     return {
       ok: true as const,
@@ -40,11 +44,11 @@ export function createStsVerifier(options: StsVerifierOptions) {
         aud: 'internal-read-proxy',
         sub: `service:${workload}`,
         client_id: workload,
-        jti,
+        jti: typeof options.jti === 'function' ? options.jti() : (options.jti ?? fallbackJti),
         iat: now,
         exp: now + (options.expOffsetSeconds ?? 300),
         env: 'development' as const,
-        scope: route.scope,
+        scope: options.tokenScope ?? route.scope,
       },
     };
   });

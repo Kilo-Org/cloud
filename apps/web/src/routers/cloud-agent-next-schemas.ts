@@ -29,12 +29,11 @@ import {
   cloudToolPartDetailInputSchema,
   cloudToolPartDetailWireSchema,
 } from '@kilocode/cloud-agent-sdk/tool-part-detail';
+import { SandboxStatusSessionIdSchema } from '@cloud-agent-shared/sandbox-status';
 import {
-  SandboxLifecycleStatusSchema,
-  SandboxProviderLabelSchema,
-  SandboxStatusDetailCodeSchema,
-  SandboxStatusSessionIdSchema,
-} from '@cloud-agent-shared/sandbox-status';
+  getHostedWorkspaceStatusInput,
+  getHostedWorkspaceStatusOutput,
+} from '@cloud-agent-shared/hosted-workspace-status';
 import {
   getHostedWorkspaceChangeFileInput,
   getHostedWorkspaceChangeFileOutput as baseGetHostedWorkspaceChangeFileNextOutputSchema,
@@ -47,6 +46,10 @@ import {
   refreshHostedWorkspaceChangesOutput as baseRefreshHostedWorkspaceChangesNextOutputSchema,
 } from '@cloud-agent-shared/hosted-workspace-changes';
 import { canonicalOrganizationUuidSchema } from '@cloud-agent-shared/organization-id';
+import {
+  listHostedWorkspaceRepositoriesInput as baseListHostedWorkspaceRepositoriesNextSchema,
+  listHostedWorkspaceRepositoriesOutput as baseListHostedWorkspaceRepositoriesNextOutputSchema,
+} from '@cloud-agent-shared/hosted-workspace-repositories';
 import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import {
   terminalPtyIdSchema,
@@ -80,6 +83,7 @@ import {
   clientKiloSessionIdSchema,
   cloudAgentWorktreeIdSchema,
   hostedWorkspacePullRequestRefreshStatusSchema,
+  MAX_GIT_URL_LENGTH,
   MESSAGE_ID_PATTERN,
   sessionIdSchema as kiloSessionIdSchema,
   validateCloudAgentRootSessionsCursor,
@@ -100,6 +104,10 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-attachments';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
+export {
+  previewOptionsInputSchema as basePreviewOptionsNextSchema,
+  workerPreviewOptionsSchema,
+} from '@cloud-agent-shared/preview-target';
 import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
 import {
   CloudAgentExecutionStatusProjectionSchema,
@@ -831,13 +839,6 @@ export const baseCreatePreviewNextOutputSchema = z.object({
   expiresAt: z.number().int().positive(),
 });
 
-export const basePreviewOptionsNextSchema = z.intersection(
-  previewTargetSchema,
-  z.object({
-    organizationId: z.uuid().optional(),
-  })
-);
-
 /**
  * The target from a parsed preview input. The shared schema guarantees exactly
  * one field; this narrows the union for the ownership check and ticket payload.
@@ -852,12 +853,6 @@ export function previewTargetFromInput(input: {
   }
   return null;
 }
-
-/** The Worker's answer: its preview hostname with a `{port}` placeholder. */
-export const workerPreviewOptionsSchema = z.discriminatedUnion('enabled', [
-  z.object({ enabled: z.literal(false) }),
-  z.object({ enabled: z.literal(true), hostTemplate: z.string().min(1) }),
-]);
 
 /** The browser's answer: the full preview URL with a `{port}` placeholder. */
 export const basePreviewOptionsNextOutputSchema = z.discriminatedUnion('enabled', [
@@ -928,8 +923,6 @@ const hostedWorkspaceOrganizationField = {
   organizationId: canonicalOrganizationUuidSchema,
 };
 
-const hostedWorkspaceGitHubRepositorySchema = githubRepoPathSchema;
-
 const hostedWorkspacePullRequestCountSchema = z.number().int().nonnegative();
 
 export const hostedSessionSummarySchema = z
@@ -940,7 +933,7 @@ export const hostedSessionSummarySchema = z
     userId: z.string().min(1),
     organizationId: z.string().nullable(),
     title: z.string().max(512).nullable(),
-    gitUrl: z.string().max(2048).nullable(),
+    gitUrl: z.string().max(MAX_GIT_URL_LENGTH).nullable(),
     gitBranch: z.string().max(512).nullable(),
     profileId: z.string().nullable(),
     createdOnPlatform: z.string().min(1),
@@ -1010,7 +1003,7 @@ export const hostedWorkspaceSummarySchema = z
     organizationId: z.string().nullable(),
     name: z.string().nullable(),
     repositoryProvider: z.enum(['github', 'gitlab', 'bitbucket', 'git']).nullable(),
-    gitUrl: z.string().max(2048).nullable(),
+    gitUrl: z.string().max(MAX_GIT_URL_LENGTH).nullable(),
     gitBranch: z.string().max(512).nullable(),
     profileId: z.string().nullable(),
     pullRequest: workspacePullRequestSummarySchema.nullable(),
@@ -1038,7 +1031,7 @@ export const baseListHostedWorkspacesNextSchema = z
       .max(256)
       .refine(validateCloudAgentWorkspacesCursor, 'Invalid hosted workspaces cursor')
       .optional(),
-    repositoryUrl: z.string().min(1).max(2048).optional(),
+    repositoryUrl: z.string().min(1).max(MAX_GIT_URL_LENGTH).optional(),
   })
   .strict();
 
@@ -1072,85 +1065,15 @@ export const organizationGetHostedWorkspaceNextSchema = baseGetHostedWorkspaceNe
 
 export const baseGetHostedWorkspaceNextOutputSchema = hostedWorkspaceSummarySchema.nullable();
 
-const hostedWorkspaceBillingSubjectSchema = z
-  .object({ type: z.enum(['user', 'org']), id: z.string().min(1).max(256) })
-  .strict();
-
-const hostedWorkspaceBillingActorSchema = z
-  .object({ type: z.enum(['user', 'bot']), id: z.string().min(1).max(256) })
-  .strict();
-
-export const baseGetHostedWorkspaceStatusNextSchema = z
-  .object({ workspaceId: cloudAgentWorktreeIdSchema })
+export const baseGetHostedWorkspaceStatusNextSchema = getHostedWorkspaceStatusInput
+  .omit({ kilocodeOrganizationId: true })
   .strict();
 
 export const organizationGetHostedWorkspaceStatusNextSchema = baseGetHostedWorkspaceStatusNextSchema
   .extend(hostedWorkspaceOrganizationField)
   .strict();
 
-export const baseGetHostedWorkspaceStatusNextOutputSchema = z
-  .object({
-    workspaceId: cloudAgentWorktreeIdSchema,
-    userId: z.string().min(1),
-    organizationId: z.string().nullable(),
-    deletionState: z.enum(['active', 'deleting', 'deleted']),
-    observedAt: z.number().int().nonnegative(),
-    compute: z
-      .object({
-        status: SandboxLifecycleStatusSchema,
-        detailCode: SandboxStatusDetailCodeSchema,
-        provider: SandboxProviderLabelSchema,
-        observedAt: z.number().int().nonnegative(),
-        estimatedSleepAt: z.number().int().nonnegative().nullable(),
-      })
-      .strict(),
-    activity: z
-      .object({
-        activeSessionCount: z.number().int().nonnegative(),
-        hasActiveTurn: z.boolean(),
-      })
-      .strict(),
-    wakeOnInput: z
-      .object({
-        available: z.boolean(),
-        blockedReason: z
-          .enum(['deleting', 'deleted', 'billing_blocked', 'billing_status_unavailable'])
-          .nullable(),
-      })
-      .strict(),
-    billing: z
-      .object({
-        payer: hostedWorkspaceBillingSubjectSchema.nullable(),
-        actor: hostedWorkspaceBillingActorSchema.nullable(),
-        onBehalfOf: hostedWorkspaceBillingSubjectSchema.nullable(),
-        sku: z.string().min(1).max(128).nullable(),
-        blocked: z.boolean().nullable(),
-        enforcementRequested: z.boolean(),
-        intervalStartedAt: z.number().int().nonnegative().nullable(),
-        rate: z
-          .object({
-            rateCentsPerSecond: z.string().min(1).max(32),
-            estimatedHourlyMicrodollars: z.number().int().nonnegative(),
-          })
-          .strict()
-          .nullable(),
-      })
-      .strict(),
-    deletion: z
-      .object({
-        started: z.boolean(),
-        completed: z.boolean(),
-        startedAt: z.number().int().nonnegative().nullable(),
-        phase: z.enum(['not_started', 'runtime_cleanup', 'finalizing', 'completed']),
-        sessionCount: z.number().int().nonnegative(),
-        runtimeLocationCount: z.number().int().nonnegative(),
-        completedRuntimeLocationCount: z.number().int().nonnegative(),
-        remainingRuntimeLocationCount: z.number().int().nonnegative(),
-        deletedSessionIds: z.array(z.string().min(1)),
-      })
-      .strict(),
-  })
-  .strict();
+export const baseGetHostedWorkspaceStatusNextOutputSchema = getHostedWorkspaceStatusOutput;
 
 export const baseGetHostedWorkspaceChangesNextSchema = getHostedWorkspaceChangesInput
   .omit({ kilocodeOrganizationId: true })
@@ -1241,32 +1164,10 @@ export const baseGetHostedTurnResultNextOutputSchema = z
   })
   .strict();
 
-export const baseListHostedWorkspaceRepositoriesNextSchema = z
-  .object({
-    organizationId: canonicalOrganizationUuidSchema,
-    integrationId: z.uuid(),
-    primaryRepo: hostedWorkspaceGitHubRepositorySchema,
-    page: z.int().min(1).max(100).optional(),
-  })
-  .strict();
-
-export const baseListHostedWorkspaceRepositoriesNextOutputSchema = z
-  .object({
-    hostedAdditionalRepositoriesVersion: z.literal(1),
-    repositories: z
-      .array(
-        z
-          .object({
-            id: z.int().positive(),
-            fullName: hostedWorkspaceGitHubRepositorySchema,
-            private: z.boolean(),
-          })
-          .strict()
-      )
-      .max(100),
-    nextPage: z.int().min(1).max(100).optional(),
-  })
-  .strict();
+export {
+  baseListHostedWorkspaceRepositoriesNextSchema,
+  baseListHostedWorkspaceRepositoriesNextOutputSchema,
+};
 
 export type ListHostedWorkspacesInput = z.input<typeof baseListHostedWorkspacesNextSchema>;
 export type ListHostedWorkspacesOutput = z.infer<typeof baseListHostedWorkspacesNextOutputSchema>;

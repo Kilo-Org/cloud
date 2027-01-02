@@ -53,6 +53,7 @@ import '../lib/load-env';
 
 import { closeAllDrizzleConnections, primaryDatabaseHost } from '@kilocode/web-shared/lib/drizzle';
 import { DEVICE_SESSION_CACHE_TTL_MS } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS } from '@kilocode/db/device-session-realtime-outbox';
 import {
   DEFAULT_REVOKE_BATCH_SIZE,
   SECRET_ROTATION_REVOKED_REASON,
@@ -209,7 +210,9 @@ async function main(): Promise<void> {
     console.log(revokedLine);
   }
   console.log(
-    `Unconfirmed realtime device-session closes: session-ingest ${unconfirmed['session-ingest']}, event-service ${unconfirmed['event-service']}`
+    `Unconfirmed realtime device-session closes: ${DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS.map(
+      receiver => `${receiver} ${unconfirmed[receiver]}`
+    ).join(', ')}`
   );
 
   if (revokedLine !== null) {
@@ -229,7 +232,9 @@ async function main(): Promise<void> {
   if (
     args.requireRealtimeClose &&
     closeSummary !== null &&
-    (closeSummary.failed > 0 || closeSummary.coveredTuples < closeSummary.sessions * 2)
+    (closeSummary.failed > 0 ||
+      closeSummary.coveredTuples <
+        closeSummary.sessions * DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS.length)
   ) {
     console.error(
       'Realtime closes missing or failed for secret-rotation sessions; rerun with --retry-realtime-closes --require-realtime-close.'

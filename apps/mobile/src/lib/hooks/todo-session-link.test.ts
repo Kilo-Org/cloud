@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   invalidateAgentSessionQueries: vi.fn(),
   rememberUserSessionTitle: vi.fn(),
   toastError: vi.fn(),
+  announceForAccessibility: vi.fn(),
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -18,6 +19,9 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 vi.mock('sonner-native', () => ({ toast: { error: mocks.toastError } }));
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: mocks.announceForAccessibility },
+}));
 vi.mock('@/lib/hooks/use-todos', () => ({
   invalidateTodoQueries: mocks.invalidateTodoQueries,
 }));
@@ -37,13 +41,17 @@ const queryClient = {} as never;
 // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- test stubs are passed through without touching trpc internals
 const trpc = {} as never;
 
-function input(title: string | undefined = 'Buy milk') {
+function input(
+  title: string | undefined = 'Buy milk',
+  overrides: { refreshSessions?: boolean } = {}
+) {
   return {
     queryClient,
     trpc,
     todoId: 'todo-1',
     sessionId: 'session-1',
     title,
+    ...overrides,
   };
 }
 
@@ -92,5 +100,44 @@ describe('linkStartedTodoSession', () => {
     });
     expect(mocks.rename).not.toHaveBeenCalled();
     expect(mocks.rememberUserSessionTitle).not.toHaveBeenCalled();
+  });
+
+  it('leaves the session refresh to a caller that coordinates it', async () => {
+    await linkStartedTodoSession(input('Buy milk', { refreshSessions: false }));
+
+    expect(mocks.rename).toHaveBeenCalledWith({
+      session_id: 'session-1',
+      title: 'Buy milk',
+    });
+    expect(mocks.rememberUserSessionTitle).toHaveBeenCalledWith('session-1', 'Buy milk');
+    expect(mocks.invalidateAgentSessionQueries).not.toHaveBeenCalled();
+    expect(mocks.invalidateTodoQueries).toHaveBeenCalledWith(queryClient, trpc, {
+      kind: 'items.linkSession',
+      listId: 'list-1',
+      itemId: 'todo-1',
+      sessionId: 'session-1',
+    });
+  });
+
+  it('reports a failed rename and still refreshes todo data before returning', async () => {
+    mocks.rename.mockRejectedValue(new Error('rename refused'));
+
+    await linkStartedTodoSession(input());
+
+    expect(mocks.toastError.mock.calls[0]?.[0]).toBe('rename refused');
+    expect(mocks.announceForAccessibility).toHaveBeenCalledWith('rename refused');
+    expect(mocks.invalidateAgentSessionQueries).not.toHaveBeenCalled();
+    expect(mocks.invalidateTodoQueries).toHaveBeenCalledOnce();
+  });
+
+  it('announces a failed session link after the single retry', async () => {
+    mocks.linkSession.mockRejectedValue(new Error('link refused'));
+
+    await linkStartedTodoSession(input());
+
+    expect(mocks.linkSession).toHaveBeenCalledTimes(2);
+    expect(mocks.toastError.mock.calls[0]?.[0]).toBe('todos.item.linkFailed');
+    expect(mocks.announceForAccessibility).toHaveBeenCalledWith('todos.item.linkFailed');
+    expect(mocks.rename).not.toHaveBeenCalled();
   });
 });

@@ -1,11 +1,15 @@
 import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import type { SessionConfig } from '@kilocode/cloud-agent-sdk';
-import { customerBillingFailureSchema } from '@kilocode/cloud-agent-sdk/schemas';
+import {
+  cloudSessionMetadataSchema,
+  customerBillingFailureSchema,
+} from '@kilocode/cloud-agent-sdk/schemas';
+import { clientKiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
 import * as z from 'zod';
 import type { StoredMessage, StoredSession } from '../types';
 import { getChatDisplayTitle } from '../utils/session-title';
-import type { LocalSessionAttempt, LocalSessionRequest } from './local-session-request';
+import { localSessionRequestSchema } from './local-session-request';
 
 export type { LocalSessionAttempt } from './local-session-request';
 
@@ -48,21 +52,34 @@ export type LocalComposerSettings = Pick<SessionConfig, 'mode' | 'model' | 'runt
 /** The prompt a new session starts with; the server keeps its message id. */
 export type LocalFirstMessage = { id: string; prompt: string; attachmentNames: string[] };
 
+export const localSessionSchema = z.object({
+  kiloSessionId: clientKiloSessionIdSchema,
+  operationKey: z.uuid(),
+  organizationId: z.string().nullable(),
+  worktreeId: z.string().nullable(),
+  request: localSessionRequestSchema,
+  repository: z.string(),
+  branch: z.string().nullable(),
+  composer: z
+    .object({
+      mode: z.string(),
+      model: z.string(),
+      variant: z.string().nullable(),
+      runtimeAgents: cloudSessionMetadataSchema.shape.runtimeAgents,
+    })
+    .nullable(),
+  firstMessage: z
+    .object({ id: z.string(), prompt: z.string(), attachmentNames: z.array(z.string()) })
+    .nullable(),
+  createdAt: z.string(),
+  sync: localSessionSyncSchema,
+});
+
 /**
  * A session the client has created but the server lists do not show yet. The
  * UI reads it like any other session, under its final id, from the first frame.
  */
-export type LocalSession = LocalSessionAttempt & {
-  organizationId: string | null;
-  worktreeId: string | null;
-  request: LocalSessionRequest;
-  repository: string;
-  branch: string | null;
-  composer: LocalComposerSettings | null;
-  firstMessage: LocalFirstMessage | null;
-  createdAt: string;
-  sync: LocalSessionSync;
-};
+export type LocalSession = z.infer<typeof localSessionSchema>;
 
 /**
  * A retry that starts a new session attempt must use a new initial message id:

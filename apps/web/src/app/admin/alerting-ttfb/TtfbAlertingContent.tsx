@@ -1,6 +1,5 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Search } from 'lucide-react';
@@ -10,13 +9,14 @@ import {
   useDeleteTtfbAlertingConfig,
   useUpdateTtfbAlertingConfig,
 } from '@/app/admin/api/alerting/hooks';
-import { toast } from 'sonner';
 import { AddModelDialog } from '@/app/admin/alerting/AddModelDialog';
 import { TtfbAlertingTable } from '@/app/admin/alerting-ttfb/TtfbAlertingTable';
 import { useTtfbAlertingModelDrafts } from '@/app/admin/alerting-ttfb/use-ttfb-alerting-model-drafts';
-import { useBaselineState } from '@/app/admin/alerting/use-baseline-state';
+import {
+  computeSuggestedMinRequests,
+  useAlertingEditor,
+} from '@/app/admin/alerting/use-alerting-editor';
 import type { TtfbBaseline } from '@/app/admin/alerting-ttfb/types';
-import { useAddModelSearch } from '@/app/admin/alerting/use-add-model-search';
 import {
   AlertingMinRequestsPerWindowSchema,
   AlertingSloSchema,
@@ -29,117 +29,47 @@ import {
 } from '@/app/admin/alerting-ttfb/utils';
 
 export function TtfbAlertingContent() {
-  const [savingAll, setSavingAll] = useState(false);
-  const [deletingModelId, setDeletingModelId] = useState<string | null>(null);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [addSearchTerm, setAddSearchTerm] = useState('');
-  const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
-
   const { data: configsData } = useTtfbAlertingConfigs();
   const updateConfig = useUpdateTtfbAlertingConfig();
   const baselineMutation = useTtfbAlertingBaseline();
   const deleteConfig = useDeleteTtfbAlertingConfig();
-  const { drafts, updateDraft, addDraft, removeDraft } = useTtfbAlertingModelDrafts({
+  const { drafts, updateDraft, addDraft, removeDraft, isDirty } = useTtfbAlertingModelDrafts({
     configs: configsData?.configs,
   });
-  const { baselines, setLoading, setBaseline, setError } = useBaselineState<TtfbBaseline>();
-  const {
-    models: addSearchResults,
-    isLoading: addSearchLoading,
-    error: addSearchError,
-  } = useAddModelSearch(addSearchTerm, isAddDialogOpen);
 
-  const handleSearchChange = useCallback((value: string) => {
-    setSearchTerm(value);
-  }, []);
+  const editor = useAlertingEditor({
+    configsData,
+    drafts,
+    updateDraft,
+    addDraft,
+    removeDraft,
+    isDirty,
+    baselineMutation,
+    deleteConfig,
+    saveDraft: async (modelId, draft) => {
+      const thresholdMs = Number(draft.ttfbThresholdMs);
+      const minRequests = Number(draft.minRequestsPerWindow);
+      const ttfbSlo = Number(draft.ttfbSlo);
 
-  const saveAllConfigs = async () => {
-    const configs = configsData?.configs ?? [];
-    if (configs.length === 0) return;
-
-    setSavingAll(true);
-    try {
-      for (const config of configs) {
-        const modelId = config.model;
-        const draft = drafts[modelId];
-        if (!draft) continue;
-
-        const thresholdMs = Number(draft.ttfbThresholdMs);
-        const minRequests = Number(draft.minRequestsPerWindow);
-        const ttfbSlo = Number(draft.ttfbSlo);
-
-        if (!TtfbThresholdMsSchema.safeParse(thresholdMs).success) {
-          throw new Error(`Invalid TTFB threshold for ${modelId}`);
-        }
-
-        if (!AlertingMinRequestsPerWindowSchema.safeParse(minRequests).success) {
-          throw new Error(`Invalid min requests for ${modelId}`);
-        }
-
-        if (!AlertingSloSchema.safeParse(ttfbSlo).success) {
-          throw new Error(`Invalid SLO for ${modelId}`);
-        }
-
-        await updateConfig.mutateAsync({
-          model: modelId,
-          enabled: draft.enabled,
-          ttfbThresholdMs: thresholdMs,
-          ttfbSlo,
-          minRequestsPerWindow: minRequests,
-        });
+      if (!TtfbThresholdMsSchema.safeParse(thresholdMs).success) {
+        throw new Error(`Invalid TTFB threshold for ${modelId}`);
       }
-      toast.success('TTFB alerting configs saved');
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to save TTFB alerting configs');
-    } finally {
-      setSavingAll(false);
-    }
-  };
+      if (!AlertingMinRequestsPerWindowSchema.safeParse(minRequests).success) {
+        throw new Error(`Invalid min requests for ${modelId}`);
+      }
+      if (!AlertingSloSchema.safeParse(ttfbSlo).success) {
+        throw new Error(`Invalid SLO for ${modelId}`);
+      }
 
-  const loadBaseline = async (modelId: string) => {
-    setLoading(modelId);
-
-    try {
-      const result = await baselineMutation.mutateAsync({ model: modelId });
-      setBaseline(modelId, result.baseline);
-      return result.baseline;
-    } catch (error) {
-      setError(modelId, error instanceof Error ? error.message : 'Failed to load baseline');
-      return null;
-    }
-  };
-
-  const applySuggestedDefaults = async (modelId: string) => {
-    const entry = baselines[modelId];
-    const baseline = entry?.status === 'ready' ? entry.baseline : await loadBaseline(modelId);
-    if (!baseline) {
-      toast.error('Baseline not available for suggestions');
-      return;
-    }
-
-    const p95 = baseline.p95Ttfb3d;
-    const withBuffer = p95 * 1.2;
-    const rounded = Math.round(withBuffer / 100) * 100;
-    const suggestedThreshold = Math.max(500, rounded);
-
-    const avgRequestsPerMinute = Math.floor((baseline.requests3d || 0) / (3 * 24 * 60));
-    const suggestedMinRequests = Math.max(
-      10,
-      Math.min(500, Math.round(avgRequestsPerMinute * 1.2))
-    );
-
-    updateDraft(modelId, {
-      ttfbThresholdMs: String(suggestedThreshold),
-      ttfbSlo: '0.95',
-      minRequestsPerWindow: String(suggestedMinRequests),
-    });
-    toast.success('Suggested defaults applied');
-  };
-
-  const handleAddModel = async (modelId: string) => {
-    addDraft(modelId);
-
-    try {
+      await updateConfig.mutateAsync({
+        model: modelId,
+        enabled: draft.enabled,
+        ttfbThresholdMs: thresholdMs,
+        ttfbSlo,
+        minRequestsPerWindow: minRequests,
+      });
+    },
+    addModel: async modelId => {
       await updateConfig.mutateAsync({
         model: modelId,
         enabled: false,
@@ -147,41 +77,26 @@ export function TtfbAlertingContent() {
         ttfbSlo: Number(DEFAULT_TTFB_SLO),
         minRequestsPerWindow: Number(DEFAULT_MIN_REQUESTS),
       });
-      toast.success('TTFB alerting model added');
-      setIsAddDialogOpen(false);
-      setAddSearchTerm('');
-    } catch (error) {
-      removeDraft(modelId);
-      toast.error(error instanceof Error ? error.message : 'Failed to add model');
-    }
-  };
+    },
+    getSuggestedDraft: (baseline: TtfbBaseline) => {
+      const rounded = Math.round((baseline.p95Ttfb3d * 1.2) / 100) * 100;
+      const suggestedThreshold = Math.max(500, rounded);
 
-  const handleDeleteModel = async (modelId: string) => {
-    setDeletingModelId(modelId);
-    try {
-      await deleteConfig.mutateAsync({ model: modelId });
-      removeDraft(modelId);
-      toast.success('TTFB alerting rule deleted');
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to delete TTFB alerting rule');
-    } finally {
-      setDeletingModelId(null);
-    }
-  };
-
-  const filteredConfigs = useMemo(() => {
-    const configs = configsData?.configs ?? [];
-    const sorted = [...configs].sort((a, b) => a.model.localeCompare(b.model));
-    if (!searchTerm.trim()) return sorted;
-    const query = searchTerm.toLowerCase();
-    return sorted.filter(config => config.model.toLowerCase().includes(query));
-  }, [configsData, searchTerm]);
-
-  const existingModels = useMemo(() => {
-    const configs = configsData?.configs ?? [];
-    return new Set(configs.map(c => c.model));
-  }, [configsData]);
-
+      return {
+        ttfbThresholdMs: String(suggestedThreshold),
+        ttfbSlo: '0.95',
+        minRequestsPerWindow: String(computeSuggestedMinRequests(baseline.requests3d)),
+      };
+    },
+    messages: {
+      saved: 'TTFB alerting configs saved',
+      saveFailed: 'Failed to save TTFB alerting configs',
+      modelAdded: 'TTFB alerting model added',
+      addFailed: 'Failed to add model',
+      ruleDeleted: 'TTFB alerting rule deleted',
+      deleteFailed: 'Failed to delete TTFB alerting rule',
+    },
+  });
   return (
     <div className="flex w-full flex-col gap-y-4">
       <p className="text-muted-foreground">
@@ -200,47 +115,47 @@ export function TtfbAlertingContent() {
           <Input
             placeholder="Search by name or OpenRouter ID..."
             aria-label="Search models"
-            value={searchTerm}
-            onChange={e => handleSearchChange(e.target.value)}
+            value={editor.searchTerm}
+            onChange={e => editor.handleSearchChange(e.target.value)}
             className="pl-8"
           />
         </div>
         <AddModelDialog
-          isOpen={isAddDialogOpen}
-          onOpenChange={setIsAddDialogOpen}
-          searchTerm={addSearchTerm}
-          onSearchChange={setAddSearchTerm}
-          isLoading={addSearchLoading}
-          error={addSearchError}
-          models={addSearchResults}
-          existingModels={existingModels}
-          onAddModel={handleAddModel}
+          isOpen={editor.isAddDialogOpen}
+          onOpenChange={editor.setIsAddDialogOpen}
+          searchTerm={editor.addSearchTerm}
+          onSearchChange={editor.setAddSearchTerm}
+          isLoading={editor.addSearchLoading}
+          error={editor.addSearchError}
+          models={editor.addSearchResults}
+          existingModels={editor.existingModels}
+          onAddModel={editor.handleAddModel}
         />
       </div>
       {!configsData ? (
         <div className="text-center">Loading...</div>
       ) : (
         <TtfbAlertingTable
-          configs={filteredConfigs}
+          configs={editor.filteredConfigs}
           drafts={drafts}
-          baselines={baselines}
-          savingAll={savingAll}
-          deletingModelId={deletingModelId}
+          baselines={editor.baselines}
+          savingAll={editor.savingAll}
+          deletingModelId={editor.deletingModelId}
           onToggleEnabled={(modelId, enabled) => updateDraft(modelId, { enabled })}
           onThresholdChange={(modelId, value) => updateDraft(modelId, { ttfbThresholdMs: value })}
           onSloChange={(modelId, value) => updateDraft(modelId, { ttfbSlo: value })}
           onMinRequestsChange={(modelId, value) =>
             updateDraft(modelId, { minRequestsPerWindow: value })
           }
-          onLoadBaseline={loadBaseline}
-          onSuggestDefaults={applySuggestedDefaults}
-          onDelete={handleDeleteModel}
+          onLoadBaseline={editor.loadBaseline}
+          onSuggestDefaults={editor.applySuggestedDefaults}
+          onDelete={editor.handleDeleteModel}
         />
       )}
-      {configsData && filteredConfigs.length > 0 && (
+      {configsData && editor.filteredConfigs.length > 0 && (
         <div className="flex justify-end">
-          <Button onClick={saveAllConfigs} disabled={savingAll}>
-            {savingAll ? 'Saving...' : 'Save all'}
+          <Button onClick={editor.saveAllConfigs} disabled={editor.savingAll}>
+            {editor.savingAll ? 'Saving...' : 'Save all'}
           </Button>
         </div>
       )}

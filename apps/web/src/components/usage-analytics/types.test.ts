@@ -13,6 +13,7 @@ import {
   DIMENSION_LABELS,
   GRANULARITY_LABELS,
   METRIC_LABELS,
+  METRIC_OPTIONS,
   USAGE_DIMENSIONS,
   parseAccountFilter,
   parseCostSource,
@@ -36,6 +37,7 @@ describe('usage analytics types', () => {
 
   it('covers every router metric with a label', () => {
     expect(Object.keys(METRIC_LABELS).sort()).toEqual([...MetricSchema.options].sort());
+    expect(METRIC_OPTIONS).toEqual(Object.keys(METRIC_LABELS));
   });
 
   it('covers the UI dimensions exposed by the router schema', () => {

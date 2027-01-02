@@ -6,12 +6,14 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { sessionShareDurationSchema } from '@kilocode/session-ingest-contracts';
 
 import { getWorkerDb } from '@kilocode/db/client';
+import { shared_cloud_agent_sessions } from '@kilocode/db/schema';
 import {
   ShareLookupUnavailableError,
   SESSION_SHARE_TOKEN_AUDIENCE,
   SESSION_SHARE_TOKEN_ISSUER,
   SESSION_SHARE_TOKEN_VERSION,
   resolveSessionShareToken,
+  revokeSessionShareGenerations,
   signSessionShareToken,
   verifySessionShareToken,
   type SessionShareTokenEnv,
@@ -66,6 +68,52 @@ function validPayload(overrides: Record<string, unknown> = {}): Record<string, u
     ...overrides,
   };
 }
+
+describe('revokeSessionShareGenerations', () => {
+  it('deletes every share generation for the owner and session IDs, including revoked rows', async () => {
+    const deletedTables: unknown[] = [];
+    const conditions: unknown[] = [];
+    const db = {
+      delete: vi.fn((table: unknown) => {
+        deletedTables.push(table);
+        return {
+          where: vi.fn((condition: unknown) => {
+            conditions.push(condition);
+            return Promise.resolve(undefined);
+          }),
+        };
+      }),
+    };
+    const otherSessionId = 'ses_abcdefghijklmnopqrstuvwxyz';
+
+    await revokeSessionShareGenerations(db as never, {
+      kiloUserId: 'usr_owner',
+      sessionIds: [SESSION_ID, otherSessionId],
+    });
+
+    expect(deletedTables).toEqual([shared_cloud_agent_sessions]);
+    expect(conditions).toHaveLength(1);
+    const condition = conditions[0];
+    if (!(condition instanceof SQL)) {
+      throw new Error('Expected a share delete predicate');
+    }
+    const rendered = new PgDialect().sqlToQuery(condition);
+    const renderedSql = rendered.sql.toLowerCase();
+    expect(renderedSql).toContain('"shared_cloud_agent_sessions"."kilo_user_id" = $1');
+    expect(renderedSql).toContain('"shared_cloud_agent_sessions"."session_id" in ($2, $3)');
+    expect(renderedSql).not.toContain('revoked_at');
+    expect(rendered.params).toEqual(['usr_owner', SESSION_ID, otherSessionId]);
+  });
+
+  it('performs no query when there are no session IDs to delete', async () => {
+    const deleteFn = vi.fn();
+    const db = { delete: deleteFn };
+
+    await revokeSessionShareGenerations(db as never, { kiloUserId: 'usr_owner', sessionIds: [] });
+
+    expect(deleteFn).not.toHaveBeenCalled();
+  });
+});
 
 describe('session share tokens', () => {
   beforeEach(() => {

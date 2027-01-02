@@ -1,10 +1,9 @@
 import { type Href, usePathname, useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 
-import { subscribeToConsentChanges } from '@/lib/consent';
-import { checkConsentGate } from '@/lib/consent-gate';
 import { isConsentRoutePath, isTourRoutePath, TOUR_ROUTE_HREF } from '@/lib/gate-routes';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
+import { useRootConsentAccepted } from '@/lib/root-consent-gate-context';
 import {
   claimTourAutoOpenAttempt,
   isTourAutoOpenAttemptSpent,
@@ -16,55 +15,9 @@ import { useTourGatewayUsage } from '@/lib/tour/use-tour-gate-usage';
 // The pre-app consent gate. A push fired from the gate itself is bounced back
 // by its bootstrap guard within a frame, so the component never pushes while
 // the gate route is on screen. The primary hold is the account's consent
-// state (`useConsentGateState`): the gate can still redirect to the gate
-// route even when this component is mounted on a normal one.
-
-/** Where the account stands against the pre-app consent gate. */
-type ConsentGateState = 'loading' | 'pending' | 'accepted';
-
-/**
- * The account's consent-gate state, read from the same SecureStore record the
- * bootstrap gate answers. `pending` until the record exists; a failed read
- * also holds at `pending`, because unknown must never consume the once-only
- * marker. The change subscription re-reads when the person answers the gate,
- * so the hold releases as the bootstrap redirect out of the gate lands.
- */
-function useConsentGateState(userId: string | undefined): ConsentGateState {
-  const ownerRef = useRef(userId);
-  const [status, setStatus] = useState<ConsentGateState>('loading');
-  useEffect(() => {
-    // Never inherit the previous account's answer across a switch.
-    ownerRef.current = userId;
-    setStatus('loading');
-    if (userId === undefined) {
-      return undefined;
-    }
-    let cancelled = false;
-    const read = async () => {
-      const result = await checkConsentGate(userId);
-      if (cancelled) {
-        return;
-      }
-      setStatus(result.status === 'accepted' ? 'accepted' : 'pending');
-    };
-    void read();
-    const unsubscribe = subscribeToConsentChanges(change => {
-      if (change.userId === userId) {
-        void read();
-      }
-    });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [userId]);
-  // The stored status belongs to the account that produced it: a synchronous
-  // switch to another account must not briefly see the previous `accepted`.
-  if (ownerRef.current !== userId) {
-    return 'loading';
-  }
-  return status;
-}
+// state from the root gate (`useRootConsentAccepted`): the gate can still
+// redirect to the gate route even when this component is mounted on a normal
+// one.
 
 /**
  * Auto-opens the first-sign-in tour once per account, on a cold boot only, and
@@ -110,16 +63,12 @@ export function TourAutoOpen() {
   const pathname = usePathname();
   const { userId } = useCurrentUserId();
   const { isLoaded, isCompleted } = useTourCompletion(userId);
-  const consentGate = useConsentGateState(userId);
+  const consentAccepted = useRootConsentAccepted();
   // Only ask the server whether the account has gateway usage once every local
   // eligibility condition is already met, so a cold launch for an account that
   // can never auto-open makes no unnecessary backend round trip.
   const locallyEligible =
-    Boolean(userId) &&
-    !isTourAutoOpenAttemptSpent() &&
-    isLoaded &&
-    !isCompleted &&
-    consentGate === 'accepted';
+    Boolean(userId) && !isTourAutoOpenAttemptSpent() && isLoaded && !isCompleted && consentAccepted;
   const consentRoute = locallyEligible && isConsentRoutePath(pathname);
   const tourRoute = locallyEligible && isTourRoutePath(pathname);
   const usageEnabled = locallyEligible && !consentRoute && !tourRoute;
@@ -159,7 +108,7 @@ export function TourAutoOpen() {
       spendTourAutoOpenAttempt();
       return;
     }
-    if (consentGate !== 'accepted') {
+    if (!consentAccepted) {
       return;
     }
     if (consentRoute) {
@@ -187,7 +136,7 @@ export function TourAutoOpen() {
     userId,
     isLoaded,
     isCompleted,
-    consentGate,
+    consentAccepted,
     consentRoute,
     tourRoute,
     router,

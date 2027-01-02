@@ -144,9 +144,11 @@ export function OrganizationDataCollectionCard({
     enabled: !hasInitialReadOnly,
   });
   const isReadOnly = hasInitialReadOnly ? initialReadOnly : clientReadOnly;
-  const [loadedDataCollection, setLoadedDataCollection] = useState<DataCollection>(
-    initialDataCollection ?? null
-  );
+  const [optimisticDataCollection, setOptimisticDataCollection] = useState<{
+    organizationId: string;
+    serverValue: DataCollection | undefined;
+    value: DataCollection;
+  } | null>(null);
 
   if (!hasInitialDataCollection && isLoading) {
     return (
@@ -169,8 +171,18 @@ export function OrganizationDataCollectionCard({
     );
   }
 
+  const optimistic =
+    optimisticDataCollection?.organizationId === organizationId &&
+    optimisticDataCollection.serverValue === initialDataCollection
+      ? optimisticDataCollection
+      : null;
+  if (optimisticDataCollection !== null && optimistic === null) {
+    setOptimisticDataCollection(null);
+  }
   const dataCollection = hasInitialDataCollection
-    ? loadedDataCollection
+    ? optimistic !== null
+      ? optimistic.value
+      : initialDataCollection
     : (organizationData?.settings?.data_collection ?? null);
   const canEdit = canManageOrganization(currentUserRole) && !isReadOnly;
 
@@ -193,7 +205,13 @@ export function OrganizationDataCollectionCard({
             organizationId={organizationId}
             value={dataCollection}
             disabled={!canEdit}
-            onUpdated={setLoadedDataCollection}
+            onUpdated={value =>
+              setOptimisticDataCollection({
+                organizationId,
+                serverValue: initialDataCollection,
+                value,
+              })
+            }
           />
         </div>
 

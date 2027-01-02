@@ -5,8 +5,8 @@ import {
   organizations,
 } from './schema';
 import type { WorkerDb } from './client';
-import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql, type SQL } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
+import { and, eq, gt, inArray, isNotNull, isNull, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 
 /**
  * The columns the expiration computation reads, declared once. The loader
@@ -86,6 +86,28 @@ export const CREDIT_EXPIRATION_CLOSURE_CATEGORIES = [
   'orb_credit_expired',
   'orb_credit_voided',
 ] as const;
+export type CreditExpirationClosureKind = 'expired' | 'voided';
+const CREDIT_EXPIRATION_CLOSURE_KIND_BY_CATEGORY: Partial<
+  Record<(typeof CREDIT_EXPIRATION_CLOSURE_CATEGORIES)[number], CreditExpirationClosureKind>
+> = {
+  orb_credit_voided: 'voided',
+};
+/** How a closure-category transaction ended its grant, or null for any other category. */
+export function creditExpirationClosureKind(
+  creditCategory: string | null
+): CreditExpirationClosureKind | null {
+  if (
+    creditCategory === null ||
+    !(CREDIT_EXPIRATION_CLOSURE_CATEGORIES as readonly string[]).includes(creditCategory)
+  ) {
+    return null;
+  }
+  return (
+    CREDIT_EXPIRATION_CLOSURE_KIND_BY_CATEGORY[
+      creditCategory as (typeof CREDIT_EXPIRATION_CLOSURE_CATEGORIES)[number]
+    ] ?? 'expired'
+  );
+}
 /** Original grant IDs already closed by a closure-category transaction. */
 export function closedCreditGrantIds(
   transactions: Array<{ original_transaction_id: string | null; credit_category: string | null }>
@@ -541,13 +563,95 @@ export function computeExpiration(
 }
 export type CreditOwner = { type: 'user' | 'organization'; id: string };
 
-export function creditOwnerCondition(owner: CreditOwner) {
-  return owner.type === 'organization'
-    ? eq(creditTransactionsTable.organization_id, owner.id)
-    : and(
-        eq(creditTransactionsTable.kilo_user_id, owner.id),
-        isNull(creditTransactionsTable.organization_id)
-      );
+type OwnerColumns = { organization_id: AnyPgColumn; kilo_user_id: AnyPgColumn };
+type CreditOwnerRow = Pick<CreditTransaction, 'organization_id' | 'kilo_user_id'>;
+
+export function creditOwnerOf(row: CreditOwnerRow): CreditOwner {
+  return row.organization_id != null
+    ? { type: 'organization', id: row.organization_id }
+    : { type: 'user', id: row.kilo_user_id };
+}
+
+export function creditOwnerCondition(
+  owner: CreditOwner | OwnerColumns,
+  target: OwnerColumns = creditTransactionsTable
+) {
+  if ('type' in owner) {
+    return owner.type === 'organization'
+      ? eq(target.organization_id, owner.id)
+      : and(eq(target.kilo_user_id, owner.id), isNull(target.organization_id));
+  }
+  return or(
+    and(isNotNull(target.organization_id), eq(owner.organization_id, target.organization_id)),
+    and(
+      isNull(target.organization_id),
+      isNull(owner.organization_id),
+      eq(owner.kilo_user_id, target.kilo_user_id)
+    )
+  );
+}
+
+type CreditLotQueryable = Pick<DrizzleTransaction, 'select'>;
+
+function openCreditLotClosures(owner: CreditOwner, fromDb: CreditLotQueryable) {
+  const closures = alias(creditTransactionsTable, 'closures');
+  const ownerColumn = owner.type === 'user' ? 'kilo_user_id' : 'organization_id';
+  return fromDb
+    .select({
+      original_transaction_id: closures.original_transaction_id,
+      owner: closures[ownerColumn],
+      credit_category: closures.credit_category,
+    })
+    .from(closures)
+    .where(eq(closures.original_transaction_id, creditTransactionsTable.id))
+    .limit(1)
+    .as('closed_credit_lots');
+}
+
+function openCreditLotsQuery(
+  owner: CreditOwner,
+  fromDb: CreditLotQueryable,
+  expiryCondition: SQL,
+  {
+    closed = openCreditLotClosures(owner, fromDb),
+    matchClosureOwner = true,
+  }: {
+    closed?: ReturnType<typeof openCreditLotClosures>;
+    matchClosureOwner?: boolean;
+  } = {}
+) {
+  return fromDb
+    .select(expiringTransactionColumns)
+    .from(creditTransactionsTable)
+    .leftJoinLateral(
+      closed,
+      and(
+        matchClosureOwner ? eq(closed.owner, owner.id) : undefined,
+        inArray(closed.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
+      )
+    )
+    .where(
+      and(
+        creditOwnerCondition(owner),
+        sql`${creditTransactionsTable.amount_microdollars} > 0`,
+        expiryCondition,
+        isNull(closed.original_transaction_id)
+      )
+    );
+}
+
+/**
+ * Loads open positive credit grant rows for one owner. The owner column and
+ * expiry_date predicates match the partial positive-expiry indexes, and the
+ * lateral `LIMIT 1` closure lookup keeps the global unique-link lookup on
+ * `original_transaction_id` per outer row.
+ */
+export function loadOpenCreditTransactions(
+  owner: CreditOwner,
+  fromDb: CreditLotQueryable,
+  expiryCondition: SQL = isNotNull(creditTransactionsTable.expiry_date)
+): Promise<ExpiringTransaction[]> {
+  return openCreditLotsQuery(owner, fromDb, expiryCondition);
 }
 export type CreditExpirationOwnerState = OrganizationForExpiration;
 
@@ -575,44 +679,32 @@ export async function reconcileCreditExpirationsInTransaction(
   ) {
     return entity;
   }
-  const closures = alias(creditTransactionsTable, 'processed_expiration');
-  // LIMIT preserves the global unique-link lookup before category matching.
-  const expiredCredits = tx
-    .select({
-      original_transaction_id: closures.original_transaction_id,
-      credit_category: closures.credit_category,
-    })
-    .from(closures)
-    .where(eq(closures.original_transaction_id, creditTransactionsTable.id))
-    .limit(1)
-    .as('expired_credits');
-  const ownerCondition = creditOwnerCondition(owner);
   // Load never-expiring lots only when a lot is due: they matter only for
   // baseline propagation from usage claimed by due lots, and loading them on
   // every not-due scan would pull each owner's full positive history. The
   // literal amount predicate matches the partial positive-expiry indexes.
-  const loadOpenLots = (expiryCondition: SQL) =>
-    tx
-      .select(expiringTransactionColumns)
-      .from(creditTransactionsTable)
-      .leftJoinLateral(
-        expiredCredits,
-        inArray(expiredCredits.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
-      )
-      .where(
-        and(
-          ownerCondition,
-          sql`${creditTransactionsTable.amount_microdollars} > 0`,
-          expiryCondition,
-          isNull(expiredCredits.original_transaction_id)
-        )
-      );
-  const expiringLots = await loadOpenLots(isNotNull(creditTransactionsTable.expiry_date));
+  // Reconcile matches closures by `original_transaction_id` regardless of the closure's owner
+  // column. The unique link index means any closure row already closed the lot; matching only the
+  // owner would reopen legacy mismatched closures (for example an organization expiration without
+  // `organization_id`) and emit a duplicate closing row that violates that index.
+  const closed = openCreditLotClosures(owner, tx);
+  const expiringLots = await openCreditLotsQuery(
+    owner,
+    tx,
+    isNotNull(creditTransactionsTable.expiry_date),
+    { closed, matchClosureOwner: false }
+  );
   const somethingDue = expiringLots.some(
     lot => lot.expiry_date !== null && new Date(lot.expiry_date) <= now
   );
   const transactions = somethingDue
-    ? [...expiringLots, ...(await loadOpenLots(isNull(creditTransactionsTable.expiry_date)))]
+    ? [
+        ...expiringLots,
+        ...(await openCreditLotsQuery(owner, tx, isNull(creditTransactionsTable.expiry_date), {
+          closed,
+          matchClosureOwner: false,
+        })),
+      ]
     : expiringLots;
   const result = computeExpiration(
     transactions,

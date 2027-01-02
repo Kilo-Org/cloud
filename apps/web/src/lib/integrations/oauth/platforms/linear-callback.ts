@@ -8,7 +8,7 @@ import {
   ensureMemberOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
-import { captureException, captureMessage } from '@sentry/nextjs';
+import { captureMessage } from '@sentry/nextjs';
 import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 import {
   exchangeLinearOAuthCode,
@@ -38,7 +38,10 @@ import { getBot } from '@/lib/bot';
 import { linkKiloUser, unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
+  clearLinearBotLinkCookie,
+  consumeLinearBotLinkState,
   type VerifiedLinearBotLinkState,
+  verifyLinearBotLinkCookie,
   verifyLinearBotLinkState,
 } from '@/lib/bot/linear-link-state';
 import {
@@ -52,7 +55,7 @@ import {
   buildIntegrationOAuthRedirectPathFromOwner,
   parseOAuthStateOwner,
   cancelMissingCodeProviderOAuthAttempt,
-  organizationAccessDenialErrorCode,
+  handleOAuthCallbackFailure,
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspace-installation-lock';
@@ -88,11 +91,40 @@ async function handleLinearBotLinkCallback(
   request: NextRequest,
   user: Pick<User, 'id' | 'web_session_pepper' | 'api_token_pepper'>,
   auth: Extract<GetAuthResponse, { authFailedResponse: null }>,
-  state: VerifiedLinearBotLinkState
+  state: VerifiedLinearBotLinkState,
+  rawState: string
 ): Promise<Response> {
   const searchParams = request.nextUrl.searchParams;
   const error = searchParams.get('error');
   const code = searchParams.get('code');
+
+  if (state.userId !== user.id) {
+    return htmlPage(
+      'Link Failed',
+      'This Linear link request was started by another Kilo user.',
+      403
+    );
+  }
+
+  if (!(await verifyLinearBotLinkCookie(request, { userId: user.id, state: rawState }))) {
+    return htmlPage(
+      'Link Failed',
+      'This Linear link request was not started in this browser.',
+      403
+    );
+  }
+
+  const record = {
+    userId: state.userId,
+    platformIntegrationId: state.platformIntegrationId,
+    organizationId: state.organizationId,
+  };
+
+  const fail = (title: string, message: string, status = 400): Response => {
+    const response = htmlPage(title, message, status);
+    clearLinearBotLinkCookie(response);
+    return response;
+  };
 
   if (error) {
     // Don't echo the raw `error` value into the HTML body — it's a third-party-
@@ -103,7 +135,8 @@ async function handleLinearBotLinkCallback(
       tags: { endpoint: 'linear/callback', source: 'linear_bot_link' },
       extra: { error },
     });
-    return htmlPage(
+    await consumeLinearBotLinkState(rawState, record);
+    return fail(
       'Link Failed',
       'Linear returned an OAuth error. Please return to Linear and try again.',
       400
@@ -111,18 +144,11 @@ async function handleLinearBotLinkCallback(
   }
 
   if (!code) {
-    return htmlPage(
+    await consumeLinearBotLinkState(rawState, record);
+    return fail(
       'Link Failed',
       'Linear did not return an authorization code. Please try again.',
       400
-    );
-  }
-
-  if (state.userId !== user.id) {
-    return htmlPage(
-      'Link Failed',
-      'This Linear link request was started by another Kilo user.',
-      403
     );
   }
 
@@ -131,14 +157,14 @@ async function handleLinearBotLinkCallback(
   );
 
   if (!integration) {
-    return htmlPage('Link Failed', 'No matching Linear integration was found.', 404);
+    return fail('Link Failed', 'No matching Linear integration was found.', 404);
   }
 
   if (
     integration.platform !== PLATFORM.LINEAR ||
     integration.platform_installation_id !== state.organizationId
   ) {
-    return htmlPage('Link Failed', 'No matching Linear integration was found.', 404);
+    return fail('Link Failed', 'No matching Linear integration was found.', 404);
   }
 
   try {
@@ -146,17 +172,17 @@ async function handleLinearBotLinkCallback(
   } catch (error) {
     if (!(error instanceof TRPCError)) throw error;
     if (error.code === 'FORBIDDEN') {
-      return htmlPage('Link Failed', error.message, 403);
+      return fail('Link Failed', error.message, 403);
     }
     throw error;
   }
 
   if (!(await getBotPlatform(PLATFORM.LINEAR)).isEnabledForBot(integration)) {
-    return htmlPage('Link Unavailable', 'Linear linking is not enabled for this integration.', 404);
+    return fail('Link Unavailable', 'Linear linking is not enabled for this integration.', 404);
   }
 
   if (!(await canKiloUserAccessPlatformIntegration(integration, user.id))) {
-    return htmlPage('Link Failed', 'You do not have access to this Linear integration.', 403);
+    return fail('Link Failed', 'You do not have access to this Linear integration.', 403);
   }
 
   if (integration.owned_by_organization_id) {
@@ -168,13 +194,23 @@ async function handleLinearBotLinkCallback(
     } catch (error) {
       if (!(error instanceof TRPCError)) throw error;
       if (error.code === 'FORBIDDEN') {
-        return htmlPage('SSO Required', error.message, 403);
+        return fail('SSO Required', error.message, 403);
       }
       if (error.code === 'SERVICE_UNAVAILABLE') {
+        // Keep the browser-binding cookie so the user can retry once the
+        // organization SSO policy service recovers.
         return htmlPage('Link Unavailable', error.message, 503);
       }
       throw error;
     }
+  }
+
+  if (!(await consumeLinearBotLinkState(rawState, record))) {
+    return fail(
+      'Link Failed',
+      'This Linear link request is invalid, expired, or has already been used.',
+      400
+    );
   }
 
   const tokenResponse = await exchangeLinearOAuthCode(code);
@@ -187,7 +223,7 @@ async function handleLinearBotLinkCallback(
     if (identity.organizationId !== state.organizationId) {
       // The clicker authenticated against a different Linear workspace than
       // the one the link token was issued for.
-      return htmlPage(
+      return fail(
         'Link Failed',
         'You signed into a different Linear workspace than the one this link was issued for.',
         403
@@ -214,9 +250,10 @@ async function handleLinearBotLinkCallback(
       }
     );
 
-    return htmlPage(
+    return fail(
       'Linear account linked',
-      'Your Linear account has been linked to your Kilo account.<br>You can return to Linear and mention Kilo again.'
+      'Your Linear account has been linked to your Kilo account.<br>You can return to Linear and mention Kilo again.',
+      200
     );
   } finally {
     // Best-effort revoke of every transient token Linear handed back. We
@@ -263,13 +300,13 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     // and verifyLinearBotLinkState returns null for install states. A bot link
     // is always a web flow, so it needs a real web session.
     const botLinkState = await verifyLinearBotLinkState(state);
-    if (botLinkState) {
+    if (botLinkState && state) {
       if (actor.status !== 'web_session') {
         return NextResponse.redirect(
           new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)
         );
       }
-      return await handleLinearBotLinkCallback(request, user, actor.auth, botLinkState);
+      return await handleLinearBotLinkCallback(request, user, actor.auth, botLinkState, state);
     }
 
     const code = searchParams.get('code');
@@ -525,43 +562,6 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
 
     return install.response;
   } catch (error) {
-    const searchParams = request.nextUrl.searchParams;
-    const state = searchParams.get('state');
-    const verified = state ? await verifyOAuthState(state) : null;
-
-    const denialCode = organizationAccessDenialErrorCode(error);
-    if (denialCode) {
-      return NextResponse.redirect(
-        new URL(
-          buildIntegrationOAuthRedirectPathFromOwner(
-            PLATFORM.LINEAR,
-            verified?.owner,
-            `error=${denialCode}`,
-            verified?.returnTo
-          ),
-          APP_URL
-        )
-      );
-    }
-
-    captureException(error, {
-      tags: {
-        endpoint: 'linear/callback',
-        source: 'linear_oauth',
-      },
-      extra: safeCallbackContext(searchParams),
-    });
-
-    return NextResponse.redirect(
-      new URL(
-        buildIntegrationOAuthRedirectPathFromOwner(
-          PLATFORM.LINEAR,
-          verified?.owner,
-          'error=installation_failed',
-          verified?.returnTo
-        ),
-        APP_URL
-      )
-    );
+    return handleOAuthCallbackFailure(request, PLATFORM.LINEAR, error, 'linear_oauth');
   }
 }

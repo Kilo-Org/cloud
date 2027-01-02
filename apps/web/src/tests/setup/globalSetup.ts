@@ -4,7 +4,6 @@ import { config as loadEnvFile } from 'dotenv';
 import { rmSync, existsSync, mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { prepareTemplateDatabase } from './template-db';
 
 export default async function globalSetup() {
   // Load environment files following Next.js convention for test environment
@@ -31,7 +30,6 @@ export default async function globalSetup() {
     rmSync(legacyTmpDir, { recursive: true, force: true });
   }
 
-  if (process.env.POSTGRES_URL) {
-    await prepareTemplateDatabase(process.env.POSTGRES_URL);
-  }
+  // Template database preparation runs on demand in workerSetup.ts beforeAll only when a shard
+  // actually schedules a DB-backed test file, so pure-only shards and related runs skip Postgres.
 }

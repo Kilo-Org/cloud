@@ -2,7 +2,7 @@ import { AppRegistry } from 'react-native';
 import { z } from 'zod';
 
 import { i18n } from '@/i18n';
-import { readStoredValue } from '@/lib/auth/secure-store-value';
+import { readAppUnlockPreference } from '@/lib/auth/app-unlock-preference';
 import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import {
   approveFollowedSession,
@@ -15,8 +15,6 @@ import { republishAnsweredAsk } from '@/lib/glanceable/republish-ask';
 import { registerGlanceableSink } from '@/lib/glanceable/sink-registry';
 import { readWaitingAsk, recordWaitingAsk, type WaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { dismissNeedsInputNotification } from '@/lib/needs-input-notification';
-import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
-import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 
 import {
   androidSink,
@@ -30,10 +28,11 @@ import {
  *
  * Two registrations share this module. `handleApproveTask` answers the ask the
  * app recorded, and the entry registers it under `APPROVE_WORKER_TASK_KEY`,
- * the Kotlin worker's `TASK_NAME`; `runApproveTask` runs the front-approval
- * service and is registered under `APPROVE_AGENT_TASK_KEY` by
- * `registerApproveTask`, the key the `ActiveAgentsApproveTaskService` chain
- * starts. Only the strings cross the native boundary.
+ * the Kotlin worker's `TASK_NAME`; `runApproveTask` is registered under
+ * `APPROVE_AGENT_TASK_KEY` by `registerApproveTask`, the legacy key the
+ * `ActiveAgentsApproveTaskService` chain starts. That legacy chain carries no
+ * request identity, so `runApproveTask` fails closed without an explicit
+ * runner. Only the strings cross the native boundary.
  *
  * The recorded waiting ask is the only thing `handleApproveTask` answers —
  * never the snapshot's counts — and it also names the ids the republish below
@@ -145,16 +144,11 @@ const APPROVE_FAILED_KEY = 'glanceable.approveFailed';
 /**
  * Biometric App Lock runs outside the mounted tree on Android's headless
  * notification paths, so approve must refuse in place and leave the
- * notification intact for the user to open and authenticate. A failed
- * preference read fails closed rather than approving blind.
+ * notification intact for the user to open and authenticate. A preference the
+ * keychain cannot confirm fails closed rather than approving blind.
  */
 async function isBiometricAppLockBlocking(): Promise<boolean> {
-  try {
-    return (await readStoredValue(APP_UNLOCK_ENABLED_KEY)) === 'enabled';
-  } catch (error) {
-    reportSecureStoreFailure('read', error);
-    return true;
-  }
+  return (await readAppUnlockPreference()) !== 'disabled';
 }
 
 function translate(key: string): string {
@@ -361,11 +355,13 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
 /**
  * Run one approval headless, from the ongoing notification's Approve action.
  *
+ * An explicit `approve` runner is required: the legacy headless task has no
+ * request identity, so without one this returns immediately and never approves.
+ *
  * The stored language goes first, for the same reason a widget redraw applies
  * it: the process has no Activity, so nothing else has switched i18n and the
- * surface the approval republishes would render English. Then the same service
- * the phone's permission card backs runs, and it republishes the surfaces
- * before it resolves.
+ * surface the approval republishes would render English. Then the injected
+ * runner answers the recorded request and republishes the surfaces.
  *
  * A rejection never reaches Android — `AppRegistry.startHeadlessTask` only
  * finishes the native task for a resolved promise, so a rejection would hold
@@ -373,9 +369,13 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
  * and the surface republish inside the service is what shows the user whether
  * the approval landed.
  */
-export async function runApproveTask(
-  approve: ApproveRunner = loadApproveFrontAgent
-): Promise<void> {
+export async function runApproveTask(approve?: ApproveRunner): Promise<void> {
+  // The legacy `APPROVE_AGENT_TASK_KEY` task arrives with an empty data map and
+  // no request identity, so it must never approve whatever ask happens to be
+  // in front. Refuse before any side effect and let the native task finish.
+  if (!approve) {
+    return;
+  }
   if (await isBiometricAppLockBlocking()) {
     return;
   }
@@ -394,27 +394,16 @@ export async function runApproveTask(
  */
 async function applyLanguageBestEffort(): Promise<void> {
   try {
-    // The import does double duty: it registers the Android sink the refreshed
-    // surfaces have to reach, and it hands over the one language step a
-    // headless process has nothing else to run.
-    //
-    // Loaded on task fire, not at app entry: the widget register module pulls in
-    // the widget sink and an `AppState` listener, which this chain's own task
-    // never needs.
-    const { applyWidgetLanguage } = await import('./register');
-    await applyWidgetLanguage();
+    await applyStoredLanguage();
   } catch {
     // Swallowed by design; see the doc comment above.
   }
 }
 
-/** The wired default: the one s2 approval service both wrists share. */
-async function loadApproveFrontAgent(): Promise<void> {
-  const { approveFrontAgent } = await import('@/lib/glanceable/approve-front-agent');
-  await approveFrontAgent();
-}
-
-/** The registered task. Android passes an empty data map, which is ignored. */
+/**
+ * The registered legacy task. Android passes an empty data map with no request
+ * identity, so it resolves without approving anything.
+ */
 async function approveTask(): Promise<void> {
   await runApproveTask();
 }

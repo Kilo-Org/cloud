@@ -212,12 +212,13 @@ Run `pnpm dev:status` to get the web app's port.
 
 #### Local identity stack
 
-The local STS broker, UTS issuer and revocation feed listen on `localhost:8825`,
-`localhost:8800` and `localhost:8801`. The synthetic manager listens on port `8826`.
-Session Ingest uses `localhost:8821` so it can run alongside the UTS issuer.
-These identity ports are fixed, even when the application and its service ports
-use an offset. Stop another local identity stack before starting a different
-worktree. Do not point a local client at a hosted issuer to resolve a port conflict.
+The local STS broker, UTS issuer, revocation feed, synthetic manager, and Session Ingest listen on
+ports `8825`, `8800`, `8801`, `8826`, and `8821`, each plus the worktree's `KILO_PORT_OFFSET`.
+At offset zero the identity stack uses ports 8825, 8800, 8801, 8826 and 8821. The local identity
+Postgres listens on `55432` plus the same offset. Offset worktrees can therefore run their
+identity stacks side by side without port conflicts; read the current ports from
+`pnpm dev:status --json` and use each port on `localhost` for its origin. Do not point a local
+client at a hosted issuer to resolve a port conflict.
 
 The Workers that use this stack run from generated dev-only profiles. The
 profiles bind the exact workload name and use the local feeds instead of hosted
@@ -269,20 +270,20 @@ Point `NEXT_PUBLIC_SENTRY_DSN` at a local envelope sink to read the envelopes th
    Open `http://localhost:<web port>/users/sign_in?uts=1&callbackPath=/` and sign
    in at the local UTS. A new address gets the create card, which makes the local
    account. The local UTS records the sign-in email instead of sending it; read the
-   newest message with its link and code:
+   newest message with its link and code. Set `UTS_ORIGIN` to the UTS origin
+   (port `8800` plus the worktree's `KILO_PORT_OFFSET`):
 
    ```bash
    curl -H "Authorization: Bearer $(cat .wrangler/dev-auth/uts.fixture-handoff)" \
-     'http://localhost:8800/__dev/mail?to=<address>'
+     "$UTS_ORIGIN/__dev/mail?to=<address>"
    ```
 
    After the redirect, `GET /api/auth/uts/session` on the development server answers
    `{"status":"signed_in","family":"uts",...}`.
 
-   The local UTS resolves the Web sign-in at `http://localhost:3000`. A worktree
-   whose web port is different needs that loopback origin; forward it while the
-   development stack signs in, for example `127.0.0.1:3000` to the reported web
-   port.
+   The local UTS development resource origins and endpoints follow the worktree's
+   port offset, so it resolves the Web sign-in at port `3000` plus that offset on
+   its own. A worktree whose web port is offset does not need to forward port `3000`.
 
 2. Start an envelope sink in another terminal. It answers every Sentry request and
    prints the envelope body:
@@ -591,18 +592,27 @@ If the Stripe CLI is not installed, `pnpm dev:start` skips webhook forwarding. T
 
 If you prefer [Nix](https://nixos.org/), the project includes a `flake.nix` with a dev shell that provides all required tools. With [direnv](https://direnv.net/) installed, the `.envrc` file will automatically activate the Nix environment when you enter the project directory.
 
-## Fake Login (Local Authentication)
+## Local Authentication
 
-In local development, you can sign in without real OAuth by navigating to:
-
-```
-http://localhost:<port>/users/sign_in?fakeUser=<email>&callbackPath=<path>
-```
-
-Use the port reported by `pnpm dev:status`. This creates a local-only user with the `@@fake@@` hosted domain. Set `callbackPath` to go directly to a page after login:
+Local development signs in through the local UTS issuer. Navigating to the Web app's login path:
 
 ```
-http://localhost:<port>/users/sign_in?fakeUser=someone@example.com&callbackPath=/profile
+/users/sign_in?callbackPath=<path>
+```
+
+redirects to `/api/auth/uts/start` and then to the local UTS. Use the web port reported by
+`pnpm dev:status`, and set `callbackPath` to return to a page after sign-in, for example
+`?callbackPath=/profile`.
+
+Local email sign-up is off by default. To sign in with a new local email address, add
+`EMAIL_SIGNUPS_ENABLED=true` to `apps/web/.env.development.local` and restart the development
+server. The local UTS records sign-in mail instead of sending it; read the newest message for an
+address with its link and code. Set `UTS_ORIGIN` to the UTS origin (port `8800` plus the
+worktree's `KILO_PORT_OFFSET`):
+
+```bash
+curl -H "Authorization: Bearer $(cat .wrangler/dev-auth/uts.fixture-handoff)" \
+  "$UTS_ORIGIN/__dev/mail?to=<address>"
 ```
 
 ### Admin access
@@ -611,22 +621,19 @@ Some features (e.g., admin panels) are only visible to users with `is_admin = tr
 
 - **Real OAuth:** new `@kilocode.ai` signups are never automatically made admins. An existing
   qualifying `@kilocode.ai` admin must grant access explicitly from `/admin/admins`.
-- **Fake login:** emails must end in `@admin.example.com` to get admin access automatically at
-  signup. This bootstrap only applies in environments where fake login is enabled; note that a
-  fake-login `someone@kilocode.ai` user does not qualify for production-domain admin grants
-  because its hosted domain is `@@fake@@`, not `kilocode.ai`.
+- **Local development:** promote an existing local user to admin with the seed runner, using the
+  same email you sign in with:
 
-To sign in as a fake admin:
+  ```bash
+  pnpm dev:seed app:create-user "<name>" <email> --admin
+  ```
 
-```
-http://localhost:<port>/users/sign_in?fakeUser=yourname@admin.example.com&callbackPath=/admin
-```
-
-A non-`@admin.example.com` email (e.g., `someone@kilocode.ai`) used via fake login will **not** be an admin, because the fake-login provider sets `hosted_domain` to `@@fake@@`, not `kilocode.ai`.
+  If the user already exists, this only sets `is_admin = true`. If not, it creates the user as an
+  admin; sign in through the local UTS flow to create a session.
 
 ## Organizations & Enterprise Trials
 
-New organizations start with a 30-day enterprise trial. After expiry, the UI progressively locks down: first a soft lock (read-only with dismiss option), then a hard lock (no access without subscribing). This can be inconvenient in local development.
+New organizations start with a 14-day trial. Self-service top-level organizations created from the app use the Enterprise plan, while creations that omit a plan (such as admin-created organizations) get the data-layer default Teams plan. After expiry, the UI progressively locks down: first a soft lock (read-only with dismiss option), then a hard lock (no access without subscribing). This can be inconvenient in local development.
 
 ### Using the built-in dev organization
 
@@ -658,7 +665,7 @@ UPDATE organizations SET require_seats = false WHERE id = '<your-org-id>';
 
 **Option B: Use the admin panel**
 
-1. Sign in as a fake admin (`yourname@admin.example.com`)
+1. Sign in as an admin user (for example one promoted with `pnpm dev:seed app:create-user "<name>" <email> --admin`)
 2. Open the admin panel from the account dropdown in the top-right corner
 3. Find your organization and either:
    - Set `free_trial_end_at` to a far-future date
@@ -792,7 +799,7 @@ If `CF_AE_TOKEN` is missing, Grafana will still boot — only dashboard queries 
 ### Limitations in local dev
 
 - **Service bindings** resolve locally for Workers launched together by `pnpm dev:start` when the bound target is running. Bindings to optional services remain unavailable unless their owning group is started (for example, session-ingest -> o11y requires the `observability` group).
-- **Webhook → KiloClaw Chat** triggers require the KiloClaw worker running on port 8795. The webhook worker calls it via `KILOCLAW_API_URL` (HTTP, not a service binding) to deliver messages to Stream Chat. Stream Chat credentials (`STREAM_CHAT_API_KEY`, `STREAM_CHAT_API_SECRET`) must be in `kiloclaw/.dev.vars`.
+- **Webhook → KiloClaw Chat** triggers require the `kilo-chat` Worker running so the webhook worker can deliver through the `KILO_CHAT` service binding (`KiloChatService.postMessageAsUser`). The delivery resolves the trigger's KiloClaw instance to an active sandbox ID and uses a scoped STS token when STS is available.
 - **Cloudflare Containers** (used by Cloud Agent Next) always run on Cloudflare's remote infrastructure, even in dev mode. Purely local execution is not possible.
 - **Analytics Engine writes** are no-ops in `wrangler dev` — there is no local AE simulator. Reads against the real prod datasets still work via the local Grafana above. **Pipelines** and **dispatch namespaces** don't work locally.
 

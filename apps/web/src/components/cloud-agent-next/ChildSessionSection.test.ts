@@ -3,10 +3,11 @@ import React, { act, createElement, startTransition } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { atom, createStore, Provider } from 'jotai';
-import type {
-  ChildSessionHydrationState,
-  KiloSessionId,
-  SessionManager,
+import {
+  getTaskToolSessionId,
+  type ChildSessionHydrationState,
+  type KiloSessionId,
+  type SessionManager,
 } from '@kilocode/cloud-agent-sdk';
 import type { ChildSessionDrawerEntry } from './ChildSessionSection';
 import type { ChildSessionDrawer as ChildSessionDrawerComponent } from './ChildSessionDrawer';
@@ -39,7 +40,7 @@ jest.mock('@/components/ui/sheet', () => {
 });
 
 import { useOptionalManager } from './CloudAgentProvider';
-import { ChildSessionSection, getTaskToolSessionId } from './ChildSessionSection';
+import { ChildSessionSection } from './ChildSessionSection';
 
 function installDom() {
   const requireFromHere = createRequire(__filename);
@@ -838,6 +839,69 @@ describe('ChildSessionSection live subscription', () => {
       );
     });
     expect(container.textContent).toContain('1 tool call');
+  });
+
+  it('does not invoke the fallback getter when a live manager supplies child messages', () => {
+    const getter = jest.fn(() => [childMessageWithTools(2)]);
+    const fallback = jest.fn(() => [childMessageWithTools(4)]);
+    jest.mocked(useOptionalManager).mockReturnValue({
+      atoms: { childMessages: atom(() => getter) },
+    } as unknown as SessionManager);
+
+    act(() => {
+      root?.render(
+        createElement(ChildSessionSection, {
+          taskToolPart: parentPart,
+          sessionId: childSessionId,
+          getChildMessages: fallback,
+        })
+      );
+    });
+
+    expect(fallback).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('2 tool calls');
+  });
+
+  it('uses explicit childMessages without invoking the fallback getter', () => {
+    const fallback = jest.fn(() => [childMessageWithTools(4)]);
+
+    act(() => {
+      root?.render(
+        createElement(ChildSessionSection, {
+          taskToolPart: parentPart,
+          sessionId: childSessionId,
+          childMessages: [childMessageWithTools(2)],
+          getChildMessages: fallback,
+        })
+      );
+    });
+
+    expect(fallback).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('2 tool calls');
+  });
+
+  it('resolves the fallback getter once when no explicit childMessages are supplied', () => {
+    const getter = jest.fn((sessionId: string) =>
+      sessionId === childSessionId ? [childMessageWithTools(2)] : []
+    );
+    const render = () =>
+      act(() => {
+        root?.render(
+          createElement(ChildSessionSection, {
+            taskToolPart: parentPart,
+            sessionId: childSessionId,
+            getChildMessages: getter,
+          })
+        );
+      });
+
+    render();
+    expect(getter).toHaveBeenCalledTimes(1);
+    expect(getter).toHaveBeenCalledWith(childSessionId);
+    expect(container.textContent).toContain('2 tool calls');
+
+    render();
+    expect(getter).toHaveBeenCalledTimes(1);
   });
 
   it.each([

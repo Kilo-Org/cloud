@@ -294,6 +294,166 @@ describe('getSessionCostBreakdown', () => {
     expect(result.attributedCostUsd + result.subagentCostUsd).toBeCloseTo(0.05, 9);
   });
 
+  it('does not collide model keys containing colons', () => {
+    const messages = [
+      storedMessage(assistantInfo({ id: 'm1', providerID: 'a:b', modelID: 'c' }), [
+        stepFinish({ id: 'sf-1', tokens: oneOneTokens }),
+      ]),
+      storedMessage(assistantInfo({ id: 'm2', providerID: 'a', modelID: 'b:c' }), [
+        stepFinish({ id: 'sf-2', tokens: oneOneTokens }),
+      ]),
+    ];
+    const result = getSessionCostBreakdown(messages, 0);
+    expect(result.models.map(m => [m.providerID, m.modelID])).toEqual([
+      ['a:b', 'c'],
+      ['a', 'b:c'],
+    ]);
+  });
+
+  it('sanitizes negative and non-finite costs and token counts', () => {
+    const messages = [
+      storedMessage(
+        assistantInfo({ cost: -1, tokens: { ...oneOneTokens, input: -5, output: Number.NaN } }),
+        [
+          stepFinish({
+            id: 'sf-1',
+            cost: -0.01,
+            tokens: {
+              input: -1,
+              output: Number.NaN,
+              reasoning: Number.POSITIVE_INFINITY,
+              cache: { read: -2, write: Number.NEGATIVE_INFINITY },
+            },
+          }),
+          stepFinish({ id: 'sf-2', cost: 0.02, tokens: { ...oneOneTokens, input: 3, output: 4 } }),
+        ]
+      ),
+    ];
+    const result = getSessionCostBreakdown(messages, 0.02);
+    expect(result.models).toHaveLength(1);
+    expect(result.models[0]?.costUsd).toBeCloseTo(0.02, 12);
+    expect(result.models[0]?.tokens).toEqual({
+      input: 3,
+      output: 4,
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      total: 7,
+    });
+    expect(result.totals.total).toBe(7);
+    expect(result.attributedCostUsd).toBeCloseTo(0.02, 12);
+  });
+
+  it('treats missing tokens and cache fields as zeros', () => {
+    const partialStep = stepFinish({ id: 'sf-partial', cost: 0.01 });
+    Reflect.deleteProperty(partialStep, 'tokens');
+    const stepMessage = assistantInfo({ cost: 0.01 });
+    const partialInfo = assistantInfo({
+      id: 'msg-2',
+      modelID: 'other-model',
+      cost: 0,
+      tokens: { input: 4 } as unknown as AssistantMessage['tokens'],
+    });
+    const result = getSessionCostBreakdown(
+      [storedMessage(stepMessage, [partialStep]), storedMessage(partialInfo)],
+      0.01
+    );
+    const zeroTokens = {
+      input: 0,
+      output: 0,
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      total: 0,
+    };
+    expect(result.models[0]?.tokens).toEqual(zeroTokens);
+    expect(result.models[0]?.costUsd).toBeCloseTo(0.01, 12);
+    expect(result.models[1]?.tokens).toEqual({ ...zeroTokens, input: 4, total: 4 });
+  });
+
+  it('falls back to info cost when no step-finish cost is valid', () => {
+    const invalidSteps = [
+      stepFinish({ id: 'sf-nan', cost: Number.NaN, tokens: oneOneTokens }),
+      stepFinish({ id: 'sf-negative', cost: -0.01, tokens: oneOneTokens }),
+    ];
+    const result = getSessionCostBreakdown(
+      [storedMessage(assistantInfo({ cost: 0.05 }), invalidSteps)],
+      0.05
+    );
+    expect(result.models).toHaveLength(1);
+    expect(result.models[0]?.steps).toBe(2);
+    expect(result.models[0]?.costUsd).toBeCloseTo(0.05, 12);
+    expect(result.attributedCostUsd).toBeCloseTo(0.05, 12);
+    expect(result.subagentCostUsd).toBe(0);
+  });
+
+  it('keeps zero step-finish cost authoritative without using info cost', () => {
+    const result = getSessionCostBreakdown(
+      [storedMessage(assistantInfo({ cost: 0.07 }), [stepFinish({ cost: 0 })])],
+      0.07
+    );
+    expect(result.models[0]?.costUsd).toBe(0);
+    expect(result.subagentCostUsd).toBeCloseTo(0.07, 12);
+  });
+
+  it('keeps info cost on native v2 messages that use a subagent tool', () => {
+    const messageID = 'msg_assistant';
+    const taskPart: Part = {
+      id: `${messageID}_000000`,
+      sessionID: 'ses-1',
+      messageID,
+      type: 'tool',
+      callID: 'call-1',
+      tool: 'task',
+      state: {
+        status: 'completed',
+        input: {},
+        output: 'done',
+        title: 'Subtask',
+        metadata: {},
+        time: { start: 1, end: 2 },
+      },
+    };
+    const result = getSessionCostBreakdown(
+      [storedMessage(assistantInfo({ id: messageID, cost: 0.25 }), [taskPart])],
+      0.25
+    );
+    expect(result.models).toHaveLength(1);
+    expect(result.models[0]?.costUsd).toBeCloseTo(0.25, 12);
+    expect(result.subagentCostUsd).toBe(0);
+  });
+
+  it('excludes folded child cost from a stepless task wrapper while counting its tokens', () => {
+    const taskPart: Part = {
+      id: 'task-1',
+      sessionID: 'ses-1',
+      messageID: 'msg-1',
+      type: 'tool',
+      callID: 'call-1',
+      tool: 'task',
+      state: {
+        status: 'completed',
+        input: {},
+        output: 'done',
+        title: 'Subtask',
+        metadata: {},
+        time: { start: 1, end: 2 },
+      },
+    };
+    const messages = [
+      storedMessage(
+        assistantInfo({ cost: 0.42, tokens: { ...oneOneTokens, input: 7, output: 3 } }),
+        [taskPart]
+      ),
+    ];
+    const result = getSessionCostBreakdown(messages, 0.42);
+    expect(result.models).toHaveLength(1);
+    expect(result.models[0]?.costUsd).toBe(0);
+    expect(result.models[0]?.tokens.input).toBe(7);
+    expect(result.models[0]?.tokens.output).toBe(3);
+    expect(result.subagentCostUsd).toBeCloseTo(0.42, 12);
+  });
+
   it('groups multiple step-finish parts of one message under their own routed models', () => {
     const info = assistantInfo({ cost: 0.06 });
     const partA = stepFinishWithModel(

@@ -297,7 +297,7 @@ export function createHttpCallbacks(options: SurfaceRequestOptions): CallbackObs
     if (!response.ok) {
       throw new Error(`callback mint failed: ${response.status} ${response.statusText}`);
     }
-    const body = (await response.json()) as Record<string, unknown>;
+    const body = await response.json<Record<string, unknown>>();
     if (typeof body.token !== 'string' || typeof body.callbackUrl !== 'string') {
       throw new Error('callback mint response had no token/callbackUrl');
     }
@@ -315,7 +315,7 @@ export function createHttpCallbacks(options: SurfaceRequestOptions): CallbackObs
     if (!response.ok) {
       throw new Error(`callback read failed: ${response.status} ${response.statusText}`);
     }
-    const body = (await response.json()) as { records?: unknown };
+    const body = await response.json<{ records?: unknown }>();
     if (!Array.isArray(body.records)) {
       throw new Error('callback read response had no records array');
     }

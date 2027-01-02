@@ -7,7 +7,7 @@ import {
   isBitbucketRepositoryFailureStatus,
   isBitbucketRepositoryUnlistedStatus,
 } from '@kilocode/app-shared/integrations-errors';
-import { type RepoPlatform } from '@/lib/picker-bridge';
+import { type RepoOption, type RepoPlatform } from '@/lib/picker-bridge';
 import { dedupeBy } from '@/lib/query/dedupe-by-id';
 import { parseRepositorySelectionKey, toRepositoryLookupKey } from '@/lib/repo-key';
 
@@ -19,13 +19,7 @@ export type RepositoryPlatform = RepoPlatform;
  * the create payload. `workspaceUuid`/`repositoryUuid` are only present on
  * Bitbucket rows (`repositoryUuid` = the Bitbucket repository `id`).
  */
-export type NewSessionRepository = {
-  platform: RepositoryPlatform;
-  fullName: string;
-  isPrivate: boolean;
-  workspaceUuid?: string;
-  repositoryUuid?: string;
-};
+export type NewSessionRepository = RepoOption;
 
 export type RepositoryProviderStatus =
   | 'loading'

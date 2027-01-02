@@ -78,30 +78,29 @@ export function DeletionQueueContent() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const tab = parseDeletionQueueTab(searchParams.get('tab'));
-  const searchEmail = searchParams.get('email')?.trim() || undefined;
-  const [searchDraft, setSearchDraft] = useState(searchEmail ?? '');
-  const requestedEmailRef = useRef(searchEmail);
-  const lastSyncedEmailRef = useRef(searchEmail);
-  const lastRequestedQueryStringRef = useRef(searchParams.toString());
-  const pendingNavigationQueriesRef = useRef<string[]>([]);
+  const [searchEmail, setSearchEmail] = useState(() => {
+    const initialEmail = searchParams.get('email')?.trim() || undefined;
+    return initialEmail;
+  });
+  const [searchDraft, setSearchDraft] = useState(() => searchEmail ?? '');
+  const lastScrubbedQueryStringRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const queryString = searchParams.toString();
-    const nextEmail = searchParams.get('email')?.trim() || undefined;
-    const pendingNavigationQueries = pendingNavigationQueriesRef.current;
-    const pendingIndex = pendingNavigationQueries.indexOf(queryString);
-    if (pendingIndex !== -1) {
-      pendingNavigationQueries.splice(0, pendingIndex + 1);
-      lastSyncedEmailRef.current = nextEmail;
+    if (!searchParams.has('email')) {
+      lastScrubbedQueryStringRef.current = null;
       return;
     }
-    pendingNavigationQueries.length = 0;
-    lastRequestedQueryStringRef.current = queryString;
-    requestedEmailRef.current = nextEmail;
-    if (nextEmail === lastSyncedEmailRef.current) return;
-    lastSyncedEmailRef.current = nextEmail;
+    const queryString = searchParams.toString();
+    if (lastScrubbedQueryStringRef.current === queryString) return;
+    lastScrubbedQueryStringRef.current = queryString;
+    const nextEmail = searchParams.get('email')?.trim() || undefined;
+    setSearchEmail(nextEmail);
     setSearchDraft(nextEmail ?? '');
-  }, [searchParams]);
+    const params = new URLSearchParams(queryString);
+    params.delete('email');
+    const query = params.toString();
+    router.replace(`${pathname}${query ? `?${query}` : ''}`, { scroll: false });
+  }, [pathname, router, searchParams]);
   const [addOpen, setAddOpen] = useState(false);
   const [bulkRetryOpen, setBulkRetryOpen] = useState(false);
   const [credentialOpen, setCredentialOpen] = useState(false);
@@ -127,34 +126,26 @@ export function DeletionQueueContent() {
     },
   });
 
-  const setParams = useCallback(
-    (next: { tab?: DeletionQueueTab; email?: string | null }) => {
-      const params = new URLSearchParams(searchParams.toString());
-      const nextTab = next.tab ?? tab;
+  const setTab = useCallback(
+    (nextTab: DeletionQueueTab) => {
+      const currentParams = new URLSearchParams(searchParams.toString());
+      currentParams.delete('email');
+      const params = new URLSearchParams(currentParams);
       if (nextTab === 'open') params.delete('tab');
       else params.set('tab', nextTab);
-      const email = next.email === undefined ? requestedEmailRef.current : next.email || undefined;
-      requestedEmailRef.current = email;
-      if (email) params.set('email', email);
-      else params.delete('email');
       const query = params.toString();
-      if (query === lastRequestedQueryStringRef.current) return;
-      lastRequestedQueryStringRef.current = query;
-      const pendingNavigationQueries = pendingNavigationQueriesRef.current;
-      pendingNavigationQueries.push(query);
-      if (pendingNavigationQueries.length > 100) {
-        pendingNavigationQueries.splice(0, pendingNavigationQueries.length - 100);
-      }
+      if (query === currentParams.toString()) return;
       router.replace(`${pathname}${query ? `?${query}` : ''}`, { scroll: false });
     },
-    [pathname, router, searchParams, tab]
+    [pathname, router, searchParams]
   );
 
   const applySearchEmail = useCallback(() => {
     const nextEmail = searchDraft.trim() || undefined;
-    if (nextEmail === requestedEmailRef.current) return;
-    setParams({ email: nextEmail ?? null });
-  }, [searchDraft, setParams]);
+    if (nextEmail === searchEmail) return;
+    setSearchEmail(nextEmail);
+    setSearchDraft(nextEmail ?? '');
+  }, [searchDraft, searchEmail]);
 
   const rows = listQuery.data?.rows ?? [];
   const asOf = listQuery.data?.asOf;
@@ -203,12 +194,12 @@ export function DeletionQueueContent() {
         <QueueSummaryStrip
           summary={summaryQuery.data}
           isLoading={summaryQuery.isLoading}
-          onSelectTab={nextTab => setParams({ tab: nextTab })}
+          onSelectTab={setTab}
         />
       )}
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <Tabs value={tab} onValueChange={value => setParams({ tab: parseDeletionQueueTab(value) })}>
+        <Tabs value={tab} onValueChange={value => setTab(parseDeletionQueueTab(value))}>
           <TabsList className="h-auto flex-wrap">
             {DELETION_QUEUE_TABS.map(item => (
               <TabsTrigger key={item.value} value={item.value}>
@@ -248,7 +239,7 @@ export function DeletionQueueContent() {
               className="h-8 px-2"
               onClick={() => {
                 setSearchDraft('');
-                setParams({ email: null });
+                setSearchEmail(undefined);
               }}
             >
               <X />
@@ -520,6 +511,7 @@ function AddRequestsDialog({
   const [mode, setMode] = useState('standard');
   const [historicalSubmitting, setHistoricalSubmitting] = useState(false);
   const previewVersion = useRef(0);
+  const submitVersion = useRef(0);
   const entries = useMemo(() => parseDeletionEntries(text), [text]);
   const previewMutation = useMutation(trpc.admin.userDeletionQueue.preview.mutationOptions());
   const previewMutateAsync = previewMutation.mutateAsync;
@@ -554,9 +546,19 @@ function AddRequestsDialog({
 
   const reset = () => {
     previewVersion.current += 1;
+    submitVersion.current += 1;
     setText('');
     setPreview(null);
   };
+
+  useRetireSecretDrafts(() => {
+    reset();
+    setMode('standard');
+    setHistoricalSubmitting(false);
+    previewMutation.reset();
+    submitMutation.reset();
+    onOpenChange(false);
+  });
 
   return (
     <Dialog
@@ -678,26 +680,51 @@ function AddRequestsDialog({
                     }
                   }
                 }}
-                disabled={entries.length === 0 || previewMutation.isPending}
+                disabled={entries.length === 0 || previewMutation.isPending || submitting}
               >
                 Preview
               </Button>
               <Button
-                disabled={!canSubmit}
+                disabled={!canSubmit || previewMutation.isPending}
                 onClick={async () => {
                   if (!preview || preview.accepted.length === 0) return;
+                  const version = submitVersion.current;
+                  const previewAtSubmit = previewVersion.current;
                   try {
-                    await submitMutation.mutateAsync({
+                    const results = await submitMutation.mutateAsync({
                       entries: preview.accepted.map(entry => ({
                         email: entry.email,
                         pylonTicket: entry.pylonTicket ?? undefined,
+                        ...(entry.email.trim() ? { trustedUserId: entry.userId } : {}),
                       })),
                     });
+                    if (version !== submitVersion.current) return;
+                    const failures = results.flatMap(result =>
+                      result.status === 'invalid' || result.status === 'refused' ? [result] : []
+                    );
+                    if (failures.length > 0) {
+                      if (
+                        results.some(
+                          result =>
+                            result.status === 'enqueued' || result.status === 'already_active'
+                        )
+                      ) {
+                        onSubmitted();
+                      }
+                      if (previewAtSubmit === previewVersion.current) {
+                        previewVersion.current += 1;
+                        setPreview(null);
+                      }
+                      const codes = [...new Set(failures.map(failure => failure.code))].join(', ');
+                      toast.error(`Some requests could not be submitted: ${codes}`);
+                      return;
+                    }
                     toast.success('Requests submitted');
                     onSubmitted();
                     reset();
                     onOpenChange(false);
                   } catch (error) {
+                    if (version !== submitVersion.current) return;
                     toast.error(error instanceof Error ? error.message : 'Submit failed');
                   }
                 }}
@@ -724,20 +751,25 @@ function SubstackCredentialDialog({
   const [material, setMaterial] = useState('');
   const [totpSecret, setTotpSecret] = useState('');
   const testVersionRef = useRef(0);
+  const formVersionRef = useRef(0);
+  const retireVersionRef = useRef(0);
+  const wasOpenRef = useRef(open);
   const metaQuery = useQuery({
     ...trpc.admin.userDeletionQueue.substackCredential.queryOptions(),
     enabled: open,
+    gcTime: 0,
   });
   const storeMutation = useMutation(
-    trpc.admin.userDeletionQueue.replaceSubstackCredential.mutationOptions()
+    trpc.admin.userDeletionQueue.replaceSubstackCredential.mutationOptions({ gcTime: 0 })
   );
   const testMutation = useMutation(
-    trpc.admin.userDeletionQueue.testSubstackCredential.mutationOptions()
+    trpc.admin.userDeletionQueue.testSubstackCredential.mutationOptions({ gcTime: 0 })
   );
   const deleteMutation = useMutation(
-    trpc.admin.userDeletionQueue.deleteSubstackCredential.mutationOptions()
+    trpc.admin.userDeletionQueue.deleteSubstackCredential.mutationOptions({ gcTime: 0 })
   );
   const meta = metaQuery.data;
+  const metaError = metaQuery.isError;
   const testResult = testMutation.data?.result;
   const busy = storeMutation.isPending || testMutation.isPending || deleteMutation.isPending;
   const totpWithoutCookie = Boolean(totpSecret.trim()) && !material.trim();
@@ -755,11 +787,43 @@ function SubstackCredentialDialog({
   };
 
   const resetForm = () => {
+    formVersionRef.current += 1;
     invalidateTest();
+    storeMutation.reset();
+    deleteMutation.reset();
     setMaterial('');
     setTotpSecret('');
   };
-  useRetireSecretDrafts(resetForm);
+  useRetireSecretDrafts(() => {
+    retireVersionRef.current += 1;
+    resetForm();
+    const credentialFilter = trpc.admin.userDeletionQueue.substackCredential.queryFilter();
+    void queryClient.cancelQueries(credentialFilter);
+    queryClient.removeQueries(credentialFilter);
+    const mutationCache = queryClient.getMutationCache();
+    for (const mutationKey of [
+      trpc.admin.userDeletionQueue.replaceSubstackCredential.mutationKey(),
+      trpc.admin.userDeletionQueue.testSubstackCredential.mutationKey(),
+      trpc.admin.userDeletionQueue.deleteSubstackCredential.mutationKey(),
+    ]) {
+      for (const mutation of mutationCache.findAll({ mutationKey })) {
+        mutationCache.remove(mutation);
+      }
+    }
+    onOpenChange(false);
+  });
+
+  useEffect(() => {
+    if (open) {
+      wasOpenRef.current = true;
+      return;
+    }
+    if (!wasOpenRef.current) return;
+    wasOpenRef.current = false;
+    const credentialFilter = trpc.admin.userDeletionQueue.substackCredential.queryFilter();
+    void queryClient.cancelQueries(credentialFilter);
+    queryClient.removeQueries(credentialFilter);
+  }, [open, queryClient, trpc]);
 
   const onMaterialChange = (value: string) => {
     invalidateTest();
@@ -788,18 +852,25 @@ function SubstackCredentialDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">
-          <p className="text-sm">
-            {meta?.configured
-              ? [
-                  meta.savedAt
-                    ? `Last updated by ${meta.savedByEmail ?? meta.savedByName ?? 'a user'} on ${formatTimestamp(meta.savedAt)}`
-                    : meta.savedByEmail || meta.savedByName
-                      ? `Last updated by ${meta.savedByEmail ?? meta.savedByName} · time not recorded`
-                      : 'Last user update time not recorded',
-                  meta.totpConfigured ? 'TOTP configured' : 'cookie only',
-                ].join(' · ')
-              : 'No credential stored'}
-          </p>
+          {metaError ? (
+            <p role="alert" className="text-status-warning text-sm">
+              Could not load stored credential metadata. Reload before changing the stored
+              credential.
+            </p>
+          ) : (
+            <p className="text-sm">
+              {meta?.configured
+                ? [
+                    meta.savedAt
+                      ? `Last updated by ${meta.savedByEmail ?? meta.savedByName ?? 'a user'} on ${formatTimestamp(meta.savedAt)}`
+                      : meta.savedByEmail || meta.savedByName
+                        ? `Last updated by ${meta.savedByEmail ?? meta.savedByName} · time not recorded`
+                        : 'Last user update time not recorded',
+                    meta.totpConfigured ? 'TOTP configured' : 'cookie only',
+                  ].join(' · ')
+                : 'No credential stored'}
+            </p>
+          )}
           {sessionRefreshedAt ? (
             <p className="text-muted-foreground text-xs">
               Session cookie refreshed automatically {formatTimestamp(sessionRefreshedAt)}
@@ -865,13 +936,17 @@ function SubstackCredentialDialog({
             disabled={busy || totpWithoutCookie || (!material.trim() && !meta?.configured)}
             onClick={async () => {
               const version = testVersionRef.current;
+              const retireVersion = retireVersionRef.current;
               const cookie = material.trim();
+              const isStale = () =>
+                version !== testVersionRef.current || retireVersion !== retireVersionRef.current;
               try {
                 const outcome = await testMutation.mutateAsync(
                   cookie ? { material: cookie, totpSecret: totpSecret.trim() } : {}
                 );
+                if (isStale()) return;
                 if (!cookie) await invalidate();
-                if (version !== testVersionRef.current) return;
+                if (isStale()) return;
                 if (outcome.refreshedCookie) setMaterial(outcome.refreshedCookie);
                 if (outcome.result.status === 'healthy') {
                   toast.success(
@@ -885,7 +960,7 @@ function SubstackCredentialDialog({
                   toast.error(`Substack test failed · ${outcome.result.errorCode}`);
                 }
               } catch (error) {
-                if (version !== testVersionRef.current) return;
+                if (isStale()) return;
                 toast.error(error instanceof Error ? error.message : 'Test failed');
               }
             }}
@@ -897,12 +972,18 @@ function SubstackCredentialDialog({
               variant="outline"
               disabled={busy}
               onClick={async () => {
+                const version = formVersionRef.current;
+                const retireVersion = retireVersionRef.current;
+                const isStale = () =>
+                  version !== formVersionRef.current || retireVersion !== retireVersionRef.current;
                 try {
                   await deleteMutation.mutateAsync();
+                  if (isStale()) return;
                   toast.success('Substack credential removed');
                   resetForm();
                   await invalidate();
                 } catch (error) {
+                  if (isStale()) return;
                   toast.error(error instanceof Error ? error.message : 'Disconnect failed');
                 }
               }}
@@ -911,17 +992,23 @@ function SubstackCredentialDialog({
             </Button>
           ) : null}
           <Button
-            disabled={!material.trim() || busy}
+            disabled={!material.trim() || busy || metaError}
             onClick={async () => {
+              const version = formVersionRef.current;
+              const retireVersion = retireVersionRef.current;
+              const isStale = () =>
+                version !== formVersionRef.current || retireVersion !== retireVersionRef.current;
               try {
                 await storeMutation.mutateAsync({
                   material: material.trim(),
                   totpSecret: totpSecret.trim(),
                 });
+                if (isStale()) return;
                 toast.success('Substack credential stored');
                 resetForm();
                 await invalidate();
               } catch (error) {
+                if (isStale()) return;
                 toast.error(error instanceof Error ? error.message : 'Could not store credential');
               }
             }}
@@ -969,6 +1056,10 @@ function BulkRetryDialog({
     setReason('');
     bulkRetryMutation.reset();
   };
+  useRetireSecretDrafts(() => {
+    resetForm();
+    onOpenChange(false);
+  });
 
   const batchSize = selectedGroup ? Math.min(selectedGroup.count, USER_DELETION_BULK_RETRY_MAX) : 0;
 

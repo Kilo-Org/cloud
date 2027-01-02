@@ -7,6 +7,7 @@ import {
   clearDraft,
   draftScope,
   loadDraft,
+  loadDrafts,
   parseSecurityDismissDraftKey,
   reportDraftFailure,
   saveDraft,
@@ -213,29 +214,32 @@ export async function listSecurityDismissFailures(
   scope: string
 ): Promise<SecurityDismissFailure[]> {
   const entries = await encryptedKv.listEntries(draftScope(userId));
-  const loaded = await Promise.all(
-    entries.map(async entry => {
-      const findingId = parseSecurityDismissDraftKey(scope, entry.k);
-      if (findingId === null) {
-        return null;
-      }
-      const draft = await loadDraft(userId, entry.k, isSecurityDismissDraft);
-      return { findingId, draft };
-    })
+  const matching: { findingId: string; entityKey: string }[] = [];
+  for (const entry of entries) {
+    const findingId = parseSecurityDismissDraftKey(scope, entry.k);
+    if (findingId !== null) {
+      matching.push({ findingId, entityKey: entry.k });
+    }
+  }
+  if (matching.length === 0) {
+    return [];
+  }
+  const drafts = await loadDrafts(
+    userId,
+    matching.map(item => item.entityKey),
+    isSecurityDismissDraft
   );
   const failures: SecurityDismissFailure[] = [];
-  for (const item of loaded) {
-    if (item !== null) {
-      const { findingId, draft } = item;
-      if (draft !== null && draft.lastError !== null) {
-        failures.push({
-          findingId,
-          lastError: draft.lastError,
-          // A draft recorded before the key existed reads back without it.
-          lastErrorKey: draft.lastErrorKey ?? null,
-          retryable: draft.retryable,
-        });
-      }
+  for (const { findingId, entityKey } of matching) {
+    const draft = drafts.get(entityKey);
+    if (draft !== undefined && draft.lastError !== null) {
+      failures.push({
+        findingId,
+        lastError: draft.lastError,
+        // A draft recorded before the key existed reads back without it.
+        lastErrorKey: draft.lastErrorKey ?? null,
+        retryable: draft.retryable,
+      });
     }
   }
   return failures;

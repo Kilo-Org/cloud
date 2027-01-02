@@ -51,19 +51,19 @@ test('watches completed main workflows without checkout and with only Actions re
   assert.ok(job.steps.every(step => step.uses && !step.uses.includes('checkout')));
 });
 
-test('covers every push workflow and the scheduled mobile release', () => {
+test('covers every push workflow and the scheduled mobile release and secret scan', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);
   const pushWorkflows = readdirSync(directory)
     .filter(name => /\.ya?ml$/.test(name))
     .map(name => load(readFileSync(new URL(name, directory), 'utf8')))
     .filter(item => item.on?.push)
     .map(item => item.name);
-  // The mobile release is scheduled only, and it is watched on purpose: a
-  // failed twice-daily store submission must reach Slack. Exact equality keeps
-  // the list from drifting in either direction.
+  // The mobile release and Secret Scanning are scheduled only, and both are
+  // watched on purpose: a failed store submission or interrupted history scan
+  // must reach Slack. Exact equality keeps the list from drifting.
   assert.deepEqual(
     [...workflow.on.workflow_run.workflows].sort(),
-    [...pushWorkflows, 'kilo-app Release'].sort()
+    [...pushWorkflows, 'kilo-app Release', 'Secret Scanning'].sort()
   );
 });
 

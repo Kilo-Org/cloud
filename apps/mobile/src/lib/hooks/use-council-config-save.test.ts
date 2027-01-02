@@ -7,6 +7,8 @@ import type * as ReactModule from 'react';
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { type CouncilConfig } from '@/lib/code-reviewer-config';
+import { chainAccountSave } from '@/lib/hooks/account-save-chain';
+import { hasInFlightSave } from '@/lib/hooks/save-chain';
 import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
 
 import {
@@ -18,6 +20,7 @@ import {
   type CouncilSaveVars,
   getCouncilSaveSender,
 } from './council-save-senders';
+import { clearReviewConfigSaveSenders } from './review-config-save-senders';
 import { useCouncilConfigSave } from './use-council-config-save';
 
 type MutationOptions = {
@@ -218,7 +221,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  clearCouncilSaveSenders();
+  clearReviewConfigSaveSenders();
   setSignOutActive(false);
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -577,5 +580,42 @@ describe('useCouncilConfigSave coalesced sender', () => {
 
     expect(queryState.cache?.councilEnabledRepositoryIds).toEqual([1]);
     expect(announceFailureMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reserves the save-chain slot synchronously from mutate and reuses it in mutationFn', async () => {
+    vi.useFakeTimers();
+    const key = 'org-1:github';
+    const council = baseCouncil();
+    seedCache({ council, councilEnabledRepositoryIds: [1] });
+    const gate = Promise.withResolvers<{ success: true }>();
+    orgPatchMutateMock.mockReturnValueOnce(gate.promise);
+    const { save, options } = getSave();
+
+    save.setRepositoryEnabled(2, true);
+    vi.advanceTimersByTime(COUNCIL_SAVE_DEBOUNCE_MS);
+
+    // Registered before any mutationFn microtask: a reviewer toggle queued
+    // next cannot end up waiting behind the save it must let finish first.
+    expect(hasInFlightSave(key)).toBe(true);
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+    const vars = sentVars(0);
+
+    const mutationPromise = options.mutationFn?.(vars);
+    if (mutationPromise === undefined) {
+      throw new Error('expected mutationFn to return the reserved promise');
+    }
+    let toggleRan = false;
+    const togglePromise = chainAccountSave(key, async () => {
+      await mutationPromise;
+      toggleRan = true;
+    });
+
+    gate.resolve({ success: true });
+    await Promise.all([mutationPromise, togglePromise]);
+
+    expect(toggleRan).toBe(true);
+    // Reusing the reservation avoids sending the same patch twice.
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(hasInFlightSave(key)).toBe(false);
   });
 });

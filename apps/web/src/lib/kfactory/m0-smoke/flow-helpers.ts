@@ -1,4 +1,4 @@
-import type { ConfigurationJournalPage, JournalPage } from './api-types';
+import type { ConfigurationJournalPage, JournalPage, TaskSummary } from './api-types';
 import type { SmokeClient, SmokeResponse } from './client';
 import { assertSmoke, assertSmokeEqual } from './runner';
 
@@ -64,27 +64,77 @@ export function assertNoDispatchFields(value: unknown, label: string): void {
   );
 }
 
+export const TASK_LIST_PAGE_LIMIT = 100;
+export const TASK_LIST_MAX_PAGES = 50;
+
+export type TaskListPage<TTask = TaskSummary> = {
+  tasks: TTask[];
+  nextCursor?: string | null;
+};
+
+export async function paginateTaskList<TTask>(
+  client: SmokeClient,
+  onPage: (page: TaskListPage<TTask>, pageNumber: number) => void
+): Promise<void> {
+  let cursor: string | null = null;
+  for (let page = 1; page <= TASK_LIST_MAX_PAGES; page += 1) {
+    const response: SmokeResponse<TaskListPage<TTask>> = await client.request<TaskListPage<TTask>>(
+      '/api/kfactory/tasks',
+      { query: { limit: TASK_LIST_PAGE_LIMIT, ...(cursor ? { cursor } : {}) } }
+    );
+    onPage(response.body, page);
+    cursor = response.body.nextCursor ?? null;
+    if (!cursor) return;
+  }
+  assertSmoke(
+    false,
+    `task list pagination exceeded ${TASK_LIST_MAX_PAGES} pages with a live cursor`
+  );
+}
+
+export async function listAllTasks(client: SmokeClient): Promise<TaskSummary[]> {
+  const tasks: TaskSummary[] = [];
+  await paginateTaskList<TaskSummary>(client, page => {
+    tasks.push(...page.tasks);
+  });
+  return tasks;
+}
+
+const JOURNAL_MAX_PAGES = 50;
+
+async function paginateJournal<
+  TEntry,
+  TPage extends { entries: TEntry[]; nextCursor: string | null },
+>(
+  client: SmokeClient,
+  path: string,
+  pageSize: number
+): Promise<{ entries: TEntry[]; pages: number }> {
+  const entries: TEntry[] = [];
+  let cursor: string | null = null;
+  let pages = 0;
+  for (let attempt = 0; attempt < JOURNAL_MAX_PAGES; attempt += 1) {
+    const response: SmokeResponse<TPage> = await client.request<TPage>(path, {
+      query: { limit: pageSize, cursor },
+    });
+    pages += 1;
+    entries.push(...response.body.entries);
+    cursor = response.body.nextCursor;
+    if (!cursor) return { entries, pages };
+  }
+  assertSmoke(false, `journal pagination exceeded ${JOURNAL_MAX_PAGES} pages with a live cursor`);
+}
+
 export async function readTaskJournal(
   client: SmokeClient,
   taskId: string,
   pageSize = 100
 ): Promise<{ entries: JournalPage['entries']; pages: number }> {
-  const entries: JournalPage['entries'] = [];
-  let cursor: string | null = null;
-  let pages = 0;
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    const response: SmokeResponse<JournalPage> = await client.request<JournalPage>(
-      `/api/kfactory/tasks/${taskId}/journal`,
-      {
-        query: { limit: pageSize, cursor },
-      }
-    );
-    pages += 1;
-    entries.push(...response.body.entries);
-    cursor = response.body.nextCursor;
-    if (!cursor) break;
-  }
-  return { entries, pages };
+  return paginateJournal<JournalPage['entries'][number], JournalPage>(
+    client,
+    `/api/kfactory/tasks/${taskId}/journal`,
+    pageSize
+  );
 }
 
 export async function readConfigurationJournal(
@@ -92,21 +142,11 @@ export async function readConfigurationJournal(
   configurationId: string,
   pageSize = 100
 ): Promise<{ entries: ConfigurationJournalPage['entries']; pages: number }> {
-  const entries: ConfigurationJournalPage['entries'] = [];
-  let cursor: string | null = null;
-  let pages = 0;
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    const response: SmokeResponse<ConfigurationJournalPage> =
-      await client.request<ConfigurationJournalPage>(
-        `/api/kfactory/configurations/${configurationId}/journal`,
-        { query: { limit: pageSize, cursor } }
-      );
-    pages += 1;
-    entries.push(...response.body.entries);
-    cursor = response.body.nextCursor;
-    if (!cursor) break;
-  }
-  return { entries, pages };
+  return paginateJournal<ConfigurationJournalPage['entries'][number], ConfigurationJournalPage>(
+    client,
+    `/api/kfactory/configurations/${configurationId}/journal`,
+    pageSize
+  );
 }
 
 export function countActions(

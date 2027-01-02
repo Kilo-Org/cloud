@@ -27,6 +27,7 @@ import {
 } from '@/lib/cloud-triggers/trigger-draft';
 import { useTouchedProblems } from '@/lib/cloud-triggers/use-touched-problems';
 import { useTriggerRepositories } from '@/lib/cloud-triggers/use-trigger-options';
+import { useRepoPickerSearch } from '@/lib/hooks/use-repo-picker-search';
 import { connectedServicesHref } from '@/lib/profile-navigation';
 import { ltrValueTextStyle } from '@/lib/rtl-text';
 
@@ -55,7 +56,12 @@ export function TriggerFormBasics({
   onRepositoryPickerOpenChange,
 }: TriggerFormBasicsProps) {
   const { t } = useTranslation();
-  const repositories = useTriggerRepositories(organizationId, repositoryPickerOpen);
+  const repositorySearch = useRepoPickerSearch(repositoryPickerOpen);
+  const repositories = useTriggerRepositories(organizationId, repositoryPickerOpen, {
+    search: repositorySearch.query,
+  });
+  const handleRepositorySearchChange = repositorySearch.onSearchChange;
+  const handleRepositoryLoadMore = repositories.loadMore;
   const isScheduled = draft.activation === 'scheduled';
   const { markTouched, shownProblem } = useTouchedProblems(problems);
   const repositoryError = triggerProblemText(shownProblem('repository'));
@@ -189,7 +195,13 @@ export function TriggerFormBasics({
             repositories.refetch();
           }}
           selectedKey={draft.repository.length === 0 ? null : `github:${draft.repository}`}
+          search={repositorySearch.search}
+          onSearchChange={handleRepositorySearchChange}
+          hasMore={repositories.hasMore}
+          isFetchingMore={repositories.isFetchingMore}
+          onLoadMore={handleRepositoryLoadMore}
           onSelect={repository => {
+            repositorySearch.reset();
             onRepositoryPickerOpenChange(false);
             onDraftChange({
               ...draft,
@@ -198,6 +210,7 @@ export function TriggerFormBasics({
             });
           }}
           onClose={() => {
+            repositorySearch.reset();
             onRepositoryPickerOpenChange(false);
           }}
           connectedServicesHref={connectedServicesHref(organizationId)}

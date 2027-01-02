@@ -7,10 +7,9 @@
 // the provider label the row renders, so same-named repositories on
 // different providers read as separate rows.
 
-import { type ProviderPrPlatform } from '@kilocode/app-shared/provider-review';
-
-import { i18n } from '@/i18n';
-import { type RecentPr } from '@/lib/pr-review/recent-prs';
+import { reviewerPlatformLabel } from '@/lib/code-reviewer-config';
+import { providerPrRefLabel } from '@/lib/pr-review/provider-pr-ref';
+import { providerRefFromRecentPr, type RecentPr } from '@/lib/pr-review/recent-prs';
 
 export type RecentPrRowState = {
   /** Title when non-empty, else the identity line. */
@@ -24,24 +23,13 @@ export type RecentPrRowState = {
 };
 
 export function selectRecentPrRowState(entry: RecentPr): RecentPrRowState {
-  const platform: ProviderPrPlatform = entry.platform ?? 'github';
-  const separator = platform === 'gitlab' ? '!' : '#';
-  const identity = `${entry.owner}/${entry.repo}${separator}${entry.number}`;
+  const ref = providerRefFromRecentPr(entry);
+  const identity = providerPrRefLabel(ref);
   const primary = entry.title.length > 0 ? entry.title : identity;
   return {
     primary,
     secondary: primary === identity ? null : identity,
     failed: entry.lastResult === 'failed',
-    provider: recentPrProviderLabel(platform),
+    provider: reviewerPlatformLabel(ref.platform),
   };
-}
-
-function recentPrProviderLabel(platform: ProviderPrPlatform): string {
-  if (platform === 'gitlab') {
-    return i18n.t('common.gitlab');
-  }
-  if (platform === 'bitbucket') {
-    return i18n.t('agentChat.repoPicker.platformBitbucket');
-  }
-  return i18n.t('common.github');
 }

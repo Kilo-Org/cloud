@@ -50,23 +50,11 @@ async function caught(promise: Promise<unknown>): Promise<unknown> {
   throw new Error('expected the call to reject');
 }
 
-function catchSshError(run: () => unknown): SshError {
-  try {
-    run();
-  } catch (error) {
-    if (error instanceof SshError) {
-      return error;
-    }
-    throw error;
-  }
-  throw new Error('expected the call to throw');
-}
-
 beforeEach(() => {
   vi.resetAllMocks();
   native.connect.mockResolvedValue('session-1');
   native.connectVia.mockResolvedValue('via-session-1');
-  native.parsePrivateKey.mockReturnValue(parsedKey);
+  native.parsePrivateKey.mockResolvedValue(parsedKey);
 });
 
 describe('connect', () => {
@@ -275,15 +263,14 @@ describe('configureBackgroundSessions', () => {
 });
 
 describe('parsePrivateKey', () => {
-  it('normalizes an omitted passphrase to null and returns the parsed key', () => {
-    const key = parsePrivateKey('PRIVATE-KEY-PLACEHOLDER');
+  it('normalizes an omitted passphrase to null and resolves with the parsed key', async () => {
+    await expect(parsePrivateKey('PRIVATE-KEY-PLACEHOLDER')).resolves.toBe(parsedKey);
 
-    expect(key).toBe(parsedKey);
     expect(native.parsePrivateKey).toHaveBeenCalledWith('PRIVATE-KEY-PLACEHOLDER', null);
   });
 
-  it.each([[''], ['passphrase-value']])('preserves an explicit passphrase %j', passphrase => {
-    parsePrivateKey('PRIVATE-KEY-PLACEHOLDER', passphrase);
+  it.each([[''], ['passphrase-value']])('preserves an explicit passphrase %j', async passphrase => {
+    await expect(parsePrivateKey('PRIVATE-KEY-PLACEHOLDER', passphrase)).resolves.toBe(parsedKey);
 
     expect(native.parsePrivateKey).toHaveBeenCalledWith('PRIVATE-KEY-PLACEHOLDER', passphrase);
   });
@@ -291,23 +278,34 @@ describe('parsePrivateKey', () => {
   it.each([
     ['KeyParse', 'invalid key'],
     ['WrongPassphrase', 'wrong passphrase'],
-  ] as const)('translates a synchronous %s throw into an SshError', (code, message) => {
-    native.parsePrivateKey.mockImplementation(() => {
-      throw Object.assign(new Error(message), { code });
-    });
+  ] as const)('translates a %s native rejection into an SshError', async (code, message) => {
+    native.parsePrivateKey.mockRejectedValue(Object.assign(new Error(message), { code }));
 
-    const error = catchSshError(() => parsePrivateKey('PRIVATE-KEY-PLACEHOLDER'));
+    const error = await caught(parsePrivateKey('PRIVATE-KEY-PLACEHOLDER'));
 
+    expect(error).toBeInstanceOf(SshError);
     expect(error).toMatchObject({ name: 'SshError', code, message });
   });
 
-  it('translates an uncoded synchronous throw into a Protocol SshError', () => {
+  it('translates a synchronous native throw into an SshError', async () => {
+    native.parsePrivateKey.mockImplementation(() => {
+      throw Object.assign(new Error('invalid key'), { code: 'KeyParse' });
+    });
+
+    const error = await caught(parsePrivateKey('PRIVATE-KEY-PLACEHOLDER'));
+
+    expect(error).toBeInstanceOf(SshError);
+    expect(error).toMatchObject({ name: 'SshError', code: 'KeyParse', message: 'invalid key' });
+  });
+
+  it('translates an uncoded synchronous throw into a Protocol SshError', async () => {
     native.parsePrivateKey.mockImplementation(() => {
       throw new Error('unexpected failure');
     });
 
-    const error = catchSshError(() => parsePrivateKey('PRIVATE-KEY-PLACEHOLDER'));
+    const error = await caught(parsePrivateKey('PRIVATE-KEY-PLACEHOLDER'));
 
+    expect(error).toBeInstanceOf(SshError);
     expect(error).toMatchObject({
       name: 'SshError',
       code: 'Protocol',

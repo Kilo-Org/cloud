@@ -250,6 +250,99 @@ describe('applyAgentPushOptimistic + rollbackAgentPushOptimistic (per-category)'
   });
 });
 
+describe('legacy agentPushEnabled alias synchronization', () => {
+  it('synchronizes agentPushEnabled on an empty-cache agentUpdates flip and rolls back to absent', async () => {
+    const qc = makeQueryClient();
+    const context = await applyAgentPushOptimistic({
+      queryClient: qc,
+      queryKey: key,
+      next: false,
+      category: 'agentUpdates',
+    });
+    expect(readRow(qc).agentUpdates).toBe(false);
+    expect(readRow(qc).agentPushEnabled).toBe(false);
+
+    rollbackAgentPushOptimistic({ queryClient: qc, queryKey: key, context });
+    expect(qc.getQueryData(key)).toBeUndefined();
+  });
+
+  it('synchronizes agentPushEnabled on a full-snapshot agentUpdates flip and restores it on rollback', async () => {
+    const qc = makeQueryClient();
+    const original = fullRow({ agentUpdates: true, agentPushEnabled: true });
+    qc.setQueryData(key, original);
+
+    const context = await applyAgentPushOptimistic({
+      queryClient: qc,
+      queryKey: key,
+      next: false,
+      category: 'agentUpdates',
+    });
+    expect(readRow(qc).agentUpdates).toBe(false);
+    expect(readRow(qc).agentPushEnabled).toBe(false);
+
+    rollbackAgentPushOptimistic({ queryClient: qc, queryKey: key, context });
+    expect(qc.getQueryData(key)).toEqual(original);
+  });
+
+  it('synchronizes agentPushEnabled on a legacy-promoted agentUpdates flip and restores the legacy shape on rollback', async () => {
+    const qc = makeQueryClient();
+    const legacy = { agentPushEnabled: false } as const;
+    qc.setQueryData(key, legacy);
+
+    const context = await applyAgentPushOptimistic({
+      queryClient: qc,
+      queryKey: key,
+      next: true,
+      category: 'agentUpdates',
+    });
+    expect(readRow(qc).agentUpdates).toBe(true);
+    expect(readRow(qc).agentPushEnabled).toBe(true);
+
+    rollbackAgentPushOptimistic({ queryClient: qc, queryKey: key, context });
+    expect(qc.getQueryData(key)).toEqual(legacy);
+  });
+
+  it('leaves agentPushEnabled unchanged for non-agentUpdates flips', async () => {
+    const qc = makeQueryClient();
+    const original = fullRow({
+      agentUpdates: false,
+      agentPushEnabled: false,
+      agentAttention: true,
+    });
+    qc.setQueryData(key, original);
+
+    const context = await applyAgentPushOptimistic({
+      queryClient: qc,
+      queryKey: key,
+      next: false,
+      category: 'agentAttention',
+    });
+    expect(readRow(qc).agentAttention).toBe(false);
+    expect(readRow(qc).agentUpdates).toBe(false);
+    expect(readRow(qc).agentPushEnabled).toBe(false);
+
+    rollbackAgentPushOptimistic({ queryClient: qc, queryKey: key, context });
+    expect(qc.getQueryData(key)).toEqual(original);
+  });
+
+  it('reverts agentPushEnabled with agentUpdates while preserving a concurrent field write', async () => {
+    const qc = makeQueryClient();
+    const original = fullRow({ agentUpdates: true, agentPushEnabled: true });
+    qc.setQueryData(key, original);
+
+    const context = await applyAgentPushOptimistic({
+      queryClient: qc,
+      queryKey: key,
+      next: false,
+      category: 'agentUpdates',
+    });
+    qc.setQueryData(key, { ...readRow(qc), notificationPreviews: 'full' as const });
+
+    rollbackAgentPushOptimistic({ queryClient: qc, queryKey: key, context });
+    expect(qc.getQueryData(key)).toEqual({ ...original, notificationPreviews: 'full' });
+  });
+});
+
 describe('per-category flip flow (each category in turn)', () => {
   const scenarios: { category: NotificationCategoryKey; next: boolean }[] = [
     { category: 'agentAttention', next: true },

@@ -46,6 +46,26 @@ describe('BitbucketConnectSheet leave guard', () => {
     expect(routerMock.back).not.toHaveBeenCalled();
   });
 
+  it('re-arms after a refused replay so the remaining edits still prompt', async () => {
+    const root = await mountForm();
+    await reportDirty(root, true);
+    const { repeat: firstRepeat } = await leave();
+    expect(firstRepeat).not.toHaveBeenCalled();
+
+    // The navigator refused the replayed Back and the sheet survives with the
+    // typed token still in the form, so the guard must arm again.
+    await act(async () => {
+      confirmMock.requests[0]?.onConfirm();
+      await Promise.resolve();
+    });
+    expect(firstRepeat).toHaveBeenCalledTimes(1);
+    expect(preventRemoveMock.prevent).toBe(true);
+
+    const { repeat: secondRepeat } = await leave();
+    expect(confirmMock.requests).toHaveLength(2);
+    expect(secondRepeat).not.toHaveBeenCalled();
+  });
+
   it('leaves a clean sheet without asking', async () => {
     await mountForm();
 

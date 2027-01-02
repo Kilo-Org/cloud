@@ -17,6 +17,8 @@ internal class BoundedOutputQueue(
   private val scheduleDrain: (() -> Unit) -> Unit,
   private val deliverData: (ByteArray, Int, Int) -> Unit,
   private val deliverClosed: (Int?, String?) -> Unit,
+  private val deliverContinuation: ((ByteArray, Int, Int) -> Unit)? = null,
+  private val deliverDrainComplete: (() -> Unit)? = null,
 ) {
   init {
     require(maxPendingBytes > 0) { "maxPendingBytes must be positive" }
@@ -24,8 +26,8 @@ internal class BoundedOutputQueue(
   }
 
   private val lock = Any()
-  private val chunks = ArrayDeque<ByteArray>()
-  private var headOffset = 0
+  private val segmentCapacity = minOf(maxDrainBytes, maxPendingBytes)
+  private val chunks = ArrayDeque<Segment>()
   private var pendingBytes = 0
   private var drainScheduled = false
   private var pendingClose: CloseSignal? = null
@@ -42,18 +44,22 @@ internal class BoundedOutputQueue(
       if (expectedGeneration != null && expectedGeneration != generation) {
         return
       }
-      val copy = if (bytes.size > maxPendingBytes) {
+      val start: Int
+      val length: Int
+      if (bytes.size > maxPendingBytes) {
         droppedBytes += (bytes.size - maxPendingBytes).toLong()
-        bytes.copyOfRange(bytes.size - maxPendingBytes, bytes.size)
+        start = bytes.size - maxPendingBytes
+        length = maxPendingBytes
       } else {
-        bytes.copyOf()
+        start = 0
+        length = bytes.size
       }
-      val overflow = pendingBytes + copy.size - maxPendingBytes
+      val overflow = pendingBytes + length - maxPendingBytes
       if (overflow > 0) {
         dropOldestLocked(overflow)
       }
-      chunks.addLast(copy)
-      pendingBytes += copy.size
+      appendOwnedLocked(bytes, start, length)
+      pendingBytes += length
       shouldSchedule = !drainScheduled
       if (shouldSchedule) drainScheduled = true
       token = generation
@@ -85,7 +91,6 @@ internal class BoundedOutputQueue(
   fun reset(): Long = synchronized(lock) {
     generation++
     chunks.clear()
-    headOffset = 0
     pendingBytes = 0
     pendingClose = null
     drainScheduled = false
@@ -94,70 +99,135 @@ internal class BoundedOutputQueue(
 
   internal fun currentPendingBytes(): Int = synchronized(lock) { pendingBytes }
 
-  private fun drain(token: Long) {
-    val batch: ByteArray?
-    val closeToDeliver: CloseSignal?
-    val reschedule: Boolean
-    synchronized(lock) {
-      if (token != generation) {
-        return
+  private fun appendOwnedLocked(bytes: ByteArray, start: Int, length: Int) {
+    var sourceOffset = start
+    var remaining = length
+    while (remaining > 0) {
+      val tail = chunks.peekLast()
+      if (tail != null && tail.length < tail.data.size) {
+        val room = tail.data.size - tail.length
+        val take = minOf(room, remaining)
+        System.arraycopy(bytes, sourceOffset, tail.data, tail.length, take)
+        tail.length += take
+        sourceOffset += take
+        remaining -= take
+      } else {
+        val capacity = minOf(segmentCapacity, maxOf(INITIAL_SEGMENT_BYTES, remaining))
+        val data = ByteArray(capacity)
+        val take = minOf(capacity, remaining)
+        System.arraycopy(bytes, sourceOffset, data, 0, take)
+        chunks.addLast(Segment(data, 0, take))
+        sourceOffset += take
+        remaining -= take
       }
-      if (pendingBytes > 0) {
-        val toRead = minOf(pendingBytes, maxDrainBytes)
-        val out = ByteArray(toRead)
-        var written = 0
-        while (written < toRead) {
-          val head = chunks.peekFirst() ?: break
-          val available = head.size - headOffset
-          val take = minOf(available, toRead - written)
-          System.arraycopy(head, headOffset, out, written, take)
-          written += take
-          headOffset += take
-          if (headOffset >= head.size) {
-            chunks.removeFirst()
-            headOffset = 0
+    }
+  }
+
+  private fun drain(token: Long) {
+    var budget = maxDrainBytes
+    var deliveredAny = false
+    while (true) {
+      var segment: Segment? = null
+      var offset = 0
+      var count = 0
+      var stale = false
+      var drained = false
+      synchronized(lock) {
+        if (token != generation) {
+          stale = true
+        } else if (pendingBytes <= 0) {
+          drained = true
+        } else {
+          val head = chunks.peekFirst()
+          if (head == null) {
+            drained = true
+          } else {
+            val available = head.length - head.offset
+            val take = minOf(available, budget)
+            segment = head
+            offset = head.offset
+            count = take
+            if (take == available) {
+              chunks.removeFirst()
+            } else {
+              head.offset += take
+            }
+            pendingBytes -= take
+            budget -= take
+            drained = pendingBytes <= 0
           }
         }
-        pendingBytes -= written
-        batch = out
-      } else {
-        batch = null
       }
-      if (pendingBytes > 0) {
-        closeToDeliver = null
-        reschedule = true
-      } else {
-        closeToDeliver = pendingClose
-        pendingClose = null
-        drainScheduled = false
-        reschedule = false
+      if (stale) {
+        if (deliveredAny) notifyDrainComplete()
+        return
+      }
+      val toDeliver = segment
+      if (toDeliver != null) {
+        if (deliveredAny) {
+          val continuation = deliverContinuation
+          if (continuation != null) {
+            // Additional owned segments in the same logical drain keep
+            // per-drain state (such as the REP emission budget) shared.
+            continuation(toDeliver.data, offset, count)
+          } else {
+            deliverData(toDeliver.data, offset, count)
+          }
+        } else {
+          deliverData(toDeliver.data, offset, count)
+          deliveredAny = true
+        }
+      }
+      if (drained || budget <= 0) {
+        val close = finishDrain(token)
+        if (close != null) {
+          deliverClosed(close.exitStatus, close.error)
+        }
+        if (deliveredAny) {
+          notifyDrainComplete()
+        }
+        return
       }
     }
+  }
 
-    if (batch != null) {
-      deliverData(batch, 0, batch.size)
-    }
-    if (closeToDeliver != null) {
-      deliverClosed(closeToDeliver.exitStatus, closeToDeliver.error)
+  private fun notifyDrainComplete() {
+    val complete = deliverDrainComplete
+    if (complete != null) complete()
+  }
+
+  private fun finishDrain(token: Long): CloseSignal? {
+    var closeToDeliver: CloseSignal? = null
+    var reschedule = false
+    synchronized(lock) {
+      if (token == generation) {
+        if (pendingBytes > 0) {
+          reschedule = true
+        } else {
+          closeToDeliver = pendingClose
+          pendingClose = null
+          drainScheduled = false
+        }
+      }
     }
     if (reschedule) {
       scheduleDrain { drain(token) }
     }
+    return closeToDeliver
   }
 
   private fun dropOldestLocked(bytesToDrop: Int) {
     var remaining = bytesToDrop
     while (remaining > 0) {
       val head = chunks.peekFirst() ?: break
-      val available = head.size - headOffset
+      val available = head.length - head.offset
       if (available <= remaining) {
         chunks.removeFirst()
-        headOffset = 0
         pendingBytes -= available
         droppedBytes += available.toLong()
         remaining -= available
       } else {
-        headOffset += remaining
+        head.offset += remaining
         pendingBytes -= remaining
         droppedBytes += remaining.toLong()
         remaining = 0
@@ -165,10 +235,13 @@ internal class BoundedOutputQueue(
     }
   }
 
+  private class Segment(val data: ByteArray, var offset: Int, var length: Int)
+
   private class CloseSignal(val exitStatus: Int?, val error: String?)
 
   internal companion object {
     const val DEFAULT_MAX_PENDING_BYTES = 1024 * 1024
     const val DEFAULT_MAX_DRAIN_BYTES = 64 * 1024
+    const val INITIAL_SEGMENT_BYTES = 4096
   }
 }

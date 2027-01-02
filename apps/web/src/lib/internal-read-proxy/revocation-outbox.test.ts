@@ -26,6 +26,9 @@ const mockStalledCount = { value: 0 };
 const mockStalledQueries = { value: 0 };
 const mockFailStalledQuery = { value: false };
 const mockHoldUpdates: { value: Promise<void> | null } = { value: null };
+const mockDeleteConditions: unknown[] = [];
+const mockDeleteRowCount = { value: 0 as number | null };
+const mockDeleteError = { value: null as Error | null };
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
@@ -48,6 +51,15 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
         }),
       }),
     }),
+    delete: () => ({
+      where: async (condition: unknown) => {
+        mockDeleteConditions.push(condition);
+        if (mockDeleteError.value !== null) {
+          throw mockDeleteError.value;
+        }
+        return { rowCount: mockDeleteRowCount.value };
+      },
+    }),
     update: () => ({
       set: (values: Record<string, unknown>) => {
         mockUpdateSets.push(values);
@@ -67,12 +79,25 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   },
 }));
 
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import {
+  DELIVERED_REVOCATION_PURGE_LIMIT,
+  DELIVERED_REVOCATION_RETENTION_DAYS,
   STALLED_REVOCATION_ATTEMPTS,
   deliverReadProxyRevocationRow,
   drainPendingReadProxyRevocations,
+  purgeDeliveredReadProxyRevocations,
 } from './revocation-outbox';
 import { InternalReadProxyDeadlineExceededError } from './client';
+
+function lastDeleteQuery() {
+  const condition = mockDeleteConditions.at(-1);
+  if (condition === undefined) {
+    throw new Error('expected a delete condition');
+  }
+  return new PgDialect().sqlToQuery(condition as SQL);
+}
 
 function row(id: string, userId: string, overrides: Partial<PendingRow> = {}): PendingRow {
   return {
@@ -96,6 +121,9 @@ describe('drainPendingReadProxyRevocations', () => {
     mockStalledQueries.value = 0;
     mockFailStalledQuery.value = false;
     mockHoldUpdates.value = null;
+    mockDeleteConditions.length = 0;
+    mockDeleteRowCount.value = 0;
+    mockDeleteError.value = null;
     mockRevokeSubject.mockResolvedValue({ status: 'revoked' });
   });
 
@@ -105,6 +133,7 @@ describe('drainPendingReadProxyRevocations', () => {
       delivered: 0,
       failed: 0,
       stalled: 0,
+      purged: 0,
       selectMs: expect.any(Number),
       deliverMs: 0,
       totalMs: expect.any(Number),
@@ -113,6 +142,8 @@ describe('drainPendingReadProxyRevocations', () => {
     expect(mockUpdateSets).toEqual([]);
     // An empty batch is below any positive limit, so stalled comes from memory alone.
     expect(mockStalledQueries.value).toBe(0);
+    // Retention cleanup still runs on an empty drain tick.
+    expect(mockDeleteConditions).toHaveLength(1);
   });
 
   it('reports stalled rows from the pending batch in memory, with no stalled DB query, while continuing to retry pending rows', async () => {
@@ -200,10 +231,12 @@ describe('drainPendingReadProxyRevocations', () => {
       delivered: 3,
       failed: 0,
       stalled: 0,
+      purged: 0,
       selectMs: expect.any(Number),
       deliverMs: expect.any(Number),
       totalMs: expect.any(Number),
     });
+    expect(mockDeleteConditions).toHaveLength(1);
 
     expect(mockRevokeSubject).toHaveBeenCalledTimes(3);
     // Distinct subjects overlapped; subject A's second row waited for its first.
@@ -225,6 +258,7 @@ describe('drainPendingReadProxyRevocations', () => {
       delivered: 0,
       failed: 2,
       stalled: 0,
+      purged: 0,
       selectMs: expect.any(Number),
       deliverMs: expect.any(Number),
       totalMs: expect.any(Number),
@@ -279,6 +313,7 @@ describe('drainPendingReadProxyRevocations', () => {
       delivered: 1,
       failed: 1,
       stalled: 0,
+      purged: 0,
       selectMs: expect.any(Number),
       deliverMs: expect.any(Number),
       totalMs: expect.any(Number),
@@ -353,6 +388,108 @@ describe('drainPendingReadProxyRevocations', () => {
     }
     expect(mockRevokeSubject).not.toHaveBeenCalled();
     expect(mockUpdateSets).toEqual([]);
+    expect(mockDeleteConditions).toEqual([]);
+  });
+
+  it('skips retention cleanup when the deadline has already elapsed even with pending rows', async () => {
+    mockPendingRows.push(row('a1', 'user-a'));
+    const deadlineMs = Date.now() + 60_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(deadlineMs + 1);
+    try {
+      await expect(drainPendingReadProxyRevocations(20, { deadlineMs })).resolves.toMatchObject({
+        attempted: 0,
+        purged: 0,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(mockRevokeSubject).not.toHaveBeenCalled();
+    expect(mockDeleteConditions).toEqual([]);
+  });
+
+  it('returns the purged count and propagates purge failures', async () => {
+    mockDeleteRowCount.value = 4;
+    await expect(drainPendingReadProxyRevocations()).resolves.toMatchObject({ purged: 4 });
+
+    mockDeleteConditions.length = 0;
+    mockDeleteError.value = new Error('purge failed');
+    await expect(drainPendingReadProxyRevocations()).rejects.toThrow('purge failed');
+  });
+
+  it('never logs user identifiers or delivery errors when reporting stalled rows', async () => {
+    const canary = 'canary-user-7f3a9c2e';
+    const errorCanary = 'canary-error-4b8d1e6f';
+    mockPendingRows.push(
+      row('a1', canary, {
+        attempt_count: STALLED_REVOCATION_ATTEMPTS,
+        reason: 'permission_revoked',
+      })
+    );
+    mockRevokeSubject.mockRejectedValue(new Error(`delivery failed for ${errorCanary}`));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(drainPendingReadProxyRevocations()).resolves.toMatchObject({
+        attempted: 1,
+        failed: 1,
+        stalled: 1,
+      });
+      const logged = warn.mock.calls.map(args => args.map(String).join(' ')).join('\n');
+      expect(logged).toContain('internal_read_proxy.revocation_drain_stalled');
+      expect(logged).not.toContain(canary);
+      expect(logged).not.toContain(errorCanary);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('purgeDeliveredReadProxyRevocations', () => {
+  beforeEach(() => {
+    mockDeleteConditions.length = 0;
+    mockDeleteRowCount.value = 0;
+    mockDeleteError.value = null;
+  });
+
+  it('deletes only delivered rows past the retention window, oldest first, bounded by default params', async () => {
+    mockDeleteRowCount.value = 7;
+    await expect(purgeDeliveredReadProxyRevocations()).resolves.toBe(7);
+
+    const { sql: compiled, params } = lastDeleteQuery();
+    expect(compiled).toContain('internal_read_proxy_revocations');
+    const deliveredNotNull = compiled.match(
+      /"internal_read_proxy_revocations"\."delivered_at" IS NOT NULL/g
+    );
+    expect(deliveredNotNull).toHaveLength(2);
+    expect(compiled).toContain('make_interval(days => $1)');
+    expect(compiled).toContain('ORDER BY "internal_read_proxy_revocations"."delivered_at" ASC');
+    expect(compiled).toContain('LIMIT $2');
+    expect(params).toEqual([DELIVERED_REVOCATION_RETENTION_DAYS, DELIVERED_REVOCATION_PURGE_LIMIT]);
+    expect(params).toEqual([30, 5000]);
+  });
+
+  it('clamps limit and retentionDays and defaults non-finite values', async () => {
+    const cases: Array<{
+      args: [number?, number?];
+      expected: [number, number];
+    }> = [
+      { args: [Number.NaN, Number.NaN], expected: [30, 5000] },
+      { args: [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY], expected: [30, 5000] },
+      { args: [0, 0], expected: [1, 1] },
+      { args: [-5, -3], expected: [1, 1] },
+      { args: [999999, 365], expected: [365, 5000] },
+      { args: [1.5, 1.5], expected: [1, 1] },
+      { args: [10.9, 3.9], expected: [3, 10] },
+    ];
+    for (const { args, expected } of cases) {
+      mockDeleteConditions.length = 0;
+      await purgeDeliveredReadProxyRevocations(...args);
+      expect(lastDeleteQuery().params).toEqual(expected);
+    }
+  });
+
+  it('returns 0 when the driver reports a null row count', async () => {
+    mockDeleteRowCount.value = null;
+    await expect(purgeDeliveredReadProxyRevocations()).resolves.toBe(0);
   });
 });
 
@@ -365,6 +502,9 @@ describe('deliverReadProxyRevocationRow', () => {
     mockStalledQueries.value = 0;
     mockFailStalledQuery.value = false;
     mockHoldUpdates.value = null;
+    mockDeleteConditions.length = 0;
+    mockDeleteRowCount.value = 0;
+    mockDeleteError.value = null;
     mockRevokeSubject.mockResolvedValue({ status: 'revoked' });
   });
 

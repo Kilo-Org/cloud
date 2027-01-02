@@ -28,16 +28,21 @@ function segment(from: string, to: string): string {
 }
 
 describe('ActiveAgentsLiveUpdate channel switch', () => {
-  it('reads the channel the module last posted from its own state', () => {
+  it('reads the active notification channel on API 26+ with its stored mirror as fallback', () => {
     const postedChannelId = segment(
       'private fun postedChannelId()',
       'private fun postedChannelOrNull()'
     );
+    expect(postedChannelId).toContain('Build.VERSION.SDK_INT >= 26');
+    expect(postedChannelId).toContain('activeNotifications');
+    expect(postedChannelId).toContain('.channelId');
+    expect(postedChannelId).toContain('NOTIFICATION_ID');
     expect(postedChannelId).toContain('notificationState.getString(POSTED_CHANNEL, null)');
-    // No version fork: `Notification.channelId` exists only on API 26+, while
-    // the module's mirror holds the channel on every supported API.
-    expect(postedChannelId).not.toContain('Build.VERSION.SDK_INT');
-    expect(postedChannelId).not.toContain('activeNotifications');
+  });
+
+  it('prefers the explicit needs-input flag and falls back to the channel id', () => {
+    const post = segment('private fun post(', 'private fun dismiss()');
+    expect(post).toContain('card.needsInput ?: (channelId == NEEDS_INPUT_CHANNEL_ID)');
   });
 
   it('mirrors the posted channel on every post', () => {

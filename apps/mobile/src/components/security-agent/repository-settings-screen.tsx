@@ -1,16 +1,13 @@
 /* eslint-disable max-lines -- the picker draws its rows, the mode choice, and every read state (loading, paused, failed, empty) from one screen; splitting would re-encode the same hooks */
-import {
-  getSettingsDirtyState,
-  isPersonalSecurityScope,
-} from '@kilocode/app-shared/security-agent';
+import { isPersonalSecurityScope } from '@kilocode/app-shared/security-agent';
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { ExternalLink, FolderGit2 } from '@/components/ui/icons';
 import {
   memo,
-  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from 'react';
@@ -72,63 +69,100 @@ const listStyle = { flex: 1 } satisfies ViewStyle;
 type RepositorySelectionListener = () => void;
 
 type RepositorySelectionStore = {
-  getSnapshot: () => number[];
-  subscribe: (listener: RepositorySelectionListener) => () => void;
+  getSelectedIds: () => number[];
+  getHasSelection: () => boolean;
+  getIsDirty: () => boolean;
+  subscribeSummary: (listener: RepositorySelectionListener) => () => void;
   subscribeToId: (id: number, listener: RepositorySelectionListener) => () => void;
   isSelected: (id: number) => boolean;
   toggle: (id: number) => void;
-  replace: (ids: readonly number[]) => void;
+  hydrate: (ids: readonly number[]) => void;
+  commitBaseline: (ids: readonly number[]) => void;
 };
 
 // Selection lives in one screen-scoped store so each row can subscribe to its
 // own id and bail out of re-renders for every other toggle. The screen itself
-// subscribes for the save values, validation footer, and dirty state.
+// subscribes only to the derived scalar has-selection and dirty booleans, and
+// reads the full id list only when saving.
 function createRepositorySelectionStore(): RepositorySelectionStore {
-  let selectedIds: number[] = [];
   let selectedSet = new Set<number>();
-  const listeners = new Set<RepositorySelectionListener>();
+  let baselineSet = new Set<number>();
+  // Symmetric difference between `selectedSet` and `baselineSet`.
+  let diffCount = 0;
+  const summaryListeners = new Set<RepositorySelectionListener>();
   const idListeners = new Map<number, Set<RepositorySelectionListener>>();
 
-  const commit = (next: number[]) => {
-    if (
-      next.length === selectedIds.length &&
-      next.every((id, index) => id === selectedIds[index])
-    ) {
+  const notifyId = (id: number) => {
+    const listenersForId = idListeners.get(id);
+    if (!listenersForId) {
       return;
     }
-    const nextSet = new Set(next);
-    const changedIds: number[] = [];
-    for (const id of selectedSet) {
-      if (!nextSet.has(id)) {
-        changedIds.push(id);
-      }
-    }
-    for (const id of nextSet) {
-      if (!selectedSet.has(id)) {
-        changedIds.push(id);
-      }
-    }
-    selectedIds = next;
-    selectedSet = nextSet;
-    for (const id of changedIds) {
-      const listenersForId = idListeners.get(id);
-      if (listenersForId) {
-        for (const listener of listenersForId) {
-          listener();
-        }
-      }
-    }
-    for (const listener of listeners) {
+    for (const listener of listenersForId) {
       listener();
     }
   };
 
+  const notifySummaryIfChanged = (previousHasSelection: boolean, previousDirty: boolean) => {
+    if (previousHasSelection === selectedSet.size > 0 && previousDirty === diffCount > 0) {
+      return;
+    }
+    for (const listener of summaryListeners) {
+      listener();
+    }
+  };
+
+  const countDiff = () => {
+    let count = 0;
+    for (const id of selectedSet) {
+      if (!baselineSet.has(id)) {
+        count += 1;
+      }
+    }
+    for (const id of baselineSet) {
+      if (!selectedSet.has(id)) {
+        count += 1;
+      }
+    }
+    return count;
+  };
+
+  const hydrate = (ids: readonly number[]) => {
+    const previousHasSelection = selectedSet.size > 0;
+    const previousDirty = diffCount > 0;
+    const previousSet = selectedSet;
+    const nextSet = new Set(ids);
+    selectedSet = nextSet;
+    baselineSet = new Set(nextSet);
+    diffCount = 0;
+    for (const id of previousSet) {
+      if (!nextSet.has(id)) {
+        notifyId(id);
+      }
+    }
+    for (const id of nextSet) {
+      if (!previousSet.has(id)) {
+        notifyId(id);
+      }
+    }
+    notifySummaryIfChanged(previousHasSelection, previousDirty);
+  };
+
+  const commitBaseline = (ids: readonly number[]) => {
+    const previousHasSelection = selectedSet.size > 0;
+    const previousDirty = diffCount > 0;
+    baselineSet = new Set(ids);
+    diffCount = countDiff();
+    notifySummaryIfChanged(previousHasSelection, previousDirty);
+  };
+
   return {
-    getSnapshot: () => selectedIds,
-    subscribe: listener => {
-      listeners.add(listener);
+    getSelectedIds: () => [...selectedSet],
+    getHasSelection: () => selectedSet.size > 0,
+    getIsDirty: () => diffCount > 0,
+    subscribeSummary: listener => {
+      summaryListeners.add(listener);
       return () => {
-        listeners.delete(listener);
+        summaryListeners.delete(listener);
       };
     },
     subscribeToId: (id, listener) => {
@@ -151,13 +185,20 @@ function createRepositorySelectionStore(): RepositorySelectionStore {
     },
     isSelected: id => selectedSet.has(id),
     toggle: id => {
-      commit(
-        selectedSet.has(id) ? selectedIds.filter(existing => existing !== id) : [...selectedIds, id]
-      );
+      const previousHasSelection = selectedSet.size > 0;
+      const previousDirty = diffCount > 0;
+      if (selectedSet.has(id)) {
+        selectedSet.delete(id);
+        diffCount += baselineSet.has(id) ? 1 : -1;
+      } else {
+        selectedSet.add(id);
+        diffCount += baselineSet.has(id) ? -1 : 1;
+      }
+      notifyId(id);
+      notifySummaryIfChanged(previousHasSelection, previousDirty);
     },
-    replace: ids => {
-      commit([...ids]);
-    },
+    hydrate,
+    commitBaseline,
   };
 }
 
@@ -258,10 +299,15 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
 
   const [mode, setMode] = useState<RepositorySelectionMode>('all');
   const [selectionStore] = useState(createRepositorySelectionStore);
-  const selectedIds = useSyncExternalStore(
-    selectionStore.subscribe,
-    selectionStore.getSnapshot,
-    selectionStore.getSnapshot
+  const hasSelection = useSyncExternalStore(
+    selectionStore.subscribeSummary,
+    selectionStore.getHasSelection,
+    selectionStore.getHasSelection
+  );
+  const isSelectionDirty = useSyncExternalStore(
+    selectionStore.subscribeSummary,
+    selectionStore.getIsDirty,
+    selectionStore.getIsDirty
   );
   // The saved baseline the draft is compared against. State rather than a ref:
   // a successful save must re-render, so `dirty` (and the back guard that
@@ -277,7 +323,7 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
     }
     setBaseline(config.data);
     setMode(config.data.repositorySelectionMode);
-    selectionStore.replace(config.data.selectedRepositoryIds);
+    selectionStore.hydrate(config.data.selectedRepositoryIds);
   }, [baseline, config.data, selectionStore]);
 
   // The repositories screen stays reachable while the agent is disabled so a
@@ -286,15 +332,21 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
   // of the disabled-state redirect; every other sub-screen keeps it.
   useSecurityAgentSettingsRedirect(scope, config.data?.isEnabled, { skipRedirect: true });
 
-  const valid = mode === 'all' || selectedIds.length > 0;
-  const patch = { repositorySelectionMode: mode, selectedRepositoryIds: selectedIds };
-  const dirty = baseline !== null && getSettingsDirtyState(baseline, patch, valid) !== 'clean';
+  const valid = mode === 'all' || hasSelection;
+  const dirty =
+    baseline !== null && (isSelectionDirty || mode !== baseline.repositorySelectionMode);
 
-  const handleSave = () =>
-    feedback.run(async () => {
+  const handleSave = () => {
+    const patch = {
+      repositorySelectionMode: mode,
+      selectedRepositoryIds: selectionStore.getSelectedIds(),
+    };
+    return feedback.run(async () => {
       await save.mutateAsync(patch);
+      selectionStore.commitBaseline(patch.selectedRepositoryIds);
       setBaseline(previous => ({ ...previous, ...patch }));
     });
+  };
 
   const { onBack, skipNextGuardRef, dialog } = useSettingsBackGuard({
     dirty,
@@ -324,6 +376,76 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
   // The rendered count decides each cell's rounded end, so it is read once and
   // carried into the renderer rather than re-derived per cell.
   const repositoryCount = repositories.data?.length ?? 0;
+  const showRepositoryStates = mode === 'selected';
+  const hasRepositories = repositoryCount > 0;
+  // A loading, failed, or not-yet-fetched repository query must not read as
+  // zero repositories. Only a delivered read may claim the list is empty: a
+  // read paused by lost connectivity delivered nothing and names the
+  // connection with Retry instead.
+  const repositoriesBody = classifyListBody({
+    rowCount: repositoryCount,
+    hasDeliveredData: repositories.data !== undefined,
+    // Only a failed read with nothing delivered is a body failure: a delivered
+    // row set keeps the rows and the banner above them.
+    isError: repositories.isError && repositories.data === undefined,
+    isFetching: repositories.isFetching,
+    fetchStatus: repositories.fetchStatus,
+    connectivityKnown: connectivity !== 'unknown',
+  });
+  const repositoriesFailed =
+    repositoriesBody.status === 'error' ||
+    (repositoriesBody.status === 'rows' && repositories.isError) ||
+    // A refetch that failed over a delivered `[]` still has to say so: the
+    // cached empty grant is not evidence that the access is still empty.
+    (repositoriesBody.status === 'empty' && repositories.isError);
+  // A settled empty grant leaves nothing to choose between: both modes select
+  // from the same empty list, so the pair stays visible (it says what the
+  // setting is) but no longer claims a choice the reader cannot make.
+  const noRepositoriesAvailable = repositoriesBody.status === 'empty';
+  // An empty grant is the one repository state that is not about the mode: with
+  // nothing accessible there is nothing to select and nothing to sync whichever
+  // mode is stored, and widening the app's access is the only way out. Naming it
+  // only in `selected` mode left the disabled agent's "Select repositories" row
+  // landing on a screen whose only controls were the two mode choices. Only a
+  // delivered empty answer reaches the section in `all` mode — a cached `[]`
+  // counts as delivered and renders the state with its Manage access control —
+  // so a read that delivered nothing still cannot draw a label with no control.
+  const showRepositorySection = showRepositoryStates || repositoriesBody.status === 'empty';
+
+  // Retry hooks return fresh objects on every render, so the header holds a
+  // stable callback that reaches the latest handler while still re-rendering
+  // when the visible `isRetrying` flag changes.
+  const settingsRecoveryRef = useRef(settingsRecovery);
+  settingsRecoveryRef.current = settingsRecovery;
+  const retrySettings = useCallback(() => {
+    void settingsRecoveryRef.current.retry();
+  }, []);
+  const repositoriesPausedRetryRef = useRef(repositoriesPausedRetry);
+  repositoriesPausedRetryRef.current = repositoriesPausedRetry;
+  const retryRepositoriesPaused = useCallback(() => {
+    void repositoriesPausedRetryRef.current.retry();
+  }, []);
+
+  // The GitHub settings page is where installation access is widened on the
+  // web, and `openAppShellHandoff` resolves when that page closes — on both
+  // platforms it awaits the browser's own dismissal (a launch or mint it could
+  // not complete is toasted by that helper and still resolves). Reading the
+  // repository list again on that return edge is what makes a grant show up
+  // here: without it the cached empty answer stays fresh for the whole stale
+  // window, and the disabled agent's enable rule counts exactly these
+  // repositories.
+  const manageAccessRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  manageAccessRef.current = async () => {
+    const orgId = isPersonalSecurityScope(scope) ? undefined : scope;
+    await openAppShellHandoff(
+      { page: 'github-app', ...(orgId ? { organizationId: orgId } : {}) },
+      { label: t('securityAgent.repositories.githubAppSettings') }
+    );
+    await Promise.all([repositories.refetch(), invalidateRepositoryCount()]);
+  };
+  const manageAccess = useCallback(() => {
+    void manageAccessRef.current();
+  }, []);
 
   // Hoisted so the FlashList keeps one renderer identity across toggles and
   // re-renders only the rows whose `selected` actually changed.
@@ -338,6 +460,132 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
       />
     ),
     [readOnly, repositoryCount, selectionStore]
+  );
+
+  // Everything above the rows (permission note, mode choice, and — in selected
+  // mode — the loading / error / empty branches) rides on the list header so
+  // the rendered order and paddings are unchanged from the ScrollView version.
+  // Memoized so selection transitions that do not change any header input keep
+  // the exact same element instance.
+  const listHeader = useMemo(
+    () => (
+      <View className="gap-6 px-4 pt-3">
+        {capability.status === 'error' || capabilityPaused ? (
+          <SettingsRecoveryStatus
+            message={t('securityAgent.settingsOverview.couldNotLoadPermissions')}
+            isRetrying={settingsRecovery.isRetrying}
+            onRetry={retrySettings}
+          />
+        ) : null}
+        {readOnly && (
+          <Text className="text-center text-xs text-muted-foreground">
+            {t('securityAgent.sla.permissionNote')}
+          </Text>
+        )}
+        <OrphanedFindingsCard
+          scope={scope}
+          canManage={canManageOrphanedFindings}
+          orphanedRepositories={orphanedRepositories.data}
+        />
+        <RadioGroup label={t('common.repositories')}>
+          <RowGroup>
+            {(['all', 'selected'] as const).map(option => (
+              <ChoiceRow
+                key={option}
+                label={
+                  option === 'all' ? t('common.allRepositories') : t('common.selectedRepositories')
+                }
+                selected={mode === option}
+                disabled={readOnly || noRepositoriesAvailable}
+                onPress={() => {
+                  setMode(option);
+                }}
+              />
+            ))}
+          </RowGroup>
+        </RadioGroup>
+
+        {showRepositorySection && (
+          // The empty state's own title already says "No repositories", so a
+          // section label above it only repeats the screen title.
+          <Section
+            label={repositoriesBody.status === 'empty' ? undefined : t('common.repositories')}
+          >
+            {repositoriesBody.status === 'loading' && (
+              <RowGroup>
+                <RowSkeleton />
+                <RowSkeleton />
+              </RowGroup>
+            )}
+            {repositoriesFailed && (
+              <QueryError
+                variant={classifyReadFailureVariant({
+                  errors: repositories.error ? [repositories.error] : [],
+                  isPaused: repositories.fetchStatus === 'paused',
+                  connectivity,
+                })}
+                placement="top"
+                title={t('common.couldNotLoadRepositories')}
+                onRetry={retryRepositoriesPaused}
+                isRetrying={repositoriesPausedRetry.isRetrying}
+              />
+            )}
+            {repositoriesBody.status === 'empty' ? (
+              <EmptyState
+                placement="top"
+                icon={FolderGit2}
+                title={t('securityAgent.repositories.noRepositories')}
+                description={t('securityAgent.repositories.noRepositoriesDescription')}
+                action={
+                  <StateAction
+                    label={t('securityAgent.repositories.manageAccess')}
+                    icon={ExternalLink}
+                    onPress={manageAccess}
+                  />
+                }
+              />
+            ) : null}
+          </Section>
+        )}
+      </View>
+    ),
+    [
+      capability.status,
+      capabilityPaused,
+      canManageOrphanedFindings,
+      connectivity,
+      manageAccess,
+      mode,
+      noRepositoriesAvailable,
+      orphanedRepositories.data,
+      readOnly,
+      repositories.error,
+      repositories.fetchStatus,
+      repositoriesBody.status,
+      repositoriesFailed,
+      repositoriesPausedRetry.isRetrying,
+      retryRepositoriesPaused,
+      retrySettings,
+      scope,
+      settingsRecovery.isRetrying,
+      showRepositorySection,
+      t,
+    ]
+  );
+
+  const listFooter = useMemo(
+    () =>
+      showRepositoryStates &&
+      // Keyed on the rows the body shows, so a delivered row set under a failed
+      // refetch keeps the "select at least one" line beside them.
+      repositoriesBody.status === 'rows' &&
+      hasRepositories &&
+      !hasSelection ? (
+        <Text className="px-4 pt-3 text-xs text-destructive">
+          {t('securityAgent.repositories.selectAtLeastOne')}
+        </Text>
+      ) : null,
+    [hasRepositories, hasSelection, repositoriesBody.status, showRepositoryStates, t]
   );
 
   if (config.isError && !config.data) {
@@ -375,163 +623,6 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
   if (config.isLoading || !config.data) {
     return <RepositorySettingsSkeleton />;
   }
-
-  const showRepositoryStates = mode === 'selected';
-  const hasRepositories = repositoryCount > 0;
-  // A loading, failed, or not-yet-fetched repository query must not read as
-  // zero repositories. Only a delivered read may claim the list is empty: a
-  // read paused by lost connectivity delivered nothing and names the
-  // connection with Retry instead.
-  const repositoriesBody = classifyListBody({
-    rowCount: repositoryCount,
-    hasDeliveredData: repositories.data !== undefined,
-    // Only a failed read with nothing delivered is a body failure: a delivered
-    // row set keeps the rows and the banner above them.
-    isError: repositories.isError && repositories.data === undefined,
-    isFetching: repositories.isFetching,
-    fetchStatus: repositories.fetchStatus,
-    connectivityKnown: connectivity !== 'unknown',
-  });
-  const repositoriesFailed =
-    repositoriesBody.status === 'error' ||
-    (repositoriesBody.status === 'rows' && repositories.isError) ||
-    // A refetch that failed over a delivered `[]` still has to say so: the
-    // cached empty grant is not evidence that the access is still empty.
-    (repositoriesBody.status === 'empty' && repositories.isError);
-  // A settled empty grant leaves nothing to choose between: both modes select
-  // from the same empty list, so the pair stays visible (it says what the
-  // setting is) but no longer claims a choice the reader cannot make.
-  const noRepositoriesAvailable = repositoriesBody.status === 'empty';
-
-  // An empty grant is the one repository state that is not about the mode: with
-  // nothing accessible there is nothing to select and nothing to sync whichever
-  // mode is stored, and widening the app's access is the only way out. Naming it
-  // only in `selected` mode left the disabled agent's "Select repositories" row
-  // landing on a screen whose only controls were the two mode choices. Only a
-  // delivered empty answer reaches the section in `all` mode — a cached `[]`
-  // counts as delivered and renders the state with its Manage access control —
-  // so a read that delivered nothing still cannot draw a label with no control.
-  const showRepositorySection = showRepositoryStates || repositoriesBody.status === 'empty';
-
-  // The GitHub settings page is where installation access is widened on the
-  // web, and `openAppShellHandoff` resolves when that page closes — on both
-  // platforms it awaits the browser's own dismissal (a launch or mint it could
-  // not complete is toasted by that helper and still resolves). Reading the
-  // repository list again on that return edge is what makes a grant show up
-  // here: without it the cached empty answer stays fresh for the whole stale
-  // window, and the disabled agent's enable rule counts exactly these
-  // repositories.
-  const manageAccess = async () => {
-    const orgId = isPersonalSecurityScope(scope) ? undefined : scope;
-    await openAppShellHandoff(
-      { page: 'github-app', ...(orgId ? { organizationId: orgId } : {}) },
-      { label: t('securityAgent.repositories.githubAppSettings') }
-    );
-    await Promise.all([repositories.refetch(), invalidateRepositoryCount()]);
-  };
-
-  // Everything above the rows (permission note, mode choice, and — in selected
-  // mode — the loading / error / empty branches) rides on the list header so
-  // the rendered order and paddings are unchanged from the ScrollView version.
-  const listHeader: ReactNode = (
-    <View className="gap-6 px-4 pt-3">
-      {capability.status === 'error' || capabilityPaused ? (
-        <SettingsRecoveryStatus
-          message={t('securityAgent.settingsOverview.couldNotLoadPermissions')}
-          isRetrying={settingsRecovery.isRetrying}
-          onRetry={() => {
-            void settingsRecovery.retry();
-          }}
-        />
-      ) : null}
-      {readOnly && (
-        <Text className="text-center text-xs text-muted-foreground">
-          {t('securityAgent.sla.permissionNote')}
-        </Text>
-      )}
-      <OrphanedFindingsCard
-        scope={scope}
-        canManage={canManageOrphanedFindings}
-        orphanedRepositories={orphanedRepositories.data}
-      />
-      <RadioGroup label={t('common.repositories')}>
-        <RowGroup>
-          {(['all', 'selected'] as const).map(option => (
-            <ChoiceRow
-              key={option}
-              label={
-                option === 'all' ? t('common.allRepositories') : t('common.selectedRepositories')
-              }
-              selected={mode === option}
-              disabled={readOnly || noRepositoriesAvailable}
-              onPress={() => {
-                setMode(option);
-              }}
-            />
-          ))}
-        </RowGroup>
-      </RadioGroup>
-
-      {showRepositorySection && (
-        // The empty state's own title already says "No repositories", so a
-        // section label above it only repeats the screen title.
-        <Section label={repositoriesBody.status === 'empty' ? undefined : t('common.repositories')}>
-          {repositoriesBody.status === 'loading' && (
-            <RowGroup>
-              <RowSkeleton />
-              <RowSkeleton />
-            </RowGroup>
-          )}
-          {repositoriesFailed && (
-            <QueryError
-              variant={classifyReadFailureVariant({
-                errors: repositories.error ? [repositories.error] : [],
-                isPaused: repositories.fetchStatus === 'paused',
-                connectivity,
-              })}
-              placement="top"
-              title={t('common.couldNotLoadRepositories')}
-              // `refetch()` reuses a paused read's promise, so only the
-              // deliberate attempt reaches the server.
-              onRetry={() => {
-                void repositoriesPausedRetry.retry();
-              }}
-              isRetrying={repositoriesPausedRetry.isRetrying}
-            />
-          )}
-          {repositoriesBody.status === 'empty' ? (
-            <EmptyState
-              placement="top"
-              icon={FolderGit2}
-              title={t('securityAgent.repositories.noRepositories')}
-              description={t('securityAgent.repositories.noRepositoriesDescription')}
-              action={
-                <StateAction
-                  label={t('securityAgent.repositories.manageAccess')}
-                  icon={ExternalLink}
-                  onPress={() => {
-                    void manageAccess();
-                  }}
-                />
-              }
-            />
-          ) : null}
-        </Section>
-      )}
-    </View>
-  );
-
-  const listFooter: ReactNode =
-    showRepositoryStates &&
-    // Keyed on the rows the body shows, so a delivered row set under a failed
-    // refetch keeps the "select at least one" line beside them.
-    repositoriesBody.status === 'rows' &&
-    hasRepositories &&
-    selectedIds.length === 0 ? (
-      <Text className="px-4 pt-3 text-xs text-destructive">
-        {t('securityAgent.repositories.selectAtLeastOne')}
-      </Text>
-    ) : null;
 
   // The ScrollView cannot hold a virtualized list, so the picker's rows live in
   // this FlashList and stop mounting every repository in one commit. Its data

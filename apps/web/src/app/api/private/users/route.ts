@@ -9,6 +9,7 @@ import { captureException } from '@sentry/nextjs';
 import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
 type UserLookupResponse = {
   users: {
@@ -84,8 +85,9 @@ export async function GET(
 
     return NextResponse.json({ users: usersWithOrgs });
   } catch (error) {
-    console.error('Error fetching users:', error);
-    captureException(error, {
+    const safeError = sanitizeErrorForTelemetry(error, [searchTerm]);
+    console.error('Error fetching users:', safeError);
+    captureException(safeError, {
       tags: { source: 'private_user_lookup' },
       extra: { hasSearchTerm: !!searchTerm },
       level: 'error',

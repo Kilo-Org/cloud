@@ -1,7 +1,10 @@
 import React from 'react';
-import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
-import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import {
+  collectElements,
+  hydratedQueryData,
+  type TestElement,
+} from '@/tests/helpers/react-tree.helper';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -71,24 +74,6 @@ jest.mock('./KiloPassReferralPageClient', () => ({
   KiloPassReferralPageClient: mockKiloPassReferralPageClient,
 }));
 
-type PageElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
-type PageElement = React.ReactElement<PageElementProps>;
-
-function collectElements(node: React.ReactNode): PageElement[] {
-  if (!React.isValidElement<PageElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
-
-function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
-  if (!boundary) throw new Error('missing HydrationBoundary');
-  const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
-  const data = client.getQueryData(key);
-  client.clear();
-  return data;
-}
-
 async function loadPage() {
   return (await import('./page')).default;
 }
@@ -107,7 +92,7 @@ describe('KiloPassReferralPage prefetch', () => {
 
   it('seeds the reward summary into HydrationBoundary around the client page', async () => {
     const KiloPassReferralPage = await loadPage();
-    const content = (await KiloPassReferralPage()) as PageElement;
+    const content = (await KiloPassReferralPage()) as TestElement;
 
     expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith();
     expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
@@ -135,33 +120,6 @@ describe('KiloPassReferralPage prefetch', () => {
     expect(mockGetReferralRewardSummaryQueryOptions).not.toHaveBeenCalled();
   });
 
-  it('renders the client page without hydration when prefetch context fails', async () => {
-    mockCreateTRPCContext.mockRejectedValue(new Error('context unavailable'));
-    const KiloPassReferralPage = await loadPage();
-    const content = (await KiloPassReferralPage()) as PageElement;
-
-    expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error));
-    expect(
-      collectElements(content).some(element => element.type === mockKiloPassReferralPageClient)
-    ).toBe(true);
-    expect(hydratedQueryData(content, ['kiloPass', 'getReferralRewardSummary'])).toBeUndefined();
-  });
-
-  it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
-    'does not report expected %s refusals from the prefetch context to Sentry',
-    async code => {
-      mockCreateTRPCContext.mockRejectedValue(new TRPCError({ code }));
-      const KiloPassReferralPage = await loadPage();
-      const content = (await KiloPassReferralPage()) as PageElement;
-
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(
-        collectElements(content).some(element => element.type === mockKiloPassReferralPageClient)
-      ).toBe(true);
-      expect(hydratedQueryData(content, ['kiloPass', 'getReferralRewardSummary'])).toBeUndefined();
-    }
-  );
-
   it('skips prefetch when the timeout elapses before the context resolves', async () => {
     jest.useFakeTimers();
     try {
@@ -179,56 +137,11 @@ describe('KiloPassReferralPage prefetch', () => {
       expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
 
       await jest.advanceTimersByTimeAsync(1500);
-      const content = (await contentPromise) as PageElement;
+      const content = (await contentPromise) as TestElement;
       resolveContext({ user: { id: 'user-1' } });
       await jest.advanceTimersByTimeAsync(0);
 
       expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(hydratedQueryData(content, ['kiloPass', 'getReferralRewardSummary'])).toBeUndefined();
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it('cancels in-flight prefetches at the deadline', async () => {
-    jest.useFakeTimers();
-    try {
-      let signalAborted = false;
-      mockGetReferralRewardSummaryQueryOptions.mockImplementationOnce(
-        (
-          _input?: unknown,
-          options?: { trpc?: { abortOnUnmount?: boolean } }
-        ): {
-          queryKey: unknown[];
-          queryFn: (ctx: { signal?: AbortSignal }) => Promise<unknown>;
-        } => ({
-          queryKey: ['kiloPass', 'getReferralRewardSummary'],
-          queryFn: ({ signal }: { signal?: AbortSignal }) => {
-            // Mirror @trpc/tanstack-react-query: only forward the AbortSignal when asked to.
-            if (!options?.trpc?.abortOnUnmount) {
-              return new Promise(() => {});
-            }
-            return new Promise((_resolve, reject) => {
-              signal?.addEventListener('abort', () => {
-                signalAborted = true;
-                reject(new Error('aborted'));
-              });
-            });
-          },
-        })
-      );
-      const KiloPassReferralPage = await loadPage();
-      const contentPromise = KiloPassReferralPage();
-
-      await jest.advanceTimersByTimeAsync(0);
-      expect(mockGetReferralRewardSummaryQueryOptions).toHaveBeenCalledTimes(1);
-      expect(signalAborted).toBe(false);
-
-      await jest.advanceTimersByTimeAsync(1500);
-      const content = (await contentPromise) as PageElement;
-
-      expect(signalAborted).toBe(true);
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(hydratedQueryData(content, ['kiloPass', 'getReferralRewardSummary'])).toBeUndefined();
     } finally {

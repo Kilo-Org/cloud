@@ -84,9 +84,9 @@ export function canProceedWithSessionWork(entry: LiveSession): boolean {
   return stillOpen(entry) && !isSignOutActive();
 }
 
-export function clearTimer(entry: LiveSession): void {
-  if (entry.timer !== null) {
-    clearTimeout(entry.timer);
-    entry.timer = null;
-  }
-}
+export {
+  clearAttemptRuntime,
+  clearCredentials,
+  clearLiveSessionRuntime,
+  clearTimer,
+} from './live-runtime';

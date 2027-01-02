@@ -42,7 +42,10 @@ export async function issueDiscordRunStreamTicket(reference: string): Promise<st
       headers: { authorization: `Bearer ${caller}`, 'content-type': 'application/json' },
       body: JSON.stringify({ reference }),
     });
-    if (!response.ok) throw unavailable(response.status === 429 || response.status >= 500);
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw unavailable(response.status === 429 || response.status >= 500);
+    }
     const parsed = discordStreamTicket.safeParse(
       JSON.parse(await readTextWithinBudget(response, budget, budget, 2048, signal))
     );

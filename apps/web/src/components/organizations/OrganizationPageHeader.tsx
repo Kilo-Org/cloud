@@ -1,6 +1,6 @@
 'use client';
 
-import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
+import { useOrganizationSummary } from '@/app/api/organizations/hooks';
 import { BackButton } from '@/components/BackButton';
 import { SetPageTitle } from '@/components/SetPageTitle';
 import type { ReactNode } from 'react';
@@ -22,7 +22,9 @@ export function OrganizationPageHeader({
   backButtonHref,
   badge,
 }: OrganizationPageHeaderProps) {
-  const { data: organization } = useOrganizationWithMembers(organizationId);
+  const { data: organization } = useOrganizationSummary(organizationId, {
+    enabled: title.includes('<org name>'),
+  });
 
   const finalBackHref = backButtonHref || `/organizations/${organizationId}`;
   const organizationName = organization?.name || 'Organization';

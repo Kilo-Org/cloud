@@ -55,7 +55,7 @@ describe('runLanguageStartupDirectionAsync', () => {
       runLanguageStartupDirectionAsync({ language: 'en', isRtl: false, shouldBeRtl: false }, deps)
     ).resolves.toBe('applied');
 
-    expect(deps.calls).toEqual(['readAttempt', 'clearAttempt']);
+    expect(deps.calls).toEqual(['clearAttempt']);
   });
 
   it('relaunches once, recording the attempt before the direction is forced', async () => {
@@ -115,7 +115,7 @@ describe('runLanguageStartupDirectionGuardedAsync', () => {
 
     await expect(
       runLanguageStartupDirectionGuardedAsync(
-        { language: 'en', isRtl: false, shouldBeRtl: false },
+        { language: 'ar', isRtl: false, shouldBeRtl: true },
         deps,
         onFailure
       )
@@ -164,7 +164,25 @@ describe('runLanguageStartupDirectionGuardedAsync', () => {
     ).resolves.toBe('applied');
 
     expect(onFailure).not.toHaveBeenCalled();
-    expect(deps.calls).toEqual(['readAttempt', 'clearAttempt']);
+    expect(deps.calls).toEqual(['clearAttempt']);
+  });
+
+  it('does not read the attempt record when direction parity already holds', async () => {
+    const deps = effects();
+    const onFailure = vi.fn<(error: unknown) => void>();
+
+    await expect(
+      runLanguageStartupDirectionGuardedAsync(
+        { language: 'en', isRtl: false, shouldBeRtl: false },
+        deps,
+        onFailure
+      )
+    ).resolves.toBe('applied');
+
+    expect(deps.readAttempt).not.toHaveBeenCalled();
+    expect(deps.writeAttempt).not.toHaveBeenCalled();
+    expect(deps.syncRtl).not.toHaveBeenCalled();
+    expect(deps.reload).not.toHaveBeenCalled();
   });
 });
 

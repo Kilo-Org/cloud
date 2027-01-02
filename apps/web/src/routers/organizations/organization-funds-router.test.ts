@@ -1,4 +1,6 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { organizationFundsRouter } from './organization-funds-router';
 import { db, Client } from '@kilocode/web-shared/lib/drizzle';
 import {
   organizations,
@@ -15,6 +17,12 @@ import {
 import { hasOrganizationEverPaid } from '@kilocode/web-shared/lib/creditTransactions';
 import type { User, Organization } from '@kilocode/db/schema';
 import * as creditExpiration from '@kilocode/web-shared/lib/creditExpiration';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ funds: organizationFundsRouter }),
+});
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/creditExpiration', () => ({
   __esModule: true,

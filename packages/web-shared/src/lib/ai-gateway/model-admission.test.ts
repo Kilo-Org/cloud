@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { resolveAdmissionModel } from './model-admission';

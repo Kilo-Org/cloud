@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   RECOVERY_KEY,
   alarmAt,
@@ -156,7 +156,9 @@ describe('SandboxSessionV2 queued transport recovery', () => {
     peer.prepareError = new Error('unreachable');
     await stub.send(prompt('m1'));
     const pending = held<ControlPlaneDeliverResult>();
+    let statusStarted = false;
     peer.status = async input => {
+      statusStarted = true;
       await new Promise(resolve => setTimeout(resolve, 1_200));
       return {
         sessionId: input.sessionId,
@@ -171,7 +173,42 @@ describe('SandboxSessionV2 queued transport recovery', () => {
       return pending.promise;
     };
     try {
-      await bounded(recover(stub, peer));
+      await installPeer(stub, peer);
+      await runInDurableObject(stub, async (instance, state) => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        try {
+          const armed = await state.storage.get<{ dueAt: number; since?: number }>(RECOVERY_KEY);
+          if (armed === undefined) throw new Error('No transport recovery is armed');
+          const shift = armed.dueAt - Date.now() + 1;
+          const due =
+            armed.since === undefined
+              ? { dueAt: armed.dueAt - shift }
+              : { dueAt: armed.dueAt - shift, since: armed.since - shift };
+          await state.storage.put(RECOVERY_KEY, due);
+          Object.assign(instance, { transportRecovery: due });
+          let alarmSettled = false;
+          const alarm = instance.alarm().finally(() => {
+            alarmSettled = true;
+          });
+          for (let index = 0; index < 50 && !statusStarted; index += 1) {
+            await vi.advanceTimersByTimeAsync(0);
+          }
+          expect(statusStarted).toBe(true);
+          await vi.advanceTimersByTimeAsync(1_200);
+          for (let index = 0; index < 50 && peer.deliverCalls.length === 0; index += 1) {
+            await vi.advanceTimersByTimeAsync(0);
+          }
+          expect(peer.deliverCalls).toHaveLength(1);
+          await vi.advanceTimersByTimeAsync(800);
+          for (let index = 0; index < 50 && !alarmSettled; index += 1) {
+            await Promise.resolve();
+          }
+          expect(alarmSettled).toBe(true);
+          await alarm;
+        } finally {
+          vi.useRealTimers();
+        }
+      });
       expect(peer.deliverCalls).toHaveLength(1);
       expect((await rows(stub))[0]?.state).toBe('queued');
       expect(await recoveryAt(stub)).toEqual(expect.any(Number));

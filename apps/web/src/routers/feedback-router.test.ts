@@ -41,6 +41,16 @@ describe('POST /feedback input bounds', () => {
     expect(mockedSubmit).not.toHaveBeenCalled();
   });
 
+  it('accepts feedback at the service text and context bounds', async () => {
+    const response = await post({
+      feedback_text: 'x'.repeat(50_000),
+      context_json: { log: 'x'.repeat(60_000) },
+    });
+
+    expect(response.status).toBe(200);
+    expect(mockedSubmit).toHaveBeenCalledTimes(1);
+  });
+
   it('stores feedback within the bounds', async () => {
     const response = await post({ feedback_text: 'It works', context_json: { page: 'home' } });
 

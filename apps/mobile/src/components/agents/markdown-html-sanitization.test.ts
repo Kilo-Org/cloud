@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as RemovalRunModule from './markdown-html-removal-run';
+import { CharacterBoundedCache } from './character-bounded-cache';
 import {
   clearHtmlEmptinessCacheForTests,
   htmlRemovalPassesForTests,
@@ -229,6 +230,26 @@ describe('htmlSanitizesToEmpty', () => {
       clearHtmlEmptinessCacheForTests();
       expect(htmlSanitizesToEmpty(value)).toBe(expected);
       expect(codePointReads(value)).toBe(0);
+    }
+  });
+
+  it('rejects visible leading prose before the emptiness cache lookup', () => {
+    // Regression: hashing the whole growing prefix into the cache map before
+    // inspecting its first code point made streamed prose quadratic. A leading
+    // visible code point cannot be removed, so the cache must not be consulted
+    // for the full value at all.
+    const get = vi.spyOn(CharacterBoundedCache.prototype, 'get');
+    try {
+      const prefixes = ['a', 'thinking through the plan', 'x'.repeat(10_000), '😀 prose'];
+      for (const prefix of prefixes) {
+        clearHtmlEmptinessCacheForTests();
+        removalRun.calls = 0;
+        expect(htmlSanitizesToEmpty(prefix)).toBe(false);
+        expect(removalRun.calls).toBe(0);
+      }
+      expect(get).not.toHaveBeenCalled();
+    } finally {
+      get.mockRestore();
     }
   });
 

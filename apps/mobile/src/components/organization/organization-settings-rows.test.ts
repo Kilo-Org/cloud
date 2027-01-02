@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  canViewOrgAuditLog,
   type OrgInAppSettingsGate,
   type OrgSettingsGate,
   visibleInAppSettingsRows,
@@ -233,19 +232,5 @@ describe('visibleInAppSettingsRows', () => {
       expect(row).not.toHaveProperty('subtitle');
       expect(row?.href).toBe('/(app)/(tabs)/(3_profile)/organization/usage');
     }
-  });
-});
-
-describe('canViewOrgAuditLog', () => {
-  it('admits only owners on the enterprise plan', () => {
-    expect(canViewOrgAuditLog('owner', 'enterprise')).toBe(true);
-  });
-
-  it('refuses non-owner roles on enterprise and every role on teams', () => {
-    expect(canViewOrgAuditLog('admin', 'enterprise')).toBe(false);
-    expect(canViewOrgAuditLog('billing_manager', 'enterprise')).toBe(false);
-    expect(canViewOrgAuditLog('member', 'enterprise')).toBe(false);
-    expect(canViewOrgAuditLog(undefined, 'enterprise')).toBe(false);
-    expect(canViewOrgAuditLog('owner', 'teams')).toBe(false);
   });
 });

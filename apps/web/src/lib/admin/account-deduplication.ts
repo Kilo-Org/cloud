@@ -1,11 +1,11 @@
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, unblockedAccountSql } from '@kilocode/db';
 import { isNotNull, sql } from 'drizzle-orm';
+import { ACCOUNT_DEDUPLICATION_MIN_ACCOUNTS } from './account-deduplication-query';
+import { createTtlSingleFlightCache } from './ttl-single-flight-cache';
 
 /** Accounts returned for one normalized email; larger groups state their full count. */
 export const MAX_ACCOUNTS_PER_GROUP = 50;
-
-const MIN_ACCOUNTS = 2;
 
 export const ACCOUNT_DEDUPLICATION_CACHE_TTL_MS = 60_000;
 export const ACCOUNT_DEDUPLICATION_CACHE_MAX_ENTRIES = 1;
@@ -59,19 +59,10 @@ export type AccountDeduplicationPageParams = {
   hideAllBlocked: boolean;
 };
 
-type CacheEntry = {
-  value: AccountDeduplicationSummary;
-  expiresAt: number;
-};
-
-type InFlightEntry = {
-  generation: number;
-  promise: Promise<AccountDeduplicationSummary>;
-};
-
-const cache = new Map<string, CacheEntry>();
-const inFlight = new Map<string, InFlightEntry>();
-let cacheGeneration = 0;
+const summaryCache = createTtlSingleFlightCache<AccountDeduplicationSummary>({
+  ttlMs: ACCOUNT_DEDUPLICATION_CACHE_TTL_MS,
+  maxEntries: ACCOUNT_DEDUPLICATION_CACHE_MAX_ENTRIES,
+});
 
 type SummaryRow = {
   normalized_email: string;
@@ -103,7 +94,7 @@ async function queryDuplicateGroupSummaries(): Promise<AccountDeduplicationSumma
     FROM ${kilocode_users}
     WHERE ${isNotNull(kilocode_users.normalized_email)}
     GROUP BY ${kilocode_users.normalized_email}
-    HAVING count(*) >= ${MIN_ACCOUNTS}
+    HAVING count(*) >= ${ACCOUNT_DEDUPLICATION_MIN_ACCOUNTS}
     ORDER BY ${kilocode_users.normalized_email}
     LIMIT ${ACCOUNT_DEDUPLICATION_MAX_CACHED_GROUPS + 1}
   `);
@@ -124,56 +115,20 @@ export async function getCachedDuplicateGroupSummaries(
   loader: () => Promise<AccountDeduplicationSummary> = queryDuplicateGroupSummaries
 ): Promise<AccountDeduplicationSummary> {
   const cacheKey = SUMMARY_CACHE_KEY;
-  const now = Date.now();
+  const cached = summaryCache.getFresh(cacheKey);
+  if (cached) return cached.value;
 
-  const cached = cache.get(cacheKey);
-  if (cached) {
-    if (cached.expiresAt > now) {
-      // Refresh LRU position.
-      cache.delete(cacheKey);
-      cache.set(cacheKey, cached);
-      return cached.value;
-    }
-    cache.delete(cacheKey);
-  }
+  const pending = summaryCache.getPending(cacheKey);
+  if (pending) return pending;
 
-  const pending = inFlight.get(cacheKey);
-  if (pending && pending.generation === cacheGeneration) {
-    return pending.promise;
-  }
-
-  const startGeneration = cacheGeneration;
-  const promise = Promise.resolve()
-    .then(loader)
-    .then(value => {
-      if (startGeneration === cacheGeneration) {
-        cache.delete(cacheKey);
-        cache.set(cacheKey, {
-          value,
-          expiresAt: Date.now() + ACCOUNT_DEDUPLICATION_CACHE_TTL_MS,
-        });
-        while (cache.size > ACCOUNT_DEDUPLICATION_CACHE_MAX_ENTRIES) {
-          const oldestKey = cache.keys().next().value;
-          if (oldestKey === undefined) break;
-          cache.delete(oldestKey);
-        }
-      }
-      return value;
-    })
-    .finally(() => {
-      if (inFlight.get(cacheKey)?.promise === promise) {
-        inFlight.delete(cacheKey);
-      }
-    });
-
-  inFlight.set(cacheKey, { generation: startGeneration, promise });
-  return promise;
+  return summaryCache.runSingleFlight(cacheKey, loader, (value, isCurrent) => {
+    if (isCurrent) summaryCache.set(cacheKey, value, undefined);
+    return value;
+  });
 }
 
 export function invalidateAccountDeduplicationCache(): void {
-  cacheGeneration += 1;
-  cache.clear();
-  inFlight.clear();
+  summaryCache.invalidate();
 }
 
 function appendAccountRow(groupMap: Map<string, DuplicateGroup>, row: DeduplicationRow): void {

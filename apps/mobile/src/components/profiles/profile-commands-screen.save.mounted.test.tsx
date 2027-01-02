@@ -21,6 +21,7 @@ import { clearFormDrafts, readFormDraft, resetFormDraftsForTests } from '@/lib/f
 
 const h = vi.hoisted(() => ({
   error: vi.fn(),
+  announceForAccessibility: vi.fn(),
   query: {
     data: undefined as TestCommands | undefined,
     dataUpdatedAt: 0 as number | undefined,
@@ -47,7 +48,10 @@ vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
 }));
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
   useAgentProfileCommands: () => h.query,
-  useAgentProfileOverview: () => ({ data: { name: 'Team profile' } }),
+  useAgentProfileMetadataList: () => ({
+    profiles: [{ id: 'profile-1', name: 'Team profile' }],
+    isLoading: false,
+  }),
   useAgentProfileMutations: () => h.mutations,
 }));
 vi.mock('expo-router', () => ({
@@ -73,6 +77,7 @@ vi.mock('expo-router', () => ({
 vi.mock('sonner-native', () => ({ toast: { error: h.error } }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
+  AccessibilityInfo: { announceForAccessibility: h.announceForAccessibility },
   View: 'View',
   ScrollView: 'ScrollView',
   Pressable: 'Pressable',
@@ -232,7 +237,8 @@ describe('ProfileCommandsScreen Back', () => {
     await waitFor(() => h.error.mock.calls.length > 0);
 
     expect(h.back).not.toHaveBeenCalled();
-    expect(h.error).toHaveBeenCalledWith("Couldn't save setup commands");
+    expect(h.error.mock.calls[0]?.[0]).toBe("Couldn't save setup commands");
+    expect(h.announceForAccessibility).toHaveBeenCalledWith("Couldn't save setup commands");
     expect(findFields(renderer.root)[0]?.props.nativeText).toBe('unsaved');
     unmount();
   });
@@ -834,6 +840,7 @@ describe('ProfileCommandsScreen Back', () => {
 
     expect(readFormDraft<unknown>(scope, 'record', undefined)).toBeUndefined();
     expect(h.error).not.toHaveBeenCalled();
+    expect(h.announceForAccessibility).not.toHaveBeenCalled();
   });
 
   it('keeps newer server truth as the baseline when an in-flight save fails after remount', async () => {

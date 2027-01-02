@@ -183,9 +183,148 @@ test('an unexpected authority exception is attributed without leaking request va
   expect(logged).not.toContain(APP);
   expect(logged).not.toContain(failure.message);
   expect(captureException).toHaveBeenCalledTimes(1);
-  expect(captureException).toHaveBeenCalledWith(failure, {
-    tags: { route: ROUTE, operation: 'read_authority' },
+  const [reported, options] = jest.mocked(captureException).mock.calls[0]!;
+  expect(reported).toBeInstanceOf(Error);
+  expect(reported).not.toBe(failure);
+  expect(options).toEqual({
+    tags: { route: ROUTE, operation: 'read_authority', errorCode: '57014' },
   });
+  const serialized = JSON.stringify({
+    name: (reported as Error).name,
+    message: (reported as Error).message,
+    stack: (reported as Error).stack,
+    cause: (reported as Error).cause,
+    options,
+  });
+  expect(serialized).not.toContain('sensitive-cookie-value');
+  expect(serialized).not.toContain(userId);
+  expect(serialized).not.toContain(APP);
+  expect(serialized).not.toContain(failure.message);
+});
+
+test('does not forward raw exception details or crafted error names to error tracking', async () => {
+  const canaryName = `canary-name-${'r'.repeat(32)}`;
+  const failure = Object.assign(new TypeError(`canary-message-${canaryName}`), {
+    name: canaryName,
+    code: '57014',
+    cause: new Error(`canary-cause-${canaryName}`),
+    cookie: sessionCookie,
+    receipt: makeLiveReceipt(),
+    userId,
+    origin: APP,
+    customProperty: `canary-extra-${canaryName}`,
+  });
+  jest.mocked(readBrowserAuthority).mockRejectedValue(failure);
+
+  const response = await post(
+    { action: 'prepare', revokeAllBrowsers: false, expectedUserId },
+    sessionCookie
+  );
+
+  expect(response.status).toBe(503);
+  const events = errorEvents(errorSpy);
+  expect(events).toEqual([
+    {
+      event: 'uts.end.error',
+      route: ROUTE,
+      operation: 'read_authority',
+      errorName: 'Error',
+      errorCode: '57014',
+    },
+  ]);
+  const logged = String(errorSpy.mock.calls[0]?.[0]);
+  expect(logged).not.toContain(canaryName);
+  expect(logged).not.toContain('sensitive-cookie-value');
+  expect(logged).not.toContain(userId);
+  expect(logged).not.toContain(APP);
+
+  const [reported, options] = jest.mocked(captureException).mock.calls[0]!;
+  expect(reported).toBeInstanceOf(Error);
+  expect(reported).not.toBe(failure);
+  expect((reported as Error).name).toBe('Error');
+  expect((reported as Error).message).toBe('uts.end.error:read_authority:Error:57014');
+  const reportedRecord = reported as Record<string, unknown>;
+  expect(reportedRecord.cause).toBeUndefined();
+  expect(reportedRecord.cookie).toBeUndefined();
+  expect(reportedRecord.receipt).toBeUndefined();
+  expect(reportedRecord.customProperty).toBeUndefined();
+  expect(options).toEqual({
+    tags: { route: ROUTE, operation: 'read_authority', errorCode: '57014' },
+  });
+  const serialized = JSON.stringify({
+    name: (reported as Error).name,
+    message: (reported as Error).message,
+    stack: (reported as Error).stack,
+    cause: (reported as Error).cause,
+    options,
+  });
+  expect(serialized).not.toContain(canaryName);
+  expect(serialized).not.toContain('sensitive-cookie-value');
+  expect(serialized).not.toContain(userId);
+  expect(serialized).not.toContain(APP);
+  expect(serialized).not.toContain('canary-message');
+  expect(serialized).not.toContain('canary-cause');
+  expect(serialized).not.toContain('canary-extra');
+});
+
+test('reports SQLSTATE codes wrapped in the cause chain without leaking cause details', async () => {
+  const canaryMessage = `canary-driver-${'w'.repeat(32)}`;
+  const driverError = Object.assign(new Error(`driver failure ${canaryMessage}`), {
+    code: '57014',
+    detail: `canary-detail-${canaryMessage}`,
+  });
+  const failure = Object.assign(new Error(`query failed ${canaryMessage}`), {
+    name: 'DrizzleQueryError',
+    cause: driverError,
+    cookie: sessionCookie,
+    receipt: makeLiveReceipt(),
+    userId,
+    origin: APP,
+  });
+  jest.mocked(readBrowserAuthority).mockRejectedValue(failure);
+
+  const response = await post(
+    { action: 'prepare', revokeAllBrowsers: false, expectedUserId },
+    sessionCookie
+  );
+
+  expect(response.status).toBe(503);
+  const events = errorEvents(errorSpy);
+  expect(events).toEqual([
+    {
+      event: 'uts.end.error',
+      route: ROUTE,
+      operation: 'read_authority',
+      errorName: 'DrizzleQueryError',
+      errorCode: '57014',
+    },
+  ]);
+  const logged = String(errorSpy.mock.calls[0]?.[0]);
+  expect(logged).not.toContain(canaryMessage);
+  expect(logged).not.toContain(sessionCookie);
+  expect(logged).not.toContain(userId);
+  expect(logged).not.toContain(APP);
+  const [reported, options] = jest.mocked(captureException).mock.calls[0]!;
+  expect(reported).toBeInstanceOf(Error);
+  expect(reported).not.toBe(failure);
+  expect((reported as Error).name).toBe('DrizzleQueryError');
+  expect((reported as Error).message).toBe('uts.end.error:read_authority:DrizzleQueryError:57014');
+  expect((reported as Error).cause).toBeUndefined();
+  expect(options).toEqual({
+    tags: { route: ROUTE, operation: 'read_authority', errorCode: '57014' },
+  });
+  const serialized = JSON.stringify({
+    name: (reported as Error).name,
+    message: (reported as Error).message,
+    stack: (reported as Error).stack,
+    cause: (reported as Error).cause,
+    options,
+  });
+  expect(serialized).not.toContain(canaryMessage);
+  expect(serialized).not.toContain(sessionCookie);
+  expect(serialized).not.toContain(userId);
+  expect(serialized).not.toContain(APP);
+  expect(serialized).not.toContain(driverError.message);
 });
 
 test('expired commit failures are attributed and still answer 409', async () => {
@@ -202,9 +341,15 @@ test('expired commit failures are attributed and still answer 409', async () => 
     operation: 'read_authority',
     errorName: 'Error',
   });
-  expect(captureException).toHaveBeenCalledWith(failure, {
-    tags: { route: ROUTE, operation: 'read_authority' },
-  });
+  expect(captureException).toHaveBeenCalledWith(
+    expect.objectContaining({
+      name: 'Error',
+      message: 'uts.end.error:read_authority:Error',
+    }),
+    {
+      tags: { route: ROUTE, operation: 'read_authority' },
+    }
+  );
 });
 
 test.each<[string, () => void | Promise<void>]>([
@@ -377,6 +522,21 @@ test.each([
     Object.assign(new Error('state leak'), { name: 'bad name state=sensitive' }),
     'Error',
   ],
+  [
+    'a base64url receipt as an error name',
+    Object.assign(new Error('state leak'), { name: makeLiveReceipt() }),
+    'Error',
+  ],
+  [
+    'a UUID as an error name',
+    Object.assign(new Error('state leak'), { name: generation }),
+    'Error',
+  ],
+  [
+    'a known error class name',
+    Object.assign(new TypeError('bad input'), { name: 'TypeError' }),
+    'TypeError',
+  ],
 ])('attributes %s with a bounded error name', async (_label, thrown, expectedName) => {
   jest.mocked(readBrowserAuthority).mockRejectedValue(thrown);
 
@@ -386,9 +546,15 @@ test.each([
   expect(events).toHaveLength(1);
   expect(events[0]).toMatchObject({ errorName: expectedName });
   expect(events[0]).not.toHaveProperty('errorCode');
-  expect(captureException).toHaveBeenCalledWith(thrown, {
-    tags: { route: ROUTE, operation: 'read_authority' },
-  });
+  expect(captureException).toHaveBeenCalledWith(
+    expect.objectContaining({
+      name: expectedName,
+      message: `uts.end.error:read_authority:${expectedName}`,
+    }),
+    {
+      tags: { route: ROUTE, operation: 'read_authority' },
+    }
+  );
 });
 
 test('attributes the original failure when settledAfterLoss settles to 200 ended', async () => {

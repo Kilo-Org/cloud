@@ -7,6 +7,7 @@ import { eq, and, isNull, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
+import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
 import { SLACK_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
@@ -640,13 +641,6 @@ export type SlackAdapterInstallationStore = {
 };
 
 export type SlackAdapterSyncResult = 'synced' | 'removed' | 'unchanged';
-
-function isActiveSlackIntegration(integration: PlatformIntegration): boolean {
-  return (
-    integration.integration_status === INTEGRATION_STATUS.ACTIVE &&
-    integration.suspended_at === null
-  );
-}
 
 function activeSlackWorkspaceCondition(teamId: string) {
   return and(
@@ -1371,7 +1365,7 @@ export async function uninstallApp(owner: Owner, options: SlackUninstallOptions 
     });
   }
 
-  const shouldDeleteSlackInstallation = isActiveSlackIntegration(integration);
+  const shouldDeleteSlackInstallation = isPlatformIntegrationActive(integration);
 
   if (shouldDeleteSlackInstallation) {
     const tokenRead = await readSlackBotToken(integration).catch((error: unknown) => {
@@ -1416,7 +1410,7 @@ export async function uninstallApp(owner: Owner, options: SlackUninstallOptions 
     initialTeamId,
     async (database, current, teamId) => {
       const removeChatSdkState =
-        isActiveSlackIntegration(current) &&
+        isPlatformIntegrationActive(current) &&
         (options.deleteChatSdkInstallation || options.deleteChatSdkIdentityCache);
       if (removeChatSdkState && !teamId) {
         throw new TRPCError({
@@ -1514,7 +1508,7 @@ export async function removeDbRowOnly(
       // belongs to the canonical owner, so only an active non-detached row may remove it.
       const removeChatSdkInstallation =
         !!options.deleteChatSdkInstallation &&
-        isActiveSlackIntegration(current) &&
+        isPlatformIntegrationActive(current) &&
         !isDetachedDuplicateSlackInstallation(current);
       if (removeChatSdkInstallation && !teamId) {
         throw new TRPCError({
@@ -1638,121 +1632,4 @@ export async function getModel(owner: Owner): Promise<string | null> {
     organizationId: owner.type === 'org' ? owner.id : null,
     storedModelSlug,
   });
-}
-
-/*
- * Slack message posting params
- */
-export type PostSlackMessageParams = {
-  channel: string;
-  text: string;
-  thread_ts?: string;
-  blocks?: Array<{ type: string; text?: { type: string; text: string } }>;
-};
-
-/**
- * Slack message posting response
- */
-export type SlackPostMessageResponse = {
-  ok: boolean;
-  ts?: string;
-  error?: string;
-};
-
-function slackActionFailure(message: string, error: unknown): string {
-  if (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    error.code === 'slack_webapi_http_error' &&
-    'statusCode' in error &&
-    typeof error.statusCode === 'number'
-  ) {
-    return `${message}: HTTP ${error.statusCode}`;
-  }
-  return message;
-}
-
-/**
- * Post a message to Slack using an access token directly
- */
-export async function postSlackMessageByAccessToken(
-  accessToken: string,
-  params: PostSlackMessageParams
-): Promise<SlackPostMessageResponse> {
-  try {
-    const client = new WebClient(accessToken, { logger: createSlackApiLogger() });
-    const result = await client.chat.postMessage({
-      channel: params.channel,
-      text: params.text,
-      thread_ts: params.thread_ts,
-      blocks: params.blocks,
-    });
-
-    if (!result.ok) {
-      return { ok: false, error: 'Slack message post failed' };
-    }
-
-    return { ok: true, ts: result.ts };
-  } catch (error) {
-    return { ok: false, error: slackActionFailure('Slack message post failed', error) };
-  }
-}
-
-/**
- * Slack reaction response
- */
-export type SlackReactionResponse = {
-  ok: boolean;
-  error?: string;
-};
-
-/**
- * Add a reaction to a message using an access token directly
- */
-export async function addSlackReactionByAccessToken(
-  accessToken: string,
-  params: { channel: string; timestamp: string; name: string }
-): Promise<SlackReactionResponse> {
-  try {
-    const client = new WebClient(accessToken, { logger: createSlackApiLogger() });
-    const result = await client.reactions.add({
-      channel: params.channel,
-      timestamp: params.timestamp,
-      name: params.name,
-    });
-
-    if (!result.ok) {
-      return { ok: false, error: 'Slack add reaction failed' };
-    }
-
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, error: slackActionFailure('Slack add reaction failed', error) };
-  }
-}
-
-/**
- * Remove a reaction from a message using an access token directly
- */
-export async function removeSlackReactionByAccessToken(
-  accessToken: string,
-  params: { channel: string; timestamp: string; name: string }
-): Promise<SlackReactionResponse> {
-  try {
-    const client = new WebClient(accessToken, { logger: createSlackApiLogger() });
-    const result = await client.reactions.remove({
-      channel: params.channel,
-      timestamp: params.timestamp,
-      name: params.name,
-    });
-
-    if (!result.ok) {
-      return { ok: false, error: 'Slack remove reaction failed' };
-    }
-
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, error: slackActionFailure('Slack remove reaction failed', error) };
-  }
 }

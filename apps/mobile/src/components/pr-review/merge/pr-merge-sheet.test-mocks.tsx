@@ -83,6 +83,16 @@ vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
 vi.mock('@/lib/hooks/use-current-user-id', () => ({ useCurrentUserId: () => state.identity }));
 vi.mock('@/lib/persist/encrypted-kv', () => ({
   getItem: state.getItem,
+  getItems: (scope: string, keys: readonly string[]) => {
+    const found = new Map<string, string>();
+    for (const key of keys) {
+      const value = state.rows.get(`${scope}\u0000${key}`);
+      if (value !== undefined) {
+        found.set(key, value);
+      }
+    }
+    return Promise.resolve(found);
+  },
   setItem: (scope: string, key: string, value: string) => {
     state.rows.set(`${scope}\u0000${key}`, value);
     return Promise.resolve();

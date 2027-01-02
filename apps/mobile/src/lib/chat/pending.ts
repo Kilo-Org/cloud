@@ -5,10 +5,12 @@ import { type LocalImage } from '@/lib/agent-attachments/local-image';
 import {
   getItem,
   getItems,
-  listEntries,
   removeItem,
   removeItemIfValue,
+  removeItems,
+  removeKeyPrefix,
   setItem,
+  setItems,
 } from '@/lib/persist/encrypted-kv';
 
 import { EFFORTS } from './effort';
@@ -59,41 +61,35 @@ const inlineImageSchema = z.object({ media: z.string(), data: z.string() });
 const referencedImageSchema = z.object({ ref: z.string(), media: z.string() });
 const storedImageSchema = z.union([referencedImageSchema, inlineImageSchema]);
 const imagesSchema = z.array(inlineImageSchema).default([]);
-const askedSchema = z.object({
+const storedQuestionSchema = z.object({
   text: z.string(),
   model: z.string(),
+  // A question remembered before efforts existed asked with the model's default.
+  effort: z.enum(EFFORTS).nullable().default(null),
+  // A question remembered before failures were kept says nothing about one.
+  failureKey: z.string().nullable().default(null),
+  // The words a stopped or failed answer had reached; absent for every other question.
+  answer: z.string().optional(),
+});
+const askedSchema = storedQuestionSchema.extend({
   // The kept question this one asks again, when it is a retry of one.
   from: z.union([z.string(), z.number()]).transform(String).nullable().optional(),
   /* How many turns the conversation held when this was asked. An answer to it is
      one of the turns after that count, which is how a question repeated later is
      told from the same words answered earlier. */
   after: z.number().int().nonnegative().optional(),
-  // A question remembered before efforts existed asked with the model's default.
-  effort: z.enum(EFFORTS).nullable().default(null),
   // A question remembered before images existed carries none.
   images: imagesSchema,
-  // A question remembered before failures were kept says nothing about one.
-  failureKey: z.string().nullable().default(null),
-  // The words a stopped or failed answer had reached; absent for every other question.
-  answer: z.string().optional(),
 });
-const keptEntrySchema = z.object({
+const keptEntrySchema = storedQuestionSchema.extend({
   /* An identifier made by this version; an entry written while it was still a
      number of the list keeps its number as its name. */
   id: z.union([z.string(), z.number()]).transform(String),
-  text: z.string(),
-  model: z.string(),
-  effort: z.enum(EFFORTS).nullable().default(null),
   // Referenced entries hold the image's row key; legacy entries carry it inline.
   images: z.array(storedImageSchema).default([]),
   afterTurns: z.number().int().nonnegative(),
   // A question kept before the outcome was recorded failed its answer.
   outcome: z.enum(['failed', 'stopped']).default('failed'),
-  /* Why it failed, so its bubble can state the same cause after the slot moved
-     on. A question kept before this was written says nothing about one. */
-  failureKey: z.string().nullable().default(null),
-  // The words its answer had reached when it was stopped or failed.
-  answer: z.string().optional(),
 });
 /** The stored list, before any entry is read: one broken entry is dropped alone. */
 const keptRecordsSchema = z.array(z.unknown());
@@ -307,20 +303,36 @@ async function writeKept(sessionId: string, kept: readonly Displaced[]): Promise
      entry names yet rather than an entry naming a row that is not there. */
   if (fresh.length > 0) {
     try {
-      await Promise.all(
-        fresh.map(({ key, image }) =>
-          setItem(IMAGE_SCOPE, key, JSON.stringify({ media: image.media, data: image.data }))
-        )
+      await setItems(
+        IMAGE_SCOPE,
+        fresh.map(({ key, image }) => ({
+          k: key,
+          value: JSON.stringify({ media: image.media, data: image.data }),
+        }))
       );
     } catch (error) {
-      await Promise.allSettled(fresh.map(({ key }) => removeItem(IMAGE_SCOPE, key)));
+      try {
+        await removeItems(
+          IMAGE_SCOPE,
+          fresh.map(({ key }) => key)
+        );
+      } catch {
+        // Best-effort rollback: the original write error still wins.
+      }
       throw error;
     }
   }
   try {
     await setItem(KEPT_SCOPE, sessionId, JSON.stringify(metadata));
   } catch (error) {
-    await Promise.allSettled(fresh.map(({ key }) => removeItem(IMAGE_SCOPE, key)));
+    try {
+      await removeItems(
+        IMAGE_SCOPE,
+        fresh.map(({ key }) => key)
+      );
+    } catch {
+      // Best-effort rollback: the original write error still wins.
+    }
     throw error;
   }
   for (const [image, ref] of assigned) {
@@ -331,10 +343,14 @@ async function writeKept(sessionId: string, kept: readonly Displaced[]): Promise
   const keptRefs = new Set(assigned.values());
   const orphanRefs = [...previousRefs].filter(ref => !keptRefs.has(ref));
   if (orphanRefs.length > 0) {
-    // An orphan row left behind is picked up when the chat is forgotten.
-    await Promise.allSettled(
-      orphanRefs.map(ref => removeItem(IMAGE_SCOPE, imageKey(sessionId, ref)))
-    );
+    try {
+      await removeItems(
+        IMAGE_SCOPE,
+        orphanRefs.map(ref => imageKey(sessionId, ref))
+      );
+    } catch {
+      // An orphan row left behind is picked up when the chat is forgotten.
+    }
   }
 }
 
@@ -403,22 +419,14 @@ export function firstQuestionIn(sessionId: string): Promise<string | null> {
  * of it.
  */
 export async function forgetQuestions(sessionId: string): Promise<void> {
-  const [kept, rows] = await Promise.all([
-    getItem(KEPT_SCOPE, sessionId),
-    listEntries(IMAGE_SCOPE),
-  ]);
-  const refs = kept === null ? new Set<string>() : referencedRefs(parseKeptStored(kept));
-  /* Rows left behind by a crash between writing them and the metadata, or by a
-     metadata list that no longer names them, are found by their session prefix
-     instead of only through the list. */
+  /* Every image row written for a session carries its encoded session id and
+     a colon prefix, including rows left behind by a crash or dropped from the
+     metadata, so one primary-key range delete removes the whole set without
+     scanning the scope. */
   const prefix = `${encodeURIComponent(sessionId)}:`;
-  const keys = new Set<string>([
-    ...[...refs].map(ref => imageKey(sessionId, ref)),
-    ...rows.map(row => row.k).filter(key => key.startsWith(prefix)),
-  ]);
   await Promise.all([
     forgetAsked(sessionId),
-    ...[...keys].map(key => removeItem(IMAGE_SCOPE, key)),
+    removeKeyPrefix(IMAGE_SCOPE, prefix),
     removeItem(KEPT_SCOPE, sessionId),
     removeItem(NAME_SCOPE, sessionId),
   ]);
@@ -469,7 +477,7 @@ export async function moveQuestions(from: string, to: string): Promise<void> {
  * header draws it in one row and reads it out as the rename control's name, and
  * a long question is not a name.
  */
-export async function titledByAsked(chats: readonly ChatSummary[]): Promise<ChatSummary[]> {
+export async function titledByAsked<T extends ChatSummary>(chats: readonly T[]): Promise<T[]> {
   const untitledIds = [
     ...new Set(chats.filter(chat => chat.title === '').map(chat => chat.sessionId)),
   ];

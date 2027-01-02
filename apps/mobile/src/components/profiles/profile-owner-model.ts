@@ -9,18 +9,13 @@
  * read/write must carry, and how the combined list splits into its buckets.
  */
 
+import { type AgentProfileOwnerType } from '@/lib/hooks/agent-profile-types';
+
 /** The owner a user can pick when creating a profile. */
 export type ProfileOwnerChoice = 'personal' | 'organization';
 
-/**
- * The owner tag a profile list item carries. `agentProfiles.listCombined` tags
- * its rows `organization` or `user`; `agentProfiles.list` leaves the tag off,
- * and an untagged row is personal.
- */
-type ProfileOwnerType = 'user' | 'organization';
-
 /** The part of a profile summary ownership depends on. */
-type OwnerBearing = { ownerType?: ProfileOwnerType };
+type OwnerBearing = { ownerType?: AgentProfileOwnerType };
 
 /**
  * Every owner a create can carry, in the order the form offers them. A route

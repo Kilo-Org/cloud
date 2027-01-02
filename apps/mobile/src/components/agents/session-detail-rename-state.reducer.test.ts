@@ -22,12 +22,13 @@ describe('renameStateReducer', () => {
     const next = renameStateReducer(modalOpen, {
       type: 'submit',
       nextTitle: 'Renamed',
+      serverTitle: 'Original',
     });
     // RenameModal awaits onSave and only calls onClose after success. The
     // reducer must keep the modal mounted so a rejection can display the
     // inline error and allow retry.
     expect(next.isModalOpen).toBe(true);
-    expect(next.optimisticTitle).toBe('Renamed');
+    expect(next.titleOverride).toEqual({ title: 'Renamed', serverTitle: 'Original' });
   });
 
   it('restores the previously displayed title on submit failure while keeping the modal open', () => {
@@ -35,12 +36,14 @@ describe('renameStateReducer', () => {
     const submitted = renameStateReducer(modalOpen, {
       type: 'submit',
       nextTitle: 'Renamed',
+      serverTitle: 'Original',
     });
     const failed = renameStateReducer(submitted, {
       type: 'submitFailure',
       previousTitle: 'Original',
+      serverTitle: 'Original',
     });
-    expect(failed.optimisticTitle).toBe('Original');
+    expect(failed.titleOverride).toEqual({ title: 'Original', serverTitle: 'Original' });
     expect(failed.isModalOpen).toBe(true);
   });
 
@@ -59,39 +62,74 @@ describe('renameStateReducer', () => {
 
     let state = initialRenameState();
     state = renameStateReducer(state, { type: 'openModal' });
-    state = renameStateReducer(state, { type: 'submit', nextTitle: 'B' });
+    state = renameStateReducer(state, { type: 'submit', nextTitle: 'B', serverTitle: 'A' });
     expect(getDisplayedTitle(state)).toBe('B');
 
     state = renameStateReducer(state, { type: 'openModal' });
     const displayedBeforeSecondSubmit = getDisplayedTitle(state);
     expect(displayedBeforeSecondSubmit).toBe('B');
 
-    state = renameStateReducer(state, { type: 'submit', nextTitle: 'C' });
+    state = renameStateReducer(state, { type: 'submit', nextTitle: 'C', serverTitle: 'A' });
     state = renameStateReducer(state, {
       type: 'submitFailure',
       previousTitle: displayedBeforeSecondSubmit,
+      serverTitle: 'A',
     });
     expect(getDisplayedTitle(state)).toBe('B');
   });
 
-  it('clears the optimistic override when the authoritative server title changes', () => {
+  it('lets a live title replace an existing override recorded against the same baseline', () => {
     const submitted = renameStateReducer(initialRenameState(), {
       type: 'submit',
       nextTitle: 'Renamed',
+      serverTitle: 'Original',
     });
-    const updated = renameStateReducer(submitted, { type: 'serverTitleChanged' });
-    expect(updated.optimisticTitle).toBeNull();
+    const live = renameStateReducer(submitted, {
+      type: 'sessionTitleUpdated',
+      title: 'Live title',
+      serverTitle: 'Original',
+    });
+    expect(live.titleOverride).toEqual({ title: 'Live title', serverTitle: 'Original' });
+  });
+
+  it('clears the override when the authoritative server title changes', () => {
+    const submitted = renameStateReducer(initialRenameState(), {
+      type: 'submit',
+      nextTitle: 'Renamed',
+      serverTitle: 'Original',
+    });
+    const updated = renameStateReducer(submitted, {
+      type: 'serverTitleChanged',
+      serverTitle: 'Updated',
+    });
+    expect(updated.titleOverride).toBeNull();
     expect(updated.isModalOpen).toBe(false);
   });
 
-  it('closes the modal and clears the optimistic override when the session changes', () => {
+  it('retains an override recorded against the new authoritative title', () => {
+    const modalOpen = renameStateReducer(initialRenameState(), { type: 'openModal' });
+    const live = renameStateReducer(modalOpen, {
+      type: 'sessionTitleUpdated',
+      title: 'Live title',
+      serverTitle: 'Updated',
+    });
+    const updated = renameStateReducer(live, {
+      type: 'serverTitleChanged',
+      serverTitle: 'Updated',
+    });
+    expect(updated.titleOverride).toEqual({ title: 'Live title', serverTitle: 'Updated' });
+    expect(updated.isModalOpen).toBe(false);
+  });
+
+  it('closes the modal and clears the override when the session changes', () => {
     const modalOpen = renameStateReducer(initialRenameState(), { type: 'openModal' });
     const submitted = renameStateReducer(modalOpen, {
       type: 'submit',
       nextTitle: 'Renamed',
+      serverTitle: 'Original',
     });
     const changed = renameStateReducer(submitted, { type: 'sessionChanged' });
     expect(changed.isModalOpen).toBe(false);
-    expect(changed.optimisticTitle).toBeNull();
+    expect(changed.titleOverride).toBeNull();
   });
 });

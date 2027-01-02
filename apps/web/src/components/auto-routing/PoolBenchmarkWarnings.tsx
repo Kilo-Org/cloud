@@ -4,7 +4,7 @@
 import React from 'react';
 import type { CustomRouterListEntry, CustomRouterSummary } from '@kilocode/auto-routing-contracts';
 import { TriangleAlert } from 'lucide-react';
-import { entryLabel } from './custom-router-display';
+import { entryRowFacts, type EntryRowFacts } from './custom-router-display';
 
 export type PoolBenchmarkWarning = {
   key: string;
@@ -12,36 +12,61 @@ export type PoolBenchmarkWarning = {
   message: string;
 };
 
-function failedBenchmarkWarnings(entry: CustomRouterListEntry): PoolBenchmarkWarning[] {
-  const label = entryLabel(entry.entry);
-  // A permanent verdict only exists on a status row's `failure`/`availability`.
-  // The list has no separate `blocker` field, so a permanent failure would
-  // otherwise never warn.
-  const permanent = entry.variants.find(
-    variant => variant.failure?.kind === 'permanent' || variant.availability === 'permanent_failure'
-  );
-  if (permanent !== undefined) {
-    const failedModel = permanent.resolvedModel ?? label;
-    const variant = permanent.variant === null ? '' : ` (${permanent.variant})`;
-    const reason =
-      permanent.failure?.reason ??
-      permanent.failureReason ??
-      permanent.failure?.failureClass ??
-      'the benchmark permanently failed';
-    // A ready/stale row still ranks this pool, so removal advice would be wrong.
-    const serving = entry.variants.some(row => row.status === 'ready' || row.status === 'stale');
-    return [
-      {
-        key: `${entry.key}:failed`,
-        tone: serving ? 'warning' : 'destructive',
-        message: serving
-          ? `Benchmark permanently failed for ${failedModel}${variant}: ${reason}. Its existing usable measurement still ranks routes in this pool. New pools cannot add this model until an admin re-admits its benchmark.`
-          : `Benchmark permanently failed for ${failedModel}${variant}: ${reason}. It has no usable measurement, so it cannot serve this pool; replace ${label} or choose another model.`,
-      },
-    ];
-  }
+function permanentFailureWarning(
+  entry: CustomRouterListEntry,
+  facts: EntryRowFacts
+): PoolBenchmarkWarning[] {
+  const { permanent, label, serving } = facts;
+  if (permanent === undefined) return [];
+  const failedModel = permanent.resolvedModel ?? label;
+  const variant = permanent.variant === null ? '' : ` (${permanent.variant})`;
+  const reason =
+    permanent.failure?.reason ??
+    permanent.failureReason ??
+    permanent.failure?.failureClass ??
+    'the benchmark permanently failed';
+  // A ready/stale row still ranks this pool, so removal advice would be wrong.
+  return [
+    {
+      key: `${entry.key}:failed`,
+      tone: serving ? 'warning' : 'destructive',
+      message: serving
+        ? `Benchmark permanently failed for ${failedModel}${variant}: ${reason}. Its existing usable measurement still ranks routes in this pool. New pools cannot add this model until an admin re-admits its benchmark.`
+        : `Benchmark permanently failed for ${failedModel}${variant}: ${reason}. It has no usable measurement, so it cannot serve this pool; replace ${label} or choose another model.`,
+    },
+  ];
+}
 
-  const failed = entry.variants.find(variant => variant.status === 'failed');
+function fallbackWarning(
+  entry: CustomRouterListEntry,
+  facts: EntryRowFacts
+): PoolBenchmarkWarning[] {
+  const { fallback, label, pin, serving, running, fallbackTarget } = facts;
+  if (fallback === undefined) return [];
+  const target = fallbackTarget ?? 'the current alias target';
+  const targetState = serving
+    ? `Requests for ${label} go to ${target}, which is measured in this pool.`
+    : running
+      ? `Requests for ${label} go to ${target}; it is being measured now.`
+      : `Requests for ${label} go to ${target}, which has no measurement in this pool.`;
+  return [
+    {
+      key: `${entry.key}:alias`,
+      tone: serving || running ? 'warning' : 'destructive',
+      message: [
+        `The benchmarked model ${pin?.model ?? 'for this alias'} is no longer served.`,
+        targetState,
+        'Benchmark the pool again to pin the current target.',
+      ].join(' '),
+    },
+  ];
+}
+
+function transientFailureWarning(
+  entry: CustomRouterListEntry,
+  facts: EntryRowFacts
+): PoolBenchmarkWarning[] {
+  const { failed, label } = facts;
   if (failed === undefined) return [];
   const failedModel = failed.resolvedModel ?? label;
   const variant = failed.variant === null ? '' : ` (${failed.variant})`;
@@ -63,36 +88,9 @@ function failedBenchmarkWarnings(entry: CustomRouterListEntry): PoolBenchmarkWar
  * alias keeps dispatching its benchmarked target, a missing target falls back to
  * the live alias, and the model catalog's current target shows a moved alias.
  */
-function aliasWarnings(
-  entry: CustomRouterListEntry,
-  aliasTargets: ReadonlyMap<string, string>
-): PoolBenchmarkWarning[] {
+function aliasWarnings(entry: CustomRouterListEntry, facts: EntryRowFacts): PoolBenchmarkWarning[] {
   if (entry.entry.kind !== 'gateway' || !entry.entry.model.startsWith('~')) return [];
-  const label = entryLabel(entry.entry);
-  const pin = entry.servingPin ?? entry.entry.servingPin ?? null;
-  const aliasTarget = aliasTargets.get(entry.entry.model) ?? null;
-  const fallback = entry.variants.find(variant => variant.servingFallback === true);
-
-  if (fallback !== undefined) {
-    const servedTarget = aliasTarget ?? fallback.servingModel ?? null;
-    const target = servedTarget ?? 'the current alias target';
-    const measured = entry.variants.some(
-      variant => variant.status === 'ready' || variant.status === 'stale'
-    );
-    return [
-      {
-        key: `${entry.key}:alias`,
-        tone: measured ? 'warning' : 'destructive',
-        message: [
-          `The benchmarked model ${pin?.model ?? 'for this alias'} is no longer served.`,
-          measured
-            ? `Requests for ${label} go to ${target}, which is measured in this pool.`
-            : `Requests for ${label} go to ${target}, which has no measurement in this pool.`,
-          'Benchmark the pool again to pin the current target.',
-        ].join(' '),
-      },
-    ];
-  }
+  const { label, pin, aliasTarget } = facts;
 
   if (pin !== null && aliasTarget !== null && aliasTarget !== pin.model) {
     return [
@@ -119,14 +117,28 @@ function aliasWarnings(
   ];
 }
 
+function entryWarnings(
+  entry: CustomRouterListEntry,
+  aliasTargets: ReadonlyMap<string, string>
+): PoolBenchmarkWarning[] {
+  const facts = entryRowFacts(entry, aliasTargets);
+  const permanent = permanentFailureWarning(entry, facts);
+  if (permanent.length > 0) return permanent;
+  const fallback = fallbackWarning(entry, facts);
+  if (fallback.length > 0) return fallback;
+  // A pending/running measurement supersedes transient failure and moved-alias
+  // warnings so they do not contradict the Benchmarking status.
+  if (facts.running) return [];
+  const failed = transientFailureWarning(entry, facts);
+  if (failed.length > 0) return failed;
+  return aliasWarnings(entry, facts);
+}
+
 export function poolBenchmarkWarnings(
   router: CustomRouterSummary,
   aliasTargets: ReadonlyMap<string, string> = new Map()
 ): PoolBenchmarkWarning[] {
-  return router.entries.flatMap(entry => [
-    ...aliasWarnings(entry, aliasTargets),
-    ...failedBenchmarkWarnings(entry),
-  ]);
+  return router.entries.flatMap(entry => entryWarnings(entry, aliasTargets));
 }
 
 export function PoolBenchmarkWarnings({

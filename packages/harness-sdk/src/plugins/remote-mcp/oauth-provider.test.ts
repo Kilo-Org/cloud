@@ -5,59 +5,17 @@ import { destinationPolicyFor, makeDeadline } from './http.js';
 import { remoteMcpSignIn } from './index.js';
 import { run } from './remote-mcp-fixture.js';
 import {
+  ipv4,
+  metadataWithEndpoint,
+  registeredProvider,
+  urlWithUserInfo,
+} from './remote-mcp-oauth-policy-fixture.js';
+import {
   memoryProvider,
   oauthServerFor,
   serveOAuth,
   type MemoryProvider,
 } from './remote-mcp-oauth-fixture.js';
-
-const registeredProvider = async (): Promise<{
-  readonly authProvider: MemoryProvider;
-  readonly opened: () => URL[];
-}> => {
-  const urls: URL[] = [];
-  const baseProvider = memoryProvider({ turnsBack: true });
-  await baseProvider.saveClientInformation?.({ client_id: 'client-1' });
-  return {
-    authProvider: {
-      ...baseProvider,
-      redirectToAuthorization: async (url: URL) => {
-        urls.push(new URL(url.href));
-        await baseProvider.redirectToAuthorization(url);
-      },
-    },
-    opened: () => urls,
-  };
-};
-
-const ipv4 = (...octets: readonly number[]): string => octets.join('.');
-
-const metadataWithEndpoint =
-  (authorizationEndpoint: string) =>
-  async (url: string | URL, init?: Parameters<typeof fetch>[1]): Promise<Response> => {
-    const href = typeof url === 'string' ? url : url.href;
-    if (href.includes('/.well-known/oauth-authorization-server')) {
-      const { origin } = new URL(href);
-      return Response.json(
-        {
-          issuer: origin,
-          authorization_endpoint: authorizationEndpoint,
-          token_endpoint: `${origin}/token`,
-          registration_endpoint: `${origin}/register`,
-          response_types_supported: ['code'],
-          grant_types_supported: ['authorization_code', 'refresh_token'],
-          code_challenge_methods_supported: ['S256'],
-          token_endpoint_auth_methods_supported: ['none'],
-        },
-        { headers: { 'content-type': 'application/json' } }
-      );
-    }
-    return fetch(url, init);
-  };
-
-const urlWithUserInfo = new URL('https://idp.example.test/authorize');
-urlWithUserInfo.username = ['us', 'er'].join('');
-urlWithUserInfo.password = ['pa', 'ss'].join('');
 
 const isRedirect = (value: unknown): value is (url: URL) => Promise<void> =>
   typeof value === 'function';
@@ -142,9 +100,8 @@ describe('oauth provider redirect forwarding', () => {
   it('binds the redirect callback to the provider', async () => {
     const receivers: unknown[] = [];
     const provider = Object.assign(memoryProvider({ turnsBack: true }), {
-      redirectToAuthorization(this: MemoryProvider, url: URL): Promise<void> {
+      redirectToAuthorization(this: MemoryProvider, _url: URL): Promise<void> {
         receivers.push(this);
-        void url;
         return Promise.resolve();
       },
     });

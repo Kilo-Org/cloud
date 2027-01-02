@@ -12,13 +12,10 @@ import { ai_gateway_config } from '@kilocode/db/schema';
 import { AutoFreeConfigSchema, type AutoFreeConfig } from '@kilocode/db/schema-types';
 import { selectGatewayConfigRow } from '@kilocode/web-shared/lib/ai-gateway/select-gateway-config-row';
 
-export const AUTO_FREE_FALLBACK_MODEL: AutoFreeModel = {
-  model: 'openrouter/free',
-  weight: 1,
-  reasoning: { enabled: true },
-};
-
-export const AUTO_FREE_FALLBACK_CONFIG: AutoFreeConfig = { models: [AUTO_FREE_FALLBACK_MODEL] };
+export {
+  AUTO_FREE_FALLBACK_CONFIG,
+  AUTO_FREE_FALLBACK_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config.constants';
 
 /**
  * Candidates must be free, concrete models. `kilo-auto/free` serves anonymous

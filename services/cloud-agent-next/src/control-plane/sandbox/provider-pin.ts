@@ -221,3 +221,12 @@ export function defaultPin(sandboxId: string, provider: AgentSandboxProvider): S
     containment: null,
   };
 }
+
+export function dispatchProviderPin(
+  pin: StoredProviderPin,
+  allocationId: string
+): StoredProviderPin {
+  return PROVIDER_DESCRIPTORS[pin.provider].uniqueAllocationName
+    ? { ...pin, allocationName: `sbx-${allocationId.replaceAll('-', '')}` }
+    : pin;
+}

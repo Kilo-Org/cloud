@@ -76,6 +76,18 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector', () => 
   openAiChatGptConnectorGone: (...args: unknown[]) => mockOpenAiChatGptConnectorGone(...args),
 }));
 
+const mockReadOpenAiChatGptPartnerKey = jest.fn();
+jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/upstream', () => ({
+  OPENAI_CHATGPT_API_URL: 'https://api.openai.com/v1',
+  readOpenAiChatGptPartnerKey: (...args: unknown[]) => mockReadOpenAiChatGptPartnerKey(...args),
+}));
+
+const mockIsOpenAiModelServed = jest.fn();
+jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models', () => ({
+  isOpenAiModelServed: (...args: unknown[]) => mockIsOpenAiModelServed(...args),
+  lookupOpenAiModelSupport: jest.fn(async () => null),
+}));
+
 const CONNECTED_CHATGPT = {
   connection: { status: 'connected' },
   isEnabled: true,
@@ -140,6 +152,8 @@ beforeEach(() => {
   mockGetEffectiveModelDecision.mockResolvedValue({ allowed: true });
   mockGetOpenAiChatGptStoredConnection.mockResolvedValue(null);
   mockOpenAiChatGptConnectorGone.mockResolvedValue(false);
+  mockReadOpenAiChatGptPartnerKey.mockResolvedValue('partner-key');
+  mockIsOpenAiModelServed.mockResolvedValue(true);
   mockResolveConnectionConnector.mockResolvedValue({ kind: 'unrecorded' });
 });
 
@@ -258,6 +272,55 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
     expect(mockOpenAiChatGptConnectorGone).not.toHaveBeenCalled();
   });
 
+  it('does not count an unserved OpenAI model', async () => {
+    mockGetOpenAiChatGptStoredConnection.mockResolvedValue(CONNECTED_CHATGPT);
+    mockIsOpenAiModelServed.mockResolvedValueOnce(false);
+
+    const result = await computeCloudAgentNextBalanceCheckEligibility({
+      fromDb: fakeDb,
+      user: fakeUser,
+      modelId: 'openai/gpt-5.6-luna-pro',
+    });
+
+    expect(result).toEqual({ isFree: false, hasUserByokAvailable: false });
+    expect(mockIsOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna-pro', {
+      partnerKeyVerified: true,
+    });
+    expect(mockGetOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+  });
+
+  it('does not count ChatGPT when no partner key is configured', async () => {
+    mockGetOpenAiChatGptStoredConnection.mockResolvedValue(CONNECTED_CHATGPT);
+    mockReadOpenAiChatGptPartnerKey.mockResolvedValueOnce(null);
+
+    const result = await computeCloudAgentNextBalanceCheckEligibility({
+      fromDb: fakeDb,
+      user: fakeUser,
+      modelId: 'openai/gpt-5',
+    });
+
+    expect(result).toEqual({ isFree: false, hasUserByokAvailable: false });
+    expect(mockReadOpenAiChatGptPartnerKey).toHaveBeenCalledTimes(1);
+    expect(mockIsOpenAiModelServed).not.toHaveBeenCalled();
+    expect(mockGetOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+  });
+
+  it('does not consult the ChatGPT partner key for non-OpenAI models', async () => {
+    mockReadOpenAiChatGptPartnerKey.mockRejectedValue(new Error('partner key unavailable'));
+    mockGetOpenAiChatGptStoredConnection.mockResolvedValue(CONNECTED_CHATGPT);
+
+    const result = await computeCloudAgentNextBalanceCheckEligibility({
+      fromDb: fakeDb,
+      user: fakeUser,
+      modelId: PAID_MODEL,
+    });
+
+    expect(result).toEqual({ isFree: false, hasUserByokAvailable: false });
+    expect(mockReadOpenAiChatGptPartnerKey).not.toHaveBeenCalled();
+    expect(mockIsOpenAiModelServed).not.toHaveBeenCalled();
+    expect(mockGetOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+  });
+
   it('does not count a ChatGPT connection the KMS service cannot open', async () => {
     mockGetOpenAiChatGptStoredConnection.mockRejectedValue(
       new CredentialKmsError(new Error('BYOK KMS /decrypt failed'))
@@ -270,6 +333,35 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
     });
 
     expect(result).toEqual({ isFree: false, hasUserByokAvailable: false });
+  });
+
+  it.each([
+    ['unreadable', { kind: 'unreadable', causeName: 'kms', createdBy: 'connector' }],
+    ['disabled', { kind: 'disabled' }],
+    ['invalid', { kind: 'invalid' }],
+  ] as const)('does not count a shared ChatGPT read that is %s', async (_label, read) => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const loadOpenAiChatGptStoredConnection = jest.fn(async () => read);
+
+    const result = await computeCloudAgentNextBalanceCheckEligibility({
+      fromDb: fakeDb,
+      user: fakeUser,
+      modelId: 'openai/gpt-5',
+      sharedReads: { loadOpenAiChatGptStoredConnection },
+    });
+
+    expect(result).toEqual({ isFree: false, hasUserByokAvailable: false });
+    expect(loadOpenAiChatGptStoredConnection).toHaveBeenCalledWith({
+      kiloUserId: fakeUser.id,
+      organizationId: null,
+    });
+    expect(mockGetOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+    if (read.kind === 'unreadable') {
+      expect(warn).toHaveBeenCalledTimes(1);
+    } else {
+      expect(warn).not.toHaveBeenCalled();
+    }
+    warn.mockRestore();
   });
 
   it('propagates a database failure reading the ChatGPT connection', async () => {
@@ -960,6 +1052,23 @@ describe('computeCloudAgentNextBalanceCheckEligibilities', () => {
       { isFree: false, hasUserByokAvailable: false },
       { isFree: false, hasUserByokAvailable: false },
     ]);
+  });
+
+  it('reads the ChatGPT partner key once across distinct OpenAI models', async () => {
+    mockGetOpenAiChatGptStoredConnection.mockResolvedValue(CONNECTED_CHATGPT);
+
+    const result = await computeCloudAgentNextBalanceCheckEligibilities({
+      fromDb: fakeDb,
+      user: fakeUser,
+      modelIds: ['openai/gpt-5', 'openai/gpt-5-mini'],
+    });
+
+    expect(result).toEqual([
+      { isFree: false, hasUserByokAvailable: true },
+      { isFree: false, hasUserByokAvailable: true },
+    ]);
+    expect(mockReadOpenAiChatGptPartnerKey).toHaveBeenCalledTimes(1);
+    expect(mockIsOpenAiModelServed).toHaveBeenCalledTimes(2);
   });
 
   it('loads the organization Claude connection once across distinct models', async () => {

@@ -2,7 +2,7 @@ import { csvField } from '@/lib/admin-csv';
 import { getOssTierName } from '@/lib/oss-sponsorship/constants';
 import type { SkippedRow } from './csv';
 
-type SponsorshipExportRow = {
+export type SponsorshipExportRow = {
   organizationName: string;
   organizationId: string;
   email: string | null;
@@ -46,6 +46,33 @@ function yesNo(value: boolean): string {
   return value ? 'Yes' : 'No';
 }
 
+export function sponsorshipCsvHeader(): string {
+  return SPONSORSHIP_HEADERS.join(',');
+}
+
+export function sponsorshipCsvRow(s: SponsorshipExportRow): string {
+  return [
+    ...[
+      s.organizationName,
+      s.organizationId,
+      s.email ?? '',
+      s.kiloUserId ?? '',
+      yesNo(s.hasKiloAccount),
+      yesNo(s.hasGitHubIntegration),
+      yesNo(s.hasCodeReviewsEnabled),
+      yesNo(s.isOnboardingComplete),
+      yesNo(s.hasCompletedCodeReview),
+      yesNo(s.hasKiloClawInstance),
+      s.lastCodeReviewDate ? new Date(s.lastCodeReviewDate).toISOString() : '',
+      getTierName(s.tier),
+    ].map(csvField),
+    // Numbers stay numeric: a leading minus sign is a negative balance, not a formula.
+    s.monthlyCreditsUsd?.toFixed(2) ?? '0',
+    s.currentBalanceUsd?.toFixed(2) ?? '0',
+    new Date(s.createdAt).toISOString(),
+  ].join(',');
+}
+
 export function skippedRowsCsv(skippedRows: readonly SkippedRow[]): string {
   return [
     'Line Number,Raw Line,Reason',
@@ -54,27 +81,5 @@ export function skippedRowsCsv(skippedRows: readonly SkippedRow[]): string {
 }
 
 export function sponsorshipsCsv(sponsorships: readonly SponsorshipExportRow[]): string {
-  const rows = sponsorships.map(s =>
-    [
-      ...[
-        s.organizationName,
-        s.organizationId,
-        s.email ?? '',
-        s.kiloUserId ?? '',
-        yesNo(s.hasKiloAccount),
-        yesNo(s.hasGitHubIntegration),
-        yesNo(s.hasCodeReviewsEnabled),
-        yesNo(s.isOnboardingComplete),
-        yesNo(s.hasCompletedCodeReview),
-        yesNo(s.hasKiloClawInstance),
-        s.lastCodeReviewDate ? new Date(s.lastCodeReviewDate).toISOString() : '',
-        getTierName(s.tier),
-      ].map(csvField),
-      // Numbers stay numeric: a leading minus sign is a negative balance, not a formula.
-      s.monthlyCreditsUsd?.toFixed(2) ?? '0',
-      s.currentBalanceUsd?.toFixed(2) ?? '0',
-      new Date(s.createdAt).toISOString(),
-    ].join(',')
-  );
-  return [SPONSORSHIP_HEADERS.join(','), ...rows].join('\n');
+  return [sponsorshipCsvHeader(), ...sponsorships.map(sponsorshipCsvRow)].join('\n');
 }

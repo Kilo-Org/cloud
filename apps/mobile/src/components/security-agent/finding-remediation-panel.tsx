@@ -185,7 +185,10 @@ export function FindingRemediationPanel({
 
   const { remediationCapability, remediationSummary, remediationAttempts } = analysis;
   // A separately released client can talk to an old backend that omits the new
-  // `remediationTimeline` field, so the non-nullable type is not a runtime guarantee.
+  // history metadata and timeline fields, so the non-nullable types are not
+  // runtime guarantees.
+  // eslint-disable-next-line typescript-eslint/no-unnecessary-condition
+  const remediationAttemptsHasMore = analysis.remediationAttemptsHasMore ?? false;
   // eslint-disable-next-line typescript-eslint/no-unnecessary-condition
   const remediationTimeline = analysis.remediationTimeline ?? [];
   const latestAttempt = remediationAttempts[0] ?? null;
@@ -361,7 +364,9 @@ export function FindingRemediationPanel({
         <CollapsibleSection
           title={t('securityAgent.remediation.attemptHistory', {
             count: remediationAttempts.length,
-            displayCount: formatNumber(remediationAttempts.length, i18n.language),
+            displayCount: `${formatNumber(remediationAttempts.length, i18n.language)}${
+              remediationAttemptsHasMore ? '+' : ''
+            }`,
           })}
           defaultExpanded={remediationAttempts.length <= 2}
         >

@@ -160,7 +160,7 @@ async function adoptRegistrySessions(
   }
 
   if (registry.sessions.length === 0 && registry.forwards.length === 0) {
-    const closed = closePreReadStale(preReadNativeIds);
+    const closed = await closePreReadStale(preReadNativeIds);
     const hasCurrentEpochLive = [...live.values()].some(entry => entry.authEpoch === authEpoch);
     await (hasCurrentEpochLive ? markOwnerVerified() : clearOwner());
     if (!isCurrent()) {
@@ -228,14 +228,14 @@ async function adoptRegistrySessions(
       if (!foreignTeardown.succeeded || !isCurrent()) {
         return null;
       }
-      for (const entry of live.values()) {
-        if (
-          entry.authEpoch !== authEpoch ||
-          (entry.nativeSessionId !== null && foreignIds.has(entry.nativeSessionId))
-        ) {
-          closeStale(entry.id);
-        }
-      }
+      const staleIds = [...live.values()]
+        .filter(
+          entry =>
+            entry.authEpoch !== authEpoch ||
+            (entry.nativeSessionId !== null && foreignIds.has(entry.nativeSessionId))
+        )
+        .map(entry => entry.id);
+      await Promise.all(staleIds.map(id => closeStale(id)));
       return {
         adopted: 0,
         closed: untrackedSessions.length,
@@ -246,7 +246,7 @@ async function adoptRegistrySessions(
   }
 
   const alive = new Set(registry.sessions.map(session => session.sessionId));
-  const closed = closePreReadStale(preReadNativeIds, alive);
+  const closed = await closePreReadStale(preReadNativeIds, alive);
 
   const db = await sshDatabase();
   if (!isCurrent()) {

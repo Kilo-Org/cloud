@@ -12,6 +12,7 @@ import { repoRoot, shippedPolicySources } from './repo';
 import {
   AUDIT_RELAY_DEPLOYMENTS,
   CLASSIFIED_KEYS,
+  GITHUB_APP_RELAY_PRODUCTION_URL,
   LOGPUSH_EXCEPTIONS,
   type WorkerConfig,
   auditRelayOidcProblems,
@@ -171,9 +172,7 @@ describe('repository Worker configs', () => {
 
   it('routes production STS GitHub App calls through the GitHub relay and keeps local direct', () => {
     const sts = repoConfigs().find(candidate => candidate.path === 'services/sts/wrangler.jsonc');
-    expect(sts?.config.vars?.GITHUB_APP_RELAY_URL).toBe(
-      'https://github-app-relay.kiloapps.io/sts-github-app'
-    );
+    expect(sts?.config.vars?.GITHUB_APP_RELAY_URL).toBe(GITHUB_APP_RELAY_PRODUCTION_URL);
     expect(sts?.config.env?.local?.vars?.GITHUB_APP_RELAY_URL).toBe('');
   });
 
@@ -692,7 +691,7 @@ describe('worker config rules', () => {
       MINTING_MANAGER_IDENTITY_ID: 'minting-identity',
       DO_JURISDICTION: 'eu',
       TOKEN_SIGNING_KIDS_REVOKED: '',
-      GITHUB_APP_RELAY_URL: '',
+      GITHUB_APP_RELAY_URL: GITHUB_APP_RELAY_PRODUCTION_URL,
       CF_DEPLOY_ACCOUNT_ID: '',
       DB_MIGRATION_LEASE_TARGETS: JSON.stringify({ app: appLeaseTarget, uts: utsLeaseTarget }),
     };
@@ -721,7 +720,7 @@ describe('worker config rules', () => {
       stsVarProblems([
         sts({
           ...vars,
-          GITHUB_APP_RELAY_URL: 'https://github-app-relay.kiloapps.io/sts-github-app',
+          GITHUB_APP_RELAY_URL: GITHUB_APP_RELAY_PRODUCTION_URL,
           CF_DEPLOY_ACCOUNT_ID: 'e115e769bcdd4c3d66af59d3332cb394',
         }),
       ])
@@ -743,6 +742,14 @@ describe('worker config rules', () => {
     expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'http://localhost:8825' })])).toEqual([
       'services/sts/wrangler.jsonc (top level): STS_ISSUER is http://localhost:8825, expected https://sts.kilo-sts.dev',
     ]);
+    for (const relayUrl of ['', 'https://github-app-relay.example.test/sts-github-app']) {
+      expect(
+        stsVarProblems([sts({ ...vars, GITHUB_APP_RELAY_URL: relayUrl })]),
+        JSON.stringify(relayUrl)
+      ).toEqual([
+        `services/sts/wrangler.jsonc (top level): GITHUB_APP_RELAY_URL is ${relayUrl}, expected ${GITHUB_APP_RELAY_PRODUCTION_URL}`,
+      ]);
+    }
     const divergentOperatorTarget = {
       ...appLeaseTarget,
       clientHost: 'db.zyxwvutsrqponmlkjihg.supabase.co',

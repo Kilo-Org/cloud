@@ -201,6 +201,7 @@ export const AdminDebugDataResponse = z.discriminatedUnion('success', [
 ]);
 
 export const AdminDebugDataLimit = z.number().int().min(1).max(200);
+export const AdminAttributionEventsLimit = z.number().int().min(1).max(200);
 export const AdminAttributionId = z.number().int().positive();
 
 export type AdminDebugDataInput = z.infer<typeof AdminDebugDataInput>;
@@ -214,11 +215,19 @@ export const AdminDebugDataQueryParams = AdminDebugDataInput.extend({
   limit: z.coerce.number().pipe(AdminDebugDataLimit).optional(),
 });
 
+export type AdminAttributionEventsQueryParams = z.infer<typeof AdminAttributionEventsQueryParams>;
+export const AdminAttributionEventsQueryParams = AdminAttributionsQueryParams.extend({
+  limit: z.coerce.number().pipe(AdminAttributionEventsLimit).optional(),
+  cursor: AdminDebugDataCursor.optional(),
+});
+
 export type AttributionEventResponse = z.infer<typeof AttributionEventResponse>;
 export const AttributionEventResponse = z.object({
   id: z.number(),
   taskId: z.string().nullable(),
   lineHashes: z.array(z.string()),
+  // Optional so an older Worker deploy remains valid while rolling out.
+  lineHashCount: z.number().optional(),
 });
 
 export type AdminDeleteAttributionInput = z.infer<typeof AdminDeleteAttributionInput>;

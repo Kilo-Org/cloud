@@ -8,5 +8,4 @@ export type SearchUsersResponse = {
   users: SearchUser[];
 };
 
-export const DEFAULT_SEARCH_USERS_LIMIT = 10;
-export const MAX_SEARCH_USERS_LIMIT = 100;
+export { DEFAULT_SEARCH_USERS_LIMIT, MAX_SEARCH_USERS_LIMIT } from '@/lib/admin/user-search-limits';

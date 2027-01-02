@@ -14,6 +14,7 @@ import {
   type CustomRouterErrorResponse,
   type CustomRouterDefinition,
   type CustomRouterReference,
+  buildRoutingConstraints,
   normalizeRoutingRequest,
 } from '@kilocode/auto-routing-contracts';
 import type {
@@ -31,6 +32,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import type { DecisionRoutingUsage } from '@kilocode/usage-contracts';
+import { traceHeaders, type TraceContext } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { autoRoutingCredential } from './auto-routing-sender';
 
 export type { DecisionRoutingUsage } from '@kilocode/usage-contracts';
@@ -78,6 +80,7 @@ type FetchEfficientDecisionOptions = {
   workerUrl?: string;
   timeoutMs?: number;
   onError?: (message: string, data: { error: string } & ResponseDiagnostics) => void;
+  traceContext?: TraceContext;
 };
 
 function responseDiagnostics(response: Response): ResponseDiagnostics {
@@ -107,13 +110,10 @@ function buildDecidePayload(params: EfficientDecisionParams): DecidePayload | nu
   // entirely when both would be absent, so today's payload shape is preserved
   // byte-for-byte for text-only, sub-token requests.
   const { input: normalizedInput, requiredInputModalities, promptTokensEstimate } = normalized;
-  const constraints: MirrorPayload['constraints'] =
-    requiredInputModalities.length > 0 || promptTokensEstimate > 0
-      ? {
-          ...(requiredInputModalities.length > 0 ? { requiredInputModalities } : {}),
-          ...(promptTokensEstimate > 0 ? { promptTokensEstimate } : {}),
-        }
-      : undefined;
+  const constraints: MirrorPayload['constraints'] = buildRoutingConstraints({
+    requiredInputModalities,
+    promptTokensEstimate,
+  });
 
   return {
     input: normalizedInput,
@@ -206,6 +206,7 @@ async function postDecision(
       headers: new Headers({
         authorization: credential.authorization,
         'content-type': 'application/json',
+        ...traceHeaders(options.traceContext),
       }),
       body: JSON.stringify(payload),
       signal,
@@ -295,14 +296,14 @@ export async function fetchEfficientAutoDecision(
   };
 }
 
-async function isClassifierRefusal(response: Response): Promise<boolean> {
+async function readClassifierRefusal(response: Response): Promise<boolean> {
   const body: unknown = await response.json().catch(() => null);
   return isRecord(body) && body.error === CLASSIFIER_NOT_ALLOWED_ERROR;
 }
 
 export async function fetchAutoRoutingPreview(
   payload: AutoRoutingPreviewRequest,
-  options: Pick<FetchEfficientDecisionOptions, 'workerUrl' | 'timeoutMs'> = {}
+  options: Pick<FetchEfficientDecisionOptions, 'workerUrl' | 'timeoutMs' | 'traceContext'> = {}
 ): Promise<AutoRoutingPreviewResponse | typeof CLASSIFIER_NOT_ALLOWED_ERROR | null> {
   const workerUrl = parseInternalServiceUrl(options.workerUrl ?? AUTO_ROUTING_WORKER_URL);
   if (!workerUrl) return null;
@@ -315,15 +316,18 @@ export async function fetchAutoRoutingPreview(
       headers: {
         authorization: credential.authorization,
         'content-type': 'application/json',
+        ...traceHeaders(options.traceContext),
       },
       body: JSON.stringify(payload),
       redirect: 'error',
       signal,
     });
     if (!response.ok) {
-      if (response.status === 403 && (await isClassifierRefusal(response))) {
-        return CLASSIFIER_NOT_ALLOWED_ERROR;
+      if (response.status === 403) {
+        const classifierRefusal = await readClassifierRefusal(response);
+        if (classifierRefusal) return CLASSIFIER_NOT_ALLOWED_ERROR;
       }
+      await response.body?.cancel().catch(() => undefined);
       console.warn('Auto routing preview worker unavailable', {
         status: response.status,
         ...responseDiagnostics(response),

@@ -5,7 +5,16 @@ import { cleanupDbForTest, db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { slackBotStatsResponseSchema } from '@/lib/admin/slack-bot-stats';
+import {
+  slackBotStatsResponseSchema,
+  type SlackBotStatsResponse,
+} from '@/lib/admin/slack-bot-stats';
+import {
+  getCachedSlackBotStats,
+  invalidateSlackBotStatsCache,
+  SLACK_BOT_STATS_CACHE_MAX_ENTRIES,
+  SLACK_BOT_STATS_CACHE_TTL_MS,
+} from '@/lib/admin/slack-bot-stats-cache';
 import { GET } from './route';
 
 const mockRedisGet = jest.fn();
@@ -44,6 +53,29 @@ function request(
   return new NextRequest(`${APP_URL}/admin/api/slack-bot/stats?${query}`, { headers });
 }
 
+function emptyStats(): SlackBotStatsResponse {
+  return {
+    overview: {
+      totalRequests: 0,
+      successfulRequests: 0,
+      failedRequests: 0,
+      successRate: 0,
+      avgResponseTimeMs: 0,
+      uniqueTeams: 0,
+      uniqueUsers: 0,
+      cloudAgentSessions: 0,
+      requestsLast24h: 0,
+      requestsLast7d: 0,
+      weeklyActiveUsers: 0,
+    },
+    dailyStats: [],
+    usageByOrg: [],
+    usageByUser: [],
+    recentRequests: [],
+    errorSummary: [],
+  };
+}
+
 describe('GET /admin/api/slack-bot/stats', () => {
   let viewer: User;
   let windows: Map<string, string>;
@@ -51,6 +83,7 @@ describe('GET /admin/api/slack-bot/stats', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
     jest.clearAllMocks();
+    invalidateSlackBotStatsCache();
     mockRedisGet.mockReset();
     mockRedisSet.mockReset();
     windows = new Map();
@@ -258,5 +291,170 @@ describe('GET /admin/api/slack-bot/stats', () => {
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.overview.totalRequests).toBe(1);
+  });
+
+  it('serves repeated requests for the same clamped window from cache', async () => {
+    await db.insert(slack_bot_requests).values([baseRow({ created_at: daysAgo(0.01) })]);
+    const selectSpy = jest.spyOn(readDb, 'select');
+
+    const first = await GET(request('days=30&limit=10'));
+    const second = await GET(request('days=30&limit=10'));
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(await first.json()).toEqual(await second.json());
+    expect(selectSpy).toHaveBeenCalledTimes(7);
+  });
+
+  it('shares one in-flight aggregation across concurrent requests', async () => {
+    await db.insert(slack_bot_requests).values([baseRow({ created_at: daysAgo(0.01) })]);
+    const selectSpy = jest.spyOn(readDb, 'select');
+
+    const [first, second] = await Promise.all([
+      GET(request('days=30&limit=10')),
+      GET(request('days=30&limit=10')),
+    ]);
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(selectSpy).toHaveBeenCalledTimes(7);
+  });
+
+  it('keeps separate cache entries for different windows', async () => {
+    await db.insert(slack_bot_requests).values([baseRow({ created_at: daysAgo(0.01) })]);
+    const selectSpy = jest.spyOn(readDb, 'select');
+
+    await GET(request('days=30&limit=10'));
+    await GET(request('days=7&limit=10'));
+
+    expect(selectSpy).toHaveBeenCalledTimes(14);
+  });
+
+  it('reads fresh data after explicit cache invalidation', async () => {
+    await db.insert(slack_bot_requests).values([baseRow({ created_at: daysAgo(0.01) })]);
+    const selectSpy = jest.spyOn(readDb, 'select');
+
+    await GET(request('days=30&limit=10'));
+    invalidateSlackBotStatsCache();
+    await GET(request('days=30&limit=10'));
+
+    expect(selectSpy).toHaveBeenCalledTimes(14);
+  });
+});
+
+describe('slack bot stats cache', () => {
+  beforeEach(() => {
+    invalidateSlackBotStatsCache();
+  });
+
+  it('coalesces concurrent loads for the same key', async () => {
+    let resolveLoader: ((value: SlackBotStatsResponse) => void) | undefined;
+    const loader = jest.fn(
+      () =>
+        new Promise<SlackBotStatsResponse>(resolve => {
+          resolveLoader = resolve;
+        })
+    );
+
+    const first = getCachedSlackBotStats(30, 10, loader);
+    const second = getCachedSlackBotStats(30, 10, loader);
+    resolveLoader?.(emptyStats());
+
+    expect(await first).toEqual(await second);
+    expect(loader).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not cache rejected loads and retries on the next call', async () => {
+    const loader = jest
+      .fn<Promise<SlackBotStatsResponse>, []>()
+      .mockRejectedValueOnce(new Error('replica unavailable'))
+      .mockResolvedValueOnce(emptyStats());
+
+    await expect(getCachedSlackBotStats(30, 10, loader)).rejects.toThrow('replica unavailable');
+    await expect(getCachedSlackBotStats(30, 10, loader)).resolves.toEqual(emptyStats());
+    expect(loader).toHaveBeenCalledTimes(2);
+  });
+
+  it('prevents an in-flight load started before invalidation from repopulating the cache', async () => {
+    let resolveStale: ((value: SlackBotStatsResponse) => void) | undefined;
+    const stats = emptyStats();
+    stats.overview.totalRequests = 7;
+    const staleLoader = jest.fn(
+      () =>
+        new Promise<SlackBotStatsResponse>(resolve => {
+          resolveStale = resolve;
+        })
+    );
+    const freshLoader = jest.fn().mockResolvedValue(stats);
+
+    const stale = getCachedSlackBotStats(30, 10, staleLoader);
+    invalidateSlackBotStatsCache();
+    expect(await getCachedSlackBotStats(30, 10, freshLoader)).toEqual(stats);
+    resolveStale?.(emptyStats());
+    await stale;
+
+    expect(await getCachedSlackBotStats(30, 10, freshLoader)).toEqual(stats);
+    expect(freshLoader).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds entries and evicts the least recently used key', async () => {
+    const loader = jest.fn(async () => emptyStats());
+
+    await getCachedSlackBotStats(1, 1, loader);
+    for (let index = 0; index < SLACK_BOT_STATS_CACHE_MAX_ENTRIES; index += 1) {
+      await getCachedSlackBotStats(1, index + 2, loader);
+    }
+
+    expect(loader).toHaveBeenCalledTimes(SLACK_BOT_STATS_CACHE_MAX_ENTRIES + 1);
+
+    await getCachedSlackBotStats(1, 1, loader);
+    expect(loader).toHaveBeenCalledTimes(SLACK_BOT_STATS_CACHE_MAX_ENTRIES + 2);
+
+    await getCachedSlackBotStats(1, SLACK_BOT_STATS_CACHE_MAX_ENTRIES + 1, loader);
+    expect(loader).toHaveBeenCalledTimes(SLACK_BOT_STATS_CACHE_MAX_ENTRIES + 2);
+  });
+
+  it('keeps a recently accessed key across eviction, including the last-entry fast path', async () => {
+    const loader = jest.fn(async () => emptyStats());
+
+    for (let index = 0; index < SLACK_BOT_STATS_CACHE_MAX_ENTRIES; index += 1) {
+      await getCachedSlackBotStats(1, index + 1, loader);
+    }
+    expect(loader).toHaveBeenCalledTimes(SLACK_BOT_STATS_CACHE_MAX_ENTRIES);
+
+    // Re-hit the oldest key through the map lookup path and then the
+    // last-entry fast path so it becomes most recently used.
+    await getCachedSlackBotStats(1, 1, loader);
+    await getCachedSlackBotStats(1, 1, loader);
+    await getCachedSlackBotStats(1, SLACK_BOT_STATS_CACHE_MAX_ENTRIES + 1, loader);
+
+    await getCachedSlackBotStats(1, 1, loader);
+    expect(loader).toHaveBeenCalledTimes(SLACK_BOT_STATS_CACHE_MAX_ENTRIES + 1);
+
+    // The least recently used key (2) was evicted instead.
+    await getCachedSlackBotStats(1, 2, loader);
+    expect(loader).toHaveBeenCalledTimes(SLACK_BOT_STATS_CACHE_MAX_ENTRIES + 2);
+  });
+
+  it('keeps serving the next 60s poll and reloads after the cache TTL expires', async () => {
+    jest.useFakeTimers();
+    try {
+      const loader = jest.fn(async () => emptyStats());
+
+      await getCachedSlackBotStats(30, 10, loader);
+      jest.advanceTimersByTime(60_000);
+      await getCachedSlackBotStats(30, 10, loader);
+      expect(loader).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(SLACK_BOT_STATS_CACHE_TTL_MS - 60_000 - 1);
+      await getCachedSlackBotStats(30, 10, loader);
+      expect(loader).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(1);
+      await getCachedSlackBotStats(30, 10, loader);
+      expect(loader).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

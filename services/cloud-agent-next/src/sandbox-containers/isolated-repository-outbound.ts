@@ -1,5 +1,12 @@
-import { CLOUD_AGENT_SESSION_SYNC_ORIGIN } from '@kilocode/worker-utils/cloud-agent-session-sync';
-import { runtimeProxyGatewayInferencePath } from '../kilo/runtime-credential-proxy-routes.js';
+import {
+  CLOUD_AGENT_SESSION_SYNC_ORIGIN,
+  cloudAgentSyncUploadSession,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
+import {
+  isRuntimeProxyEgressPath,
+  runtimeProxyGatewayInferencePath,
+} from '../kilo/runtime-credential-proxy-routes.js';
 import { withRuntimeProxyOrigin } from '../runtime-credential-proxy-origin.js';
 import { isUtsRuntimeHandle } from '../runtime-credential-proxy.js';
 import { isolatedRepositoryWorkerOrigin } from '../sandbox-control/egress-policy.js';
@@ -32,13 +39,6 @@ import {
 } from '../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 
 const runtimeArtifactPath = runtimeArtifactHttpPathPattern();
-const modelCatalogPath =
-  /^\/api\/(?:openrouter|gateway)\/(?:models|(?:api\/)?organizations\/[a-zA-Z0-9._-]+\/models)$/;
-const runtimeBackendRead =
-  /^\/api\/(?:user|profile(?:\/balance)?|defaults|users\/notifications|organizations\/[a-zA-Z0-9._-]+\/(?:models|defaults|modes|browser-policy))$/;
-const sessionIngestWrite = /^\/api\/session(?:\/[a-zA-Z0-9_-]+\/(?:ingest|title))?$/;
-const sessionSyncPut = /^\/v1\/sessions\/[a-zA-Z0-9_-]+(?:\/status|\/blobs\/[a-f0-9]{64})?$/;
-const sessionSyncPost = /^\/v1\/sessions\/[a-zA-Z0-9_-]+\/batches$/;
 
 /** Time to response headers for isolated-repository inference. */
 export const ISOLATED_INFERENCE_TIMEOUT_MS = 120_000;
@@ -73,51 +73,25 @@ function cancelUnreadRequestBody(request: Request): void {
 }
 
 async function bufferRejectedResponse(response: Response): Promise<Response> {
-  const body: ReadableStream<Uint8Array> | null = response.body;
-  if (!body) return response;
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<'timeout'>(resolve => {
-    timer = setTimeout(() => resolve('timeout'), ISOLATED_REJECTED_RESPONSE_TIMEOUT_MS);
+  if (!response.body) return response;
+  const read = await readBoundedBody(response.body, ISOLATED_REJECTED_RESPONSE_MAX_BYTES, {
+    deadlineMs: ISOLATED_REJECTED_RESPONSE_TIMEOUT_MS,
   });
-  try {
-    while (true) {
-      const raced = await Promise.race([reader.read(), timeout]);
-      if (raced === 'timeout') throw new Error('Rejected response body timed out');
-      if (raced.done) break;
-      const value = raced.value;
-      bytes += value.byteLength;
-      if (bytes > ISOLATED_REJECTED_RESPONSE_MAX_BYTES) {
-        throw new Error('Rejected response body exceeded size limit');
-      }
-      chunks.push(value);
-    }
-    const buffered = new Uint8Array(bytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-      buffered.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return new Response(buffered, {
+  if (read.ok) {
+    return new Response(read.bytes, {
       status: response.status,
       statusText: response.statusText,
       headers: response.headers,
     });
-  } catch {
-    void reader.cancel().catch(() => {});
-    const headers = new Headers(response.headers);
-    headers.delete('Content-Length');
-    headers.delete('Content-Encoding');
-    return new Response(null, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  } finally {
-    clearTimeout(timer);
   }
+  const headers = new Headers(response.headers);
+  headers.delete('Content-Length');
+  headers.delete('Content-Encoding');
+  return new Response(null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 async function cleanRejectedResponse(
@@ -172,13 +146,16 @@ async function forwardWithTimeout(
     onCallerAbort = () => reject(callerAbortReason(callerSignal));
     callerSignal.addEventListener('abort', onCallerAbort, { once: true });
   });
+  const stopWaitingForHeaders = () => {
+    clearTimeout(timer);
+    if (onCallerAbort) callerSignal.removeEventListener('abort', onCallerAbort);
+  };
 
   let operation: Promise<Response>;
   try {
     operation = dispatch(forwardedRequest);
   } catch (error) {
-    clearTimeout(timer);
-    if (onCallerAbort) callerSignal.removeEventListener('abort', onCallerAbort);
+    stopWaitingForHeaders();
     cancelUnreadBody(forwardedRequest.body, forwardedRequest.bodyUsed);
     throw error;
   }
@@ -187,27 +164,21 @@ async function forwardWithTimeout(
 
   try {
     const response = await Promise.race([operation, timeout, aborted]);
-    clearTimeout(timer);
-    if (onCallerAbort) callerSignal.removeEventListener('abort', onCallerAbort);
+    stopWaitingForHeaders();
     if (response.status >= 300)
       return await cleanRejectedResponse(response, forwardedRequest, uploadController);
     return response;
   } catch (error) {
-    clearTimeout(timer);
-    if (onCallerAbort) callerSignal.removeEventListener('abort', onCallerAbort);
+    stopWaitingForHeaders();
     void operation.then(
       response => releaseLateResponse(response),
       () => {}
     );
+    cancelUnreadBody(forwardedRequest.body, forwardedRequest.bodyUsed);
     if (callerSignal.aborted) {
-      cancelUnreadBody(forwardedRequest.body, forwardedRequest.bodyUsed);
       throw error === timeoutError ? callerAbortReason(callerSignal) : error;
     }
-    if (timedOut || error === timeoutError) {
-      cancelUnreadBody(forwardedRequest.body, forwardedRequest.bodyUsed);
-      return outboundTimeout();
-    }
-    cancelUnreadBody(forwardedRequest.body, forwardedRequest.bodyUsed);
+    if (timedOut || error === timeoutError) return outboundTimeout();
     throw error;
   }
 }
@@ -346,8 +317,7 @@ export async function isolatedRepositoryOutbound(input: {
 
     const sessionSync =
       url.origin === CLOUD_AGENT_SESSION_SYNC_ORIGIN &&
-      ((method === 'PUT' && sessionSyncPut.test(path)) ||
-        (method === 'POST' && sessionSyncPost.test(path)));
+      cloudAgentSyncUploadSession(method, path) !== null;
     const startup =
       url.origin === workerOrigin &&
       ((method === 'GET' && runtimeArtifactPath.test(path)) ||
@@ -356,10 +326,7 @@ export async function isolatedRepositoryOutbound(input: {
       url.origin === workerOrigin && runtimeProxyGatewayInferencePath('provider', method, path);
     const inference = inferencePath ? isolatedRepositoryInferenceOperation(inferencePath) : null;
     const runtime =
-      url.origin === workerOrigin &&
-      (inference ||
-        (method === 'GET' && (modelCatalogPath.test(path) || runtimeBackendRead.test(path))) ||
-        (method === 'POST' && sessionIngestWrite.test(path)));
+      url.origin === workerOrigin && (inference || isRuntimeProxyEgressPath(method, path));
     if (!control && !startup && !runtime && !sessionSync) {
       cancelUnreadRequestBody(request);
       return destinationDenied();

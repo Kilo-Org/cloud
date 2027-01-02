@@ -14,6 +14,7 @@ import {
 import { is } from 'drizzle-orm';
 import { PgTable, getTableConfig } from 'drizzle-orm/pg-core';
 import * as schema from '../../src/db/schema';
+import { dropDatabase, waitForNoBackends } from './connection';
 import { TestDatabase, insertAccount, randomHash, sqlStateOf } from './harness';
 
 const factoryBindingCatalog = `SELECT
@@ -29,15 +30,64 @@ const expectedFactoryBinding = [
   { type: 'jsonb', required: false, read: true, insert: true, update: false },
 ];
 
+let migrations: Migration[];
+let builder: TestDatabase | undefined;
+const checkpoints = new Map<number, string>();
+
+const checkpointDatabase = (index: number): Promise<TestDatabase> => {
+  const template = checkpoints.get(index);
+  if (template === undefined) throw new Error(`No migration checkpoint at index ${index}`);
+  return TestDatabase.createFromTemplate(template);
+};
+
+beforeAll(async () => {
+  migrations = await loadMigrations();
+  const indices = [
+    migrations.findIndex(migration => migration.name.endsWith('_factory_workflow_binding.sql')),
+    migrations.findIndex(migration =>
+      migration.name.endsWith('_allow_account_erasure_cascade_deletes.sql')
+    ),
+    migrations.findIndex(migration =>
+      migration.name.endsWith('_authority_hold_recovery_required.sql')
+    ),
+    migrations.findIndex(migration =>
+      migration.name.endsWith('_third_party_client_cache_seconds.sql')
+    ),
+    migrations.findIndex(migration =>
+      migration.name.endsWith('_personal_pat_sso_provenance_validate_and_backfill.sql')
+    ),
+    migrations.findIndex(({ name }) => name.endsWith('_drizzle_baseline.sql')),
+  ].filter(index => index > 0);
+  const ordered = [...new Set(indices)].sort((a, b) => a - b);
+  builder = await TestDatabase.create('empty');
+  let applied = 0;
+  for (const index of ordered) {
+    if (index > applied) {
+      const admin = await builder.connect();
+      await applyMigrations(admin, migrations.slice(0, index));
+      await builder.endConnections();
+      await waitForNoBackends(builder.name);
+      applied = index;
+    }
+    const snapshot = await TestDatabase.createFromTemplate(builder.name);
+    checkpoints.set(index, snapshot.name);
+  }
+}, 60_000);
+
+afterAll(async () => {
+  for (const template of checkpoints.values()) await dropDatabase(template);
+  await builder?.drop();
+});
+
 describe('identity-store migrations', () => {
   let db: TestDatabase;
-  let migrations: Migration[];
 
   beforeAll(async () => {
     db = await TestDatabase.create('empty');
-    migrations = await loadMigrations();
+  }, 60_000);
+  afterAll(async () => {
+    await db.drop();
   });
-  afterAll(() => db.drop());
 
   it('apply to an empty database, and a second run applies nothing', async () => {
     const admin = await db.connect();
@@ -80,7 +130,7 @@ describe('identity-store migrations', () => {
     );
     expect(index).toBeGreaterThan(0);
     const { name } = migrations[index];
-    const empty = await TestDatabase.create('empty');
+    const empty = await checkpointDatabase(index);
     try {
       const admin = await empty.connect();
       await applyMigrations(admin, migrations.slice(0, index));
@@ -131,7 +181,7 @@ describe('identity-store migrations', () => {
       migration.name.endsWith('_allow_account_erasure_cascade_deletes.sql')
     );
     expect(index).toBeGreaterThan(0);
-    const empty = await TestDatabase.create('empty');
+    const empty = await checkpointDatabase(index);
     try {
       const admin = await empty.connect();
       await applyMigrations(admin, migrations.slice(0, index));
@@ -172,7 +222,7 @@ describe('identity-store migrations', () => {
     );
     expect(addIndex).toBeGreaterThan(0);
     expect(validateIndex).toBe(addIndex + 1);
-    const empty = await TestDatabase.create('empty');
+    const empty = await checkpointDatabase(addIndex);
     try {
       const admin = await empty.connect();
       await applyMigrations(admin, migrations.slice(0, addIndex));
@@ -272,7 +322,7 @@ describe('identity-store migrations', () => {
       migration.name.endsWith('_third_party_client_cache_seconds.sql')
     );
     expect(index).toBeGreaterThan(0);
-    const empty = await TestDatabase.create('empty');
+    const empty = await checkpointDatabase(index);
     try {
       const admin = await empty.connect();
       await applyMigrations(admin, migrations.slice(0, index));
@@ -311,7 +361,7 @@ describe('identity-store migrations', () => {
       migration.name.endsWith('_personal_pat_sso_provenance_validate_and_backfill.sql')
     );
     expect(index).toBeGreaterThan(0);
-    const empty = await TestDatabase.create('empty');
+    const empty = await checkpointDatabase(index);
     try {
       const admin = await empty.connect();
       await applyMigrations(admin, migrations.slice(0, index));
@@ -737,7 +787,7 @@ describe('identity-store migrations', () => {
 describe('one ledger across the Drizzle baseline', () => {
   it('upgrades populated legacy data, applies a journal entry, and rolls back only the failing file', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'uts-drizzle-rehearsal-'));
-    const db = await TestDatabase.create('empty');
+    let db: TestDatabase | undefined;
     try {
       await mkdir(path.join(dir, 'meta'));
       for (const file of ['0000_baseline.sql', 'meta/0000_snapshot.json']) {
@@ -777,10 +827,10 @@ describe('one ledger across the Drizzle baseline', () => {
       const manifest = await loadMigrations(MIGRATIONS_DIR, dir);
       const baseline = manifest.findIndex(({ name }) => name.endsWith('_drizzle_baseline.sql'));
       expect(baseline).toBeGreaterThan(0);
-      const legacy = manifest.slice(0, baseline);
-      const admin = await db.connect();
-      await applyMigrations(admin, legacy);
-      const owner = await db.connectAsOwner();
+      const rehearsalDb = await checkpointDatabase(baseline);
+      db = rehearsalDb;
+      const admin = await rehearsalDb.connect();
+      const owner = await rehearsalDb.connectAsOwner();
       const account = await insertAccount(owner);
       await expect(applyMigrations(admin, manifest)).rejects.toThrow('division by zero');
       const { rows } = await admin.query(`
@@ -801,7 +851,7 @@ describe('one ledger across the Drizzle baseline', () => {
       await expect(
         applyMigrations(admin, await loadMigrations(MIGRATIONS_DIR, dir))
       ).rejects.toThrow('Drizzle migrations may not control transactions');
-      const app = await db.connect('uts_app_a');
+      const app = await rehearsalDb.connect('uts_app_a');
       expect(
         (await app.query('SELECT id FROM uts.accounts WHERE id = $1', [account])).rows
       ).toEqual([{ id: account }]);
@@ -824,7 +874,7 @@ describe('one ledger across the Drizzle baseline', () => {
         'The Drizzle baseline artifact does not match its marker'
       );
     } finally {
-      await db.drop();
+      await db?.drop();
       await rm(dir, { recursive: true });
     }
   });

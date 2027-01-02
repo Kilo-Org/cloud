@@ -9,7 +9,12 @@
  */
 
 let enabled = true;
-const listeners = new Set<() => void>();
+// The switch value each subscriber last observed: its own snapshot at
+// subscribe time, then the last confirmed value it was told about. A silent
+// fail-closed update leaves these at the observed values so a later confirmed
+// value always reconciles a subscriber that attached while the switch was held
+// closed, even when it matches the pre-silent value.
+const listeners = new Map<() => void, boolean>();
 
 /**
  * Starting a Live Activity raises iOS's own "Allow Live Activities?" prompt.
@@ -56,18 +61,21 @@ export function subscribeNotificationPermissionGranted(listener: () => void): ()
   };
 }
 
-export function setLiveActivityEnabledValue(next: boolean): void {
-  if (next === enabled) {
+export function setLiveActivityEnabledValue(next: boolean, options?: { notify?: boolean }): void {
+  enabled = next;
+  if (options?.notify === false) {
     return;
   }
-  enabled = next;
-  for (const listener of listeners) {
-    listener();
+  for (const [listener, observed] of listeners) {
+    if (next !== observed) {
+      listeners.set(listener, next);
+      listener();
+    }
   }
 }
 
 export function subscribeLiveActivityEnabled(listener: () => void): () => void {
-  listeners.add(listener);
+  listeners.set(listener, enabled);
   return () => {
     listeners.delete(listener);
   };

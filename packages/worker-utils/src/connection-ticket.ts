@@ -1,5 +1,5 @@
 import { CONNECTION_TICKET_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
-import { sha256Hex } from './sha256.js';
+import { sha256Hex } from './sha256';
 
 const encoder = new TextEncoder();
 

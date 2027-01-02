@@ -1,5 +1,7 @@
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 
+import { COMMENT_KINDS } from '@kilocode/app-shared/pr-review';
+
 import { InvalidRouteState } from '@/components/invalid-route-state';
 import { PrCommentEditSheet } from '@/components/pr-review/discussion/pr-comment-edit-sheet';
 import { parseParam, parsePositiveIntParam } from '@/lib/route-params';
@@ -24,7 +26,7 @@ export default function PrCommentEditRoute() {
   const repo = parseParam(params.repo);
   const number = parsePositiveIntParam(params.number);
   const commentId = parsePositiveIntParam(params.commentId);
-  const kind = parseParam(params.kind, ['review', 'conversation'] as const);
+  const kind = parseParam(params.kind, COMMENT_KINDS);
   const body = parseParam(params.body);
 
   if (!owner || !repo || number === null || commentId === null || !kind || body === null) {

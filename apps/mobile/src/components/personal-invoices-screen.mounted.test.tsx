@@ -4,10 +4,11 @@
 // the organization suite drives its states.
 
 import { createElement, type ReactElement } from 'react';
+import { InfiniteQueryObserver, type QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, type ReactTestInstance } from '@/test/renderer';
-import { renderWithProviders } from '@/test/render-with-providers';
+import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 import { i18n } from '@/i18n';
 import { PersonalInvoicesScreen } from './personal-invoices-screen';
@@ -51,6 +52,11 @@ const emptyStates = vi.hoisted(() => ({
   }[],
 }));
 
+const personalInvoicesKeySentinel = vi.hoisted(() => [['user', 'invoicesPageSentinel']] as const);
+vi.mock('@/lib/invoices-query-key', () => ({
+  PERSONAL_INVOICES_QUERY_KEY: personalInvoicesKeySentinel,
+}));
+
 vi.mock('@/lib/hooks/use-personal-credits', () => ({
   usePersonalInvoicesPage: () => ({
     query: pageQuery,
@@ -60,8 +66,17 @@ vi.mock('@/lib/hooks/use-personal-credits', () => ({
   }),
 }));
 
+const useRouteForegroundRefreshMock = vi.hoisted(() =>
+  vi.fn<
+    (
+      queryKeys: readonly (readonly unknown[])[],
+      options?: { onRefresh?: () => void | Promise<void> }
+    ) => void
+  >()
+);
+
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
-  useRouteForegroundRefresh: vi.fn(),
+  useRouteForegroundRefresh: useRouteForegroundRefreshMock,
 }));
 
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
@@ -184,6 +199,103 @@ beforeEach(() => {
   screenHeaders.rendered = [];
   emptyStates.rendered = [];
   navigation.push.mockClear();
+  useRouteForegroundRefreshMock.mockClear();
+});
+
+const PERSONAL_INVOICES_KEY = personalInvoicesKeySentinel;
+const PERSONAL_INVOICES_QUERY_KEY = [
+  ...PERSONAL_INVOICES_KEY,
+  { input: { period: 'year' }, type: 'query' },
+] as const;
+
+type InvoicePage = { entries: readonly unknown[]; nextCursor: string | null; hasMore: boolean };
+
+function pageOf(ids: readonly string[], nextCursor: string | null = null): InvoicePage {
+  return { entries: ids.map(id => ({ ...INVOICE, id })), nextCursor, hasMore: nextCursor !== null };
+}
+
+function observePersonalInvoices(
+  queryClient: QueryClient,
+  options: {
+    answer: (pageParam: unknown) => Promise<InvoicePage>;
+    seed: { pages: InvoicePage[]; pageParams: unknown[] };
+  }
+): { requests: unknown[]; unsubscribe: () => void } {
+  queryClient.setQueryData(PERSONAL_INVOICES_QUERY_KEY, options.seed);
+  const requests: unknown[] = [];
+  const observer = new InfiniteQueryObserver(queryClient, {
+    queryKey: PERSONAL_INVOICES_QUERY_KEY,
+    queryFn: ({ pageParam }) => {
+      requests.push(pageParam);
+      return options.answer(pageParam);
+    },
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage: InvoicePage) => lastPage.nextCursor ?? undefined,
+    maxPages: 5,
+    staleTime: Infinity,
+    retry: false,
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+  return { requests, unsubscribe };
+}
+
+function registeredPersonalOnRefresh(): () => void | Promise<void> {
+  const options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
+  if (!options?.onRefresh) {
+    throw new Error('foreground refresh did not register an onRefresh handler');
+  }
+  return options.onRefresh;
+}
+
+describe('PersonalInvoicesScreen foreground refresh', () => {
+  it('registers the personal invoices page key prefix with a page-one reconcile handler', async () => {
+    await renderWithProviders(createElement(PersonalInvoicesScreen));
+
+    expect(useRouteForegroundRefreshMock).toHaveBeenCalledTimes(1);
+    expect(useRouteForegroundRefreshMock).toHaveBeenCalledWith([PERSONAL_INVOICES_KEY], {
+      onRefresh: expect.any(Function),
+    });
+  });
+
+  it('reconciles only page one of a mounted multi-page read, keeping retained pages in flight', async () => {
+    const queryClient = createTestQueryClient();
+    const refreshed = Promise.withResolvers<InvoicePage>();
+    const observed = observePersonalInvoices(queryClient, {
+      seed: {
+        pages: [pageOf(['in_1'], 'c2'), pageOf(['in_2'], 'c3'), pageOf(['in_3'])],
+        pageParams: ['cursor-oldest', 'c2', 'c3'],
+      },
+      answer: () => refreshed.promise,
+    });
+    const view = await renderWithProviders(createElement(PersonalInvoicesScreen), { queryClient });
+    const onRefresh = registeredPersonalOnRefresh();
+    expect(observed.requests).toEqual([]);
+
+    await act(() => {
+      void onRefresh();
+    });
+    await waitFor(() => observed.requests.length === 1);
+
+    expect(observed.requests).toEqual([undefined]);
+    expect(
+      queryClient.getQueryData<{ pages: unknown[] }>(PERSONAL_INVOICES_QUERY_KEY)?.pages
+    ).toHaveLength(3);
+
+    await act(() => {
+      // The server still offers another page: a prefix invalidation would fetch
+      // pages two and three, while the reconcile stops at page one.
+      refreshed.resolve(pageOf(['in_refreshed'], 'c2'));
+    });
+    await waitFor(() => queryClient.isFetching() === 0);
+    await waitFor(
+      () =>
+        queryClient.getQueryData<{ pages: unknown[] }>(PERSONAL_INVOICES_QUERY_KEY)?.pages
+          .length === 1
+    );
+    expect(observed.requests).toEqual([undefined]);
+    observed.unsubscribe();
+    view.unmount();
+  });
 });
 
 describe('PersonalInvoicesScreen header', () => {

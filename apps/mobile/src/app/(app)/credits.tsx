@@ -5,7 +5,7 @@ import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refr
 export default function CreditsRoute() {
   // The balance can change off-screen (another device, a grant); refresh it when
   // this modal regains foreground.
-  useRouteForegroundRefresh([[['user', 'getContextBalance']]]);
+  useRouteForegroundRefresh([[['user', 'getCreditSummary']]]);
   return (
     <CreditNativeIapOwner>
       <CreditPurchaseScreen />

@@ -1,6 +1,7 @@
 import { type Href } from 'expo-router';
 
 import { type AgentSessionRouterLike } from '@/components/agents/session-router-like';
+import { SESSION_HREF_PREFIX } from '@/lib/system-search-families';
 
 /**
  * Build the canonical agent-chat detail `Href` for a session, preserving the
@@ -26,8 +27,8 @@ export function getAgentSessionPath(
   ].filter(Boolean);
   return (
     params.length > 0
-      ? `/(app)/agent-chat/${encodeURIComponent(kiloSessionId)}?${params.join('&')}`
-      : `/(app)/agent-chat/${encodeURIComponent(kiloSessionId)}`
+      ? `${SESSION_HREF_PREFIX}${encodeURIComponent(kiloSessionId)}?${params.join('&')}`
+      : `${SESSION_HREF_PREFIX}${encodeURIComponent(kiloSessionId)}`
   ) as Href;
 }
 
@@ -82,4 +83,18 @@ export function getSpawnedAgentSessionPath(
   const separator = base.includes('?') ? '&' : '?';
   const cloned = options.cloned ? '&cloned=1' : '';
   return `${base}${separator}spawned=1${cloned}` as Href;
+}
+
+/**
+ * Replace the current route with the spawned-session detail path. Same
+ * stack-safe contract as `replaceWithAgentSession`: callers pass the
+ * stack-safe router, so the literal `replace` stays confined to this
+ * allowlisted navigation helper.
+ */
+export function replaceWithSpawnedAgentSession(
+  router: AgentSessionRouterLike,
+  kiloSessionId: string,
+  organizationId?: string
+): void {
+  router.replace(getSpawnedAgentSessionPath(kiloSessionId, organizationId));
 }

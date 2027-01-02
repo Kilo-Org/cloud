@@ -1,3 +1,5 @@
+import { isActiveAnalysisStatus } from '@kilocode/app-shared/security-agent';
+
 export { manualAnalysisAdmissionCopy } from './security-agent-command-copy';
 
 export const manualAnalysisCapacityFullCopy =
@@ -31,11 +33,7 @@ export function countOptimisticAdditionalAnalyses(params: {
       continue;
     }
     const finding = findingsById.get(findingId);
-    if (
-      !finding ||
-      finding.analysis_status === 'pending' ||
-      finding.analysis_status === 'running'
-    ) {
+    if (!finding || isActiveAnalysisStatus(finding.analysis_status)) {
       continue;
     }
     count += 1;
@@ -67,5 +65,5 @@ export function isAwaitingManualAnalysisAdmission(
   hasActiveStartCommand: boolean,
   analysisStatus: string | null | undefined
 ): boolean {
-  return hasActiveStartCommand && analysisStatus !== 'pending' && analysisStatus !== 'running';
+  return hasActiveStartCommand && !isActiveAnalysisStatus(analysisStatus);
 }

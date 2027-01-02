@@ -29,11 +29,7 @@ import {
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import * as z from 'zod';
 
-import {
-  diffLineNumber,
-  type ParsedDiffLine,
-  type ParsedPatch,
-} from './pr-review/diff/parse-patch';
+import { diffLineNumber, type ParsedDiffLine } from './pr-review/diff/parse-patch';
 
 type WorktreeChangesOutput =
   inferRouterOutputs<MobileRouter>['cloudAgentNext']['getWorktreeChanges'];
@@ -392,61 +388,6 @@ function collectSessionChangesPatchRows(patch: string): SessionChangesPatchRow[]
     }
   }
   return rows;
-}
-
-/**
- * The review quote line for a row that the diff view has already parsed. The
- * saved patch format terminates every line with a newline unless the row was
- * marked as having no newline at end of file.
- */
-export function sessionChangesQuoteLineFromParsedLine(
-  line: ParsedDiffLine
-): WorktreeReviewQuoteLine | null {
-  const position = sessionChangesReviewLineForParsedLine(line);
-  if (position === null || !Number.isSafeInteger(position.lineNumber) || position.lineNumber <= 0) {
-    return null;
-  }
-  const lineNumber = position.lineNumber;
-  let kind: WorktreeReviewQuoteLine['kind'] = 'context';
-  if (line.type === 'add') {
-    kind = 'addition';
-  } else if (line.type === 'del') {
-    kind = 'deletion';
-  }
-  return {
-    lineNumber,
-    kind,
-    text: line.noNewlineAtEndOfFile ? line.text : `${line.text}\n`,
-  };
-}
-
-/**
- * Quote lines for every row of a parsed patch, keyed by review side and line
- * number. Returns an empty map for CRLF patches: the diff parser strips `\r`,
- * so those rows cannot be quoted from parsed text without diverging from the
- * saved patch, and the review hook resolves them from the raw patch instead.
- */
-export function sessionChangesQuoteLinesForParsedPatch(
-  patch: string,
-  parsed: ParsedPatch
-): ReadonlyMap<string, SessionChangesResolvedQuoteLine> {
-  const index = new Map<string, SessionChangesResolvedQuoteLine>();
-  if (patch.includes('\r')) {
-    return index;
-  }
-  for (const hunk of parsed.hunks) {
-    for (const line of hunk.lines) {
-      const position = sessionChangesReviewLineForParsedLine(line);
-      const quoteLine = sessionChangesQuoteLineFromParsedLine(line);
-      if (position !== null && quoteLine !== null) {
-        const key = sessionChangesReviewLineKey(position.side, position.lineNumber);
-        if (!index.has(key)) {
-          index.set(key, { patch, line: quoteLine });
-        }
-      }
-    }
-  }
-  return index;
 }
 
 /** An O(1) row lookup for a patch, keyed by review side and line number. */

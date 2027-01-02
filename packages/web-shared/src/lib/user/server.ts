@@ -36,7 +36,10 @@ import { isDeviceSessionActive } from '@kilocode/web-shared/lib/auth/device-sess
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { requestOrganizationId } from '@kilocode/worker-utils/account-access';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
-import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import {
+  hasEffectiveOrganizationAccess,
+  hasOrganizationAccess,
+} from '@kilocode/worker-utils/organization-membership';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
@@ -623,6 +626,30 @@ export type BrowserSessionState =
   | (ActiveBrowserSession<string> & { isNewUser: boolean })
   | BrowserSessionFailure;
 
+function browserSessionStateFromResolution(
+  result: BrowserSessionResolution | null
+): BrowserSessionState {
+  if (result === null) return { status: 'signed_out' };
+  switch (result.status) {
+    case 'signed_in':
+      if (result.expires === null) throw new Error('Browser session has no verified expiry');
+      return {
+        status: result.status,
+        family: result.family,
+        expires: result.expires,
+        isNewUser: result.auth.isNewUser === true,
+      };
+    case 'signed_out':
+      return result.retirement === undefined
+        ? { status: result.status }
+        : { status: result.status, retirement: result.retirement };
+    case 'unavailable':
+      return { status: result.status, retryAfterSeconds: result.retryAfterSeconds };
+    case 'refused':
+      return { status: result.status, httpStatus: result.httpStatus };
+  }
+}
+
 export type BrowserSessionStateReadOptions = {
   /** Reuse a browser-authority snapshot already read for the same request. */
   authorityRead?: BrowserAuthorityRead;
@@ -642,31 +669,49 @@ async function resolveBrowserSessionState(options: BrowserSessionStateReadOption
     authorityRead: options.authorityRead,
   });
   if (result === null) return { state: { status: 'signed_out' } };
-  const { status, authorityRead } = result;
-  switch (status) {
-    case 'signed_in':
-      if (result.expires === null) throw new Error('Browser session has no verified expiry');
+  return {
+    state: browserSessionStateFromResolution(result),
+    authorityRead: result.authorityRead,
+    ...(result.status === 'signed_in' ? { user: result.auth.user } : {}),
+  };
+}
+
+/**
+ * Resolves the scoped UTS browser session when the request has a current scoped UTS authority,
+ * and otherwise returns the browser-session state from the same single resolution. A fallback
+ * UTS cookie that is not backed by the current scoped authority is never returned as a session.
+ */
+export async function readScopedUtsBrowserSessionOrState(
+  requestHeaders: Headers
+): Promise<
+  | { kind: 'session'; session: ScopedUtsBrowserSession }
+  | { kind: 'state'; state: BrowserSessionState }
+> {
+  const result = await resolveBrowserSession({ adminOnly: false }, requestHeaders.get('cookie'), {
+    includeVerifiedExpiry: true,
+    requestHeaders,
+  });
+  if (result?.authorityRead?.kind === 'current') {
+    if (result.status === 'refused' && result.restrictedSession) {
+      return { kind: 'session', session: result.restrictedSession };
+    }
+    if (result.status === 'signed_in' && result.family === 'uts' && result.auth.webSessionId) {
+      const { user, webSessionId, ssoSourceOrganizationId, browserSessionSsoOrganization } =
+        result.auth;
       return {
-        state: {
-          status,
-          family: result.family,
-          expires: result.expires,
-          isNewUser: result.auth.isNewUser === true,
+        kind: 'session',
+        session: {
+          status: 'active',
+          user,
+          userId: user.id,
+          sessionId: webSessionId,
+          ...(ssoSourceOrganizationId === undefined ? {} : { ssoSourceOrganizationId }),
+          ...(browserSessionSsoOrganization === undefined ? {} : { browserSessionSsoOrganization }),
         },
-        authorityRead,
-        user: result.auth.user,
       };
-    case 'signed_out':
-      return {
-        state:
-          result.retirement === undefined ? { status } : { status, retirement: result.retirement },
-        authorityRead,
-      };
-    case 'unavailable':
-      return { state: { status, retryAfterSeconds: result.retryAfterSeconds }, authorityRead };
-    case 'refused':
-      return { state: { status, httpStatus: result.httpStatus }, authorityRead };
+    }
   }
+  return { kind: 'state', state: browserSessionStateFromResolution(result) };
 }
 
 export async function getBrowserSessionState(
@@ -773,7 +818,66 @@ export type RequiredPermissions = {
    * is returned for a credential exchange that would otherwise repeat the verification.
    */
   verifyBearerForPolicy?: true;
+  /**
+   * Runs after stateless bearer verification and before the first primary account read, so a
+   * route can parse its request body before that read observes account revocation state.
+   */
+  beforeVerifiedBearerPolicyRead?: () => Promise<void>;
 };
+
+/**
+ * The verified bearer facts reusability depends on, spelled structurally so consumers that only
+ * carry the proof type do not pull the token-policy module into their type program.
+ */
+type VerifiedCloudAgentBearerContext = {
+  readonly userId: string;
+  readonly claims: {
+    readonly exp: number;
+    readonly env?: string;
+    readonly apiTokenPepper?: string | null;
+    readonly deviceSessionId?: string;
+    readonly cloudAgentAuthority?: CloudAgentAuthority;
+  };
+};
+
+/**
+ * Proof that a Cloud Agent bearer was verified on the primary database for this exact request:
+ * its verified credential, primary user row, direct organization membership and raw-bearer digest.
+ * Only the module's verifier can mint one; callers check the brand with
+ * `isVerifiedCloudAgentBearerAuth` and bind it to the presented bearer digest.
+ */
+export type VerifiedCloudAgentBearerAuth = {
+  readonly verifiedBearer: VerifiedCloudAgentBearerContext;
+  readonly user: User;
+  readonly directOrganizationId: string | null;
+  readonly verifiedDeviceSessionId: string | null;
+  readonly bearerDigest: string;
+};
+
+const verifiedCloudAgentBearerAuths = new WeakSet<VerifiedCloudAgentBearerAuth>();
+
+/** Whether `value` is a proof minted by this module's verifier. */
+export function isVerifiedCloudAgentBearerAuth(
+  value: unknown
+): value is VerifiedCloudAgentBearerAuth {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    verifiedCloudAgentBearerAuths.has(value as VerifiedCloudAgentBearerAuth)
+  );
+}
+
+function mintVerifiedCloudAgentBearerAuth(proof: {
+  verifiedBearer: VerifiedKiloBearerContext;
+  user: User;
+  directOrganizationId: string | null;
+  verifiedDeviceSessionId: string | null;
+  bearerDigest: string;
+}): VerifiedCloudAgentBearerAuth {
+  const auth = Object.freeze({ ...proof });
+  verifiedCloudAgentBearerAuths.add(auth);
+  return auth;
+}
 
 export type GetAuthResponse =
   | {
@@ -833,6 +937,7 @@ export type GetAuthResponse =
       tokenSource?: string;
       deviceSessionId?: string;
       verifiedBearer?: undefined;
+      verifiedCloudAgentAuth?: undefined;
       cloudAgentAuthority?: CloudAgentAuthority;
       cloudAgentRuntimeProxied?: undefined;
       credential?: undefined;
@@ -899,6 +1004,12 @@ export type GetAuthResponse =
       deviceSessionId?: string;
       /** Verified once under the legacy token policy when `verifyBearerForPolicy` was requested. */
       verifiedBearer?: VerifiedKiloBearerContext;
+      /**
+       * The reusable proof of a verified Cloud Agent bearer: the verified credential, the primary
+       * user row and the direct organization membership check that authorized it. Unforgeable;
+       * read only through `isVerifiedCloudAgentBearerAuth`.
+       */
+      verifiedCloudAgentAuth?: VerifiedCloudAgentBearerAuth;
       cloudAgentAuthority?: CloudAgentAuthority;
       /** True only for a token whose runtime claim the Cloud Agent runtime proxy attested. */
       cloudAgentRuntimeProxied?: boolean;
@@ -2318,6 +2429,7 @@ async function resolveUserFromVerifiedBearerPolicy(
 
   const kiloUserId = verified.userId;
   const deviceSessionId = claims.deviceSessionId;
+  await opts.beforeVerifiedBearerPolicyRead?.();
   return withLegacyAccountCheck(async () => {
     const user = await findUserById(kiloUserId, db);
     if (!user) {
@@ -2361,6 +2473,7 @@ async function resolveUserFromVerifiedBearerPolicy(
       deviceSessionCheck: 'primary',
       cloudAgentAuthority: scope,
       cloudAgentRuntimeProxied,
+      ...(scope === undefined ? {} : { requireDirectOrganizationMembership: true as const }),
     });
     if (scope && !isCloudAgentAuthorityHttpPathAllowed(scope, opts.requestPathname)) {
       return authError(401, 'Cloud Agent authority has expired', scope.ownerId, {
@@ -2375,11 +2488,30 @@ async function resolveUserFromVerifiedBearerPolicy(
       opts.expectedAudience !== undefined
         ? readVerifiedControlTokenSsoOrganizationId(claims, opts.expectedAudience)
         : undefined;
+    let verifiedCloudAgentAuth: VerifiedCloudAgentBearerAuth | undefined;
+    if (
+      (opts.expectedAudience ?? KILO_API_AUDIENCE) === KILO_API_AUDIENCE &&
+      !opts.allowRefusedAccountSelfCleanup &&
+      !opts.DANGEROUS_allowBlockedUsers &&
+      verified.userId === result.user.id &&
+      claims.env === process.env.NODE_ENV &&
+      claims.apiTokenPepper === result.user.api_token_pepper &&
+      (scope === undefined || (organizationId ?? null) === scope.organizationId)
+    ) {
+      verifiedCloudAgentAuth = mintVerifiedCloudAgentBearerAuth({
+        verifiedBearer: verified,
+        user: result.user,
+        directOrganizationId: scope?.organizationId ?? null,
+        verifiedDeviceSessionId: claims.deviceSessionId ?? null,
+        bearerDigest: createHash('sha256').update(credential).digest('hex'),
+      });
+    }
     return {
       ...result,
       ...(signedOrganizationId === undefined ? {} : { signedOrganizationId }),
       ...(controlTokenSsoOrganizationId === undefined ? {} : { controlTokenSsoOrganizationId }),
       verifiedBearer: verified,
+      ...(verifiedCloudAgentAuth === undefined ? {} : { verifiedCloudAgentAuth }),
     };
   });
 }
@@ -2877,6 +3009,11 @@ type UserAuthorizationRequest = {
   deviceSessionId?: string;
   deviceSessionCheck?: 'cached' | 'primary';
   cloudAgentAuthority?: CloudAgentAuthority;
+  /**
+   * Require a direct membership in the live organization on the primary database rather than the
+   * effective (including inherited parent-organization) access used for ordinary reads.
+   */
+  requireDirectOrganizationMembership?: true;
   /** True only for a token whose runtime claim the Cloud Agent runtime proxy attested. */
   cloudAgentRuntimeProxied?: boolean;
   /** A UTS path: refusal logs keep their fixed reason and name no account. */
@@ -2938,6 +3075,7 @@ async function validateUserAuthorization({
   deviceSessionId,
   deviceSessionCheck,
   cloudAgentAuthority,
+  requireDirectOrganizationMembership,
   cloudAgentRuntimeProxied,
   webSession,
   anonymousTelemetry,
@@ -3087,8 +3225,10 @@ async function validateUserAuthorization({
     // not follow inheritance. A route that opts into `organizationMembership:
     // 'route'` reads membership itself in the query that serves its data.
     if (
-      opts.organizationMembership !== 'route' &&
-      !(await hasEffectiveOrganizationAccess(fromDb, { kiloUserId, organizationId }))
+      (opts.organizationMembership !== 'route' || requireDirectOrganizationMembership === true) &&
+      !(await (requireDirectOrganizationMembership === true
+        ? hasOrganizationAccess(fromDb, { kiloUserId, organizationId })
+        : hasEffectiveOrganizationAccess(fromDb, { kiloUserId, organizationId })))
     ) {
       return authError(403, 'Access denied (not a member of the organization)', loggedUserId, {
         authorizationRefused: true,

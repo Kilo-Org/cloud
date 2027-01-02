@@ -273,10 +273,11 @@ describe('foldSessionLiveSummary', () => {
         todos: [
           { content: 'a', status: 'complete' },
           { content: 'b', status: 'done' },
+          { content: 'c' },
         ],
       }),
     ]);
-    expect(state.plan).toEqual({ done: 0, total: 2, current: null });
+    expect(state.plan).toEqual({ done: 0, total: 3, current: null });
   });
 
   it('drops the plan when every todo is cancelled', () => {

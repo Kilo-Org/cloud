@@ -41,6 +41,7 @@ import {
   deletionManualSearchHref,
 } from '@/lib/user/deletion-queue/deletion-hints';
 import {
+  isActiveRequestStatus,
   isAttentionTaskStatus,
   isSuccessfulTaskStatus,
 } from '@/lib/user/deletion-queue/deletion-types';
@@ -81,7 +82,10 @@ export function DeletionQueueDetailContent({
   const [action, setAction] = useState<ActionDialog | null>(null);
   const detailQuery = useQuery({
     ...trpc.admin.userDeletionQueue.detail.queryOptions({ requestId }),
-    refetchInterval: 15_000,
+    refetchInterval: query => {
+      const status = query.state.data?.request.status;
+      return status !== undefined && isActiveRequestStatus(status) ? 15_000 : false;
+    },
   });
 
   const invalidate = async () => {

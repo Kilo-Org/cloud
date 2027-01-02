@@ -9,7 +9,7 @@
     "test:watch": "vitest",
     "perf:qualify": "node --import tsx scripts/perf-qualify.mjs",
     "perf:budget": "node scripts/perf-budget.mjs",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/session-sync/src services/session-sync/test services/session-sync/scripts"
   },
   "dependencies": {
@@ -29,7 +29,7 @@
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "drizzle-kit": "catalog:",
     "jsonc-parser": "3.3.1",
     "tsx": "catalog:",

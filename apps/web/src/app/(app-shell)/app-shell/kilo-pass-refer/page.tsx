@@ -1,19 +1,13 @@
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
-import { referral_codes } from '@kilocode/db/schema';
 import { ImpactReferralProduct } from '@kilocode/db/schema-types';
-import { db } from '@kilocode/web-shared/lib/drizzle';
 import { requireAppShellUser } from '@/lib/app-shell/session';
 import {
   getImpactAdvocateProgramKeyForProduct,
   getImpactAdvocateWidgetId,
   issueImpactAdvocateVerifiedAccessToken,
 } from '@/lib/impact/advocate';
-import {
-  countryCodeFromHeaders,
-  localeFromHeaders,
-  queueImpactAdvocateSelfRegistration,
-} from '@/lib/impact/referral';
+import { prepareImpactAdvocateReferralSharing } from '@/lib/impact/referral';
 import { KiloPassReferralWidget } from '../components/referral-widget';
 import { ShellOutcome } from '../components/shell-outcome';
 
@@ -21,13 +15,6 @@ export const metadata: Metadata = {
   title: 'Share Kilo Pass',
   robots: { index: false, follow: false },
 };
-
-async function ensureInternalReferralCode(userId: string): Promise<void> {
-  await db
-    .insert(referral_codes)
-    .values({ kilo_user_id: userId, code: crypto.randomUUID() })
-    .onConflictDoNothing({ target: [referral_codes.kilo_user_id] });
-}
 
 function unavailableOutcome() {
   return (
@@ -73,13 +60,11 @@ export default async function AppShellKiloPassReferPage() {
     const now = new Date();
     token = await issueImpactAdvocateVerifiedAccessToken(user, now, { programKey });
     if (token) {
-      await ensureInternalReferralCode(user.id);
       const requestHeaders = await headers();
-      await queueImpactAdvocateSelfRegistration({
+      await prepareImpactAdvocateReferralSharing({
         programKey,
         user,
-        locale: localeFromHeaders(requestHeaders),
-        countryCode: countryCodeFromHeaders(requestHeaders),
+        headers: requestHeaders,
       });
     }
   } catch (error) {

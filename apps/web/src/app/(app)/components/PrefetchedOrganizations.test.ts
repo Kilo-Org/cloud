@@ -1,11 +1,6 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import {
-  HydrationBoundary,
-  QueryClient,
-  QueryClientProvider,
-  hydrate,
-} from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -14,6 +9,7 @@ import {
   ORGANIZATIONS_PREFETCH_TIMEOUT_MS,
   PrefetchedOrganizations,
 } from './PrefetchedOrganizations';
+import { hydratedQueryData } from '@/tests/helpers/react-tree.helper';
 
 // The component relies on the automatic JSX runtime; jest's classic transform
 // emits `React.createElement`, so expose React globally as the sibling
@@ -27,30 +23,12 @@ jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: jest.fn(() => ({
     organizations: {
-      list: { queryOptions: () => ({ queryKey: ['organizations'], queryFn: () => [] }) },
+      listSidebar: { queryOptions: () => ({ queryKey: ['organizations'], queryFn: () => [] }) },
     },
   })),
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
-
-type TestElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
-type TestElement = React.ReactElement<TestElementProps>;
-
-function collectElements(node: React.ReactNode): TestElement[] {
-  if (!React.isValidElement<TestElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
-
-function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
-  if (!boundary) throw new Error('missing HydrationBoundary');
-  const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
-  const data = client.getQueryData(key);
-  client.clear();
-  return data;
-}
 
 describe('PrefetchedOrganizations user seed', () => {
   beforeEach(() => {
@@ -240,7 +218,7 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
     const attempts = jest.fn().mockRejectedValue(new Error('Organization query failed'));
     jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
       organizations: {
-        list: { queryOptions: () => ({ queryKey: ['organizations'], queryFn: attempts }) },
+        listSidebar: { queryOptions: () => ({ queryKey: ['organizations'], queryFn: attempts }) },
       },
     } as unknown as ReturnType<typeof createTRPCOptionsProxy>);
 
@@ -276,7 +254,7 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
       user: { id: 'user-1' },
     } as Awaited<ReturnType<typeof createTRPCContext>>);
     jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
-      organizations: { list: { queryOptions } },
+      organizations: { listSidebar: { queryOptions } },
     } as unknown as ReturnType<typeof createTRPCOptionsProxy>);
 
     const prefetch = PrefetchedOrganizations({
@@ -296,6 +274,58 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
     expect(hydratedQueryData(tree, ['organizations'])).toBeUndefined();
   });
 
+  it('shares the full organization read on seat-bearing routes and derives the sidebar entry', async () => {
+    jest.mocked(createTRPCContext).mockResolvedValueOnce({
+      user: { id: 'user-1' },
+    } as Awaited<ReturnType<typeof createTRPCContext>>);
+    const sidebarQuery = jest.fn(() => {
+      throw new Error('sidebar query must not run when derived');
+    });
+    const listQuery = jest.fn().mockResolvedValue([
+      {
+        organizationId: 'org-1',
+        organizationName: 'Org 1',
+        role: 'owner',
+        inheritedChildren: [],
+        memberCount: 2,
+        balance: 5,
+      },
+    ]);
+    jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
+      organizations: {
+        list: {
+          queryOptions: () => ({
+            queryKey: ['organizations', 'list'],
+            queryFn: listQuery,
+          }),
+        },
+        listSidebar: {
+          queryOptions: () => ({
+            queryKey: ['organizations', 'listSidebar'],
+            queryFn: sidebarQuery,
+          }),
+        },
+      },
+    } as unknown as ReturnType<typeof createTRPCOptionsProxy>);
+
+    const tree = await PrefetchedOrganizations({
+      pathname: '/profile',
+      children: React.createElement('span', null, 'app shell'),
+    });
+
+    expect(listQuery).toHaveBeenCalledTimes(1);
+    expect(sidebarQuery).not.toHaveBeenCalled();
+    expect(hydratedQueryData(tree, ['organizations', 'listSidebar'])).toEqual([
+      {
+        organizationId: 'org-1',
+        organizationName: 'Org 1',
+        role: 'owner',
+        inheritedChildren: [],
+      },
+    ]);
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+  });
+
   it('leaves no request-scoped query gc timers after a successful prefetch', async () => {
     jest.useFakeTimers();
     jest.mocked(createTRPCContext).mockResolvedValueOnce({
@@ -306,7 +336,7 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
       queryFn: () => Promise.resolve([{ id: 'org-1' }]),
     }));
     jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
-      organizations: { list: { queryOptions } },
+      organizations: { listSidebar: { queryOptions } },
     } as unknown as ReturnType<typeof createTRPCOptionsProxy>);
 
     const tree = await PrefetchedOrganizations({
@@ -326,7 +356,7 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
     } as Awaited<ReturnType<typeof createTRPCContext>>);
     jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
       organizations: {
-        list: {
+        listSidebar: {
           queryOptions: () => ({
             queryKey: ['organizations'],
             queryFn: () =>

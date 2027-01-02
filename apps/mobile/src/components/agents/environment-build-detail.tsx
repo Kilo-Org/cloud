@@ -69,6 +69,8 @@ type EnvironmentBuildDetailProps = {
    * choosing it, so only a press on the list row commits the environment.
    */
   onClose: () => void;
+  /** Render the sheet header; callers that own the sheet header pass false. */
+  showHeader?: boolean;
 };
 
 /**
@@ -85,6 +87,7 @@ export function EnvironmentBuildDetail({
   onRetryBuildStatus,
   onBack,
   onClose,
+  showHeader = true,
 }: Readonly<EnvironmentBuildDetailProps>) {
   const { t, i18n } = useTranslation();
   const trpc = useTRPC();
@@ -192,16 +195,18 @@ export function EnvironmentBuildDetail({
       {/* Same surface rule as the list view this replaces: no status-bar
           clearance on a content-sized sheet, and the sheet's card surface
           behind the header so header and body read as one. */}
-      <SheetHeader
-        title={environment.name}
-        onCancel={onBack}
-        cancelLabel={t('common.back')}
-        onDone={onClose}
-        doneDisabled={isSubmitting}
-        topInset="never"
-        underHandle
-        surfaceClassName="bg-card"
-      />
+      {showHeader ? (
+        <SheetHeader
+          title={environment.name}
+          onCancel={onBack}
+          cancelLabel={t('common.back')}
+          onDone={onClose}
+          doneDisabled={isSubmitting}
+          topInset="never"
+          underHandle
+          surfaceClassName="bg-card"
+        />
+      ) : null}
       <View className="gap-3 px-4 pb-4 pt-2">
         {status === undefined ? (
           <BuildStatusPending failed={buildStatusFailed} onRetry={onRetryBuildStatus} />

@@ -9,16 +9,6 @@ export type BitbucketCloneUrlResult =
     }
   | { success: false; reason: 'invalid_bitbucket_url' };
 
-const UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const PROVIDER_UUID_PATTERN = new RegExp(`^(?:\\{(${UUID_PATTERN})\\}|(${UUID_PATTERN}))$`, 'i');
-
-export function normalizeBitbucketUuid(value: string): string | null {
-  const match = PROVIDER_UUID_PATTERN.exec(value);
-  if (!match) return null;
-  const uuid = match[1] ?? match[2];
-  return uuid ? uuid.toLowerCase() : null;
-}
-
 function normalizePathSegment(value: string): string | null {
   let decoded: string;
   try {

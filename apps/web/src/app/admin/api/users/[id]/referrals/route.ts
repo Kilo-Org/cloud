@@ -3,7 +3,16 @@ import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, referral_code_usages, referral_codes } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { and, desc, eq, lt, lte, or } from 'drizzle-orm';
+import {
+  decodeTimestampIdCursor,
+  encodeTimestampIdCursor,
+  type TimestampIdCursor,
+} from '@/lib/timestamp-cursor';
+
+const DEFAULT_LIMIT = 50;
+const MAX_LIMIT = 100;
+const MAX_CURSOR_LENGTH = 512;
 
 type ReferredUser = {
   id: string;
@@ -20,16 +29,51 @@ export type AdminUserReferralsResponse = {
   code: { code: string; maxRedemptions: number } | null;
   referrers: ReferredUser[];
   referredUsers: ReferredUser[];
+  nextCursor: string | null;
+  hasMore: boolean;
 };
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ): Promise<NextResponse<{ error: string } | AdminUserReferralsResponse>> {
   const { authFailedResponse } = await getUserFromAuth({ adminOnly: true });
   if (authFailedResponse) return authFailedResponse;
 
   const userId = (await params).id;
+
+  const searchParams = new URL(request.url).searchParams;
+  const rawLimit = searchParams.get('limit');
+  let limit = DEFAULT_LIMIT;
+  if (rawLimit !== null) {
+    if (!/^[1-9]\d*$/.test(rawLimit)) {
+      return NextResponse.json({ error: 'Invalid limit' }, { status: 400 });
+    }
+    limit = Number(rawLimit);
+    if (!Number.isSafeInteger(limit) || limit > MAX_LIMIT) {
+      return NextResponse.json({ error: 'Invalid limit' }, { status: 400 });
+    }
+  }
+
+  const rawCursor = searchParams.get('cursor');
+  let cursor: TimestampIdCursor | null = null;
+  if (rawCursor !== null) {
+    cursor = decodeTimestampIdCursor(rawCursor, { maxLength: MAX_CURSOR_LENGTH });
+    if (!cursor) {
+      return NextResponse.json({ error: 'Invalid cursor' }, { status: 400 });
+    }
+  }
+
+  const referredWhere = cursor
+    ? and(
+        eq(referral_code_usages.referring_kilo_user_id, userId),
+        lte(referral_code_usages.created_at, cursor.createdAt),
+        or(
+          lt(referral_code_usages.created_at, cursor.createdAt),
+          lt(referral_code_usages.id, cursor.id)
+        )
+      )
+    : eq(referral_code_usages.referring_kilo_user_id, userId);
 
   const [userRows, referrerRows, referredRows] = await Promise.all([
     readDb
@@ -64,10 +108,14 @@ export async function GET(
         created_at: kilocode_users.created_at,
         paid_at: referral_code_usages.paid_at,
         amount_usd: referral_code_usages.amount_usd,
+        usage_created_at: referral_code_usages.created_at,
+        usage_id: referral_code_usages.id,
       })
       .from(referral_code_usages)
       .innerJoin(kilocode_users, eq(kilocode_users.id, referral_code_usages.redeeming_kilo_user_id))
-      .where(eq(referral_code_usages.referring_kilo_user_id, userId)),
+      .where(referredWhere)
+      .orderBy(desc(referral_code_usages.created_at), desc(referral_code_usages.id))
+      .limit(limit + 1),
   ]);
 
   const userRow = userRows[0];
@@ -94,7 +142,15 @@ export async function GET(
       }) satisfies ReferredUser
   );
 
-  const referredUsers = referredRows.map(
+  const hasMore = referredRows.length > limit;
+  const pageRows = hasMore ? referredRows.slice(0, limit) : referredRows;
+  const lastRow = pageRows[pageRows.length - 1];
+  const nextCursor =
+    hasMore && lastRow
+      ? encodeTimestampIdCursor({ createdAt: lastRow.usage_created_at, id: lastRow.usage_id })
+      : null;
+
+  const referredUsers = pageRows.map(
     row =>
       ({
         id: row.id,
@@ -112,6 +168,8 @@ export async function GET(
     code,
     referrers,
     referredUsers,
+    nextCursor,
+    hasMore,
   };
 
   return NextResponse.json(payload, { status: 200 });

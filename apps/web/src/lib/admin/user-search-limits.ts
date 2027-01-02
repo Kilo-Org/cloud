@@ -1,0 +1,2 @@
+export const DEFAULT_SEARCH_USERS_LIMIT = 10;
+export const MAX_SEARCH_USERS_LIMIT = 100;

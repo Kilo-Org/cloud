@@ -80,11 +80,13 @@ describe('balance reads and usage funding', () => {
       balance: 0,
       microdollars_used: 0,
       total_microdollars_acquired: 0,
+      next_credit_expiration_at: null,
     });
     expect(await getBalanceForUser(user, { forceRefresh: true })).toEqual({
       balance: 0,
       microdollars_used: 0,
       total_microdollars_acquired: 0,
+      next_credit_expiration_at: null,
     });
     await finishDeferredWork();
     expect(maybePerformAutoTopUp).not.toHaveBeenCalled();
@@ -101,6 +103,7 @@ describe('balance reads and usage funding', () => {
       balance: 0,
       microdollars_used: 4_000_000,
       total_microdollars_acquired: 4_000_000,
+      next_credit_expiration_at: null,
     });
     await finishDeferredWork();
     expect(maybePerformAutoTopUp).not.toHaveBeenCalled();

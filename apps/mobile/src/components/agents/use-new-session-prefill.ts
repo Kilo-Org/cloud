@@ -155,10 +155,12 @@ export function useNewSessionPrefillTargets(input: UseNewSessionPrefillTargetsIn
     hasAppliedRepo.current = true;
   }
 
+  let routeRepoSeedApplied = false;
   if (!hasAppliedRepo.current && reposSettled && !selectedRepo) {
     hasAppliedRepo.current = true;
     const resolved = resolvePrefillRepoSelection(repositories, prefill);
     if (resolved) {
+      routeRepoSeedApplied = true;
       setIsSeededRepoSelection(true);
       setSelectedRepoState(resolved);
     }
@@ -198,6 +200,12 @@ export function useNewSessionPrefillTargets(input: UseNewSessionPrefillTargetsIn
      * visible to its caller.
      */
     storedRepoSeedPending,
+    /**
+     * Whether this render is applying the route prefill's repository. True for
+     * the render pass that seeds the selection, before the seeded state is
+     * visible to its caller.
+     */
+    routeRepoSeedApplied,
     /** Whether the route prefill can still replace the selection. */
     repoSeedPending: isRepoSeedPending({
       prefillRepo: prefill.repo,

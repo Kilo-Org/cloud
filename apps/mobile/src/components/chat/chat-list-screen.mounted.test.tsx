@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatListScreen } from '@/components/chat/chat-list-screen';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { i18n } from '@/i18n';
+import { announceForA11y } from '@/lib/a11y/announce';
 import type * as ChatModelOptionsModule from '@/lib/chat/use-chat-model-options';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { type StoredChatBackend } from '@/lib/chat/backend-store';
@@ -28,6 +29,11 @@ const state = vi.hoisted(() => ({
   toastError: vi.fn<(message: string, options?: unknown) => void>(),
   toastDismiss: vi.fn<(id?: string | number) => void>(),
   chats: [] as { sessionId: string; model: string; title: string; updatedAt: number }[],
+  hasMore: false,
+  isLoadingMore: false,
+  loadMoreError: false,
+  loadMore: vi.fn<() => void>(),
+  retryLoadMore: vi.fn<() => void>(),
   backends: [] as StoredChatBackend[],
   // The list read's own answer: only an answered list may say there are no
   // chats (see `selectChatListSurface`).
@@ -64,6 +70,14 @@ vi.mock('@/lib/chat/use-chat', () => ({
     remove: async () => {
       await Promise.resolve();
     },
+    rename: async () => {
+      await Promise.resolve();
+    },
+    hasMore: state.hasMore,
+    isLoadingMore: state.isLoadingMore,
+    loadMoreError: state.loadMoreError,
+    loadMore: state.loadMore,
+    retryLoadMore: state.retryLoadMore,
   }),
 }));
 vi.mock('@/lib/chat/layers', () => ({ rememberModelFacts: () => undefined }));
@@ -161,6 +175,9 @@ let view: Awaited<ReturnType<typeof renderWithProviders>> | undefined = undefine
 beforeEach(() => {
   vi.clearAllMocks();
   state.chats = [];
+  state.hasMore = false;
+  state.isLoadingMore = false;
+  state.loadMoreError = false;
   state.backends = [];
   state.listAnswered = true;
   state.listFailed = false;
@@ -327,6 +344,38 @@ describe('the list body names what it knows', () => {
     expect(bodyNodes(tree, 'EmptyState')).toHaveLength(0);
   });
 
+  it('loads another page on end reached and keeps its failure retryable', async () => {
+    state.chats = [
+      { sessionId: 's1', model: 'm1', title: 'First chat', updatedAt: 2 },
+      { sessionId: 's2', model: 'm1', title: 'Older chat', updatedAt: 1 },
+    ];
+    state.hasMore = true;
+    const tree = await mount();
+    const list = bodyNodes(tree, 'FlashList')[0];
+    if (list === undefined) {
+      throw new Error('missing FlashList');
+    }
+    (list.props.onEndReached as () => void)();
+    expect(state.loadMore).toHaveBeenCalledTimes(1);
+
+    view?.unmount();
+    state.loadMoreError = true;
+    const failed = await mount();
+    const failedList = bodyNodes(failed, 'FlashList')[0];
+    if (failedList === undefined) {
+      throw new Error('missing FlashList');
+    }
+    expect(failedList.props.data).toHaveLength(2);
+    (failedList.props.onEndReached as () => void)();
+    expect(state.loadMore).toHaveBeenCalledTimes(1);
+    const footer = failedList.props.ListFooterComponent as {
+      props: { onPress?: () => void };
+    };
+    expect(footer.props.onPress).toBeTypeOf('function');
+    footer.props.onPress?.();
+    expect(state.retryLoadMore).toHaveBeenCalledTimes(1);
+  });
+
   it('passes the chat list array to FlashList without copying it across renders', async () => {
     const chats = [{ sessionId: 's1', model: 'm1', title: 'First chat', updatedAt: 1 }];
     state.chats = chats;
@@ -418,6 +467,7 @@ describe('starting a chat from the list', () => {
     expect(state.newChat).toHaveBeenCalledWith(expect.anything(), { model: 'm1', effort: null });
     expect(state.push).toHaveBeenCalledWith('/(app)/(tabs)/(4_chat)/session-1');
     expect(state.toastError).not.toHaveBeenCalled();
+    expect(announceForA11y).not.toHaveBeenCalled();
     // A failure left on screen from an earlier attempt is moot now.
     expect(state.toastDismiss).toHaveBeenCalledWith('chat-start-failed');
   });
@@ -436,6 +486,7 @@ describe('starting a chat from the list', () => {
       duration: Infinity,
       closeButton: true,
     });
+    expect(announceForA11y).toHaveBeenCalledWith('the store is not open');
     expect(state.push).not.toHaveBeenCalled();
   });
 

@@ -12,7 +12,6 @@ import { buildControlPlaneSessionRegistration } from '../../src/control-plane/se
 import { getSandboxSessionStub } from '../../src/sandbox-session/session-stub.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import type { Env } from '../../src/types.js';
-import { chatMetadata } from '../../src/v1/chats.js';
 import { resolveSandboxLayers, type SandboxLayerDeps } from '../../src/v1/sandbox-layers.js';
 import { workspaceSpecFor } from '../../src/v1/workspaces.js';
 import { buildControlPlaneSandboxSelection } from '../../src/session/control-plane-session-input.js';
@@ -57,6 +56,7 @@ import {
   ec2Placement,
   environmentCredentials,
   environmentPreparation,
+  installMintingSessionPeer,
   installTestDoubles,
   isolatedRepositoryWorkspace,
   multiRepositoryEnvironment,
@@ -66,7 +66,25 @@ import {
   readyEc2Workspace,
   sandboxNamespace,
   spec,
+  workspaceChatMetadata,
 } from './sandbox-v1-workspace.helpers.js';
+
+const ACTIVITY_LEASE_RENEWAL_MARGIN_MS = DEADLINE_MS.idleStopLeaseMargin / 2;
+
+async function makeActivityLeaseRenewalDue(
+  stub: Awaited<ReturnType<typeof adoptedStub>>['stub'],
+  allocationId: string,
+  leaseMs: number
+): Promise<void> {
+  await runInDurableObject(stub, async (_instance, state) => {
+    const now = Date.now();
+    state.storage.kv.put('workspace_provider_lease', {
+      allocationId,
+      expiresAt: now + leaseMs - ACTIVITY_LEASE_RENEWAL_MARGIN_MS - 1,
+    });
+    state.storage.kv.put('workspace_compute_admission_check', now + 60_000);
+  });
+}
 
 describe('sandbox v1 workspace spec', () => {
   it('persists the workspace placement and pins the kilo2 harness', async () => {
@@ -252,15 +270,7 @@ describe('sandbox v1 workspace spec', () => {
     const { stub, provider } = await adoptedStub();
     const { wrapper } = await prepareToReady(stub, provider);
     const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
-    await runInDurableObject(stub, instance => {
-      const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
-        userId: USER_ID,
-        kiloSessionId,
-      }));
-      Object.assign(instance, {
-        sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
-      });
-    });
+    await installMintingSessionPeer(stub, kiloSessionId);
     const { spec, credentials } = buildControlPlaneSessionRegistration(
       {
         metadataSchemaVersion: 2,
@@ -790,15 +800,7 @@ describe('sandbox v1 workspace spec', () => {
     const { stub, provider } = await adoptedStub({ profileId });
     const { wrapper } = await prepareToReady(stub, provider);
     const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
-    await runInDurableObject(stub, async instance => {
-      const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
-        userId: USER_ID,
-        kiloSessionId,
-      }));
-      Object.assign(instance, {
-        sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
-      });
-    });
+    await installMintingSessionPeer(stub, kiloSessionId);
     const chat = {
       spec: {
         sessionId: prepareSpec.sessionId,
@@ -911,42 +913,13 @@ describe('sandbox v1 workspace spec', () => {
       environmentCredentials()
     );
     const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
-    await runInDurableObject(stub, async instance => {
-      const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
-        userId: USER_ID,
-        kiloSessionId,
-      }));
-      Object.assign(instance, {
-        sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
-      });
-    });
+    await installMintingSessionPeer(stub, kiloSessionId);
     const sandboxId = 'ses-0123456789abcdef';
-    const metadata = chatMetadata({
-      auth: { principal: { userId: USER_ID, orgId: null } } as never,
-      handle: {
-        row: {
-          worktreeId: WORKSPACE_ID,
-          userId: USER_ID,
-          orgId: null,
-          runtimeLocations: [],
-          gitUrl: 'https://github.com/acme/web',
-          gitBranch: 'trunk',
-          deletionStartedAt: null,
-          deletionCompletedAt: null,
-          createdAt: '2026-12-10T00:00:00.000Z',
-          updatedAt: '2026-12-10T00:00:00.000Z',
-        },
-        control: {} as never,
-        status: 'running',
-        sandboxId: sandboxId as never,
-        runtime: null,
-        summaryUnavailable: false,
-      },
+    const metadata = workspaceChatMetadata({
       spec: workspaceSpec,
-      cloudAgentSessionId: 'workspace_55555555-5555-4555-8555-555555555555',
       kiloSessionId,
-      runtimeAuth: { kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } as never,
-      model: 'kilo/test',
+      gitUrl: 'https://github.com/acme/web',
+      gitBranch: 'trunk',
       environment: multiRepositoryEnvironment,
       profile: {
         resolvedProfileId: profileId,
@@ -1046,42 +1019,13 @@ describe('sandbox v1 workspace spec', () => {
       }
     );
     const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
-    await runInDurableObject(stub, async instance => {
-      const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
-        userId: USER_ID,
-        kiloSessionId,
-      }));
-      Object.assign(instance, {
-        sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
-      });
-    });
+    await installMintingSessionPeer(stub, kiloSessionId);
     const sandboxId = 'ses-0123456789abcdef';
-    const metadata = chatMetadata({
-      auth: { principal: { userId: USER_ID, orgId: null } } as never,
-      handle: {
-        row: {
-          worktreeId: WORKSPACE_ID,
-          userId: USER_ID,
-          orgId: null,
-          runtimeLocations: [],
-          gitUrl: cloneUrl,
-          gitBranch: 'trunk',
-          deletionStartedAt: null,
-          deletionCompletedAt: null,
-          createdAt: '2026-12-10T00:00:00.000Z',
-          updatedAt: '2026-12-10T00:00:00.000Z',
-        },
-        control: {} as never,
-        status: 'running',
-        sandboxId: sandboxId as never,
-        runtime: null,
-        summaryUnavailable: false,
-      },
+    const metadata = workspaceChatMetadata({
       spec: workspaceSpec,
-      cloudAgentSessionId: 'workspace_55555555-5555-4555-8555-555555555555',
       kiloSessionId,
-      runtimeAuth: { kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } as never,
-      model: 'kilo/test',
+      gitUrl: cloneUrl,
+      gitBranch: 'trunk',
       environment,
     });
     expect(metadata.repository).toEqual({
@@ -1109,42 +1053,13 @@ describe('sandbox v1 workspace spec', () => {
       const workspaceSpec = spec({ mode: 'blank', ...ec2Placement, allocation });
       const { stub, wrapper } = await readyEc2Workspace({ allocation });
       const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
-      await runInDurableObject(stub, async instance => {
-        const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
-          userId: USER_ID,
-          kiloSessionId,
-        }));
-        Object.assign(instance, {
-          sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
-        });
-      });
+      await installMintingSessionPeer(stub, kiloSessionId);
       const sandboxId = 'ses-0123456789abcdef';
-      const metadata = chatMetadata({
-        auth: { principal: { userId: USER_ID, orgId: null } } as never,
-        handle: {
-          row: {
-            worktreeId: WORKSPACE_ID,
-            userId: USER_ID,
-            orgId: null,
-            runtimeLocations: [],
-            gitUrl: null,
-            gitBranch: null,
-            deletionStartedAt: null,
-            deletionCompletedAt: null,
-            createdAt: '2026-12-10T00:00:00.000Z',
-            updatedAt: '2026-12-10T00:00:00.000Z',
-          },
-          control: {} as never,
-          status: 'running',
-          sandboxId: sandboxId as never,
-          runtime: null,
-          summaryUnavailable: false,
-        },
+      const metadata = workspaceChatMetadata({
         spec: workspaceSpec,
-        cloudAgentSessionId: 'workspace_55555555-5555-4555-8555-555555555555',
         kiloSessionId,
-        runtimeAuth: { kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } as never,
-        model: 'kilo/test',
+        gitUrl: null,
+        gitBranch: null,
       });
       const selection = buildControlPlaneSandboxSelection(
         metadata,
@@ -1181,42 +1096,13 @@ describe('sandbox v1 workspace spec', () => {
       { sessionId: preparationSession, git: { token: 'git-fixture', platform: 'github' } }
     );
     const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
-    await runInDurableObject(stub, async instance => {
-      const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
-        userId: USER_ID,
-        kiloSessionId,
-      }));
-      Object.assign(instance, {
-        sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
-      });
-    });
+    await installMintingSessionPeer(stub, kiloSessionId);
     const sandboxId = 'ses-0123456789abcdef';
-    const metadata = chatMetadata({
-      auth: { principal: { userId: USER_ID, orgId: null } } as never,
-      handle: {
-        row: {
-          worktreeId: WORKSPACE_ID,
-          userId: USER_ID,
-          orgId: null,
-          runtimeLocations: [],
-          gitUrl: 'https://github.com/acme/web',
-          gitBranch: 'trunk',
-          deletionStartedAt: null,
-          deletionCompletedAt: null,
-          createdAt: '2026-12-10T00:00:00.000Z',
-          updatedAt: '2026-12-10T00:00:00.000Z',
-        },
-        control: {} as never,
-        status: 'running',
-        sandboxId: sandboxId as never,
-        runtime: null,
-        summaryUnavailable: false,
-      },
+    const metadata = workspaceChatMetadata({
       spec: workspaceSpec,
-      cloudAgentSessionId: 'workspace_55555555-5555-4555-8555-555555555555',
       kiloSessionId,
-      runtimeAuth: { kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } as never,
-      model: 'kilo/test',
+      gitUrl: 'https://github.com/acme/web',
+      gitBranch: 'trunk',
     });
     const registration = buildControlPlaneSessionRegistration(
       metadata,
@@ -1576,7 +1462,7 @@ describe('sandbox v1 workspace spec', () => {
     const idleTimeoutMs = 30 * 60_000;
     const leaseMs = idleTimeoutMs + DEADLINE_MS.idleStopLeaseMargin;
     const { stub, provider } = await adoptedStub({ idleTimeoutMs });
-    const { wrapper } = await prepareToReady(stub, provider);
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
     expect(provider.launchOptions[0]?.leaseAtLeastMs).toBe(leaseMs);
     await waitFor(() => expect(provider.leases).toEqual([leaseMs]));
     await runInDurableObject(stub, async (instance, ctx) => {
@@ -1599,7 +1485,7 @@ describe('sandbox v1 workspace spec', () => {
       type: 'sandbox.result',
       requestId: listing.requestId,
       ok: true,
-      result: { entries: [] },
+      result: { entries: [], nextCursor: null },
     });
     await expect(list).resolves.toMatchObject({ ok: true });
 
@@ -1615,6 +1501,7 @@ describe('sandbox v1 workspace spec', () => {
     await expect(failed).resolves.toMatchObject({ ok: false });
     expect((await stub.getAllocationState()).lastActivityAt).toBe(firstActivity);
 
+    await makeActivityLeaseRenewalDue(stub, allocationId, leaseMs);
     const removed = stub.removeWorkspacePath('stale-file');
     const removal2 = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
     if (removal2?.type !== 'sandbox.file.op') throw new Error('expected remove');
@@ -1655,6 +1542,7 @@ describe('sandbox v1 workspace spec', () => {
       result: { processId: start.processId },
     });
     await expect(started).resolves.toMatchObject({ ok: true });
+    await makeActivityLeaseRenewalDue(stub, allocationId, leaseMs);
     const exit = { type: 'sandbox.process.exit' as const, processId: start.processId, exitCode: 0 };
     wrapper.send(exit);
     await waitFor(() => expect(provider.leases).toEqual([leaseMs, leaseMs]));

@@ -234,7 +234,7 @@ function auditDetails(changes: RelevantChanges) {
   };
 }
 
-function buildAutoChangeAuditEntry(organizationId: string, changes: RelevantChanges) {
+export function buildAutoChangeAuditEntry(organizationId: string, changes: RelevantChanges) {
   return {
     action: 'organization.settings.auto_change' as const,
     actor_id: null,

@@ -2,18 +2,15 @@ import 'server-only';
 
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
-import { organization_groups, type Organization } from '@kilocode/db/schema';
+import { ai_gateway_config, organization_groups } from '@kilocode/db/schema';
 import type {
   OrganizationGroupAgentPermissionsPolicy,
   OrganizationGroupPolicy,
 } from '@kilocode/db/schema-types';
-import {
-  isOrganizationFeatureEnabled,
-  readOrganizationFeatures,
-} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getOrganizationGroupPolicyContext } from '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server';
 import { parseGroupPolicies } from '../organization-group-policies.server';
+import { organizationPermissionPolicyFeatureGateSql } from './named-policy-enrollment.server';
 import {
   isOrganizationPermissionPolicyType,
   MemberPermissionPolicySchema,
@@ -25,21 +22,18 @@ export async function isOrganizationPermissionPolicyEnabled(
   organizationId: string,
   tx: DrizzleTransaction
 ): Promise<boolean> {
-  return isOrganizationFeatureEnabled(
-    await readOrganizationFeatures(tx),
-    'org_permission_policy',
-    organizationId
-  );
-}
-
-async function resolveManaged(
-  tx: DrizzleTransaction,
-  organization: Organization
-): Promise<boolean> {
-  return (
-    organization.plan === 'enterprise' &&
-    (await isOrganizationPermissionPolicyEnabled(organization.id, tx))
-  );
+  const [row] = await tx
+    .select({ gate: organizationPermissionPolicyFeatureGateSql(organizationId) })
+    .from(ai_gateway_config)
+    .where(eq(ai_gateway_config.id, 1));
+  const gate = row?.gate ?? 'disabled';
+  if (gate === 'invalid') {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Gateway organization features configuration is invalid.',
+    });
+  }
+  return gate === 'enabled';
 }
 
 export async function assertOrganizationPermissionPolicyWriteEnabled(
@@ -135,40 +129,4 @@ export async function assertOrganizationPermissionPolicyFits(
         'Organization permission policy exceeds the maximum size that can be served to members. Remove or shorten policies before saving.',
     });
   }
-}
-
-export async function getOrganizationPermissionPolicy(organizationId: string, kiloUserId: string) {
-  return await db.transaction(
-    async tx => {
-      const context = await getOrganizationGroupPolicyContext({
-        tx,
-        organizationId,
-        subject: { type: 'member', kiloUserId },
-      });
-      const managed = await resolveManaged(tx, context.organization);
-      const defaultPolicies = managed ? permissionPolicies(context.defaultPolicies) : [];
-      const groups = managed
-        ? context.groups.flatMap(group => {
-            const policies = permissionPolicies(group.policies);
-            return policies.length ? [{ groupId: group.id, policies }] : [];
-          })
-        : [];
-      const validated = MemberPermissionPolicySchema.safeParse(
-        buildMemberPolicyResponse({
-          organizationId: context.organization.id,
-          managed,
-          revision: context.policyRevision,
-          policies: [...defaultPolicies, ...groups.flatMap(group => group.policies)],
-        })
-      );
-      if (!validated.success) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Effective organization policy is invalid.',
-        });
-      }
-      return { response: validated.data, sources: { defaultPolicies, groups } };
-    },
-    { isolationLevel: 'repeatable read', accessMode: 'read only' }
-  );
 }

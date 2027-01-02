@@ -11,9 +11,11 @@ import {
 import { and, eq } from 'drizzle-orm';
 import {
   DrizzleGitLabCredentialStore,
+  buildFindAuthorizedGitLabIntegrationCredentialQuery,
   buildFindGitLabCredentialQuery,
   buildGitLabAccessTokenFenceConditions,
   buildGitLabOAuthFenceConditions,
+  buildProjectCredentialCandidateIntegrationIdsQuery,
 } from './gitlab-credential-store.js';
 import type { GitLabCredentialFence } from './gitlab-credential-service.js';
 import type { AuthorizedGitLabIntegration } from './gitlab-lookup-service.js';
@@ -113,6 +115,33 @@ describe('GitLab credential find query shape and query count', () => {
     );
     expect(query.params).toContain('oauth');
     expect(query.sql).not.toContain('"agent_configs"');
+  });
+
+  it('merges authorized integration selection with credential reads in one query', () => {
+    const query = buildFindAuthorizedGitLabIntegrationCredentialQuery(db, personalActor).toSQL();
+
+    expect(query.sql).toContain('from "platform_integrations"');
+    expect(query.sql).toContain('left join "platform_oauth_credentials"');
+    expect(query.sql).toContain('left join "platform_access_token_credentials"');
+    expect(query.sql).toContain('"platform_integrations"."owned_by_user_id" =');
+    expect(query.sql).not.toMatch(/"platform_integrations"."id" = \$\d+/);
+    expect(query.sql).toContain('limit');
+    expect(query.params).toContain(personalActor.userId);
+    expect(query.params).toContain('gitlab');
+  });
+
+  it('builds one distinct batched project candidate query', () => {
+    const query = buildProjectCredentialCandidateIntegrationIdsQuery(db, [
+      queryIntegrationId,
+    ]).toSQL();
+
+    expect(query.sql).toMatch(
+      /^select distinct "platform_integration_id" from "platform_access_token_credentials"/
+    );
+    expect(query.sql).toContain('"platform_access_token_credentials"."platform_integration_id" in');
+    expect(query.sql).toContain('"platform_access_token_credentials"."provider_credential_type" =');
+    expect(query.params).toContain(queryIntegrationId);
+    expect(query.params).toContain('project_access_token');
   });
 
   it('executes exactly one query per findCredential call and validates before opening a pool', async () => {
@@ -319,7 +348,12 @@ describe('GitLab credential fence SQL guards', () => {
             credentialId,
             credentialVersion: 1,
             actor: { userId: 'member-1', orgId },
-            unenrolledFallback: { projectId: '42', ownerUserId: null, ownerOrgId: orgId },
+            unenrolledFallback: {
+              projectId: '42',
+              ownerUserId: null,
+              ownerOrgId: orgId,
+              providerAccountId: '77',
+            },
           })
         )
       )
@@ -330,6 +364,34 @@ describe('GitLab credential fence SQL guards', () => {
     expect(unenrolledOrgQuery.sql).toContain('"organization_memberships"');
     expect(unenrolledOrgQuery.sql).toContain('"kilocode_users"."blocked_at" is null');
     expect(unenrolledOrgQuery.sql).toContain('"kilocode_users"."blocked_reason" is null');
+    expect(unenrolledOrgQuery.sql).toContain('"platform_integrations"."platform_account_id" =');
+    expect(unenrolledOrgQuery.params).toContain('77');
+
+    const unenrolledNoAccountQuery = db
+      .select({ id: platform_access_token_credentials.id })
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          ...buildGitLabAccessTokenFenceConditions(db, {
+            credentialTable: 'access-token',
+            integrationId,
+            credentialId,
+            credentialVersion: 1,
+            actor: { userId: 'user-1' },
+            unenrolledFallback: {
+              projectId: '42',
+              ownerUserId: 'user-1',
+              ownerOrgId: null,
+              providerAccountId: null,
+            },
+          })
+        )
+      )
+      .toSQL();
+
+    expect(unenrolledNoAccountQuery.sql).toContain(
+      '"platform_integrations"."platform_account_id" is null'
+    );
 
     const workflowPersonalQuery = db
       .select({ id: platform_access_token_credentials.id })
@@ -366,65 +428,6 @@ describe('GitLab credential fence SQL guards', () => {
     expect(workflowPersonalQuery.sql).toContain(
       '"platform_integrations"."auth_invalid_at" is null'
     );
-
-    const enrollmentLiveQuery = db
-      .select({ id: platform_access_token_credentials.id })
-      .from(platform_access_token_credentials)
-      .where(
-        and(
-          ...buildGitLabAccessTokenFenceConditions(db, {
-            credentialTable: 'access-token',
-            integrationId,
-            credentialId,
-            credentialVersion: 1,
-            actor: { userId: 'user-1' },
-            enrollmentRead: {
-              projectId: '42',
-              ownerUserId: 'user-1',
-              ownerOrgId: null,
-              providerAccountId: '77',
-              binding: grantBinding,
-            },
-          })
-        )
-      )
-      .toSQL();
-
-    expect(enrollmentLiveQuery.sql).toContain('"platform_integrations"."metadata"');
-    expect(enrollmentLiveQuery.sql).toContain('selected_repository_ids');
-    expect(enrollmentLiveQuery.sql).toContain('"platform_integrations"."suspended_at" is null');
-    expect(enrollmentLiveQuery.sql).toContain('::jsonb');
-    expect(enrollmentLiveQuery.sql).not.toContain('::int');
-    expect(enrollmentLiveQuery.params).toContain(JSON.stringify(grantBinding));
-    expect(enrollmentLiveQuery.params).toContain('uts_forge_grant');
-
-    const enrollmentRetiredQuery = db
-      .select({ id: platform_access_token_credentials.id })
-      .from(platform_access_token_credentials)
-      .where(
-        and(
-          ...buildGitLabAccessTokenFenceConditions(db, {
-            credentialTable: 'access-token',
-            integrationId,
-            credentialId,
-            credentialVersion: 1,
-            actor: { userId: 'user-1' },
-            enrollmentRead: {
-              projectId: '42',
-              ownerUserId: 'user-1',
-              ownerOrgId: null,
-              providerAccountId: '77',
-              binding: null,
-            },
-          })
-        )
-      )
-      .toSQL();
-
-    expect(enrollmentRetiredQuery.sql).toContain("'null'::jsonb");
-    expect(enrollmentRetiredQuery.sql).toContain('"platform_integrations"."metadata"');
-    expect(enrollmentRetiredQuery.sql).not.toContain('jsonb_typeof');
-    expect(enrollmentRetiredQuery.params).toContain('uts_forge_grant');
 
     const projectExactAbsentQuery = db
       .select({ id: platform_access_token_credentials.id })
@@ -533,44 +536,6 @@ describe('DrizzleGitLabCredentialStore authorized integration reuse', () => {
     return { store, findGitLabIntegration };
   }
 
-  it('uses the merged credential query without re-running the integration lookup when a matching snapshot is provided', async () => {
-    const { store, findGitLabIntegration } = createStore();
-
-    const loaded = await store.findCredential({
-      actor,
-      selector: { credential: 'integration', integrationId: authorizedIntegration.integrationId },
-      authorizedIntegration,
-    });
-
-    expect(findGitLabIntegration).not.toHaveBeenCalled();
-    expect(loaded?.parent).toMatchObject({
-      integrationId: authorizedIntegration.integrationId,
-      integrationType: 'oauth',
-      providerBaseUrl: 'https://gitlab.example.com',
-      providerSubjectId: '42',
-      providerSubjectLogin: 'octocat',
-    });
-  });
-
-  it('does not run a separate integration lookup when no snapshot or a mismatched integrationId is provided', async () => {
-    const { store, findGitLabIntegration } = createStore();
-
-    const withoutSnapshot = await store.findCredential({
-      actor,
-      selector: { credential: 'integration', integrationId: authorizedIntegration.integrationId },
-    });
-    expect(findGitLabIntegration).not.toHaveBeenCalled();
-    expect(withoutSnapshot?.parent.integrationId).toBe(authorizedIntegration.integrationId);
-
-    const mismatched = await store.findCredential({
-      actor,
-      selector: { credential: 'integration', integrationId: 'other-integration' },
-      authorizedIntegration,
-    });
-    expect(findGitLabIntegration).not.toHaveBeenCalled();
-    expect(mismatched?.parent.integrationId).toBe(authorizedIntegration.integrationId);
-  });
-
   it('reuses the snapshot for project candidate checks only when the integrationId matches', async () => {
     const { store, findGitLabIntegration } = createStore(null);
 
@@ -600,6 +565,121 @@ describe('DrizzleGitLabCredentialStore authorized integration reuse', () => {
     ).resolves.toBe(false);
     expect(findGitLabIntegration).toHaveBeenCalledTimes(2);
   });
+
+  it('reads the authorized integration credential in one merged query', async () => {
+    const { store, findGitLabIntegration } = createStore();
+
+    const loaded = await store.findAuthorizedIntegrationCredential({ actor });
+
+    expect(loaded).toMatchObject({
+      status: 'found',
+      parent: {
+        integrationId: authorizedIntegration.integrationId,
+        integrationType: 'oauth',
+        providerBaseUrl: 'https://gitlab.example.com',
+      },
+      credential: { id: 'credential-1' },
+    });
+    expect(findGitLabIntegration).not.toHaveBeenCalled();
+  });
+
+  it('returns validation and lookup failures for the combined read without opening a pool', async () => {
+    const unconfigured = new DrizzleGitLabCredentialStore({} as never);
+    await expect(unconfigured.findAuthorizedIntegrationCredential({ actor })).resolves.toEqual({
+      status: 'database_not_configured',
+    });
+
+    const { store } = createStore(null);
+    await expect(
+      store.findAuthorizedIntegrationCredential({
+        actor: { userId: 'user-1', orgId: 'not-a-uuid' },
+      })
+    ).resolves.toEqual({ status: 'invalid_org_id' });
+    await expect(store.findAuthorizedIntegrationCredential({ actor })).resolves.toEqual({
+      status: 'no_integration_found',
+    });
+  });
+
+  it('queries batched project candidates on one handle and authorizes unverified ids', async () => {
+    let authQueryCount = 0;
+    let candidateQueryCount = 0;
+    let getDbCount = 0;
+    let candidateRows = [{ integrationId: 'verified' }];
+    const candidateQueryInput = vi.fn();
+    const fakeDb = {
+      select: vi.fn(() => {
+        authQueryCount += 1;
+        return {
+          from: () => {
+            const builder = {
+              leftJoin: () => builder,
+              innerJoin: () => builder,
+              where: async () => [{ id: 'unverified-authorized' }],
+            };
+            return builder;
+          },
+        };
+      }),
+      selectDistinct: vi.fn(() => {
+        candidateQueryCount += 1;
+        return {
+          from: () => ({
+            where: async (condition: unknown) => {
+              candidateQueryInput(condition);
+              return candidateRows;
+            },
+          }),
+        };
+      }),
+    };
+    const store = new DrizzleGitLabCredentialStore({
+      HYPERDRIVE: { connectionString: 'postgres://unit-test' },
+    } as never);
+    (
+      store as unknown as {
+        getDb: () => typeof fakeDb;
+      }
+    ).getDb = () => {
+      getDbCount += 1;
+      return fakeDb;
+    };
+    const verified: AuthorizedGitLabIntegration = {
+      ...authorizedIntegration,
+      integrationId: 'verified',
+    };
+
+    await expect(
+      store.findProjectCredentialCandidateIntegrationIds({
+        actor,
+        integrationIds: ['verified'],
+        authorizedIntegrations: [verified],
+      })
+    ).resolves.toEqual(['verified']);
+    expect(authQueryCount).toBe(0);
+    expect(candidateQueryCount).toBe(1);
+    expect(getDbCount).toBe(1);
+
+    candidateRows = [{ integrationId: 'verified' }, { integrationId: 'unverified-authorized' }];
+    await expect(
+      store.findProjectCredentialCandidateIntegrationIds({
+        actor,
+        integrationIds: ['verified', 'unverified'],
+        authorizedIntegrations: [verified],
+      })
+    ).resolves.toEqual(['verified', 'unverified-authorized']);
+    expect(authQueryCount).toBe(1);
+    expect(candidateQueryCount).toBe(2);
+    expect(candidateQueryInput).toHaveBeenCalledTimes(2);
+    expect(getDbCount).toBe(2);
+
+    await expect(
+      store.findProjectCredentialCandidateIntegrationIds({
+        actor: { userId: 'user-1', orgId: 'not-a-uuid' },
+        integrationIds: ['verified'],
+      })
+    ).resolves.toEqual([]);
+    expect(candidateQueryCount).toBe(2);
+  });
 });
 
 /*
@@ -622,7 +702,12 @@ describe.skipIf(!databaseUrl)('GitLab credential last-use fence', () => {
       credentialId,
       credentialVersion: 1,
       actor: { userId: ownerId },
-      unenrolledFallback: { projectId, ownerUserId: ownerId, ownerOrgId: null },
+      unenrolledFallback: {
+        projectId,
+        ownerUserId: ownerId,
+        ownerOrgId: null,
+        providerAccountId: '101',
+      },
     };
   }
 
@@ -681,7 +766,10 @@ describe.skipIf(!databaseUrl)('GitLab credential last-use fence', () => {
   beforeEach(async () => {
     await database.db
       .update(platform_integrations)
-      .set({ metadata: { gitlab_instance_url: 'https://gitlab.com' } })
+      .set({
+        metadata: { gitlab_instance_url: 'https://gitlab.com' },
+        platform_account_id: '101',
+      })
       .where(eq(platform_integrations.id, integrationId));
     await setSelection([42]);
     await database.db
@@ -747,6 +835,16 @@ describe.skipIf(!databaseUrl)('GitLab credential last-use fence', () => {
 
   it('updates zero rows once the project is deselected', async () => {
     await setSelection([43]);
+
+    await expect(store.verifyFence(fence())).resolves.toBe(false);
+    await expect(store.markUsed(fence(), now, staleBefore)).resolves.toBe(false);
+  });
+
+  it('updates zero rows once the integration switches provider account id', async () => {
+    await database.db
+      .update(platform_integrations)
+      .set({ platform_account_id: '102' })
+      .where(eq(platform_integrations.id, integrationId));
 
     await expect(store.verifyFence(fence())).resolves.toBe(false);
     await expect(store.markUsed(fence(), now, staleBefore)).resolves.toBe(false);

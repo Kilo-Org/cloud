@@ -605,6 +605,28 @@ describe('restorePersistedGlanceable', () => {
     expect(getLastHomeWidgetData()).toBeNull();
   });
 
+  it('prefers a canonical terminal snapshot over a newer-timestamped legacy record', async () => {
+    const legacy = snapshotFor([{ status: 'busy' }]);
+    const aheadLegacy = { ...legacy, updatedAt: new Date(NOW + 1_000_000).toISOString() };
+    const terminal = buildGlanceableSnapshot({
+      sessions: [],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+      status: 'privacy',
+    });
+    store.set(SNAPSHOT_KEY, JSON.stringify(aheadLegacy));
+    store.set(SCOPE_KEY, aheadLegacy.scopeKey);
+    store.set(HOME_WIDGET_DATA_KEY, JSON.stringify({ snapshot: terminal, details }));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+
+    await restorePersistedGlanceable();
+
+    expect(getLastGlanceableSnapshot()).toEqual(terminal);
+    expect(getLocalScopeKey()).toBeNull();
+    expect(getLastHomeWidgetData()).toBeNull();
+  });
+
   it('does not restore Home data after a cold start on a terminal snapshot', async () => {
     const stale = snapshotFor([{ status: 'busy' }]);
     const terminal = buildGlanceableSnapshot({
@@ -776,9 +798,13 @@ describe('restorePersistedGlanceable', () => {
 
   it('starts a fresh read when a waiter retries immediately after an unsettled restore', async () => {
     const gate = deferred();
-    secureStoreMock.getItemAsync.mockImplementationOnce(async () => {
-      await gate.promise;
-      return null;
+    const initialReads = new Set([SNAPSHOT_KEY, HOME_WIDGET_DATA_KEY]);
+    secureStoreMock.getItemAsync.mockImplementation(async (key: string) => {
+      if (initialReads.delete(key)) {
+        await gate.promise;
+        return null;
+      }
+      return store.get(key) ?? null;
     });
 
     const restore = restorePersistedGlanceable();
@@ -938,8 +964,8 @@ describe('mirror writes', () => {
 
     expect(getLastGlanceableSnapshot()).toEqual(snapshot);
     expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(
-      SNAPSHOT_KEY,
-      JSON.stringify(snapshot)
+      HOME_WIDGET_DATA_KEY,
+      JSON.stringify({ snapshot, details })
     );
   });
 
@@ -973,8 +999,8 @@ describe('mirror writes', () => {
     gate.resolve();
     await _flushGlanceableMirrorForTests();
 
-    expect(JSON.parse(store.get(SNAPSHOT_KEY) ?? 'null')).toMatchObject({
-      status: 'signed_out',
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toMatchObject({
+      snapshot: { status: 'signed_out' },
     });
 
     const restarted = await restartPersistModule();
@@ -985,6 +1011,97 @@ describe('mirror writes', () => {
     // scope this process may act for: the surfaces draw its blank copy only
     // while it is the frame this process published.
     expect(restarted.getLocalScopeKey()).toBeNull();
+  });
+
+  it('ignores a stale generic replay for a newer Home record the persist sink never saw', async () => {
+    const newer = buildGlanceableSnapshot({
+      sessions: [{ status: 'busy' }],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW + 1_000,
+    });
+    rememberHomeWidgetData({ snapshot: newer, details });
+    // A local replay carries a higher device revision than the server-built
+    // Home record (revision 1) even though its updatedAt is older.
+    const stale = buildGlanceableSnapshot({
+      sessions: [{ status: 'idle' }],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+      previousRevision: 1,
+    });
+
+    persistGlanceableSink.publish(stale);
+    await _flushGlanceableMirrorForTests();
+
+    expect(stale.revision).toBeGreaterThan(newer.revision);
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toEqual({
+      snapshot: newer,
+      details,
+    });
+  });
+
+  it('ignores a stale non-Home replay against a newer server-built Home record', async () => {
+    const newer = buildGlanceableSnapshot({
+      sessions: [{ status: 'busy' }],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW + 1_000,
+    });
+    rememberHomeWidgetData({ snapshot: newer, details });
+    const stale = buildGlanceableSnapshot({
+      sessions: [{ status: 'busy' }],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+      previousRevision: 1,
+      status: 'stale',
+    });
+
+    persistGlanceableSink.publish(stale);
+    await _flushGlanceableMirrorForTests();
+
+    expect(stale.revision).toBeGreaterThan(newer.revision);
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toEqual({
+      snapshot: newer,
+      details,
+    });
+  });
+
+  it('stores a non-Home stale snapshot beside the retained Home record', async () => {
+    const home = snapshotFor([{ status: 'busy' }]);
+    const homeDetails = { ...details, primaryTitle: 'Quarterly migration' };
+    rememberHomeWidgetData({ snapshot: home, details: homeDetails });
+    await _flushHomeWidgetMirrorForTests();
+    const version = getHomeWidgetDataVersion();
+    let notifications = 0;
+    const unsubscribe = subscribeHomeWidgetData(() => {
+      notifications += 1;
+    });
+
+    try {
+      const stale = buildGlanceableSnapshot({
+        sessions: [{ status: 'busy' }],
+        userId: 'u1',
+        organizationId: null,
+        now: NOW + 1_000,
+        status: 'stale',
+      });
+
+      persistGlanceableSink.publish(stale);
+      await _flushGlanceableMirrorForTests();
+
+      expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toEqual({
+        snapshot: home,
+        details: homeDetails,
+        glanceableSnapshot: stale,
+      });
+      expect(getLastHomeWidgetData()).toEqual({ snapshot: home, details: homeDetails });
+      expect(getHomeWidgetDataVersion()).toBe(version);
+      expect(notifications).toBe(0);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('skips rewriting an identical snapshot across publish and startOrUpdate', async () => {
@@ -999,8 +1116,8 @@ describe('mirror writes', () => {
 
     expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
     expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(
-      SNAPSHOT_KEY,
-      JSON.stringify(snapshot)
+      HOME_WIDGET_DATA_KEY,
+      JSON.stringify({ snapshot, details })
     );
     expect(getLastGlanceableSnapshot()).toEqual(snapshot);
   });
@@ -1027,7 +1144,9 @@ describe('mirror writes', () => {
     await _flushGlanceableMirrorForTests();
 
     expect(writes).toBe(2);
-    expect(JSON.parse(store.get(SNAPSHOT_KEY) ?? 'null')).toEqual(last);
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toMatchObject({
+      snapshot: last,
+    });
   });
 
   it('skips the second write when a burst returns to the in-flight snapshot', async () => {
@@ -1051,7 +1170,9 @@ describe('mirror writes', () => {
     await _flushGlanceableMirrorForTests();
 
     expect(writes).toBe(1);
-    expect(JSON.parse(store.get(SNAPSHOT_KEY) ?? 'null')).toEqual(first);
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toMatchObject({
+      snapshot: first,
+    });
   });
 
   it('retries an identical snapshot after a failed mirror write', async () => {
@@ -1064,7 +1185,9 @@ describe('mirror writes', () => {
     await _flushGlanceableMirrorForTests();
 
     expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(store.get(SNAPSHOT_KEY) ?? 'null')).toEqual(snapshot);
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toMatchObject({
+      snapshot,
+    });
   });
 
   it('retries a matching publish accepted while a failing write is still in flight', async () => {
@@ -1100,7 +1223,9 @@ describe('mirror writes', () => {
     await _flushGlanceableMirrorForTests();
 
     expect(writes).toBe(2);
-    expect(JSON.parse(store.get(SNAPSHOT_KEY) ?? 'null')).toEqual(blank);
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toMatchObject({
+      snapshot: blank,
+    });
   });
 
   it('skips rewriting and notifying for unchanged Home widget data', async () => {
@@ -1263,6 +1388,59 @@ describe('mirror writes', () => {
 
   // One record per publish carries both facts, so a restart can never pair one
   // publish's snapshot with another publish's scope key.
+  it('restores the snapshot and scope from only the canonical Home-widget record', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    persistGlanceableSink.publish(stored);
+    await _flushGlanceableMirrorForTests();
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+
+    const restarted = await restartPersistModule();
+    await restarted.restorePersistedGlanceable();
+
+    expect(restarted.getLastGlanceableSnapshot()).toEqual(stored);
+    expect(restarted.getLocalScopeKey()).toBe(stored.scopeKey);
+  });
+
+  it('restores the newer canonical snapshot over an older legacy record', async () => {
+    const older = snapshotFor([{ status: 'busy' }]);
+    const newer = buildGlanceableSnapshot({
+      sessions: [{ status: 'busy' }],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW + 1_000,
+    });
+    store.set(SNAPSHOT_KEY, JSON.stringify(older));
+    store.set(HOME_WIDGET_DATA_KEY, JSON.stringify({ snapshot: newer, details }));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+
+    await restorePersistedGlanceable();
+
+    expect(getLastGlanceableSnapshot()).toEqual(newer);
+    expect(getLocalScopeKey()).toBe(newer.scopeKey);
+  });
+
+  it('restores the optional glanceable snapshot while retaining the Home record', async () => {
+    const home = snapshotFor([{ status: 'busy' }]);
+    const stale = buildGlanceableSnapshot({
+      sessions: [{ status: 'busy' }],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW + 1_000,
+      status: 'stale',
+    });
+    const homeDetails = { ...details, primaryTitle: 'Quarterly migration' };
+    store.set(
+      HOME_WIDGET_DATA_KEY,
+      JSON.stringify({ snapshot: home, details: homeDetails, glanceableSnapshot: stale })
+    );
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+
+    await restorePersistedGlanceable();
+
+    expect(getLastGlanceableSnapshot()).toEqual(stale);
+    expect(getLastHomeWidgetData()).toEqual({ snapshot: home, details: homeDetails });
+  });
+
   it('restores the snapshot and the scope key of the same publish', async () => {
     const first = buildGlanceableSnapshot({
       sessions: [{ status: 'busy' }],

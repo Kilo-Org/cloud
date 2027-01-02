@@ -2,10 +2,15 @@ import * as z from 'zod';
 import {
   ENKRYPT_DETECTOR_IDS,
   EnkryptPiiGroupSchema,
+  EnkryptScanKindSchema,
+  EnkryptScanPartSchema,
   type EnkryptDetectorId,
 } from '@kilocode/db/schema-types';
 import type { EnkryptDetectRequestDetectors } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import type { EnkryptGuardrailConfig } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
+
+export { EnkryptScanKindSchema, EnkryptScanPartSchema };
+export type { EnkryptScanKind, EnkryptScanPart } from '@kilocode/db/schema-types';
 
 /**
  * Default scan deadline shown in request logs. Admins can override it. Preparation and
@@ -49,22 +54,6 @@ const ScanDecisionSchema = z.enum([
 const VerdictSchema = z.enum(['skip', 'allow', 'fail_open', 'block', 'unavailable']);
 
 const VerdictCacheSchema = z.enum(['off', 'miss', 'hit', 'error']);
-
-/**
- * A `log_only` scan has no detector that can block, so the request does not wait for it and its
- * failures are only logged: the request is never rejected because of it.
- */
-export const EnkryptScanKindSchema = z.enum(['blocking', 'log_only']);
-
-export type EnkryptScanKind = z.infer<typeof EnkryptScanKindSchema>;
-
-/**
- * What a scan covers: one of the request's tool definitions or response formats, its system
- * prompt, its conversation, or the model's response.
- */
-export const EnkryptScanPartSchema = z.enum(['tools', 'system', 'conversation', 'response']);
-
-export type EnkryptScanPart = z.infer<typeof EnkryptScanPartSchema>;
 
 const SegmentsPartSchema = EnkryptScanPartSchema.extract(['system', 'conversation']);
 
@@ -274,6 +263,11 @@ export const EnkryptGuardrailReportSchema = z.object({
    * from reports written before it was configurable, when it was always `ENKRYPT_GUARDRAIL_TIMEOUT_MS`.
    */
   deadline_ms: z.number().optional(),
+  /**
+   * The most characters a scan can send in one call, from the gateway configuration's Enkrypt
+   * limits. Absent from reports written before it was configurable, when it was always 100,000.
+   */
+  max_scan_characters: z.number().optional(),
   scans: z.array(EnkryptInputScanReportSchema),
 });
 

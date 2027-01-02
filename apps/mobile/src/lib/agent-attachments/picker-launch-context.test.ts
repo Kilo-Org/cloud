@@ -6,9 +6,11 @@ import { deleteAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
+  _resetPickerLaunchContextReadCacheForTests,
   clearPickerLaunchContext,
   clearPickerRestoreRecord,
   consumePickerRestoreRecord,
+  PICKER_LAUNCH_CONTEXT_READ_CACHE_TTL_MS,
   type PickerLaunchContext,
   readPickerLaunchContext,
   writePickerLaunchRecords,
@@ -60,6 +62,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   store.clear();
   setSignOutActive(false);
+  _resetPickerLaunchContextReadCacheForTests();
 });
 
 afterEach(() => {
@@ -121,6 +124,7 @@ describe('picker launch context', () => {
     store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(context));
 
     await writePickerLaunchRecords(context);
+    await settle();
 
     expect(vi.mocked(SecureStore.setItemAsync).mock.calls).toEqual([
       [PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord)],
@@ -141,7 +145,78 @@ describe('picker launch context', () => {
     vi.mocked(SecureStore.deleteItemAsync).mockRejectedValueOnce(new Error('delete failed'));
 
     await expect(writePickerLaunchRecords(context)).resolves.toBeUndefined();
+    await settle();
     expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(JSON.stringify(pendingRecord));
+  });
+
+  it('resolves the launch write before the background legacy delete completes', async () => {
+    store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(context));
+    const deleteGate = Promise.withResolvers<undefined>();
+    let deleteStarted = false;
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementationOnce(async () => {
+      deleteStarted = true;
+      await deleteGate.promise;
+      store.delete(PICKER_RESTORE_RECORD_KEY);
+    });
+
+    await writePickerLaunchRecords(context);
+    await settle();
+
+    expect(deleteStarted).toBe(true);
+    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(JSON.stringify(pendingRecord));
+    expect(store.has(PICKER_RESTORE_RECORD_KEY)).toBe(true);
+
+    deleteGate.resolve(undefined);
+    await settle();
+
+    expect(store.has(PICKER_RESTORE_RECORD_KEY)).toBe(false);
+  });
+
+  it('keeps later canonical work behind the background legacy cleanup', async () => {
+    store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(context));
+    const deleteGate = Promise.withResolvers<undefined>();
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementationOnce(async () => {
+      await deleteGate.promise;
+      store.delete(PICKER_RESTORE_RECORD_KEY);
+    });
+
+    await writePickerLaunchRecords(context);
+    await settle();
+    vi.mocked(SecureStore.setItemAsync).mockClear();
+    vi.mocked(SecureStore.getItemAsync).mockClear();
+
+    const fresh: PickerLaunchContext = { ...context, launchedAt: context.launchedAt + 1 };
+    let writeSettled = false;
+    const pendingWrite = (async () => {
+      await writePickerLaunchRecords(fresh);
+      writeSettled = true;
+    })();
+    let readSettled = false;
+    const pendingRead = (async () => {
+      await readPickerLaunchContext();
+      readSettled = true;
+    })();
+    await settle();
+
+    expect(writeSettled).toBe(false);
+    expect(readSettled).toBe(false);
+    expect(vi.mocked(SecureStore.setItemAsync)).not.toHaveBeenCalled();
+    expect(vi.mocked(SecureStore.getItemAsync)).not.toHaveBeenCalled();
+
+    deleteGate.resolve(undefined);
+    await Promise.all([pendingWrite, pendingRead]);
+
+    expect(store.has(PICKER_RESTORE_RECORD_KEY)).toBe(false);
+    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(
+      JSON.stringify({ ...fresh, launchPending: true, restorePending: true })
+    );
+  });
+
+  it('does not delete the canonical key when clearing an absent record', async () => {
+    await clearPickerLaunchContext();
+
+    expect(vi.mocked(SecureStore.deleteItemAsync)).not.toHaveBeenCalled();
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
   });
 
   it('retires only the launch side and leaves the restore side pending', async () => {
@@ -191,10 +266,10 @@ describe('picker launch context', () => {
 
   it('orders a concurrent launch write behind an in-flight clear', async () => {
     store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord));
-    const { promise: writeStarted, resolve: markWriteStarted } = Promise.withResolvers<undefined>();
+    const { promise: writeStarted, resolve: markWrite } = Promise.withResolvers<undefined>();
     const gate = Promise.withResolvers<undefined>();
     vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(async (_key, value) => {
-      markWriteStarted(undefined);
+      markWrite(undefined);
       await gate.promise;
       store.set(PICKER_LAUNCH_CONTEXT_KEY, value);
     });
@@ -243,6 +318,236 @@ describe('picker launch context', () => {
 
     await expect(clearPickerLaunchContext()).rejects.toThrow('flag write failed');
     expect(storedRecord()).toMatchObject({ launchPending: true, restorePending: true });
+  });
+
+  it('leaves a newer launch pending when a late clear is fenced to the older launch', async () => {
+    await writePickerLaunchRecords(context);
+    const fresh: PickerLaunchContext = {
+      ...context,
+      sessionId: 'session-2',
+      launchedAt: context.launchedAt + 1,
+    };
+    await writePickerLaunchRecords(fresh);
+
+    await clearPickerLaunchContext(context);
+
+    expect(storedRecord()).toMatchObject({
+      ...fresh,
+      launchPending: true,
+      restorePending: true,
+    });
+  });
+});
+
+describe('readPickerLaunchContext caching', () => {
+  it('shares one in-flight SecureStore read across concurrent callers', async () => {
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord));
+    vi.mocked(SecureStore.getItemAsync).mockClear();
+
+    const [first, second] = await Promise.all([
+      readPickerLaunchContext(),
+      readPickerLaunchContext(),
+    ]);
+
+    expect(first).toEqual(context);
+    expect(second).toEqual(context);
+    expect(vi.mocked(SecureStore.getItemAsync)).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves a cached read within the TTL without touching SecureStore', async () => {
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord));
+    vi.mocked(SecureStore.getItemAsync).mockClear();
+
+    expect(await readPickerLaunchContext()).toEqual(context);
+    expect(await readPickerLaunchContext()).toEqual(context);
+    expect(vi.mocked(SecureStore.getItemAsync)).toHaveBeenCalledTimes(1);
+  });
+
+  it('rereads once the cache TTL has expired', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    try {
+      store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord));
+      vi.mocked(SecureStore.getItemAsync).mockClear();
+
+      expect(await readPickerLaunchContext()).toEqual(context);
+      nowSpy.mockReturnValue(1_700_000_000_000 + PICKER_LAUNCH_CONTEXT_READ_CACHE_TTL_MS + 1);
+      expect(await readPickerLaunchContext()).toEqual(context);
+      expect(vi.mocked(SecureStore.getItemAsync)).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('does not cache a failed SecureStore read as an absence', async () => {
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord));
+    vi.mocked(SecureStore.getItemAsync)
+      .mockClear()
+      .mockRejectedValueOnce(new Error('keychain unavailable'));
+
+    expect(await readPickerLaunchContext()).toBeNull();
+    expect(await readPickerLaunchContext()).toEqual(context);
+    expect(vi.mocked(SecureStore.getItemAsync)).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates a cached read when a mutation is scheduled and waits for the save chain', async () => {
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord));
+    expect(await readPickerLaunchContext()).toEqual(context);
+    vi.mocked(SecureStore.getItemAsync).mockClear();
+
+    const { promise: writeStarted, resolve: markWrite } = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<undefined>();
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(async (key, value) => {
+      markWrite(undefined);
+      await gate.promise;
+      store.set(key, value);
+    });
+    const fresh: PickerLaunchContext = { ...context, launchedAt: context.launchedAt + 1 };
+    const writing = writePickerLaunchRecords(fresh);
+    await writeStarted;
+
+    let readSettled = false;
+    const reading = (async () => {
+      try {
+        return await readPickerLaunchContext();
+      } finally {
+        readSettled = true;
+      }
+    })();
+    await settle();
+    expect(readSettled).toBe(false);
+    expect(vi.mocked(SecureStore.getItemAsync)).not.toHaveBeenCalled();
+
+    gate.resolve(undefined);
+    await writing;
+    expect(await reading).toEqual(fresh);
+    expect(vi.mocked(SecureStore.getItemAsync)).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates a cached read when a canonical mutation fails', async () => {
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord));
+    expect(await readPickerLaunchContext()).toEqual(context);
+    vi.mocked(SecureStore.getItemAsync).mockClear();
+    vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error('write failed'));
+
+    await expect(writePickerLaunchRecords(context)).rejects.toThrow('write failed');
+    expect(await readPickerLaunchContext()).toEqual(context);
+    expect(vi.mocked(SecureStore.getItemAsync)).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not serve a cache populated while a failing mutation was in flight', async () => {
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord));
+    const fresh: PickerLaunchContext = {
+      ...context,
+      launchedAt: context.launchedAt + 1,
+    };
+    let concurrentRead = Promise.resolve<PickerLaunchContext | null>(null);
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(() => {
+      // The mutation has started but has not yet registered its chain tail, so
+      // this read can publish the old snapshot while the write is in flight.
+      concurrentRead = readPickerLaunchContext();
+      return Promise.reject(new Error('write failed'));
+    });
+
+    await expect(writePickerLaunchRecords(fresh)).rejects.toThrow('write failed');
+    expect(await concurrentRead).toEqual(context);
+
+    // The failed mutation's settlement invalidated the cache populated during
+    // the write, so the post-failure read sees the newer stored value.
+    store.set(
+      PICKER_LAUNCH_CONTEXT_KEY,
+      JSON.stringify({ ...fresh, launchPending: true, restorePending: true })
+    );
+    expect(await readPickerLaunchContext()).toEqual(fresh);
+  });
+
+  it('does not serve a pre-mutation snapshot after a partially applied failed mutation', async () => {
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord));
+    const fresh: PickerLaunchContext = {
+      ...context,
+      launchedAt: context.launchedAt + 1,
+    };
+    const { promise: readStarted, resolve: markRead } = Promise.withResolvers<undefined>();
+    const readGate = Promise.withResolvers<string>();
+    vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(() => {
+      markRead(undefined);
+      return readGate.promise;
+    });
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(() => {
+      store.set(
+        PICKER_LAUNCH_CONTEXT_KEY,
+        JSON.stringify({ ...fresh, launchPending: true, restorePending: true })
+      );
+      return Promise.reject(new Error('write failed'));
+    });
+
+    const pendingRead = readPickerLaunchContext();
+    await readStarted;
+    await expect(writePickerLaunchRecords(fresh)).rejects.toThrow('write failed');
+    readGate.resolve(JSON.stringify(pendingRecord));
+
+    expect(await pendingRead).toEqual(fresh);
+  });
+
+  it('does not publish an older in-flight read after a newer write settled', async () => {
+    const oldRaw = JSON.stringify(pendingRecord);
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, oldRaw);
+    const { promise: readStarted, resolve: markRead } = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<undefined>();
+    vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(async () => {
+      markRead(undefined);
+      await gate.promise;
+      return oldRaw;
+    });
+
+    const pendingRead = readPickerLaunchContext();
+    await readStarted;
+    const fresh: PickerLaunchContext = { ...context, launchedAt: context.launchedAt + 1 };
+    await writePickerLaunchRecords(fresh);
+    gate.resolve(undefined);
+
+    expect(await pendingRead).toEqual(fresh);
+  });
+
+  it('fences both cached and in-flight reads by auth epoch', async () => {
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord));
+    expect(await readPickerLaunchContext()).toEqual(context);
+    vi.mocked(SecureStore.getItemAsync).mockClear();
+    bumpAuthEpoch();
+
+    expect(await readPickerLaunchContext()).toEqual(context);
+    expect(vi.mocked(SecureStore.getItemAsync)).toHaveBeenCalledTimes(1);
+
+    _resetPickerLaunchContextReadCacheForTests();
+    const oldRaw = JSON.stringify(pendingRecord);
+    const fresh: PickerLaunchContext = { ...context, launchedAt: context.launchedAt + 1 };
+    const { promise: readStarted, resolve: markRead } = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<undefined>();
+    vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(async () => {
+      markRead(undefined);
+      await gate.promise;
+      return oldRaw;
+    });
+    const pendingRead = readPickerLaunchContext();
+    await readStarted;
+    store.set(
+      PICKER_LAUNCH_CONTEXT_KEY,
+      JSON.stringify({ ...fresh, launchPending: true, restorePending: false })
+    );
+    bumpAuthEpoch();
+    gate.resolve(undefined);
+
+    expect(await pendingRead).toEqual(fresh);
+  });
+
+  it('never exposes an earlier account cache after sign-out', async () => {
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord));
+    expect(await readPickerLaunchContext()).toEqual(context);
+
+    setSignOutActive(true);
+    store.clear();
+    setSignOutActive(false);
+
+    expect(await readPickerLaunchContext()).toBeNull();
   });
 });
 
@@ -514,13 +819,13 @@ describe('consumePickerRestoreRecord', () => {
   it('skips a queued restore-flag retirement once sign-out starts', async () => {
     await writePickerLaunchRecords(context);
     vi.mocked(SecureStore.setItemAsync).mockClear();
-    const { promise: writeStarted, resolve: markWriteStarted } = Promise.withResolvers<undefined>();
+    const { promise: writeStarted, resolve: markWrite } = Promise.withResolvers<undefined>();
     let releaseBlockingWrite: () => void = () => {
       // Replaced by the write mock below.
     };
     vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(
       async (key: string, value: string) => {
-        markWriteStarted(undefined);
+        markWrite(undefined);
         await new Promise<void>(resolve => {
           releaseBlockingWrite = resolve;
         });
@@ -548,14 +853,15 @@ describe('consumePickerRestoreRecord', () => {
 
   it('serializes the canonical record through the sign-out delete chain', async () => {
     await writePickerLaunchRecords(context);
+    await settle();
     vi.mocked(SecureStore.deleteItemAsync).mockClear();
-    const { promise: writeStarted, resolve: markWriteStarted } = Promise.withResolvers<undefined>();
+    const { promise: writeStarted, resolve: markWrite } = Promise.withResolvers<undefined>();
     let releaseFlagWrite: () => void = () => {
       // Replaced by the write mock below.
     };
     vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(
       async (key: string, value: string) => {
-        markWriteStarted(undefined);
+        markWrite(undefined);
         await new Promise<void>(resolve => {
           releaseFlagWrite = resolve;
         });

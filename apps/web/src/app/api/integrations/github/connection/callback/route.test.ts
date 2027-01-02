@@ -8,6 +8,7 @@ import {
 } from '@/lib/integrations/github/connection-state';
 import {
   completeGitHubConnectionAttempt,
+  getGitHubConnectionCallbackAttempt,
   recordGitHubConnectionDiscovery,
 } from '@/lib/integrations/github/connection-service';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -78,7 +79,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     select: () => ({
       from: () => ({
-        where: () => ({ limit: async () => [attempt] }),
+        where: () => ({ limit: async () => [] }),
       }),
     }),
   },
@@ -92,6 +93,7 @@ const mockedDiscover = jest.mocked(discoverAuthorizedGitHubInstallations);
 const mockedVerify = jest.mocked(verifyGitHubInstallationAuthorization);
 const mockedRecordDiscovery = jest.mocked(recordGitHubConnectionDiscovery);
 const mockedComplete = jest.mocked(completeGitHubConnectionAttempt);
+const mockedGetCallbackAttempt = jest.mocked(getGitHubConnectionCallbackAttempt);
 const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
 const mockedAssertOAuthOrganizationSso = jest.mocked(assertOAuthOrganizationSso);
 const mockedBuildInteractiveOrganizationSsoContext = jest.mocked(
@@ -115,6 +117,7 @@ beforeEach(() => {
     stage: 'discover',
     verifierRef: 'ref',
   });
+  mockedGetCallbackAttempt.mockResolvedValue(attempt);
   mockedExchange.mockResolvedValue({ id: '12', login: 'owner', accessToken: 'token' });
   mockedEnsureMemberOrganizationAccess.mockResolvedValue('admin');
   mockedBuildInteractiveOrganizationSsoContext.mockReturnValue(ssoContext as never);
@@ -154,6 +157,53 @@ test('records only server-authorized discovery candidates', async () => {
     'verifier',
     new URL('/api/integrations/github/connection/callback', APP_URL).toString()
   );
+});
+
+test('rejects a missing, expired, or consumed-incomplete attempt before consuming OAuth state', async () => {
+  mockedGetCallbackAttempt.mockResolvedValue(null);
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest('https://example.test/callback?state=state&code=code') as never
+  );
+
+  expect(mockedGetCallbackAttempt).toHaveBeenCalledWith(attemptId, 'oauth/user');
+  expect(mockedConsumeState).not.toHaveBeenCalled();
+  expect(mockedExchange).not.toHaveBeenCalled();
+  expect(response.headers.get('location')).toContain('github_connection_error=invalid_attempt');
+});
+
+test('allows a completed consumed attempt to replay idempotently', async () => {
+  mockedGetCallbackAttempt.mockResolvedValue({
+    ...attempt,
+    consumed_at: '2026-09-05T00:05:00.000Z',
+    completed_integration_id: '00000000-0000-4000-8000-000000000003',
+  } as never);
+  mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
+    attemptId,
+    stage: 'confirm',
+    verifierRef: 'ref',
+    codeVerifier: 'verifier',
+  });
+  mockedVerify.mockResolvedValue({ identity: { id: '12', login: 'owner' }, candidate });
+  mockedComplete.mockResolvedValue({
+    ok: true,
+    integrationId: '00000000-0000-4000-8000-000000000003',
+  });
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest('https://example.test/callback?state=state&code=code') as never
+  );
+
+  expect(mockedComplete).toHaveBeenCalledWith(
+    expect.objectContaining({
+      attemptId,
+      userId: 'oauth/user',
+      githubUserId: '12',
+      candidate,
+    })
+  );
+  expect(response.headers.get('location')).toContain('github_connection=success');
 });
 
 test('refuses an organization attempt when the credential is bound to another tenant', async () => {

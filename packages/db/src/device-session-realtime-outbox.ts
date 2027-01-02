@@ -27,6 +27,7 @@
 import { sql } from 'drizzle-orm';
 
 import type { LedgerDatabase } from './operation-ledger';
+import { isUniqueViolation } from './postgres-error';
 import {
   DEFAULT_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
   DEFAULT_OUTBOX_MAX_ATTEMPTS,
@@ -61,20 +62,6 @@ export const DEVICE_SESSION_REALTIME_CLOSE_STALE_SENDING_WINDOW_MS =
   DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS;
 
 const DEVICE_SESSION_REALTIME_CLOSE_CONFLICT_RETRIES = 5;
-
-/** PostgreSQL SQLSTATE 23505, including the cause chain Drizzle wraps it in. */
-function isUniqueViolation(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5; depth++) {
-    if (current === null || typeof current !== 'object') return false;
-    const candidate = current as { code?: unknown; cause?: unknown };
-    if (typeof candidate.code === 'string' && /^[0-9A-Z]{5}$/.test(candidate.code)) {
-      return candidate.code === '23505';
-    }
-    current = candidate.cause;
-  }
-  return false;
-}
 
 /** Retry backoff constants (same shape as the analytics outbox drainer). */
 export const DEVICE_SESSION_REALTIME_CLOSE_INITIAL_RETRY_BACKOFF_MS =
@@ -178,9 +165,10 @@ export async function enqueueDeviceSessionRealtimeCloses(
 
 /**
  * Claims due `pending` rows in a bounded batch: transitions them to `sending`
- * with `claimed_at`, ordered oldest-first, `FOR UPDATE SKIP LOCKED` so
- * concurrent drainers never double-claim. A row is due when
- * `next_attempt_at` is null or in the past.
+ * with `claimed_at`, ordered by due time then oldest-first, `FOR UPDATE SKIP
+ * LOCKED` so concurrent drainers never double-claim. A row is due when
+ * `next_attempt_at` is null or in the past. The order matches the leading
+ * prefix of IDX_device_session_realtime_closes_pending_due.
  */
 export async function claimDueDeviceSessionRealtimeCloses(
   database: LedgerDatabase,
@@ -197,7 +185,7 @@ export async function claimDueDeviceSessionRealtimeCloses(
       FROM ${device_session_realtime_closes}
       WHERE ${device_session_realtime_closes.status} = 'pending'
         AND coalesce(${device_session_realtime_closes.next_attempt_at}, '-infinity'::timestamptz) <= now()
-      ORDER BY ${device_session_realtime_closes.created_at} ASC, ${device_session_realtime_closes.id} ASC
+      ORDER BY coalesce(${device_session_realtime_closes.next_attempt_at}, '-infinity'::timestamptz) ASC, ${device_session_realtime_closes.created_at} ASC, ${device_session_realtime_closes.id} ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )`)

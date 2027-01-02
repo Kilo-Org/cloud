@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the picker's catalog, selection, retry, and deferred slot updates share one mount surface */
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { selectionHaptic } from '@/lib/haptics';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -61,6 +62,8 @@ export function ModelPickerContent() {
   const [selectedModel, setSelectedModel] = useState(bridge?.currentValue ?? '');
   const [selectedVariant, setSelectedVariant] = useState(bridge?.currentVariant ?? '');
   const selectedVariantRef = useRef(selectedVariant);
+  const latestStateRef = useRef({ favorites, selectedModel, router });
+  latestStateRef.current = { favorites, selectedModel, router };
   const { heldPick, holdPick, clearPick, commitPick } = useModelPickerPick(routeKey);
   // The route the sheet's state was read for. The same key re-focusing keeps
   // what the sheet shows; a different key is a different picker and reads the
@@ -70,12 +73,12 @@ export function ModelPickerContent() {
 
   const closePicker = useCallback(() => {
     commitPick();
-    router.back();
-  }, [commitPick, router]);
+    latestStateRef.current.router.back();
+  }, [commitPick]);
 
   const cancelPicker = useCallback(() => {
-    router.back();
-  }, [router]);
+    latestStateRef.current.router.back();
+  }, []);
 
   // A caller that keeps no variant cannot apply an effort picked here, so the
   // rows leave the chips out and a model tap is the whole selection. Read from
@@ -101,7 +104,16 @@ export function ModelPickerContent() {
       setSearch('');
       searchInputRef.current?.clear();
 
+      // A deferred catalog can publish its rows after this sheet mounts.
+      const unsubscribe = modelPickerSlot.subscribe(() => {
+        const nextBridge = modelPickerSlot.get(routeKey);
+        if (nextBridge) {
+          setBridge(current => (current === nextBridge ? current : nextBridge));
+        }
+      });
+
       return () => {
+        unsubscribe();
         if (closePickerTimerRef.current) {
           clearTimeout(closePickerTimerRef.current);
           closePickerTimerRef.current = null;
@@ -135,16 +147,14 @@ export function ModelPickerContent() {
   // selection haptic on press — this callback must not fire a second one.
   const handleToggleFavorite = useCallback(
     (option: SessionModelOption) => {
-      const action = favoriteToggleAction(option, favorites);
-      if (action.type === 'remove') {
-        for (const model of action.models) {
-          removeFavorite({ model });
-        }
-      } else {
-        addFavorite({ model: action.model });
+      const action = favoriteToggleAction(option, latestStateRef.current.favorites);
+      const target = action.type === 'remove' ? action.models : [action.model];
+      const update = action.type === 'remove' ? removeFavorite : addFavorite;
+      for (const model of target) {
+        update({ model });
       }
     },
-    [favorites, addFavorite, removeFavorite]
+    [addFavorite, removeFavorite]
   );
 
   const handleSelectVariant = useCallback(
@@ -160,7 +170,7 @@ export function ModelPickerContent() {
       const pending = heldPick();
       const option =
         pending?.selection.option ??
-        bridge?.options.find(candidate => candidate.id === selectedModel);
+        bridge?.options.find(candidate => candidate.id === latestStateRef.current.selectedModel);
       const pickedThrough = pending?.bridge ?? bridge;
       if (option !== undefined && pickedThrough !== undefined) {
         const selection = resolveModelPickerSelection({ options: [option] }, option.id, variant);
@@ -177,7 +187,7 @@ export function ModelPickerContent() {
         closePicker();
       }, 175);
     },
-    [bridge, closePicker, heldPick, holdPick, selectedModel]
+    [bridge, closePicker, heldPick, holdPick]
   );
 
   const handleSelectModel = useCallback(
@@ -240,7 +250,7 @@ export function ModelPickerContent() {
         <ModelPickerOptionRow
           option={item.model}
           selected={item.model.id === selectedModel}
-          selectedVariant={selectedVariant}
+          selectedVariant={item.model.id === selectedModel ? selectedVariant : ''}
           acceptsVariant={acceptsVariant}
           isFavorite={item.isFavorite}
           showProvider={item.showsProvider}
@@ -296,6 +306,7 @@ export function ModelPickerContent() {
     />
   ) : null;
   const emptyStateAction = clearSearchAction ?? retryAction;
+  const isLoadingCatalog = bridge.isLoading === true && rows.length === 0;
 
   return (
     <PickerSheet
@@ -322,7 +333,8 @@ export function ModelPickerContent() {
         </View>
       }
     >
-      {rows.length === 0 ? (
+      {isLoadingCatalog && <EmptyState icon={Info} title={t('common.loading')} />}
+      {!isLoadingCatalog && rows.length === 0 && (
         <EmptyState
           icon={query.trim() ? SearchX : Info}
           title={query.trim() ? t('agentChat.repoPicker.noMatches') : t('common.noModelsAvailable')}
@@ -333,7 +345,8 @@ export function ModelPickerContent() {
           }
           action={emptyStateAction}
         />
-      ) : (
+      )}
+      {!isLoadingCatalog && rows.length > 0 && (
         // No wrapping View: react-native-screens honors the formSheet header
         // only when [header, scroll view] are the content's direct children,
         // so the list itself carries the sheet background.

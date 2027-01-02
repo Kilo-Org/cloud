@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
 import { SECURITY_ANALYSIS_REJECTED_MESSAGE } from '@kilocode/app-shared/security-agent';
 import {
+  isSecurityDismissCopyKeyRetryable,
   isSecurityTrialRefusal,
   isSecurityTrialRefusalCopyKey,
   localizedSecurityMarkerMessage,
@@ -170,5 +171,33 @@ describe('isSecurityTrialRefusalCopyKey', () => {
     expect(isSecurityTrialRefusalCopyKey('common.actionNotRecorded')).toBe(false);
     expect(isSecurityTrialRefusalCopyKey(null)).toBe(false);
     expect(isSecurityTrialRefusalCopyKey(undefined)).toBe(false);
+  });
+});
+
+describe('isSecurityDismissCopyKeyRetryable', () => {
+  it.each([
+    'securityAgent.mutations.actionFailed',
+    'securityAgent.mutations.ambiguous',
+    'securityAgent.mutations.settleFailed',
+    'securityAgent.mutations.serviceUnavailable',
+    'securityAgent.mutations.dismissalInProgress',
+    'common.actionNotRecorded',
+    'securityAgent.mutations.replayFailed',
+  ])('is true for the retryable key %s', key => {
+    expect(isSecurityDismissCopyKeyRetryable(key)).toBe(true);
+  });
+
+  it.each([
+    'securityAgent.mutations.actionBlocked',
+    'securityAgent.mutations.serviceNotConfiguredResubmit',
+    TRIAL_ENDED_COPY_KEY,
+    'securityAgent.mutations.syncInProgress',
+  ])('is false for the terminal key %s', key => {
+    expect(isSecurityDismissCopyKeyRetryable(key)).toBe(false);
+  });
+
+  it('is false for a missing key', () => {
+    expect(isSecurityDismissCopyKeyRetryable(null)).toBe(false);
+    expect(isSecurityDismissCopyKeyRetryable(undefined)).toBe(false);
   });
 });

@@ -36,7 +36,7 @@ vi.mock('react', async importOriginal => {
 });
 
 /* eslint-disable import/first */
-import { useLocalResetNotice, type LocalResetNoticeState } from './use-local-reset-notice';
+import { type LocalResetNoticeState, useLocalResetNotice } from './use-local-reset-notice';
 /* eslint-enable import/first */
 
 beforeEach(() => {

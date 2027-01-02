@@ -15,6 +15,7 @@ import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Writable } from 'node:stream';
 import { decodeExecutionRecordLines } from './execution-record.mjs';
+import { isLiveProcess } from './process-liveness.mjs';
 import { workspaceDirs } from '../affected-workspaces.mjs';
 import { WORKSPACE_EXCLUDES } from './full-inventory.mjs';
 import {
@@ -326,7 +327,7 @@ test('a timeout terminates descendants and continues the lane', async () => {
   assert.equal(results[1].status, 'passed');
   const childPid = Number(readFileSync(s.order + '.childpid', 'utf8'));
   await new Promise(r => setTimeout(r, 300));
-  assert.throws(() => process.kill(childPid, 0), /ESRCH/);
+  assert.equal(isLiveProcess(childPid), false, 'timed-out descendant must not survive');
 });
 
 test('cancellation terminates both process groups without starting pending work', async () => {
@@ -398,7 +399,7 @@ test('a helper holding stdout does not stall a passed member', async () => {
   assert.ok(elapsed < 5000, `member must finish on exit, took ${elapsed}ms`);
   const childPid = Number(readFileSync(s.order + '.childpid', 'utf8'));
   await new Promise(r => setTimeout(r, 300));
-  assert.throws(() => process.kill(childPid, 0), /ESRCH/);
+  assert.equal(isLiveProcess(childPid), false, 'exited member descendant must not survive');
 });
 
 test('members do not receive runner command-file variables', async () => {
@@ -470,8 +471,14 @@ test('worker caps honor lower workspace config limits', () => {
   const capOf = m => memberEnv(m, {}, '/tmp/x').VITEST_MAX_WORKERS;
   assert.equal(capOf(member('event-service', 0)), '1');
   assert.equal(capOf(member('cloudflare-sts', 0, 'node-1')), '1');
+  assert.equal(capOf(member('notifications', 0, 'node')), '1');
+  assert.equal(capOf(member('notifications', 0, 'workers-1')), String(PACKED_WORKER_CAP));
   assert.equal(capOf(member('cloudflare-uts', 0, 'shard-1')), '2');
-  assert.equal(capOf(member('cloudflare-uts', 0, 'repo-script')), '2');
+  for (let shard = 1; shard <= 8; shard++) {
+    const cap = capOf(member('cloudflare-uts', 0, `repo-script-${shard}`));
+    assert.equal(cap, String(PACKED_WORKER_CAP), `repo-script-${shard} keeps the Node cap`);
+    assert.notEqual(cap, '2', `repo-script-${shard} is not capped to Workerd`);
+  }
   assert.equal(capOf(member('@kilocode/db', 0)), String(PACKED_WORKER_CAP));
   assert.equal(packedWorkerCap(member('kiloclaw', 0)), 4);
 });
@@ -479,6 +486,7 @@ test('worker caps honor lower workspace config limits', () => {
 test('no packed command loads a config whose worker limit the packed cap raises', () => {
   const root = fileURLToPath(new URL('../..', import.meta.url));
   const offenders = [];
+  const scannedConfigs = new Set();
   const configArgs = text =>
     [...String(text).matchAll(/--config[= ]([^\s]+)/g)].map(m => m[1].replace(/['"]/g, ''));
   for (const dir of workspaceDirs(root)) {
@@ -498,12 +506,14 @@ test('no packed command loads a config whose worker limit the packed cap raises'
         suite,
         runner: 'blacksmith-4vcpu-ubuntu-2404',
       })),
-    ].filter(m =>
-      isPackable(m, {
-        runnerMedium: 'blacksmith-4vcpu-ubuntu-2404',
-        runnerDefault: 'blacksmith-2vcpu-ubuntu-2404',
-        heartbeatResponsible: false,
-      })
+    ].filter(
+      m =>
+        isPackable(m, {
+          runnerMedium: 'blacksmith-4vcpu-ubuntu-2404',
+          runnerDefault: 'blacksmith-2vcpu-ubuntu-2404',
+          heartbeatResponsible: false,
+        }) ||
+        (m.name === 'cloudflare-uts' && m.suite?.startsWith('repo-script-'))
     );
     for (const variant of variants) {
       let argv;
@@ -518,14 +528,21 @@ test('no packed command loads a config whose worker limit the packed cap raises'
           ? 'test'
           : null;
       const scriptText = scriptName ? (manifest.scripts?.[scriptName] ?? '') : '';
-      const files = new Set([...configArgs(argv.join(' ')), ...configArgs(scriptText)]);
+      const explicitConfigs = [...configArgs(argv.join(' ')), ...configArgs(scriptText)];
+      const files = new Set(explicitConfigs);
       const invoked = `${argv.join(' ')} ${scriptText}`;
       const onDisk = readdirSync(join(root, dir));
-      if (invoked.includes('vitest'))
-        for (const f of onDisk) if (/^vitest\.config\./.test(f)) files.add(f);
+      // A bare vitest invocation auto-loads the default config even when
+      // another invocation in the same script passes an explicit --config
+      // (event-service runs both `vitest run` and `vitest run --config ...`).
+      const hasBareVitest = invoked
+        .split(/\s*(?:&&|\|\||[;&|\n])\s*/)
+        .some(segment => /(^|\s)vitest(\s|$)/.test(segment) && configArgs(segment).length === 0);
+      if (hasBareVitest) for (const f of onDisk) if (/^vitest\.config\./.test(f)) files.add(f);
       if (/(^|\s)jest(\s|$)/.test(scriptText))
         for (const f of onDisk) if (/^jest\.config\./.test(f)) files.add(f);
       for (const file of files) {
+        scannedConfigs.add(`${dir}/${file}`);
         let text;
         try {
           text = readFileSync(join(root, dir, file), 'utf8');
@@ -580,6 +597,10 @@ test('no packed command loads a config whose worker limit the packed cap raises'
     }
   }
   assert.deepEqual(offenders, []);
+  assert.ok(
+    scannedConfigs.has('services/uts/vitest.node.config.ts'),
+    'isolated UTS repo-script shards still have their Node config scanned'
+  );
   // The one listed limit still matches its config.
   const utsConfig = readFileSync(join(root, 'services/uts/vitest.config.ts'), 'utf8');
   assert.match(utsConfig, /maxWorkers:\s*Math\.min\(2,/);
@@ -617,7 +638,10 @@ test('packed Jest members get the fixed cap as a flag', () => {
 
 test('per-member timeouts follow the weight rule and every lane fits the bin deadline', () => {
   assert.equal(memberTimeoutMs({ name: 'cloudflare-models-health-check' }), 3 * 60 * 1000);
-  assert.equal(memberTimeoutMs({ name: 'cloudflare-internal-read-proxy' }), 4 * 51 * 1000);
+  assert.equal(
+    memberTimeoutMs({ name: 'cloudflare-internal-read-proxy', suite: 'shard-1' }),
+    3 * 60 * 1000
+  );
   const MED = 'blacksmith-4vcpu-ubuntu-2404';
   const rows = Object.keys(WEIGHTS).map((id, i) => {
     const [name, suite] = id.split('#');

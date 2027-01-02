@@ -3,11 +3,10 @@ import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 import {
+  compactPrObservationsSql,
   createSessionAssociatedPr,
   displayablePullRequestCacheRowSql,
   isOpenOrDraftPullRequestSql,
-  sessionAssociatedPr,
-  sessionAssociatedPrRefresh,
   workspacePullRequestPriorityOrderSql,
   workspacePullRequestScopeSql,
   workspacePullRequestTenantSql,
@@ -70,9 +69,9 @@ describe('workspace pull request selection SQL', () => {
 
   it('joined tenant-specialized session PR queries avoid a worktree subquery and bind one parameter', () => {
     const queries = [
-      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'user' }),
-      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'organization' }),
-      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'mixed' }),
+      createSessionAssociatedPr({ tenant: 'user' }),
+      createSessionAssociatedPr({ tenant: 'organization' }),
+      createSessionAssociatedPr({ tenant: 'mixed' }),
     ];
     for (const query of queries) {
       const compiled = dialect.sqlToQuery((query as unknown as { _: { sql: SQL } })._.sql);
@@ -84,27 +83,38 @@ describe('workspace pull request selection SQL', () => {
     }
   });
 
-  it('keeps the correlated mixed-tenant exports and raw refresh observations backward compatible', () => {
-    const correlated = dialect.sqlToQuery(
-      (sessionAssociatedPr as unknown as { _: { sql: SQL } })._.sql
-    );
-    expect(correlated.params).toEqual([1]);
-    expect(correlated.sql).toMatch(
-      /select\s+"cloud_agent_worktrees"\."git_url",\s+"cloud_agent_worktrees"\."git_branch"\s+from\s+"cloud_agent_worktrees"/i
-    );
-    expect(correlated.sql).toContain(
-      '"github_branch_pull_requests"."owned_by_organization_id" = "cli_sessions_v2"."organization_id"'
-    );
-    expect(correlated.sql).toContain(
-      '"github_branch_pull_requests"."owned_by_user_id" = "cli_sessions_v2"."kilo_user_id"'
-    );
-
+  it('keeps raw observations for refresh callers on joined session PR queries', () => {
     const refresh = dialect.sqlToQuery(
-      (sessionAssociatedPrRefresh as unknown as { _: { sql: SQL } })._.sql
+      (
+        createSessionAssociatedPr({
+          tenant: 'mixed',
+          rawObservations: true,
+        }) as unknown as { _: { sql: SQL } }
+      )._.sql
     );
     expect(refresh.params).toEqual([1]);
     expect(refresh.sql).toContain('"pr_head_sha", "pr_observations", "pr_last_synced_at"');
     expect(refresh.sql).not.toContain("? 'summary'");
+    expect(refresh.sql).not.toContain("- ARRAY['checks', 'threads']");
     expect(refresh.sql).not.toContain("- 'checks' - 'threads'");
+  });
+
+  it('compacts PR observations with a single-pass array subtraction and no bound parameters', () => {
+    const query = dialect.sqlToQuery(compactPrObservationsSql());
+    expect(query.sql).toBe(
+      `CASE WHEN "github_branch_pull_requests"."pr_observations" ? 'summary' THEN "github_branch_pull_requests"."pr_observations" - ARRAY['checks', 'threads'] ELSE "github_branch_pull_requests"."pr_observations" END`
+    );
+    expect(query.params).toEqual([]);
+
+    // One jsonb subtraction operator evaluates a single object rebuild pass.
+    expect(query.sql.match(/ - /g)).toHaveLength(1);
+    expect(query.sql).not.toContain("- 'checks' - 'threads'");
+
+    const customColumn = sql`observations`;
+    const custom = dialect.sqlToQuery(compactPrObservationsSql(customColumn));
+    expect(custom.sql).toBe(
+      `CASE WHEN observations ? 'summary' THEN observations - ARRAY['checks', 'threads'] ELSE observations END`
+    );
+    expect(custom.params).toEqual([]);
   });
 });

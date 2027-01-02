@@ -61,6 +61,9 @@ export const ENKRYPT_VERDICT_CACHE_TTL_SECONDS = 24 * 60 * 60;
  */
 export const ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS = 5 * 60;
 
+const UNSCANNABLE_ATTACHMENT_MESSAGE =
+  "Your organization's Enkrypt AI guardrail cannot inspect a document or file attachment in this request, so it was not sent. Remove the attachment or send its text as UTF-8, then retry.";
+
 const cachedBlockVerdictSchema = z
   .object({
     action: z.literal('block'),
@@ -651,6 +654,42 @@ function planSegmentsPart(
       cachedBlock: true,
       finish: () => ({
         verdict: { action: 'block', message: guardrailBlockMessage(detectors, null) },
+        usageRecords: [],
+        report,
+        cacheEntries: [],
+      }),
+    };
+  }
+  if (
+    request.config.status === 'ready' &&
+    scanKind(request.config) === 'blocking' &&
+    segments.some(segment => segment.unscannable === true)
+  ) {
+    const skipped = uncachedUnits(units).length;
+    const report: EnkryptInputPartScanReport = {
+      ...coverageReport(request.config, coverage),
+      part,
+      scanned_characters: 0,
+      decision: 'error_fail_closed',
+      error: 'unscannable_attachment',
+      detectors_fired: [],
+      attempts: 0,
+      credits_cost: null,
+      latency_ms: 0,
+      chunks: skipped,
+      failed_calls_cached: 0,
+      calls_cached: 0,
+      call_outcomes: { ...NO_CALL_OUTCOMES },
+      calls_skipped: skipped,
+    };
+    console.debug('[enkrypt-guardrail] decision', { ...scanLogFields(request), ...report });
+    return {
+      scans: [],
+      scanOrder: [],
+      unitOfScan: new Map(),
+      cachedBlock: true,
+      finish: () => ({
+        verdict: { action: 'block', message: UNSCANNABLE_ATTACHMENT_MESSAGE },
         usageRecords: [],
         report,
         cacheEntries: [],

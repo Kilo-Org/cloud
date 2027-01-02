@@ -18,6 +18,8 @@
  */
 import type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
 import {
+  SPEND_ALERT_DISABLED_MULTIPLIER_BASIS_POINTS,
+  SPEND_ALERT_DISABLED_THRESHOLD_USD,
   SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS,
   SPEND_ALERT_MAX_THRESHOLD_USD,
   SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS,
@@ -25,6 +27,8 @@ import {
   SPEND_ALERT_RULE_KINDS,
   SPEND_ALERT_WINDOW_HOURS,
   canManageOrganizationBilling,
+  normalizeSpendAlertMultiplierBasisPoints,
+  normalizeSpendAlertThresholdUsd,
   type OrganizationRole,
   type SpendAlertRuleKind,
   type SpendAlertWindowHours,
@@ -67,8 +71,8 @@ export const MAX_MULTIPLIER_BASIS_POINTS = SPEND_ALERT_MAX_MULTIPLIER_BASIS_POIN
  * accepts instead of making the owner repair a field for an alert that never
  * fires. A switched-off rule whose draft still holds a valid value keeps it.
  */
-export const DISABLED_THRESHOLD_USD = 1;
-export const DISABLED_MULTIPLIER_BASIS_POINTS = MIN_MULTIPLIER_BASIS_POINTS;
+export const DISABLED_THRESHOLD_USD = SPEND_ALERT_DISABLED_THRESHOLD_USD;
+export const DISABLED_MULTIPLIER_BASIS_POINTS = SPEND_ALERT_DISABLED_MULTIPLIER_BASIS_POINTS;
 
 export const SPEND_ALERTS_LOAD_ERROR = "Couldn't load spend alerts.";
 export const SPEND_ALERTS_SAVE_ERROR = "Couldn't save spend alerts.";
@@ -252,28 +256,6 @@ function isWindowHours(value: number | null | undefined): value is SpendAlertWin
   return SPEND_ALERT_WINDOW_HOURS.some(hours => hours === value);
 }
 
-/**
- * The draft the panel shows after a save resolves.
- *
- * A save echoes the draft it was given, and the panel adopts that response so
- * every field reads the value the server stored. A draft edit can land while
- * the request is open — `mutation.reset()` clears a save error without
- * cancelling the in-flight mutation, and the fields are not gated on
- * `isPending` — and a response that arrives after such an edit describes
- * superseded values, so it must not replace the draft the user is now editing.
- *
- * `submitted` is the draft this save posted; the response is adopted only while
- * the current draft is still that same object. Every edit produces a new draft
- * object, so a newer edit never compares equal and is never discarded.
- */
-export function draftAfterSave(
-  current: SpendAlertsDraft | null,
-  submitted: SpendAlertsDraft,
-  saved: SpendAlertsQueryData
-): SpendAlertsDraft | null {
-  return current === null || current === submitted ? toDraft(saved) : current;
-}
-
 function formatUsdInput(value: number): string {
   return `${value}`;
 }
@@ -287,19 +269,12 @@ function formatMultiplierInput(basisPoints: number): string {
  *
  * The panel has to tell a scope that was never switched on from one whose owner
  * saved the feature off: only the second one can post `enabled: false`, and the
- * never-configured one keeps the master switch as its only action. The query
- * output carries no explicit flag for it, so this reads the values a saved row
- * cannot leave null: `SpendAlertRuleInputSchema` in
- * `apps/web/src/routers/spend-alert-router.ts` requires a positive limit and a
- * window on the threshold rule and a multiplier in [100, 5000] basis points on
- * the anomaly rule, and `saveSpendAlertSettings` is the only writer of a
- * settings row — while a scope with no row reads back the schema defaults from
- * `readSpendAlertSettings`, every value null.
- *
- * If the query output ever grows a `hasSettings` flag, return it here and drop
- * the derivation; the rest of the module reads this function only.
+ * never-configured one keeps the master switch as its only action. Prefer the
+ * server's explicit flag; older servers omit it, so fall back to the values a
+ * saved row always carries.
  */
 export function hasSettingsRow(data: SpendAlertsQueryData): boolean {
+  if (data.hasSettings !== undefined) return data.hasSettings;
   return (data.rules ?? []).some(
     rule =>
       rule.threshold !== null || rule.windowHours !== null || rule.multiplierBasisPoints !== null
@@ -354,15 +329,15 @@ export function toSaveInput(draft: SpendAlertsDraft): SpendAlertValidation {
   for (const rule of draft.rules) {
     if (rule.kind === 'threshold') {
       const threshold = parseUsdInput(rule.thresholdUsd);
-      const valid =
-        threshold !== null && threshold >= MIN_THRESHOLD_USD && threshold <= MAX_THRESHOLD_USD;
+      const normalized = normalizeSpendAlertThresholdUsd(threshold);
+      const valid = threshold !== null && normalized === threshold;
       if (!valid && rule.enabled) errors.threshold = THRESHOLD_FIELD_ERROR;
       rules.push({
         kind: 'threshold',
         enabled: rule.enabled,
         // Only an enabled rule can block Save on a bad limit; a switched-off one
         // falls back to a schema-valid stand-in.
-        threshold: valid ? threshold : DISABLED_THRESHOLD_USD,
+        threshold: normalized,
         windowHours: rule.windowHours,
         multiplierBasisPoints: null,
         emailEnabled: rule.emailEnabled,
@@ -373,17 +348,15 @@ export function toSaveInput(draft: SpendAlertsDraft): SpendAlertValidation {
 
     const multiplier = parseMultiplierInput(rule.multiplier);
     const basisPoints = multiplier === null ? null : Math.round(multiplier * 100);
-    const valid =
-      basisPoints !== null &&
-      basisPoints >= MIN_MULTIPLIER_BASIS_POINTS &&
-      basisPoints <= MAX_MULTIPLIER_BASIS_POINTS;
+    const normalizedMultiplier = normalizeSpendAlertMultiplierBasisPoints(basisPoints);
+    const valid = basisPoints !== null && normalizedMultiplier === basisPoints;
     if (!valid && rule.enabled) errors.multiplier = MULTIPLIER_FIELD_ERROR;
     rules.push({
       kind: 'anomaly',
       enabled: rule.enabled,
       threshold: null,
       windowHours: null,
-      multiplierBasisPoints: valid ? basisPoints : DISABLED_MULTIPLIER_BASIS_POINTS,
+      multiplierBasisPoints: normalizedMultiplier,
       emailEnabled: rule.emailEnabled,
       pushEnabled: rule.pushEnabled,
     });

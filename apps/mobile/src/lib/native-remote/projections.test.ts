@@ -1,6 +1,6 @@
 import { type NativeSessionConnection } from '@kilocode/cloud-agent-sdk';
 import { describe, expect, it, vi } from 'vitest';
-import { createdSession, sendNativePrompt, transcriptText } from './projections';
+import { createdSession, mergeSessionPage, sendNativePrompt, transcriptText } from './projections';
 
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
@@ -49,6 +49,28 @@ describe('native prompt dispatch', () => {
     );
     expect(remote.sendMessage).not.toHaveBeenCalled();
     expect(remote.sendCommand).not.toHaveBeenCalled();
+  });
+});
+
+describe('native inventory session pages', () => {
+  it('replaces sessions on a first page load', () => {
+    const existing = [{ sessionID: 's-1' }] as Parameters<typeof mergeSessionPage>[0];
+    const items = [{ sessionID: 's-2' }] as Parameters<typeof mergeSessionPage>[0];
+    expect(mergeSessionPage(existing, items, false)).toEqual(items);
+  });
+
+  it('appends paginated sessions while replacing matching IDs in place', () => {
+    const existing = [{ sessionID: 's-1' }, { sessionID: 's-2' }] as Parameters<
+      typeof mergeSessionPage
+    >[0];
+    const items = [{ sessionID: 's-2' }, { sessionID: 's-3' }] as Parameters<
+      typeof mergeSessionPage
+    >[0];
+    expect(mergeSessionPage(existing, items, true).map(item => item.sessionID)).toEqual([
+      's-1',
+      's-2',
+      's-3',
+    ]);
   });
 });
 

@@ -1,15 +1,9 @@
-import type { NextRequest } from 'next/server';
-import { NextResponse } from 'next/server';
-
-import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
 import { revokeAllDirectoryMemberships } from '@/lib/scim/directory-sync';
-import { directorySyncErrorResponse } from '@/lib/scim/directory-sync-response';
+import { createDirectorySyncHandler } from '@/lib/scim/directory-sync-response';
 import { DirectoryUserRevokeAllSchema } from '@kilocode/scim-contracts';
 
 /** Writes to the PostgreSQL primary, so it must run beside it. */
 export const preferredRegion = 'fra1';
-
-type RouteParams = { params: Promise<{ externalId: string }> };
 
 /**
  * Revokes every directory membership the account bound to a directory user
@@ -37,19 +31,10 @@ type RouteParams = { params: Promise<{ externalId: string }> };
  * with `kiloUserId: null` and an empty list rather than 409 — exactly as the
  * single membership DELETE does, so a replay is a no-op.
  */
-export async function DELETE(request: NextRequest, { params }: RouteParams): Promise<NextResponse> {
-  const auth = await authorizeInternalRouteRequest(request, 'scim_sync', 'scim_user_memberships');
-  if (auth instanceof Response) return auth;
-
-  const { externalId } = await params;
-  const parsed = DirectoryUserRevokeAllSchema.safeParse(await request.json().catch(() => null));
-  if (externalId === '' || !parsed.success) {
-    return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
-  }
-
-  try {
-    return NextResponse.json(await revokeAllDirectoryMemberships(externalId, parsed.data));
-  } catch (error) {
-    return directorySyncErrorResponse('revoke all memberships', externalId, error);
-  }
-}
+export const DELETE = createDirectorySyncHandler({
+  route: 'scim_user_memberships',
+  operation: 'revoke all memberships',
+  paramKey: 'externalId',
+  schema: DirectoryUserRevokeAllSchema,
+  run: (externalId, body) => revokeAllDirectoryMemberships(externalId, body),
+});

@@ -1,8 +1,8 @@
 /**
- * The paths the proxy runs on, as a runtime value for tests. Next's static
- * config extractor rejects both a spread and an imported identifier in
- * `proxy.ts`, so `config.matcher` repeats these entries as a literal array
- * there; `proxy-matcher.test.ts` pins the two together.
+ * Runtime matcher oracle for the proxy. Next's static config extractor rejects
+ * both a spread and an imported identifier in `proxy.ts`, so `config.matcher`
+ * is the sole literal matcher array there; `proxy-matcher.test.ts` pins it to
+ * `proxyMatcherMatches` without keeping a second copy.
  *
  * Every API and admin path is included except the AI Gateway `beforeFiles`
  * rewrites (see `ai-gateway-rewrites.mjs`) and the machine-to-machine routes
@@ -22,23 +22,6 @@
  * (`(?:/|$)`, `/?$`) so prefix-adjacent routes (`/api/gateway-other`,
  * `/api/organizations/:id/user-tokens`, `/api/uploads`) still run the proxy.
  */
-export const PROXY_MATCHER = [
-  '/api/((?!avatars(?:/[^%]*)?$|gateway(?:/[^%]*)?$|openrouter(?:/[^%]*)?$|organizations/[^/%]+/(?:models(?:/validate)?|policy/permission)/?$|internal(?:/[^%]*)?$|cron(?:/[^%]*)?$|webhooks(?:/[^%]*)?$|stripe/webhook/?$|up/?$|chat/webhooks(?:/[^%]*)?$|discord/gateway/?$|kilo-pass/(?:apple|play)/notifications/?$|auth/apple-notifications/?$|code-reviews/up/?$|models/(?:up|live)/?$|cloud-agent/dispatch-health/?$|profile(?:/balance)?/?$|marketplace/(?:agents|mcps|modes|plugins|skills)/?$|defaults/?$|user/?$|kilo-chat/(?:event-)?token/?$|upload-cli-session-blob-v2/?$|models/stats/?$|users/notifications/?$|cloud-agent-next/balance/?$|trpc/kiloPass\\.getState/?$|trpc/activeSessions\\.list/?$|trpc/cliSessionsV2\\.getSessionMessagesPage/?$|trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)/?$|trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table|BenchmarkCharges|Timeseries|Breakdown|Coverage|Dashboard)|activeSessions\\.(?:createWebTicket|widgetCredential|listInstances)|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list|workspaceSummaries|getWithRuntimeState|get)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list|modelPreferences\\.get|agentBriefing\\.(?:preferences|list)|maintenance\\.active|agentProfiles\\.list|user\\.getMyPushTokens|cloudAgentNext\\.(?:getSessionMessagesPage|getSession)|todos\\.items\\.forSession|userExports\\.uiAccess|computeBilling\\.sessionCharges|openAiChatGpt\\.status|credits\\.getMobileStoreProducts)/?$).*)',
-  '/admin/:path*',
-  // A path carrying a `%` never takes the static-asset exclusion: an encoded
-  // spelling of an admin path named with an image extension must still run
-  // the proxy (and its admin edge guard) instead of skipping it as an asset.
-  // Excluding `api/` here delegates every `/api/*` path to the `/api` entry
-  // above instead of repeating its exclusions; bare `/api` still runs the
-  // proxy through this catch-all. Only non-API exclusions remain here.
-  '/((?!_next/(?:static|image)(?:/[^%]*)?$|favicon\\.ico$|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/|discord/webhook/?$|site\\.webmanifest$).*)',
-  {
-    source:
-      '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|users/notifications|cloud-agent-next/balance|trpc/kiloPass\\.getState|trpc/activeSessions\\.list|trpc/cliSessionsV2\\.getSessionMessagesPage|trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)|trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table|BenchmarkCharges|Timeseries|Breakdown|Coverage|Dashboard)|activeSessions\\.(?:createWebTicket|widgetCredential|listInstances)|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list|workspaceSummaries|getWithRuntimeState|get)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list|modelPreferences\\.get|agentBriefing\\.(?:preferences|list)|maintenance\\.active|agentProfiles\\.list|user\\.getMyPushTokens|cloudAgentNext\\.(?:getSessionMessagesPage|getSession)|todos\\.items\\.forSession|userExports\\.uiAccess|computeBilling\\.sessionCharges|openAiChatGpt\\.status|credits\\.getMobileStoreProducts))/?|site\\.webmanifest)$)',
-    has: [{ type: 'query', key: 'source' }],
-  },
-] as const;
-
 const ASSET_SUFFIX = /\.(?:svg|png|jpg|jpeg|gif|webp)$/;
 const NEXT_ASSET_PATH = /^\/_next\/(?:static|image)(?:\/[^%]*)?$/;
 
@@ -71,7 +54,7 @@ const ORGANIZATION_NON_BROWSER_ROUTES =
 
 // Hot non-browser JSON/YAML/manifest routes. Kept separate from
 // `API_EXACT_EXCLUSIONS` so an editor `?source=` query only re-enables these
-// routes (the `withKiloEditorCookie` entry in `PROXY_MATCHER`), never the
+// routes (the `withKiloEditorCookie` entry in `config.matcher`), never the
 // gateway, webhook, or internal exclusions.
 export const HOT_NON_BROWSER_API_EXCLUSIONS = new Set([
   '/api/profile',

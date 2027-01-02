@@ -1,5 +1,5 @@
 import 'server-only';
-import { KILO_API_UTS_SCOPES, KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   baseProcedure,
@@ -45,6 +45,7 @@ import {
   organization_memberships,
   organizations,
   operation_ledgers,
+  shared_cloud_agent_sessions,
   type CliSessionV2,
   type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
@@ -64,6 +65,7 @@ import {
   untilAborted,
   withinBudget,
 } from '@/lib/bounded-service-fetch';
+import { mapWithConcurrency } from '@/lib/concurrency';
 import {
   readFirstPageStreamState,
   type FirstPageStreamState,
@@ -112,6 +114,8 @@ import {
   hostedWorkspacePullRequestRefreshFailureCause as failureCause,
   hostedWorkspacePullRequestRefreshFailureReason as failureReason,
   sessionTitleSchema,
+  STORED_SESSION_ID_MAX_LENGTH,
+  storedCloudAgentSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { baseGetSessionNextOutputSchema } from './cloud-agent-next-schemas';
 import { validatedRootManifestEntries } from './worktree-session-manifest';
@@ -127,7 +131,13 @@ import {
   assertOrganizationSso,
   personalUtsBearerSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { resolveAccessibleOrganizationIds, tenantCondition } from './accessible-organizations';
+import {
+  assertCliSessionTenant,
+  isPersonalOnlyUtsBearer,
+  resolveSessionTenants,
+  tenantCondition,
+} from './accessible-organizations';
+import { resolveSidebarPrefetchOrganizationAccess } from './sidebar-prefetch-access';
 import {
   MAX_SEARCH_OFFSET,
   PAGE_SIZE,
@@ -158,6 +168,7 @@ import {
   verifySessionPullRequestLink,
 } from '@/lib/integrations/platforms/github/pr-link-identity';
 import { triggerBatchReviewDecisionFetchIfNeeded } from '@/lib/integrations/platforms/github/batch-review-decisions';
+import { tenantCachePredicate } from '@/lib/integrations/platforms/github/webhook-handlers/tenant-predicates';
 import {
   createEmptyPrObservations,
   prObservationsSchema,
@@ -542,22 +553,24 @@ const liveWorktreeJoin = and(
 );
 
 const joinedUserSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'user',
 });
 const joinedOrganizationSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'organization',
 });
 const joinedMixedSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'mixed',
 });
-const joinedMixedSessionAssociatedPrRefresh = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
+export const joinedMixedSessionAssociatedPrRefresh = createSessionAssociatedPr({
   tenant: 'mixed',
   rawObservations: true,
 });
+
+export const associatedPrRefreshRowSelect = {
+  session: cli_sessions_v2,
+  ...selectSessionAssociatedPrColumns(joinedMixedSessionAssociatedPrRefresh),
+  ...selectSessionAssociatedPrRefreshColumns(joinedMixedSessionAssociatedPrRefresh),
+} as const;
 
 type SessionAssociatedPrQuery = ReturnType<typeof createSessionAssociatedPr>;
 
@@ -726,7 +739,6 @@ function worktreeMembershipCondition(userId: string, organizationId: string | nu
 }
 
 const sessionIdField = z.string().min(1);
-const cloudAgentSessionIdField = z.string().min(1).max(255);
 
 function sessionNotFound() {
   return new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
@@ -735,39 +747,15 @@ function sessionNotFound() {
 type CliSessionTenantContext = Parameters<typeof ensureOrganizationAccess>[0] &
   Pick<TRPCContext, 'userBearerClientId'>;
 
-/** A UTS history grant without a signed organization. */
-function isPersonalUtsBearer(ctx: CliSessionTenantContext): boolean {
-  return ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined;
-}
-
-/**
- * A personal UTS grant that never reads a session in any organization: a personal-only MCP grant,
- * or a personal grant of any client but the mobile app. The mobile app's personal grant names the
- * organization it reads, which then answers to membership and the organization's live SSO policy.
- */
-function isPersonalOnlyUtsBearer(ctx: CliSessionTenantContext): boolean {
-  return (
-    ctx.utsPersonalScopeOnly === true ||
-    (isPersonalUtsBearer(ctx) && ctx.userBearerClientId !== KILO_MOBILE_CLIENT_ID)
-  );
-}
-
-async function assertCliSessionTenant(
-  ctx: CliSessionTenantContext,
-  organizationId: string | null
-): Promise<void> {
+async function assertWorktreeScope(ctx: CliSessionTenantContext, organizationId: string | null) {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
   if (organizationId === null) return;
-  // A personal UTS grant reaches an organization's session only from the mobile app.
   if (isPersonalOnlyUtsBearer(ctx)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
-  await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), organizationId);
-}
-
-async function assertWorktreeScope(ctx: CliSessionTenantContext, organizationId: string | null) {
-  assertSignedOrganizationScope(ctx, organizationId ?? undefined);
-  if (organizationId !== null) await ensureOrganizationAccess(ctx, organizationId);
+  await resolveSidebarPrefetchOrganizationAccess(ctx, organizationId, () =>
+    ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), organizationId)
+  );
 }
 
 async function assertWorktreeSignedScopeAndSso(
@@ -776,8 +764,11 @@ async function assertWorktreeSignedScopeAndSso(
 ) {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
   if (organizationId === null) return;
+  if (isPersonalOnlyUtsBearer(ctx)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+  }
   try {
-    await assertOrganizationSso(ctx, organizationId);
+    await assertOrganizationSso(personalUtsBearerSsoContext(ctx), organizationId);
   } catch (error) {
     // A missing or soft-deleted organization is soft-hidden by the worktree queries, which
     // require a live membership; its SSO policy is unresolved, so do not turn the hidden
@@ -1442,8 +1433,8 @@ const WorkspaceChatsInputSchema = WorktreeInputSchema.extend({
     )
     .optional(),
   tabState: z.enum(['open', 'closed']).optional(),
-  sessionId: z.string().min(1).max(200).optional(),
-  includeSessionId: z.string().min(1).max(200).optional(),
+  sessionId: z.string().min(1).max(STORED_SESSION_ID_MAX_LENGTH).optional(),
+  includeSessionId: z.string().min(1).max(STORED_SESSION_ID_MAX_LENGTH).optional(),
 }).refine(({ tabState, cursor }) => !tabState || !cursor || cursor.tabOrderVersion !== undefined, {
   path: ['cursor', 'tabOrderVersion'],
   message: 'Tab pagination requires the tabOrderVersion from nextCursor',
@@ -1494,7 +1485,7 @@ const sessionLookupProcedure = baseProcedure.input(GetSessionInputSchema).use(as
 });
 
 const GetByCloudAgentSessionIdInputSchema = z.object({
-  cloud_agent_session_id: cloudAgentSessionIdField,
+  cloud_agent_session_id: storedCloudAgentSessionIdSchema,
 });
 
 const DeleteSessionInputSchema = z.object({
@@ -1546,46 +1537,10 @@ function addGitUrlConditions(whereConditions: SQL[], gitUrl: string | string[] |
 }
 
 /**
- * The tenants a list or search reads, where `null` is the personal tenant. The SQL and hosted
- * (Session Sync) arms share this one answer, so neither can read a tenant the other refuses.
+ * Hosted sessions of every resolved tenant, or a failure when any tenant read fails. The SQL
+ * and hosted (Session Sync) arms share the canonical tenant resolver in
+ * `accessible-organizations.ts`, so neither can read a tenant the other refuses.
  */
-async function resolveSessionTenants(
-  ctx: CliSessionTenantContext,
-  organizationId: string | null | undefined
-): Promise<(string | null)[]> {
-  const scopedOrganizationId =
-    organizationId === undefined ? ctx.signedOrganizationId : organizationId;
-  assertSignedOrganizationScope(ctx, scopedOrganizationId ?? undefined);
-  // Personal-only UTS history grants never list sessions in any organization.
-  if (isPersonalOnlyUtsBearer(ctx)) {
-    if (organizationId !== undefined && organizationId !== null) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-    }
-    return [null];
-  }
-  // The mobile app's personal grant lists an organization only when the input names it; an
-  // omitted organization stays personal.
-  if (isPersonalUtsBearer(ctx) && (organizationId === undefined || organizationId === null)) {
-    return [null];
-  }
-
-  if (scopedOrganizationId === undefined) {
-    // Staff included: a session in an organization the caller does not belong
-    // to is listed only through an explicit `organizationId`, which the
-    // organization access check admits. An organization whose SSO policy refuses
-    // this credential is left out, as an explicit read of it would be.
-    return [null, ...(await resolveAccessibleOrganizationIds(ctx))];
-  }
-
-  if (scopedOrganizationId === null) {
-    return [null];
-  }
-
-  await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), scopedOrganizationId);
-  return [scopedOrganizationId];
-}
-
-/** Hosted sessions of every resolved tenant, or a failure when any tenant read fails. */
 async function readTenantHostedSessionCandidates(
   userId: string,
   tenants: readonly (string | null)[],
@@ -1801,7 +1756,7 @@ function manifestChatStatus(
 const REFRESH_ASSOCIATED_PR_BATCH_LIMIT = 20;
 const REFRESH_ASSOCIATED_PR_BATCH_CONCURRENCY = 4;
 
-type AssociatedPrRefreshRow = AssociatedPrRow & {
+export type AssociatedPrRefreshRow = AssociatedPrRow & {
   session: CliSessionV2;
   cache_updated_at: string | null;
   cache_git_url?: string | null;
@@ -1824,7 +1779,7 @@ type RefreshAssociatedPullRequestDeps = {
   ) => Promise<AssociatedPrCacheRow | null>;
 };
 
-type RefreshAssociatedPullRequestResult = {
+export type RefreshAssociatedPullRequestResult = {
   associatedPr: ReturnType<typeof formatAssociatedPr> | null;
 };
 
@@ -1849,14 +1804,8 @@ function associatedPrCacheIdentity(
     eq(github_branch_pull_requests.git_url, normalizeGitUrl(gitUrl)),
     eq(github_branch_pull_requests.pr_number, prNumber),
     session.organization_id
-      ? and(
-          eq(github_branch_pull_requests.owned_by_organization_id, session.organization_id),
-          isNull(github_branch_pull_requests.owned_by_user_id)
-        )
-      : and(
-          eq(github_branch_pull_requests.owned_by_user_id, userId),
-          isNull(github_branch_pull_requests.owned_by_organization_id)
-        )
+      ? tenantCachePredicate({ kind: 'organization', organizationId: session.organization_id })
+      : tenantCachePredicate({ kind: 'user', userId })
   ) as SQL;
 }
 
@@ -1874,11 +1823,24 @@ async function revokeSessionPrLinkVerification(sessionId: string, userId: string
     );
 }
 
-async function refreshAssociatedPullRequestForSession(
-  ctx: TRPCContext,
+export async function refreshAssociatedPullRequestForSession(
+  ownerUserId: string,
   row: AssociatedPrRefreshRow,
   sessionId: string,
-  deps: RefreshAssociatedPullRequestDeps
+  deps: RefreshAssociatedPullRequestDeps = {
+    getIntegration: session =>
+      session.organization_id
+        ? getIntegrationForOwner({ type: 'org', id: session.organization_id }, PLATFORM.GITHUB)
+        : getIntegrationForOwner({ type: 'user', id: ownerUserId }, PLATFORM.GITHUB),
+    loadFallbackCache: async cacheIdentity => {
+      const [existingCache] = await db
+        .select()
+        .from(github_branch_pull_requests)
+        .where(cacheIdentity)
+        .limit(1);
+      return existingCache ?? null;
+    },
+  }
 ): Promise<RefreshAssociatedPullRequestResult> {
   const { session } = row;
 
@@ -1936,7 +1898,7 @@ async function refreshAssociatedPullRequestForSession(
   // verification is revoked.
   if (!fromWorkspace && !pullRequestUrlMatchesRepo(sessionPrUrl, gitUrl)) {
     if (session.pr_link_verified_at !== null) {
-      await revokeSessionPrLinkVerification(sessionId, ctx.user.id);
+      await revokeSessionPrLinkVerification(sessionId, ownerUserId);
     }
     return { associatedPr: null };
   }
@@ -1950,17 +1912,17 @@ async function refreshAssociatedPullRequestForSession(
   ) {
     if (fromWorkspace) return { associatedPr: formatAssociatedPr(sessionPr, cacheRow) };
     if (session.pr_link_verified_at !== null) {
-      await revokeSessionPrLinkVerification(sessionId, ctx.user.id);
+      await revokeSessionPrLinkVerification(sessionId, ownerUserId);
     }
     return { associatedPr: null };
   }
 
-  const cacheIdentity = associatedPrCacheIdentity(session, ctx.user.id, gitUrl, parsed.number);
+  const cacheIdentity = associatedPrCacheIdentity(session, ownerUserId, gitUrl, parsed.number);
   // An unverified session is excluded from the join even if another session cached this PR.
   if (cacheUpdatedAt === null) {
     const existingCache = await deps.loadFallbackCache(
       cacheIdentity,
-      associatedPrCacheIdentityKey(gitUrl, parsed.number, session.organization_id, ctx.user.id)
+      associatedPrCacheIdentityKey(gitUrl, parsed.number, session.organization_id, ownerUserId)
     );
     if (existingCache) {
       cacheRow = existingCache;
@@ -2007,7 +1969,7 @@ async function refreshAssociatedPullRequestForSession(
     installationId: String(installationId),
     owner: session.organization_id
       ? { type: 'org', id: session.organization_id }
-      : { type: 'user', id: ctx.user.id },
+      : { type: 'user', id: ownerUserId },
     repo: `${parsed.owner}/${parsed.repo}`,
     number: parsed.number,
   });
@@ -2114,7 +2076,7 @@ async function refreshAssociatedPullRequestForSession(
   if (!verification.verified || !fetched) {
     // Revoke any stale verification; show nothing rather than a guess.
     if (!fromWorkspace && session.pr_link_verified_at !== null) {
-      await revokeSessionPrLinkVerification(sessionId, ctx.user.id);
+      await revokeSessionPrLinkVerification(sessionId, ownerUserId);
     }
     return { associatedPr: null };
   }
@@ -2178,7 +2140,7 @@ async function refreshAssociatedPullRequestForSession(
         owned_by_organization_id: session.organization_id,
         owned_by_user_id: null,
       }
-    : { owned_by_organization_id: null, owned_by_user_id: ctx.user.id };
+    : { owned_by_organization_id: null, owned_by_user_id: ownerUserId };
 
   // Cache keyed by PR identity (git_url, pr_number, owner), never by branch.
   const conflictTarget = session.organization_id
@@ -2294,7 +2256,7 @@ async function refreshAssociatedPullRequestForSession(
       .where(
         and(
           eq(cli_sessions_v2.session_id, sessionId),
-          eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
+          eq(cli_sessions_v2.kilo_user_id, ownerUserId),
           eq(cli_sessions_v2.pr_url, sessionPrUrl),
           eq(cli_sessions_v2.git_url, gitUrl),
           sql`${cli_sessions_v2.pr_head_sha} IS NOT DISTINCT FROM ${session.pr_head_sha}`,
@@ -2365,25 +2327,6 @@ async function loadBatchFallbackCaches(
   return rowsByKey;
 }
 
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  fn: (item: T, index: number) => Promise<R>
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (true) {
-      const index = next++;
-      const item = items[index];
-      if (item === undefined) return;
-      results[index] = await fn(item, index);
-    }
-  });
-  await Promise.all(workers);
-  return results;
-}
-
 /**
  * The columns the resume redirect needs: session identity, ownership and the
  * tenant scope. Kept narrow so the resume path does not pay for a full session
@@ -2395,6 +2338,56 @@ export const resumeTargetSessionFields = {
   organization_id: cli_sessions_v2.organization_id,
   cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
 } as const;
+
+/**
+ * The columns the live session-preview poll needs: identity and tenant scope for
+ * authorization plus the five fields the preview renders. Kept narrow so the
+ * poll never projects the full session row or its latest-run subqueries.
+ */
+export const previewStatusSessionFields = {
+  session_id: cli_sessions_v2.session_id,
+  kilo_user_id: cli_sessions_v2.kilo_user_id,
+  organization_id: cli_sessions_v2.organization_id,
+  cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
+  status: cli_sessions_v2.status,
+  status_updated_at: cli_sessions_v2.status_updated_at,
+  last_activity_at: cli_sessions_v2.last_activity_at,
+  updated_at: cli_sessions_v2.updated_at,
+  total_cost_microdollars: cli_sessions_v2.total_cost_microdollars,
+} as const;
+
+export function buildPreviewStatus(session: {
+  status: string | null;
+  status_updated_at: string | null;
+  last_activity_at: string | null;
+  updated_at: string;
+  total_cost_microdollars: number | null;
+}) {
+  return {
+    status: session.status,
+    status_updated_at: session.status_updated_at,
+    last_activity_at: session.last_activity_at,
+    updated_at: session.updated_at,
+    total_cost_microdollars: session.total_cost_microdollars,
+  };
+}
+
+/**
+ * The columns the share-identity read needs: identity and tenant scope for
+ * authorization plus the public share id. Kept narrow so the share section
+ * never projects the full session row or its latest-run subqueries.
+ */
+export const shareIdentitySessionFields = {
+  session_id: cli_sessions_v2.session_id,
+  kilo_user_id: cli_sessions_v2.kilo_user_id,
+  organization_id: cli_sessions_v2.organization_id,
+  cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
+  public_id: cli_sessions_v2.public_id,
+} as const;
+
+export function buildShareIdentity(session: { public_id: string | null }) {
+  return { public_id: session.public_id };
+}
 
 export function buildResumeTarget(session: { session_id: string; organization_id: string | null }) {
   return { session_id: session.session_id, organization_id: session.organization_id };
@@ -2919,6 +2912,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     }),
 
   deleteWorktree: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(WorktreeInputSchema.extend({ onlyIfSoleSessionId: sessionIdField.optional() }))
     .output(
       z.object({
@@ -2930,6 +2924,10 @@ export const cliSessionsV2Router = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const { organizationId, worktreeId, onlyIfSoleSessionId } = input;
       await assertWorktreeScope(ctx, organizationId);
+      const utsBearer = ctx.userBearerFamily === 'uts';
+      if (utsBearer && (organizationId !== null || onlyIfSoleSessionId === undefined)) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
+      }
       try {
         if (
           ctx.scopedUtsBrowserSession === true &&
@@ -2938,15 +2936,14 @@ export const cliSessionsV2Router = createTRPCRouter({
         ) {
           return await deleteScopedSoleWorktree(ctx, { worktreeId, onlyIfSoleSessionId });
         }
-        const client = createCloudAgentNextClient(
-          (
-            await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-              headers: ctx.headersList,
-              organizationId: organizationId ?? undefined,
-              tokenSource: 'cloud-agent',
-            })
-          ).token
-        );
+        const { token } = await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+          headers: ctx.headersList,
+          organizationId: organizationId ?? undefined,
+          tokenSource: 'cloud-agent',
+        });
+        const client = utsBearer
+          ? createCloudAgentNextClient(token, { forwardedUtsBearer: true })
+          : createCloudAgentNextClient(token);
         return await client.deleteWorktree({
           worktreeId,
           ...(onlyIfSoleSessionId ? { onlyIfSoleSessionId } : {}),
@@ -3451,6 +3448,162 @@ export const cliSessionsV2Router = createTRPCRouter({
     }),
 
   /**
+   * Get only the fields a live session-preview poll renders: status, activity
+   * timestamps and cost. Keeps the same access refusals and hosted resolution as
+   * `get` without selecting the full session row, its latest-run subqueries, PR
+   * joins, or the hosted manifest/run/share fan-out. Withheld from the MCP
+   * catalog: MCP callers read sessions through `get`.
+   */
+  getPreviewStatus: sessionLookupProcedure
+    .meta({
+      uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      utsOrganizationBound: true,
+      mcpExcluded: true,
+    })
+    .query(async ({ ctx, input }) => {
+      const { session_id } = input;
+      const sessions = await withControlPlaneReadBudget({
+        clock: ctx,
+        message: 'Session details took too long to load. Try again.',
+        read: () =>
+          db
+            .select(previewStatusSessionFields)
+            .from(cli_sessions_v2)
+            .where(eq(cli_sessions_v2.session_id, session_id)),
+      });
+
+      const session = sessions.find(row => row.kilo_user_id === ctx.user.id);
+
+      if (
+        hostedSummariesConfigured() &&
+        (session === undefined || session.cloud_agent_session_id !== null)
+      ) {
+        const read = await lookupHostedSessionSummary(
+          { userId: ctx.user.id, organizationId: null },
+          { sessionId: session_id }
+        );
+        const summary = read.ok ? read.value : null;
+        if (summary !== null && summary.cloudAgentSessionId !== null) {
+          const organizationId = summary.tenant.type === 'organization' ? summary.tenant.id : null;
+          await assertCliSessionTenant(ctx, organizationId);
+          return buildPreviewStatus({
+            status: summary.status,
+            status_updated_at:
+              summary.statusUpdatedAt === null
+                ? null
+                : new Date(summary.statusUpdatedAt).toISOString(),
+            last_activity_at: new Date(summary.lastActivityAt).toISOString(),
+            updated_at: new Date(summary.updatedAt).toISOString(),
+            total_cost_microdollars: session?.total_cost_microdollars ?? null,
+          });
+        }
+        if (session !== undefined && session.cloud_agent_session_id !== null) {
+          logHostedSummaryFallback('session_get', {
+            userId: ctx.user.id,
+            organizationId: session.organization_id,
+          });
+        }
+      }
+
+      if (!session) {
+        throw new TRPCError(
+          sessions.length > 0
+            ? {
+                code: 'UNAUTHORIZED',
+                message: 'You do not have access to this session',
+              }
+            : {
+                code: 'NOT_FOUND',
+                message: 'Session not found',
+              }
+        );
+      }
+
+      await assertCliSessionTenant(ctx, session.organization_id);
+
+      return buildPreviewStatus(session);
+    }),
+
+  /**
+   * Get only the public share identity a session currently carries. Keeps the
+   * same access refusals and hosted resolution as `get` without selecting the
+   * full session row, its latest-run subqueries, PR keys, or the hosted
+   * manifest/run fan-out. Withheld from the MCP catalog: MCP callers read
+   * sessions through `get`.
+   */
+  getShareIdentity: sessionLookupProcedure
+    .meta({
+      uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      utsOrganizationBound: true,
+      mcpExcluded: true,
+    })
+    .query(async ({ ctx, input }) => {
+      const { session_id } = input;
+      const sessions = await withControlPlaneReadBudget({
+        clock: ctx,
+        message: 'Session details took too long to load. Try again.',
+        read: () =>
+          db
+            .select(shareIdentitySessionFields)
+            .from(cli_sessions_v2)
+            .where(eq(cli_sessions_v2.session_id, session_id)),
+      });
+
+      const session = sessions.find(row => row.kilo_user_id === ctx.user.id);
+
+      if (
+        hostedSummariesConfigured() &&
+        (session === undefined || session.cloud_agent_session_id !== null)
+      ) {
+        const read = await lookupHostedSessionSummary(
+          { userId: ctx.user.id, organizationId: null },
+          { sessionId: session_id }
+        );
+        const summary = read.ok ? read.value : null;
+        if (summary !== null && summary.cloudAgentSessionId !== null) {
+          const organizationId = summary.tenant.type === 'organization' ? summary.tenant.id : null;
+          await assertCliSessionTenant(ctx, organizationId);
+          const [shared] = await db
+            .select({ publicId: shared_cloud_agent_sessions.public_id })
+            .from(shared_cloud_agent_sessions)
+            .where(
+              and(
+                eq(shared_cloud_agent_sessions.cloud_agent_session_id, summary.cloudAgentSessionId),
+                isNull(shared_cloud_agent_sessions.revoked_at)
+              )
+            )
+            .orderBy(shared_cloud_agent_sessions.created_at)
+            .limit(1);
+          return buildShareIdentity({ public_id: shared?.publicId ?? null });
+        }
+        if (session !== undefined && session.cloud_agent_session_id !== null) {
+          logHostedSummaryFallback('session_get', {
+            userId: ctx.user.id,
+            organizationId: session.organization_id,
+          });
+        }
+      }
+
+      if (!session) {
+        throw new TRPCError(
+          sessions.length > 0
+            ? {
+                code: 'UNAUTHORIZED',
+                message: 'You do not have access to this session',
+              }
+            : {
+                code: 'NOT_FOUND',
+                message: 'Session not found',
+              }
+        );
+      }
+
+      await assertCliSessionTenant(ctx, session.organization_id);
+
+      return buildShareIdentity(session);
+    }),
+
+  /**
    * Resolve the identity and tenant scope a universal session resume link needs
    * to build its chat destination. Keeps the same access refusals and hosted
    * resolution as `get` without selecting the full session row or its latest-run
@@ -3543,9 +3696,7 @@ export const cliSessionsV2Router = createTRPCRouter({
           cloudAgentSessionId: cloud_agent_session_id,
         });
         if (hosted !== null) {
-          if (hosted.organizationId) {
-            await ensureOrganizationAccess(ctx, hosted.organizationId);
-          }
+          await assertCliSessionTenant(ctx, hosted.organizationId);
           return hosted.row;
         }
         if (session !== undefined) {
@@ -3563,10 +3714,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         });
       }
 
-      assertSignedOrganizationScope(ctx, session.organization_id ?? undefined);
-      if (session.organization_id) {
-        await ensureOrganizationAccess(ctx, session.organization_id);
-      }
+      await assertCliSessionTenant(ctx, session.organization_id);
 
       return session;
     }),
@@ -3817,11 +3965,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       //    identity so the throttle can be evaluated without a second query.
       //    The join only matches when the session already has a verified link.
       const [row] = await db
-        .select({
-          session: cli_sessions_v2,
-          ...selectSessionAssociatedPrColumns(joinedMixedSessionAssociatedPrRefresh),
-          ...selectSessionAssociatedPrRefreshColumns(joinedMixedSessionAssociatedPrRefresh),
-        })
+        .select(associatedPrRefreshRowSelect)
         .from(cli_sessions_v2)
         .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
         .leftJoinLateral(joinedMixedSessionAssociatedPrRefresh, sql`true`)
@@ -3843,25 +3987,9 @@ export const cliSessionsV2Router = createTRPCRouter({
       const { session } = row;
 
       // Re-verify current authorization BEFORE any short-circuit.
-      assertSignedOrganizationScope(ctx, session.organization_id ?? undefined);
-      if (session.organization_id) {
-        await ensureOrganizationAccess(ctx, session.organization_id);
-      }
+      await assertCliSessionTenant(ctx, session.organization_id);
 
-      return refreshAssociatedPullRequestForSession(ctx, row, sessionId, {
-        getIntegration: session =>
-          session.organization_id
-            ? getIntegrationForOwner({ type: 'org', id: session.organization_id }, PLATFORM.GITHUB)
-            : getIntegrationForOwner({ type: 'user', id: ctx.user.id }, PLATFORM.GITHUB),
-        loadFallbackCache: async cacheIdentity => {
-          const [existingCache] = await db
-            .select()
-            .from(github_branch_pull_requests)
-            .where(cacheIdentity)
-            .limit(1);
-          return existingCache ?? null;
-        },
-      });
+      return refreshAssociatedPullRequestForSession(ctx.user.id, row, sessionId);
     }),
 
   /**
@@ -3892,11 +4020,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const sessionIds = [...new Set(input.sessionIds)];
       const rows = (await db
-        .select({
-          session: cli_sessions_v2,
-          ...selectSessionAssociatedPrColumns(joinedMixedSessionAssociatedPrRefresh),
-          ...selectSessionAssociatedPrRefreshColumns(joinedMixedSessionAssociatedPrRefresh),
-        })
+        .select(associatedPrRefreshRowSelect)
         .from(cli_sessions_v2)
         .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
         .leftJoinLateral(joinedMixedSessionAssociatedPrRefresh, sql`true`)
@@ -3912,20 +4036,24 @@ export const cliSessionsV2Router = createTRPCRouter({
       const signedScopeErrors = new Map<string, unknown>();
       const organizationIds = new Set<string>();
       for (const row of rows) {
+        const organizationId = row.session.organization_id;
         try {
-          assertSignedOrganizationScope(ctx, row.session.organization_id ?? undefined);
+          if (organizationId !== null && isPersonalOnlyUtsBearer(ctx)) {
+            throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+          }
+          assertSignedOrganizationScope(ctx, organizationId ?? undefined);
         } catch (error) {
           signedScopeErrors.set(row.session.session_id, error);
           continue;
         }
-        if (row.session.organization_id) organizationIds.add(row.session.organization_id);
+        if (organizationId) organizationIds.add(organizationId);
       }
 
       const organizationAccessErrors = new Map<string, unknown>();
       await Promise.all(
         [...organizationIds].map(async organizationId => {
           try {
-            await ensureOrganizationAccess(ctx, organizationId);
+            await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), organizationId);
           } catch (error) {
             organizationAccessErrors.set(organizationId, error);
           }
@@ -3978,11 +4106,16 @@ export const cliSessionsV2Router = createTRPCRouter({
             return { sessionId, associatedPr: null, error: batchRefreshError(organizationError) };
           }
           try {
-            const result = await refreshAssociatedPullRequestForSession(ctx, row, sessionId, {
-              getIntegration,
-              loadFallbackCache: async (_cacheIdentity, identityKey) =>
-                fallbackCaches.get(identityKey) ?? null,
-            });
+            const result = await refreshAssociatedPullRequestForSession(
+              ctx.user.id,
+              row,
+              sessionId,
+              {
+                getIntegration,
+                loadFallbackCache: async (_cacheIdentity, identityKey) =>
+                  fallbackCaches.get(identityKey) ?? null,
+              }
+            );
             return { sessionId, associatedPr: result.associatedPr, error: null };
           } catch (error) {
             return { sessionId, associatedPr: null, error: batchRefreshError(error) };

@@ -26,10 +26,13 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 function hasChatCompletionsReasoning(message: MessageWithReasoning) {
+  const reasoningDetails = Array.isArray(message.reasoning_details)
+    ? message.reasoning_details
+    : [];
   return (
     isNonEmptyString(message.reasoning) ||
     isNonEmptyString(message.reasoning_content) ||
-    (message.reasoning_details ?? []).some(detail => {
+    reasoningDetails.some(detail => {
       switch (detail.type) {
         case ReasoningDetailType.Text:
           return isNonEmptyString(detail.text);
@@ -53,7 +56,7 @@ function addChatCompletionsReasoningPlaceholders(request: OpenRouterChatCompleti
       continue;
     }
     assistant.reasoning_details = [
-      ...(assistant.reasoning_details ?? []),
+      ...(Array.isArray(assistant.reasoning_details) ? assistant.reasoning_details : []),
       { type: ReasoningDetailType.Text, text: REASONING_PLACEHOLDER },
     ];
     placeholderCount++;

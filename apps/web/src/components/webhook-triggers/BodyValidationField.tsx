@@ -12,6 +12,7 @@ import {
 
 type Props = {
   initialSchema?: WebhookBodySchema | null;
+  resetKey?: number;
   disabled?: boolean;
   onChange: (schema: WebhookBodySchema | null, valid: boolean) => void;
 };
@@ -34,7 +35,7 @@ function serializeSchema(schema: WebhookBodySchema | null | undefined) {
 }
 
 export const BodyValidationField = forwardRef<BodyValidationFieldHandle, Props>(
-  function BodyValidationField({ initialSchema, disabled, onChange }, ref) {
+  function BodyValidationField({ initialSchema, resetKey, disabled, onChange }, ref) {
     const [enabled, setEnabled] = useState(initialSchema != null);
     const [text, setText] = useState(() => serializeSchema(initialSchema));
     const [error, setError] = useState<string | null>(null);
@@ -44,6 +45,7 @@ export const BodyValidationField = forwardRef<BodyValidationFieldHandle, Props>(
     const enabledRef = useRef(enabled);
     const onChangeRef = useRef(onChange);
     const previousInitialSchemaRef = useRef(initialSchema);
+    const previousResetKeyRef = useRef(resetKey);
 
     useEffect(() => {
       onChangeRef.current = onChange;
@@ -100,7 +102,12 @@ export const BodyValidationField = forwardRef<BodyValidationFieldHandle, Props>(
     );
 
     useEffect(() => {
-      if (previousInitialSchemaRef.current === initialSchema) return;
+      if (resetKey !== undefined) {
+        if (previousResetKeyRef.current === resetKey) return;
+        previousResetKeyRef.current = resetKey;
+      } else {
+        if (previousInitialSchemaRef.current === initialSchema) return;
+      }
       previousInitialSchemaRef.current = initialSchema;
       clearTimer();
       pendingRef.current = false;
@@ -111,7 +118,7 @@ export const BodyValidationField = forwardRef<BodyValidationFieldHandle, Props>(
       setEnabled(nextEnabled);
       setText(nextText);
       setError(null);
-    }, [initialSchema, clearTimer]);
+    }, [initialSchema, resetKey, clearTimer]);
 
     useEffect(() => {
       return () => {
@@ -165,7 +172,6 @@ export const BodyValidationField = forwardRef<BodyValidationFieldHandle, Props>(
               id="bodySchema"
               value={text}
               rows={12}
-              maxLength={32768}
               spellCheck={false}
               disabled={disabled}
               className="w-full min-w-0 font-mono text-xs"

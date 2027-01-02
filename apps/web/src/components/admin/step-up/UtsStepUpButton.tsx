@@ -47,6 +47,39 @@ export function navigateToUtsStepUp(url: string): void {
   window.location.assign(url);
 }
 
+export type StepUpStatusInput = {
+  isError?: boolean;
+  isSuccess?: boolean;
+  data?: {
+    unavailable?: boolean;
+    sessionBound?: boolean;
+    utsStepUp?: { issuer: string; sessionId: string } | null;
+  };
+};
+
+export type StepUpStatusInterpretation = {
+  statusKnown: boolean;
+  statusFailed: boolean;
+  unavailable: boolean;
+  sessionUnbound: boolean;
+  utsStepUp: { issuer: string; sessionId: string } | null;
+};
+
+/**
+ * Single interpretation of `trpc.stepUp.getStatus` for every step-up surface.
+ * A failed query is never known even if stale data remains; an unavailable status
+ * and an unbound session both suppress the UTS redirect.
+ */
+export function interpretStepUpStatus(query: StepUpStatusInput): StepUpStatusInterpretation {
+  const statusFailed = query.isError === true;
+  const statusKnown = !statusFailed && (query.isSuccess ?? query.data !== undefined);
+  const unavailable = query.data?.unavailable === true;
+  const sessionUnbound = statusKnown && query.data?.sessionBound === false;
+  const utsStepUp =
+    statusKnown && !unavailable && !sessionUnbound ? (query.data?.utsStepUp ?? null) : null;
+  return { statusKnown, statusFailed, unavailable, sessionUnbound, utsStepUp };
+}
+
 /**
  * Verifies a UTS browser session with a fresh passkey directly on UTS (preserving the current
  * session, no sign-out loop). Falls back to `StepUpSignInAgainButton` only when UTS already
@@ -85,6 +118,7 @@ export function UtsStepUpButton({
     enabled: !forceSignInAgain,
     staleTime: 0,
   });
+  const status = interpretStepUpStatus(statusQuery);
   const signInAgain = (
     <StepUpSignInAgainButton
       size={size}
@@ -95,8 +129,19 @@ export function UtsStepUpButton({
   );
   if (forceSignInAgain) return signInAgain;
 
-  if (statusQuery.data === undefined) {
-    return statusQuery.isError ? (
+  if (status.sessionUnbound) {
+    return (
+      <StepUpSignInAgainButton
+        size={size}
+        className={className}
+        revokeAllBrowsers={true}
+        callbackPath={callbackPath}
+      />
+    );
+  }
+
+  if (!status.statusKnown || status.unavailable) {
+    return status.statusFailed || status.unavailable ? (
       <div className="flex flex-col gap-1.5">
         <Button
           type="button"
@@ -119,7 +164,7 @@ export function UtsStepUpButton({
     );
   }
 
-  const utsStepUp = statusQuery.data.utsStepUp ?? null;
+  const utsStepUp = status.utsStepUp;
   if (utsStepUp !== null) {
     const returnPath = callbackPath ?? currentAdminReturnPath(pathname);
     return (

@@ -1,5 +1,6 @@
 import {
   credit_transactions,
+  kilo_pass_org_issuance_snapshots,
   kilocode_users,
   organizations,
   type CreditTransaction,
@@ -1030,6 +1031,179 @@ export async function retireCreditBalance(
   await moveBalance(tx, params.owner, -balance);
   await refreshExpirationPointer(tx, params.owner);
   return balance;
+}
+
+export type PromotionalExpiryEligibilityRow = {
+  amount_microdollars: number;
+  is_free: boolean;
+  paid_credit_policy: string | null;
+  credit_source: string | null;
+  credit_category: string | null;
+  stripe_payment_id: string | null;
+  coinbase_credit_block_id: string | null;
+  is_kilo_pass_base?: boolean;
+};
+
+/**
+ * Single source of truth for whether a `credit_transactions` row is a promotional grant eligible
+ * for admin expiry editing. Excludes paid lots, pre-policy purchased Kilo Pass base issuances
+ * (`kpo:base:*`, `kpo:supplement:base:*`, or referenced by `kilo_pass_org_issuance_snapshots`),
+ * and unknown-provenance parent-to-child transfers.
+ */
+export function isPromotionalGrantEligibleForExpiryEdit(
+  row: PromotionalExpiryEligibilityRow
+): boolean {
+  if (
+    row.amount_microdollars <= 0 ||
+    !row.is_free ||
+    row.paid_credit_policy !== null ||
+    row.stripe_payment_id !== null ||
+    row.coinbase_credit_block_id !== null ||
+    row.is_kilo_pass_base
+  ) {
+    return false;
+  }
+  if (row.credit_source !== null && row.credit_source !== 'promotion') {
+    return false;
+  }
+  if (row.credit_category !== null) {
+    if (
+      row.credit_category.startsWith('kpo:base:') ||
+      row.credit_category.startsWith('kpo:supplement:base:')
+    ) {
+      return false;
+    }
+    if (
+      row.credit_category === 'parent_to_child_transfer_in' &&
+      row.credit_source !== 'promotion'
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export type UpdatePromotionalCreditExpiryParams = {
+  owner: CreditOwner;
+  transactionId: string;
+  expiryDate: string | null;
+  now?: Date;
+};
+
+export type UpdatePromotionalCreditExpiryResult =
+  | {
+      ok: true;
+      previousExpiryDate: string | null;
+      expiryDate: string | null;
+      amountMicrodollars: number;
+      remainingMicrodollars: number;
+    }
+  | {
+      ok: false;
+      reason:
+        | 'not_found'
+        | 'not_promotional_grant'
+        | 'already_closed'
+        | 'fully_consumed'
+        | 'expiry_in_past';
+    };
+
+/**
+ * Updates `expiry_date` on an open promotional credit grant while preserving lot accounting.
+ *
+ * Reconciles due expirations under the owner lock and normalizes all open credit lots BEFORE
+ * changing `expiry_date`, freezing historical consumption on each lot so reordering deadlines
+ * cannot retroactively reshuffle past usage across paid or promotional lots.
+ */
+export async function updatePromotionalCreditExpiry(
+  tx: DrizzleTransaction,
+  params: UpdatePromotionalCreditExpiryParams
+): Promise<UpdatePromotionalCreditExpiryResult> {
+  const now = params.now ?? new Date();
+  let normalizedExpiryDate: string | null = null;
+  if (params.expiryDate !== null) {
+    const parsed = new Date(params.expiryDate);
+    if (!Number.isFinite(parsed.getTime()) || parsed.getTime() <= now.getTime()) {
+      return { ok: false, reason: 'expiry_in_past' };
+    }
+    normalizedExpiryDate = parsed.toISOString();
+  }
+
+  const state = await reconcileCreditExpirationsInTransaction(params.owner, tx, now);
+
+  const [target] = await tx
+    .select({
+      id: credit_transactions.id,
+      amount_microdollars: credit_transactions.amount_microdollars,
+      is_free: credit_transactions.is_free,
+      paid_credit_policy: credit_transactions.paid_credit_policy,
+      credit_source: credit_transactions.credit_source,
+      credit_category: credit_transactions.credit_category,
+      stripe_payment_id: credit_transactions.stripe_payment_id,
+      coinbase_credit_block_id: credit_transactions.coinbase_credit_block_id,
+      expiry_date: credit_transactions.expiry_date,
+    })
+    .from(credit_transactions)
+    .where(
+      and(eq(credit_transactions.id, params.transactionId), creditOwnerCondition(params.owner))
+    )
+    .limit(1);
+
+  if (!target) {
+    return { ok: false, reason: 'not_found' };
+  }
+
+  const [kiloPassBase] = await tx
+    .select({ id: kilo_pass_org_issuance_snapshots.id })
+    .from(kilo_pass_org_issuance_snapshots)
+    .where(eq(kilo_pass_org_issuance_snapshots.base_credit_transaction_id, target.id))
+    .limit(1);
+
+  if (
+    !isPromotionalGrantEligibleForExpiryEdit({
+      ...target,
+      is_kilo_pass_base: kiloPassBase !== undefined,
+    })
+  ) {
+    return { ok: false, reason: 'not_promotional_grant' };
+  }
+
+  const [closure] = await tx
+    .select({ id: credit_transactions.id })
+    .from(credit_transactions)
+    .where(
+      and(
+        creditOwnerCondition(params.owner),
+        eq(credit_transactions.original_transaction_id, target.id),
+        inArray(credit_transactions.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
+      )
+    )
+    .limit(1);
+
+  if (closure) {
+    return { ok: false, reason: 'already_closed' };
+  }
+
+  const allocations = await normalizeCreditLots(tx, params.owner, state);
+  const targetAllocation = allocations.find(allocation => allocation.transaction.id === target.id);
+  if (!targetAllocation || targetAllocation.remaining_microdollars <= 0) {
+    return { ok: false, reason: 'fully_consumed' };
+  }
+
+  await tx
+    .update(credit_transactions)
+    .set({ expiry_date: normalizedExpiryDate })
+    .where(and(eq(credit_transactions.id, target.id), creditOwnerCondition(params.owner)));
+
+  await refreshExpirationPointer(tx, params.owner);
+
+  return {
+    ok: true,
+    previousExpiryDate: target.expiry_date ? new Date(target.expiry_date).toISOString() : null,
+    expiryDate: normalizedExpiryDate,
+    amountMicrodollars: target.amount_microdollars,
+    remainingMicrodollars: targetAllocation.remaining_microdollars,
+  };
 }
 
 export type CreditLotTransfer = {

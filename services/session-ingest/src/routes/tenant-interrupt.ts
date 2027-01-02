@@ -1,6 +1,8 @@
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   rosterSelectionSchema,
+  SCOPED_INTERRUPT_ROUTE,
+  SCOPED_INTERRUPT_TICKET_ROUTE,
   type InterruptTicketResponse,
   type RosterSelection,
 } from '@kilocode/session-ingest-contracts';
@@ -21,8 +23,8 @@ import { readSessionIngestSecret } from '../secrets';
 import { readInterruptFence } from '../services/live-roster';
 import { describeDbFailure } from '../util/db-failure';
 
-const ticketPath = '/sessions/active/scoped/interrupt-ticket';
-const dispatchPath = '/sessions/active/scoped/interrupt';
+const ticketPath = SCOPED_INTERRUPT_TICKET_ROUTE;
+const dispatchPath = SCOPED_INTERRUPT_ROUTE;
 const MAX_INTERRUPT_BODY_BYTES = 2048;
 const interruptBodyLimit = bodyLimit({
   maxSize: MAX_INTERRUPT_BODY_BYTES,

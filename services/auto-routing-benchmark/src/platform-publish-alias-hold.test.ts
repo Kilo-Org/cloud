@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TAXONOMY_ROUTE_KEYS, type AutoRouter } from '@kilocode/auto-routing-contracts';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
-import { getLatestRoutingTable, replaceConfig } from './db';
+import { getLatestRoutingTable, hasRunStartedAfter, replaceConfig } from './db';
 import { computeEngineIdentity, publishPlatformRoutingTable } from './run';
 import { invalidateBenchmarkModelCatalogCache } from './platform-models';
 
@@ -12,8 +12,9 @@ const LIVE = 'vendor/astra-old';
 const NEXT = 'vendor/astra-new';
 
 let targets: Record<string, string> = {};
-const catalogFetch = vi.fn<typeof fetch>(async () =>
-  Response.json({
+const catalogFetch = vi.fn<typeof fetch>();
+function defaultCatalogResponse() {
+  return Response.json({
     data: [
       ...Object.entries(targets).map(([id, slug]) => ({ id, alias_target: slug })),
       ...['astra-old', 'astra-new'].map(name => ({
@@ -21,8 +22,41 @@ const catalogFetch = vi.fn<typeof fetch>(async () =>
         pricing: { prompt: '0.000001', completion: '0.000002' },
       })),
     ],
-  })
-);
+  });
+}
+
+type TrackedStatement = D1PreparedStatement & { __sql?: string };
+
+function trackReadyProfileBatchLookups(db: D1Database) {
+  let count = 0;
+  const instrument = (sql: string, statement: D1PreparedStatement): D1PreparedStatement => {
+    const tracked = statement as TrackedStatement;
+    Object.defineProperty(tracked, '__sql', { value: sql, configurable: true });
+    const bind = statement.bind.bind(statement);
+    tracked.bind = ((...values: Parameters<D1PreparedStatement['bind']>) =>
+      instrument(sql, bind(...values))) as D1PreparedStatement['bind'];
+    return tracked;
+  };
+  const wrapped = {
+    prepare(sql: string) {
+      return instrument(sql, db.prepare(sql));
+    },
+    async batch(statements: D1PreparedStatement[]) {
+      if (
+        statements.some(statement => {
+          const sql = (statement as TrackedStatement).__sql ?? '';
+          return sql.includes('benchmark_profiles') && sql.includes('run_id');
+        })
+      )
+        count++;
+      return db.batch(statements);
+    },
+    exec(sql: string) {
+      return db.exec(sql);
+    },
+  } as D1Database;
+  return { db: wrapped, count: () => count };
+}
 
 describe('publishPlatformRoutingTable — an alias move holds the live table, then switches', () => {
   let sqlite: DatabaseSync;
@@ -33,7 +67,8 @@ describe('publishPlatformRoutingTable — an alias move holds the live table, th
   beforeEach(() => {
     targets = { [ALIAS]: LIVE };
     invalidateBenchmarkModelCatalogCache();
-    catalogFetch.mockClear();
+    catalogFetch.mockReset();
+    catalogFetch.mockImplementation(async () => defaultCatalogResponse());
     sqlite = new DatabaseSync(':memory:');
     applyBenchmarkMigrations(sqlite);
     // The paid cutover is durable state: a worker that cannot read the marker refuses to publish,
@@ -569,6 +604,83 @@ describe('publishPlatformRoutingTable — an alias move holds the live table, th
     warn.mockRestore();
   });
 
+  it('publish-parallel overlaps the catalog fetch with the serving subscription read', async () => {
+    await configure();
+    seedSubscription(LIVE, LIVE);
+    seedReady(LIVE, 'run-astra-old', 0.9);
+    const events: string[] = [];
+    catalogFetch.mockImplementation(async () => {
+      events.push('catalog:start');
+      await Promise.resolve();
+      events.push('catalog:end');
+      return defaultCatalogResponse();
+    });
+    const base = env.BENCH_DB;
+    const wrapped = {
+      prepare(sql: string) {
+        if (sql.includes('benchmark_subscriptions')) events.push('snapshot:start');
+        return base.prepare(sql);
+      },
+      batch: (statements: D1PreparedStatement[]) => base.batch(statements),
+      exec: (sql: string) => base.exec(sql),
+    } as D1Database;
+    env.BENCH_DB = wrapped;
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(publishPlatformRoutingTable(env, catalogFetch, router)).resolves.not.toBeNull();
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+    }
+    expect(events).toContain('snapshot:start');
+    expect(events.indexOf('catalog:start')).toBeLessThan(events.indexOf('snapshot:start'));
+    expect(events.indexOf('snapshot:start')).toBeLessThan(events.indexOf('catalog:end'));
+  });
+
+  it('publish-parallel deduplicates run ids and chunks freshness reads within D1 binding limits', async () => {
+    const base = sqliteD1(sqlite);
+    const bindCounts: number[] = [];
+    let batches = 0;
+    const tracked = {
+      prepare(sql: string) {
+        const statement = base.prepare(sql);
+        return new Proxy(statement, {
+          get(target, property) {
+            if (property === 'bind') {
+              return (...values: unknown[]) => {
+                bindCounts.push(values.length);
+                return target.bind(...values);
+              };
+            }
+            const value = Reflect.get(target, property);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      },
+      batch(statements: D1PreparedStatement[]) {
+        batches += 1;
+        return base.batch(statements);
+      },
+      exec(sql: string) {
+        return base.exec(sql);
+      },
+    } as D1Database;
+
+    const repeated = Array.from({ length: 20 }, () => ['run-a', 'run-b', 'run-c']).flat();
+    expect(await hasRunStartedAfter(tracked, repeated, '2026-11-20T00:00:00.000Z')).toBe(false);
+    expect(batches).toBe(1);
+    expect(bindCounts).toEqual([4]);
+
+    bindCounts.length = 0;
+    batches = 0;
+    const many = Array.from({ length: 120 }, (_, index) => `run-${index}`);
+    expect(await hasRunStartedAfter(tracked, many, '2026-11-20T00:00:00.000Z')).toBe(false);
+    expect(batches).toBe(1);
+    expect(bindCounts).toEqual([91, 31]);
+    expect(Math.max(...bindCounts)).toBeLessThanOrEqual(100);
+  });
+
   it('names the reason when the serving set has no ready entry', async () => {
     await configure();
     seedSubscription(LIVE, LIVE);
@@ -578,5 +690,79 @@ describe('publishPlatformRoutingTable — an alias move holds the live table, th
       JSON.stringify({ event: 'routing_table_publish_skipped_no_ready_entries' })
     );
     warn.mockRestore();
+  });
+
+  it('performs only one ready-profile batch lookup when desired pairs are covered by targets', async () => {
+    await bootstrapLiveTable();
+    await moveAlias();
+    sqlite
+      .prepare(
+        "UPDATE benchmark_profiles SET status = 'ready', run_id = ?, completed_at = '2026-11-20' WHERE router = ? AND model = ?"
+      )
+      .run('run-astra-new', router, NEXT);
+    seedSummaries(NEXT, 'run-astra-new', 0.95);
+
+    const tracker = trackReadyProfileBatchLookups(env.BENCH_DB);
+    env.BENCH_DB = tracker.db;
+
+    expect(await publishPlatformRoutingTable(env, catalogFetch, router)).not.toBeNull();
+    expect(tracker.count()).toBe(1);
+  });
+
+  it('fetches serving pairs absent from targets for a held non-alias entry', async () => {
+    const PLAIN = 'vendor/astra-plain';
+    const LEGACY = 'vendor/astra-legacy';
+    await replaceConfig(
+      env.BENCH_DB,
+      {
+        min_accuracy: 0.7,
+        benchmark_user_id: null,
+        benchmark_org_id: null,
+        updated_at: '2026-11-20',
+        updated_by: null,
+      },
+      ['classifier/a'],
+      [{ model: PLAIN, variant: null, reasoning_effort: null }],
+      router
+    );
+    catalogFetch.mockImplementation(async () =>
+      Response.json({
+        data: [PLAIN, LEGACY].map(id => ({
+          id,
+          pricing: { prompt: '0.000001', completion: '0.000002' },
+        })),
+      })
+    );
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_subscriptions (router, owner_type, owner_id, revision, snapshot, updated_at)
+         VALUES (?, 'platform', '', 'rev-1', ?, '2026-11-20T00:00:00.000Z')`
+      )
+      .run(
+        router,
+        JSON.stringify({
+          entries: [
+            {
+              model: PLAIN,
+              pairs: [{ model: NEXT, variant: null }],
+              servingPairs: [{ model: LEGACY, variant: null }],
+              resolutionError: null,
+            },
+          ],
+          previousEntries: [],
+        })
+      );
+    seedPending(NEXT);
+    seedReady(LEGACY, 'run-astra-legacy', 0.9);
+
+    const tracker = trackReadyProfileBatchLookups(env.BENCH_DB);
+    env.BENCH_DB = tracker.db;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await publishPlatformRoutingTable(env, catalogFetch, router)).not.toBeNull();
+    warn.mockRestore();
+
+    expect(tracker.count()).toBe(2);
+    const live = await getLatestRoutingTable(env.BENCH_DB, router);
+    expect((live?.table.routes[ROUTE] ?? []).map(candidate => candidate.model)).toEqual([LEGACY]);
   });
 });

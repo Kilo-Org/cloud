@@ -9,7 +9,7 @@ type RealtimeCloseSummary = {
   delivered: number;
   failed: number;
 };
-type UnconfirmedClosures = Record<'session-ingest' | 'event-service', number>;
+type UnconfirmedClosures = Record<string, number>;
 type RevokeParams = {
   createdBefore: Date;
   batchSize?: number;
@@ -62,6 +62,10 @@ jest.mock('@/lib/auth/revoke-all-device-sessions', () => ({
   summarizeSecretRotationRealtimeCloses: (createdBefore: Date) =>
     summarizeSecretRotationRealtimeClosesMock(createdBefore),
   countSecretRotationRevokedSessions: () => countSecretRotationRevokedSessionsMock(),
+}));
+
+jest.mock('@kilocode/db/device-session-realtime-outbox', () => ({
+  DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS: ['session-ingest', 'event-service'],
 }));
 
 jest.mock('@/lib/auth/device-session-realtime', () => ({
@@ -252,5 +256,57 @@ describe('device-session revocation script entrypoint', () => {
     expect(summarizeSecretRotationRealtimeClosesMock).toHaveBeenCalledTimes(1);
     expect(countSecretRotationRevokedSessionsMock).not.toHaveBeenCalled();
     expect(process.exitCode).toBeUndefined();
+  });
+
+  test('derives close gate and unconfirmed log line from the shared receiver list', async () => {
+    process.argv = ['node', 'script', '--execute', '--require-realtime-close'];
+    countLiveDeviceSessionsMock.mockResolvedValue({ app: 0, deviceAuth: 0, total: 0 });
+    cliConfirmMock.mockResolvedValue(true);
+    jest.doMock('@kilocode/db/device-session-realtime-outbox', () => ({
+      DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS: [
+        'session-ingest',
+        'event-service',
+        'third-receiver',
+      ],
+    }));
+    jest.doMock('@/lib/auth/device-session-realtime', () => ({
+      emptyUnconfirmedDeviceClosures: () => ({
+        'session-ingest': 0,
+        'event-service': 0,
+        'third-receiver': 0,
+      }),
+      accumulateUnconfirmedDeviceClosures: (
+        total: Record<string, number>,
+        batch: Record<string, number>
+      ) => {
+        for (const key of Object.keys(total)) total[key] += batch[key] ?? 0;
+      },
+    }));
+    closeSecretRotationRevokedDeviceSessionsMock.mockResolvedValue({
+      scanned: 1,
+      batches: 1,
+      unconfirmedRealtimeClosures: {
+        'session-ingest': 1,
+        'event-service': 2,
+        'third-receiver': 3,
+      },
+      realtimeClosesEnqueued: 3,
+    });
+    summarizeSecretRotationRealtimeClosesMock.mockResolvedValue({
+      sessions: 1,
+      coveredTuples: 2,
+      pending: 0,
+      sending: 0,
+      delivered: 2,
+      failed: 0,
+    });
+
+    await loadScript();
+
+    await connectionsClosed;
+    expect(process.exitCode).toBe(1);
+    expect(logSpy.mock.calls.map(call => call[0])).toContain(
+      'Unconfirmed realtime device-session closes: session-ingest 1, event-service 2, third-receiver 3'
+    );
   });
 });

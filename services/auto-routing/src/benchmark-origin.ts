@@ -24,6 +24,7 @@ import {
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
 } from '@kilocode/sts-contracts';
 import { internalAuthorization } from './internal-authorization';
+import { currentTraceContext, withTraceHeaders } from './trace';
 
 /**
  * This Worker's benchmark-origin reads over `BENCHMARK_SERVICE` (routing table, classifier
@@ -46,10 +47,13 @@ function fetchBenchmark(
 ): Promise<Response> {
   return env.BENCHMARK_SERVICE.fetch(`https://auto-routing-benchmark${path}`, {
     ...init,
-    headers: {
-      authorization,
-      ...(init?.headers ?? {}),
-    },
+    headers: withTraceHeaders(
+      {
+        authorization,
+        ...(init?.headers ?? {}),
+      },
+      currentTraceContext()
+    ),
   });
 }
 

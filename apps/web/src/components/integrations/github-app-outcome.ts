@@ -80,6 +80,48 @@ export const INSTALLATION_UNAVAILABLE_MESSAGE =
 export const INSTALLATION_LISTING_TOO_LARGE_MESSAGE =
   "Kilo could not check this GitHub account's installations because there are too many. Remove the Kilo App installations you no longer need in GitHub, then try again.";
 
+export const GITHUB_APP_INSTALLATION_ERROR_MESSAGES = {
+  pending_installation_exists:
+    'You already have a pending GitHub installation in another organization. Please complete or cancel that installation first.',
+  not_installation_admin:
+    'Only a GitHub admin of that account can connect it. Ask an organization admin to install Kilo.',
+  installation_already_claimed:
+    'That GitHub installation is already connected to another Kilo account. Disconnect it there first.',
+  claimed_by_other_owner:
+    'That GitHub installation is already connected to another Kilo account. Disconnect it there first.',
+  installation_unavailable: INSTALLATION_UNAVAILABLE_MESSAGE,
+  installation_listing_too_large: INSTALLATION_LISTING_TOO_LARGE_MESSAGE,
+  multiple_installations_disabled:
+    'This Kilo organization can currently connect only one GitHub organization.',
+  shared_installation_disabled:
+    'That GitHub installation is connected elsewhere, and shared access is not approved for this organization.',
+  incompatible_workflow:
+    'That GitHub installation has an existing workflow that is not yet compatible with shared access.',
+  installation_start_refused:
+    'This installation could not be started from this account. An organization owner or admin can start it; if the organization already holds its installation, they can manage it in GitHub.',
+  install_state_user_mismatch:
+    'This connection was started from the Kilo App signed in as a different account. Sign in to the web with that account, or start again from the app.',
+  github_authorization_required:
+    'GitHub did not return an authorization. Start the connection again.',
+  already_connected_to_another_account:
+    'This GitHub identity is already connected to another Kilo account.',
+  disconnect_existing_identity_first:
+    'Disconnect your current GitHub identity before connecting another account.',
+  authorization_revoked:
+    'GitHub ownership or Kilo administration could not be verified. Start again to reconnect.',
+  sso_required:
+    'This organization requires SSO sign-in. Sign in with SSO, then start the GitHub connection again.',
+} as const;
+
+export function getGitHubAppInstallationErrorMessage(
+  error: string | undefined
+): string | undefined {
+  if (!error || !Object.hasOwn(GITHUB_APP_INSTALLATION_ERROR_MESSAGES, error)) return undefined;
+  return GITHUB_APP_INSTALLATION_ERROR_MESSAGES[
+    error as keyof typeof GITHUB_APP_INSTALLATION_ERROR_MESSAGES
+  ];
+}
+
 export type AppReturnOutcomeView = {
   kind: 'installed' | 'pending' | 'blocked' | 'retryable';
   title: string;
@@ -138,25 +180,8 @@ export function buildAppReturnOutcomeView(input: {
     ? 'Your repositories are now connected.'
     : isPending
       ? 'An organization admin must approve the installation request.'
-      : input.error === 'not_installation_admin'
-        ? 'Only a GitHub admin of that account can connect it. Ask an organization admin to install Kilo.'
-        : input.error === 'installation_already_claimed'
-          ? 'That GitHub installation is already connected to another Kilo account. Disconnect it there first.'
-          : input.error === 'shared_installation_disabled'
-            ? 'That GitHub installation is connected elsewhere, and shared access is not approved for this organization.'
-            : input.error === 'incompatible_workflow'
-              ? 'That GitHub installation has an existing workflow that is not yet compatible with shared access.'
-              : input.error === 'multiple_installations_disabled'
-                ? 'This Kilo organization can currently connect only one GitHub organization.'
-                : input.error === 'installation_start_refused'
-                  ? 'This installation could not be started from this account. An organization owner or admin can start it; if the organization already holds its installation, they can manage it in GitHub.'
-                  : input.error === 'installation_unavailable'
-                    ? INSTALLATION_UNAVAILABLE_MESSAGE
-                    : input.error === 'install_state_user_mismatch'
-                      ? 'This connection was started from the Kilo App signed in as a different account. Sign in to the web with that account, or start again from the app.'
-                      : input.error === 'installation_listing_too_large'
-                        ? INSTALLATION_LISTING_TOO_LARGE_MESSAGE
-                        : 'The installation did not complete. Try again or return to the Kilo App.';
+      : (getGitHubAppInstallationErrorMessage(input.error) ??
+        'The installation did not complete. Try again or return to the Kilo App.');
   const cta = isSuccess ? 'Continue' : isPending ? 'Done' : isNonRetryable ? 'Back' : 'Try again';
 
   return {

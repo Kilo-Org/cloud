@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fixtureRuntime } from '../test/runtime-installer/fixtures.js';
 import { localDirectoryArtifactStore, publishRuntimeRelease } from './publish-runtime.js';
-import { publishRuntimeHandoff, loadRuntimeHandoff, runtimeHandoffKey } from './runtime-handoff.js';
+import {
+  publishRuntimeHandoff,
+  publishRuntimeHandoffSet,
+  loadRuntimeHandoff,
+  runtimeHandoffKey,
+} from './runtime-handoff.js';
 import { runtimeBaseInputId, type RuntimeBase } from './runtime-base.js';
 import { prepareRuntimeDeployment } from './prepare-runtime-deploy.js';
 import { RUNTIME_BASE_ABI } from '../src/sandbox-control/runtime-release.js';
@@ -83,6 +88,39 @@ describe('retained exact-SHA handoff', () => {
     ).rejects.toThrow('stored-byte');
   });
 });
+describe('runtime source handoff set', () => {
+  it('publishes both the source SHA and the runtime-input commit handoff', async () => {
+    const f = await fixture();
+    const runtimeSource = 'c'.repeat(40);
+    const { handoff, runtimeSourceHandoff } = await publishRuntimeHandoffSet({
+      store: f.store,
+      sourceSha: f.sourceSha,
+      runtimeSourceSha: runtimeSource,
+      base: f.base,
+      descriptor: f.packaged.descriptor,
+    });
+    expect(handoff.sourceSha).toBe(f.sourceSha);
+    expect(runtimeSourceHandoff?.sourceSha).toBe(runtimeSource);
+    expect((await loadRuntimeHandoff(f.store, runtimeSource, f.base.inputId)).descriptor).toEqual(
+      f.packaged.descriptor
+    );
+  });
+
+  it('writes one handoff when the source SHA is the runtime-input commit', async () => {
+    const f = await fixture();
+    const { handoff, runtimeSourceHandoff } = await publishRuntimeHandoffSet({
+      store: f.store,
+      sourceSha: f.sourceSha,
+      runtimeSourceSha: f.sourceSha,
+      base: f.base,
+      descriptor: f.packaged.descriptor,
+    });
+    expect(handoff.sourceSha).toBe(f.sourceSha);
+    expect(runtimeSourceHandoff).toBeUndefined();
+    expect(await f.store.getBytes(runtimeHandoffKey(f.sourceSha))).not.toBeNull();
+  });
+});
+
 describe('Kilo v2 release in the handoff', () => {
   const kilo2Org = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
   async function withKilo2() {

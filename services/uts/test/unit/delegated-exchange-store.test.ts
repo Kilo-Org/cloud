@@ -2,8 +2,13 @@ import type * as UtsContracts from '@kilocode/uts-contracts';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  KILO_API_PROFILE_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
+  UTS_RUNTIME_DELEGATION_ACTOR,
   type UtsOrgsListItem,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
@@ -97,7 +102,7 @@ const liveGrant: GrantState = {
   versionFenced: false,
 };
 
-function grantRows(row: GrantState) {
+function grantRows(row: GrantState, boundOrg: string | null = ORG, parentId: string | null = null) {
   return [
     [
       row.live,
@@ -108,6 +113,9 @@ function grantRows(row: GrantState) {
       row.organization,
       row.authorityHeld,
       row.versionFenced,
+      boundOrg,
+      parentId,
+      ['passkey'],
     ],
   ];
 }
@@ -198,6 +206,7 @@ describe('delegated exchange statements', () => {
     expect(select.match(/for update/g)).toHaveLength(1);
     expect(select).not.toMatch(/for share/g);
     expect(select).toContain('uts.authority_holds');
+    expect(select).toContain("saved_status = 'active'");
     expect(select).toContain('uts.subject_operations');
     expect(select).not.toContain('from "uts"."revocations"');
     expect(queries[2].text).toContain('uts.revocations');
@@ -411,20 +420,211 @@ describe('delegated exchange statements', () => {
     expect(queries.some(isClaim)).toBe(true);
   });
 
+  it.each([
+    {
+      reason: 'non-allowlisted scope',
+      parentId: null,
+      subjectScope: input.subjectScope,
+      scope: input.scope,
+      actor: input.actor,
+    },
+    {
+      // The widget constraint also limits child scopes today. Check the independent parent gate.
+      reason: 'child even with the write scope',
+      parentId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      subjectScope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      actor: UTS_RUNTIME_DELEGATION_ACTOR,
+    },
+  ])('refuses a silent org exchange: $reason', async ({ parentId, subjectScope, scope, actor }) => {
+    const grant = { ...liveGrant, scopes: [KILO_API_PROFILE_READ_SCOPE, subjectScope] };
+    const { db } = database(query =>
+      isGrantSelect(query) ? grantRows(grant, null, parentId) : undefined
+    );
+    await expect(
+      exchangeDelegated(
+        db,
+        { ...input, clientId: KILO_MOBILE_CLIENT_ID, subjectScope, scope, actor },
+        authority
+      )
+    ).resolves.toEqual({ outcome: 'invalid_grant' });
+  });
+
   it('does not probe organization fences on a personal exchange', async () => {
     const { db, queries } = database(query =>
-      isGrantSelect(query) ? grantRows(liveGrant) : undefined
+      isGrantSelect(query) ? grantRows(liveGrant, null) : undefined
     );
     await expect(
       exchangeDelegated(db, { ...input, orgId: null }, authority)
     ).resolves.toMatchObject({ outcome: 'issued' });
     expect(queries).toHaveLength(4);
     const select = queries[1].text;
-    expect(select).not.toContain('uts.authority_holds');
+    expect(select).toContain('uts.authority_holds');
+    expect(select).toContain("saved_status = 'active'");
     expect(select).not.toContain('uts.subject_operations');
     expect(select).not.toContain('from "uts"."revocations"');
     expect(isRevocations(queries[2])).toBe(true);
   });
+
+  it('masks a temporarily held active account inline and omits the mask when the fence is checked', async () => {
+    const firstPartyQueries = database(query =>
+      isGrantSelect(query) ? grantRows(liveGrant) : undefined
+    );
+    await expect(exchangeDelegated(firstPartyQueries.db, input, authority)).resolves.toMatchObject({
+      outcome: 'issued',
+    });
+    const inlineFirstParty = firstPartyQueries.queries.find(isGrantSelect)!;
+    expect(inlineFirstParty.text).toContain('uts.authority_holds');
+    expect(inlineFirstParty.text).toContain("saved_status = 'active'");
+
+    const checkedFirstParty = database(query =>
+      isGrantSelect(query) ? grantRows(liveGrant) : undefined
+    );
+    await expect(
+      exchangeDelegated(checkedFirstParty.db, input, authority, undefined, undefined, {
+        subjectLocked: true,
+        authorityFenceChecked: true,
+      })
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    const checkedFirstPartySelect = checkedFirstParty.queries.find(isGrantSelect)!;
+    expect(checkedFirstPartySelect.text).not.toContain('uts.authority_holds');
+    expect(checkedFirstPartySelect.text).not.toContain("saved_status = 'active'");
+
+    const thirdPartyInput = {
+      ...input,
+      clientKind: 'third_party' as const,
+      clientId: 'third-party-client',
+    };
+    const thirdPartyQueries = database(query =>
+      isFamilySelect(query) ? familyRows(liveFamily) : undefined
+    );
+    await expect(
+      exchangeDelegated(thirdPartyQueries.db, thirdPartyInput, authority)
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    const inlineThirdParty = thirdPartyQueries.queries.find(isFamilySelect)!;
+    expect(inlineThirdParty.text).toContain('uts.authority_holds');
+    expect(inlineThirdParty.text).toContain("saved_status = 'active'");
+
+    const checkedThirdParty = database(query =>
+      isFamilySelect(query) ? familyRows(liveFamily) : undefined
+    );
+    await expect(
+      exchangeDelegated(checkedThirdParty.db, thirdPartyInput, authority, undefined, undefined, {
+        subjectLocked: true,
+        authorityFenceChecked: true,
+      })
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    const checkedThirdPartySelect = checkedThirdParty.queries.find(isFamilySelect)!;
+    expect(checkedThirdPartySelect.text).not.toContain('uts.authority_holds');
+    expect(checkedThirdPartySelect.text).not.toContain("saved_status = 'active'");
+
+    const mcpQueries = database(query => {
+      if (isMcpGateFamilySelect(query)) return mcpGateRows();
+      if (isBrowserSession(query)) return [['conn-1', 'workos-org-1', 'activation-1']];
+      return undefined;
+    });
+    await expect(exchangeDelegated(mcpQueries.db, mcpInput, authority)).resolves.toMatchObject({
+      outcome: 'issued',
+    });
+    const inlineMcp = mcpQueries.queries.find(isMcpGateFamilySelect)!;
+    expect(inlineMcp.text).toContain('uts.authority_holds');
+    expect(inlineMcp.text).toContain("saved_status = 'active'");
+
+    const checkedMcp = database(query => {
+      if (isMcpGateFamilySelect(query)) return mcpGateRows();
+      if (isBrowserSession(query)) return [['conn-1', 'workos-org-1', 'activation-1']];
+      return undefined;
+    });
+    await expect(
+      exchangeDelegated(checkedMcp.db, mcpInput, authority, undefined, undefined, {
+        subjectLocked: true,
+        authorityFenceChecked: true,
+      })
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    const checkedMcpSelect = checkedMcp.queries.find(isMcpGateFamilySelect)!;
+    expect(checkedMcpSelect.text).not.toContain('uts.authority_holds');
+    expect(checkedMcpSelect.text).not.toContain("saved_status = 'active'");
+  });
+
+  it.each([
+    {
+      name: 'first-party',
+      exchangeInput: { ...input, orgId: null },
+      rows: (live: boolean, authorityHeld: boolean) =>
+        grantRows({ ...liveGrant, live, authorityHeld }, null),
+    },
+    {
+      name: 'third-party',
+      exchangeInput: {
+        ...input,
+        clientKind: 'third_party' as const,
+        clientId: 'third-party-client',
+        orgId: null,
+      },
+      rows: (live: boolean, authorityHeld: boolean) =>
+        familyRows({ ...liveFamily, live, authorityHeld }),
+    },
+  ])(
+    'throws retryable 40001 without a denied audit for a live personal $name exchange under a prepared hold',
+    async ({ exchangeInput, rows }) => {
+      const { db, queries } = database(query => {
+        if (isGrantSelect(query) || isFamilySelect(query)) return rows(true, true);
+        return undefined;
+      });
+      await expect(exchangeDelegated(db, exchangeInput, authority)).rejects.toMatchObject({
+        failure: 'retryable',
+        sqlState: '40001',
+      });
+      expect(queries.some(isRevocations)).toBe(false);
+      expect(queries.some(isClaim)).toBe(false);
+      expect(queries.some(isAudit)).toBe(false);
+    }
+  );
+
+  it.each([
+    {
+      name: 'personal first-party',
+      exchangeInput: { ...input, orgId: null },
+      rows: (live: boolean, authorityHeld: boolean) =>
+        grantRows({ ...liveGrant, live, authorityHeld }, null),
+    },
+    {
+      name: 'personal third-party',
+      exchangeInput: {
+        ...input,
+        clientKind: 'third_party' as const,
+        clientId: 'third-party-client',
+        orgId: null,
+      },
+      rows: (live: boolean, authorityHeld: boolean) =>
+        familyRows({ ...liveFamily, live, authorityHeld }),
+    },
+    {
+      name: 'organization-bound third-party',
+      exchangeInput: {
+        ...input,
+        clientKind: 'third_party' as const,
+        clientId: 'third-party-client',
+      },
+      rows: (live: boolean, authorityHeld: boolean) =>
+        familyRows({ ...liveFamily, live, authorityHeld }),
+    },
+  ])(
+    'returns invalid_grant for a non-live $name exchange even while held',
+    async ({ exchangeInput, rows }) => {
+      const { db, queries } = database(query => {
+        if (isGrantSelect(query) || isFamilySelect(query)) return rows(false, true);
+        if (isClaim(query)) return [[exchangeInput.grantId]];
+        return undefined;
+      });
+      await expect(exchangeDelegated(db, exchangeInput, authority)).resolves.toEqual({
+        outcome: 'invalid_grant',
+      });
+      const audit = queries.find(isAudit);
+      expect(audit).toBeDefined();
+      expect(auditDetail(audit!)).toBe('invalid_grant');
+    }
+  );
 });
 
 describe('delegated exchange contract bindings', () => {

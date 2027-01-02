@@ -18,7 +18,14 @@ import type * as toolSummaryTranslationClient from './tool-summary-translation-c
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { type CachedToolSummaryTranslation } from '@/lib/persist/tool-summary-translation-cache';
 
+import {
+  TOOL_SUMMARY_TRANSLATION_MAX_BATCH_CHARS,
+  TOOL_SUMMARY_TRANSLATION_MAX_BATCH_TEXTS,
+  TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH,
+} from './tool-summary-translation-limits';
 import { persistTranslations, readStoredTranslations } from './tool-summary-translation-store';
+
+export { TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH } from './tool-summary-translation-limits';
 
 /** The default translation model: matches the web `kilo-auto/small` entry. */
 export const DEFAULT_TOOL_SUMMARY_TRANSLATION_MODEL = KILO_AUTO_MODEL_TIERS.small;
@@ -133,11 +140,9 @@ const CACHE_CAP = 500;
  */
 export const BATCH_WINDOW_MS = 40;
 /** One request carries at most this many distinct texts. */
-const MAX_BATCH_TEXTS = 20;
-/** Longest single summary text the translator will queue; longer rows stay in the source language. */
-export const TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH = 500;
+const MAX_BATCH_TEXTS = TOOL_SUMMARY_TRANSLATION_MAX_BATCH_TEXTS;
 /** Total source characters one request may carry; overflow texts wait for the next batch. */
-const MAX_BATCH_CHARS = 4000;
+const MAX_BATCH_CHARS = TOOL_SUMMARY_TRANSLATION_MAX_BATCH_CHARS;
 /** At most this many requests are in flight; the rest wait in the queue. */
 const MAX_IN_FLIGHT_BATCHES = 2;
 /**

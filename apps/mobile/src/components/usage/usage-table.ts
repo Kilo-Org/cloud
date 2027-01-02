@@ -237,15 +237,8 @@ type FormatDimensionValueOptions = Readonly<{
 
 const DEFAULT_FORMAT_OPTIONS: FormatDimensionValueOptions = { locale: 'en' };
 
-function dimensionLabel(
-  row: UsageTableRow,
-  dimension: UsageDimension,
-  options: FormatDimensionValueOptions
-): string {
-  return formatUsageTableDimensionValue(dimension, dimensionValue(row, dimension), options);
-}
-
 type SortEntry = Readonly<{
+  index: number;
   row: UsageTableRow;
   label: string | null;
 }>;
@@ -289,21 +282,41 @@ function comparePrimary(
 }
 
 function dimensionSignature(row: UsageTableRow): string {
-  return Object.keys(row.dimensions)
-    .sort()
-    .map(key => `${key}:${row.dimensions[key] ?? ''}`)
-    .join('|');
+  const keys = Object.keys(row.dimensions);
+  if (keys.length === 0) {
+    return '';
+  }
+  if (keys.length === 1) {
+    const key = keys[0] ?? '';
+    return `${key}:${row.dimensions[key] ?? ''}`;
+  }
+  keys.sort();
+  let signature = '';
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index] ?? '';
+    if (index > 0) {
+      signature += '|';
+    }
+    signature += `${key}:${row.dimensions[key] ?? ''}`;
+  }
+  return signature;
 }
 
-function compareTieBreak(left: UsageTableRow, right: UsageTableRow): number {
-  return (
-    compareText(left.datetime, right.datetime) ||
-    left.costMicrodollars - right.costMicrodollars ||
-    left.requestCount - right.requestCount ||
-    left.inputTokens - right.inputTokens ||
-    left.outputTokens - right.outputTokens ||
-    compareText(dimensionSignature(left), dimensionSignature(right))
-  );
+function compareTieBreak(
+  left: SortEntry,
+  right: SortEntry,
+  signatureOf: (entry: SortEntry) => string
+): number {
+  const primary =
+    compareText(left.row.datetime, right.row.datetime) ||
+    left.row.costMicrodollars - right.row.costMicrodollars ||
+    left.row.requestCount - right.row.requestCount ||
+    left.row.inputTokens - right.row.inputTokens ||
+    left.row.outputTokens - right.row.outputTokens;
+  if (primary !== 0) {
+    return primary;
+  }
+  return compareText(signatureOf(left), signatureOf(right));
 }
 
 /**
@@ -318,15 +331,54 @@ export function sortUsageTableRows(
   dimension: UsageBreakdownDimension,
   formatOptions: FormatDimensionValueOptions = DEFAULT_FORMAT_OPTIONS
 ): UsageTableRow[] {
+  if (rows.length <= 1) {
+    return [...rows];
+  }
   const active = normalizeUsageTableSort(sort, dimension);
   const direction = active.direction === 'asc' ? 1 : -1;
   const dimensionColumn = active.key === 'dimension' && dimension !== 'none' ? dimension : null;
   const labelCollator =
     dimensionColumn === null ? null : collator(formatOptions.locale, { sensitivity: 'base' });
-  const entries: SortEntry[] = rows.map(row => ({
-    row,
-    label: dimensionColumn === null ? null : dimensionLabel(row, dimensionColumn, formatOptions),
-  }));
+  const labelCache =
+    dimensionColumn === 'feature' ||
+    dimensionColumn === 'mode' ||
+    dimensionColumn === 'inferenceProvider'
+      ? new Map<string, string>()
+      : null;
+  let signatures: (string | undefined)[] | null = null;
+  const signatureOf = (entry: SortEntry): string => {
+    const cache = (signatures ??= Array.from<string | undefined>({ length: rows.length }));
+    const cached = cache[entry.index];
+    if (cached !== undefined) {
+      return cached;
+    }
+    const signature = dimensionSignature(entry.row);
+    cache[entry.index] = signature;
+    return signature;
+  };
+  const entries: SortEntry[] = rows.map((row, index) => {
+    if (dimensionColumn === null) {
+      return { index, row, label: null };
+    }
+    const rawValue = dimensionValue(row, dimensionColumn);
+    if (rawValue === '') {
+      return { index, row, label: '' };
+    }
+    if (labelCache === null) {
+      return {
+        index,
+        row,
+        label: formatUsageTableDimensionValue(dimensionColumn, rawValue, formatOptions),
+      };
+    }
+    const cached = labelCache.get(rawValue);
+    if (cached !== undefined) {
+      return { index, row, label: cached };
+    }
+    const label = formatUsageTableDimensionValue(dimensionColumn, rawValue, formatOptions);
+    labelCache.set(rawValue, label);
+    return { index, row, label };
+  });
   return entries
     .sort((left, right) => {
       const primary = comparePrimary(left, right, {
@@ -336,7 +388,7 @@ export function sortUsageTableRows(
       if (primary !== 0) {
         return primary * direction;
       }
-      return compareTieBreak(left.row, right.row);
+      return compareTieBreak(left, right, signatureOf);
     })
     .map(entry => entry.row);
 }

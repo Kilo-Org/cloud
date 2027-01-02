@@ -4,6 +4,7 @@ import { policyIndex } from '../../src/policy';
 import { loadPolicies, loadPolicyDocuments, parsePolicySources } from '../../src/policy/load';
 import {
   INFRA_PLAN_POLICIES,
+  bundleFolder,
   cloudflareDeployGrant,
   githubAppTokenGrant,
   isPinnedInfraPlanPolicy,
@@ -11,11 +12,12 @@ import {
   type Policy,
 } from '../../src/policy/schema';
 import ciInfraBouncerApply from '../../policy/ci-infra-bouncer-apply.yaml';
-import ciInfraBouncerDrift from '../../policy/ci-infra-bouncer-drift.yaml';
+
 import ciInfraCloudApply from '../../policy/ci-infra-cloud-apply.yaml';
 import ciInfraCloudDrift from '../../policy/ci-infra-cloud-drift.yaml';
+
 import ciInfraPrivateDrift from '../../policy/ci-infra-private-drift.yaml';
-import { createProvider, providerFetch, signToken, type TestProvider } from './support';
+import { providerFetch, sharedProvider, signToken, type TestProvider } from './support';
 
 const STS_ISSUER = 'https://sts.test';
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
@@ -25,16 +27,18 @@ const PRODUCTION = 'production';
 const SOURCES: Record<string, string> = {
   'ci-infra-cloud-apply': ciInfraCloudApply,
   'ci-infra-cloud-drift': ciInfraCloudDrift,
+
   'ci-infra-private-drift': ciInfraPrivateDrift,
   'ci-infra-bouncer-apply': ciInfraBouncerApply,
-  'ci-infra-bouncer-drift': ciInfraBouncerDrift,
 };
 
-const PRIVATE_PLANS = [
-  'ci-infra-bouncer-apply',
-  'ci-infra-bouncer-drift',
-  'ci-infra-private-drift',
-];
+const PRIVATE_PLANS = ['ci-infra-bouncer-apply', 'ci-infra-private-drift'];
+const EXPECTED_FOLDERS: Record<(typeof INFRA_PLAN_POLICIES)[number]['workload'], string> = {
+  'ci-infra-cloud-apply': '/ci/ci-infra-cloud-apply',
+  'ci-infra-cloud-drift': '/ci/ci-infra-cloud-drift',
+  'ci-infra-private-drift': '/ci/ci-infra-bouncer-drift',
+  'ci-infra-bouncer-apply': '/ci/ci-infra-bouncer-apply',
+};
 const BOUNCER_READ_GRANT = {
   groups: [
     'Access: Apps and Policies Read',
@@ -82,8 +86,9 @@ const READ_GRANTS: Record<
 > = {
   'ci-infra-cloud-apply': CLOUD_READ_GRANT,
   'ci-infra-cloud-drift': CLOUD_READ_GRANT,
+
   'ci-infra-bouncer-apply': BOUNCER_READ_GRANT,
-  'ci-infra-bouncer-drift': BOUNCER_READ_GRANT,
+
   'ci-infra-private-drift': BOUNCER_READ_GRANT,
 };
 
@@ -151,7 +156,7 @@ function grantOf(document: DynamicGrantDocument, kind: string): Record<string, u
 async function fixture(): Promise<{
   verify: (body: Record<string, string>) => Promise<VerifyOutcome>;
 }> {
-  const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+  const github: TestProvider = await sharedProvider(GITHUB_ISSUER, STS_ISSUER);
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment: PRODUCTION,
@@ -184,6 +189,12 @@ describe('shipped infra plan policies', () => {
       });
       expect(policy.secrets).toEqual(workload.secrets);
       expect(policy.localOnlySecrets ?? []).toEqual(workload.localOnlySecrets);
+      expect(policy.scopes).toEqual([]);
+      expect(policy.dynamic.map(entry => entry.grant)).toEqual([
+        'cloudflare-deploy',
+        ...(PRIVATE_PLANS.includes(workload.workload) ? ['github-app-token'] : []),
+      ]);
+      expect(bundleFolder(policy).path).toBe(EXPECTED_FOLDERS[workload.workload]);
       expect(policyIndex.get('development', workload.workload)).toBeNull();
     }
   );
@@ -326,7 +337,7 @@ describe('shipped infra plan policies', () => {
   );
 
   it('refuses a Cloudflare grant for an infra workload without a pin', () => {
-    const source = SOURCES['ci-infra-bouncer-drift'];
+    const source = SOURCES['ci-infra-private-drift'];
     if (source === undefined) throw new Error('missing bouncer source');
     const unlisted = source.replace(/^workload: .*$/m, 'workload: ci-infra-unlisted');
     expect(() => loadPolicies({ 'ci-infra-unlisted.yaml': unlisted })).toThrow(
@@ -520,6 +531,34 @@ describe('shipped infra plan policies', () => {
       expect(await verify({ ...body, ...change }), label).toMatchObject({ status: 'denied' });
     }
   });
+
+  it.each(INFRA_PLAN_POLICIES)(
+    '$workload refuses another repository, even one that names the pinned workflow',
+    async workload => {
+      const { verify } = await fixture();
+      const own = claims(workload);
+      const foreignName = 'infra-fixture';
+      const foreignId = '999999999';
+      const foreignRepository = `Kilo-Org/${foreignName}`;
+      const ownName = workload.repository.slice(workload.repository.indexOf('/') + 1);
+      const ownSubject = `repo:Kilo-Org@${workload.repositoryOwnerId}/${ownName}@${workload.repositoryId}`;
+      const foreignSubject = `repo:Kilo-Org@${workload.repositoryOwnerId}/${foreignName}@${foreignId}`;
+      const foreign = {
+        ...own,
+        sub: own.sub.replace(ownSubject, foreignSubject),
+        repository: foreignRepository,
+        repository_id: foreignId,
+      };
+      expect(await verify(foreign)).toMatchObject({ status: 'denied' });
+      expect(
+        await verify({
+          ...foreign,
+          job_workflow_ref: own.job_workflow_ref.replace(workload.repository, foreignRepository),
+          workflow_ref: own.workflow_ref.replace(workload.repository, foreignRepository),
+        })
+      ).toMatchObject({ status: 'denied' });
+    }
+  );
 
   it.each(INFRA_PLAN_POLICIES)('$workload accepts its pinned events on main', async workload => {
     const { verify } = await fixture();

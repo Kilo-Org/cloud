@@ -15,6 +15,7 @@ import { type TFunction } from 'i18next';
 import {
   buildFailureText,
   buildStageLabel,
+  buildStatusLabel,
   buildSummaryLabel,
   environmentBuildAction,
   type EnvironmentBuildStatusRow,
@@ -222,6 +223,19 @@ describe('buildSummaryLabel', () => {
 
   it('says so when nothing was built', () => {
     expect(buildSummaryLabel(status(), t)).toBe('agentChat.environment.buildNotBuilt');
+  });
+});
+
+describe('buildStatusLabel', () => {
+  it('reports a failed read with no cached status instead of loading', () => {
+    expect(buildStatusLabel(undefined, true, t)).toBe('agentChat.environment.couldNotLoadBuild');
+    expect(buildStatusLabel(undefined, false, t)).toBe('common.loading');
+  });
+
+  it('keeps a cached status over a later refresh failure', () => {
+    const cached = status({ latestBuild: build({ state: 'failed' }), published });
+    expect(buildStatusLabel(cached, true, t)).toBe(buildSummaryLabel(cached, t));
+    expect(buildStatusLabel(cached, false, t)).toBe(buildSummaryLabel(cached, t));
   });
 });
 

@@ -38,20 +38,14 @@ const boundary = vi.hoisted(() => {
   return state;
 });
 
-const membership = vi.hoisted(() => ({
-  data: null as Record<string, unknown> | null,
-  isFetching: false,
-  isError: false,
-  isPaused: false,
-  refetch: vi.fn<() => void>(),
-}));
-
 const query = vi.hoisted(() => ({
   data: null as Record<string, unknown> | null,
   isPending: false,
   isError: false,
   isFetching: false,
+  error: undefined as unknown,
   refetch: vi.fn<() => void>(),
+  enabledCalls: [] as [string | null, boolean][],
 }));
 const formMounts = vi.hoisted(() => ({ count: 0 }));
 
@@ -61,10 +55,12 @@ const openExternal = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   isMoneyRole: () => true,
   useOrgBoundary: () => boundary,
-  useOrgWithMembers: () => membership,
 }));
 vi.mock('@/lib/hooks/use-org-settings-queries', () => ({
-  useOrgGuardrails: () => query,
+  useOrgGuardrails: (organizationId: string | null, enabled: boolean) => {
+    query.enabledCalls.push([organizationId, enabled]);
+    return query;
+  },
   useSaveOrgGuardrails: () => ({ mutateAsync: vi.fn() }),
 }));
 vi.mock('expo-router', () => ({ useRouter: () => router }));
@@ -170,17 +166,21 @@ function collectText(node: unknown): string[] {
   return [];
 }
 
+function forbiddenError(message = 'AI Guardrails is not available for this organization.'): Error {
+  return Object.assign(new Error(message), { data: { code: 'FORBIDDEN', message } });
+}
+
 beforeEach(() => {
   boundary.organizationId = 'org-1';
   boundary.role = 'owner';
   boundary.org = { organizationId: 'org-1', organizationName: 'Aarav Labs' };
   boundary.isResolving = false;
-  membership.data = null;
-  membership.isError = false;
   query.data = null;
   query.isPending = false;
   query.isError = false;
   query.isFetching = false;
+  query.error = undefined;
+  query.enabledCalls = [];
   formMounts.count = 0;
   openExternal.mockReset();
 });
@@ -197,7 +197,8 @@ function ScreenHarness() {
 
 describe('OrganizationGuardrailsScreen not-enabled state', () => {
   it('gives the EmptyState its own heading instead of repeating the header title', async () => {
-    membership.data = { settings: { kilo_encrypt: false } };
+    query.isError = true;
+    query.error = forbiddenError();
 
     const { renderer } = await renderWithProviders(createElement(OrganizationGuardrailsScreen));
     await waitFor(() => collectText(renderer.toJSON()).includes(EXPECTED_TITLE));
@@ -217,7 +218,8 @@ describe('OrganizationGuardrailsScreen not-enabled state', () => {
   });
 
   it('names the reason and the next step, with the real support address interpolated', async () => {
-    membership.data = { settings: { kilo_encrypt: false } };
+    query.isError = true;
+    query.error = forbiddenError();
 
     const { renderer } = await renderWithProviders(createElement(OrganizationGuardrailsScreen));
     await waitFor(() => collectText(renderer.toJSON()).includes(EXPECTED_REASON));
@@ -233,7 +235,8 @@ describe('OrganizationGuardrailsScreen not-enabled state', () => {
   });
 
   it('offers the support mail draft as the way out of the state', async () => {
-    membership.data = { settings: { kilo_encrypt: false } };
+    query.isError = true;
+    query.error = forbiddenError();
 
     const { renderer } = await renderWithProviders(createElement(OrganizationGuardrailsScreen));
     await waitFor(() => collectText(renderer.toJSON()).includes(EXPECTED_REASON));
@@ -255,7 +258,6 @@ describe('OrganizationGuardrailsScreen not-enabled state', () => {
   });
 
   it('remounts the guardrails form when the organization changes', async () => {
-    membership.data = { settings: { kilo_encrypt: true } };
     query.data = {};
 
     const { renderer } = await renderWithProviders(createElement(ScreenHarness));
@@ -290,6 +292,91 @@ describe('OrganizationGuardrailsScreen not-enabled state', () => {
     expect(
       renderer.root.findAll(node => String(node.type) === 'OrganizationBoundary')
     ).toHaveLength(1);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('starts the guardrails read as soon as the owner boundary resolves', async () => {
+    query.data = {};
+
+    const { renderer } = await renderWithProviders(createElement(OrganizationGuardrailsScreen));
+
+    expect(query.enabledCalls).toEqual([['org-1', true]]);
+    expect(collectText(renderer.toJSON())).toContain('org-1:1');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps the guardrails read disabled while the boundary resolves and for members', async () => {
+    boundary.isResolving = true;
+
+    const resolving = await renderWithProviders(createElement(OrganizationGuardrailsScreen));
+    expect(query.enabledCalls).toEqual([['org-1', false]]);
+    act(() => {
+      resolving.renderer.unmount();
+    });
+
+    query.enabledCalls = [];
+    boundary.isResolving = false;
+    boundary.role = 'member';
+
+    const member = await renderWithProviders(createElement(OrganizationGuardrailsScreen));
+    expect(query.enabledCalls).toEqual([['org-1', false]]);
+    expect(
+      member.renderer.root.findAll(node => String(node.type) === 'PermissionDenied')
+    ).toHaveLength(1);
+    act(() => {
+      member.renderer.unmount();
+    });
+  });
+
+  it('shows the unavailable state when a background refetch receives the feature refusal over cached data', async () => {
+    query.data = { output_available: false };
+    query.isError = true;
+    query.error = forbiddenError();
+
+    const { renderer } = await renderWithProviders(createElement(OrganizationGuardrailsScreen));
+    await waitFor(() => collectText(renderer.toJSON()).includes(EXPECTED_TITLE));
+
+    expect(renderer.root.findAll(node => String(node.type) === 'EmptyStateMock')).toHaveLength(1);
+    expect(renderer.root.findAll(node => String(node.type) === 'GuardrailsFormMock')).toHaveLength(
+      0
+    );
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('renders QueryError for a non-feature refusal when no data is cached', async () => {
+    query.isError = true;
+    query.error = forbiddenError('You cannot access this organization');
+
+    const { renderer } = await renderWithProviders(createElement(OrganizationGuardrailsScreen));
+    await waitFor(
+      () => renderer.root.findAll(node => String(node.type) === 'QueryError').length === 1
+    );
+
+    expect(renderer.root.findAll(node => String(node.type) === 'EmptyStateMock')).toHaveLength(0);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps the form mounted on a transient background refetch error with cached data', async () => {
+    query.data = { output_available: false };
+    query.isError = true;
+    query.error = new Error('network failed');
+
+    const { renderer } = await renderWithProviders(createElement(OrganizationGuardrailsScreen));
+
+    expect(collectText(renderer.toJSON())).toContain('org-1:1');
+    expect(renderer.root.findAll(node => String(node.type) === 'QueryError')).toHaveLength(0);
 
     act(() => {
       renderer.unmount();

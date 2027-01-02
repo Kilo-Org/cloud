@@ -1,5 +1,6 @@
 import { getBrowserSignInOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import { AcceptInviteConfirmation } from './AcceptInviteConfirmation';
+import { buildAcceptInviteCallbackPath, buildAcceptInviteSignInUrl } from './paths';
 
 type AcceptInvitePageProps = {
   params: Promise<{ token: string }>;
@@ -7,10 +8,8 @@ type AcceptInvitePageProps = {
 
 export default async function AcceptInvitePage({ params }: AcceptInvitePageProps) {
   const { token } = await params;
-  const callbackPath = `/users/accept-invite/${encodeURIComponent(token)}`;
-  const { user } = await getBrowserSignInOrRedirect(
-    `/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}`
-  );
+  const callbackPath = buildAcceptInviteCallbackPath(token);
+  const { user } = await getBrowserSignInOrRedirect(buildAcceptInviteSignInUrl(callbackPath));
 
   return (
     <AcceptInviteConfirmation

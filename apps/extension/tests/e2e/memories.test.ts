@@ -597,8 +597,8 @@ test('memory full state blocks saving, recovers after delete', async () => {
     const memoriesKey = await readScopedStorageKey(sidePanel, AGENT_MEMORIES_KEY);
     const draftKey = await readScopedStorageKey(sidePanel, PENDING_DRAFT_KEY);
     await setExtensionStorage(sidePanel, {
-      [memoriesKey]: fullMemories,
       [draftKey]: draft,
+      [memoriesKey]: fullMemories,
     });
 
     const card = sidePanel.getByRole('dialog', { name: 'Add to memory' });

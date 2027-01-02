@@ -479,6 +479,14 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     target: 'none',
   },
   {
+    // Not admin-only: the staff admission only adds the baseline model name.
+    id: 'trpc.autoRoutingAnalytics.getSavings',
+    surface: 'trpc',
+    route: 'autoRoutingAnalytics.getSavings',
+    read: 'platform_read',
+    target: 'none',
+  },
+  {
     id: 'trpc.organizations.securityAgent.getAuditReport',
     surface: 'trpc',
     route: 'organizations.securityAgent.getAuditReport',
@@ -600,6 +608,13 @@ const restEntries: PrivilegedInventoryEntry[] = [
     route: '/admin/api/revenue*',
     read: 'platform_read',
     target: 'none',
+  },
+  {
+    id: 'rest.admin.ossSponsorships',
+    surface: 'rest',
+    route: '/admin/api/oss-sponsorships*',
+    read: 'platform_read',
+    target: 'organization',
   },
   {
     id: 'rest.private.users',
@@ -850,13 +865,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [{ snippet: '{organization,role,isGlobalAdmin}', use: 'ui_hint' }],
   },
   {
-    id: 'internal.app.organizations.welcome',
-    file: 'apps/web/src/app/(app)/organizations/[id]/welcome/layout.tsx',
-    actionClass: 'support_read',
-    surface: 'server-component',
-    reads: [{ snippet: 'isKiloAdmin:user.is_admin', use: 'ui_hint' }],
-  },
-  {
     id: 'internal.app.admin.creditCategories',
     file: 'apps/web/src/app/admin/api/credit-categories/[key]/route.ts',
     actionClass: 'platform_write',
@@ -906,7 +914,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     file: 'apps/web/src/lib/abuse/block-blacklisted-domains.ts',
     actionClass: 'sensitive_write',
     surface: 'rest',
-    reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
+    reads: [{ snippet: 'return sql`${kilocode_users.is_admin}=false`;', use: 'target_metadata' }],
   },
   {
     id: 'internal.abuse.bulkBlock',
@@ -949,6 +957,10 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'return user.is_admin&&user.can_view_sessions;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_export_api_request_logs;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_use_internal_read_proxy;', use: 'guard' },
+      {
+        snippet: 'currentUserHasPermission(kiloUserId,user=>user.is_admin,options)',
+        use: 'guard',
+      },
     ],
   },
   {
@@ -1137,13 +1149,22 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
-    // Daily savings and the savings breakdown show the baseline model name
-    // only to admitted staff; everyone else gets the same figures without it.
+    // Daily savings, the savings breakdown and period savings show the baseline
+    // model name only to admitted staff; everyone else gets the same figures without it.
     id: 'internal.routers.autoRoutingAnalytics',
     file: 'apps/web/src/routers/auto-routing-analytics-router.ts',
     actionClass: 'platform_read',
     surface: 'trpc',
     reads: [{ snippet: 'if(!ctx.user.is_admin)', use: 'grant', guard: 'requireStaffAuthority' }],
+  },
+  {
+    // Staff admissions depend on the procedure path and audit state; this
+    // read only declines to share a pending membership check, never grants.
+    id: 'internal.routers.sidebarPrefetchAccess',
+    file: 'apps/web/src/routers/sidebar-prefetch-access.ts',
+    actionClass: 'support_read',
+    surface: 'trpc',
+    reads: [{ snippet: 'return!ctx.user.is_admin;', use: 'prefilter' }],
   },
   {
     id: 'internal.routers.codeIndexing',
@@ -1831,28 +1852,56 @@ function bulkCreditsDigest(input: unknown): string | null {
 }
 
 /**
- * `db;ttl=<days>d`, or `r2:<sorted distinct buckets>;ttl=<days>d`; null when the input names no
- * valid scope.
+ * `db;ttl=<days>d`, `r2:<sorted distinct buckets>;ttl=<days>d`, or
+ * `r2:grants/<sha256>;ttl=<days>d` for prefix-scoped grants; null when the input names no valid
+ * scope or mixes `allowedBuckets` with `allowedGrants`.
  */
 function readProxyMintScope(input: unknown): string | null {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
   const service = 'service' in input && input.service !== undefined ? input.service : 'db';
   const buckets = 'allowedBuckets' in input ? input.allowedBuckets : undefined;
+  const grants = 'allowedGrants' in input ? input.allowedGrants : undefined;
   const ttlDays =
     'ttlDays' in input && input.ttlDays !== undefined
       ? input.ttlDays
       : INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS;
   if (typeof service !== 'string' || service.length === 0) return null;
   if (typeof ttlDays !== 'number' || !Number.isInteger(ttlDays) || ttlDays <= 0) return null;
+  if (buckets !== undefined && grants !== undefined) return null;
   const lifetime = `;ttl=${ttlDays}d`;
-  if (buckets === undefined) return `${service}${lifetime}`;
-  if (!Array.isArray(buckets) || buckets.length === 0) return null;
-  const names: string[] = [];
-  for (const bucket of buckets) {
-    if (typeof bucket !== 'string' || bucket.length === 0) return null;
-    if (!names.includes(bucket)) names.push(bucket);
+  if (buckets === undefined && grants === undefined) {
+    return service === 'r2' ? null : `${service}${lifetime}`;
   }
-  return `${service}:${names.sort().join(',')}${lifetime}`;
+  if (buckets !== undefined) {
+    if (!Array.isArray(buckets) || buckets.length === 0) return null;
+    const names: string[] = [];
+    for (const bucket of buckets) {
+      if (typeof bucket !== 'string' || bucket.length === 0) return null;
+      if (!names.includes(bucket)) names.push(bucket);
+    }
+    return `${service}:${names.sort().join(',')}${lifetime}`;
+  }
+  if (!Array.isArray(grants) || grants.length === 0) return null;
+  const canonical: { bucket: string; prefixes: string[] }[] = [];
+  const seenBuckets = new Set<string>();
+  for (const grant of grants) {
+    if (typeof grant !== 'object' || grant === null || Array.isArray(grant)) return null;
+    const record = grant as { bucket?: unknown; prefixes?: unknown };
+    const bucket = record.bucket;
+    const prefixes = record.prefixes;
+    if (typeof bucket !== 'string' || bucket.length === 0 || seenBuckets.has(bucket)) return null;
+    if (!Array.isArray(prefixes) || prefixes.length === 0) return null;
+    const names: string[] = [];
+    for (const prefix of prefixes) {
+      if (typeof prefix !== 'string') return null;
+      if (!names.includes(prefix)) names.push(prefix);
+    }
+    seenBuckets.add(bucket);
+    canonical.push({ bucket, prefixes: names.sort() });
+  }
+  canonical.sort((a, b) => (a.bucket < b.bucket ? -1 : a.bucket > b.bucket ? 1 : 0));
+  const digest = createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+  return `${service}:grants/${digest}${lifetime}`;
 }
 
 /**

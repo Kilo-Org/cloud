@@ -35,6 +35,7 @@ jest.mock('@/lib/code-reviews/manual-code-review-jobs', () => {
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getGitHubConnectionStatusForOwner: (...args: unknown[]) =>
     mockGetGitHubConnectionStatusForOwner(...args),
+  getGitLabConnectionStatusRowForOwner: (...args: unknown[]) => mockGetIntegrationForOwner(...args),
   getIntegrationForOwner: (...args: unknown[]) => mockGetIntegrationForOwner(...args),
   updateIntegrationMetadataForOwner: (...args: unknown[]) =>
     mockUpdateIntegrationMetadataForOwner(...args),
@@ -63,6 +64,9 @@ jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
 }));
 
 jest.mock('@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks'
+  ),
   reconcileStoredGitLabWebhooks: (...args: unknown[]) => mockReconcileStoredGitLabWebhooks(...args),
 }));
 

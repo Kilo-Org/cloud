@@ -17,11 +17,11 @@ vi.mock('expo', () => ({ requireOptionalNativeModule: native.requireOptionalNati
 function handler(): NativeAppActionHandler {
   return async () => {
     await Promise.resolve();
-    return { ok: true, action: 'OpenNeedsInput', message: '' };
+    return { ok: true, action: 'OpenNeedsInput', message: '', outcome: 'completed' };
   };
 }
 
-const HANDLER_RESULT = { ok: true, action: 'OpenNeedsInput', message: '' };
+const HANDLER_RESULT = { ok: true, action: 'OpenNeedsInput', message: '', outcome: 'completed' };
 
 beforeEach(() => {
   vi.resetModules();

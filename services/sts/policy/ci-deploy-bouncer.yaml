@@ -13,8 +13,7 @@ identity:
   requireRefProtected: true
   directWorkflow: true
   events: [push, schedule] # Keep push until deploy.yml switches to the scheduled controller.
-secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
-localOnlySecrets: [BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
+secrets: [KWF_SLACK_ALERT_WEBHOOK_URL, BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
 dynamic:
   - grant: cloudflare-deploy
     permissionSet: bouncer-deploy

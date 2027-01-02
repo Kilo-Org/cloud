@@ -436,6 +436,29 @@ describe('stack proxy grant freshness anchored to send time', () => {
     grants.close();
   });
 
+  it.each(['example.0x1', 'example.0x7f'])('rejects hex final label %s in admission', hostname => {
+    expect(permitted({ allowlist: undefined }, hostname)).toBe(false);
+    expect(permitted({ allowlist: [hostname] }, hostname)).toBe(false);
+    expect(permitted(compileEgressPolicy({ allowlist: [hostname] }), hostname)).toBe(false);
+    expect(intercepted({ interceptedHosts: [hostname] }, hostname)).toBe(false);
+    expect(intercepted(compileEgressPolicy({ interceptedHosts: [hostname] }), hostname)).toBe(
+      false
+    );
+    expect(secretHost({ networkSecretHosts: [hostname] }, hostname)).toBe(false);
+    expect(secretHost(compileEgressPolicy({ networkSecretHosts: [hostname] }), hostname)).toBe(
+      false
+    );
+  });
+
+  it('accepts hyphenated numeric final label in admission when listed', () => {
+    const hostname = 'example.1-2';
+    expect(permitted(compileEgressPolicy({ allowlist: [hostname] }), hostname)).toBe(true);
+    expect(intercepted(compileEgressPolicy({ interceptedHosts: [hostname] }), hostname)).toBe(true);
+    expect(secretHost(compileEgressPolicy({ networkSecretHosts: [hostname] }), hostname)).toBe(
+      true
+    );
+  });
+
   it('clamps a send timestamp ahead of local now after a backward clock step', async () => {
     vi.useFakeTimers();
     const start = Date.now();

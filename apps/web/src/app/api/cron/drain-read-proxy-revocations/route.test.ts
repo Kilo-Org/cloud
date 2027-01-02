@@ -19,6 +19,7 @@ const summary = {
   delivered: 0,
   failed: 1,
   stalled: 0,
+  purged: 3,
   selectMs: 1,
   deliverMs: 1,
   totalMs: 2,
@@ -68,4 +69,23 @@ test('an authorized drain failure keeps its error alert', async () => {
   const response = await GET(request('Bearer fixture-secret'));
   expect(response.status).toBe(500);
   expect(sentryLogger).toHaveBeenCalledWith('cron', 'error');
+  expect(await response.json()).toMatchObject({
+    success: false,
+    summary: { purged: 3 },
+  });
+});
+
+test('forwards the purged count on a clean drain response', async () => {
+  jest.mocked(drainPendingReadProxyRevocations).mockResolvedValue({
+    ...summary,
+    attempted: 0,
+    failed: 0,
+    purged: 12,
+  });
+  const response = await GET(request('Bearer fixture-secret'));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    success: true,
+    summary: { purged: 12 },
+  });
 });

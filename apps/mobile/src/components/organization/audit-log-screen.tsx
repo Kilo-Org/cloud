@@ -7,7 +7,7 @@ import { EmptyState } from '@/components/empty-state';
 import { auditActionLabel } from '@/components/organization/audit-log-action-label';
 import { auditEntryDetail } from '@/components/organization/audit-log-detail';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
-import { canViewOrgAuditLog } from '@/components/organization/organization-settings-rows';
+import { canViewOrganizationAuditLogs } from '@kilocode/app-shared/organizations';
 import { PermissionDenied } from '@/components/organization/permission-denied';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
@@ -149,13 +149,13 @@ const AuditLogRow = memo(function AuditLogRow({ entry }: Readonly<{ entry: OrgAu
  *
  * The web page is the same list of `organization_audit_logs` rows; this screen
  * pages it through `organizations.auditLogs.list` with that procedure's own
- * `before` cursor. It carries the web sidebar's gate: a billing role on the
+ * `before` cursor. It carries the web sidebar's gate: the owner role on the
  * enterprise plan.
  */
 export function OrganizationAuditLogScreen() {
   const { t } = useTranslation();
   const { organizationId, role, org, isResolving } = useOrgBoundary();
-  const allowed = org != null && canViewOrgAuditLog(role, org.plan);
+  const allowed = org != null && canViewOrganizationAuditLogs(role, org.plan);
   const { query, entries, hasMore } = useOrgAuditLogPage(organizationId, allowed);
   const paddingBottom = useTabBarBottomPadding();
 

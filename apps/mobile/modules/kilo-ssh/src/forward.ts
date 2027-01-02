@@ -1,18 +1,18 @@
-import { type NativeForwardConfig, type NativeForwardStart } from './ReactNativeSsh.types';
+import {
+  type ForwardConfig,
+  type NativeForwardConfig,
+  type NativeForwardStart,
+} from './ReactNativeSsh.types';
 import ReactNativeSsh from './ReactNativeSshModule';
 import { guard } from './errors';
 
-/** Where a forward listens and where it delivers connections. */
-export type ForwardConfig = {
-  /** Interface the forward listens on: the device locally, the server remotely. */
-  bindHost?: string;
-  /** `0` asks the operating system or the server for a free port. */
-  bindPort?: number;
-  destHost: string;
-  destPort: number;
-};
+export type { ForwardConfig };
 
-/** A running forward. `stop` ends the listener and its open connections. */
+/**
+ * A running forward. `stop` closes the listener: a local forward also aborts
+ * its already-accepted connections, while a remote forward withdraws the
+ * server listener and leaves already-accepted connections running.
+ */
 export type Forward = {
   /** The native listener id, which matches the registry entry across runtimes. */
   readonly forwardId: string;

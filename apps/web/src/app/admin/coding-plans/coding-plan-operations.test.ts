@@ -1,14 +1,19 @@
+import { CodingPlanCredentialStatus } from '@kilocode/db/schema-types';
 import {
+  CODING_PLAN_INVENTORY_STATUS_ORDER,
   CODING_PLAN_OPERATIONS_QUERY_KEYS,
   CODING_PLAN_MUTATION_REFRESH_TARGETS,
+  CODING_PLAN_TAB_REFRESH_TARGETS,
   canSubmitExtensionDays,
   canSubmitReduceCount,
   getCancelSubscriptionDialogCopy,
   getCodingPlanInsights,
   getCodingPlanProviderDisplayName,
+  getCodingPlanQueryFilters,
   getExtendSubscriptionDialogCopy,
   getInventoryReplacementCompleteToast,
   getInventoryReplacementDialogCopy,
+  getInventoryStatusColumns,
   getPlanPerformanceRows,
   getReduceInventoryCompleteToast,
   getReduceInventoryDialogCopy,
@@ -52,6 +57,49 @@ describe('CODING_PLAN_MUTATION_REFRESH_TARGETS', () => {
     expect(totalRefetches).toBe(19);
     expect(overviewRefetches).toBe(2);
     expect(insightsRefetches).toBe(2);
+  });
+});
+
+describe('CODING_PLAN_TAB_REFRESH_TARGETS', () => {
+  it('maps each tab to exactly the queries displayed on that tab', () => {
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS).toEqual({
+      insights: ['inventoryCounts', 'insights'],
+      subscriptions: ['inventoryCounts', 'subscriptions', 'subscriptionOverview'],
+      'inventory-management': ['inventoryCounts', 'revocationQueue'],
+    });
+  });
+
+  it('never includes queries owned by hidden tabs', () => {
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS.insights).not.toContain('subscriptions');
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS.insights).not.toContain('subscriptionOverview');
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS.insights).not.toContain('revocationQueue');
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS.subscriptions).not.toContain('insights');
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS.subscriptions).not.toContain('revocationQueue');
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS['inventory-management']).not.toContain('insights');
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS['inventory-management']).not.toContain('subscriptions');
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS['inventory-management']).not.toContain(
+      'subscriptionOverview'
+    );
+  });
+});
+
+describe('getCodingPlanQueryFilters', () => {
+  it('uses path filters so every input variant is invalidated', () => {
+    const procedures = {
+      adminKeyInventory: { pathFilter: () => ({ queryKey: ['inventory'] }) },
+      adminRevocationQueue: { pathFilter: () => ({ queryKey: ['queue'] }) },
+      adminListSubscriptions: { pathFilter: () => ({ queryKey: ['subscriptions'] }) },
+      adminSubscriptionOverview: { pathFilter: () => ({ queryKey: ['overview'] }) },
+      adminInsights: { pathFilter: () => ({ queryKey: ['insights'] }) },
+    };
+
+    expect(getCodingPlanQueryFilters(procedures)).toEqual({
+      inventoryCounts: { queryKey: ['inventory'] },
+      revocationQueue: { queryKey: ['queue'] },
+      subscriptions: { queryKey: ['subscriptions'] },
+      subscriptionOverview: { queryKey: ['overview'] },
+      insights: { queryKey: ['insights'] },
+    });
   });
 });
 
@@ -307,6 +355,46 @@ describe('aggregate insight helpers', () => {
         waitlistIntents: 0,
         currentWaitersJoinedInRange: 0,
       },
+    ]);
+  });
+});
+
+describe('CODING_PLAN_INVENTORY_STATUS_ORDER', () => {
+  it('includes every credential status exactly once in the canonical display order', () => {
+    expect(CODING_PLAN_INVENTORY_STATUS_ORDER).toEqual([
+      CodingPlanCredentialStatus.Assigned,
+      CodingPlanCredentialStatus.Available,
+      CodingPlanCredentialStatus.RevocationPending,
+      CodingPlanCredentialStatus.RevocationFailed,
+      CodingPlanCredentialStatus.Revoked,
+    ]);
+    expect(new Set(CODING_PLAN_INVENTORY_STATUS_ORDER).size).toBe(
+      Object.values(CodingPlanCredentialStatus).length
+    );
+    expect([...CODING_PLAN_INVENTORY_STATUS_ORDER].sort()).toEqual(
+      Object.values(CodingPlanCredentialStatus).sort()
+    );
+  });
+});
+
+describe('getInventoryStatusColumns', () => {
+  it('orders known statuses canonically and appends sorted unknown statuses', () => {
+    expect(
+      getInventoryStatusColumns([
+        CodingPlanCredentialStatus.Revoked,
+        'zeta_status',
+        CodingPlanCredentialStatus.Available,
+        'alpha_status',
+        CodingPlanCredentialStatus.Assigned,
+        CodingPlanCredentialStatus.RevocationFailed,
+      ])
+    ).toEqual([
+      CodingPlanCredentialStatus.Assigned,
+      CodingPlanCredentialStatus.Available,
+      CodingPlanCredentialStatus.RevocationFailed,
+      CodingPlanCredentialStatus.Revoked,
+      'alpha_status',
+      'zeta_status',
     ]);
   });
 });

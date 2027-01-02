@@ -1,6 +1,9 @@
+/* eslint-disable max-lines -- keyset reconciliation lives with the review list hooks */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   type InfiniteData,
+  onlineManager,
+  type QueryClient,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -85,16 +88,27 @@ type ReviewListPage = Awaited<ReturnType<typeof trpcClient.codeReviews.listForUs
 /** One recent-review row the list renders, as the successful page shape carries it. */
 export type ReviewListItem = Extract<ReviewListPage, { success: true }>['reviews'][number];
 
-export type ReviewListData = InfiniteData<ReviewListPage, number>;
+export type ReviewListCursor = { createdAt: string; id: string };
 
-/** Fetch one page of the recent-reviews list at `offset` (personal or org scope). */
-export async function fetchReviewListPage(scope: string, offset: number): Promise<ReviewListPage> {
+export type ReviewListData = InfiniteData<ReviewListPage, ReviewListCursor | null>;
+
+/** Fetch one page of the recent-reviews list after `cursor` (null for page one). */
+async function fetchReviewListPage(
+  scope: string,
+  cursor: ReviewListCursor | null = null
+): Promise<ReviewListPage> {
+  const cursorInput = cursor ? { cursor } : {};
   const page = isPersonal(scope)
-    ? await trpcClient.codeReviews.listForUser.query({ limit: REVIEW_PAGE_SIZE, offset })
+    ? await trpcClient.codeReviews.listForUser.query({
+        limit: REVIEW_PAGE_SIZE,
+        includeTotal: false,
+        ...cursorInput,
+      })
     : await trpcClient.codeReviews.listForOrganization.query({
         organizationId: scope,
         limit: REVIEW_PAGE_SIZE,
-        offset,
+        includeTotal: false,
+        ...cursorInput,
       });
   return page;
 }
@@ -111,12 +125,12 @@ export function buildReviewListQueryKey(trpc: ReturnType<typeof useTRPC>, scope:
 
 /**
  * Build the review-list infinite-query options. Kept as a pure builder so the
- * offset paging is testable without mounting the hook. The query key is exactly
- * the key `useInvalidateReviews` invalidates, so cancel/retrigger/foreground
- * invalidation keeps matching (invalidation is prefix-based).
+ * keyset paging is testable without mounting the hook. The query key is exactly
+ * the key `useInvalidateReviews` reconciles, so cancel/retrigger/foreground
+ * refresh keeps matching.
  *
- * Deliberately not tRPC's `infiniteQueryOptions`: it injects `{ cursor }`, which
- * this offset-based schema does not read.
+ * Deliberately not tRPC's `infiniteQueryOptions`: the cursor shape is explicit
+ * and page one carries a `null` cursor.
  *
  * The in-flight poll is deliberately NOT here: React Query's interval runs a
  * full `refetch`, which for an infinite query re-requests every retained page
@@ -126,8 +140,12 @@ export function buildReviewListQueryOptions(trpc: ReturnType<typeof useTRPC>, sc
   return withInfiniteRetention(
     {
       queryKey: buildReviewListQueryKey(trpc, scope),
-      initialPageParam: 0,
-      queryFn: async ({ pageParam }: { pageParam: number }): Promise<ReviewListPage> => {
+      initialPageParam: null as ReviewListCursor | null,
+      queryFn: async ({
+        pageParam,
+      }: {
+        pageParam: ReviewListCursor | null;
+      }): Promise<ReviewListPage> => {
         const page = await fetchReviewListPage(scope, pageParam);
         // The list endpoints resolve handler errors as `{ success: false, error }`
         // instead of throwing (no tRPC client link converts them). Reject here so
@@ -139,13 +157,12 @@ export function buildReviewListQueryOptions(trpc: ReturnType<typeof useTRPC>, sc
         }
         return page;
       },
-      getNextPageParam: (
-        lastPage: ReviewListPage,
-        pages: ReviewListPage[],
-        lastPageParam: number
-      ) =>
-        lastPage.success && lastPage.hasMore && pages.length < REVIEW_LIST_MAX_PAGES
-          ? lastPageParam + lastPage.reviews.length
+      getNextPageParam: (lastPage: ReviewListPage, pages: ReviewListPage[]) =>
+        lastPage.success &&
+        lastPage.hasMore &&
+        lastPage.nextCursor != null &&
+        pages.length < REVIEW_LIST_MAX_PAGES
+          ? lastPage.nextCursor
           : undefined,
     },
     REVIEW_LIST_MAX_PAGES
@@ -153,9 +170,9 @@ export function buildReviewListQueryOptions(trpc: ReturnType<typeof useTRPC>, sc
 }
 
 /**
- * Build the page-one probe used while a review is in flight. It fetches offset 0
- * only, so one poll tick is one request instead of one per retained page; the
- * result is merged back into the list cache by `useReviewList`.
+ * Build the page-one probe used while a review is in flight. It fetches page
+ * one only, so one poll tick is one request instead of one per retained page;
+ * the result is merged back into the list cache by `useReviewList`.
  *
  * The key is a child of the list key, so `useInvalidateReviews` and the
  * route-level `[['codeReviews']]` foreground invalidate still refresh the probe
@@ -176,7 +193,7 @@ export function buildReviewFirstPageQueryOptions(
   return {
     queryKey: [...buildReviewListQueryKey(trpc, scope), REVIEW_FIRST_PAGE_KEY],
     queryFn: async (): Promise<ReviewListPage> => {
-      const page = await fetchReviewListPage(scope, 0);
+      const page = await fetchReviewListPage(scope, null);
       // Same contract as the list builder: the endpoints resolve handler errors
       // as `{ success: false, error }`, and a resolved failure must not become
       // this query's `data`. Throwing keeps the last successful page (React
@@ -267,16 +284,18 @@ export function selectReviewFirstPageAction(
  * is unit-testable. Returns `existing` unchanged when there is no cache, no
  * page one, or the incoming page failed — pageParams and later pages are kept.
  *
- * The `pageParams[0] === 0` guard keeps the write on the first page. It is also
- * the guard that would no-op the merge if page one were ever evicted from the
- * front; `buildReviewListQueryOptions` caps forward paging at
- * `REVIEW_LIST_MAX_PAGES` so that cannot happen on this list.
+ * The first-page param guard (keyset `null`, or legacy offset `0`) keeps the
+ * write on the first page. It is also the guard that would no-op the merge if
+ * page one were ever evicted from the front; `buildReviewListQueryOptions` caps
+ * forward paging at `REVIEW_LIST_MAX_PAGES` so that cannot happen on this list.
  */
 export function mergeReviewFirstPage(
   existing: ReviewListData | undefined,
   page: ReviewListPage | undefined
 ): ReviewListData | undefined {
-  if (!existing || existing.pages.length === 0 || existing.pageParams[0] !== 0 || !page?.success) {
+  const firstPageParam = existing?.pageParams[0];
+  const isFirstPage = isFirstReviewPageParam(firstPageParam);
+  if (!existing || existing.pages.length === 0 || !isFirstPage || !page?.success) {
     return existing;
   }
   return { ...existing, pages: [page, ...existing.pages.slice(1)] };
@@ -433,14 +452,317 @@ export function useReviewDetail(reviewId: string) {
   return detail;
 }
 
+/**
+ * Per-client sequence of reconciliation attempts, keyed by the list query key.
+ * A foreground/focus trigger can overlap another reconciliation; only the
+ * latest attempt may write to the cache or publish a failure.
+ */
+const reconcileAttempts = new WeakMap<QueryClient, Map<string, object>>();
+
+/**
+ * Review ids whose retained-page refresh is still owed for a list query.
+ * Carried across overlapping reconciliation attempts so a superseding
+ * foreground/focus refresh or a page-one probe write cannot drop the later
+ * page refresh that a mutation reconciliation started.
+ */
+const reconcilePendingMutations = new WeakMap<QueryClient, Map<string, Set<string>>>();
+
+function addPendingReconcileMutation(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[],
+  reviewId: string
+): void {
+  const key = JSON.stringify(listQueryKey);
+  let byKey = reconcilePendingMutations.get(queryClient);
+  if (byKey === undefined) {
+    byKey = new Map();
+    reconcilePendingMutations.set(queryClient, byKey);
+  }
+  let pending = byKey.get(key);
+  if (pending === undefined) {
+    pending = new Set();
+    byKey.set(key, pending);
+  }
+  pending.add(reviewId);
+}
+
+function pendingReconcileMutations(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[]
+): string[] {
+  const key = JSON.stringify(listQueryKey);
+  return [...(reconcilePendingMutations.get(queryClient)?.get(key) ?? [])];
+}
+
+function clearPendingReconcileMutations(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[],
+  reviewIds: readonly string[]
+): void {
+  const key = JSON.stringify(listQueryKey);
+  const byKey = reconcilePendingMutations.get(queryClient);
+  const pending = byKey?.get(key);
+  if (byKey === undefined || pending === undefined) {
+    return;
+  }
+  for (const reviewId of reviewIds) {
+    pending.delete(reviewId);
+  }
+  if (pending.size === 0) {
+    byKey.delete(key);
+    if (byKey.size === 0) {
+      reconcilePendingMutations.delete(queryClient);
+    }
+  }
+}
+
+type ReconcileAttempt = {
+  isCurrent: () => boolean;
+  finish: () => void;
+};
+
+function beginReconcileAttempt(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[]
+): ReconcileAttempt {
+  const key = JSON.stringify(listQueryKey);
+  let attempts = reconcileAttempts.get(queryClient);
+  if (attempts === undefined) {
+    attempts = new Map();
+    reconcileAttempts.set(queryClient, attempts);
+  }
+  // A unique token per attempt: deleting the key on finish cannot let a later
+  // attempt reuse an earlier attempt's identity and un-supersede it.
+  const token = {};
+  attempts.set(key, token);
+  return {
+    isCurrent: () => attempts.get(key) === token,
+    finish: () => {
+      if (attempts.get(key) === token) {
+        attempts.delete(key);
+      }
+    },
+  };
+}
+
+/**
+ * Publish a failed reconciliation on the list query through React Query's own
+ * failure path, so the query enters its error state (keeping the cached pages)
+ * and `QueryCache.onError` runs the app's auth, permission-denied, and
+ * reporting handlers.
+ */
+async function publishReconcileFailure(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[],
+  error: unknown
+): Promise<void> {
+  const query = queryClient.getQueryCache().find({ queryKey: listQueryKey, exact: true });
+  // An authoritative fetch already in flight owns this query's outcome.
+  if (query === undefined || query.state.fetchStatus === 'fetching') {
+    return;
+  }
+  if (query.state.fetchStatus === 'paused') {
+    await queryClient.cancelQueries({ queryKey: listQueryKey, exact: true });
+    const current = queryClient.getQueryCache().find({ queryKey: listQueryKey, exact: true });
+    if (current !== query || current.state.fetchStatus !== 'idle') {
+      return;
+    }
+  }
+  const previousOptions = query.options;
+  try {
+    await queryClient.query({
+      queryKey: listQueryKey,
+      queryFn: () => Promise.reject(error as Error),
+      networkMode: 'always',
+      retry: false,
+      staleTime: 0,
+    });
+  } catch {
+    // The refusal is the outcome being published; its rejection is expected.
+  } finally {
+    if (queryClient.getQueryCache().find({ queryKey: listQueryKey, exact: true }) === query) {
+      query.setOptions(previousOptions);
+    }
+  }
+}
+
+function isFirstReviewPageParam(param: unknown): boolean {
+  return param === null || param === 0;
+}
+
+function reviewListHasLaterPageReview(data: ReviewListData | undefined, reviewId: string): boolean {
+  return (
+    data?.pages
+      .slice(1)
+      .some(page => page.success && page.reviews.some(review => review.id === reviewId)) ?? false
+  );
+}
+
+/**
+ * Whether any pending mutation still needs the retained later pages refetched:
+ * the review is cached on a later page and the fresh page one does not already
+ * carry its new state.
+ */
+function reviewListNeedsLaterPageRefresh(
+  data: ReviewListData | undefined,
+  freshFirstPage: ReviewListPage | undefined,
+  reviewIds: readonly string[]
+): boolean {
+  return reviewIds.some(
+    reviewId =>
+      reviewListHasLaterPageReview(data, reviewId) &&
+      !(freshFirstPage?.success && freshFirstPage.reviews.some(review => review.id === reviewId))
+  );
+}
+
+/**
+ * Reconcile the cached review list with a fresh page one when the app returns
+ * to the foreground, the route regains focus, or a review mutation settles.
+ *
+ * With multiple retained pages, fetch only page one and merge it into page one
+ * when the row-ID boundary is unchanged, leaving later pages untouched. When
+ * the boundary shifted, or fewer than two pages are retained, refetch the exact
+ * active list query so page cursors stay contiguous. Failures are published on
+ * the list query (and routed through `QueryCache.onError`) while the cached
+ * pages stay in place, so the screen shows its stale/offline notice and Retry.
+ * Failure publication runs even when a newer cache write such as the page-one
+ * probe landed during the request: a failed query fetch keeps its cached data,
+ * so the newer rows stay while the refusal still reaches the cache handlers. A
+ * superseded attempt, or a successful refresh racing a newer cache write,
+ * leaves the newer data untouched.
+ *
+ * When `reviewId` is given for a mutation on a review cached on a later page,
+ * a fresh page one cannot carry that row's new status. If the row still lives
+ * on a retained later page and the boundary is unchanged, the retained pages
+ * are refetched so the mutation is not hidden behind a stale page two or
+ * beyond. That pending refresh is carried across overlapping attempts and
+ * page-one probe writes so a superseding refresh cannot drop it.
+ */
+type ReconcileReviewListOptions = {
+  scope: string;
+  reviewId?: string;
+};
+
+async function reconcileReviewList(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[],
+  { scope, reviewId }: ReconcileReviewListOptions
+): Promise<void> {
+  const attempt = beginReconcileAttempt(queryClient, listQueryKey);
+  if (reviewId !== undefined) {
+    addPendingReconcileMutation(queryClient, listQueryKey, reviewId);
+  }
+  try {
+    const existing = queryClient.getQueryData<ReviewListData>(listQueryKey);
+    const reconciledInPlace =
+      existing != null &&
+      existing.pages.length > 1 &&
+      isFirstReviewPageParam(existing.pageParams[0]);
+    if (!reconciledInPlace) {
+      if (attempt.isCurrent()) {
+        const pending = pendingReconcileMutations(queryClient, listQueryKey);
+        await queryClient.refetchQueries({ queryKey: listQueryKey, exact: true });
+        if (attempt.isCurrent()) {
+          clearPendingReconcileMutations(queryClient, listQueryKey, pending);
+        }
+      }
+      return;
+    }
+    if (!onlineManager.isOnline()) {
+      // Let React Query's online manager hold the list query paused instead of
+      // firing a direct request that bypasses the offline state; the reconnect
+      // path refreshes the retained query.
+      void queryClient.refetchQueries({ queryKey: listQueryKey, exact: true });
+      return;
+    }
+    const result = await fetchReviewListPage(scope, null).then(
+      page => ({ ok: true as const, page }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+    if (!result.ok) {
+      if (attempt.isCurrent()) {
+        await publishReconcileFailure(queryClient, listQueryKey, result.error);
+      }
+      return;
+    }
+    const { page } = result;
+    if (!attempt.isCurrent()) {
+      return;
+    }
+    if (!page.success) {
+      await publishReconcileFailure(queryClient, listQueryKey, new Error(page.error));
+      return;
+    }
+    const current = queryClient.getQueryData<ReviewListData>(listQueryKey);
+    const pending = pendingReconcileMutations(queryClient, listQueryKey);
+    if (current !== existing) {
+      // A newer writer (another refresh or the page-one probe) landed while
+      // this request was in flight; do not overwrite it with this response.
+      // Still honor any pending mutation refresh against the newer cache so a
+      // probe write cannot leave a mutated later page stale.
+      if (reviewListNeedsLaterPageRefresh(current, current?.pages[0], pending)) {
+        await queryClient.refetchQueries({ queryKey: listQueryKey, exact: true });
+      }
+      if (attempt.isCurrent()) {
+        clearPendingReconcileMutations(queryClient, listQueryKey, pending);
+      }
+      return;
+    }
+    if (
+      selectReviewFirstPageAction(current, page) === 'refetch' ||
+      reviewListNeedsLaterPageRefresh(current, page, pending)
+    ) {
+      await queryClient.refetchQueries({ queryKey: listQueryKey, exact: true });
+      if (attempt.isCurrent()) {
+        clearPendingReconcileMutations(queryClient, listQueryKey, pending);
+      }
+      return;
+    }
+    queryClient.setQueryData<ReviewListData>(listQueryKey, cache =>
+      mergeReviewFirstPage(cache, page)
+    );
+    clearPendingReconcileMutations(queryClient, listQueryKey, pending);
+  } catch {
+    // A failed reconciliation must not reject the lifecycle refresh; the cache
+    // keeps its retained pages for the next attempt.
+  } finally {
+    attempt.finish();
+  }
+}
+
+export function reconcileReviewListFirstPage(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[],
+  scope: string
+): Promise<void> {
+  return reconcileReviewList(queryClient, listQueryKey, { scope });
+}
+
+export function reconcileReviewListForMutation(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[],
+  options: Required<ReconcileReviewListOptions>
+): Promise<void> {
+  return reconcileReviewList(queryClient, listQueryKey, options);
+}
+
 function useInvalidateReviews(scope: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const listQueryKey = buildReviewListQueryKey(trpc, scope);
-  return (reviewId?: string) => {
-    void queryClient.invalidateQueries({ queryKey: listQueryKey });
+  return async (reviewId?: string) => {
+    // Reconcile only page one instead of invalidating the whole list prefix:
+    // prefix invalidation would refetch every retained page and the probe. A
+    // mutation's review id lets a row cached beyond page one force a retained
+    // page refetch instead of staying stale.
+    await (reviewId === undefined
+      ? reconcileReviewListFirstPage(queryClient, listQueryKey, scope)
+      : reconcileReviewListForMutation(queryClient, listQueryKey, { scope, reviewId }));
     if (reviewId) {
-      void queryClient.invalidateQueries({ queryKey: trpc.codeReviews.get.queryKey({ reviewId }) });
+      await queryClient.invalidateQueries({
+        queryKey: trpc.codeReviews.get.queryKey({ reviewId }),
+        exact: true,
+      });
     }
   };
 }
@@ -485,7 +807,7 @@ export function useCancelReview(scope: string) {
   return useMutation({
     mutationFn: cancelReviewMutationFn,
     onSuccess: (_data, vars) => {
-      invalidateReviews(vars.reviewId);
+      void invalidateReviews(vars.reviewId);
     },
     onError: error => {
       announcingToast.error(error.message);
@@ -515,13 +837,13 @@ export function useRetriggerReview(scope: string) {
   return useMutation({
     mutationFn: retriggerReviewMutationFn,
     onSuccess: (_data, vars) => {
-      invalidateReviews(vars.reviewId);
+      void invalidateReviews(vars.reviewId);
     },
     onError: (error, vars) => {
       // A retry that fails to start still rewrote the row (status, end time,
       // reason) and a terminal review never refetches on its own, so the
       // screen would keep the pre-retry row next to the toast.
-      invalidateReviews(vars.reviewId);
+      void invalidateReviews(vars.reviewId);
       announcingToast.error(error.message);
     },
   });
@@ -554,7 +876,7 @@ export function useCreateManualReview(
   return useMutation({
     mutationFn: createManualReviewMutationFn.bind(null, scope),
     onSuccess: () => {
-      invalidateReviews();
+      void invalidateReviews();
     },
     onError: error => {
       // A screen that renders the failure inline owns the feedback channel

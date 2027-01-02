@@ -218,7 +218,7 @@ async function createPendingKiloPassReferralReward(params: {
       reward_amount_usd: params.rewardAmountUsd ?? 24.5,
       status: ImpactReferralRewardStatus.Pending,
       earned_at: params.earnedAt,
-      expires_at: params.expiresAt ?? '2027-01-01T00:00:00.000Z',
+      expires_at: params.expiresAt ?? new Date(Date.now() + 30 * 86_400_000).toISOString(),
     })
     .returning({ id: impact_referral_rewards.id });
   if (!reward) throw new Error('Failed to create impact_referral_reward');

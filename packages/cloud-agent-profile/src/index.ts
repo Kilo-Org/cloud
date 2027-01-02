@@ -20,6 +20,7 @@ export type {
   ProfileMetadataWithOwner,
   ProfileSummary,
   ProfileSummaryWithOwner,
+  ProfileSelectorSummary,
   ProfileOverview,
   CombinedProfilesResult,
   CombinedProfileMetadataResult,
@@ -63,9 +64,12 @@ export {
 
 // Utilities
 export {
+  buildEffectiveDefaultLookup,
   buildOwnershipCondition,
   profileExistsForOwner,
   verifyProfileOwnership,
+  type EffectiveDefaultLookup,
+  type EffectiveDefaultLookupOptions,
 } from './profile-utils';
 
 // Profile response contracts (single source of truth for API schemas)
@@ -76,6 +80,7 @@ export {
   profileMetadataWithOwnerSchema,
   profileSummarySchema,
   profileSummaryWithOwnerSchema,
+  profileSelectorSummarySchema,
   profileOverviewSchema,
   profileVarResponseSchema,
   profileCommandResponseSchema,
@@ -107,6 +112,9 @@ export {
   environmentRequiredHostsSchema,
   environmentRepositorySelectionSchema,
   environmentRepositorySelectionListSchema,
+  environmentRepositoryFilterSchema,
+  type EnvironmentRepositorySelection,
+  type EnvironmentRepositoryFilter,
   createEnvironmentBodySchema,
   updateEnvironmentBodySchema,
   environmentSummarySchema,
@@ -134,6 +142,7 @@ export {
   updateProfile,
   deleteProfile,
   listProfileMetadata,
+  listProfileSelectorSummaries,
   listProfiles,
   getProfile,
   getProfileOverview,
@@ -141,7 +150,6 @@ export {
   applyDefaultProfile,
   clearDefaultProfile,
   getDefaultProfile,
-  getEffectiveDefaultProfileId,
   resolveEffectiveDefaultProfileId,
   type EffectiveDefaultProfileInput,
 } from './profile-service';
@@ -162,7 +170,6 @@ export {
   type ProfileVarSetInput,
   deleteVar,
   listVars,
-  getVarsForSession,
   type ProfileNetworkSecretPolicy,
   type VarForSession,
 } from './profile-vars-service';
@@ -174,10 +181,10 @@ export type { CloudAgentSecretSealer, SecretEncryption } from './secret-sealing'
 export {
   MAX_PROFILE_COMMANDS,
   MAX_PROFILE_COMMAND_LENGTH,
+  filterWritableCommands,
   writableCommands,
   setCommands,
   listCommands,
-  getCommandsForSession,
 } from './profile-commands-service';
 
 // MCP server CRUD + session helpers
@@ -251,7 +258,6 @@ export {
   createAgent,
   updateAgent,
   deleteAgent,
-  getAgentsForSession,
   type SessionAgents,
   type AgentCreateInput,
   type AgentUpdateInput,
@@ -309,8 +315,8 @@ export {
   bindProfileToRepo,
   unbindRepo,
   removeRepoBinding,
-  getBindingForRepo,
   listBindings,
+  type RepoBinding,
 } from './repo-binding-service';
 
 // Combined repository settings (profile binding + allocation override)
@@ -380,7 +386,6 @@ export {
   DEFAULT_AUTO_GIT_SETTINGS,
   autoGitSettingsSchema,
   autoGitSettingsUpdateSchema,
-  getAutoGitSettings,
   parseAutoGitSettings,
   setAutoGitSettings,
   type AutoGitSettings,
@@ -420,15 +425,21 @@ export {
   validateEnvironmentSecretValue,
   validateEnvironmentCommands,
   validateEnvironmentVarCount,
+  environmentRepositoryMemberOf,
+  environmentRepositoryMembers,
   bitbucketCloneUrl,
+  environmentRepositoryKey,
+  gitlabProjectPath,
   repositoryLeaf,
   isSafeRepositoryLeaf,
   normalizeRepoFullName,
   sameRepositoryIdentity,
+  type EnvironmentRepositoryKeyInput,
   type EnvironmentOwner,
   type EnvironmentPlatform,
   type EnvironmentRepositoryIdentity,
   type EnvironmentReferenceRepository,
+  type EnvironmentRepositoryMember,
   type EnvironmentIdentityInput,
   type EnvironmentIdentityResponse,
   type EnvironmentV1CreateInput,
@@ -496,6 +507,8 @@ export {
   RESUMABLE_SETUP_RUN_STATUSES,
   STALE_DRAFT_SETUP_RUN_STATUSES,
   ENVIRONMENT_SETUP_STATUS_REASONS,
+  PUBLISHABLE_SETUP_RUN_STATUSES,
+  publishSetupRunRequirement,
   HIGH_PRIVILEGE_SECRET_PATTERNS,
   isHighPrivilegeSecretKey,
   isOpenSetupRunStatus,
@@ -518,6 +531,7 @@ export {
   type EnvironmentSetupVerification,
   type EnvironmentSetupCompletionGateInput,
   type EnvironmentSetupCompletionGateResult,
+  type PublishSetupRunMode,
 } from './environment-setup-contracts';
 
 // Environment setup run domain service
@@ -563,7 +577,6 @@ export {
   type LoadSetupRunForSessionInput,
   type OpenSetupRunSummary,
   type PublishSetupRunInput,
-  type PublishSetupRunMode,
   type PublishSetupRunResult,
   type RecordVerificationInput,
   type ReleaseVerificationInput,

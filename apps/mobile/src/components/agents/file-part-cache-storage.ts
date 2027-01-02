@@ -33,6 +33,16 @@ const liveUrisByGeneration = new Map<number, Set<string>>();
 /** Reference counts of in-flight writes keyed by destination cache filename;
  *  keeps one failed attempt from deleting a file another attempt is writing. */
 const inFlightDestinationWrites = new Map<string, number>();
+const storageClearListeners = new Set<() => void>();
+
+/** Observe a synchronous clear of the shared cache directory so in-memory
+ *  preview indexes, presented marks, and fences drop with it. */
+export function observeFilePartCacheStorageClear(listener: () => void): () => void {
+  storageClearListeners.add(listener);
+  return () => {
+    storageClearListeners.delete(listener);
+  };
+}
 
 function liveUrisFor(generation: number): Set<string> {
   let uris = liveUrisByGeneration.get(generation);
@@ -411,6 +421,9 @@ export function clearFilePartCacheStorage(): void {
   }
   storageGeneration += 1;
   liveUrisByGeneration.clear();
+  for (const listener of storageClearListeners) {
+    listener();
+  }
 }
 
 /** Test-only: reset the shared storage generation and ownership tracking. */

@@ -1,39 +1,14 @@
-import * as z from 'zod';
-import { clientKiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
-import { cloudSessionMetadataSchema } from '@kilocode/cloud-agent-sdk/schemas';
-import { localSessionSyncSchema, type LocalSession } from './local-session';
-import { localSessionRequestSchema } from './local-session-request';
+import { localSessionSchema, type LocalSession } from './local-session';
+
+const LOCAL_SESSIONS_STORAGE_PREFIX = 'cloud-agent:local-sessions:';
 
 /**
  * Local sessions are kept per tab in `sessionStorage`, so a reload during a
  * create can send the same request again. Closing the tab drops them.
  */
 export function localSessionsStorageKey(userId: string, organizationId: string | null): string {
-  return `cloud-agent:local-sessions:${userId}:${organizationId ?? 'personal'}`;
+  return `${LOCAL_SESSIONS_STORAGE_PREFIX}${userId}:${organizationId ?? 'personal'}`;
 }
-
-const storedLocalSessionSchema = z.object({
-  kiloSessionId: clientKiloSessionIdSchema,
-  operationKey: z.uuid(),
-  organizationId: z.string().nullable(),
-  worktreeId: z.string().nullable(),
-  request: localSessionRequestSchema,
-  repository: z.string(),
-  branch: z.string().nullable(),
-  composer: z
-    .object({
-      mode: z.string(),
-      model: z.string(),
-      variant: z.string().nullable(),
-      runtimeAgents: cloudSessionMetadataSchema.shape.runtimeAgents,
-    })
-    .nullable(),
-  firstMessage: z
-    .object({ id: z.string(), prompt: z.string(), attachmentNames: z.array(z.string()) })
-    .nullable(),
-  createdAt: z.string(),
-  sync: localSessionSyncSchema,
-});
 
 export function readStoredLocalSessions(key: string): LocalSession[] {
   try {
@@ -41,7 +16,7 @@ export function readStoredLocalSessions(key: string): LocalSession[] {
     if (!Array.isArray(parsed)) return [];
     const sessions: LocalSession[] = [];
     for (const entry of parsed) {
-      const session = storedLocalSessionSchema.safeParse(entry);
+      const session = localSessionSchema.safeParse(entry);
       if (session.success) sessions.push(session.data);
     }
     return sessions;
@@ -57,5 +32,21 @@ export function writeStoredLocalSessions(key: string, sessions: readonly LocalSe
     else window.sessionStorage.setItem(key, JSON.stringify(kept));
   } catch {
     // Storage can be full or blocked; the session still syncs in this page.
+  }
+}
+
+/** Drops every stored local session in this tab, across accounts and organizations. */
+export function clearStoredLocalSessions(): void {
+  try {
+    const storage = window.sessionStorage;
+    if (!storage) return;
+    const keys: string[] = [];
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key?.startsWith(LOCAL_SESSIONS_STORAGE_PREFIX)) keys.push(key);
+    }
+    for (const key of keys) storage.removeItem(key);
+  } catch {
+    // Storage can be blocked; navigation still signs the browser out.
   }
 }

@@ -128,6 +128,22 @@ export function buildSummaryLabel(
 }
 
 /**
+ * The build line for every surface that reads a build status: a cached status
+ * always wins over a later refresh failure, and only a failed read with no
+ * cached status reports the failure instead of loading forever.
+ */
+export function buildStatusLabel(
+  status: EnvironmentBuildStatusRow | undefined,
+  failed: boolean,
+  t: TFunction
+): string {
+  if (status === undefined) {
+    return t(failed ? 'agentChat.environment.couldNotLoadBuild' : 'common.loading');
+  }
+  return buildSummaryLabel(status, t);
+}
+
+/**
  * The single build control the detail sheet shows. A build needs a supported
  * provider and a saved configuration; a running build can be canceled; a build
  * that is cleaning up blocks a new one. `canManage` is the web's own gate: an

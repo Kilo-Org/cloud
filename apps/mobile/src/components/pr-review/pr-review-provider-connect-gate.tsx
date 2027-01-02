@@ -2,7 +2,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useSegments } from 'expo-router';
 import { GitMerge, PlugZap, RefreshCcw, ShieldAlert } from '@/components/ui/icons';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { EmptyState, StateAction } from '@/components/empty-state';
@@ -19,12 +19,18 @@ import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { PERSONAL_SCOPE } from '@/lib/code-reviewer-config';
+import {
+  organizationBitbucketReadinessQueryOptions,
+  organizationGitLabStatusQueryOptions,
+  personalGitLabStatusQueryOptions,
+  providerStatusOrganizationId,
+} from '@/lib/hooks/provider-status-query';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useReviewerPermission } from '@/lib/hooks/use-reviewer-permission';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
 import { useOrganization } from '@/lib/organization-context';
-import { launchConnectGateBrowser } from '@/lib/pr-review/connect-gate-platform';
+import { useConnectGateBrowserLaunch } from '@/lib/pr-review/use-connect-gate-browser-launch';
 import {
   PR_REVIEW_GATE_ICON_TILE_CLASS,
   usePrReviewGateIconColor,
@@ -66,7 +72,7 @@ function useInstanceHint(platform: ProviderPrPlatform): string | undefined {
  */
 export function ProviderConnectGate({
   platform,
-  organizationId,
+  organizationId: selectedOrganizationId,
   prRef,
   children,
 }: Readonly<{
@@ -77,6 +83,7 @@ export function ProviderConnectGate({
   children: ReactNode;
 }>) {
   const trpc = useTRPC();
+  const organizationId = providerStatusOrganizationId(selectedOrganizationId);
   const pushOnce = useSinglePushRoute();
   // The current route segments: an arm must not tear down a presented sheet
   // (see `PrReviewGateSurface`).
@@ -119,76 +126,55 @@ export function ProviderConnectGate({
   // each arm subscribes to its own query and only one is enabled per mount: a
   // union of two queryOptions types is not assignable to one useQuery.
   const personalGitlabStatus = useQuery({
-    ...trpc.personalReviewAgent.getGitLabStatus.queryOptions(),
-    enabled: platform === 'gitlab' && organizationId === null,
+    ...personalGitLabStatusQueryOptions(trpc),
+    enabled: platform === 'gitlab' && organizationId === null && organizationSelectionLoaded,
   });
   const organizationGitlabStatus = useQuery({
-    ...trpc.organizations.reviewAgent.getGitLabStatus.queryOptions({
-      organizationId: organizationId ?? '',
-    }),
+    ...organizationGitLabStatusQueryOptions(trpc, organizationId ?? ''),
     enabled: platform === 'gitlab' && organizationId !== null,
   });
   // Bitbucket Cloud is organization-context only (s4): with no organization
   // selected there is no endpoint to ask, so the query stays disabled and the
   // gate renders the org-only explanation.
   const bitbucketStatus = useQuery({
-    ...trpc.organizations.reviewAgent.getBitbucketReadiness.queryOptions({
-      organizationId: organizationId ?? '',
-    }),
+    ...organizationBitbucketReadinessQueryOptions(trpc, organizationId ?? ''),
     enabled: platform === 'bitbucket' && organizationId !== null,
   });
-  const gitlabStatus = organizationId ? organizationGitlabStatus : personalGitlabStatus;
+  const gitlabStatus = organizationId !== null ? organizationGitlabStatus : personalGitlabStatus;
   const status = platform === 'gitlab' ? gitlabStatus : bitbucketStatus;
 
-  const [connecting, setConnecting] = useState(false);
-  const connectAbort = useRef<AbortController | null>(null);
-  useEffect(() => () => connectAbort.current?.abort(), []);
+  const { connecting, launch } = useConnectGateBrowserLaunch();
 
-  const handleConnect = async () => {
-    // A retry supersedes the attempt still waiting: abort it first, so its late
-    // report cannot speak for this one.
-    connectAbort.current?.abort();
-    const controller = new AbortController();
-    connectAbort.current = controller;
-    setConnecting(true);
-    try {
+  const handleConnect = () =>
+    launch({
       // GitLab's OAuth callback lands on the web, so its connection stays a
       // hand-off: mint the shell integration page's single-use URL and re-check
       // the status on return. Bitbucket's token is pasted in the app's sheet.
-      await launchConnectGateBrowser(
-        await appShellHandoffUrl({
+      resolveUrl: () =>
+        appShellHandoffUrl({
           page: 'integration',
           platform: 'gitlab',
           ...(organizationId ? { organizationId } : {}),
         }),
-        {
-          signal: controller.signal,
-          onOpenFailure: () => void announcingToast.error(t('authErrors.couldNotOpenBrowser')),
-          onReturn: () => {
-            // Detached on purpose: the browser closing is the user's edge, so the
-            // CTA returns to idle as soon as it happens. A status read that stays
-            // pending (the default `networkMode: 'online'` never settles while the
-            // online manager reports offline) must not keep Connect disabled — the
-            // read's own states carry the outcome, and a real failure renders the
-            // retryable QueryError below.
-            void status.refetch().catch(() => undefined);
-            return Promise.resolve();
-          },
-        }
-      );
-    } catch {
-      // A mint that failed never reached the browser, so nothing else reported
-      // it. `launchConnectGateBrowser` reports a failed launch through
-      // `onOpenFailure`; the status read's own states carry the rest.
-      if (!controller.signal.aborted) {
-        void announcingToast.error(t('authErrors.couldNotOpenBrowser'));
-      }
-    } finally {
-      if (!controller.signal.aborted) {
-        setConnecting(false);
-      }
-    }
-  };
+      onOpenFailure: () => void announcingToast.error(t('authErrors.couldNotOpenBrowser')),
+      onFailure: () => void announcingToast.error(t('authErrors.couldNotOpenBrowser')),
+      onReturn: () => {
+        // Detached on purpose: the browser closing is the user's edge, so the
+        // CTA returns to idle as soon as it happens. A status read that stays
+        // pending (the default `networkMode: 'online'` never settles while the
+        // online manager reports offline) must not keep Connect disabled — the
+        // read's own states carry the outcome, and a real failure renders the
+        // retryable QueryError below.
+        void (async () => {
+          try {
+            await status.refetch();
+          } catch {
+            // Detached on purpose; the query state carries the read's outcome.
+          }
+        })();
+        return Promise.resolve();
+      },
+    });
 
   const openBitbucketConnect = () => {
     if (organizationId === null) {

@@ -7,6 +7,7 @@ import { installLinkedom } from '@/tests/setup/installLinkedom';
 Object.assign(globalThis, { React });
 
 const mockDynamicOptions: Array<{ ssr?: boolean }> = [];
+let mockShouldThrowDithering = false;
 
 type DitheringProps = { speed?: number };
 
@@ -15,6 +16,9 @@ jest.mock('next/dynamic', () => ({
   default: (_loader: unknown, options: { ssr?: boolean }) => {
     mockDynamicOptions.push(options);
     return function MockDithering({ speed }: DitheringProps) {
+      if (mockShouldThrowDithering) {
+        throw new Error('Shader failed to initialize');
+      }
       return createElement('div', {
         'data-testid': 'dithering',
         'data-speed': String(speed),
@@ -66,6 +70,9 @@ let cancelledIdleHandles: Array<number>;
 let desktopMatches: boolean;
 let reducedMotionMatches: boolean;
 let documentHidden: boolean;
+let webglMode: 'supported' | 'unavailable' | 'throw';
+let webglContextRequests: Array<string>;
+let webglContextLoseCalls: number;
 
 function installDom() {
   const {
@@ -75,6 +82,35 @@ function installDom() {
     cleanup,
   } = installLinkedom({
     html: '<html><body><div id="root"></div></body></html>',
+  });
+
+  const createElement = document.createElement.bind(document);
+  Object.defineProperty(document, 'createElement', {
+    configurable: true,
+    value: (tagName: string, options?: ElementCreationOptions) => {
+      const created = createElement(tagName, options);
+      if (tagName.toLowerCase() === 'canvas') {
+        Object.defineProperty(created, 'getContext', {
+          configurable: true,
+          value: (contextId: string) => {
+            webglContextRequests.push(contextId);
+            if (webglMode === 'throw') throw new Error('WebGL context failed');
+            if (webglMode === 'unavailable') return null;
+            return {
+              getExtension: (name: string) =>
+                name === 'WEBGL_lose_context'
+                  ? {
+                      loseContext: () => {
+                        webglContextLoseCalls += 1;
+                      },
+                    }
+                  : null,
+            };
+          },
+        });
+      }
+      return created;
+    },
   });
 
   Object.defineProperty(document, 'hidden', {
@@ -132,6 +168,10 @@ beforeEach(() => {
   desktopMatches = false;
   reducedMotionMatches = false;
   documentHidden = false;
+  webglMode = 'supported';
+  webglContextRequests = [];
+  webglContextLoseCalls = 0;
+  mockShouldThrowDithering = false;
   root = undefined;
   installDom();
   root = createRoot(container);
@@ -305,6 +345,88 @@ describe('AuthMarketingAside', () => {
     expect(idleCallbacks.size).toBe(0);
     expect(cancelledIdleHandles).toHaveLength(2);
     expect(dithering()).toBeNull();
+  });
+
+  test('does not schedule idle activation or mount the shader when WebGL is unavailable', async () => {
+    desktopMatches = true;
+    webglMode = 'unavailable';
+    await loadComponent();
+    render();
+
+    expect(scheduledIdleCount).toBe(0);
+    expect(dithering()).toBeNull();
+    expect(webglContextRequests).toEqual(['webgl2', 'webgl', 'experimental-webgl']);
+    expect(webglContextLoseCalls).toBe(0);
+    const background = container.querySelector('aside > div[aria-hidden]');
+    expect(background?.getAttribute('style')).toContain('#0a0a0a');
+    expect(container.textContent).toContain('One coding agent.');
+
+    setDocumentHidden(true);
+    setDocumentHidden(false);
+    expect(scheduledIdleCount).toBe(0);
+    expect(webglContextRequests).toEqual(['webgl2', 'webgl', 'experimental-webgl']);
+    expect(dithering()).toBeNull();
+  });
+
+  test('does not schedule idle activation or crash when getContext throws', async () => {
+    desktopMatches = true;
+    webglMode = 'throw';
+    await loadComponent();
+    render();
+
+    expect(scheduledIdleCount).toBe(0);
+    expect(dithering()).toBeNull();
+    expect(webglContextRequests).toEqual(['webgl2']);
+    const background = container.querySelector('aside > div[aria-hidden]');
+    expect(background?.getAttribute('style')).toContain('#0a0a0a');
+    expect(container.textContent).toContain('One coding agent.');
+
+    setDocumentHidden(true);
+    setDocumentHidden(false);
+    expect(scheduledIdleCount).toBe(0);
+    expect(webglContextRequests).toEqual(['webgl2']);
+  });
+
+  test('releases the WebGL probe context and caches the probe per component instance', async () => {
+    desktopMatches = true;
+    await loadComponent();
+    render();
+
+    expect(scheduledIdleCount).toBe(1);
+    expect(webglContextRequests).toEqual(['webgl2']);
+    expect(webglContextLoseCalls).toBe(1);
+
+    setDocumentHidden(true);
+    expect(dithering()).toBeNull();
+    setDocumentHidden(false);
+
+    expect(scheduledIdleCount).toBe(2);
+    expect(webglContextRequests).toEqual(['webgl2']);
+    expect(webglContextLoseCalls).toBe(1);
+
+    flushIdle();
+    expect(dithering()?.getAttribute('data-speed')).toBe('0.12');
+  });
+
+  test('keeps the fallback background and auth content when the shader throws during render', async () => {
+    desktopMatches = true;
+    mockShouldThrowDithering = true;
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await loadComponent();
+      render();
+      expect(scheduledIdleCount).toBe(1);
+      expect(dithering()).toBeNull();
+
+      flushIdle();
+
+      expect(dithering()).toBeNull();
+      const background = container.querySelector('aside > div[aria-hidden]');
+      expect(background?.getAttribute('style')).toContain('#0a0a0a');
+      expect(container.textContent).toContain('One coding agent.');
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   test('falls back to a zero-delay timeout when requestIdleCallback is unavailable and cancels it when ineligible', async () => {

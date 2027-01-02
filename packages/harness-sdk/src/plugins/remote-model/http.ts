@@ -65,6 +65,39 @@ const headersFrom = (config: RemoteModelConfig) =>
     )
   );
 
+const maxDrainChars = 8192;
+const maxDrainChunks = 64;
+
+const drainStream = async (stream: () => AsyncIterable<string>): Promise<void> => {
+  let drained = 0;
+  let chunks = 0;
+  for await (const chunk of stream()) {
+    drained += chunk.length;
+    chunks += 1;
+    if (drained >= maxDrainChars || chunks >= maxDrainChunks) {
+      return;
+    }
+  }
+};
+
+const discardResponse = (response: HttpResponse): Effect.Effect<void> =>
+  Effect.ignore(
+    Effect.tryPromise({
+      try: async () => {
+        if (response.cancel !== undefined) {
+          await response.cancel();
+          return;
+        }
+        if (response.stream !== undefined) {
+          await drainStream(response.stream);
+          return;
+        }
+        await response.text();
+      },
+      catch: () => false,
+    })
+  );
+
 interface Sending {
   readonly path: string;
   readonly body: string;
@@ -98,12 +131,15 @@ const send = (
     Effect.flatMap(response =>
       response.ok && response.status < 300
         ? Effect.succeed(response)
-        : Effect.fail(
-            new ModelError({
-              reason: 'status',
-              status: response.status,
-              cause: 'Remote request rejected',
-            })
+        : Effect.andThen(
+            discardResponse(response),
+            Effect.fail(
+              new ModelError({
+                reason: 'status',
+                status: response.status,
+                cause: 'Remote request rejected',
+              })
+            )
           )
     ),
     Effect.mapError(safeRemoteError)

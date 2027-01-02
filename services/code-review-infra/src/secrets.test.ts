@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
+import { makeOkBundle } from '@kilocode/secrets-client/testing';
 import {
   readCodeReviewInfraSecret,
   secretsSource,
@@ -10,22 +11,9 @@ const NAMES: CodeReviewInfraSecretName[] = [
   'INTERNAL_API_SECRET',
   'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
 ];
-const ETAG = '"0123456789abcdef"';
 
-function okBundle(secrets: Record<string, string>, missing: string[] = []) {
-  return {
-    status: 'ok' as const,
-    workload: 'kilo-code-review-worker',
-    environment: 'production' as const,
-    etag: ETAG,
-    stale: false,
-    fetchedAt: '2026-11-27T00:00:00.000Z',
-    secrets: Object.fromEntries(
-      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
-    ),
-    missing,
-  };
-}
+const okBundle = (secrets: Record<string, string>, missing: string[] = []) =>
+  makeOkBundle('kilo-code-review-worker', secrets, missing);
 
 const OLD_ALIASES = { CALLBACK_TOKEN_SECRET: 'old-alias-value' };
 const fullBundle = {

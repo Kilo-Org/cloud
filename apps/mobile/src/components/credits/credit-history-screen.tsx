@@ -1,5 +1,5 @@
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Receipt } from '@/components/ui/icons';
 import { type ReactNode, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/button';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS } from '@/lib/credit-history-query-key';
 import { buildCreditHistoryItems, type CreditHistoryItem } from '@/lib/credits/credit-history';
 import { openExternalUrl } from '@/lib/external-link';
 import {
@@ -27,6 +28,8 @@ import {
   useCreditGrantHistory,
   useCreditPurchaseHistory,
 } from '@/lib/hooks/use-personal-credits';
+import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { trpcErrorVariant } from '@/lib/trpc-error';
 import { useTRPC } from '@/lib/trpc';
@@ -53,7 +56,21 @@ function HistoryRowSkeleton({ last }: Readonly<{ last: boolean }>) {
 export function PersonalCreditHistoryScreen() {
   const { t } = useTranslation();
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const paddingBottom = useTabBarBottomPadding();
+
+  // Foreground and focus regain refresh page one of the paged reads so the
+  // merged history does not keep stale purchases and deductions. The profile
+  // layout still refreshes the finite grant history and owns this route's
+  // wider recovery scope.
+  useRouteForegroundRefresh(CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS, {
+    recoveryScope: false,
+    onRefresh: async () => {
+      await Promise.all(
+        CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS.map(key => reconcileFirstPage(queryClient, key))
+      );
+    },
+  });
 
   const purchases = useCreditPurchaseHistory(true);
   const deductionHistory = useCreditDeductionHistory(true);

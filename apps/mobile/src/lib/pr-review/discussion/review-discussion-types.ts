@@ -7,18 +7,20 @@
 //   2. `selectThreadAnchorLabel` — turns a thread's nullable anchor
 //      (file-level vs line-anchored vs outdated) into the label shown
 //      in the thread header. Pure, no React.
-//   3. `applyResolveToggle` and `applyReactionToggle` — pure cache
-//      reducers that flip a single thread / comment in the
+//   3. `applyResolveToggle` / `applyReactionToggle` / `applyReactionState`
+//      — pure cache reducers that flip a single thread / comment in the
 //      `InfiniteData<{threads, nextCursor}>` cache used by the
 //      `listReviewThreads` infinite query. Used by the optimistic
-//      `onMutate` of the resolve / unresolve / reaction mutations and
-//      by the rollback in `onError`.
+//      `onMutate` of the resolve / unresolve / reaction mutations, the
+//      rollback in `onError`, and the success-time recovery that
+//      re-asserts an idempotent result over a concurrent refetch.
 //
 // Keeping these pure (no React, no trpc, no expo) means they can be
 // unit-tested in plain Node and reused by the diff viewer if it later
 // wants to compute its own indicators from the same cache.
 
 import {
+  type CommentKind,
   REACTION_CONTENTS,
   type ReactionContent,
   type ReviewSide,
@@ -298,23 +300,15 @@ export function applyResolveToggle(
   return changed ? { ...data, pages: nextPages } : data;
 }
 
-/**
- * Toggle a single reaction in a single comment. When the viewer is
- * already reacted, the reaction is removed (count -1, viewerHasReacted
- * false). When the viewer is not yet reacted, it is added (count +1,
- * viewerHasReacted true). If the reaction's content is not in the
- * known set (unknown future GitHub value), it is treated as an
- * upsert by the existing-bucket path. If the bucket is not present
- * yet, it is appended. Returns a new InfiniteData so react-query
- * sees the change.
- */
-export function applyReactionToggle(args: {
+/** Walk cached pages to the matching thread comment and rewrite its reactions. */
+function updateCommentReaction(args: {
   data: ReviewThreadsInfiniteData | undefined;
   threadId: string;
   commentNodeId: string;
   content: string;
+  update: (comment: ReviewComment) => ReviewComment['reactions'] | null;
 }): ReviewThreadsInfiniteData | undefined {
-  const { data, threadId, commentNodeId, content } = args;
+  const { data, threadId, commentNodeId, update } = args;
   if (!data) {
     return data;
   }
@@ -327,35 +321,8 @@ export function applyReactionToggle(args: {
         if (comment.nodeId !== commentNodeId) {
           return comment;
         }
-        const existing = comment.reactions.find(r => r.content === content);
-        if (existing) {
-          if (existing.viewerHasReacted) {
-            // Remove: count -1, clear viewer flag. Guard against
-            // underflow if the server count was already 0.
-            return {
-              ...comment,
-              reactions: comment.reactions.map(r =>
-                r.content === content
-                  ? {
-                      ...r,
-                      count: Math.max(0, r.count - 1),
-                      viewerHasReacted: false,
-                    }
-                  : r
-              ),
-            };
-          }
-          return {
-            ...comment,
-            reactions: comment.reactions.map(r =>
-              r.content === content ? { ...r, count: r.count + 1, viewerHasReacted: true } : r
-            ),
-          };
-        }
-        return {
-          ...comment,
-          reactions: [...comment.reactions, { content, count: 1, viewerHasReacted: true }],
-        };
+        const reactions = update(comment);
+        return reactions === null ? comment : { ...comment, reactions };
       });
       const commentsChanged = nextComments.some(
         (comment, index) => comment !== thread.comments[index]
@@ -373,11 +340,94 @@ export function applyReactionToggle(args: {
 }
 
 /**
+ * Toggle a single reaction in a single comment. When the viewer is
+ * already reacted, the reaction is removed (count -1, viewerHasReacted
+ * false). When the viewer is not yet reacted, it is added (count +1,
+ * viewerHasReacted true). If the reaction's content is not in the
+ * known set (unknown future GitHub value), it is treated as an
+ * upsert by the existing-bucket path. If the bucket is not present
+ * yet, it is appended. Returns a new InfiniteData so react-query
+ * sees the change.
+ */
+export function applyReactionToggle(args: {
+  data: ReviewThreadsInfiniteData | undefined;
+  threadId: string;
+  commentNodeId: string;
+  content: string;
+}): ReviewThreadsInfiniteData | undefined {
+  const { content } = args;
+  return updateCommentReaction({
+    ...args,
+    update: comment => {
+      const existing = comment.reactions.find(r => r.content === content);
+      if (existing) {
+        if (existing.viewerHasReacted) {
+          // Remove: count -1, clear viewer flag. Guard against
+          // underflow if the server count was already 0.
+          return comment.reactions.map(r =>
+            r.content === content
+              ? {
+                  ...r,
+                  count: Math.max(0, r.count - 1),
+                  viewerHasReacted: false,
+                }
+              : r
+          );
+        }
+        return comment.reactions.map(r =>
+          r.content === content ? { ...r, count: r.count + 1, viewerHasReacted: true } : r
+        );
+      }
+      return [...comment.reactions, { content, count: 1, viewerHasReacted: true }];
+    },
+  });
+}
+
+/**
+ * Set one reaction's viewer state to an explicit target, both adding and
+ * removing. Unlike {@link applyReactionToggle}, applying this twice is a
+ * no-op on the second call, so a successful mutation can re-assert its result
+ * after a concurrent page-one refetch overwrote the optimistic cache.
+ */
+export function applyReactionState(args: {
+  data: ReviewThreadsInfiniteData | undefined;
+  threadId: string;
+  commentNodeId: string;
+  content: string;
+  viewerHasReacted: boolean;
+}): ReviewThreadsInfiniteData | undefined {
+  const { content, viewerHasReacted } = args;
+  return updateCommentReaction({
+    ...args,
+    update: comment => {
+      const existing = comment.reactions.find(r => r.content === content);
+      if (!existing) {
+        return viewerHasReacted
+          ? [...comment.reactions, { content, count: 1, viewerHasReacted: true }]
+          : null;
+      }
+      if (existing.viewerHasReacted === viewerHasReacted) {
+        return null;
+      }
+      return comment.reactions.map(r =>
+        r.content === content
+          ? {
+              ...r,
+              count: viewerHasReacted ? r.count + 1 : Math.max(0, r.count - 1),
+              viewerHasReacted,
+            }
+          : r
+      );
+    },
+  });
+}
+
+/**
  * The two posted-comment kinds the CRUD reducers address. A review comment
  * lives nested inside `page.threads[].comments`; a conversation (issue)
  * comment lives in `page.conversation`.
  */
-export type PrCommentKind = 'review' | 'conversation';
+export type PrCommentKind = CommentKind;
 
 /** Identify exactly one posted comment in the cached pages. */
 export type PrCommentTarget = {

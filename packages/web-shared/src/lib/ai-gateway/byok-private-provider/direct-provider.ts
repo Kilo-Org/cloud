@@ -19,7 +19,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
 import { removeConfiguredRequestFields } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
 import { removeUnsupportedFields } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
-import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
+import { resolveUpstreamApiKeyAuth } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/api-key-auth';
 import {
   credentialHeaders,
   type DirectByokModel,
@@ -182,29 +182,15 @@ export async function resolveByokPrivateProviderUpstreamAuth(
   credentials: ByokPrivateProviderCredentials,
   connection: Pick<ByokPrivateProviderConnection, 'type'> & { region?: string }
 ): Promise<ByokPrivateProviderUpstreamAuth> {
-  switch (credentials.type) {
-    case 'api_key':
-      return { apiKey: credentials.api_key, apiKeyHeader: null };
-    case 'x-api-key':
-      return { apiKey: credentials.api_key, apiKeyHeader: 'x-api-key' };
-    case 'service_account':
-      return {
-        apiKey: await getGoogleServiceAccountAccessToken({
-          client_email: credentials.client_email,
-          private_key: credentials.private_key,
-        }),
-        apiKeyHeader: null,
-      };
-    case 'aws_bedrock':
-      if (connection.type !== 'bedrock' || !connection.region) {
-        throw new Error('AWS access keys need an Amazon Bedrock region');
-      }
-      return {
-        apiKey: '',
-        apiKeyHeader: null,
-        awsBedrock: { ...credentials, region: connection.region },
-      };
+  if (credentials.type !== 'aws_bedrock') return resolveUpstreamApiKeyAuth(credentials);
+  if (connection.type !== 'bedrock' || !connection.region) {
+    throw new Error('AWS access keys need an Amazon Bedrock region');
   }
+  return {
+    apiKey: '',
+    apiKeyHeader: null,
+    awsBedrock: { ...credentials, region: connection.region },
+  };
 }
 
 type ServedModel = { model: ByokPrivateModel; route: ByokPrivateModelRoute };

@@ -19,6 +19,7 @@ import {
   authorizedBillingContacts,
   authorizedBillingContactsForOrganizations,
   effectivePushFor,
+  mapSpendAlertRuleRow,
   organizationScopeKey,
   parseSpendAlertScopeKey,
   personalScopeKey,
@@ -87,6 +88,81 @@ describe('spend alert push derivation', () => {
   });
 });
 
+describe('mapSpendAlertRuleRow', () => {
+  it('maps a left-joined rule and state row into a view', () => {
+    expect(
+      mapSpendAlertRuleRow({
+        kind: 'threshold',
+        ruleEnabled: true,
+        thresholdMicrodollars: 5_000_000,
+        windowHours: 24,
+        multiplierBasisPoints: null,
+        emailEnabled: true,
+        pushEnabled: true,
+        firing: false,
+        conditionStartedAt: null,
+        lastValueMicrodollars: null,
+      })
+    ).toEqual({
+      kind: 'threshold',
+      enabled: true,
+      thresholdMicrodollars: 5_000_000,
+      windowHours: 24,
+      multiplierBasisPoints: null,
+      emailEnabled: true,
+      pushEnabled: true,
+      firing: false,
+      conditionStartedAt: null,
+      lastValueMicrodollars: null,
+    });
+  });
+
+  it('hydrates left-join fallbacks for a rule row with missing state', () => {
+    expect(
+      mapSpendAlertRuleRow({
+        kind: 'anomaly',
+        ruleEnabled: null,
+        thresholdMicrodollars: null,
+        windowHours: null,
+        multiplierBasisPoints: 300,
+        emailEnabled: null,
+        pushEnabled: null,
+        firing: null,
+        conditionStartedAt: null,
+        lastValueMicrodollars: null,
+      })
+    ).toEqual({
+      kind: 'anomaly',
+      enabled: true,
+      thresholdMicrodollars: null,
+      windowHours: null,
+      multiplierBasisPoints: 300,
+      emailEnabled: true,
+      pushEnabled: false,
+      firing: false,
+      conditionStartedAt: null,
+      lastValueMicrodollars: null,
+    });
+  });
+
+  it('returns null for a settings row with no rule', () => {
+    expect(
+      mapSpendAlertRuleRow({
+        kind: null,
+        ruleEnabled: null,
+        thresholdMicrodollars: null,
+        windowHours: null,
+        multiplierBasisPoints: null,
+        emailEnabled: null,
+        pushEnabled: null,
+        firing: null,
+        conditionStartedAt: null,
+        lastValueMicrodollars: null,
+      })
+    ).toBeNull();
+  });
+});
+
 describe('readSpendAlertSettings', () => {
   beforeAll(async () => {
     // The raw model fixtures below must be in hours without rollup completion markers.
@@ -99,6 +175,7 @@ describe('readSpendAlertSettings', () => {
     const settings = await readSpendAlertSettings(db, { type: 'personal', userId: user.id });
 
     expect(settings.scopeKey).toBe(personalScopeKey(user.id));
+    expect(settings.hasSettings).toBe(false);
     expect(settings.enabled).toBe(false);
     expect(settings.rules.map(rule => rule.kind)).toEqual(['threshold', 'anomaly']);
     for (const rule of settings.rules) {
@@ -190,6 +267,7 @@ describe('readSpendAlertSettings', () => {
 
     const settings = await readSpendAlertSettings(db, scope);
 
+    expect(settings.hasSettings).toBe(true);
     expect(settings.enabled).toBe(true);
     expect(settings.rules[0]).toMatchObject({
       kind: 'threshold',

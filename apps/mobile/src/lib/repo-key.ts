@@ -13,6 +13,18 @@ export const DEFAULT_REPOSITORY_PLATFORM: RepositoryKeyPlatform = 'github';
 const SELECTION_SEPARATOR = ':';
 const LOOKUP_SEPARATOR = '/';
 
+/**
+ * Resolve a row's provider, defaulting legacy rows that omitted `platform` to
+ * GitHub. Picker grouping and lookup keys share this fallback so they agree.
+ */
+export function resolveRepositoryPlatform(repository: {
+  platform?: RepositoryKeyPlatform | null;
+}): RepositoryKeyPlatform;
+export function resolveRepositoryPlatform(repository: { platform?: string | null }): string;
+export function resolveRepositoryPlatform(repository: { platform?: string | null }): string {
+  return repository.platform ?? DEFAULT_REPOSITORY_PLATFORM;
+}
+
 /** Whether a raw string names one of the canonical repository providers. */
 export function isRepositoryPlatform(
   value: string | null | undefined
@@ -80,6 +92,6 @@ export function toRepositoryLookupKey(repository: {
   platform?: string | null;
   fullName: string;
 }): string {
-  const platform = repository.platform ?? DEFAULT_REPOSITORY_PLATFORM;
+  const platform = resolveRepositoryPlatform(repository);
   return `${platform}${LOOKUP_SEPARATOR}${repository.fullName.toLowerCase()}`;
 }

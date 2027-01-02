@@ -13,6 +13,7 @@ import {
   classifyEnvelope,
   createEncryptedEnvelopeSchema,
   createGcpKmsDecrypter,
+  createGcpKmsDekSingleFlight,
   createGcpKmsEncrypter,
   crc32c,
   decryptDualEnvelope,
@@ -40,6 +41,7 @@ import {
 } from './gcp-kms-errors';
 import { decryptKeyedEnvelope, encryptKeyedEnvelope } from './keyed-envelope';
 import { assertEncryptedEnvelope, decryptWithPrivateKey, encryptWithPublicKey } from './encryption';
+import type * as EnvelopeConstantsModule from './envelope-constants';
 
 const KEY_NAME =
   'projects/kilo-test/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/scm-oauth';
@@ -271,6 +273,23 @@ function memoryDekCacheStore() {
     },
   };
   return { entries, store, setCalls: () => setCalls };
+}
+
+function withLookupGate(store: GcpKmsDekCache, expectedLookups: number) {
+  let lookups = 0;
+  const allLookedUp = Promise.withResolvers<void>();
+  const wrapped: GcpKmsDekCache = {
+    get(key) {
+      const value = store.get(key);
+      lookups += 1;
+      if (lookups === expectedLookups) allLookedUp.resolve();
+      return value;
+    },
+    set(key, dek) {
+      store.set(key, dek);
+    },
+  };
+  return { store: wrapped, allLookedUp: allLookedUp.promise };
 }
 
 async function sampleEnvelope(mock: KmsMock, plaintext = 'secret-token', aad = AAD) {
@@ -607,6 +626,54 @@ describe('envelope format validation', () => {
     expect(() =>
       parseGcpKmsEnvelope({ ...envelope, tag: Buffer.alloc(8).toString('base64') })
     ).toThrow(/tag must be 16 bytes/u);
+    // Length is derived from the canonical base64 shape: padded 16-char IVs and
+    // unpadded 24-char tags are rejected even though their character lengths match.
+    expect(() => parseGcpKmsEnvelope({ ...envelope, iv: 'AAAAAAAAAAAAAAAA==' })).toThrow(
+      /iv must be 12 bytes/u
+    );
+    expect(() => parseGcpKmsEnvelope({ ...envelope, iv: 'AAAAAAAAAAAAAAA=' })).toThrow(
+      /iv must be 12 bytes/u
+    );
+    expect(() => parseGcpKmsEnvelope({ ...envelope, tag: 'AAAAAAAAAAAAAAAAAAAAAAAA' })).toThrow(
+      /tag must be 16 bytes/u
+    );
+  });
+
+  test('validates envelope fields without base64 decoding', async () => {
+    const mock = createKmsMock();
+    const { envelope } = await sampleEnvelope(mock);
+    const decodeSpy = vi.spyOn(Buffer, 'from');
+    const copySpy = vi.spyOn(Uint8Array, 'from');
+    try {
+      parseGcpKmsEnvelope(JSON.stringify(envelope));
+      const calls = decodeSpy.mock.calls as unknown as unknown[][];
+      expect(calls.filter(args => args[1] === 'base64')).toHaveLength(0);
+      expect(copySpy).not.toHaveBeenCalled();
+    } finally {
+      decodeSpy.mockRestore();
+      copySpy.mockRestore();
+    }
+  });
+
+  test('cache-hit decrypt decodes each envelope field once without copying', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const client = decrypter(mock, { dekCache: { ttlMs: 60_000, maxEntries: 4 } });
+    await expect(client.decrypt(raw, AAD)).resolves.toBe('secret-token');
+    const callsBefore = mock.calls.length;
+
+    const decodeSpy = vi.spyOn(Buffer, 'from');
+    const copySpy = vi.spyOn(Uint8Array, 'from');
+    try {
+      await expect(client.decrypt(raw, AAD)).resolves.toBe('secret-token');
+      const calls = decodeSpy.mock.calls as unknown as unknown[][];
+      expect(calls.filter(args => args[1] === 'base64')).toHaveLength(3);
+      expect(copySpy).not.toHaveBeenCalled();
+      expect(mock.calls).toHaveLength(callsBefore);
+    } finally {
+      decodeSpy.mockRestore();
+      copySpy.mockRestore();
+    }
   });
 
   test('rejects an unknown version, a non-base64 field, and a non-canonical key version', async () => {
@@ -1201,6 +1268,459 @@ describe('bounded DEK cache', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  test('coalesces concurrent misses in the built-in DEK cache', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const decrypt = decrypter(mock, { dekCache: { ttlMs: 60_000, maxEntries: 10 } });
+    mock.calls.length = 0;
+    const gate = Promise.withResolvers<void>();
+    let decryptStarts = 0;
+    mock.setOverride(async call => {
+      if (call.operation !== 'decrypt') return undefined;
+      decryptStarts += 1;
+      if (decryptStarts === 1) await gate.promise;
+      return undefined;
+    });
+    const allHashed = Promise.withResolvers<void>();
+    let digests = 0;
+    const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+    const digestSpy = vi.spyOn(crypto.subtle, 'digest').mockImplementation(((
+      algorithm: string,
+      data: Uint8Array<ArrayBuffer>
+    ) => {
+      const result = originalDigest(algorithm, data);
+      return result.then(digest => {
+        digests += 1;
+        if (digests === 3) allHashed.resolve();
+        return digest;
+      });
+    }) as typeof crypto.subtle.digest);
+
+    try {
+      const results = Promise.all([
+        decrypt.decrypt(raw, AAD),
+        decrypt.decrypt(raw, AAD),
+        decrypt.decrypt(raw, AAD),
+      ]);
+      await allHashed.promise;
+      gate.resolve();
+      await expect(results).resolves.toEqual(['secret-token', 'secret-token', 'secret-token']);
+      expect(mock.calls.filter(call => call.operation === 'decrypt')).toHaveLength(1);
+    } finally {
+      digestSpy.mockRestore();
+    }
+  });
+
+  test('coalesces concurrent misses across decrypters sharing a plain store', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const shared = memoryDekCacheStore();
+    const gated = withLookupGate(shared.store, 2);
+    mock.calls.length = 0;
+    const gate = Promise.withResolvers<void>();
+    let decryptStarts = 0;
+    mock.setOverride(async call => {
+      if (call.operation !== 'decrypt') return undefined;
+      decryptStarts += 1;
+      if (decryptStarts === 1) await gate.promise;
+      return undefined;
+    });
+
+    const results = Promise.all([
+      decrypter(mock, { dekCacheStore: gated.store }).decrypt(raw, AAD),
+      decrypter(mock, { dekCacheStore: gated.store }).decrypt(raw, AAD),
+    ]);
+    await gated.allLookedUp;
+    gate.resolve();
+    await expect(results).resolves.toEqual(['secret-token', 'secret-token']);
+    expect(mock.calls.filter(call => call.operation === 'decrypt')).toHaveLength(1);
+    expect(shared.setCalls()).toBe(1);
+  });
+
+  test('warm hits skip runInFlight and invoke it with the cache as receiver', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const entries = new Map<string, Uint8Array<ArrayBuffer>>();
+    let runCalls = 0;
+    let receiverOk = true;
+    const store: GcpKmsDekCache = {
+      get: key => entries.get(key)?.slice(),
+      set: (key, dek) => {
+        entries.set(key, dek.slice());
+      },
+      runInFlight(key, load) {
+        runCalls += 1;
+        if (this !== store) receiverOk = false;
+        return {
+          dek: load(),
+          commit: dek => {
+            entries.set(key, dek.slice());
+          },
+        };
+      },
+    };
+    const decrypt = decrypter(mock, { dekCacheStore: store });
+
+    await expect(decrypt.decrypt(raw, AAD)).resolves.toBe('secret-token');
+    expect(runCalls).toBe(1);
+    expect(receiverOk).toBe(true);
+    mock.calls.length = 0;
+    await expect(decrypt.decrypt(raw, AAD)).resolves.toBe('secret-token');
+    expect(runCalls).toBe(1);
+    expect(mock.calls).toEqual([]);
+  });
+
+  test('rejects a runInFlight DEK of the wrong length and zeroes it', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const wrongLength = new Uint8Array(16).fill(5);
+    const store: GcpKmsDekCache = {
+      get: () => undefined,
+      set: () => undefined,
+      runInFlight: () => ({
+        dek: Promise.resolve(wrongLength),
+        commit: () => undefined,
+      }),
+    };
+    mock.calls.length = 0;
+
+    await expect(
+      decrypter(mock, { dekCacheStore: store }).decrypt(raw, AAD)
+    ).rejects.toBeInstanceOf(GcpKmsFormatError);
+    expect(Array.from(wrongLength)).toEqual(Array.from({ length: 16 }, () => 0));
+    expect(mock.calls).toEqual([]);
+  });
+
+  test('rejects a runInFlight non-Uint8Array DEK', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const store: GcpKmsDekCache = {
+      get: () => undefined,
+      set: () => undefined,
+      runInFlight: () => ({
+        dek: Promise.resolve('not-a-dek' as unknown as Uint8Array<ArrayBuffer>),
+        commit: () => undefined,
+      }),
+    };
+    mock.calls.length = 0;
+
+    await expect(
+      decrypter(mock, { dekCacheStore: store }).decrypt(raw, AAD)
+    ).rejects.toBeInstanceOf(GcpKmsFormatError);
+    expect(mock.calls).toEqual([]);
+  });
+
+  test('does not fail a valid decrypt when a runInFlight commit throws', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const store: GcpKmsDekCache = {
+      get: () => undefined,
+      set: () => undefined,
+      runInFlight: (_key, load) => ({
+        dek: load(),
+        commit: () => {
+          throw new Error('commit unavailable');
+        },
+      }),
+    };
+
+    await expect(decrypter(mock, { dekCacheStore: store }).decrypt(raw, AAD)).resolves.toBe(
+      'secret-token'
+    );
+  });
+
+  test('fails concurrent tampered and valid envelopes independently without poisoning the cache', async () => {
+    const mock = createKmsMock();
+    const { raw, envelope } = await sampleEnvelope(mock);
+    const tampered = JSON.stringify({ ...envelope, ciphertext: flipLastByte(envelope.ciphertext) });
+    const shared = memoryDekCacheStore();
+    const gated = withLookupGate(shared.store, 2);
+    const decrypt = decrypter(mock, { dekCacheStore: gated.store });
+    mock.calls.length = 0;
+    const gate = Promise.withResolvers<void>();
+    let decryptStarts = 0;
+    mock.setOverride(async call => {
+      if (call.operation !== 'decrypt') return undefined;
+      decryptStarts += 1;
+      if (decryptStarts === 1) await gate.promise;
+      return undefined;
+    });
+
+    const settled = Promise.allSettled([decrypt.decrypt(tampered, AAD), decrypt.decrypt(raw, AAD)]);
+    await gated.allLookedUp;
+    gate.resolve();
+    const [tamperedResult, validResult] = await settled;
+    expect(tamperedResult.status).toBe('rejected');
+    if (tamperedResult.status === 'rejected') {
+      expect(tamperedResult.reason).toBeInstanceOf(GcpKmsIntegrityError);
+    }
+    expect(validResult).toEqual({ status: 'fulfilled', value: 'secret-token' });
+    expect(mock.calls.filter(call => call.operation === 'decrypt')).toHaveLength(1);
+    expect(shared.setCalls()).toBe(1);
+
+    mock.setOverride(undefined);
+    mock.calls.length = 0;
+    await expect(decrypt.decrypt(raw, AAD)).resolves.toBe('secret-token');
+    expect(mock.calls).toEqual([]);
+  });
+
+  test('propagates a failed in-flight unwrap to every waiter and retries on the next miss', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const shared = memoryDekCacheStore();
+    const gated = withLookupGate(shared.store, 2);
+    const decrypt = decrypter(mock, { dekCacheStore: gated.store });
+    mock.calls.length = 0;
+    const gate = Promise.withResolvers<void>();
+    let decryptStarts = 0;
+    mock.setOverride(async call => {
+      if (call.operation !== 'decrypt') return undefined;
+      decryptStarts += 1;
+      if (decryptStarts === 1) {
+        await gate.promise;
+        return json({ error: { code: 400, message: 'Decryption failed' } }, 400);
+      }
+      return undefined;
+    });
+
+    const settled = Promise.allSettled([decrypt.decrypt(raw, AAD), decrypt.decrypt(raw, AAD)]);
+    await gated.allLookedUp;
+    gate.resolve();
+    const results = await settled;
+    expect(results.every(result => result.status === 'rejected')).toBe(true);
+    expect(shared.setCalls()).toBe(0);
+
+    mock.setOverride(undefined);
+    await expect(decrypt.decrypt(raw, AAD)).resolves.toBe('secret-token');
+    expect(mock.calls.filter(call => call.operation === 'decrypt')).toHaveLength(2);
+    expect(shared.setCalls()).toBe(1);
+  });
+});
+
+describe('GCP KMS DEK single-flight', () => {
+  test('coalesces misses, isolates waiter copies, and zeroes the shared DEK', async () => {
+    const setCalls: Array<{ key: string; scope: string }> = [];
+    const gate = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
+    let loadCalls = 0;
+    const flight = createGcpKmsDekSingleFlight({
+      maxEntries: 10,
+      set: (key, _dek, scope) => {
+        setCalls.push({ key, scope: scope ?? '' });
+      },
+    });
+    const load = () => {
+      loadCalls += 1;
+      return gate.promise;
+    };
+    const first = flight.runInFlight('key', 'scope-a', load);
+    const second = flight.runInFlight('key', 'scope-a', load);
+    const shared = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
+    const expected = Array.from(shared);
+    gate.resolve(shared);
+    const [firstDek, secondDek] = await Promise.all([first.dek, second.dek]);
+
+    expect(loadCalls).toBe(1);
+    expect(firstDek).not.toBe(secondDek);
+    expect(firstDek).not.toBe(shared);
+    expect(Array.from(firstDek)).toEqual(expected);
+    expect(Array.from(secondDek)).toEqual(expected);
+    expect(Array.from(shared)).toEqual(Array.from({ length: 32 }, () => 0));
+
+    first.commit(firstDek);
+    second.commit(secondDek);
+    expect(setCalls).toEqual([{ key: 'key', scope: 'scope-a' }]);
+  });
+
+  test('propagates synchronous throws and rejections without sticking or writing', async () => {
+    const setCalls: string[] = [];
+    const flight = createGcpKmsDekSingleFlight({
+      maxEntries: 2,
+      set: key => {
+        setCalls.push(key);
+      },
+    });
+    const syncError = new Error('synchronous failure');
+    let syncLoads = 0;
+    const failedSync = flight.runInFlight('sync', 'scope', () => {
+      syncLoads += 1;
+      throw syncError;
+    });
+    await expect(failedSync.dek).rejects.toBe(syncError);
+    failedSync.commit(new Uint8Array(32));
+
+    const retried = flight.runInFlight('sync', 'scope', async () => {
+      syncLoads += 1;
+      return Uint8Array.from({ length: 32 }, () => 7);
+    });
+    const retriedDek = await retried.dek;
+    expect(syncLoads).toBe(2);
+    retried.commit(retriedDek);
+
+    const asyncError = new Error('async failure');
+    const gate = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
+    let asyncLoads = 0;
+    const load = () => {
+      asyncLoads += 1;
+      return gate.promise;
+    };
+    const first = flight.runInFlight('async', 'scope', load);
+    const second = flight.runInFlight('async', 'scope', load);
+    gate.reject(asyncError);
+    const results = await Promise.allSettled([first.dek, second.dek]);
+    expect(asyncLoads).toBe(1);
+    expect(
+      results.map(result => (result.status === 'rejected' ? result.reason : undefined))
+    ).toEqual([asyncError, asyncError]);
+    first.commit(new Uint8Array(32));
+    second.commit(new Uint8Array(32));
+    expect(setCalls).toEqual(['sync']);
+  });
+
+  test('invalidation and clear detach in-flight entries, block commits, and allow fresh flights', async () => {
+    const setCalls: Array<{ key: string; scope: string; value: number }> = [];
+    const flight = createGcpKmsDekSingleFlight({
+      maxEntries: 4,
+      set: (key, dek, scope) => {
+        setCalls.push({ key, scope: scope ?? '', value: dek[0] });
+      },
+    });
+    const oldGate = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
+    const newGate = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
+    let loads = 0;
+    const oldFlight = flight.runInFlight('key', 'scope-a', () => {
+      loads += 1;
+      return oldGate.promise;
+    });
+    flight.invalidateScope('scope-a');
+    const newFlight = flight.runInFlight('key', 'scope-a', () => {
+      loads += 1;
+      return newGate.promise;
+    });
+    expect(loads).toBe(2);
+
+    oldGate.resolve(Uint8Array.from({ length: 32 }, () => 1));
+    newGate.resolve(Uint8Array.from({ length: 32 }, () => 2));
+    const [oldDek, newDek] = await Promise.all([oldFlight.dek, newFlight.dek]);
+    oldFlight.commit(oldDek);
+    expect(setCalls).toEqual([]);
+    newFlight.commit(newDek);
+    expect(setCalls).toEqual([{ key: 'key', scope: 'scope-a', value: 2 }]);
+
+    const clearedGate = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
+    const clearedFlight = flight.runInFlight('key', 'scope-a', () => {
+      loads += 1;
+      return clearedGate.promise;
+    });
+    flight.clear();
+    const freshFlight = flight.runInFlight('key', 'scope-a', async () => {
+      loads += 1;
+      return Uint8Array.from({ length: 32 }, () => 3);
+    });
+    clearedGate.resolve(Uint8Array.from({ length: 32 }, () => 4));
+    const [clearedDek, freshDek] = await Promise.all([clearedFlight.dek, freshFlight.dek]);
+    clearedFlight.commit(clearedDek);
+    expect(setCalls).toHaveLength(1);
+    freshFlight.commit(freshDek);
+    expect(setCalls).toEqual([
+      { key: 'key', scope: 'scope-a', value: 2 },
+      { key: 'key', scope: 'scope-a', value: 3 },
+    ]);
+    expect(loads).toBe(4);
+  });
+
+  test('post-settlement invalidation and clear still block commits', async () => {
+    const setCalls: Array<{ key: string; scope: string; value: number }> = [];
+    const flight = createGcpKmsDekSingleFlight({
+      maxEntries: 4,
+      set: (key, dek, scope) => {
+        setCalls.push({ key, scope: scope ?? '', value: dek[0] });
+      },
+    });
+
+    const settledScope = flight.runInFlight('key', 'scope-a', async () =>
+      Uint8Array.from({ length: 32 }, () => 1)
+    );
+    const settledScopeDek = await settledScope.dek;
+    flight.invalidateScope('scope-a');
+    settledScope.commit(settledScopeDek);
+    expect(setCalls).toEqual([]);
+
+    const settledClear = flight.runInFlight('key-2', 'scope-b', async () =>
+      Uint8Array.from({ length: 32 }, () => 2)
+    );
+    const settledClearDek = await settledClear.dek;
+    flight.clear();
+    settledClear.commit(settledClearDek);
+    expect(setCalls).toEqual([]);
+
+    const fresh = flight.runInFlight('key', 'scope-a', async () =>
+      Uint8Array.from({ length: 32 }, () => 3)
+    );
+    const freshDek = await fresh.dek;
+    fresh.commit(freshDek);
+    expect(setCalls).toEqual([{ key: 'key', scope: 'scope-a', value: 3 }]);
+  });
+
+  test('clamps non-finite maxEntries so tracking stays bounded', async () => {
+    const setCalls: string[] = [];
+    const flight = createGcpKmsDekSingleFlight({
+      maxEntries: Number.NaN,
+      set: key => {
+        setCalls.push(key);
+      },
+    });
+    const first = flight.runInFlight('key-1', 'scope', async () =>
+      Uint8Array.from({ length: 32 }, () => 1)
+    );
+    const second = flight.runInFlight('key-2', 'scope', async () =>
+      Uint8Array.from({ length: 32 }, () => 2)
+    );
+    const [firstDek, secondDek] = await Promise.all([first.dek, second.dek]);
+    first.commit(firstDek);
+    second.commit(secondDek);
+    expect(setCalls).toEqual(['key-1']);
+  });
+
+  test('runs overflow and cross-scope contention untracked with a no-op commit', async () => {
+    const setCalls: Array<{ key: string; scope: string }> = [];
+    const flight = createGcpKmsDekSingleFlight({
+      maxEntries: 1,
+      set: (key, _dek, scope) => {
+        setCalls.push({ key, scope: scope ?? '' });
+      },
+    });
+    const trackedGate = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
+    const overflowGate = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
+    const crossGate = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
+    let loads = 0;
+    const tracked = flight.runInFlight('key-1', 'scope-a', () => {
+      loads += 1;
+      return trackedGate.promise;
+    });
+    const overflow = flight.runInFlight('key-2', 'scope-a', () => {
+      loads += 1;
+      return overflowGate.promise;
+    });
+    const cross = flight.runInFlight('key-1', 'scope-b', () => {
+      loads += 1;
+      return crossGate.promise;
+    });
+    expect(loads).toBe(3);
+
+    trackedGate.resolve(Uint8Array.from({ length: 32 }, () => 1));
+    overflowGate.resolve(Uint8Array.from({ length: 32 }, () => 2));
+    crossGate.resolve(Uint8Array.from({ length: 32 }, () => 3));
+    const [trackedDek, overflowDek, crossDek] = await Promise.all([
+      tracked.dek,
+      overflow.dek,
+      cross.dek,
+    ]);
+    tracked.commit(trackedDek);
+    overflow.commit(overflowDek);
+    cross.commit(crossDek);
+    expect(setCalls).toEqual([{ key: 'key-1', scope: 'scope-a' }]);
+  });
 });
 
 describe('dual-read and envelope classification', () => {
@@ -1545,4 +2065,51 @@ describe('Kilo Cloud KMS key catalog', () => {
         'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/kiloclaw-env',
     });
   });
+});
+
+test('derives legacy envelope algorithm and version from ./envelope-constants', async () => {
+  vi.resetModules();
+  vi.doMock('./envelope-constants', async importOriginal => {
+    const actual = await importOriginal<typeof EnvelopeConstantsModule>();
+    return {
+      ...actual,
+      ENCRYPTED_ENVELOPE_ALGORITHM: 'test-envelope-algorithm',
+      ENCRYPTED_ENVELOPE_VERSION: 42,
+    };
+  });
+
+  try {
+    const kms = await import('./gcp-kms');
+    expect(
+      kms.isLegacyRsaEnvelope({ algorithm: 'test-envelope-algorithm', encryptedDEK: 'dek' })
+    ).toBe(true);
+    expect(kms.isLegacyRsaEnvelope({ algorithm: 'rsa-aes-256-gcm', encryptedDEK: 'dek' })).toBe(
+      false
+    );
+    expect(
+      kms.isLegacyRsaEnvelope({
+        ciphertext: { algorithm: 'test-envelope-algorithm', encryptedDEK: 'dek' },
+      })
+    ).toBe(true);
+    const schema = kms.createEncryptedEnvelopeSchema();
+    expect(
+      schema.safeParse({
+        encryptedData: 'data',
+        encryptedDEK: 'dek',
+        algorithm: 'test-envelope-algorithm',
+        version: 42,
+      }).success
+    ).toBe(true);
+    expect(
+      schema.safeParse({
+        encryptedData: 'data',
+        encryptedDEK: 'dek',
+        algorithm: 'rsa-aes-256-gcm',
+        version: 1,
+      }).success
+    ).toBe(false);
+  } finally {
+    vi.doUnmock('./envelope-constants');
+    vi.resetModules();
+  }
 });

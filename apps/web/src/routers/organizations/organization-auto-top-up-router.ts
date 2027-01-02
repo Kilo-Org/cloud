@@ -22,9 +22,9 @@ import {
   parseOrgAutoTopUpThresholdCents,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import type { OrgAutoTopUpAmountCents } from '@kilocode/web-shared/lib/autoTopUpConstants';
+import type { DisputeCaseReader } from '@kilocode/web-shared/lib/autoTopUpDispute';
 import { createOrgAutoTopUpSetupCheckoutSession } from '@/lib/organizations/organization-auto-top-up';
 import { findOrganizationAcceptedDisputeReason } from '@/lib/organizations/organization-auto-top-up-dispute';
-import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
 import {
   invalidatePaymentMethodInfoCache,
@@ -36,34 +36,59 @@ import {
   ja4FromHeaders,
 } from '@kilocode/web-shared/lib/bouncer/credit-events';
 import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
+import {
+  findOrganizationPayerFamily,
+  type OrganizationPayerFamily,
+} from '@kilocode/worker-utils/account-access';
 
 /**
- * Durably enqueues the bouncer `charge.attempted` for an org auto-top-up setup checkout. Callers
- * await it: the enqueue is a database insert (no bouncer HTTP), so it stays cheap, and a DB error
- * propagates instead of being floated.
+ * Durably enqueues the bouncer `charge.attempted` for an org auto-top-up setup checkout, then
+ * creates the Stripe checkout session. The enqueue is awaited before checkout creation: it is a
+ * database insert (no bouncer HTTP), so it stays cheap, and a DB error propagates before a
+ * session is created instead of being floated.
  */
-async function reportOrgAutoTopUpAttempt(params: {
+async function startOrgAutoTopUpSetupCheckout(params: {
   organizationId: string;
   userId: string;
+  stripeCustomerId: string;
   amountCents: number;
+  thresholdCents: number;
   ip?: string | null;
   headers?: Headers;
-}): Promise<void> {
-  const organization = await getOrganizationById(params.organizationId);
-  if (!organization) {
-    return;
+  payerFamily: OrganizationPayerFamily | null;
+}): Promise<string> {
+  if (params.payerFamily) {
+    await reportChargeAttempted({
+      flow: 'auto_topup',
+      userId: params.userId,
+      orgId: params.organizationId,
+      amountCents: params.amountCents,
+      accountCreatedAt: params.payerFamily.payerRootCreatedAt,
+      accountUsedMicrodollars: params.payerFamily.payerMicrodollarsUsed,
+      ip: params.ip,
+      ipCountry: ipCountryFromHeaders(params.headers),
+      ja4: ja4FromHeaders(params.headers),
+      payerFamily: params.payerFamily,
+    });
   }
-  await reportChargeAttempted({
-    flow: 'auto_topup',
-    userId: params.userId,
-    orgId: params.organizationId,
-    amountCents: params.amountCents,
-    accountCreatedAt: organization.created_at,
-    accountUsedMicrodollars: organization.microdollars_used,
-    ip: params.ip,
-    ipCountry: ipCountryFromHeaders(params.headers),
-    ja4: ja4FromHeaders(params.headers),
-  });
+
+  const redirectUrl = await createOrgAutoTopUpSetupCheckoutSession(
+    params.userId,
+    params.organizationId,
+    params.stripeCustomerId,
+    params.amountCents,
+    params.thresholdCents,
+    params.payerFamily
+  );
+
+  if (!redirectUrl) {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to create checkout session',
+    });
+  }
+
+  return redirectUrl;
 }
 
 function assertValidSettings(amountCents: number, thresholdCents: number): void {
@@ -71,6 +96,22 @@ function assertValidSettings(amountCents: number, thresholdCents: number): void 
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: 'Top up amount must be at least the balance threshold',
+    });
+  }
+}
+
+async function assertNotDisputeDisabled(
+  organizationId: string,
+  disabledReason: string | null | undefined,
+  database?: DisputeCaseReader
+): Promise<void> {
+  const disputeReason = isAutoTopUpDisputeDisabled(disabledReason)
+    ? disabledReason
+    : await findOrganizationAcceptedDisputeReason(organizationId, database);
+  if (disputeReason) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
     });
   }
 }
@@ -146,16 +187,9 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
           thresholdCents ?? parseOrgAutoTopUpThresholdCents(existingConfig?.threshold_cents);
         assertValidSettings(precheckAmount, precheckThreshold);
 
-        const existingDisabledReason = existingConfig?.disabled_reason;
-        const precheckDisputeReason = isAutoTopUpDisputeDisabled(existingDisabledReason)
-          ? existingDisabledReason
-          : await findOrganizationAcceptedDisputeReason(organizationId);
-        if (precheckDisputeReason) {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
-          });
-        }
+        await assertNotDisputeDisabled(organizationId, existingConfig?.disabled_reason);
+
+        const payerFamily = await findOrganizationPayerFamily(db, organizationId);
 
         // Ask Bouncer before entering the row-locking transaction or creating a Stripe customer.
         await assertChargeAllowed({
@@ -164,6 +198,7 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
           flow: 'auto_topup',
           ip: ctx.ip,
           ja4: ja4FromHeaders(ctx.headersList),
+          payerFamily,
         });
 
         // Enabling auto-top-up: lock the owner before the config row, then lock
@@ -185,16 +220,7 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
             .limit(1);
 
           // Re-check under the lock so a concurrent accepted dispute cannot be cleared.
-          const lockedDisabledReason = config?.disabled_reason;
-          const lockedDisputeReason = isAutoTopUpDisputeDisabled(lockedDisabledReason)
-            ? lockedDisabledReason
-            : await findOrganizationAcceptedDisputeReason(organizationId, tx);
-          if (lockedDisputeReason) {
-            throw new TRPCError({
-              code: 'FORBIDDEN',
-              message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
-            });
-          }
+          await assertNotDisputeDisabled(organizationId, config?.disabled_reason, tx);
 
           const selectedAmount =
             amountCents ?? config?.amount_cents ?? DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS;
@@ -235,30 +261,22 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
         } else {
           const { selectedAmount, selectedThreshold } = enableState;
           // No payment method - redirect to Stripe checkout
-          const stripeCustomerId = await getOrCreateStripeCustomerIdForOrganization(organizationId);
-
-          await reportOrgAutoTopUpAttempt({
+          const stripeCustomerId = await getOrCreateStripeCustomerIdForOrganization(
             organizationId,
-            userId: ctx.user.id,
-            amountCents: selectedAmount,
-            ip: ctx.ip,
-            headers: ctx.headersList,
-          });
-
-          const redirectUrl = await createOrgAutoTopUpSetupCheckoutSession(
-            ctx.user.id,
-            organizationId,
-            stripeCustomerId,
-            selectedAmount,
-            selectedThreshold
+            undefined,
+            { payerFamily }
           );
 
-          if (!redirectUrl) {
-            throw new TRPCError({
-              code: 'INTERNAL_SERVER_ERROR',
-              message: 'Failed to create checkout session',
-            });
-          }
+          const redirectUrl = await startOrgAutoTopUpSetupCheckout({
+            organizationId,
+            userId: ctx.user.id,
+            stripeCustomerId,
+            amountCents: selectedAmount,
+            thresholdCents: selectedThreshold,
+            ip: ctx.ip,
+            headers: ctx.headersList,
+            payerFamily,
+          });
 
           return { enabled: false, redirectUrl } as const;
         }
@@ -283,18 +301,15 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
         thresholdCents ?? parseOrgAutoTopUpThresholdCents(config?.threshold_cents);
       assertValidSettings(selectedAmount, selectedThreshold);
 
-      const existingDisabledReason = config?.disabled_reason;
-      const disputeReason = isAutoTopUpDisputeDisabled(existingDisabledReason)
-        ? existingDisabledReason
-        : await findOrganizationAcceptedDisputeReason(organizationId);
-      if (disputeReason) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
-        });
-      }
+      await assertNotDisputeDisabled(organizationId, config?.disabled_reason);
 
-      const stripeCustomerId = await getOrCreateStripeCustomerIdForOrganization(organizationId);
+      const payerFamily = await findOrganizationPayerFamily(db, organizationId);
+
+      const stripeCustomerId = await getOrCreateStripeCustomerIdForOrganization(
+        organizationId,
+        undefined,
+        { payerFamily }
+      );
 
       await assertChargeAllowed({
         userId: ctx.user.id,
@@ -302,30 +317,19 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
         flow: 'auto_topup',
         ip: ctx.ip,
         ja4: ja4FromHeaders(ctx.headersList),
+        payerFamily,
       });
 
-      await reportOrgAutoTopUpAttempt({
+      const redirectUrl = await startOrgAutoTopUpSetupCheckout({
         organizationId,
         userId: ctx.user.id,
+        stripeCustomerId,
         amountCents: selectedAmount,
+        thresholdCents: selectedThreshold,
         ip: ctx.ip,
         headers: ctx.headersList,
+        payerFamily,
       });
-
-      const redirectUrl = await createOrgAutoTopUpSetupCheckoutSession(
-        ctx.user.id,
-        organizationId,
-        stripeCustomerId,
-        selectedAmount,
-        selectedThreshold
-      );
-
-      if (!redirectUrl) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to create checkout session',
-        });
-      }
 
       return { redirectUrl };
     }),
@@ -402,16 +406,7 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
         .for('update')
         .limit(1);
 
-      const existingDisabledReason = config?.disabled_reason;
-      const disputeReason = isAutoTopUpDisputeDisabled(existingDisabledReason)
-        ? existingDisabledReason
-        : await findOrganizationAcceptedDisputeReason(organizationId, tx);
-      if (disputeReason) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
-        });
-      }
+      await assertNotDisputeDisabled(organizationId, config?.disabled_reason, tx);
 
       await tx
         .delete(auto_top_up_configs)

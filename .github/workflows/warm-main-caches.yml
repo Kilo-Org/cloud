@@ -1,0 +1,50 @@
+name: Warm main caches
+
+# Manual cache warmer only. Pull requests, merge groups, and main pushes build
+# and save the same caches on a miss in ci.yml, extension CI, kilo-app CI, and
+# mobile-native-build, so no automatic push run is needed.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  warm-shared-caches:
+    if: github.repository == 'Kilo-Org/cloud'
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404-arm' }}
+    timeout-minutes: 10
+    steps:
+      # The build actions restore content-addressed caches scoped to the ref
+      # that saved them; a manual main dispatch writes the entries pull
+      # requests and merge groups can read.
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: ./.github/actions/ci-tools
+
+      - name: Mount pnpm store
+        uses: ./.github/actions/pnpm-store
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      # Both build actions hash their programs with the root `tsrs` binary; the
+      # tRPC declaration program also reads the web routers and shared types.
+      - name: Install dependencies
+        run: >-
+          pnpm install --frozen-lockfile --ignore-scripts
+          --filter '@kilocode/harness-sdk...'
+          --filter '@kilocode/trpc...'
+          --filter 'web...'
+          --filter kilocode-monorepo
+
+      - name: Restore or build the harness SDK
+        uses: ./.github/actions/harness-sdk-build
+
+      - name: Restore or build tRPC declarations
+        uses: ./.github/actions/trpc-declarations

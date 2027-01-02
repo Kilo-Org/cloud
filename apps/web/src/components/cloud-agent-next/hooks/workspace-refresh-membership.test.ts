@@ -129,7 +129,7 @@ describe('workspaceRefreshChangesMembership', () => {
       worktreeId: 'synthetic-a-layer',
       stackRootId: root.worktreeId,
       parentWorktreeId: root.worktreeId,
-      lastActivityAt: at(1_000),
+      lastActivityAt: at(1_500),
     });
     expect(
       workspaceRefreshChangesMembership(current, [root, layer], [root.worktreeId, layer.worktreeId])

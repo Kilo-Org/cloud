@@ -1,22 +1,10 @@
+import { safeErrorClass } from './error-class';
+
 /**
  * How long a Pipelines send may run before it is reported. A healthy send finishes in
  * milliseconds; several seconds means Pipelines is applying backpressure.
  */
 const SLOW_SEND_MS = 5_000;
-
-/**
- * Error names known to come from the runtime and the platform. Any other name is replaced:
- * a caught error can carry request data in an invented name.
- */
-const SAFE_ERROR_CLASSES = [
-  'Error',
-  'TypeError',
-  'RangeError',
-  'SyntaxError',
-  'ReferenceError',
-  'AbortError',
-  'TimeoutError',
-] as const;
 
 export type MetricsStream = 'api_metrics' | 'session_metrics';
 
@@ -39,7 +27,21 @@ export function scheduleStreamSend<RecordType>(
   record: RecordType,
   waitUntil: (promise: Promise<unknown>) => void
 ): void {
-  waitUntil(sendBatch(pipeline, stream, [record]));
+  scheduleStreamSendBatch(pipeline, stream, [record], waitUntil);
+}
+
+/**
+ * Schedule one Pipelines send of already-bounded records in the invocation context. Each call
+ * owns its send promise, timer and I/O through the originating invocation's `waitUntil`, so a
+ * stalled send cannot hold up another batch's waitUntil lifecycle.
+ */
+export function scheduleStreamSendBatch<RecordType>(
+  pipeline: { send(records: RecordType[]): Promise<unknown> },
+  stream: MetricsStream,
+  records: RecordType[],
+  waitUntil: (promise: Promise<unknown>) => void
+): void {
+  waitUntil(sendBatch(pipeline, stream, records));
 }
 
 async function sendBatch<RecordType>(
@@ -65,7 +67,7 @@ async function sendBatch<RecordType>(
         event: 'o11y_metrics_export_failed',
         stream,
         durationMs: Date.now() - startedAt,
-        errorClass: errorClassName(error),
+        errorClass: safeErrorClass(error, 'non_error'),
       })
     );
     return;
@@ -76,11 +78,4 @@ async function sendBatch<RecordType>(
   if (!slowLogged && durationMs >= SLOW_SEND_MS) {
     logSlowSend(stream, durationMs);
   }
-}
-
-/** A fixed label for a caught value; a message, stack or name can quote request data. */
-function errorClassName(error: unknown): string {
-  if (!(error instanceof Error)) return 'non_error';
-  const safeClass = SAFE_ERROR_CLASSES.find(className => className === error.name);
-  return safeClass ?? 'Error';
 }

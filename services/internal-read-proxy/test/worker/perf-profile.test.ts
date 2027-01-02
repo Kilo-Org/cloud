@@ -13,11 +13,15 @@ import { CF_ACCOUNT_ID, readConfig, tokenLedgerStub, type Env } from '../../src/
 import { handleRequest } from '../../src/index';
 import {
   invalidateSentryProjectIdCache,
+  readSentryResponse,
   SentryProjectIdCache,
-} from '../../src/perf-profile/client';
+} from '../../src/sentry/client';
+import { MAX_RAW_STRING_CHARS, normalizeRepositoryFile } from '../../src/perf-profile/paths';
 import { projectSentrySpans } from '../../src/perf-profile/traces';
+import { redactSensitive } from '../../src/upstream';
 import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
+import { createStsVerifier } from './workload-harness';
 
 const CONFIG = readConfig(env);
 const PPROF_TOKEN_NAME = 'IRP_CF_PPROF_READ_TOKEN';
@@ -37,41 +41,8 @@ const ENCODER = new TextEncoder();
 
 let JTI = crypto.randomUUID();
 
-type StsOverrides = {
-  workload?: string;
-  jti?: string;
-  expOffsetSeconds?: number;
-};
-
-function stsVerifier(overrides: StsOverrides = {}) {
-  const workload = overrides.workload ?? 'kwf-scanner';
-  const verify = vi.fn(async (_input: string, route: { scope: string }) => {
-    const now = Math.floor(Date.now() / 1000);
-    return {
-      ok: true as const,
-      issuerKind: 'sts',
-      credential: 'access_token',
-      caller: { kind: 'service' as const, workload },
-      claims: {
-        iss: 'http://localhost:8825',
-        aud: 'internal-read-proxy',
-        sub: `service:${workload}`,
-        client_id: workload,
-        jti: overrides.jti ?? JTI,
-        iat: now,
-        exp: now + (overrides.expOffsetSeconds ?? 300),
-        env: 'development' as const,
-        scope: route.scope,
-      },
-    };
-  });
-  return {
-    verify,
-    warm: vi.fn(),
-    checkBrowserSession: vi.fn(async () => ({ ok: true as const })),
-    checkUtsTokenRecord: vi.fn(async () => ({ ok: true as const })),
-    checkUtsPatRecord: vi.fn(async () => ({ ok: true as const })),
-  } as unknown as AuthDeps['verifier'];
+function stsVerifier(workload = 'kwf-scanner') {
+  return createStsVerifier({ workload, jti: () => JTI });
 }
 
 async function setup(
@@ -295,12 +266,14 @@ function projectLookupFetch(
 
 function sentryProjectCacheArgs(args: {
   allowed?: readonly string[];
+  cacheNegative?: boolean;
   deadlineMs?: number;
   fetchImpl: typeof fetch;
   outerSignal?: AbortSignal;
 }) {
   return {
     allowedProjects: new Set(args.allowed ?? ['a']),
+    cacheNegative: args.cacheNegative,
     deadlineMs: args.deadlineMs ?? Date.now() + 10_000,
     fetchImpl: args.fetchImpl,
     outerSignal: args.outerSignal ?? new AbortController().signal,
@@ -714,7 +687,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     missing = false;
     const retried = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
     expect(retried.status).toBe(200);
-    expect(lookupCalls).toBe(4);
+    expect(lookupCalls).toBe(3);
   });
 
   it('issues concurrent direct project lookups only for allowlisted slugs', async () => {
@@ -823,7 +796,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
 
   it('refuses other workloads, missing bearers, and invalid bodies before upstream execution', async () => {
     const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json({}));
-    const wrongWorkload = await setup(fetchUpstream, stsVerifier({ workload: 'web' }));
+    const wrongWorkload = await setup(fetchUpstream, stsVerifier('web'));
     const refused = await wrongWorkload.post(PATHS.cloudflarePprof, REQUEST_BODY);
     expect(refused.status).toBe(401);
     expect(refused.body).toEqual({ status: 'unauthorized' });
@@ -1191,6 +1164,86 @@ describe('SentryProjectIdCache', () => {
     expect(calls).toBe(4);
   });
 
+  it('does not leak negative cache entries or flights across negative-caching policies', async () => {
+    let present = false;
+    let calls = 0;
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      calls += 1;
+      return present ? Response.json({ id: '5', slug: 'a' }) : new Response(null, { status: 404 });
+    });
+    const cache = new SentryProjectIdCache({ now: () => Date.now(), ttlMs: 60_000 });
+
+    const negativeMiss = await cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: true, fetchImpl })
+    );
+    expect(negativeMiss.ok && negativeMiss.idsBySlug.size).toBe(0);
+    expect(calls).toBe(1);
+
+    const cachedMiss = await cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: true, fetchImpl })
+    );
+    expect(cachedMiss.ok && cachedMiss.idsBySlug.size).toBe(0);
+    expect(calls).toBe(1);
+
+    present = true;
+    const nonNegative = await cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: false, fetchImpl })
+    );
+    expect(nonNegative.ok && nonNegative.idsBySlug.get('a')).toBe('5');
+    expect(calls).toBe(2);
+
+    cache.invalidate();
+    const pendingLookup = deferred<Response>();
+    const sharedFetch = vi.fn<typeof fetch>(() => pendingLookup.promise);
+    const positivePending = cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: false, fetchImpl: sharedFetch })
+    );
+    const negativePending = cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: true, fetchImpl: sharedFetch })
+    );
+    expect(sharedFetch).toHaveBeenCalledTimes(2);
+    pendingLookup.resolve(new Response(null, { status: 404 }));
+    const [positiveFlight, negativeFlight] = await Promise.all([positivePending, negativePending]);
+    expect(positiveFlight.ok && positiveFlight.idsBySlug.size).toBe(0);
+    expect(negativeFlight.ok && negativeFlight.idsBySlug.size).toBe(0);
+
+    const cachedMissAfterFlights = await cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: true, fetchImpl: sharedFetch })
+    );
+    expect(cachedMissAfterFlights.ok && cachedMissAfterFlights.idsBySlug.size).toBe(0);
+    expect(sharedFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not let a concurrent negative 404 flight overwrite a newer positive entry', async () => {
+    const positiveLookup = deferred<Response>();
+    const negativeLookup = deferred<Response>();
+    const positiveFetch = vi.fn<typeof fetch>(() => positiveLookup.promise);
+    const negativeFetch = vi.fn<typeof fetch>(() => negativeLookup.promise);
+    const cache = new SentryProjectIdCache({ now: () => Date.now(), ttlMs: 60_000 });
+
+    const positivePending = cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: false, fetchImpl: positiveFetch })
+    );
+    const negativePending = cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: true, fetchImpl: negativeFetch })
+    );
+    expect(positiveFetch).toHaveBeenCalledTimes(1);
+    expect(negativeFetch).toHaveBeenCalledTimes(1);
+
+    positiveLookup.resolve(Response.json({ id: '5', slug: 'a' }));
+    const positiveResult = await positivePending;
+    expect(positiveResult.ok && positiveResult.idsBySlug.get('a')).toBe('5');
+
+    negativeLookup.resolve(new Response(null, { status: 404 }));
+    const negativeResult = await negativePending;
+    expect(negativeResult.ok && negativeResult.idsBySlug.size).toBe(0);
+
+    const retryFetch = vi.fn<typeof fetch>();
+    const cached = await cache.resolve(sentryProjectCacheArgs({ fetchImpl: retryFetch }));
+    expect(cached.ok && cached.idsBySlug.get('a')).toBe('5');
+    expect(retryFetch).not.toHaveBeenCalled();
+  });
+
   it('does not cache project lookup failures and allows a later retry', async () => {
     let calls = 0;
     const failing = vi.fn<typeof fetch>(async () => {
@@ -1349,6 +1402,32 @@ describe('SentryProjectIdCache', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(pending).resolves.toEqual({ error: { status: 'timeout' }, ok: false });
     expect(signalSeen?.aborted).toBe(true);
+  });
+
+  it('re-evaluates a provider deadline instead of snapshotting it before the body streams', async () => {
+    const encoder = new TextEncoder();
+    let deadlineMs = Date.now() + 100;
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              setTimeout(() => {
+                deadlineMs = Date.now() + 2_000;
+                controller.enqueue(encoder.encode('{"id":"5"}'));
+                controller.close();
+              }, 250);
+            },
+          })
+        )
+    );
+    const raw = await readSentryResponse(
+      { fetchImpl, token: 'synthetic-token', url: new URL('https://example.test/') },
+      1024,
+      () => deadlineMs
+    );
+    expect(raw.ok).toBe(true);
+    if (raw.ok) expect(new TextDecoder().decode(raw.bytes)).toBe('{"id":"5"}');
   });
 });
 
@@ -1529,5 +1608,105 @@ describe('projectSentrySpans redaction memoization', () => {
     expect(secondResult?.traces[0]?.traceId).toBe('second');
     expect(first.counts.get('abc')).toBeGreaterThan(0);
     expect(second.counts.get('abc')).toBeGreaterThan(0);
+  });
+
+  it('normalizes URL and delimited repository paths before segment splitting', () => {
+    const normalize = (raw: string) =>
+      normalizeRepositoryFile(raw, redactSensitive, { maxChars: 256 });
+    const slashUserinfo = ['acct', ':part', '/seg@example.test'].join('');
+    expect(normalize(`https://${slashUserinfo}/route.ts`)).toBe(
+      'https://[secret]@example.test/route.ts'
+    );
+    const delimitedUserinfo = ['acct', ':part', '?seg', '#word@example.test'].join('');
+    expect(normalize(`https://${delimitedUserinfo}/route.ts`)).toBe(
+      'https://[secret]@example.test/route.ts'
+    );
+    const dsn = ['https://', 'a1b2c3', '@o123.ingest.sentry.io', '/456'].join('');
+    expect(normalize(dsn)).toBe('[secret]');
+    const postgres = ['post', 'gres://', 'acct:part', '/seg@db.example.test:5432/app'].join('');
+    expect(normalize(postgres)).toBe('[secret]');
+    for (const input of [
+      ['Author', 'ization', ': Bea', 'rer abc', '/def'].join(''),
+      ['{"tok', 'en":"abc', '/def"}'].join(''),
+      ['{"tok', 'en":"abc/apps/def"}'].join(''),
+      ['Author', 'ization', ': Bea', 'rer /packages/abc'].join(''),
+    ]) {
+      const output = normalize(input);
+      expect(output).not.toContain('/def');
+      expect(output).not.toContain('/packages/abc');
+    }
+    for (const input of [
+      ['pass', 'word=/super', '/value'].join(''),
+      ['pass', 'word=/apps/super', '/value'].join(''),
+    ]) {
+      expect(normalize(input)).toBe('password=[secret]');
+    }
+  });
+
+  it('preserves per-segment email normalization for ordinary repository paths', () => {
+    const normalize = (raw: string) =>
+      normalizeRepositoryFile(raw, redactSensitive, { maxChars: 256 });
+    expect(normalize('apps/example/src/user@example.test/route.ts')).toBe(
+      'apps/example/src/[email]/route.ts'
+    );
+    expect(normalize('apps/example/src/user@example.test/route.ts:12')).toBe(
+      'apps/example/src/[email]/route.ts:12'
+    );
+    expect(normalize('file:///apps/example/src/user@example.test/route.ts')).toBe(
+      'apps/example/src/[email]/route.ts'
+    );
+    expect(normalize('https://example.com/apps/user@example.test/route.ts')).toBe(
+      'apps/[email]/route.ts'
+    );
+  });
+
+  it('strips query strings and fragments from span file paths', () => {
+    const payload = {
+      data: [
+        row({
+          'code.filepath': 'apps/example/src/route.ts?view=compact#part',
+        }),
+      ],
+    };
+    const result = projectSentrySpans([payload], allowed, redactSensitive);
+    expect(result?.traces[0]?.spans[0]?.file).toBe('apps/example/src/route.ts');
+  });
+
+  it('bounds raw span strings and drops oversized identifiers', () => {
+    const oversizedIdPayload = {
+      data: [row({ trace: 't'.repeat(MAX_RAW_STRING_CHARS + 1), span_id: 'span-1' })],
+    };
+    expect(projectSentrySpans([oversizedIdPayload], allowed, redactSensitive)).toBeNull();
+
+    const oversizedSpanIdPayload = {
+      data: [row({ trace: 'trace-1', span_id: 's'.repeat(MAX_RAW_STRING_CHARS + 1) })],
+    };
+    expect(projectSentrySpans([oversizedSpanIdPayload], allowed, redactSensitive)).toBeNull();
+
+    const { redact, counts } = trackedRedactor(value => value);
+    const oversizedName = `op-${'x'.repeat(MAX_RAW_STRING_CHARS)}`;
+    const oversizedParent = `parent-${'p'.repeat(MAX_RAW_STRING_CHARS)}`;
+    const oversizedFile = `apps/example/src/${'x'.repeat(MAX_RAW_STRING_CHARS)}`;
+    const payload = {
+      data: [
+        row({
+          description: oversizedName,
+          parent_span: oversizedParent,
+          'code.filepath': oversizedFile,
+        }),
+      ],
+    };
+    const result = projectSentrySpans([payload], allowed, redact);
+    const span = result?.traces[0]?.spans[0];
+    expect(span?.name).toBe('[truncated]');
+    expect(span?.parentSpanId).toBeUndefined();
+    expect(span?.file).toBe('[truncated]');
+    expect(oversizedName.length).toBeGreaterThan(MAX_RAW_STRING_CHARS);
+    expect(oversizedParent.length).toBeGreaterThan(MAX_RAW_STRING_CHARS);
+    expect(oversizedFile.length).toBeGreaterThan(MAX_RAW_STRING_CHARS);
+    expect(counts.has(oversizedName)).toBe(false);
+    expect(counts.has(oversizedParent)).toBe(false);
+    expect(counts.has(oversizedFile)).toBe(false);
+    expect([...counts.keys()].every(value => value.length <= MAX_RAW_STRING_CHARS)).toBe(true);
   });
 });

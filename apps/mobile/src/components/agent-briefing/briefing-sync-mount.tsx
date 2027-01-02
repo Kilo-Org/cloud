@@ -3,24 +3,11 @@ import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
-import {
-  useBriefingDismissals,
-  useBriefingInvalidation,
-  useBriefingPreferences,
-} from '@/lib/agent-briefing';
-import {
-  briefingAccessDenied,
-  briefingReportMissing,
-  briefingSyncDelayMs,
-  readableBriefingOrganizationIds,
-} from '@/lib/agent-briefing-state';
+import { useBriefingDismissals } from '@/lib/agent-briefing';
+import { briefingSyncDelayMs, readableBriefingOrganizationIds } from '@/lib/agent-briefing-state';
 import { purgeInaccessibleBriefingCache } from '@/lib/agent-briefing-cache';
-import {
-  briefingDismissalKey,
-  DISMISSAL_BATCH_CONCURRENCY,
-  rememberAnnouncedDismissal,
-  settleWithConcurrency,
-} from '@/lib/agent-briefing-drain';
+import { staleBriefingQueryKeys } from '@/lib/agent-briefing-stale';
+import { briefingDismissalKey, rememberAnnouncedDismissal } from '@/lib/agent-briefing-drain';
 import {
   type BriefingDismissal,
   briefingDismissalsQueryKey,
@@ -33,6 +20,7 @@ import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { type SurfaceAttempt } from '@/lib/surface-feedback';
 import { useTRPC } from '@/lib/trpc';
 import { parseTimestamp } from '@/lib/utils';
@@ -50,8 +38,6 @@ export function BriefingSyncMount() {
   const { userId } = useCurrentUserId();
   const { isActive } = useAppLifecycle();
   const offline = useOfflineBannerState();
-  const preferences = useBriefingPreferences();
-  useBriefingInvalidation(preferences.error);
   const { data, save } = useBriefingDismissals();
   const { mutateAsync: saveJournal, isPending: savingJournal } = save;
   const memberships = useOrganizationsList();
@@ -67,7 +53,9 @@ export function BriefingSyncMount() {
   useEffect(() => {
     announcedDismissFailures.current.clear();
   }, [userId, authEpoch]);
-  const { mutateAsync: dismiss } = useMutation(trpc.agentBriefing.dismiss.mutationOptions({}));
+  const { mutateAsync: dismissBatch } = useMutation(
+    trpc.agentBriefing.dismissBatch.mutationOptions({})
+  );
 
   useEffect(() => {
     if (!memberships.isSuccess || !userId || isSigningOut) {
@@ -136,11 +124,11 @@ export function BriefingSyncMount() {
     }
 
     /**
-     * Post one bounded batch of pending dismissals with bounded concurrency.
-     * Successes, denials, and missing reports settle; transient failures stay
-     * pending for the ladder. Settled entries are applied to the latest journal
-     * through its owner and persisted once, so a concurrent local dismissal is
-     * preserved.
+     * Post one bounded batch of pending dismissals in a single mutation.
+     * Successes, denials, and missing reports settle; transient failures and
+     * any report the response omits stay pending for the ladder. Settled entries
+     * are applied to the latest journal through its owner and persisted once, so
+     * a concurrent local dismissal is preserved.
      */
     async function drainOnce(attempt: SurfaceAttempt<DrainFailure>): Promise<BatchOutcome> {
       if (!isCurrentAttempt(attempt)) {
@@ -153,33 +141,31 @@ export function BriefingSyncMount() {
       if (batch.length === 0) {
         return { kind: 'neutral' };
       }
-      const outcomes = await settleWithConcurrency(batch, {
-        concurrency: DISMISSAL_BATCH_CONCURRENCY,
-        canStart: () => isCurrentAttempt(attempt),
-        dismissEntry: async entry => {
-          try {
-            await dismiss({ reportId: entry.reportId });
-            return 'settled';
-          } catch (error) {
-            if (briefingAccessDenied(error) || briefingReportMissing(error)) {
-              return 'settled';
-            }
-            return 'failed';
-          }
-        },
-      });
-      if (outcomes.some(outcome => outcome.kind === 'stale') || !isCurrentAttempt(attempt)) {
-        return { kind: 'neutral' };
-      }
-      const settledEntries: BriefingDismissal[] = [];
-      const failureReportIds: string[] = [];
-      for (const outcome of outcomes) {
-        if (outcome.kind === 'settled') {
-          settledEntries.push(outcome.entry);
-        } else if (outcome.kind === 'failed') {
-          failureReportIds.push(outcome.entry.reportId);
+      const uniqueReportIds = [...new Set(batch.map(entry => entry.reportId))];
+      let settledReportIds: ReadonlySet<string> = new Set();
+      let failureReportIds: string[] = uniqueReportIds;
+      try {
+        const result = await dismissBatch({ reportIds: uniqueReportIds });
+        if (!isCurrentAttempt(attempt)) {
+          return { kind: 'neutral' };
         }
+        settledReportIds = new Set([
+          ...result.dismissedIds,
+          ...result.missingIds,
+          ...result.forbiddenIds,
+        ]);
+        failureReportIds = uniqueReportIds.filter(reportId => !settledReportIds.has(reportId));
+      } catch {
+        if (!isCurrentAttempt(attempt)) {
+          return { kind: 'neutral' };
+        }
+        // Per-report missing and forbidden outcomes travel in the payload.
+        // A batch-level RPC error means the batch never settled, so every
+        // entry stays pending for the retry ladder.
+        settledReportIds = new Set();
+        failureReportIds = uniqueReportIds;
       }
+      const settledEntries = batch.filter(entry => settledReportIds.has(entry.reportId));
       let settledCount = 0;
       if (settledEntries.length > 0) {
         const settledKeys = new Set(settledEntries.map(entry => briefingDismissalKey(entry)));
@@ -268,7 +254,7 @@ export function BriefingSyncMount() {
         }
         // The settled list already reached the cache through the journal's
         // optimistic write; one refresh covers the whole batch.
-        await client.invalidateQueries({ queryKey: trpc.agentBriefing.list.pathKey() });
+        await reconcileFirstPage(client, trpc.agentBriefing.list.pathFilter().queryKey);
       })();
     }, delay);
     return () => {
@@ -279,7 +265,7 @@ export function BriefingSyncMount() {
     beginDrain,
     client,
     data,
-    dismiss,
+    dismissBatch,
     drainPhase.status,
     failures,
     isActive,
@@ -292,8 +278,11 @@ export function BriefingSyncMount() {
   ]);
 
   useEffect(() => {
-    if (isActive && !offline) {
-      void client.invalidateQueries({ queryKey: trpc.agentBriefing.pathKey() });
+    if (!isActive || offline) {
+      return;
+    }
+    for (const queryKey of staleBriefingQueryKeys(client, trpc.agentBriefing.pathKey())) {
+      void reconcileFirstPage(client, queryKey, { exact: true });
     }
   }, [client, isActive, offline, trpc]);
 

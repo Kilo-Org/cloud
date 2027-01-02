@@ -1,6 +1,7 @@
 import type { Ghostty } from 'ghostty-web';
+import { GHOSTTY_WEB_VERSION } from './ghostty-version.generated';
 
-export const GHOSTTY_WASM_URL = '/cloud-agent/ghostty/0.4.0-next.21.g640db46/ghostty-vt.wasm';
+export const GHOSTTY_WASM_URL = `/cloud-agent/ghostty/${GHOSTTY_WEB_VERSION}/ghostty-vt.wasm`;
 
 let loading: Promise<Ghostty> | undefined;
 

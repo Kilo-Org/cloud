@@ -5,17 +5,17 @@ import {
   useUpdateOrganizationMode,
   useOrganizationModes,
   useDeleteOrganizationMode,
-  useOrganizationWithMembers,
+  useOrganizationSummary,
 } from '@/app/api/organizations/hooks';
 import { ModeForm, type ModeFormData } from './ModeForm';
 import { LoadingCard } from '@/components/LoadingCard';
 import { ErrorCard } from '@/components/ErrorCard';
 import { toast } from 'sonner';
 import { DEFAULT_MODES } from './default-modes';
-import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {
   getOrganizationAutoRoute,
   hasActiveOrganizationModelPolicy,
+  isOrganizationAutoEnabled,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 
 type EditModeFormProps = {
@@ -84,14 +84,13 @@ export function EditModeForm({
   const updateMutation = useUpdateOrganizationMode();
   const deleteMutation = useDeleteOrganizationMode();
   const { data: organizationData, isLoading: isOrganizationLoading } =
-    useOrganizationWithMembers(organizationId);
+    useOrganizationSummary(organizationId);
   const currentRouteModel = defaultModeSlug
     ? getOrganizationAutoRoute(organizationData?.settings, defaultModeSlug)
     : data?.mode
       ? getOrganizationAutoRoute(organizationData?.settings, data.mode.slug)
       : undefined;
-  const isOrganizationAutoDefaultActive =
-    organizationData?.settings.default_model === ORG_AUTO_MODEL.id;
+  const isOrganizationAutoDefaultActive = isOrganizationAutoEnabled(organizationData);
   const hasActiveModelPolicy = hasActiveOrganizationModelPolicy(organizationData?.settings);
 
   const handleSubmit = async (formData: ModeFormData) => {

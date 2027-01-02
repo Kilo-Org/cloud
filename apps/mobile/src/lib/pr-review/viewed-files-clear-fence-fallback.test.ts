@@ -2,7 +2,12 @@
 import * as SecureStore from 'expo-secure-store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { getViewedFiles, resetViewedFilesCacheForTests, toggleViewedFile } from './viewed-files';
+import {
+  clearViewedFiles,
+  getViewedFiles,
+  resetViewedFilesCacheForTests,
+  toggleViewedFile,
+} from './viewed-files';
 
 const store = new Map<string, string>();
 
@@ -29,6 +34,7 @@ vi.mock('expo-secure-store', () => ({
 
 vi.mock('@/lib/storage-keys', () => ({
   ACTIVE_USER_ID_KEY: 'active-user-id',
+  APP_UNLOCK_ENABLED_KEY: 'app-unlock-enabled',
   LIVE_ACTIVITY_KEY: 'live-activity-enabled',
   ORGANIZATION_STORAGE_KEY: 'organization',
   PR_REVIEW_VIEWED_KEY: 'pr-review-viewed',
@@ -69,6 +75,21 @@ describe('viewed-files clear fence without encrypted KV', () => {
 
     expect(store.has(CLEAR_PENDING_MARKER_KEY)).toBe(true);
     expect(store.get(VIEWED_KEY)).toBe(legacy);
+  });
+
+  it('clears legacy fallback data without leaving a permanent clear fence', async () => {
+    store.set(
+      VIEWED_KEY,
+      JSON.stringify({ [LEGACY_KEY]: { headSha: SHA1, viewedPaths: ['a.ts'] } })
+    );
+
+    await clearViewedFiles();
+
+    expect(store.has(CLEAR_PENDING_MARKER_KEY)).toBe(false);
+    expect(store.has(VIEWED_KEY)).toBe(false);
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual([]);
+    await toggleViewedFile({ ...REF, headSha: SHA1, path: 'b.ts' });
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['b.ts']);
   });
 
   it('keeps legacy fallback reads and writes working without a clear fence', async () => {

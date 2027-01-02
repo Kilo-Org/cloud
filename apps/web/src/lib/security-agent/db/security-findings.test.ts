@@ -1134,6 +1134,58 @@ describe('deleteFindingsByRepository', () => {
     expect(remaining).toEqual([{ id: findingId }]);
   });
 
+  it('reports deletion failures without forwarding actor PII to error tracking', async () => {
+    const owner = { userId: '00000000-0000-4000-8000-000000000001' };
+    const repoFullName = 'test-org/pii-canary-repo';
+    const canaryEmail = 'canary-actor@example.com';
+    const canaryName = 'Canary Actor Marker';
+    const canaryActor = buildSecurityFindingAuditHumanActor({
+      id: 'canary-actor-1',
+      email: canaryEmail,
+      name: canaryName,
+      isAdmin: true,
+    });
+    const failure = new Error('delete failed');
+    const captureException = jest.fn();
+    const transactionSpy = jest.spyOn(db, 'transaction').mockRejectedValueOnce(failure as never);
+
+    try {
+      await jest.isolateModulesAsync(async () => {
+        jest.doMock('@sentry/nextjs', () => ({
+          ...jest.requireActual<object>('@sentry/nextjs'),
+          captureException,
+        }));
+        jest.doMock('@kilocode/web-shared/lib/drizzle', () => ({ db, pool }));
+        const isolatedDeleteFindingsByRepository = (await import('./security-findings'))
+          .deleteFindingsByRepository;
+
+        await expect(
+          isolatedDeleteFindingsByRepository({
+            owner,
+            repoFullName,
+            actor: canaryActor,
+          })
+        ).rejects.toBe(failure);
+      });
+
+      expect(captureException).toHaveBeenCalledTimes(1);
+      expect(captureException).toHaveBeenCalledWith(failure, {
+        tags: { operation: 'deleteFindingsByRepository' },
+        extra: {
+          owner,
+          repoFullName,
+          actorType: canaryActor.type,
+          actorId: canaryActor.id,
+        },
+      });
+      const serializedCalls = JSON.stringify(captureException.mock.calls);
+      expect(serializedCalls).not.toContain(canaryEmail);
+      expect(serializedCalls).not.toContain(canaryName);
+    } finally {
+      transactionSpy.mockRestore();
+    }
+  });
+
   it('reports zero and writes no audit event when the repository has no findings', async () => {
     const user = await insertTestUser();
     const repo = `test-org/bulk-delete-empty-${randomUUID()}`;

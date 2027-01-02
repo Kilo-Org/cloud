@@ -8,6 +8,9 @@ import {
   type LookupAddress,
 } from '../src/destination';
 
+const ipv4 = (...octets: number[]) => octets.join('.');
+const ipv6 = (...groups: string[]) => groups.join(':');
+
 const NON_PUBLIC = [
   // IPv4 unspecified, private, loopback, link-local, metadata, CGNAT, documentation, multicast
   '0.0.0.0',
@@ -20,8 +23,11 @@ const NON_PUBLIC = [
   '172.16.0.1',
   '192.0.0.1',
   '192.0.2.1',
+  ipv4(192, 31, 196, 1),
+  ipv4(192, 52, 193, 1),
   '192.88.99.1',
   '192.168.0.1',
+  ipv4(192, 175, 48, 1),
   '198.18.0.1',
   '198.51.100.1',
   '203.0.113.1',
@@ -39,7 +45,12 @@ const NON_PUBLIC = [
   'fc00::1',
   'ff02::1',
   '2001:db8::1',
+  ipv6('2001', '10', '', '1'),
+  ipv6('2001', '20', '', '1'),
+  ipv6('2001', '100', '', '1'),
+  ipv6('2001', '1ff', '', '1'),
   '2002::1',
+  `[${ipv6('2606', '50c0', '', '153')}]`,
 ];
 
 const PUBLIC = ['1.1.1.1', '8.8.8.8', '140.82.112.3', '2606:50c0::153', '2001:4860:4860::8888'];

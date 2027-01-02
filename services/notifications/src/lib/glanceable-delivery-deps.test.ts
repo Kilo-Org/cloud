@@ -20,6 +20,7 @@ const fakeDb = vi.hoisted(() => ({
   retired: [] as Record<string, unknown>[],
   selectCalls: 0,
   selectError: undefined as Error | undefined,
+  lastLimit: undefined as number | undefined,
 }));
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: () => ({
@@ -29,10 +30,13 @@ vi.mock('@kilocode/db/client', () => ({
         from: () => ({
           where: () =>
             Object.assign(Promise.resolve(fakeDb.rows), {
-              orderBy: async () => {
-                if (fakeDb.selectError) throw fakeDb.selectError;
-                return fakeDb.rows;
-              },
+              orderBy: () => ({
+                limit: async (limit: number) => {
+                  fakeDb.lastLimit = limit;
+                  if (fakeDb.selectError) throw fakeDb.selectError;
+                  return fakeDb.rows.slice(0, limit);
+                },
+              }),
             }),
         }),
       };
@@ -703,6 +707,29 @@ describe('glanceableDeliveryDeps widget targets', () => {
 
     expect(vi.mocked(checkWidgetGrantRevocations).mock.calls[0]?.[1]).toEqual(['shared']);
     expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual(['token-a', 'token-b']);
+  });
+
+  it('caps scoped activity token reads at 500 rows', async () => {
+    fakeDb.lastLimit = undefined;
+    fakeDb.rows = Array.from({ length: 501 }, (_, index) =>
+      widgetRow({
+        id: `row-${index}`,
+        token: `token-${index}`,
+        grant_id: null,
+        updated_at: '2026-11-28T00:00:00.000Z',
+      })
+    );
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosWidgetHints?.('user-1', null);
+    } finally {
+      fakeDb.rows = [];
+    }
+
+    expect(fakeDb.lastLimit).toBe(500);
+    expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toHaveLength(500);
   });
 
   it('reads grants in chunks of 200 and keeps a confirmed chunk when another fails', async () => {

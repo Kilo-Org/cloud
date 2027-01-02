@@ -14,10 +14,11 @@ export async function fetchClaudeWithRetry(
   url: string,
   init: () => Promise<RequestInit>,
   retryableStatus: (status: number) => boolean,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch
 ): Promise<Response> {
   for (let attempt = 1; attempt <= CLAUDE_RETRY_MAX_ATTEMPTS; attempt++) {
-    const response = await fetch(url, { ...(await init()), signal, redirect: 'manual' });
+    const response = await fetchImpl(url, { ...(await init()), signal, redirect: 'manual' });
     if (attempt === CLAUDE_RETRY_MAX_ATTEMPTS || !retryableStatus(response.status)) return response;
     const retryAfter = response.headers.get('retry-after');
     const delay =
@@ -28,7 +29,7 @@ export async function fetchClaudeWithRetry(
           : Math.max(0, Date.parse(retryAfter) - Date.now());
     // Return long Retry-After values to the caller rather than retrying early.
     if (!Number.isFinite(delay) || delay > CLAUDE_RETRY_MAX_DELAY_MS) return response;
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     await setTimeout(delay, undefined, { signal });
   }
   // `CLAUDE_RETRY_MAX_ATTEMPTS` is at least 1, so the loop above always returns.

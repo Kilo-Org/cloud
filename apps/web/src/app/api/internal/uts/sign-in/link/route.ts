@@ -1,6 +1,7 @@
 import { captureException } from '@sentry/nextjs';
 import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { errorDetails } from '@/lib/auth/uts-error-details';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { linkAccountToExistingUser } from '@/lib/user';
 import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
@@ -25,42 +26,6 @@ import { WebAuthorityHoldUnavailable } from '@kilocode/web-shared/lib/uts-bff/we
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_LINK_SCOPE, workload: 'uts', caller: 'uts' }];
 const MAX_SIGN_IN_LINK_BODY_BYTES = 32 * 1024;
-const SAFE_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
-
-function errorDetails(error: unknown): {
-  name: string;
-  status?: number;
-  code?: string;
-} {
-  const record =
-    error !== null && typeof error === 'object' ? (error as Record<string, unknown>) : undefined;
-  const rawName =
-    error instanceof Error
-      ? error.name
-      : typeof record?.name === 'string'
-        ? record.name
-        : typeof error;
-  const details: { name: string; status?: number; code?: string } = {
-    name: SAFE_ERROR_CODE.test(rawName) ? rawName : 'Error',
-  };
-  if (typeof record?.status === 'number' && Number.isInteger(record.status)) {
-    details.status = record.status;
-  }
-  const cause =
-    record?.cause !== null && typeof record?.cause === 'object'
-      ? (record.cause as Record<string, unknown>)
-      : undefined;
-  const rawCode =
-    typeof record?.code === 'string'
-      ? record.code
-      : typeof cause?.code === 'string'
-        ? cause.code
-        : undefined;
-  if (rawCode !== undefined && SAFE_ERROR_CODE.test(rawCode)) {
-    details.code = rawCode;
-  }
-  return details;
-}
 
 function json(body: UtsSignInLinkResponse, status = 200): Response {
   return Response.json(body, { status, headers });
@@ -106,6 +71,31 @@ async function executeLink(
   environment: UtsEnvironment
 ): Promise<Response> {
   const webProvider = webAuthProviderId(input.provider);
+  const observedAt = parseUtsProviderObservedAt(input.observedAt);
+
+  // Planning is read-only and depends only on the validated request input, parsed observedAt, and
+  // deployment environment. Start it before the preflight DB gates so import planning overlaps
+  // them, matching the sibling create route. Keep early planning failures handled until the
+  // earlier fail-closed gates have answered; awaiting the original promise preserves precedence.
+  let readContinuity: ReturnType<typeof createUtsImportContinuityReader> | undefined;
+  let planPromise: ReturnType<typeof planLinkImport> | undefined;
+  if (observedAt !== null) {
+    readContinuity = createUtsImportContinuityReader();
+    planPromise = planLinkImport(
+      {
+        provider: input.provider,
+        subject: input.subject,
+        email: input.email,
+        emailVerified: input.emailVerified,
+        clientId: input.clientId,
+        hostedDomain: input.hostedDomain,
+        observedAt,
+        environment,
+      },
+      { readContinuity }
+    );
+    void planPromise.catch(() => undefined);
+  }
 
   const user = await findUserById(input.accountId);
   if (!user) return json({ outcome: 'refused', reason: 'account_not_found' });
@@ -125,28 +115,14 @@ async function executeLink(
     return json({ outcome: 'refused', reason: 'email_blacklisted' });
   }
 
-  const observedAt = parseUtsProviderObservedAt(input.observedAt);
-  if (observedAt === null) {
+  if (observedAt === null || planPromise === undefined || readContinuity === undefined) {
     return json({ outcome: 'refused', reason: 'proof_unavailable' });
   }
 
   // Gate importability (proof parsing, Anaconda mailbox verification, continuity qualification,
   // and identity-contract validity) before writing to Postgres so a link never wedges the account's
   // UTS mirror snapshot into `unsupported_snapshot`.
-  const readContinuity = createUtsImportContinuityReader();
-  const plan = await planLinkImport(
-    {
-      provider: input.provider,
-      subject: input.subject,
-      email: input.email,
-      emailVerified: input.emailVerified,
-      clientId: input.clientId,
-      hostedDomain: input.hostedDomain,
-      observedAt,
-      environment,
-    },
-    { readContinuity }
-  );
+  const plan = await planPromise;
   if (!plan.importable) {
     return plan.retry
       ? json({ outcome: 'retry' })
@@ -182,6 +158,7 @@ async function executeLink(
           device: null,
         },
         ssoAuthority,
+        existingUser: user,
       }
     );
   } catch (error) {

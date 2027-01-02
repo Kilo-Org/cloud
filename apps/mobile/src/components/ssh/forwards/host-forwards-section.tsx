@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
 import { ForwardEditorSheet } from '@/components/ssh/forwards/forward-editor-sheet';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Plug, Plus } from '@/components/ui/icons';
@@ -90,7 +91,7 @@ function ForwardsBody({ hostId, forwards, disabled, onEdit }: ForwardsBodyProps)
     return <Skeleton className="h-14 rounded-xl" />;
   }
   if (forwards.isError) {
-    return <Text className="text-xs text-destructive">{t('ssh.forwards.loadFailed')}</Text>;
+    return <AccessibleStatus message={t('ssh.forwards.loadFailed')} className="text-xs" />;
   }
   if (forwards.data.length === 0) {
     return (

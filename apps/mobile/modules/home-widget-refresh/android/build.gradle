@@ -9,6 +9,11 @@ def androidWidgetName = widgetConfig?.widgets?.getAt(0)?.name
 if (!(androidWidgetName instanceof String) || androidWidgetName.isEmpty()) {
   throw new GradleException('widget-config.json must define widgets[0].name')
 }
+def widgetContract = new JsonSlurper().parse(new File(projectDir, '../../../plugins/home-widget-contract.json'))
+def refreshTaskKey = widgetContract?.refreshTaskKey
+if (!(refreshTaskKey instanceof String) || refreshTaskKey.isEmpty()) {
+  throw new GradleException('home-widget-contract.json must define refreshTaskKey')
+}
 def expoModulesCorePlugin = new File(project(":expo-modules-core").projectDir.absolutePath, "ExpoModulesCorePlugin.gradle")
 apply from: expoModulesCorePlugin
 applyKotlinExpoModulesCorePlugin()
@@ -20,6 +25,7 @@ android {
   buildFeatures { buildConfig true }
   defaultConfig {
     buildConfigField 'String', 'ANDROID_WIDGET_NAME', "\"${androidWidgetName}\""
+    buildConfigField 'String', 'HOME_WIDGET_REFRESH_TASK_KEY', "\"${refreshTaskKey}\""
   }
 }
 dependencies {

@@ -1,4 +1,5 @@
 import {
+  SECRET_CRUD_CONFIRM_RETURN_PARAMS,
   SecretCrudChallengeLookupResultSchema,
   mintBrokerProof,
   validateBrokerProofOptions,
@@ -84,11 +85,11 @@ export function secretCrudChallengeLookup(
     const proofOptions = validateBrokerProofOptions(
       typeof brokerProof === 'function' ? brokerProof() : brokerProof
     );
-    // Opt in to the requester/reason/ticket context (`x-sts-challenge-context: 1` on the
-    // HTTP form of this pattern): this consumer's schema accepts the extra fields, and an
-    // older STS simply ignores the option and answers the legacy six-field view. The caller
-    // proof is a fresh trailing argument, minted per call. The deadline bounds a stalled
-    // service-binding call; a late answer is disposed by raceRpcCall without use.
+    // Opt in to the requester/reason/ticket context solely via the `{ includeContext: true }`
+    // broker RPC option: this consumer's schema accepts the extra fields, and an older STS
+    // simply ignores the option and answers the legacy six-field view. The caller proof is a
+    // fresh trailing argument, minted per call. The deadline bounds a stalled service-binding
+    // call; a late answer is disposed by raceRpcCall without use.
     const raced = await raceRpcCall(
       async () =>
         lookup.call(
@@ -175,9 +176,9 @@ function webReturnUrl(
   // Fragment, never query: the browser strips it from every request, so the single-use
   // code reaches no server, proxy or platform log on the way back.
   const fragment = new URLSearchParams({
-    confirm_code: code,
-    request_id: confirmed.requestId,
-    decision:
+    [SECRET_CRUD_CONFIRM_RETURN_PARAMS.confirmCode]: code,
+    [SECRET_CRUD_CONFIRM_RETURN_PARAMS.requestId]: confirmed.requestId,
+    [SECRET_CRUD_CONFIRM_RETURN_PARAMS.decision]:
       confirmed.action === SECRET_CRUD_APPROVAL_ACTIONS[0]
         ? SECRET_CRUD_DECISIONS[0]
         : SECRET_CRUD_DECISIONS[1],

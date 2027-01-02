@@ -5,6 +5,7 @@ import {
   createSessionManager,
   createUserWebConnection,
   type KiloSessionId,
+  type Part,
   type SessionManager,
   type SessionManagerConfig,
   type SessionSnapshotPageOutcome,
@@ -1025,6 +1026,119 @@ describe.each(['de', 'km'] as const)('ChildSessionSection status copy in %s', ta
 
 // At the display-depth cap the row is a status, not a permission: it paints the
 // catalog's own sentence about the depth that was reached.
+describe('ChildSessionSection model label invalidation', () => {
+  const options = [
+    {
+      id: 'kilo/model',
+      name: 'Catalog Model',
+      displayId: 'model',
+      variants: [],
+      isPreferred: false,
+      showGatewayMetadata: false,
+      provider: { id: 'kilo', name: 'Kilo' },
+      modelRef: { providerID: 'kilo', modelID: 'model' },
+    },
+    {
+      id: 'anthropic/claude',
+      name: 'Anthropic Model',
+      displayId: 'claude',
+      variants: [],
+      isPreferred: false,
+      showGatewayMetadata: false,
+      provider: { id: 'anthropic', name: 'Anthropic' },
+      modelRef: { providerID: 'anthropic', modelID: 'claude' },
+    },
+    {
+      id: 'openai/gpt',
+      name: 'OpenAI Model',
+      displayId: 'gpt',
+      variants: [],
+      isPreferred: false,
+      showGatewayMetadata: false,
+      provider: { id: 'openai', name: 'OpenAI' },
+      modelRef: { providerID: 'openai', modelID: 'gpt' },
+    },
+  ];
+
+  function stepFinish(id: string, providerID: string, modelID: string): Part {
+    return {
+      id,
+      sessionID: 'ses-1',
+      messageID: 'msg-model',
+      type: 'step-finish',
+      reason: 'stop',
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      model: { providerID, modelID },
+    } as unknown as Part;
+  }
+
+  function assistantWith(parts: Part[]): StoredMessage {
+    return {
+      info: {
+        id: 'msg-model',
+        sessionID: 'ses-1',
+        role: 'assistant',
+        time: { created: 1 },
+        parentID: 'msg-user',
+        modelID: 'claude',
+        providerID: 'anthropic',
+        mode: 'code',
+        agent: 'build',
+        path: { cwd: '/', root: '/' },
+        cost: 0,
+        tokens: { total: 0, input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+      parts,
+    };
+  }
+
+  it('updates the live label when a routed part is replaced or removed', async () => {
+    const part = taskPartForSession('prt-live-model', CHILD_SESSION);
+    const text: Part = {
+      id: 'text-1',
+      sessionID: 'ses-1',
+      messageID: 'msg-model',
+      type: 'text',
+      text: 'hello',
+    };
+    const render = (childMessages: StoredMessage[]) =>
+      createElement(ChildSessionSection, {
+        part,
+        childMessages,
+        modelOptions: options,
+        onOpenChildSession: vi.fn<() => void>(),
+      });
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    await act(async () => {
+      await Promise.resolve();
+      ref.current = TestRenderer.create(
+        render([assistantWith([text, stepFinish('sf-1', 'kilo', 'model')])])
+      );
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    mountedCards.push(renderer);
+    const label = () => findByType(renderer.root, 'ChildSessionModelLabel')[0];
+
+    expect(label()?.props.modelLabel).toBe('Catalog Model');
+
+    await act(async () => {
+      renderer.update(render([assistantWith([text, stepFinish('sf-2', 'openai', 'gpt')])]));
+      await Promise.resolve();
+    });
+    expect(label()?.props.modelLabel).toBe('OpenAI Model');
+
+    await act(async () => {
+      renderer.update(render([assistantWith([text])]));
+      await Promise.resolve();
+    });
+    expect(label()?.props.modelLabel).toBe('Anthropic Model');
+  });
+});
+
 describe('ChildSessionMessage nesting-depth status', () => {
   afterEach(async () => {
     await i18n.changeLanguage('en');

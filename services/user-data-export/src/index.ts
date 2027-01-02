@@ -149,7 +149,7 @@ async function userProofUnauthorizedResponse(
   const params = invalidToken ? ['error="invalid_token"'] : [];
   const metadata = userDataExportGate.metadata(userBearerEnv(env));
   if (metadata.status === 200) {
-    const { resource } = (await metadata.json()) as { resource: string };
+    const { resource } = await metadata.json<{ resource: string }>();
     params.push(`resource_metadata="${resource}${RESOURCE_METADATA_PATH}"`);
   }
   return Response.json(

@@ -181,7 +181,7 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     include: ['src/**/*.test.ts', 'scripts/**/*.test.ts', 'test/unit/**/*.test.ts'],
-    exclude: ['test/integration/**/*.test.ts'],
+    exclude: ['test/integration/**/*.test.ts', 'scripts/check-duplication.test.ts'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],

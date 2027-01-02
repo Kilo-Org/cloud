@@ -1,4 +1,5 @@
 import {
+  POSTHOG_MAX_PROJECTED_TEXT_CHARS,
   PosthogFlagStatusValueSchema,
   type PosthogDependentFlagProjection,
   type PosthogFlagProjection,
@@ -9,7 +10,6 @@ import {
 import { z } from 'zod';
 import { redactSensitive } from '../upstream';
 
-const MAX_PROJECTED_TEXT_CHARS = 120;
 const MAX_PROJECTED_LIST_ITEMS = 100;
 
 function normalizePosthogStatus(raw: string): PosthogFlagStatusValue {
@@ -19,9 +19,11 @@ function normalizePosthogStatus(raw: string): PosthogFlagStatusValue {
 
 /**
  * Free-text PostHog fields (names, tags, contexts, payload keys, variant keys) can hold emails or
- * pasted credentials: fields passed through `sanitizeText` are redacted and capped. Only the
- * top-level flag `key` and dependent flag `key` are passed through unchanged; multivariate variant
- * keys are passed through `sanitizeText`.
+ * pasted credentials: fields passed through `sanitizeText` are redacted and capped, while `status`
+ * is normalized via `normalizePosthogStatus`. The top-level flag `key`, dependent flag `key`,
+ * `evaluationRuntime`, and timestamp strings (`createdAt`, `updatedAt`, `lastCalledAt`,
+ * `scheduledAt`, `executedAt`, `endDate`) are passed through unchanged; multivariate variant keys
+ * are passed through `sanitizeText`.
  */
 type RedactText = (text: string) => string;
 
@@ -59,7 +61,7 @@ export function createPosthogUpstreamFlagSchema(
   redact: RedactText = redactSensitive
 ): z.ZodType<PosthogFlagProjection> {
   const sanitizeText = (raw: string): string =>
-    redact(raw).trim().slice(0, MAX_PROJECTED_TEXT_CHARS);
+    redact(raw).trim().slice(0, POSTHOG_MAX_PROJECTED_TEXT_CHARS);
   const sanitizeList = (raw: readonly string[]): string[] =>
     raw.slice(0, MAX_PROJECTED_LIST_ITEMS).map(sanitizeText);
 

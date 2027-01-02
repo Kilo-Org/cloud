@@ -466,6 +466,22 @@ describe('manual rate config', () => {
     expect(await getManualSampleRate(env)).toBe(1);
   });
 
+  it('observes a zero kill-switch rate after the cached full rate expires', async () => {
+    vi.useFakeTimers();
+    try {
+      const { env, configGet } = makeEnv({});
+      configGet.mockResolvedValue('1');
+      expect(await getManualSampleRate(env)).toBe(1);
+      configGet.mockResolvedValue('0');
+      expect(await getManualSampleRate(env)).toBe(1);
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(await getManualSampleRate(env)).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      clearClassifierConfigCache();
+    }
+  });
+
   it('fails closed to zero on a KV read failure and retries the next read', async () => {
     const { env, configGet } = makeEnv({});
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

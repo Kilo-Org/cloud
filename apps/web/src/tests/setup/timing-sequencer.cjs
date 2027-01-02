@@ -2,70 +2,11 @@
 
 const { createRequire } = require('node:module');
 const path = require('node:path');
-
-// Deterministic duration-weighted sharding for `jest --shard`. Heavy suites are mirrored by
-// path (.integration.test., routers/, app/api/); LPT bin-packing spreads them across shards
-// so no shard inherits every slow file.
-
-const INTEGRATION_WEIGHT = 8;
-const ROUTER_WEIGHT = 4;
-const API_ROUTE_WEIGHT = 3;
-const UNIT_WEIGHT = 1;
-
-function testWeight(testPath) {
-  const normalized = testPath.replace(/\\/g, '/');
-  if (/\.integration(?:\.test)?\.[cm]?[jt]sx?$/.test(normalized)) return INTEGRATION_WEIGHT;
-  // Heavy DB-backed lib suites: at UNIT_WEIGHT several collide on one shard
-  // (web-test max 81s vs min 36s). Weight them so LPT spreads each onto its
-  // own shard instead of packing multiple heavy suites together.
-  if (/(?:^|\/)lib\/stripe\//.test(normalized)) return INTEGRATION_WEIGHT;
-  if (/(?:^|\/)lib\/auto-routing-analytics\//.test(normalized)) return INTEGRATION_WEIGHT;
-  if (/(?:^|\/)lib\/integrations\//.test(normalized)) return ROUTER_WEIGHT;
-  if (/(?:^|\/)lib\/kilo-pass\//.test(normalized)) return ROUTER_WEIGHT;
-  if (/(?:^|\/)deletion-queue\//.test(normalized)) return ROUTER_WEIGHT;
-  if (/(?:^|\/)routers\//.test(normalized)) return ROUTER_WEIGHT;
-  if (/(?:^|\/)app\/api\//.test(normalized)) return API_ROUTE_WEIGHT;
-  return UNIT_WEIGHT;
-}
-
-function compareByWeightThenPath(left, right) {
-  const weightDelta = testWeight(right.path) - testWeight(left.path);
-  if (weightDelta !== 0) return weightDelta;
-  if (left.path < right.path) return -1;
-  if (left.path > right.path) return 1;
-  return 0;
-}
-
-/**
- * Longest-processing-time bin-packing: sort tests from heaviest to lightest, then assign each
- * to the currently lightest shard. Ties break on lowest shard index and path, so every shard is
- * deterministic, disjoint, and together cover every test file exactly once.
- */
-function shardTests(tests, { shardIndex, shardCount }) {
-  if (
-    !Number.isInteger(shardCount) ||
-    shardCount < 1 ||
-    !Number.isInteger(shardIndex) ||
-    shardIndex < 1 ||
-    shardIndex > shardCount
-  ) {
-    throw new Error(
-      `timing-sequencer: invalid shard ${shardIndex}/${shardCount}; expected 1 <= index <= count`
-    );
-  }
-  const ordered = [...tests].sort(compareByWeightThenPath);
-  const shards = Array.from({ length: shardCount }, () => []);
-  const loads = new Array(shardCount).fill(0);
-  for (const test of ordered) {
-    let target = 0;
-    for (let index = 1; index < shardCount; index++) {
-      if (loads[index] < loads[target]) target = index;
-    }
-    loads[target] += testWeight(test.path);
-    shards[target].push(test);
-  }
-  return shards[shardIndex - 1];
-}
+const {
+  partitionTests,
+  shardTests,
+  testWeight,
+} = require('../../../../../scripts/ci/web-test-timing-shards.cjs');
 
 function resolveJestTestSequencer() {
   const chains = [
@@ -137,5 +78,6 @@ class TimingSequencer extends BaseSequencer {
 
 module.exports = TimingSequencer;
 module.exports.default = TimingSequencer;
+module.exports.partitionTests = partitionTests;
 module.exports.shardTests = shardTests;
 module.exports.testWeight = testWeight;

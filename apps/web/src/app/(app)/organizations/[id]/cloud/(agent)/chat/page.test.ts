@@ -55,6 +55,7 @@ import type * as UserServer from '@kilocode/web-shared/lib/user/server';
 import type * as NextNavigation from 'next/navigation';
 import type * as ServerComponentAuth from '@/lib/auth/server-component-auth';
 import type * as RedirectToSessionScope from '@/components/cloud-agent-next/server/redirect-to-session-scope';
+import type * as ReadKnownModels from '@/components/cloud-agent-next/server/read-known-models';
 import OrganizationCloudChatPage from './page';
 
 type AuthResult = Awaited<ReturnType<typeof OrganizationAuth.getAuthorizedOrgContext>>;
@@ -73,6 +74,9 @@ const { redirect } = jest.requireMock<typeof NextNavigation>('next/navigation');
 const { redirectToSessionScope } = jest.requireMock<typeof RedirectToSessionScope>(
   '@/components/cloud-agent-next/server/redirect-to-session-scope'
 );
+const { readKnownModels } = jest.requireMock<typeof ReadKnownModels>(
+  '@/components/cloud-agent-next/server/read-known-models'
+);
 const { CloudChatPageWrapperNext } = jest.requireMock<{
   CloudChatPageWrapperNext: unknown;
 }>('./CloudChatPageWrapperNext');
@@ -84,6 +88,21 @@ const mockGetServerComponentAuth = jest.mocked(getServerComponentAuth);
 const mockSignInUrl = jest.mocked(signInUrlWithCallbackPath);
 const mockRedirect = jest.mocked(redirect);
 const mockRedirectToSessionScope = jest.mocked(redirectToSessionScope);
+const mockReadKnownModels = jest.mocked(readKnownModels);
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 beforeAll(() => {
   Reflect.set(globalThis, 'React', React);
@@ -116,6 +135,8 @@ describe('OrganizationCloudChatPage', () => {
       authFailedResponse: null,
     } as never);
     mockRedirectToSessionScope.mockReset();
+    mockReadKnownModels.mockReset();
+    mockReadKnownModels.mockResolvedValue([]);
     mockRedirect.mockClear();
     mockSignInUrl.mockReset();
     const owner = await insertTestUser();
@@ -205,6 +226,161 @@ describe('OrganizationCloudChatPage', () => {
     mockAuth.mockResolvedValue(refusal(401, 'Unauthorized'));
 
     await expect(render(organization.id)).rejects.toThrow('redirect:/users/sign_in');
+  });
+
+  it('starts the session-scope lookup and known-models read before organization authorization resolves', async () => {
+    const member = await insertTestUser();
+    const authDeferred = deferred<AuthResult>();
+    const resolvedAuth = { user: { ...member, role: 'member' }, authFailedResponse: null };
+    mockGetServerComponentAuth.mockResolvedValue(resolvedAuth as never);
+    mockAuth.mockReturnValue(authDeferred.promise);
+    mockRedirectToSessionScope.mockResolvedValue(null);
+
+    const pagePromise = OrganizationCloudChatPage({
+      params: Promise.resolve({ id: organization.id }),
+      searchParams: Promise.resolve({ sessionId: 'ses_12345678901234567890123456' }),
+    });
+    await flushMicrotasks();
+
+    expect(mockAuth).toHaveBeenCalled();
+    expect(mockRedirectToSessionScope).toHaveBeenCalledWith({
+      sessionId: 'ses_12345678901234567890123456',
+      userId: member.id,
+      organizationId: organization.id,
+      anchorMessageId: null,
+      resolvedAuth,
+    });
+    expect(mockReadKnownModels).toHaveBeenCalledWith(member.id);
+
+    authDeferred.resolve({
+      success: true,
+      data: {
+        user: { ...member, role: 'member' },
+        organization,
+        access: { kind: 'member', role: 'member' },
+      },
+    });
+    await pagePromise;
+  });
+
+  it('starts only the known-models read for a chat without a session id', async () => {
+    const member = await insertTestUser();
+    const authDeferred = deferred<AuthResult>();
+    const resolvedAuth = { user: { ...member, role: 'member' }, authFailedResponse: null };
+    mockGetServerComponentAuth.mockResolvedValue(resolvedAuth as never);
+    mockAuth.mockReturnValue(authDeferred.promise);
+
+    const pagePromise = render(organization.id);
+    await flushMicrotasks();
+
+    expect(mockAuth).toHaveBeenCalled();
+    expect(mockReadKnownModels).toHaveBeenCalledWith(member.id);
+    expect(mockRedirectToSessionScope).not.toHaveBeenCalled();
+
+    authDeferred.resolve({
+      success: true,
+      data: {
+        user: { ...member, role: 'member' },
+        organization,
+        access: { kind: 'member', role: 'member' },
+      },
+    });
+    await pagePromise;
+  });
+
+  it('keeps organization authorization failure when the speculative session lookup rejects', async () => {
+    const member = await insertTestUser();
+    mockGetServerComponentAuth.mockResolvedValue({
+      user: { ...member, role: 'member' },
+      authFailedResponse: null,
+    } as never);
+    mockRedirectToSessionScope.mockRejectedValue(new Error('redirect:/other-scope'));
+    mockAuth.mockResolvedValue({
+      ...refusal(403, 'MFA_REQUIRED'),
+      stepUp: {
+        code: 'MFA_REQUIRED',
+        actionClass: 'support_read',
+        purpose: 'session',
+        maxAgeSeconds: 1800,
+      },
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const element = await OrganizationCloudChatPage({
+        params: Promise.resolve({ id: organization.id }),
+        searchParams: Promise.resolve({ sessionId: 'ses_12345678901234567890123456' }),
+      });
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(renderToStaticMarkup(element)).toBe('<div data-step-up="MFA_REQUIRED"></div>');
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('does not start a speculative session lookup for legacy sessions', async () => {
+    const member = await insertTestUser();
+    mockGetServerComponentAuth.mockResolvedValue({
+      user: { ...member, role: 'member' },
+      authFailedResponse: null,
+    } as never);
+    mockAuth.mockResolvedValue({
+      success: true,
+      data: {
+        user: { ...member, role: 'member' },
+        organization,
+        access: { kind: 'member', role: 'member' },
+      },
+    });
+
+    await OrganizationCloudChatPage({
+      params: Promise.resolve({ id: organization.id }),
+      searchParams: Promise.resolve({ sessionId: 'legacy-session' }),
+    });
+
+    expect(mockRedirectToSessionScope).not.toHaveBeenCalled();
+    expect(mockReadKnownModels).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the authorized user id when auth carries no user', async () => {
+    const member = await insertTestUser();
+    const authDeferred = deferred<AuthResult>();
+    mockGetServerComponentAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: null,
+    } as never);
+    mockAuth.mockReturnValue(authDeferred.promise);
+    mockRedirectToSessionScope.mockResolvedValue(null);
+
+    const pagePromise = OrganizationCloudChatPage({
+      params: Promise.resolve({ id: organization.id }),
+      searchParams: Promise.resolve({ sessionId: 'ses_12345678901234567890123456' }),
+    });
+    await flushMicrotasks();
+
+    expect(mockRedirectToSessionScope).not.toHaveBeenCalled();
+    expect(mockReadKnownModels).not.toHaveBeenCalled();
+
+    authDeferred.resolve({
+      success: true,
+      data: {
+        user: { ...member, role: 'member' },
+        organization,
+        access: { kind: 'member', role: 'member' },
+      },
+    });
+    await pagePromise;
+
+    expect(mockRedirectToSessionScope).toHaveBeenCalledTimes(1);
+    expect(mockRedirectToSessionScope).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: member.id })
+    );
+    expect(mockReadKnownModels).toHaveBeenCalledWith(member.id);
   });
 
   it('renders the shell immediately while transcript hydration streams behind Suspense with the resolved auth', async () => {

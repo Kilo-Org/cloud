@@ -40,6 +40,4 @@ const reset = () => {
   }
 };
 
-// Returning instead of calling process.exit keeps the warning annotations that
-// this script writes to stdout from being dropped when the stream is a pipe.
 reset();

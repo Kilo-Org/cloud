@@ -19,27 +19,36 @@ import {
   excludeModelNotFoundSqlCondition,
   modelNotFoundSqlCondition,
 } from '@/lib/code-reviews/model-not-found';
-import { escapeLikePattern } from '@/lib/sql-like';
+import { searchAdminUsers } from '@/lib/admin/user-search';
+import { CODE_REVIEW_CANCELLATION_REASON } from '@/lib/code-reviews/cancellation-reasons';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import {
+  CODE_REVIEW_EXPORT_MAX_ROWS,
   CODE_REVIEW_FALLBACK_ERROR_CATEGORIES,
   CODE_REVIEW_TERMINAL_REASON_LABELS,
   OWNERSHIP_TYPES,
   RETRY_ACCOUNTING_MODES,
+  computeCodeReviewTerminalRates,
   isAllAttemptsMode,
   type CodeReviewErrorAnalysisData,
   type CodeReviewErrorCategory,
+  type CodeReviewExportCursor,
   type CodeReviewExportRow,
   type CodeReviewOverviewStats,
   type CodeReviewPerformanceRow,
+  type CodeReviewOwnership,
   type CodeReviewQueueHealthData,
+  type CodeReviewWaitTimeRow,
   type OwnershipType,
 } from '@/app/admin/api/code-reviews/contracts';
 import {
   organizationActionTarget,
-  recordAdminAction,
+  recordCoalescedAdminAction,
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { adminCodeReviewExportAuditRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+
+const CODE_REVIEW_EXPORT_AUDIT_WINDOW_MS = 5 * 60_000;
 
 function billingErrorCondition(terminalReasonColumn: PgColumn, errorMessageColumn: PgColumn): SQL {
   return (
@@ -227,6 +236,42 @@ const FilterSchema = z
   .object(FilterSchemaShape)
   .refine(hasAscendingDateInterval, intervalOrderValidation)
   .refine(hasBoundedDateInterval, intervalLengthValidation);
+
+// Postgres timestamptz text can include up to microsecond precision and a
+// ±15:59 offset (or Z). Keep the literal string so pagination never rounds
+// through JavaScript Date millisecond precision.
+const POSTGRES_TIMESTAMP_PATTERN =
+  /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:0\d|1[0-4]|15)(?::?[0-5]\d)?)$/;
+
+const CodeReviewExportCursorSchema = z.object({
+  createdAt: z
+    .string()
+    .regex(POSTGRES_TIMESTAMP_PATTERN, 'Cursor createdAt must be a Postgres timestamp'),
+  id: z.string().uuid(),
+  attemptNumber: z.number().int().positive().optional(),
+});
+
+const ExportDataFilterSchema = z
+  .object({
+    ...FilterSchemaShape,
+    limit: z.number().int().min(1).max(CODE_REVIEW_EXPORT_MAX_ROWS).optional(),
+    cursor: CodeReviewExportCursorSchema.optional(),
+  })
+  .refine(hasAscendingDateInterval, intervalOrderValidation)
+  .refine(hasBoundedDateInterval, intervalLengthValidation)
+  .superRefine((input, ctx) => {
+    if (
+      isAllAttemptsMode(input.retryAccountingMode) &&
+      input.cursor &&
+      input.cursor.attemptNumber === undefined
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['cursor', 'attemptNumber'],
+        message: 'Cursor attemptNumber is required in all_attempts mode',
+      });
+    }
+  });
 const DashboardFilterSchema = z
   .object({
     ...FilterSchemaShape,
@@ -275,7 +320,7 @@ function buildOwnershipFilter(
   return conditions.length > 0 ? and(...conditions) : undefined;
 }
 
-const ownershipTypeExpr = sql<string>`CASE WHEN ${cloud_agent_code_reviews.owned_by_organization_id} IS NOT NULL THEN 'organization' ELSE 'personal' END`;
+const ownershipTypeExpr = sql<CodeReviewOwnership>`CASE WHEN ${cloud_agent_code_reviews.owned_by_organization_id} IS NOT NULL THEN 'organization' ELSE 'personal' END`;
 const waitSecondsExpr = sql<number>`EXTRACT(EPOCH FROM (${cloud_agent_code_reviews.started_at} - ${cloud_agent_code_reviews.created_at}))`;
 const validStartedWaitCondition = sql`${cloud_agent_code_reviews.started_at} IS NOT NULL AND ${cloud_agent_code_reviews.started_at} >= ${cloud_agent_code_reviews.created_at}`;
 const attemptWaitSecondsExpr = sql<number>`EXTRACT(EPOCH FROM (${cloud_agent_code_review_attempts.started_at} - ${cloud_agent_code_review_attempts.created_at}))`;
@@ -346,32 +391,158 @@ function buildBaseConditions(input: FilterInput): SQL[] {
   return conditions;
 }
 
-type DashboardOverviewStats = {
+function buildExportCursorCondition(input: {
+  retryAccountingMode?: FilterInput['retryAccountingMode'];
+  cursor?: CodeReviewExportCursor;
+}): SQL | undefined {
+  const cursor = input.cursor;
+  if (!cursor) return undefined;
+
+  const createdAt = cloud_agent_code_reviews.created_at;
+  const id = cloud_agent_code_reviews.id;
+  const createdAtBound = sql`${createdAt} <= ${cursor.createdAt}::timestamptz`;
+
+  if (isAllAttemptsMode(input.retryAccountingMode)) {
+    const attemptNumber = cursor.attemptNumber;
+    if (attemptNumber === undefined) return undefined;
+    return and(
+      createdAtBound,
+      sql`(${createdAt} < ${cursor.createdAt}::timestamptz OR (${createdAt} = ${cursor.createdAt}::timestamptz AND (${id} < ${cursor.id}::uuid OR (${id} = ${cursor.id}::uuid AND ${cloud_agent_code_review_attempts.attempt_number} < ${attemptNumber}))))`
+    );
+  }
+
+  return and(
+    createdAtBound,
+    sql`(${createdAt} < ${cursor.createdAt}::timestamptz OR (${createdAt} = ${cursor.createdAt}::timestamptz AND ${id} < ${cursor.id}::uuid))`
+  );
+}
+
+type RetryAccountingConfig = ReturnType<typeof getRetryAccountingConfig>;
+
+function buildDurationExpr(config: RetryAccountingConfig): SQL {
+  return sql`EXTRACT(EPOCH FROM (${config.completedAt}::timestamp - ${config.startedAt}::timestamp))`;
+}
+
+function buildPerformanceCondition(config: RetryAccountingConfig): SQL {
+  return sql`${config.table.status} = 'completed' AND ${config.completedAt} IS NOT NULL AND ${config.startedAt} IS NOT NULL`;
+}
+
+function buildCoreOutcomeCountColumns(config: RetryAccountingConfig) {
+  const { table, excludeBilling, excludeModelUnavailable, modelUnavailable } = config;
+  return {
+    total_reviews: sql<number>`COUNT(*)`,
+    completed_count: sql<number>`COUNT(*) FILTER (WHERE ${table.status} = 'completed')`,
+    // Exclude billing errors from system failure count — they get their own KPI
+    failed_count: sql<number>`COUNT(*) FILTER (WHERE ${table.status} = 'failed' AND ${excludeBilling} AND ${excludeModelUnavailable})`,
+    cancelled_count: sql<number>`COUNT(*) FILTER (WHERE ${table.status} = 'cancelled' OR (${table.status} = 'failed' AND ${modelUnavailable}))`,
+    interrupted_count: sql<number>`COUNT(*) FILTER (WHERE ${table.status} = 'interrupted')`,
+    in_progress_count: sql<number>`COUNT(*) FILTER (WHERE ${table.status} IN (${nonTerminalCodeReviewStatusListSql()}))`,
+  };
+}
+
+function buildDailyAggregateColumns(config: RetryAccountingConfig) {
+  const { table, billingError } = config;
+  return {
+    ...buildCoreOutcomeCountColumns(config),
+    // Billing errors (402): not system failures, not cancellations — separate bucket
+    billing_error_count: sql<number>`COUNT(*) FILTER (WHERE ${table.status} = 'failed' AND ${billingError})`,
+  };
+}
+
+function buildWaitCoreAggregateColumns(config: RetryAccountingConfig, appliedInWhere = false) {
+  const { waitCondition, waitSeconds } = config;
+  const filter = appliedInWhere ? sql`` : sql` FILTER (WHERE ${waitCondition})`;
+  return {
+    wait_started_count: sql<number>`COUNT(*)${filter}`,
+    avg_wait_seconds: sql<number>`AVG(${waitSeconds})${filter}`,
+    p95_wait_seconds: sql<number>`percentile_cont(0.95) WITHIN GROUP (ORDER BY ${waitSeconds})${filter}`,
+  };
+}
+
+function buildWaitTimeAggregateColumns(config: RetryAccountingConfig, appliedInWhere = false) {
+  const { waitCondition, waitSeconds } = config;
+  const filter = appliedInWhere ? sql`` : sql` FILTER (WHERE ${waitCondition})`;
+  return {
+    ...buildWaitCoreAggregateColumns(config, appliedInWhere),
+    wait_p50_seconds: sql<number>`percentile_cont(0.5) WITHIN GROUP (ORDER BY ${waitSeconds})${filter}`,
+  };
+}
+
+function buildOverviewExtraAggregateColumns(config: RetryAccountingConfig) {
+  const { table, completedAt, startedAt, waitCondition, waitSeconds, createdAt } = config;
+  return {
+    // Reaped reviews get completed_at stamped at reap time, ~48h+ after they
+    // started, so a handful of them would dominate an average built from
+    // minutes-long real runs. They are closures, not measurements.
+    avg_duration_seconds: sql<number>`AVG(${buildDurationExpr(config)}) FILTER (WHERE ${completedAt} IS NOT NULL AND ${startedAt} IS NOT NULL AND COALESCE(${table.terminal_reason}, '') <> 'abandoned')`,
+    p99_wait_seconds: sql<number>`percentile_cont(0.99) WITHIN GROUP (ORDER BY ${waitSeconds}) FILTER (WHERE ${waitCondition})`,
+    max_wait_seconds: sql<number>`MAX(${waitSeconds}) FILTER (WHERE ${waitCondition})`,
+    within_5m_wait_count: sql<number>`COUNT(*) FILTER (WHERE ${waitCondition} AND ${startedAt} <= ${createdAt} + INTERVAL '5 minutes')`,
+  };
+}
+
+function buildPerformanceAggregateColumns(config: RetryAccountingConfig, appliedInWhere = false) {
+  const durationExpr = buildDurationExpr(config);
+  const filter = appliedInWhere ? sql`` : sql` FILTER (WHERE ${buildPerformanceCondition(config)})`;
+  return {
+    perf_avg_seconds: sql<number>`AVG(${durationExpr})${filter}`,
+    perf_p50_seconds: sql<number>`percentile_cont(0.5) WITHIN GROUP (ORDER BY ${durationExpr})${filter}`,
+    perf_p90_seconds: sql<number>`percentile_cont(0.9) WITHIN GROUP (ORDER BY ${durationExpr})${filter}`,
+    perf_count: sql<number>`COUNT(*)${filter}`,
+  };
+}
+
+type CoreOutcomeCountRow = {
   total_reviews: number;
   completed_count: number;
   failed_count: number;
   cancelled_count: number;
   interrupted_count: number;
   in_progress_count: number;
-  avg_duration_seconds: number;
-  wait_started_count: number;
-  avg_wait_seconds: number;
-  p95_wait_seconds: number;
-  p99_wait_seconds: number;
-  max_wait_seconds: number;
-  within_5m_wait_count: number;
   billing_error_count: number;
 };
 
-type DashboardAggregateRow = DashboardOverviewStats & {
-  day: string | null;
-  ownership_type: 'personal' | 'organization' | null;
-  wait_p50_seconds: number;
+type WaitCoreAggregateRow = {
+  wait_started_count: number;
+  avg_wait_seconds: number;
+  p95_wait_seconds: number;
+};
+
+type PerformanceAggregateRow = {
   perf_avg_seconds: number;
   perf_p50_seconds: number;
   perf_p90_seconds: number;
   perf_count: number;
 };
+
+type DashboardOverviewStats = CoreOutcomeCountRow &
+  WaitCoreAggregateRow & {
+    avg_duration_seconds: number;
+    p99_wait_seconds: number;
+    max_wait_seconds: number;
+    within_5m_wait_count: number;
+  };
+
+type DashboardAggregateRow = DashboardOverviewStats &
+  PerformanceAggregateRow & {
+    day: string | null;
+    ownership_type: CodeReviewOwnership | null;
+    wait_p50_seconds: number;
+  };
+
+type DailyStatsRow = CoreOutcomeCountRow & { day: string };
+
+type WaitTimeStatsRow = WaitCoreAggregateRow & {
+  day: string;
+  ownership_type: CodeReviewOwnership;
+  wait_p50_seconds: number;
+};
+
+type OwnershipBreakdownRow = Pick<
+  CoreOutcomeCountRow,
+  'total_reviews' | 'completed_count' | 'failed_count'
+> &
+  WaitCoreAggregateRow & { ownership_type: CodeReviewOwnership };
 
 const EMPTY_DASHBOARD_OVERVIEW: DashboardOverviewStats = {
   total_reviews: 0,
@@ -404,8 +575,13 @@ function mapOverviewStats(
   const waitStartedCount = Number(stats.wait_started_count) || 0;
   const withinFiveMinuteWaitCount = Number(stats.within_5m_wait_count) || 0;
 
-  const terminalCount =
-    completedCount + failedCount + interruptedCount + cancelledCount + billingErrorCount;
+  const rates = computeCodeReviewTerminalRates({
+    completed: completedCount,
+    failed: failedCount,
+    cancelled: cancelledCount,
+    interrupted: interruptedCount,
+    billingErrors: billingErrorCount,
+  });
 
   return {
     totalReviews: total,
@@ -416,10 +592,7 @@ function mapOverviewStats(
     interruptedCount,
     inProgressCount,
     billingErrorCount,
-    billingRate: terminalCount > 0 ? (billingErrorCount / terminalCount) * 100 : 0,
-    successRate: terminalCount > 0 ? (completedCount / terminalCount) * 100 : 0,
-    failureRate: terminalCount > 0 ? ((failedCount + interruptedCount) / terminalCount) * 100 : 0,
-    cancelledRate: terminalCount > 0 ? (cancelledCount / terminalCount) * 100 : 0,
+    ...rates,
     avgDurationSeconds: Number(stats.avg_duration_seconds) || 0,
     waitStartedCount,
     avgWaitSeconds: Number(stats.avg_wait_seconds) || 0,
@@ -431,51 +604,66 @@ function mapOverviewStats(
   };
 }
 
+function mapDailyStatsRow(row: DailyStatsRow) {
+  return {
+    day: row.day,
+    total: Number(row.total_reviews) || 0,
+    completed: Number(row.completed_count) || 0,
+    failed: Number(row.failed_count) || 0,
+    cancelled: Number(row.cancelled_count) || 0,
+    interrupted: Number(row.interrupted_count) || 0,
+    inProgress: Number(row.in_progress_count) || 0,
+    billingErrors: Number(row.billing_error_count) || 0,
+  };
+}
+
+function mapPerformanceRow(row: PerformanceAggregateRow & { day: string }) {
+  return {
+    day: row.day,
+    avgSeconds: Number(row.perf_avg_seconds) || 0,
+    p50Seconds: Number(row.perf_p50_seconds) || 0,
+    p90Seconds: Number(row.perf_p90_seconds) || 0,
+    count: Number(row.perf_count) || 0,
+  };
+}
+
+function mapWaitTimeRow(row: WaitTimeStatsRow): CodeReviewWaitTimeRow {
+  return {
+    day: row.day,
+    ownershipType: row.ownership_type,
+    avgSeconds: Number(row.avg_wait_seconds) || 0,
+    p50Seconds: Number(row.wait_p50_seconds) || 0,
+    p95Seconds: Number(row.p95_wait_seconds) || 0,
+    count: Number(row.wait_started_count) || 0,
+  };
+}
+
+function mapOwnershipBreakdownRow(row: OwnershipBreakdownRow) {
+  return {
+    type: row.ownership_type,
+    count: Number(row.total_reviews) || 0,
+    completed: Number(row.completed_count) || 0,
+    failed: Number(row.failed_count) || 0,
+    waitStartedCount: Number(row.wait_started_count) || 0,
+    avgWaitSeconds: Number(row.avg_wait_seconds) || 0,
+    p95WaitSeconds: Number(row.p95_wait_seconds) || 0,
+  };
+}
+
 async function getDashboardAggregateData(input: FilterInput) {
   const config = getRetryAccountingConfig(input);
   const conditions = buildBaseConditions(input);
   const dayExpr = accountingDayExpr(input);
-  const {
-    table: statusTable,
-    billingError,
-    excludeBilling,
-    excludeModelUnavailable,
-    modelUnavailable,
-    startedAt: durationStartedAt,
-    completedAt: durationCompletedAt,
-    waitCondition,
-    waitSeconds,
-    createdAt: waitCreatedAt,
-    startedAt: waitStartedAt,
-  } = config;
-
-  const durationExpr = sql`EXTRACT(EPOCH FROM (${durationCompletedAt}::timestamp - ${durationStartedAt}::timestamp))`;
-  const performanceCondition = sql`${statusTable.status} = 'completed' AND ${durationCompletedAt} IS NOT NULL AND ${durationStartedAt} IS NOT NULL`;
   const groupingSets = sql`GROUPING SETS ((${dayExpr}), (${dayExpr}, ${ownershipTypeExpr}), (${ownershipTypeExpr}), ())`;
 
   const query = db
     .select({
       day: sql<string | null>`${dayExpr}::date::text`,
       ownership_type: sql<'personal' | 'organization' | null>`${ownershipTypeExpr}`,
-      total_reviews: sql<number>`COUNT(*)`,
-      completed_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'completed')`,
-      failed_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'failed' AND ${excludeBilling} AND ${excludeModelUnavailable})`,
-      cancelled_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'cancelled' OR (${statusTable.status} = 'failed' AND ${modelUnavailable}))`,
-      interrupted_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'interrupted')`,
-      in_progress_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} IN (${nonTerminalCodeReviewStatusListSql()}))`,
-      avg_duration_seconds: sql<number>`AVG(${durationExpr}) FILTER (WHERE ${durationCompletedAt} IS NOT NULL AND ${durationStartedAt} IS NOT NULL AND COALESCE(${statusTable.terminal_reason}, '') <> 'abandoned')`,
-      wait_started_count: sql<number>`COUNT(*) FILTER (WHERE ${waitCondition})`,
-      avg_wait_seconds: sql<number>`AVG(${waitSeconds}) FILTER (WHERE ${waitCondition})`,
-      p95_wait_seconds: sql<number>`percentile_cont(0.95) WITHIN GROUP (ORDER BY ${waitSeconds}) FILTER (WHERE ${waitCondition})`,
-      p99_wait_seconds: sql<number>`percentile_cont(0.99) WITHIN GROUP (ORDER BY ${waitSeconds}) FILTER (WHERE ${waitCondition})`,
-      max_wait_seconds: sql<number>`MAX(${waitSeconds}) FILTER (WHERE ${waitCondition})`,
-      within_5m_wait_count: sql<number>`COUNT(*) FILTER (WHERE ${waitCondition} AND ${waitStartedAt} <= ${waitCreatedAt} + INTERVAL '5 minutes')`,
-      billing_error_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'failed' AND ${billingError})`,
-      wait_p50_seconds: sql<number>`percentile_cont(0.5) WITHIN GROUP (ORDER BY ${waitSeconds}) FILTER (WHERE ${waitCondition})`,
-      perf_avg_seconds: sql<number>`AVG(${durationExpr}) FILTER (WHERE ${performanceCondition})`,
-      perf_p50_seconds: sql<number>`percentile_cont(0.5) WITHIN GROUP (ORDER BY ${durationExpr}) FILTER (WHERE ${performanceCondition})`,
-      perf_p90_seconds: sql<number>`percentile_cont(0.9) WITHIN GROUP (ORDER BY ${durationExpr}) FILTER (WHERE ${performanceCondition})`,
-      perf_count: sql<number>`COUNT(*) FILTER (WHERE ${performanceCondition})`,
+      ...buildDailyAggregateColumns(config),
+      ...buildWaitTimeAggregateColumns(config),
+      ...buildOverviewExtraAggregateColumns(config),
+      ...buildPerformanceAggregateColumns(config),
     })
     .from(cloud_agent_code_reviews);
 
@@ -490,61 +678,37 @@ async function getDashboardAggregateData(input: FilterInput) {
   const overview = mapOverviewStats(input, overviewRow ?? EMPTY_DASHBOARD_OVERVIEW);
 
   const dayRows = rows
-    .filter(row => row.day !== null && row.ownership_type === null)
-    .sort((a, b) => String(a.day).localeCompare(String(b.day)));
+    .filter(
+      (row): row is DashboardAggregateRow & { day: string; ownership_type: null } =>
+        row.day !== null && row.ownership_type === null
+    )
+    .sort((a, b) => a.day.localeCompare(b.day));
 
-  const daily = dayRows.map(row => ({
-    day: row.day as string,
-    total: Number(row.total_reviews) || 0,
-    completed: Number(row.completed_count) || 0,
-    failed: Number(row.failed_count) || 0,
-    cancelled: Number(row.cancelled_count) || 0,
-    interrupted: Number(row.interrupted_count) || 0,
-    inProgress: Number(row.in_progress_count) || 0,
-    billingErrors: Number(row.billing_error_count) || 0,
-  }));
+  const daily = dayRows.map(row => mapDailyStatsRow(row));
 
   const performance = dayRows
     .filter(row => (Number(row.perf_count) || 0) > 0)
-    .map(row => ({
-      day: row.day as string,
-      avgSeconds: Number(row.perf_avg_seconds) || 0,
-      p50Seconds: Number(row.perf_p50_seconds) || 0,
-      p90Seconds: Number(row.perf_p90_seconds) || 0,
-      count: Number(row.perf_count) || 0,
-    }));
+    .map(row => mapPerformanceRow(row));
 
   const waitTime = rows
     .filter(
-      row =>
+      (row): row is DashboardAggregateRow & { day: string; ownership_type: CodeReviewOwnership } =>
         row.day !== null && row.ownership_type !== null && (Number(row.wait_started_count) || 0) > 0
     )
     .sort((a, b) => {
-      const dayCompare = String(a.day).localeCompare(String(b.day));
+      const dayCompare = a.day.localeCompare(b.day);
       if (dayCompare !== 0) return dayCompare;
-      return String(a.ownership_type).localeCompare(String(b.ownership_type));
+      return a.ownership_type.localeCompare(b.ownership_type);
     })
-    .map(row => ({
-      day: row.day as string,
-      ownershipType: row.ownership_type as 'personal' | 'organization',
-      avgSeconds: Number(row.avg_wait_seconds) || 0,
-      p50Seconds: Number(row.wait_p50_seconds) || 0,
-      p95Seconds: Number(row.p95_wait_seconds) || 0,
-      count: Number(row.wait_started_count) || 0,
-    }));
+    .map(row => mapWaitTimeRow(row));
 
   const ownershipBreakdown = rows
-    .filter(row => row.day === null && row.ownership_type !== null)
-    .sort((a, b) => String(a.ownership_type).localeCompare(String(b.ownership_type)))
-    .map(row => ({
-      type: row.ownership_type as 'personal' | 'organization',
-      count: Number(row.total_reviews) || 0,
-      completed: Number(row.completed_count) || 0,
-      failed: Number(row.failed_count) || 0,
-      waitStartedCount: Number(row.wait_started_count) || 0,
-      avgWaitSeconds: Number(row.avg_wait_seconds) || 0,
-      p95WaitSeconds: Number(row.p95_wait_seconds) || 0,
-    }));
+    .filter(
+      (row): row is DashboardAggregateRow & { day: null; ownership_type: CodeReviewOwnership } =>
+        row.day === null && row.ownership_type !== null
+    )
+    .sort((a, b) => a.ownership_type.localeCompare(b.ownership_type))
+    .map(row => mapOwnershipBreakdownRow(row));
 
   return { overview, daily, performance, waitTime, ownershipBreakdown };
 }
@@ -621,6 +785,23 @@ async function getQueueHealthStatsData(
   };
 }
 
+function cancellationReasonSqlLiteral(reason: string): SQL {
+  return sql.raw(`'${reason.replaceAll("'", "''")}'`);
+}
+
+const cancellationReasonLabel = {
+  modelUnavailable: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.modelUnavailable),
+  superseded: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.superseded),
+  streamTimeout: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.streamTimeout),
+  explicitlyCancelled: cancellationReasonSqlLiteral(
+    CODE_REVIEW_CANCELLATION_REASON.explicitlyCancelled
+  ),
+  processKilled: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.processKilled),
+  userInterrupted: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.userInterrupted),
+  noReasonProvided: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.noReasonProvided),
+  other: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.other),
+};
+
 async function getCancellationAnalysisData(input: FilterInput) {
   const config = getRetryAccountingConfig(input);
   const { createdAt, table: statusTable, modelUnavailable } = config;
@@ -631,14 +812,14 @@ async function getCancellationAnalysisData(input: FilterInput) {
   ] as SQL[];
 
   const cancellationReasonExpr = sql<string>`CASE
-    WHEN ${statusTable.terminal_reason} = 'model_not_found' OR ${statusTable.error_message} ILIKE '%model not found%' THEN 'Model no longer available'
-    WHEN ${statusTable.terminal_reason} = 'superseded' OR ${statusTable.error_message} ILIKE '%superseded%' THEN 'Superseded by new commit'
-    WHEN ${statusTable.error_message} ILIKE '%stream timeout%' THEN 'Stream timeout'
-    WHEN ${statusTable.terminal_reason} = 'user_cancelled' OR ${statusTable.error_message} ILIKE '%cancelled%' OR ${statusTable.error_message} ILIKE '%canceled%' THEN 'Explicitly cancelled'
-    WHEN ${statusTable.error_message} ILIKE '%killed%' OR ${statusTable.error_message} ILIKE '%sigkill%' OR ${statusTable.error_message} ILIKE '%sigterm%' THEN 'Process killed'
-    WHEN ${statusTable.terminal_reason} = 'interrupted' OR ${statusTable.error_message} ILIKE '%interrupted%' THEN 'User interrupted'
-    WHEN ${statusTable.error_message} IS NULL THEN 'No reason provided'
-    ELSE 'Other'
+    WHEN ${modelUnavailable} THEN ${cancellationReasonLabel.modelUnavailable}
+    WHEN ${statusTable.terminal_reason} = 'superseded' OR ${statusTable.error_message} ILIKE '%superseded%' THEN ${cancellationReasonLabel.superseded}
+    WHEN ${statusTable.error_message} ILIKE '%stream timeout%' THEN ${cancellationReasonLabel.streamTimeout}
+    WHEN ${statusTable.terminal_reason} = 'user_cancelled' OR ${statusTable.error_message} ILIKE '%cancelled%' OR ${statusTable.error_message} ILIKE '%canceled%' THEN ${cancellationReasonLabel.explicitlyCancelled}
+    WHEN ${statusTable.error_message} ILIKE '%killed%' OR ${statusTable.error_message} ILIKE '%sigkill%' OR ${statusTable.error_message} ILIKE '%sigterm%' THEN ${cancellationReasonLabel.processKilled}
+    WHEN ${statusTable.terminal_reason} = 'interrupted' OR ${statusTable.error_message} ILIKE '%interrupted%' THEN ${cancellationReasonLabel.userInterrupted}
+    WHEN ${statusTable.error_message} IS NULL THEN ${cancellationReasonLabel.noReasonProvided}
+    ELSE ${cancellationReasonLabel.other}
   END`;
 
   const query = db
@@ -863,41 +1044,12 @@ export const adminCodeReviewsRouter = createTRPCRouter({
   getOverviewStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
     const config = getRetryAccountingConfig(input);
     const conditions = buildBaseConditions(input);
-    const {
-      table: statusTable,
-      billingError,
-      excludeBilling,
-      excludeModelUnavailable,
-      modelUnavailable,
-      startedAt: durationStartedAt,
-      completedAt: durationCompletedAt,
-      waitCondition,
-      waitSeconds,
-      createdAt: waitCreatedAt,
-      startedAt: waitStartedAt,
-    } = config;
 
     const query = db
       .select({
-        total_reviews: sql<number>`COUNT(*)`,
-        completed_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'completed')`,
-        // Exclude billing errors from system failure count — they get their own KPI
-        failed_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'failed' AND ${excludeBilling} AND ${excludeModelUnavailable})`,
-        cancelled_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'cancelled' OR (${statusTable.status} = 'failed' AND ${modelUnavailable}))`,
-        interrupted_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'interrupted')`,
-        in_progress_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} IN (${nonTerminalCodeReviewStatusListSql()}))`,
-        // Reaped reviews get completed_at stamped at reap time, ~48h+ after they
-        // started, so a handful of them would dominate an average built from
-        // minutes-long real runs. They are closures, not measurements.
-        avg_duration_seconds: sql<number>`AVG(EXTRACT(EPOCH FROM (${durationCompletedAt}::timestamp - ${durationStartedAt}::timestamp))) FILTER (WHERE ${durationCompletedAt} IS NOT NULL AND ${durationStartedAt} IS NOT NULL AND COALESCE(${statusTable.terminal_reason}, '') <> 'abandoned')`,
-        wait_started_count: sql<number>`COUNT(*) FILTER (WHERE ${waitCondition})`,
-        avg_wait_seconds: sql<number>`AVG(${waitSeconds}) FILTER (WHERE ${waitCondition})`,
-        p95_wait_seconds: sql<number>`percentile_cont(0.95) WITHIN GROUP (ORDER BY ${waitSeconds}) FILTER (WHERE ${waitCondition})`,
-        p99_wait_seconds: sql<number>`percentile_cont(0.99) WITHIN GROUP (ORDER BY ${waitSeconds}) FILTER (WHERE ${waitCondition})`,
-        max_wait_seconds: sql<number>`MAX(${waitSeconds}) FILTER (WHERE ${waitCondition})`,
-        within_5m_wait_count: sql<number>`COUNT(*) FILTER (WHERE ${waitCondition} AND ${waitStartedAt} <= ${waitCreatedAt} + INTERVAL '5 minutes')`,
-        // Billing errors (402): not system failures, not cancellations — separate bucket
-        billing_error_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'failed' AND ${billingError})`,
+        ...buildDailyAggregateColumns(config),
+        ...buildWaitCoreAggregateColumns(config),
+        ...buildOverviewExtraAggregateColumns(config),
       })
       .from(cloud_agent_code_reviews);
 
@@ -907,69 +1059,18 @@ export const adminCodeReviewsRouter = createTRPCRouter({
           .where(and(...conditions))
       : await query.where(and(...conditions));
 
-    const stats = result[0];
-    const total = Number(stats.total_reviews) || 0;
-    const completedCount = Number(stats.completed_count) || 0;
-    const failedCount = Number(stats.failed_count) || 0;
-    const cancelledCount = Number(stats.cancelled_count) || 0;
-    const interruptedCount = Number(stats.interrupted_count) || 0;
-    const inProgressCount = Number(stats.in_progress_count) || 0;
-    const billingErrorCount = Number(stats.billing_error_count) || 0;
-    const waitStartedCount = Number(stats.wait_started_count) || 0;
-    const withinFiveMinuteWaitCount = Number(stats.within_5m_wait_count) || 0;
-
-    // Calculate rates over terminal states only (completed, failed, interrupted, cancelled, billing errors)
-    // In-progress states (pending, queued, running) are excluded as they haven't finished yet
-    // billingErrorCount is excluded from failedCount but included in terminal count
-    const terminalCount =
-      completedCount + failedCount + interruptedCount + cancelledCount + billingErrorCount;
-
-    return {
-      totalReviews: total,
-      retryAccountingMode: input.retryAccountingMode,
-      completedCount,
-      failedCount,
-      cancelledCount,
-      interruptedCount,
-      inProgressCount,
-      billingErrorCount,
-      billingRate: terminalCount > 0 ? (billingErrorCount / terminalCount) * 100 : 0,
-      successRate: terminalCount > 0 ? (completedCount / terminalCount) * 100 : 0,
-      failureRate: terminalCount > 0 ? ((failedCount + interruptedCount) / terminalCount) * 100 : 0,
-      cancelledRate: terminalCount > 0 ? (cancelledCount / terminalCount) * 100 : 0,
-      avgDurationSeconds: Number(stats.avg_duration_seconds) || 0,
-      waitStartedCount,
-      avgWaitSeconds: Number(stats.avg_wait_seconds) || 0,
-      p95WaitSeconds: Number(stats.p95_wait_seconds) || 0,
-      p99WaitSeconds: Number(stats.p99_wait_seconds) || 0,
-      maxWaitSeconds: Number(stats.max_wait_seconds) || 0,
-      waitWithinFiveMinuteRate:
-        waitStartedCount > 0 ? (withinFiveMinuteWaitCount / waitStartedCount) * 100 : 0,
-    };
+    return mapOverviewStats(input, result[0] ?? EMPTY_DASHBOARD_OVERVIEW);
   }),
 
   getDailyStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
     const config = getRetryAccountingConfig(input);
     const conditions = buildBaseConditions(input);
     const dayExpr = accountingDayExpr(input);
-    const {
-      table: statusTable,
-      billingError,
-      excludeBilling,
-      excludeModelUnavailable,
-      modelUnavailable,
-    } = config;
 
     const query = db
       .select({
         day: sql<string>`${dayExpr}::date::text`,
-        total: sql<number>`COUNT(*)`,
-        completed: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'completed')`,
-        failed: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'failed' AND ${excludeBilling} AND ${excludeModelUnavailable})`,
-        cancelled: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'cancelled' OR (${statusTable.status} = 'failed' AND ${modelUnavailable}))`,
-        interrupted: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'interrupted')`,
-        in_progress: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} IN (${nonTerminalCodeReviewStatusListSql()}))`,
-        billing_errors: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'failed' AND ${billingError})`,
+        ...buildDailyAggregateColumns(config),
       })
       .from(cloud_agent_code_reviews);
 
@@ -984,64 +1085,11 @@ export const adminCodeReviewsRouter = createTRPCRouter({
           .groupBy(dayExpr)
           .orderBy(dayExpr);
 
-    return result.map(row => ({
-      day: row.day,
-      total: Number(row.total) || 0,
-      completed: Number(row.completed) || 0,
-      failed: Number(row.failed) || 0,
-      cancelled: Number(row.cancelled) || 0,
-      interrupted: Number(row.interrupted) || 0,
-      inProgress: Number(row.in_progress) || 0,
-      billingErrors: Number(row.billing_errors) || 0,
-    }));
+    return result.map(mapDailyStatsRow);
   }),
 
   getCancellationAnalysis: adminProcedure.input(FilterSchema).query(async ({ input }) => {
-    const config = getRetryAccountingConfig(input);
-    const { createdAt, table: statusTable, modelUnavailable } = config;
-
-    const conditions = [
-      sql`(${statusTable.status} = 'cancelled' OR (${statusTable.status} = 'failed' AND ${modelUnavailable}))`,
-      ...buildBaseConditions(input),
-    ] as SQL[];
-
-    const cancellationReasonExpr = sql<string>`CASE
-      WHEN ${modelUnavailable} THEN 'Model no longer available'
-      WHEN ${statusTable.terminal_reason} = 'superseded' OR ${statusTable.error_message} ILIKE '%superseded%' THEN 'Superseded by new commit'
-      WHEN ${statusTable.error_message} ILIKE '%stream timeout%' THEN 'Stream timeout'
-      WHEN ${statusTable.terminal_reason} = 'user_cancelled' OR ${statusTable.error_message} ILIKE '%cancelled%' OR ${statusTable.error_message} ILIKE '%canceled%' THEN 'Explicitly cancelled'
-      WHEN ${statusTable.error_message} ILIKE '%killed%' OR ${statusTable.error_message} ILIKE '%sigkill%' OR ${statusTable.error_message} ILIKE '%sigterm%' THEN 'Process killed'
-      WHEN ${statusTable.terminal_reason} = 'interrupted' OR ${statusTable.error_message} ILIKE '%interrupted%' THEN 'User interrupted'
-      WHEN ${statusTable.error_message} IS NULL THEN 'No reason provided'
-      ELSE 'Other'
-    END`;
-
-    const query = db
-      .select({
-        reason: cancellationReasonExpr,
-        count: sql<number>`COUNT(*)`,
-        first_occurrence: sql<string>`MIN(${createdAt})::text`,
-        last_occurrence: sql<string>`MAX(${createdAt})::text`,
-      })
-      .from(cloud_agent_code_reviews);
-
-    const reasons = config.allAttempts
-      ? await query
-          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
-          .where(and(...conditions))
-          .groupBy(cancellationReasonExpr)
-          .orderBy(desc(sql`COUNT(*)`))
-      : await query
-          .where(and(...conditions))
-          .groupBy(cancellationReasonExpr)
-          .orderBy(desc(sql`COUNT(*)`));
-
-    return reasons.map(row => ({
-      reason: row.reason,
-      count: Number(row.count) || 0,
-      firstOccurrence: row.first_occurrence,
-      lastOccurrence: row.last_occurrence,
-    }));
+    return getCancellationAnalysisData(input);
   }),
 
   getErrorAnalysis: adminProcedure.input(FilterSchema).query(async ({ input }) => {
@@ -1115,23 +1163,15 @@ export const adminCodeReviewsRouter = createTRPCRouter({
   getUserSegmentation: adminProcedure.input(FilterSchema).query(async ({ input }) => {
     const baseConditions = buildBaseConditions(input);
     const config = getRetryAccountingConfig(input);
-    const {
-      table: statusTable,
-      excludeBilling,
-      excludeModelUnavailable,
-      waitCondition,
-      waitSeconds,
-    } = config;
+    const outcomeColumns = buildCoreOutcomeCountColumns(config);
 
     const ownershipBreakdownQuery = db
       .select({
         ownership_type: ownershipTypeExpr,
-        count: sql<number>`COUNT(*)`,
-        completed: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'completed')`,
-        failed: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'failed' AND ${excludeBilling} AND ${excludeModelUnavailable})`,
-        wait_started_count: sql<number>`COUNT(*) FILTER (WHERE ${waitCondition})`,
-        avg_wait_seconds: sql<number>`AVG(${waitSeconds}) FILTER (WHERE ${waitCondition})`,
-        p95_wait_seconds: sql<number>`percentile_cont(0.95) WITHIN GROUP (ORDER BY ${waitSeconds}) FILTER (WHERE ${waitCondition})`,
+        total_reviews: outcomeColumns.total_reviews,
+        completed_count: outcomeColumns.completed_count,
+        failed_count: outcomeColumns.failed_count,
+        ...buildWaitCoreAggregateColumns(config),
       })
       .from(cloud_agent_code_reviews);
 
@@ -1149,15 +1189,7 @@ export const adminCodeReviewsRouter = createTRPCRouter({
     ]);
 
     return {
-      ownershipBreakdown: ownershipBreakdown.map(row => ({
-        type: row.ownership_type,
-        count: Number(row.count) || 0,
-        completed: Number(row.completed) || 0,
-        failed: Number(row.failed) || 0,
-        waitStartedCount: Number(row.wait_started_count) || 0,
-        avgWaitSeconds: Number(row.avg_wait_seconds) || 0,
-        p95WaitSeconds: Number(row.p95_wait_seconds) || 0,
-      })),
+      ownershipBreakdown: ownershipBreakdown.map(mapOwnershipBreakdownRow),
       topUsers,
       topOrgs,
     };
@@ -1165,7 +1197,7 @@ export const adminCodeReviewsRouter = createTRPCRouter({
 
   getWaitTimeStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
     const config = getRetryAccountingConfig(input);
-    const { waitCondition, waitSeconds } = config;
+    const { waitCondition } = config;
     const conditions = [...buildBaseConditions(input), waitCondition] as SQL[];
 
     const dayExpr = accountingDayExpr(input);
@@ -1174,10 +1206,7 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       .select({
         day: sql<string>`${dayExpr}::date::text`,
         ownership_type: ownershipTypeExpr,
-        avg_seconds: sql<number>`AVG(${waitSeconds})`,
-        p50_seconds: sql<number>`percentile_cont(0.5) WITHIN GROUP (ORDER BY ${waitSeconds})`,
-        p95_seconds: sql<number>`percentile_cont(0.95) WITHIN GROUP (ORDER BY ${waitSeconds})`,
-        count: sql<number>`COUNT(*)`,
+        ...buildWaitTimeAggregateColumns(config, true),
       })
       .from(cloud_agent_code_reviews);
 
@@ -1192,37 +1221,20 @@ export const adminCodeReviewsRouter = createTRPCRouter({
           .groupBy(dayExpr, ownershipTypeExpr)
           .orderBy(dayExpr, ownershipTypeExpr);
 
-    return result.map(row => ({
-      day: row.day,
-      ownershipType: row.ownership_type,
-      avgSeconds: Number(row.avg_seconds) || 0,
-      p50Seconds: Number(row.p50_seconds) || 0,
-      p95Seconds: Number(row.p95_seconds) || 0,
-      count: Number(row.count) || 0,
-    }));
+    const waitTime: CodeReviewWaitTimeRow[] = result.map(mapWaitTimeRow);
+    return waitTime;
   }),
 
   getPerformanceStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
     const config = getRetryAccountingConfig(input);
-    const { table: statusTable, startedAt, completedAt } = config;
+    const conditions = [...buildBaseConditions(input), buildPerformanceCondition(config)] as SQL[];
 
-    const conditions = [
-      eq(statusTable.status, 'completed'),
-      ...buildBaseConditions(input),
-      isNotNull(completedAt),
-      isNotNull(startedAt),
-    ] as SQL[];
-
-    const durationExpr = sql`EXTRACT(EPOCH FROM (${completedAt}::timestamp - ${startedAt}::timestamp))`;
     const dayExpr = accountingDayExpr(input);
 
     const query = db
       .select({
         day: sql<string>`${dayExpr}::date::text`,
-        avg_seconds: sql<number>`AVG(${durationExpr})`,
-        p50_seconds: sql<number>`percentile_cont(0.5) WITHIN GROUP (ORDER BY ${durationExpr})`,
-        p90_seconds: sql<number>`percentile_cont(0.9) WITHIN GROUP (ORDER BY ${durationExpr})`,
-        count: sql<number>`COUNT(*)`,
+        ...buildPerformanceAggregateColumns(config, true),
       })
       .from(cloud_agent_code_reviews);
 
@@ -1237,29 +1249,42 @@ export const adminCodeReviewsRouter = createTRPCRouter({
           .groupBy(dayExpr)
           .orderBy(dayExpr);
 
-    const performance: CodeReviewPerformanceRow[] = result.map(row => ({
-      day: row.day,
-      avgSeconds: Number(row.avg_seconds) || 0,
-      p50Seconds: Number(row.p50_seconds) || 0,
-      p90Seconds: Number(row.p90_seconds) || 0,
-      count: Number(row.count) || 0,
-    }));
+    const performance: CodeReviewPerformanceRow[] = result.map(mapPerformanceRow);
     return performance;
   }),
 
-  getExportData: adminProcedure.input(FilterSchema).query(async ({ input, ctx }) => {
-    await recordAdminAction(ctx, {
-      action: 'code_review.export_data.view',
-      target: input.userId
-        ? userActionTarget(input.userId)
-        : input.organizationId
-          ? organizationActionTarget(input.organizationId)
-          : null,
-      message: 'Viewed code review export data',
-      metadata: { retryAccountingMode: input.retryAccountingMode },
-    });
+  getExportData: adminProcedure.input(ExportDataFilterSchema).query(async ({ input, ctx }) => {
+    // Every page stays auditable, including client-supplied cursors, while the
+    // filter window coalesces the pages of one export into a single entry.
+    await recordCoalescedAdminAction(
+      ctx,
+      {
+        action: 'code_review.export_data.view',
+        target: input.userId
+          ? userActionTarget(input.userId)
+          : input.organizationId
+            ? organizationActionTarget(input.organizationId)
+            : null,
+        message: 'Viewed code review export data',
+        metadata: { retryAccountingMode: input.retryAccountingMode },
+      },
+      {
+        windowKey: adminCodeReviewExportAuditRedisKey({
+          adminUserId: ctx.user.id,
+          startDate: input.startDate,
+          endDate: input.endDate,
+          userId: input.userId,
+          organizationId: input.organizationId,
+          ownershipType: input.ownershipType,
+          retryAccountingMode: input.retryAccountingMode,
+        }),
+        windowMs: CODE_REVIEW_EXPORT_AUDIT_WINDOW_MS,
+      }
+    );
 
     const conditions = buildBaseConditions(input);
+    const limit = input.limit ?? CODE_REVIEW_EXPORT_MAX_ROWS;
+    const cursorCondition = buildExportCursorCondition(input);
 
     if (isAllAttemptsMode(input.retryAccountingMode)) {
       const cappedReviewIds = db.$with('capped_review_ids').as(
@@ -1273,9 +1298,9 @@ export const adminCodeReviewsRouter = createTRPCRouter({
             cloud_agent_code_review_attempts,
             eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
           )
-          .where(and(...conditions))
-          .orderBy(desc(cloud_agent_code_reviews.created_at))
-          .limit(10000)
+          .where(and(...conditions, ...(cursorCondition ? [cursorCondition] : [])))
+          .orderBy(desc(cloud_agent_code_reviews.created_at), desc(cloud_agent_code_reviews.id))
+          .limit(limit)
       );
 
       const rows: CodeReviewExportRow[] = await db
@@ -1313,11 +1338,13 @@ export const adminCodeReviewsRouter = createTRPCRouter({
           cloud_agent_code_review_attempts,
           eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
         )
-        .where(and(...conditions))
+        .where(and(...conditions, ...(cursorCondition ? [cursorCondition] : [])))
         .orderBy(
           desc(cloud_agent_code_reviews.created_at),
+          desc(cloud_agent_code_reviews.id),
           desc(cloud_agent_code_review_attempts.attempt_number)
-        );
+        )
+        .limit(limit);
       return rows;
     }
 
@@ -1339,9 +1366,9 @@ export const adminCodeReviewsRouter = createTRPCRouter({
         session_id: cloud_agent_code_reviews.session_id,
       })
       .from(cloud_agent_code_reviews)
-      .where(and(...conditions))
-      .orderBy(desc(cloud_agent_code_reviews.created_at))
-      .limit(10000);
+      .where(and(...conditions, ...(cursorCondition ? [cursorCondition] : [])))
+      .orderBy(desc(cloud_agent_code_reviews.created_at), desc(cloud_agent_code_reviews.id))
+      .limit(limit);
     return rows;
   }),
 
@@ -1374,24 +1401,12 @@ export const adminCodeReviewsRouter = createTRPCRouter({
   searchUsers: adminProcedure
     .input(z.object({ query: z.string().min(1) }))
     .query(async ({ input }) => {
-      const escapedQuery = escapeLikePattern(input.query);
-      const result = await db
-        .select({
-          id: kilocode_users.id,
-          email: kilocode_users.google_user_email,
-          name: kilocode_users.google_user_name,
-        })
-        .from(kilocode_users)
-        .where(
-          or(
-            ilike(kilocode_users.google_user_email, `%${escapedQuery}%`),
-            ilike(kilocode_users.google_user_name, `%${escapedQuery}%`),
-            eq(kilocode_users.id, input.query)
-          )
-        )
-        .limit(20);
-
-      return result;
+      const users = await searchAdminUsers(input.query, 20);
+      return users.map(user => ({
+        id: user.id,
+        email: user.google_user_email,
+        name: user.google_user_name,
+      }));
     }),
 
   searchOrganizations: adminProcedure

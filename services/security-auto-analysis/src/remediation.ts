@@ -60,6 +60,8 @@ import {
   ApplyAutoRemediationCommandSchema,
   CancelRemediationRequestSchema,
   ManualRemediationStartRequestSchema,
+  escapeUntrustedBlockText,
+  escapeUntrustedJson,
   resolveSecurityAgentModels,
   toSecurityAgentCommandOwner,
   type ApplyAutoRemediationCommand,
@@ -115,7 +117,7 @@ import {
   CloudAgentPrepareAuthError,
   cloudAgentPrepareHeaders,
 } from './cloud-agent-prepare-auth.js';
-import { type QueueOwner, type SecurityAgentConfig } from './types.js';
+import { findingMatchesOwner, type QueueOwner, type SecurityAgentConfig } from './types.js';
 
 const REMEDIATION_LAUNCH_MAX_ATTEMPTS = 3;
 // The dispatcher cron runs every minute, so a contended row is not selected again at once.
@@ -262,12 +264,6 @@ function ownerFromFinding(finding: SecurityFindingRecord): QueueOwner | null {
     return { type: 'org', id: finding.owned_by_organization_id };
   if (finding.owned_by_user_id) return { type: 'user', id: finding.owned_by_user_id };
   return null;
-}
-
-function findingMatchesOwner(finding: SecurityFindingRecord, owner: QueueOwner): boolean {
-  return owner.type === 'org'
-    ? finding.owned_by_organization_id === owner.id
-    : finding.owned_by_user_id === owner.id;
 }
 
 function ownerValues(owner: QueueOwner) {
@@ -467,14 +463,6 @@ function buildFindingUrl(env: Env, findingId: string): string {
   const baseUrl =
     env.SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL?.replace(/\/$/, '') ?? 'https://app.kilo.ai';
   return `${baseUrl}/security-agent/findings?findingId=${findingId}`;
-}
-
-function escapeUntrustedJson(value: unknown): string {
-  return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
-}
-
-function escapeUntrustedBlockText(value: string): string {
-  return value.replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 export function buildRemediationPrompt(params: {
@@ -1901,13 +1889,13 @@ async function verifyPr(params: {
     }
   );
   if (!response.ok) return null;
-  const pr = (await response.json()) as {
+  const pr = await response.json<{
     number?: number;
     html_url?: string;
     draft?: boolean;
     base?: { ref?: string };
     head?: { ref?: string; repo?: { id?: number; full_name?: string } };
-  };
+  }>();
   if (pr.number !== parsedUrl.number) return null;
   if (pr.head?.ref !== params.attempt.branch_name) return null;
   if (
@@ -1954,13 +1942,15 @@ async function recoverPrByExpectedBranch(params: {
     }
   );
   if (!response.ok) return null;
-  const prs = (await response.json()) as Array<{
-    number?: number;
-    html_url?: string;
-    draft?: boolean;
-    base?: { ref?: string };
-    head?: { ref?: string; repo?: { id?: number; full_name?: string } };
-  }>;
+  const prs = await response.json<
+    Array<{
+      number?: number;
+      html_url?: string;
+      draft?: boolean;
+      base?: { ref?: string };
+      head?: { ref?: string; repo?: { id?: number; full_name?: string } };
+    }>
+  >();
   const matches = prs.filter(
     pr =>
       pr.head?.ref === params.attempt.branch_name &&

@@ -298,9 +298,6 @@ async function detectorIds(
   });
 }
 
-/** Session ids come from a header capped at `GATEWAY_HEADER_VALUE_MAX_LENGTH`. */
-const USAGE_SESSION_MAX_LENGTH = GATEWAY_HEADER_VALUE_MAX_LENGTH;
-
 type UsageDimensions = {
   requestedModel: string | null;
   projectId: string | null;
@@ -311,7 +308,7 @@ function usageDimensions(usageWrite: EnkryptUsageWrite): UsageDimensions {
   return {
     requestedModel: usageWrite.requestedModel?.slice(0, USAGE_DIMENSION_MAX_LENGTH) || null,
     projectId: usageWrite.projectId?.slice(0, USAGE_DIMENSION_MAX_LENGTH) || null,
-    sessionId: usageWrite.sessionId?.slice(0, USAGE_SESSION_MAX_LENGTH) || null,
+    sessionId: usageWrite.sessionId?.slice(0, GATEWAY_HEADER_VALUE_MAX_LENGTH) || null,
   };
 }
 

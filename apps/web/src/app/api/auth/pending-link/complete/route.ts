@@ -127,13 +127,18 @@ function redirectTargetFor(kind: string, provider: string, callbackPath: string 
 
 export const GET = withRestTiming('/api/auth/pending-link/complete', async () => {
   const secret = await readPendingLinkSecret();
-  const row = secret ? await getPendingLinkBySecret(secret) : null;
-  if (!secret || !row) {
+  if (!secret) {
     await clearPendingLinkCookie();
     return redirectTo(`${pendingLinkPageUrl}?error=${PENDING_LINK_ERROR_CODES.expired}`);
   }
-
-  const session = await getUserFromSessionForCredentialIssuance();
+  const [row, session] = await Promise.all([
+    getPendingLinkBySecret(secret),
+    getUserFromSessionForCredentialIssuance(),
+  ]);
+  if (!row) {
+    await clearPendingLinkCookie();
+    return redirectTo(`${pendingLinkPageUrl}?error=${PENDING_LINK_ERROR_CODES.expired}`);
+  }
   // A session that could not be checked is not a missing one: the retryable 503 keeps the
   // pending link and its cookie for the retry.
   if (session.sessionCheckUnavailable) {
@@ -176,8 +181,18 @@ async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): P
   }
 
   const secret = await readPendingLinkSecret();
-  const row = secret ? await getPendingLinkBySecret(secret) : null;
-  if (!secret || !row) {
+  if (!secret) {
+    await clearPendingLinkCookie();
+    return NextResponse.json<PendingLinkErrorResponse>(
+      { error: PENDING_LINK_ERROR_CODES.expired },
+      { status: 404 }
+    );
+  }
+  const [row, session] = await Promise.all([
+    getPendingLinkBySecret(secret),
+    getUserFromSessionForCredentialIssuance(),
+  ]);
+  if (!row) {
     await clearPendingLinkCookie();
     return NextResponse.json<PendingLinkErrorResponse>(
       { error: PENDING_LINK_ERROR_CODES.expired },
@@ -187,7 +202,6 @@ async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): P
   attempt.userId = row.kilo_user_id;
   attempt.method = row.provider;
 
-  const session = await getUserFromSessionForCredentialIssuance();
   const sessionUser = session.user;
   // A refusal row hashes the email of the account the link names; the session
   // already holds it when it is that account. A failed read leaves the hash

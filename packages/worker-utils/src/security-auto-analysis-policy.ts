@@ -14,6 +14,7 @@ export {
   AnalysisModeSchema,
   AutoDismissConfidenceThresholdSchema,
   DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
+  DEFAULT_SECURITY_MODEL,
   DEFAULT_SECURITY_AGENT_CONFIG,
   DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
   DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
@@ -109,6 +110,8 @@ export {
   canAutoDismissExtraction,
   createFallbackExtraction,
   enforceExtractionGuardrails,
+  escapeUntrustedBlockText,
+  escapeUntrustedJson,
   parseExtractionResult,
 } from './security-finding-extraction';
 export type {

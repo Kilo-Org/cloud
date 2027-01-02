@@ -51,7 +51,7 @@ const ROLE_LABEL_KEYS = {
   admin: 'organization.members.roles.admin',
   member: 'organization.members.roles.member',
   billing_manager: 'organization.members.roles.billingManager',
-} as const;
+} as const satisfies Record<OrgRole, string>;
 
 export function roleLabel(role: OrgRole): string {
   return i18n.t(ROLE_LABEL_KEYS[role]);

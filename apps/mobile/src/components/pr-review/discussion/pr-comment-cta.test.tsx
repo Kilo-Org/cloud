@@ -24,7 +24,12 @@ vi.mock('react-i18next', async importOriginal => {
 
 const insetsState = vi.hoisted(() => ({ bottom: 0 }));
 const platformState = vi.hoisted(() => ({ OS: 'ios' }));
-const keyboardState = vi.hoisted(() => ({ height: 0 }));
+const keyboardState = vi.hoisted(() => ({
+  height: 0,
+  subscriptions: 0,
+  selectorSubscriptions: 0,
+  wholeStateSubscriptions: 0,
+}));
 
 vi.mock('react-native', () => ({
   View: 'View',
@@ -32,7 +37,20 @@ vi.mock('react-native', () => ({
 }));
 
 vi.mock('react-native-keyboard-controller', () => ({
-  useKeyboardState: () => ({ height: keyboardState.height, isVisible: keyboardState.height > 0 }),
+  // Selector-aware and returning the full snapshot when called without a
+  // selector, matching the real hook: an accidental whole-state subscription
+  // then feeds an object into the lift math instead of silently keeping the
+  // old height behavior.
+  useKeyboardState: (selector?: (state: { height: number; isVisible: boolean }) => unknown) => {
+    keyboardState.subscriptions += 1;
+    const snapshot = { height: keyboardState.height, isVisible: keyboardState.height > 0 };
+    if (selector) {
+      keyboardState.selectorSubscriptions += 1;
+      return selector(snapshot);
+    }
+    keyboardState.wholeStateSubscriptions += 1;
+    return snapshot;
+  },
 }));
 
 vi.mock('@/components/keyboard-lift-view', () => ({ KeyboardLiftView: 'KeyboardLiftView' }));
@@ -108,6 +126,9 @@ describe('PrCommentCta', () => {
     platformState.OS = 'ios';
     insetsState.bottom = 0;
     keyboardState.height = 0;
+    keyboardState.subscriptions = 0;
+    keyboardState.selectorSubscriptions = 0;
+    keyboardState.wholeStateSubscriptions = 0;
     BASE_PROPS.onPress.mockClear();
   });
 
@@ -138,13 +159,16 @@ describe('PrCommentCta', () => {
     expect(paddingValues(renderer)).toEqual([50]);
   });
 
-  it('lifts above the keyboard while it is open', () => {
+  it('lifts above the keyboard while it is open with a height-only subscription', () => {
     keyboardState.height = 300;
     const renderer = mountCta();
     // The lift carries the keyboard's own height. On iOS the reported frame
     // already reaches the screen bottom, so the lift takes no inset correction.
     const lift = liftView(renderer);
     expect(lift.props.height).toBe(300);
+    expect(keyboardState.subscriptions).toBe(1);
+    expect(keyboardState.selectorSubscriptions).toBe(1);
+    expect(keyboardState.wholeStateSubscriptions).toBe(0);
   });
 
   it("reduces the lift by the inset the bar's own padding already covers", () => {
@@ -170,6 +194,10 @@ describe('PrCommentCta', () => {
     expect(renderer.root.findAll(node => String(node.type) === 'KeyboardLiftView')).toHaveLength(0);
     // The bar itself still renders; only the lift wrapper is gone.
     expect(renderer.root.find(node => String(node.type) === 'Button')).toBeDefined();
+    // The gated-off bar must not hold a global keyboard subscription at all.
+    expect(keyboardState.subscriptions).toBe(0);
+    expect(keyboardState.selectorSubscriptions).toBe(0);
+    expect(keyboardState.wholeStateSubscriptions).toBe(0);
     // useDetailScreenBottomPadding floors the reported inset: max(0, 16) + 16.
     expect(paddingValues(renderer)).toEqual([32]);
   });

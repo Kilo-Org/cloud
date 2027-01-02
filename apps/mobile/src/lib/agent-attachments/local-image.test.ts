@@ -75,6 +75,12 @@ describe('encodeLocalImage', () => {
     });
     expect(manipulator.options).toEqual([{ maxWidth: 1568, maxHeight: 1568 }]);
     expect(manipulator.resizes).toEqual([]);
+    expect(image.saveAsync).toHaveBeenCalledTimes(1);
+    expect(image.saveAsync).toHaveBeenCalledWith({
+      format: 'jpeg',
+      compress: 0.8,
+      base64: true,
+    });
     expect(image.release).toHaveBeenCalledOnce();
   });
 

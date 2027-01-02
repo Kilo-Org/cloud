@@ -21,23 +21,37 @@ import {
 } from '@/components/agents/new-session-repository-state';
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
+import {
+  bitbucketRepositoryQueryOptions,
+  forceRefreshRepositoryProvider,
+  githubRepositoryQueryOptions,
+  gitlabRepositoryQueryOptions,
+  hasOrganizationRepositoryScope,
+  REPOSITORY_QUERY_STALE_TIME_MS,
+  repositoryScopeOrganizationId,
+} from '@/lib/cloud-agent-repository-queries';
 import { useRecentAgentRepositories } from '@/lib/hooks/use-agent-sessions';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
-import {
-  openAuthorizationAndWaitForReturn,
-  reportLateLaunchFailure,
-} from '@/lib/pr-review/connect-gate-platform';
+import { runProviderConnectFlow } from '@/lib/provider-connect-flow';
 import { toRepositoryLookupKey } from '@/lib/repo-key';
 import { classifyProviderErrorCode } from '@/lib/code-reviewer-status';
 import { useGitHubReposRefresh } from '@/lib/use-github-repos-refresh';
+import { readTrpcErrorField } from '@/lib/trpc-error';
 import { shouldToastRepositoryRefreshFailure } from '@/lib/use-github-repos-refresh-helpers';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
 type UseNewSessionReposArgs = {
   organizationId: string | undefined;
+  /**
+   * Whether the provider and recent-repository queries may run. Defaults to
+   * true so existing callers keep their eager mount behavior; a deferred
+   * caller turns it on when its picker opens.
+   */
+  enabled?: boolean;
 };
 
 type UseNewSessionReposResult = {
@@ -77,23 +91,6 @@ type UseNewSessionReposResult = {
 };
 
 /**
- * How long a provider's repository list stays fresh. Without it the three
- * queries take the query client's `staleTime: 0` default and refetch a full
- * repository list per provider on every mount of the new-session form, for
- * data that changes at the rate of a repository being connected.
- *
- * This window is never the only way the lists update: every explicit
- * invalidation path still writes fresh results into the same `forceRefresh:
- * false` keys, so the next mount reads them instead of refetching —
- * `refreshReposForceFresh` (through `fetchQuery` on its own `forceRefresh:
- * true` keys at `staleTime: 0`), `forceFreshGitLab` and `forceFreshBitbucket`
- * (`setQueryData` on the normal keys), and the connect/return flow
- * (`useGitHubReposRefresh.performForceFresh` and
- * `openAuthorizationAndWaitForReturn`).
- */
-const NEW_SESSION_REPOS_STALE_TIME_MS = 5 * 60 * 1000;
-
-/**
  * How long the three provider lists may stay in their first load before the
  * repository region stops waiting for them.
  *
@@ -111,58 +108,34 @@ export const PROVIDER_QUERY_SETTLE_BOUND_MS = CONTROL_PLANE_DEADLINE_MS;
 
 export function useNewSessionRepos({
   organizationId,
+  enabled = true,
 }: UseNewSessionReposArgs): UseNewSessionReposResult {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const pushOnce = useSinglePushRoute();
 
-  const githubQuery = useQuery(
-    organizationId
-      ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions(
-          {
-            organizationId,
-            forceRefresh: false,
-          },
-          { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-        )
-      : trpc.cloudAgentNext.listGitHubRepositories.queryOptions(
-          {
-            forceRefresh: false,
-          },
-          { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-        )
-  );
+  const listQueryArgs = {
+    organizationId,
+    input: { forceRefresh: false },
+    options: { staleTime: REPOSITORY_QUERY_STALE_TIME_MS },
+  };
+  const githubQuery = useQuery({
+    ...githubRepositoryQueryOptions(trpc, listQueryArgs),
+    enabled,
+  });
 
-  const gitlabQuery = useQuery(
-    organizationId
-      ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions(
-          {
-            organizationId,
-            forceRefresh: false,
-          },
-          { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-        )
-      : trpc.cloudAgentNext.listGitLabRepositories.queryOptions(
-          {
-            forceRefresh: false,
-          },
-          { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-        )
-  );
+  const gitlabQuery = useQuery({
+    ...gitlabRepositoryQueryOptions(trpc, listQueryArgs),
+    enabled,
+  });
 
   // Bitbucket is organization-only: the query is disabled without an org.
   const bitbucketQuery = useQuery({
-    ...trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryOptions(
-      {
-        organizationId: organizationId ?? '',
-        forceRefresh: false,
-      },
-      { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-    ),
-    enabled: Boolean(organizationId),
+    ...bitbucketRepositoryQueryOptions(trpc, listQueryArgs),
+    enabled: hasOrganizationRepositoryScope(organizationId) && enabled,
   });
 
-  const { data: recentRepoData } = useRecentAgentRepositories({ organizationId });
+  const { data: recentRepoData } = useRecentAgentRepositories({ organizationId, enabled });
 
   const {
     openGitHubIntegration,
@@ -302,66 +275,44 @@ export function useNewSessionRepos({
   // ── Force-fresh per-provider refresh ──────────────────────────────
   const [isRefreshingProviders, setIsRefreshingProviders] = useState(false);
 
-  const forceFreshGitLab = useCallback(async () => {
-    const fresh = await queryClient.query({
-      ...(organizationId
-        ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions({
-            organizationId,
-            forceRefresh: true,
-          })
-        : trpc.cloudAgentNext.listGitLabRepositories.queryOptions({
-            forceRefresh: true,
-          })),
-      staleTime: 0,
-    });
-    queryClient.setQueryData(
-      organizationId
-        ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryKey({
-            organizationId,
-            forceRefresh: false,
-          })
-        : trpc.cloudAgentNext.listGitLabRepositories.queryKey({
-            forceRefresh: false,
-          }),
-      fresh
-    );
-  }, [organizationId, trpc, queryClient]);
+  const forceFreshGitLab = useCallback(
+    async (epoch: number = currentAuthEpoch()) => {
+      await forceRefreshRepositoryProvider({
+        trpc,
+        queryClient,
+        provider: 'gitlab',
+        organizationId,
+        epoch,
+      });
+    },
+    [organizationId, trpc, queryClient]
+  );
 
-  const forceFreshBitbucket = useCallback(async () => {
-    if (!organizationId) {
-      return;
-    }
-    const fresh = await queryClient.query({
-      ...trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryOptions({
+  const forceFreshBitbucket = useCallback(
+    async (epoch: number = currentAuthEpoch()) => {
+      await forceRefreshRepositoryProvider({
+        trpc,
+        queryClient,
+        provider: 'bitbucket',
         organizationId,
-        forceRefresh: true,
-      }),
-      staleTime: 0,
-    });
-    // A non-`available` force-fresh result is a refresh failure, not a
-    // cacheable snapshot: writing it over an existing `available` cache would
-    // clear good rows on a transient Bitbucket outage. Throw so
-    // `refreshReposForceFresh` toasts `couldNotRefreshRepositories`.
-    if (fresh.status !== 'available') {
-      throw new Error('Bitbucket repositories are not available');
-    }
-    queryClient.setQueryData(
-      trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey({
-        organizationId,
-        forceRefresh: false,
-      }),
-      fresh
-    );
-  }, [organizationId, trpc, queryClient]);
+        epoch,
+      });
+    },
+    [organizationId, trpc, queryClient]
+  );
 
   const refreshReposForceFresh = useCallback(async () => {
+    const epoch = currentAuthEpoch();
     setIsRefreshingProviders(true);
     try {
       const results = await Promise.allSettled([
         refreshGitHubForceFresh(),
-        forceFreshGitLab(),
-        forceFreshBitbucket(),
+        forceFreshGitLab(epoch),
+        forceFreshBitbucket(epoch),
       ]);
+      if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+        return;
+      }
       // Every provider that failed in this refresh adds its rejection, and
       // they share one toast. An ended session shows its own toast instead.
       const failures = results.flatMap((result): unknown[] =>
@@ -390,25 +341,18 @@ export function useNewSessionRepos({
   const connectingProviderRef = useRef<RepositoryPlatform | null>(null);
 
   const openGitLabIntegration = useCallback(async () => {
-    try {
-      const url = await appShellHandoffUrl({
+    const scope = repositoryScopeOrganizationId(organizationId);
+    await runProviderConnectFlow({
+      target: {
         page: 'integration',
         platform: 'gitlab',
-        ...(organizationId ? { organizationId } : {}),
-      });
-      const wait = await openAuthorizationAndWaitForReturn(url);
-      reportLateLaunchFailure(wait, {
-        onFailure: () => {
-          announcingToast.error(i18n.t('codeReviewer.providerConnect.gitlabError'));
-        },
-      });
-      await forceFreshGitLab();
-    } catch (error: unknown) {
-      // An ended session shows its own toast over the login screen.
-      if (!isExpectedAuthFailure(error)) {
-        announcingToast.error(i18n.t('codeReviewer.providerConnect.gitlabError'));
-      }
-    }
+        ...(scope === null ? {} : { organizationId: scope }),
+      },
+      launchFailureMessageKey: 'codeReviewer.providerConnect.gitlabError',
+      refresh: forceFreshGitLab,
+      refreshFailureMessageKey: error =>
+        isExpectedAuthFailure(error) ? null : 'codeReviewer.providerConnect.gitlabError',
+    });
   }, [organizationId, forceFreshGitLab]);
 
   const openBitbucketIntegration = useCallback(() => {
@@ -469,10 +413,10 @@ export function useNewSessionRepos({
   // bound mounts its card then, which can push these rows once. A row that never
   // appears is the worse failure, because the profile picker has no other entry
   // from Home.
-  const providerScopeKey = organizationId ?? 'personal';
+  const providerScopeKey = repositoryScopeOrganizationId(organizationId) ?? 'personal';
   const [settledScopeKey, setSettledScopeKey] = useState<string | null>(null);
   useEffect(() => {
-    if (settledScopeKey === providerScopeKey) {
+    if (!enabled || settledScopeKey === providerScopeKey) {
       return undefined;
     }
     const timer = setTimeout(() => {
@@ -481,7 +425,7 @@ export function useNewSessionRepos({
     return () => {
       clearTimeout(timer);
     };
-  }, [providerScopeKey, settledScopeKey]);
+  }, [enabled, providerScopeKey, settledScopeKey]);
   const answersResolved =
     !githubQuery.isLoading && !gitlabQuery.isLoading && !bitbucketQuery.isLoading;
 
@@ -584,21 +528,20 @@ export function useRepositoryBranches(
         : trpc.cloudAgentNext.listRepositoryBranches.queryKey(personalInput)),
       identity,
     ],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const listing = organizationId
         ? await trpcClient.organizations.cloudAgentNext.listRepositoryBranches.query(
-            organizationInput
+            organizationInput,
+            { signal }
           )
-        : await trpcClient.cloudAgentNext.listRepositoryBranches.query(personalInput);
+        : await trpcClient.cloudAgentNext.listRepositoryBranches.query(personalInput, { signal });
       return listing;
     },
     enabled: isEnabled,
+    staleTime: REPOSITORY_QUERY_STALE_TIME_MS,
   });
 
-  const errorCode = branchQuery.isError
-    ? // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- the query fn calls tRPC directly, so the error is a TRPCClientError carrying `data.code`
-      (branchQuery.error as { data?: { code?: string } } | null)?.data?.code
-    : undefined;
+  const errorCode = branchQuery.isError ? readTrpcErrorField(branchQuery.error, 'code') : undefined;
   const { permanent } = classifyProviderErrorCode(errorCode);
   // The reconnect state (PRECONDITION_FAILED) is a refused provider
   // connection: this selector has no reconnect control, so it takes the same

@@ -184,7 +184,7 @@ async function startWorker(): Promise<{
     for (let attempt = 0; attempt < 120; attempt += 1) {
       try {
         const response = await fetch(`${BASE}/qa/health`);
-        const health = (await response.json()) as { fixture?: string };
+        const health = await response.json<{ fixture?: string }>();
         if (health.fixture === 't230-publication-replay') return { child, logs, persist };
       } catch {
         // Not ready.
@@ -199,13 +199,13 @@ async function startWorker(): Promise<{
 }
 
 async function prepareRun(run: RunCase): Promise<{ credential: string; allocationId: string }> {
-  const prepared = (await (
+  const prepared = await (
     await fetch(`${BASE}/qa/prepare`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ sandboxId: run.sandboxId, input: prepareInput(run) }),
     })
-  ).json()) as { view: unknown; launchEnv: Record<string, string> | null };
+  ).json<{ view: unknown; launchEnv: Record<string, string> | null }>();
   if (prepared.launchEnv === null) throw new Error(`${run.name}: provider launch env missing`);
   const credential = prepared.launchEnv.SANDBOX_CONTROL_CREDENTIAL;
   const allocationId = prepared.launchEnv.CONTROL_PLANE_ALLOCATION_ID;
@@ -296,6 +296,7 @@ function createFakeRuntime(
       isUnavailable: () => false,
       isRetiredClient: () => false,
       sessionState: () => undefined,
+      hasLiveTreeExecutions: () => undefined,
       liveTreeExecutions: () => undefined,
       refreshActivity: async () => {},
     },
@@ -512,11 +513,11 @@ async function waitForForwarded(
 }
 
 async function forwardedEvents(sandboxId: string, sessionId: string): Promise<unknown[]> {
-  const response = (await (
+  const response = await (
     await fetch(
       `${BASE}/qa/events?sandboxId=${encodeURIComponent(sandboxId)}&sessionId=${encodeURIComponent(sessionId)}`
     )
-  ).json()) as { events?: unknown[] };
+  ).json<{ events?: unknown[] }>();
   return response.events ?? [];
 }
 

@@ -19,6 +19,7 @@ import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/consta
 import {
   deleted_user_email_tombstones,
   impact_advocate_participants,
+  impact_attribution_touch_markers,
   impact_attribution_touches,
   impact_conversion_reports,
   impact_referral_conversions,
@@ -100,6 +101,7 @@ async function findAcceptedUserTouches(params: {
       and(
         eq(impact_attribution_touches.product, ImpactReferralProduct.KiloPass),
         eq(impact_attribution_touches.user_id, params.userId),
+        eq(impact_attribution_touches.is_tracking_value_accepted, true),
         lte(impact_attribution_touches.touched_at, params.convertedAt.toISOString())
       )
     )
@@ -107,6 +109,26 @@ async function findAcceptedUserTouches(params: {
       asc(impact_attribution_touches.touched_at),
       asc(impact_attribution_touches.created_at)
     );
+}
+
+async function hasProductScopedTouchMarker(params: {
+  userId: string;
+  convertedAt: Date;
+  database: DatabaseClient;
+}): Promise<boolean> {
+  const [marker] = await params.database
+    .select({ userId: impact_attribution_touch_markers.user_id })
+    .from(impact_attribution_touch_markers)
+    .where(
+      and(
+        eq(impact_attribution_touch_markers.user_id, params.userId),
+        eq(impact_attribution_touch_markers.product, ImpactReferralProduct.KiloPass),
+        lte(impact_attribution_touch_markers.first_touched_at, params.convertedAt.toISOString())
+      )
+    )
+    .limit(1);
+
+  return Boolean(marker);
 }
 
 async function hasHistoricalImpactAffiliateAttribution(params: {
@@ -558,10 +580,18 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
 
     // Preserve legacy first-touch Impact affiliate attribution for Kilo Pass SALE reporting
     // when no product-scoped touch exists, per the affiliate spec. Expired scoped touches
-    // still suppress this fallback so they cannot bypass the referral attribution window.
+    // still suppress this fallback, including after retention cleanup purges the touch rows
+    // and leaves a compact marker behind, so they cannot bypass the referral attribution window.
+    const hadProductScopedTouch =
+      touches.length > 0 ||
+      (await hasProductScopedTouchMarker({
+        userId: params.userId,
+        convertedAt: params.convertedAt,
+        database: tx,
+      }));
     if (
       resolution.winner === 'none' &&
-      touches.length === 0 &&
+      !hadProductScopedTouch &&
       (await hasHistoricalImpactAffiliateAttribution({ userId: params.userId, database: tx }))
     ) {
       const conversionId = await insertConversion({

@@ -109,6 +109,7 @@ describe('parent workspace callback delivery', () => {
       siblingSessionId: ids.siblingSessionId,
       messageId: job.parentSession!.messageId,
       runtimeAuthorization: { token: 'sibling-token', seal: 'sibling-seal' },
+      verifiedOrganizationId: 'org',
     });
     expect(input.prompt).not.toContain('Child result');
     expect(JSON.parse(input.prompt.split('\n')[2])).toMatchObject({
@@ -164,6 +165,19 @@ describe('parent workspace callback delivery', () => {
     authorizeChat.mockRejectedValue(new Error(CLOUD_AGENT_PARENT_AUTHORITY_DENIED));
     expect(await deliverParentWorkspaceCallback(env, job, 1)).toMatchObject({ type: 'failed' });
     expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it('does not claim verified membership for a delegation from another organization', async () => {
+    authorizeChat.mockResolvedValue({
+      token: 'sibling-token',
+      seal: 'sibling-seal',
+      worktreeId,
+      organizationId: 'other-org',
+    });
+    expect(await deliverParentWorkspaceCallback(env, job, 1)).toEqual({ type: 'success' });
+    const [input] = createSession.mock.calls[0];
+    expect(input.organizationId).toBe('other-org');
+    expect(input).not.toHaveProperty('verifiedOrganizationId');
   });
 
   it('does not retry a deterministic workspace session mismatch', async () => {

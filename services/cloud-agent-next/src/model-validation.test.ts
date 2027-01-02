@@ -296,6 +296,74 @@ describe('model validation', () => {
     expect(serialized).not.toContain('socket failure');
   });
 
+  it('bounds slow and hanging validation attempts by one overall deadline', async () => {
+    vi.useFakeTimers({ now: 10_000 });
+    vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+    const startedAt = Date.now();
+    fetchMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((_resolve, reject) => {
+            setTimeout(() => reject(new Error('slow catalog failure')), 3_000);
+          })
+      )
+      .mockImplementation(
+        (_url: string, init: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => {
+              reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+            });
+          })
+      );
+
+    let settled = false;
+    let settledAt: number | undefined;
+    const failure = assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      procedure: 'send',
+    }).then(
+      () => {
+        settled = true;
+        settledAt = Date.now();
+        return undefined;
+      },
+      (error: unknown) => {
+        settled = true;
+        settledAt = Date.now();
+        return error;
+      }
+    );
+    await vi.advanceTimersByTimeAsync(6_000);
+
+    expect(settled).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(settledAt).toBeLessThanOrEqual(startedAt + 5_000);
+    await expect(failure).resolves.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      cause: { error: 'MODEL_VALIDATION_UNAVAILABLE', retryable: true },
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('leaves no pending validation timer after an early successful response', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => Response.json({ valid: true }));
+
+    const validation = assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      procedure: 'send',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(validation).resolves.toBeUndefined();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('attributes malformed JSON and invalid schema responses before a successful retry', async () => {
     vi.useFakeTimers({ now: 5_000 });
     vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
@@ -1628,6 +1696,61 @@ describe('modern model validation trust boundary', () => {
   afterEach(() => {
     clearModelValidationCache();
     vi.restoreAllMocks();
+  });
+
+  it('serves cached runtime-token validations without rereading the signing secret', async () => {
+    const bearer = await token();
+    let secretReads = 0;
+    const countingEnv = {
+      KILOCODE_BACKEND_BASE_URL: 'https://backend.test',
+      get NEXTAUTH_SECRET() {
+        secretReads += 1;
+        return secret;
+      },
+    };
+    const fetchMock = vi
+      .spyOn(global, 'fetch')
+      .mockImplementation(() => Promise.resolve(Response.json({ valid: true })));
+    const input = {
+      env: countingEnv,
+      submittedModel: 'private/model',
+      originalToken: bearer,
+      procedure: 'send',
+    };
+
+    await assertKiloModelAvailable(input);
+    expect(secretReads).toBe(1);
+    await assertKiloModelAvailable(input);
+    await assertKiloModelAvailable({
+      ...input,
+      env: { KILOCODE_BACKEND_BASE_URL: 'https://backend.test' },
+    });
+
+    expect(secretReads).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('revalidates runtime attestation after explicit cache invalidation', async () => {
+    const bearer = await token();
+    const fetchMock = vi
+      .spyOn(global, 'fetch')
+      .mockImplementation(() => Promise.resolve(Response.json({ valid: true })));
+    const input = {
+      env,
+      submittedModel: 'private/model',
+      originalToken: bearer,
+      procedure: 'send',
+    };
+
+    await assertKiloModelAvailable(input);
+    clearModelValidationCache();
+    await expect(
+      assertKiloModelAvailable({
+        ...input,
+        env: { KILOCODE_BACKEND_BASE_URL: 'https://backend.test' },
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it.each([undefined, 'org-1'])(

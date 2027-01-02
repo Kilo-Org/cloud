@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, Plus, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -23,6 +23,7 @@ import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/pro
 import { GatewayModelListConfigSchema } from '@kilocode/db/schema-types';
 import { formatZodError } from '@/lib/zod/format-zod-error';
 import type { GatewayModelList } from '@/routers/admin/gateway-model-lists-router';
+import { GatewayConfigLoadError } from '@/app/admin/gateway/json-config-editor';
 
 type GatewayModelListContentProps = {
   list: GatewayModelList;
@@ -50,18 +51,22 @@ export function GatewayModelListContent({
 }: GatewayModelListContentProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const { data, isLoading } = useQuery(trpc.admin.gatewayModelLists.get.queryOptions({ list }));
+  const { data, isLoading, error, refetch } = useQuery(
+    trpc.admin.gatewayModelLists.get.queryOptions({ list })
+  );
   const catalogQuery = useQuery(trpc.models.list.queryOptions());
 
   const savedModels = useMemo(() => data?.config?.models ?? [], [data]);
-  const [models, setModels] = useState<string[]>([]);
+  const [draftModels, setDraftModels] = useState<string[] | null>(null);
   const [customModelId, setCustomModelId] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
+  const models = draftModels ?? savedModels;
 
-  useEffect(() => {
-    setModels(savedModels);
-    setValidationError(null);
-  }, [savedModels]);
+  function sameAsSaved(next: readonly string[]): boolean {
+    return ordered
+      ? sameOrder(next, savedModels)
+      : sameOrder(next.toSorted(), savedModels.toSorted());
+  }
 
   const catalogNames = useMemo(
     () =>
@@ -79,6 +84,9 @@ export function GatewayModelListContent({
   const mutation = useMutation(
     trpc.admin.gatewayModelLists.set.mutationOptions({
       onSuccess: result => {
+        queryClient.setQueryData(trpc.admin.gatewayModelLists.get.queryKey({ list }), result);
+        setDraftModels(null);
+        setValidationError(null);
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.gatewayModelLists.get.queryKey({ list }),
         });
@@ -91,7 +99,7 @@ export function GatewayModelListContent({
   );
 
   function updateModels(next: string[]) {
-    setModels(next);
+    setDraftModels(sameAsSaved(next) ? null : next);
     setValidationError(null);
   }
 
@@ -124,9 +132,19 @@ export function GatewayModelListContent({
     return <div className="text-muted-foreground py-8 text-sm">Loading...</div>;
   }
 
-  const hasStoredConfig = Boolean(data?.config);
+  if (error || !data) {
+    return (
+      <GatewayConfigLoadError
+        resource={`${title} model list`}
+        error={error}
+        onRetry={() => void refetch()}
+      />
+    );
+  }
+
+  const hasStoredConfig = Boolean(data.config);
   const displayedModels = ordered ? models : models.toSorted();
-  const hasChanges = !sameOrder(displayedModels, ordered ? savedModels : savedModels.toSorted());
+  const hasChanges = !sameAsSaved(models);
   const customInputId = `${list}-custom-model`;
 
   return (
@@ -261,7 +279,10 @@ export function GatewayModelListContent({
             </Button>
             {hasChanges && (
               <Button
-                onClick={() => updateModels(savedModels)}
+                onClick={() => {
+                  setDraftModels(null);
+                  setValidationError(null);
+                }}
                 disabled={mutation.isPending}
                 variant="outline"
                 size="sm"

@@ -27,6 +27,34 @@ export type OrganizationSsoProofContext = {
   browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
 };
 
+/** Auth provenance fields available to browser-session routes. */
+export type BrowserSessionSsoAuth = {
+  userBearerFamily?: 'uts';
+  webSessionId?: string;
+  browserSessionFamily?: string;
+  ssoSourceOrganizationId?: string;
+  browserSessionSsoOrganization?: string;
+};
+
+/**
+ * Browser-session SSO proof derived from verified auth provenance. A UTS bearer
+ * never borrows browser-session proof, and credentials without any browser-session
+ * provenance (legacy bearers) fail closed.
+ */
+export function browserSsoProofFromAuth(auth: BrowserSessionSsoAuth): SsoProof {
+  if (auth.userBearerFamily === 'uts') return NO_SSO_PROOF;
+  const isBrowserSession =
+    auth.webSessionId !== undefined ||
+    auth.browserSessionFamily !== undefined ||
+    auth.ssoSourceOrganizationId !== undefined ||
+    auth.browserSessionSsoOrganization !== undefined;
+  if (!isBrowserSession) return NO_SSO_PROOF;
+  return browserSsoProof({
+    kiloSourceOrganizationId: auth.ssoSourceOrganizationId,
+    workosOrganizationId: auth.browserSessionSsoOrganization,
+  });
+}
+
 /** The caller's verified SSO provenance, as the SSO policy admits it. */
 export function ssoProofFromContext(ctx: OrganizationSsoProofContext): SsoProof {
   if (ctx.userBearerFamily === 'uts') {

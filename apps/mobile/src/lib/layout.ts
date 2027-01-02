@@ -67,3 +67,38 @@ export const TAB_LABEL_LINE_HEIGHT_DP = 14;
 
 /** Tracking in px of `TAB_LABEL_TYPOGRAPHY_CLASS` (`tracking-[0.2px]`). */
 export const TAB_LABEL_LETTER_SPACING_PX = 0.2;
+
+/**
+ * The `Text` large variant (`EmptyState`'s title): `text-lg` at the app's
+ * 14pt rem, whose 1.75rem line box is 24.5dp.
+ */
+export const TEXT_LARGE_TYPOGRAPHY_CLASS = 'text-lg font-semibold';
+export const TEXT_LARGE_LINE_HEIGHT_DP = 24.5;
+
+/**
+ * The `Text` muted variant (`EmptyState`'s description): `text-sm` at the
+ * app's 14pt rem, whose 1.25rem line box is 17.5dp. `Button`'s compact label
+ * also renders `text-sm`, so the action's scaled label shares this line box.
+ */
+export const TEXT_MUTED_TYPOGRAPHY_CLASS = 'text-muted-foreground text-sm';
+export const TEXT_SMALL_LINE_HEIGHT_DP = 17.5;
+
+/**
+ * The `EmptyState` stack's geometry: the card-style icon bubble, the full and
+ * compact stack gaps, the copy gap between title and description, the action
+ * slot's top gap (`pt-3`), and the gap between wrapped actions in an action row.
+ * Components render these class strings and the layout estimator measures the
+ * same dp values, so a class change cannot leave the estimate behind.
+ */
+export const EMPTY_STATE_ICON_BUBBLE_CLASS =
+  'h-14 w-14 rounded-full border border-border bg-card dark:bg-secondary-fill';
+export const EMPTY_STATE_ICON_BUBBLE_DP = 49;
+export const EMPTY_STATE_STACK_GAP_CLASS = 'gap-4';
+export const EMPTY_STATE_STACK_GAP_DP = 14;
+export const EMPTY_STATE_COMPACT_STACK_GAP_CLASS = 'gap-2';
+export const EMPTY_STATE_COPY_GAP_CLASS = 'gap-1';
+export const EMPTY_STATE_COPY_GAP_DP = 3.5;
+export const EMPTY_STATE_ACTION_SLOT_GAP_CLASS = 'pt-3';
+export const EMPTY_STATE_ACTION_SLOT_GAP_DP = 10.5;
+export const EMPTY_STATE_SECONDARY_ACTION_GAP_CLASS = 'gap-2';
+export const EMPTY_STATE_SECONDARY_ACTION_GAP_DP = 7;

@@ -10,10 +10,10 @@ import {
   MAX_NAMED_POLICY_DRAFTS,
   type NamedPolicyDraft,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
+import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
 import {
   modelAccessModeLabels,
   type ModelAccessPolicyTarget,
@@ -41,14 +41,31 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { OrganizationGroupsDrawerRef } from './types';
 
 const EMPTY_GROUP_ID = '00000000-0000-0000-0000-000000000000';
+const MEMBER_SEARCH_DEBOUNCE_MS = 200;
+const MEMBER_SEARCH_MAX_LENGTH = 100;
+
+export function toggleVisibleMemberSelection(
+  current: string[],
+  visibleMemberIds: string[],
+  checked: boolean
+): string[] {
+  return checked
+    ? [...new Set([...current, ...visibleMemberIds])]
+    : current.filter(id => !visibleMemberIds.includes(id));
+}
 
 type GroupModelAccessMode = 'default' | OrganizationGroupModelAccessPolicy['data']['mode'];
 type NamedPolicySelections = Partial<Record<NamedPolicyKind, string | null>>;
-type PolicyDraft = NamedPolicyEditorValue & { id: string; isNew: boolean };
+type PolicyDraft = NamedPolicyEditorValue & {
+  id: string;
+  isNew: boolean;
+  expectedPolicyRevision?: number;
+};
 
 function isIncompatiblePolicy(policy: object): policy is { compatible: false } {
   return 'compatible' in policy && policy.compatible === false;
@@ -78,7 +95,6 @@ export function GroupDetailsPanel({
   const modelAccessTarget: ModelAccessPolicyTarget = isDefaults ? 'default' : 'group';
   const canEdit = !isDefaults || entry.canEdit;
   const { showNamedPolicies } = entry;
-  const organizationQuery = useOrganizationWithMembers(organizationId, { enabled: !isDefaults });
   const groupQuery = useQuery({
     ...trpc.organizations.groups.get.queryOptions({
       organizationId,
@@ -101,6 +117,15 @@ export function GroupDetailsPanel({
   const [description, setDescription] = useState('');
   const [memberIds, setMemberIds] = useState<string[]>([]);
   const [memberSearch, setMemberSearch] = useState('');
+  const debouncedMemberSearch = useDebouncedValue(memberSearch.trim(), MEMBER_SEARCH_DEBOUNCE_MS);
+  const membersQuery = useQuery({
+    ...trpc.organizations.groups.searchMembers.queryOptions({
+      organizationId,
+      query: debouncedMemberSearch,
+    }),
+    enabled: !isDefaults,
+    placeholderData: keepPreviousData,
+  });
   const [draftModelMode, setDraftModelMode] = useState<GroupModelAccessMode>();
   const [draftModelSelection, setDraftModelSelection] =
     useState<OrganizationGroupModelAccessPolicy>();
@@ -130,6 +155,7 @@ export function GroupDetailsPanel({
     ? `${modelCountLabel}, ${providerCount} ${providerCount === 1 ? 'provider' : 'providers'} enabled`
     : `${modelCountLabel} enabled`;
   const initializedGroupIdRef = useRef<string | null>(null);
+  const expectedPolicyRevisionRef = useRef<number | undefined>(undefined);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -146,6 +172,7 @@ export function GroupDetailsPanel({
     )
       return;
     initializedGroupIdRef.current = groupQuery.data.group.id;
+    expectedPolicyRevisionRef.current = groupQuery.data.policyRevision;
     setName(groupQuery.data.group.name);
     setDescription(groupQuery.data.group.description ?? '');
     setMemberIds(groupQuery.data.group.memberIds);
@@ -221,7 +248,9 @@ export function GroupDetailsPanel({
 
   function openNamedPolicyEditor(policyId: string) {
     const localDraft = policyDrafts.find(draft => draft.id === policyId);
-    let draftPolicy: (NamedPolicyEditorValue & { id: string }) | undefined;
+    let draftPolicy:
+      | (NamedPolicyEditorValue & { id: string; expectedPolicyRevision?: number })
+      | undefined;
     if (localDraft) {
       const { isNew: _isNew, ...rest } = localDraft;
       draftPolicy = rest;
@@ -230,10 +259,15 @@ export function GroupDetailsPanel({
       type: 'named-policy-draft',
       policyId,
       ...(draftPolicy ? { policy: draftPolicy } : {}),
-      onApply: edited =>
+      onApply: (edited, expectedPolicyRevision) =>
         setPolicyDrafts(current => {
           const previous = current.find(draft => draft.id === policyId);
-          const draft = { ...edited, id: policyId, isNew: previous?.isNew ?? false };
+          const draft = {
+            ...edited,
+            id: policyId,
+            isNew: previous?.isNew ?? false,
+            expectedPolicyRevision,
+          };
           return previous
             ? current.map(item => (item.id === draft.id ? draft : item))
             : [...current, draft];
@@ -258,6 +292,7 @@ export function GroupDetailsPanel({
         name,
         document,
         restrictToOrganization,
+        expectedPolicyRevision,
         schema_version: _schemaVersion,
       }): NamedPolicyDraft => {
         const changes = {
@@ -266,7 +301,13 @@ export function GroupDetailsPanel({
           document,
           ...organizationLockChange(organizationLocksEnabled, restrictToOrganization),
         };
-        return isNew ? { type: 'create', kind, ...changes } : { type: 'update', ...changes };
+        return isNew
+          ? { type: 'create', kind, ...changes }
+          : {
+              type: 'update',
+              ...changes,
+              ...(expectedPolicyRevision === undefined ? {} : { expectedPolicyRevision }),
+            };
       }
     );
     const details = {
@@ -297,11 +338,17 @@ export function GroupDetailsPanel({
           ...details,
           groupId: entry.groupId,
           modelPolicy: modelPolicyChanged ? modelPolicy : undefined,
+          ...(expectedPolicyRevisionRef.current === undefined
+            ? {}
+            : { expectedPolicyRevision: expectedPolicyRevisionRef.current }),
         });
         toast.success('Group updated');
       }
       helpers.pop();
     } catch (error) {
+      if (getQueryErrorCode(error) === 'CONFLICT') {
+        void queryClient.invalidateQueries({ queryKey: trpc.organizations.groups.pathKey() });
+      }
       toast.error(
         error instanceof Error
           ? error.message
@@ -328,27 +375,27 @@ export function GroupDetailsPanel({
     );
   }
 
-  const members =
-    organizationQuery.data?.members.flatMap(member =>
-      member.status === 'active' ? [member] : []
-    ) ?? [];
-  const visibleMembers = members.filter(member =>
-    `${member.name} ${member.email}`.toLowerCase().includes(memberSearch.toLowerCase())
-  );
+  const visibleMembers = membersQuery.data?.members ?? [];
+  const membersHasMore = membersQuery.data?.hasMore ?? false;
   const visibleMemberIds = visibleMembers.map(member => member.id);
   const selectedVisibleCount = visibleMemberIds.filter(id => memberIds.includes(id)).length;
   const allVisibleSelected =
     visibleMembers.length > 0 && selectedVisibleCount === visibleMembers.length;
   const isFilteringMembers = memberSearch.trim().length > 0;
+  const isMembersLoading = membersQuery.isLoading || membersQuery.isPlaceholderData === true;
+  const isMemberSearchDebouncing = memberSearch.trim() !== debouncedMemberSearch;
+  const selectionDisabled =
+    isSaving || isMembersLoading || membersQuery.isFetching === true || isMemberSearchDebouncing;
+  const selectAllLabel = membersHasMore
+    ? 'Select visible matches'
+    : isFilteringMembers
+      ? 'Select all matches'
+      : 'Select all';
 
   // Selecting all applies to the current search results and leaves selections
-  // outside the filter untouched.
+  // outside the search window untouched.
   function toggleAllVisibleMembers(checked: boolean) {
-    setMemberIds(current =>
-      checked
-        ? [...new Set([...current, ...visibleMemberIds])]
-        : current.filter(id => !visibleMemberIds.includes(id))
-    );
+    setMemberIds(current => toggleVisibleMemberSelection(current, visibleMemberIds, checked));
   }
 
   return (
@@ -533,27 +580,34 @@ export function GroupDetailsPanel({
               onChange={event => setMemberSearch(event.target.value)}
               placeholder="Search members"
               aria-label="Search members"
+              maxLength={MEMBER_SEARCH_MAX_LENGTH}
             />
             <div className="overflow-hidden rounded-lg border">
-              {visibleMembers.length > 0 && (
+              {!isMembersLoading && !membersQuery.isError && visibleMembers.length > 0 && (
                 <label className="flex min-h-11 cursor-pointer items-center gap-3 border-b bg-muted/50 px-3 py-2">
                   <Checkbox
                     checked={
                       allVisibleSelected ? true : selectedVisibleCount > 0 ? 'indeterminate' : false
                     }
-                    disabled={isSaving}
-                    aria-label={isFilteringMembers ? 'Select all matches' : 'Select all members'}
+                    disabled={selectionDisabled}
+                    aria-label={selectAllLabel}
                     onCheckedChange={toggleAllVisibleMembers}
                   />
-                  <span className="type-label font-medium">
-                    {isFilteringMembers ? 'Select all matches' : 'Select all'}
-                  </span>
+                  <span className="type-label font-medium">{selectAllLabel}</span>
                   <span className="type-label text-muted-foreground ml-auto tabular-nums">
                     {selectedVisibleCount}/{visibleMembers.length}
                   </span>
                 </label>
               )}
-              {visibleMembers.length === 0 ? (
+              {isMembersLoading ? (
+                <p className="type-body text-muted-foreground px-3 py-4 text-center">
+                  Loading members...
+                </p>
+              ) : membersQuery.isError ? (
+                <p role="alert" className="type-body text-status-destructive px-3 py-4 text-center">
+                  Unable to load members.
+                </p>
+              ) : visibleMembers.length === 0 ? (
                 <p className="type-body text-muted-foreground px-3 py-4 text-center">
                   No members match your search.
                 </p>
@@ -565,7 +619,7 @@ export function GroupDetailsPanel({
                   >
                     <Checkbox
                       checked={memberIds.includes(member.id)}
-                      disabled={isSaving}
+                      disabled={selectionDisabled}
                       onCheckedChange={checked =>
                         setMemberIds(current =>
                           checked
@@ -586,6 +640,11 @@ export function GroupDetailsPanel({
                 ))
               )}
             </div>
+            {membersHasMore && !isMembersLoading && !membersQuery.isError && (
+              <p className="type-label text-muted-foreground">
+                Showing first 50 matches. Refine your search to see more.
+              </p>
+            )}
           </section>
         )}
       </div>

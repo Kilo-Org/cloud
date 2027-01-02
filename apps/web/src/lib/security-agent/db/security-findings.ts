@@ -37,15 +37,9 @@ import {
   type SecurityFindingsSummary,
 } from '../core/types';
 import type { Owner } from '@/lib/owner';
-import { toOwner } from './owner';
+import { ownerFindingPredicate, toOwner } from './owner';
 
 type SecurityFindingStatusFilter = NonNullable<SecurityFindingQuery['status']>;
-
-function ownerFindingPredicate(owner: Owner): SQL {
-  return owner.type === 'org'
-    ? eq(security_findings.owned_by_organization_id, owner.id)
-    : eq(security_findings.owned_by_user_id, owner.id);
-}
 
 function findingStatusPredicate(status: SecurityFindingStatusFilter): SQL {
   switch (status) {
@@ -821,7 +815,12 @@ export async function deleteFindingsByRepository(params: {
   } catch (error) {
     captureException(error, {
       tags: { operation: 'deleteFindingsByRepository' },
-      extra: { params },
+      extra: {
+        owner: params.owner,
+        repoFullName: params.repoFullName,
+        actorType: params.actor.type,
+        actorId: params.actor.id,
+      },
     });
     throw error;
   }

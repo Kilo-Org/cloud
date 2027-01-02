@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 // Decide whether a job may use the host's pnpm seed view. Prints four
-// GITHUB_OUTPUT lines and never fails the job. For unchanged consumer code, a
-// job uses the seed only when the seed's key equals the key of its checkout;
-// the check protects against stale or foreign seeds, it is not a boundary
-// against the job itself (the probe and key code run from the pull request
-// checkout). A job can only write to its own private layer. Platform facts can
-// be injected only through CLI flags for tests; the action passes none.
+// GITHUB_OUTPUT lines and never fails the job. A job uses the seed when the
+// manifest, toolchain, key computation, and writable store view all validate.
+// A checkout whose key differs (lockfile, workspace manifest, or patch drift)
+// still uses the seed: its store is a content-addressed cache behind a private
+// per-job overlay upper layer, so pnpm reads unchanged content from the
+// read-only lower layer and fetches only missing integrity hashes; patches and
+// hooks affect node_modules linking, never immutable store blobs. The checks
+// protect against stale or foreign seeds, they are not a boundary against the
+// job itself (the probe and key code run from the pull request checkout). A
+// job can only write to its own private layer. Platform facts can be injected
+// only through CLI flags for tests; the action passes none.
 import { accessSync, constants, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { computePnpmSeedKey } from './pnpm-seed-key.mjs';
@@ -142,12 +147,12 @@ function decide({ root, manifestPath, storePath, runnerName, args }) {
   if (typeof computed !== 'string' || !/^[0-9a-f]{64}$/.test(computed)) {
     return { source: 'legacy', reason: 'key-error' };
   }
-  if (computed !== manifest.key) {
-    return { source: 'legacy', reason: 'key-differs', seed_key: computed };
-  }
   const storeIssue = storeView(storePath, manifest.storeVersion);
   if (storeIssue) {
     return { source: 'legacy', reason: storeIssue, seed_key: computed };
+  }
+  if (computed !== manifest.key) {
+    return { source: 'seed', reason: 'key-differs-overlay', seed_key: computed, path: storePath };
   }
   return { source: 'seed', reason: 'ok', seed_key: computed, path: storePath };
 }

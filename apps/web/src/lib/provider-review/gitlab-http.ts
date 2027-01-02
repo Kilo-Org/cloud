@@ -1,21 +1,17 @@
 import 'server-only';
 
 import {
-  fetchGitLabBoundToAddress,
+  fetchGitLabValidated,
   GITLAB_REQUEST_TIMEOUT_MS,
+  GitLabResponseTooLargeError,
   MAX_GITLAB_RESPONSE_BYTES,
 } from '@/lib/integrations/platforms/gitlab/adapter';
-import {
-  buildGitLabUrl,
-  resolveGitLabUrlSafely,
-} from '@/lib/integrations/platforms/gitlab/instance-url';
+import { buildGitLabUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
 import {
   classifyGitLabError,
   GitLabApiStatusError,
   GitLabReviewError,
 } from './gitlab-authorization';
-
-const GITLAB_RESPONSE_TOO_LARGE_MESSAGE = 'GitLab response exceeded size limit';
 
 /**
  * One JSON request against the authorized instance. The instance URL is the
@@ -40,17 +36,21 @@ export async function requestGitLabJson<T>(
     : undefined;
   const url = buildGitLabUrl(access.instanceUrl, path, query);
   try {
-    const response = await fetchGitLabValidated(url, {
-      method: request.method ?? 'GET',
-      headers: {
-        Authorization: `Bearer ${access.accessToken}`,
-        Accept: 'application/json',
-        ...(request.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    const response = await fetchGitLabValidated(
+      url,
+      {
+        method: request.method ?? 'GET',
+        headers: {
+          Authorization: `Bearer ${access.accessToken}`,
+          Accept: 'application/json',
+          ...(request.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: request.body !== undefined ? JSON.stringify(request.body) : undefined,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(GITLAB_REQUEST_TIMEOUT_MS),
       },
-      body: request.body !== undefined ? JSON.stringify(request.body) : undefined,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(GITLAB_REQUEST_TIMEOUT_MS),
-    });
+      { preserveReadError: true }
+    );
     if (!response.ok) {
       // Only the status survives — the provider body is never re-emitted.
       throw new GitLabApiStatusError(
@@ -89,7 +89,7 @@ export async function requestGitLabText(
         redirect: 'manual',
         signal: AbortSignal.timeout(GITLAB_REQUEST_TIMEOUT_MS),
       },
-      maxResponseBytes
+      { maxResponseBytes, preserveReadError: true }
     );
     if (!response.ok) {
       throw new GitLabApiStatusError(
@@ -101,87 +101,10 @@ export async function requestGitLabText(
   } catch (error) {
     if (
       maxResponseBytes < MAX_GITLAB_RESPONSE_BYTES &&
-      error instanceof Error &&
-      error.message === GITLAB_RESPONSE_TOO_LARGE_MESSAGE
+      error instanceof GitLabResponseTooLargeError
     ) {
       throw new GitLabReviewError('too_large', tooLargeMessage);
     }
     throw classifyGitLabError(error);
   }
-}
-
-/**
- * Resolve the URL once (refusing unsafe hosts), then send the request bound
- * to the resolved address. Both transports enforce the supplied response-byte
- * ceiling before buffering the body.
- */
-async function fetchGitLabValidated(
-  url: string,
-  init: RequestInit,
-  maxResponseBytes = MAX_GITLAB_RESPONSE_BYTES
-): Promise<Response> {
-  const resolvedUrl = await resolveGitLabUrlSafely(url);
-  if (!resolvedUrl.address) {
-    return readBoundedGitLabResponse(
-      await fetch(url, { ...init, redirect: 'manual' }),
-      maxResponseBytes
-    );
-  }
-  return fetchGitLabBoundToAddress(
-    { ...resolvedUrl, address: resolvedUrl.address },
-    init,
-    maxResponseBytes
-  );
-}
-
-/**
- * Read the plain transport's reply within MAX_GITLAB_RESPONSE_BYTES, mirroring
- * fetchGitLabBoundToAddress: a declared length above the limit is answered
- * without reading the body, and the reply is otherwise returned buffered
- * within the limit.
- */
-async function readBoundedGitLabResponse(
-  response: Response,
-  maxResponseBytes = MAX_GITLAB_RESPONSE_BYTES
-): Promise<Response> {
-  // Response rejects a body for these statuses, so they keep their own object.
-  if (response.body === null || [204, 205, 304].includes(response.status)) {
-    return response;
-  }
-
-  const declaredLength = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declaredLength) && declaredLength > maxResponseBytes) {
-    await response.body.cancel().catch(() => undefined);
-    throw new Error(GITLAB_RESPONSE_TOO_LARGE_MESSAGE);
-  }
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let responseBytes = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      responseBytes += value.byteLength;
-      if (responseBytes > maxResponseBytes) {
-        await reader.cancel().catch(() => undefined);
-        throw new Error(GITLAB_RESPONSE_TOO_LARGE_MESSAGE);
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const body = new Uint8Array(responseBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new Response(body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
 }

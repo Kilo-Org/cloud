@@ -8,6 +8,11 @@ import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/rend
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 const listForUserQueryMock = vi.hoisted(() => vi.fn());
+const providerStatusEnabled = vi.hoisted(() => ({
+  github: [] as boolean[],
+  gitlab: [] as boolean[],
+  bitbucket: [] as boolean[],
+}));
 
 const appState = vi.hoisted(() => {
   const listeners = new Set<(state: string) => void>();
@@ -126,9 +131,18 @@ vi.mock('@/components/ui/icons', () => ({
 }));
 vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   PERSONAL_SCOPE: 'personal',
-  useGitHubStatus: () => ({ data: { connected: false }, isError: false }),
-  useGitLabStatus: () => ({ data: { connected: false }, isError: false }),
-  useBitbucketReadiness: () => ({ data: undefined, isError: false }),
+  useGitHubStatus: (_scope: string, options?: { enabled?: boolean }) => {
+    providerStatusEnabled.github.push(options?.enabled ?? true);
+    return { data: { connected: false }, isError: false };
+  },
+  useGitLabStatus: (_scope: string, options?: { enabled?: boolean }) => {
+    providerStatusEnabled.gitlab.push(options?.enabled ?? true);
+    return { data: { connected: false }, isError: false };
+  },
+  useBitbucketReadiness: (_scope: string, enabled = true) => {
+    providerStatusEnabled.bitbucket.push(enabled);
+    return { data: undefined, isError: false };
+  },
 }));
 vi.mock('@/lib/hooks/use-reviewer-permission', () => ({
   useReviewerPermission: () => ({ status: 'ready', canEdit: true, canManage: true }),
@@ -164,12 +178,18 @@ function review(id: string, prTitle = `Review ${id}`): ReviewStub {
   };
 }
 
+function cursorFor(item: ReviewStub) {
+  return { createdAt: item.created_at, id: item.id };
+}
+
 function page(reviews: ReviewStub[], hasMore = false) {
+  const last = reviews.at(-1);
   return {
     success: true,
     reviews,
     total: reviews.length,
     hasMore,
+    nextCursor: hasMore && last ? cursorFor(last) : null,
   };
 }
 
@@ -178,7 +198,9 @@ const LIST_KEY = [['codeReviews', 'listForUser']];
 let queryClient: QueryClient = createTestQueryClient();
 let unmount: (() => void) | undefined = undefined;
 
-function seedList(pages: ReturnType<typeof page>[], pageParams: number[]): void {
+const BOUNDARY_CURSOR = { createdAt: '2026-11-01T00:00:00Z', id: 'b' };
+
+function seedList(pages: ReturnType<typeof page>[], pageParams: unknown[]): void {
   queryClient.setQueryData(LIST_KEY, { pages, pageParams });
 }
 
@@ -227,6 +249,9 @@ beforeEach(() => {
   focusState.isFocused = true;
   focusEffect.effect = undefined;
   listForUserQueryMock.mockReset();
+  providerStatusEnabled.github.length = 0;
+  providerStatusEnabled.gitlab.length = 0;
+  providerStatusEnabled.bitbucket.length = 0;
   queryClient = createTestQueryClient();
 });
 
@@ -238,11 +263,35 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe('ReviewListScreen provider status gating', () => {
+  it('keeps provider status reads disabled for a populated review list', async () => {
+    seedList([page([review('a', 'Review A')])], [null]);
+    const renderer = await mount();
+    await waitFor(() => rows(renderer).length === 1);
+    await flush();
+
+    expect(providerStatusEnabled.github.length).toBeGreaterThan(0);
+    expect(providerStatusEnabled.github.every(enabled => !enabled)).toBe(true);
+    expect(providerStatusEnabled.gitlab.every(enabled => !enabled)).toBe(true);
+    expect(providerStatusEnabled.bitbucket.every(enabled => !enabled)).toBe(true);
+  });
+
+  it('enables provider status reads once a successful first page confirms an empty list', async () => {
+    seedList([page([])], [null]);
+    const renderer = await mount();
+    await waitFor(() => renderer.root.findAllByType('EmptyState' as never).length === 1);
+
+    expect(providerStatusEnabled.github.at(-1)).toBe(true);
+    expect(providerStatusEnabled.gitlab.at(-1)).toBe(true);
+    expect(providerStatusEnabled.bitbucket.at(-1)).toBe(true);
+  });
+});
+
 describe('ReviewListScreen foreground refresh', () => {
   it('reconciles only page one when the retained page-one boundary is unchanged', async () => {
     seedList(
       [page([review('a', 'Old A'), review('b', 'Old B')], true), page([review('c', 'Old C')])],
-      [0, 2]
+      [null, BOUNDARY_CURSOR]
     );
     listForUserQueryMock.mockResolvedValue(
       page([review('a', 'Fresh A'), review('b', 'Fresh B')], true)
@@ -256,7 +305,10 @@ describe('ReviewListScreen foreground refresh', () => {
     await flush();
 
     expect(listForUserQueryMock).toHaveBeenCalledTimes(1);
-    expect(listForUserQueryMock).toHaveBeenCalledWith({ limit: 50, offset: 0 });
+    expect(listForUserQueryMock).toHaveBeenCalledWith({
+      limit: 50,
+      includeTotal: false,
+    });
     expect(rowIds(renderer)).toEqual(['a', 'b', 'c']);
     expect(rowTitle(renderer, 'c')).toBe('Old C');
   });
@@ -264,10 +316,10 @@ describe('ReviewListScreen foreground refresh', () => {
   it('refetches the retained pages when a new row shifts the page-one boundary', async () => {
     seedList(
       [page([review('a', 'Old A'), review('b', 'Old B')], true), page([review('c', 'Old C')])],
-      [0, 2]
+      [null, BOUNDARY_CURSOR]
     );
-    listForUserQueryMock.mockImplementation(({ offset }: { offset: number }) => {
-      if (offset === 0) {
+    listForUserQueryMock.mockImplementation((input: { cursor?: { id: string } }) => {
+      if (!input.cursor) {
         return Promise.resolve(page([review('new', 'New'), review('a', 'Old A')], true));
       }
       return Promise.resolve(page([review('b', 'Old B'), review('c', 'Old C')]));
@@ -281,15 +333,20 @@ describe('ReviewListScreen foreground refresh', () => {
     await flush();
 
     expect(rowIds(renderer)).toEqual(['new', 'a', 'b', 'c']);
-    const offsets = listForUserQueryMock.mock.calls.map(
-      call => (call[0] as { offset: number }).offset
+    const inputs = listForUserQueryMock.mock.calls.map(
+      call => call[0] as { limit: number; includeTotal: boolean; cursor?: unknown }
     );
-    expect(offsets.filter(offset => offset === 0)).toHaveLength(2);
-    expect(offsets.filter(offset => offset === 2)).toHaveLength(1);
+    expect(inputs.filter(input => input.cursor === undefined)).toEqual([
+      { limit: 50, includeTotal: false },
+      { limit: 50, includeTotal: false },
+    ]);
+    expect(inputs.filter(input => input.cursor !== undefined)).toEqual([
+      { limit: 50, includeTotal: false, cursor: { createdAt: '2026-11-01T00:00:00Z', id: 'a' } },
+    ]);
   });
 
   it('refetches the exact list query when only one page is retained', async () => {
-    seedList([page([review('a', 'Old A')])], [0]);
+    seedList([page([review('a', 'Old A')])], [null]);
     listForUserQueryMock.mockResolvedValue(page([review('a', 'Fresh A')]));
     const renderer = await mount();
     await waitFor(() => rows(renderer).length === 1);
@@ -300,13 +357,16 @@ describe('ReviewListScreen foreground refresh', () => {
     await flush();
 
     expect(listForUserQueryMock).toHaveBeenCalledTimes(1);
-    expect(listForUserQueryMock).toHaveBeenCalledWith({ limit: 50, offset: 0 });
+    expect(listForUserQueryMock).toHaveBeenCalledWith({
+      limit: 50,
+      includeTotal: false,
+    });
   });
 
   it('keeps cached rows and surfaces the stale notice when the page-one refresh fails', async () => {
     seedList(
       [page([review('a', 'Old A'), review('b', 'Old B')], true), page([review('c', 'Old C')])],
-      [0, 2]
+      [null, BOUNDARY_CURSOR]
     );
     const renderer = await mount();
     await waitFor(() => rows(renderer).length === 3);

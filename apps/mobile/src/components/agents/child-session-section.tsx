@@ -7,6 +7,7 @@ import { Bot, Loader2 } from '@/components/ui/icons';
 import { RowChevron } from '@/components/ui/row-chevron';
 import Animated, { LinearTransition } from 'react-native-reanimated';
 import {
+  getTaskToolSessionId,
   type KiloSessionId,
   type MessageInfo,
   type Part,
@@ -27,9 +28,8 @@ import {
   type ChildSessionCardState,
   getChildSessionActivityLabel,
   getChildSessionCardState,
-  getTaskToolSessionId,
 } from './child-session-card-state';
-import { getChildSessionModelLabel } from './child-session-model';
+import { useChildSessionModelResolver } from './child-session-model';
 import { ChildSessionModelLabel } from './child-session-model-label';
 import { areStoredMessageListsEqual } from './child-session-sheet-memo';
 import { MessageErrorBoundary } from './message-error-boundary';
@@ -40,6 +40,7 @@ import { toolStatusLabel } from './tool-status-label';
 
 const MAX_NESTING_DEPTH = 5;
 const EMPTY_CHILD_MESSAGES: StoredMessage[] = [];
+const EMPTY_MODEL_OPTIONS: SessionModelOption[] = [];
 
 type ChildSessionStatus = ToolPart['state']['status'];
 
@@ -73,12 +74,13 @@ function ChildSessionSectionView({
     getChildSessionCardState(part, childMessages);
   const shownTaskName = useTranslatedToolSummary(taskName, translatable, part.id);
   const latestActivityLabel = getChildSessionActivityLabel(latestActivity);
-  const modelLabel = getChildSessionModelLabel(childMessages, modelOptions ?? []);
+  const sessionId = getTaskToolSessionId(part);
+  const modelResolver = useChildSessionModelResolver(sessionId ?? null);
+  const modelLabel = modelResolver.resolveLabel(childMessages, modelOptions ?? EMPTY_MODEL_OPTIONS);
 
   const { status } = part.state;
   const statusLabel = toolStatusLabel(t, status);
   const isRunning = status === 'running' || status === 'pending';
-  const sessionId = getTaskToolSessionId(part);
 
   const borderColor = getStatusBorderColor(status, colors);
 

@@ -2,20 +2,27 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import {
   KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_BONUS_MODES,
   KILO_PASS_ORG_BONUS_STATES,
   KILO_PASS_ORG_LIVE_AGREEMENT_STATES,
   KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KILO_PASS_ORG_PROCESSING_RUN_STATES,
   KILO_PASS_ORG_SUMMARY_STATES,
   KiloPassOrgAgreementState,
+  KiloPassOrgBonusMode,
   KiloPassOrgBonusState,
   KiloPassOrgProcessingCondition,
+  KiloPassOrgProcessingRunState,
   KiloPassOrgSummaryState,
   classifyKiloPassOrgProcessingCondition,
   isKiloPassOrgLiveAgreementState,
   type KiloPassOrgAgreementState as KiloPassOrgAgreementStateValue,
+  type KiloPassOrgBonusMode as KiloPassOrgBonusModeValue,
   type KiloPassOrgBonusState as KiloPassOrgBonusStateValue,
+  type KiloPassOrgTerms,
   type KiloPassOrgLiveAgreementState,
   type KiloPassOrgProcessingCondition as KiloPassOrgProcessingConditionValue,
+  type KiloPassOrgProcessingRunState as KiloPassOrgProcessingRunStateValue,
   type KiloPassOrgSummaryState as KiloPassOrgSummaryStateValue,
 } from './kilo-pass-org';
 
@@ -69,6 +76,22 @@ describe('Organization Kilo Pass contract', () => {
     >();
   });
 
+  it('keeps canonical processing run states and derived tuples in sync', () => {
+    expect(KILO_PASS_ORG_PROCESSING_RUN_STATES).toEqual([
+      'pending',
+      'running',
+      'succeeded',
+      'blocked',
+      'failed',
+    ]);
+    expect(Object.values(KiloPassOrgProcessingRunState)).toEqual([
+      ...KILO_PASS_ORG_PROCESSING_RUN_STATES,
+    ]);
+    expectTypeOf<KiloPassOrgProcessingRunStateValue>().toEqualTypeOf<
+      (typeof KILO_PASS_ORG_PROCESSING_RUN_STATES)[number]
+    >();
+  });
+
   it('classifies every processing condition into a canonical attention kind', () => {
     expect(KILO_PASS_ORG_SUMMARY_STATES).toEqual([
       'unavailable',
@@ -105,5 +128,14 @@ describe('Organization Kilo Pass contract', () => {
     expectTypeOf<KiloPassOrgBonusStateValue>().toEqualTypeOf<
       (typeof KILO_PASS_ORG_BONUS_STATES)[number]
     >();
+  });
+
+  it('keeps canonical bonus modes and terms contract in sync', () => {
+    expect(KILO_PASS_ORG_BONUS_MODES).toEqual(['after_base', 'upfront']);
+    expect(Object.values(KiloPassOrgBonusMode)).toEqual([...KILO_PASS_ORG_BONUS_MODES]);
+    expectTypeOf<KiloPassOrgBonusModeValue>().toEqualTypeOf<
+      (typeof KILO_PASS_ORG_BONUS_MODES)[number]
+    >();
+    expectTypeOf<KiloPassOrgTerms['bonusMode']>().toEqualTypeOf<KiloPassOrgBonusModeValue>();
   });
 });

@@ -3,7 +3,9 @@ import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  type FetchToCompletionResult,
   type PrReviewFileListQueryResult,
+  useFetchToCompletion,
   usePrReviewFileListQuery,
 } from '@/lib/pr-review/diff/pr-review-file-list-state';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
@@ -73,6 +75,20 @@ function current(holder: { current: Result | null }): Result {
     throw new Error('probe did not render');
   }
   return result;
+}
+
+function CompletionProbe({ holder }: { holder: { current: FetchToCompletionResult | null } }) {
+  const result = usePrReviewFileListQuery({
+    owner: 'octocat',
+    repo: 'hello',
+    number: 1,
+    enabled: true,
+  });
+  holder.current = useFetchToCompletion(result.query, result.queryKey, {
+    files: result.files,
+    totalFiles: 200,
+  });
+  return null;
 }
 
 const FILE_A = { path: 'a.ts' };
@@ -153,5 +169,18 @@ describe('usePrReviewFileListQuery error classification', () => {
     expect(current(holder).errorState).toBeNull();
     expect(current(holder).firstPageErrorState).toBeNull();
     expect(current(holder).laterPageError).toBe(false);
+  });
+
+  it('derives loaded progress from the deduplicated file list, not raw pages', async () => {
+    queryFnMock.mockResolvedValueOnce({
+      files: [FILE_A, { ...FILE_A }],
+      nextCursor: null,
+    });
+    const holder: { current: FetchToCompletionResult | null } = { current: null };
+    const rendered = await renderWithProviders(createElement(CompletionProbe, { holder }));
+
+    await waitFor(() => holder.current?.loadedFiles === 1);
+    expect(holder.current?.loadedFiles).toBe(1);
+    rendered.unmount();
   });
 });

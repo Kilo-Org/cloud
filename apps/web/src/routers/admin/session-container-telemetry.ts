@@ -158,24 +158,26 @@ export async function getSessionContainerInfo(
   const reference = await resolveSessionReference(sessionId);
   if (!reference) return null;
 
-  const [report] = await db
-    .select({ sandboxId: cloud_agent_sessions.sandbox_id })
-    .from(cloud_agent_sessions)
-    .where(eq(cloud_agent_sessions.cloud_agent_session_id, reference.cloudAgentSessionId))
-    .limit(1);
+  const [[report], runRows] = await Promise.all([
+    db
+      .select({ sandboxId: cloud_agent_sessions.sandbox_id })
+      .from(cloud_agent_sessions)
+      .where(eq(cloud_agent_sessions.cloud_agent_session_id, reference.cloudAgentSessionId))
+      .limit(1),
+    db
+      .select({
+        messageId: cloud_agent_session_runs.message_id,
+        status: cloud_agent_session_runs.status,
+        queuedAt: cloud_agent_session_runs.queued_at,
+        dispatchAcceptedAt: cloud_agent_session_runs.dispatch_accepted_at,
+        agentActivityObservedAt: cloud_agent_session_runs.agent_activity_observed_at,
+        terminalAt: cloud_agent_session_runs.terminal_at,
+      })
+      .from(cloud_agent_session_runs)
+      .where(eq(cloud_agent_session_runs.cloud_agent_session_id, reference.cloudAgentSessionId))
+      .orderBy(asc(cloud_agent_session_runs.queued_at), asc(cloud_agent_session_runs.message_id)),
+  ]);
   const sandboxId = report?.sandboxId ?? null;
-  const runRows = await db
-    .select({
-      messageId: cloud_agent_session_runs.message_id,
-      status: cloud_agent_session_runs.status,
-      queuedAt: cloud_agent_session_runs.queued_at,
-      dispatchAcceptedAt: cloud_agent_session_runs.dispatch_accepted_at,
-      agentActivityObservedAt: cloud_agent_session_runs.agent_activity_observed_at,
-      terminalAt: cloud_agent_session_runs.terminal_at,
-    })
-    .from(cloud_agent_session_runs)
-    .where(eq(cloud_agent_session_runs.cloud_agent_session_id, reference.cloudAgentSessionId))
-    .orderBy(asc(cloud_agent_session_runs.queued_at), asc(cloud_agent_session_runs.message_id));
   const observedTimes = runRows.flatMap(run =>
     [run.queuedAt, run.dispatchAcceptedAt, run.agentActivityObservedAt, run.terminalAt].flatMap(
       value => (value ? [Date.parse(value)] : [])

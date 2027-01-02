@@ -3,7 +3,7 @@
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
 import { useCallback, useMemo } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { Table } from '@/components/ui/table';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -28,12 +28,14 @@ import {
   parseHasValidationFilter,
   parseOrgMembershipFilter,
   parsePaymentStatusFilter,
+  sortableFields,
 } from '@/types/admin';
 import {
   parsePageNumber,
   parsePageSize,
   type PageSize,
 } from '@kilocode/web-shared/types/pagination';
+import { useUrlTableState } from './useUrlTableState';
 
 function toSortedSearchParams(obj: Record<string, unknown>): URLSearchParams {
   const params = new URLSearchParams();
@@ -45,27 +47,73 @@ function toSortedSearchParams(obj: Record<string, unknown>): URLSearchParams {
   return params;
 }
 
-export function UsersTable() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
+type UsersTableState = {
+  page: string;
+  limit: PageSize;
+  sortBy: SortableField;
+  sortOrder: 'asc' | 'desc';
+  search: string;
+  notesSearch: string;
+  hasValidationStytch: HasValidationFilter;
+  hasValidationNovelCard: HasValidationFilter;
+  blockedStatus: BlockedStatusFilter;
+  orgMembership: OrgMembershipFilter;
+  paymentStatus: PaymentStatusFilter;
+  autoTopUp: AutoTopUpFilter;
+};
 
-  const queryStringState = useMemo(
-    () => ({
-      page: parsePageNumber(searchParams.get('page')).toString(),
-      limit: parsePageSize(searchParams.get('limit')),
-      sortBy: (searchParams.get('sortBy') || 'created_at') as SortableField,
-      sortOrder: (searchParams.get('sortOrder') || 'desc') as 'asc' | 'desc',
-      search: searchParams.get('search') || '',
-      notesSearch: searchParams.get('notesSearch') || '',
-      hasValidationStytch: parseHasValidationFilter(searchParams.get('hasValidationStytch')),
-      hasValidationNovelCard: parseHasValidationFilter(searchParams.get('hasValidationNovelCard')),
-      blockedStatus: parseBlockedStatusFilter(searchParams.get('blockedStatus')),
-      orgMembership: parseOrgMembershipFilter(searchParams.get('orgMembership')),
-      paymentStatus: parsePaymentStatusFilter(searchParams.get('paymentStatus')),
-      autoTopUp: parseAutoTopUpFilter(searchParams.get('autoTopUp')),
-    }),
-    [searchParams]
-  );
+const USER_TABLE_PARAM_KEYS = [
+  'page',
+  'limit',
+  'sortBy',
+  'sortOrder',
+  'search',
+  'notesSearch',
+  'hasValidationStytch',
+  'hasValidationNovelCard',
+  'blockedStatus',
+  'orgMembership',
+  'paymentStatus',
+  'autoTopUp',
+] as const;
+
+const sortOrders = ['asc', 'desc'] as const;
+
+function parseSortableField(value: string | null): SortableField {
+  return sortableFields.find(field => field === value) ?? 'created_at';
+}
+
+function parseSortOrder(value: string | null): 'asc' | 'desc' {
+  return sortOrders.find(order => order === value) ?? 'desc';
+}
+
+function parseTableState(searchParams: { get(name: string): string | null }): UsersTableState {
+  return {
+    page: parsePageNumber(searchParams.get('page')).toString(),
+    limit: parsePageSize(searchParams.get('limit')),
+    sortBy: parseSortableField(searchParams.get('sortBy')),
+    sortOrder: parseSortOrder(searchParams.get('sortOrder')),
+    search: searchParams.get('search') || '',
+    notesSearch: searchParams.get('notesSearch') || '',
+    hasValidationStytch: parseHasValidationFilter(searchParams.get('hasValidationStytch')),
+    hasValidationNovelCard: parseHasValidationFilter(searchParams.get('hasValidationNovelCard')),
+    blockedStatus: parseBlockedStatusFilter(searchParams.get('blockedStatus')),
+    orgMembership: parseOrgMembershipFilter(searchParams.get('orgMembership')),
+    paymentStatus: parsePaymentStatusFilter(searchParams.get('paymentStatus')),
+    autoTopUp: parseAutoTopUpFilter(searchParams.get('autoTopUp')),
+  };
+}
+
+export function UsersTable() {
+  const searchParams = useSearchParams();
+  const searchParamsString = searchParams.toString();
+  const parsedTableState = useMemo(() => parseTableState(searchParams), [searchParams]);
+
+  const {
+    tableState: queryStringState,
+    tableStateRef,
+    commitState,
+  } = useUrlTableState(parsedTableState, searchParamsString);
 
   const sortConfig: SortConfig = useMemo(
     () => ({
@@ -74,8 +122,6 @@ export function UsersTable() {
     }),
     [queryStringState.sortBy, queryStringState.sortOrder]
   );
-
-  type QueryStringState = typeof queryStringState;
 
   const { data, isLoading, error, isFetching } = useQuery({
     queryKey: ['admin-users', queryStringState] as const,
@@ -95,15 +141,44 @@ export function UsersTable() {
     },
   });
 
+  const buildNextUrl = useCallback((state: UsersTableState, omitPage: boolean) => {
+    const params = new URLSearchParams(window.location.search);
+    for (const key of USER_TABLE_PARAM_KEYS) {
+      params.delete(key);
+    }
+
+    const stateParams = toSortedSearchParams({
+      ...state,
+      page: omitPage ? '' : state.page,
+    });
+    for (const [key, value] of stateParams) {
+      params.set(key, value);
+    }
+
+    const sortedParams = new URLSearchParams();
+    for (const [key, value] of Array.from(params.entries()).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0
+    )) {
+      sortedParams.append(key, value);
+    }
+
+    const queryString = sortedParams.toString();
+    const pathAndQuery = `${window.location.pathname}${queryString ? `?${queryString}` : ''}`;
+    return `${pathAndQuery}${window.location.hash}`;
+  }, []);
+
   const pushWith = useCallback(
-    (overrides: Partial<QueryStringState>) => {
-      const queryString = toSortedSearchParams({
-        ...queryStringState,
-        ...overrides,
-      });
-      router.push(`/admin/users?${queryString.toString()}`);
+    (overrides: Partial<UsersTableState>) => {
+      const previous = tableStateRef.current;
+      const merged = { ...previous, ...overrides };
+      const nextState: UsersTableState = {
+        ...merged,
+        page: parsePageNumber(merged.page).toString(),
+      };
+      const nextUrl = buildNextUrl(nextState, overrides.page === '');
+      commitState(nextState, nextUrl);
     },
-    [router, queryStringState]
+    [buildNextUrl, commitState, tableStateRef]
   );
 
   const handleSearchChange = useCallback(
@@ -150,18 +225,19 @@ export function UsersTable() {
 
   const handleSort = useCallback(
     (field: SortableField) => {
+      const currentState = tableStateRef.current;
       const isAscFirst = ascendingFirstFields.includes(field);
       const defaultDirection = isAscFirst ? 'asc' : 'desc';
       const alternateDirection = isAscFirst ? 'desc' : 'asc';
 
       const newDirection =
-        sortConfig.field === field && sortConfig.direction === defaultDirection
+        currentState.sortBy === field && currentState.sortOrder === defaultDirection
           ? alternateDirection
           : defaultDirection;
 
       pushWith({ sortBy: field, sortOrder: newDirection, page: '' });
     },
-    [sortConfig, pushWith]
+    [pushWith]
   );
 
   const handlePageChange = useCallback(
@@ -235,7 +311,6 @@ export function UsersTable() {
             limit: queryStringState.limit,
           }
         }
-        pageSize={queryStringState.limit}
         onPageChange={handlePageChange}
         onPageSizeChange={handlePageSizeChange}
         isLoading={isLoading}

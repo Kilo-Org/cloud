@@ -26,7 +26,16 @@ import {
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
 import { useFeatureFlagEnabled } from 'posthog-js/react';
-import { type CodeReviewPlatform } from '@kilocode/app-shared/code-review';
+import {
+  parseReviewAgentReturnTo,
+  parseReviewAgentUrlState,
+  REVIEW_AGENT_TABS,
+  writeReviewAgentUrlState,
+  type BitbucketView,
+  type ReviewAgentPlatform,
+  type ReviewAgentTab,
+  type ReviewAgentUrlState,
+} from './review-agent-url-state';
 import {
   CODE_REVIEW_COUNCIL_FLAG,
   CODE_REVIEW_MD_CONVERSION_FLAG,
@@ -36,36 +45,13 @@ import { GitLabLogo } from '@/components/auth/GitLabLogo';
 import { GitHubLogo } from '@/components/auth/GitHubLogo';
 import { BitbucketLogo } from '@/components/auth/BitbucketLogo';
 
-type Platform = CodeReviewPlatform;
-type BitbucketView = 'config' | 'jobs';
-type ReviewAgentTab = 'config' | 'jobs' | 'memory' | 'analytics';
-
-const GITHUB_TABS: readonly ReviewAgentTab[] = ['config', 'jobs', 'memory', 'analytics'];
-const GITLAB_TABS: readonly ReviewAgentTab[] = ['config', 'jobs', 'analytics'];
-
-function parsePlatform(value: string | null): Platform {
-  return value === 'gitlab' || value === 'bitbucket' ? value : 'github';
-}
-
-function parseTab(platform: Platform, value: string | null): ReviewAgentTab {
-  const validTabs: readonly ReviewAgentTab[] =
-    platform === 'gitlab' ? GITLAB_TABS : platform === 'bitbucket' ? ['config'] : GITHUB_TABS;
-  return value && validTabs.includes(value as ReviewAgentTab)
-    ? (value as ReviewAgentTab)
-    : 'config';
-}
-
-function parseBitbucketView(value: string | null): BitbucketView {
-  return value === 'jobs' ? 'jobs' : 'config';
-}
-
 type ReviewAgentPageClientProps = {
   organizationId: string;
   organizationName: string;
   canManageGitLab: boolean;
   successMessage?: string;
   errorMessage?: string;
-  initialPlatform?: Platform;
+  initialPlatform?: ReviewAgentPlatform;
   initialTab?: ReviewAgentTab;
   localCodeReviewDevelopmentEnabled?: boolean;
   returnTo?: string;
@@ -85,23 +71,32 @@ export function ReviewAgentPageClient({
   initialBitbucketView = 'config',
 }: ReviewAgentPageClientProps) {
   const trpc = useTRPC();
-  const [selectedPlatform, setSelectedPlatform] = useState<Platform>(initialPlatform);
-  const [selectedTab, setSelectedTab] = useState<ReviewAgentTab>(initialTab);
-  const [bitbucketView, setBitbucketView] = useState<BitbucketView>(initialBitbucketView);
+  const [urlState, setUrlState] = useState<ReviewAgentUrlState>(() => ({
+    platform: initialPlatform,
+    tab: initialTab,
+    bitbucketView: initialBitbucketView,
+    returnTo,
+  }));
+  const {
+    platform: selectedPlatform,
+    tab: selectedTab,
+    bitbucketView,
+    returnTo: activeReturnTo,
+  } = urlState;
 
   useEffect(() => {
-    setSelectedPlatform(initialPlatform);
-    setSelectedTab(initialTab);
-    setBitbucketView(initialBitbucketView);
-  }, [initialPlatform, initialTab, initialBitbucketView]);
+    setUrlState({
+      platform: initialPlatform,
+      tab: initialTab,
+      bitbucketView: initialBitbucketView,
+      returnTo,
+    });
+  }, [initialPlatform, initialTab, initialBitbucketView, returnTo]);
 
   useEffect(() => {
     const handlePopState = () => {
       const params = new URLSearchParams(window.location.search);
-      const platform = parsePlatform(params.get('platform'));
-      setSelectedPlatform(platform);
-      setSelectedTab(parseTab(platform, params.get('tab')));
-      setBitbucketView(parseBitbucketView(params.get('view')));
+      setUrlState(parseReviewAgentUrlState(name => params.get(name)));
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -128,7 +123,10 @@ export function ReviewAgentPageClient({
   const conversionFlagEnabled = useFeatureFlagEnabled(CODE_REVIEW_MD_CONVERSION_FLAG);
   const conversionUiEnabled = localCodeReviewDevelopmentEnabled || !!conversionFlagEnabled;
 
-  const syncUrl = (params: URLSearchParams) => {
+  const commitUrlState = (nextState: ReviewAgentUrlState) => {
+    setUrlState(nextState);
+    const params = new URLSearchParams(window.location.search);
+    writeReviewAgentUrlState(params, nextState);
     const queryString = params.toString();
     const url = `/organizations/${organizationId}/code-reviews${queryString ? `?${queryString}` : ''}`;
     try {
@@ -138,63 +136,55 @@ export function ReviewAgentPageClient({
     }
   };
 
-  const handlePlatformChange = (platform: Platform) => {
-    setSelectedPlatform(platform);
-    setSelectedTab('config');
-    setBitbucketView('config');
-    const params = new URLSearchParams();
-    if (platform !== 'github') {
-      params.set('platform', platform);
-    }
-    if (returnTo) {
-      params.set('returnTo', returnTo);
-    }
-    syncUrl(params);
+  const currentReturnTo = () => {
+    const params = new URLSearchParams(window.location.search);
+    return params.has('returnTo')
+      ? parseReviewAgentReturnTo(params.get('returnTo'))
+      : activeReturnTo;
+  };
+
+  const handlePlatformChange = (platform: ReviewAgentPlatform) => {
+    commitUrlState({
+      platform,
+      tab: 'config',
+      bitbucketView: 'config',
+      returnTo: currentReturnTo(),
+    });
   };
 
   const handleTabChange = (tab: string) => {
-    const validTabs: readonly ReviewAgentTab[] =
-      selectedPlatform === 'gitlab'
-        ? GITLAB_TABS
-        : selectedPlatform === 'bitbucket'
-          ? ['config']
-          : GITHUB_TABS;
+    const validTabs = REVIEW_AGENT_TABS[selectedPlatform];
     if (!validTabs.includes(tab as ReviewAgentTab)) {
       return;
     }
-    setSelectedTab(tab as ReviewAgentTab);
-    const params = new URLSearchParams();
-    if (selectedPlatform !== 'github') {
-      params.set('platform', selectedPlatform);
-    }
-    if (tab !== 'config') {
-      params.set('tab', tab);
-    }
-    if (returnTo) {
-      params.set('returnTo', returnTo);
-    }
-    syncUrl(params);
+    commitUrlState({
+      platform: selectedPlatform,
+      tab: tab as ReviewAgentTab,
+      bitbucketView,
+      returnTo: currentReturnTo(),
+    });
   };
 
   const handleBitbucketViewChange = (view: string) => {
     if (view !== 'config' && view !== 'jobs') {
       return;
     }
-    setBitbucketView(view);
-    const params = new URLSearchParams({ platform: 'bitbucket' });
-    if (view === 'jobs') params.set('view', 'jobs');
-    if (returnTo) params.set('returnTo', returnTo);
-    syncUrl(params);
+    commitUrlState({
+      platform: 'bitbucket',
+      tab: 'config',
+      bitbucketView: view,
+      returnTo: currentReturnTo(),
+    });
   };
 
-  // Fetch GitHub App installation status
+  // Fetch GitHub App installation status for the platform tab badge and GitHub content.
   const { data: githubStatusData } = useQuery(
     trpc.organizations.reviewAgent.getGitHubStatus.queryOptions({
       organizationId,
     })
   );
 
-  // Fetch GitLab OAuth integration status
+  // Fetch GitLab OAuth integration status for the platform tab badge and GitLab content.
   const { data: gitlabStatusData } = useQuery(
     trpc.organizations.reviewAgent.getGitLabStatus.queryOptions({
       organizationId,
@@ -223,11 +213,11 @@ export function ReviewAgentPageClient({
   const isGitLabConnected = gitlabStatusData?.connected ?? false;
   const canUseGitHubJobs = isGitHubAppInstalled || localCodeReviewDevelopmentEnabled;
   const canUseGitLabJobs = isGitLabConnected || localCodeReviewDevelopmentEnabled;
-  const returnPath = returnTo
-    ? `${returnTo}${returnTo.includes('?') ? '&' : '?'}code_reviewer_return=true`
+  const returnPath = activeReturnTo
+    ? `${activeReturnTo}${activeReturnTo.includes('?') ? '&' : '?'}code_reviewer_return=true`
     : null;
-  const githubIntegrationPath = returnTo
-    ? `/organizations/${organizationId}/integrations/github?${new URLSearchParams({ returnTo })}`
+  const githubIntegrationPath = activeReturnTo
+    ? `/organizations/${organizationId}/integrations/github?${new URLSearchParams({ returnTo: activeReturnTo })}`
     : `/organizations/${organizationId}/integrations/github`;
   const isBitbucketConnected = bitbucketReadinessData?.connected ?? false;
   const isBitbucketReady = bitbucketReadinessData?.ready ?? false;
@@ -281,7 +271,7 @@ export function ReviewAgentPageClient({
       {/* Platform Selection Tabs */}
       <Tabs
         value={selectedPlatform}
-        onValueChange={v => handlePlatformChange(v as Platform)}
+        onValueChange={v => handlePlatformChange(v as ReviewAgentPlatform)}
         className="w-full"
       >
         <TabsList className="grid h-auto w-full max-w-3xl grid-cols-1 sm:grid-cols-3">
@@ -408,7 +398,7 @@ export function ReviewAgentPageClient({
                   localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
                   defaultModelSlug={selectedConfigData?.modelSlug}
                   defaultThinkingEffort={selectedConfigData?.thinkingEffort}
-                  councilEntitled={councilEntitled}
+                  councilUiEnabled={councilUiEnabled}
                 />
               ) : (
                 <Alert>
@@ -517,7 +507,7 @@ export function ReviewAgentPageClient({
                   localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
                   defaultModelSlug={selectedConfigData?.modelSlug}
                   defaultThinkingEffort={selectedConfigData?.thinkingEffort}
-                  councilEntitled={councilEntitled}
+                  councilUiEnabled={councilUiEnabled}
                 />
               ) : (
                 <Alert>
@@ -613,7 +603,11 @@ export function ReviewAgentPageClient({
             </TabsContent>
 
             <TabsContent value="jobs" className="mt-6 space-y-4">
-              <CodeReviewJobsCard organizationId={organizationId} platform="bitbucket" />
+              <CodeReviewJobsCard
+                organizationId={organizationId}
+                platform="bitbucket"
+                councilUiEnabled={councilUiEnabled}
+              />
             </TabsContent>
           </Tabs>
         </TabsContent>

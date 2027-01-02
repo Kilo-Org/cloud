@@ -11,6 +11,7 @@ import {
   providerPrRepoPath,
   providerPrRoutePath,
   providerPrRouteSegments,
+  providerPrSheetHref,
   providerPrTermKey,
   providerPrTriple,
   providerPrWebUrl,
@@ -271,6 +272,47 @@ describe('providerPrChildRoutePath', () => {
         'conversation-comment'
       )
     ).toBe('/(app)/pr-review/bitbucket/acme/api/42/conversation-comment');
+  });
+});
+
+describe('providerPrSheetHref', () => {
+  it('keeps a GitHub sheet on the three-segment sibling route', () => {
+    expect(providerPrSheetHref(githubPrRef('octocat', 'hello', 7), 'review-submit')).toBe(
+      '/(app)/pr-review/octocat/hello/7/review-submit'
+    );
+  });
+
+  it('keeps the GitLab instance param first and appends extra query params in order', () => {
+    expect(
+      providerPrSheetHref(
+        {
+          platform: 'gitlab',
+          projectPath: 'group/sub/repo',
+          mrIid: 12,
+          instanceHint: 'https://gitlab.example.com',
+        },
+        'comment-composer',
+        { path: 'a b/c.ts', side: 'RIGHT', line: 4 }
+      )
+    ).toBe(
+      '/(app)/pr-review/gitlab/group/sub/repo/12/comment-composer?instance=https%3A%2F%2Fgitlab.example.com&path=a%20b%2Fc.ts&side=RIGHT&line=4'
+    );
+  });
+
+  it('opens a Bitbucket sheet under the provider route with its query params', () => {
+    expect(
+      providerPrSheetHref(
+        { platform: 'bitbucket', workspace: 'acme', repoSlug: 'api', prId: 42 },
+        'merge',
+        { mode: 'merge' }
+      )
+    ).toBe('/(app)/pr-review/bitbucket/acme/api/42/merge?mode=merge');
+  });
+
+  it('omits the query string when there is no instance hint or extra param', () => {
+    expect(
+      providerPrSheetHref({ platform: 'gitlab', projectPath: 'group/repo', mrIid: 3 }, 'merge')
+    ).toBe('/(app)/pr-review/gitlab/group/repo/3/merge');
   });
 });
 

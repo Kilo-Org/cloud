@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
@@ -44,6 +44,50 @@ const SERIES_COLORS = {
   depth: '#10b981', // green
   coverage: '#f59e0b', // amber
 };
+const INTERACTIVE_CARD_CLASS =
+  'relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none';
+const BASE_CARD_CLASS =
+  'relative overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4';
+
+type WeeklyTrendKey = 'total' | 'frequency' | 'depth' | 'coverage';
+
+type WeeklyTrendCard = {
+  key: WeeklyTrendKey;
+  label: string;
+  description: string;
+  icon: typeof Target;
+  cardClassName?: string;
+};
+
+const WEEKLY_TREND_CARDS: WeeklyTrendCard[] = [
+  {
+    key: 'total',
+    label: 'Total',
+    description: 'Combined score of frequency, depth, and coverage metrics.',
+    icon: Target,
+  },
+  {
+    key: 'frequency',
+    label: 'Frequency',
+    description: 'How often team members use AI tools in their workflow.',
+    icon: Zap,
+    cardClassName: 'metric-card-frequency',
+  },
+  {
+    key: 'depth',
+    label: 'Depth',
+    description: 'How extensively AI is integrated into each coding session.',
+    icon: Layers,
+    cardClassName: 'metric-card-depth',
+  },
+  {
+    key: 'coverage',
+    label: 'Coverage',
+    description: 'Percentage of team members actively using AI tools.',
+    icon: Users,
+    cardClassName: 'metric-card-coverage',
+  },
+];
 
 export interface AIAdoptionChartProps {
   adoption: OrganizationAIAdoptionProps;
@@ -130,6 +174,28 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
   );
 }
 
+function MetricInfoTooltip({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          aria-label={`About ${label}`}
+          className="cursor-help rounded-sm text-gray-500 hover:text-gray-400 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          onClick={event => event.stopPropagation()}
+          onKeyDown={event => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.stopPropagation();
+          }}
+        >
+          <Info className="h-3 w-3" aria-hidden="true" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="top">{children}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function AIAdoptionChart({
   adoption: { timeseries, weeklyTrends, userScores, isNewOrganization, isLoading, unavailable },
   organizationId,
@@ -138,6 +204,7 @@ export function AIAdoptionChart({
   const [activeTab, setActiveTab] = useState<'timeline' | 'distribution'>('timeline');
   const activeTabLabel = activeTab === 'timeline' ? 'Timeline' : 'Distribution';
   const [drawerMetric, setDrawerMetric] = useState<'frequency' | 'depth' | 'coverage' | null>(null);
+  const lastFocusedCardRef = useRef<HTMLElement | null>(null);
 
   // Process data for the chart
   const chartData = useMemo<AdoptionChartDataPoint[]>(() => {
@@ -213,10 +280,17 @@ export function AIAdoptionChart({
   const drawerCardProps = (metric: 'frequency' | 'depth' | 'coverage') => ({
     role: 'button',
     tabIndex: 0,
-    onClick: () => setDrawerMetric(metric),
+    onClick: (event?: { currentTarget?: EventTarget | null }) => {
+      const target = event?.currentTarget;
+      if (target instanceof HTMLElement) lastFocusedCardRef.current = target;
+      setDrawerMetric(metric);
+    },
     onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
+      if (event.currentTarget instanceof HTMLElement) {
+        lastFocusedCardRef.current = event.currentTarget;
+      }
       setDrawerMetric(metric);
     },
   });
@@ -247,7 +321,7 @@ export function AIAdoptionChart({
                   value={activeTab}
                   onValueChange={value => setActiveTab(value as 'timeline' | 'distribution')}
                 >
-                  <SelectTrigger className="w-[160px]">
+                  <SelectTrigger className="w-[160px]" aria-label="AI adoption view">
                     <SelectValue>{activeTabLabel}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
@@ -383,182 +457,55 @@ export function AIAdoptionChart({
               </div>
             ) : weeklyTrends && chartData.length >= 7 ? (
               <div className="grid grid-cols-2 gap-4 pt-4 lg:grid-cols-4">
-                {/* Total Score Trend */}
-                <div className="relative overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4">
-                  <div className="pointer-events-none">
-                    <BackgroundChart
-                      data={sparklineData.total}
-                      color="#9ca3af"
-                      className="opacity-40"
-                    />
-                  </div>
-                  <div className="relative z-[1] flex flex-col gap-1">
-                    <div className="flex items-center gap-1.5">
-                      <Target className="h-3.5 w-3.5" />
-                      <span className="text-sm font-medium tracking-tight whitespace-nowrap">
-                        Total
-                      </span>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Info className="h-3 w-3 cursor-help text-gray-500 hover:text-gray-400" />
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          Combined score of frequency, depth, and coverage metrics.
-                        </TooltipContent>
-                      </Tooltip>
-                    </div>
-                    <div
-                      className={cn(
-                        'flex items-center gap-1.5 text-xl font-bold',
-                        weeklyTrends.total.trend === 'up' && 'text-green-500',
-                        weeklyTrends.total.trend === 'down' && 'text-red-500',
-                        weeklyTrends.total.trend === 'neutral' && 'text-gray-400'
-                      )}
-                    >
-                      {weeklyTrends.total.trend === 'up' && <TrendingUp className="h-5 w-5" />}
-                      {weeklyTrends.total.trend === 'down' && <TrendingDown className="h-5 w-5" />}
-                      {weeklyTrends.total.trend === 'neutral' && <Minus className="h-5 w-5" />}
-                      {weeklyTrends.total.change >= 0 ? '+' : ''}
-                      {weeklyTrends.total.change.toFixed(1)}%
-                    </div>
-                  </div>
-                </div>
+                {WEEKLY_TREND_CARDS.map(
+                  ({ key, label, description, icon: Icon, cardClassName }) => {
+                    const trend = weeklyTrends[key];
+                    const isInteractive = key !== 'total';
 
-                {/* Frequency Trend */}
-                <div
-                  className="metric-card-frequency relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                  {...drawerCardProps('frequency')}
-                >
-                  <div className="pointer-events-none">
-                    <BackgroundChart
-                      data={sparklineData.frequency}
-                      color="#9ca3af"
-                      className="opacity-40"
-                    />
-                  </div>
-                  <div className="relative z-[1] flex flex-col gap-1">
-                    <div className="flex items-center gap-1.5">
-                      <Zap className="h-3.5 w-3.5" />
-                      <span className="text-sm font-medium tracking-tight whitespace-nowrap">
-                        Frequency
-                      </span>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Info className="h-3 w-3 cursor-help text-gray-500 hover:text-gray-400" />
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          How often team members use AI tools in their workflow.
-                        </TooltipContent>
-                      </Tooltip>
-                    </div>
-                    <div
-                      className={cn(
-                        'flex items-center gap-1.5 text-xl font-bold',
-                        weeklyTrends.frequency.trend === 'up' && 'text-green-500',
-                        weeklyTrends.frequency.trend === 'down' && 'text-red-500',
-                        weeklyTrends.frequency.trend === 'neutral' && 'text-gray-400'
-                      )}
-                    >
-                      {weeklyTrends.frequency.trend === 'up' && <TrendingUp className="h-5 w-5" />}
-                      {weeklyTrends.frequency.trend === 'down' && (
-                        <TrendingDown className="h-5 w-5" />
-                      )}
-                      {weeklyTrends.frequency.trend === 'neutral' && <Minus className="h-5 w-5" />}
-                      {weeklyTrends.frequency.change >= 0 ? '+' : ''}
-                      {weeklyTrends.frequency.change.toFixed(1)}%
-                    </div>
-                  </div>
-                </div>
-
-                {/* Depth Trend */}
-                <div
-                  className="metric-card-depth relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                  {...drawerCardProps('depth')}
-                >
-                  <div className="pointer-events-none">
-                    <BackgroundChart
-                      data={sparklineData.depth}
-                      color="#9ca3af"
-                      className="opacity-40"
-                    />
-                  </div>
-                  <div className="relative z-[1] flex flex-col gap-1">
-                    <div className="flex items-center gap-1.5">
-                      <Layers className="h-3.5 w-3.5" />
-                      <span className="text-sm font-medium tracking-tight whitespace-nowrap">
-                        Depth
-                      </span>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Info className="h-3 w-3 cursor-help text-gray-500 hover:text-gray-400" />
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          How extensively AI is integrated into each coding session.
-                        </TooltipContent>
-                      </Tooltip>
-                    </div>
-                    <div
-                      className={cn(
-                        'flex items-center gap-1.5 text-xl font-bold',
-                        weeklyTrends.depth.trend === 'up' && 'text-green-500',
-                        weeklyTrends.depth.trend === 'down' && 'text-red-500',
-                        weeklyTrends.depth.trend === 'neutral' && 'text-gray-400'
-                      )}
-                    >
-                      {weeklyTrends.depth.trend === 'up' && <TrendingUp className="h-5 w-5" />}
-                      {weeklyTrends.depth.trend === 'down' && <TrendingDown className="h-5 w-5" />}
-                      {weeklyTrends.depth.trend === 'neutral' && <Minus className="h-5 w-5" />}
-                      {weeklyTrends.depth.change >= 0 ? '+' : ''}
-                      {weeklyTrends.depth.change.toFixed(1)}%
-                    </div>
-                  </div>
-                </div>
-
-                {/* Coverage Trend */}
-                <div
-                  className="metric-card-coverage relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                  {...drawerCardProps('coverage')}
-                >
-                  <div className="pointer-events-none">
-                    <BackgroundChart
-                      data={sparklineData.coverage}
-                      color="#9ca3af"
-                      className="opacity-40"
-                    />
-                  </div>
-                  <div className="relative z-[1] flex flex-col gap-1">
-                    <div className="flex items-center gap-1.5">
-                      <Users className="h-3.5 w-3.5" />
-                      <span className="text-sm font-medium tracking-tight whitespace-nowrap">
-                        Coverage
-                      </span>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Info className="h-3 w-3 cursor-help text-gray-500 hover:text-gray-400" />
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          Percentage of team members actively using AI tools.
-                        </TooltipContent>
-                      </Tooltip>
-                    </div>
-                    <div
-                      className={cn(
-                        'flex items-center gap-1.5 text-xl font-bold',
-                        weeklyTrends.coverage.trend === 'up' && 'text-green-500',
-                        weeklyTrends.coverage.trend === 'down' && 'text-red-500',
-                        weeklyTrends.coverage.trend === 'neutral' && 'text-gray-400'
-                      )}
-                    >
-                      {weeklyTrends.coverage.trend === 'up' && <TrendingUp className="h-5 w-5" />}
-                      {weeklyTrends.coverage.trend === 'down' && (
-                        <TrendingDown className="h-5 w-5" />
-                      )}
-                      {weeklyTrends.coverage.trend === 'neutral' && <Minus className="h-5 w-5" />}
-                      {weeklyTrends.coverage.change >= 0 ? '+' : ''}
-                      {weeklyTrends.coverage.change.toFixed(1)}%
-                    </div>
-                  </div>
-                </div>
+                    return (
+                      <div
+                        key={key}
+                        className={
+                          isInteractive
+                            ? cn(INTERACTIVE_CARD_CLASS, cardClassName)
+                            : BASE_CARD_CLASS
+                        }
+                        {...(isInteractive ? drawerCardProps(key) : {})}
+                      >
+                        <div className="pointer-events-none">
+                          <BackgroundChart
+                            data={sparklineData[key]}
+                            color="#9ca3af"
+                            className="opacity-40"
+                          />
+                        </div>
+                        <div className="relative z-[1] flex flex-col gap-1">
+                          <div className="flex items-center gap-1.5">
+                            <Icon className="h-3.5 w-3.5" />
+                            <span className="text-sm font-medium tracking-tight whitespace-nowrap">
+                              {label}
+                            </span>
+                            <MetricInfoTooltip label={label}>{description}</MetricInfoTooltip>
+                          </div>
+                          <div
+                            className={cn(
+                              'flex items-center gap-1.5 text-xl font-bold',
+                              trend.trend === 'up' && 'text-green-500',
+                              trend.trend === 'down' && 'text-red-500',
+                              trend.trend === 'neutral' && 'text-gray-400'
+                            )}
+                          >
+                            {trend.trend === 'up' && <TrendingUp className="h-5 w-5" />}
+                            {trend.trend === 'down' && <TrendingDown className="h-5 w-5" />}
+                            {trend.trend === 'neutral' && <Minus className="h-5 w-5" />}
+                            {trend.change >= 0 ? '+' : ''}
+                            {trend.change.toFixed(1)}%
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+                )}
               </div>
             ) : null}
           </div>
@@ -575,6 +522,12 @@ export function AIAdoptionChart({
         }}
         metric={drawerMetric}
         organizationId={organizationId}
+        onCloseAutoFocus={event => {
+          const card = lastFocusedCardRef.current;
+          if (!card?.isConnected) return;
+          event.preventDefault();
+          card.focus();
+        }}
         chartData={chartData}
       />
     </Card>

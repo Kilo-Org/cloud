@@ -1,4 +1,5 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type RouterCaller } from '@/routers/router-test-caller';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -17,9 +18,9 @@ import { requestLogsRouter } from '@/routers/request-logs-router';
 
 type UsageInsert = typeof microdollar_usage.$inferInsert;
 type MetadataInsert = typeof microdollar_usage_metadata.$inferInsert;
-type ListFilters = Parameters<
-  Awaited<ReturnType<typeof createCallerForUser>>['requestLogs']['list']
->[0];
+const testRouter = createTRPCRouter({ requestLogs: requestLogsRouter });
+
+type ListFilters = Parameters<RouterCaller<typeof testRouter>['requestLogs']['list']>[0];
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -62,7 +63,7 @@ function metadataRow(id: string, overrides: Partial<MetadataInsert> = {}): Metad
 }
 
 async function listIds(filters: ListFilters = {}, userId = user.id): Promise<string[]> {
-  const caller = await createCallerForUser(userId);
+  const caller = await createCallerForRouter(testRouter, userId);
   const rows = await caller.requestLogs.list(filters);
   return rows.map(row => row.id);
 }
@@ -114,7 +115,7 @@ describe('requestLogs trpc router', () => {
       const row = usageRow({ cost: 4200, model: 'openai/gpt-5', requested_model: 'openai/gpt-5' });
       await db.insert(microdollar_usage).values(row);
 
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       await expect(caller.requestLogs.list({})).resolves.toMatchObject([
         {
           id: row.id,
@@ -136,7 +137,7 @@ describe('requestLogs trpc router', () => {
       const others = usageRow({ kilo_user_id: otherUser.id });
       await db.insert(microdollar_usage).values([own, others]);
 
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       const rows = await caller.requestLogs.list({ userId: otherUser.id } as ListFilters);
 
       expect(rows.map(row => row.id)).toEqual([own.id]);
@@ -265,7 +266,7 @@ describe('requestLogs trpc router', () => {
         })
       );
 
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       await expect(caller.requestLogs.getDetails({ usageId: row.id })).resolves.toMatchObject({
         request: {
           model: 'moonshotai/kimi-k2',
@@ -289,7 +290,7 @@ describe('requestLogs trpc router', () => {
       const row = usageRow({ created_at: minutesAgo(3 * 24 * 60) });
       await db.insert(microdollar_usage).values(row);
 
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       await expect(caller.requestLogs.getDetails({ usageId: row.id })).resolves.toMatchObject({
         request: { model: row.model },
       });
@@ -302,7 +303,7 @@ describe('requestLogs trpc router', () => {
         .insert(microdollar_usage_metadata)
         .values(metadataRow(row.id, { parent_session_id: 'ses_other_user' }));
 
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       await expect(caller.requestLogs.getDetails({ usageId: row.id })).rejects.toMatchObject({
         code: 'NOT_FOUND',
       });
@@ -315,14 +316,14 @@ describe('requestLogs trpc router', () => {
         .insert(microdollar_usage_metadata)
         .values(metadataRow(row.id, { parent_session_id: 'ses_own_org' }));
 
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       await expect(caller.requestLogs.getDetails({ usageId: row.id })).rejects.toMatchObject({
         code: 'NOT_FOUND',
       });
     });
 
     it('returns NOT_FOUND for an unknown request', async () => {
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
 
       await expect(caller.requestLogs.getDetails({ usageId: randomUUID() })).rejects.toMatchObject({
         code: 'NOT_FOUND',
@@ -330,7 +331,7 @@ describe('requestLogs trpc router', () => {
     });
 
     it('rejects a usage id that is not a UUID', async () => {
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
 
       await expect(caller.requestLogs.getDetails({ usageId: 'not-a-uuid' })).rejects.toMatchObject({
         code: 'BAD_REQUEST',

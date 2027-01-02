@@ -89,7 +89,7 @@ export function MenuSheet({
     >
       {isSingleSelect ? (
         <View className="w-4 items-center">
-          {option.selected ? <Check size={16} color={selectionCheckColor(colors)} /> : null}
+          {option.selected ? <Check size={14} color={selectionCheckColor(colors)} /> : null}
         </View>
       ) : null}
       <Text

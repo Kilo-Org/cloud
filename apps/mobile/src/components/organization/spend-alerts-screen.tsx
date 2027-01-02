@@ -3,12 +3,13 @@ load states, and two rule cards with their channel rows in one surface; splittin
 the pieces would re-encode the same draft state across files. */
 
 import {
-  SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS,
+  normalizeSpendAlertMultiplierBasisPoints,
+  normalizeSpendAlertThresholdUsd,
   SPEND_ALERT_WINDOW_HOURS,
   type SpendAlertWindowHours,
 } from '@kilocode/app-shared/organizations';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic, selectionHaptic } from '@/lib/haptics';
 import { useRouter } from 'expo-router';
@@ -22,8 +23,6 @@ import { PermissionDenied } from '@/components/organization/permission-denied';
 import {
   DEFAULT_MULTIPLIER,
   DEFAULT_WINDOW_HOURS,
-  DISABLED_MULTIPLIER,
-  DISABLED_THRESHOLD_USD,
   multiplierBasisPoints,
   multiplierError,
   multiplierErrorMessages,
@@ -57,6 +56,10 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { formatList, formatNumber, formatPrefixedMoney } from '@/lib/format';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
@@ -163,23 +166,89 @@ function useSpendAlertSettings(organizationId: string | undefined, enabled: bool
  * `spendAlerts.saveError` inline with a Retry and keeps the draft, the
  * inline-error pattern (P2) the low-balance sheet uses for org settings.
  */
-function useSaveSpendAlerts(onSaved: (posted: SpendAlertSaveInput) => void) {
+type SpendAlertSaveContext = Readonly<{ generationKey: string; generation: number }>;
+
+/**
+ * The server values this form renders, serialized for change detection. Both
+ * the rendered row and a save response use this shape so a save whose payload
+ * matches the form adopts its own baseline instead of looking like a refresh.
+ */
+function spendAlertsServerBaseline(settings: {
+  enabled?: boolean | null;
+  rules?:
+    | readonly {
+        kind: string;
+        enabled: boolean;
+        threshold?: number | null;
+        windowHours?: number | null;
+        multiplierBasisPoints?: number | null;
+        emailEnabled: boolean;
+        pushEnabled: boolean;
+      }[]
+    | null;
+}): string {
+  const threshold = settings.rules?.find(rule => rule.kind === 'threshold');
+  const anomaly = settings.rules?.find(rule => rule.kind === 'anomaly');
+  return JSON.stringify({
+    enabled: settings.enabled ?? false,
+    threshold:
+      threshold == null
+        ? null
+        : [
+            threshold.enabled,
+            threshold.threshold,
+            threshold.windowHours,
+            threshold.emailEnabled,
+            threshold.pushEnabled,
+          ],
+    anomaly:
+      anomaly == null
+        ? null
+        : [
+            anomaly.enabled,
+            anomaly.multiplierBasisPoints,
+            anomaly.emailEnabled,
+            anomaly.pushEnabled,
+          ],
+  });
+}
+
+function useSaveSpendAlerts(onSaved: (posted: SpendAlertSaveInput, savedBaseline: string) => void) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const settingsFilter = trpc.spendAlerts.get.pathFilter();
-  return useMutation(
-    trpc.spendAlerts.save.mutationOptions({
-      // The posted input travels to `onSaved`, so the form can tell whether the
-      // draft it sent is still the one on screen.
-      onSuccess: async (_data, posted) => {
-        // The row now holds what the draft held, so the draft is dropped before
-        // the refetch settles: a restored copy could otherwise outlive the
+  const save = useMutation(
+    trpc.spendAlerts.save.mutationOptions<SpendAlertSaveContext>({
+      // Stamp each call against the scope's query key so a response that
+      // settles after a newer save, a sign-out, or an account switch can tell
+      // it must not touch the shared cache or surface its stale confirmation.
+      onMutate: posted => {
+        const scope =
+          posted.organizationId == null ? {} : { organizationId: posted.organizationId };
+        const generationKey = hashKey(trpc.spendAlerts.get.queryOptions(scope).queryKey);
+        return { generationKey, generation: nextMutationGeneration(generationKey) };
+      },
+      onSuccess: (data, posted, context) => {
+        if (!isLatestMutationGeneration(context.generationKey, context.generation)) {
+          return;
+        }
+        // The save returns the full scoped settings payload, so write it into
+        // the matching query entry instead of invalidating and refetching. The
+        // key is built from the scope alone to match `useSpendAlertSettings`.
+        const scope =
+          posted.organizationId == null ? {} : { organizationId: posted.organizationId };
+        queryClient.setQueryData(trpc.spendAlerts.get.queryOptions(scope).queryKey, data);
+        // The row now holds what the draft held, so the draft is dropped
+        // before any later render: a restored copy could otherwise outlive the
         // record it was typed over.
-        onSaved(posted);
-        await queryClient.invalidateQueries(settingsFilter);
+        onSaved(posted, spendAlertsServerBaseline(data));
       },
     })
   );
+  return {
+    ...save,
+    isLatestSave: (context: SpendAlertSaveContext | undefined) =>
+      context != null && isLatestMutationGeneration(context.generationKey, context.generation),
+  };
 }
 
 // Every type here is derived from the procedure, so the form cannot drift from
@@ -363,6 +432,12 @@ function SpendAlertsForm({
   const thresholdRef = useRef(restored?.threshold ?? storedThresholdText);
   const multiplierRef = useRef(restored?.multiplier ?? storedMultiplierText);
 
+  // The last server-derived baseline this form adopted. A foreground refresh
+  // can deliver a newer payload, so the form compares each payload against it
+  // and rebases the clean form onto the new server values.
+  const serverBaseline = spendAlertsServerBaseline({ enabled: storedEnabled, rules });
+  const serverBaselineRef = useRef(serverBaseline);
+
   const [enabled, setEnabled] = useState(restored?.enabled ?? storedEnabled);
   const [thresholdEnabled, setThresholdEnabled] = useState(
     restored?.thresholdEnabled ?? threshold?.enabled ?? true
@@ -417,29 +492,105 @@ function SpendAlertsForm({
   const [formKey, setFormKey] = useState(0);
   const touchedRef = useRef(false);
   const restoredAppliedRef = useRef(restored != null);
+  // `useFormDraft` keeps reporting the loaded value after `clear()`, so a save
+  // that drops the draft must retire that exact object: otherwise a clean form
+  // could mistake it for a newly landed draft and restore it over the row.
+  const clearedRestoredRef = useRef<SpendAlertsFormDraft | null>(null);
+  const restoredRef = useRef(restored);
+  restoredRef.current = restored;
+  const pendingRestored =
+    restored != null && restored !== clearedRestoredRef.current ? restored : null;
   useEffect(() => {
-    if (restored == null || touchedRef.current || restoredAppliedRef.current) {
+    if (serverBaselineRef.current === serverBaseline) {
+      return;
+    }
+    serverBaselineRef.current = serverBaseline;
+    // A form with local edits or a restored draft keeps what the person has
+    // on screen; only an untouched form without a draft adopts the new row.
+    if (touchedRef.current || restoredAppliedRef.current || pendingRestored != null) {
+      return;
+    }
+    const nextThresholdEnabled = threshold?.enabled ?? true;
+    const nextThresholdEmail = threshold?.emailEnabled ?? true;
+    const nextThresholdPush = threshold?.pushEnabled ?? false;
+    const nextWindowOption = windowOptionFor(threshold?.windowHours);
+    const nextAnomalyEnabled = anomaly?.enabled ?? true;
+    const nextAnomalyEmail = anomaly?.emailEnabled ?? true;
+    const nextAnomalyPush = anomaly?.pushEnabled ?? false;
+    // The confirmation describes the values on screen, so a rebase that swaps
+    // them clears it; a refresh carrying the same values leaves it standing.
+    if (
+      enabled !== storedEnabled ||
+      thresholdEnabled !== nextThresholdEnabled ||
+      thresholdEmail !== nextThresholdEmail ||
+      thresholdPush !== nextThresholdPush ||
+      windowOption !== nextWindowOption ||
+      anomalyEnabled !== nextAnomalyEnabled ||
+      anomalyEmail !== nextAnomalyEmail ||
+      anomalyPush !== nextAnomalyPush ||
+      thresholdRef.current !== storedThresholdText ||
+      multiplierRef.current !== storedMultiplierText
+    ) {
+      setSaved(false);
+    }
+    thresholdRef.current = storedThresholdText;
+    multiplierRef.current = storedMultiplierText;
+    setEnabled(storedEnabled);
+    setThresholdEnabled(nextThresholdEnabled);
+    setThresholdEmail(nextThresholdEmail);
+    setThresholdPush(nextThresholdPush);
+    setWindowOption(nextWindowOption);
+    setAnomalyEnabled(nextAnomalyEnabled);
+    setAnomalyEmail(nextAnomalyEmail);
+    setAnomalyPush(nextAnomalyPush);
+    setCanSave(
+      !storedEnabled ||
+        ((!nextThresholdEnabled || parseThreshold(storedThresholdText) != null) &&
+          (!nextAnomalyEnabled || parseMultiplier(storedMultiplierText) != null))
+    );
+    setFormKey(key => key + 1);
+  }, [
+    serverBaseline,
+    storedThresholdText,
+    storedMultiplierText,
+    storedEnabled,
+    threshold,
+    anomaly,
+    pendingRestored,
+    enabled,
+    thresholdEnabled,
+    thresholdEmail,
+    thresholdPush,
+    windowOption,
+    anomalyEnabled,
+    anomalyEmail,
+    anomalyPush,
+  ]);
+  useEffect(() => {
+    if (pendingRestored == null || touchedRef.current || restoredAppliedRef.current) {
       return;
     }
     restoredAppliedRef.current = true;
-    thresholdRef.current = restored.threshold;
-    multiplierRef.current = restored.multiplier;
-    setEnabled(restored.enabled);
-    setThresholdEnabled(restored.thresholdEnabled);
-    setThresholdEmail(restored.thresholdEmail);
-    setThresholdPush(restored.thresholdPush);
-    setWindowOption(windowOptionOr(restored.windowOption, windowOptionFor(threshold?.windowHours)));
-    setAnomalyEnabled(restored.anomalyEnabled);
-    setAnomalyEmail(restored.anomalyEmail);
-    setAnomalyPush(restored.anomalyPush);
+    thresholdRef.current = pendingRestored.threshold;
+    multiplierRef.current = pendingRestored.multiplier;
+    setEnabled(pendingRestored.enabled);
+    setThresholdEnabled(pendingRestored.thresholdEnabled);
+    setThresholdEmail(pendingRestored.thresholdEmail);
+    setThresholdPush(pendingRestored.thresholdPush);
+    setWindowOption(
+      windowOptionOr(pendingRestored.windowOption, windowOptionFor(threshold?.windowHours))
+    );
+    setAnomalyEnabled(pendingRestored.anomalyEnabled);
+    setAnomalyEmail(pendingRestored.anomalyEmail);
+    setAnomalyPush(pendingRestored.anomalyPush);
     setSaved(false);
     setCanSave(
-      !restored.enabled ||
-        ((!restored.thresholdEnabled || parseThreshold(restored.threshold) != null) &&
-          (!restored.anomalyEnabled || parseMultiplier(restored.multiplier) != null))
+      !pendingRestored.enabled ||
+        ((!pendingRestored.thresholdEnabled || parseThreshold(pendingRestored.threshold) != null) &&
+          (!pendingRestored.anomalyEnabled || parseMultiplier(pendingRestored.multiplier) != null))
     );
     setFormKey(key => key + 1);
-  }, [restored, threshold]);
+  }, [pendingRestored, threshold]);
 
   // Every edit persists the whole form, not one field: the stored draft always
   // describes what is on screen, so the restore needs no field-by-field rules.
@@ -489,17 +640,11 @@ function SpendAlertsForm({
     }));
 
   // What a hidden rule field falls back to when its draft is unusable: the last
-  // saved value, kept rather than clobbered by the stand-in. The server's schema
-  // already bounded both, so the checks only guard a legacy zero limit.
-  const storedThresholdUsd =
-    threshold?.threshold != null && threshold.threshold > 0
-      ? threshold.threshold
-      : DISABLED_THRESHOLD_USD;
+  // saved value, kept rather than clobbered by the stand-in. Normalize against
+  // the shared bounds so a legacy out-of-range value falls back safely.
+  const storedThresholdUsd = normalizeSpendAlertThresholdUsd(threshold?.threshold);
   const storedMultiplierTimes =
-    anomaly?.multiplierBasisPoints != null &&
-    anomaly.multiplierBasisPoints >= SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS
-      ? anomaly.multiplierBasisPoints / 100
-      : DISABLED_MULTIPLIER;
+    normalizeSpendAlertMultiplierBasisPoints(anomaly?.multiplierBasisPoints) / 100;
 
   const buildInput = (pushOverride?: PushOverride): SpendAlertSaveInput | null => {
     const limit = parseThreshold(thresholdRef.current);
@@ -538,7 +683,7 @@ function SpendAlertsForm({
     };
   };
 
-  const save = useSaveSpendAlerts(posted => {
+  const save = useSaveSpendAlerts((posted, savedBaseline) => {
     // Only a save whose draft is still the one on screen may drop it: an edit
     // made while the request was in flight belongs to the person, and clearing
     // would throw that away on the request's success. `buildInput` reads the
@@ -547,6 +692,17 @@ function SpendAlertsForm({
     const current = buildInput();
     if (current !== null && areStructuredValuesEqual(current, posted)) {
       onDraftClear();
+      // The save's own response matches what the form posted, so adopt it as
+      // the baseline: otherwise its cache write reads as a foreground refresh
+      // (remounting the fields and clearing the confirmation). A response that
+      // differs still rebases onto the server's normalized row. Clear the
+      // local-edit and restored markers so later payloads rebase again.
+      if (savedBaseline === spendAlertsServerBaseline(posted)) {
+        serverBaselineRef.current = savedBaseline;
+      }
+      touchedRef.current = false;
+      restoredAppliedRef.current = false;
+      clearedRestoredRef.current = restoredRef.current;
     }
   });
 
@@ -556,7 +712,10 @@ function SpendAlertsForm({
       return;
     }
     save.mutate(input, {
-      onSuccess: () => {
+      onSuccess: (_data, _posted, context) => {
+        if (!save.isLatestSave(context)) {
+          return;
+        }
         notificationHaptic(Haptics.NotificationFeedbackType.Success);
         // No toast here: the confirmation below the fields is the single
         // announcement owner (AccessibleStatus), and it describes the values

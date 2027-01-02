@@ -1,19 +1,17 @@
-/**
- * Geometry of the bottom chrome the Agents live list must clear: the tab bar
- * (a hard overlay) and the FAB band (a soft 56dp corner overlay).
- *
- * The live list's own row pitch is the skeleton's `h-[76px]` inside a `py-1.5`
- * row (`session-list-screen.tsx`), i.e. 88dp; the real row (72dp measured)
- * fits inside it. In a short window (the 420dp-tall Android landscape window)
- * the full `tabBarHeight + FAB_SIZE + FAB_MARGIN` reserve left the list frame
- * ~59dp while one row is ~72dp, so the first card's branch line was cut at the
- * list's lower edge (device capture `agents-landscape-night`, revision
- * f2181ae79).
- */
-export const SESSION_ROW_PITCH = 88;
+import { STATE_ACTION_TARGET_DP, STATE_ACTION_VERTICAL_PADDING_DP } from '@/lib/a11y/tap-target';
+import {
+  EMPTY_STATE_ACTION_SLOT_GAP_DP,
+  EMPTY_STATE_COPY_GAP_DP,
+  EMPTY_STATE_ICON_BUBBLE_DP,
+  EMPTY_STATE_SECONDARY_ACTION_GAP_DP,
+  EMPTY_STATE_STACK_GAP_DP,
+  TEXT_LARGE_LINE_HEIGHT_DP,
+  TEXT_SMALL_LINE_HEIGHT_DP,
+} from '@/lib/layout';
 
 /**
- * The Agents live list's bottom overlay bands.
+ * The Agents live list's bottom overlay bands (the tab bar is a hard overlay
+ * and the FAB band is a soft 56dp corner overlay).
  *
  * - `fabBand` is the FAB's own band (its height plus its margin above the tab
  *   bar) while it shows, and `0` while it is hidden.
@@ -59,73 +57,16 @@ export function getAgentsBottomBands({
 }
 
 /**
- * Split the bottom reserve between the list's frame and its content.
- *
- * - The tab bar is a hard clearance and is never yielded: the frame keeps at
- *   least `tabBarHeight`.
- * - The FAB band is soft (the button is a 56dp corner overlay) and is yielded
- *   only as far as one row pitch requires, so at least `minViewport` stays
- *   readable above the band.
- * - The yielded part goes on the list's *content* (`content`), so the last row
- *   can still be scrolled clear of the button. It must never go on the frame:
- *   a frame padding is not scrollable on iOS, so it would clip the last rows
- *   under the bar (see the comment at `use-agents-list-chrome.ts`'s
- *   `listInsets`).
- *
- * `available === null` is the first, unmeasured frame: the whole reserve rides
- * on the frame, exactly the geometry before the body was measured.
- */
-export function getAgentsListBottomInset({
-  available,
-  tabBarHeight,
-  fabBand,
-  minViewport = SESSION_ROW_PITCH,
-}: {
-  available: number | null;
-  tabBarHeight: number;
-  fabBand: number;
-  minViewport?: number;
-}) {
-  if (available === null) {
-    return { frame: tabBarHeight + fabBand, content: 0 };
-  }
-  const frame = Math.min(tabBarHeight + fabBand, Math.max(tabBarHeight, available - minViewport));
-  return { frame, content: tabBarHeight + fabBand - frame };
-}
-
-/**
  * The full empty-state stack's fixed chrome and its `fontScale === 1` text
- * metrics: the icon bubble, a block gap, a `text-lg` title line, the
- * title-to-description gap, a `text-sm` description line per wrapped line, a
- * block gap, and the action's `min-h-[48px]` plus the button's `py-2`.
+ * metrics: the icon bubble, the full stack gap, a `text-lg` title line, the
+ * copy gap, a `text-sm` description line per wrapped line, the action slot's
+ * top gap (`pt-3`, 10.5dp), and the action's `min-h-[48px]` floor plus its
+ * compact `py-1.5` padding (10.5dp total).
  *
- * Every rem-based value is 14dp, not 16dp: NativeWind v5 fixes 1rem at 14pt
- * (`button.tsx`). So `h-14` (3.5rem) is 49, `gap-4` (1rem) 14, the `text-lg`
- * line-height (1.75rem) 24.5, `gap-1`
- * (0.25rem) 3.5, the `text-sm` line-height (1.25rem) 17.5 and `py-2` (0.5rem
- * per side) 14. The `48` is the shared state-action floor
- * (`STATE_ACTION_TARGET_DP` in `a11y/tap-target.ts`, a px literal that does not
- * scale with rem); it is spelled here rather than imported so this module stays
- * free of the `react-native` import that module carries.
+ * The class and dp pairs live in `layout.ts` and `a11y/tap-target.ts`, beside
+ * the primitives that render them; the parity test compiles the utilities to
+ * hold these values to the rendered classes.
  */
-const EMPTY_STATE_BUBBLE_HEIGHT = 49;
-const EMPTY_STATE_BLOCK_GAP = 14;
-const EMPTY_STATE_TITLE_LINE_HEIGHT = 24.5;
-const EMPTY_STATE_DESCRIPTION_GAP = 3.5;
-const EMPTY_STATE_DESCRIPTION_LINE_HEIGHT = 17.5;
-const EMPTY_STATE_ACTION_MIN_HEIGHT = 48;
-const EMPTY_STATE_ACTION_PADDING = 14;
-// The live empty state stacks a second action (its history link) under the
-// primary button: a `gap-3` block gap (0.75rem, 10.5dp, fixed) plus the link's
-// own box. That box carries the platform touch target (44pt on iOS, 48dp on
-// Android) as a px literal, so it does not scale with rem, while a label
-// scaled by Dynamic Type still grows past it, exactly as the primary action's
-// does. The estimate takes the larger of the two floors, the Android one, so it
-// stays above the rendered height on either platform and errs toward the
-// compact form.
-const EMPTY_STATE_SECONDARY_ACTION_GAP = 10.5;
-const EMPTY_STATE_SECONDARY_ACTION_TARGET = 48;
-const EMPTY_STATE_SECONDARY_ACTION_LINE_HEIGHT = 17.5;
 
 /**
  * Height the full empty-state presentation needs at `fontScale`. The text parts
@@ -154,8 +95,9 @@ const EMPTY_STATE_SECONDARY_ACTION_LINE_HEIGHT = 17.5;
  * The title fits one line; the live description
  * (`agents.sessionList.noSessionsYetDescription`) is longer than one line at
  * phone width, so it defaults to two. `secondaryAction` reserves a second action
- * row: the live empty state's stacked history link, and the no-match state when a
- * search and a filter are both active and it renders one clear control per cause.
+ * row: the no-match state when a search and a filter are both active wraps one
+ * clear control per cause onto a second row of its `flex-row flex-wrap gap-2`
+ * action row.
  */
 export function getEmptyStateFullHeight({
   fontScale = 1,
@@ -171,32 +113,33 @@ export function getEmptyStateFullHeight({
   // The box keeps its width while the glyphs scale, so the line count scales
   // with the font scale; round up to stay above the rendered height.
   const wrappedLines = (lines: number) => Math.ceil(lines * fontScale);
-  const title = EMPTY_STATE_TITLE_LINE_HEIGHT * wrappedLines(titleLines) * fontScale;
-  const description =
-    EMPTY_STATE_DESCRIPTION_LINE_HEIGHT * wrappedLines(descriptionLines) * fontScale;
+  const title = TEXT_LARGE_LINE_HEIGHT_DP * wrappedLines(titleLines) * fontScale;
+  const description = TEXT_SMALL_LINE_HEIGHT_DP * wrappedLines(descriptionLines) * fontScale;
   // `Button`'s `text-sm` label scales; its `min-h-[48px]` floor is the shared
-  // state-action target and `py-2` does not scale with the label.
+  // state-action target and its compact `py-1.5` padding does not scale with
+  // the label.
   const action = Math.max(
-    EMPTY_STATE_ACTION_MIN_HEIGHT,
-    EMPTY_STATE_DESCRIPTION_LINE_HEIGHT * fontScale + EMPTY_STATE_ACTION_PADDING
+    STATE_ACTION_TARGET_DP,
+    TEXT_SMALL_LINE_HEIGHT_DP * fontScale + STATE_ACTION_VERTICAL_PADDING_DP
   );
-  // The stacked secondary action's gap is a fixed rem value; its own box does
-  // not scale, so it stays at the platform target until a scaled label grows
-  // past it.
+  // The wrapped secondary action's row gap is a fixed rem value; each action in
+  // the row is the same compact `sm` button as the primary, so its box keeps
+  // the state-action target floor and gains the same `py-1.5` padding once a
+  // scaled label grows past it.
   const secondary = secondaryAction
-    ? EMPTY_STATE_SECONDARY_ACTION_GAP +
+    ? EMPTY_STATE_SECONDARY_ACTION_GAP_DP +
       Math.max(
-        EMPTY_STATE_SECONDARY_ACTION_TARGET,
-        EMPTY_STATE_SECONDARY_ACTION_LINE_HEIGHT * fontScale
+        STATE_ACTION_TARGET_DP,
+        TEXT_SMALL_LINE_HEIGHT_DP * fontScale + STATE_ACTION_VERTICAL_PADDING_DP
       )
     : 0;
   return Math.round(
-    EMPTY_STATE_BUBBLE_HEIGHT +
-      EMPTY_STATE_BLOCK_GAP +
+    EMPTY_STATE_ICON_BUBBLE_DP +
+      EMPTY_STATE_STACK_GAP_DP +
       title +
-      EMPTY_STATE_DESCRIPTION_GAP +
+      EMPTY_STATE_COPY_GAP_DP +
       description +
-      EMPTY_STATE_BLOCK_GAP +
+      EMPTY_STATE_ACTION_SLOT_GAP_DP +
       action +
       secondary
   );

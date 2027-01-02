@@ -24,14 +24,23 @@ type AuditReportEventEvidence = {
   metadata: Record<string, unknown> | null;
 };
 
-// The evidence is JSON the server assembled; decode the fields this screen
-// renders and drop anything else it carries.
-const EVIDENCE_SCHEMA = z.object({
-  reason_code: z.string().optional(),
-  confidence: z.string().optional(),
-  status: z.string().optional(),
-  severity: z.string().optional(),
-});
+// The evidence is JSON the server assembled; validate only the string fields
+// the event action actually renders and drop anything else it carries.
+const EVIDENCE_STRING_SCHEMA = z.string();
+
+function readEvidenceString(
+  record: Record<string, unknown> | null,
+  key: string
+): string | undefined {
+  if (record === null || !Object.hasOwn(record, key)) {
+    return undefined;
+  }
+  const value = record[key];
+  if (value === undefined) {
+    return undefined;
+  }
+  return EVIDENCE_STRING_SCHEMA.safeParse(value).data;
+}
 
 // Only the two actions whose reason is a dismissal reason. A status change or
 // a supersession records a code too, but neither explains a dismissal.
@@ -82,13 +91,11 @@ function confidenceLine(confidence: string | undefined, t: TFunction): string | 
  * finished analysis. Every other action has none.
  */
 export function eventEvidenceLines(event: AuditReportEventEvidence, t: TFunction): string[] {
-  const beforeState = EVIDENCE_SCHEMA.safeParse(event.beforeState ?? {}).data;
-  const afterState = EVIDENCE_SCHEMA.safeParse(event.afterState ?? {}).data;
-  const metadata = EVIDENCE_SCHEMA.safeParse(event.metadata ?? {}).data;
-
   if (Object.hasOwn(DISMISSAL_EVENT_ACTIONS, event.action)) {
     const lines: string[] = [];
-    const recorded = afterState?.reason_code ?? metadata?.reason_code;
+    const recorded =
+      readEvidenceString(event.afterState, 'reason_code') ??
+      readEvidenceString(event.metadata, 'reason_code');
     if (recorded) {
       // A code the app does not know yet still reads as a reason; the recorded
       // code itself stays in the API response, not in translated copy.
@@ -104,7 +111,7 @@ export function eventEvidenceLines(event: AuditReportEventEvidence, t: TFunction
     }
     // A triage auto-dismiss records the confidence that met the threshold; the
     // sandbox policy path records none.
-    const confidence = confidenceLine(metadata?.confidence, t);
+    const confidence = confidenceLine(readEvidenceString(event.metadata, 'confidence'), t);
     if (confidence !== null) {
       lines.push(confidence);
     }
@@ -115,9 +122,18 @@ export function eventEvidenceLines(event: AuditReportEventEvidence, t: TFunction
   // as it was before the app knew how to read the change, rather than printing a
   // raw code or half a comparison.
   if (event.action === SecurityAuditLogAction.FindingStatusChange) {
-    const previous = labelKey(SECURITY_FINDING_STATUS_LABEL_KEYS, beforeState?.status);
-    const next = labelKey(SECURITY_FINDING_STATUS_LABEL_KEYS, afterState?.status);
-    if (previous === null || next === null) {
+    const previous = labelKey(
+      SECURITY_FINDING_STATUS_LABEL_KEYS,
+      readEvidenceString(event.beforeState, 'status')
+    );
+    if (previous === null) {
+      return [];
+    }
+    const next = labelKey(
+      SECURITY_FINDING_STATUS_LABEL_KEYS,
+      readEvidenceString(event.afterState, 'status')
+    );
+    if (next === null) {
       return [];
     }
     return [
@@ -129,9 +145,15 @@ export function eventEvidenceLines(event: AuditReportEventEvidence, t: TFunction
   }
 
   if (event.action === SecurityAuditLogAction.FindingSeverityChanged) {
-    const previous = labelKey(SEVERITY_LABEL_KEYS, beforeState?.severity);
-    const next = labelKey(SEVERITY_LABEL_KEYS, afterState?.severity);
-    if (previous === null || next === null) {
+    const previous = labelKey(
+      SEVERITY_LABEL_KEYS,
+      readEvidenceString(event.beforeState, 'severity')
+    );
+    if (previous === null) {
+      return [];
+    }
+    const next = labelKey(SEVERITY_LABEL_KEYS, readEvidenceString(event.afterState, 'severity'));
+    if (next === null) {
       return [];
     }
     return [
@@ -145,7 +167,7 @@ export function eventEvidenceLines(event: AuditReportEventEvidence, t: TFunction
   if (event.action !== SecurityAuditLogAction.FindingAnalysisCompleted) {
     return [];
   }
-  const confidence = confidenceLine(afterState?.confidence, t);
+  const confidence = confidenceLine(readEvidenceString(event.afterState, 'confidence'), t);
   return confidence === null ? [] : [confidence];
 }
 

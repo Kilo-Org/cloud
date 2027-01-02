@@ -66,7 +66,14 @@ export function useAutoSelectModel(
       isRetrying: orgDefault.isFetching,
     };
   }
-  if (orgDefault.isPending || !picked) {
+  // The reconciled preference and the dev-build default outrank the
+  // organization default in `pickAutoSelectedModel`, so when either decides the
+  // model the pending read cannot change the outcome.
+  const decidedWithoutOrgDefault =
+    picked?.source === 'last-selected' ||
+    picked?.source === 'stored' ||
+    picked?.source === 'dev-default';
+  if (!picked || (orgDefault.isPending && !decidedWithoutOrgDefault)) {
     return { kind: 'waiting' };
   }
   chosenRef.current = { scope, model: picked.model, variant: picked.variant };

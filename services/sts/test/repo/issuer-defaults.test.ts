@@ -12,17 +12,23 @@ import {
   USAGE_INGEST_PRODUCTION_ORIGIN,
 } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { usageIngestPublishUrl } from '../../../../packages/usage-contracts/src/index';
-import { feedOrigin, managerOrigin, stsOrigin, utsOrigin } from '../../../../dev/local/auth/paths';
+import { localAuthOrigins } from '../../../../dev/local/auth/paths';
 import { repoRoot } from './repo';
 
 // Checked-in defaults that repeat an issuer or a development port must agree with the catalog
 // entry that owns the fact (`STS_ISSUERS`, `UTS_ENDPOINTS`, the STS manifest's local block).
 // Deliberate overrides stay free: only each surface's own default is compared.
+vi.hoisted(() => {
+  vi.stubEnv('KILO_PORT_OFFSET', '0');
+});
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
 
 const StsManifestSchema = z.looseObject({
   dev: z.looseObject({ port: z.number() }),
@@ -146,7 +152,7 @@ describe('checked-in issuer and development-port defaults', () => {
     const manifest = stsManifest();
     expect(manifest.vars.STS_ISSUER).toBe(STS_ISSUERS.production);
     expect(manifest.env.local.vars.STS_ISSUER).toBe(STS_ISSUERS.development);
-    expect(manifest.env.local.vars.MANAGER_BASE_URL).toBe(managerOrigin);
+    expect(manifest.env.local.vars.MANAGER_BASE_URL).toBe(localAuthOrigins(0).managerOrigin);
   });
 
   it('pins production manager coordinates to the shared contracts', () => {
@@ -266,6 +272,7 @@ describe('checked-in issuer and development-port defaults', () => {
   });
 
   it('points the local stack paths at the development catalog entries', () => {
+    const { stsOrigin, utsOrigin, feedOrigin } = localAuthOrigins(0);
     expect(stsOrigin).toBe(LOCAL_STS_ISSUER);
     expect(utsOrigin).toBe(UTS_ENDPOINTS.development.issuer);
     expect(feedOrigin).toBe(UTS_ENDPOINTS.development.feedOrigin);

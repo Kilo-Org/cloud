@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "computed-key-write", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "computed-key-write/require-prototype-safe-key-write": "error"
+  }
+}

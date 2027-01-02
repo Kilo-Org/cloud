@@ -1,4 +1,8 @@
 import { i18n } from '@/i18n';
+import {
+  type CliAttachmentsCapabilities,
+  isCliAttachmentsCapable,
+} from '@/lib/remote-spawn-admission';
 
 import { type SharePayloadValidation } from './share-payload-validation';
 
@@ -29,17 +33,15 @@ export function resolveShareHasFiles(
  * Decide whether a share payload may be committed to a destination row.
  * Non-CLI platforms pass through; CLI rows require a live session, and
  * file payloads additionally require the CLI not to have denied the
- * `attachments` capability. Call sites pass an optimistic value: an unknown
- * capability counts as capable; only an explicit `attachments: false` is
- * incapable.
+ * `attachments` capability (see `isCliAttachmentsCapable`).
  */
 export function resolveShareDestinationAdmission(input: {
   /** `created_on_platform` of the stored row. */
   createdOnPlatform: string | null;
   /** True when the row's session id is in the active-sessions set. */
   live: boolean;
-  /** False only when the live row reported `capabilities.attachments: false`. */
-  attachmentsCapable: boolean;
+  /** The CLI's advertised capabilities; omitted when unknown. */
+  capabilities?: CliAttachmentsCapabilities;
   /** True when the share payload carries at least one file. */
   hasFiles: boolean;
 }): ShareDestinationAdmission {
@@ -55,7 +57,7 @@ export function resolveShareDestinationAdmission(input: {
     };
   }
 
-  if (input.hasFiles && !input.attachmentsCapable) {
+  if (input.hasFiles && !isCliAttachmentsCapable(input.capabilities)) {
     return {
       ok: false,
       title: i18n.t('share.cliCantReceiveFilesTitle'),

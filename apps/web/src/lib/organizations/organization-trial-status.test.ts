@@ -5,6 +5,9 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
 jest.mock('@kilocode/web-shared/lib/organizations/organization-seat-purchases', () => ({
   getMostRecentSeatPurchase: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-entitlement-cache', () => ({
+  readCachedOrganizationEntitlement: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   getOrganizationsAccessRoles: jest.fn(),
   assertOrganizationSso: jest.fn(),
@@ -16,8 +19,10 @@ import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import type * as OrganizationEntitlementCache from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import type * as Organizations from '@kilocode/web-shared/lib/organizations/organizations';
 import type * as OrganizationSeatPurchases from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
+import { classifyOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/trial-utils';
 import type * as OrganizationUtils from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
 import type { AuthorizedOrgData } from './organization-auth';
@@ -33,6 +38,11 @@ const mockGetMostRecentSeatPurchase = jest.mocked(
   jest.requireMock<typeof OrganizationSeatPurchases>(
     '@kilocode/web-shared/lib/organizations/organization-seat-purchases'
   ).getMostRecentSeatPurchase
+);
+const mockReadCachedOrganizationEntitlement = jest.mocked(
+  jest.requireMock<typeof OrganizationEntitlementCache>(
+    '@kilocode/web-shared/lib/organizations/organization-entitlement-cache'
+  ).readCachedOrganizationEntitlement
 );
 const rawOrganizationUtils = jest.requireMock<typeof OrganizationUtils>(
   '@kilocode/web-shared/routers/organizations/utils'
@@ -86,6 +96,24 @@ function makeOrganization(overrides: Partial<Organization> = {}): Organization {
   } as unknown as Organization;
 }
 
+function makeCachedEntitlement(
+  billingOrganization: Organization,
+  latestSeatPurchaseStatus: string | null = null
+) {
+  const classification = classifyOrganizationEntitlement({
+    organization: billingOrganization,
+    latestSeatPurchaseStatus,
+    now: new Date(),
+  });
+  return { ...classification, billingOrganization };
+}
+
+const blockedEntitlement = {
+  billingOrganization: null,
+  hasEntitlement: false,
+  isTrialExpiredForEnforcement: true,
+} as const;
+
 describe('organization trial status SSR resolution', () => {
   beforeEach(() => {
     jest.resetAllMocks();
@@ -95,7 +123,7 @@ describe('organization trial status SSR resolution', () => {
     mockAssertOrganizationSso.mockResolvedValue(undefined);
   });
 
-  it('uses the already-loaded root organization row and skips seat purchases for row-level bypasses', async () => {
+  it('classifies a root row-level bypass from the loaded row without any entitlement read', async () => {
     const organization = makeOrganization({ require_seats: false });
 
     const result = await resolveOrganizationTrialStatus({
@@ -117,6 +145,7 @@ describe('organization trial status SSR resolution', () => {
         plan: 'teams',
       },
     });
+    expect(mockReadCachedOrganizationEntitlement).not.toHaveBeenCalled();
     expect(mockGetOrganizationById).not.toHaveBeenCalled();
     expect(mockGetMostRecentSeatPurchase).not.toHaveBeenCalled();
     expect(mockGetOrganizationsAccessRoles).not.toHaveBeenCalled();
@@ -125,27 +154,29 @@ describe('organization trial status SSR resolution', () => {
   it.each([
     { settings: { oss_sponsorship_tier: 1 } },
     { settings: { suppress_trial_messaging: true } },
-  ] as Partial<Organization>[])('skips seat purchases for %o', async overrides => {
-    const organization = makeOrganization(overrides);
+  ] as Partial<Organization>[])(
+    'classifies a root bypass from the loaded row for %o',
+    async overrides => {
+      const organization = makeOrganization(overrides);
 
-    const result = await resolveOrganizationTrialStatus({
-      organization,
-      organizationId: organization.id,
-      access: memberAccess,
-      requestAuth,
-    });
+      const result = await resolveOrganizationTrialStatus({
+        organization,
+        organizationId: organization.id,
+        access: memberAccess,
+        requestAuth,
+      });
 
-    expect(result.status).toBe('subscribed');
-    expect(mockGetMostRecentSeatPurchase).not.toHaveBeenCalled();
-  });
+      expect(result.status).toBe('subscribed');
+      expect(mockReadCachedOrganizationEntitlement).not.toHaveBeenCalled();
+      expect(mockGetMostRecentSeatPurchase).not.toHaveBeenCalled();
+    }
+  );
 
-  it('reads the latest seat purchase for a root organization without a row-level bypass', async () => {
+  it('reuses the cached entitlement for a root organization without a row-level bypass', async () => {
     const organization = makeOrganization();
-    mockGetMostRecentSeatPurchase.mockResolvedValue({
-      subscription_status: 'active',
-    } as unknown as Awaited<
-      ReturnType<typeof OrganizationSeatPurchases.getMostRecentSeatPurchase>
-    >);
+    mockReadCachedOrganizationEntitlement.mockResolvedValue(
+      makeCachedEntitlement(organization, 'active')
+    );
 
     const result = await resolveOrganizationTrialStatus({
       organization,
@@ -154,7 +185,9 @@ describe('organization trial status SSR resolution', () => {
       requestAuth,
     });
 
-    expect(mockGetMostRecentSeatPurchase).toHaveBeenCalledWith(organization.id);
+    expect(mockReadCachedOrganizationEntitlement).toHaveBeenCalledWith(organization.id);
+    expect(mockGetOrganizationById).not.toHaveBeenCalled();
+    expect(mockGetMostRecentSeatPurchase).not.toHaveBeenCalled();
     expect(result.status).toBe('subscribed');
   });
 
@@ -162,7 +195,9 @@ describe('organization trial status SSR resolution', () => {
     const organization = makeOrganization({
       free_trial_end_at: new Date(Date.now() + 10 * DAY_MS + 12 * HOUR_MS).toISOString(),
     });
-    mockGetMostRecentSeatPurchase.mockResolvedValue(null);
+    mockReadCachedOrganizationEntitlement.mockResolvedValue(
+      makeCachedEntitlement(organization, null)
+    );
 
     const result = await resolveOrganizationTrialStatus({
       organization,
@@ -175,7 +210,7 @@ describe('organization trial status SSR resolution', () => {
     expect(result.daysRemaining).toBe(10);
   });
 
-  it('resolves a child from its parent and offers parent checkout to a parent billing manager', async () => {
+  it('resolves a child from its cached parent entitlement and offers parent checkout to a billing manager', async () => {
     const parent = makeOrganization({
       id: PARENT_ID,
       name: 'Billing Parent',
@@ -188,8 +223,7 @@ describe('organization trial status SSR resolution', () => {
       parent_organization_id: PARENT_ID,
       require_seats: false,
     });
-    mockGetOrganizationById.mockResolvedValue(parent);
-    mockGetMostRecentSeatPurchase.mockResolvedValue(null);
+    mockReadCachedOrganizationEntitlement.mockResolvedValue(makeCachedEntitlement(parent, null));
     mockGetOrganizationsAccessRoles.mockResolvedValue(
       new Map<string, OrganizationRole>([[PARENT_ID, 'billing_manager']])
     );
@@ -201,8 +235,9 @@ describe('organization trial status SSR resolution', () => {
       requestAuth,
     });
 
-    expect(mockGetOrganizationById).toHaveBeenCalledWith(PARENT_ID);
-    expect(mockGetMostRecentSeatPurchase).toHaveBeenCalledWith(PARENT_ID);
+    expect(mockReadCachedOrganizationEntitlement).toHaveBeenCalledWith(CHILD_ID);
+    expect(mockGetOrganizationById).not.toHaveBeenCalled();
+    expect(mockGetMostRecentSeatPurchase).not.toHaveBeenCalled();
     expect(mockGetOrganizationsAccessRoles).toHaveBeenCalledTimes(1);
     expect(mockGetOrganizationsAccessRoles.mock.calls[0]?.[0]).toBe(accessContext);
     expect(mockGetOrganizationsAccessRoles.mock.calls[0]?.[1]).toEqual([PARENT_ID]);
@@ -217,7 +252,7 @@ describe('organization trial status SSR resolution', () => {
     });
   });
 
-  it('skips parent checkout for a subscribed child and skips the parent seat purchase read for a bypass', async () => {
+  it('skips parent checkout for a subscribed child', async () => {
     const parent = makeOrganization({
       id: PARENT_ID,
       settings: { suppress_trial_messaging: true },
@@ -226,7 +261,7 @@ describe('organization trial status SSR resolution', () => {
       id: CHILD_ID,
       parent_organization_id: PARENT_ID,
     });
-    mockGetOrganizationById.mockResolvedValue(parent);
+    mockReadCachedOrganizationEntitlement.mockResolvedValue(makeCachedEntitlement(parent, null));
 
     const result = await resolveOrganizationTrialStatus({
       organization: child,
@@ -235,7 +270,6 @@ describe('organization trial status SSR resolution', () => {
       requestAuth,
     });
 
-    expect(mockGetMostRecentSeatPurchase).not.toHaveBeenCalled();
     expect(mockGetOrganizationsAccessRoles).not.toHaveBeenCalled();
     expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
     expect(result.status).toBe('subscribed');
@@ -252,8 +286,7 @@ describe('organization trial status SSR resolution', () => {
       id: CHILD_ID,
       parent_organization_id: PARENT_ID,
     });
-    mockGetOrganizationById.mockResolvedValue(parent);
-    mockGetMostRecentSeatPurchase.mockResolvedValue(null);
+    mockReadCachedOrganizationEntitlement.mockResolvedValue(makeCachedEntitlement(parent, null));
     mockGetOrganizationsAccessRoles.mockResolvedValue(
       new Map<string, OrganizationRole>([[PARENT_ID, 'owner']])
     );
@@ -275,6 +308,9 @@ describe('organization trial status SSR resolution', () => {
 
   it('does not offer checkout to support access', async () => {
     const organization = makeOrganization();
+    mockReadCachedOrganizationEntitlement.mockResolvedValue(
+      makeCachedEntitlement(organization, null)
+    );
 
     const result = await resolveOrganizationTrialStatus({
       organization,
@@ -287,14 +323,26 @@ describe('organization trial status SSR resolution', () => {
     expect(result.checkoutOrganization).toBeNull();
   });
 
-  it('stops issuing reads when the signal aborts during the parent lookup', async () => {
+  it('throws NOT_FOUND when the cached entitlement lookup finds no organization', async () => {
+    const organization = makeOrganization();
+    mockReadCachedOrganizationEntitlement.mockResolvedValue(null);
+
+    await expect(
+      resolveOrganizationTrialStatus({
+        organization,
+        organizationId: organization.id,
+        access: memberAccess,
+        requestAuth,
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    expect(mockGetOrganizationById).not.toHaveBeenCalled();
+    expect(mockGetMostRecentSeatPurchase).not.toHaveBeenCalled();
+  });
+
+  it('throws FORBIDDEN when the billing parent is missing or deleted', async () => {
     const child = makeOrganization({ id: CHILD_ID, parent_organization_id: PARENT_ID });
-    const parent = makeOrganization({ id: PARENT_ID });
-    const controller = new AbortController();
-    mockGetOrganizationById.mockImplementation(async () => {
-      controller.abort();
-      return parent;
-    });
+    mockReadCachedOrganizationEntitlement.mockResolvedValue(blockedEntitlement);
 
     await expect(
       resolveOrganizationTrialStatus({
@@ -302,27 +350,59 @@ describe('organization trial status SSR resolution', () => {
         organizationId: child.id,
         access: memberAccess,
         requestAuth,
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Billing organization unavailable',
+    });
+
+    expect(mockGetOrganizationsAccessRoles).not.toHaveBeenCalled();
+  });
+
+  it('rejects unauthenticated requests before reading any entitlement', async () => {
+    const organization = makeOrganization();
+
+    await expect(
+      resolveOrganizationTrialStatus({
+        organization,
+        organizationId: organization.id,
+        access: memberAccess,
+        requestAuth: { user: null, authFailedResponse: null } as unknown as GetAuthResponse,
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+    expect(mockReadCachedOrganizationEntitlement).not.toHaveBeenCalled();
+  });
+
+  it('does not start an entitlement lookup when the signal is already aborted', async () => {
+    const organization = makeOrganization();
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      resolveOrganizationTrialStatus({
+        organization,
+        organizationId: organization.id,
+        access: memberAccess,
+        requestAuth,
         signal: controller.signal,
       })
     ).rejects.toMatchObject({ name: 'AbortError' });
 
-    expect(mockGetOrganizationById).toHaveBeenCalledTimes(1);
-    expect(mockGetMostRecentSeatPurchase).not.toHaveBeenCalled();
+    expect(mockReadCachedOrganizationEntitlement).not.toHaveBeenCalled();
     expect(mockGetOrganizationsAccessRoles).not.toHaveBeenCalled();
-    expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
   });
 
-  it('stops issuing reads when the signal aborts during the seat-purchase lookup', async () => {
+  it('stops issuing reads when the signal aborts during the entitlement lookup', async () => {
     const parent = makeOrganization({
       id: PARENT_ID,
       free_trial_end_at: new Date(Date.now() - 10 * DAY_MS - 12 * HOUR_MS).toISOString(),
     });
     const child = makeOrganization({ id: CHILD_ID, parent_organization_id: PARENT_ID });
     const controller = new AbortController();
-    mockGetOrganizationById.mockResolvedValue(parent);
-    mockGetMostRecentSeatPurchase.mockImplementation(async () => {
+    mockReadCachedOrganizationEntitlement.mockImplementation(async () => {
       controller.abort();
-      return null;
+      return makeCachedEntitlement(parent, null);
     });
 
     await expect(
@@ -335,8 +415,7 @@ describe('organization trial status SSR resolution', () => {
       })
     ).rejects.toMatchObject({ name: 'AbortError' });
 
-    expect(mockGetOrganizationById).toHaveBeenCalledTimes(1);
-    expect(mockGetMostRecentSeatPurchase).toHaveBeenCalledTimes(1);
+    expect(mockReadCachedOrganizationEntitlement).toHaveBeenCalledTimes(1);
     expect(mockGetOrganizationsAccessRoles).not.toHaveBeenCalled();
     expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
   });
@@ -348,8 +427,7 @@ describe('organization trial status SSR resolution', () => {
     });
     const child = makeOrganization({ id: CHILD_ID, parent_organization_id: PARENT_ID });
     const controller = new AbortController();
-    mockGetOrganizationById.mockResolvedValue(parent);
-    mockGetMostRecentSeatPurchase.mockResolvedValue(null);
+    mockReadCachedOrganizationEntitlement.mockResolvedValue(makeCachedEntitlement(parent, null));
     mockGetOrganizationsAccessRoles.mockImplementation(async () => {
       controller.abort();
       return new Map<string, OrganizationRole>([[PARENT_ID, 'owner']]);

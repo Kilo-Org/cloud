@@ -92,6 +92,7 @@ export function pylonRoutes(
       INTERNAL_READ_PROXY_PATHS.pylonIssuesSearch,
       defineRoute({
         service: 'pylon',
+        allowWorkload: true,
         operation: 'issues.search',
         bodySchema: PylonIssuesSearchRequestSchema,
         invalidBodyMessage: 'invalid Pylon issues.search body',
@@ -136,6 +137,7 @@ export function pylonRoutes(
       INTERNAL_READ_PROXY_PATHS.pylonIssuesGet,
       defineRoute({
         service: 'pylon',
+        allowWorkload: true,
         operation: 'issues.get',
         bodySchema: PylonIssuesGetRequestSchema,
         invalidBodyMessage: 'invalid Pylon issues.get body',
@@ -168,6 +170,7 @@ export function pylonRoutes(
       INTERNAL_READ_PROXY_PATHS.pylonIssuesMessages,
       defineRoute({
         service: 'pylon',
+        allowWorkload: true,
         operation: 'issues.messages',
         bodySchema: PylonIssuesMessagesRequestSchema,
         invalidBodyMessage: 'invalid Pylon issues.messages body',

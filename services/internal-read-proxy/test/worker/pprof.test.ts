@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { decodePprofProfile } from '../../src/perf-profile/pprof';
+import { redactSensitive } from '../../src/upstream';
 
 const ENCODER = new TextEncoder();
 const BIG_ID = 9_007_199_254_740_993n;
@@ -334,6 +335,31 @@ describe('pprof decoder frame caching', () => {
     for (const frame of outcome.profile.frames) {
       expect(frame.symbol).toBe('[truncated]');
       expect(frame.file).toBe('[truncated]');
+    }
+  });
+
+  it('normalizes URL file paths before stripping scheme and delimiters', async () => {
+    for (const rawFile of [
+      ['file:///apps/example/src/https://', 'acct:part', '/seg@example.test/route.ts'].join(''),
+      [
+        'file:///apps/example/src/https://',
+        'acct:part',
+        '?seg',
+        '#word@example.test/route.ts',
+      ].join(''),
+    ]) {
+      const raw = profile({
+        strings: ['', 'cpu', 'nanoseconds', 'symbol', rawFile],
+        functions: [fn(1n, 3, 4)],
+        locations: [location(1n, 1n, 1n)],
+        samples: [sample([1n], 1n)],
+      });
+      const outcome = await decodePprofProfile(raw, 'cpu', 'service', redactSensitive);
+      expect(outcome.kind).toBe('ok');
+      if (outcome.kind !== 'ok') return;
+      expect(outcome.profile.frames[0]?.file).toBe(
+        'apps/example/src/https://[secret]@example.test/route.ts'
+      );
     }
   });
 });

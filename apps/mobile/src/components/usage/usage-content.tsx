@@ -151,14 +151,7 @@ export function UsageContent({
   const retryAll = () => {
     usage.refetch();
   };
-  const computeContent =
-    scope.kind === 'all-organizations' ? (
-      <Card>
-        <Text variant="muted">{t('usage.compute.selectOneOrg')}</Text>
-      </Card>
-    ) : (
-      <ComputeChargesSection scope={scope} range={range} />
-    );
+  const computeContent = <ComputeChargesSection scope={scope} range={range} />;
 
   return (
     <View className="gap-6">

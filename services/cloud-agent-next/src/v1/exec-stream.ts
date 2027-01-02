@@ -1,19 +1,61 @@
-import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import { logControlDiagnostic, sanitizeDiagnosticToken } from '../sandbox-control/diagnostics.js';
 import type { V1Auth } from './auth.js';
 import type { V1WorkspaceControl } from './workspace-peer.js';
 
 const CAPACITY_WAIT_TIMEOUT_MS = 30_000;
 const OUTPUT_READ_TIMEOUT_MS = 30_000;
 const REVALIDATION_TIMEOUT_MS = 10_000;
-const CAPACITY_POLL_INTERVAL_MS = 50;
-const IDLE_POLL_INTERVAL_MS = 250;
+const CAPACITY_POLL_MIN_INTERVAL_MS = 50;
+const CAPACITY_POLL_MAX_INTERVAL_MS = 500;
+const IDLE_POLL_MIN_INTERVAL_MS = 250;
+const IDLE_POLL_MAX_INTERVAL_MS = 2_000;
 const HEARTBEAT_INTERVAL_MS = 15_000;
+
+function nextPollDelay(currentDelayMs: number, maxDelayMs: number): number {
+  return Math.min(currentDelayMs * 2, maxDelayMs);
+}
 
 type LimitedResult<T> =
   | { kind: 'value'; value: T }
   | { kind: 'error'; error: unknown }
   | { kind: 'timeout' }
   | { kind: 'cancelled' };
+
+class ExecStreamFailure extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    name = 'ExecStreamError'
+  ) {
+    super(message);
+    this.name = name;
+  }
+}
+
+function boundedLogToken(value: unknown, fallback: string): string {
+  if (typeof value !== 'string' || value.length === 0) return fallback;
+  const sanitized = sanitizeDiagnosticToken(value);
+  return sanitized.length > 0 ? sanitized : fallback;
+}
+
+function failureAttribution(error: unknown): { errorName: string; errorCode: string } {
+  let name: unknown;
+  let code: unknown;
+  if (error instanceof ExecStreamFailure) {
+    name = error.name;
+    code = error.code;
+  } else if (error instanceof Error) {
+    name = error.name;
+    code = (error as Error & { code?: unknown }).code;
+  } else if (typeof error === 'object' && error !== null) {
+    name = 'name' in error ? (error as { name?: unknown }).name : undefined;
+    code = 'code' in error ? (error as { code?: unknown }).code : undefined;
+  }
+  return {
+    errorName: boundedLogToken(name, 'unknown'),
+    errorCode: boundedLogToken(code, 'unknown'),
+  };
+}
 
 export function streamExec(
   control: Pick<V1WorkspaceControl, 'readWorkspaceProcessOutput'>,
@@ -99,6 +141,12 @@ export function streamExec(
         });
       let from = 0;
       let lastCheck = Date.now();
+      // Do not sleep past credential expiry; if revalidation already succeeded after expiry,
+      // keep the full poll delay instead of spinning on a non-positive remaining budget.
+      const sleepDelay = (delayMs: number) => {
+        const remainingMs = auth.previewCredential.exp * 1000 - Date.now();
+        return remainingMs > 0 ? Math.min(delayMs, remainingMs) : delayMs;
+      };
       const authorized = async () => {
         if (cancelled) return false;
         if (Date.now() - lastCheck >= 5_000 || Date.now() >= auth.previewCredential.exp * 1000) {
@@ -130,6 +178,7 @@ export function streamExec(
       // client that stops reading cannot grow the Worker's buffer without bound.
       const waitForCapacity = async (): Promise<boolean> => {
         const startedAt = Date.now();
+        let pollDelay = CAPACITY_POLL_MIN_INTERVAL_MS;
         while (!cancelled) {
           if (hasCapacity()) return true;
           if (!(await authorized())) return false;
@@ -145,7 +194,8 @@ export function streamExec(
             send({ type: 'exit', exitCode: null, error: 'stream_unavailable' });
             return false;
           }
-          await sleep(CAPACITY_POLL_INTERVAL_MS);
+          await sleep(sleepDelay(pollDelay));
+          pollDelay = nextPollDelay(pollDelay, CAPACITY_POLL_MAX_INTERVAL_MS);
         }
         return false;
       };
@@ -180,12 +230,21 @@ export function streamExec(
           if (cancelled || read.kind === 'cancelled') return null;
           if (read.kind === 'timeout' && Date.now() >= auth.previewCredential.exp * 1000) {
             if (!(await authorized())) return null;
-            throw new Error('Process output unavailable');
+            throw new ExecStreamFailure('read_timeout', 'Process output unavailable');
           }
-          if (read.kind !== 'value') throw new Error('Process output unavailable');
+          if (read.kind !== 'value') {
+            if (read.kind === 'error') throw read.error;
+            throw new ExecStreamFailure('read_timeout', 'Process output unavailable');
+          }
           if (!(await authorized())) return null;
           const output = read.value;
-          if (!output.ok) throw new Error('Process output unavailable');
+          if (!output.ok) {
+            throw new ExecStreamFailure(
+              output.error.code,
+              'Process output unavailable',
+              'ControlPlaneRequestError'
+            );
+          }
           const previous = from;
           for (const chunk of output.chunks) {
             if (chunk.seq < from) continue;
@@ -201,12 +260,13 @@ export function streamExec(
           }
           return { progressed: from > previous, process: output.process };
         };
+        let idleDelay = IDLE_POLL_MIN_INTERVAL_MS;
         while (await authorized()) {
           const page = await drain();
           if (page === null) return;
           let record = page.process;
           if (record === null || record.status === 'lost') {
-            throw new Error('Process result unavailable');
+            throw new ExecStreamFailure('process_result_unavailable', 'Process result unavailable');
           }
           if (record.status === 'exited') {
             for (;;) {
@@ -214,12 +274,18 @@ export function streamExec(
               if (more === null) return;
               record = more.process;
               if (record === null || record.status === 'lost') {
-                throw new Error('Process result unavailable');
+                throw new ExecStreamFailure(
+                  'process_result_unavailable',
+                  'Process result unavailable'
+                );
               }
               if (!more.progressed) break;
             }
             if (from < record.lastSeq || record.error === 'output_drain_timeout') {
-              throw new Error('Terminal output is incomplete');
+              throw new ExecStreamFailure(
+                'terminal_output_incomplete',
+                'Terminal output is incomplete'
+              );
             }
             send({
               type: 'exit',
@@ -229,13 +295,17 @@ export function streamExec(
             });
             break;
           }
-          if (page.progressed) continue;
-          await sleep(IDLE_POLL_INTERVAL_MS);
+          if (page.progressed) {
+            idleDelay = IDLE_POLL_MIN_INTERVAL_MS;
+            continue;
+          }
+          await sleep(sleepDelay(idleDelay));
+          idleDelay = nextPollDelay(idleDelay, IDLE_POLL_MAX_INTERVAL_MS);
         }
-      } catch {
+      } catch (error) {
         logControlDiagnostic(
           'cloud_agent_sandbox_v1_stream_terminated',
-          { route: 'exec', reason: 'stream_unavailable' },
+          { route: 'exec', reason: 'stream_unavailable', ...failureAttribution(error) },
           'warn'
         );
         send({ type: 'exit', exitCode: null, error: 'stream_unavailable' });

@@ -1,7 +1,12 @@
 import { useNavigationContainerRef, useSegments } from 'expo-router';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
-import { captureScreen, isPostHogReady, subscribeToPostHogReady } from '@/lib/analytics/posthog';
+import {
+  captureScreen,
+  isPostHogReady,
+  livePostHogClient,
+  subscribeToPostHogReady,
+} from '@/lib/analytics/posthog';
 import {
   decideScreenTracking,
   SCREEN_TRACKING_SETTLE_DEBOUNCE_MS,
@@ -63,19 +68,6 @@ export function useScreenTracking(bootstrapSettled: boolean): void {
   // JS thread idles in the foreground between real account transitions.
   const generation = useSyncExternalStore(subscribeToTelemetryGeneration, currentGeneration);
 
-  // The analytics module does not export its client generation, so observe it
-  // when readiness flips true (`initPostHog` records it just before notifying).
-  // `captureScreen` silently drops events from a stale client, so such a
-  // capture must not consume the dedupe slot.
-  const [postHogClientGeneration, setPostHogClientGeneration] = useState<number | null>(() =>
-    isPostHogReady() ? currentGeneration() : null
-  );
-  useEffect(() => {
-    if (isPostHogReady()) {
-      setPostHogClientGeneration(currentGeneration());
-    }
-  }, [analyticsReady]);
-
   useEffect(() => {
     const decision = decideScreenTracking({
       segments,
@@ -83,7 +75,10 @@ export function useScreenTracking(bootstrapSettled: boolean): void {
       analyticsReady,
       bootstrapSettled,
       accountGeneration: generation,
-      captureAccepted: analyticsReady && allowsOptional() && postHogClientGeneration === generation,
+      // `captureScreen` silently drops events from a stale client, so such a
+      // capture must not consume the dedupe slot.
+      captureAccepted:
+        analyticsReady && allowsOptional() && livePostHogClient()?.generation === generation,
       lastCaptured: lastCapturedRef.current,
     });
     if (!decision.capture) {
@@ -95,5 +90,5 @@ export function useScreenTracking(bootstrapSettled: boolean): void {
       // eslint-disable-next-line no-console -- dev-only E2E assertion hook for screen tracking
       console.log('[screen-tracking]', decision.screenName);
     }
-  }, [segments, settled, analyticsReady, bootstrapSettled, generation, postHogClientGeneration]);
+  }, [segments, settled, analyticsReady, bootstrapSettled, generation]);
 }

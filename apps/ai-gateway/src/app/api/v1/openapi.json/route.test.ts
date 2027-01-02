@@ -301,6 +301,29 @@ describe('AI Gateway OpenAPI specification routes', () => {
     );
   });
 
+  test('documents the Kilo credits fallback header on every inference response', () => {
+    for (const path of [
+      '/api/v1/chat/completions',
+      '/api/v1/responses',
+      '/api/v1/messages',
+      '/api/v1/models/{model}:generateContent',
+      '/api/v1/models/{model}:streamGenerateContent',
+      '/api/v1beta/models/{model}:generateContent',
+      '/api/v1beta/models/{model}:streamGenerateContent',
+      '/api/v1/{model}:generateContent',
+      '/api/v1/{model}:streamGenerateContent',
+      '/api/v1beta/{model}:generateContent',
+      '/api/v1beta/{model}:streamGenerateContent',
+    ]) {
+      const ok = responsesOf(path, 'post')['200'] as JsonObject;
+      const headers = ok.headers as JsonObject;
+      expect(headers).toHaveProperty('x-kilo-credits-fallback');
+      expect(headers['x-kilo-credits-fallback']).toMatchObject({
+        schema: { type: 'string' },
+      });
+    }
+  });
+
   test('matches auth, schema, and parameter contracts of the handlers', () => {
     for (const path of ['/api/v1/audio/transcriptions', '/api/v1/systemone']) {
       expect(operation(path, 'post').security).toEqual([{ bearerAuth: [] }]);

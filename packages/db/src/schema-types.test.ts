@@ -4,6 +4,7 @@ import {
 } from '@kilocode/app-shared/code-review';
 import {
   KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
+  KiloPassOrgBonusMode as APP_SHARED_KILO_PASS_ORG_BONUS_MODE,
   KiloPassOrgProcessingCondition as APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION,
 } from '@kilocode/app-shared/commerce';
 import {
@@ -46,12 +47,18 @@ import {
   AUTO_ANALYSIS_FAILURE_CODES,
   SECURITY_ANALYSIS_QUEUE_STATUSES,
   AgentConfigSchema,
+  apiRequestLogBlobKey,
+  apiRequestLogBlobSchema,
   BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET,
   BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
   BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
   BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
   BYOC_SETUP_STATUSES,
   ByocSetupStatusSchema,
+  CLOUD_AGENT_ACTIVE_RUN_STATUSES,
+  CLOUD_AGENT_TERMINAL_RUN_STATUSES,
+  CLOUD_AGENT_SESSION_RUN_STATUSES,
+  isCloudAgentTerminalRunStatus,
   ByokPrivateProviderConnectionSchema,
   ByokPrivateProviderDefinitionSchema,
   ByokPrivateProviderIdSchema,
@@ -62,6 +69,7 @@ import {
   CustomLlmPublicIdSchema,
   CODE_REVIEW_TERMINAL_REASONS,
   KiloPassOrgAgreementState,
+  KiloPassOrgBonusMode,
   KiloPassOrgProcessingCondition,
   ModelPricingSchema,
   MAX_MODEL_PRICING_TIERS,
@@ -122,8 +130,54 @@ import {
   TRIAGE_SUGGESTED_ACTIONS,
   TriageConfidenceSchema,
   TriageSuggestedActionSchema,
+  enkryptRequestLogSchema,
 } from './schema-types';
 import type { GatewayModel } from './schema-types';
+
+describe('cloud agent session run status contract', () => {
+  it('partitions active and terminal run statuses without overlap', () => {
+    expect([...CLOUD_AGENT_ACTIVE_RUN_STATUSES, ...CLOUD_AGENT_TERMINAL_RUN_STATUSES]).toEqual([
+      ...CLOUD_AGENT_SESSION_RUN_STATUSES,
+    ]);
+    const active = new Set<string>(CLOUD_AGENT_ACTIVE_RUN_STATUSES);
+    for (const status of CLOUD_AGENT_TERMINAL_RUN_STATUSES) {
+      expect(active.has(status)).toBe(false);
+    }
+  });
+
+  it('identifies terminal statuses and rejects active or unrecognized values', () => {
+    for (const status of CLOUD_AGENT_TERMINAL_RUN_STATUSES) {
+      expect(isCloudAgentTerminalRunStatus(status)).toBe(true);
+    }
+    for (const status of [...CLOUD_AGENT_ACTIVE_RUN_STATUSES, 'unknown', '']) {
+      expect(isCloudAgentTerminalRunStatus(status)).toBe(false);
+    }
+  });
+
+  it('derives the open-run index predicate and status check constraint from the canonical tuples', () => {
+    const config = getTableConfig(schema.cloud_agent_session_runs);
+    const dialect = new PgDialect();
+
+    const openIndex = config.indexes.find(
+      candidate => candidate.config.name === 'IDX_cloud_agent_session_runs_open'
+    );
+    expect(openIndex).toBeDefined();
+    if (!openIndex) throw new Error('missing open-run index');
+    expect(openIndex.config.where).toBeDefined();
+    if (!openIndex.config.where) throw new Error('missing open-run predicate');
+    expect(dialect.sqlToQuery(openIndex.config.where as SQL).sql).toBe(
+      `"cloud_agent_session_runs"."status" IN ('queued', 'accepted')`
+    );
+
+    const constraint = config.checks.find(
+      check => check.name === 'cloud_agent_session_runs_status_check'
+    );
+    expect(constraint).toBeDefined();
+    expect(dialect.sqlToQuery(constraint!.value as SQL).sql).toBe(
+      `"cloud_agent_session_runs"."status" IN ('queued', 'accepted', 'completed', 'failed', 'interrupted')`
+    );
+  });
+});
 
 describe('BYOC setup status contract', () => {
   it('keeps the shared schema aligned with the database check constraint', () => {
@@ -1662,6 +1716,20 @@ describe('OrganizationSettingsSchema browser control', () => {
   });
 });
 
+describe('OrganizationSettingsSchema OSS sponsorship tier', () => {
+  it('accepts every OSS tier and rejects values outside the tier set', () => {
+    for (const tier of [1, 2, 3]) {
+      expect(
+        OrganizationSettingsSchema.parse({ oss_sponsorship_tier: tier }).oss_sponsorship_tier
+      ).toBe(tier);
+    }
+    for (const tier of [0, 4, '1', null, [1, 2, 3]]) {
+      const result = OrganizationSettingsSchema.safeParse({ oss_sponsorship_tier: tier });
+      expect(result.success).toBe(tier === null);
+    }
+  });
+});
+
 describe('ModelPricingSchema', () => {
   const tier = { start_context_length: 0, input: 1, output: 4 };
   const window = { days: [1], start: '01:00', end: '04:00' };
@@ -2204,6 +2272,7 @@ describe('AgentConfigSchema bounds', () => {
 describe('Organization Kilo Pass contract', () => {
   it('re-exports the canonical agreement state and processing condition objects by reference', () => {
     expect(KiloPassOrgAgreementState).toBe(APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE);
+    expect(KiloPassOrgBonusMode).toBe(APP_SHARED_KILO_PASS_ORG_BONUS_MODE);
     expect(KiloPassOrgProcessingCondition).toBe(APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION);
   });
 });
@@ -2269,6 +2338,50 @@ describe('Impact referral product and advocate program mapping', () => {
     expect(resolveImpactReferralProduct({ product: null, programKey: null })).toBe(
       ImpactReferralProduct.KiloPass
     );
+  });
+});
+
+describe('API request log blob contract', () => {
+  const enkryptEntry = {
+    guardrail: 'input',
+    scan: 'blocking',
+    part: 'conversation',
+    request: {
+      text: 'hello',
+      detectors: {},
+      user_metadata: { organization_id: 'org-1' },
+    },
+    response: 'allowed',
+    status_code: 200,
+    error: null,
+  };
+
+  it('keys blobs by the UTC date of created_at', () => {
+    expect(apiRequestLogBlobKey({ id: 'log-1', created_at: '2026-04-29 23:16:12.945123+00' })).toBe(
+      '2026/04/29/log-1.json'
+    );
+    expect(apiRequestLogBlobKey({ id: 'log-2', created_at: '2026-04-30 01:16:12.945+02' })).toBe(
+      '2026/04/29/log-2.json'
+    );
+  });
+
+  it('keeps the Enkrypt request log guardrail enum aligned with the canonical directions', () => {
+    expect(enkryptRequestLogSchema.shape.guardrail.options).toEqual([
+      ...ENKRYPT_GUARDRAIL_DIRECTIONS,
+    ]);
+  });
+
+  it('validates a blob with the shared Enkrypt request log schema', () => {
+    expect(
+      apiRequestLogBlobSchema.safeParse({
+        version: 2,
+        request: { prompt: 'hello' },
+        response: 'ok',
+        error: null,
+        enkrypt: [enkryptEntry],
+      }).success
+    ).toBe(true);
+    expect(enkryptRequestLogSchema.safeParse({ text: 'legacy' }).success).toBe(false);
   });
 });
 

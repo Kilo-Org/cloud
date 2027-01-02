@@ -43,6 +43,31 @@ export const MANUAL_LABELING_ENABLED = false;
 // read from every classification.
 const CONFIG_CACHE_TTL_MS = 60_000;
 
+// A retired classifier model (HTTP 404) is skipped for this long after the
+// first failure so every request does not pay a doomed upstream call before
+// falling back to the default model.
+const CLASSIFIER_MODEL_UNAVAILABLE_TTL_MS = 10 * 60_000;
+const unavailableClassifierModels = new Map<string, number>();
+
+export function markClassifierModelUnavailable(model: string): void {
+  if (model === DEFAULT_CLASSIFIER_MODEL) return;
+  const now = Date.now();
+  for (const [key, expiresAt] of unavailableClassifierModels) {
+    if (now >= expiresAt) unavailableClassifierModels.delete(key);
+  }
+  unavailableClassifierModels.set(model, now + CLASSIFIER_MODEL_UNAVAILABLE_TTL_MS);
+}
+
+export function isClassifierModelUnavailable(model: string): boolean {
+  const expiresAt = unavailableClassifierModels.get(model);
+  if (expiresAt === undefined) return false;
+  if (Date.now() >= expiresAt) {
+    unavailableClassifierModels.delete(model);
+    return false;
+  }
+  return true;
+}
+
 type ClassifierConfigEnv = Pick<Env, 'AUTO_ROUTING_CONFIG'> & BenchmarkEnv;
 
 export type ClassifierModelInfo = {
@@ -163,6 +188,7 @@ export function getShadowRoutingTable(
 }
 
 export function clearClassifierConfigCache(): void {
+  unavailableClassifierModels.clear();
   classifierModelCache.clear();
   regionalClassifierModelCache.clear();
   decisionLogSampleRateCache.clear();
@@ -190,14 +216,33 @@ const DEFAULT_CLASSIFIER_MODEL_INFO: ClassifierModelInfo = {
   benchmarkWinner: null,
 };
 
-/** `ctx` is the invocation reading the model; see `ClassifierModelLoad`. */
-export function getClassifierModelInfo(
+async function loadClassifierModelInfo(
   env: ClassifierConfigEnv,
   ctx?: SecretsExecutionContext
 ): Promise<ClassifierModelInfo> {
   return classifierModelCache
     .get({ env, ctx })
     .catch(failClosed(CLASSIFIER_MODEL_CONFIG_KEY, DEFAULT_CLASSIFIER_MODEL_INFO));
+}
+
+/** `ctx` is the invocation reading the model; see `ClassifierModelLoad`. */
+export async function getClassifierModelInfo(
+  env: ClassifierConfigEnv,
+  ctx?: SecretsExecutionContext
+): Promise<ClassifierModelInfo> {
+  const info = await loadClassifierModelInfo(env, ctx);
+  if (info.model === DEFAULT_CLASSIFIER_MODEL || !isClassifierModelUnavailable(info.model)) {
+    return info;
+  }
+  return { ...info, model: DEFAULT_CLASSIFIER_MODEL };
+}
+
+/** The configured OpenRouter model before the unavailable-model cooldown substitution. */
+export async function getConfiguredClassifierModel(
+  env: ClassifierConfigEnv,
+  ctx?: SecretsExecutionContext
+): Promise<string> {
+  return (await loadClassifierModelInfo(env, ctx)).model;
 }
 
 export async function getClassifierModel(
@@ -258,6 +303,7 @@ export async function setClassifierModel(
     return null;
   }
   await env.AUTO_ROUTING_CONFIG.put(CLASSIFIER_MODEL_CONFIG_KEY, trimmedModel);
+  unavailableClassifierModels.delete(trimmedModel);
   classifierModelCache.clear();
   return getClassifierModelInfo(env, ctx);
 }

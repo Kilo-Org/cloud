@@ -1,7 +1,11 @@
 import type { UtsSsoResolveResponse } from '@kilocode/uts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb, WaitUntil } from '../../src/db/client';
-import { personalGrantRefOf, type PersonalGrantSso } from '../../src/grants/personal-sso';
+import {
+  personalGrantRefOf,
+  resetObservePersonalDomainSsoCache,
+  type PersonalGrantSso,
+} from '../../src/grants/personal-sso';
 import {
   identityStoreGrants,
   type DelegatedExchangeInput,
@@ -354,6 +358,7 @@ function ssoStub(order: string[]) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetObservePersonalDomainSsoCache();
   bindingConnection = CONNECTION;
   outcomeMode = 'success';
   capturedPersonal = undefined;

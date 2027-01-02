@@ -112,6 +112,7 @@ import {
   environmentSetupRunDataSchema,
   deleted_user_email_tombstones,
   blocked_openai_identities,
+  impact_attribution_touch_markers,
   impact_attribution_touches,
   impact_advocate_participants,
   impact_advocate_registration_attempts,
@@ -446,6 +447,7 @@ describe('User', () => {
     await db.delete(user_auth_provider);
     await db.delete(user_affiliate_attributions);
     await db.delete(user_affiliate_events);
+    await db.delete(impact_attribution_touch_markers);
     await db.delete(impact_attribution_touches);
     await db.delete(impact_advocate_registration_attempts);
     await db.delete(impact_advocate_participants);
@@ -2931,6 +2933,11 @@ describe('User', () => {
         touched_at: '2026-04-23T00:00:00.000Z',
         expires_at: '2026-05-23T00:00:00.000Z',
       });
+      await db.insert(impact_attribution_touch_markers).values({
+        user_id: user.id,
+        product: 'kiloclaw',
+        first_touched_at: '2026-04-23T00:00:00.000Z',
+      });
       await db.insert(impact_advocate_participants).values([
         {
           id: participantId,
@@ -3051,6 +3058,12 @@ describe('User', () => {
         .from(impact_attribution_touches)
         .where(eq(impact_attribution_touches.user_id, user.id));
       expect(touchCount.count).toBe(0);
+
+      const [markerCount] = await db
+        .select({ count: count() })
+        .from(impact_attribution_touch_markers)
+        .where(eq(impact_attribution_touch_markers.user_id, user.id));
+      expect(markerCount.count).toBe(0);
 
       const [participantCount] = await db
         .select({ count: count() })

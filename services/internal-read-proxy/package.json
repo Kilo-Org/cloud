@@ -7,7 +7,7 @@
     "dev": "wrangler dev",
     "test": "vitest run",
     "test:postgres": "vitest run --config vitest.node.config.ts",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/internal-read-proxy/src services/internal-read-proxy/test"
   },
   "dependencies": {
@@ -27,7 +27,7 @@
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
     "@types/pg": "8.23.1",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "@useblacksmith/vitest": "catalog:",
     "drizzle-kit": "catalog:",
     "typescript": "catalog:",

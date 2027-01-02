@@ -2,7 +2,7 @@
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
-import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
+import { useState, useCallback, useEffect, useMemo } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Table,
@@ -26,6 +26,7 @@ import {
 import { formatMicrodollars } from '@/lib/admin-utils';
 import { formatIsoDateTime_IsoOrderNoSeconds } from '@/lib/utils';
 import type { CreditCategoryUsersApiResponse } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
+import { buildUrlWithParams, useUrlTableState } from '../components/useUrlTableState';
 
 interface CreditCategoryUsersProps {
   creditCategoryKey: string;
@@ -83,34 +84,13 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
   const [isLoading, setIsLoading] = useState(true);
   const [isSearching, setIsSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [tableStateOverride, setTableStateOverride] = useState<{
-    searchParamsString: string;
-    creditCategoryKey: string;
-    state: CreditCategoryUsersTableState;
-  } | null>(null);
-
   const parsedTableState = parseTableState(searchParams);
-  let activeTableStateOverride = tableStateOverride;
-  if (
-    tableStateOverride &&
-    (tableStateOverride.searchParamsString !== searchParamsString ||
-      tableStateOverride.creditCategoryKey !== creditCategoryKey)
-  ) {
-    // URL-driven navigation or a category change supersedes local interaction state.
-    activeTableStateOverride = null;
-    setTableStateOverride(null);
-  }
+  const { tableState, tableStateRef, commitState } = useUrlTableState(
+    parsedTableState,
+    JSON.stringify([searchParamsString, creditCategoryKey])
+  );
 
-  const tableState = activeTableStateOverride?.state ?? parsedTableState;
-  const tableStateRef = useRef(tableState);
-  tableStateRef.current = tableState;
-
-  const {
-    pageSize: currentPageSize,
-    search: currentSearch,
-    sortBy: currentSortBy,
-    sortOrder: currentSortOrder,
-  } = tableState;
+  const { search: currentSearch, sortBy: currentSortBy, sortOrder: currentSortOrder } = tableState;
 
   const sortConfig: SortConfig = useMemo(
     () => ({
@@ -120,42 +100,18 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
     [currentSortBy, currentSortOrder]
   );
 
-  const updateUrl = useCallback(
-    (params: Record<string, string>) => {
-      const newSearchParams = new URLSearchParams(window.location.search);
-
-      Object.entries(params).forEach(([key, value]) => {
-        if (value) {
-          newSearchParams.set(key, value);
-        } else {
-          newSearchParams.delete(key);
-        }
-      });
-
-      const queryString = newSearchParams.toString();
-      const nextUrl = `/admin/credit-categories/${encodeURIComponent(creditCategoryKey)}${queryString ? `?${queryString}` : ''}${window.location.hash}`;
-
-      try {
-        window.history.replaceState(window.history.state, '', nextUrl);
-      } catch {
-        // Restricted environments can reject history updates; table state still updates.
-      }
-    },
-    [creditCategoryKey]
-  );
-
   const applyTableState = useCallback(
     (update: (state: CreditCategoryUsersTableState) => CreditCategoryUsersTableState) => {
       const nextState = update(tableStateRef.current);
-      tableStateRef.current = nextState;
-      updateUrl(toQueryParams(nextState));
-      setTableStateOverride({
-        searchParamsString,
-        creditCategoryKey,
-        state: nextState,
-      });
+      commitState(
+        nextState,
+        buildUrlWithParams(
+          `/admin/credit-categories/${encodeURIComponent(creditCategoryKey)}`,
+          toQueryParams(nextState)
+        )
+      );
     },
-    [updateUrl, searchParamsString, creditCategoryKey]
+    [commitState, tableStateRef, creditCategoryKey]
   );
 
   const handleSearchChange = useCallback(
@@ -330,30 +286,7 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading ? (
-              Array.from({ length: 10 }).map((_, index) => (
-                <TableRow key={index}>
-                  <TableCell>
-                    <div className="flex items-center space-x-3">
-                      <div className="bg-muted h-8 w-8 animate-pulse rounded-full" />
-                      <div className="bg-muted h-4 w-[200px] animate-pulse rounded" />
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <div className="bg-muted h-4 w-[100px] animate-pulse rounded" />
-                  </TableCell>
-                  <TableCell>
-                    <div className="bg-muted h-4 w-[80px] animate-pulse rounded" />
-                  </TableCell>
-                  <TableCell>
-                    <div className="bg-muted h-4 w-[80px] animate-pulse rounded" />
-                  </TableCell>
-                  <TableCell>
-                    <div className="bg-muted h-4 w-[100px] animate-pulse rounded" />
-                  </TableCell>
-                </TableRow>
-              ))
-            ) : users.length === 0 ? (
+            {users.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={5} className="py-8 text-center">
                   <div className="flex flex-col items-center gap-2">
@@ -411,7 +344,6 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
 
       <AdminTablePagination
         pagination={data.pagination}
-        pageSize={currentPageSize}
         onPageChange={handlePageChange}
         onPageSizeChange={handlePageSizeChange}
         isLoading={isLoading}

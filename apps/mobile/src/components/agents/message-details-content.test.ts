@@ -2,7 +2,12 @@ import { type Part, type UserMessage } from '@kilocode/cloud-agent-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
 import { getMessageDetailsContent } from './message-details-content';
-import { storedMessage, textPart, userInfo } from './message-details-sheet.test-helpers';
+import {
+  assistantInfo,
+  storedMessage,
+  textPart,
+  userInfo,
+} from './message-details-sheet.test-helpers';
 import {
   RUNTIME_CONTINUATION_PROMPTS,
   type RuntimeContinuationReason,
@@ -51,6 +56,50 @@ function userMessageWithPart(
 ): ReturnType<typeof storedMessage> {
   return storedMessage(userInfo(overrides), [part]);
 }
+
+function toolPartWithCountingInput(serializations: { count: number }): Part {
+  return {
+    id: 'p-tool',
+    sessionID: 'ses-1',
+    messageID: 'msg-1',
+    type: 'tool',
+    callID: 'call-1',
+    tool: 'bash',
+    state: {
+      status: 'completed',
+      input: {
+        command: 'echo hi',
+        toJSON() {
+          serializations.count += 1;
+          return { command: 'echo hi' };
+        },
+      },
+      output: 'hi',
+      title: 'bash',
+      metadata: {},
+      time: { start: 1, end: 2 },
+    },
+  };
+}
+
+describe('getMessageDetailsContent deferred selectable text', () => {
+  it('defers tool serialization until selectable text is read and caches it', () => {
+    const serializations = { count: 0 };
+    const message = storedMessage(assistantInfo(), [toolPartWithCountingInput(serializations)]);
+
+    const content = getMessageDetailsContent(message, []);
+
+    expect(content.canSelectText).toBe(true);
+    expect(serializations.count).toBe(0);
+
+    const firstRead = content.copyableText;
+    expect(firstRead).toContain('echo hi');
+    expect(serializations.count).toBe(1);
+
+    expect(content.copyableText).toBe(firstRead);
+    expect(serializations.count).toBe(1);
+  });
+});
 
 describe('getMessageDetailsContent runtime continuations', () => {
   it.each(PROMPT_REASONS)('hides the %s synthetic prompt from copy and selection', reason => {

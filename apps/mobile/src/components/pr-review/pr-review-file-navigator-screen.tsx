@@ -17,17 +17,19 @@ import { classifyPrReviewQueryState } from '@/lib/pr-review/classify-pr-review-q
 import { useProviderPrQueries } from '@/lib/pr-review/provider-pr-queries';
 import {
   isProviderRecoveryPlatform,
-  providerPrRefLabel,
-  providerPrTriple,
   useProviderPrScopeOrNull,
 } from '@/lib/pr-review/provider-pr-ref';
 import { PrReviewUnavailableActions } from '@/components/pr-review/pr-review-unavailable-actions';
-import { parseParam } from '@/lib/route-params';
+import { useProviderPrSheetRoute } from '@/lib/pr-review/provider-pr-sheet-route';
 
 type Params = {
   owner: string;
   repo: string;
   number: string;
+  // Provider route shape (`[platform]/[...identity]/file-navigator`).
+  platform?: string;
+  identity?: string[] | string;
+  instance?: string;
 };
 
 /**
@@ -48,27 +50,21 @@ export function PrReviewFileNavigatorScreen() {
   // clearance unless the sheet is the stack's first screen.
   const modalTopInset = useFormSheetHeaderTopInset();
   const params = useLocalSearchParams<Params>();
-  const rawNumber = parseParam(params.number) ?? '';
-  const queries = useProviderPrQueries({
-    owner: parseParam(params.owner) ?? '',
-    repo: parseParam(params.repo) ?? '',
-    number: Number.parseInt(rawNumber, 10),
-  });
-  const { owner, repo, number } = providerPrTriple(queries.ref);
-
-  // The route layout above validates the identity before this sheet can
-  // mount; the guard stays as the belt-and-braces it always was, ANDed with
-  // the scope readiness a Bitbucket ref carries.
-  const hasIdentity = Boolean(owner) && Boolean(repo) && Number.isInteger(number) && number > 0;
+  // Shared sheet route resolution parses the provider identity segments and
+  // validates every segment (and the number) once for every sheet, so a
+  // malformed provider link is rejected here the same way it is in siblings.
+  const route = useProviderPrSheetRoute(params);
+  const { owner, repo, number, eyebrow, identityValid, scopeFallback } = route;
+  const queries = useProviderPrQueries(scopeFallback);
   const pr = useQuery({
     ...queries.overviewOptions(),
-    enabled: queries.isReady && hasIdentity,
+    enabled: queries.isReady && identityValid,
   });
 
   const header = (
     <ScreenHeader
       title={t('prReview.fileNavigator.title')}
-      eyebrow={providerPrRefLabel(queries.ref)}
+      eyebrow={eyebrow}
       modal
       modalTopInset={modalTopInset}
       onBack={() => {

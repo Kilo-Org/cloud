@@ -198,7 +198,7 @@ describe('formatName', () => {
 
   it('prefixes the name before appending the ($$$$) marker', () => {
     const model = buildModel({ id: 'openrouter/auto' });
-    expect(formatName(model, true)).toBe('OpenRouter Test Model ($$$$)');
+    expect(formatName(model, true)).toBe('OpenRouter: Test Model ($$$$)');
   });
 
   it('gives names that already end with a parenthesis no retirement date', () => {
@@ -261,13 +261,16 @@ describe('formatName', () => {
 
   it('prefixes the name with OpenRouter for openrouter/ models without it', () => {
     const model = buildModel({ id: 'openrouter/auto', created: 0 });
-    expect(formatName(model, false)).toBe('OpenRouter Test Model');
+    expect(formatName(model, false)).toBe('OpenRouter: Test Model');
   });
 
-  it('does not prefix the name when it already contains OpenRouter', () => {
-    const model = buildModel({ id: 'openrouter/auto', name: 'OpenRouter Test Model', created: 0 });
-    expect(formatName(model, false)).toBe('OpenRouter Test Model');
-  });
+  it.each(['OpenRouter: Test Model', 'OpenRouter Test Model'])(
+    'does not repeat OpenRouter in %s',
+    name => {
+      const model = buildModel({ id: 'openrouter/auto', name, created: 0 });
+      expect(formatName(model, false)).toBe('OpenRouter: Test Model');
+    }
+  );
 
   it('does not prefix the name for non-openrouter/ models', () => {
     const model = buildModel({ id: 'vendor/model', created: 0 });
@@ -277,7 +280,7 @@ describe('formatName', () => {
   it('prefixes the name before appending markers', () => {
     const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
     const model = buildModel({ id: 'openrouter/auto', created: recentlyCreated });
-    expect(formatName(model, false)).toBe('OpenRouter Test Model (new)');
+    expect(formatName(model, false)).toBe('OpenRouter: Test Model (new)');
   });
 });
 

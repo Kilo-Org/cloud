@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import {
   readToolDetailMarker,
+  UNSCOPED_TOOL_DETAIL_QUERY_KEY,
   type ToolDetailMarker,
 } from '@kilocode/cloud-agent-sdk/tool-part-detail';
 import { Button } from '@/components/ui/button';
@@ -84,7 +85,7 @@ function PreviewToolPart({
   const query = useQuery({
     queryKey: scope
       ? toolDetailQueryKey(scope, preview, marker.revision)
-      : ['cloud-agent-tool-detail', 'unscoped'],
+      : UNSCOPED_TOOL_DETAIL_QUERY_KEY,
     queryFn: async () => {
       if (!scope) throw new Error('Tool detail scope is missing');
       const input = {

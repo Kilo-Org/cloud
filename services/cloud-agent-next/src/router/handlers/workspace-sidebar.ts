@@ -2,7 +2,6 @@ import { SidebarOperationSchema } from '@kilocode/worker-utils/workspace-sidebar
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../../cloud-agent-authority.js';
-import { assertCloudAgentChildTarget } from '../../cloud-agent-child-management.js';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
 import { t } from '../auth.js';
 import type { TRPCContext } from '../../types.js';
@@ -19,11 +18,7 @@ async function translateSidebarStubError<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    if (
-      error instanceof Error &&
-      (error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED) ||
-        error.message.includes('Workspace authority denied'))
-    ) {
+    if (error instanceof Error && error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED)) {
       throw new TRPCError({ code: 'FORBIDDEN', message: CLOUD_AGENT_PARENT_AUTHORITY_DENIED });
     }
     throw new TRPCError({
@@ -42,14 +37,6 @@ export const authorizeWorkspaceSidebar = t.procedure
   )
   .mutation(async ({ input, ctx }) => {
     const authority = requireSidebarAuthority(ctx);
-    if (input.operation.type === 'move') {
-      await assertCloudAgentChildTarget({
-        env: ctx.env,
-        authority,
-        childSessionId: input.operation.childSessionId,
-        expectedWorktreeId: input.operation.worktreeId,
-      });
-    }
     return translateSidebarStubError(async () =>
       getWorkspaceStub(ctx.env, authority.ownerId, authority.parentSessionId).authorizeSidebar({
         authority,

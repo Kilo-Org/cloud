@@ -1,9 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import {
+  _resetWidgetStoreClassCacheForTests,
+  WIDGET_STORE_CLASS_MARKER,
+} from '@/lib/auth/secure-store-gated';
 import { PERSONAL_ORGANIZATION_SELECTION_MARKER } from '@/lib/organization-selection-value';
+import {
+  readGatedOrganizationSelection,
+  writeOrganizationSelection,
+} from '@/lib/organization-selection-storage';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
-import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import {
+  ACTIVE_USER_ID_KEY,
+  ORGANIZATION_PERSONAL_STORAGE_KEY,
+  ORGANIZATION_STORAGE_KEY,
+} from '@/lib/storage-keys';
 
 import {
   _setScopeStoreForTests,
@@ -17,10 +28,17 @@ import {
 const mocks = vi.hoisted(() => ({
   getItemAsync: vi.fn(),
   hasStoredMobileGrant: vi.fn<() => Promise<boolean | undefined>>(),
+  setAccountMetadata: vi.fn(),
+  deleteAccountMetadata: vi.fn(),
 }));
 
 vi.mock('@/lib/auth/uts-session', () => ({
   hasStoredMobileGrant: mocks.hasStoredMobileGrant,
+}));
+
+vi.mock('@/lib/auth/account-metadata-write', () => ({
+  setAccountMetadata: mocks.setAccountMetadata,
+  deleteAccountMetadata: mocks.deleteAccountMetadata,
 }));
 
 // The store the hints are read through. Only the read is exercised here.
@@ -45,9 +63,14 @@ function answers(
 }
 
 beforeEach(() => {
+  _resetWidgetStoreClassCacheForTests();
   mocks.getItemAsync.mockReset();
   mocks.hasStoredMobileGrant.mockReset();
+  mocks.setAccountMetadata.mockReset();
+  mocks.deleteAccountMetadata.mockReset();
   mocks.hasStoredMobileGrant.mockResolvedValue(true);
+  mocks.setAccountMetadata.mockResolvedValue(undefined);
+  mocks.deleteAccountMetadata.mockResolvedValue(undefined);
   _setScopeStoreForTests(keychain);
 });
 
@@ -95,6 +118,79 @@ describe('glanceable scope reads', () => {
     mocks.getItemAsync.mockRejectedValue(new Error('storage unavailable'));
 
     await expect(read()).resolves.toBeNull();
+  });
+
+  it('waits for an in-flight selection write before reading the organization', async () => {
+    const stored = new Map<string, string>([[ORGANIZATION_STORAGE_KEY, 'org-old']]);
+    const gate = Promise.withResolvers<undefined>();
+    mocks.getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(
+        key === WIDGET_STORE_CLASS_MARKER.key
+          ? WIDGET_STORE_CLASS_MARKER.value
+          : (stored.get(key) ?? null)
+      )
+    );
+    mocks.setAccountMetadata.mockImplementation(async (key: string, value: string) => {
+      await gate.promise;
+      stored.set(key, value);
+    });
+    mocks.deleteAccountMetadata.mockImplementation((key: string) => {
+      stored.delete(key);
+      return Promise.resolve();
+    });
+
+    const write = writeOrganizationSelection('org-new', () => true);
+    await vi.waitFor(() => {
+      expect(mocks.setAccountMetadata).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY, 'org-new');
+    });
+    const read = getSelectedOrganizationId();
+    let result: string | null | undefined = undefined;
+    const tracker = (async () => {
+      result = await read;
+    })();
+    await Promise.resolve();
+    expect(result).toBeUndefined();
+
+    gate.resolve(undefined);
+    await write;
+    await tracker;
+    expect(result).toBe('org-new');
+  });
+
+  it('waits for an in-flight selection write before reading the signed-in scope', async () => {
+    const stored = new Map<string, string>([
+      [ACTIVE_USER_ID_KEY, 'u1'],
+      [ORGANIZATION_STORAGE_KEY, 'org-old'],
+    ]);
+    const gate = Promise.withResolvers<undefined>();
+    mocks.getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(
+        key === WIDGET_STORE_CLASS_MARKER.key
+          ? WIDGET_STORE_CLASS_MARKER.value
+          : (stored.get(key) ?? null)
+      )
+    );
+    mocks.setAccountMetadata.mockImplementation(async (key: string, value: string) => {
+      await gate.promise;
+      stored.set(key, value);
+    });
+    mocks.deleteAccountMetadata.mockImplementation((key: string) => {
+      stored.delete(key);
+      return Promise.resolve();
+    });
+
+    const write = writeOrganizationSelection('org-new', () => true);
+    await vi.waitFor(() => {
+      expect(mocks.setAccountMetadata).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY, 'org-new');
+    });
+    const read = readSignedInScope(keychain);
+    gate.resolve(undefined);
+    await write;
+    await expect(read).resolves.toEqual({
+      status: 'known',
+      userId: 'u1',
+      organizationId: 'org-new',
+    });
   });
 });
 
@@ -176,6 +272,42 @@ describe('readSignedInScope', () => {
     });
   });
 
+  it('does not read the legacy Personal marker while the device is locked', async () => {
+    setProtectedDataAvailable(false);
+    mocks.getItemAsync.mockImplementation((key: string) => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return Promise.resolve(WIDGET_STORE_CLASS_MARKER.value);
+      }
+      if (key === ACTIVE_USER_ID_KEY) {
+        return Promise.resolve('u1');
+      }
+      if (key === ORGANIZATION_PERSONAL_STORAGE_KEY) {
+        return Promise.reject(new Error('legacy marker is not lock-readable'));
+      }
+      return Promise.resolve(null);
+    });
+
+    await expect(readSignedInScope(keychain)).resolves.toEqual({
+      status: 'known',
+      userId: 'u1',
+      organizationId: null,
+    });
+    expect(mocks.getItemAsync).not.toHaveBeenCalledWith(ORGANIZATION_PERSONAL_STORAGE_KEY);
+  });
+
+  it('keeps the legacy Personal marker readable while the device is unlocked', async () => {
+    answers({
+      [ACTIVE_USER_ID_KEY]: 'u1',
+      [ORGANIZATION_PERSONAL_STORAGE_KEY]: PERSONAL_ORGANIZATION_SELECTION_MARKER,
+    });
+
+    await expect(readGatedOrganizationSelection(() => keychain)).resolves.toEqual({
+      status: 'value',
+      selection: { kind: 'personal' },
+    });
+    expect(mocks.getItemAsync).toHaveBeenCalledWith(ORGANIZATION_PERSONAL_STORAGE_KEY);
+  });
+
   it('does not read a null organization id as the personal scope before the upgrade', async () => {
     // The user id answers, so the device is readable, but the organization item
     // may still carry the old class and answer null while locked: that is not
@@ -207,6 +339,37 @@ describe('readSignedInScope', () => {
     answers();
 
     await expect(readSignedInScope(keychain)).resolves.toEqual({ status: 'absent' });
+    expect(
+      mocks.getItemAsync.mock.calls.filter(([key]) => key === WIDGET_STORE_CLASS_MARKER.key)
+    ).toHaveLength(1);
+  });
+
+  it('reads the class marker at most once when the first null hint settles before the second', async () => {
+    const markerRead = Promise.withResolvers<string | null>();
+    const organizationRead = Promise.withResolvers<string | null>();
+    mocks.getItemAsync.mockImplementation((key: string) => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return markerRead.promise;
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        return organizationRead.promise;
+      }
+      return Promise.resolve(null);
+    });
+
+    const scope = readSignedInScope(keychain);
+    for (let index = 0; index < 10; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- flush the user read and its negative marker check before the second hint resolves
+      await Promise.resolve();
+    }
+    markerRead.resolve(null);
+    for (let index = 0; index < 10; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- let the first marker check settle while the organization read is pending
+      await Promise.resolve();
+    }
+    organizationRead.resolve(null);
+
+    await expect(scope).resolves.toEqual({ status: 'unavailable' });
     expect(
       mocks.getItemAsync.mock.calls.filter(([key]) => key === WIDGET_STORE_CLASS_MARKER.key)
     ).toHaveLength(1);

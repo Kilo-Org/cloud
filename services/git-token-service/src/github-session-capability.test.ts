@@ -1,4 +1,5 @@
 import { decryptWithSymmetricKey, encryptWithSymmetricKey } from '@kilocode/encryption';
+import { GITHUB_APP_TYPES } from '@kilocode/worker-utils/github-authorization';
 import type * as EncryptionModule from '@kilocode/encryption';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -48,6 +49,24 @@ const claims = {
 } as const;
 
 describe('GitHubSessionCapabilityCodec', () => {
+  it('accepts every canonical GitHub App type and rejects unknown app types', () => {
+    const codec = new GitHubSessionCapabilityCodec(encryptionKey);
+
+    for (const appType of GITHUB_APP_TYPES) {
+      const decoded = codec.decode(
+        codec.issue({ ...claims, identity: { ...claims.identity, appType } })
+      );
+      expect(decoded.identity.appType).toBe(appType);
+    }
+
+    expect(() =>
+      codec.issue({
+        ...claims,
+        identity: { ...claims.identity, appType: 'enterprise' as never },
+      })
+    ).toThrowError(GitHubSessionCapabilityError);
+  });
+
   it('rejects repository-only authority on a user-source capability', () => {
     const codec = new GitHubSessionCapabilityCodec(encryptionKey);
     expect(() => codec.issue({ ...claims, permissionScope: 'repository' })).toThrow();

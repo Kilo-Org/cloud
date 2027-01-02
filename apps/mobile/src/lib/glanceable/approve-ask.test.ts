@@ -10,12 +10,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const answerPermissionMutate = vi.fn();
 const orgAnswerPermissionMutate = vi.fn();
 const getSessionQuery = vi.fn();
+const getPreviewStatusQuery = vi.fn();
 const listActiveSessionsQuery = vi.fn();
 const readAppUnlockPreference = vi.fn();
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     activeSessions: { list: { query: listActiveSessionsQuery } },
-    cliSessionsV2: { get: { query: getSessionQuery } },
+    cliSessionsV2: {
+      get: { query: getSessionQuery },
+      getPreviewStatus: { query: getPreviewStatusQuery },
+    },
     cloudAgentNext: { answerPermission: { mutate: answerPermissionMutate } },
     organizations: {
       cloudAgentNext: { answerPermission: { mutate: orgAnswerPermissionMutate } },
@@ -44,8 +48,9 @@ vi.mock('@/lib/config', () => ({
   CLOUD_AGENT_WS_URL: 'wss://ws.test',
   WEB_BASE_URL: 'https://web.test',
 }));
+const lifecycleHooks = vi.hoisted(() => ({ onVisibilityChange: vi.fn(), onOnline: vi.fn() }));
 vi.mock('@/lib/user-web-connection-lifecycle', () => ({
-  createNativeUserWebConnectionLifecycleHooks: vi.fn(() => ({})),
+  createNativeUserWebConnectionLifecycleHooks: vi.fn(() => lifecycleHooks),
 }));
 const buildActiveSessionsTrayInput = vi.fn((organizationId: string | null) => ({
   includeCloudAgentSessions: true,
@@ -55,10 +60,24 @@ vi.mock('@/lib/active-sessions-live', () => ({ buildActiveSessionsTrayInput }));
 vi.mock('@/lib/auth/app-unlock-preference', () => ({ readAppUnlockPreference }));
 const readWaitingAsk = vi.fn();
 const recordWaitingAsk = vi.fn();
-const getWaitingAsk = vi.fn(() => null);
-vi.mock('./waiting-ask', () => ({ readWaitingAsk, recordWaitingAsk, getWaitingAsk }));
+const getWaitingAsk = vi.fn<() => object | null>(() => null);
+vi.mock('./waiting-ask', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    readWaitingAsk,
+    recordWaitingAsk,
+    getWaitingAsk,
+  };
+});
 const createGlanceablePublisher = vi.fn();
 vi.mock('./create-publisher', () => ({ createGlanceablePublisher }));
+// The suite exercises the answer and republish paths with injected deps; the
+// bounded ack-hydration wait has its own coverage in session-attention.test.ts
+// and would otherwise spend the 2 s settle budget in every refresh case.
+vi.mock('./ack-hydration', () => ({
+  whenGlanceableAckHydrationSettled: () => Promise.resolve(),
+}));
 
 const { answerSessionPermission, refreshGlanceableSnapshot, runGlanceableApprove } =
   await import('@/lib/glanceable/approve-ask');
@@ -78,6 +97,12 @@ const { ackSessionAttention, isAttentionAcked, __resetSessionAttentionForTests }
   await import('@/lib/session-attention');
 const { _resetGlanceablePersistForTests, adoptGlanceableScopeKey } =
   await import('@/lib/glanceable/persist');
+const {
+  _askBoundListenerCountForTests,
+  _resetAskBindingForTests,
+  _setAskBindingForTests,
+  recordSelectedAsk,
+} = await import('@/lib/glanceable/ask-binding');
 
 function connectedFrame(permissionIds: readonly string[]): CloudAgentEvent {
   return {
@@ -222,13 +247,28 @@ describe('resolvePendingPermissionId', () => {
 
   it('returns the matching id and closes the stream', async () => {
     const stream = fakeStream([connectedFrame(['perm_first']), connectedFrame(['perm_second'])]);
+    const received: ConnectionConfig[] = [];
+    const createConnectionSpy = vi.fn((config: ConnectionConfig) => {
+      received.push(config);
+      return stream.open(config);
+    });
     const match = await resolvePendingPermissionId(
       { cloudAgentSessionId: 'agent_1', target: byId('perm_first') },
-      { getTicket: resolveTicket, createConnection: stream.open }
+      { getTicket: resolveTicket, createConnection: createConnectionSpy }
     );
     expect(match).toEqual({ kind: 'matched', permissionId: 'perm_first' });
     expect(stream.connect).toHaveBeenCalledTimes(1);
     expect(stream.destroy).toHaveBeenCalledTimes(1);
+    const [config] = received;
+    if (!config) {
+      throw new Error('expected stream connection config');
+    }
+    const wsUrl = new URL(String(config.websocketUrl));
+    expect(wsUrl.pathname).toBe('/stream');
+    expect(wsUrl.searchParams.get('cloudAgentSessionId')).toBe('agent_1');
+    expect(wsUrl.searchParams.get('ticket')).toBeNull();
+    expect(config.websocketHeaders).toEqual({ Origin: 'https://web.test' });
+    expect(config.lifecycleHooks).toBe(lifecycleHooks);
   });
 
   it('matches a request that is not the first pending one', async () => {
@@ -943,10 +983,95 @@ describe('refreshGlanceableSnapshot', () => {
     expect(fetchRows).toHaveBeenCalledTimes(1);
     expect(publisher.handleSessions).toHaveBeenCalledTimes(1);
     expect(publisher.handleSessions).toHaveBeenCalledWith(rows, ctx);
-    // The frame is written again after the ask's request binding settles, so
-    // the card the headless process leaves behind offers Approve for the ask it
-    // names.
-    expect(publisher.redraw).toHaveBeenCalledTimes(1);
+    // No request binding landed during the refresh, so there is nothing to
+    // redraw and the frame written by the derive stands.
+    expect(publisher.redraw).not.toHaveBeenCalled();
+  });
+
+  it('redraws once when the request binding lands during the refresh', async () => {
+    const ask = {
+      kiloSessionId: 'ses_2',
+      status: 'permission',
+      isCloudAgent: true,
+      scopeKey: 'scope',
+      organizationId: null,
+      userId: 'user_1',
+      recordedAt: 1,
+      statusUpdatedAt: '2026-01-01T00:00:00.000Z',
+      boundPermissionId: null,
+    };
+    getWaitingAsk.mockReturnValue(ask);
+    _setAskBindingForTests({
+      read: async () => ({ permissionId: 'perm_1', cloudAgentSessionId: 'agent_1' }),
+    });
+    const publisher = makePublisher();
+    const rows = [{ id: 'ses_2', status: 'permission' }];
+    const fetchRows = vi.fn(async () => {
+      recordSelectedAsk(ask);
+      return rows;
+    });
+    try {
+      await refreshGlanceableSnapshot(
+        { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
+        { fetchRows, createPublisher: () => publisher, sleep: vi.fn(), deadlineMs: 0 }
+      );
+      expect(publisher.redraw).toHaveBeenCalledTimes(1);
+      expect(recordWaitingAsk).toHaveBeenCalledWith(
+        expect.objectContaining({ boundPermissionId: 'perm_1' })
+      );
+      expect(_askBoundListenerCountForTests()).toBe(0);
+    } finally {
+      _resetAskBindingForTests();
+      getWaitingAsk.mockReturnValue(null);
+    }
+  });
+
+  it('does not redraw when no binding landed and unsubscribes when the fetch fails', async () => {
+    const publisher = makePublisher();
+    const fetchRows = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    await refreshGlanceableSnapshot(
+      { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
+      { fetchRows, createPublisher: () => publisher, sleep: vi.fn() }
+    );
+    expect(publisher.redraw).not.toHaveBeenCalled();
+    expect(_askBoundListenerCountForTests()).toBe(0);
+  });
+
+  it('does not redraw when the binding read fails and unsubscribes afterwards', async () => {
+    const ask = {
+      kiloSessionId: 'ses_2',
+      status: 'permission',
+      isCloudAgent: true,
+      scopeKey: 'scope',
+      organizationId: null,
+      userId: 'user_1',
+      recordedAt: 1,
+      statusUpdatedAt: '2026-01-01T00:00:00.000Z',
+      boundPermissionId: null,
+    };
+    getWaitingAsk.mockReturnValue(ask);
+    _setAskBindingForTests({ read: async () => null });
+    const publisher = makePublisher();
+    const fetchRows = vi.fn(async () => {
+      recordSelectedAsk(ask);
+      return [{ id: 'ses_2', status: 'permission' }];
+    });
+    try {
+      await refreshGlanceableSnapshot(
+        { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
+        { fetchRows, createPublisher: () => publisher, sleep: vi.fn(), deadlineMs: 0 }
+      );
+      expect(publisher.redraw).not.toHaveBeenCalled();
+      expect(recordWaitingAsk).not.toHaveBeenCalledWith(
+        expect.objectContaining({ boundPermissionId: 'perm_1' })
+      );
+      expect(_askBoundListenerCountForTests()).toBe(0);
+    } finally {
+      _resetAskBindingForTests();
+      getWaitingAsk.mockReturnValue(null);
+    }
   });
 
   it('counts a raise the answer acked as answered while its tray row still trails', async () => {
@@ -1091,14 +1216,14 @@ describe('refreshGlanceableSnapshot', () => {
     expect(fetchRows).toHaveBeenCalledTimes(1);
   });
 
-  it('uses cliSessionsV2.get for the targeted status polls by default', async () => {
+  it('uses cliSessionsV2.getPreviewStatus for the targeted status polls by default', async () => {
     const publisher = makePublisher();
     const waitingRows = [{ id: 'ses_1', status: 'permission' }];
     const settledRows = [{ id: 'ses_1', status: 'idle' }];
     listActiveSessionsQuery
       .mockResolvedValueOnce({ sessions: waitingRows })
       .mockResolvedValueOnce({ sessions: settledRows });
-    getSessionQuery
+    getPreviewStatusQuery
       .mockResolvedValueOnce({ status: 'permission' })
       .mockResolvedValueOnce({ status: 'idle' });
     createGlanceablePublisher.mockReturnValue(publisher);
@@ -1107,8 +1232,9 @@ describe('refreshGlanceableSnapshot', () => {
       { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
       { sleep, pollIntervalMs: 1000, deadlineMs: 10_000, random: () => 0.5 }
     );
-    expect(getSessionQuery).toHaveBeenCalledWith({ session_id: 'ses_1' });
-    expect(getSessionQuery).toHaveBeenCalledTimes(2);
+    expect(getPreviewStatusQuery).toHaveBeenCalledWith({ session_id: 'ses_1' });
+    expect(getPreviewStatusQuery).toHaveBeenCalledTimes(2);
+    expect(getSessionQuery).not.toHaveBeenCalled();
     expect(listActiveSessionsQuery).toHaveBeenCalledTimes(2);
     expect(publisher.handleSessions).toHaveBeenCalledTimes(2);
   });
@@ -1193,7 +1319,7 @@ describe('refreshGlanceableSnapshot', () => {
     expect(fetchRows).toHaveBeenCalledTimes(1);
     expect(fetchSessionStatus).not.toHaveBeenCalled();
     expect(publisher.handleSessions).toHaveBeenCalledTimes(1);
-    expect(publisher.redraw).toHaveBeenCalledTimes(1);
+    expect(publisher.redraw).not.toHaveBeenCalled();
   });
 
   it('refetches the tray through the shared tray input and the shared publisher', async () => {

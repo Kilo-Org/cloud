@@ -1,15 +1,15 @@
 import React from 'react';
 import { Writable } from 'node:stream';
 import { renderToPipeableStream } from 'react-dom/server';
-import {
-  HydrationBoundary,
-  QueryClient,
-  QueryClientProvider,
-  hydrate,
-} from '@tanstack/react-query';
-import { TRPCError } from '@trpc/server';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { parseHTML } from 'linkedom';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import {
+  collectElements,
+  hydratedQueryData,
+  type TestElement,
+  type TestElementProps,
+} from '@/tests/helpers/react-tree.helper';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -130,42 +130,24 @@ jest.mock('./PersonalBYOKPageClient', () => ({
   PersonalBYOKPageClient: mockPersonalBYOKPageClient,
 }));
 
-type PageElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
-type PageElement = React.ReactElement<PageElementProps>;
-
-function collectElements(node: React.ReactNode): PageElement[] {
-  if (!React.isValidElement<PageElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
-
-function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
-  if (!boundary) throw new Error('missing HydrationBoundary');
-  const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
-  const data = client.getQueryData(key);
-  client.clear();
-  return data;
-}
-
 async function loadPage() {
   return (await import('./page')).default;
 }
 
-function findDeferredContent(page: PageElement): PageElement | undefined {
+function findDeferredContent(page: TestElement): TestElement | undefined {
   if (page.type !== React.Suspense) return undefined;
   return React.Children.toArray(page.props.children).find(
-    (child): child is PageElement =>
-      React.isValidElement<PageElementProps>(child) && typeof child.type === 'function'
+    (child): child is TestElement =>
+      React.isValidElement<TestElementProps>(child) && typeof child.type === 'function'
   );
 }
 
 async function startPageContent() {
   const PersonalBYOKPage = await loadPage();
-  const page = (await PersonalBYOKPage()) as PageElement;
+  const page = (await PersonalBYOKPage()) as TestElement;
   const deferred = findDeferredContent(page);
   const contentPromise = deferred
-    ? (deferred.type as (props: PageElementProps) => Promise<React.ReactNode>)(deferred.props)
+    ? (deferred.type as (props: TestElementProps) => Promise<React.ReactNode>)(deferred.props)
     : Promise.resolve<React.ReactNode>(page);
   return { page, contentPromise };
 }
@@ -196,11 +178,11 @@ function createDeferredContent(promise: Promise<React.ReactNode>) {
   };
 }
 
-function toStreamableTree(element: PageElement): React.ReactElement {
+function toStreamableTree(element: TestElement): React.ReactElement {
   if (element.type !== React.Suspense) return element;
   const children = React.Children.toArray(element.props.children).map(child => {
-    if (React.isValidElement<PageElementProps>(child) && typeof child.type === 'function') {
-      const content = (child.type as (props: PageElementProps) => Promise<React.ReactNode>)(
+    if (React.isValidElement<TestElementProps>(child) && typeof child.type === 'function') {
+      const content = (child.type as (props: TestElementProps) => Promise<React.ReactNode>)(
         child.props
       );
       return React.createElement(createDeferredContent(Promise.resolve(content)));
@@ -216,7 +198,7 @@ type StreamedShell = {
   abort: () => void;
 };
 
-function renderStreamedShell(element: PageElement): StreamedShell {
+function renderStreamedShell(element: TestElement): StreamedShell {
   const chunks: string[] = [];
   let resolveShell: (html: string) => void = () => {};
   let rejectShell: (error: unknown) => void = () => {};
@@ -368,31 +350,6 @@ describe('PersonalBYOKPage prefetch', () => {
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
   });
 
-  it('renders the client page without hydration when prefetch context fails', async () => {
-    mockCreateTRPCContext.mockRejectedValue(new Error('context unavailable'));
-    const content = await renderPageContent();
-
-    expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error));
-    expect(
-      collectElements(content).some(element => element.type === mockPersonalBYOKPageClient)
-    ).toBe(true);
-    expect(hydratedQueryData(content, ['byok', 'list', {}])).toBeUndefined();
-  });
-
-  it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
-    'does not report expected %s refusals from the prefetch context to Sentry',
-    async code => {
-      mockCreateTRPCContext.mockRejectedValue(new TRPCError({ code }));
-      const content = await renderPageContent();
-
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(
-        collectElements(content).some(element => element.type === mockPersonalBYOKPageClient)
-      ).toBe(true);
-      expect(hydratedQueryData(content, ['byok', 'list', {}])).toBeUndefined();
-    }
-  );
-
   it('skips prefetch when the timeout elapses before the context resolves', async () => {
     jest.useFakeTimers();
     try {
@@ -421,34 +378,6 @@ describe('PersonalBYOKPage prefetch', () => {
     }
   });
 
-  it('ignores a late context rejection after the timeout', async () => {
-    jest.useFakeTimers();
-    try {
-      let rejectContext: (error: Error) => void = () => {};
-      mockCreateTRPCContext.mockImplementation(
-        () =>
-          new Promise((_resolve, reject) => {
-            rejectContext = reject;
-          })
-      );
-      const { contentPromise } = await startPageContent();
-
-      await jest.advanceTimersByTimeAsync(0);
-      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
-
-      await jest.advanceTimersByTimeAsync(1500);
-      const content = await contentPromise;
-      rejectContext(new Error('late context failure'));
-      await jest.advanceTimersByTimeAsync(0);
-
-      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(hydratedQueryData(content, ['byok', 'list', {}])).toBeUndefined();
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
   it('forwards abortOnUnmount to all four prefetched queries', async () => {
     await renderPageContent();
 
@@ -463,60 +392,6 @@ describe('PersonalBYOKPage prefetch', () => {
     for (const mock of calls) {
       expect(mock).toHaveBeenCalledTimes(1);
       expect(mock.mock.calls[0]?.[1]).toEqual(prefetchOptions);
-    }
-  });
-
-  it('cancels in-flight prefetches at the deadline while keeping resolved queries', async () => {
-    jest.useFakeTimers();
-    try {
-      let signalAborted = false;
-      mockByokListQueryOptions.mockImplementationOnce(
-        (_input: unknown, options?: TrpcQueryOptions) => ({
-          queryKey: ['byok', 'list', {}],
-          queryFn: ({ signal }: { signal: AbortSignal }) =>
-            new Promise((_resolve, reject) => {
-              if (!options?.trpc?.abortOnUnmount) {
-                return;
-              }
-              if (signal.aborted) {
-                signalAborted = true;
-                reject(new Error('aborted'));
-                return;
-              }
-              signal.addEventListener('abort', () => {
-                signalAborted = true;
-                reject(new Error('aborted'));
-              });
-            }),
-        })
-      );
-      const { contentPromise } = await startPageContent();
-
-      await jest.advanceTimersByTimeAsync(0);
-      expect(mockByokListQueryOptions).toHaveBeenCalledTimes(1);
-      expect(signalAborted).toBe(false);
-
-      await jest.advanceTimersByTimeAsync(1500);
-      const content = await contentPromise;
-
-      expect(signalAborted).toBe(true);
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(hydratedQueryData(content, ['byok', 'list', {}])).toBeUndefined();
-      expect(hydratedQueryData(content, ['openAiChatGpt', 'status', {}])).toEqual(
-        OPENAI_STATUS_DATA
-      );
-      expect(
-        hydratedQueryData(content, ['claudeBilling', 'status', { organizationId: undefined }])
-      ).toEqual(CLAUDE_STATUS_DATA);
-      expect(
-        hydratedQueryData(content, [
-          'byok',
-          'getKiloCreditsFallback',
-          { organizationId: undefined },
-        ])
-      ).toEqual(FALLBACK_DATA);
-    } finally {
-      jest.useRealTimers();
     }
   });
 
@@ -535,7 +410,7 @@ describe('PersonalBYOKPage prefetch', () => {
     const PersonalBYOKPage = await loadPage();
     const pagePromise = PersonalBYOKPage();
     const raced = await Promise.race([
-      pagePromise.then(element => ({ kind: 'page' as const, element: element as PageElement })),
+      pagePromise.then(element => ({ kind: 'page' as const, element: element as TestElement })),
       new Promise<{ kind: 'blocked' }>(resolve => {
         setImmediate(() => resolve({ kind: 'blocked' }));
       }),

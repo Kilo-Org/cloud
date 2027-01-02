@@ -304,6 +304,62 @@ describe('dispatchWorktreeInstruction', () => {
       })
     );
   });
+
+  it('normalizes aliases and applies runtime-agent and variant selection from the session', async () => {
+    const getSession = jest.fn<
+      (input: { cloudAgentSessionId: string }) => Promise<{
+        userId: string;
+        model: string;
+        mode: string;
+        variant: string;
+        runtimeAgents: Array<{ slug: string; name: string; model: string; variant: string }>;
+      }>
+    >(async () => ({
+      userId: 'user_1',
+      model: 'stored/model',
+      mode: 'build',
+      variant: 'stored-variant',
+      runtimeAgents: [{ slug: 'code', name: 'Code', model: 'pinned/model', variant: 'pinned' }],
+    }));
+    const sendMessage = jest.fn<(input: Record<string, unknown>) => Promise<unknown>>(
+      async () => ({})
+    );
+    const trpcClient = {
+      cloudAgentNext: {
+        getSession: { query: getSession },
+        sendMessage: { mutate: sendMessage },
+      },
+      organizations: {
+        cloudAgentNext: {
+          getSession: { query: jest.fn() },
+          sendMessage: { mutate: jest.fn() },
+        },
+      },
+    } as unknown as Parameters<typeof dispatchWorktreeInstruction>[0]['trpcClient'];
+
+    const outcome = await dispatchWorktreeInstruction({
+      trpcClient,
+      currentCloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+      target: {
+        worktreeId: 'worktree_00000000-0000-4000-8000-000000000002',
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000002',
+      },
+      instruction: 'Resolve the conflict.',
+    });
+
+    expect(outcome).toBe('sent');
+    expect(sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: {
+          type: 'prompt',
+          prompt: 'Resolve the conflict.',
+          mode: 'code',
+          model: 'pinned/model',
+          variant: 'pinned',
+        },
+      })
+    );
+  });
 });
 
 describe('useWorktreeBranchOperations invalidation', () => {

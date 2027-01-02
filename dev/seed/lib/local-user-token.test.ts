@@ -278,6 +278,45 @@ function verifyDpop(proof: string | undefined, expectedHtu: string): Record<stri
   return header.jwk;
 }
 
+void test('seed requests follow the current session offset after import', async t => {
+  const paths = worktree();
+  const original = process.env.KILO_PORT_OFFSET;
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: URL) => {
+    requests.push(url.href);
+    if (url.pathname === '/v1/token') {
+      return Response.json({ tokens: [{ status: 'issued', token: STS_SERVICE_TOKEN }] });
+    }
+    return new Response(null, { status: 403 });
+  });
+  try {
+    for (const offset of ['0', '700']) {
+      process.env.KILO_PORT_OFFSET = offset;
+      await assert.rejects(
+        localUtsAccessToken(
+          { account: ACCOUNT, scope: WRITE },
+          {
+            identityFile: paths.identityFile,
+            grantDir: paths.grantDir,
+            verifyAccount: async account => account,
+          }
+        ),
+        /UTS account import answered 403/
+      );
+    }
+    assert.deepEqual(requests, [
+      'http://localhost:8825/v1/token',
+      'http://localhost:8800/internal/accounts/import',
+      'http://localhost:9525/v1/token',
+      'http://localhost:9500/internal/accounts/import',
+    ]);
+  } finally {
+    if (original === undefined) delete process.env.KILO_PORT_OFFSET;
+    else process.env.KILO_PORT_OFFSET = original;
+    rmSync(paths.root, { recursive: true, force: true });
+  }
+});
+
 void test('mints one token for the exact scope and reuses the in-process cache', async () => {
   const standIn = await startStandIn();
   const paths = worktree();

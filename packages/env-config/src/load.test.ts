@@ -73,7 +73,7 @@ vars:
       - worker:bouncer
   RUNNER_LABEL:
     description: Default CI runner.
-    value: blacksmith-4vcpu-ubuntu-2404
+    value: ubuntu-latest
     targets:
       - github:repo
 `,
@@ -86,7 +86,7 @@ vars:
       'enforce'
     );
     expect(manifest.targets.get('github:repo')?.production.get('RUNNER_LABEL')?.value).toBe(
-      'blacksmith-4vcpu-ubuntu-2404'
+      'ubuntu-latest'
     );
   });
 
@@ -414,6 +414,17 @@ vars:
     const easTargets = [...manifest.targets.values()].filter(
       target => target.definition.kind === 'eas'
     );
+    const easProject = JSON.parse(
+      fs.readFileSync(
+        path.join(import.meta.dirname, '../../../apps/mobile/eas-project.json'),
+        'utf8'
+      )
+    ) as { projectId: string[] };
+    const easProjectId = easProject.projectId.join('-');
+    for (const target of easTargets) {
+      if (target.definition.kind !== 'eas') throw new Error('expected EAS target');
+      expect(target.definition.projectId).toBe(easProjectId);
+    }
     expect(
       Object.fromEntries(
         easTargets.map(target => [target.id, [...target.production.keys()].sort()])

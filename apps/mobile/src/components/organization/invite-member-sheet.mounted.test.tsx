@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- the invite sheet suites share one mock harness. */
+import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -125,8 +126,7 @@ vi.mock('@/lib/analytics/posthog', () => ({
 vi.mock('@/lib/hooks/use-theme-colors', () => ({ useThemeColors: () => ({}) }));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgBoundary: () => boundary,
-  // canManageOrganizationBilling: an admin may invite, so it may open the sheet.
-  isMoneyRole: (role: string) => role === 'owner' || role === 'admin' || role === 'billing_manager',
+  isMoneyRole: canManageOrganizationBilling,
 }));
 vi.mock('@/lib/hooks/use-organization-mutations', () => ({
   useOrganizationMutations: () => ({ invite }),

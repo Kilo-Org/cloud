@@ -1,6 +1,12 @@
 import type { ClaudeBillingConnectionRow } from '@kilocode/db/schema';
 import type { ConnectionConnector } from '../connector';
-import type { ClaudeBillingOwner } from './owner';
+import {
+  CLAUDE_BILLING_OWNER_CACHE_MAX_ENTRIES,
+  CLAUDE_BILLING_OWNER_CACHE_TTL_MS,
+  createBoundedOwnerCache,
+} from './bounded-owner-cache';
+
+export { claudeBillingOwnerKey as claudeBillingPayerStateOwnerKey } from './owner';
 
 /**
  * The connection fields routing reads, and the reply of the web app's internal
@@ -24,43 +30,34 @@ export type ClaudeBillingPayerState = Pick<
  */
 
 /** How long one payer state stays fresh. */
-export const CLAUDE_BILLING_PAYER_STATE_CACHE_TTL_MS = 30_000;
+export const CLAUDE_BILLING_PAYER_STATE_CACHE_TTL_MS = CLAUDE_BILLING_OWNER_CACHE_TTL_MS;
 
 /** Upper bound on cached owners; the oldest entry is evicted first (LRU). */
-export const CLAUDE_BILLING_PAYER_STATE_CACHE_MAX_ENTRIES = 1024;
-
-type CacheEntry = {
-  state: ClaudeBillingPayerState | null;
-  promise: Promise<ClaudeBillingPayerState | null>;
-  expiresAt: number;
-  lastAccess: number;
-};
-
-type InflightEntry = {
-  promise: Promise<ClaudeBillingPayerState | null>;
-};
+export const CLAUDE_BILLING_PAYER_STATE_CACHE_MAX_ENTRIES = CLAUDE_BILLING_OWNER_CACHE_MAX_ENTRIES;
 
 export type ClaudeBillingPayerStateCacheRead =
-  | { hit: true; state: ClaudeBillingPayerState | null }
+  | { hit: true; state: ClaudeBillingPayerState | null; tag?: string }
   | { hit: false };
 
-const entries = new Map<string, CacheEntry>();
-const inflight = new Map<string, InflightEntry>();
-let invalidationGeneration = 0;
-let accessSequence = 0;
+export type ClaudeBillingPayerStateLoadResult = {
+  state: ClaudeBillingPayerState | null;
+  tag: string;
+  /** Whether the result may be stored in the process-local cache. */
+  cache?: boolean;
+};
 
-/**
- * Stable cache identity for an owner. Organization identifiers compare without
- * case, matching the database read.
- */
-export function claudeBillingPayerStateOwnerKey(owner: ClaudeBillingOwner): string {
-  switch (owner.kind) {
-    case 'personal':
-      return `user:${owner.kiloUserId}`;
-    case 'organization':
-      return `org:${owner.organizationId.toLowerCase()}`;
-  }
-}
+export type ClaudeBillingPayerStateLoadOptions = {
+  /** Only reuse cached or in-flight work at least as fresh as this tag. */
+  expectedTag?: string;
+  /** Whether a tag was observed at least as recently as another. */
+  isTagAtLeastAsFresh?: (candidate: string, required: string) => boolean;
+};
+
+const cache = createBoundedOwnerCache<ClaudeBillingPayerState | null>({
+  ttlMs: CLAUDE_BILLING_PAYER_STATE_CACHE_TTL_MS,
+  maxEntries: CLAUDE_BILLING_PAYER_STATE_CACHE_MAX_ENTRIES,
+  discardInflightOnAnyInvalidation: false,
+});
 
 /**
  * The current invalidation generation. Callers capture it before an async read
@@ -68,7 +65,7 @@ export function claudeBillingPayerStateOwnerKey(owner: ClaudeBillingOwner): stri
  * started before an invalidation is discarded.
  */
 export function claudeBillingPayerStateCacheGeneration(): number {
-  return invalidationGeneration;
+  return cache.generation();
 }
 
 /**
@@ -79,40 +76,11 @@ export function readClaudeBillingPayerStateCache(
   ownerKey: string,
   now: number = Date.now()
 ): ClaudeBillingPayerStateCacheRead {
-  const entry = entries.get(ownerKey);
-  if (!entry) return { hit: false };
-  if (entry.expiresAt <= now) {
-    entries.delete(ownerKey);
-    return { hit: false };
-  }
-  entry.lastAccess = ++accessSequence;
-  return { hit: true, state: entry.state };
-}
-
-function storeClaudeBillingPayerState(
-  ownerKey: string,
-  state: ClaudeBillingPayerState | null,
-  now: number
-): void {
-  entries.delete(ownerKey);
-  entries.set(ownerKey, {
-    state,
-    promise: Promise.resolve(state),
-    expiresAt: now + CLAUDE_BILLING_PAYER_STATE_CACHE_TTL_MS,
-    lastAccess: ++accessSequence,
-  });
-  while (entries.size > CLAUDE_BILLING_PAYER_STATE_CACHE_MAX_ENTRIES) {
-    let oldestKey: string | undefined;
-    let oldestAccess = Infinity;
-    for (const [key, entry] of entries) {
-      if (entry.lastAccess < oldestAccess) {
-        oldestAccess = entry.lastAccess;
-        oldestKey = key;
-      }
-    }
-    if (oldestKey === undefined) break;
-    entries.delete(oldestKey);
-  }
+  const result = cache.read(ownerKey, now);
+  if (!result.hit) return { hit: false };
+  return result.tag === undefined
+    ? { hit: true, state: result.value }
+    : { hit: true, state: result.value, tag: result.tag };
 }
 
 /**
@@ -123,53 +91,51 @@ export function writeClaudeBillingPayerStateCache(
   ownerKey: string,
   state: ClaudeBillingPayerState | null,
   generation: number,
-  now: number = Date.now()
+  now: number = Date.now(),
+  tag?: string
 ): void {
-  if (generation !== invalidationGeneration) return;
-  storeClaudeBillingPayerState(ownerKey, state, now);
+  cache.write(ownerKey, state, generation, now, tag);
 }
 
 /**
- * Returns the cached payer state or runs `load` once for concurrent misses of
- * the same owner. A rejected load is never cached, and its in-flight entry is
- * removed so the next call retries.
+ * Returns the cached payer state or runs `load` once for concurrent misses (or
+ * concurrent stale entries) of the same owner. A rejected load is never cached,
+ * and its in-flight entry is removed so the next call retries. Loads can report
+ * the tag observed before their state read through the callback passed to
+ * `load`, or `null` when their result must not be joined by a stale reload.
  */
-export function getOrLoadClaudeBillingPayerState(
+export async function getOrLoadClaudeBillingPayerState(
   ownerKey: string,
-  load: () => Promise<ClaudeBillingPayerState | null>
+  load: (setStartTag: (tag: string | null) => void) => Promise<ClaudeBillingPayerStateLoadResult>,
+  options: ClaudeBillingPayerStateLoadOptions = {}
 ): Promise<ClaudeBillingPayerState | null> {
-  const entry = entries.get(ownerKey);
-  if (entry !== undefined) {
-    if (entry.expiresAt > Date.now()) {
-      entry.lastAccess = ++accessSequence;
-      return entry.promise;
-    }
-    entries.delete(ownerKey);
-  }
+  return cache.getOrLoad(
+    ownerKey,
+    async setStartTag => {
+      const { state, tag, cache: cacheResult = true } = await load(setStartTag);
+      return { value: state, tag, cache: cacheResult };
+    },
+    options
+  );
+}
 
-  const pending = inflight.get(ownerKey);
-  if (pending) return pending.promise;
-
-  const inflightEntry: InflightEntry = {
-    promise: Promise.resolve(null),
-  };
-  inflightEntry.promise = Promise.resolve()
-    .then(load)
-    .then(state => {
-      // A per-owner invalidation removes this entry from `inflight`; an
-      // all-owner invalidation clears the map. Either way, only the read that
-      // is still current may cache its result, so invalidating one owner does
-      // not discard another owner's in-flight write.
-      if (inflight.get(ownerKey) === inflightEntry) {
-        storeClaudeBillingPayerState(ownerKey, state, Date.now());
-      }
-      return state;
-    })
-    .finally(() => {
-      if (inflight.get(ownerKey) === inflightEntry) inflight.delete(ownerKey);
-    });
-  inflight.set(ownerKey, inflightEntry);
-  return inflightEntry.promise;
+/**
+ * Aligns a locally preserved cache entry with a marker this instance published
+ * for it. Only an entry that still carries the tag and refusal state observed
+ * before publication is updated, so a concurrent reload is never re-tagged.
+ */
+export function refreshClaudeBillingPayerStateCacheTag(
+  ownerKey: string,
+  previousTag: string | undefined,
+  nextTag: string,
+  expectedHasRefusal: boolean
+): void {
+  cache.updateTag(
+    ownerKey,
+    previousTag,
+    nextTag,
+    state => state?.has_refusal === expectedHasRefusal
+  );
 }
 
 /**
@@ -178,9 +144,7 @@ export function getOrLoadClaudeBillingPayerState(
  * in-flight entries.
  */
 export function invalidateClaudeBillingPayerState(ownerKey: string): void {
-  invalidationGeneration += 1;
-  entries.delete(ownerKey);
-  inflight.delete(ownerKey);
+  cache.invalidate(ownerKey);
 }
 
 /**
@@ -188,14 +152,10 @@ export function invalidateClaudeBillingPayerState(ownerKey: string): void {
  * that change a payer's status without knowing its owning scopes.
  */
 export function invalidateAllClaudeBillingPayerState(): void {
-  invalidationGeneration += 1;
-  entries.clear();
-  inflight.clear();
+  cache.invalidateAll();
 }
 
 /** Clears all cache state between tests. */
 export function resetClaudeBillingPayerStateCacheForTest(): void {
-  invalidationGeneration += 1;
-  entries.clear();
-  inflight.clear();
+  cache.resetForTest();
 }

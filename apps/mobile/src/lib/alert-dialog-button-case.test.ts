@@ -26,8 +26,8 @@ import { describe, expect, it } from 'vitest';
 // No host here has an Android device, so the fact the device would show is
 // pinned here: the three button bar attrs point at `AppAlertDialogButton`, that
 // style keeps the stock parent and flips only `android:textAllCaps`, an absent
-// activity theme is left alone, and the plugin registers an Android styles mod
-// and nothing else (iOS renders the same calls as `UIAlertController`).
+// activity theme fails the prebuild, and the plugin registers an Android styles
+// mod and nothing else (iOS renders the same calls as `UIAlertController`).
 
 const readMobileFile = (relativePath: string): string =>
   readFileSync(fileURLToPath(new URL(`../../${relativePath}`, import.meta.url)), 'utf8');
@@ -192,18 +192,14 @@ describe('Android alert-dialog button case plugin', () => {
     expect(caps?._).toBe('false');
   });
 
-  it('returns the tree unchanged when the activity theme is absent', () => {
+  it('rejects when the activity theme is absent', () => {
     const { mod } = captureStylesMod();
     const tree: StylesTree = {
       resources: { style: [{ $: { name: 'Theme.App.SplashScreen' }, item: [] }] },
     };
-    const before = JSON.stringify(tree);
-    const result = mod({ modResults: tree });
-    expect(JSON.stringify(result.modResults)).toBe(before);
-    expect(result.modResults.resources.style).toHaveLength(1);
-    expect(
-      result.modResults.resources.style.some(style => style.$?.name === BUTTON_STYLE_NAME)
-    ).toBe(false);
+    expect(() => mod({ modResults: tree })).toThrow(
+      /withAndroidAlertDialogButtonCase.*missing.*AppTheme/
+    );
   });
 
   it('registers one Android styles mod and nothing else', () => {

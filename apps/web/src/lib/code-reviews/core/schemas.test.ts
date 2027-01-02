@@ -144,4 +144,28 @@ describe('code review list pagination schemas', () => {
     expect(user.limit).toBe(DEFAULT_LIST_LIMIT);
     expect(user.offset).toBe(DEFAULT_LIST_OFFSET);
   });
+
+  it.each(cases)(
+    '$name validates cursor timestamps before they reach Postgres',
+    ({ schema, input }) => {
+      const cursorId = '00000000-0000-4000-8000-000000000099';
+      for (const createdAt of ['2099-01-01 00:00:00.123456+00', '2099-01-01T00:00:00.123456Z']) {
+        expect(schema.safeParse(input({ cursor: { createdAt, id: cursorId } })).success).toBe(true);
+      }
+      for (const createdAt of [
+        '',
+        'not-a-timestamp',
+        '2026-02-30T00:00:00Z',
+        '2026-01-01T00:00:00.1234567Z',
+      ]) {
+        expect(schema.safeParse(input({ cursor: { createdAt, id: cursorId } })).success).toBe(
+          false
+        );
+      }
+      expect(
+        schema.safeParse(input({ cursor: { createdAt: '2099-01-01T00:00:00Z', id: 'not-a-uuid' } }))
+          .success
+      ).toBe(false);
+    }
+  );
 });

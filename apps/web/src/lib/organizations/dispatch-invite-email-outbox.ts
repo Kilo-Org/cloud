@@ -19,6 +19,7 @@ import {
   markInviteEmailDelivered,
   markInviteEmailFailed,
   markInviteEmailRetry,
+  purgeExpiredExternalSideEffectOutbox,
   reclaimStaleInviteEmails,
 } from '@kilocode/db/external-side-effect-outbox';
 import type { ExternalSideEffectOutboxRow, InviteEmailOutboxPayload } from '@kilocode/db/schema';
@@ -62,9 +63,11 @@ export async function dispatchQueuedInviteEmails(params?: {
     : DEFAULT_CLAIM_LIMIT;
 
   // Keep the outbox bounded: delete rows for accepted/expired/deleted
-  // invitations and redact legacy or unclaimable rows before claiming new work.
+  // invitations and redact legacy or unclaimable rows before claiming new work,
+  // then apply bounded retention cleanup to terminal and stale pending rows.
   if (limit > 0) {
     await cleanupInviteEmailOutbox(db, limit);
+    await purgeExpiredExternalSideEffectOutbox(db, limit);
   }
 
   const requestedConcurrency = params?.concurrency ?? DEFAULT_DISPATCH_CONCURRENCY;

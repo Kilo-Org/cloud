@@ -643,12 +643,10 @@ describe('handleKiloPassInvoicePaid', () => {
       expect(trackingMock.trackKiloPassPurchaseCompleted).toHaveBeenCalledTimes(1);
       expect(trackingMock.trackKiloPassPurchaseCompleted).toHaveBeenCalledWith({
         channel: 'stripe',
-        distinctId: user.google_user_email,
         userId: user.id,
         tier: KiloPassTier.Tier19,
         cadence: KiloPassCadence.Monthly,
         purchaseKind: 'initial',
-        stripeInvoiceId: invoiceId,
         amountPaidUsd: 19,
         currency: 'usd',
         livemode: false,
@@ -765,7 +763,6 @@ describe('handleKiloPassInvoicePaid', () => {
       expect(trackingMock.trackKiloPassPurchaseCompleted).toHaveBeenCalledTimes(1);
       expect(trackingMock.trackKiloPassPurchaseCompleted).toHaveBeenCalledWith(
         expect.objectContaining({
-          stripeInvoiceId: secondInvoiceId,
           purchaseKind: 'upgrade',
           amountPaidUsd: 30,
         })
@@ -814,7 +811,6 @@ describe('handleKiloPassInvoicePaid', () => {
       expect(trackingMock.trackKiloPassPurchaseCompleted).toHaveBeenCalledTimes(1);
       expect(trackingMock.trackKiloPassPurchaseCompleted).toHaveBeenCalledWith(
         expect.objectContaining({
-          stripeInvoiceId: invoiceId,
           amountPaidUsd: 0,
           purchaseKind: 'initial',
         })
@@ -1767,7 +1763,6 @@ describe('handleKiloPassInvoicePaid', () => {
     expect(trackingMock.trackKiloPassPurchaseCompleted).toHaveBeenCalledWith(
       expect.objectContaining({
         amountPaidUsd: 39.2,
-        stripeInvoiceId: invoiceId,
       })
     );
     const events = await db
@@ -1844,7 +1839,6 @@ describe('handleKiloPassInvoicePaid', () => {
     expect(trackingMock.trackKiloPassPurchaseCompleted).toHaveBeenCalledWith(
       expect.objectContaining({
         amountPaidUsd: 49,
-        stripeInvoiceId: invoiceId,
       })
     );
     const events = await db
@@ -1920,7 +1914,6 @@ describe('handleKiloPassInvoicePaid', () => {
     expect(trackingMock.trackKiloPassPurchaseCompleted).toHaveBeenCalledWith(
       expect.objectContaining({
         amountPaidUsd: 0,
-        stripeInvoiceId: invoiceId,
       })
     );
     const saleEvents = await db

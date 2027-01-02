@@ -1,16 +1,22 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import jwt from 'jsonwebtoken';
 
+import type * as ModelPreflightModule from './model-preflight.js';
+import type * as MetadataModule from './metadata.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { Env } from '../types.js';
 import type { SessionId } from '../types/ids.js';
 import type { CustomerBillingFailure, SessionMessageAdmissionResult } from '../execution/types.js';
 import { QUEUED_MESSAGE_LIMIT } from '../control-plane/session/messages.js';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
-import { SESSION_READ_UNAVAILABLE_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  SESSION_READ_UNAVAILABLE_MESSAGES,
+  UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+} from '@kilocode/app-shared/cloud-agent-error';
 
-vi.mock('./model-preflight.js', () => ({
+vi.mock('./model-preflight.js', async importOriginal => ({
+  ...(await importOriginal<typeof ModelPreflightModule>()),
   preflightExistingPromptModel: vi.fn(),
   preflightSessionRuntime: vi.fn(),
 }));
@@ -35,6 +41,21 @@ vi.mock('../execution/attachment-prompt-parts.js', () => ({
   buildSignedPromptAttachments: vi.fn(async () => []),
 }));
 
+const sandboxV1AdmissionMocks = vi.hoisted(() => ({
+  assertSandboxV1Enabled: vi.fn(),
+  assertWorkspaceEntitled: vi.fn(),
+  requireSandbox: vi.fn(),
+}));
+
+vi.mock('../v1/admission.js', () => ({
+  assertSandboxV1Enabled: sandboxV1AdmissionMocks.assertSandboxV1Enabled,
+  assertWorkspaceEntitled: sandboxV1AdmissionMocks.assertWorkspaceEntitled,
+}));
+
+vi.mock('../v1/workspaces.js', () => ({
+  requireSandbox: sandboxV1AdmissionMocks.requireSandbox,
+}));
+
 import {
   pendingQueueFullAdmissionFailure,
   preflightAndQueuePromptMessage,
@@ -45,6 +66,9 @@ import {
 } from './queue-message.js';
 import { preflightExistingPromptModel, preflightSessionRuntime } from './model-preflight.js';
 import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
+import { V1Failure } from '../v1/errors.js';
+import { ISOLATED_REPOSITORY_MODEL } from '../kilo/isolated-repository-gateway.js';
+import type { SandboxHandle } from '../v1/workspaces.js';
 
 const metadata = {
   metadataSchemaVersion: 2,
@@ -75,10 +99,65 @@ const promptInput: QueueMessageInput = {
   turn: { type: 'prompt', prompt: 'follow up' },
 };
 
+const sandboxWorktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
+
+function sandboxMetadata(
+  overrides: {
+    identity?: {
+      sessionId?: string;
+      userId?: string;
+      createdOnPlatform?: string;
+      billingOrigin?: string;
+    };
+    agent?: { mode?: string; model?: string };
+    workspace?: { worktreeId?: string };
+  } = {}
+): SessionMetadata {
+  return {
+    ...metadata,
+    identity: {
+      sessionId: 'workspace_sandbox',
+      userId: 'user_abc',
+      createdOnPlatform: 'sandbox-v1',
+      billingOrigin: 'sandbox-v1',
+      ...overrides.identity,
+    },
+    agent: overrides.agent ?? { mode: 'code', model: ISOLATED_REPOSITORY_MODEL },
+    workspace: overrides.workspace ?? { worktreeId: sandboxWorktreeId },
+  } as unknown as SessionMetadata;
+}
+
+function sandboxHandle(repositoryPolicy?: 'isolated-read-only'): SandboxHandle {
+  return {
+    runtime: { workspace: { spec: repositoryPolicy === undefined ? {} : { repositoryPolicy } } },
+  } as unknown as SandboxHandle;
+}
+
+const sandboxPromptInput: QueueMessageInput = {
+  cloudAgentSessionId: 'workspace_sandbox',
+  turn: { type: 'prompt', prompt: 'follow up' },
+  agent: { model: ISOLATED_REPOSITORY_MODEL },
+};
+
+function useSandboxMetadata(sessionMetadata = sandboxMetadata()) {
+  const send = makeSend({ type: 'ok' });
+  const env = makeEnv({ send }) as Env;
+  vi.mocked(fetchSessionMetadata).mockResolvedValue(sessionMetadata);
+  vi.mocked(preflightSessionRuntime).mockResolvedValue(sessionMetadata);
+  return { send, env, sessionMetadata };
+}
+
 beforeEach(() => {
   vi.mocked(fetchSessionMetadata).mockReset().mockResolvedValue(metadata);
   vi.mocked(preflightExistingPromptModel).mockReset().mockResolvedValue(undefined);
   vi.mocked(preflightSessionRuntime).mockReset().mockResolvedValue(undefined);
+  sandboxV1AdmissionMocks.assertSandboxV1Enabled.mockReset();
+  sandboxV1AdmissionMocks.assertWorkspaceEntitled.mockReset().mockResolvedValue(undefined);
+  sandboxV1AdmissionMocks.requireSandbox.mockReset().mockResolvedValue(sandboxHandle());
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('preflightAndQueuePromptMessage', () => {
@@ -116,6 +195,7 @@ describe('preflightAndQueuePromptMessage', () => {
       userId: 'user_abc',
       cloudAgentSessionId: 'workspace_existing',
       procedure: 'send',
+      replayBudget: expect.any(Object),
     });
     expect(preflightExistingPromptModel).toHaveBeenCalledWith({
       env,
@@ -123,6 +203,7 @@ describe('preflightAndQueuePromptMessage', () => {
       cloudAgentSessionId: 'workspace_existing',
       requestedModel: 'kilo/anthropic/claude-sonnet-4',
       procedure: 'send',
+      replayBudget: expect.any(Object),
     });
     expect(vi.mocked(preflightExistingPromptModel).mock.invocationCallOrder[0]).toBeLessThan(
       send.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
@@ -295,6 +376,44 @@ describe('preflightAndQueuePromptMessage', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('overlaps pending bot authorization with Wave A reads and refuses before any write', async () => {
+    const metadataGate = Promise.withResolvers<SessionMetadata>();
+    const statusGate = Promise.withResolvers<{ state: 'active' }>();
+    const authGate = Promise.withResolvers<void>();
+    const getRuntimeAuthorizationStatus = vi.fn(() => statusGate.promise);
+    const send = makeSend({ type: 'ok' });
+    const currentAuthToken = jwt.sign({ aud: 'cloud-agent' }, 'fixture-signing');
+    vi.mocked(preflightSessionRuntime).mockReturnValue(metadataGate.promise);
+
+    const pending = preflightAndQueuePromptMessage(
+      promptInput,
+      {
+        env: makeEnv({ getRuntimeAuthorizationStatus, send }) as Env,
+        userId: 'user_abc',
+        authToken: currentAuthToken,
+        pendingAuthorization: authGate.promise,
+      },
+      'send'
+    );
+    await vi.waitFor(() => {
+      expect(preflightSessionRuntime).toHaveBeenCalledOnce();
+      expect(getRuntimeAuthorizationStatus).toHaveBeenCalledOnce();
+    });
+    expect(preflightExistingPromptModel).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+
+    authGate.reject(new TRPCError({ code: 'FORBIDDEN', message: 'Bot runtime stopped' }));
+    metadataGate.resolve(metadata);
+    statusGate.resolve({ state: 'active' });
+
+    await expect(pending).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Bot runtime stopped',
+    });
+    expect(preflightExistingPromptModel).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('forwards the composed canonical message payload to the Durable Object', async () => {
     const send = makeSend({ type: 'ok' });
 
@@ -369,6 +488,362 @@ describe('preflightAndQueuePromptMessage', () => {
         'send'
       )
     ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('caller signal fallback when replayBudget is omitted', () => {
+  it('aborts a stalled runtime-authorization read via ctx.signal', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const getRuntimeAuthorizationStatus = vi.fn(() => {
+      started.resolve();
+      return new Promise(() => {});
+    });
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ getRuntimeAuthorizationStatus, send }) as Env;
+
+    const pending = preflightAndQueuePromptMessage(
+      promptInput,
+      { env, userId: 'user_abc', requireRuntimeAuthorization: true, signal: controller.signal },
+      'send'
+    );
+    await started.promise;
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: SESSION_READ_UNAVAILABLE_MESSAGES.getRuntimeAuthorizationStatus,
+    });
+    expect(getRuntimeAuthorizationStatus).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts a stalled metadata read through preflight via ctx.signal', async () => {
+    const actualMetadata = await vi.importActual<typeof MetadataModule>('./metadata.js');
+    const actualPreflight =
+      await vi.importActual<typeof ModelPreflightModule>('./model-preflight.js');
+    vi.useFakeTimers();
+    vi.mocked(fetchSessionMetadata).mockImplementation(actualMetadata.fetchSessionMetadata);
+    vi.mocked(preflightSessionRuntime).mockImplementation(actualPreflight.preflightSessionRuntime);
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const getMetadata = vi.fn(() => {
+      started.resolve();
+      return new Promise(() => {});
+    });
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ getMetadata, send }) as Env;
+
+    const pending = preflightAndQueuePromptMessage(
+      promptInput,
+      { env, userId: 'user_abc', signal: controller.signal },
+      'send'
+    );
+    await started.promise;
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: SESSION_READ_UNAVAILABLE_MESSAGES.getMetadata,
+    });
+    expect(vi.mocked(preflightSessionRuntime).mock.calls[0]?.[0].replayBudget?.signal).toBe(
+      controller.signal
+    );
+    expect(getMetadata).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds a stalled metadata read at the default deadline without a caller signal', async () => {
+    const actualMetadata = await vi.importActual<typeof MetadataModule>('./metadata.js');
+    const actualPreflight =
+      await vi.importActual<typeof ModelPreflightModule>('./model-preflight.js');
+    vi.useFakeTimers();
+    vi.mocked(fetchSessionMetadata).mockImplementation(actualMetadata.fetchSessionMetadata);
+    vi.mocked(preflightSessionRuntime).mockImplementation(actualPreflight.preflightSessionRuntime);
+    const started = Promise.withResolvers<void>();
+    const getMetadata = vi.fn(() => {
+      started.resolve();
+      return new Promise(() => {});
+    });
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ getMetadata, send }) as Env;
+
+    const pending = preflightAndQueuePromptMessage(
+      promptInput,
+      { env, userId: 'user_abc' },
+      'send'
+    );
+    await started.promise;
+    const assertion = expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: SESSION_READ_UNAVAILABLE_MESSAGES.getMetadata,
+    });
+    expect(vi.mocked(preflightSessionRuntime).mock.calls[0]?.[0].replayBudget).toMatchObject({
+      callerDeadlineAt: Infinity,
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await assertion;
+    expect(getMetadata).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts a stalled send via ctx.signal without replaying', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const send = vi.fn(() => {
+      started.resolve();
+      return new Promise(() => {});
+    });
+    const env = makeEnv({ send }) as Env;
+
+    const pending = preflightAndQueuePromptMessage(
+      promptInput,
+      { env, userId: 'user_abc', signal: controller.signal },
+      'send'
+    );
+    await started.promise;
+    const budget = vi.mocked(preflightSessionRuntime).mock.calls[0]?.[0].replayBudget;
+    expect(budget?.signal).toBe(controller.signal);
+    const replay = vi.spyOn(budget!, 'replay');
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+    });
+    expect(send).toHaveBeenCalledOnce();
+    expect(replay).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('skips DO RPCs when ctx.signal is already aborted', async () => {
+    const actualMetadata = await vi.importActual<typeof MetadataModule>('./metadata.js');
+    const actualPreflight =
+      await vi.importActual<typeof ModelPreflightModule>('./model-preflight.js');
+    vi.useFakeTimers();
+    vi.mocked(fetchSessionMetadata).mockImplementation(actualMetadata.fetchSessionMetadata);
+    vi.mocked(preflightSessionRuntime).mockImplementation(actualPreflight.preflightSessionRuntime);
+    const controller = new AbortController();
+    controller.abort();
+    const getRuntimeAuthorizationStatus = vi.fn();
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ getRuntimeAuthorizationStatus, send }) as Env;
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        promptInput,
+        { env, userId: 'user_abc', requireRuntimeAuthorization: true, signal: controller.signal },
+        'send'
+      )
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(getRuntimeAuthorizationStatus).not.toHaveBeenCalled();
+    expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('sandbox-v1 admission on shared prompt admission', () => {
+  it.each([
+    ['createdOnPlatform', { createdOnPlatform: 'sandbox-v1', billingOrigin: undefined }],
+    ['billingOrigin', { createdOnPlatform: undefined, billingOrigin: 'sandbox-v1' }],
+  ])('refuses a %s sandbox-v1 session when the rollout is disabled', async (_label, identity) => {
+    const { send, env } = useSandboxMetadata(sandboxMetadata({ identity }));
+    const failure = new V1Failure(
+      403,
+      'sandbox_v1_not_enabled',
+      'The sandbox API is not enabled for this account'
+    );
+    sandboxV1AdmissionMocks.assertSandboxV1Enabled.mockImplementation(() => {
+      throw failure;
+    });
+
+    await expect(
+      preflightAndQueuePromptMessage(sandboxPromptInput, { env, userId: 'user_abc' }, 'send')
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: failure.message,
+      cause: failure,
+    });
+    expect(sandboxV1AdmissionMocks.requireSandbox).not.toHaveBeenCalled();
+    expect(preflightExistingPromptModel).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when a sandbox-v1 session has no workspace placement', async () => {
+    const { send, env } = useSandboxMetadata(sandboxMetadata({ workspace: {} }));
+
+    await expect(
+      preflightAndQueuePromptMessage(sandboxPromptInput, { env, userId: 'user_abc' }, 'send')
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'The workspace has no adopted placement',
+    });
+    expect(sandboxV1AdmissionMocks.assertSandboxV1Enabled).toHaveBeenCalledWith(env, {
+      userId: 'user_abc',
+      orgId: null,
+    });
+    expect(sandboxV1AdmissionMocks.requireSandbox).not.toHaveBeenCalled();
+    expect(preflightExistingPromptModel).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unentitled sandbox-v1 workspace before model preflight and queueing', async () => {
+    const { send, env } = useSandboxMetadata();
+    const failure = new V1Failure(
+      403,
+      'byoc_or_paid_compute_required',
+      'Sandbox compute requires a ready BYOC connection or paid managed compute'
+    );
+    sandboxV1AdmissionMocks.assertWorkspaceEntitled.mockRejectedValue(failure);
+
+    await expect(
+      preflightAndQueuePromptMessage(sandboxPromptInput, { env, userId: 'user_abc' }, 'send')
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: failure.message,
+      cause: failure,
+    });
+    expect(sandboxV1AdmissionMocks.requireSandbox).toHaveBeenCalledWith(
+      env,
+      { principal: { userId: 'user_abc', orgId: null } },
+      sandboxWorktreeId
+    );
+    expect(preflightExistingPromptModel).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('refuses an explicit disallowed model on an isolated read-only workspace before queueing', async () => {
+    const { send, env } = useSandboxMetadata();
+    sandboxV1AdmissionMocks.requireSandbox.mockResolvedValue(sandboxHandle('isolated-read-only'));
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        { ...sandboxPromptInput, agent: { model: 'other/model' } },
+        { env, userId: 'user_abc' },
+        'send'
+      )
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: `Isolated repository sandboxes require ${ISOLATED_REPOSITORY_MODEL}`,
+    });
+    expect(sandboxV1AdmissionMocks.assertWorkspaceEntitled).not.toHaveBeenCalled();
+    expect(preflightExistingPromptModel).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('refuses the stored disallowed model on an isolated read-only workspace before queueing', async () => {
+    const { send, env } = useSandboxMetadata(
+      sandboxMetadata({ agent: { mode: 'code', model: 'other/model' } })
+    );
+    sandboxV1AdmissionMocks.requireSandbox.mockResolvedValue(sandboxHandle('isolated-read-only'));
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        {
+          cloudAgentSessionId: sandboxPromptInput.cloudAgentSessionId,
+          turn: sandboxPromptInput.turn,
+        },
+        { env, userId: 'user_abc' },
+        'send'
+      )
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: `Isolated repository sandboxes require ${ISOLATED_REPOSITORY_MODEL}`,
+    });
+    expect(sandboxV1AdmissionMocks.assertWorkspaceEntitled).not.toHaveBeenCalled();
+    expect(preflightExistingPromptModel).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('admits an isolated read-only workspace request that uses the required model', async () => {
+    const handle = sandboxHandle('isolated-read-only');
+    sandboxV1AdmissionMocks.requireSandbox.mockResolvedValue(handle);
+    const { send, env } = useSandboxMetadata();
+
+    await expect(
+      preflightAndQueuePromptMessage(sandboxPromptInput, { env, userId: 'user_abc' }, 'send')
+    ).resolves.toMatchObject({ delivery: 'queued' });
+    expect(sandboxV1AdmissionMocks.assertSandboxV1Enabled).toHaveBeenCalledWith(env, {
+      userId: 'user_abc',
+      orgId: null,
+    });
+    expect(sandboxV1AdmissionMocks.requireSandbox).toHaveBeenCalledWith(
+      env,
+      { principal: { userId: 'user_abc', orgId: null } },
+      sandboxWorktreeId
+    );
+    expect(sandboxV1AdmissionMocks.assertWorkspaceEntitled).toHaveBeenCalledWith(
+      env,
+      { userId: 'user_abc', orgId: null },
+      handle.runtime?.workspace
+    );
+    expect(preflightExistingPromptModel).toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+    expect(sandboxV1AdmissionMocks.requireSandbox.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(preflightExistingPromptModel).mock.invocationCallOrder[0] ??
+        Number.POSITIVE_INFINITY
+    );
+  });
+
+  it('skips sandbox-v1 checks when /v1 admission already verified the request', async () => {
+    const { send, env } = useSandboxMetadata();
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        sandboxPromptInput,
+        { env, userId: 'user_abc', sandboxV1AdmissionVerified: true },
+        'send'
+      )
+    ).resolves.toMatchObject({ delivery: 'queued' });
+    expect(sandboxV1AdmissionMocks.assertSandboxV1Enabled).not.toHaveBeenCalled();
+    expect(sandboxV1AdmissionMocks.requireSandbox).not.toHaveBeenCalled();
+    expect(sandboxV1AdmissionMocks.assertWorkspaceEntitled).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('skips sandbox-v1 checks for non-sandbox sessions', async () => {
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ send }) as Env;
+    vi.mocked(fetchSessionMetadata).mockResolvedValue(metadata);
+    vi.mocked(preflightSessionRuntime).mockResolvedValue(metadata);
+
+    await expect(
+      preflightAndQueuePromptMessage(promptInput, { env, userId: 'user_abc' }, 'send')
+    ).resolves.toMatchObject({ delivery: 'queued' });
+    expect(sandboxV1AdmissionMocks.assertSandboxV1Enabled).not.toHaveBeenCalled();
+    expect(sandboxV1AdmissionMocks.requireSandbox).not.toHaveBeenCalled();
+    expect(sandboxV1AdmissionMocks.assertWorkspaceEntitled).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [400, 'BAD_REQUEST'],
+    [401, 'UNAUTHORIZED'],
+    [402, 'PAYMENT_REQUIRED'],
+    [403, 'FORBIDDEN'],
+    [404, 'NOT_FOUND'],
+    [409, 'CONFLICT'],
+    [413, 'PAYLOAD_TOO_LARGE'],
+    [429, 'TOO_MANY_REQUESTS'],
+    [503, 'SERVICE_UNAVAILABLE'],
+  ] as const)('maps an admission refusal status %s to %s', async (status, code) => {
+    const { send, env } = useSandboxMetadata();
+    const failure = new V1Failure(status, 'sandbox_v1_refused', 'Admission refused');
+    sandboxV1AdmissionMocks.assertSandboxV1Enabled.mockImplementation(() => {
+      throw failure;
+    });
+
+    await expect(
+      preflightAndQueuePromptMessage(sandboxPromptInput, { env, userId: 'user_abc' }, 'send')
+    ).rejects.toMatchObject({
+      code,
+      message: 'Admission refused',
+      cause: failure,
+    });
     expect(send).not.toHaveBeenCalled();
   });
 });

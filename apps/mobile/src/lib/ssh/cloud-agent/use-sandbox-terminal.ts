@@ -42,6 +42,9 @@ export function useSandboxTerminal({
     const created = createFeedSource();
     setFeed(created);
     return () => {
+      // Flush the active connection into the source before the native feed goes away.
+      connectionRef.current?.stop();
+      connectionRef.current = null;
       created.close(null, null);
     };
   }, []);

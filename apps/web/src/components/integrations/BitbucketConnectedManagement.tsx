@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
+import type { BitbucketWorkspaceAccessTokenInvalidationReason } from '@kilocode/worker-utils';
 import { AlertCircle, CheckCircle2, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { toast } from 'sonner';
 import type { RootRouter } from '@/routers/root-router';
@@ -22,7 +23,6 @@ import {
 
 type RouterOutputs = inferRouterOutputs<RootRouter>;
 type BitbucketStatus = RouterOutputs['organizations']['bitbucket']['getStatus'];
-type RecoveryAction = 'replace_token' | 'disconnect_and_connect' | null;
 
 type BitbucketConnectedManagementProps = {
   organizationId: string;
@@ -32,8 +32,8 @@ type BitbucketConnectedManagementProps = {
 
 export function getRecoveryGuidance(
   method: BitbucketStatus['method'],
-  recoveryAction: RecoveryAction,
-  invalidationReason: string | null,
+  recoveryAction: BitbucketStatus['recoveryAction'],
+  invalidationReason: BitbucketWorkspaceAccessTokenInvalidationReason | null,
   canManage: boolean
 ): string {
   if (method === 'oauth') {

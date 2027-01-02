@@ -24,8 +24,7 @@ import { appShellRedirect } from '@/lib/app-shell/redirect';
 import { loadAppShellUser, type AppShellSession } from '@/lib/app-shell/session';
 import {
   APP_SHELL_FLOW_COOKIE,
-  appShellFlowCookieOptions,
-  createAppShellFlowToken,
+  attachAppShellFlowCookie,
   verifyAppShellFlowToken,
 } from '@/lib/integrations/oauth/app-shell-flow';
 import { beginProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
@@ -34,6 +33,7 @@ import {
   type ReservedOAuthProvider,
 } from '@/lib/integrations/provider-oauth-attempts';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
+import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 import type { Owner } from '@/lib/integrations/core/types';
 import type { OAuthConnectPlatform, StandardOAuthPlatform } from '@/lib/integrations/oauth/paths';
 
@@ -105,6 +105,8 @@ export type HandleStatefulOAuthConnectOptions = Omit<ResolveConnectOwnerOptions,
   platform: StandardOAuthPlatform;
   source: string;
   buildOAuthUrl: (state: string) => string;
+  /** Overrides the `organizationId` query parameter, for path-parameter routes. */
+  organizationId?: string | null;
 };
 
 export type StartStatefulOAuthConnectOptions = HandleStatefulOAuthConnectOptions & {
@@ -242,6 +244,39 @@ export async function buildIntegrationOAuthRedirectPathFromState(
   );
 }
 
+/**
+ * Classifies, reports, and redirects an unexpected OAuth callback failure.
+ * Expected organization access denials skip telemetry and surface their denial
+ * code; everything else is reported and lands on the shared failure redirect.
+ */
+export async function handleOAuthCallbackFailure(
+  request: NextRequest,
+  platform: StandardOAuthPlatform,
+  error: unknown,
+  source: string
+): Promise<Response> {
+  const searchParams = request.nextUrl.searchParams;
+  const state = searchParams.get('state');
+  const denialCode = organizationAccessDenialErrorCode(error);
+
+  if (!denialCode) {
+    captureException(error, {
+      tags: {
+        endpoint: `${platform}/callback`,
+        source,
+      },
+      extra: safeCallbackContext(searchParams),
+    });
+  }
+
+  const redirectPath = await buildIntegrationOAuthRedirectPathFromState(
+    platform,
+    state,
+    denialCode ? `error=${denialCode}` : 'error=installation_failed'
+  );
+  return NextResponse.redirect(new URL(redirectPath, APP_URL));
+}
+
 export const OrganizationIdSchema = z.uuid();
 
 export function parseOptionalOrganizationId(
@@ -294,12 +329,16 @@ async function resolveOAuthConnectOwner(
     };
   }
 
-  await ensureMemberOrganizationAccess(user, organizationId, options.organizationRoles);
-  await assertOAuthOrganizationSso(options.ssoContext, organizationId);
-
-  if (options.requireActiveOrganizationSubscription) {
-    await requireActiveSubscriptionOrTrial(organizationId);
-  }
+  const [membership, sso, subscription] = await Promise.allSettled([
+    ensureMemberOrganizationAccess(user, organizationId, options.organizationRoles),
+    assertOAuthOrganizationSso(options.ssoContext, organizationId),
+    options.requireActiveOrganizationSubscription
+      ? requireActiveSubscriptionOrTrial(organizationId)
+      : undefined,
+  ]);
+  if (membership.status === 'rejected') throw membership.reason;
+  if (sso.status === 'rejected') throw sso.reason;
+  if (subscription.status === 'rejected') throw subscription.reason;
 
   return {
     owner: { type: 'org', id: organizationId },
@@ -307,27 +346,38 @@ async function resolveOAuthConnectOwner(
   };
 }
 
+function parseConnectOrganizationId(
+  request: NextRequest,
+  organizationIdOverride: string | null | undefined
+): { ok: true; organizationId: string | null } | { ok: false } {
+  if (organizationIdOverride !== undefined) {
+    return parseOptionalOrganizationId(organizationIdOverride);
+  }
+  return parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
+}
+
 export async function handleStatefulPlatformOAuthConnect(
   request: NextRequest,
   options: HandleStatefulOAuthConnectOptions
 ): Promise<Response> {
-  const parsed = parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
+  const parsed = parseConnectOrganizationId(request, options.organizationId);
   if (!parsed.ok) return invalidOrganizationIdResponse();
   const { organizationId } = parsed;
   try {
     const auth = await getUserFromAuth({ adminOnly: false });
-    if (auth.authFailedResponse) {
+    if (auth.authFailedResponse || !auth.user) {
       return redirectToSignInForOAuthConnect(request);
     }
     const scopeMismatch = signedOrganizationScopeMismatchResponse(auth, organizationId);
     if (scopeMismatch) return scopeMismatch;
     return await startStatefulOAuthConnect(request, {
       ...options,
+      organizationId,
       user: auth.user,
       ssoContext: buildInteractiveOrganizationSsoContext(auth),
     });
   } catch (error) {
-    return oauthConnectFailure(request, options.platform, error, options.source);
+    return oauthConnectFailure(request, options.platform, error, options.source, organizationId);
   }
 }
 
@@ -349,7 +399,7 @@ export async function startStatefulOAuthConnect(
     requireActiveOrganizationSubscription,
     ssoContext,
   } = options;
-  const parsed = parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
+  const parsed = parseConnectOrganizationId(request, options.organizationId);
   if (!parsed.ok) return invalidOrganizationIdResponse();
   const { organizationId } = parsed;
   const { owner } = await resolveOAuthConnectOwner(organizationId, user, {
@@ -387,14 +437,7 @@ export async function startStatefulOAuthConnect(
 
   const response = NextResponse.redirect(buildOAuthUrl(state));
   if (shellSession) {
-    response.cookies.set(
-      APP_SHELL_FLOW_COOKIE,
-      await createAppShellFlowToken({
-        session: shellSession,
-        state,
-      }),
-      appShellFlowCookieOptions()
-    );
+    await attachAppShellFlowCookie(response, { session: shellSession, state });
   }
   return response;
 }
@@ -430,11 +473,9 @@ function oauthConnectFailure(
   request: NextRequest,
   platform: OAuthConnectPlatform,
   error: unknown,
-  source: string
+  source: string,
+  organizationId: string | null
 ): Response {
-  const parsed = parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
-  if (!parsed.ok) return invalidOrganizationIdResponse();
-  const { organizationId } = parsed;
   const errorCode =
     reportOAuthConnectFailure(platform, error, source, organizationId) ?? 'oauth_init_failed';
 

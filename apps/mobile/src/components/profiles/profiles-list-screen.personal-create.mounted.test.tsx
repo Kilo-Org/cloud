@@ -42,7 +42,12 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@/components/screen-header', () => ({
   ScreenHeader: ({ headerRight }: { headerRight?: ReactNode }) => headerRight ?? null,
 }));
-vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
+vi.mock('@shopify/flash-list', () => ({ FlashList: 'FlashList' }));
+vi.mock('@/components/tab-screen', () => ({
+  TAB_SCREEN_TRAILING_GAP: 16,
+  TabScreenScrollView: 'ScrollView',
+  useTabScreenFrame: () => ({ frameStyle: {}, measureFrame: () => undefined }),
+}));
 vi.mock('@/components/empty-state', () => ({
   EmptyState: 'EmptyState',
   StateAction: 'StateAction',

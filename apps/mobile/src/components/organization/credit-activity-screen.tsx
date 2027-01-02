@@ -21,6 +21,7 @@ import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { isolateLtrBidiText } from '@/lib/bidi';
+import { CREDIT_TRANSACTIONS_QUERY_KEY } from '@/lib/credit-transactions-query-key';
 import { keepZoneWithDate } from '@/lib/credits/expiry-zone';
 import { formatDate, formatSignedPrefixedMoney } from '@/lib/format';
 import {
@@ -47,8 +48,6 @@ import { cn, firstNonEmpty, lookup, parseTimestamp } from '@/lib/utils';
 // pad sits on a header component: FlashList takes no class on its content
 // container.
 const listStyle = { flex: 1 } satisfies ViewStyle;
-
-const CREDIT_TRANSACTIONS_QUERY_KEY = [['organizations', 'creditTransactionsPage']] as const;
 
 const ListTopPad = () => <View className="pt-3" />;
 
@@ -161,7 +160,7 @@ export function OrganizationCreditActivityScreen() {
   } = useOrgCreditTransactionsPage(reconcile.queryOrganizationId, hasBillingRole);
   const paddingBottom = useTabBarBottomPadding();
   const queryClient = useQueryClient();
-  useRouteForegroundRefresh([[['organizations', 'creditTransactionsPage']]], {
+  useRouteForegroundRefresh([CREDIT_TRANSACTIONS_QUERY_KEY], {
     onRefresh: () => reconcileFirstPage(queryClient, CREDIT_TRANSACTIONS_QUERY_KEY),
   });
 

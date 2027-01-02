@@ -284,6 +284,7 @@ export function setPickerTopRoute(topRoute: string): void {
 export function resetGuardHarness(): void {
   platform.os = 'ios';
   alertMock.mockReset();
+  backMock.mockReset();
   dispatchMock.mockReset();
   toastErrorMock.mockReset();
   usePreventRemoveMock.mockReset();

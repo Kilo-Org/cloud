@@ -13,16 +13,9 @@ import { Badge } from '@/components/ui/badge';
 import { Copy, Check, Activity, User, Clock, FileText } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
+import type { AuditLog } from '@kilocode/db/schema';
 
-type AuditLogEntry = {
-  id: string;
-  action: string;
-  actor_id: string | null;
-  actor_email: string | null;
-  actor_name: string | null;
-  message: string;
-  created_at: string;
-};
+type AuditLogEntry = Omit<AuditLog, 'organization_id' | 'details'>;
 
 type AuditLogDetailModalProps = {
   isOpen: boolean;

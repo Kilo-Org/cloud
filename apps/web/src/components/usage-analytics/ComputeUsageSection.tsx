@@ -3,6 +3,10 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
+import {
+  COMPUTE_CHARGE_PAGE_SIZE,
+  computeHourlyUsdFromCentsPerSecond,
+} from '@kilocode/app-shared/cloud-agent';
 import { formatComputePrice } from '@/lib/cloud-agent/compute-price';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -22,6 +26,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import type { DateRange } from './hooks';
+
+const secondsFormatter = new Intl.NumberFormat();
 
 export function ComputeUsageSection({
   organizationId,
@@ -117,10 +123,10 @@ export function ComputeUsageSection({
                   )}
                   <TableCell className="max-w-64 break-words">{row.skuName}</TableCell>
                   <TableCell className="whitespace-nowrap tabular-nums">
-                    {row.seconds.toLocaleString()} seconds
+                    {secondsFormatter.format(row.seconds)} seconds
                   </TableCell>
                   <TableCell className="whitespace-nowrap tabular-nums">
-                    {formatComputePrice(row.rateCentsPerSecond * 36)}
+                    {formatComputePrice(computeHourlyUsdFromCentsPerSecond(row.rateCentsPerSecond))}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
                     ${(row.amountMicrodollars / 1_000_000).toFixed(6)}
@@ -131,7 +137,9 @@ export function ComputeUsageSection({
           </Table>
         )}
         <div className="flex items-center justify-end gap-3">
-          <span className="text-muted-foreground text-sm">Page {page + 1} · Up to 100 rows</span>
+          <span className="text-muted-foreground text-sm">
+            Page {page + 1} · Up to {COMPUTE_CHARGE_PAGE_SIZE} rows
+          </span>
           <Button
             variant="outline"
             size="sm"

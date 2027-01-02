@@ -15,7 +15,7 @@ const stubs = {
     'export function readFileSync(){return lfs().text}',
   ].join(''),
   '@sentry/nextjs/config':
-    'data:text/javascript,export function withSentryConfig(c){return {...c,__sentryWrapped:true}}',
+    'data:text/javascript,export function withSentryConfig(c,o){return {...c,__sentryWrapped:true,__sentryConfig:o}}',
   '@next/mdx': 'data:text/javascript,export default function createMDX(){return c=>c}',
   '@next/bundle-analyzer': 'data:text/javascript,export default function analyze(){return c=>c}',
 };
@@ -34,8 +34,11 @@ const ENV_KEYS = [
   'VERCEL_TARGET_ENV',
   'ANALYZE',
   'APP_URL_OVERRIDE',
+  'CI',
   'CI_SKIP_NEXT_TYPECHECK',
   'CI_SKIP_SENTRY',
+  'SENTRY_ORG',
+  'SENTRY_PROJECT',
   'SENTRY_AUTH_TOKEN',
   'CI_VERIFY_LFS_POINTER',
   'AI_GATEWAY_URL',
@@ -98,7 +101,16 @@ for (const [name, env, expected] of buildErrorCases) {
 }
 
 const sentryCases = [
-  ['production wraps Sentry', { NODE_ENV: 'production' }, true],
+  [
+    'production wraps Sentry',
+    {
+      NODE_ENV: 'production',
+      SENTRY_ORG: 'kilo',
+      SENTRY_PROJECT: 'web',
+      SENTRY_AUTH_TOKEN: 'token',
+    },
+    true,
+  ],
   ['development leaves Sentry unwrapped', { NODE_ENV: 'development' }, false],
   [
     'CI_SKIP_SENTRY without a token skips Sentry',
@@ -107,16 +119,43 @@ const sentryCases = [
   ],
   [
     'CI_SKIP_SENTRY with a token keeps Sentry',
-    { NODE_ENV: 'production', CI_SKIP_SENTRY: '1', SENTRY_AUTH_TOKEN: 'token' },
+    {
+      NODE_ENV: 'production',
+      CI_SKIP_SENTRY: '1',
+      SENTRY_AUTH_TOKEN: 'token',
+    },
     true,
   ],
   ['non-1 CI_SKIP_SENTRY keeps Sentry', { NODE_ENV: 'production', CI_SKIP_SENTRY: '0' }, true],
+  [
+    'CI disables Sentry silent mode',
+    {
+      NODE_ENV: 'production',
+      CI: '1',
+      SENTRY_ORG: 'kilo',
+      SENTRY_PROJECT: 'web',
+      SENTRY_AUTH_TOKEN: 'token',
+    },
+    true,
+  ],
 ];
 
 for (const [name, env, expected] of sentryCases) {
   test(`${name}`, async () => {
     const config = await loadConfig(env);
     assert.equal(config.__sentryWrapped === true, expected);
+    if (expected) {
+      assert.deepEqual(config.__sentryConfig, {
+        org: env.SENTRY_ORG,
+        project: env.SENTRY_PROJECT,
+        authToken: env.SENTRY_AUTH_TOKEN,
+        silent: !env.CI,
+        bundleSizeOptimizations: {
+          excludeDebugStatements: true,
+        },
+        telemetry: false,
+      });
+    }
   });
 }
 
@@ -176,6 +215,30 @@ test('serves /.well-known/atproto-did as text/plain', async () => {
   assert.ok(rule, 'missing header rule for /.well-known/atproto-did');
   const contentType = rule.headers.find(header => header.key.toLowerCase() === 'content-type');
   assert.equal(contentType?.value, 'text/plain; charset=utf-8');
+});
+
+test('overrides the global same-origin CORP header for cross-origin .well-known routes', async () => {
+  const nextConfig = await loadConfig({ NODE_ENV: 'production' });
+  const rules = await nextConfig.headers();
+  const globalRule = rules.find(entry => entry.source === '/(.*)');
+  const globalCorp = globalRule?.headers.find(
+    header => header.key.toLowerCase() === 'cross-origin-resource-policy'
+  );
+  assert.equal(globalCorp?.value, 'same-origin');
+
+  for (const source of [
+    '/.well-known/api-catalog',
+    '/.well-known/webauthn',
+    '/.well-known/oauth-protected-resource',
+    '/.well-known/passkey-endpoints',
+  ]) {
+    const rule = rules.find(entry => entry.source === source);
+    assert.ok(rule, `missing header rule for ${source}`);
+    const corp = rule.headers.find(
+      header => header.key.toLowerCase() === 'cross-origin-resource-policy'
+    );
+    assert.equal(corp?.value, 'cross-origin', `expected cross-origin CORP for ${source}`);
+  }
 });
 
 test('rewrites foreign RSC requests to /api/foreign-rsc after gateway rewrites', async () => {

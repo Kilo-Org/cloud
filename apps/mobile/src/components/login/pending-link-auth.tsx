@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { ProviderButtons } from '@/components/login/provider-buttons';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { Mail } from '@/components/ui/icons';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -43,7 +44,6 @@ export function PendingLinkAuth({
   options,
   busy,
   browserStarting,
-  refused,
   failure,
   onApple,
   onGoogle,
@@ -56,8 +56,6 @@ export function PendingLinkAuth({
   options: PendingLinkOptions;
   busy: BusyAction;
   browserStarting: boolean;
-  /** The server already refused this link as no longer live, ahead of `expiresAt`. */
-  refused: boolean;
   failure: PendingLinkFailure | undefined;
   onApple: () => void;
   onGoogle: () => void;
@@ -68,16 +66,18 @@ export function PendingLinkAuth({
 }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const expired = useExpired(offer.expiresAt) || refused;
+  const expired = useExpired(offer.expiresAt);
   const view = resolvePendingLinkView({ offer, options, expired, failure });
   const disabled = busy !== undefined || browserStarting;
 
   if (view.kind !== 'options') {
     return (
       <View className="gap-3">
-        <Text className="text-center" accessibilityLiveRegion="polite">
-          {view.message}
-        </Text>
+        <AccessibleStatus
+          tone="status"
+          className="text-center text-foreground"
+          message={view.message}
+        />
         <Button
           size="lg"
           disabled={disabled}
@@ -98,11 +98,7 @@ export function PendingLinkAuth({
           provider: providerLabel(offer.provider),
         })}
       </Text>
-      {view.error ? (
-        <Text className="text-center text-sm text-destructive" accessibilityLiveRegion="polite">
-          {view.error}
-        </Text>
-      ) : null}
+      <AccessibleStatus message={view.error ?? null} className="text-center text-sm" />
       <ProviderButtons
         showApple={options.apple}
         showGoogle={options.google}

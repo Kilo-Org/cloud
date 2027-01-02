@@ -16,10 +16,11 @@ import {
 import { TRPCClientError } from '@trpc/client';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { and, eq, inArray } from 'drizzle-orm';
-import type { createCallerForUser as createCallerForUserType } from './test-utils';
+import type { RouterCaller } from '@/routers/router-test-caller';
 import type * as trpcInit from '@kilocode/web-shared/lib/trpc/init';
 import type * as resourceDelegation from '@/lib/auth/resource-delegation';
-import type * as rootModule from './root-router';
+import type * as cliSessionsV2RouterModule from './cli-sessions-v2-router';
+import type * as cloudAgentNextRouterModule from './cloud-agent-next-router';
 
 const UUID = '12345678-1234-4234-9234-123456789abc';
 const PARENT_UUID = '87654321-4321-4321-8321-cba987654321';
@@ -195,11 +196,30 @@ function trpcFailure(code: 'FORBIDDEN' | 'NOT_FOUND') {
   });
 }
 
-let createCallerForUser: typeof createCallerForUserType;
+type TestCaller = {
+  cliSessionsV2: RouterCaller<typeof cliSessionsV2RouterModule.cliSessionsV2Router>;
+  cloudAgentNext: RouterCaller<typeof cloudAgentNextRouterModule.cloudAgentNextRouter>;
+};
+let createCallerForUser: (userId: string) => Promise<TestCaller>;
 let user: User;
 
 beforeAll(async () => {
-  createCallerForUser = (await import('./test-utils')).createCallerForUser;
+  const [
+    { createTRPCRouter },
+    { createCallerForRouter },
+    { cliSessionsV2Router },
+    { cloudAgentNextRouter },
+  ] = await Promise.all([
+    import('@kilocode/web-shared/lib/trpc/init'),
+    import('./router-test-caller'),
+    import('./cli-sessions-v2-router'),
+    import('./cloud-agent-next-router'),
+  ]);
+  const testRouter = createTRPCRouter({
+    cliSessionsV2: cliSessionsV2Router,
+    cloudAgentNext: cloudAgentNextRouter,
+  });
+  createCallerForUser = (userId: string) => createCallerForRouter(testRouter, userId);
   user = await insertTestUser({
     id: USER_ID,
     google_user_email: 'worktree-parent-owner@example.com',
@@ -479,11 +499,20 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
   };
   function createCaller(ctx: trpcInit.TRPCContext) {
     // Load the resolver after this suite has registered its credential-boundary mocks.
-    const { createCallerFactory } = jest.requireActual<typeof trpcInit>(
+    const { createCallerFactory, createTRPCRouter } = jest.requireActual<typeof trpcInit>(
       '@kilocode/web-shared/lib/trpc/init'
     );
-    const { rootRouter } = jest.requireActual<typeof rootModule>('./root-router');
-    const { cliSessionsV2, cloudAgentNext } = createCallerFactory(rootRouter)(ctx);
+    const { cliSessionsV2Router } = jest.requireActual<typeof cliSessionsV2RouterModule>(
+      './cli-sessions-v2-router'
+    );
+    const { cloudAgentNextRouter } = jest.requireActual<typeof cloudAgentNextRouterModule>(
+      './cloud-agent-next-router'
+    );
+    const router = createTRPCRouter({
+      cliSessionsV2: cliSessionsV2Router,
+      cloudAgentNext: cloudAgentNextRouter,
+    });
+    const { cliSessionsV2, cloudAgentNext } = createCallerFactory(router)(ctx);
     return {
       worktreeParent: cliSessionsV2.worktreeParent,
       getWithRuntimeState: cliSessionsV2.getWithRuntimeState,

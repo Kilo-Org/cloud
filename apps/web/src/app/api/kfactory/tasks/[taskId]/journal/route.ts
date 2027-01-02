@@ -6,10 +6,7 @@ import {
   kfactoryJsonResponse,
 } from '@/lib/kfactory/http';
 import { KFactoryJournalCursorError } from '@/lib/kfactory/journal';
-import {
-  getKFactoryTaskSummaryForOwner,
-  readKFactoryTaskJournalForOwner,
-} from '@/lib/kfactory/runtime';
+import { readKFactoryTaskJournalForOwner } from '@/lib/kfactory/runtime';
 
 const TaskId = z.uuid();
 const JournalLimit = z.coerce.number().int().min(1).max(100);
@@ -39,13 +36,12 @@ export async function GET(
   const cursorParam = url.searchParams.get('cursor');
 
   try {
-    const task = await getKFactoryTaskSummaryForOwner(admission.ownerId, taskId.data);
-    if (!task) return kfactoryErrorResponse(404, 'not_found');
-    const page = await readKFactoryTaskJournalForOwner(admission.ownerId, taskId.data, {
+    const result = await readKFactoryTaskJournalForOwner(admission.ownerId, taskId.data, {
       ...(limit !== undefined ? { limit } : {}),
       ...(cursorParam !== null ? { cursor: cursorParam } : {}),
     });
-    return kfactoryJsonResponse(page);
+    if (result.status === 'not_found') return kfactoryErrorResponse(404, 'not_found');
+    return kfactoryJsonResponse({ entries: result.entries, nextCursor: result.nextCursor });
   } catch (error) {
     if (error instanceof KFactoryJournalCursorError) {
       return kfactoryErrorResponse(400, 'invalid_cursor');

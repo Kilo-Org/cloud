@@ -9,7 +9,6 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import {
-  CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_UTS_SCOPES,
@@ -19,7 +18,7 @@ import {
   isInteractiveUserUtsGrant,
   orgPendingInteractionsGrant,
 } from '@kilocode/uts-contracts';
-import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
+import { FEED_REFRESH_AFTER_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import {
   createUtsUserGate,
   userBearerFamily,
@@ -45,19 +44,11 @@ import {
   verifyBotWorkGrant,
   type BotWorkGrant,
 } from '../bot-work-grant.js';
-import {
-  PERSONAL_ENVIRONMENT_BUILD_READ_PATHS,
-  PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURE_NAMES,
-  PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
-  type PersonalEnvironmentBuildRead,
-} from '../shared/personal-environment-build-read.js';
+import { PERSONAL_ENVIRONMENT_BUILD_READ_PATHS } from '../shared/personal-environment-build-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
-import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { createWorktreeChatAdmission } from '../worktree-chat-admission.js';
-import {
-  admitPersonalRuntimeControl,
-  personalRuntimeControlRoutes,
-} from '../personal-runtime-control.js';
+import { admitPersonalRuntimeControl } from '../personal-runtime-control.js';
+import { cloudAgentGate, operationRoute } from '../uts/cloud-agent-gate.js';
 import { hostedCliAuth } from './hosted-cli-auth.js';
 import {
   interactiveOrganizationSsoDb,
@@ -65,9 +56,31 @@ import {
   withInteractiveSessionSso,
   type InteractiveSessionSso,
 } from '../interactive-session-sso.js';
+import {
+  authCacheKey,
+  createSingleFlightTtlCache,
+  sortedUniqueAmrOrNull,
+} from './auth-lookup-cache.js';
 
-function operationRoute(scope: string, org: 'forbidden' | 'required'): UtsUserRoute {
-  return { scope, requiresSession: true, org };
+const AUTH_LOOKUP_CACHE_MAX_ENTRIES = 1024;
+type KiloUserAccount = Awaited<ReturnType<typeof findKiloUserPepper>>;
+
+const scopedAdmissionAccountCache = createSingleFlightTtlCache<KiloUserAccount>({
+  maxEntries: AUTH_LOOKUP_CACHE_MAX_ENTRIES,
+  ttlMs: FEED_REFRESH_AFTER_MS,
+  shouldCache: account => account !== null && account !== undefined && !account.blocked,
+});
+
+const scopedAdmissionSsoCache = createSingleFlightTtlCache<boolean>({
+  maxEntries: AUTH_LOOKUP_CACHE_MAX_ENTRIES,
+  ttlMs: FEED_REFRESH_AFTER_MS,
+  shouldCache: admitted => admitted === true,
+});
+
+/** Drops every positive scoped-admission decision cached in this isolate. */
+export function clearScopedAdmissionCaches() {
+  scopedAdmissionAccountCache.clear();
+  scopedAdmissionSsoCache.clear();
 }
 
 /** The personal or organization-bound route name for one forwarded operation. */
@@ -77,17 +90,6 @@ function operationRouteName(
 ): keyof typeof kiloApiOperationRoutes {
   return organization ? `${operation}.org` : operation;
 }
-
-/**
- * One route per Cloud Agent control operation, and one for its organization-bound call. The
- * control-token exchange mints exactly one of these scopes per request; a personal token names no
- * organization, an organization-bound one names the request's organization.
- */
-const cloudAgentOperationRoutes = {
-  'sessions.read': operationRoute(CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE, 'forbidden'),
-  'sessions.delete': operationRoute('cloud-agent-next:sessions.delete', 'forbidden'),
-  'sessions.read.org': operationRoute(CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE, 'required'),
-} as const satisfies Record<string, UtsUserRoute>;
 
 /**
  * Web forwards the caller's `kilo-api` grant, not a Worker token. Each operation admits only
@@ -149,85 +151,16 @@ function readRoutingClaims(token: string) {
   }
 }
 
-const pendingInteractionsRead = {
-  scope: 'cloud-agent-next:pending-interactions.read',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
-
-const previewOptionsRead = {
-  scope: 'cloud-agent-next:preview-options.read',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
-
-const orgMessageResultRead = {
-  scope: 'cloud-agent-next:org-message-result.read',
-  requiresSession: true,
-  org: 'required',
-} as const;
-
-const allocationOffersRead = {
-  scope: 'cloud-agent-next:allocation-offers.read',
-  requiresSession: true,
-  org: 'required',
-} as const;
-
-const personalMessageResultRead = {
-  scope: 'cloud-agent-next:message-result.read',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
-
-/** Effectful: a first page imports the session's stored history before it is read. */
-const personalSessionHistoryHydrate = {
-  scope: 'cloud-agent-next:session-history.hydrate',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
-
-/** Effectful organization history hydration: the credential, request and session agree on org. */
-const organizationSessionHistoryHydrate = {
-  scope: 'cloud-agent-next:org-session-history.hydrate',
-  requiresSession: true,
-  org: 'required',
-} as const;
-
-const soleWorktreeDelete = {
-  scope: 'cloud-agent-next:worktrees.delete-sole-session',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
-
-const personalDeleteRoutes = {
-  deleteSession: cloudAgentOperationRoutes['sessions.delete'],
-  deleteHostedWorkspaceSession: {
-    scope: 'cloud-agent-next:hosted-workspace-sessions.delete-personal',
-    requiresSession: true,
-    org: 'forbidden',
-  },
-} as const satisfies Record<string, UtsUserRoute>;
-
 /**
- * Mobile holds a `kilo-api` Cloud Agent write grant, so the two personal delete procedures accept
+ * Mobile holds a `kilo-api` Cloud Agent write grant, so the personal delete procedures accept
  * it beside the browser grant. Each handler still requires the caller to own the target, and the
  * `org: 'forbidden'` routes keep organization-bound deletes on the `cloud-agent-next` gate.
  */
 const kiloApiPersonalDeleteRoutes = {
   deleteSession: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
   deleteHostedWorkspaceSession: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
+  deleteWorktree: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
 } as const satisfies Record<string, UtsUserRoute>;
-
-const personalEnvironmentBuildRead = {
-  scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
-const environmentBuildReaderRoutes = Object.fromEntries(
-  PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURE_NAMES.map(
-    procedure => [procedure, personalEnvironmentBuildRead] as const
-  )
-) as Readonly<Record<PersonalEnvironmentBuildRead, typeof personalEnvironmentBuildRead>>;
 
 /**
  * The read route a verified UTS identity may take today, and the organization the request names.
@@ -245,7 +178,9 @@ function readRouteOf(
     pathname === '/trpc/getWorktreeChanges' ||
     pathname === '/trpc/getWorktreeFile' ||
     pathname === '/trpc/listPreviewServices' ||
-    pathname === '/trpc/getWorkspaceSnapshotRecovery';
+    pathname === '/trpc/getWorkspaceSnapshotRecovery' ||
+    pathname === '/trpc/listWorkspaceArtifacts' ||
+    pathname === '/trpc/getWorkspaceArtifactDownloadUrl';
   if (!isRead) return null;
   return requestOrg === undefined
     ? { route: 'sessions.read' }
@@ -257,51 +192,6 @@ function canonicalOrganizationId(value: string): string | null {
   const parsed = z.uuid().safeParse(value.toLowerCase());
   return parsed.success ? parsed.data : null;
 }
-
-/**
- * A worktree chat create is a browser launch: the Web BFF mints this one exact scope for the
- * current browser session, personal or bound to the source session's organization. The Worker
- * admits it and seals the destination runtime authority from the verified caller, so the browser
- * admission never becomes a Kilo credential.
- */
-const worktreeChatCreateRoutes = {
-  personal: {
-    scope: WORKTREE_CHAT_SCOPE,
-    requiresSession: true,
-    org: 'forbidden',
-  },
-  organization: {
-    scope: WORKTREE_CHAT_SCOPE,
-    requiresSession: true,
-    org: 'required',
-  },
-} as const satisfies Record<string, UtsUserRoute>;
-
-/**
- * One gate per audience, built at module scope so its verifier and trust caches serve every
- * request of the isolate. Each route key names one exact capability and tenant shape; a duplicate
- * procedure that accepts two different scopes carries two keys (for example `getMessageResult`
- * for the personal read and `getMessageResult.org` for the organization-bound one).
- */
-const cloudAgentGate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: {
-    ...cloudAgentOperationRoutes,
-    ...personalDeleteRoutes,
-    ...environmentBuildReaderRoutes,
-    ...personalRuntimeControlRoutes,
-    getPendingInteractions: pendingInteractionsRead,
-    getPreviewOptions: previewOptionsRead,
-    getMessageResult: personalMessageResultRead,
-    'getMessageResult.org': orgMessageResultRead,
-    getSandboxSelectionOptions: allocationOffersRead,
-    getSessionMessagesPage: personalSessionHistoryHydrate,
-    'getSessionMessagesPage.org': organizationSessionHistoryHydrate,
-    deleteWorktree: soleWorktreeDelete,
-    'worktreeChatCreate.personal': worktreeChatCreateRoutes.personal,
-    'worktreeChatCreate.organization': worktreeChatCreateRoutes.organization,
-  },
-});
 
 const kiloApiGate = createUtsUserGate({
   audience: 'kilo-api',
@@ -355,9 +245,10 @@ function beginLookup<T>(start: () => T | Promise<T>): () => Promise<T> {
 
 /**
  * The live organization SSO decision for an interactive user credential: 403 when the policy
- * refuses it, 503 when the policy cannot be read. Returns null when the credential is not an
- * interactive user token acting for an organization, or the policy admits it. A workload or
- * delegated grant carries its own admission and is never sent here.
+ * refuses it, 503 when the policy cannot be read, and null when the policy admits it. This
+ * helper always reads the live policy for the organization id and proof it is given; callers
+ * must gate on an interactive user grant and an explicit organization id, and never send a
+ * workload or delegated grant here, since those carry their own admission.
  *
  * `tokenOrganizationId` is the payer the credential binds, when it binds one, and
  * `ssoOrganizationId` the WorkOS organization it signed through, when its token names one: a
@@ -365,20 +256,37 @@ function beginLookup<T>(start: () => T | Promise<T>): () => Promise<T> {
  */
 async function organizationSsoRefusal(
   c: Context<HonoContext>,
-  organizationId: string | null,
-  claims: UtsAccessTokenClaims,
-  procedure: string | undefined
+  organizationId: string,
+  proof: ReturnType<typeof interactiveOrganizationSsoProof>,
+  procedure: string | undefined,
+  cache: boolean
 ): Promise<Response | null> {
-  if (organizationId === null || !isInteractiveUserUtsGrant(claims)) return null;
+  const connectionString = c.env.HYPERDRIVE.connectionString;
   let admitted: boolean;
   try {
-    admitted = await admitsInteractiveOrganizationCredential(
-      interactiveOrganizationSsoDb(c.env.HYPERDRIVE.connectionString),
-      {
-        organizationId,
-        ...interactiveOrganizationSsoProof(claims),
-      }
-    );
+    if (cache) {
+      const key = authCacheKey([
+        connectionString,
+        organizationId.toLowerCase(),
+        sortedUniqueAmrOrNull(proof.amr),
+        proof.tokenOrganizationId ?? null,
+        proof.ssoOrganizationId ?? null,
+      ]);
+      admitted = await scopedAdmissionSsoCache.getOrLoad(key, () =>
+        admitsInteractiveOrganizationCredential(interactiveOrganizationSsoDb(connectionString), {
+          organizationId,
+          ...proof,
+        })
+      );
+    } else {
+      admitted = await admitsInteractiveOrganizationCredential(
+        interactiveOrganizationSsoDb(connectionString),
+        {
+          organizationId,
+          ...proof,
+        }
+      );
+    }
   } catch {
     return ssoRefusal(503, 'Authentication is temporarily unavailable', procedure);
   }
@@ -588,23 +496,28 @@ function resolveScopedRoute(input: {
       bind: (c, admitted) => bindSessionReaderContext(c, admitted, { kiloApiRoute: null }),
     });
 
-  const personalDelete =
-    unbatchedPost && pathname === '/trpc/deleteSession'
-      ? 'deleteSession'
-      : unbatchedPost && pathname === '/trpc/deleteHostedWorkspaceSession'
-        ? 'deleteHostedWorkspaceSession'
-        : null;
-  if (personalDelete !== null) {
+  if (
+    unbatchedPost &&
+    (procedureName === 'deleteSession' ||
+      procedureName === 'deleteHostedWorkspaceSession' ||
+      procedureName === 'deleteWorktree') &&
+    pathname === `/trpc/${procedureName}`
+  ) {
     // The token's audience picks its delete gate; neither gate widens to the other's scope.
     const kiloApiAudience = token !== null && readRoutingClaims(token)?.audienceHint === 'kilo-api';
     return routePlan({
       gate: kiloApiAudience
-        ? { name: 'kilo-api', route: personalDelete }
-        : { name: 'cloud-agent', route: personalDelete },
-      observeRoute: personalDelete,
+        ? { name: 'kilo-api', route: procedureName }
+        : { name: 'cloud-agent', route: procedureName },
+      observeRoute: procedureName,
       bind: (c, admitted) => {
-        if (personalDelete === 'deleteSession') c.set('utsSessionDeleteUserId', admitted.userId);
-        else c.set('utsHostedWorkspaceDeleteUserId', admitted.userId);
+        if (procedureName === 'deleteSession') {
+          c.set('utsSessionDeleteUserId', admitted.userId);
+        } else if (procedureName === 'deleteWorktree') {
+          c.set('utsSoleWorktreeDeleteUserId', admitted.userId);
+        } else {
+          c.set('utsHostedWorkspaceDeleteUserId', admitted.userId);
+        }
         return null;
       },
     });
@@ -739,17 +652,6 @@ function resolveScopedRoute(input: {
     }
   }
 
-  if (unbatchedPost && pathname === '/trpc/deleteWorktree') {
-    return routePlan({
-      gate: { name: 'cloud-agent', route: 'deleteWorktree' },
-      observeRoute: 'deleteWorktree',
-      bind: (c, admitted) => {
-        c.set('utsSoleWorktreeDeleteUserId', admitted.userId);
-        return null;
-      },
-    });
-  }
-
   if (method !== 'GET') return { kind: 'none' };
 
   if (pathname === '/trpc/getMessageResult' || pathname === '/trpc/getSessionMessagesPage') {
@@ -875,15 +777,24 @@ async function admitScopedRoute(
   const deferListPreviewServicesSso = plan.deferListPreviewServicesSso === true && org === null;
   // Both lookups start together, but the account answer is awaited first so a refused account
   // returns without waiting for a slow SSO policy read.
+  const connectionString = c.env.HYPERDRIVE.connectionString;
   const accountLookup = beginLookup(() =>
-    findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId)
+    scopedAdmissionAccountCache.getOrLoad(authCacheKey([connectionString, userId]), () =>
+      findKiloUserPepper(connectionString, userId)
+    )
   );
   const ssoLookup =
     ssoOrganizationId !== null &&
     !deferListPreviewServicesSso &&
     isInteractiveUserUtsGrant(decision.claims)
       ? beginLookup(() =>
-          organizationSsoRefusal(c, ssoOrganizationId, decision.claims, plan.procedure)
+          organizationSsoRefusal(
+            c,
+            ssoOrganizationId,
+            interactiveOrganizationSsoProof(decision.claims),
+            plan.procedure,
+            true
+          )
         )
       : null;
   const account = await accountLookup();
@@ -1116,26 +1027,14 @@ export const authMiddleware = createMiddleware<HonoContext>(
         ? { amr: ['sso'] as const, ssoOrganizationId: result.ssoOrganizationId }
         : { amr: undefined };
     if (interactiveLegacyCredential && result.organizationId !== undefined) {
-      let admitted: boolean;
-      try {
-        admitted = await admitsInteractiveOrganizationCredential(
-          interactiveOrganizationSsoDb(c.env.HYPERDRIVE.connectionString),
-          {
-            organizationId: result.organizationId,
-            ...legacySsoProof,
-            tokenOrganizationId: result.organizationId,
-          }
-        );
-      } catch {
-        return ssoRefusal(
-          503,
-          'Authentication is temporarily unavailable',
-          procedureName ?? undefined
-        );
-      }
-      if (!admitted) {
-        return ssoRefusal(403, 'Session access denied', procedureName ?? undefined);
-      }
+      const refused = await organizationSsoRefusal(
+        c,
+        result.organizationId,
+        { ...legacySsoProof, tokenOrganizationId: result.organizationId },
+        procedureName ?? undefined,
+        false
+      );
+      if (refused !== null) return refused;
     }
 
     if (result.tokenPurpose !== 'internal-service' && result.internalApiUse !== true) {

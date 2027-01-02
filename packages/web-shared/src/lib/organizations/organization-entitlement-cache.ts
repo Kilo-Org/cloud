@@ -11,6 +11,10 @@ import {
   classifyOrganizationEntitlement,
   type OrganizationEntitlementClassification,
 } from './trial-utils';
+import {
+  clearProfileRedirectPathCache,
+  invalidateProfileRedirectPathCacheForOrganization,
+} from './profile-redirect-path-cache';
 
 export const ORGANIZATION_ENTITLEMENT_CACHE_MAX_ENTRIES = 500;
 export const ORGANIZATION_ENTITLEMENT_CACHE_TTL_MS = 30_000;
@@ -195,6 +199,7 @@ export async function readCachedOrganizationEntitlement(
  */
 export function invalidateOrganizationEntitlementCache(organizationId: string): void {
   generation += 1;
+  invalidateProfileRedirectPathCacheForOrganization(organizationId);
   const normalizedId = normalizeOrganizationId(organizationId);
   for (const [key, entry] of cache) {
     const keyOrganizationId = key.slice(key.indexOf(':') + 1);
@@ -216,4 +221,5 @@ export function clearOrganizationEntitlementCache(): void {
   generation += 1;
   cache.clear();
   inFlight.clear();
+  clearProfileRedirectPathCache();
 }

@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
 import type { TtfbAlertingConfigInput } from '@kilocode/app-shared/observability';
 import type { TtfbAlertingDraft } from '@/app/admin/alerting-ttfb/types';
+import { useModelDrafts } from '@/app/admin/alerting/use-model-drafts';
 import {
   DEFAULT_TTFB_THRESHOLD_MS,
   DEFAULT_MIN_REQUESTS,
@@ -13,66 +13,28 @@ type UseTtfbAlertingModelDraftsParams = {
   configs: TtfbAlertingConfigInput[] | null | undefined;
 };
 
-export function useTtfbAlertingModelDrafts({ configs }: UseTtfbAlertingModelDraftsParams) {
-  const [drafts, setDrafts] = useState<Record<string, TtfbAlertingDraft>>({});
-
-  useEffect(() => {
-    if (!configs) return;
-
-    setDrafts(prev => {
-      const next = { ...prev };
-      for (const config of configs) {
-        if (next[config.model]) continue;
-        next[config.model] = {
-          enabled: config.enabled,
-          ttfbThresholdMs: String(config.ttfbThresholdMs),
-          ttfbSlo: String(config.ttfbSlo),
-          minRequestsPerWindow: String(config.minRequestsPerWindow),
-        };
-      }
-      return next;
-    });
-  }, [configs]);
-
-  const updateDraft = (modelId: string, partial: Partial<TtfbAlertingDraft>) => {
-    setDrafts(prev => {
-      const existing = prev[modelId];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [modelId]: {
-          ...existing,
-          ...partial,
-        },
-      };
-    });
-  };
-
-  const addDraft = (modelId: string) => {
-    setDrafts(prev => ({
-      ...prev,
-      [modelId]: {
-        enabled: false,
-        ttfbThresholdMs: DEFAULT_TTFB_THRESHOLD_MS,
-        ttfbSlo: DEFAULT_TTFB_SLO,
-        minRequestsPerWindow: DEFAULT_MIN_REQUESTS,
-      },
-    }));
-  };
-
-  const removeDraft = (modelId: string) => {
-    setDrafts(prev => {
-      if (!prev[modelId]) return prev;
-      const next = { ...prev };
-      delete next[modelId];
-      return next;
-    });
-  };
-
+function toDraft(config: TtfbAlertingConfigInput): TtfbAlertingDraft {
   return {
-    drafts,
-    updateDraft,
-    addDraft,
-    removeDraft,
+    enabled: config.enabled,
+    ttfbThresholdMs: String(config.ttfbThresholdMs),
+    ttfbSlo: String(config.ttfbSlo),
+    minRequestsPerWindow: String(config.minRequestsPerWindow),
   };
+}
+
+function createDefaultDraft(): TtfbAlertingDraft {
+  return {
+    enabled: false,
+    ttfbThresholdMs: DEFAULT_TTFB_THRESHOLD_MS,
+    ttfbSlo: DEFAULT_TTFB_SLO,
+    minRequestsPerWindow: DEFAULT_MIN_REQUESTS,
+  };
+}
+
+export function useTtfbAlertingModelDrafts({ configs }: UseTtfbAlertingModelDraftsParams) {
+  return useModelDrafts<TtfbAlertingConfigInput, TtfbAlertingDraft>({
+    configs,
+    toDraft,
+    createDefaultDraft,
+  });
 }

@@ -46,11 +46,14 @@ export async function GET(request: NextRequest) {
     const startTime = Date.now();
 
     // Fetch all models from OpenRouter (raw, unfiltered data)
-    const openRouterResponse = await getRawOpenRouterModels();
-    const enhancedOpenRouterResponse = await getEnhancedOpenRouterModels({
-      countryCode: null,
-      includeEnkrypt: false,
-    });
+    const [openRouterResponse, enhancedOpenRouterResponse, monitoredModels] = await Promise.all([
+      getRawOpenRouterModels(),
+      getEnhancedOpenRouterModels({
+        countryCode: null,
+        includeEnkrypt: false,
+      }),
+      getMonitoredModels(),
+    ]);
 
     const enhancedModelsMap = new Map(
       enhancedOpenRouterResponse.data.map(model => [model.id, model])
@@ -72,7 +75,6 @@ export async function GET(request: NextRequest) {
       return model;
     });
 
-    const monitoredModels = await getMonitoredModels();
     const preferredModelData = allModels.filter(model => monitoredModels.includes(model.id));
 
     console.log(

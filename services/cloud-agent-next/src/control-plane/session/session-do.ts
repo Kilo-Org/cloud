@@ -32,6 +32,7 @@ import {
   type WorkspaceSnapshotIdentity,
 } from '../sandbox/workspace-snapshot.js';
 import { readCustomerBillingFailure } from '../../persistence/customer-billing-failure.js';
+import { worktreeChangesGuardedBaseRef } from '../../shared/worktree-changes-wire.js';
 import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
@@ -429,6 +430,7 @@ import {
   parseMessageSettlement,
   serializeMessageSettlement,
   withMessageSettlements,
+  type ControlPlaneReportFacts,
   type MessageSettlement,
 } from './message-settlement.js';
 import { setupCommandLabel } from './setup-command-label.js';
@@ -443,6 +445,8 @@ import {
   type ControlPlaneWorktreeChanges,
   type SharedWorktreeChangesPeer,
   type WorktreeChangeStates,
+  type WorktreeChangesRefreshRequest,
+  type WorktreeChangesRefreshResult,
 } from './worktree-changes.js';
 import {
   worktreeChangesReadySchema,
@@ -471,11 +475,7 @@ import type {
 import { isTerminalSessionEligible } from '../../terminal/access.js';
 import type { ListPreviewServicesOutput } from '../../shared/preview-services.js';
 import { readWorktreeChildSessions } from './worktree-child-sessions.js';
-import {
-  buildControlPlaneMessageReport,
-  reportAnchorForQueue,
-  type ControlPlaneReportFacts,
-} from './reports.js';
+import { buildControlPlaneMessageReport, reportAnchorForQueue } from './reports.js';
 import { computeAccountLimitCodeEnabled } from '../../telemetry/control-plane-failure.js';
 import {
   logOrganizationUnavailableCause,
@@ -507,7 +507,6 @@ import {
 import type {
   GetWorktreeChangesOutput,
   GetWorktreeFileOutput,
-  RefreshWorktreeChangesOutput,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
   cloudAgentChildSessions,
@@ -669,12 +668,8 @@ const EVENT_RECEIPT_PREFIX = 'native_event_receipt/';
  * Receipts outlive the deadline so a late attempt still applies once and its retry cannot repeat it.
  */
 const EVENT_RECEIPT_RETENTION_MS = 5 * 60_000;
-/** The sandbox status stream upgrade is a DO-to-DO call; keep a failed one cheap. */
-const SANDBOX_STATUS_OPEN_DEADLINE_MS = 5_000;
 /** The Sandbox DO answers a status request for a sandbox with no owner yet with this status. */
 const SANDBOX_STATUS_NOT_ALLOCATED = 409;
-/** One reopen attempt after a closed proxy; after that the bootstrap reads converge it. */
-const SANDBOX_STATUS_REOPEN_DELAY_MS = 2_000;
 /**
  * Cap on uploads waiting for a lineage row. Each waiter is two words of memory and no timer work
  * beyond its own deadline, so this only bounds a pathological caller; past it the read answers
@@ -820,10 +815,17 @@ export type ControlPlaneSessionRegistration = z.infer<typeof controlPlaneSession
  * identity and spec. The registration that arrives from the Worker is parsed
  * with the strict schema above.
  */
-const storedControlPlaneSessionRegistrationSchema = z.preprocess(raw => {
-  if (typeof raw !== 'object' || raw === null || !('spec' in raw)) return raw;
-  return { ...raw, spec: projectStoredRouteSpec(raw.spec) };
-}, controlPlaneSessionRegistrationSchema);
+function parseStoredControlPlaneSessionRegistration(
+  raw: unknown
+): ReturnType<typeof controlPlaneSessionRegistrationSchema.safeParse> {
+  const parsed = controlPlaneSessionRegistrationSchema.safeParse(raw);
+  if (parsed.success) return parsed;
+  if (typeof raw !== 'object' || raw === null || !('spec' in raw)) return parsed;
+  return controlPlaneSessionRegistrationSchema.safeParse({
+    ...raw,
+    spec: projectStoredRouteSpec(raw.spec),
+  });
+}
 
 function statusWorkspaceIdentity(registration: ControlPlaneSessionRegistration | null) {
   return registration === null
@@ -1213,6 +1215,18 @@ function unavailableStatusSnapshot(): SandboxStatusSnapshot {
     estimatedSleepAt: null,
   };
 }
+
+export type SessionRuntimeAuthorizationStatus = {
+  state: 'legacy' | 'active' | 'expired' | 'revoked';
+  id?: string;
+  /** The workspace whose Cloud Agent authority a user send in this chat may renew. */
+  workspaceSessionId?: string;
+};
+
+export type ContinuationPreflight = {
+  metadata: SessionMetadata | null;
+  runtimeAuthorization: SessionRuntimeAuthorizationStatus;
+};
 
 export class SandboxSessionV2 extends DurableObject<Env> {
   static {
@@ -1721,20 +1735,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async persistWorktreeBranchOperation(
     outcome: Extract<WorktreeBranchOperationResult, { status: 'changed' | 'unchanged' }>
   ): Promise<void> {
-    const metadata = this.metadata;
-    if (metadata?.repository === undefined) return;
-    const nextBase = nextRepositoryBase({
-      current: {
-        ...(metadata.repository.baseBranch === undefined
-          ? {}
-          : { baseBranch: metadata.repository.baseBranch }),
-        ...(metadata.repository.baseSha === undefined
-          ? {}
-          : { baseSha: metadata.repository.baseSha }),
-      },
-      result: { baseBranch: outcome.baseBranch, baseSha: outcome.baseSha },
-    });
-    await this.persistAdoptedBase(nextBase, outcome.branch);
+    await this.persistAdoptedBase(
+      metadata =>
+        nextRepositoryBase({
+          current: {
+            ...(metadata.repository?.baseBranch === undefined
+              ? {}
+              : { baseBranch: metadata.repository.baseBranch }),
+            ...(metadata.repository?.baseSha === undefined
+              ? {}
+              : { baseSha: metadata.repository.baseSha }),
+          },
+          result: { baseBranch: outcome.baseBranch, baseSha: outcome.baseSha },
+        }),
+      outcome.branch
+    );
   }
 
   /**
@@ -1767,42 +1782,62 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   /**
    * Writes a base + effective prompt + route spec through the queue. Callers
-   * have already resolved the effective values; a null result keeps the
-   * current value upstream in `nextRepositoryBase`.
+   * may pass a resolver to derive the base from the metadata snapshot inside
+   * the queued callback, so fallbacks do not reintroduce a stale base. A null
+   * result keeps the current value upstream in `nextRepositoryBase`.
    */
   private async persistAdoptedBase(
-    nextBase: { baseBranch?: string; baseSha?: string },
+    resolveNextBase:
+      | { baseBranch?: string; baseSha?: string }
+      | ((metadata: SessionMetadata) => { baseBranch?: string; baseSha?: string }),
     fallbackBranch?: string
   ): Promise<boolean> {
-    const metadata = this.metadata;
-    if (metadata?.repository === undefined) return false;
-    const next = withRepositoryBase(metadata, nextBase, fallbackBranch);
-    const validated = CurrentSessionMetadataSchema.safeParse(next);
-    if (!validated.success) {
-      logger
-        .withFields({ sessionId: this.sessionId })
-        .warn('Worktree base adoption produced invalid session metadata');
-      return false;
-    }
-    await this.enqueue('persistAdoptedBase', async () => {
-      await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(validated.data));
-      this.metadata = validated.data;
+    return this.enqueue('persistAdoptedBase', async () => {
+      const metadata = this.metadata;
+      if (metadata?.repository === undefined) return false;
+      const nextBase =
+        typeof resolveNextBase === 'function' ? resolveNextBase(metadata) : resolveNextBase;
+      const next = withRepositoryBase(metadata, nextBase, fallbackBranch);
+      const validated = CurrentSessionMetadataSchema.safeParse(next);
+      if (!validated.success) {
+        logger
+          .withFields({ sessionId: this.sessionId })
+          .warn('Worktree base adoption produced invalid session metadata');
+        return false;
+      }
+      const nextMetadata = validated.data;
+      const metadataChanged = next !== metadata;
+      let nextRegistration: ControlPlaneSessionRegistration | null = null;
       if (this.registration !== null) {
         const spec = {
           ...this.registration.spec,
-          ...(validated.data.repository?.baseBranch === undefined
+          ...(nextMetadata.repository?.baseBranch === undefined
             ? {}
-            : { baseBranch: validated.data.repository.baseBranch }),
-          ...(validated.data.repository?.baseSha === undefined
+            : { baseBranch: nextMetadata.repository.baseBranch }),
+          ...(nextMetadata.repository?.baseSha === undefined
             ? {}
-            : { baseSha: validated.data.repository.baseSha }),
+            : { baseSha: nextMetadata.repository.baseSha }),
         };
-        const registration = { ...this.registration, spec };
-        await this.ctx.storage.put(REGISTRATION_KEY, registration);
-        this.registration = registration;
+        if (
+          spec.baseBranch !== this.registration.spec.baseBranch ||
+          spec.baseSha !== this.registration.spec.baseSha
+        ) {
+          nextRegistration = { ...this.registration, spec };
+        }
       }
+      if (!metadataChanged && nextRegistration === null) return true;
+      const writes: Record<string, unknown> = {};
+      if (metadataChanged) {
+        writes[SESSION_METADATA_KEY] = serializeSessionMetadata(nextMetadata);
+      }
+      if (nextRegistration !== null) {
+        writes[REGISTRATION_KEY] = nextRegistration;
+      }
+      await this.ctx.storage.put(writes);
+      if (metadataChanged) this.metadata = nextMetadata;
+      if (nextRegistration !== null) this.registration = nextRegistration;
+      return true;
     });
-    return true;
   }
 
   /** Wakes an idle sandbox through the ordinary preparation path. */
@@ -1869,7 +1904,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     await migrate(this.db, migrations);
     const raw = await this.ctx.storage.get<unknown>(REGISTRATION_KEY);
-    const parsed = storedControlPlaneSessionRegistrationSchema.safeParse(raw);
+    const parsed = parseStoredControlPlaneSessionRegistration(raw);
     this.registration = parsed.success ? parsed.data : null;
     const rawMetadata = await this.ctx.storage.get<unknown>(SESSION_METADATA_KEY);
     if (rawMetadata === undefined) {
@@ -5051,7 +5086,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         error: { code: 'runtime_offline', message: 'Sandbox is not available', retryable: true },
       };
     }
-    const upstreamBranch = this.metadata?.repository?.upstreamBranch;
+    const baseRef = worktreeChangesGuardedBaseRef(this.metadata?.repository?.upstreamBranch);
     return peer.kiloRequest({
       session: {
         sessionId: this.sessionId,
@@ -5062,9 +5097,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         parsed.name === 'session.diff'
           ? {
               name: 'session.diff',
-              ...(upstreamBranch === undefined || upstreamBranch.startsWith('refs/')
-                ? {}
-                : { baseRef: `refs/remotes/origin/${upstreamBranch}` }),
+              ...(baseRef === undefined ? {} : { baseRef }),
             }
           : parsed,
     });
@@ -5905,14 +5938,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return this.worktreeChanges.getFile(input);
   }
 
-  async getWorktreeChangeStates(): Promise<WorktreeChangeStates> {
+  async getWorktreeChangeStates(options?: { seedLegacy?: boolean }): Promise<WorktreeChangeStates> {
     await this.initialized;
-    return this.worktreeChanges.changeStates();
+    return this.worktreeChanges.changeStates(options);
   }
 
-  async refreshWorktreeChanges(): Promise<RefreshWorktreeChangesOutput> {
+  async refreshWorktreeChanges(
+    request?: WorktreeChangesRefreshRequest
+  ): Promise<WorktreeChangesRefreshResult> {
     await this.initialized;
-    return this.worktreeChanges.refresh();
+    return this.worktreeChanges.refresh(request);
   }
 
   private factoryCheckDeadline() {
@@ -6782,11 +6817,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async getSandboxStatus(): Promise<SandboxStatusSnapshot> {
     await this.initialized;
     const sandboxId = this.registration?.sandboxId;
-    const peer = sandboxId === undefined ? null : this.sandboxPeerFor(sandboxId);
+    if (sandboxId === undefined) return unavailableStatusSnapshot();
+    const deadlineAt = Date.now() + this.sessionTimers().sandboxRpcDeadlineMs;
+    const peer = this.sandboxPeer(deadlineAt);
     if (peer === null) return unavailableStatusSnapshot();
-    const snapshot = await peer
-      .getStatusSnapshot(statusWorkspaceIdentity(this.registration))
-      .catch(() => null);
+    const snapshot = await withCallScope({ deadlineAt }, () =>
+      peer.getStatusSnapshot(statusWorkspaceIdentity(this.registration))
+    ).catch(() => null);
     // A bootstrap read is also the self-healing point for the pushed snapshot:
     // if the object was evicted, the status proxy is gone and this restores it.
     // Only a read that proves there is no allocation skips that attempt: a sandbox
@@ -6937,19 +6974,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return { type: 'found', result };
   }
 
-  /**
-   * Stored runtime-authorization status (legacy `getRuntimeAuthorizationStatus`
-   * plus the recovery-state read). One authoritative 4-state read over the
-   * persisted authorization: `legacy`/`active` need no recovery, `expired`
-   * carries the id the Worker needs to mint a replacement, `revoked` is denied.
-   */
-  async getRuntimeAuthorizationStatus(): Promise<{
-    state: 'legacy' | 'active' | 'expired' | 'revoked';
-    id?: string;
-    /** The workspace whose Cloud Agent authority a user send in this chat may renew. */
-    workspaceSessionId?: string;
-  }> {
-    await this.initialized;
+  private async readRuntimeAuthorizationStatus(): Promise<SessionRuntimeAuthorizationStatus> {
     const custody = await this.readUtsRuntimeDelegation();
     if (custody) {
       return {
@@ -6976,6 +7001,28 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         ? workspaceSessionIdForMetadata(this.metadata)
         : undefined;
     return workspaceSessionId === undefined ? status : { ...status, workspaceSessionId };
+  }
+
+  /**
+   * Stored runtime-authorization status (legacy `getRuntimeAuthorizationStatus`
+   * plus the recovery-state read). One authoritative 4-state read over the
+   * persisted authorization: `legacy`/`active` need no recovery, `expired`
+   * carries the id the Worker needs to mint a replacement, `revoked` is denied.
+   */
+  async getRuntimeAuthorizationStatus(): Promise<SessionRuntimeAuthorizationStatus> {
+    await this.initialized;
+    return await this.readRuntimeAuthorizationStatus();
+  }
+
+  /**
+   * One read-only RPC returning both the grouped metadata and the stored
+   * runtime-authorization status for continuation preflight.
+   */
+  async getContinuationPreflight(): Promise<ContinuationPreflight> {
+    await this.initialized;
+    const metadata = this.metadataSnapshot();
+    const runtimeAuthorization = await this.readRuntimeAuthorizationStatus();
+    return { metadata, runtimeAuthorization };
   }
 
   /**
@@ -7849,11 +7896,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (peer === null || statusRequest === null) return;
     const controller = new AbortController();
     const attempt = peer.fetch(new Request(statusRequest, { signal: controller.signal }));
+    const openDeadlineMs = this.sessionTimers().sandboxStatusOpenDeadlineMs;
     this.sandboxStatusSubscriptionOpening = true;
     try {
       const response = await withTimeout(
         attempt,
-        SANDBOX_STATUS_OPEN_DEADLINE_MS,
+        openDeadlineMs,
         'Sandbox status stream open timed out'
       );
       const socket = response.webSocket;
@@ -7947,13 +7995,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.sandboxStatusRetryTimer !== null) return;
     if (!this.hasAttendingSandboxSocket()) return;
     this.sandboxStatusReopenAttempted = true;
+    const reopenDelayMs = this.sessionTimers().sandboxStatusReopenDelayMs;
     const retry = new Promise<boolean>(resolve => {
       this.sandboxStatusRetryResolve = resolve;
       this.sandboxStatusRetryTimer = setTimeout(() => {
         this.sandboxStatusRetryTimer = null;
         this.sandboxStatusRetryResolve = null;
         resolve(true);
-      }, SANDBOX_STATUS_REOPEN_DELAY_MS);
+      }, reopenDelayMs);
     });
     this.ctx.waitUntil(
       retry.then(fire => (fire ? this.openSandboxStatusSubscription({ reopen: true }) : undefined))
@@ -8011,6 +8060,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       parsed.data,
       statusWorkspaceIdentity(this.registration)?.workspaceId ?? null
     );
+    this.dispatchStreamEvent({
+      id: 0,
+      execution_id: '',
+      session_id: this.sessionId,
+      stream_event_type: 'cloud.sandbox.status',
+      payload: JSON.stringify(parsed.data),
+      timestamp: Date.now(),
+    });
   }
 
   private closeSandboxStatusSubscriptionIfIdle(): void {
@@ -8088,6 +8145,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       deriveSessionStatus: async () => this.deriveSessionStatus(),
       readPendingInteractions: () => this.readPendingInteractions(),
       getAvailableCommands: async () => this.availableCommands,
+      getSandboxStatus: () => this.getSandboxStatus(),
       getPreparationSnapshots: async () => getPreparationSnapshots(this.eventQueries),
       getUpdateCursor: () => this.eventQueries.getUpdateCursor(),
       getAncillaryBootstrap: async () => this.eventQueries.readAncillaryBootstrap(),
@@ -9469,6 +9527,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // A buffered text delta names the stored row but has not written it, so it is a live
     // update: the waiters coalesce it instead of flushing the buffer on every token.
     this.chatEventWaiters.wake(buffered ? 'delta' : event.id > 0 ? 'changed' : 'delta');
+    this.dispatchStreamEvent(event);
+  }
+
+  private dispatchStreamEvent(event: StoredEvent): void {
     const stored =
       event.id > 0 && event.mutation_cursor === undefined
         ? this.eventQueries.findById(event.id)

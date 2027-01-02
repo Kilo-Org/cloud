@@ -52,6 +52,22 @@ it('retries a payload body that times out while streaming', async () => {
   await expect(store.getBytes(payloadKey)).resolves.toEqual(new Uint8Array([1, 2, 3]));
   expect(request).toHaveBeenCalledTimes(2);
 });
+it('does not retry a body that yields a non-byte chunk', async () => {
+  const { store, request } = storeWith([
+    () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue('not bytes');
+            controller.close();
+          },
+        }) as unknown as ReadableStream<Uint8Array>
+      ),
+    () => new Response(new Uint8Array([1])),
+  ]);
+  await expect(store.getBytes(payloadKey)).rejects.toThrow('Expected a byte stream');
+  expect(request).toHaveBeenCalledTimes(1);
+});
 it('names the request and keeps the cause after bounded retries', { timeout: 10_000 }, async () => {
   const { store, request } = storeWith([stalledBody, stalledBody, stalledBody]);
   await expect(store.getBytes(payloadKey)).rejects.toMatchObject({
@@ -103,6 +119,54 @@ it('retries a transient PUT failure', async () => {
     () => new Response(null, { status: 200 }),
   ]);
   await expect(put()).resolves.toBe(true);
+  expect(request).toHaveBeenCalledTimes(3);
+});
+it('retries a timed-out HEAD request before upload', { timeout: 10_000 }, async () => {
+  const { put, request } = upload([
+    () => new Response(null, { status: 408 }),
+    () => new Response(null, { status: 404 }),
+    () => new Response(null, { status: 200 }),
+  ]);
+  await expect(put()).resolves.toBe(true);
+  expect(request).toHaveBeenCalledTimes(3);
+});
+it('retries a timed-out PUT request', { timeout: 10_000 }, async () => {
+  const { put, request } = upload([
+    () => new Response(null, { status: 404 }),
+    () => new Response(null, { status: 408 }),
+    () => new Response(null, { status: 200 }),
+  ]);
+  await expect(put()).resolves.toBe(true);
+  expect(request).toHaveBeenCalledTimes(3);
+});
+it(
+  'returns false when a timed-out upload is retried and finds the object',
+  { timeout: 10_000 },
+  async () => {
+    const { put, request } = upload([
+      () => new Response(null, { status: 404 }),
+      () => new Response(null, { status: 408 }),
+      () => new Response(null, { status: 412 }),
+    ]);
+    await expect(put()).resolves.toBe(false);
+    expect(request).toHaveBeenCalledTimes(3);
+  }
+);
+it('retries a timed-out GET request', async () => {
+  const { store, request } = storeWith([
+    () => new Response(null, { status: 408 }),
+    () => new Response(new Uint8Array([1])),
+  ]);
+  await expect(store.getBytes(payloadKey)).resolves.toEqual(new Uint8Array([1]));
+  expect(request).toHaveBeenCalledTimes(2);
+});
+it('fails with status 408 after exhausted timed-out retries', { timeout: 10_000 }, async () => {
+  const { store, request } = storeWith([
+    () => new Response(null, { status: 408 }),
+    () => new Response(null, { status: 408 }),
+    () => new Response(null, { status: 408 }),
+  ]);
+  await expect(store.getBytes(payloadKey)).rejects.toThrow('runtime store GET failed (408)');
   expect(request).toHaveBeenCalledTimes(3);
 });
 it('returns false when a retried upload finds the object', async () => {

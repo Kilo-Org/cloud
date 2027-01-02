@@ -1,4 +1,11 @@
-export const FOREIGN_RSC_SEC_FETCH_SITE_PATTERN = '(?:same-site|cross-site)';
+export const FOREIGN_RSC_SEC_FETCH_SITES = Object.freeze(['same-site', 'cross-site']);
+
+export const FOREIGN_RSC_SEC_FETCH_SITE_PATTERN = `(?:${FOREIGN_RSC_SEC_FETCH_SITES.join('|')})`;
+
+export const FOREIGN_RSC_RESPONSE_HEADERS = Object.freeze({
+  'Cache-Control': 'no-store',
+  Vary: 'RSC, Sec-Fetch-Site, Referer',
+});
 
 export const FOREIGN_RSC_REWRITE = {
   source: '/:path*',

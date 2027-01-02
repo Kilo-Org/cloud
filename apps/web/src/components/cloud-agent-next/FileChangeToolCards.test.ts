@@ -12,6 +12,7 @@ import {
   MAX_TOOL_DIFF_CHARACTERS,
   MAX_TOOL_DIFF_LINES,
   readApplyPatchFiles,
+  readFileToolMetadata,
   sumFileChanges,
 } from './toolDiffUtils';
 import type { ToolPart } from './types';
@@ -58,6 +59,7 @@ jest.mock('./toolDiffUtils', () => {
     ...actual,
     getUnifiedPatch: jest.fn(actual.getUnifiedPatch),
     readApplyPatchFiles: jest.fn(actual.readApplyPatchFiles),
+    readFileToolMetadata: jest.fn(actual.readFileToolMetadata),
     sumFileChanges: jest.fn(actual.sumFileChanges),
   };
 });
@@ -721,6 +723,104 @@ describe('cloud workspace file labels', () => {
     );
     expect(html).toContain('src/nested/file.ts');
     expect(html).not.toContain('/workspace/user-1/sessions/ses_abc123');
+  });
+});
+
+describe('WriteToolCard memoization', () => {
+  let root: Root | undefined;
+  let container: HTMLElement;
+  let cleanupDom: () => void;
+
+  beforeAll(() => {
+    const requireFromHere = createRequire(__filename);
+    const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+    const { window, document } = (
+      requireFromNext('linkedom') as {
+        parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };
+      }
+    ).parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    const globals = globalThis as typeof globalThis & Record<string, unknown>;
+    const values = {
+      React,
+      window,
+      document,
+      HTMLElement: window.HTMLElement,
+      Element: window.Element,
+      Node: window.Node,
+      Event: window.Event,
+      MouseEvent: window.MouseEvent,
+      getComputedStyle: () => ({ animationName: 'none', display: 'block' }),
+      requestAnimationFrame: (callback: FrameRequestCallback) => {
+        callback(0);
+        return 0;
+      },
+      cancelAnimationFrame: () => undefined,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    };
+    const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
+    Object.assign(globals, values);
+    const node = document.getElementById('root');
+    if (!node) throw new Error('WriteToolCard test root missing');
+    container = node;
+    cleanupDom = () => previous.forEach((value, name) => (globals[name] = value));
+  });
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    root = undefined;
+    container.replaceChildren();
+  });
+
+  afterAll(() => cleanupDom());
+
+  it('reuses parsed metadata and validates the patch only once per metadata change', () => {
+    const metadata = { filediff: { file: filePath, patch, additions: 1, deletions: 1 } };
+    const input = { filePath };
+    const basePart = makePart('write', input, metadata);
+    jest.clearAllMocks();
+    root = createRoot(container);
+    act(() => {
+      root?.render(React.createElement(WriteToolCard, { toolPart: basePart }));
+    });
+
+    const mocked = {
+      readFileToolMetadata: jest.mocked(readFileToolMetadata),
+      getUnifiedPatch: jest.mocked(getUnifiedPatch),
+    };
+    expect(mocked.readFileToolMetadata).toHaveBeenCalledTimes(1);
+    expect(mocked.getUnifiedPatch).toHaveBeenCalledTimes(1);
+
+    // A new toolPart/state reference with unchanged metadata must not redo derived work.
+    const nextPart: ToolPart = { ...basePart, state: { ...basePart.state } };
+    act(() => {
+      root?.render(React.createElement(WriteToolCard, { toolPart: nextPart }));
+    });
+    expect(mocked.readFileToolMetadata).toHaveBeenCalledTimes(1);
+    expect(mocked.getUnifiedPatch).toHaveBeenCalledTimes(1);
+
+    // Metadata changes recompute once.
+    const nextPatch = patch.replace('+metadata after', '+metadata changed');
+    const nextMetadata = {
+      filediff: { file: filePath, patch: nextPatch, additions: 2, deletions: 1 },
+    };
+    const changedPart = makePart('write', input, nextMetadata);
+    act(() => {
+      root?.render(React.createElement(WriteToolCard, { toolPart: changedPart }));
+    });
+    expect(mocked.readFileToolMetadata).toHaveBeenCalledTimes(2);
+    expect(mocked.getUnifiedPatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retain metadata in the pending state', () => {
+    const metadata = { filediff: { file: filePath, patch, additions: 1, deletions: 1 } };
+    const part = makePart('write', { filePath }, metadata);
+    part.state = { status: 'pending', input: { filePath }, raw: '' };
+    root = createRoot(container);
+    act(() => {
+      root?.render(React.createElement(WriteToolCard, { toolPart: part }));
+    });
+    expect(jest.mocked(readFileToolMetadata)).toHaveBeenLastCalledWith(undefined);
+    expect(container.textContent).toContain('Waiting to write');
   });
 });
 

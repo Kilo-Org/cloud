@@ -3,6 +3,7 @@ import { STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ } from '@kilocode/sts-co
 import type * as UtsContracts from '@kilocode/uts-contracts';
 import { KILO_GATEWAY_AUDIENCE, resourceOriginOf } from '@kilocode/uts-contracts';
 import { clearOrganizationPolicyCache, organizationRoutingPolicy } from './organization-policy';
+import { parseTraceContext, runWithTraceContext } from './trace';
 import { stsBinding } from './test-support/sts-bundle';
 
 // Use a synthetic origin distinct from any historical literal so the tests fail if production
@@ -44,6 +45,15 @@ function deniedModelIdsAnswer(deniedModelIds: string[]): Response {
   return Response.json({ deniedModelIds });
 }
 
+function requestBody(init?: Parameters<typeof fetch>[1]): {
+  organizationId: string;
+  modelIds: string[];
+} {
+  const body = init?.body;
+  if (typeof body !== 'string') throw new Error('expected a JSON string request body');
+  return JSON.parse(body) as { organizationId: string; modelIds: string[] };
+}
+
 beforeEach(() => {
   clearOrganizationPolicyCache();
   fetchMock.mockReset();
@@ -51,6 +61,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -64,6 +75,35 @@ it('uses the legacy bearer in local development', async () => {
   expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
     'Bearer internal-secret'
   );
+});
+
+it('propagates the ambient trace context through denied-models retries', async () => {
+  const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const tracestate = 'congo=t61rcWkgMzE';
+  const context = parseTraceContext(new Headers({ traceparent, tracestate }));
+  fetchMock.mockRejectedValueOnce(new Error('transient network failure'));
+  fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer(['fixture/model']));
+
+  await expect(
+    runWithTraceContext(context, () => organizationRoutingPolicy(env, request))
+  ).resolves.toEqual({ deniedModelIds: ['fixture/model'] });
+
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  for (const [, init] of fetchMock.mock.calls) {
+    const headers = new Headers(init?.headers);
+    expect(headers.get('traceparent')).toBe(traceparent);
+    expect(headers.get('tracestate')).toBe(tracestate);
+    expect(headers.get('authorization')).toBe('Bearer internal-secret');
+    expect(headers.get('content-type')).toBe('application/json');
+  }
+});
+
+it('omits trace headers when no trace context is active', async () => {
+  fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer([]));
+  await organizationRoutingPolicy(env, request);
+  const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+  expect(headers.get('traceparent')).toBeNull();
+  expect(headers.get('tracestate')).toBeNull();
 });
 
 function gatewayStsEnv() {
@@ -174,6 +214,9 @@ describe('organization policy cache', () => {
     fetchMock.mockImplementationOnce(async () => deniedModelIdsAnswer(['openai/newer']));
 
     const slow = organizationRoutingPolicy(env, request);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    // Invalidation starts a legitimate independent lookup for the same policy identity.
+    clearOrganizationPolicyCache();
     expect(await organizationRoutingPolicy(env, request)).toEqual({
       deniedModelIds: ['openai/newer'],
     });
@@ -204,5 +247,197 @@ describe('organization policy cache', () => {
     clock += 2_000;
     expect(await organizationRoutingPolicy(env, request)).toEqual({ deniedModelIds: [] });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('coalesces concurrent misses after normalizing model ids', async () => {
+    const held = Promise.withResolvers<Response>();
+    fetchMock.mockImplementationOnce(() => held.promise);
+    const first = organizationRoutingPolicy(env, {
+      ...request,
+      modelIds: ['openai/newer', 'anthropic/claude-sonnet-4.6', 'openai/newer'],
+    });
+    const second = organizationRoutingPolicy(env, {
+      ...request,
+      modelIds: ['anthropic/claude-sonnet-4.6', 'openai/newer'],
+    });
+    held.resolve(deniedModelIdsAnswer(['openai/newer']));
+
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { deniedModelIds: ['openai/newer'] },
+      { deniedModelIds: ['openai/newer'] },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(requestBody(fetchMock.mock.calls[0]?.[1]).modelIds).toEqual([
+      'anthropic/claude-sonnet-4.6',
+      'openai/newer',
+    ]);
+  });
+
+  it('does not share lookups between different identities or gateway environments', async () => {
+    const held = [
+      Promise.withResolvers<Response>(),
+      Promise.withResolvers<Response>(),
+      Promise.withResolvers<Response>(),
+    ];
+    fetchMock
+      .mockImplementationOnce(() => held[0]!.promise)
+      .mockImplementationOnce(() => held[1]!.promise)
+      .mockImplementationOnce(() => held[2]!.promise);
+
+    const first = organizationRoutingPolicy(env, request);
+    const second = organizationRoutingPolicy(env, { ...request, userId: 'user-2' });
+    const third = organizationRoutingPolicy({ ...env, STS_ENVIRONMENT: 'staging' }, request);
+    held[0]!.resolve(deniedModelIdsAnswer(['first']));
+    held[1]!.resolve(deniedModelIdsAnswer(['second']));
+    held[2]!.resolve(deniedModelIdsAnswer(['third']));
+
+    await expect(Promise.all([first, second, third])).resolves.toEqual([
+      { deniedModelIds: ['first'] },
+      { deniedModelIds: ['second'] },
+      { deniedModelIds: ['third'] },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('shares a retry sequence with joiners', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    fetchMock
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(deniedModelIdsAnswer(['fixture/model']));
+
+    const first = organizationRoutingPolicy(env, request);
+    const second = organizationRoutingPolicy(env, request);
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { deniedModelIds: ['fixture/model'] },
+      { deniedModelIds: ['fixture/model'] },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+
+  it('shares a completed failure with joiners but does not cache it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    fetchMock.mockRejectedValue(new Error('gateway unavailable'));
+
+    const first = organizationRoutingPolicy(env, request);
+    const second = organizationRoutingPolicy(env, request);
+    await expect(Promise.all([first, second])).resolves.toEqual([null, null]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer(['fixture/model']));
+    await expect(organizationRoutingPolicy(env, request)).resolves.toEqual({
+      deniedModelIds: ['fixture/model'],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it('runs the lookup on the originating context and wakes joiners from shared state', async () => {
+    const held = Promise.withResolvers<Response>();
+    fetchMock.mockImplementationOnce(() => held.promise);
+    const ownerWaitUntil = vi.fn();
+    const joinerWaitUntil = vi.fn();
+    const owner = organizationRoutingPolicy(env, request, { waitUntil: ownerWaitUntil });
+    const joiner = organizationRoutingPolicy(env, request, { waitUntil: joinerWaitUntil });
+
+    expect(ownerWaitUntil).toHaveBeenCalledTimes(1);
+    expect(joinerWaitUntil).not.toHaveBeenCalled();
+    held.resolve(deniedModelIdsAnswer(['fixture/model']));
+    await expect(Promise.all([owner, joiner])).resolves.toEqual([
+      { deniedModelIds: ['fixture/model'] },
+      { deniedModelIds: ['fixture/model'] },
+    ]);
+    await ownerWaitUntil.mock.calls[0]?.[0];
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('expires a stalled flight, releases joiners, and never caches its late answer', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const held = Promise.withResolvers<Response>();
+    fetchMock.mockImplementationOnce(() => held.promise);
+    fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer(['fresh']));
+
+    const owner = organizationRoutingPolicy(env, request);
+    const joiner = organizationRoutingPolicy(env, request);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(owner).resolves.toBeNull();
+    await expect(joiner).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    held.resolve(deniedModelIdsAnswer(['late']));
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(organizationRoutingPolicy(env, request)).resolves.toEqual({
+      deniedModelIds: ['fresh'],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('prevents an invalidated late lookup from caching or removing a replacement flight', async () => {
+    const older = Promise.withResolvers<Response>();
+    const replacement = Promise.withResolvers<Response>();
+    fetchMock.mockImplementationOnce(() => older.promise);
+    fetchMock.mockImplementationOnce(() => replacement.promise);
+
+    const oldLookup = organizationRoutingPolicy(env, request);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    clearOrganizationPolicyCache();
+    const replacementLookup = organizationRoutingPolicy(env, request);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    older.resolve(deniedModelIdsAnswer(['older']));
+    await expect(oldLookup).resolves.toEqual({ deniedModelIds: ['older'] });
+
+    // The replacement is still shared, and the late answer did not populate the cache.
+    const joiner = organizationRoutingPolicy(env, request);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    replacement.resolve(deniedModelIdsAnswer(['newer']));
+    await expect(Promise.all([replacementLookup, joiner])).resolves.toEqual([
+      { deniedModelIds: ['newer'] },
+      { deniedModelIds: ['newer'] },
+    ]);
+
+    clearOrganizationPolicyCache();
+    fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer(['after-clear']));
+    await expect(organizationRoutingPolicy(env, request)).resolves.toEqual({
+      deniedModelIds: ['after-clear'],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('performs an independent lookup when the in-flight registry is full', async () => {
+    const first = Promise.withResolvers<Response>();
+    const rest = Promise.withResolvers<void>();
+    fetchMock.mockImplementation((_url, init) => {
+      const body = requestBody(init);
+      if (body.organizationId === 'org-target') {
+        return Promise.resolve(deniedModelIdsAnswer(['target']));
+      }
+      if (body.organizationId === 'org-0') return first.promise;
+      return rest.promise.then(() => deniedModelIdsAnswer([]));
+    });
+
+    const fill = Array.from({ length: 256 }, (_, index) =>
+      organizationRoutingPolicy(env, { ...request, organizationId: `org-${index}` })
+    );
+    await expect(
+      organizationRoutingPolicy(env, { ...request, organizationId: 'org-target' })
+    ).resolves.toEqual({ deniedModelIds: ['target'] });
+
+    const joined = organizationRoutingPolicy(env, { ...request, organizationId: 'org-0' });
+    first.resolve(deniedModelIdsAnswer(['zero']));
+    await expect(Promise.all([fill[0], joined])).resolves.toEqual([
+      { deniedModelIds: ['zero'] },
+      { deniedModelIds: ['zero'] },
+    ]);
+    rest.resolve();
+    await Promise.all(fill);
+
+    const fetchCallsFor = (organizationId: string) =>
+      fetchMock.mock.calls.filter(([, init]) => requestBody(init).organizationId === organizationId)
+        .length;
+    expect(fetchCallsFor('org-0')).toBe(1);
+    expect(fetchCallsFor('org-target')).toBe(1);
   });
 });

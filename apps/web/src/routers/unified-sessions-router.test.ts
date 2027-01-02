@@ -1,4 +1,5 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   cliSessions,
@@ -14,6 +15,10 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { unifiedSessionsRouter } from './unified-sessions-router';
+
+const testRouter = createTRPCRouter({ unifiedSessions: unifiedSessionsRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 describe('unifiedSessionsRouter organization scope', () => {
   let user: User;
@@ -377,7 +382,7 @@ describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
     ]);
   });
 
-  it('admits matching organizations for an interactive UTS bearer with SSO', async () => {
+  it('restricts an unbound interactive UTS bearer with SSO to personal rows', async () => {
     const matching = unifiedSessionsRouter.createCaller({
       user,
       userBearerFamily: 'uts',
@@ -389,7 +394,10 @@ describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
       },
       headersList: new Headers(),
     });
-    await expectUnfilteredScope(matching, ['personal', 'nonSso', 'parent', 'child']);
+    await expectUnfilteredScope(matching, ['personal']);
+    await expect(matching.list({ organizationId: parentSsoOrganization.id })).rejects.toMatchObject(
+      { code: 'FORBIDDEN' }
+    );
 
     const nonSsoAmr = unifiedSessionsRouter.createCaller({
       user,
@@ -402,7 +410,38 @@ describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
       },
       headersList: new Headers(),
     });
-    await expectUnfilteredScope(nonSsoAmr, ['personal', 'nonSso']);
+    await expectUnfilteredScope(nonSsoAmr, ['personal']);
+  });
+
+  it('restricts personal UTS grants to personal rows and refuses organization scopes', async () => {
+    const caller = unifiedSessionsRouter.createCaller({
+      user,
+      userBearerFamily: 'uts',
+      headersList: new Headers(),
+    });
+    await expectUnfilteredScope(caller, ['personal']);
+    await expect(caller.list({ organizationId: nonSsoOrganization.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      caller.recentRepositories({ updatedSince, organizationId: nonSsoOrganization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('enforces the live SSO policy for a mobile personal UTS grant naming an organization', async () => {
+    const caller = unifiedSessionsRouter.createCaller({
+      user,
+      userBearerFamily: 'uts',
+      userBearerClientId: 'kilo-mobile',
+      headersList: new Headers(),
+    });
+    await expect(caller.list({ organizationId: directSsoOrganization.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    const listed = await caller.list({ organizationId: nonSsoOrganization.id });
+    expect(new Set(listed.cliSessions.map(session => session.session_id))).toEqual(
+      new Set(idsFor('nonSso'))
+    );
   });
 });
 

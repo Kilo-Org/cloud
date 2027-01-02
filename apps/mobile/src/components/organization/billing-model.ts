@@ -1,5 +1,6 @@
 import { i18n } from '@/i18n';
 import { isolateLtrBidiText } from '@/lib/bidi';
+import { isTerminalOrganizationSeatPurchaseStatus } from '@kilocode/app-shared/commerce';
 import {
   isRunningTrialStage,
   seatCountReadout as sharedSeatCountReadout,
@@ -60,18 +61,6 @@ export type OrgTrialState = Readonly<{
 type BillingStateTone = 'default' | 'good' | 'warn' | 'danger' | 'muted';
 
 export type BillingState = Readonly<{ label: string; tone: BillingStateTone }>;
-
-/**
- * Statuses Stripe reports after it stops billing: the subscription exists in
- * the record, so the row states that it ended instead of pretending none was
- * ever bought. `unpaid` is not one of them: Stripe keeps the unpaid invoice
- * open and collectible, so that subscription is a payment failure the reader
- * can still fix rather than a plan that ended.
- */
-const TERMINAL_STATUSES = {
-  canceled: true,
-  incomplete_expired: true,
-} as const satisfies Record<string, true>;
 
 /** The date the paid period ends, in whole seconds, from the seat line item. */
 function periodEndSeconds(input: OrgSeatSubscription): number | null {
@@ -200,7 +189,7 @@ function isPaymentTroubleStatus(status: string | undefined): status is PaymentTr
  *
  * `trial` is the boundary row's trial readout. The server publishes a running
  * trial only when no paying seat subscription exists, so a Stripe record that
- * has stopped paying (`canceled`, `incomplete_expired`) can sit beside a trial
+ * has stopped paying (`ended`, `canceled`, `incomplete_expired`) can sit beside a trial
  * that still governs the organization, and the server's verdict outranks a
  * record that exists but does not pay. One exception speaks first: payment
  * trouble (`past_due`, `unpaid`, `incomplete`, `paused`) keeps its own row even
@@ -234,7 +223,7 @@ export function getOrgSubscriptionState(
     return { label: i18n.t('organization.billing.stateNone'), tone: 'muted' };
   }
   const periodEnd = formattedPeriodEnd(input);
-  if (status != null && Object.hasOwn(TERMINAL_STATUSES, status)) {
+  if (status != null && isTerminalOrganizationSeatPurchaseStatus(status)) {
     return { label: i18n.t('organization.kiloPass.ended'), tone: 'muted' };
   }
   if (subscription.cancel_at_period_end === true) {

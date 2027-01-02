@@ -7,9 +7,11 @@
 
 import { createElement, type ReactNode, useState } from 'react';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   type SpendAlertsFormDraft,
   SpendAlertsScreen,
@@ -403,6 +405,10 @@ beforeEach(() => {
   saveMutationFn.mockResolvedValue(settingsFixture());
 });
 
+afterEach(() => {
+  setSignOutActive(false);
+});
+
 describe('SpendAlertsScreen happy state', () => {
   it('renders the persisted values, the scope spend, and saves the draft', async () => {
     const { renderer } = await mountLoaded();
@@ -457,6 +463,136 @@ describe('SpendAlertsScreen happy state', () => {
     // A draft edit clears it: the message never describes superseded values.
     type(renderer, LIMIT, '30');
     expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+  });
+
+  it('writes the save response into the personal cache without refetching', async () => {
+    const saved = settingsFixture({ scopeName: 'Ada Saved' });
+    saveMutationFn.mockResolvedValue(saved);
+    const { renderer, queryClient } = await mountLoaded();
+    const callsBeforeSave = getQueryFn.mock.calls.length;
+    const key = ['spendAlerts', 'get', {}];
+
+    expect(queryClient.getQueryData(key)).toEqual(settingsFixture());
+
+    type(renderer, LIMIT, '30');
+    press(buttonByVariant(renderer));
+
+    await waitFor(
+      () => byType(renderer, 'AccessibleStatus')[0]?.props.message === i18n.t('spendAlerts.saved')
+    );
+    expect(queryClient.getQueryData(key)).toEqual(saved);
+    expect(getQueryFn).toHaveBeenCalledTimes(callsBeforeSave);
+  });
+
+  it('ignores a superseded save response so it cannot overwrite a newer cache write', async () => {
+    const first = Promise.withResolvers<Record<string, unknown>>();
+    const second = Promise.withResolvers<Record<string, unknown>>();
+    saveMutationFn.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const firstSaved = settingsFixture({ scopeName: 'First Saved' });
+    const secondSaved = settingsFixture({ scopeName: 'Second Saved' });
+    const { renderer, queryClient } = await mountLoaded();
+    const key = ['spendAlerts', 'get', {}];
+
+    press(buttonByVariant(renderer));
+    toggle(channelSwitches(renderer, 'notifications.push')[0], true);
+    await waitFor(() => saveMutationFn.mock.calls.length === 2);
+
+    await act(async () => {
+      second.resolve(secondSaved);
+      await Promise.resolve();
+    });
+    await waitFor(
+      () =>
+        (queryClient.getQueryData(key) as { scopeName?: string } | undefined)?.scopeName ===
+        'Second Saved'
+    );
+    expect(queryClient.getQueryData(key)).toEqual(secondSaved);
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+
+    await act(async () => {
+      first.resolve(firstSaved);
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(queryClient.getQueryData(key)).toEqual(secondSaved);
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+  });
+
+  it('ignores a save that settles after an account switch', async () => {
+    const pending = Promise.withResolvers<Record<string, unknown>>();
+    saveMutationFn.mockReturnValueOnce(pending.promise);
+    const { renderer, queryClient } = await mountLoaded();
+    const key = ['spendAlerts', 'get', {}];
+    const initial = settingsFixture();
+
+    press(buttonByVariant(renderer));
+    await waitFor(() => saveMutationFn.mock.calls.length === 1);
+    bumpAuthEpoch();
+    await act(async () => {
+      pending.resolve(settingsFixture({ scopeName: 'Previous Account' }));
+      await Promise.resolve();
+    });
+
+    expect(queryClient.getQueryData(key)).toEqual(initial);
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+  });
+
+  it('ignores a save that settles after sign-out starts', async () => {
+    const pending = Promise.withResolvers<Record<string, unknown>>();
+    saveMutationFn.mockReturnValueOnce(pending.promise);
+    const { renderer, queryClient } = await mountLoaded();
+    const key = ['spendAlerts', 'get', {}];
+    const initial = settingsFixture();
+
+    press(buttonByVariant(renderer));
+    await waitFor(() => saveMutationFn.mock.calls.length === 1);
+    setSignOutActive(true);
+    await act(async () => {
+      pending.resolve(settingsFixture({ scopeName: 'Previous Account' }));
+      await Promise.resolve();
+    });
+
+    expect(queryClient.getQueryData(key)).toEqual(initial);
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+  });
+
+  it('updates only the saved organization scope and leaves the personal cache isolated', async () => {
+    boundary.organizationId = 'org-1';
+    boundary.org = { organizationId: 'org-1' };
+    const personal = settingsFixture({ scopeName: 'Personal Saved' });
+    const orgSaved = settingsFixture({ scope: 'organization', scopeName: 'Acme Saved' });
+    getQueryFn.mockResolvedValue(
+      settingsFixture({ scope: 'organization', scopeName: 'Acme Corp' })
+    );
+    saveMutationFn.mockResolvedValue(orgSaved);
+
+    const { renderer, queryClient } = await mountScreen('org-1');
+    await waitFor(() => texts(renderer).includes(i18n.t('spendAlerts.subtitle')));
+    act(() => {
+      queryClient.setQueryData(['spendAlerts', 'get', {}], personal);
+    });
+    const callsBeforeSave = getQueryFn.mock.calls.length;
+    const orgKey = ['spendAlerts', 'get', { organizationId: 'org-1' }];
+
+    type(renderer, LIMIT, '30');
+    press(buttonByVariant(renderer));
+
+    await waitFor(
+      () => byType(renderer, 'AccessibleStatus')[0]?.props.message === i18n.t('spendAlerts.saved')
+    );
+    expect(queryClient.getQueryData(orgKey)).toEqual(orgSaved);
+    expect(queryClient.getQueryData(['spendAlerts', 'get', {}])).toEqual(personal);
+    expect(getQueryFn).toHaveBeenCalledTimes(callsBeforeSave);
+    expect(
+      queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ['spendAlerts', 'get'] })
+        .map(query => query.queryKey)
+    ).toEqual(expect.arrayContaining([orgKey, ['spendAlerts', 'get', {}]]));
+    expect(queryClient.getQueryCache().findAll({ queryKey: ['spendAlerts', 'get'] })).toHaveLength(
+      2
+    );
   });
 
   it('labels each channel switch with its alert kind so the two cards stay distinct', async () => {
@@ -565,6 +701,193 @@ describe('SpendAlertsScreen foreground refresh', () => {
     // form compares a string against the first element's array and never
     // matches, so the refresh would be a silent no-op.
     expect(vi.mocked(useRouteForegroundRefresh)).toHaveBeenCalledWith([[['spendAlerts']]]);
+  });
+
+  it('rebases a clean form onto a newer server payload', async () => {
+    const { renderer, queryClient } = await mountLoaded();
+
+    act(() => {
+      queryClient.setQueryData(
+        ['spendAlerts', 'get', {}],
+        settingsFixture({
+          rules: [
+            thresholdRule({
+              threshold: 50,
+              windowHours: 168,
+              emailEnabled: false,
+              pushEnabled: true,
+            }),
+            anomalyRule({
+              multiplierBasisPoints: 350,
+              emailEnabled: false,
+              pushEnabled: true,
+            }),
+          ],
+        })
+      );
+    });
+
+    await waitFor(() => fieldByLabel(renderer, LIMIT).props.defaultValue === '50');
+    expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('3.5');
+    expect(byType(renderer, 'SegmentedControl')[0]?.props.value).toBe('168');
+    expect(channelSwitches(renderer, i18n.t('common.email'))[0]?.props.value).toBe(false);
+    expect(channelSwitches(renderer, i18n.t('notifications.push'))[0]?.props.value).toBe(true);
+
+    press(buttonByVariant(renderer));
+    await waitFor(() => saveMutationFn.mock.calls.length === 1);
+    expect(saveMutationFn.mock.calls[0]?.[0]).toMatchObject({
+      rules: [
+        expect.objectContaining({
+          kind: 'threshold',
+          threshold: 50,
+          windowHours: 168,
+          emailEnabled: false,
+          pushEnabled: true,
+        }),
+        expect.objectContaining({
+          kind: 'anomaly',
+          multiplierBasisPoints: 350,
+          emailEnabled: false,
+          pushEnabled: true,
+        }),
+      ],
+    });
+  });
+
+  it('keeps local edits when a newer server payload arrives', async () => {
+    const { renderer, queryClient } = await mountLoaded();
+
+    type(renderer, LIMIT, '40');
+    toggle(channelSwitches(renderer, i18n.t('common.email'))[0], false);
+
+    act(() => {
+      queryClient.setQueryData(
+        ['spendAlerts', 'get', {}],
+        settingsFixture({
+          rules: [
+            thresholdRule({
+              threshold: 99,
+              windowHours: 720,
+              emailEnabled: true,
+              pushEnabled: true,
+            }),
+            anomalyRule({ multiplierBasisPoints: 500, emailEnabled: true }),
+          ],
+        })
+      );
+    });
+
+    expect(fieldByLabel(renderer, LIMIT).props.defaultValue).toBe('40');
+    expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('2');
+    expect(byType(renderer, 'SegmentedControl')[0]?.props.value).toBe('24');
+    expect(channelSwitches(renderer, i18n.t('common.email'))[0]?.props.value).toBe(false);
+
+    press(buttonByVariant(renderer));
+    await waitFor(() => saveMutationFn.mock.calls.length === 1);
+    expect(saveMutationFn.mock.calls[0]?.[0]).toMatchObject({
+      rules: [
+        expect.objectContaining({
+          kind: 'threshold',
+          threshold: 40,
+          windowHours: 24,
+          emailEnabled: false,
+        }),
+        expect.objectContaining({ kind: 'anomaly', multiplierBasisPoints: 200 }),
+      ],
+    });
+  });
+
+  it('rebases a clean form again after a save clears its restored draft', async () => {
+    formDraft.current.value = restoredDraft({ threshold: '99' });
+    const { renderer, queryClient } = await mountLoaded();
+
+    type(renderer, LIMIT, '40');
+    press(buttonByVariant(renderer));
+    await waitFor(() => formDraft.clear.mock.calls.length === 1);
+
+    act(() => {
+      queryClient.setQueryData(
+        ['spendAlerts', 'get', {}],
+        settingsFixture({
+          rules: [thresholdRule({ threshold: 50 }), anomalyRule()],
+        })
+      );
+    });
+
+    await waitFor(() => fieldByLabel(renderer, LIMIT).props.defaultValue === '50');
+    expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('2');
+  });
+
+  it('keeps the form and confirmation when the save response matches the posted values', async () => {
+    saveMutationFn.mockResolvedValue(
+      settingsFixture({
+        rules: [thresholdRule({ threshold: 40 }), anomalyRule({ multiplierBasisPoints: 250 })],
+      })
+    );
+    const { renderer } = await mountLoaded();
+
+    type(renderer, LIMIT, '40.0');
+    type(renderer, MULTIPLIER, '2.50');
+    press(buttonByVariant(renderer));
+
+    await waitFor(
+      () => byType(renderer, 'AccessibleStatus')[0]?.props.message === i18n.t('spendAlerts.saved')
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // The save's own cache write is not a foreground refresh: the raw field
+    // text stays put and the confirmation still describes what is on screen.
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBe(
+      i18n.t('spendAlerts.saved')
+    );
+    expect(fieldByLabel(renderer, LIMIT).props.defaultValue).toBe('40.0');
+    expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('2.50');
+  });
+
+  it('keeps a cleared field and the confirmation when a disabled rule serializes its fallback', async () => {
+    saveMutationFn.mockResolvedValue(
+      settingsFixture({ rules: [thresholdRule({ enabled: false }), anomalyRule()] })
+    );
+    const { renderer } = await mountLoaded();
+
+    type(renderer, LIMIT, '');
+    toggle(switchByLabel(renderer, i18n.t('spendAlerts.thresholdTitle')), false);
+    press(buttonByVariant(renderer));
+
+    await waitFor(
+      () => byType(renderer, 'AccessibleStatus')[0]?.props.message === i18n.t('spendAlerts.saved')
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBe(
+      i18n.t('spendAlerts.saved')
+    );
+    expect(fieldByLabel(renderer, LIMIT).props.defaultValue).toBeUndefined();
+  });
+
+  it('clears the saved confirmation when a foreground refresh swaps the values', async () => {
+    const { renderer, queryClient } = await mountLoaded();
+
+    press(buttonByVariant(renderer));
+    await waitFor(
+      () => byType(renderer, 'AccessibleStatus')[0]?.props.message === i18n.t('spendAlerts.saved')
+    );
+
+    act(() => {
+      queryClient.setQueryData(
+        ['spendAlerts', 'get', {}],
+        settingsFixture({
+          rules: [thresholdRule({ threshold: 50 }), anomalyRule()],
+        })
+      );
+    });
+
+    await waitFor(() => fieldByLabel(renderer, LIMIT).props.defaultValue === '50');
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
   });
 });
 
@@ -980,7 +1303,7 @@ describe('SpendAlertsScreen restored draft', () => {
     // request only holds the earlier values, and dropping the draft on its
     // success would throw the newer text away. The saved confirmation proves
     // the request settled, so the assertion below is not a race with it.
-    const pendingSave = Promise.withResolvers<unknown>();
+    const pendingSave = Promise.withResolvers<Record<string, unknown>>();
     saveMutationFn.mockReturnValueOnce(pendingSave.promise);
     const { renderer } = await mountLoaded();
 
@@ -988,7 +1311,7 @@ describe('SpendAlertsScreen restored draft', () => {
     press(buttonByVariant(renderer));
     type(renderer, LIMIT, '55');
 
-    pendingSave.resolve(undefined);
+    pendingSave.resolve(settingsFixture());
     // Let the mutation settle and flush its own success path before asserting:
     // the request itself is the proof, not a paint.
     await act(async () => {

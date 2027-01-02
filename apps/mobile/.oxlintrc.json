@@ -36,6 +36,10 @@
       "specifier": "../../tools/oxlint/hermes-compat/index.ts"
     },
     {
+      "name": "test-hygiene",
+      "specifier": "../../tools/oxlint/test-hygiene/index.ts"
+    },
+    {
       "name": "no-date-parse",
       "specifier": "../../tools/oxlint/no-date-parse/index.ts"
     },
@@ -80,8 +84,28 @@
       "specifier": "../../tools/oxlint/mobile-optimistic-rollback/index.ts"
     },
     {
+      "name": "mobile-toast-a11y",
+      "specifier": "../../tools/oxlint/mobile-toast-a11y/index.ts"
+    },
+    {
+      "name": "mobile-sync-external-store",
+      "specifier": "../../tools/oxlint/mobile-sync-external-store/index.ts"
+    },
+    {
       "name": "no-json-stringify-equality",
       "specifier": "../../tools/oxlint/no-json-stringify-equality/index.ts"
+    },
+    {
+      "name": "own-property-lookup",
+      "specifier": "../../tools/oxlint/own-property-lookup/index.ts"
+    },
+    {
+      "name": "guarded-stream-cancel",
+      "specifier": "../../tools/oxlint/guarded-stream-cancel/index.ts"
+    },
+    {
+      "name": "mobile-single-push-route",
+      "specifier": "../../tools/oxlint/mobile-single-push-route/index.ts"
     }
   ],
   "options": {
@@ -98,6 +122,11 @@
   },
   "ignorePatterns": ["dist/*", "node_modules/**"],
   "rules": {
+    "eslint/no-div-regex": "off",
+    "typescript/no-unsafe-enum-assignment": "off",
+    "unicorn/prefer-string-raw": "off",
+    "unicorn/prefer-string-replace-all": "off",
+    "unicorn/prefer-type-error": "off",
     "new-cap": [
       "error",
       {
@@ -430,7 +459,11 @@
     "mobile-mutation-error-toast/require-refusal-copy": "error",
     "mobile-mutation-invalidation/no-awaited-invalidation": "error",
     "mobile-optimistic-rollback/require-generation-guard": "error",
+    "mobile-toast-a11y/require-announcing-toast": "error",
+    "mobile-sync-external-store/require-stable-subscribe": "error",
     "no-json-stringify-equality/no-json-stringify-equality": "error",
+    "guarded-stream-cancel/require-rejection-handling": "error",
+    "mobile-single-push-route/require-single-push-route": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -595,6 +628,8 @@
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",
         "mobile-trpc-error-envelope/require-envelope-helper": "off",
+        "mobile-toast-a11y/require-announcing-toast": "off",
+        "mobile-sync-external-store/require-stable-subscribe": "off",
         "no-json-stringify-equality/no-json-stringify-equality": "off",
         "sheet-safe-area/require-bottom-inset": "off",
         "zod-utils/no-inline-zod-schema": "off"
@@ -624,47 +659,21 @@
       }
     },
     {
-      // The auto-open suite pins launch eligibility, consent holds, and the
-      // once-only attempt lifecycle together over one shared mounted harness.
-      "files": ["src/components/tour/tour-auto-open.mounted.test.tsx"],
-      "rules": {
-        "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
       // The streaming fence walk holds the incremental chunk buffer, the bounded
       // walk cache, and its secondary lookup indexes together; the compact
       // representation trades lines for quadratic clone avoidance.
-      "files": [
-        "src/components/agents/code-block-fence-walk.ts",
-        "src/components/agents/code-block-lazy-highlight.test.ts"
-      ],
+      "files": ["src/components/agents/code-block-fence-walk.ts"],
       "rules": {
         "max-lines": ["error", { "max": 650, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
-      // The shared-session viewer suite pins the header, failure faces, and
-      // paginated transcript boundary together over one test setup.
-      "files": ["src/components/shared-session/shared-session-screen.mounted.test.tsx"],
+      // PR recents owns its encrypted-KV persistence, one-time legacy SecureStore
+      // migration, and account-boundary clear fencing in one module so the epoch
+      // fence and clear latch have a single owner across every async boundary.
+      "files": ["src/lib/pr-review/recent-prs.ts"],
       "rules": {
-        "max-lines": ["error", { "max": 480, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      // The admission and access-token overlap keeps its deferred-gate suite beside
-      // the wire tests for the same actions.
-      "files": ["src/lib/auth/passkey-management.test.ts"],
-      "rules": {
-        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      // The PR route parser suite covers every provider route shape and the
-      // shared recovery-platform predicate together.
-      "files": ["src/lib/pr-review/provider-pr-ref.test.ts"],
-      "rules": {
-        "max-lines": ["error", { "max": 340, "skipBlankLines": true, "skipComments": true }]
+        "max-lines": ["error", { "max": 460, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -727,43 +736,11 @@
       }
     },
     {
-      // The regression suite walks every account, sign-out, and burst
-      // interleaving of the same hook.
-      "files": ["src/lib/hooks/use-model-preferences.test.ts"],
-      "rules": {
-        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      // The persistence suite pins load and save ownership across key switches
-      // and stale Apply callbacks alongside the save-chain cases.
-      "files": ["src/lib/hooks/use-persisted-agent-session-filters.mounted.test.tsx"],
-      "rules": {
-        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
       // The catalog owns the listing contract and the shared parsed-tree helpers
       // kept beside the detail and size computations that consume them.
       "files": ["src/lib/chat/hf-catalog.ts"],
       "rules": {
         "max-lines": ["error", { "max": 340, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      // The catalog list and detail cache suites share repository tree fixtures
-      // across progressive loading, cache reuse, and error/abort scenarios.
-      "files": ["src/lib/chat/hf-catalog.test.ts", "src/lib/chat/hf-smallest-batch.test.ts"],
-      "rules": {
-        "max-lines": ["error", { "max": 550, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      // The arming hook suite pins native watch reconciliation, reload restore,
-      // cancellation, and re-arming over one shared native harness.
-      "files": ["src/lib/ssh/session/use-idle-notify-arming.test.ts"],
-      "rules": {
-        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -785,12 +762,8 @@
     },
     {
       // Terminal resize dedupe and coalescing live beside the connection's socket
-      // and teardown lifecycle, and the suite pins those mutation-count
-      // invariants in one place rather than splitting the lifecycle.
-      "files": [
-        "src/lib/ssh/cloud-agent/terminal-connection.ts",
-        "src/lib/ssh/cloud-agent/terminal-connection.test.ts"
-      ],
+      // and teardown lifecycle.
+      "files": ["src/lib/ssh/cloud-agent/terminal-connection.ts"],
       "rules": {
         "max-lines": ["error", { "max": 500, "skipBlankLines": true, "skipComments": true }]
       }
@@ -820,11 +793,8 @@
     },
     {
       // The file actions hook owns its lazy share-download subscription beside
-      // every other SFTP action, and its mounted suite shares one browser harness.
-      "files": [
-        "src/lib/ssh/files/use-file-actions.ts",
-        "src/lib/ssh/files/use-file-actions.mounted.test.tsx"
-      ],
+      // every other SFTP action.
+      "files": ["src/lib/ssh/files/use-file-actions.ts"],
       "rules": {
         "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
       }
@@ -834,14 +804,6 @@
       // module so the preview and the import share the same validation and
       // ordering rules.
       "files": ["src/lib/ssh/config-import.ts"],
-      "rules": {
-        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      // One mounted suite pins the list states and the focus refresh together
-      // over the shared renderer harness.
-      "files": ["src/components/agent-briefing/briefing-list-screen.mounted.test.tsx"],
       "rules": {
         "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
       }
@@ -861,6 +823,99 @@
       "files": ["src/lib/trpc-error.ts"],
       "rules": {
         "mobile-trpc-error-envelope/require-envelope-helper": "off"
+      }
+    },
+    {
+      // The announcing-toast adapter is the single home for consequential
+      // sonner-native toast methods; it is the one module allowed to call them
+      // directly so it can add the screen-reader announcement.
+      "files": ["src/lib/a11y/announcing-toast.ts"],
+      "rules": {
+        "mobile-toast-a11y/require-announcing-toast": "off"
+      }
+    },
+    {
+      // Existing mobile screens and modules call consequential sonner-native
+      // toast methods directly instead of announcingToast; they are
+      // grandfathered here so new calls route through announcingToast and
+      // screen readers hear the outcome.
+      "files": [
+        "src/components/account-settings-screen.tsx",
+        "src/components/account/blocked-people-screen.tsx",
+        "src/components/account/byok-kilo-credits-fallback-card.tsx",
+        "src/components/account/profile-edit-screen.tsx",
+        "src/components/agent-briefing/briefing-notification-toggle.tsx",
+        "src/components/agent-briefing/briefing-sync-mount.tsx",
+        "src/components/agents/advanced-config-panel.tsx",
+        "src/components/agents/chat-link-actions.ts",
+        "src/components/agents/environment-build-detail.tsx",
+        "src/components/agents/markdown-image-confirm.ts",
+        "src/components/agents/markdown-link-confirm.ts",
+        "src/components/agents/new-session-prompt.tsx",
+        "src/components/agents/session-detail-content.tsx",
+        "src/components/agents/session-preview-row.tsx",
+        "src/components/agents/session-row-actions.ts",
+        "src/components/agents/session-sandbox-section.tsx",
+        "src/components/agents/use-interaction-handlers.ts",
+        "src/components/agents/use-new-session-creator.ts",
+        "src/components/agents/use-new-session-discard-guard.ts",
+        "src/components/chat/mcp-settings-sheet.tsx",
+        "src/components/code-reviewer/action-required-banner.tsx",
+        "src/components/consent/voice-transcription-control.tsx",
+        "src/components/credits/credit-history-screen.tsx",
+        "src/components/credits/credit-purchase-screen.tsx",
+        "src/components/device-sessions-screen.tsx",
+        "src/components/invoice-list-row.tsx",
+        "src/components/kilo-pass/kilo-pass-management.tsx",
+        "src/components/language-picker-sheet.tsx",
+        "src/components/login/idle-auth.tsx",
+        "src/components/moderation/report-receipt-screen.tsx",
+        "src/components/notification-history-screen.tsx",
+        "src/components/notifications-screen.tsx",
+        "src/components/pr-review/pr-review-overview.tsx",
+        "src/components/profiles/new-profile-screen.tsx",
+        "src/components/profiles/profile-agents-screen.tsx",
+        "src/components/profiles/profile-config-import-sheet.tsx",
+        "src/components/profiles/profile-instructions-screen.tsx",
+        "src/components/profiles/profile-kilo-commands-screen.tsx",
+        "src/components/profiles/profile-mcp-screen.tsx",
+        "src/components/profiles/profile-overview-screen.tsx",
+        "src/components/profiles/profile-repo-pins-section.tsx",
+        "src/components/profiles/profile-skills-screen.tsx",
+        "src/components/profiles/profile-variables-screen.tsx",
+        "src/components/profiles/repo-bindings-rows.tsx",
+        "src/components/profiles/repo-bindings-screen.tsx",
+        "src/components/security-agent/dashboard-screen.tsx",
+        "src/components/security-agent/finding-list-screen.tsx",
+        "src/components/share/share-gate-sheet.tsx",
+        "src/components/ssh/files/files-content.tsx",
+        "src/components/ssh/known-hosts-screen.tsx",
+        "src/components/ssh/public-key-block.tsx",
+        "src/components/ssh/ssh-config-import-screen.tsx",
+        "src/components/todos/save-draft-as-todo-sheet.tsx",
+        "src/components/todos/session-todo-link.tsx",
+        "src/components/todos/use-start-todo.ts",
+        "src/components/usage/usage-breakdown-screen.tsx",
+        "src/glanceable-ios/interaction.ts",
+        "src/lib/auth/resolve-admission.ts",
+        "src/lib/auth/use-native-auth.ts",
+        "src/lib/chat/use-chat-flag.ts",
+        "src/lib/cloud-environments/use-environments-list.ts",
+        "src/lib/hooks/use-agent-profile-instruction-mutations.ts",
+        "src/lib/hooks/use-org-settings-queries.ts",
+        "src/lib/native-remote/use-native-inventory.ts",
+        "src/lib/native-remote/use-native-session.ts",
+        "src/lib/pr-review/use-check-github-connection.ts",
+        "src/lib/pr-review/use-check-provider-connection.ts",
+        "src/lib/ssh/files/use-file-actions.ts",
+        "src/lib/ssh/use-backup-import.ts",
+        "src/lib/ssh/use-forwards.ts",
+        "src/lib/ssh/use-key-bar-layout.ts",
+        "src/lib/ssh/use-ssh.ts",
+        "src/lib/voice-input/use-voice-input-actions.ts"
+      ],
+      "rules": {
+        "mobile-toast-a11y/require-announcing-toast": "off"
       }
     },
     {
@@ -1045,6 +1100,85 @@
       ],
       "rules": {
         "mobile-mutation-network-mode/require-network-mode": "error"
+      }
+    },
+    {
+      // Export status keys are a plain-object dictionary keyed by server status.
+      "files": ["src/components/account/data-export-row.tsx"],
+      "rules": {
+        "own-property-lookup/require-own-property-guard": "error"
+      }
+    },
+    {
+      // Existing mobile screens still call `router.push` directly from JSX
+      // press handlers; they are grandfathered here so new press handlers
+      // route through useSinglePushRoute()/pushOnce instead and cannot stack the
+      // same route twice on a fast double tap.
+      "files": [
+        "src/app/(app)/agent-chat/profile-picker.tsx",
+        "src/components/account-settings-screen.tsx",
+        "src/components/account/provider-key-provider-picker-screen.tsx",
+        "src/components/account/provider-keys-screen.tsx",
+        "src/components/agent-briefing/briefing-detail-screen.tsx",
+        "src/components/agent-briefing/briefing-list-screen.tsx",
+        "src/components/agent-briefing/briefing-notification-toggle.tsx",
+        "src/components/agent-briefing/briefing-session-list.tsx",
+        "src/components/agent-briefing/briefing-source-row.tsx",
+        "src/components/agents/model-picker-content.tsx",
+        "src/components/agents/session-context-sheet.tsx",
+        "src/components/chat/backend-settings-sheet.tsx",
+        "src/components/chat/model-catalog-rows.tsx",
+        "src/components/cloud-triggers/trigger-deliveries.tsx",
+        "src/components/cloud-triggers/triggers-list-screen.tsx",
+        "src/components/code-reviewer/council-refusal-screen.tsx",
+        "src/components/credits/credits-links.tsx",
+        "src/components/home/home-agent-sessions-section.tsx",
+        "src/components/home/product-choices.tsx",
+        "src/components/kilo-pass/kilo-pass-subscription-screen.tsx",
+        "src/components/moderation/report-receipts-screen.tsx",
+        "src/components/notification-history-screen.tsx",
+        "src/components/organization/hub-screen.tsx",
+        "src/components/organization/members-screen.tsx",
+        "src/components/organization/organization-boundary.tsx",
+        "src/components/organization/spend-alerts-screen.tsx",
+        "src/components/personal-invoices-screen.tsx",
+        "src/components/pr-review/merge/pr-merge-section-provider.tsx",
+        "src/components/pr-review/merge/pr-merge-section.tsx",
+        "src/components/pr-review/pr-review-inbox-list.tsx",
+        "src/components/preferences-screen.tsx",
+        "src/components/profile-screen.tsx",
+        "src/components/profiles/profile-overview-screen.tsx",
+        "src/components/ssh/backup-export-screen.tsx",
+        "src/components/ssh/forwards/session-forwards-sheet.tsx",
+        "src/components/ssh/host-credential-fields.tsx",
+        "src/components/ssh/hosts-actions.tsx",
+        "src/components/ssh/hosts-screen.tsx",
+        "src/components/ssh/session/sandbox-terminal-screen.tsx",
+        "src/components/ssh/session/ssh-terminal-screen.tsx",
+        "src/components/todos/session-todo-link.tsx",
+        "src/components/todos/todo-lists-screen.tsx",
+        "src/components/todos/up-next-section.tsx",
+        "src/components/usage/feature-adoption-section.tsx",
+        "src/components/usage/organization-usage-screen.tsx",
+        "src/components/usage/personal-usage-screen.tsx"
+      ],
+      "rules": {
+        "mobile-single-push-route/require-single-push-route": "off"
+      }
+    },
+    {
+      "files": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/*.spec.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx"
+      ],
+      "rules": {
+        "max-lines": "off",
+        "test-hygiene/no-empty-test": "error",
+        "test-hygiene/no-tautological-expect": "error"
       }
     }
   ]

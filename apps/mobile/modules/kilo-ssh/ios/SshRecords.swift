@@ -13,7 +13,6 @@ struct ConnectConfigRecord: Record, @unchecked Sendable {
   @Field var username: String = ""
   @Field var auth: AuthRecord = AuthRecord()
   @Field var appSessionId: String = ""
-  @Field var viaSessionId: String? = nil
   @Field var connectTimeoutMs: Int = 15_000
   @Field var keepaliveIntervalS: Int = 15
 }

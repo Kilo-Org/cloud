@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { describe, it, expect, jest } from '@jest/globals';
 import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';

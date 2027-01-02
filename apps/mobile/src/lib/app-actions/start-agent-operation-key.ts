@@ -1,7 +1,8 @@
-// The in-process operation key for the headless `StartAgent` action. Kept in
-// its own dependency-light module so the account boundary (imported at app
-// startup) can rotate it without pulling the headless runtime's native graph
-// — secure storage, the encrypted outbox, tRPC — into the React tree.
+// The single in-process operation key for agent-start intents, shared by the
+// headless `StartAgent` action and the in-app new-session/continue creators.
+// Kept in its own dependency-light module so the account boundary (imported at
+// app startup) can rotate it without pulling the headless runtime's native
+// graph — secure storage, the encrypted outbox, tRPC — into the React tree.
 
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { createHoistedOperationKey } from '@/lib/operation-key';

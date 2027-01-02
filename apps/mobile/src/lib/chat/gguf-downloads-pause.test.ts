@@ -72,6 +72,23 @@ describe('pausing one download', () => {
     expect(h.store.model('small')).toMatchObject({ sizeBytes: 1000 });
   });
 
+  it('ignores a late stated length after cancel instead of reporting a space failure', async () => {
+    const h = harness({ freeBytes: 2_000_000_000, cancelRacesPause: true });
+    h.store.start({
+      kind: 'url',
+      fileId: 'linked',
+      name: 'Linked',
+      url: 'https://example.com/big.gguf',
+    });
+    taskAt(h.tasks, 0).progress({ bytesWritten: 100, totalBytes: 0 });
+    h.store.cancel('linked');
+    // A late report that does not fit must not overwrite the cancel reason.
+    taskAt(h.tasks, 0).progress({ bytesWritten: 0, totalBytes: 3_000_000_000 });
+    await flush();
+    expect(h.store.snapshot()).toMatchObject({ download: null, failure: null });
+    expect(h.files.size).toBe(0);
+  });
+
   it('reports the space failure when a stated length arrives while the pause is landing', async () => {
     const h = harness({ freeBytes: 2_000_000_000, cancelRacesPause: true });
     h.store.start({

@@ -27,7 +27,6 @@ import {
   getSessionUsageFromBilling,
   transitionCodeReviewCallback,
   type CodeReviewCallbackTransitionResult,
-  getLatestCodeReviewAttempt,
   listCodeReviewAttempts,
   createInfraRetryAttemptIfMissing,
   recordCodeReviewAttemptPublicationStatus,
@@ -153,7 +152,6 @@ import {
 import {
   classifyCodeReviewActionRequiredFailure,
   disableCodeReviewForActionRequiredFailure,
-  disableCodeReviewForRepeatedCloneTimeoutsToday,
   getCodeReviewActionRequiredCopy,
   isCodeReviewActionRequiredReason,
   type CodeReviewActionRequiredReason,
@@ -1192,17 +1190,17 @@ function resolveStaleGitLabCompletionMessage(params: {
   attemptId?: string;
   sessionId?: string;
   cliSessionId?: string;
-  latestAttempt: CloudAgentCodeReviewAttempt | null;
+  latestAttempt: CloudAgentCodeReviewAttempt;
   reviewSessionId: string | null;
 }): string | null {
   const { attemptId, sessionId, cliSessionId, latestAttempt, reviewSessionId } = params;
 
-  if (attemptId && latestAttempt && attemptId !== latestAttempt.id) {
+  if (attemptId && attemptId !== latestAttempt.id) {
     return 'Stale callback from superseded attempt';
   }
   if (
     cliSessionId &&
-    latestAttempt?.cli_session_id &&
+    latestAttempt.cli_session_id &&
     cliSessionId !== latestAttempt.cli_session_id
   ) {
     return 'Stale callback from superseded attempt';
@@ -1214,11 +1212,11 @@ function resolveStaleGitLabCompletionMessage(params: {
   // attempt, so a fresh session for a still-unstamped attempt is not rejected
   // because the parent still names the prior one.
   if (sessionId) {
-    const acceptedSession = latestAttempt?.session_id ?? null;
+    const acceptedSession = latestAttempt.session_id ?? null;
     if (acceptedSession !== null) {
       if (acceptedSession !== sessionId) return 'Stale callback from superseded session';
     } else {
-      const matchesAcceptedAttempt = attemptId !== undefined && attemptId === latestAttempt?.id;
+      const matchesAcceptedAttempt = attemptId !== undefined && attemptId === latestAttempt.id;
       if (!matchesAcceptedAttempt && reviewSessionId && sessionId !== reviewSessionId) {
         return 'Stale callback from superseded session';
       }
@@ -1294,7 +1292,7 @@ async function verifyGitLabSummaryForCompletion(params: {
   review: CloudAgentCodeReview;
   integration: PlatformIntegration;
   accessToken: string;
-  attempt: CloudAgentCodeReviewAttempt | null;
+  attempt: CloudAgentCodeReviewAttempt;
 }): Promise<GitLabReviewSummaryVerification> {
   const { review, integration, accessToken, attempt } = params;
   const observation = await observeKiloReviewNotes(
@@ -1305,8 +1303,8 @@ async function verifyGitLabSummaryForCompletion(params: {
   );
   return verifyGitLabReviewSummaryPublication({
     observation,
-    attemptId: attempt?.id ?? null,
-    attemptStartedAt: attempt?.started_at ?? attempt?.created_at ?? null,
+    attemptId: attempt.id,
+    attemptStartedAt: attempt.started_at ?? attempt.created_at,
     previousSummaryBody: review.previous_summary_body,
     previousSummaryObserved: review.previous_summary_observed,
   });
@@ -1468,8 +1466,7 @@ export async function POST(
       callbackAttemptId || undefined
     );
     if (authorization.kind === 'refused') return authorization.response;
-    const proofAttempt = authorization.proofAttempt;
-    const stsPreloaded = authorization.stsPreloaded;
+    const { review, latestAttempt: initialLatestAttempt } = authorization.preloaded;
 
     const rawBody: unknown = await req.json();
     const parsedPayload = StatusUpdatePayloadSchema.safeParse(rawBody);
@@ -1506,25 +1503,8 @@ export async function POST(
       ...(terminalReason ? { terminalReason } : {}),
     });
 
-    // Get current review to check if update is needed. The latest attempt read
-    // depends only on the review id, so run both reads in one round trip.
-    let review: CloudAgentCodeReview | null;
-    let initialLatestAttempt: CloudAgentCodeReviewAttempt | null;
-    if (stsPreloaded) {
-      const preloaded = await stsPreloaded;
-      if (!preloaded.ok) throw preloaded.error;
-      [review, initialLatestAttempt] = preloaded.value;
-    } else {
-      [review, initialLatestAttempt] = await Promise.all([
-        getCodeReviewById(reviewId),
-        getLatestCodeReviewAttempt(reviewId),
-      ]);
-    }
-
-    if (!review) {
-      logExceptInTest('[code-review-status] Review not found', { reviewId });
-      return NextResponse.json({ error: 'Review not found' }, { status: 404 });
-    }
+    // The callback authorizer already read the review and latest attempt in one
+    // query alongside the proof attempt.
 
     // The first GitHub `running` callback carries no session; the session
     // callback that follows owns the single in-progress check-run update.
@@ -1559,8 +1539,8 @@ export async function POST(
     let latestAttempt = initialLatestAttempt;
     // Publication eligibility uses the row state before transitionCodeReviewCallback
     // writes session_id through the callback update.
-    const preUpdateAttemptId = latestAttempt?.id ?? null;
-    const preUpdateAttemptSessionId = latestAttempt?.session_id ?? null;
+    const preUpdateAttemptId = latestAttempt.id;
+    const preUpdateAttemptSessionId = latestAttempt.session_id;
     const preUpdateReviewSessionId = review.session_id;
     let publicationWriteFailed = false;
     let publicationOutcomeRecorded = false;
@@ -1720,21 +1700,6 @@ export async function POST(
       } else if (integration && verification) {
         // Confirmed missing. Terminalize the accepted attempt and the parent
         // atomically, then fall through to the shared failed-only effects.
-        const acceptedAttempt = latestAttempt;
-        if (!preUpdateAttemptId || !acceptedAttempt) {
-          logExceptInTest('[code-review-status] code_review_gitlab_summary_unverified', {
-            reviewId,
-            reason: 'no_accepted_attempt',
-          });
-          return NextResponse.json(
-            {
-              error: 'GitLab review summary could not be verified',
-              reason: 'code_review_gitlab_summary_unverified',
-            },
-            { status: 500 }
-          );
-        }
-
         const missingReason: CodeReviewTerminalReason = 'review_summary_not_published';
         const missingSentence =
           getCodeReviewTerminalReasonCopy(missingReason)?.message ??
@@ -1830,10 +1795,6 @@ export async function POST(
     const callbackAttemptFields = {
       codeReviewId: reviewId,
       attemptId: attemptId ?? undefined,
-      verifiedAttempt:
-        initialLatestAttempt && initialLatestAttempt.id === attemptId
-          ? initialLatestAttempt
-          : (proofAttempt ?? undefined),
       status,
       sessionId,
       cliSessionId,
@@ -1924,14 +1885,11 @@ export async function POST(
       // The confirmed-missing path already failed the parent and the accepted
       // attempt in one transaction. Skip both completion claims; the shared
       // failed-only effects run below.
-      if (!latestAttempt) {
-        throw new Error('Missing-summary claim lost its accepted attempt');
-      }
       attempt = latestAttempt;
     } else if (
       status === 'completed' &&
       review.platform !== PLATFORM.BITBUCKET &&
-      latestAttempt?.analytics_enabled_at_dispatch === true
+      latestAttempt.analytics_enabled_at_dispatch === true
     ) {
       const capture = parseCodeReviewAnalyticsManifest(rawPayload.lastAssistantMessageText, {
         assistantTextWasOmitted:
@@ -1988,8 +1946,7 @@ export async function POST(
           (completionResult.outcome === 'duplicate' || completionResult.outcome === 'repaired') &&
           status === 'completed' &&
           review.status === 'completed' &&
-          review.platform === PLATFORM.GITHUB &&
-          preUpdateAttemptId
+          review.platform === PLATFORM.GITHUB
         ) {
           const integration = await getOwnerScopedIntegration();
           const publicationResult = await recordCodeReviewPublicationOutcome({
@@ -2125,7 +2082,7 @@ export async function POST(
             retryCandidate.cli_session_id ?? cliSessionId ?? review.cli_session_id;
           const retryGate = await shouldSkipAutoRetryForFailedSessionUsage({
             reviewId,
-            failedAttemptId: retryCandidate.id ?? preUpdateAttemptId ?? '',
+            failedAttemptId: retryCandidate.id,
             failedCliSessionId,
             reviewCreatedAt: review.created_at,
             failure,
@@ -2136,7 +2093,7 @@ export async function POST(
             // the retry, so the next restart is a person's.
             warnExceptInTest('[code-review-status] Review needs a manual restart', {
               reviewId,
-              failedAttemptId: retryCandidate.id ?? preUpdateAttemptId ?? '',
+              failedAttemptId: retryCandidate.id,
               failedCliSessionId: failedCliSessionId ?? null,
               terminalReason,
               reason: retryGate.reason,
@@ -2381,8 +2338,7 @@ export async function POST(
         !terminalSuperseded &&
         status === 'completed' &&
         review.status === 'completed' &&
-        review.platform === PLATFORM.GITHUB &&
-        preUpdateAttemptId
+        review.platform === PLATFORM.GITHUB
       ) {
         const integration = await getOwnerScopedIntegration();
         const publicationResult = await recordCodeReviewPublicationOutcome({
@@ -2651,7 +2607,7 @@ export async function POST(
       }
     }
 
-    let providerTerminalReason = terminalReason;
+    const providerTerminalReason = terminalReason;
     const actionRequiredReason =
       status === 'failed' ? getActionRequiredTerminalReason(terminalReason, errorMessage) : null;
     const failureOwnerResolutionNeeded = status === 'failed' && !isManualReview;
@@ -2703,30 +2659,6 @@ export async function POST(
           captureException(disableError, {
             tags: { source: 'code-review-status-action-required-disable' },
             extra: { reviewId, reason: actionRequiredReason },
-          });
-        }
-      }
-    } else if (status === 'failed' && !isManualReview) {
-      const ownerResolution = ownerResolutionForFailure;
-      if (ownerResolution) {
-        try {
-          const repeatedCloneTimeoutReason = await disableCodeReviewForRepeatedCloneTimeoutsToday({
-            owner: ownerResolution.owner,
-            platform: parseCodeReviewPlatform(review.platform),
-            reviewId,
-            errorMessage,
-          });
-          if (repeatedCloneTimeoutReason) {
-            providerTerminalReason = repeatedCloneTimeoutReason;
-          }
-        } catch (disableError) {
-          logExceptInTest(
-            '[code-review-status] Failed to disable Code Reviewer for repeated repository clone timeouts:',
-            disableError
-          );
-          captureException(disableError, {
-            tags: { source: 'code-review-status-repeated-clone-timeout-disable' },
-            extra: { reviewId },
           });
         }
       }
@@ -2826,10 +2758,13 @@ export async function POST(
     // (GitHub has no check run; GitLab must not post a blocking commit status either). It drives
     // BOTH the gate result and the injected section's wording, so they can never disagree.
     // Advisory (decision `null`) never gates; a code-`block` under Unanimous/Majority fails the check.
+    // Fail closed: a completed automated council review whose result could not be computed
+    // (e.g. council config was removed while the review was in flight) gates as `fail` rather
+    // than passing with unverifiable coverage and governance.
     const isCompletedCouncil = status === 'completed' && review.review_type === 'council';
     const councilGates = isCompletedCouncil && !isManualReview;
     const effectiveGateResult = isCompletedCouncil
-      ? councilGates && councilResult && councilDecisionBlocksMerge(councilResult.decision)
+      ? councilGates && (!councilResult || councilDecisionBlocksMerge(councilResult.decision))
         ? 'fail'
         : 'pass'
       : storedFindingsBlockMerge

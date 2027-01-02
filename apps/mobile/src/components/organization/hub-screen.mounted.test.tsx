@@ -9,7 +9,10 @@
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only theme-token guard, runs in node, never bundled into the app
 import { readFileSync } from 'node:fs';
 
-import { ORGANIZATION_NAME_MAX_LENGTH } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganizationBilling,
+  ORGANIZATION_NAME_MAX_LENGTH,
+} from '@kilocode/app-shared/organizations';
 import { createElement, isValidElement } from 'react';
 import { act, type TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -30,6 +33,14 @@ const MIN_REACH_DP = 44;
 /** One Tailwind spacing unit, in dp. */
 const SPACING_UNIT_DP = 4;
 
+const orgSelection = vi.hoisted(() => ({
+  isLoaded: true,
+  setOrganizationId: vi.fn(),
+}));
+const orgList = vi.hoisted(() => ({
+  orgs: [{ organizationId: 'org-1' }],
+  isLoading: false,
+}));
 const boundary = vi.hoisted(() => ({
   role: 'owner' as string,
   name: 'Acme',
@@ -68,7 +79,7 @@ vi.mock('@kilocode/app-shared/utils', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  isMoneyRole: (role: string) => role === 'owner' || role === 'admin',
+  isMoneyRole: canManageOrganizationBilling,
   useOrgBoundary: () => ({
     organizationId: 'org-1',
     role: boundary.role,
@@ -85,6 +96,9 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
       trialEndsAt: boundary.trialEndsAt,
     },
     isResolving: false,
+    contextOrganizationId: 'org-1',
+    orgs: orgList.orgs,
+    isLoading: orgList.isLoading,
   }),
   useOrgWithMembers: () => membersQuery,
   // Mirrors the hook's derivation over the same mocked membership payload: no
@@ -128,7 +142,11 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 }));
 
 vi.mock('@/lib/organization-context', () => ({
-  useOrganization: () => ({ organizationId: 'org-1', setOrganizationId: vi.fn() }),
+  useOrganization: () => ({
+    organizationId: 'org-1',
+    isLoaded: orgSelection.isLoaded,
+    setOrganizationId: orgSelection.setOrganizationId,
+  }),
 }));
 
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.kilo.test' }));
@@ -322,8 +340,10 @@ function findRenameControl(root: TestRenderer.ReactTestInstance): TestRenderer.R
   });
 }
 
-async function renderHub() {
-  const { renderer, unmount } = await renderWithProviders(createElement(OrganizationHubScreen));
+async function renderHub(organizationIdOverride?: string) {
+  const { renderer, unmount } = await renderWithProviders(
+    createElement(OrganizationHubScreen, { organizationIdOverride })
+  );
   return { renderer, unmount };
 }
 
@@ -350,6 +370,45 @@ beforeEach(() => {
   membersQuery.isError = false;
   connectivity.value = 'online';
   membersQuery.refetch.mockClear();
+  orgSelection.isLoaded = true;
+  orgSelection.setOrganizationId.mockClear();
+  orgList.orgs = [{ organizationId: 'org-1' }];
+  orgList.isLoading = false;
+});
+
+describe('Organization hub deep-link selection', () => {
+  it('waits for selection hydration and membership settlement before persisting once', async () => {
+    orgList.orgs = [{ organizationId: 'org-1' }, { organizationId: 'org-2' }];
+    orgSelection.isLoaded = false;
+
+    const unhydrated = await renderHub('org-2');
+    expect(orgSelection.setOrganizationId).not.toHaveBeenCalled();
+    unhydrated.unmount();
+
+    orgSelection.isLoaded = true;
+    orgList.isLoading = true;
+    const unsettled = await renderHub('org-2');
+    expect(orgSelection.setOrganizationId).not.toHaveBeenCalled();
+    unsettled.unmount();
+
+    orgList.isLoading = false;
+    const settled = await renderHub('org-2');
+    expect(orgSelection.setOrganizationId).toHaveBeenCalledTimes(1);
+    expect(orgSelection.setOrganizationId).toHaveBeenCalledWith('org-2');
+    settled.unmount();
+  });
+
+  it('never persists an absent or non-member organization', async () => {
+    orgList.orgs = [{ organizationId: 'org-1' }];
+
+    const absent = await renderHub();
+    expect(orgSelection.setOrganizationId).not.toHaveBeenCalled();
+    absent.unmount();
+
+    const foreign = await renderHub('org-foreign');
+    expect(orgSelection.setOrganizationId).not.toHaveBeenCalled();
+    foreign.unmount();
+  });
 });
 
 describe('Organization hub card', () => {

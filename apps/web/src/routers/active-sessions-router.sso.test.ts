@@ -9,6 +9,8 @@ const mockEffectiveMemberships = jest.fn<(...args: unknown[]) => Promise<unknown
 const mockLoadEffectiveMembershipRows = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockResolveEffectiveOrganizationSsoPolicies =
   jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockResolveEffectiveOrganizationSsoPoliciesFromRows =
+  jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockAssertOrganizationSso = jest.fn<(...args: unknown[]) => Promise<void>>();
 const mockListActiveSessions = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 
@@ -24,7 +26,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
   return {
     ...actual,
     loadEffectiveMembershipRows: (...args: unknown[]) => mockLoadEffectiveMembershipRows(...args),
-    loadEffectiveMembershipRowsForUser: (...args: unknown[]) => mockEffectiveMemberships(...args),
+    loadEffectiveMembershipSsoRows: (...args: unknown[]) => mockEffectiveMemberships(...args),
   };
 });
 
@@ -37,6 +39,8 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
     assertOrganizationSso: (...args: unknown[]) => mockAssertOrganizationSso(...args),
     resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) =>
       mockResolveEffectiveOrganizationSsoPolicies(...args),
+    resolveEffectiveOrganizationSsoPoliciesFromRows: (...args: unknown[]) =>
+      mockResolveEffectiveOrganizationSsoPoliciesFromRows(...args),
   };
 });
 
@@ -79,6 +83,7 @@ describe('active-sessions-router account-wide SSO budget', () => {
     mockEffectiveMemberships.mockReset();
     mockLoadEffectiveMembershipRows.mockReset();
     mockResolveEffectiveOrganizationSsoPolicies.mockReset();
+    mockResolveEffectiveOrganizationSsoPoliciesFromRows.mockReset();
     mockAssertOrganizationSso.mockReset();
     mockListActiveSessions.mockReset();
   });
@@ -89,7 +94,7 @@ describe('active-sessions-router account-wide SSO budget', () => {
 
   it('fails closed when a membership organization is missing from the policy map', async () => {
     mockEffectiveMemberships.mockResolvedValueOnce([{ organizationId }]);
-    mockResolveEffectiveOrganizationSsoPolicies.mockResolvedValueOnce(new Map());
+    mockResolveEffectiveOrganizationSsoPoliciesFromRows.mockResolvedValueOnce(new Map());
     const fetchSpy = jest.spyOn(global, 'fetch');
     const caller = activeSessionsRouter.createCaller({ user });
 
@@ -102,7 +107,7 @@ describe('active-sessions-router account-wide SSO budget', () => {
 
   it('reuses the membership policy map when unfiltered list filters mixed rows', async () => {
     mockEffectiveMemberships.mockResolvedValueOnce([{ organizationId }]);
-    mockResolveEffectiveOrganizationSsoPolicies.mockResolvedValueOnce(
+    mockResolveEffectiveOrganizationSsoPoliciesFromRows.mockResolvedValueOnce(
       new Map([[organizationId, { status: 'not_required', organizationId }]])
     );
     mockListActiveSessions.mockResolvedValueOnce({
@@ -116,8 +121,14 @@ describe('active-sessions-router account-wide SSO budget', () => {
     const result = await caller.list();
 
     expect(result.sessions.map(session => session.id)).toEqual(['personal', 'org']);
-    expect(mockResolveEffectiveOrganizationSsoPolicies).toHaveBeenCalledTimes(1);
-    expect(mockResolveEffectiveOrganizationSsoPolicies).toHaveBeenCalledWith([organizationId]);
+    expect(mockEffectiveMemberships).toHaveBeenCalledTimes(1);
+    expect(mockEffectiveMemberships).toHaveBeenCalledWith('user-1');
+    expect(mockResolveEffectiveOrganizationSsoPolicies).not.toHaveBeenCalled();
+    expect(mockResolveEffectiveOrganizationSsoPoliciesFromRows).toHaveBeenCalledTimes(1);
+    expect(mockResolveEffectiveOrganizationSsoPoliciesFromRows).toHaveBeenCalledWith(
+      [expect.objectContaining({ id: organizationId })],
+      [organizationId]
+    );
   });
 
   it('bounds the membership read for an unfiltered list', async () => {

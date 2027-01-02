@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { SHEET_TOUCH_SETTLE_MS } from '@/lib/sheet-touch-guard';
 
 type SheetHost = {
@@ -20,8 +21,13 @@ type SheetHost = {
  * Waiting also keeps a closed sheet's body work off the screen's renders.
  */
 export function useSheetHost(visible: boolean): SheetHost {
+  const appUnlocked = useAppUnlocked();
   const [dismissed, setDismissed] = useState(!visible);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Whether the current open occurrence reached the native sheet. Sheet never
+  // presents while App Lock is locked or loading, and never reports a dismissal
+  // for a sheet that never presented, so closing such a host drops it directly.
+  const presentedRef = useRef(false);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current === null) {
@@ -37,7 +43,20 @@ export function useSheetHost(visible: boolean): SheetHost {
     }
     clearTimer();
     setDismissed(false);
-  }, [visible, clearTimer]);
+    if (appUnlocked) {
+      presentedRef.current = true;
+    }
+  }, [visible, appUnlocked, clearTimer]);
+
+  useEffect(() => {
+    if (visible) {
+      return;
+    }
+    if (!presentedRef.current) {
+      setDismissed(true);
+    }
+    presentedRef.current = false;
+  }, [visible]);
 
   useEffect(
     () => () => {

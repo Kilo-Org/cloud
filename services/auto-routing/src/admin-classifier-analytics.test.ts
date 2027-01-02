@@ -1,10 +1,13 @@
+import { createHmac } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
-import type {
-  AutoRoutingClassifierAnalyticsResponse,
-  ClassifierOutput,
-  NormalizedClassifierInput,
+import {
+  ManualClassifyPayloadSchema,
+  manualProofMessage,
+  type AutoRoutingClassifierAnalyticsResponse,
+  type ClassifierOutput,
+  type NormalizedClassifierInput,
 } from '@kilocode/auto-routing-contracts';
 import { ClassifierRunError } from '@kilocode/auto-routing-contracts/classifier';
 import type * as ClassifierConfigModule from './classifier-config';
@@ -17,6 +20,7 @@ import { classifyOnlyHandler } from './classify-only';
 import type { HonoEnv } from './hono-env';
 
 const classifyNormalizedInput = vi.hoisted(() => vi.fn());
+const manualProofSecret = 'synthetic-manual-proof-secret-for-tests';
 
 // Synthetic classify-only rows only; the real disabled gate is covered by
 // classify-only-disabled.test.ts.
@@ -33,6 +37,13 @@ vi.mock('./model-classifier', async importOriginal => ({
 vi.mock('./secrets', async importOriginal => ({
   ...(await importOriginal<typeof SecretsModule>()),
   readAutoRoutingSecret: vi.fn(async () => 'analytics-token'),
+}));
+
+vi.mock('@kilocode/db', () => ({ getWorkerDb: vi.fn(() => ({})) }));
+vi.mock('./manual-request-label-store', () => ({
+  beginManualRequest: vi.fn(async () => true),
+  writeManualRequestLabel: vi.fn(async () => true),
+  markManualRequestLabelFailed: vi.fn(async () => true),
 }));
 
 type DataPoint = { indexes: string[]; blobs: string[]; doubles: number[] };
@@ -160,6 +171,8 @@ describe('classifier analytics decision population', () => {
     vi.stubGlobal('fetch', engine.fetch);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     env = {
+      MANUAL_REQUEST_PROOF_SECRET: manualProofSecret,
+      HYPERDRIVE: { connectionString: 'postgres://unused.test' },
       O11Y_CF_ACCOUNT_ID: 'test-account-id',
       AUTO_ROUTING_CLASSIFIER_METRICS_V2: { writeDataPoint: engine.store },
       AUTO_ROUTING_CONFIG: {
@@ -180,24 +193,40 @@ describe('classifier analytics decision population', () => {
     vi.restoreAllMocks();
   });
 
-  async function classifyOnly() {
+  async function classifyOnly(turn: 'success' | 'failure') {
     const app = new Hono<HonoEnv>();
     app.post('/classify', classifyOnlyHandler);
+    const attemptSuffix = turn === 'success' ? '1' : '2';
+    const usageId = `01900000-0000-7000-8000-00000000000${attemptSuffix}`;
+    // Distinct sessions keep the second request from using the first result's cache entry.
+    const payload = ManualClassifyPayloadSchema.parse({
+      input: normalizedInput,
+      userId: 'synthetic-user',
+      organizationId: null,
+      sessionId: `synthetic-session-${turn}`,
+      machineId: null,
+      clientRequestId: `synthetic-request-${turn}`,
+      mode: null,
+      userAgent: null,
+      bodyBytes: 0,
+      manualRequest: {
+        requestClaim: (turn === 'success' ? 'A' : 'B').repeat(42) + 'A',
+        firstUsageId: usageId,
+        usageId,
+        requestedModel: normalizedInput.requestedModel,
+        stepKind: 'first_step',
+        proof: 'A'.repeat(43),
+      },
+    });
+    payload.manualRequest.proof = createHmac('sha256', manualProofSecret)
+      .update(manualProofMessage(payload))
+      .digest('base64url');
     const response = await app.request(
       'https://auto-routing.example.test/classify',
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          input: normalizedInput,
-          userId: 'synthetic-user',
-          sessionId: null,
-          machineId: null,
-          clientRequestId: null,
-          mode: null,
-          userAgent: null,
-          bodyBytes: 0,
-        }),
+        body: JSON.stringify(payload),
       },
       env,
       { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext
@@ -297,7 +326,7 @@ describe('classifier analytics decision population', () => {
       classifierModel: MANUAL_MODEL,
       classification: manualClassification,
     });
-    await expect(classifyOnly()).resolves.toEqual({
+    await expect(classifyOnly('success')).resolves.toEqual({
       sampled: true,
       classification: manualClassification,
     });
@@ -308,7 +337,7 @@ describe('classifier analytics decision population', () => {
         failureStage: 'invalid_response',
       })
     );
-    await expect(classifyOnly()).resolves.toEqual({ sampled: true, classification: null });
+    await expect(classifyOnly('failure')).resolves.toEqual({ sampled: true, classification: null });
 
     const app = new Hono<HonoEnv>();
     app.get('/admin/classifier-analytics', classifierAnalyticsHandler);

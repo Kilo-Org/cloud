@@ -1,32 +1,24 @@
 import { z } from 'zod';
 
+import { sshSnippets } from '@/lib/persist/schema';
+
 import {
-  booleanColumn,
   booleanValue,
   readRow,
   readRows,
   requireAccountId,
+  type SqlValue,
   type SshDatabase,
+  sshRowSchema,
+  sshSelectColumns,
   updateRow,
 } from './database';
 import { getHost } from './hosts';
 import { newId } from './id';
 
-const COLUMNS = `
-  id, label, command, append_newline as appendNewline, host_id as hostId,
-  sort_order as sortOrder, created_at as createdAt, updated_at as updatedAt
-`;
+const COLUMNS = sshSelectColumns(sshSnippets);
 
-const snippetRowSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  command: z.string(),
-  appendNewline: booleanColumn,
-  hostId: z.string().nullable(),
-  sortOrder: z.number().int(),
-  createdAt: z.number(),
-  updatedAt: z.number(),
-});
+const snippetRowSchema = sshRowSchema(sshSnippets);
 
 export type SshSnippet = z.infer<typeof snippetRowSchema>;
 
@@ -139,6 +131,9 @@ export function deleteSnippet(db: SshDatabase, id: string): void {
   db.runSync('delete from ssh_snippets where id = ? and account_id = ?', [id, accountId]);
 }
 
+/** SQLite binds at most 999 parameters per statement. */
+const MAX_BOUND_PARAMETERS = 999;
+
 /**
  * Writes the list's order into `sort_order`, as one transaction.
  *
@@ -150,7 +145,11 @@ export function deleteSnippet(db: SshDatabase, id: string): void {
  */
 export function reorderSnippets(db: SshDatabase, orderedIds: readonly string[]): void {
   const accountId = requireAccountId(db);
-  const storedIds = new Set(listSnippets(db).map(snippet => snippet.id));
+  const storedIds = new Set(
+    db
+      .getAllSync<{ id: string }>('select id from ssh_snippets where account_id = ?', [accountId])
+      .map(snippet => snippet.id)
+  );
   const seen = new Set<string>();
   for (const id of orderedIds) {
     if (!storedIds.has(id) || seen.has(id)) {
@@ -161,13 +160,27 @@ export function reorderSnippets(db: SshDatabase, orderedIds: readonly string[]):
   if (seen.size !== storedIds.size) {
     throw new Error('ssh_snippets: the new order must name every snippet');
   }
+  // Each row binds its id and order twice in the CASE plus once in the IN list.
+  const chunkSize = Math.max(1, Math.floor((MAX_BOUND_PARAMETERS - 1) / 3));
   db.withTransactionSync(() => {
-    for (const [index, id] of orderedIds.entries()) {
-      db.runSync('update ssh_snippets set sort_order = ? where id = ? and account_id = ?', [
-        index,
-        id,
-        accountId,
-      ]);
+    for (let offset = 0; offset < orderedIds.length; offset += chunkSize) {
+      const chunk = orderedIds.slice(offset, offset + chunkSize);
+      const cases = chunk.map(() => 'when ? then ?').join(' ');
+      const placeholders = chunk.map(() => '?').join(', ');
+      const params: SqlValue[] = [];
+      for (const [index, id] of chunk.entries()) {
+        params.push(id, offset + index);
+      }
+      params.push(accountId);
+      for (const id of chunk) {
+        params.push(id);
+      }
+      db.runSync(
+        `update ssh_snippets
+         set sort_order = case id ${cases} else sort_order end
+         where account_id = ? and id in (${placeholders})`,
+        params
+      );
     }
   });
 }

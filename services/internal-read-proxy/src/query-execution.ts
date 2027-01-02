@@ -13,6 +13,7 @@ import type { ProxyConfig } from './env';
 import { LEASE_HARD_DEADLINE_MARGIN_MS } from './token-ledger';
 import { currentTraceContext, traceLogFields } from './trace';
 import {
+  boundedAuditErrorCode,
   encodeRouteOutput,
   type RouteConnectionRefusal,
   type RouteExecutionOutput,
@@ -108,6 +109,11 @@ function boundedErrorName(error: unknown): string {
   return 'Error';
 }
 
+function failureErrorCodeAttribute(errorCode: unknown): AuditEvent['data']['attributes'] {
+  const bounded = boundedAuditErrorCode(errorCode);
+  return bounded === undefined ? {} : { errorCode: bounded };
+}
+
 async function execute(
   executor: RouteExecutor,
   expiresAtMs: number,
@@ -116,7 +122,7 @@ async function execute(
 ): Promise<RouteExecutionOutput> {
   const hardDeadlineMs = expiresAtMs - LEASE_HARD_DEADLINE_MARGIN_MS;
   if (hardDeadlineMs - Date.now() <= 1_000) {
-    return encodeRouteOutput({ status: 'timeout' });
+    return encodeRouteOutput({ status: 'timeout' }, undefined, '57014');
   }
   try {
     return await executor({ hardDeadlineMs });
@@ -130,7 +136,11 @@ async function execute(
         ...traceLogFields(currentTraceContext()),
       })
     );
-    return encodeRouteOutput({ status: 'unavailable', retryAfterSeconds: 30 });
+    return encodeRouteOutput(
+      { status: 'unavailable', retryAfterSeconds: 30 },
+      undefined,
+      boundedErrorName(error)
+    );
   }
 }
 
@@ -257,7 +267,7 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
                 ...(output.rowCount === undefined ? {} : { rowCount: output.rowCount }),
                 ...(output.truncated === undefined ? {} : { truncated: output.truncated }),
               }
-            : {}),
+            : failureErrorCodeAttribute(output.errorCode)),
         }
       )
     );

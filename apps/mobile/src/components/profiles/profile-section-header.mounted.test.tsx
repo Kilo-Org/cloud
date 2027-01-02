@@ -9,7 +9,12 @@ import { act, TestRenderer } from '@/test/renderer';
 const PROFILES_LIST_HREF = '/(app)/(tabs)/(3_profile)/profiles' as Href;
 
 const h = vi.hoisted(() => ({
-  overview: { data: undefined as { name: string } | undefined, isPending: true },
+  metadata: {
+    profiles: [] as { id: string; name: string }[],
+    isLoading: true,
+  },
+  metadataCalls: [] as (string | undefined)[],
+  overview: vi.fn(),
   back: vi.fn(),
   canGoBack: vi.fn(() => true),
 }));
@@ -40,7 +45,11 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#000' }),
 }));
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
-  useAgentProfileOverview: () => h.overview,
+  useAgentProfileMetadataList: (organizationId?: string) => {
+    h.metadataCalls.push(organizationId);
+    return h.metadata;
+  },
+  useAgentProfileOverview: h.overview,
 }));
 
 function renderHeader(
@@ -79,13 +88,21 @@ function placeholders(renderer: TestRenderer.ReactTestRenderer): TestRenderer.Re
 
 describe('ProfileSectionHeader mounted', () => {
   beforeEach(() => {
-    h.overview = { data: undefined, isPending: true };
+    h.metadata = { profiles: [], isLoading: true };
+    h.metadataCalls = [];
+    h.overview.mockReset();
     h.back.mockReset();
     h.canGoBack.mockReturnValue(true);
   });
 
-  it('names the profile under the section title once the profile is read', () => {
-    h.overview = { data: { name: 'Shared Agency Review Profile' }, isPending: false };
+  it('names the matching profile from the metadata list without the overview read', () => {
+    h.metadata = {
+      profiles: [
+        { id: 'profile-2', name: 'Another Profile' },
+        { id: 'profile-1', name: 'Shared Agency Review Profile' },
+      ],
+      isLoading: false,
+    };
     const renderer = renderHeader({
       profileId: 'profile-1',
       organizationId: 'org-1',
@@ -95,6 +112,8 @@ describe('ProfileSectionHeader mounted', () => {
 
     expect(headerLines(renderer)).toEqual(['Profile agents', 'Shared Agency Review Profile']);
     expect(placeholders(renderer)).toHaveLength(0);
+    expect(h.metadataCalls).toEqual(['org-1']);
+    expect(h.overview).not.toHaveBeenCalled();
     renderer.unmount();
   });
 
@@ -112,7 +131,7 @@ describe('ProfileSectionHeader mounted', () => {
     expect(placeholders(renderer)).toHaveLength(1);
 
     act(() => {
-      h.overview = { data: undefined, isPending: false };
+      h.metadata = { profiles: [], isLoading: false };
       renderer.update(
         createElement(ProfileSectionHeader, {
           profileId: 'profile-1',

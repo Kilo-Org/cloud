@@ -256,7 +256,7 @@ public final class TerminalEmulator {
     private int mLastEmittedCodePoint = -1;
     private int mRepEmittedThisAppend;
 
-    public final TerminalColors mColors = new TerminalColors();
+    public final TerminalColors mColors;
 
     private static final String LOG_TAG = "TerminalEmulator";
 
@@ -313,6 +313,10 @@ public final class TerminalEmulator {
     }
 
     public TerminalEmulator(TerminalOutput session, int columns, int rows, Integer transcriptRows, TerminalSessionClient client) {
+        this(session, columns, rows, transcriptRows, client, TerminalColors.COLOR_SCHEME.mDefaultColors);
+    }
+
+    public TerminalEmulator(TerminalOutput session, int columns, int rows, Integer transcriptRows, TerminalSessionClient client, int[] defaultColors) {
         mSession = session;
         mScreen = mMainBuffer = new TerminalBuffer(columns, getTerminalTranscriptRows(transcriptRows), rows);
         mAltBuffer = new TerminalBuffer(columns, rows, rows);
@@ -320,6 +324,7 @@ public final class TerminalEmulator {
         mRows = rows;
         mColumns = columns;
         mTabStop = new boolean[mColumns];
+        mColors = new TerminalColors(defaultColors);
         reset();
     }
 
@@ -480,8 +485,36 @@ public final class TerminalEmulator {
      * @param length the number of bytes in the array to process
      */
     public void append(byte[] buffer, int length) {
+        append(buffer, 0, length);
+    }
+
+    /**
+     * Accept a range of bytes and process them without copying the range.
+     *
+     * @param buffer a byte array containing the bytes to be processed
+     * @param offset the first byte in the array to process
+     * @param length the number of bytes to process
+     */
+    public void append(byte[] buffer, int offset, int length) {
         mRepEmittedThisAppend = 0;
-        for (int i = 0; i < length; i++)
+        appendRange(buffer, offset, length);
+    }
+
+    /**
+     * Continue a logical append with another byte range without resetting the
+     * per-append CSI REP emission budget.
+     *
+     * @param buffer a byte array containing the bytes to be processed
+     * @param offset the first byte in the array to process
+     * @param length the number of bytes to process
+     */
+    public void appendContinued(byte[] buffer, int offset, int length) {
+        appendRange(buffer, offset, length);
+    }
+
+    private void appendRange(byte[] buffer, int offset, int length) {
+        int end = offset + length;
+        for (int i = offset; i < end; i++)
             processByte(buffer[i]);
     }
 
@@ -713,10 +746,10 @@ public final class TerminalEmulator {
                                 // Reverse attributes in rectangular area (DECRARA - http://www.vt100.net/docs/vt510-rm/DECRARA).
                                 boolean reverse = b == 't';
                                 // FIXME: "coordinates of the rectangular area are affected by the setting of origin mode (DECOM)".
-                                int top = Math.min(getArg(0, 1, true) - 1, effectiveBottomMargin) + effectiveTopMargin;
-                                int left = Math.min(getArg(1, 1, true) - 1, effectiveRightMargin) + effectiveLeftMargin;
-                                int bottom = Math.min(getArg(2, mRows, true) + 1, effectiveBottomMargin - 1) + effectiveTopMargin;
-                                int right = Math.min(getArg(3, mColumns, true) + 1, effectiveRightMargin - 1) + effectiveLeftMargin;
+                                int top = Math.max(0, Math.min(getArg(0, 1, true) - 1 + effectiveTopMargin, effectiveBottomMargin));
+                                int left = Math.max(0, Math.min(getArg(1, 1, true) - 1 + effectiveLeftMargin, effectiveRightMargin));
+                                int bottom = Math.min(Math.max(getArg(2, mRows, true) + effectiveTopMargin, top), effectiveBottomMargin);
+                                int right = Math.min(Math.max(getArg(3, mColumns, true) + effectiveLeftMargin, left), effectiveRightMargin);
                                 if (mArgIndex >= 4) {
                                     if (mArgIndex >= mArgs.length) mArgIndex = mArgs.length - 1;
                                     for (int i = 4; i <= mArgIndex; i++) {
@@ -2324,7 +2357,7 @@ public final class TerminalEmulator {
 
         final boolean autoWrap = isDecsetInternalBitSet(DECSET_BIT_AUTOWRAP);
         final int displayWidth = WcWidth.width(codePoint);
-        final boolean cursorInLastColumn = mCursorCol == mRightMargin - 1;
+        final boolean cursorInLastColumn = mCursorCol == mRightMargin - 1 || mCursorCol == mColumns - 1;
 
         if (autoWrap) {
             if (cursorInLastColumn && ((mAboutToAutoWrap && displayWidth == 1) || displayWidth == 2)) {
@@ -2441,12 +2474,13 @@ public final class TerminalEmulator {
 
     /** If DECSET 2004 is set, prefix paste with "\033[200~" and suffix with "\033[201~". */
     public void paste(String text) {
-        // First: Always remove escape key and C1 control characters [0x80,0x9F]:
-        text = text.replaceAll("(\u001B|[\u0080-\u009F])", "");
+        // First: Remove C0 controls except HT/LF/CR, DEL, and C1 control characters:
+        text = text.replaceAll("[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]", "");
         // Second: Replace all newlines (\n) or CRLF (\r\n) with carriage returns (\r).
         text = text.replaceAll("\r?\n", "\r");
 
         // Then: Implement bracketed paste mode if enabled:
+        if (text.isEmpty()) return;
         boolean bracketed = isDecsetInternalBitSet(DECSET_BIT_BRACKETED_PASTE_MODE);
         if (bracketed) mSession.write("\033[200~");
         mSession.write(text);

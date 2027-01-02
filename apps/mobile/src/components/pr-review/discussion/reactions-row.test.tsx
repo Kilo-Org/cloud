@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ReactionPickerSheet } from './reaction-picker-sheet';
 import { ReactionsRow } from './reactions-row';
 
 const { moveFocus } = vi.hoisted(() => ({
@@ -139,6 +140,91 @@ function expectDelayedFocusRestore(): void {
   });
   expect(moveFocus).toHaveBeenCalledTimes(1);
 }
+
+/** Mounts a row without pressing anything. */
+async function mountRow(
+  props: Partial<{
+    reactions: typeof baseReactions;
+    readOnly: boolean;
+  }> = {}
+): Promise<TestRenderer.ReactTestRenderer> {
+  let renderer: TestRenderer.ReactTestRenderer | null = null;
+  await act(async () => {
+    await Promise.resolve();
+    renderer = TestRenderer.create(
+      createElement(ReactionsRow, {
+        reactions: props.reactions ?? baseReactions,
+        onToggle: vi.fn<() => void>(),
+        readOnly: props.readOnly,
+      })
+    );
+  });
+  // Runtime safety: act() could theoretically fail without assigning.
+  // eslint-disable-next-line typescript-eslint/no-unnecessary-condition
+  if (!renderer) {
+    throw new Error('Failed to create test renderer');
+  }
+  return renderer;
+}
+
+describe('ReactionsRow picker mounting', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    moveFocus.mockClear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('mounts the picker only after the add-reaction control is first pressed', async () => {
+    const renderer = await mountRow();
+
+    expect(renderer.root.findAllByType(ReactionPickerSheet)).toHaveLength(0);
+    expect(sheetProps(renderer)).toBeUndefined();
+
+    press(renderer, p => p.accessibilityLabel === 'Add reaction');
+    expect(renderer.root.findAllByType(ReactionPickerSheet)).toHaveLength(1);
+    expect(isPickerOpen(renderer)).toBe(true);
+
+    // Closing keeps it mounted for the native dismissal and a later reopen.
+    press(renderer, p => p.accessibilityLabel === 'Close reactions');
+    finishDismiss(renderer);
+    expect(renderer.root.findAllByType(ReactionPickerSheet)).toHaveLength(1);
+    expect(sheetProps(renderer)).toBeUndefined();
+
+    // Reopening reuses the same mounted picker rather than adding another.
+    press(renderer, p => p.accessibilityLabel === 'Add reaction');
+    expect(renderer.root.findAllByType(ReactionPickerSheet)).toHaveLength(1);
+    expect(isPickerOpen(renderer)).toBe(true);
+
+    renderer.unmount();
+  });
+
+  it('never mounts the picker on read-only rows', async () => {
+    const renderer = await mountRow({ readOnly: true });
+
+    expect(renderer.root.findAllByType(ReactionPickerSheet)).toHaveLength(0);
+    expect(sheetProps(renderer)).toBeUndefined();
+    // Only the reaction pill renders; the add-reaction trigger is absent.
+    expect(
+      renderer.root.findAll(
+        node => typeof node.type === 'string' && (node.type as string) === 'Pressable'
+      )
+    ).toHaveLength(1);
+
+    renderer.unmount();
+  });
+
+  it('renders nothing for a zero-pill read-only row', async () => {
+    const renderer = await mountRow({ reactions: [], readOnly: true });
+
+    expect(renderer.toJSON()).toBeNull();
+    expect(renderer.root.findAllByType(ReactionPickerSheet)).toHaveLength(0);
+
+    renderer.unmount();
+  });
+});
 
 describe('ReactionsRow picker dismissal focus', () => {
   beforeEach(() => {

@@ -10,7 +10,7 @@
     "test:postgres": "vitest run --config vitest.postgres.config.ts",
     "test:integration": "vitest run --config vitest.workers.config.ts",
     "test:integration:watch": "vitest --config vitest.workers.config.ts",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/session-ingest/src services/session-ingest/test/postgres"
   },
   "dependencies": {
@@ -36,7 +36,7 @@
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "@useblacksmith/vitest": "catalog:",
     "drizzle-kit": "catalog:",
     "typescript": "catalog:",

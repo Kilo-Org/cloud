@@ -37,6 +37,7 @@ import { readConfig, type Env, type UtsConfig } from './env';
 import { rotationSecretName } from './manager/client';
 import { rotationManager } from './manager/key-set';
 import { identityStoreBinding } from './grants/binding';
+import { resetObservePersonalDomainSsoCache } from './grants/personal-sso';
 import { handleRequest, type MintOptions } from './http';
 import { signerForGrant } from './keys/signer-choice';
 import { resetOrgsDirectoryCache, resetSsoAuthorityCache } from './sso-authority/cache';
@@ -294,6 +295,7 @@ async function handleDevAuthorityFixture(request: Request): Promise<Response> {
   setDevOrganizations(body.data);
   resetSsoAuthorityCache();
   resetOrgsDirectoryCache();
+  resetObservePersonalDomainSsoCache();
   return jsonResponse({ organizations: body.data.length }, 200, { 'Cache-Control': 'no-store' });
 }
 

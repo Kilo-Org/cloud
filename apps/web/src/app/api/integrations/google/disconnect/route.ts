@@ -1,32 +1,20 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { z } from 'zod';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
-import {
-  assertOAuthOrganizationSso,
-  buildInteractiveOrganizationSsoContext,
-  OrganizationSsoRequiredError,
-  signedOrganizationScopeMismatchResponse,
-} from '@/lib/integrations/oauth/common';
 import { getActiveInstance, getActiveOrgInstance } from '@/lib/kiloclaw/instance-registry';
-import {
-  clearKiloClawGoogleOAuthConnection,
-  getKiloClawGoogleOAuthConnection,
-} from '@/lib/kiloclaw/google-oauth-connections';
+import { clearKiloClawGoogleOAuthConnection } from '@/lib/kiloclaw/google-oauth-connections';
 import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
-
-const OrganizationIdSchema = z.string().uuid();
-
-function buildDisconnectPath(organizationId: string | undefined, queryParam: string): string {
-  if (organizationId) {
-    return `/organizations/${organizationId}/claw/settings?${queryParam}`;
-  }
-
-  return `/claw/settings?${queryParam}`;
-}
+import {
+  buildGoogleOAuthSettingsPath,
+  GOOGLE_OAUTH_ERROR_CODE,
+  GOOGLE_OAUTH_SUCCESS_CODE,
+} from '@/lib/integrations/google/oauth-outcomes';
+import {
+  enforceGoogleOAuthOrganizationAccess,
+  resolveGoogleOAuthOrganizationIdParam,
+} from '@/lib/integrations/google/oauth-auth';
 
 function isSameOriginMutation(request: NextRequest): boolean {
   const origin = request.headers.get('origin');
@@ -44,7 +32,13 @@ export async function POST(request: NextRequest) {
 
   try {
     if (!isSameOriginMutation(request)) {
-      return NextResponse.redirect(new URL('/claw/settings?error=invalid_origin', APP_URL), 303);
+      return NextResponse.redirect(
+        new URL(
+          buildGoogleOAuthSettingsPath(undefined, 'error', GOOGLE_OAUTH_ERROR_CODE.INVALID_ORIGIN),
+          APP_URL
+        ),
+        303
+      );
     }
 
     // Disconnect revokes stored OAuth credentials, so authenticated owners can perform it after billing access expires.
@@ -57,33 +51,17 @@ export async function POST(request: NextRequest) {
     const { user } = auth;
 
     const organizationIdParam = request.nextUrl.searchParams.get('organizationId');
-    const scopeMismatch = signedOrganizationScopeMismatchResponse(auth, organizationIdParam);
-    if (scopeMismatch) return scopeMismatch;
-    if (organizationIdParam) {
-      const parsedOrgId = OrganizationIdSchema.safeParse(organizationIdParam);
-      if (!parsedOrgId.success) {
-        return NextResponse.redirect(
-          new URL('/claw/settings?error=invalid_organization', APP_URL),
-          303
-        );
-      }
-      organizationId = parsedOrgId.data;
-      await ensureMemberOrganizationAccess(user, organizationId);
-      try {
-        await assertOAuthOrganizationSso(
-          buildInteractiveOrganizationSsoContext(auth),
-          organizationId
-        );
-      } catch (error) {
-        if (error instanceof OrganizationSsoRequiredError) {
-          return NextResponse.redirect(
-            new URL(buildDisconnectPath(organizationId, 'error=unauthorized'), APP_URL),
-            303
-          );
-        }
-        throw error;
-      }
-    }
+    const resolvedOrganizationId = resolveGoogleOAuthOrganizationIdParam(
+      auth,
+      organizationIdParam,
+      { redirectStatus: 303 }
+    );
+    if (!resolvedOrganizationId.ok) return resolvedOrganizationId.response;
+    organizationId = resolvedOrganizationId.organizationId;
+    const accessResponse = await enforceGoogleOAuthOrganizationAccess(auth, organizationId, {
+      redirectStatus: 303,
+    });
+    if (accessResponse) return accessResponse;
 
     const instance = organizationId
       ? await getActiveOrgInstance(user.id, organizationId)
@@ -100,19 +78,23 @@ export async function POST(request: NextRequest) {
       });
 
       return NextResponse.redirect(
-        new URL(buildDisconnectPath(organizationId, 'error=missing_instance'), APP_URL),
+        new URL(
+          buildGoogleOAuthSettingsPath(
+            organizationId,
+            'error',
+            GOOGLE_OAUTH_ERROR_CODE.MISSING_INSTANCE
+          ),
+          APP_URL
+        ),
         303
       );
     }
 
-    const existingConnection = await getKiloClawGoogleOAuthConnection(instance.id);
-    if (existingConnection) {
-      console.log('[google-disconnect] removing connection', {
-        instanceId: instance.id,
-        userId: user.id,
-        organizationId: organizationId ?? null,
-      });
-    }
+    console.log('[google-disconnect] removing connection', {
+      instanceId: instance.id,
+      userId: user.id,
+      organizationId: organizationId ?? null,
+    });
 
     // Revoke broker credentials first so disconnect fails closed if any later
     // cleanup step errors.
@@ -122,7 +104,14 @@ export async function POST(request: NextRequest) {
     await kiloclawClient.clearGoogleOAuthConnection(user.id, instance.id);
 
     return NextResponse.redirect(
-      new URL(buildDisconnectPath(organizationId, 'success=google_disconnected'), APP_URL),
+      new URL(
+        buildGoogleOAuthSettingsPath(
+          organizationId,
+          'success',
+          GOOGLE_OAUTH_SUCCESS_CODE.GOOGLE_DISCONNECTED
+        ),
+        APP_URL
+      ),
       303
     );
   } catch (error) {
@@ -139,12 +128,24 @@ export async function POST(request: NextRequest) {
     });
 
     return NextResponse.redirect(
-      new URL(buildDisconnectPath(organizationId, 'error=disconnect_failed'), APP_URL),
+      new URL(
+        buildGoogleOAuthSettingsPath(
+          organizationId,
+          'error',
+          GOOGLE_OAUTH_ERROR_CODE.DISCONNECT_FAILED
+        ),
+        APP_URL
+      ),
       303
     );
   }
 }
 
 export async function GET() {
-  return NextResponse.redirect(new URL('/claw/settings?error=method_not_allowed', APP_URL));
+  return NextResponse.redirect(
+    new URL(
+      buildGoogleOAuthSettingsPath(undefined, 'error', GOOGLE_OAUTH_ERROR_CODE.METHOD_NOT_ALLOWED),
+      APP_URL
+    )
+  );
 }

@@ -10,6 +10,7 @@ import {
   spend_alert_settings,
 } from '@kilocode/db/schema';
 import {
+  canonicalOrganizationIdSchema,
   ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES,
   SPEND_ALERT_MIN_THRESHOLD_USD,
   SPEND_ALERT_RULE_KINDS,
@@ -85,6 +86,8 @@ export type SpendAlertSpend = {
 
 export type SpendAlertSettings = {
   scopeKey: string;
+  /** Whether the scope has a stored `spend_alert_settings` row, even with alerts off. */
+  hasSettings: boolean;
   enabled: boolean;
   rules: SpendAlertRuleView[];
   spend: SpendAlertSpend;
@@ -135,6 +138,55 @@ const DEFAULT_RULES: DefaultRulesByKind = {
 
 const RULE_KIND_ORDER: readonly SpendAlertRuleKind[] = SPEND_ALERT_RULE_KINDS;
 
+/** Shared select projection for a rule row left-joined with its live state. */
+export const spendAlertRuleColumns = {
+  kind: spend_alert_rules.kind,
+  ruleEnabled: spend_alert_rules.enabled,
+  thresholdMicrodollars: spend_alert_rules.threshold_microdollars,
+  windowHours: spend_alert_rules.window_hours,
+  multiplierBasisPoints: spend_alert_rules.multiplier_basis_points,
+  emailEnabled: spend_alert_rules.email_enabled,
+  pushEnabled: spend_alert_rules.push_enabled,
+  firing: spend_alert_rule_state.firing,
+  conditionStartedAt: spend_alert_rule_state.condition_started_at,
+  lastValueMicrodollars: spend_alert_rule_state.last_value_microdollars,
+};
+
+export type SpendAlertRuleJoinRow = {
+  kind: SpendAlertRuleKind | null;
+  ruleEnabled: boolean | null;
+  thresholdMicrodollars: number | null;
+  windowHours: number | null;
+  multiplierBasisPoints: number | null;
+  emailEnabled: boolean | null;
+  pushEnabled: boolean | null;
+  firing: boolean | null;
+  conditionStartedAt: string | null;
+  lastValueMicrodollars: number | null;
+};
+
+/**
+ * Maps a nullable left-joined rule/state row to a view, returning `null` when
+ * the settings row has no rule. The rule columns are NOT NULL once `kind` is
+ * present; the fallbacks only satisfy the left join's nullable type.
+ */
+export function mapSpendAlertRuleRow(row: SpendAlertRuleJoinRow): SpendAlertRuleView | null {
+  const kind = row.kind;
+  if (kind === null) return null;
+  return {
+    kind,
+    enabled: row.ruleEnabled ?? true,
+    thresholdMicrodollars: row.thresholdMicrodollars,
+    windowHours: row.windowHours,
+    multiplierBasisPoints: row.multiplierBasisPoints,
+    emailEnabled: row.emailEnabled ?? true,
+    pushEnabled: row.pushEnabled ?? false,
+    firing: row.firing ?? false,
+    conditionStartedAt: row.conditionStartedAt ?? null,
+    lastValueMicrodollars: row.lastValueMicrodollars ?? null,
+  };
+}
+
 export { effectivePushFor } from './push';
 
 function isDatabase(database: DbOrTx): database is Db {
@@ -179,16 +231,7 @@ export async function readSpendAlertSettings(
       .select({
         settingsEnabled: spend_alert_settings.enabled,
         ruleId: spend_alert_rules.id,
-        kind: spend_alert_rules.kind,
-        ruleEnabled: spend_alert_rules.enabled,
-        thresholdMicrodollars: spend_alert_rules.threshold_microdollars,
-        windowHours: spend_alert_rules.window_hours,
-        multiplierBasisPoints: spend_alert_rules.multiplier_basis_points,
-        emailEnabled: spend_alert_rules.email_enabled,
-        pushEnabled: spend_alert_rules.push_enabled,
-        firing: spend_alert_rule_state.firing,
-        conditionStartedAt: spend_alert_rule_state.condition_started_at,
-        lastValueMicrodollars: spend_alert_rule_state.last_value_microdollars,
+        ...spendAlertRuleColumns,
       })
       .from(spend_alert_settings)
       .leftJoin(spend_alert_rules, eq(spend_alert_rules.settings_id, spend_alert_settings.id))
@@ -200,22 +243,9 @@ export async function readSpendAlertSettings(
 
     const rulesByKind = new Map<SpendAlertRuleKind, SpendAlertRuleView>();
     for (const row of rows) {
-      const kind = row.kind;
-      if (kind === null) continue;
-      rulesByKind.set(kind, {
-        kind,
-        // The rule columns are NOT NULL once `kind` is present; the fallbacks
-        // only satisfy the left join's nullable type.
-        enabled: row.ruleEnabled ?? true,
-        thresholdMicrodollars: row.thresholdMicrodollars,
-        windowHours: row.windowHours,
-        multiplierBasisPoints: row.multiplierBasisPoints,
-        emailEnabled: row.emailEnabled ?? true,
-        pushEnabled: row.pushEnabled ?? false,
-        firing: row.firing ?? false,
-        conditionStartedAt: row.conditionStartedAt ?? null,
-        lastValueMicrodollars: row.lastValueMicrodollars ?? null,
-      });
+      const rule = mapSpendAlertRuleRow(row);
+      if (rule === null) continue;
+      rulesByKind.set(rule.kind, rule);
     }
 
     // Always return both kinds in a stable order, filling a missing rule with
@@ -226,6 +256,7 @@ export async function readSpendAlertSettings(
 
     return {
       scopeKey,
+      hasSettings: settingsRow !== undefined,
       enabled,
       rules,
       spend,
@@ -358,17 +389,14 @@ export async function authorizedBillingContacts(
   return contacts.get(organizationId) ?? { userIds: [], emails: [] };
 }
 
-const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /**
  * Postgres returns `uuid` columns in canonical lowercase. Normalize valid UUID
  * inputs to the same casing for map keys and lookups, so an uppercase scope id
  * does not miss rows the database returned in lowercase.
  */
 export function canonicalOrganizationId(organizationId: string): string {
-  return ORGANIZATION_ID_PATTERN.test(organizationId)
-    ? organizationId.toLowerCase()
-    : organizationId;
+  const parsed = canonicalOrganizationIdSchema.safeParse(organizationId);
+  return parsed.success ? parsed.data : organizationId;
 }
 
 /**
@@ -385,17 +413,16 @@ export async function authorizedBillingContactsForOrganizations(
   organizationIds: string[]
 ): Promise<Map<string, SpendAlertRecipients>> {
   const contactsByOrganizationId = new Map<string, SpendAlertRecipients>();
-  const organizationIdSet = new Set<string>();
+  const validOrganizationIds = new Set<string>();
   for (const organizationId of organizationIds) {
-    const canonicalId = canonicalOrganizationId(organizationId);
-    organizationIdSet.add(canonicalId);
+    const parsed = canonicalOrganizationIdSchema.safeParse(organizationId);
+    const canonicalId = parsed.success ? parsed.data : organizationId;
+    if (parsed.success) validOrganizationIds.add(canonicalId);
     contactsByOrganizationId.set(canonicalId, { userIds: [], emails: [] });
   }
 
-  const validOrganizationIds = [...organizationIdSet].filter(organizationId =>
-    ORGANIZATION_ID_PATTERN.test(organizationId)
-  );
-  if (validOrganizationIds.length === 0) return contactsByOrganizationId;
+  if (validOrganizationIds.size === 0) return contactsByOrganizationId;
+  const validOrganizationIdList = [...validOrganizationIds];
 
   const recipientUserIds = database
     .select({
@@ -417,7 +444,7 @@ export async function authorizedBillingContactsForOrganizations(
         eq(organization_memberships.kilo_user_id, organizations.created_by_kilo_user_id)
       )
     )
-    .where(inArray(organizations.id, validOrganizationIds))
+    .where(inArray(organizations.id, validOrganizationIdList))
     .union(
       database
         .select({
@@ -427,7 +454,7 @@ export async function authorizedBillingContactsForOrganizations(
         .from(organization_memberships)
         .where(
           and(
-            inArray(organization_memberships.organization_id, validOrganizationIds),
+            inArray(organization_memberships.organization_id, validOrganizationIdList),
             inArray(organization_memberships.role, ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES)
           )
         )

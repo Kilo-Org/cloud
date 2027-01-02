@@ -17,6 +17,7 @@ import {
   retrieveSubscription,
 } from '@/lib/stripe';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { MAX_ORGANIZATION_SEATS_MESSAGE } from '@kilocode/web-shared/lib/organizations/constants';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
 import { scheduleOrganizationPassCapacity } from '@/lib/kilo-pass-org/service';
 import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
@@ -703,6 +704,20 @@ describe('subscription checkout of an organization', () => {
     expect(getStripeSeatsCheckoutUrl).not.toHaveBeenCalled();
   });
 
+  it('rejects checkout above the shared maximum with the shared message', async () => {
+    await expect(caller().getSubscriptionStripeUrl(checkoutInput(101))).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: {
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            path: ['seats'],
+            message: MAX_ORGANIZATION_SEATS_MESSAGE,
+          }),
+        ]),
+      },
+    });
+  });
+
   it('allows checkout at the shared maximum seat count', async () => {
     jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 5, total: 10 });
     jest.mocked(getSubscriptionsForStripeCustomerId).mockResolvedValueOnce([]);
@@ -837,7 +852,8 @@ describe('seat count updates', () => {
       5,
       5,
       {},
-      expect.objectContaining({ userId: user.id })
+      expect.objectContaining({ userId: user.id }),
+      expect.objectContaining({ id: subscriptionId })
     );
     expect(scheduleOrganizationPassCapacity).not.toHaveBeenCalled();
   });
@@ -878,7 +894,8 @@ describe('seat count updates', () => {
       140,
       150,
       {},
-      expect.objectContaining({ userId: user.id })
+      expect.objectContaining({ userId: user.id }),
+      expect.objectContaining({ id: subscriptionId })
     );
   });
 
@@ -906,7 +923,8 @@ describe('seat count updates', () => {
       4,
       5,
       {},
-      expect.objectContaining({ userId: user.id })
+      expect.objectContaining({ userId: user.id }),
+      expect.objectContaining({ id: subscriptionId })
     );
     expect(scheduleOrganizationPassCapacity).toHaveBeenCalledWith({
       organizationId,
@@ -944,7 +962,8 @@ describe('seat count updates', () => {
       6,
       7,
       {},
-      expect.objectContaining({ userId: user.id })
+      expect.objectContaining({ userId: user.id }),
+      expect.objectContaining({ id: subscriptionId })
     );
     expect(scheduleOrganizationPassCapacity).toHaveBeenCalledWith({
       organizationId,
@@ -995,7 +1014,8 @@ describe('seat count updates', () => {
       6,
       5,
       {},
-      expect.objectContaining({ userId: user.id })
+      expect.objectContaining({ userId: user.id }),
+      expect.objectContaining({ id: subscriptionId })
     );
     expect(scheduleOrganizationPassCapacity).not.toHaveBeenCalled();
   });
@@ -1117,7 +1137,8 @@ describe('seat count updates', () => {
       3,
       2,
       {},
-      expect.objectContaining({ userId: user.id })
+      expect.objectContaining({ userId: user.id }),
+      expect.objectContaining({ id: subscriptionId })
     );
   });
 
@@ -1207,6 +1228,84 @@ describe('resubscribe defaults of an organization', () => {
     await expect(
       caller.getResubscribeDefaults({ organizationId: resubscribeOrgId })
     ).resolves.toEqual({ defaultSeatCount: 5, billingCycle: 'monthly' });
+  });
+
+  async function insertResubscribePurchases(activeSeatCount: number) {
+    const resubscribeOrgId = randomUUID();
+    const sharedSubscriptionId = `sub_resubscribe_${randomUUID()}`;
+    const now = Date.now();
+
+    await db.insert(organizations).values({
+      id: resubscribeOrgId,
+      name: 'Resubscribe bounds organization',
+      created_by_kilo_user_id: user.id,
+    });
+    await db.insert(organization_memberships).values({
+      organization_id: resubscribeOrgId,
+      kilo_user_id: user.id,
+      role: 'owner',
+    });
+    await db.insert(organization_seats_purchases).values([
+      {
+        organization_id: resubscribeOrgId,
+        subscription_stripe_id: sharedSubscriptionId,
+        subscription_status: 'ended',
+        seat_count: 0,
+        amount_usd: 0,
+        billing_cycle: 'yearly',
+        starts_at: new Date(now - 90 * 86_400_000).toISOString(),
+        expires_at: new Date(now - 86_400_000).toISOString(),
+      },
+      {
+        organization_id: resubscribeOrgId,
+        subscription_stripe_id: sharedSubscriptionId,
+        subscription_status: 'active',
+        seat_count: activeSeatCount,
+        amount_usd: 90,
+        billing_cycle: 'yearly',
+        created_at: new Date(now - 60 * 86_400_000).toISOString(),
+        starts_at: new Date(now - 60 * 86_400_000).toISOString(),
+        expires_at: new Date(now + 30 * 86_400_000).toISOString(),
+      },
+    ]);
+
+    return { resubscribeOrgId, sharedSubscriptionId };
+  }
+
+  it('preserves Stripe paid-only seat counts above the shared maximum', async () => {
+    const { resubscribeOrgId, sharedSubscriptionId } = await insertResubscribePurchases(5);
+    const paidItem = subscription.items.data[0]!;
+    jest.mocked(retrieveSubscription).mockReset();
+    jest.mocked(retrieveSubscription).mockResolvedValueOnce({
+      ...subscription,
+      id: sharedSubscriptionId,
+      items: {
+        ...subscription.items,
+        data: [{ ...paidItem, quantity: 150 }],
+      },
+    });
+    const caller = organizationsSubscriptionRouter.createCaller({
+      user,
+      headersList: new Headers(),
+    });
+
+    await expect(
+      caller.getResubscribeDefaults({ organizationId: resubscribeOrgId })
+    ).resolves.toEqual({ defaultSeatCount: 150, billingCycle: 'annual' });
+  });
+
+  it('preserves DB fallback seat counts above the shared maximum', async () => {
+    const { resubscribeOrgId } = await insertResubscribePurchases(150);
+    jest.mocked(retrieveSubscription).mockReset();
+    jest.mocked(retrieveSubscription).mockRejectedValueOnce(new Error('Stripe unavailable'));
+    const caller = organizationsSubscriptionRouter.createCaller({
+      user,
+      headersList: new Headers(),
+    });
+
+    await expect(
+      caller.getResubscribeDefaults({ organizationId: resubscribeOrgId })
+    ).resolves.toEqual({ defaultSeatCount: 150, billingCycle: 'annual' });
   });
 });
 

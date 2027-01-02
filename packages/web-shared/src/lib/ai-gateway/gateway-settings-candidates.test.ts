@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { byokOnlyIneligibleCandidates } from './byok-only-candidates';
 import {
@@ -1288,27 +1289,21 @@ describe('gatewaySettingsIneligibleCandidates', () => {
     });
 
     describe('Claude link', () => {
-      it.each(['connected', 'billing_unavailable'])(
-        'keeps an out-of-region Claude model when the link takes requests (%s)',
-        async () => {
-          jest.mocked(claudeBillingLinkTakesRequests).mockResolvedValue(true);
+      it('keeps an out-of-region Claude model when the link takes requests', async () => {
+        jest.mocked(claudeBillingLinkTakesRequests).mockResolvedValue(true);
 
-          await expect(ineligible([CLAUDE_US_ONLY], withKeys())).resolves.toEqual([]);
-          expect(claudeBillingLinkTakesRequests).toHaveBeenCalledWith({
-            userId: 'user-1',
-            organizationId: 'org-1',
-          });
-        }
-      );
+        await expect(ineligible([CLAUDE_US_ONLY], withKeys())).resolves.toEqual([]);
+        expect(claudeBillingLinkTakesRequests).toHaveBeenCalledWith({
+          userId: 'user-1',
+          organizationId: 'org-1',
+        });
+      });
 
-      it.each(['no link', 'a removed link', 'a link in another status'])(
-        'denies an out-of-region Claude model with %s',
-        async () => {
-          jest.mocked(claudeBillingLinkTakesRequests).mockResolvedValue(false);
+      it('denies an out-of-region Claude model when the link does not take requests', async () => {
+        jest.mocked(claudeBillingLinkTakesRequests).mockResolvedValue(false);
 
-          await expect(ineligible([CLAUDE_US_ONLY], withKeys())).resolves.toEqual([CLAUDE_US_ONLY]);
-        }
-      );
+        await expect(ineligible([CLAUDE_US_ONLY], withKeys())).resolves.toEqual([CLAUDE_US_ONLY]);
+      });
 
       it('exempts a latest alias of a Claude model, not a model of another vendor', async () => {
         jest.mocked(claudeBillingLinkTakesRequests).mockResolvedValue(true);

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useRef } from 'react';
 import { MessageSquareText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -25,20 +25,7 @@ import type { useWorktreeReview } from './useWorktreeReview';
 import { worktreeReviewScopeKey } from './worktree-review-state';
 import type { WorktreeReviewCommentFormControls } from './WorktreeReviewCommentForm';
 import { WorktreeReviewList } from './WorktreeReviewList';
-
-const OVERALL_SUMMARY_COMMIT_DEBOUNCE_MS = 250;
-
-type OverallSummaryControls = {
-  flush: () => void;
-  cancel: () => void;
-};
-
-function clearPendingTimer(timer: { current: ReturnType<typeof setTimeout> | null }) {
-  if (timer.current !== null) {
-    clearTimeout(timer.current);
-    timer.current = null;
-  }
-}
+import { useWorktreeReviewDraft, type WorktreeReviewDraftControls } from './useWorktreeReviewDraft';
 
 function OverallSummaryField({
   id,
@@ -51,83 +38,25 @@ function OverallSummaryField({
   value: string;
   disabled: boolean;
   onCommit: (value: string) => void;
-  controls: { current: OverallSummaryControls | null };
+  controls: { current: WorktreeReviewDraftControls | null };
 }) {
-  const [localValue, setLocalValue] = useState(value);
-  const syncedValue = useRef(value);
-  const committedValue = useRef(value);
-  const latestValue = useRef(value);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const disabledRef = useRef(disabled);
-  disabledRef.current = disabled;
-  const onCommitRef = useRef(onCommit);
-  onCommitRef.current = onCommit;
-  const commitRef = useRef<() => void>(() => {});
-  const cancelRef = useRef<() => void>(() => {});
-
-  commitRef.current = () => {
-    clearPendingTimer(timer);
-    const next = latestValue.current;
-    if (disabledRef.current || next === committedValue.current) return;
-    committedValue.current = next;
-    onCommitRef.current(next);
-  };
-
-  cancelRef.current = () => {
-    clearPendingTimer(timer);
-    latestValue.current = committedValue.current;
-  };
-
-  useEffect(() => {
-    if (value === syncedValue.current) return;
-    syncedValue.current = value;
-    if (value === committedValue.current) return;
-    clearPendingTimer(timer);
-    committedValue.current = value;
-    latestValue.current = value;
-    setLocalValue(value);
-  }, [value]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
-    const commitPending = () => commitRef.current();
-    const commitIfHidden = () => {
-      if (document.visibilityState === 'hidden') commitRef.current();
-    };
-    window.addEventListener('pagehide', commitPending);
-    document.addEventListener('visibilitychange', commitIfHidden);
-    return () => {
-      window.removeEventListener('pagehide', commitPending);
-      document.removeEventListener('visibilitychange', commitIfHidden);
-    };
-  }, []);
-
-  useEffect(() => {
-    controls.current = {
-      flush: () => commitRef.current(),
-      cancel: () => cancelRef.current(),
-    };
-    return () => {
-      controls.current = null;
-      clearPendingTimer(timer);
-    };
-  }, [controls]);
+  const draft = useWorktreeReviewDraft({
+    value,
+    disabled,
+    onCommit,
+    controls,
+    flushOnUnmount: false,
+  });
 
   return (
     <Textarea
       id={id}
-      value={localValue}
+      value={draft.value}
       rows={3}
       maxLength={MAX_WORKTREE_REVIEW_COMMENT_LENGTH}
       disabled={disabled}
-      onChange={event => {
-        const next = event.target.value;
-        setLocalValue(next);
-        latestValue.current = next;
-        clearPendingTimer(timer);
-        timer.current = setTimeout(() => commitRef.current(), OVERALL_SUMMARY_COMMIT_DEBOUNCE_MS);
-      }}
-      onBlur={() => commitRef.current()}
+      onChange={event => draft.onChange(event.target.value)}
+      onBlur={draft.flush}
     />
   );
 }
@@ -140,7 +69,7 @@ export function WorktreeReviewDialog({
   onOpenComment: (comment: WorktreeReviewComment) => void;
 }) {
   const overallId = useId();
-  const summaryControls = useRef<OverallSummaryControls | null>(null);
+  const summaryControls = useRef<WorktreeReviewDraftControls | null>(null);
   const editorControls = useRef<WorktreeReviewCommentFormControls | null>(null);
   const draft = review.draft;
   if (!review.visible || !draft) return null;

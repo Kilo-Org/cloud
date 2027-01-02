@@ -26,7 +26,7 @@ import {
   resolveCloneImportFailure,
 } from '@/lib/hooks/remote-instance-spawn-classifier';
 import { useHoistedOperationKey } from '@/lib/operation-key';
-import { resolveLiveInstance } from '@/lib/resolve-live-instance';
+import { resolveFreshLiveInstance, resolveLiveInstance } from '@/lib/resolve-live-instance';
 import { remoteSpawnRetryableToast, resolveRemoteSpawnFailure } from '@/lib/remote-submit-outcome';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { resolveRemoteSpawnAdmission } from '@/lib/remote-spawn-admission';
@@ -66,6 +66,7 @@ export function useRemoteSpawnDispatch({
   setRunOnInstance,
   refetchInstances,
   instanceList,
+  instancesDataUpdatedAt,
   directory,
   getSubmitPayload,
   cloneFromKiloSessionId,
@@ -120,6 +121,9 @@ export function useRemoteSpawnDispatch({
   // check "is my selection still the current one?" against real current
   // state, not a stale snapshot.
   const runOnInstanceRef = useLatestRef(runOnInstance);
+  // Freshness of the cached list, read at press time through a ref so
+  // `onStart` stays stable while always seeing the route's latest timestamp.
+  const updatedAtRef = useLatestRef(instancesDataUpdatedAt);
 
   // The reader's part in a trial refusal: the sentence follows the role, and
   // the step exists only for a role the server would let change the plan.
@@ -219,30 +223,44 @@ export function useRemoteSpawnDispatch({
         setIsResolvingInstance(false);
       };
       try {
-        // Refetch the live instance list so a rebooted host's new
-        // connectionId replaces the stale selection before spawn.
-        const freshList = await refetchInstanceList(refetchInstances, instanceList);
-        // A retry committed while this tail was awaiting owns the state now:
-        // this stale attempt's failure must not disarm its draft marker.
-        if (attemptRef.current !== attempt) {
-          return;
-        }
-        const live = resolveLiveInstance(runOnInstance, freshList);
+        // Skip the pre-spawn refetch only when the route's cached list was
+        // fetched within the stale window AND still resolves the selection by
+        // connectionId. Anything else (stale/unknown timestamp, a selection
+        // missing from the cached list, or a route that omits the timestamp)
+        // refetches exactly as before.
+        let freshList = instanceList;
+        let live = resolveFreshLiveInstance(updatedAtRef.current, runOnInstance, instanceList);
         if (live === null) {
-          // No live row matches the selection (neither the connectionId nor
-          // the name + projectName pair). Surface the retryable copy and let
-          // the next Start tap re-resolve against a refreshed list.
+          // Refetch the live instance list so a stale cache can pick up the
+          // selected connectionId before spawn.
+          freshList = await refetchInstanceList(refetchInstances, instanceList);
+          // A retry committed while this tail was awaiting owns the state now:
+          // this stale attempt's failure must not disarm its draft marker.
+          if (attemptRef.current !== attempt) {
+            return;
+          }
+          live = resolveLiveInstance(runOnInstance, freshList);
+        }
+        if (live === null) {
+          // The selected connectionId is not in the live list (disconnected
+          // or reconnected under a new connectionId). Reset the stale
+          // selection to Cloud Agent with the disconnected note, which owns
+          // the recovery copy, so the next Start does not replay the same
+          // missing target. A selection the user changed meanwhile stays put.
           settle();
-          setRemoteSpawnFailure({ retryable: true, message: remoteSpawnRetryableToast() });
           onSpawnFailedRef.current?.();
+          if (runOnInstanceRef.current?.connectionId === runOnInstance.connectionId) {
+            setRemoteSpawnFailure(null);
+            setRunOnInstance(null);
+            setShowInstanceDisconnectedNote(true);
+          }
           return;
         }
-        // The live row can differ from the press-time row (a rebooted host
-        // comes back on a new connectionId), and it can report an explicit
-        // refusal the press-time row did not. Re-run both admission checks
-        // against it, so a file payload or a clone source is never spawned on
-        // an instance that now refuses it. The attempt was already admitted at
-        // press time, so a refusal here fails it and re-arms the abandon guard.
+        // The live row can carry fresh capabilities the press-time row did
+        // not. Re-run both admission checks against it, so a file share or a
+        // clone source is never spawned on an instance that now refuses it. The
+        // attempt was already admitted at press time, so a refusal here fails
+        // it and re-arms the abandon guard.
         const liveAdmission = resolveRemoteSpawnAdmission({
           instance: live,
           payload: submitPayload,
@@ -261,13 +279,6 @@ export function useRemoteSpawnDispatch({
           return;
         }
         const selectedConnectionId = live.connectionId;
-        // A rebooted host advertises the same name + projectName on a new
-        // connectionId. Remap the selection to the live row so the spawn and
-        // a later refetch agree. The unchanged-id case keeps the same id and
-        // the same hoisted operation key.
-        if (live.connectionId !== runOnInstance.connectionId) {
-          setRunOnInstance(live);
-        }
         const operationKey = getKey(
           JSON.stringify({
             connectionId: selectedConnectionId,
@@ -360,6 +371,7 @@ export function useRemoteSpawnDispatch({
         // above). Without this check, a stale tail's reset could clobber a
         // newer, unrelated selection the user already made.
         if (runOnInstanceRef.current?.connectionId === selectedConnectionId) {
+          setRemoteSpawnFailure(null);
           setRunOnInstance(null);
           setShowInstanceDisconnectedNote(settlement.showInstanceDisconnectedNote);
         }
@@ -375,6 +387,7 @@ export function useRemoteSpawnDispatch({
     clearWatchdog,
     getSubmitPayloadRef,
     instanceList,
+    updatedAtRef,
     onCloneImportFailureRef,
     onSpawnAdmittedRef,
     onSpawnFailedRef,
@@ -397,11 +410,9 @@ export function useRemoteSpawnDispatch({
       setRunOnInstance(next);
       // A new target invalidates the previous attempt's failure.
       setRemoteSpawnFailure(null);
-      if (showInstanceDisconnectedNote) {
-        setShowInstanceDisconnectedNote(false);
-      }
+      setShowInstanceDisconnectedNote(false);
     },
-    [setRunOnInstance, showInstanceDisconnectedNote]
+    [setRunOnInstance]
   );
 
   return {

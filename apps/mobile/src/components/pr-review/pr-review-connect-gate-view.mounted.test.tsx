@@ -57,6 +57,7 @@ let queryResult: MockQueryResult = {
   refetch: vi.fn(),
 };
 const connectMutateAsync = vi.fn<() => Promise<{ authorizationUrl: string }>>();
+const invalidateQueries = vi.hoisted(() => vi.fn());
 
 vi.mock('react-i18next', async importOriginal => {
   const actual = await importOriginal<typeof ReactI18next>();
@@ -81,7 +82,7 @@ vi.mock('@tanstack/react-query', () => ({
     },
     isError: false,
   }),
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+  useQueryClient: () => ({ invalidateQueries }),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -337,6 +338,16 @@ describe('Android connect gate unmount', () => {
 describe.each(['ios', 'android'])('PR-review connect gate on %s', os => {
   beforeEach(() => {
     platform.OS = os;
+  });
+
+  it('GitHub refreshes authorization once on return without invalidating it again', async () => {
+    const pending = beginPendingLaunch();
+    const renderer = mount('github');
+    await pressConnect(renderer);
+
+    await settleLaunch(pending);
+    expect(queryResult.refetch).toHaveBeenCalledOnce();
+    expect(invalidateQueries).not.toHaveBeenCalled();
   });
 
   it.each(browserProviders)(

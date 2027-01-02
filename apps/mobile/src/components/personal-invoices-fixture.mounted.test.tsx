@@ -18,8 +18,19 @@ import { PersonalInvoicesFixture } from './personal-invoices-fixture';
 // are hoisted above static imports, so this one imports lazily.
 vi.mock('@/lib/trpc', async () => {
   const { createTRPCContext } = await import('@trpc/tanstack-react-query');
-  return createTRPCContext<MobileRouter>();
+  return {
+    ...createTRPCContext<MobileRouter>(),
+    trpcClient: {},
+  };
 });
+
+// The screen reads the shared invoice key prefix; the sentinel keeps this
+// suite off the app's tRPC client and query-client modules.
+const invoicesQueryKeysSentinel = vi.hoisted(() => ({
+  ORGANIZATION_INVOICES_QUERY_KEY: [['organizations', 'invoicesPageSentinel']] as const,
+  PERSONAL_INVOICES_QUERY_KEY: [['user', 'invoicesPageSentinel']] as const,
+}));
+vi.mock('@/lib/invoices-query-key', () => invoicesQueryKeysSentinel);
 
 const emptyStates = vi.hoisted(() => ({
   rendered: [] as {

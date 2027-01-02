@@ -353,7 +353,7 @@ The driver deletes its workspace and profile after the run.
 The entire run has a 180-second deadline. Individual step waits cannot extend it.
 
 Typecheck the driver with
-`pnpm --filter cloud-agent-next exec tsgo --noEmit -p tsconfig.profiles-local.json`.
+`pnpm --filter cloud-agent-next exec tsrs --noEmit -p tsconfig.profiles-local.json`.
 The web profile router and profile-session-config suites separately cover profile
 management, ownership, repository/default layering, and import/export contracts.
 

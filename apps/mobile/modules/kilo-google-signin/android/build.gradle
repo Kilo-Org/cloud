@@ -1,0 +1,20 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.kilogooglesignin'
+version = '1.0.0'
+
+android {
+  namespace 'expo.modules.kilogooglesignin'
+}
+
+dependencies {
+  // Keep androidx.credentials at 1.5.0: 1.6.0 removes a Kotlin default-arg synthetic constructor
+  // on CreatePublicKeyCredentialRequest that react-native-passkeys@0.4.2 compiles against.
+  implementation 'androidx.credentials:credentials:1.5.0'
+  implementation 'androidx.credentials:credentials-play-services-auth:1.5.0'
+  implementation 'com.google.android.libraries.identity.googleid:googleid:1.1.1'
+  implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
+}

@@ -1,3 +1,4 @@
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { DeviceSessionLookupError } from '@kilocode/worker-utils/device-session-auth';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { verifyKiloBearerAgainstCurrentPepper } from '@kilocode/worker-utils/kilo-token-auth';
@@ -7,10 +8,31 @@ import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-aut
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { getWorkerDb } from '@kilocode/db/client';
 import { decodeJwt } from 'jose';
-
-const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { createSingleFlightTtlCache } from './middleware/auth-lookup-cache.js';
 
 export type RuntimeAdmissionSource = 'user' | 'automation';
+
+export const ORGANIZATION_MEMBERSHIP_CACHE_MAX = 256;
+export const ORGANIZATION_MEMBERSHIP_CACHE_TTL_MS = 30_000;
+
+const organizationMembershipCache = createSingleFlightTtlCache<boolean>({
+  maxEntries: ORGANIZATION_MEMBERSHIP_CACHE_MAX,
+  ttlMs: ORGANIZATION_MEMBERSHIP_CACHE_TTL_MS,
+  // Denials are never cached so a just-granted member is admitted immediately.
+  shouldCache: member => member === true,
+});
+
+function organizationMembershipCacheKey(
+  connectionString: string,
+  userId: string,
+  organizationId: string
+): string {
+  return `${connectionString}\0${userId}\0${organizationId}`;
+}
+
+export function clearOrganizationMembershipCache(): void {
+  organizationMembershipCache.clear();
+}
 
 type LegacyCredentialClaims = {
   tokenPurpose?: string;
@@ -105,7 +127,7 @@ export async function validateKiloToken(
         }
         if (
           payload.organizationId !== undefined &&
-          !ORGANIZATION_ID_PATTERN.test(payload.organizationId)
+          !canonicalOrganizationIdSchema.safeParse(payload.organizationId).success
         ) {
           preLookupRefusal = 'malformed_organization_id';
           return false;
@@ -142,16 +164,24 @@ export async function validateKiloToken(
   }
   let organizationId: string | undefined;
   if (auth.organizationId !== undefined) {
-    organizationId = auth.organizationId.toLowerCase();
+    const normalizedOrganizationId = auth.organizationId.toLowerCase();
+    organizationId = normalizedOrganizationId;
+    const cacheKey = organizationMembershipCacheKey(
+      connectionString,
+      auth.userId,
+      normalizedOrganizationId
+    );
     let member: boolean;
     try {
-      const db = getWorkerDb(connectionString, {
-        connectionTimeoutMillis: 2_000,
-        query_timeout: 2_000,
-      });
-      member = await hasEffectiveOrganizationAccess(db, {
-        kiloUserId: auth.userId,
-        organizationId,
+      member = await organizationMembershipCache.getOrLoad(cacheKey, () => {
+        const db = getWorkerDb(connectionString, {
+          connectionTimeoutMillis: 2_000,
+          query_timeout: 2_000,
+        });
+        return hasEffectiveOrganizationAccess(db, {
+          kiloUserId: auth.userId,
+          organizationId: normalizedOrganizationId,
+        });
       });
     } catch {
       console.error(

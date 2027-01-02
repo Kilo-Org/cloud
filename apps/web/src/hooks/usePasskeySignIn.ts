@@ -10,6 +10,7 @@ import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passk
 import { PasskeyOptionsResponseSchema } from '@/components/admin/step-up/step-up-ceremony';
 import {
   PASSKEY_BROWSER_SESSION_CURRENT,
+  PASSKEY_BROWSER_SESSION_RECEIPT_PATTERN,
   PASSKEY_BROWSER_SESSION_STATUS,
   PASSKEY_BROWSER_SESSION_READY,
   PASSKEY_BROWSER_SESSION_SIGNED_IN,
@@ -58,14 +59,6 @@ export class PasskeySignInError extends Error {
 }
 
 const PasskeyRefusalSchema = z.object({ error: z.string() });
-const BrowserSessionRefusalSchema = z.object({
-  error: z.enum([
-    'different_browser_account',
-    'browser_session_ended',
-    'browser_session_refused',
-    'browser_session_unavailable',
-  ] as const satisfies readonly PasskeyBrowserSessionError[]),
-});
 const VerifiedPasskeySchema = z.object({
   ticket: z.string().optional(),
   outcome: z.string().optional(),
@@ -84,11 +77,11 @@ function browserSessionRefusal(
   body: unknown
 ): PasskeyBrowserSessionError | null {
   if (!web) return null;
-  const parsed = BrowserSessionRefusalSchema.safeParse(body);
+  const parsed = PasskeyRefusalSchema.safeParse(body);
   if (!parsed.success) return null;
-  return response.status === PASSKEY_BROWSER_SESSION_STATUS[parsed.data.error]
-    ? parsed.data.error
-    : null;
+  if (!Object.hasOwn(PASSKEY_BROWSER_SESSION_STATUS, parsed.data.error)) return null;
+  const error = parsed.data.error as PasskeyBrowserSessionError;
+  return response.status === PASSKEY_BROWSER_SESSION_STATUS[error] ? error : null;
 }
 
 async function requestAuthenticationOptions(web: boolean) {
@@ -184,7 +177,7 @@ export async function runPasskeySignIn(
         verifyResponse.status !== 200 ||
         ticket !== undefined ||
         typeof receipt !== 'string' ||
-        !/^[A-Za-z0-9_-]{43}$/.test(receipt)
+        !PASSKEY_BROWSER_SESSION_RECEIPT_PATTERN.test(receipt)
       ) {
         throw new PasskeySignInError('expired');
       }

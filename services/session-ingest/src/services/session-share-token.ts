@@ -1,5 +1,5 @@
 import { jwtVerify, SignJWT } from 'jose';
-import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
   cli_sessions_v2,
@@ -150,23 +150,22 @@ export type SessionShareTokenEnv = SessionIngestSecretsEnv & {
 };
 
 /**
- * Revoke every live public generation a deleted session published. A deletion that leaves a
- * backfilled row live would let a revoked or rotated link resolve again once the legacy row is
- * gone, so every deletion transaction that removes session rows calls this.
+ * Delete every public share generation a deleted session published, including previously revoked
+ * or rotated rows. A deletion that leaves a backfilled row would let a revoked or rotated link
+ * resolve again once the legacy row is gone, and retaining the metadata would outlive the session,
+ * so every deletion transaction that removes session rows calls this.
  */
 export async function revokeSessionShareGenerations(
-  db: Pick<WorkerDb, 'update'>,
+  db: Pick<WorkerDb, 'delete'>,
   params: { kiloUserId: string; sessionIds: readonly string[] }
 ): Promise<void> {
   if (params.sessionIds.length === 0) return;
   await db
-    .update(shared_cloud_agent_sessions)
-    .set({ revoked_at: sql`now()` })
+    .delete(shared_cloud_agent_sessions)
     .where(
       and(
         eq(shared_cloud_agent_sessions.kilo_user_id, params.kiloUserId),
-        inArray(shared_cloud_agent_sessions.session_id, [...params.sessionIds]),
-        isNull(shared_cloud_agent_sessions.revoked_at)
+        inArray(shared_cloud_agent_sessions.session_id, [...params.sessionIds])
       )
     );
 }

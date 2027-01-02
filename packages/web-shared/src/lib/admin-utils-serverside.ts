@@ -4,8 +4,13 @@ import { payment_methods } from '@kilocode/db/schema';
 import { inArray, eq, and, isNull } from 'drizzle-orm';
 import type { PaymentMethodStatus } from './payment-method-status';
 
+export type PaymentMethodStatusRow = Pick<
+  PaymentMethod,
+  'user_id' | 'deleted_at' | 'eligible_for_free_credits'
+>;
+
 export const describePaymentMethods = (
-  paymentMethods: PaymentMethod[],
+  paymentMethods: Pick<PaymentMethod, 'deleted_at' | 'eligible_for_free_credits'>[],
   user: Pick<User, 'id' | 'has_validation_novel_card_with_hold'>,
   hasReceivedAnyFreeWelcomeCredits: boolean
 ): PaymentMethodStatus => {
@@ -27,6 +32,7 @@ export const describePaymentMethods = (
 
 export async function getPaymentStatusByUserIds(userIds: string[]) {
   const paymentMethodsData = await db.query.payment_methods.findMany({
+    columns: { user_id: true, deleted_at: true, eligible_for_free_credits: true },
     where: inArray(payment_methods.user_id, userIds),
   });
 

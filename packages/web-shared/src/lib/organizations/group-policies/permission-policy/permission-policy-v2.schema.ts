@@ -15,6 +15,8 @@ import {
 } from './permission-policy.schema';
 
 export const NAMED_POLICY_V2_SCHEMA_VERSION = 2;
+export const CUSTOM_TOOL_SOURCES = ['plugin', 'project'] as const;
+export type CustomToolSource = (typeof CUSTOM_TOOL_SOURCES)[number];
 
 const MAX_LAYERS = 2 * MAX_PERMISSION_POLICY_LAYERS;
 
@@ -66,7 +68,7 @@ const permissionFields = {
     .strictObject({
       fallback: action,
       rules: z
-        .array(basicRule.extend({ source: z.enum(['plugin', 'project']).optional() }))
+        .array(basicRule.extend({ source: z.enum(CUSTOM_TOOL_SOURCES).optional() }))
         .max(MAX_PERMISSION_POLICY_RULES),
     })
     .optional(),

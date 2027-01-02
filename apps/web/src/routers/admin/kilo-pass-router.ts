@@ -29,10 +29,52 @@ import {
   type AdminActionEntry,
   adminAuditErrorCode,
   recordAdminAction,
+  recordAdminActions,
   redactEmailAddressesInAuditText,
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { superadminProcedure } from '@/lib/trpc/admin-procedures';
+import { isCurrentUserSuperadmin } from '@/lib/admin/admin-permissions';
+
+export const BULK_AUDIT_FLUSH_SIZE = 50;
+
+/**
+ * Buffers audit entries from concurrent workers and flushes them in bounded
+ * chunks. Entries arriving after the batch has settled still flush themselves,
+ * so a worker that finishes after a sibling rejects cannot strand its entry.
+ */
+export async function runWithBulkAudit<TOutcome>({
+  flushEntries,
+  run,
+  flushSize = BULK_AUDIT_FLUSH_SIZE,
+}: {
+  flushEntries: (entries: AdminActionEntry[]) => Promise<void>;
+  run: (onEntry: (entry: AdminActionEntry) => Promise<void>) => Promise<TOutcome>;
+  flushSize?: number;
+}): Promise<TOutcome> {
+  const auditBuffer: AdminActionEntry[] = [];
+  let finalized = false;
+
+  async function flushAuditBuffer(): Promise<void> {
+    if (auditBuffer.length === 0) return;
+    // Splice synchronously before awaiting so concurrent workers cannot
+    // add to the same chunk or duplicate entries already being written.
+    const chunk = auditBuffer.splice(0, auditBuffer.length);
+    await flushEntries(chunk);
+  }
+
+  try {
+    return await run(async entry => {
+      auditBuffer.push(entry);
+      if (finalized || auditBuffer.length >= flushSize) {
+        await flushAuditBuffer();
+      }
+    });
+  } finally {
+    finalized = true;
+    await flushAuditBuffer();
+  }
+}
 
 const BulkCancelSchema = z.object({
   emails: z.array(z.string().email()).min(1).max(KILO_PASS_BULK_CANCEL_MAX_EMAILS),
@@ -61,6 +103,7 @@ export async function runBulkCancelAndRefundKiloPass({
   refundLatestPayment,
   onResult,
   concurrency = 5,
+  assertActorAuthorized,
 }: {
   emails: readonly string[];
   reason: string;
@@ -71,6 +114,8 @@ export async function runBulkCancelAndRefundKiloPass({
   onResult?: (row: KiloPassBulkCancelResultRow) => Promise<void>;
   /** Maximum external Stripe calls that run in parallel. */
   concurrency?: number;
+  /** Re-checks actor authorization before each account; defaults to a primary superadmin read. */
+  assertActorAuthorized?: () => Promise<void>;
 }): Promise<{
   results: KiloPassBulkCancelResultRow[];
   summary: {
@@ -299,15 +344,38 @@ export async function runBulkCancelAndRefundKiloPass({
     activeIndexes.length,
     Math.max(1, Math.floor(Number.isFinite(concurrency) ? concurrency : 5))
   );
+  const checkActorAuthorized =
+    assertActorAuthorized ??
+    (async () => {
+      if (!(await isCurrentUserSuperadmin(adminKiloUserId))) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
+      }
+    });
   let nextActiveIndex = 0;
+  const stopState: { stopped: boolean; error: unknown } = { stopped: false, error: null };
   async function worker(): Promise<void> {
     while (true) {
+      if (stopState.stopped) return;
+      if (nextActiveIndex >= activeIndexes.length) return;
+      try {
+        await checkActorAuthorized();
+      } catch (error) {
+        if (!stopState.stopped) {
+          stopState.stopped = true;
+          stopState.error = error;
+        }
+        return;
+      }
+      if (stopState.stopped) return;
       const index = nextActiveIndex++;
       if (index >= activeIndexes.length) return;
       await processAccount(index);
     }
   }
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  if (stopState.stopped) {
+    throw stopState.error;
+  }
 
   const summary = results.reduce(
     (acc, row) => {
@@ -403,23 +471,36 @@ export const adminKiloPassRouter = createTRPCRouter({
           message: 'Block reason prefix is reserved for account deletion',
         });
       }
-      const outcome = await runBulkCancelAndRefundKiloPass({
-        emails: input.emails,
-        adminKiloUserId: ctx.user.id,
-        stripe: await getStripeClient(),
-        reason,
-        refundLatestPayment: input.refundLatestPayment,
-        onResult: async row => {
-          const entry = bulkAuditEntry(row, {
-            batchId,
+      const outcome = await runWithBulkAudit({
+        flushEntries: async chunk => {
+          await recordAdminActions(ctx, chunk);
+          recordedCount += chunk.length;
+        },
+        run: async onEntry =>
+          runBulkCancelAndRefundKiloPass({
+            emails: input.emails,
+            adminKiloUserId: ctx.user.id,
+            stripe: await getStripeClient(),
             reason,
             refundLatestPayment: input.refundLatestPayment,
-          });
-          if (entry) {
-            await recordAdminAction(ctx, entry);
-            recordedCount += 1;
-          }
-        },
+            assertActorAuthorized: async () => {
+              if (
+                !(await isCurrentUserSuperadmin(ctx.user.id, {
+                  webSessionPepper: ctx.webSessionPepper,
+                }))
+              ) {
+                throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
+              }
+            },
+            onResult: async row => {
+              const entry = bulkAuditEntry(row, {
+                batchId,
+                reason,
+                refundLatestPayment: input.refundLatestPayment,
+              });
+              if (entry) await onEntry(entry);
+            },
+          }),
       });
       if (recordedCount === 0) {
         await recordAdminAction(ctx, {

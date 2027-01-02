@@ -1,4 +1,5 @@
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
 import { type NextRequest, NextResponse } from 'next/server';
 import { webAuthnRelatedOrigins } from '@/lib/auth/webauthn-related-origins';
 
@@ -22,12 +23,12 @@ const PREFLIGHT_HEADERS = {
  * `application/json` content type, so every other answer is a refusal.
  */
 export function GET(request: NextRequest): NextResponse {
-  const document = webAuthnRelatedOrigins({
-    appUrl: APP_URL,
-    vercelEnv: process.env.VERCEL_ENV,
-    vercelTargetEnv: process.env.VERCEL_TARGET_ENV,
-    requestHost: request.headers.get('host'),
-  });
+  const document = isConfirmedVercelProduction(process.env)
+    ? webAuthnRelatedOrigins({
+        appUrl: APP_URL,
+        requestHost: request.headers.get('host'),
+      })
+    : null;
   if (!document) {
     return new NextResponse(null, {
       status: 404,

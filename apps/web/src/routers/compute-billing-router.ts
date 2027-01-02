@@ -7,7 +7,10 @@ import {
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
-import { COMPUTE_CHARGES_MAX_RANGE_MS } from '@kilocode/app-shared/cloud-agent';
+import {
+  COMPUTE_CHARGES_MAX_RANGE_MS,
+  computeHourlyUsdFromCentsPerSecond,
+} from '@kilocode/app-shared/cloud-agent';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
@@ -47,6 +50,7 @@ export const computeChargesInputSchema = z
 
 export const computeBillingRouter = createTRPCRouter({
   codeReviewRate: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(
       z.object({
         organizationId: z.uuid().optional(),
@@ -74,7 +78,10 @@ export const computeBillingRouter = createTRPCRouter({
           )
         )
         .limit(1);
-      return { ...status, hourlyUsd: rate ? Number(rate.rate) * 36 : null };
+      return {
+        ...status,
+        hourlyUsd: rate ? computeHourlyUsdFromCentsPerSecond(Number(rate.rate)) : null,
+      };
     }),
   rates: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })

@@ -1,4 +1,8 @@
-import { apiKinds } from '@kilocode/harness-sdk';
+import {
+  apiKinds,
+  completionTokenFields,
+  defaultCompletionTokenField,
+} from '@kilocode/harness-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { draftSchema } from './backend-schema';
@@ -78,6 +82,24 @@ describe('chat backend header rules', () => {
       false
     );
     expect(apiKinds).toStrictEqual(['messages', 'responses', 'chat_completions']);
+  });
+
+  it('accepts every canonical completion token field and refuses an unknown one', () => {
+    for (const completionTokenField of completionTokenFields) {
+      expect(draftSchema.safeParse({ ...draft, apiKey: 'key', completionTokenField }).success).toBe(
+        true
+      );
+    }
+    expect(
+      draftSchema.safeParse({ ...draft, apiKey: 'key', completionTokenField: 'unknown' }).success
+    ).toBe(false);
+    expect(completionTokenFields).toStrictEqual(['max_completion_tokens', 'max_tokens']);
+  });
+
+  it('defaults completionTokenField to the canonical default when omitted', () => {
+    const parsed = draftSchema.parse({ ...draft, apiKey: 'key' });
+    expect(parsed.completionTokenField).toBe(defaultCompletionTokenField);
+    expect(defaultCompletionTokenField).toBe('max_completion_tokens');
   });
 
   it('refuses only that key: a plain header still parses and saves', () => {

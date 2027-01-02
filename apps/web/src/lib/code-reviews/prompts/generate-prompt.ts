@@ -19,6 +19,7 @@ import DEFAULT_PROMPT_TEMPLATE_GITHUB from '@/lib/code-reviews/prompts/default-p
 import DEFAULT_PROMPT_TEMPLATE_GITLAB from '@/lib/code-reviews/prompts/default-prompt-template-gitlab.json';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { CodeReviewPlatform } from '@/lib/code-reviews/core/schemas';
+import { getReviewFixSessionUrl } from '@/lib/code-reviews/fix-session-links';
 import { getPlatformConfig } from './platform-helpers';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { sanitizeUserInput } from './prompt-utils';
@@ -499,7 +500,7 @@ export async function generateReviewPrompt(
   // 13. Fix link (dynamic - only if reviewId provided)
   if (reviewId) {
     const baseUrl = process.env.NEXTAUTH_URL || 'https://kilo.ai';
-    const fixLink = `${baseUrl}/cloud-agent-fork/review/${reviewId}`;
+    const fixLink = getReviewFixSessionUrl(baseUrl, reviewId);
     prompt += template.fixLinkTemplate.replace(/{FIX_LINK}/g, fixLink) + '\n\n';
   }
 

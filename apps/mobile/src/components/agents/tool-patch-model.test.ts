@@ -6,7 +6,12 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { describe, expect, it, vi } from 'vitest';
 
-import { buildToolPatchModel, listPatchFilePaths } from './tool-patch-model';
+import {
+  buildToolPatchModel,
+  flattenPatchRows,
+  listPatchFilePaths,
+  type ToolPatchFile,
+} from './tool-patch-model';
 
 function mustBe<T>(value: T | null, message: string): NonNullable<T> {
   if (value == null) {
@@ -540,6 +545,31 @@ garbage
 ${ENVELOPE.close}`;
     expect(buildToolPatchModel(makePatchPart('apply_patch', patchText))).toBeNull();
   });
+
+  it('does not split or replace all on the full patch text for large capped patches', () => {
+    const body = updateFileWithContextLines('src/big.ts', PATCH_TOTAL_LINE_CAP + 500);
+    const patchText = `${ENVELOPE.open}${body}\n${ENVELOPE.close}`;
+    const splitSpy = vi.spyOn(String.prototype, 'split');
+    const replaceAllSpy = vi.spyOn(String.prototype, 'replaceAll');
+    try {
+      const model = mustBe(buildToolPatchModel(makePatchPart('apply_patch', patchText)), 'model');
+      expect(model.truncated).toBe(true);
+      expect(model.files).toHaveLength(1);
+      const file = model.files[0];
+      if (!file) {
+        throw new Error('file missing');
+      }
+      expect(file.lines).toHaveLength(PATCH_FILE_LINE_CAP);
+      expect(file.lines.at(-1)).toMatchObject({ type: 'context', text: 'line500' });
+      const receivesFullPatch = (spy: { mock: { contexts: unknown[] } }) =>
+        spy.mock.contexts.some(context => String(context) === patchText);
+      expect(receivesFullPatch(splitSpy)).toBe(false);
+      expect(receivesFullPatch(replaceAllSpy)).toBe(false);
+    } finally {
+      splitSpy.mockRestore();
+      replaceAllSpy.mockRestore();
+    }
+  });
 });
 
 describe('shared apply-patch grammar', () => {
@@ -672,5 +702,58 @@ ${ENVELOPE.close}`;
       splitSpy.mockRestore();
       replaceAllSpy.mockRestore();
     }
+  });
+});
+
+describe('flattenPatchRows', () => {
+  function file(
+    path: string,
+    operation: ToolPatchFile['operation'],
+    lineCount: number
+  ): ToolPatchFile {
+    return {
+      path,
+      operation,
+      lines: Array.from({ length: lineCount }, (_, index) => ({
+        type: 'add' as const,
+        newLine: index + 1,
+        text: `line ${index}`,
+        noNewlineAtEndOfFile: false as const,
+      })),
+      language: null,
+    };
+  }
+
+  it('emits one header per retained file followed by its lines in order', () => {
+    const rows = flattenPatchRows([
+      file('src/a.ts', 'update', 2),
+      file('src/empty-add.ts', 'add', 0),
+      file('src/gone.ts', 'delete', 0),
+    ]);
+    expect(
+      rows.map(row =>
+        row.kind === 'header'
+          ? [row.kind, row.file.path, row.fileIndex]
+          : [row.kind, row.line.text, row.fileIndex, row.lineIndex]
+      )
+    ).toEqual([
+      ['header', 'src/a.ts', 0],
+      ['line', 'line 0', 0, 0],
+      ['line', 'line 1', 0, 1],
+      ['header', 'src/empty-add.ts', 1],
+      ['header', 'src/gone.ts', 2],
+    ]);
+  });
+
+  it('represents every retained row exactly once as a structural work count', () => {
+    const files = [
+      file('src/a.ts', 'update', 5),
+      file('src/b.ts', 'add', 0),
+      file('src/c.ts', 'update', 3),
+    ];
+    const rows = flattenPatchRows(files);
+    expect(rows).toHaveLength(
+      files.length + files.reduce((sum, item) => sum + item.lines.length, 0)
+    );
   });
 });

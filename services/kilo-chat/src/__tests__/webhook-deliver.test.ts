@@ -157,6 +157,45 @@ describe('deliverToBot', () => {
     expect(notifyDeliveryFailed).toHaveBeenCalledWith('msg-1');
   });
 
+  it('does not retry when the bot is definitely stopped or unreachable', async () => {
+    const deliverChatWebhook = vi
+      .fn()
+      .mockRejectedValue(new Error('Instance for sandbox-1 is not running (status=stopped)'));
+    const notifyDeliveryFailed = vi.fn().mockResolvedValue({ ok: true, changed: true });
+    const env = makeEnvWithConvStub(deliverChatWebhook, notifyDeliveryFailed);
+
+    await deliverToBot(env, makeMsg());
+
+    expect(deliverChatWebhook).toHaveBeenCalledTimes(1);
+    expect(notifyDeliveryFailed).toHaveBeenCalledWith('msg-1');
+  });
+
+  it('does not retry when the bot rejects with a definite 4xx', async () => {
+    const deliverChatWebhook = vi
+      .fn()
+      .mockRejectedValue(new Error('Webhook forward failed: 404 Not Found'));
+    const notifyDeliveryFailed = vi.fn().mockResolvedValue({ ok: true, changed: true });
+    const env = makeEnvWithConvStub(deliverChatWebhook, notifyDeliveryFailed);
+
+    await deliverToBot(env, makeMsg());
+
+    expect(deliverChatWebhook).toHaveBeenCalledTimes(1);
+    expect(notifyDeliveryFailed).toHaveBeenCalledWith('msg-1');
+  });
+
+  it('still retries transient 5xx responses', async () => {
+    const deliverChatWebhook = vi
+      .fn()
+      .mockRejectedValue(new Error('Webhook forward failed: 503 Service Unavailable'));
+    const notifyDeliveryFailed = vi.fn().mockResolvedValue({ ok: true, changed: true });
+    const env = makeEnvWithConvStub(deliverChatWebhook, notifyDeliveryFailed);
+
+    await deliverToBot(env, makeMsg());
+
+    expect(deliverChatWebhook).toHaveBeenCalledTimes(3);
+    expect(notifyDeliveryFailed).toHaveBeenCalledWith('msg-1');
+  });
+
   it('succeeds on retry without notifying failure', async () => {
     const deliverChatWebhook = vi
       .fn()
@@ -339,6 +378,60 @@ describe('deliverActionExecutedToBot', () => {
     });
 
     expect(deliverChatWebhook).toHaveBeenCalledTimes(3);
+    const after = await stub.listMessages({ limit: 10 });
+    const message = after.messages.find(m => m.id === messageId);
+    if (!message) {
+      throw new Error('Expected action message to remain stored');
+    }
+    const actionsBlock = message.content.find(block => block.type === 'actions');
+    if (!actionsBlock || actionsBlock.type !== 'actions') {
+      throw new Error('Expected actions block to remain stored');
+    }
+    expect(actionsBlock.resolved).toBeUndefined();
+    expect(pushEvent).toHaveBeenCalledWith(
+      userId,
+      `/kiloclaw/${sandboxId}/${conversationId}`,
+      'action.delivery_failed',
+      { conversationId, messageId, groupId: 'g1' }
+    );
+  });
+
+  it('does not retry action delivery when the bot is definitely stopped', async () => {
+    const { sandboxId, conversationId, userId, botId, messageId, stub } =
+      await setupActionMessage();
+
+    const deliverChatWebhook = vi
+      .fn()
+      .mockRejectedValue(
+        new Error('Instance for sandbox-action-delivery is not running (status=stopped)')
+      );
+    const pushEvent = vi.fn().mockResolvedValue(false);
+    const failingEnv = {
+      ...env,
+      KILOCLAW: {
+        fetch: env.KILOCLAW.fetch.bind(env.KILOCLAW),
+        connect: env.KILOCLAW.connect.bind(env.KILOCLAW),
+        deliverChatWebhook,
+      } satisfies Env['KILOCLAW'],
+      EVENT_SERVICE: {
+        fetch: env.EVENT_SERVICE.fetch.bind(env.EVENT_SERVICE),
+        connect: env.EVENT_SERVICE.connect.bind(env.EVENT_SERVICE),
+        pushEvent,
+      } satisfies Env['EVENT_SERVICE'],
+    } satisfies Env;
+
+    await deliverActionExecutedToBot(failingEnv, {
+      type: 'action.executed',
+      targetBotId: botId,
+      conversationId,
+      messageId,
+      groupId: 'g1',
+      value: 'allow-once',
+      executedBy: userId,
+      executedAt: '2026-05-01T00:00:00.000Z',
+    });
+
+    expect(deliverChatWebhook).toHaveBeenCalledTimes(1);
     const after = await stub.listMessages({ limit: 10 });
     const message = after.messages.find(m => m.id === messageId);
     if (!message) {

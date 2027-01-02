@@ -1,4 +1,5 @@
 import type { BuilderRefusal } from './builder-errors.js';
+import { IDEMPOTENCY_WINDOW_MS } from '../constants.js';
 import type { BuilderPreparation } from './builder-preparation.js';
 import type { StartupFailureCode } from '../sandbox-control/startup-failure.js';
 import { buildStartupFailureDetail } from './build-startup-failure.js';
@@ -112,6 +113,7 @@ export type CoordinatorEnvironment = {
     commands: readonly string[];
     sandboxAllocation: string | null;
     egressMode: ProfileBuildInput['egressMode'];
+    cacheConnection?: boolean;
   }): Promise<BuildTargetResolution>;
 };
 
@@ -228,12 +230,32 @@ export type SnapshotResolution = {
 };
 
 const ACTIVE_RUNNER_STATES: readonly BuildState[] = ['preparing'];
+const MEMBER_AUTHORIZATION_CONCURRENCY = 8;
 const CAPTURE_POLL_MS = 15_000;
 const LEASE_RENEW_INTERVAL_MS = 60_000;
 /** Retry a `/v1` entitlement lookup that was unavailable; the build deadline bounds the wait. */
 const V1_ADMISSION_RETRY_MS = 30_000;
-/** A `/v1` build request id resolves to its build for the same window as the idempotency ledger. */
-const BUILD_REQUEST_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
+/**
+ * The next wakeup time for an active build, or null when it needs none. Shared
+ * with cold-start recovery so a queued build whose alarm was lost is re-armed
+ * without replacing an earlier valid alarm for other work.
+ */
+export function nextBuildAlarmAt(build: BuildRow, now: number): number | null {
+  switch (build.state) {
+    case 'queued':
+      return Math.min(now + PREPARING_TICK_MS, build.deadline_at);
+    case 'publishing':
+      return Math.min(now + PREPARING_TICK_MS, build.deadline_at);
+    case 'preparing':
+      return Math.min(now + PREPARING_TICK_MS, build.deadline_at);
+    case 'capturing':
+      return now + CAPTURE_POLL_MS;
+    case 'stopping':
+      return build.next_cleanup_at ?? now;
+    default:
+      return null;
+  }
+}
 
 type V1Check =
   | { kind: 'allowed'; admission?: FreshBillingAdmission; freshAdmission: boolean }
@@ -274,7 +296,7 @@ export class EnvironmentBuildCoordinator {
   }): Promise<EnvironmentBuildRequestResult> {
     const { store } = this.deps;
     store.bindEnvironment(this.environmentId);
-    store.pruneRequestReceipts(this.deps.now() - BUILD_REQUEST_RECEIPT_TTL_MS);
+    store.pruneRequestReceipts(this.deps.now() - IDEMPOTENCY_WINDOW_MS);
     if (this.deps.unsupportedReason(request.owner) !== null) {
       return { status: 'rejected', reason: 'unsupported_provider' };
     }
@@ -284,14 +306,18 @@ export class EnvironmentBuildCoordinator {
     const receipt = store.requestReceipt(request.requestId);
     if (receipt !== null) {
       const existing = store.build(receipt.build_id);
-      return existing === null
-        ? { status: 'rejected', reason: 'not_found' }
-        : { status: 'accepted', buildId: existing.id, created: false };
+      if (existing === null) return { status: 'rejected', reason: 'not_found' };
+      await this.recoverBuildWakeup(existing);
+      return { status: 'accepted', buildId: existing.id, created: false };
     }
     const replay = store.buildByRequest(request.requestId);
-    if (replay !== null) return { status: 'accepted', buildId: replay.id, created: false };
+    if (replay !== null) {
+      await this.recoverBuildWakeup(replay);
+      return { status: 'accepted', buildId: replay.id, created: false };
+    }
     const active = store.activeBuild();
     if (active !== null) {
+      await this.recoverBuildWakeup(active);
       if (active.state === 'stopping') {
         return { status: 'conflict', reason: 'cleanup_pending', buildId: active.id };
       }
@@ -304,14 +330,6 @@ export class EnvironmentBuildCoordinator {
         return { status: 'accepted', buildId: active.id, created: false };
       }
       return { status: 'conflict', reason: 'build_in_progress', buildId: active.id };
-    }
-    const reference = await this.currentReference();
-    if (reference === null) {
-      store.markDeleted(this.deps.now());
-      return { status: 'rejected', reason: 'not_found' };
-    }
-    if (reference.configurationRevision !== request.expectedRevision) {
-      return { status: 'conflict', reason: 'revision_changed', buildId: null };
     }
     const input = await this.deps.environment.buildInput(this.environmentId);
     if (input === null) {
@@ -370,19 +388,28 @@ export class EnvironmentBuildCoordinator {
    * was accepted, but history pruning removed its build, so a retry answers 404 instead of
    * starting a fresh balance and target admission.
    */
-  acceptedBuild(
+  async acceptedBuild(
     requestId: string
-  ): { kind: 'none' } | { kind: 'accepted'; buildId: string } | { kind: 'pruned' } {
+  ): Promise<{ kind: 'none' } | { kind: 'accepted'; buildId: string } | { kind: 'pruned' }> {
     const receipt = this.deps.store.requestReceipt(requestId);
     if (receipt === null) return { kind: 'none' };
     // The idempotency window is enforced on lookup too: an idle coordinator never expires
     // receipts, so a very old retry must not resolve one.
-    if (receipt.created_at < this.deps.now() - BUILD_REQUEST_RECEIPT_TTL_MS) {
-      this.deps.store.pruneRequestReceipts(this.deps.now() - BUILD_REQUEST_RECEIPT_TTL_MS);
+    if (receipt.created_at < this.deps.now() - IDEMPOTENCY_WINDOW_MS) {
+      this.deps.store.pruneRequestReceipts(this.deps.now() - IDEMPOTENCY_WINDOW_MS);
       return { kind: 'none' };
     }
     const build = this.deps.store.build(receipt.build_id);
-    return build === null ? { kind: 'pruned' } : { kind: 'accepted', buildId: build.id };
+    if (build === null) return { kind: 'pruned' };
+    await this.recoverBuildWakeup(build);
+    return { kind: 'accepted', buildId: build.id };
+  }
+
+  /** Re-arm the next wakeup for an active build when an alarm may have been lost. */
+  private async recoverBuildWakeup(build: BuildRow): Promise<void> {
+    if (isTerminal(build.state)) return;
+    const next = nextBuildAlarmAt(build, this.deps.now());
+    if (next !== null) await this.deps.armAlarm(next);
   }
 
   /**
@@ -500,29 +527,58 @@ export class EnvironmentBuildCoordinator {
     );
     const record: BuildInputRecord = buildInputRecordOf(input, target);
     const runtimeRelease = await this.deps.provider.runtimeReleaseId();
-    const result = this.deps.transaction((): AdmitResult => {
+    type AdmissionDecision =
+      | { kind: 'insert' }
+      | { kind: 'coalesce'; buildId: string }
+      | { kind: 'result'; result: AdmitResult };
+    const evaluate = (): AdmissionDecision => {
       if (this.deps.store.environment()?.deletedAt != null) {
-        return { kind: 'environment_deleted' };
+        return { kind: 'result', result: { kind: 'environment_deleted' } };
       }
       const receipt = this.deps.store.requestReceipt(requestId);
       if (receipt !== null) {
         const existing = this.deps.store.build(receipt.build_id);
-        return existing === null ? { kind: 'pruned' } : { kind: 'existing', buildId: existing.id };
+        return {
+          kind: 'result',
+          result:
+            existing === null ? { kind: 'pruned' } : { kind: 'existing', buildId: existing.id },
+        };
       }
       const replay = this.deps.store.buildByRequest(requestId);
-      if (replay !== null) return { kind: 'existing', buildId: replay.id };
+      if (replay !== null) {
+        return { kind: 'result', result: { kind: 'existing', buildId: replay.id } };
+      }
       const active = this.deps.store.activeBuild();
       if (active !== null) {
         if (active.state === 'stopping') {
-          return { kind: 'conflict', reason: 'cleanup_pending', buildId: active.id };
+          return {
+            kind: 'result',
+            result: { kind: 'conflict', reason: 'cleanup_pending', buildId: active.id },
+          };
         }
         if (active.revision === input.reference.configurationRevision) {
-          if (admission === 'sandbox_v1') {
-            this.deps.store.insertRequestReceipt(requestId, active.id, now);
-          }
-          return { kind: 'existing', buildId: active.id };
+          return { kind: 'coalesce', buildId: active.id };
         }
-        return { kind: 'conflict', reason: 'build_in_progress', buildId: active.id };
+        return {
+          kind: 'result',
+          result: { kind: 'conflict', reason: 'build_in_progress', buildId: active.id },
+        };
+      }
+      return { kind: 'insert' };
+    };
+    const preview = evaluate();
+    // Couple admission and the alarm by arming before the queued row commits. A failed
+    // alarm write aborts admission cleanly, and a crash after commit still leaves a
+    // wakeup armed. The transaction re-checks state after the alarm await.
+    if (preview.kind === 'insert') await this.deps.armAlarm(now);
+    const result = this.deps.transaction((): AdmitResult => {
+      const decision = evaluate();
+      if (decision.kind === 'result') return decision.result;
+      if (decision.kind === 'coalesce') {
+        if (admission === 'sandbox_v1') {
+          this.deps.store.insertRequestReceipt(requestId, decision.buildId, now);
+        }
+        return { kind: 'existing', buildId: decision.buildId };
       }
       this.deps.store.insertBuild({
         id: buildId,
@@ -553,8 +609,17 @@ export class EnvironmentBuildCoordinator {
       }
       return { kind: 'admitted', buildId };
     });
-    if (result.kind !== 'admitted') return result;
-    await this.deps.armAlarm(now);
+    if (result.kind !== 'admitted') {
+      if (result.kind === 'existing' || result.kind === 'conflict') {
+        const existing = this.deps.store.build(result.buildId);
+        if (existing !== null) await this.recoverBuildWakeup(existing);
+      }
+      return result;
+    }
+    // Verify the wakeup still exists after commit; an alarm consumed concurrently while the
+    // pre-commit write was pending must not strand the newly committed queued build.
+    const admitted = this.deps.store.build(result.buildId);
+    if (admitted !== null) await this.recoverBuildWakeup(admitted);
     this.deps.log('Environment build admitted', {
       environmentId: this.environmentId,
       buildId,
@@ -647,7 +712,13 @@ export class EnvironmentBuildCoordinator {
       now,
       current
     )
-      ? await this.admitAutomatic(request.reference, request.actorUserId, request.admission)
+      ? await this.admitAutomatic(
+          request.reference,
+          input,
+          target.target,
+          request.actorUserId,
+          request.admission
+        )
       : ({ status: 'not_needed' } as const);
     if (admission.status === 'skipped' && admission.reason === 'environment_deleted') {
       return {
@@ -676,6 +747,8 @@ export class EnvironmentBuildCoordinator {
 
   private async admitAutomatic(
     reference: EnvironmentScope,
+    input: ProfileBuildInput,
+    target: EnvironmentBuildTarget,
     actorUserId: string,
     admission: BuildAdmission | undefined
   ): Promise<SnapshotAdmission> {
@@ -697,6 +770,7 @@ export class EnvironmentBuildCoordinator {
     }
     const active = store.activeBuild();
     if (active !== null) {
+      await this.recoverBuildWakeup(active);
       if (active.state === 'stopping') return { status: 'skipped', reason: 'cleanup_pending' };
       if (active.revision === reference.configurationRevision) {
         return sameEnvironmentScope(parseBuildInput(active).reference, reference)
@@ -710,28 +784,16 @@ export class EnvironmentBuildCoordinator {
       this.deps.now()
     );
     if (!backoff.admit) return { status: 'skipped', reason: 'backoff', retryAt: backoff.retryAt };
-    const input = await this.deps.environment.buildInput(this.environmentId);
-    if (
-      input === null ||
-      input.reference.configurationRevision !== reference.configurationRevision
-    ) {
+    if (input.reference.configurationRevision !== reference.configurationRevision) {
       return { status: 'skipped', reason: 'revision_superseded' };
     }
-    const target = await this.deps.environment.buildTarget({
-      reference: input.reference,
-      repoFullName: input.repoFullName,
-      commands: input.commands,
-      sandboxAllocation: input.sandboxAllocation,
-      egressMode: input.egressMode,
-    });
-    if (!target.ok) return { status: 'skipped', reason: 'unsupported' };
-    if (networkSecretBuildRejection(input.networkSecrets, target.target))
+    if (networkSecretBuildRejection(input.networkSecrets, target))
       return { status: 'skipped', reason: 'unsupported' };
     if (admission === 'sandbox_v1' && this.deps.sandboxV1Admission !== undefined) {
       const entitled = await this.deps.sandboxV1Admission({
         owner: input.reference.owner,
         actorUserId,
-        target: target.target,
+        target,
         recordedAdmission: false,
       });
       if (!entitled.ok) {
@@ -747,7 +809,7 @@ export class EnvironmentBuildCoordinator {
     try {
       admitted = await this.admit(
         input,
-        target.target,
+        target,
         `session:${reference.configurationRevision}:${this.deps.uuid()}`,
         'session',
         actorUserId,
@@ -795,7 +857,9 @@ export class EnvironmentBuildCoordinator {
    * resolved now. A transient resolver failure must not fail the read or mark
    * the published snapshot incompatible.
    */
-  private async currentTarget(): Promise<BuildTargetResolution | null | 'unknown'> {
+  private async currentTarget(
+    cacheConnection = false
+  ): Promise<BuildTargetResolution | null | 'unknown'> {
     try {
       const input = await this.deps.environment.buildInput(this.environmentId);
       if (input === null) return null;
@@ -805,6 +869,7 @@ export class EnvironmentBuildCoordinator {
         commands: input.commands,
         sandboxAllocation: input.sandboxAllocation,
         egressMode: input.egressMode,
+        cacheConnection,
       });
     } catch (error) {
       this.deps.log('Environment build target is temporarily unavailable', {
@@ -821,7 +886,8 @@ export class EnvironmentBuildCoordinator {
   ): Promise<EnvironmentBuildStatus> {
     const { store } = this.deps;
     const now = this.deps.now();
-    const target = await this.currentTarget();
+    const activeBeforeTarget = store.activeBuild();
+    const target = await this.currentTarget(activeBeforeTarget !== null);
     const active = store.activeBuild();
     const latest = store.latestTerminal();
     const published = store.published();
@@ -1242,23 +1308,8 @@ export class EnvironmentBuildCoordinator {
   }
 
   private nextAlarm(): number | null {
-    const now = this.deps.now();
     const active = this.deps.store.activeBuild();
-    if (active === null) return null;
-    switch (active.state) {
-      case 'queued':
-        return Math.min(now + PREPARING_TICK_MS, active.deadline_at);
-      case 'publishing':
-        return Math.min(now + PREPARING_TICK_MS, active.deadline_at);
-      case 'preparing':
-        return Math.min(now + PREPARING_TICK_MS, active.deadline_at);
-      case 'capturing':
-        return now + CAPTURE_POLL_MS;
-      case 'stopping':
-        return active.next_cleanup_at ?? now;
-      default:
-        return null;
-    }
+    return active === null ? null : nextBuildAlarmAt(active, this.deps.now());
   }
 
   private async advance(build: BuildRow): Promise<void> {
@@ -1326,13 +1377,52 @@ export class EnvironmentBuildCoordinator {
   ): Promise<'ok' | 'unavailable' | 'unauthorized'> {
     const members = buildInputMembers(input);
     if (members.length === 0) return 'unauthorized';
-    for (const member of members) {
-      const git = await this.deps.environment.gitSource({
-        reference: input.reference,
-        member,
-        actorUserId,
-      });
-      if (!git.ok) return git.reason === 'unavailable' ? 'unavailable' : 'unauthorized';
+    const lookup = (member: EnvironmentReferenceRepository) => {
+      try {
+        return this.deps.environment
+          .gitSource({ reference: input.reference, member, actorUserId })
+          .then(
+            git => ({ kind: 'result' as const, git }),
+            (error: unknown) => ({ kind: 'threw' as const, error })
+          );
+      } catch (error) {
+        return Promise.resolve({ kind: 'threw' as const, error });
+      }
+    };
+    for (let offset = 0; offset < members.length; offset += MEMBER_AUTHORIZATION_CONCURRENCY) {
+      const batch = members.slice(offset, offset + MEMBER_AUTHORIZATION_CONCURRENCY);
+      const platformCounts = new Map<
+        EnvironmentReferenceRepository['identity']['platform'],
+        number
+      >();
+      for (const member of batch) {
+        const platform = member.identity.platform;
+        platformCounts.set(platform, (platformCounts.get(platform) ?? 0) + 1);
+      }
+      const outcomes = batch.map(member => ({ member, pending: lookup(member) }));
+      for (const { member, pending } of outcomes) {
+        const outcome = await pending;
+        if (outcome.kind === 'threw') throw outcome.error;
+        let git = outcome.git;
+        if (
+          !git.ok &&
+          git.reason === 'unavailable' &&
+          (member.identity.platform === 'gitlab' || member.identity.platform === 'bitbucket') &&
+          (platformCounts.get(member.identity.platform) ?? 0) > 1
+        ) {
+          // Siblings sharing one OAuth integration can pass the refresh precheck
+          // together, then lose the exchange-lease race and report unavailable.
+          // Wait for the batch to settle so a winning sibling has stored the new
+          // credential, then retry once to reuse it instead of deferring the build.
+          await Promise.all(outcomes.map(entry => entry.pending));
+          const retried = await lookup(member);
+          if (retried.kind === 'threw') throw retried.error;
+          git = retried.git;
+        }
+        if (!git.ok) {
+          return git.reason === 'unavailable' ? 'unavailable' : 'unauthorized';
+        }
+      }
     }
     return 'ok';
   }
@@ -1602,6 +1692,10 @@ export class EnvironmentBuildCoordinator {
   /** Plan steps 9 and 10: recheck everything, then replace the descriptor atomically. */
   private async advancePublishing(build: BuildRow): Promise<void> {
     const now = this.deps.now();
+    if (now >= build.deadline_at) {
+      this.beginStopping(build.id, ['publishing'], 'failed', { reason: 'deadline' });
+      return;
+    }
     if (this.deps.store.environment()?.deletedAt != null) {
       this.beginStopping(build.id, ['publishing'], 'obsolete', { reason: 'environment_deleted' });
       return;

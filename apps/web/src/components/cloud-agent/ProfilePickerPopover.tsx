@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { Suspense, lazy, useState, useMemo, useEffect } from 'react';
 import {
   Layers,
   ChevronDown,
@@ -24,7 +24,10 @@ import {
 import type { ProfileOwnerType, ProfileSummaryWithOwner } from '@/hooks/useCloudAgentProfiles';
 import { useSessionProfileLayers } from '@/hooks/useSessionProfileLayers';
 import { useCloudAgentSettingsDeepLink } from '@/components/cloud-agent-next/settings/useCloudAgentSettingsDeepLink';
-import { ProfilesListDialog } from './ProfilesListDialog';
+
+const ProfilesListDialog = lazy(() =>
+  import('./ProfilesListDialog').then(module => ({ default: module.ProfilesListDialog }))
+);
 
 type ProfilesSection = 'profiles' | 'personal-profiles';
 
@@ -44,6 +47,7 @@ type ProfilePickerPopoverProps = {
   platform?: 'github' | 'gitlab';
   /** The session's environment. A V2 environment skips the repo binding; the effective default still applies. */
   environment?: { repositories?: unknown } | null;
+  disabled?: boolean;
 };
 
 export function ProfilePickerPopover({
@@ -54,6 +58,7 @@ export function ProfilePickerPopover({
   repoFullName,
   platform,
   environment,
+  disabled = false,
 }: ProfilePickerPopoverProps) {
   const [open, setOpen] = useState(false);
   const [pickingOverride, setPickingOverride] = useState(false);
@@ -67,6 +72,14 @@ export function ProfilePickerPopover({
   useEffect(() => {
     if (!open) setPickingOverride(false);
   }, [open]);
+  useEffect(() => {
+    if (!disabled) return;
+    setOpen(false);
+    setShowManageProfiles(false);
+    setOpenToNewProfile(false);
+    setEditProfileId(null);
+    clearSection();
+  }, [clearSection, disabled]);
 
   const openManageProfiles = (section: ProfilesSection) => {
     setTargetSection(section);
@@ -128,14 +141,16 @@ export function ProfilePickerPopover({
 
   return (
     <>
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={disabled ? false : open} onOpenChange={disabled ? undefined : setOpen}>
         <PopoverTrigger asChild>
           <button
             type="button"
+            disabled={disabled}
             className={cn(
               contextSegmentClassName,
               interactiveContextSegmentClassName,
-              open && 'bg-muted/60 text-foreground'
+              open && 'bg-muted/60 text-foreground',
+              disabled && 'cursor-not-allowed opacity-50'
             )}
           >
             <Layers className="size-3.5 shrink-0" aria-hidden="true" />
@@ -213,26 +228,30 @@ export function ProfilePickerPopover({
         </PopoverContent>
       </Popover>
 
-      <ProfilesListDialog
-        organizationId={organizationId}
-        currentUserId={currentUserId}
-        initialSection={targetSection}
-        open={showManageProfiles}
-        onOpenChange={nextOpen => {
-          if (nextOpen) {
-            openManageProfiles(targetSection);
-            return;
-          }
-          closeManageProfiles();
-        }}
-        onSectionChange={setSection}
-        onProfileSelect={id => {
-          onOverrideProfileSelect(id);
-          closeManageProfiles();
-        }}
-        openToNewProfile={openToNewProfile}
-        initialSelectedProfileId={editProfileId}
-      />
+      {!disabled && showManageProfiles && (
+        <Suspense fallback={null}>
+          <ProfilesListDialog
+            organizationId={organizationId}
+            currentUserId={currentUserId}
+            initialSection={targetSection}
+            open={showManageProfiles}
+            onOpenChange={nextOpen => {
+              if (nextOpen) {
+                openManageProfiles(targetSection);
+                return;
+              }
+              closeManageProfiles();
+            }}
+            onSectionChange={setSection}
+            onProfileSelect={id => {
+              onOverrideProfileSelect(id);
+              closeManageProfiles();
+            }}
+            openToNewProfile={openToNewProfile}
+            initialSelectedProfileId={editProfileId}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

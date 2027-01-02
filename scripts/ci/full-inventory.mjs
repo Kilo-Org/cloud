@@ -34,25 +34,30 @@ export function resolveDeployGateMode(value) {
 
 export const DB_SUITES = [
   'container-usage',
-  'session-ingest-do',
+  'session-ingest-do-1',
+  'session-ingest-do-2',
   'session-ingest-pg',
   'worker-utils',
 ];
 
-export const SCRIPT_SHARDS = ['1/2', '2/2'];
+export const SCRIPT_SHARDS = ['1/4', '2/4', '3/4', '4/4'];
 
 export const WIRING_SHARDS = Array.from(
   { length: WIRING_SHARD_COUNT },
   (_value, index) => `${index + 1}/${WIRING_SHARD_COUNT}`
 );
 
-export const MOBILE_SHARDS = [1, 2, 3, 4, 5, 6];
+export const MOBILE_SHARDS = Array.from({ length: 24 }, (_value, index) => index + 1);
+
+export const MOBILE_RELATED_SHARD_COUNT = 4;
+
+export const MOBILE_RELATED_MAX_FILES = 20;
+
+export const MOBILE_RELATED_MAX_GUARD_FILES = 512;
 
 export const EXTENSION_SHARDS = [1, 2, 3, 4];
 
 export const MOBILE_JOBS = [
-  'prepare-harness-sdk',
-  'prepare-trpc',
   'mobile-typecheck',
   'mobile-lint',
   'i18n-leftover',
@@ -64,14 +69,12 @@ export const MOBILE_JOBS = [
 export const EXTENSION_JOBS = ['verify', 'e2e-chrome-shard'];
 
 export const MOBILE_IDENTITIES = [
-  'prepare-harness-sdk',
-  'prepare-trpc',
   'mobile-typecheck',
   'mobile-lint',
   'i18n-leftover',
   'i18n-catalogs',
   'check-unused',
-  ...MOBILE_SHARDS.map(shard => `mobile-test-${shard}/6`),
+  ...MOBILE_SHARDS.map(shard => `mobile-test-${shard}/${MOBILE_SHARDS.length}`),
 ];
 
 export const EXTENSION_IDENTITIES = [
@@ -82,7 +85,7 @@ export const EXTENSION_IDENTITIES = [
 
 export const MOBILE_JOB_EXCLUSIONS = {
   'mobile-changes': 'the selection job itself; it runs no checks of its own',
-  'mobile-test-result': 'fan-in aggregate over the mobile family and its producers',
+  'mobile-test-result': 'fan-in aggregate over the mobile family',
 };
 
 export const EXTENSION_JOB_EXCLUSIONS = {

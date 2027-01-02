@@ -1,5 +1,3 @@
-import { spawnSync } from 'node:child_process';
-import { join } from 'node:path';
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import type { GetWorktreeChangesOutput } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
@@ -516,22 +514,44 @@ it('bounds stalled persistence loop operations with a timeout and recovers later
   }
 });
 
-it('passes page-owned review state and submission regressions', () => {
-  const result = spawnSync(
-    process.execPath,
-    [
-      '--conditions=import',
-      '--import',
-      'tsx',
-      '--test',
-      join(__dirname, 'worktree-review-state.test.mts'),
-    ],
-    { timeout: 25_000, stdio: 'pipe', encoding: 'utf8' }
-  );
-  expect(result.error).toBeUndefined();
-  expect({ status: result.status, output: result.stdout, error: result.stderr }).toEqual({
-    status: 0,
-    output: expect.any(String),
-    error: '',
+it('cancels a pending hydration load when discarding a pre-hydration draft', async () => {
+  let resolveLoad!: (value: PersistedWorktreeReviewDraft | null) => void;
+  const loadPromise = new Promise<PersistedWorktreeReviewDraft | null>(resolve => {
+    resolveLoad = resolve;
   });
-}, 30_000);
+  const clears: string[] = [];
+  const store = createWorktreeReviewStore({
+    load: () => loadPromise,
+    save: async () => {},
+    clear: async key => {
+      clears.push(key);
+    },
+  });
+  const key = worktreeReviewScopeKey(reviewScope);
+  store.setDestination(reviewScope, 'local-destination');
+  store.setOverall(reviewScope, 'Discard local overall');
+  expect(store.getHydration(key)).toBe('pending');
+
+  expect(store.discardDraft(reviewScope)).toBe(true);
+  await flushMicrotasks();
+  expect(store.getHydration(key)).toBe('ready');
+  expect(clears).toEqual([key]);
+
+  resolveLoad({
+    version: 1,
+    comments: [{ id: 'restored', anchor: reviewAnchor, text: 'Restored comment' }],
+    editor: null,
+    overall: 'Restored overall',
+    destinationKiloSessionId: 'restored-destination',
+    allowOlderCapture: true,
+  });
+  await flushMicrotasks();
+
+  const draft = store.getDraft(reviewScope);
+  expect(draft.comments).toEqual([]);
+  expect(draft.editor).toBeNull();
+  expect(draft.overall).toBe('');
+  expect(draft.destinationKiloSessionId).toBeNull();
+  expect(draft.allowOlderCapture).toBe(false);
+  expect(clears).toEqual([key]);
+});

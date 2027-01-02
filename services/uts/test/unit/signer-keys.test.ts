@@ -964,4 +964,47 @@ describe('readSignerObjects auth reuse and deadlines', () => {
       reason: 'unauthorized',
     });
   });
+
+  it('forwards deadlineAt through signing RPC authorization and keeps fail-closed refusals', async () => {
+    rpcHarness.verifyMock = () => ({ mode: 'unavailable' });
+    const signer = signerStub();
+    const deadlineAt = T0 + 4_000;
+    const options = { deadlineAt };
+
+    expect(await signer.signMany([], 'auth', deadlineAt)).toEqual({ status: 'unavailable' });
+    expect(rpcHarness.verifyCalls[rpcHarness.verifyCalls.length - 1]).toEqual({
+      method: 'signMany',
+      deadlineAt,
+    });
+
+    expect(await signer.signManyWithIdToken([], {}, 'auth', options)).toEqual({
+      status: 'unavailable',
+    });
+    expect(rpcHarness.verifyCalls[rpcHarness.verifyCalls.length - 1]).toEqual({
+      method: 'signManyWithIdToken',
+      deadlineAt,
+    });
+
+    expect(await signer.signIdToken({}, 'auth', options)).toEqual({ status: 'unavailable' });
+    expect(rpcHarness.verifyCalls[rpcHarness.verifyCalls.length - 1]).toEqual({
+      method: 'signIdToken',
+      deadlineAt,
+    });
+
+    expect(await signer.signLogoutToken({}, 'auth', options)).toEqual({ status: 'unavailable' });
+    expect(rpcHarness.verifyCalls[rpcHarness.verifyCalls.length - 1]).toEqual({
+      method: 'signLogoutToken',
+      deadlineAt,
+    });
+
+    const callsBeforeExpired = rpcHarness.verifyCalls.length;
+    expect(await signer.signMany([], 'auth', Date.now() - 1)).toEqual({ status: 'unavailable' });
+    expect(rpcHarness.verifyCalls).toHaveLength(callsBeforeExpired);
+
+    rpcHarness.verifyMock = () => ({ mode: 'refused' });
+    expect(await signer.signMany([], undefined, deadlineAt)).toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
+    });
+  });
 });

@@ -10,6 +10,7 @@ import type {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   MAX_ORGANIZATION_SEATS,
+  MAX_ORGANIZATION_SEATS_MESSAGE,
   MIN_ORGANIZATION_SEATS,
   annualDiscountPercent,
   clampOrganizationSeatCount,
@@ -78,11 +79,17 @@ export function UpgradeTrialDialog({
       setSeatCount(Math.max(resubscribeDefaults.defaultSeatCount, seatUsage.usedSeats));
     }
   }, [resubscribeDefaults, seatUsage]);
-  // Default to current seat usage (excludes billing managers) clamped to the shared bounds.
-  const defaultSeatCount = clampOrganizationSeatCount(
-    seatUsage?.usedSeats ?? MIN_ORGANIZATION_SEATS
+  // Default to current seat usage (excludes billing managers), preserving an
+  // above-maximum usage so the UI can direct the organization to enterprise
+  // support instead of submitting an invalid lower seat count.
+  const defaultSeatCount = Math.max(
+    seatUsage?.usedSeats ?? MIN_ORGANIZATION_SEATS,
+    MIN_ORGANIZATION_SEATS
   );
   const effectiveSeatCount = seatCount ?? defaultSeatCount;
+  const exceedsSeatMaximum =
+    effectiveSeatCount > MAX_ORGANIZATION_SEATS ||
+    (seatUsage?.usedSeats ?? 0) > MAX_ORGANIZATION_SEATS;
   const subscriptionLink = useOrganizationSubscriptionLink();
   const hog = usePostHog();
 
@@ -249,12 +256,17 @@ export function UpgradeTrialDialog({
               </span>
             )}
           </div>
+          {exceedsSeatMaximum && (
+            <p role="alert" className="text-center text-sm text-red-400">
+              {MAX_ORGANIZATION_SEATS_MESSAGE}
+            </p>
+          )}
 
           {/* Purchase Button */}
           <div className="flex flex-col items-center gap-3">
             <Button
               onClick={handlePurchase}
-              disabled={isPurchasing || !seatUsage}
+              disabled={isPurchasing || !seatUsage || exceedsSeatMaximum}
               className="w-full max-w-md py-4 text-lg font-semibold"
             >
               {isPurchasing ? 'Processing...' : `Purchase ${planName} Plan`}

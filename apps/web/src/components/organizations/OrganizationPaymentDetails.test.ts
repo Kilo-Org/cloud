@@ -5,6 +5,8 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import { LockableContainerProvider } from '@/contexts/LockableContainerContext';
 import type { OrganizationPaymentDetails as OrganizationPaymentDetailsComponent } from './OrganizationPaymentDetails';
 
+const mockUseOrganizationPaymentSummary = jest.fn();
+const mockUseOrganizationSummary = jest.fn();
 const mockUseOrganizationWithMembers = jest.fn();
 const mockUseOrganizationInvoicesPage = jest.fn();
 const mockUseQuery = jest.fn();
@@ -27,6 +29,8 @@ jest.mock('@/contexts/RoleTestingContext', () => ({
 }));
 
 jest.mock('@/app/api/organizations/hooks', () => ({
+  useOrganizationPaymentSummary: (...args: unknown[]) => mockUseOrganizationPaymentSummary(...args),
+  useOrganizationSummary: (...args: unknown[]) => mockUseOrganizationSummary(...args),
   useOrganizationWithMembers: (...args: unknown[]) => mockUseOrganizationWithMembers(...args),
   useOrganizationInvoicesPage: (...args: unknown[]) => mockUseOrganizationInvoicesPage(...args),
 }));
@@ -195,6 +199,8 @@ beforeEach(() => {
   mockExpiringCreditGroups = [];
   mockAssumedRole = null;
   mockIsKiloAdmin = false;
+  mockUseOrganizationPaymentSummary.mockReturnValue({ data: mockOrganization });
+  mockUseOrganizationSummary.mockReturnValue({ data: mockOrganization });
   mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
   mockUseMutation.mockReturnValue({
     mutateAsync: jest.fn(),
@@ -231,6 +237,16 @@ function getLockableContents(html: string, locked: boolean): string[] {
   );
   return Array.from(html.matchAll(pattern), match => match[1]);
 }
+
+describe('OrganizationPaymentDetails narrow queries', () => {
+  it('loads balance and settings from the payment summary and skips header lookup for static titles', () => {
+    renderPaymentDetails();
+
+    expect(mockUseOrganizationPaymentSummary).toHaveBeenCalledWith('org_123');
+    expect(mockUseOrganizationWithMembers).not.toHaveBeenCalled();
+    expect(mockUseOrganizationSummary).toHaveBeenCalledWith('org_123', { enabled: false });
+  });
+});
 
 describe('OrganizationPaymentDetails effective role gates', () => {
   it('shows credit purchase history to a platform admin without an override', () => {

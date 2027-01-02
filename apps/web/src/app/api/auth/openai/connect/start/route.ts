@@ -1,8 +1,7 @@
 import type { NextRequest } from 'next/server';
-import { captureException } from '@sentry/nextjs';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import { isLinkingWebSession, peekAccountLinkingSession } from '@/lib/account-linking-session';
-import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { isSecureBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { browserSessionResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -21,29 +20,22 @@ import {
   type OpenAiConnectAuthorization,
   type StandaloneOpenAiConnectFacts,
 } from '@/lib/auth/openai/connect-oauth';
+import { reportAuthRouteError } from '@/lib/auth/report-auth-route-error';
 
 const ROUTE = '/api/auth/openai/connect/start';
 
 type StartOperation = 'build_authorization' | 'store_continuation';
 
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
-
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
-}
-
 /** One structured line per unexpected start exception: bounded operation and error name only. */
 function reportStartError(operation: StartOperation, error: unknown): void {
-  console.error(
-    JSON.stringify({
-      event: 'openai.connect.start.error',
-      route: ROUTE,
-      operation,
-      errorName: sanitizedErrorName(error),
-    })
-  );
-  captureException(error, { tags: { route: ROUTE, operation } });
+  reportAuthRouteError({
+    event: 'openai.connect.start.error',
+    route: ROUTE,
+    operation,
+    error,
+    message: ({ operation: failedOperation }) =>
+      `OpenAI connect start failed during ${failedOperation}`,
+  });
 }
 
 /**
@@ -75,7 +67,14 @@ export async function POST(request: NextRequest): Promise<Response> {
   if (intentId === undefined) {
     return browserSessionResponse({ status: 403, json: { error: 'LINKING_SESSION_REQUIRED' } });
   }
-  const principal = await getUserFromSessionForCredentialIssuance();
+  const secure = isSecureBrowserAuthority();
+  const cookieHeader = request.headers.get('cookie');
+  const selected = await readBrowserAuthority(cookieHeader, secure);
+
+  const principal = await getUserFromSessionForCredentialIssuance({
+    requestHeaders: request.headers,
+    authorityRead: selected,
+  });
   if (
     !principal.user ||
     principal.user.id !== session.existingUserId ||
@@ -85,9 +84,6 @@ export async function POST(request: NextRequest): Promise<Response> {
     return browserSessionResponse({ status: 403, json: { error: 'SESSION_MISMATCH' } });
   }
 
-  const secure = NEXTAUTH_URL.startsWith('https://');
-  const cookieHeader = request.headers.get('cookie');
-  const selected = await readBrowserAuthority(cookieHeader, secure);
   if (
     selected.kind !== 'initial' &&
     !(selected.kind === 'current' && selected.authority.user_id === session.existingUserId)

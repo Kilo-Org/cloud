@@ -85,26 +85,42 @@ function reportOutboxFailure(
 
 /**
  * Persists one outbox row under `outbox:<userId>`, keyed by its fingerprint.
- * Epoch-fenced and serialized per full key. A storage failure is reported to
- * Sentry and swallowed, so the caller can always proceed to the mutation.
+ * Epoch-fenced and serialized per full key. An existing stored row's
+ * `operationKey` for the same fingerprint and taxonomy is preserved inside the
+ * lock, and the resolved key is returned to the caller. A storage failure is
+ * reported to Sentry and swallowed, so the caller can always proceed to the
+ * mutation with a usable key.
  */
-export async function writeOutboxRow(userId: string, row: OutboxRow): Promise<void> {
+export async function writeOutboxRow(userId: string, row: OutboxRow): Promise<string> {
   if (!userId) {
-    return;
+    return row.operationKey;
   }
+  let operationKey = row.operationKey;
   try {
-    const serialized = JSON.stringify(row) as string | undefined;
-    if (serialized === undefined) {
-      reportOutboxFailure(
-        new Error('outbox row cannot be serialized to JSON'),
-        'write',
-        'outbox-write-unsupported-row'
-      );
-      return;
-    }
     const epoch = currentAuthEpoch();
     await chainSave(fullKey(userId, row.fingerprint), async () => {
       if (!isCurrentAuthEpoch(epoch)) {
+        return;
+      }
+      const raw = await encryptedKv.getItem(outboxScope(userId), row.fingerprint);
+      if (raw !== null) {
+        const stored = parseOutboxRow(raw);
+        if (
+          stored !== null &&
+          stored.fingerprint === row.fingerprint &&
+          stored.taxonomy === row.taxonomy
+        ) {
+          operationKey = stored.operationKey;
+        }
+      }
+      const resolved: OutboxRow = { ...row, operationKey };
+      const serialized = JSON.stringify(resolved) as string | undefined;
+      if (serialized === undefined) {
+        reportOutboxFailure(
+          new Error('outbox row cannot be serialized to JSON'),
+          'write',
+          'outbox-write-unsupported-row'
+        );
         return;
       }
       await encryptedKv.setItem(outboxScope(userId), row.fingerprint, serialized);
@@ -112,6 +128,7 @@ export async function writeOutboxRow(userId: string, row: OutboxRow): Promise<vo
   } catch (error) {
     reportOutboxFailure(error, 'write');
   }
+  return operationKey;
 }
 
 /**

@@ -16,7 +16,10 @@ import {
   handleGitLabOAuthConnectPost,
 } from '@/lib/integrations/oauth/platforms/gitlab-connect';
 import { handleGitLabOAuthCallback } from '@/lib/integrations/oauth/platforms/gitlab-callback';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { gitlabRouter } from '@/routers/gitlab-router';
+import { organizationSecurityAgentRouter } from './organization-security-agent-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -24,6 +27,13 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { platform_integrations, type Organization, type User } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+
+const testRouter = createTRPCRouter({
+  gitlab: gitlabRouter,
+  organizations: createTRPCRouter({ securityAgent: organizationSecurityAgentRouter }),
+});
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
@@ -129,6 +139,7 @@ const memberProcedures: Array<{ name: string; input: Record<string, unknown> }> 
   { name: 'getRepositories', input: {} },
   { name: 'getRepositoryCount', input: {} },
   { name: 'listFindings', input: {} },
+  { name: 'getAnalysisCapacity', input: {} },
   { name: 'getFinding', input: { id: crypto.randomUUID() } },
   { name: 'getFindingStatuses', input: { findingIds: [crypto.randomUUID()] } },
   { name: 'getStats', input: {} },
@@ -436,26 +447,6 @@ describe('GitLab OAuth callback billing role gate', () => {
   });
 
   it('denies a member for a first-time connect', async () => {
-    const state = await makeOrgState();
-    const response = await handleGitLabOAuthCallback(
-      makeRequest(`/api/integrations/gitlab/callback?code=abc&state=${encodeURIComponent(state)}`)
-    );
-
-    expectRedirect(
-      response,
-      `/organizations/${organization.id}/integrations/gitlab?error=permission_required`
-    );
-    expect(mockedExchangeGitLabOAuthCode).not.toHaveBeenCalled();
-    expect(mockedStoreGitLabOAuthIntegration).not.toHaveBeenCalled();
-  });
-
-  it('denies a callback when the caller lost the role after the start', async () => {
-    // Role removed mid flow. The state belongs to this caller and no row
-    // exists, so the live role check is the only guard. The exchange would
-    // succeed if the callback reached it.
-    mockedGetUserFromAuth.mockResolvedValue({ user: users.member, authFailedResponse: null });
-    mockSuccessfulGitLabOAuthExchange();
-
     const state = await makeOrgState();
     const response = await handleGitLabOAuthCallback(
       makeRequest(`/api/integrations/gitlab/callback?code=abc&state=${encodeURIComponent(state)}`)

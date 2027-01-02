@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- a mounted case per card state: every option shape, the custom answer's selection, the keyboard and geometry rules, and the remembered answer the notification hands over */
-import { createElement } from 'react';
+import { createElement, Profiler } from 'react';
 import { MockTextInput } from '@/test/native-input.test-helpers';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -103,6 +103,29 @@ function cardElement({ questions, onAnswer, initialAnswer }: CardProps) {
     requestId: 'question-req-1',
     initialAnswer,
   });
+}
+
+async function renderProfiledCard(
+  questions: Question[],
+  onCommit: () => void,
+  onAnswer: (answers: string[][]) => void = () => undefined
+): Promise<Renderer> {
+  const holder: { current?: Renderer } = {};
+  await act(async () => {
+    await Promise.resolve();
+    holder.current = TestRenderer.create(
+      createElement(
+        Profiler,
+        { id: 'question-card', onRender: onCommit },
+        cardElement({ questions, onAnswer })
+      )
+    );
+  });
+  const renderer = holder.current;
+  if (renderer === undefined) {
+    throw new Error('renderer was not created');
+  }
+  return renderer;
 }
 
 function updateCard(renderer: Renderer, props: CardProps): void {
@@ -264,6 +287,82 @@ describe('QuestionCard custom answer selection', () => {
 
     press(submitAction(renderer.root));
     expect(submitted).toEqual([['deploy staging']]);
+  });
+
+  it('commits only when single-choice custom text presence changes', async () => {
+    let commits = 0;
+    let submitted: string[][] = [];
+    const renderer = await renderProfiledCard(
+      makeQuestion({ multiple: false }),
+      () => {
+        commits += 1;
+      },
+      answers => {
+        submitted = answers;
+      }
+    );
+    commits = 0;
+
+    typeCustomText(renderer.root, ' ');
+    expect(commits).toBe(0);
+    expect(customChoiceChecked(renderer.root)).toBe(false);
+
+    typeCustomText(renderer.root, 'd');
+    expect(commits).toBe(1);
+    expect(customChoiceChecked(renderer.root)).toBe(true);
+
+    typeCustomText(renderer.root, 'de');
+    typeCustomText(renderer.root, 'dep');
+    expect(commits).toBe(1);
+
+    press(submitAction(renderer.root));
+    expect(submitted).toEqual([['dep']]);
+
+    typeCustomText(renderer.root, '');
+    expect(commits).toBe(2);
+    expect(customChoiceChecked(renderer.root)).toBe(false);
+    expect(submitAction(renderer.root).props.disabled).toBe(true);
+
+    typeCustomText(renderer.root, '   ');
+    expect(commits).toBe(2);
+  });
+
+  it('commits only when multi-choice custom membership changes', async () => {
+    let commits = 0;
+    let submitted: string[][] = [];
+    const renderer = await renderProfiledCard(
+      makeQuestion({ multiple: true }),
+      () => {
+        commits += 1;
+      },
+      answers => {
+        submitted = answers;
+      }
+    );
+
+    press(optionButton(renderer.root, 'Continue'));
+    commits = 0;
+
+    typeCustomText(renderer.root, 'x');
+    expect(commits).toBe(1);
+    expect(customChoiceChecked(renderer.root)).toBe(true);
+
+    typeCustomText(renderer.root, 'xy');
+    typeCustomText(renderer.root, 'xyz');
+    expect(commits).toBe(1);
+
+    press(submitAction(renderer.root));
+    expect(submitted).toEqual([['Continue', 'xyz']]);
+
+    typeCustomText(renderer.root, '');
+    expect(commits).toBe(2);
+    expect(customChoiceChecked(renderer.root)).toBe(false);
+    press(submitAction(renderer.root));
+    expect(submitted).toEqual([['Continue']]);
+
+    typeCustomText(renderer.root, '   ');
+    expect(commits).toBe(2);
+    expect(customChoiceChecked(renderer.root)).toBe(false);
   });
 
   it('keeps a chosen preset when the custom field is emptied', async () => {

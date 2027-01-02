@@ -939,6 +939,11 @@ vars:
     production: https://e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com
     targets:
       - worker:cloud-agent-next
+  R2_GRANTS_V2_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `R2_GRANTS_V2_ENABLED`.
+    production: 'false'
+    targets:
+      - worker:internal-read-proxy
   REAPER_INTERVAL_MS:
     description: Cloudflare Worker Wrangler non-secret variable `REAPER_INTERVAL_MS`.
     production: '300000'
@@ -1156,6 +1161,11 @@ vars:
   SIGNIN_GOOGLE_CLIENT_ID:
     description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_GOOGLE_CLIENT_ID`.
     production: 1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com
+    targets:
+      - worker:uts
+  SIGNIN_GOOGLE_NATIVE_CLIENT_IDS:
+    description: Comma-separated native mobile Google OAuth client IDs accepted as ID token audiences on `/signin/native/token`.
+    production: 1000529458754-rg853b6veuhcgfqqoqbh2gktpltljn5l.apps.googleusercontent.com,1000529458754-ofunjsefso5g50pp7kifn8kif9mjrqq4.apps.googleusercontent.com
     targets:
       - worker:uts
   SIGNIN_LINKEDIN_CLIENT_ID:

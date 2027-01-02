@@ -1,5 +1,6 @@
 import type {
   EnvironmentSetupRunData,
+  EnvironmentSetupRunStatus,
   EnvironmentSetupNetworkRequest,
   EnvironmentSetupSecretRequest,
 } from '@kilocode/db/schema-types';
@@ -34,6 +35,25 @@ export type {
   EnvironmentSetupTargetSettings,
   EnvironmentSetupVerification,
 } from '@kilocode/db/schema-types';
+
+export type PublishSetupRunMode = 'gate' | 'owner' | 'force';
+
+export const PUBLISHABLE_SETUP_RUN_STATUSES: Record<
+  PublishSetupRunMode,
+  readonly EnvironmentSetupRunStatus[]
+> = {
+  gate: ['running', 'verifying'],
+  owner: ['running', 'verifying'],
+  force: ['running', 'verifying', 'publish_conflict', 'failed'],
+};
+
+export function publishSetupRunRequirement(
+  status: EnvironmentSetupRunStatus
+): 'owner' | 'force' | null {
+  if (PUBLISHABLE_SETUP_RUN_STATUSES.owner.includes(status)) return 'owner';
+  if (PUBLISHABLE_SETUP_RUN_STATUSES.force.includes(status)) return 'force';
+  return null;
+}
 
 export const ENVIRONMENT_SETUP_LIMITS = {
   MAX_REQUIREMENTS_LENGTH: 8000,

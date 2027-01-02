@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, ChevronDown } from 'lucide-react';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
@@ -26,6 +26,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { useEffectiveOrganizationRole } from '../OrganizationContextWrapper';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
 import { OrganizationPageHeader } from '../OrganizationPageHeader';
@@ -34,7 +35,6 @@ import { useDebouncedValue } from './mcp-and-skills/use-debounced-value';
 import { EnkryptDetectorList, type UpdateEnkryptDetector } from './EnkryptDetectorList';
 import {
   configKey,
-  draftsEqual,
   fromDraft,
   fromDraftDetectors,
   getEnkryptGuardrailsIssues,
@@ -47,7 +47,12 @@ import {
 
 const AUTOSAVE_DELAY_MS = 800;
 
+const STALE_DRAFT_MESSAGE =
+  'AI Guardrails changed since you loaded them. Reload the latest settings and try again.';
+
 const isDevelopment = process.env.NODE_ENV === 'development';
+
+type GuardrailsSnapshot = EnkryptGuardrailsConfig & { version: string };
 
 export function OrganizationGuardrailsPage({
   organizationId,
@@ -117,14 +122,29 @@ function GuardrailsLoader({ organizationId }: { organizationId: string }) {
     output_available: _outputAvailable,
     output: _output,
     groups,
+    version,
     ...saved
   } = configQuery.data;
   return (
     <GuardrailsForm
       organizationId={organizationId}
       saved={saved}
+      version={version}
       groups={groups}
       invalidSavedDetectors={invalid_saved_detectors}
+      onReload={async () => {
+        const result = await configQuery.refetch();
+        if (result.isError || result.data === undefined) return undefined;
+        const {
+          invalid_saved_detectors: _invalid,
+          invalid_saved_output_detectors: _invalidOutput,
+          output_available: _outputAvailable,
+          output: _output,
+          groups: _groups,
+          ...snapshot
+        } = result.data;
+        return snapshot;
+      }}
     />
   );
 }
@@ -132,25 +152,49 @@ function GuardrailsLoader({ organizationId }: { organizationId: string }) {
 function GuardrailsForm({
   organizationId,
   saved,
+  version,
   groups,
   invalidSavedDetectors,
+  onReload,
 }: {
   organizationId: string;
   saved: EnkryptGuardrailsConfig;
+  version: string;
   groups: GuardrailGroup[];
   invalidSavedDetectors: boolean;
+  onReload: () => Promise<GuardrailsSnapshot | undefined>;
 }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const savedKey = useMemo(() => configKey(saved), [saved]);
   const [savedDraft, setSavedDraft] = useState(() => toDraft(saved));
   const [draft, setDraft] = useState(savedDraft);
-  const [syncedKey, setSyncedKey] = useState(() => configKey(saved));
+  const [syncedKey, setSyncedKey] = useState(savedKey);
+  const [syncedVersion, setSyncedVersion] = useState(version);
+  const [baseVersion, setBaseVersion] = useState(version);
+  const [hasConflict, setHasConflict] = useState(false);
+  const [isReloading, setIsReloading] = useState(false);
   const debouncedDraft = useDebouncedValue(draft, AUTOSAVE_DELAY_MS);
-  const attemptedKey = useRef<string | null>(null);
   const failedKey = useRef<string | null>(null);
-  const issues = getEnkryptGuardrailsIssues(draft);
-  const isDirty = !draftsEqual(draft, savedDraft);
+  const draftConfig = useMemo(() => fromDraft(draft), [draft]);
+  const draftKey = useMemo(() => configKey(draftConfig), [draftConfig]);
+  const savedDraftKey = useMemo(() => configKey(fromDraft(savedDraft)), [savedDraft]);
+  const issues = useMemo(() => getEnkryptGuardrailsIssues(draft), [draft]);
+  const debouncedConfig = useMemo(
+    () => (debouncedDraft === draft ? draftConfig : fromDraft(debouncedDraft)),
+    [debouncedDraft, draft, draftConfig]
+  );
+  const debouncedKey = useMemo(
+    () => (debouncedDraft === draft ? draftKey : configKey(debouncedConfig)),
+    [debouncedDraft, draft, draftKey, debouncedConfig]
+  );
+  const debouncedIssues = useMemo(
+    () => (debouncedDraft === draft ? issues : getEnkryptGuardrailsIssues(debouncedDraft)),
+    [debouncedDraft, draft, issues]
+  );
+  const isDirty = draftKey !== savedDraftKey;
   const firstIssue = issues.values().next().value;
+  const isStaleDraft = hasConflict || version !== baseVersion;
 
   const saveMutation = useMutation(
     trpc.organizations.guardrails.update.mutationOptions({
@@ -160,65 +204,127 @@ function GuardrailsForm({
             organizationId,
           }),
         }),
-      onSuccess: result => {
-        const {
-          invalid_saved_detectors: _invalid,
-          invalid_saved_output_detectors: _invalidOutput,
-          output_available: _outputAvailable,
-          output: _output,
-          groups: _groups,
-          ...savedConfig
-        } = result;
-        failedKey.current = null;
-        setSyncedKey(configKey(savedConfig));
-        setSavedDraft(toDraft(savedConfig));
-        queryClient.setQueryData(
-          trpc.organizations.guardrails.get.queryKey({ organizationId }),
-          result
-        );
-      },
-      onError: () => {
-        failedKey.current = attemptedKey.current;
-      },
     })
   );
+  const { isPending, mutate } = saveMutation;
+  const saveAttemptRef = useRef(0);
+  const draftRevisionRef = useRef(0);
+  const updateDraft: UpdateDraft = update => {
+    draftRevisionRef.current += 1;
+    setDraft(update);
+  };
+  const submitSave = useCallback(
+    (config: EnkryptGuardrailsConfig, key: string) => {
+      const attempt = saveAttemptRef.current + 1;
+      saveAttemptRef.current = attempt;
+      failedKey.current = null;
+      mutate(
+        { organizationId, ...config, expected_version: baseVersion },
+        {
+          onSuccess: result => {
+            if (attempt !== saveAttemptRef.current) return;
+            const savedConfig: EnkryptGuardrailsConfig = {
+              enabled: result.enabled,
+              group_id: result.group_id,
+              detectors: result.detectors,
+            };
+            failedKey.current = null;
+            setHasConflict(false);
+            setSyncedKey(configKey(savedConfig));
+            setSyncedVersion(result.version);
+            setBaseVersion(result.version);
+            setSavedDraft(toDraft(savedConfig));
+            queryClient.setQueryData(
+              trpc.organizations.guardrails.get.queryKey({ organizationId }),
+              result
+            );
+          },
+          onError: error => {
+            if (attempt !== saveAttemptRef.current) return;
+            failedKey.current = key;
+            if (getQueryErrorCode(error) === 'CONFLICT') {
+              setHasConflict(true);
+              void onReload();
+            }
+          },
+        }
+      );
+    },
+    [baseVersion, mutate, onReload, organizationId, queryClient, trpc]
+  );
 
-  // A refetch that brings a configuration saved elsewhere moves the baseline. Edits that have not
-  // been saved yet win, because the next autosave replaces the newer settings.
-  const savedKey = configKey(saved);
-  if (savedKey !== syncedKey) {
+  // A refetch that brings a configuration saved elsewhere moves the baseline. While local edits
+  // are dirty or a save is in flight, keep the draft and its base version so the next save cannot
+  // overwrite the newer server settings.
+  if (savedKey !== syncedKey || version !== syncedVersion) {
     const next = toDraft(saved);
     setSyncedKey(savedKey);
+    setSyncedVersion(version);
     setSavedDraft(next);
-    if (!isDirty && !saveMutation.isPending) setDraft(next);
+    if (!isDirty && !saveMutation.isPending) {
+      setBaseVersion(version);
+      setDraft(next);
+    }
   }
 
   const save = (toSave: EnkryptGuardrailsDraft) => {
-    const config = fromDraft(toSave);
-    attemptedKey.current = configKey(config);
-    failedKey.current = null;
-    saveMutation.mutate({ organizationId, ...config });
+    const config = toSave === draft ? draftConfig : fromDraft(toSave);
+    const key = toSave === draft ? draftKey : configKey(config);
+    submitSave(config, key);
+  };
+
+  const reloadLatest = async () => {
+    if (saveMutation.isPending || isReloading) return;
+    saveAttemptRef.current += 1;
+    const draftRevision = draftRevisionRef.current;
+    setIsReloading(true);
+    try {
+      const latest = await onReload();
+      if (!latest || draftRevision !== draftRevisionRef.current) return;
+      const latestConfig: EnkryptGuardrailsConfig = {
+        enabled: latest.enabled,
+        group_id: latest.group_id,
+        detectors: latest.detectors,
+      };
+      const next = toDraft(latestConfig);
+      setDraft(next);
+      setSavedDraft(next);
+      setSyncedKey(configKey(latestConfig));
+      setSyncedVersion(latest.version);
+      setBaseVersion(latest.version);
+      setHasConflict(false);
+      failedKey.current = null;
+      saveMutation.reset();
+    } finally {
+      setIsReloading(false);
+    }
   };
 
   // Saves run one at a time. Only a settled draft is saved: while `debouncedDraft` lags `draft`,
   // it can hold edits the user has since undone or a configuration a refetch just replaced, and
   // saving it would overwrite newer settings. Invalid drafts wait for a fix, and a failed draft
   // is not retried until it changes or the user asks.
-  const { isPending, mutate } = saveMutation;
   useEffect(() => {
     if (isPending) return;
-    if (!draftsEqual(debouncedDraft, draft)) return;
-    if (draftsEqual(debouncedDraft, savedDraft)) return;
-    if (getEnkryptGuardrailsIssues(debouncedDraft).size > 0) return;
-    const config = fromDraft(debouncedDraft);
-    const key = configKey(config);
-    if (key === failedKey.current) return;
-    attemptedKey.current = key;
-    mutate({ organizationId, ...config });
-  }, [debouncedDraft, draft, savedDraft, isPending, mutate, organizationId]);
+    if (isStaleDraft) return;
+    if (debouncedKey !== draftKey) return;
+    if (debouncedKey === savedDraftKey) return;
+    if (debouncedIssues.size > 0) return;
+    if (debouncedKey === failedKey.current) return;
+    submitSave(debouncedConfig, debouncedKey);
+  }, [
+    debouncedKey,
+    draftKey,
+    savedDraftKey,
+    debouncedIssues,
+    debouncedConfig,
+    isPending,
+    isStaleDraft,
+    submitSave,
+  ]);
 
   const updateDetector: UpdateEnkryptDetector = (id, patch) =>
-    setDraft(current => ({
+    updateDraft(current => ({
       ...current,
       detectors: {
         ...current.detectors,
@@ -244,7 +350,7 @@ function GuardrailsForm({
               variant="outline"
               size="sm"
               className="w-fit"
-              disabled={issues.size > 0 || isPending}
+              disabled={issues.size > 0 || isPending || isStaleDraft}
               onClick={() => save(draft)}
             >
               Save detector settings
@@ -267,7 +373,7 @@ function GuardrailsForm({
             draft={draft}
             groups={groups}
             issues={issues}
-            onChange={setDraft}
+            onChange={updateDraft}
             onUpdateDetector={updateDetector}
           />
         </CardContent>
@@ -276,7 +382,24 @@ function GuardrailsForm({
       {isDevelopment && draft.enabled && <RequestPreviewCard draft={draft} />}
 
       <div className="flex flex-wrap items-center gap-3 text-sm" role="status">
-        {isDirty && firstIssue ? (
+        {isStaleDraft ? (
+          <>
+            <p className="text-destructive">
+              {saveMutation.isError && getQueryErrorCode(saveMutation.error) === 'CONFLICT'
+                ? saveMutation.error.message
+                : STALE_DRAFT_MESSAGE}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isReloading || isPending}
+              onClick={() => void reloadLatest()}
+            >
+              Reload latest settings
+            </Button>
+          </>
+        ) : isDirty && firstIssue ? (
           <p className="text-destructive">Not saved yet. {firstIssue}</p>
         ) : saveMutation.isError ? (
           <>

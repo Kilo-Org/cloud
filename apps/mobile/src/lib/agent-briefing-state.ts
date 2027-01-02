@@ -1,6 +1,8 @@
+/* eslint-disable max-lines -- the home briefing visibility contract and its boundary schedule share one state module. */
 import {
   BRIEFING_MAX_DURATION_SECONDS,
-  type BriefingReport,
+  briefingHasActivity,
+  type BriefingListItem,
   isBriefingVisible,
 } from '@kilocode/app-shared/agent-briefing';
 import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
@@ -32,11 +34,11 @@ export function canReadBriefingContext(
   return authenticated && (organizationId === null || organizationIds.includes(organizationId));
 }
 
-export function visibleHomeBriefing(
-  reports: readonly BriefingReport[],
+export function visibleHomeBriefing<T extends BriefingListItem>(
+  reports: readonly T[],
   organizationId: string | null,
   { dismissedReportIds, now }: { dismissedReportIds: readonly string[]; now: number }
-): BriefingReport | undefined {
+): T | undefined {
   return reports.find(
     report =>
       report.context.organizationId === organizationId &&
@@ -46,7 +48,62 @@ export function visibleHomeBriefing(
   );
 }
 
+function homeBriefingBoundaryTimes(
+  report: BriefingListItem,
+  organizationId: string | null,
+  dismissedReportIds: readonly string[]
+): readonly [number, number] | null {
+  if (
+    report.context.organizationId !== organizationId ||
+    report.publishedAt === null ||
+    report.dismissedAt !== null ||
+    !briefingHasActivity(report.scorecard) ||
+    dismissedReportIds.includes(report.id)
+  ) {
+    return null;
+  }
+  const publishedAt = parseTimestamp(report.publishedAt).getTime();
+  const expiresAt = parseTimestamp(report.expiresAt).getTime();
+  const morningEndAt = parseTimestamp(report.morningEndAt).getTime();
+  if (
+    !Number.isFinite(publishedAt) ||
+    !Number.isFinite(expiresAt) ||
+    !Number.isFinite(morningEndAt)
+  ) {
+    return null;
+  }
+  return [publishedAt, Math.min(expiresAt, morningEndAt)];
+}
+
+/**
+ * The earliest future instant at which {@link visibleHomeBriefing} can change
+ * for the current organization. A report can only appear at `publishedAt` or
+ * disappear at the earlier of `expiresAt` and `morningEndAt`, so reports that
+ * can never be visible contribute no boundary. Returns null when no future
+ * boundary exists.
+ */
+export function nextHomeBriefingBoundaryAt(
+  reports: readonly BriefingListItem[],
+  organizationId: string | null,
+  { dismissedReportIds, now }: { dismissedReportIds: readonly string[]; now: number }
+): number | null {
+  let next: number | null = null;
+  for (const report of reports) {
+    const boundaries = homeBriefingBoundaryTimes(report, organizationId, dismissedReportIds);
+    if (boundaries !== null) {
+      for (const boundary of boundaries) {
+        if (boundary > now && (next === null || boundary < next)) {
+          next = boundary;
+        }
+      }
+    }
+  }
+  return next;
+}
+
 const BRIEFING_POLL_INTERVAL_MS = 30_000;
+/** Largest delay a platform timer accepts before overflowing to an immediate wake. */
+export const MAX_BRIEFING_TIMER_DELAY_MS = 2_147_483_647;
 
 /**
  * How often to poll the current briefing: only while its screen is focused and
@@ -54,7 +111,7 @@ const BRIEFING_POLL_INTERVAL_MS = 30_000;
  * list, and data the cache does not hold yet all stop the poll.
  */
 export function currentBriefingRefetchInterval(
-  reports: readonly Pick<BriefingReport, 'summary'>[] | undefined,
+  reports: readonly Pick<BriefingListItem, 'summary'>[] | undefined,
   routeFocused: boolean
 ): number | false {
   if (!routeFocused || !reports || reports.length === 0) {

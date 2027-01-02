@@ -181,6 +181,10 @@ export const GetDashboardStatsInputSchema = z.object({
   repoFullName: z.string().optional(),
 });
 
+export const GetRepositoriesInputSchema = z.object({
+  includeDependabotAlerts: z.boolean().optional(),
+});
+
 export type SecurityAgentUiInteraction = z.infer<typeof SecurityAgentUiInteractionSchema>;
 export type TrackSecurityAgentUiInteractionInput = z.infer<
   typeof TrackSecurityAgentUiInteractionInputSchema
@@ -202,3 +206,4 @@ export type GetCommandStatusInput = z.infer<typeof GetCommandStatusInputSchema>;
 export type GetCommandStatusesInput = z.infer<typeof GetCommandStatusesInputSchema>;
 export type DeleteFindingsByRepoInput = z.infer<typeof DeleteFindingsByRepoInputSchema>;
 export type GetDashboardStatsInput = z.infer<typeof GetDashboardStatsInputSchema>;
+export type GetRepositoriesInput = z.infer<typeof GetRepositoriesInputSchema>;

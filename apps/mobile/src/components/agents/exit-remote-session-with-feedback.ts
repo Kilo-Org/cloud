@@ -1,11 +1,10 @@
-import { toast } from 'sonner-native';
-
 import { type Href } from 'expo-router';
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { AGENTS_SESSIONS_HREF } from '@/lib/agents-sessions-route';
 import { settleVoiceInputBeforeSubmit } from '@/lib/voice-input/voice-input-submit';
 
-import { exitErrorCopy, isNonRetryableExitError } from './remote-session-exit-messages';
+import { classifyRemoteSessionExitError } from './remote-session-exit-messages';
 
 /** Structural subset of Expo Router's router used for post-exit navigation. */
 type ExitRemoteSessionRouter = {
@@ -76,19 +75,16 @@ export async function exitRemoteSessionWithFeedback({
     try {
       await exit();
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : i18n.t('agentChat.remoteSession.failedToExit');
-      // The three pinned SDK messages are a producer/consumer contract, matched
-      // in English by `remote-session-exit-messages`. Once matched, show the
-      // reader their own language.
-      const shown = exitErrorCopy(message) ?? message;
-      if (isNonRetryableExitError(message)) {
+      // `remote-session-exit-messages` classifies the three pinned SDK messages
+      // once, localizing copy and retryability together.
+      const { message: shown, retryable } = classifyRemoteSessionExitError(error);
+      if (!retryable) {
         // Fail-closed: the SDK already signalled "do not send" by rejecting
         // before any wire command. Surface the message with no CTA so the
         // user sees the upgrade copy but cannot trigger another attempt. When
         // the host owns an inline retry surface, release it: a retry against a
         // permanent failure would keep failing forever.
-        toast.error(shown);
+        announcingToast.error(shown);
         onNonRetryableFailure?.();
       } else {
         // Retryable: transport / ACK / heartbeat failure. The draft is
@@ -112,7 +108,7 @@ export async function exitRemoteSessionWithFeedback({
           // transport is down, so the reader can restore connectivity first.
           onRetryableFailure({ message: shown, retry });
         } else {
-          toast.error(shown, {
+          announcingToast.error(shown, {
             action: {
               label: i18n.t('common.tryAgain'),
               onClick: () => {
@@ -125,7 +121,7 @@ export async function exitRemoteSessionWithFeedback({
       throw error;
     }
 
-    toast.success(i18n.t('common.sessionExited'));
+    announcingToast.success(i18n.t('common.sessionExited'));
     onAccepted();
     // `dismissTo` dispatches POP_TO, which finds the existing `(tabs)` route
     // at the stack root and truncates the stack so a back gesture cannot

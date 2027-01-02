@@ -2,6 +2,10 @@
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatDate } from '@/lib/admin-utils';
+import {
+  CODE_REVIEW_CANCELLATION_REASON,
+  type CodeReviewCancellationReason,
+} from '@/lib/code-reviews/cancellation-reasons';
 
 type CancellationReason = {
   reason: string;
@@ -10,14 +14,15 @@ type CancellationReason = {
   lastOccurrence: string;
 };
 
-const REASON_COLORS: Record<string, string> = {
-  'Superseded by new commit': 'bg-blue-500',
-  'Stream timeout': 'bg-orange-500',
-  'Explicitly cancelled': 'bg-slate-500',
-  'Process killed': 'bg-red-500',
-  'User interrupted': 'bg-purple-500',
-  'No reason provided': 'bg-gray-400',
-  Other: 'bg-gray-500',
+const REASON_COLORS: Record<CodeReviewCancellationReason, string> = {
+  [CODE_REVIEW_CANCELLATION_REASON.modelUnavailable]: 'bg-amber-500',
+  [CODE_REVIEW_CANCELLATION_REASON.superseded]: 'bg-blue-500',
+  [CODE_REVIEW_CANCELLATION_REASON.streamTimeout]: 'bg-orange-500',
+  [CODE_REVIEW_CANCELLATION_REASON.explicitlyCancelled]: 'bg-slate-500',
+  [CODE_REVIEW_CANCELLATION_REASON.processKilled]: 'bg-red-500',
+  [CODE_REVIEW_CANCELLATION_REASON.userInterrupted]: 'bg-purple-500',
+  [CODE_REVIEW_CANCELLATION_REASON.noReasonProvided]: 'bg-gray-400',
+  [CODE_REVIEW_CANCELLATION_REASON.other]: 'bg-gray-500',
 };
 
 export function CodeReviewCancellationAnalysis({ data }: { data: CancellationReason[] }) {
@@ -50,7 +55,8 @@ export function CodeReviewCancellationAnalysis({ data }: { data: CancellationRea
         {data.map(row => {
           const pct = totalCancelled > 0 ? (row.count / totalCancelled) * 100 : 0;
           const barWidth = (row.count / maxCount) * 100;
-          const colorClass = REASON_COLORS[row.reason] ?? 'bg-gray-500';
+          const colorClass =
+            REASON_COLORS[row.reason as CodeReviewCancellationReason] ?? 'bg-gray-500';
           return (
             <div key={row.reason} className="flex items-center gap-3">
               <span className="w-52 shrink-0 truncate text-right text-xs font-medium">

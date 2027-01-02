@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the new-models policy mutation joins the shared organization settings mutation harness. */
 // The organization settings mutations' refusal copy. A raw server sentence
 // never reaches a toast: a known rejection becomes its localized explanation,
 // everything else the generic line.
@@ -20,6 +21,7 @@ import {
   useSaveOrgGatewaySettings,
   useSaveOrgGuardrails,
   useSaveOrgModelAccess,
+  useSaveOrgNewModelsPolicy,
 } from './use-org-settings-queries';
 
 const toastError = vi.hoisted(() => vi.fn());
@@ -45,6 +47,7 @@ const rpc = vi.hoisted(() => ({
   guardrailsUpdate: vi.fn<(input: unknown) => Promise<unknown>>(),
   updateAllowLists: vi.fn<(input: unknown) => Promise<unknown>>(),
   updateGatewaySettings: vi.fn<(input: unknown) => Promise<unknown>>(),
+  updateNewModelsPolicy: vi.fn<(input: unknown) => Promise<unknown>>(),
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -71,6 +74,12 @@ vi.mock('@/lib/trpc', () => ({
           mutationOptions: (options: MutationOptions) => ({
             ...options,
             mutationFn: rpc.updateGatewaySettings,
+          }),
+        },
+        updateNewModelsPolicy: {
+          mutationOptions: (options: MutationOptions) => ({
+            ...options,
+            mutationFn: rpc.updateNewModelsPolicy,
           }),
         },
         listAvailableModels: {
@@ -206,6 +215,39 @@ describe("organization settings refusal toasts — the localization hook's contr
     expect(toastError).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
     unmount();
   });
+
+  it('new models policy explains the Organization Auto tier refusal in localized copy', async () => {
+    rpc.updateNewModelsPolicy.mockRejectedValue(
+      rejection(
+        'Replace any Organization Auto tier used as a route or fallback before disabling new models by default.',
+        'BAD_REQUEST'
+      )
+    );
+    const { renderer, unmount } = await mountWith(() => useSaveOrgNewModelsPolicy('org-1', true), {
+      organizationId: 'org-1',
+      disable_new_models: true,
+    });
+    await pressFire(renderer);
+
+    expect(toastError).toHaveBeenCalledWith(
+      i18n.t('organizationModelAccess.newModelsAutoTierRefusal')
+    );
+    unmount();
+  });
+
+  it('new models policy toasts the generic line for an unrecognized refusal', async () => {
+    rpc.updateNewModelsPolicy.mockRejectedValue(
+      rejection('Failed to update new models policy', 'PATCH')
+    );
+    const { renderer, unmount } = await mountWith(() => useSaveOrgNewModelsPolicy('org-1', true), {
+      organizationId: 'org-1',
+      disable_new_models: true,
+    });
+    await pressFire(renderer);
+
+    expect(toastError).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
+    unmount();
+  });
 });
 
 // Every save that lands writes an organization audit row, so its success path
@@ -253,6 +295,47 @@ describe('organization settings saves refresh the audit log', () => {
     unmount();
   });
 
+  it('guardrails save updates its cached read without refetching the membership roster', async () => {
+    const saved = { output_available: false };
+    rpc.guardrailsUpdate.mockResolvedValue(saved);
+    reconcileFirstPageMock.mockClear();
+    const { renderer, queryClient, unmount } = await mountWith(
+      () => useSaveOrgGuardrails('org-1', true),
+      {
+        organizationId: 'org-1',
+        enabled: false,
+        detectors: {
+          injection_attack: { enabled: false, action: 'block' },
+          pii: { enabled: false, action: 'log', groups: ['api_key', 'credentials'] },
+          keyword_detector: { enabled: false, action: 'block', banned_keywords: [] },
+          topic_detector: { enabled: false, topic: [] },
+          policy_violation: {
+            enabled: false,
+            action: 'block',
+            format: 'policy_text',
+            policy_text: '',
+            rules: [],
+          },
+          toxicity: { enabled: false },
+          nsfw: { enabled: false },
+          bias: { enabled: false, action: 'block' },
+          sponge_attack: { enabled: false },
+        },
+      }
+    );
+    const setQueryData = vi.spyOn(queryClient, 'setQueryData');
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+    await pressFire(renderer);
+    await waitFor(() => reconcileFirstPageMock.mock.calls.length > 0);
+
+    expect(setQueryData).toHaveBeenCalledWith(
+      [['organizations', 'guardrails', 'get'], { organizationId: 'org-1' }],
+      saved
+    );
+    expect(invalidate).not.toHaveBeenCalled();
+    unmount();
+  });
+
   it('model access save reconciles the audit log page one', async () => {
     rpc.updateAllowLists.mockResolvedValue({ success: true });
     const { queryClient, unmount } = await pressSave(() => useSaveOrgModelAccess('org-1', true), {
@@ -277,6 +360,36 @@ describe('organization settings saves refresh the audit log', () => {
       'organizations.auditLogs.list',
       'org-1',
     ]);
+    unmount();
+  });
+
+  it('new models policy save reconciles the audit log page one and invalidates its reads', async () => {
+    rpc.updateNewModelsPolicy.mockResolvedValue({ success: true });
+    reconcileFirstPageMock.mockClear();
+    const { renderer, queryClient, unmount } = await mountWith(
+      () => useSaveOrgNewModelsPolicy('org-1', true),
+      { organizationId: 'org-1', disable_new_models: true }
+    );
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+    await pressFire(renderer);
+    await waitFor(() => reconcileFirstPageMock.mock.calls.length > 0);
+
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClient, [
+      'organizations.auditLogs.list',
+      'org-1',
+    ]);
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: [['organizations', 'settings', 'getGatewaySettings'], { organizationId: 'org-1' }],
+    });
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: [['organizations', 'withMembers']],
+    });
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: [
+        ['organizations', 'settings', 'listAvailableModels'],
+        { organizationId: 'org-1', audience: 'member' },
+      ],
+    });
     unmount();
   });
 

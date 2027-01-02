@@ -139,4 +139,53 @@ describe('usePrDiffContextLoader', () => {
       lines: [],
     });
   });
+
+  it('a continuation window starts at the separator cursor and clamps to the gap end', async () => {
+    queryFnMock.mockResolvedValue({ lines: ['line-b', 'line-c'], totalLines: 50 });
+    const holder = await mountProbe();
+    act(() => {
+      current(holder).setExpandedContext({
+        'src/index.ts': {
+          0: { status: 'partial', lines: Array.from({ length: 10 }, (_, i) => `line-${i}`) },
+        },
+      });
+    });
+    const continuation: ExpandSeparatorItem = {
+      ...ITEM,
+      state: 'partial',
+      context: { gapIndex: 0, startLine: 20, endLine: 50 },
+    };
+
+    act(() => {
+      current(holder).handleLoadContext(continuation, 20);
+    });
+
+    await waitFor(() => {
+      const state = current(holder).expandedContext['src/index.ts']?.[0];
+      return state?.status === 'partial' && state.lines.length === 12;
+    });
+    expect(queryFnMock).toHaveBeenCalledTimes(1);
+    expect(queryFnMock.mock.calls[0]?.[0]).toMatchObject({
+      queryKey: [
+        'githubPrReview',
+        'getFileLines',
+        { path: 'src/index.ts', startLine: 20, endLine: 39 },
+      ],
+    });
+
+    act(() => {
+      current(holder).handleLoadContext(
+        {
+          ...continuation,
+          context: { gapIndex: 0, startLine: 40, endLine: 50 },
+        },
+        20
+      );
+    });
+
+    await waitFor(() => queryFnMock.mock.calls.length === 2);
+    expect(queryFnMock.mock.calls[1]?.[0]).toMatchObject({
+      queryKey: ['githubPrReview', 'getFileLines', { startLine: 40, endLine: 50 }],
+    });
+  });
 });

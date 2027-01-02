@@ -6,7 +6,12 @@ import {
   type ControlDiagnosticReporter,
   type TerminalFailureCode,
 } from '../../../src/shared/control-diagnostics.js';
-import { terminalPtyStatusSchema } from '../../../src/shared/sandbox-control-protocol.js';
+import {
+  PERSISTENT_PTY_INPUT_PROTOCOL,
+  persistentPtySizeSchema,
+  type PersistentPtySnapshotMessage,
+} from '../../../src/shared/persistent-pty-protocol.js';
+import { terminalPtySchema } from '../../../src/shared/sandbox-control-protocol.js';
 import type { HarnessTerminal, HarnessTerminals } from './harness.js';
 import { Kilo2HttpError, type Kilo2Api } from './kilo2-api.js';
 import { mapWithConcurrency } from '../utils.js';
@@ -15,24 +20,11 @@ const MAX_SESSION_TERMINALS = 64;
 export const TERMINAL_CLEANUP_CONCURRENCY = 4;
 type TrackedTerminal = Pick<HarnessTerminal, 'cwd' | 'status'>;
 
-/** The size-prefixed input frames of OpenCode's persistent PTY protocol. */
-const PERSISTENT_PTY_INPUT_PROTOCOL = '1';
+export type { PersistentPtySnapshotMessage } from '../../../src/shared/persistent-pty-protocol.js';
 
-const terminalSizeSchema = z.object({
-  cols: z.number().int().positive(),
-  rows: z.number().int().positive(),
-});
-
-const persistentPtySchema = z.object({
-  id: z.string(),
-  title: z.string(),
-  command: z.string(),
-  args: z.array(z.string()),
-  cwd: z.string(),
-  status: terminalPtyStatusSchema,
-  pid: z.number(),
+const persistentPtySchema = terminalPtySchema.extend({
   sessionID: z.string(),
-  size: terminalSizeSchema,
+  size: persistentPtySizeSchema,
   output: z.object({ head: z.number().int().nonnegative(), tail: z.number().int().nonnegative() }),
 });
 
@@ -40,17 +32,6 @@ const snapshotSchema = z.object({
   info: persistentPtySchema,
   checkpoint: z.string(),
 });
-
-/**
- * The first message the browser receives on every connection: the screen at
- * `size`, encoded as base64 terminal output. The socket then streams output
- * from where the snapshot ends.
- */
-export type PersistentPtySnapshotMessage = {
-  type: 'snapshot';
-  size: z.infer<typeof terminalSizeSchema>;
-  checkpoint: string;
-};
 
 const persistentPtyPath = (id: string) =>
   `/api/experimental/persistent-pty/${encodeURIComponent(id)}`;
@@ -273,7 +254,7 @@ export function createKilo2Terminals(options: {
       url.searchParams.set('cursor', String(snapshot.info.output.tail));
       url.searchParams.set('attachment_id', attachmentId);
       url.searchParams.set('takeover', 'true');
-      url.searchParams.set('input_protocol', PERSISTENT_PTY_INPUT_PROTOCOL);
+      url.searchParams.set('input_protocol', String(PERSISTENT_PTY_INPUT_PROTOCOL));
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
       const Socket = WebSocket as typeof WebSocket & {
         new (url: string, options: { headers: Record<string, string> }): WebSocket;

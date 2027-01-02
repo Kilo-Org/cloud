@@ -1,7 +1,18 @@
+import type { CodeReviewTerminalReason } from '@kilocode/db/schema-types';
 import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 
 export const OWNERSHIP_TYPES = ['all', 'personal', 'organization'] as const;
 export type OwnershipType = (typeof OWNERSHIP_TYPES)[number];
+export type CodeReviewOwnership = Exclude<OwnershipType, 'all'>;
+
+export type CodeReviewWaitTimeRow = {
+  day: string;
+  ownershipType: CodeReviewOwnership;
+  avgSeconds: number;
+  p50Seconds: number;
+  p95Seconds: number;
+  count: number;
+};
 
 export const RETRY_ACCOUNTING_MODES = ['final_outcome', 'all_attempts'] as const;
 export type RetryAccountingMode = (typeof RETRY_ACCOUNTING_MODES)[number];
@@ -24,9 +35,22 @@ export function getRetryAccountingUnitLabel(
  * (see apps/web/src/lib/code-reviews/terminal-reason-from-failure.ts). Reading
  * that column is exact, so it is consulted before any message matching.
  *
- * Reasons deliberately absent (user_cancelled, superseded) are not failures and
- * never reach the error category expression.
+ * Reasons deliberately absent are listed in
+ * UNLABELLED_CODE_REVIEW_TERMINAL_REASONS so the partition of the canonical
+ * enum is explicit and stays exhaustive at compile time.
  */
+export const UNLABELLED_CODE_REVIEW_TERMINAL_REASONS = [
+  'user_cancelled',
+  'pull_request_closed',
+  'superseded',
+  'interrupted',
+  'sandbox_error',
+  'unknown',
+] as const satisfies readonly CodeReviewTerminalReason[];
+
+export type UnlabelledCodeReviewTerminalReason =
+  (typeof UNLABELLED_CODE_REVIEW_TERMINAL_REASONS)[number];
+
 export const CODE_REVIEW_TERMINAL_REASON_LABELS = {
   github_installation_required: 'Action Required',
   [GITHUB_IP_ALLOW_LIST_ERROR]: 'Action Required',
@@ -78,7 +102,12 @@ export const CODE_REVIEW_TERMINAL_REASON_LABELS = {
   setup_command_failed: 'Setup Command Failure',
   timeout: 'Timeout',
   upstream_error: 'Upstream Server Error',
-} as const satisfies Record<string, string>;
+  review_summary_not_published: 'Summary Not Published',
+} as const satisfies Record<
+  | Exclude<CodeReviewTerminalReason, UnlabelledCodeReviewTerminalReason>
+  | 'repeated_repository_clone_timeout',
+  string
+>;
 
 export type TerminalReasonLabel =
   (typeof CODE_REVIEW_TERMINAL_REASON_LABELS)[keyof typeof CODE_REVIEW_TERMINAL_REASON_LABELS];
@@ -125,6 +154,15 @@ export const CODE_REVIEW_EXPORT_BASE_COLUMNS = [
   'created_at',
   'session_id',
 ] as const;
+
+export const CODE_REVIEW_EXPORT_MAX_ROWS = 10_000;
+export const CODE_REVIEW_EXPORT_PAGE_SIZE = 500;
+
+export type CodeReviewExportCursor = {
+  createdAt: string;
+  id: string;
+  attemptNumber?: number;
+};
 
 export const CODE_REVIEW_EXPORT_ATTEMPT_COLUMNS = [
   'attempt_id',
@@ -175,6 +213,43 @@ export type CodeReviewExportAttemptFields = {
 };
 
 export type CodeReviewExportRow = CodeReviewExportBaseRow & CodeReviewExportAttemptFields;
+
+export type CodeReviewOutcomeCounts = {
+  completed: number;
+  failed: number;
+  cancelled: number;
+  interrupted: number;
+  billingErrors: number;
+};
+
+export type CodeReviewTerminalRates = {
+  billingRate: number;
+  successRate: number;
+  failureRate: number;
+  cancelledRate: number;
+};
+
+/**
+ * Compute outcome rates over terminal states only
+ * (completed + failed + interrupted + cancelled + billingErrors), excluding in-progress reviews.
+ */
+export function computeCodeReviewTerminalRates(
+  counts: CodeReviewOutcomeCounts
+): CodeReviewTerminalRates {
+  const terminalCount =
+    counts.completed + counts.failed + counts.cancelled + counts.interrupted + counts.billingErrors;
+
+  if (terminalCount === 0) {
+    return { billingRate: 0, successRate: 0, failureRate: 0, cancelledRate: 0 };
+  }
+
+  return {
+    billingRate: (counts.billingErrors / terminalCount) * 100,
+    successRate: (counts.completed / terminalCount) * 100,
+    failureRate: ((counts.failed + counts.interrupted) / terminalCount) * 100,
+    cancelledRate: (counts.cancelled / terminalCount) * 100,
+  };
+}
 
 export type CodeReviewOverviewStats = {
   totalReviews: number;

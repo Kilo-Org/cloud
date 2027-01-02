@@ -39,6 +39,9 @@ describe('native remote demo', () => {
     expect(text(renderer.root)).toContain('ses-second');
     await act(async () => {
       fixture.publishPresence({ connection: 'connected', instances: [onlineHost] });
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 300);
+      });
       await flush();
     });
     expect(fixture.api.listSessions).toHaveBeenLastCalledWith(undefined, undefined);

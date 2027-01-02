@@ -1,0 +1,36 @@
+{
+  "keys": {
+    "sessionId": "sessionId",
+    "userId": "userId",
+    "organizationId": "organizationId",
+    "title": "title",
+    "text": "text",
+    "subText": "subText",
+    "expandedText": "expandedText",
+    "compactText": "compactText",
+    "openLabel": "openLabel",
+    "openUrl": "openUrl",
+    "approveLabel": "approveLabel",
+    "approvalKey": "approvalKey",
+    "whenMs": "whenMs",
+    "chronometer": "chronometer",
+    "quietAtMs": "quietAtMs",
+    "quietWhenMs": "quietWhenMs",
+    "quietText": "quietText",
+    "promotion": "promotion",
+    "color": "color"
+  },
+  "optionalStringFields": [
+    "userId",
+    "organizationId",
+    "subText",
+    "expandedText",
+    "compactText",
+    "approveLabel",
+    "approvalKey",
+    "quietText",
+    "color"
+  ],
+  "absentOptionalString": "",
+  "finishedUntilKey": "finishedUntil"
+}

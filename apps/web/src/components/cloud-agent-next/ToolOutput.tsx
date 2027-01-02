@@ -1,14 +1,21 @@
 'use client';
 
-import { memo, useMemo, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useMemo, type ReactNode, type RefObject } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { CopyMessageButton } from '@/components/shared/CopyMessageButton';
-import { toSafeHttpUrl } from '@/lib/safe-http-url';
+import {
+  SafeMarkdownLink,
+  createMarkdownComponents,
+  getMarkdownCodeBlockText,
+  safeMarkdownUrlTransform,
+} from '@/components/shared/SafeMarkdown';
 import { cn } from '@/lib/utils';
 import { createMarkdownParseCachePlugin, useMarkdownParseCache } from './markdown-parse-cache';
 import { useToolDetail } from './ToolPartDetail';
+import { useStreamingCoalescedText } from './use-streaming-coalesced-text';
+import { useStickToBottom } from './hooks/useStickToBottom';
 
 type ToolCodeBlockProps = {
   content: string;
@@ -20,6 +27,7 @@ type ToolCodeBlockProps = {
   maxHeightClassName?: string;
   scrollRef?: RefObject<HTMLPreElement | null>;
   onScroll?: () => void;
+  stickToBottom?: boolean;
 };
 
 export function ToolCodeBlock({
@@ -32,8 +40,22 @@ export function ToolCodeBlock({
   maxHeightClassName = 'max-h-80',
   scrollRef,
   onScroll,
+  stickToBottom = false,
 }: ToolCodeBlockProps) {
   const detail = useToolDetail();
+  const displayedContent = useStreamingCoalescedText(content, isStreaming);
+  const stickToBottomState = useStickToBottom<HTMLPreElement>(displayedContent, stickToBottom);
+  const setPreRef = useCallback(
+    (node: HTMLPreElement | null) => {
+      stickToBottomState.ref.current = node;
+      if (scrollRef) scrollRef.current = node;
+    },
+    [scrollRef, stickToBottomState.ref]
+  );
+  const handleScroll = () => {
+    if (stickToBottom) stickToBottomState.onScroll();
+    onScroll?.();
+  };
   // Until the complete call loads, copying takes only the visible preview.
   const copiesPreview = detail !== null && detail.state.status !== 'complete';
   const copyButton = (
@@ -68,8 +90,8 @@ export function ToolCodeBlock({
         </div>
       )}
       <pre
-        ref={scrollRef}
-        onScroll={onScroll}
+        ref={setPreRef}
+        onScroll={handleScroll}
         role="region"
         tabIndex={0}
         aria-label={label}
@@ -80,7 +102,7 @@ export function ToolCodeBlock({
           compact && 'min-w-0 flex-1'
         )}
       >
-        <code>{content}</code>
+        <code>{displayedContent}</code>
       </pre>
       {compact && copyButton}
     </div>
@@ -88,29 +110,21 @@ export function ToolCodeBlock({
 }
 
 function ToolLink({ href, children }: { href?: string; children?: ReactNode }) {
-  const safeHref = toSafeHttpUrl(href);
-  if (!safeHref) return <>{children}</>;
   return (
-    <a
-      href={safeHref}
-      target="_blank"
-      rel="noopener noreferrer"
+    <SafeMarkdownLink
+      href={href}
       className="text-link focus-visible:ring-ring rounded-sm underline underline-offset-2 focus-visible:ring-2 focus-visible:outline-none"
     >
       {children}
-    </a>
+    </SafeMarkdownLink>
   );
 }
 
 const markdownComponents: Components = {
-  a: ToolLink,
-  img: ({ src, alt }) => (
-    <ToolLink href={typeof src === 'string' ? src : undefined}>{alt || 'Image'}</ToolLink>
-  ),
+  ...createMarkdownComponents(ToolLink),
   pre: ({ node, children }) => {
-    const code = node?.children[0];
-    if (code?.type !== 'element' || code.tagName !== 'code') return <pre>{children}</pre>;
-    const content = code.children.map(child => (child.type === 'text' ? child.value : '')).join('');
+    const content = getMarkdownCodeBlockText(node);
+    if (content === null) return <pre>{children}</pre>;
     return <ToolCodeBlock content={content.replace(/\n$/, '')} label="Code" />;
   },
 };
@@ -127,6 +141,7 @@ export const ToolMarkdown = memo(function ToolMarkdown({
   streaming?: boolean;
 }) {
   const parseCache = useMarkdownParseCache();
+  const displayedContent = useStreamingCoalescedText(content, streaming);
   const plugins = useMemo(
     () =>
       parseCache ? [remarkGfm, createMarkdownParseCachePlugin(parseCache)] : baseRemarkPlugins,
@@ -145,12 +160,12 @@ export const ToolMarkdown = memo(function ToolMarkdown({
       )}
     >
       {streaming ? (
-        <div className="whitespace-pre-wrap">{content}</div>
+        <div className="whitespace-pre-wrap">{displayedContent}</div>
       ) : (
         <ReactMarkdown
           remarkPlugins={plugins}
           components={markdownComponents}
-          urlTransform={toSafeHttpUrl}
+          urlTransform={safeMarkdownUrlTransform}
         >
           {content}
         </ReactMarkdown>

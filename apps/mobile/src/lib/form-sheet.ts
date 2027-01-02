@@ -253,6 +253,20 @@ export function modalSheetSurfaceClass(): string {
 }
 
 /**
+ * The top clearance a full-window sheet's own surface pads for the status bar.
+ *
+ * iOS presents its sheet below the status bar, so the surface pads nothing.
+ * Android expands the sheet over the status bar, so the surface pads the
+ * window's top inset itself. A full-window sheet that uses this also passes
+ * `contentOwnsTopInset` to `Sheet`, so the sheet does not reserve the same
+ * inset a second time.
+ */
+export function useFullWindowSheetTopInset(): number {
+  const insets = useSafeAreaInsets();
+  return Platform.OS === 'ios' ? 0 : insets.top;
+}
+
+/**
  * When the header samples where its surface sits, in ms after a movement.
  *
  * The platform moves a presented sheet without a React layout pass: it slides
@@ -354,6 +368,17 @@ export function useSettledSheetHeaderTopClearance(input: {
   // The burst in flight: a newer one retires every sample of the older ones, so
   // a moving sheet is only ever measured by the burst that followed its move.
   const burstRef = useRef(0);
+  // The single pending sample of the burst in flight. Starting a newer burst or
+  // retiring the current one clears it, so bursts never overlap or outlive the
+  // header.
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearPendingTimer = useCallback(() => {
+    const timer = timerRef.current;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timerRef.current = null;
+    }
+  }, []);
   // 'never' is the caller's promise that the surface can never reach the window
   // top, and the header reserves no inset for it (`sheetHeaderTopClearance`).
   // The settled read must not top one up: it measures where the header landed
@@ -388,28 +413,48 @@ export function useSettledSheetHeaderTopClearance(input: {
 
   const followMovement = useCallback(
     (delaysMs: readonly number[]) => {
+      clearPendingTimer();
       const burst = burstRef.current + 1;
       burstRef.current = burst;
-      for (const delayMs of delaysMs) {
-        setTimeout(() => {
-          if (burstRef.current === burst) {
-            sample();
+      let index = 0;
+      let previousMs = 0;
+      const scheduleNext = () => {
+        if (burstRef.current !== burst) {
+          return;
+        }
+        const currentMs = delaysMs[index];
+        if (currentMs === undefined) {
+          timerRef.current = null;
+          return;
+        }
+        const delayMs = currentMs - previousMs;
+        previousMs = currentMs;
+        index += 1;
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          if (burstRef.current !== burst) {
+            return;
           }
+          sample();
+          scheduleNext();
         }, delayMs);
-      }
+      };
+      scheduleNext();
     },
-    [sample]
+    [clearPendingTimer, sample]
   );
+
+  const retireBurst = useCallback(() => {
+    burstRef.current += 1;
+    clearPendingTimer();
+  }, [clearPendingTimer]);
 
   useEffect(() => {
     if (readable) {
       followMovement(SHEET_PRESENT_SAMPLE_MS);
     }
-    return () => {
-      // Retires the samples still owed to this burst.
-      burstRef.current += 1;
-    };
-  }, [followMovement, readable]);
+    return retireBurst;
+  }, [followMovement, readable, retireBurst]);
 
   useEffect(() => {
     const listeners =
@@ -424,12 +469,12 @@ export function useSettledSheetHeaderTopClearance(input: {
           ]
         : [];
     return () => {
-      burstRef.current += 1;
+      retireBurst();
       for (const listener of listeners) {
         listener.remove();
       }
     };
-  }, [followMovement, readable]);
+  }, [followMovement, readable, retireBurst]);
 
   const onLayout = useCallback(() => {
     if (readable) {

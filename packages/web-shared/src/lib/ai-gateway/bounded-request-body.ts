@@ -1,13 +1,10 @@
+import {
+  INFERENCE_BODY_LIMIT,
+  type RequestBodyLimit,
+} from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 
-/** The most bytes a body can have, and the longest its whole upload can take. */
-export type RequestBodyLimit = { maxBytes: number; deadlineMs: number };
-
-/** Inference bodies carry inline images, documents and audio, also over a slow connection. */
-export const INFERENCE_BODY_LIMIT: RequestBodyLimit = {
-  maxBytes: 64 * 1024 * 1024,
-  deadlineMs: 120_000,
-};
+export { INFERENCE_BODY_LIMIT, type RequestBodyLimit };
 
 /** Bodies of identifiers and settings, which carry no media. */
 export const CONTROL_BODY_LIMIT: RequestBodyLimit = { maxBytes: 1024 * 1024, deadlineMs: 10_000 };

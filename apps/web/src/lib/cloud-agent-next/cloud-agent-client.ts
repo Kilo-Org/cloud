@@ -22,11 +22,13 @@ import type { RuntimeAgentInput, RuntimeSkillInput } from '@cloud-agent-shared/r
 export type { RuntimeAgentInput, RuntimeSkillInput };
 import type { TerminalPty } from '@cloud-agent-shared/sandbox-control-protocol';
 export type { TerminalPty };
+import type { CloudWakeup, CloudWakeupReply } from '@cloud-agent-shared/cloud-wakeup';
 import { CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/cloud-agent';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
 import { isValidModelId } from '@kilocode/worker-utils/cloud-agent-next-client';
+import type { RequestedEnvironment } from '@kilocode/worker-utils/cloud-agent-authority';
 import {
   GetEgressAuditResponseSchema,
   type GetEgressAuditInput as EgressAuditPagination,
@@ -210,10 +212,7 @@ type PrepareSessionSharedFields = {
   bitbucketRepositoryUuid?: string;
   kilocodeOrganizationId?: string;
   /** The repository environment the user selected, with branches for its additional repositories. */
-  requestedEnvironment?: {
-    id: string;
-    repositories?: { repoFullName: string; branch?: string }[];
-  };
+  requestedEnvironment?: RequestedEnvironment;
   environmentSetupRunId?: string;
   verificationOf?: { runId: string };
   /** Set by a client that shows an environment picker; see the worker's `requireEnvironmentChoice`. */
@@ -787,27 +786,15 @@ function credentialUnavailableError(
  * Minimal TRPC client interface for cloud-agent-next API
  * Note: This uses only V2 procedures (WebSocket streaming)
  */
-type ChatWakeup = {
-  id: string;
-  dueAt: number;
-  prompt: string;
-  mode: 'stay-awake' | 'sleep';
-  state: 'pending' | 'fired' | 'cancelled' | 'failed';
-  failure: string | null;
-};
-
 type CloudAgentNextTRPCClient = {
   getWakeup: {
     query: (
       input: { sessionId: string },
       options?: { signal?: AbortSignal }
-    ) => Promise<ChatWakeup | null>;
+    ) => Promise<CloudWakeup | null>;
   };
   cancelWakeup: {
-    mutate: (input: {
-      sessionId: string;
-      id: string;
-    }) => Promise<{ ok: true; wakeup: ChatWakeup } | { ok: false; error: string }>;
+    mutate: (input: { sessionId: string; id: string }) => Promise<CloudWakeupReply>;
   };
   health: {
     query: () => Promise<HealthOutput>;
@@ -1571,7 +1558,7 @@ export class CloudAgentNextClient {
     if (
       (result.status === 'available' || result.status === 'omitted') &&
       (result.file.path !== input.path ||
-        result.file.revision !== input.expectedRevision ||
+        (input.expectedRevision !== undefined && result.file.revision !== input.expectedRevision) ||
         (input.scope !== undefined && result.file.scope !== input.scope))
     ) {
       throw new Error('Saved worktree file does not match the query');

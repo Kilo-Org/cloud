@@ -6,6 +6,7 @@ import {
   type ToolPart,
 } from '@kilocode/cloud-agent-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as ToolListModelModule from './tool-list-model';
 
 import {
   createPartByIdIndex,
@@ -15,11 +16,16 @@ import {
   shouldAutoFollowPartDetail,
   shouldCenterPartDetail,
 } from './part-detail-model';
+import { buildTodoListModel } from './tool-list-model';
 
 const { getToolDisplay } = vi.hoisted(() => ({
   getToolDisplay: vi.fn(),
 }));
 vi.mock('./tool-card-display', () => ({ getToolDisplay }));
+vi.mock('./tool-list-model', async importOriginal => {
+  const actual = await importOriginal<typeof ToolListModelModule>();
+  return { ...actual, buildTodoListModel: vi.fn(actual.buildTodoListModel) };
+});
 
 function makeToolPart(
   overrides: { tool?: string; input?: Record<string, unknown>; state?: ToolPart['state'] } = {}
@@ -190,6 +196,19 @@ describe('getPartDetailTitle', () => {
     expect(getPartDetailTitle(makeToolPart({ tool: 'glob' }))).toEqual(untranslated('glob'));
   });
 
+  it('shows the tool title once when the row subtitle repeats it', () => {
+    // Unknown tools that report their own id as the title repeat the same
+    // string in title and subtitle; the header must not read `id: id`.
+    getToolDisplay.mockReturnValue({
+      title: 'deploy_script',
+      subtitle: 'deploy_script',
+      translatable: false,
+    });
+    expect(getPartDetailTitle(makeToolPart({ tool: 'deploy_script' }))).toEqual(
+      untranslated('deploy_script')
+    );
+  });
+
   it('falls back to the tool title when the row subtitle is empty', () => {
     // A bash call whose `description` is '' projects an empty subtitle; the
     // header must show the tool title rather than a blank.
@@ -253,6 +272,50 @@ const errorState: Extract<ToolPart['state'], { status: 'error' }> = {
 };
 
 describe('shouldCenterPartDetail', () => {
+  it('uses a provided todo model without rebuilding it', () => {
+    const buildTodo = vi.mocked(buildTodoListModel);
+    buildTodo.mockClear();
+    const part = makeToolPart({
+      tool: 'todoread',
+      state: {
+        ...completedState,
+        input: { todos: [{ content: 'Task', status: 'pending' }] },
+      },
+    });
+    expect(
+      shouldCenterPartDetail(part, false, { todoModel: { tasks: [], truncated: false } })
+    ).toBe(true);
+    expect(buildTodo).not.toHaveBeenCalled();
+  });
+
+  it('honors a provided null todo model without rebuilding it', () => {
+    const buildTodo = vi.mocked(buildTodoListModel);
+    buildTodo.mockClear();
+    const part = makeToolPart({
+      tool: 'todowrite',
+      state: {
+        ...errorState,
+        input: { todos: [{ content: 'Task', status: 'pending' }] },
+      },
+    });
+    expect(shouldCenterPartDetail(part, false, { todoModel: null })).toBe(true);
+    expect(buildTodo).not.toHaveBeenCalled();
+  });
+
+  it('builds the todo model once when no model is provided', () => {
+    const buildTodo = vi.mocked(buildTodoListModel);
+    buildTodo.mockClear();
+    const part = makeToolPart({
+      tool: 'todoread',
+      state: {
+        ...completedState,
+        input: { todos: [{ content: 'Task', status: 'pending' }] },
+      },
+    });
+    expect(shouldCenterPartDetail(part, false)).toBe(false);
+    expect(buildTodo).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['read', 'write', 'edit', 'bash', 'unknown-tool'])(
     'reads a %s part that arrived without an input as one with no arguments',
     tool => {
@@ -407,6 +470,48 @@ describe('shouldCenterPartDetail', () => {
       expect(shouldCenterPartDetail(part, false)).toBe(true);
       expect(shouldCenterPartDetail(part, true)).toBe(false);
     }
+  });
+});
+
+describe('shouldCenterPartDetail shared model options', () => {
+  it('uses a provided read display without resolving the part again', () => {
+    const part = makeToolPart({
+      tool: 'read',
+      state: {
+        ...completedState,
+        input: { filePath: 'src/main.ts' },
+        output: 'raw envelope',
+        metadata: {},
+      },
+    });
+    const emptyDisplay = {
+      path: 'src/main.ts',
+      text: '',
+      lineStart: 1,
+      lineEnd: 0,
+      totalLines: 0,
+      truncated: false,
+    };
+    const contentDisplay = { ...emptyDisplay, text: 'content', lineEnd: 1, totalLines: 1 };
+    expect(shouldCenterPartDetail(part, false, { readDisplay: emptyDisplay })).toBe(true);
+    expect(shouldCenterPartDetail(part, false, { readDisplay: contentDisplay })).toBe(false);
+    expect(shouldCenterPartDetail(part, false, { readDisplay: null })).toBe(false);
+  });
+
+  it('uses a provided todo model including a cached null result', () => {
+    const part = makeToolPart({
+      tool: 'todoread',
+      state: { ...completedState, input: {}, output: '' },
+    });
+    expect(
+      shouldCenterPartDetail(part, false, { todoModel: { tasks: [], truncated: false } })
+    ).toBe(true);
+    expect(
+      shouldCenterPartDetail(part, false, {
+        todoModel: { tasks: [{ content: 'Task', status: 'pending' }], truncated: false },
+      })
+    ).toBe(false);
+    expect(shouldCenterPartDetail(part, false, { todoModel: null })).toBe(false);
   });
 });
 

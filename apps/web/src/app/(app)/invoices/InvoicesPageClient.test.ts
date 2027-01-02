@@ -1,5 +1,4 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -11,6 +10,7 @@ import type {
 } from './InvoicesPageClient';
 import type InvoicesLoadingComponent from './loading';
 import type InvoicesPageComponent from './page';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -23,6 +23,7 @@ const mockRetrieveCustomer = jest.fn<(customerId: string) => Promise<unknown>>()
 const mockGetStripeClient =
   jest.fn<() => Promise<{ customers: { retrieve: typeof mockRetrieveCustomer } }>>();
 const mockCaptureException = jest.fn<(error: unknown, context?: unknown) => void>();
+const mockRouterRefresh = jest.fn<() => void>();
 
 jest.mock('@/components/PageLayout', () => ({
   PageLayout: ({
@@ -70,6 +71,10 @@ jest.mock('@/components/invoices/ChangeBillingEmailDialog', () => ({
     ),
 }));
 
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: () => mockRouterRefresh() }),
+}));
+
 jest.mock('next/link', () => ({
   __esModule: true,
   default: ({
@@ -114,74 +119,11 @@ beforeAll(async () => {
   InvoicesPage = (await import('./page')).default;
 });
 
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: Record<string, any>; document: Document };
+const linkedomGlobals = {
+  requestAnimationFrame: (callback: FrameRequestCallback) =>
+    setTimeout(() => callback(Date.now()), 0),
+  cancelAnimationFrame: (id: number) => clearTimeout(id),
 };
-
-function installDom(): { container: HTMLElement; cleanup: () => void } {
-  const requireFromHere = createRequire(__filename);
-  let linkedom: LinkedomModule;
-  try {
-    linkedom = requireFromHere('linkedom') as LinkedomModule;
-  } catch {
-    const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-    linkedom = requireFromNext('linkedom') as LinkedomModule;
-  }
-
-  const { window, document } = linkedom.parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const previous = new Map<string, unknown>();
-  const names = [
-    'window',
-    'document',
-    'HTMLElement',
-    'HTMLInputElement',
-    'Element',
-    'Node',
-    'Text',
-    'Comment',
-    'DocumentFragment',
-    'Document',
-    'SVGElement',
-    'Event',
-    'CustomEvent',
-    'navigator',
-    'requestAnimationFrame',
-    'cancelAnimationFrame',
-  ];
-  for (const name of names) previous.set(name, globals[name]);
-  Object.assign(globals, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    HTMLInputElement: window.HTMLInputElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    requestAnimationFrame: (callback: FrameRequestCallback) =>
-      setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: (id: number) => clearTimeout(id),
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    container: container as HTMLElement,
-    cleanup: () => {
-      for (const [name, value] of previous) globals[name] = value;
-    },
-  };
-}
 
 function reactProps(element: Element): Record<string, (...args: any[]) => any> {
   const key = Object.keys(element).find(name => name.startsWith('__reactProps$'));
@@ -281,8 +223,8 @@ describe('InvoicesPageClient', () => {
     expect(html).not.toContain('text-status-success');
   });
 
-  it('updates the visible billing email immediately when the dialog reports a save', () => {
-    const dom = installDom();
+  it('refreshes server data when the dialog reports a save and keeps the server prop until refreshed', () => {
+    const dom = installLinkedom({ globals: linkedomGlobals });
     let root: Root | undefined;
     try {
       act(() => {
@@ -302,8 +244,9 @@ describe('InvoicesPageClient', () => {
         reactProps(updateButton).onClick();
       });
 
-      expect(dom.container.textContent).toContain('updated@example.com');
-      expect(dom.container.textContent).not.toContain('old@example.com');
+      expect(mockRouterRefresh).toHaveBeenCalledTimes(1);
+      expect(dom.container.textContent).toContain('old@example.com');
+      expect(dom.container.textContent).not.toContain('updated@example.com');
     } finally {
       if (root) {
         act(() => root?.unmount());
@@ -313,7 +256,7 @@ describe('InvoicesPageClient', () => {
   });
 
   it('resyncs the visible billing email when the server prop changes', () => {
-    const dom = installDom();
+    const dom = installLinkedom({ globals: linkedomGlobals });
     let root: Root | undefined;
     try {
       act(() => {

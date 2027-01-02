@@ -191,13 +191,7 @@ function ProcessingCard({ detail }: { detail: DataExportDetail }) {
       <CardContent>
         <dl className="divide-y divide-border">
           <DetailField label="Legacy source state">
-            <BooleanValue
-              value={
-                detail.currentSource !== null ||
-                detail.hasSourceCursor ||
-                detail.nextPartNumber !== 1
-              }
-            />
+            <BooleanValue value={detail.health.reasons.includes('retired_generator_state')} />
           </DetailField>
           <DetailField label="Dispatch generation">
             <span className="tabular-nums">{detail.dispatchGeneration}</span>

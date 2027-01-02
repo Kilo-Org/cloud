@@ -1,6 +1,6 @@
 'use client';
 
-import { useDeferredValue, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { Building2, Link2, Loader2, Plus, Search, Unlink } from 'lucide-react';
 import { toast } from 'sonner';
@@ -36,6 +36,10 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
+
+const CHILD_SEARCH_DEBOUNCE_MS = 300;
+const MIN_CHILD_SEARCH_LENGTH = 2;
 
 type OrganizationSearchResult = {
   id: string;
@@ -71,18 +75,31 @@ export function OrganizationAdminHierarchyManagement({
   const [isAddExistingDialogOpen, setIsAddExistingDialogOpen] = useState(false);
   const [isCreateNewDialogOpen, setIsCreateNewDialogOpen] = useState(false);
   const [pendingChild, setPendingChild] = useState<OrganizationSearchResult | null>(null);
-  const deferredChildSearch = useDeferredValue(childSearch.trim());
+  const trimmedChildSearch = childSearch.trim();
+  const debouncedChildSearch = useDebouncedValue(trimmedChildSearch, CHILD_SEARCH_DEBOUNCE_MS);
+  const isChildSearchLongEnough = trimmedChildSearch.length >= MIN_CHILD_SEARCH_LENGTH;
+  const isChildSearchDebouncing = trimmedChildSearch !== debouncedChildSearch;
+  const shouldSearchChildren =
+    isAddExistingDialogOpen &&
+    isChildSearchLongEnough &&
+    debouncedChildSearch.length >= MIN_CHILD_SEARCH_LENGTH &&
+    !isChildSearchDebouncing;
   const organizationSearchQuery = useSearchAdminOrganizations(
-    deferredChildSearch,
+    debouncedChildSearch,
     10,
-    organizationId
+    organizationId,
+    shouldSearchChildren
   );
 
   const childOrganizations = hierarchyQuery.data?.children ?? [];
   const organizationName = organizationDetailsQuery.data?.name ?? organizationId;
   const canManageChildren = hierarchyQuery.data?.parent === null;
   const directoryManaged = Boolean(hierarchyQuery.data?.directory_id);
-  const searchResults = organizationSearchQuery.data ?? [];
+  const searchResults = shouldSearchChildren ? (organizationSearchQuery.data ?? []) : [];
+  const isChildSearchPending =
+    isAddExistingDialogOpen &&
+    isChildSearchLongEnough &&
+    (isChildSearchDebouncing || organizationSearchQuery.isFetching);
 
   const handleCreateChild = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -342,7 +359,7 @@ export function OrganizationAdminHierarchyManagement({
                 placeholder="Search by organization name or ID"
                 className="pr-10"
               />
-              {organizationSearchQuery.isFetching ? (
+              {isChildSearchPending ? (
                 <Loader2 className="text-muted-foreground absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin" />
               ) : (
                 <Search className="text-muted-foreground absolute top-1/2 right-3 size-4 -translate-y-1/2" />
@@ -364,7 +381,11 @@ export function OrganizationAdminHierarchyManagement({
                   </button>
                 ))}
               </div>
-            ) : childSearch.trim().length > 0 && !organizationSearchQuery.isFetching ? (
+            ) : trimmedChildSearch.length > 0 && !isChildSearchLongEnough ? (
+              <p className="text-muted-foreground text-sm">Type at least 2 characters to search</p>
+            ) : shouldSearchChildren &&
+              !organizationSearchQuery.isFetching &&
+              searchResults.length === 0 ? (
               <p className="text-muted-foreground text-sm">No matching organizations found.</p>
             ) : null}
           </div>

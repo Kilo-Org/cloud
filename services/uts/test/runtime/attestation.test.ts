@@ -1,5 +1,16 @@
 import { Buffer } from 'node:buffer';
+import {
+  UTS_ATTESTATION_REFUSAL_HEADER,
+  UTS_MOBILE_BROWSER_ADMISSION_PARAM,
+  UTS_MOBILE_BROWSER_ADMISSION_VALUE,
+  UTS_OAUTH_PROVIDERS,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
+import { TURNSTILE_MOBILE_AUTHORIZE_ACTION } from '../../src/signin/email/turnstile';
+import { signInHandoff } from '../../src/signin/handoff';
+import { SESSION_COOKIE } from '../../src/signin/session';
+import type { SignInDeps } from '../../src/signin/deps';
+import type { SignInConfig } from '../../src/signin/providers/config';
 import type { AttestationSettings } from '../../src/attest/config';
 import {
   type AttestationGateDeps,
@@ -937,9 +948,356 @@ describe('token endpoint: kilo-mobile code exchange', () => {
       oauthDeps(issuingGrants().access, { attestation: svc3.attestation })
     );
     expect(r3.status).toBe(400);
+    expect(r3.headers.get(UTS_ATTESTATION_REFUSAL_HEADER)).toBe('1');
     expect(badSigStore.settles[0].result).toEqual({
       kind: 'refused',
       reason: 'synthetic_signature_invalid',
     });
+  });
+
+  it('exchanges a browser_verified code without device attestation and sets refusal header only on device refusals', async () => {
+    const browserVerifiedStore = recordingStore(() => ({ outcome: 'browser_verified' }));
+    const { attestation } = await service(browserVerifiedStore.access, async () => {
+      throw new Error('Play Integrity decode must not run for browser_verified');
+    });
+    const ok = await call(
+      await exchangeRequest(randomCredential()),
+      oauthDeps(issuingGrants().access, { attestation })
+    );
+    expect(ok.status).toBe(200);
+    expect(browserVerifiedStore.reservations).toHaveLength(0);
+    expect(browserVerifiedStore.settles).toHaveLength(0);
+
+    const refusedStore = recordingStore(() => ({ outcome: 'refused' }));
+    const refusedSvc = await service(refusedStore.access);
+    const refused = await call(
+      await exchangeRequest(randomCredential()),
+      oauthDeps(fakeGrants().access, { attestation: refusedSvc.attestation })
+    );
+    expect(refused.status).toBe(400);
+    expect(refused.headers.get(UTS_ATTESTATION_REFUSAL_HEADER)).toBe('1');
+
+    const invalidGrantStore = recordingStore(() => ({ outcome: 'invalid_grant' }));
+    const invalidGrantSvc = await service(invalidGrantStore.access);
+    const invalidGrant = await call(
+      await exchangeRequest(randomCredential()),
+      oauthDeps(fakeGrants().access, { attestation: invalidGrantSvc.attestation })
+    );
+    expect(invalidGrant.status).toBe(400);
+    expect(invalidGrant.headers.get(UTS_ATTESTATION_REFUSAL_HEADER)).toBeNull();
+  });
+});
+
+describe('mobile browser-verified admission at /authorize', () => {
+  const SESSION_ID = '11111111-2222-4333-8444-555555555555';
+  const SITE_KEY = '0x4AAAAAAA-mobile-browser';
+  const COOKIE = `${SESSION_COOKIE}=${'C'.repeat(43)}`;
+
+  function authorizeUrl(extra: Record<string, string> = {}, clientId = 'kilo-mobile') {
+    return `${config.endpoints.issuer}/authorize?${new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: clientId === 'kilo-mobile' ? MOBILE_REDIRECT : 'http://127.0.0.1:4100/callback',
+      response_type: 'code',
+      code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+      code_challenge_method: 'S256',
+      scope: clientId === 'kilo-mobile' ? MOBILE_SCOPE : 'kilo-api:profile.read',
+      dpop_jkt: Buffer.alloc(32, 3).toString('base64url'),
+      ...extra,
+    }).toString()}`;
+  }
+
+  function handoffDeps(options: {
+    turnstileOutcome?: 'passed' | 'refused' | 'retryable' | 'misconfigured';
+    turnstileOff?: boolean;
+    onTurnstile?: (token: string | null, action: string | undefined) => void;
+    onRelease?: () => void;
+  }): SignInDeps {
+    const mail: SignInConfig['mail'] = options.turnstileOff
+      ? { status: 'off' }
+      : {
+          status: 'on',
+          mailgun: {
+            apiKey: 'test',
+            domain: 'mail.example',
+            baseUrl: 'https://mailgun.test',
+            from: 'Kilo <no-reply@mail.example>',
+          },
+          turnstile: {
+            siteKey: SITE_KEY,
+            secretKey: 'secret',
+            verifyUrl: 'https://challenges.cloudflare.com/turnstile/v0/siteverify',
+          },
+          recipients: { kind: 'any' },
+        };
+    const settings: SignInConfig = {
+      providers: Object.fromEntries(
+        UTS_OAUTH_PROVIDERS.map(provider => [provider, { status: 'off' as const }])
+      ) as SignInConfig['providers'],
+      sso: { status: 'off' },
+      mail,
+      emailHashKey: { status: 'off' },
+    };
+    const session = {
+      sessionId: SESSION_ID,
+      accountId: ACCOUNT_ID,
+      primaryEmail: 'user@example.test',
+      authTime: new Date(),
+      provenAuthTime: new Date(),
+      amr: ['passkey'] as const,
+      ssoConnectionId: null,
+      ssoOrganizationId: null,
+      selectedSsoActivation: null,
+      providerIssuer: null,
+      providerClientId: null,
+      providerSid: null,
+    };
+    return {
+      config,
+      signIn: async work =>
+        work({
+          readSession: async () => session,
+        } as never),
+      releaseStore: options.onRelease,
+      methods: {
+        config,
+        settings,
+        store: {} as never,
+        email: { status: 'off' },
+        ...(options.turnstileOff
+          ? {}
+          : {
+              turnstile: async (token, _ip, action) => {
+                options.onTurnstile?.(token, action);
+                return options.turnstileOutcome ?? 'passed';
+              },
+            }),
+      },
+    };
+  }
+
+  function extractConfirmation(html: string): string {
+    const match = /name="confirmation" value="([^"]+)"/.exec(html);
+    if (!match) throw new Error('expected confirmation hidden field');
+    return match[1];
+  }
+
+  it('rejects mobile_admission for non-mobile clients or invalid values', async () => {
+    const store = recordingStore(() => ({ outcome: 'invalid_grant' }));
+    const { attestation } = await service(store.access);
+    const nonMobile = await call(
+      new Request(
+        authorizeUrl(
+          { [UTS_MOBILE_BROWSER_ADMISSION_PARAM]: UTS_MOBILE_BROWSER_ADMISSION_VALUE },
+          'kilo-cli'
+        )
+      ),
+      oauthDeps(fakeGrants().access, { attestation })
+    );
+    expect(nonMobile.status).toBe(302);
+    expect(new URL(nonMobile.headers.get('Location') ?? '').searchParams.get('error')).toBe(
+      'invalid_request'
+    );
+
+    const invalidVal = await call(
+      new Request(authorizeUrl({ [UTS_MOBILE_BROWSER_ADMISSION_PARAM]: 'other' })),
+      oauthDeps(fakeGrants().access, { attestation })
+    );
+    expect(invalidVal.status).toBe(302);
+    expect(new URL(invalidVal.headers.get('Location') ?? '').searchParams.get('error')).toBe(
+      'invalid_request'
+    );
+  });
+
+  it('renders Quiet Turnstile on confirmAppPage, verifies Turnstile before issuing mobileBrowserVerified code, and lets Deny bypass Turnstile', async () => {
+    const store = recordingStore(() => ({ outcome: 'invalid_grant' }));
+    const { attestation } = await service(store.access);
+    const grants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+    });
+    const turnstileCalls: Array<{ token: string | null; action: string | undefined }> = [];
+    let released = 0;
+    const deps = oauthDeps(grants.access, {
+      attestation,
+      handoff: signInHandoff(
+        handoffDeps({
+          turnstileOutcome: 'passed',
+          onTurnstile: (token, action) => turnstileCalls.push({ token, action }),
+          onRelease: () => {
+            released += 1;
+          },
+        }),
+        null
+      ),
+    });
+    const url = authorizeUrl({
+      [UTS_MOBILE_BROWSER_ADMISSION_PARAM]: UTS_MOBILE_BROWSER_ADMISSION_VALUE,
+    });
+
+    const getRes = await call(new Request(url, { headers: { Cookie: COOKIE } }), deps);
+    expect(getRes.status).toBe(200);
+    const html = await getRes.text();
+    expect(html).toContain('data-turnstile="required"');
+    expect(html).toContain(`data-sitekey="${SITE_KEY}"`);
+    expect(html).toContain(`data-action="${TURNSTILE_MOBILE_AUTHORIZE_ACTION}"`);
+    expect(html).toContain('data-appearance="interaction-only"');
+    expect(html).toContain('data-turnstile-bypass="true"');
+    expect(getRes.headers.get('Content-Security-Policy')).toContain(
+      'https://challenges.cloudflare.com'
+    );
+    const confirmation = extractConfirmation(html);
+
+    // Deny skips Turnstile completely.
+    const denyRes = await call(
+      new Request(url, {
+        method: 'POST',
+        headers: {
+          Cookie: COOKIE,
+          Origin: config.endpoints.issuer,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({ confirmation, decision: 'deny' }).toString(),
+      }),
+      deps
+    );
+    expect(denyRes.status).toBe(302);
+    expect(new URL(denyRes.headers.get('Location') ?? '').searchParams.get('error')).toBe(
+      'access_denied'
+    );
+    expect(turnstileCalls).toHaveLength(0);
+
+    // Continue verifies Turnstile, releases store first, and marks the issued code mobileBrowserVerified.
+    const okRes = await call(
+      new Request(url, {
+        method: 'POST',
+        headers: {
+          Cookie: COOKIE,
+          Origin: config.endpoints.issuer,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          confirmation,
+          'cf-turnstile-response': 'ts-token-valid',
+        }).toString(),
+      }),
+      deps
+    );
+    expect(okRes.status).toBe(302);
+    expect(new URL(okRes.headers.get('Location') ?? '').searchParams.get('code')).toBeTruthy();
+    expect(released).toBe(1);
+    expect(turnstileCalls).toEqual([
+      { token: 'ts-token-valid', action: TURNSTILE_MOBILE_AUTHORIZE_ACTION },
+    ]);
+    expect(grants.calls).toContainEqual(
+      expect.objectContaining({
+        method: 'issueCode',
+        input: expect.objectContaining({ mobileBrowserVerified: true }),
+      })
+    );
+  });
+
+  it('fails closed when Turnstile refuses, is retryable, or is unconfigured', async () => {
+    const store = recordingStore(() => ({ outcome: 'invalid_grant' }));
+    const { attestation } = await service(store.access);
+    const url = authorizeUrl({
+      [UTS_MOBILE_BROWSER_ADMISSION_PARAM]: UTS_MOBILE_BROWSER_ADMISSION_VALUE,
+    });
+
+    // Unconfigured Turnstile fails closed with 503 on GET.
+    const offGrants = fakeGrants();
+    const offRes = await call(
+      new Request(url, { headers: { Cookie: COOKIE } }),
+      oauthDeps(offGrants.access, {
+        attestation,
+        handoff: signInHandoff(handoffDeps({ turnstileOff: true }), null),
+      })
+    );
+    expect(offRes.status).toBe(503);
+    expect(offGrants.calls).toHaveLength(0);
+
+    // Refused Turnstile returns 400 with notice and issues no code.
+    const refusedGrants = fakeGrants();
+    const refusedDeps = oauthDeps(refusedGrants.access, {
+      attestation,
+      handoff: signInHandoff(handoffDeps({ turnstileOutcome: 'refused' }), null),
+    });
+    const confirmHtml = await (
+      await call(new Request(url, { headers: { Cookie: COOKIE } }), refusedDeps)
+    ).text();
+    const confirmation = extractConfirmation(confirmHtml);
+    const refusedRes = await call(
+      new Request(url, {
+        method: 'POST',
+        headers: {
+          Cookie: COOKIE,
+          Origin: config.endpoints.issuer,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          confirmation,
+          'cf-turnstile-response': 'ts-token-bad',
+        }).toString(),
+      }),
+      refusedDeps
+    );
+    expect(refusedRes.status).toBe(400);
+    expect(await refusedRes.text()).toContain('The check that you are a person did not pass');
+    expect(refusedGrants.calls).toHaveLength(0);
+
+    // Retryable Turnstile returns 503 with Retry-After and issues no code.
+    const retryGrants = fakeGrants();
+    const retryDeps = oauthDeps(retryGrants.access, {
+      attestation,
+      handoff: signInHandoff(handoffDeps({ turnstileOutcome: 'retryable' }), null),
+    });
+    const retryRes = await call(
+      new Request(url, {
+        method: 'POST',
+        headers: {
+          Cookie: COOKIE,
+          Origin: config.endpoints.issuer,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          confirmation,
+          'cf-turnstile-response': 'ts-token-retry',
+        }).toString(),
+      }),
+      retryDeps
+    );
+    expect(retryRes.status).toBe(503);
+    expect(retryRes.headers.get('Retry-After')).toBeTruthy();
+    expect(retryGrants.calls).toHaveLength(0);
+
+    // Standard kilo-mobile authorize without mobile_admission renders no Turnstile and leaves mobileBrowserVerified unset.
+    const standardGrants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+    });
+    const standardDeps = oauthDeps(standardGrants.access, {
+      attestation,
+      handoff: signInHandoff(handoffDeps({ turnstileOutcome: 'passed' }), null),
+    });
+    const stdUrl = authorizeUrl();
+    const stdGet = await call(new Request(stdUrl, { headers: { Cookie: COOKIE } }), standardDeps);
+    const stdHtml = await stdGet.text();
+    expect(stdHtml).not.toContain('cf-turnstile');
+    const stdPost = await call(
+      new Request(stdUrl, {
+        method: 'POST',
+        headers: {
+          Cookie: COOKIE,
+          Origin: config.endpoints.issuer,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({ confirmation: extractConfirmation(stdHtml) }).toString(),
+      }),
+      standardDeps
+    );
+    expect(stdPost.status).toBe(302);
+    expect(standardGrants.calls).toContainEqual(
+      expect.objectContaining({
+        method: 'issueCode',
+        input: expect.not.objectContaining({ mobileBrowserVerified: true }),
+      })
+    );
   });
 });

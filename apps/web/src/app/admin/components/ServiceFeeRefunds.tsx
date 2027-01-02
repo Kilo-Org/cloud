@@ -5,7 +5,11 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
-import { SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE } from '@kilocode/web-shared/lib/service-fees/constants';
+import {
+  SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE,
+  type ServiceFeeRollbackRowStatus,
+  type ServiceFeeRollbackReconcileStatus,
+} from '@kilocode/web-shared/lib/service-fees/constants';
 import { formatCents } from '@/lib/utils';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
@@ -44,7 +48,10 @@ const badgeClass = {
   red: 'bg-red-500/20 text-red-400 ring-1 ring-red-500/20',
 } as const;
 
-const rowStatus: Record<string, { label: string; tone: keyof typeof badgeClass }> = {
+const rowStatus: Record<
+  ServiceFeeRollbackRowStatus | ServiceFeeRollbackReconcileStatus,
+  { label: string; tone: keyof typeof badgeClass }
+> = {
   refunded: { label: 'Refunded', tone: 'green' },
   already_refunded: { label: 'Already refunded', tone: 'green' },
   succeeded: { label: 'Refunded', tone: 'green' },
@@ -57,7 +64,12 @@ const rowStatus: Record<string, { label: string; tone: keyof typeof badgeClass }
 };
 
 function StatusBadge({ status }: { status: string }) {
-  const meta = rowStatus[status] ?? { label: status, tone: 'zinc' as const };
+  const meta = rowStatus[
+    status as ServiceFeeRollbackRowStatus | ServiceFeeRollbackReconcileStatus
+  ] ?? {
+    label: status,
+    tone: 'zinc' as const,
+  };
   return <Badge className={badgeClass[meta.tone]}>{meta.label}</Badge>;
 }
 
@@ -123,14 +135,15 @@ export function ServiceFeeRefunds() {
   const executeBatch = useMutation(
     trpc.admin.serviceFeeRollback.executeBatch.mutationOptions({
       onSuccess: results => {
-        const count = (...statuses: string[]) =>
+        const count = (...statuses: ServiceFeeRollbackRowStatus[]) =>
           results.filter(row => statuses.includes(row.status)).length;
         const refunded = count('refunded', 'already_refunded');
         const skipped = count('skipped');
         const failed = count('failed');
         const unknown = count('outcome_unknown');
-        const summary = `Processed ${results.length}: ${refunded} refunded, ${skipped} skipped, ${failed} failed, ${unknown} outcome unknown.`;
-        if (skipped + failed + unknown > 0) {
+        const claimedElsewhere = count('claimed_elsewhere');
+        const summary = `Processed ${results.length}: ${refunded} refunded, ${skipped} skipped, ${failed} failed, ${unknown} outcome unknown, ${claimedElsewhere} claimed elsewhere.`;
+        if (skipped + failed + unknown + claimedElsewhere > 0) {
           toast.warning(`${summary} Review them under Needs attention.`);
         } else {
           toast.success(summary);

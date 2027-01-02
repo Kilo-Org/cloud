@@ -20,16 +20,16 @@ import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
-import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   isListReconciling,
   markListNeedsReconcile,
   reconcileList,
 } from '@/lib/hooks/list-reconciliation';
 import {
-  assertCurrentMutationEpoch,
+  ensureMutationEpoch,
   isCurrentMutationEpoch,
-  settleCurrentMutation,
+  recordMutationEpoch,
+  withMutationAuthFence,
 } from '@/lib/hooks/mutation-auth-fence';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -40,10 +40,6 @@ import { useTRPC } from '@/lib/trpc';
 const SKELETON_ROWS = [0, 1];
 
 type HiddenUsers = inferRouterOutputs<MobileRouter>['moderation']['listHiddenUsers'];
-
-// Keep the epoch beside the original variables, never in the mutation input.
-// Weak keys survive a hook render without retaining completed operations.
-const revealOperationEpochs = new WeakMap<object, number>();
 
 /** One GitHub login the reader has hidden, with the action that reveals it again. */
 function HiddenLoginRow({
@@ -199,8 +195,7 @@ export function BlockedPeopleScreen() {
 
   const unblockOptions = trpc.moderation.unblockUser.mutationOptions({
     onMutate: input => {
-      const authEpoch = revealOperationEpochs.get(input) ?? currentAuthEpoch();
-      revealOperationEpochs.set(input, authEpoch);
+      const authEpoch = ensureMutationEpoch(input);
       if (!isCurrentMutationEpoch(authEpoch)) {
         return undefined;
       }
@@ -245,21 +240,13 @@ export function BlockedPeopleScreen() {
 
   const unblock = useMutation({
     ...unblockOptions,
-    mutationFn: async (input, context) => {
-      const epoch = revealOperationEpochs.get(input);
-      assertCurrentMutationEpoch(epoch);
-      if (!unblockOptions.mutationFn) {
-        throw new Error('No mutationFn found');
-      }
-      const result = await settleCurrentMutation(epoch, unblockOptions.mutationFn(input, context));
-      return result;
-    },
+    mutationFn: (input, context) =>
+      withMutationAuthFence(input, context, { mutationFn: unblockOptions.mutationFn }),
   });
 
   const unmuteOptions = trpc.moderation.unmuteUser.mutationOptions({
     onMutate: input => {
-      const authEpoch = revealOperationEpochs.get(input) ?? currentAuthEpoch();
-      revealOperationEpochs.set(input, authEpoch);
+      const authEpoch = ensureMutationEpoch(input);
       if (!isCurrentMutationEpoch(authEpoch)) {
         return undefined;
       }
@@ -302,15 +289,8 @@ export function BlockedPeopleScreen() {
 
   const unmute = useMutation({
     ...unmuteOptions,
-    mutationFn: async (input, context) => {
-      const epoch = revealOperationEpochs.get(input);
-      assertCurrentMutationEpoch(epoch);
-      if (!unmuteOptions.mutationFn) {
-        throw new Error('No mutationFn found');
-      }
-      const result = await settleCurrentMutation(epoch, unmuteOptions.mutationFn(input, context));
-      return result;
-    },
+    mutationFn: (input, context) =>
+      withMutationAuthFence(input, context, { mutationFn: unmuteOptions.mutationFn }),
   });
 
   const hasHiddenPeople =
@@ -412,9 +392,7 @@ export function BlockedPeopleScreen() {
           pendingLogin={unblock.isPending ? unblock.variables.githubLogin : null}
           disabled={unblock.isPending}
           onAction={login => {
-            const input = { githubLogin: login };
-            revealOperationEpochs.set(input, currentAuthEpoch());
-            unblock.mutate(input);
+            unblock.mutate(recordMutationEpoch({ githubLogin: login }));
           }}
         />
         <HiddenLoginsSection
@@ -426,9 +404,7 @@ export function BlockedPeopleScreen() {
           pendingLogin={unmute.isPending ? unmute.variables.githubLogin : null}
           disabled={unmute.isPending}
           onAction={login => {
-            const input = { githubLogin: login };
-            revealOperationEpochs.set(input, currentAuthEpoch());
-            unmute.mutate(input);
+            unmute.mutate(recordMutationEpoch({ githubLogin: login }));
           }}
         />
       </>

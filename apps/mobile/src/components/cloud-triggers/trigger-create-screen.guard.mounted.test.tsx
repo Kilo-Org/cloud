@@ -220,6 +220,7 @@ function editedDraft(overrides: Partial<Record<string, unknown>> = {}): Record<s
     agent: 'code',
     model: '',
     variant: '',
+    sandboxAllocation: null,
     prompt: 'Describe this webhook request payload:\n\n{{body}}',
     environmentId: null,
     profileId: null,

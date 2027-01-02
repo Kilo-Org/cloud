@@ -14,6 +14,7 @@ export function useWebhookTriggers(organizationId?: string) {
   const query = useQuery(
     trpc.webhookTriggers.list.queryOptions({
       organizationId: organizationId ?? undefined,
+      withEditability: true,
     })
   );
 

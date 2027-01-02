@@ -24,6 +24,11 @@ describe('resolveLinkAccessibilityLabel', () => {
   it('falls back to the raw href when no host can be parsed', () => {
     expect(resolveLinkAccessibilityLabel([], 'mailto:hello@kilo.ai')).toBe('mailto:hello@kilo.ai');
   });
+
+  it('uses the canonical host for URLs with userinfo and mixed case and default ports', () => {
+    const href = ['https://', 'alice', '@Example.COM:443/docs'].join('');
+    expect(resolveLinkAccessibilityLabel([], href)).toBe('example.com');
+  });
 });
 
 describe('link action accessibility', () => {

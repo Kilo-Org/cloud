@@ -1,55 +1,29 @@
-import type { NextRequest } from 'next/server';
-import { NextResponse } from 'next/server';
-
-import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
 import {
   deleteDirectorySubOrganization,
   upsertDirectorySubOrganization,
 } from '@/lib/scim/directory-sync';
+import { createDirectorySyncHandler } from '@/lib/scim/directory-sync-response';
 import { DirectorySubOrganizationUpsertSchema } from '@kilocode/scim-contracts';
-import { directorySyncErrorResponse } from '@/lib/scim/directory-sync-response';
 
 /** Writes to the PostgreSQL primary, so it must run beside it. */
 export const preferredRegion = 'fra1';
-
-type RouteParams = { params: Promise<{ directoryGroupId: string }> };
 
 /**
  * Binds a WorkOS directory group to a sub-organization under the organization
  * that owns the directory. Idempotent, and applies renames on repeat.
  */
-export async function PUT(request: NextRequest, { params }: RouteParams): Promise<NextResponse> {
-  const auth = await authorizeInternalRouteRequest(request, 'scim_sync', 'scim_sub_organizations');
-  if (auth instanceof Response) return auth;
-
-  const { directoryGroupId } = await params;
-  const parsed = DirectorySubOrganizationUpsertSchema.safeParse(
-    await request.json().catch(() => null)
-  );
-  if (!parsed.success || directoryGroupId === '') {
-    return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
-  }
-
-  try {
-    return NextResponse.json(await upsertDirectorySubOrganization(directoryGroupId, parsed.data));
-  } catch (error) {
-    return directorySyncErrorResponse('upsert sub-organization', directoryGroupId, error);
-  }
-}
+export const PUT = createDirectorySyncHandler({
+  route: 'scim_sub_organizations',
+  operation: 'upsert sub-organization',
+  paramKey: 'directoryGroupId',
+  schema: DirectorySubOrganizationUpsertSchema,
+  run: (directoryGroupId, body) => upsertDirectorySubOrganization(directoryGroupId, body),
+});
 
 /** Soft-deletes the sub-organization bound to a directory group. Idempotent. */
-export async function DELETE(request: NextRequest, { params }: RouteParams): Promise<NextResponse> {
-  const auth = await authorizeInternalRouteRequest(request, 'scim_sync', 'scim_sub_organizations');
-  if (auth instanceof Response) return auth;
-
-  const { directoryGroupId } = await params;
-  if (directoryGroupId === '') {
-    return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
-  }
-
-  try {
-    return NextResponse.json(await deleteDirectorySubOrganization(directoryGroupId));
-  } catch (error) {
-    return directorySyncErrorResponse('delete sub-organization', directoryGroupId, error);
-  }
-}
+export const DELETE = createDirectorySyncHandler({
+  route: 'scim_sub_organizations',
+  operation: 'delete sub-organization',
+  paramKey: 'directoryGroupId',
+  run: directoryGroupId => deleteDirectorySubOrganization(directoryGroupId),
+});

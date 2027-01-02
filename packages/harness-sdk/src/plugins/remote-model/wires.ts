@@ -12,12 +12,11 @@ import { isIndexedMessageCall } from '../gateway/wire/events-messages.js';
 import {
   type IndexedResponseCall,
   isIndexedResponseCall,
-  isResponsesFailure,
   isResponsesRefusal,
 } from '../gateway/wire/events-responses.js';
 import { messagesWire } from '../gateway/wire/messages.js';
 import { responsesWire } from '../gateway/wire/responses.js';
-import { isFailure, type Wire, type WirePart } from '../gateway/wire/wire.js';
+import type { Wire, WirePart } from '../gateway/wire/wire.js';
 import type { RemoteModelConfig } from './index.js';
 
 const chatToolParts = (calls: IndexedChatCallEvent): WirePart[] =>
@@ -141,16 +140,18 @@ const remoteWireFor = (
   completionTokenField?: RemoteModelConfig['completionTokenField']
 ): Wire => {
   const protocol = protocols[kind];
+  const shared = protocol.wire;
   let refused = false;
   return {
-    ...protocol.wire,
     path: protocol.path,
     toBody:
       kind === 'chat_completions'
         ? request => remoteCompletionsBody(request, completionTokenField)
-        : protocol.wire.toBody,
-    isFailure: event => isFailure(event) || (kind === 'responses' && isResponsesFailure(event)),
+        : shared.toBody,
+    toDelta: shared.toDelta,
     toParts: protocol.parts,
+    toUsage: shared.toUsage,
+    ...(shared.toModel === undefined ? {} : { toModel: shared.toModel }),
     toStop: event => {
       if (
         (kind === 'responses' && isResponsesRefusal(event) && event.delta.length > 0) ||
@@ -160,7 +161,7 @@ const remoteWireFor = (
       ) {
         refused = true;
       }
-      return refused ? 'refusal' : protocol.wire.toStop(event);
+      return refused ? 'refusal' : shared.toStop(event);
     },
   };
 };

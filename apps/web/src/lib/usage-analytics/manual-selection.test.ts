@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import {
+  ai_gateway_config,
   ai_gateway_metadata_cache as cache,
   api_kind,
   auto_routing_usage_hourly_hours,
@@ -14,7 +15,6 @@ import {
   vercelGatewayModelsSource as vercel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { openRouterTranscriptionModelsMetadataSource as transcription } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
-import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { FAILURE_BACKOFF_MS } from '@kilocode/web-shared/lib/cached-fetch';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -27,7 +27,10 @@ import { rebuildUsageHourlyHour } from '@/lib/usage-hourly-rollup';
 import { lookupId, recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
 import { usageSourceSql, type UsageRows } from './query';
 import { estimatedManualUsageSql } from './manual-selection';
-import { createManualNonChatModelIdsLoader } from './manual-selection-catalog';
+import {
+  createManualNonChatModelIdsLoader,
+  remainingCatalogStatementMs,
+} from './manual-selection-catalog';
 
 const start = '2026-12-05T08:00:00.000Z';
 const end = '2026-12-05T09:00:00.000Z';
@@ -200,7 +203,6 @@ test('checks served identity alone and maps both gateway inventories', async () 
       decision,
       evaluation,
       'jev-1.13',
-      'cohere/embed-v4',
       'cohere/embed-v4.0',
     ])
   );
@@ -212,6 +214,65 @@ test('checks served identity alone and maps both gateway inventories', async () 
   expect(await measure(hourly, ids)).toMatchObject({ manual: 0 });
 });
 
+test('bounds a stalled catalog refresh and recovers when it finishes', async () => {
+  await add('fixture/unlisted');
+  let finish: (ids: readonly string[]) => void = () => {};
+  const refresh = jest.fn(
+    () =>
+      new Promise<readonly string[]>(resolve => {
+        finish = resolve;
+      })
+  );
+  const load = createManualNonChatModelIdsLoader(() => now, refresh, 20);
+  const [first, concurrent] = await Promise.all([load(), load()]);
+  expect(first).toBeNull();
+  expect(concurrent).toBeNull();
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(await measure(live(), first)).toMatchObject({ requests: 1, manual: 0, billed: 100 });
+  now += FAILURE_BACKOFF_MS;
+  expect(await load()).toBeNull();
+  expect(refresh).toHaveBeenCalledTimes(1);
+  finish(['fixture/stale']);
+  await new Promise(resolve => setImmediate(resolve));
+  now += FAILURE_BACKOFF_MS;
+  refresh.mockImplementationOnce(async () => ['fixture/recovered']);
+  expect(await load()).toEqual(['fixture/recovered']);
+  expect(refresh).toHaveBeenCalledTimes(2);
+});
+
+test('ignores a locked override config while reading inventory', async () => {
+  await storeCatalog();
+  let unlock = () => {};
+  let locked = () => {};
+  const ready = new Promise<void>(resolve => {
+    locked = resolve;
+  });
+  const release = new Promise<void>(resolve => {
+    unlock = resolve;
+  });
+  const blocker = db.transaction(async tx => {
+    await tx.execute(sql`LOCK TABLE ai_gateway_config IN ACCESS EXCLUSIVE MODE`);
+    locked();
+    await release;
+  });
+  await ready;
+  try {
+    expect(await loadIds()).toContain(embedding);
+  } finally {
+    unlock();
+    await blocker;
+  }
+  now += FAILURE_BACKOFF_MS;
+  expect(await loadIds()).toContain(embedding);
+});
+
+test('shares one deadline across sequential catalog statements', () => {
+  const deadline = 1_000;
+  expect(remainingCatalogStatementMs(deadline, 0)).toBe(750);
+  expect(remainingCatalogStatementMs(deadline, 720)).toBe(280);
+  expect(() => remainingCatalogStatementMs(deadline, 1_000)).toThrow('timed out');
+});
+
 test('shares one refresh and expires the derived list after 60 seconds', async () => {
   await storeCatalog();
   const [ids, concurrent] = await Promise.all([loadIds(), loadIds()]);
@@ -221,6 +282,8 @@ test('shares one refresh and expires the derived list after 60 seconds', async (
     .update(cache)
     .set({ data: { data: [{ id: 'fixture/new', name: 'New' }] } })
     .where(eq(cache.url, embeddings.url));
+  now = 59_000;
+  expect(await loadIds()).toBe(ids);
   now = 59_999;
   expect(await loadIds()).toBe(ids);
   now = 60_000;
@@ -255,8 +318,9 @@ test('keeps Manual unknown through failure backoff and recovers at the next refr
     .set({ data: { data: [] } })
     .where(eq(cache.url, embeddings.url));
   now = 60_000;
-  const unavailable = await loadIds();
+  const [unavailable, concurrent] = await Promise.all([loadIds(), loadIds()]);
   expect(unavailable).toBeNull();
+  expect(concurrent).toBeNull();
   expect(await measure(live(), unavailable)).toMatchObject({ requests: 1, manual: 0, billed: 100 });
   await db
     .update(cache)
@@ -264,37 +328,30 @@ test('keeps Manual unknown through failure backoff and recovers at the next refr
     .where(eq(cache.url, embeddings.url));
   expect(await loadIds()).toBeNull();
   now += FAILURE_BACKOFF_MS;
-  expect(await loadIds()).toContain('fixture/recovered');
-  expect(await measure(live(), ids)).toMatchObject({ manual: 1 });
+  const recovered = await loadIds();
+  expect(recovered).toContain('fixture/recovered');
+  expect(recovered).not.toContain(embedding);
+  expect(await measure(live(), recovered)).toMatchObject({ manual: 1 });
 });
 
-test('rejects a missing or malformed source and a cold default mapping', async () => {
-  expect(await loadIds()).toBeNull();
-  now += FAILURE_BACKOFF_MS;
+test('rejects malformed transcription even with valid override config', async () => {
   await storeCatalog();
-  const mapping = jest.spyOn(getVercelModelIdOverrides, 'getWithSource');
-  try {
-    mapping.mockResolvedValueOnce({
-      value: new Map([
-        ['vendor/override', 'cohere/embed-v4.0'],
-        ['vendor/second', 'cohere/embed-v4.0'],
-        ['cohere/embed-v4', 'vendor/other'],
-      ]),
-      coldDefault: false,
-    });
-    const ids = await loadIds();
-    expect(ids).toEqual(expect.arrayContaining(['vendor/override', 'vendor/second']));
-    expect(ids).not.toContain('cohere/embed-v4');
-    now += 60_000;
-    mapping.mockResolvedValueOnce({ value: new Map(), coldDefault: true });
-    expect(await loadIds()).toBeNull();
-  } finally {
-    mapping.mockRestore();
-  }
-  now += FAILURE_BACKOFF_MS;
+  await db.insert(ai_gateway_config).values({
+    vercel_model_id_overrides: {
+      overrides: [{ openrouter_model_id: 'vendor/override', vercel_model_id: 'cohere/embed-v4.0' }],
+    },
+  });
+  const ids = await loadIds();
+  expect(ids).toContain('cohere/embed-v4.0');
+  expect(ids).not.toContain('vendor/override');
+  expect(ids).not.toContain('cohere/embed-v4');
+  await add('cohere/embed-v4', { model: 'cohere/embed-v4' });
+  await add('cohere/embed-v4.0', { model: 'cohere/embed-v4.0' });
+  expect(await measure(live(), ids)).toMatchObject({ requests: 2, manual: 1, billed: 200 });
+  now += 60_000;
   await db
     .update(cache)
-    .set({ data: { data: [{ name: 'Missing id' }] } })
+    .set({ data: { data: [{ ...mockOpenRouterModels.data[0], id: '  ' }] } })
     .where(eq(cache.url, transcription.url));
   expect(await loadIds()).toBeNull();
 });

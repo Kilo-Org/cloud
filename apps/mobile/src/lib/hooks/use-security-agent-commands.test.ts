@@ -54,6 +54,7 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       listFindings: { queryKey: makeKeyer('personal:listFindings') },
       getFinding: { queryKey: makeKeyer('personal:getFinding') },
       getAnalysis: { queryKey: makeKeyer('personal:getAnalysis') },
+      getAnalysisCapacity: { queryKey: makeKeyer('personal:getAnalysisCapacity') },
       getStats: { queryKey: makeKeyer('personal:getStats') },
       getDashboardStats: { queryKey: makeKeyer('personal:getDashboardStats') },
       getLastSyncTime: { queryKey: makeKeyer('personal:getLastSyncTime') },
@@ -66,6 +67,7 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       listFindings: { queryKey: makeKeyer('org:listFindings') },
       getFinding: { queryKey: makeKeyer('org:getFinding') },
       getAnalysis: { queryKey: makeKeyer('org:getAnalysis') },
+      getAnalysisCapacity: { queryKey: makeKeyer('org:getAnalysisCapacity') },
       getStats: { queryKey: makeKeyer('org:getStats') },
       getDashboardStats: { queryKey: makeKeyer('org:getDashboardStats') },
       getLastSyncTime: { queryKey: makeKeyer('org:getLastSyncTime') },
@@ -131,6 +133,26 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       queryKey: ['personal:getAnalysis'],
     });
   });
+
+  it.each([
+    { scope: 'personal', key: ['personal:getAnalysisCapacity'] },
+    { scope: 'org_1', key: ['org:getAnalysisCapacity', { organizationId: 'org_1' }] },
+  ])(
+    'invalidates the analysis capacity probe alongside analysis for $scope',
+    async ({ scope, key }) => {
+      const invalidateQueries = vi.fn(() => Promise.resolve(undefined));
+      await invalidateSecurityQueryScopes(
+        {
+          trpc: asTrpcStub(makeScopeTrpcStub()),
+          queryClient: asQueryClient({ invalidateQueries }),
+        },
+        scope,
+        ['analysis']
+      );
+
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: key });
+    }
+  );
 
   it('targets only the supplied finding for organization findingDetails and analysis', async () => {
     const invalidateQueries = vi.fn(() => Promise.resolve(undefined));

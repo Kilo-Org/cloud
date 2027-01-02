@@ -221,7 +221,7 @@ export function LinearIntegrationDetails({
 
   const isInstalled = installationData?.installed;
   const installation = installationData?.installation;
-  const isSuspended = installation?.status === 'suspended';
+  const isSuspended = installation?.status === 'suspended' || installation?.suspendedAt != null;
 
   return (
     <div className="space-y-6">

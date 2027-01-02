@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { describe, expect, test } from '@jest/globals';
 import { getProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { getProviderInput } from '@kilocode/web-shared/tests/helpers/get-provider-input.helper';
@@ -41,6 +42,12 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
   shouldRouteToVercel: jest.fn().mockResolvedValue(false),
   canRouteToVercel: jest.fn().mockResolvedValue(true),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache', () => ({
+  isFreeGatewayRoute: (model: string, providerType: string) =>
+    model.length > 0 && (providerType === 'openrouter' || providerType === 'vercel'),
+  isFreeModelUpstreamCoolingDown: jest.fn().mockResolvedValue(false),
+  recordFreeModelUpstream503: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
   getOpenAiChatGptStoredConnection: jest.fn().mockResolvedValue(null),

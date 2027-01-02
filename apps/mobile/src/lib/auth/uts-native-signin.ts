@@ -1,9 +1,9 @@
 import {
   audienceOfScope,
-  KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   passkeyAuthenticationResponseSchema,
   resourceOfAudience,
+  UTS_ATTESTATION_REFUSAL_HEADER,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_NATIVE_EMAIL_START_PATH,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
@@ -19,10 +19,8 @@ import {
 import { buildEmailStartAttestation } from './uts-attestation';
 import { exchangeMobileCode } from './uts-code-exchange';
 import { MOBILE_UTS_REDIRECT, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
-import { createWidgetSigner } from './uts-login';
-import { deleteUtsWidgetKey } from './uts-widget-key';
-import { createDpopKey, dpopThumbprint, randomOAuthValue, sha256Base64url } from './uts-dpop';
 import { MobileUtsError } from './uts-error';
+import { withMobileSignInBootstrap } from './uts-login';
 import { type MobileUtsSession } from './uts-session';
 
 /** The proof a completed platform ceremony hands back, keyed by its sign-in method. */
@@ -58,6 +56,14 @@ async function postJson<T>(path: string, body: unknown, parse: (value: unknown) 
     const value: unknown = await response.json().catch(() => undefined);
     if (!response.ok) {
       const refusal = UtsNativeSignInErrorBodySchema.safeParse(value);
+      if (
+        response.status === 400 &&
+        refusal.success &&
+        refusal.data.error === 'invalid_grant' &&
+        response.headers.get(UTS_ATTESTATION_REFUSAL_HEADER) === '1'
+      ) {
+        throw new MobileUtsError('device_attestation_refused');
+      }
       throw new MobileUtsError(refusal.success ? refusal.data.error : 'request_failed');
     }
     return parse(value);
@@ -161,18 +167,6 @@ function authorizationBody(
   };
 }
 
-/** Best-effort delete of a signing key whose sign-in never became a session. */
-async function discardWidgetSigner(signer: { key: string } | null): Promise<void> {
-  if (signer === null) {
-    return;
-  }
-  try {
-    await deleteUtsWidgetKey(signer.key);
-  } catch {
-    // The key is unreachable or already gone; the next sign-in creates a fresh one.
-  }
-}
-
 /**
  * Finish a native sign-in: bind the proof to a fresh PKCE verifier and DPoP key, settle it for the
  * authorization code the issuer returns, and exchange that code for the grant's tokens exactly as
@@ -190,62 +184,50 @@ export async function completeNativeSignIn(
   }
   // Match the browser sign-in: a platform that can hold the widget's device-bound key signs in
   // with it and asks for the widget scope, so the home widget can renew without the app open.
-  const signer = await createWidgetSigner(environment);
-  let session: MobileUtsSession | null = null;
-  try {
-    const requestedScopes = signer ? [...new Set([...scopes, KILO_API_HOME_WIDGET_SCOPE])] : scopes;
-    const [key, verifier, state] = await Promise.all([
-      signer?.key ?? createDpopKey(),
-      randomOAuthValue(),
-      randomOAuthValue(),
-    ]);
-    const [codeChallenge, jkt] = await Promise.all([
-      sha256Base64url(verifier),
-      signer?.thumbprint ?? dpopThumbprint(key),
-    ]);
-    const common = {
-      ...authorizationBody(proof.method, requestedScopes),
-      code_challenge: codeChallenge,
-      dpop_jkt: jkt,
-      state,
-    };
-    // Proof validation and the issuer's refusal are answered inside the guarded region too: a
-    // request that never becomes a session must not leave the signing key it never bound on the
-    // device.
-    const request = nativeTokenRequest(proof, challenge, common);
-    const { code } = await postJson(UTS_NATIVE_SIGNIN_TOKEN_PATH, request, value => {
-      const parsed = UtsNativeTokenResponseSchema.safeParse(value);
-      if (!parsed.success) {
-        throw new MobileUtsError('invalid_response');
+  const session = await withMobileSignInBootstrap(
+    environment,
+    scopes,
+    async ({ key, verifier, state, codeChallenge, jkt, requestedScopes }) => {
+      const common = {
+        ...authorizationBody(proof.method, requestedScopes),
+        code_challenge: codeChallenge,
+        dpop_jkt: jkt,
+        state,
+      };
+      // Proof validation and the issuer's refusal are answered inside the guarded region too: a
+      // request that never becomes a session must not leave the signing key it never bound on the
+      // device.
+      const request = nativeTokenRequest(proof, challenge, common);
+      const { code } = await postJson(UTS_NATIVE_SIGNIN_TOKEN_PATH, request, value => {
+        const parsed = UtsNativeTokenResponseSchema.safeParse(value);
+        if (!parsed.success) {
+          throw new MobileUtsError('invalid_response');
+        }
+        return parsed.data;
+      });
+      // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts during the awaited token request
+      if (signal.aborted) {
+        return null;
       }
-      return parsed.data;
-    });
-    // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts during the awaited token request
-    if (signal.aborted) {
-      return null;
+      return exchangeMobileCode({
+        key,
+        verifier,
+        code,
+        // One token response carries at most `UTS_MAX_TOKENS_PER_CALL` tokens. The code is
+        // exchanged for the profile token the restore reads plus as many others as fit; the grant
+        // holds every consented scope and the rest are minted lazily by refresh.
+        initialScopes: [
+          PROFILE_SCOPE,
+          ...requestedScopes
+            .filter(scope => scope !== PROFILE_SCOPE)
+            .slice(0, UTS_MAX_TOKENS_PER_CALL - 1),
+        ],
+        mode: { kind: 'attested' },
+        isSignInActive: () => !signal.aborted,
+      });
     }
-    session = await exchangeMobileCode({
-      key,
-      verifier,
-      code,
-      // One token response carries at most `UTS_MAX_TOKENS_PER_CALL` tokens. The code is
-      // exchanged for the profile token the restore reads plus as many others as fit; the grant
-      // holds every consented scope and the rest are minted lazily by refresh.
-      initialScopes: [
-        PROFILE_SCOPE,
-        ...requestedScopes
-          .filter(scope => scope !== PROFILE_SCOPE)
-          .slice(0, UTS_MAX_TOKENS_PER_CALL - 1),
-      ],
-      isSignInActive: () => !signal.aborted,
-    });
-    return session;
-  } finally {
-    // A sign-in the caller never persists, or the issuer refused, must not leave its signing key.
-    if (session === null) {
-      await discardWidgetSigner(signer);
-    }
-  }
+  );
+  return session;
 }
 
 /**

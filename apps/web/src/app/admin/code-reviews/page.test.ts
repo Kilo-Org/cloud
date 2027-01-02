@@ -40,39 +40,33 @@ const mockQueueHealthHook = jest.fn((_params: unknown) => ({
   refetch: mockQueueHealthRefetch,
 }));
 
-const mockIndividualRefetch = jest.fn<() => Promise<void>>(() => Promise.resolve());
-const mockIndividualHook = jest.fn((_params: unknown) => ({
-  data: undefined,
-  isLoading: false,
-  isFetching: false,
-  error: null,
-  refetch: mockIndividualRefetch,
-}));
-
-const mockIndividualHooks = {
-  useCodeReviewQueueHealthStats: jest.fn((params: unknown) => mockQueueHealthHook(params)),
-  useCodeReviewOverviewStats: jest.fn((params: unknown) => mockIndividualHook(params)),
-  useCodeReviewDailyStats: jest.fn((params: unknown) => mockIndividualHook(params)),
-  useCodeReviewPerformanceStats: jest.fn((params: unknown) => mockIndividualHook(params)),
-  useCodeReviewWaitTimeStats: jest.fn((params: unknown) => mockIndividualHook(params)),
-  useCodeReviewCancellationAnalysis: jest.fn((params: unknown) => mockIndividualHook(params)),
-  useCodeReviewErrorAnalysis: jest.fn((params: unknown) => mockIndividualHook(params)),
-  useCodeReviewUserSegmentation: jest.fn((params: unknown) => mockIndividualHook(params)),
-};
-
 jest.mock('@/app/admin/api/code-reviews/hooks', () => ({
   useCodeReviewDashboardStats: (params: unknown) => mockDashboardHook(params),
-  ...mockIndividualHooks,
+  useCodeReviewQueueHealthStats: (params: unknown) => mockQueueHealthHook(params),
 }));
+
+const mockGetExportData = jest.fn<(input: unknown) => Promise<unknown[]>>(() =>
+  Promise.resolve([])
+);
+const mockFormatCsvHeader = jest.fn<(rows: unknown[]) => string>(() => 'header');
+const mockFormatCsvRows = jest.fn<(rows: unknown[]) => string>(rows => `rows-${rows.length}`);
+const mockDownloadCsv = jest.fn<(parts: unknown[], startDate: string, endDate: string) => void>();
 
 jest.mock('@/lib/trpc/utils', () => ({
   useRawTRPCClient: () => ({
     admin: {
       codeReviews: {
-        getExportData: { query: jest.fn(() => Promise.resolve([])) },
+        getExportData: { query: (input: unknown) => mockGetExportData(input) },
       },
     },
   }),
+}));
+
+jest.mock('./utils/csvExport', () => ({
+  formatCodeReviewsCsvHeader: (rows: unknown[]) => mockFormatCsvHeader(rows),
+  formatCodeReviewsCsvRows: (rows: unknown[]) => mockFormatCsvRows(rows),
+  downloadCodeReviewsCsv: (parts: unknown[], startDate: string, endDate: string) =>
+    mockDownloadCsv(parts, startDate, endDate),
 }));
 
 jest.mock('@/app/admin/components/AdminPage', () => {
@@ -268,16 +262,6 @@ describe('CodeReviewsPage dashboard query', () => {
     return match;
   }
 
-  function expectOnlyQueueHealthAndDashboardHooksUsed() {
-    expect(mockDashboardHook).toHaveBeenCalled();
-    expect(mockQueueHealthHook).toHaveBeenCalled();
-    for (const [name, hook] of Object.entries(mockIndividualHooks)) {
-      if (name === 'useCodeReviewQueueHealthStats') continue;
-      expect(hook).not.toHaveBeenCalled();
-    }
-    expect(mockIndividualHook).not.toHaveBeenCalled();
-  }
-
   it('keeps queue health scoped while consolidating historical dashboard queries', () => {
     render();
     expect(mockDashboardHook).toHaveBeenCalledTimes(1);
@@ -291,7 +275,6 @@ describe('CodeReviewsPage dashboard query', () => {
       organizationId: undefined,
       ownershipType: 'all',
     });
-    expectOnlyQueueHealthAndDashboardHooksUsed();
 
     act(() => buttonContaining('Personal only').click());
     expect(mockDashboardHook.mock.calls.at(-1)?.[0]).toMatchObject({
@@ -303,7 +286,6 @@ describe('CodeReviewsPage dashboard query', () => {
       organizationId: undefined,
       ownershipType: 'personal',
     });
-    expectOnlyQueueHealthAndDashboardHooksUsed();
 
     const intervalRadio = container.querySelector<HTMLInputElement>('input[value="interval"]');
     if (!intervalRadio) throw new Error('Interval range radio missing');
@@ -322,15 +304,12 @@ describe('CodeReviewsPage dashboard query', () => {
       organizationId: undefined,
       ownershipType: 'personal',
     });
-    expectOnlyQueueHealthAndDashboardHooksUsed();
 
     mockDashboardRefetch.mockClear();
     mockQueueHealthRefetch.mockClear();
     act(() => buttonContaining('Refresh').click());
     expect(mockDashboardRefetch).toHaveBeenCalledTimes(1);
     expect(mockQueueHealthRefetch).toHaveBeenCalledTimes(1);
-    expect(mockIndividualRefetch).not.toHaveBeenCalled();
-    expectOnlyQueueHealthAndDashboardHooksUsed();
   });
 
   it('refreshes queue health without refetching the superseded preset interval', () => {
@@ -390,5 +369,39 @@ describe('CodeReviewsPage dashboard query', () => {
 
     expect(container.textContent).toContain('Error loading dashboard data: queue health failed');
     expect(container.textContent?.match(/Error loading dashboard data:/g)).toHaveLength(1);
+  });
+
+  it('exports CSV pages sequentially with cursor forwarding and downloads once', async () => {
+    const makeRow = (index: number) => ({
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      created_at: `2035-01-10T00:00:00.${String(index).padStart(6, '0')}Z`,
+    });
+    const firstPage = Array.from({ length: 500 }, (_, index) => makeRow(index));
+    const secondPage = [makeRow(500)];
+    mockGetExportData.mockResolvedValueOnce(firstPage).mockResolvedValueOnce(secondPage);
+
+    render();
+    await act(async () => {
+      buttonContaining('Export CSV').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(mockGetExportData).toHaveBeenCalledTimes(2);
+    expect(mockGetExportData.mock.calls[0]?.[0]).toMatchObject({ limit: 500 });
+    expect(mockGetExportData.mock.calls[0]?.[0]).not.toHaveProperty('cursor');
+    expect(mockGetExportData.mock.calls[1]?.[0]).toMatchObject({
+      limit: 500,
+      cursor: {
+        createdAt: firstPage[firstPage.length - 1].created_at,
+        id: firstPage[firstPage.length - 1].id,
+      },
+    });
+    expect(mockFormatCsvHeader).toHaveBeenCalledTimes(1);
+    expect(mockFormatCsvRows).toHaveBeenCalledTimes(2);
+    expect(mockDownloadCsv).toHaveBeenCalledTimes(1);
+    const parts = mockDownloadCsv.mock.calls[0]?.[0] as string[];
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toContain('header');
+    expect(parts[1]).toBe('\nrows-1');
   });
 });

@@ -195,38 +195,90 @@ describe('BashToolCard streaming output', () => {
   });
 
   it('pins the streaming output to the bottom until the reader scrolls up', () => {
-    root = createRoot(container);
-    act(() => {
-      root?.render(createElement(BashToolCard, { toolPart: runningPart('a\nb') }));
-    });
-    const trigger = container.querySelector('button');
-    if (!trigger) throw new Error('BashToolCard trigger missing');
-    act(() => {
-      const click = new Event('click', { bubbles: true, cancelable: true });
-      Object.assign(click, { detail: 1 });
-      trigger.dispatchEvent(click);
-    });
-    const pre = container.querySelector<HTMLPreElement>('pre[aria-label="Output"]');
-    if (!pre) throw new Error('streaming output window missing');
+    jest.useFakeTimers();
+    jest.setSystemTime(1_000_000);
+    try {
+      root = createRoot(container);
+      act(() => {
+        root?.render(createElement(BashToolCard, { toolPart: runningPart('a\nb') }));
+      });
+      const trigger = container.querySelector('button');
+      if (!trigger) throw new Error('BashToolCard trigger missing');
+      act(() => {
+        const click = new Event('click', { bubbles: true, cancelable: true });
+        Object.assign(click, { detail: 1 });
+        trigger.dispatchEvent(click);
+      });
+      const pre = container.querySelector<HTMLPreElement>('pre[aria-label="Output"]');
+      if (!pre) throw new Error('streaming output window missing');
 
-    let scrollHeight = 400;
-    Object.defineProperty(pre, 'scrollHeight', { configurable: true, get: () => scrollHeight });
-    Object.defineProperty(pre, 'clientHeight', { configurable: true, get: () => 100 });
+      let scrollHeight = 400;
+      Object.defineProperty(pre, 'scrollHeight', { configurable: true, get: () => scrollHeight });
+      Object.defineProperty(pre, 'clientHeight', { configurable: true, get: () => 100 });
 
-    act(() => {
-      root?.render(createElement(BashToolCard, { toolPart: runningPart('a\nb\nc') }));
-    });
-    expect(pre.scrollTop).toBe(400);
+      act(() => {
+        root?.render(createElement(BashToolCard, { toolPart: runningPart('a\nb\nc') }));
+      });
+      scrollHeight = 500;
+      act(() => {
+        jest.advanceTimersByTime(64);
+      });
+      expect(pre.textContent).toBe('a\nb\nc');
+      expect(pre.scrollTop).toBe(500);
 
-    pre.scrollTop = 0;
-    act(() => {
-      pre.dispatchEvent(new Event('scroll'));
-    });
-    scrollHeight = 500;
-    act(() => {
-      root?.render(createElement(BashToolCard, { toolPart: runningPart('a\nb\nc\nd') }));
-    });
-    expect(pre.scrollTop).toBe(0);
+      pre.scrollTop = 0;
+      act(() => {
+        pre.dispatchEvent(new Event('scroll'));
+      });
+      scrollHeight = 600;
+      act(() => {
+        root?.render(createElement(BashToolCard, { toolPart: runningPart('a\nb\nc\nd') }));
+      });
+      act(() => {
+        jest.advanceTimersByTime(64);
+      });
+      expect(pre.textContent).toBe('a\nb\nc\nd');
+      expect(pre.scrollTop).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('scrolls when a coalesced output snapshot flushes to the DOM', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(1_000_000);
+    try {
+      root = createRoot(container);
+      act(() => {
+        root?.render(createElement(BashToolCard, { toolPart: runningPart('a\nb') }));
+      });
+      const trigger = container.querySelector('button');
+      if (!trigger) throw new Error('BashToolCard trigger missing');
+      act(() => {
+        const click = new Event('click', { bubbles: true, cancelable: true });
+        Object.assign(click, { detail: 1 });
+        trigger.dispatchEvent(click);
+      });
+      const pre = container.querySelector<HTMLPreElement>('pre[aria-label="Output"]');
+      if (!pre) throw new Error('streaming output window missing');
+
+      let scrollHeight = 400;
+      Object.defineProperty(pre, 'scrollHeight', { configurable: true, get: () => scrollHeight });
+      Object.defineProperty(pre, 'clientHeight', { configurable: true, get: () => 100 });
+      act(() => {
+        root?.render(createElement(BashToolCard, { toolPart: runningPart('a\nb\nc') }));
+      });
+
+      expect(pre.textContent).toBe('a\nb');
+      scrollHeight = 520;
+      act(() => {
+        jest.advanceTimersByTime(64);
+      });
+      expect(pre.textContent).toBe('a\nb\nc');
+      expect(pre.scrollTop).toBe(520);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('shows the error output and exit state when the command fails', () => {

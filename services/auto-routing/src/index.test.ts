@@ -601,6 +601,59 @@ describe('auto routing worker', () => {
       );
     });
 
+    it.each([
+      [
+        'valid traceparent and tracestate',
+        {
+          traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+          tracestate: 'congo=t61rcWkgMzE',
+        },
+        {
+          traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+          tracestate: 'congo=t61rcWkgMzE',
+        },
+      ],
+      [
+        'a malformed tracestate with a valid traceparent',
+        {
+          traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+          tracestate: 'x'.repeat(513),
+        },
+        {
+          traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+        },
+      ],
+      [
+        'a malformed traceparent with a valid tracestate',
+        {
+          traceparent: 'ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+          tracestate: 'congo=t61rcWkgMzE',
+        },
+        {},
+      ],
+    ])(
+      'propagates validated inbound trace context on outbound hops with %s',
+      async (_name: string, inbound: Record<string, string>, expected: Record<string, string>) => {
+        const response = await request('/preview', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer classifier-token',
+            'content-type': 'application/json',
+            ...inbound,
+          },
+          body: JSON.stringify(previewPayload('efficient')),
+        });
+
+        expect(response.status).toBe(200);
+        expect(benchmarkFetch).toHaveBeenCalled();
+        for (const [, init] of benchmarkFetch.mock.calls) {
+          const headers = new Headers(init?.headers);
+          expect(headers.get('traceparent')).toBe(expected.traceparent ?? null);
+          expect(headers.get('tracestate')).toBe(expected.tracestate ?? null);
+        }
+      }
+    );
+
     it.each(['efficient', 'frontier'] as const)(
       'uses the %s routing table without affecting the next live pick',
       async router => {

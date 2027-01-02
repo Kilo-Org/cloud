@@ -4,9 +4,11 @@ import { act, TestRenderer } from '@/test/renderer';
 import { type Mock, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { type AppLockStatus, AppUnlockStatusContext } from '@/lib/app-unlock-status-context';
 import type * as SessionAttentionModule from '@/lib/session-attention';
 
 import { SessionPreviewOverlay } from './session-preview-overlay';
+import { type SessionPreviewLiveRow } from './session-preview-polling';
 import {
   closeSessionPreviewStore,
   getSessionPreviewSnapshot,
@@ -20,29 +22,28 @@ type TestMessage = { info: { id: string }; parts: readonly never[] };
 type TranscriptState = {
   data: readonly TestMessage[] | undefined;
   isLoading: boolean;
+  isFetching: boolean;
+  isSuccess: boolean;
   isError: boolean;
   error: { data: { code: string } } | null;
   refetch: Mock<() => void>;
 };
 
+type LiveRowQueryStatus = 'pending' | 'error' | 'success';
+
 type LiveRowState = {
-  data:
-    | {
-        status: string | null;
-        status_updated_at: string | null;
-        last_activity_at?: string | null;
-        updated_at?: string | null;
-        total_cost_microdollars: number | null;
-        latest_run_status?: string | null;
-        latest_run_terminal_at?: string | null;
-      }
-    | undefined;
+  data: SessionPreviewLiveRow | undefined;
+  status: LiveRowQueryStatus;
 };
 
 type CapturedQueryOptions = {
   queryKey: readonly string[];
   enabled?: boolean;
-  refetchInterval?: number | false | ((query: { state: { data: unknown } }) => number | false);
+  retry?: boolean;
+  refetchInterval?:
+    | number
+    | false
+    | ((query: { state: { data: unknown; status: LiveRowQueryStatus } }) => number | false);
   refetchIntervalInBackground?: boolean;
 };
 
@@ -72,11 +73,13 @@ const holder = vi.hoisted(
       transcript: {
         data: undefined,
         isLoading: false,
+        isFetching: false,
+        isSuccess: true,
         isError: false,
         error: null,
         refetch: vi.fn<() => void>(),
       },
-      row: { data: undefined },
+      row: { data: undefined, status: 'success' },
       transcriptOptions: undefined,
       rowOptions: undefined,
       platformOS: 'ios',
@@ -100,21 +103,43 @@ export const previewState = holder;
 
 // The panel/overlay reads two queries; the key set by the tRPC mock below is
 // what tells them apart, so one controllable hook state serves both.
-vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: CapturedQueryOptions) => {
-    if (options.queryKey[0] === 'session-row') {
-      holder.rowOptions = options;
-      return holder.row;
-    }
-    holder.transcriptOptions = options;
-    return holder.transcript;
-  },
-}));
+vi.mock('@tanstack/react-query', async () => {
+  const React = await import('react');
+  return {
+    useQuery: (options: CapturedQueryOptions) => {
+      const isRow = options.queryKey[0] === 'session-row';
+      if (isRow) {
+        holder.rowOptions = options;
+      } else {
+        holder.transcriptOptions = options;
+      }
+      // Mirror TanStack Query's unmount cleanup: once the hook unmounts its
+      // options no longer describe an active subscription.
+      React.useEffect(
+        () => () => {
+          if (isRow && holder.rowOptions === options) {
+            holder.rowOptions = undefined;
+          }
+          if (!isRow && holder.transcriptOptions === options) {
+            holder.transcriptOptions = undefined;
+          }
+        },
+        [isRow, options]
+      );
+      return isRow ? holder.row : holder.transcript;
+    },
+    useQueryClient: () => ({
+      getQueryState: () => ({
+        fetchStatus: holder.transcript.isFetching ? 'fetching' : 'idle',
+      }),
+    }),
+  };
+});
 
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     cliSessionsV2: {
-      get: {
+      getPreviewStatus: {
         queryOptions: (input: { session_id: string }) => ({
           queryKey: ['session-row', input.session_id],
         }),
@@ -361,10 +386,12 @@ export function pressByLabel(renderer: TestRenderer.ReactTestRenderer, label: st
   });
 }
 
-export function mountOverlay(): TestRenderer.ReactTestRenderer {
+export function mountOverlay(
+  appLockStatus: AppLockStatus = 'unlocked'
+): TestRenderer.ReactTestRenderer {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
-    ref.current = TestRenderer.create(createElement(SessionPreviewOverlay));
+    ref.current = TestRenderer.create(overlayElement(appLockStatus));
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -372,6 +399,23 @@ export function mountOverlay(): TestRenderer.ReactTestRenderer {
   }
   mounted.push(renderer);
   return renderer;
+}
+
+function overlayElement(appLockStatus: AppLockStatus) {
+  return createElement(
+    AppUnlockStatusContext.Provider,
+    { value: appLockStatus },
+    createElement(SessionPreviewOverlay)
+  );
+}
+
+export function setOverlayLockStatus(
+  renderer: TestRenderer.ReactTestRenderer,
+  appLockStatus: AppLockStatus
+): void {
+  act(() => {
+    renderer.update(overlayElement(appLockStatus));
+  });
 }
 
 export function openPreview(target: SessionPreviewTarget): void {
@@ -385,10 +429,13 @@ export function resetPreviewHolder(): void {
   attentionPhase.acked = false;
   holder.transcript.data = undefined;
   holder.transcript.isLoading = false;
+  holder.transcript.isFetching = false;
+  holder.transcript.isSuccess = true;
   holder.transcript.isError = false;
   holder.transcript.error = null;
   holder.transcript.refetch.mockClear();
   holder.row.data = undefined;
+  holder.row.status = 'success';
   holder.transcriptOptions = undefined;
   holder.rowOptions = undefined;
   holder.platformOS = 'ios';
@@ -404,7 +451,7 @@ export function resetPreviewHolder(): void {
 export function liveRowRefetchInterval(): number | false | undefined {
   const interval = holder.rowOptions?.refetchInterval;
   if (typeof interval === 'function') {
-    return interval({ state: { data: holder.row.data } });
+    return interval({ state: { data: holder.row.data, status: holder.row.status } });
   }
   return interval;
 }

@@ -24,9 +24,7 @@ export const URL_SCHEMES = {
   kiloMcpUrl: ['https:'],
 };
 
-/** Production web host shared by the allowlist, the Expo config's iOS and
- *  Android link claims, the session handoff origin, and the config assertion
- *  script. */
+/** Mirrors KILO_WEB_HOST in packages/app-shared/src/universal-links/routes.ts. */
 export const APP_HOST = 'app.kilo.ai';
 
 /** Production host allowlist, seeded from the committed mobile production

@@ -63,6 +63,28 @@ export const RoutingConstraintsSchema = z.object({
 });
 export type RoutingConstraints = z.infer<typeof RoutingConstraintsSchema>;
 
+// Builds the optional `constraints` payload attached to a mirrored request.
+// Returns undefined when neither field carries information so callers can omit
+// the whole key and preserve the text-only payload shape.
+export function buildRoutingConstraints(input: {
+  requiredInputModalities?: string[];
+  promptTokensEstimate?: number;
+}): RoutingConstraints | undefined {
+  const requiredInputModalities =
+    input.requiredInputModalities?.filter(modality => modality.trim().length > 0) ?? [];
+  const hasModalities = requiredInputModalities.length > 0;
+  const promptTokensEstimate = input.promptTokensEstimate;
+  const hasPromptTokensEstimate =
+    promptTokensEstimate !== undefined &&
+    Number.isInteger(promptTokensEstimate) &&
+    promptTokensEstimate > 0;
+  if (!hasModalities && !hasPromptTokensEstimate) return undefined;
+  return {
+    ...(hasModalities ? { requiredInputModalities } : {}),
+    ...(hasPromptTokensEstimate ? { promptTokensEstimate } : {}),
+  };
+}
+
 export { isVirtualAutoModelId } from './virtual-auto-model';
 export {
   AUTO_ROUTING_BILLING_MODEL_PREFIX,
@@ -501,3 +523,70 @@ export * from './paid-benchmark-admin';
 export * from './alias-promotion';
 export * from './decision-timings';
 export * from './worker-origins';
+
+// A canonical unpadded 32-byte base64url value. Reject alternate pad bits.
+const manualDigest = z.string().regex(/^[\w-]{42}[AEIMQUYcgkosw048]$/);
+const manualAttempt = z.uuidv7().refine(id => id === id.toLowerCase());
+const manualId = z
+  .string()
+  .min(1)
+  .refine(id => id.trim() === id && id.isWellFormed() && !id.includes('\0'));
+
+export const ManualClassifyPayloadSchema = MirrorPayloadSchema.extend({
+  userId: manualId.refine(id => !id.startsWith('anon:')),
+  sessionId: manualId,
+  organizationId: manualId.nullable(),
+  clientRequestId: manualId.max(500).nullable(),
+  manualRequest: z.strictObject({
+    requestClaim: manualDigest,
+    firstUsageId: manualAttempt,
+    usageId: manualAttempt,
+    stepKind: z.enum(['first_step', 'tool_follow_up']),
+    requestedModel: manualId,
+    proof: manualDigest,
+  }),
+})
+  .strict()
+  .refine(({ manualRequest: m, input, clientRequestId }) => {
+    const time = (id: string) => Number.parseInt(id.slice(0, 13).replace('-', ''), 16);
+    const age = time(m.usageId) - time(m.firstUsageId);
+    return (
+      age >= 0 &&
+      age <= 35 * 86400000 &&
+      m.requestedModel === input.requestedModel &&
+      (m.stepKind === 'tool_follow_up' || clientRequestId !== null)
+    );
+  });
+
+export type ManualClassifyPayload = z.infer<typeof ManualClassifyPayloadSchema>;
+
+// Both peers sign the parsed wire representation. The proof itself is excluded.
+export function manualProofMessage(payload: ManualClassifyPayload): string {
+  const {
+    userId,
+    organizationId,
+    sessionId,
+    clientRequestId,
+    manualRequest: m,
+    input,
+    classifierProvider,
+    allowedClassifiers,
+    regionalClassifiers,
+  } = payload;
+  return JSON.stringify([
+    'manual-v1',
+    userId,
+    organizationId,
+    m.requestClaim,
+    m.firstUsageId,
+    m.usageId,
+    sessionId,
+    clientRequestId,
+    m.stepKind,
+    m.requestedModel,
+    input,
+    classifierProvider,
+    allowedClassifiers,
+    regionalClassifiers,
+  ]);
+}

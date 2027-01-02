@@ -2,11 +2,12 @@ import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup
 import {
   agentPermissionActionSchema,
   RuntimeSkillsSchema,
-  RuntimeAgentsSchema,
+  StoredRuntimeAgentsSchema,
   RuntimeBuiltinAgentsSchema,
   RuntimeModelContextLimitsSchema,
   RuntimeKiloCommandsSchema,
   RuntimeInstructionsSchema,
+  RuntimeProfileLimits,
 } from './runtime-profile.js';
 import type {
   CloudAgentAssistantFailureReason,
@@ -14,6 +15,7 @@ import type {
   WorkspaceFailureSubtype,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { z } from 'zod';
+import type { GitHubAppType } from '@kilocode/worker-utils/github-authorization';
 import {
   cloudWakeupCommandSchema,
   cloudWakeupReplySchema,
@@ -41,6 +43,8 @@ import { sessionGitSummaryPayloadSchema, worktreeRecoverySchema } from './worktr
 import { PreviewServicesScanSchema } from './preview-services.js';
 import { controlPlaneWorktreeGitFrameSchema } from './worktree-git-operations.js';
 import { bitbucketReviewTargetSchema } from './bitbucket-review-target.js';
+import type { ControlPlaneGitHubAppType } from './github-app-type.js';
+import { githubReviewTargetSchema } from './github-review-target.js';
 import { AssistantUnknownSubtypeSchema } from './assistant-unknown-subtype.js';
 import { sandboxTerminalIdSchema, sandboxTerminalSizeSchema } from './sandbox-terminal-protocol.js';
 import { cloudAgentWorktreeIdSchema, workspaceAnchorSessionIdSchema } from './kilo-session-id';
@@ -59,6 +63,91 @@ export const SANDBOX_FILE_CHUNK_BYTES = 64 * 1024;
 /** Largest file the workspace file API accepts in one write or returns in one read. */
 export const SANDBOX_FILE_MAX_BYTES = 10 * 1024 * 1024;
 
+/** Canonical alias a workspace path may use for its root. */
+export const WORKSPACE_ROOT_ALIAS = '/workspace';
+
+/** Longest workspace path the sandbox file protocol accepts. */
+export const SANDBOX_FILE_PATH_MAX_LENGTH = 1024;
+
+/** Deepest workspace path or directory walk the sandbox accepts. */
+export const SANDBOX_FILE_PATH_MAX_DEPTH = 64;
+
+/** Default page size for workspace directory listings. */
+export const SANDBOX_FILE_LIST_LIMIT_DEFAULT = 200;
+
+/** Maximum page size for workspace directory listings. */
+export const SANDBOX_FILE_LIST_LIMIT_MAX = 1000;
+
+/** Entry kinds a workspace directory listing may report. */
+export const SANDBOX_FILE_ENTRY_TYPES = ['file', 'directory', 'symlink', 'other'] as const;
+export type SandboxFileEntryType = (typeof SANDBOX_FILE_ENTRY_TYPES)[number];
+
+/** One entry in a workspace directory listing. */
+export const sandboxFileEntrySchema = z
+  .object({
+    name: z.string(),
+    path: z.string(),
+    type: z.enum(SANDBOX_FILE_ENTRY_TYPES),
+    size: z.number().nullable(),
+    mtimeMs: z.number().nullable(),
+  })
+  .strict();
+export type SandboxFileEntry = z.infer<typeof sandboxFileEntrySchema>;
+
+/** One page of a workspace directory listing. */
+export const sandboxFileListSchema = z
+  .object({
+    entries: z.array(sandboxFileEntrySchema),
+    nextCursor: z.string().nullable(),
+  })
+  .strict();
+export type SandboxFileList = z.infer<typeof sandboxFileListSchema>;
+
+/** True when a single path component is empty, a dot segment, or contains a separator or NUL. */
+export function isForbiddenWorkspacePathComponent(component: string): boolean {
+  return (
+    component.length === 0 ||
+    component === '.' ||
+    component === '..' ||
+    component.includes('/') ||
+    component.includes('\0')
+  );
+}
+
+export type ParsedWorkspacePath = { segments: string[]; relative: string };
+
+export type WorkspacePathParseResult =
+  | { ok: true; value: ParsedWorkspacePath }
+  | { ok: false; code: 'invalid_path' | 'outside_workspace' | 'too_deep' };
+
+/**
+ * Normalizes a workspace path to segments beneath the workspace root. Shared by
+ * the wrapper file service, the DO cwd placement, and tests so every boundary
+ * refuses the same inputs.
+ */
+export function parseWorkspacePath(
+  input: string,
+  maxDepth = SANDBOX_FILE_PATH_MAX_DEPTH
+): WorkspacePathParseResult {
+  if (input.length > SANDBOX_FILE_PATH_MAX_LENGTH) return { ok: false, code: 'invalid_path' };
+  if (input.includes('\0') || input.includes('\\')) return { ok: false, code: 'invalid_path' };
+  let value = input;
+  if (value.startsWith('/')) {
+    if (value === WORKSPACE_ROOT_ALIAS || value === '/') value = '';
+    else if (value.startsWith(`${WORKSPACE_ROOT_ALIAS}/`))
+      value = value.slice(WORKSPACE_ROOT_ALIAS.length + 1);
+    else return { ok: false, code: 'outside_workspace' };
+  }
+  const segments = value.split('/').filter(segment => segment !== '');
+  for (const segment of segments) {
+    if (isForbiddenWorkspacePathComponent(segment)) {
+      return { ok: false, code: 'outside_workspace' };
+    }
+  }
+  if (segments.length > maxDepth) return { ok: false, code: 'too_deep' };
+  return { ok: true, value: { segments, relative: segments.join('/') } };
+}
+
 export const nativeBillingStopRequestSchema = z
   .object({
     allocationRef: z.string().min(1),
@@ -76,6 +165,12 @@ export const SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV = 'SANDBOX_SNAPSHOT_RESTORE_
 
 export const CONTROL_PLANE_GIT_PLATFORMS = ['github', 'gitlab', 'bitbucket'] as const;
 export type ControlPlaneGitPlatform = (typeof CONTROL_PLANE_GIT_PLATFORMS)[number];
+
+export {
+  CONTROL_PLANE_GITHUB_APP_TYPES,
+  controlPlaneGitHubAppTypeSchema,
+  type ControlPlaneGitHubAppType,
+} from './github-app-type.js';
 
 /**
  * Route preparation steps. `sandbox_create`, `environment_snapshot`,
@@ -249,6 +344,8 @@ export type ControlPlaneCommandTerminationReason =
 
 /** Bound on the redacted command text carried by a setup event and a failure. */
 export const CONTROL_PLANE_COMMAND_TEXT_MAX_LENGTH = 1_024;
+/** Upper bound on one setup-output event so a chatty command cannot flood the wire. */
+export const CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH = 8_192;
 /** Bound on failure records and their redacted last output in `session.ready`. */
 export const CONTROL_PLANE_COMMAND_FAILURES_MAX = 20;
 export const CONTROL_PLANE_COMMAND_FAILURE_OUTPUT_MAX_LENGTH = 1_024;
@@ -279,7 +376,7 @@ export const controlPlaneSetupEventSchema = z.discriminatedUnion('type', [
     properties: z.object({
       command: controlPlaneSetupCommandNumberSchema,
       kind: controlPlaneSetupCommandKindSchema.optional(),
-      output: z.string().min(1).max(8_192),
+      output: z.string().min(1).max(CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH),
     }),
   }),
   z.object({
@@ -464,6 +561,7 @@ type _ProviderOwnershipDriftGuard = AssertNever<
 type _WorkspaceFailureSubtypeDriftGuard = AssertNever<
   Exclude<WorkspaceFailureSubtype, ControlPlaneWorkspaceFailureSubtype>
 >;
+type _GitHubAppTypeDriftGuard = AssertNever<Exclude<GitHubAppType, ControlPlaneGitHubAppType>>;
 
 export const controlPlaneAssistantFailureReasonSchema = z.enum(
   CONTROL_PLANE_ASSISTANT_FAILURE_REASONS
@@ -630,15 +728,7 @@ const routeSpecObjectSchema = z
     kiloSessionId: z.string().min(1),
     directory: z.string().min(1).max(1024),
     createdOnPlatform: z.string().max(256).optional(),
-    githubReviewTarget: z
-      .object({
-        repo: z.string().min(1).max(256),
-        pullRequestNumber: z.number().int().positive(),
-        appType: z.enum(['standard', 'lite']),
-        botUserId: z.string().min(1).max(256),
-      })
-      .strict()
-      .optional(),
+    githubReviewTarget: githubReviewTargetSchema.optional(),
     /**
      * The trusted GitLab code-review publication target. Only a GitLab
      * code-review session carries it; the wrapper uses it to classify a direct
@@ -676,7 +766,7 @@ const routeSpecObjectSchema = z
       .object({
         sourceAllocationId: z.string().min(1).max(256),
         workspaceId: cloudAgentWorktreeIdSchema,
-        directory: z.string().min(1).max(1024),
+        directory: z.string().min(1).max(SANDBOX_FILE_PATH_MAX_LENGTH),
       })
       .strict()
       .optional(),
@@ -717,7 +807,10 @@ const routeSpecObjectSchema = z
     environmentSetupCommandCount: environmentSetupCommandCountSchema.optional(),
     runtimeSkills: RuntimeSkillsSchema.optional(),
     runtimeInstructions: RuntimeInstructionsSchema.optional(),
-    runtimeAgents: RuntimeAgentsSchema.optional(),
+    // Route specs are server-composed and stored: narrowing a profile agent
+    // against a session command guard can produce a permission map larger than
+    // the user-profile write bounds, so reads use the tolerant stored shape.
+    runtimeAgents: StoredRuntimeAgentsSchema,
     builtinAgents: RuntimeBuiltinAgentsSchema.optional(),
     modelContextLimits: RuntimeModelContextLimitsSchema.optional(),
     webSearchDisabled: z.literal(true).optional(),
@@ -813,13 +906,21 @@ export const controlPlaneRegistrationRouteSpecSchema = controlPlaneRouteSpecSche
  * and re-issue the route's Git and Kilo credential grant. It must never be
  * serialized into a wrapper frame.
  */
+// Mirrored locally (type-only worker-utils imports above) so the standalone
+// wrapper bundle never resolves a workspace package at runtime.
+// hosted-workspace-github-repositories.parity.test.ts holds the two equal.
+const hostedGitHubRepositoryFullNameSchema = z
+  .string()
+  .regex(/^[a-zA-Z0-9_.-]{1,100}\/[a-zA-Z0-9_.-]{1,100}$/, 'Invalid repository format')
+  .refine(
+    value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
+    'Repository path segments must not be . or ..'
+  );
+
 export const hostedGitHubRepositoryIdentitySchema = z
   .object({
-    id: z.number().int().positive(),
-    fullName: z
-      .string()
-      .max(500)
-      .regex(/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/),
+    id: z.int().positive(),
+    fullName: hostedGitHubRepositoryFullNameSchema,
   })
   .strict();
 
@@ -1068,7 +1169,11 @@ const controlPlanePromptAgentSchema = z
   .object({
     mode: z.string().min(1).max(64),
     model: z.string().min(1).max(256).regex(/\S/),
-    variant: z.string().min(1).max(64).optional(),
+    variant: z
+      .string()
+      .min(1)
+      .max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_VARIANT_LENGTH)
+      .optional(),
   })
   .strict();
 
@@ -2392,9 +2497,9 @@ export const sandboxPrepareSpecSchema = z
     workspaceId: cloudAgentWorktreeIdSchema,
     /** Session identity reserved for the workspace's first chat. */
     sessionId: workspaceAnchorSessionIdSchema,
-    directory: z.string().min(1).max(1024),
+    directory: z.string().min(1).max(SANDBOX_FILE_PATH_MAX_LENGTH),
     /** Canonical root alias for relative paths and the default process cwd. */
-    rootAlias: z.literal('/workspace'),
+    rootAlias: z.literal(WORKSPACE_ROOT_ALIAS),
     mode: z.enum(SANDBOX_WORKSPACE_MODES),
     specRevision: z.number().int().nonnegative(),
     attemptId: z.string().min(1).max(128),
@@ -2408,7 +2513,7 @@ export const sandboxPrepareSpecSchema = z
       .object({
         sourceAllocationId: z.string().min(1).max(256),
         workspaceId: cloudAgentWorktreeIdSchema,
-        directory: z.string().min(1).max(1024),
+        directory: z.string().min(1).max(SANDBOX_FILE_PATH_MAX_LENGTH),
       })
       .strict()
       .optional(),
@@ -2425,7 +2530,10 @@ export const sandboxPrepareSpecSchema = z
   .refine(
     spec =>
       spec.roots?.every(root =>
-        root.directory.split('/').every(segment => segment !== '.' && segment !== '..')
+        root.directory
+          .split('/')
+          .filter(segment => segment !== '')
+          .every(segment => !isForbiddenWorkspacePathComponent(segment))
       ) ?? true,
     { path: ['roots'], message: 'workspace root must be normalized' }
   );
@@ -2508,7 +2616,7 @@ export const SANDBOX_COMMAND_LIMITS = {
   envKeyChars: 256,
   envValueChars: 8192,
   stdinChars: 64 * 1024,
-  cwdChars: 1024,
+  cwdChars: SANDBOX_FILE_PATH_MAX_LENGTH,
   timeoutMs: 86_400_000,
 } as const;
 
@@ -2671,12 +2779,12 @@ const controlPlaneSandboxFileOperationFrameSchema = z
     type: z.literal('sandbox.file.op'),
     requestId: z.string().min(1).max(128),
     op: z.enum(SANDBOX_FILE_OPERATIONS),
-    path: z.string().min(1).max(1024),
+    path: z.string().min(1).max(SANDBOX_FILE_PATH_MAX_LENGTH),
     /** Destination of `rename`. */
-    to: z.string().min(1).max(1024).optional(),
+    to: z.string().min(1).max(SANDBOX_FILE_PATH_MAX_LENGTH).optional(),
     /** `list` pagination: opaque entry offset and page size. */
     cursor: z.string().max(1024).optional(),
-    limit: z.number().int().min(1).max(1000).optional(),
+    limit: z.number().int().min(1).max(SANDBOX_FILE_LIST_LIMIT_MAX).optional(),
   })
   .strict();
 
@@ -2684,7 +2792,7 @@ const controlPlaneSandboxFileWriteBeginFrameSchema = z
   .object({
     type: z.literal('sandbox.file.write.begin'),
     requestId: z.string().min(1).max(128),
-    path: z.string().min(1).max(1024),
+    path: z.string().min(1).max(SANDBOX_FILE_PATH_MAX_LENGTH),
     size: z.number().int().nonnegative().max(SANDBOX_FILE_MAX_BYTES),
     fileMode: z.enum(['create', 'append']).optional(),
     mode: z.number().int().min(0).max(SANDBOX_FILE_MODE_MAX).optional(),

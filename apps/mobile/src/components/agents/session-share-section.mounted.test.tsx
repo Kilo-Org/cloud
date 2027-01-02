@@ -9,10 +9,12 @@ import { i18n } from '@/i18n';
 
 import { holder } from './session-share-section.test-helpers';
 import {
+  deferIdentityRead,
   findByTestID,
   findOne,
   pressAction,
   pressAndSettle,
+  rejectIdentityRead,
   renderCreatedLink,
   renderSection,
   rerenderSection,
@@ -323,6 +325,24 @@ describe('SessionShareSection created link', () => {
     expect(findByTestID(renderer.root, 'session-share-state-retry')).toHaveLength(1);
   });
 
+  it('keeps the unverified URL hidden while a Retry is pending and after it rejects', async () => {
+    const renderer = await renderCreatedLink();
+    holder.refetchResult = { isError: true, data: undefined };
+    await pressAndSettle(findOne(renderer, 'session-share-copy'));
+
+    const read = deferIdentityRead();
+    rerenderSection(renderer);
+    pressAction(findOne(renderer, 'session-share-state-retry'));
+
+    expect(findByTestID(renderer.root, 'session-share-url')).toHaveLength(0);
+    expect(findByTestID(renderer.root, 'session-share-state-retry')).toHaveLength(1);
+
+    await rejectIdentityRead(read);
+
+    expect(findByTestID(renderer.root, 'session-share-url')).toHaveLength(0);
+    expect(findByTestID(renderer.root, 'session-share-state-retry')).toHaveLength(1);
+  });
+
   it('hands the URL to Copy and Share when the press-time read names the same capability', async () => {
     const renderer = await renderCreatedLink();
 
@@ -335,6 +355,17 @@ describe('SessionShareSection created link', () => {
       { message: 'http://localhost:3000/s/tok_1', url: 'http://localhost:3000/s/tok_1' },
     ]);
     expect(findByTestID(renderer.root, 'session-share-url')).toHaveLength(1);
+  });
+
+  it('announces copy feedback as a polite live region and to iOS VoiceOver', async () => {
+    const renderer = await renderCreatedLink();
+
+    await pressAndSettle(findOne(renderer, 'session-share-copy'));
+
+    expect(findOne(renderer, 'session-share-copy-status').props.accessibilityLiveRegion).toBe(
+      'polite'
+    );
+    expect(holder.announcements).toEqual([i18n.t('agentChat.chatLink.linkCopied')]);
   });
 
   it('distributes a link created without an identity without comparing it', async () => {

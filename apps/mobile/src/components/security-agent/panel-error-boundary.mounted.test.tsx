@@ -41,6 +41,7 @@ vi.mock('react-native', () => ({
   useColorScheme: () => 'light',
   Platform: { OS: 'ios' },
   I18nManager: { isRTL: false },
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
 }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push: routerPush }),

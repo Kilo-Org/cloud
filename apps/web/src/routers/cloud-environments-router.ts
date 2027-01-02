@@ -21,12 +21,14 @@ import {
   updateEnvironment,
   createEnvironmentBodySchema,
   environmentPlainVarsSchema,
+  environmentRepositoryFilterSchema,
   environmentResponseSchema,
   environmentSecretChangesSchema,
   environmentSummarySchema,
   updateEnvironmentBodySchema,
   type EnvironmentCreateInput,
   type EnvironmentPlatform,
+  type EnvironmentRepositoryFilter,
   type EnvironmentRepositoryIdentity,
 } from '@kilocode/cloud-agent-profile';
 import { assertAllocationSupportsMultiRepository } from '@/lib/cloud-agent/multi-repository-environments';
@@ -49,17 +51,6 @@ import {
 } from '@cloud-agent-shared/environment-build-status';
 
 export { environmentPlainVarsSchema, environmentSecretChangesSchema };
-
-// The list filter identifies a repository without a display name for Bitbucket.
-const listRepositorySchema = z.discriminatedUnion('platform', [
-  z.object({ platform: z.literal('github'), fullName: z.string().min(1).max(500) }),
-  z.object({ platform: z.literal('gitlab'), projectPath: z.string().min(1).max(500) }),
-  z.object({
-    platform: z.literal('bitbucket'),
-    workspaceUuid: z.uuid(),
-    repositoryUuid: z.uuid(),
-  }),
-]);
 
 const DUPLICATE_ENVIRONMENT_MESSAGE = 'This repository already has an environment.';
 
@@ -103,7 +94,7 @@ const environmentBuildStatusesSchema = z.object({
 });
 
 async function listRepositoryIdentity(
-  repository: z.infer<typeof listRepositorySchema>,
+  repository: EnvironmentRepositoryFilter,
   userId: string,
   organizationId: string | undefined
 ): Promise<EnvironmentRepositoryIdentity> {
@@ -163,7 +154,12 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
   setupRuns: cloudEnvironmentSetupRouter,
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
-    .input(z.object({ organizationId: z.uuid().optional(), repository: listRepositorySchema }))
+    .input(
+      z.object({
+        organizationId: z.uuid().optional(),
+        repository: environmentRepositoryFilterSchema,
+      })
+    )
     .output(z.array(environmentSummarySchema))
     .query(async ({ ctx, input }) => {
       assertSignedOrganizationScope(ctx, input.organizationId);
@@ -181,6 +177,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
 
   /** Every environment for the owner, across repositories (settings view). */
   listAll: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(z.object({ organizationId: z.uuid().optional() }))
     .output(z.array(environmentSummarySchema))
     .query(async ({ ctx, input }) => {
@@ -355,6 +352,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     }),
 
   delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(z.object({ organizationId: z.uuid().optional(), environmentId: z.uuid() }))
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {

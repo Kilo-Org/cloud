@@ -217,6 +217,18 @@ async function expectKiloOnly({ result }: Routed) {
   expect(['openrouter', 'vercel']).toContain(routes[0]?.provider.type);
 }
 
+/** Kilo's own route, explicitly marked as a fallback from configured customer credentials. */
+async function expectKiloFallbackOnly({ result }: Routed) {
+  const routes = await resolvedRoutes(result);
+  expect(routes).toHaveLength(1);
+  expect(routes[0]).toMatchObject({
+    userByok: null,
+    bypassAccessCheck: false,
+    kiloCreditsFallback: true,
+  });
+  expect(['openrouter', 'vercel']).toContain(routes[0]?.provider.type);
+}
+
 function refused(...reasons: unknown[]) {
   return { kind: 'byok-kilo-credits-fallback-refused', reasons };
 }
@@ -346,7 +358,7 @@ describe('a catalog key that cannot serve', () => {
         ...overrides,
         keys: [{ providerId: 'anthropic', priority: 1, unreadable: true }],
       });
-      await expectKiloOnly(routed);
+      await expectKiloFallbackOnly(routed);
     }
     expect(
       warn.mock.calls.filter(
@@ -364,7 +376,7 @@ describe('a catalog key that cannot serve', () => {
       ],
     });
 
-    await expectKiloOnly(routed);
+    await expectKiloFallbackOnly(routed);
     expect(routed.decision.steps.slice(-2)).toEqual([
       {
         step: 'kilo-credits-fallback',
@@ -420,7 +432,7 @@ describe('a catalog key that cannot serve', () => {
     test('takes Kilo’s route when falling back is on', async () => {
       const routed = await run({ fallback: true, keys: [{ providerId: 'vercel-ai-gateway' }] });
 
-      await expectKiloOnly(routed);
+      await expectKiloFallbackOnly(routed);
       expect(fallbackSteps(routed)).toEqual([
         { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons },
       ]);
@@ -474,7 +486,7 @@ describe('a catalog key that cannot serve', () => {
         keys: [{ providerId: 'synthetic', catalogMode: true }],
       });
 
-      await expectKiloOnly(routed);
+      await expectKiloFallbackOnly(routed);
       expect(fallbackSteps(routed)).toEqual([
         { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons },
       ]);
@@ -519,7 +531,7 @@ describe('a catalog key that cannot serve', () => {
     test('takes Kilo’s route when falling back is on', async () => {
       const routed = await run({ fallback: true, keys });
 
-      await expectKiloOnly(routed);
+      await expectKiloFallbackOnly(routed);
       expect(fallbackSteps(routed)).toEqual([
         { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons },
       ]);
@@ -550,7 +562,7 @@ describe('a catalog key that cannot serve', () => {
     test('takes Kilo’s route when falling back is on, naming the key as unusable', async () => {
       const routed = await run({ fallback: true, keys });
 
-      await expectKiloOnly(routed);
+      await expectKiloFallbackOnly(routed);
       expect(fallbackSteps(routed)).toEqual([
         {
           step: 'kilo-credits-fallback',
@@ -708,7 +720,7 @@ describe('a disabled key', () => {
     ]);
 
     const on = await run({ fallback: true, keys });
-    await expectKiloOnly(on);
+    await expectKiloFallbackOnly(on);
     expect(fallbackSteps(on)).toEqual([
       {
         step: 'kilo-credits-fallback',
@@ -875,7 +887,7 @@ describe('the ChatGPT connection', () => {
 
       const routed = await run({ fallback: true, api: 'responses' });
 
-      await expectKiloOnly(routed);
+      await expectKiloFallbackOnly(routed);
       expect(fallbackSteps(routed)).toEqual([
         {
           step: 'kilo-credits-fallback',
@@ -927,7 +939,7 @@ describe('the ChatGPT connection', () => {
     ]);
 
     const on = await run({ fallback: true, api: 'responses', keys });
-    await expectKiloOnly(on);
+    await expectKiloFallbackOnly(on);
     expect(fallbackSteps(on)).toEqual([
       { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons },
     ]);
@@ -963,7 +975,7 @@ describe('the ChatGPT connection', () => {
 
     const routed = await run({ fallback: true, api: 'responses' });
 
-    await expectKiloOnly(routed);
+    await expectKiloFallbackOnly(routed);
     expect(fallbackSteps(routed)).toEqual([
       {
         step: 'kilo-credits-fallback',
@@ -1080,7 +1092,7 @@ describe('Claude billing', () => {
     });
 
     const on = await run({ fallback: true });
-    await expectKiloOnly(on);
+    await expectKiloFallbackOnly(on);
     expect(fallbackSteps(on)).toEqual([
       {
         step: 'kilo-credits-fallback',
@@ -1112,7 +1124,7 @@ describe('Claude billing', () => {
 
       const routed = await run({ fallback: true });
 
-      await expectKiloOnly(routed);
+      await expectKiloFallbackOnly(routed);
       expect(fallbackSteps(routed)).toEqual([
         {
           step: 'kilo-credits-fallback',
@@ -1271,7 +1283,7 @@ describe('a request that names an auto model', () => {
     expect(direct.result).toEqual(refused(...providerSettings));
 
     const auto = await run({ fallback: false, keys, autoModel: true });
-    await expectKiloOnly(auto);
+    await expectKiloFallbackOnly(auto);
     expect(fallbackSteps(auto)).toEqual([
       { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons: providerSettings },
     ]);
@@ -1290,7 +1302,7 @@ describe('a request that names an auto model', () => {
   ])('falls back with %s', async (_label, keys) => {
     const auto = await run({ fallback: false, keys, autoModel: true });
 
-    await expectKiloOnly(auto);
+    await expectKiloFallbackOnly(auto);
     expect(fallbackSteps(auto)).toHaveLength(1);
     expect(fallbackSteps(auto)[0]).toMatchObject({ outcome: 'fell-back' });
   });
@@ -1305,7 +1317,7 @@ describe('a request that names an auto model', () => {
     expect(direct.result).toMatchObject({ kind: 'direct-byok-unsupported-api-kind' });
 
     const auto = await run({ fallback: false, api: 'responses', keys, autoModel: true });
-    await expectKiloOnly(auto);
+    await expectKiloFallbackOnly(auto);
     expect(fallbackSteps(auto)).toEqual([
       {
         step: 'kilo-credits-fallback',
@@ -1326,7 +1338,7 @@ describe('a request that names an auto model', () => {
     expect(direct.result.kind).not.toBe('provider');
 
     const auto = await run({ fallback: false, api: 'responses', autoModel: true });
-    await expectKiloOnly(auto);
+    await expectKiloFallbackOnly(auto);
     expect(fallbackSteps(auto)).toHaveLength(1);
     expect(fallbackSteps(auto)[0]).toMatchObject({ outcome: 'fell-back' });
   });
@@ -1339,7 +1351,7 @@ describe('a request that names an auto model', () => {
       expect((await run({ fallback: false })).result.kind).not.toBe('provider');
 
       const auto = await run({ fallback: false, autoModel: true });
-      await expectKiloOnly(auto);
+      await expectKiloFallbackOnly(auto);
       expect(fallbackSteps(auto)).toEqual([
         {
           step: 'kilo-credits-fallback',

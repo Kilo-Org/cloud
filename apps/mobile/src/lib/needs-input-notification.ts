@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- the plan, apply, and reconcile halves of app-owned needs-input notifications share the posted-row and identifier contracts */
+/* eslint-disable max-lines -- the plan and apply halves of app-owned needs-input notifications share the posted-row and identifier contracts */
 /**
  * App-owned needs-input notifications.
  *
@@ -53,32 +53,23 @@ import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { getLanguageSnapshot, i18n } from '@/i18n';
 
 import {
-  clearPostedNeedsInputNotification,
+  discardPostedNeedsInputPublish,
+  dropPostedNeedsInputNotification,
+  getNeedsInputPresentationEpoch,
+  getPostedNeedsInputEntry,
   markNeedsInputPosted,
+  type NeedsInputNotificationRow,
   needsInputSessionOfIdentifier,
   notificationIdentifierForSession,
+  type PostedNeedsInputEntry,
+  postedNeedsInputEntryFollowsOsAbsent,
+  postedNeedsInputEntrySequence,
+  restorePostedNeedsInputEntry,
   retireNeedsInputReplyResult,
+  stageNeedsInputPublish,
 } from './needs-input-presentation';
 
-/** One published notification, as the next plan remembers it. */
-export type NeedsInputNotificationRow = {
-  sessionId: string;
-  title: string;
-  kind: NeedsInputAttentionKind;
-  /**
-   * The raise this post presents: the cached row's own status time, or null
-   * when it carries none. The posted actions answer this raise.
-   */
-  raiseId: string | null;
-  prUrl: string | null;
-  organizationId: string | null;
-  /**
-   * The preview mode the notification was posted with, so a preference change
-   * re-posts the standing notification with the new copy instead of leaving the
-   * previous copy in place.
-   */
-  previews: NotificationPreviews;
-};
+export type { NeedsInputNotificationRow } from './needs-input-presentation';
 
 export type NeedsInputNotificationPlan = {
   publish: NeedsInputNotificationRow[];
@@ -184,6 +175,13 @@ export function shouldPublishForSession({
   return !(segments.length === 2 && segments[0] === 'agent-chat' && segments[1] === sessionId);
 }
 
+function normalizedRaiseId(raiseId: string | null | undefined): string | null {
+  if (raiseId === null || raiseId === undefined || raiseId.trim() === '') {
+    return null;
+  }
+  return raiseId;
+}
+
 function toNotificationRow(
   row: CachedActiveSession,
   kind: NeedsInputAttentionKind,
@@ -196,7 +194,7 @@ function toNotificationRow(
     // instead of the raw identifier (SPOT-DEFECT e7.png).
     title: sessionDisplayTitle(row.title) ?? i18n.t('agents.sessionRow.untitled'),
     kind,
-    raiseId: row.statusUpdatedAt ?? null,
+    raiseId: normalizedRaiseId(row.statusUpdatedAt),
     prUrl: row.associatedPr?.url ?? null,
     organizationId: row.organizationId ?? null,
     previews,
@@ -317,12 +315,13 @@ function needsRepublish(
 function pushDataForRow(
   row: NeedsInputNotificationRow
 ): Extract<PushData, { type: 'cloud_agent_session' }> {
+  const raiseId = normalizedRaiseId(row.raiseId);
   return {
     type: 'cloud_agent_session',
     cliSessionId: row.sessionId,
     category: 'attention',
     attentionKind: row.kind,
-    ...(row.raiseId === null ? {} : { raiseId: row.raiseId }),
+    ...(raiseId === null ? {} : { raiseId }),
     ...(row.prUrl === null ? {} : { prUrl: row.prUrl }),
     ...(row.organizationId === null ? {} : { organizationId: row.organizationId }),
   };
@@ -381,36 +380,98 @@ async function canPostNotifications(): Promise<boolean> {
  * Android replays the channel's sound on every `notify` of an existing
  * notification. iOS reads the same field and stays quiet as well.
  */
-async function publishRow(
-  row: NeedsInputNotificationRow,
-  replacesPosted: boolean
-): Promise<boolean> {
+async function publishRow({
+  row,
+  replacesPosted,
+  epoch,
+  entry,
+}: {
+  row: NeedsInputNotificationRow;
+  replacesPosted: boolean;
+  epoch: number;
+  entry: PostedNeedsInputEntry;
+}): Promise<boolean> {
   const data = pushDataForRow(row);
+  const identifier = notificationIdentifierForSession(row.sessionId);
+  const isCurrent = (): boolean =>
+    epoch === getNeedsInputPresentationEpoch() &&
+    entry.row === row &&
+    getPostedNeedsInputEntry(row.sessionId) === entry;
+  if (!isCurrent()) {
+    return false;
+  }
   const content = await notificationContentForRow(row).catch((error: unknown) => {
     reportFailure('publish', error);
     return null;
   });
-  if (content === null) {
+  if (content === null || !isCurrent()) {
     return false;
   }
   // A reply's result left under a push's identifier belongs to the raise this
   // post replaces, so it goes before the new raise is shown beside it.
   await retireNeedsInputReplyResult(row.sessionId, reportDismissFailure);
+  if (!isCurrent()) {
+    return false;
+  }
   try {
     await Notifications.scheduleNotificationAsync({
-      identifier: notificationIdentifierForSession(row.sessionId),
+      identifier,
       content: {
         title: content.title,
         body: content.body,
         data,
-        categoryIdentifier: needsInputCategoryId({ kind: row.kind, hasPr: row.prUrl !== null }),
+        ...(normalizedRaiseId(row.raiseId) === null
+          ? {}
+          : {
+              categoryIdentifier: needsInputCategoryId({
+                kind: row.kind,
+                hasPr: row.prUrl !== null,
+              }),
+            }),
         ...(replacesPosted ? { sound: false } : { interruptionLevel: 'timeSensitive' as const }),
       },
       // A channel-aware trigger delivers immediately on both platforms: Android
       // routes to the shared attention channel, iOS reads it as a null trigger.
       trigger: { channelId: androidChannelIdForPushData(data) },
     });
-    markNeedsInputPosted(row.sessionId);
+    if (epoch !== getNeedsInputPresentationEpoch()) {
+      // The account boundary landed while the schedule was in flight, after its
+      // dismissal sweep: remove the old account's notification now, unless the
+      // next account already confirmed its own post under this identifier.
+      if (getPostedNeedsInputEntry(row.sessionId)?.posted !== true) {
+        try {
+          await Notifications.dismissNotificationAsync(identifier);
+        } catch (error) {
+          reportFailure('dismiss', error);
+        }
+      }
+      return false;
+    }
+    if (!isCurrent()) {
+      // An OS-absent read during an in-place update replaced this attempt's
+      // entry with the marker-cleared successor while the schedule was in
+      // flight. The post just landed, so adopt that successor as confirmed
+      // instead of stranding the delivered replacement as absent.
+      const current = getPostedNeedsInputEntry(row.sessionId);
+      if (current?.row === row && postedNeedsInputEntryFollowsOsAbsent(current, entry)) {
+        markNeedsInputPosted(row.sessionId, row, current);
+        return true;
+      }
+      // An external clear or newer plan took over while the schedule was in
+      // flight; never resurrect its marker from this stale attempt. Remove the
+      // stale notification only when nothing now owns the identifier: a clear
+      // keeps the planner row while an answer result may use this identifier,
+      // and a newer row or attempt owns its own schedule.
+      if (current === undefined) {
+        try {
+          await Notifications.dismissNotificationAsync(identifier);
+        } catch (error) {
+          reportFailure('dismiss', error);
+        }
+      }
+      return false;
+    }
+    markNeedsInputPosted(row.sessionId, row, entry);
     return true;
   } catch (error) {
     reportFailure('publish', error);
@@ -418,12 +479,31 @@ async function publishRow(
   }
 }
 
-async function dismissIdentifier(identifier: string): Promise<boolean> {
+async function dismissIdentifier(identifier: string, clearPosted = true): Promise<boolean> {
+  const epoch = getNeedsInputPresentationEpoch();
+  const postedSession = needsInputSessionOfIdentifier(identifier);
+  const entryBefore = postedSession === null ? undefined : getPostedNeedsInputEntry(postedSession);
   try {
     await Notifications.dismissNotificationAsync(identifier);
-    const postedSession = needsInputSessionOfIdentifier(identifier);
-    if (postedSession !== null) {
-      clearPostedNeedsInputNotification(postedSession);
+    if (postedSession !== null && epoch === getNeedsInputPresentationEpoch()) {
+      // A newer overlapping plan may have staged or posted another row for this
+      // session while the dismissal was in flight; only clear what this
+      // attempt still owns. A clear or OS-absent read that only dropped the
+      // marker keeps the same row and must not strand the dismissal.
+      const current = getPostedNeedsInputEntry(postedSession);
+      const stillOwns =
+        current === entryBefore ||
+        (entryBefore !== undefined &&
+          current !== undefined &&
+          current.row === entryBefore.row &&
+          postedNeedsInputEntrySequence(current) === postedNeedsInputEntrySequence(entryBefore)) ||
+        (current === undefined && entryBefore?.row === null);
+      if (!stillOwns) {
+        return true;
+      }
+      if (clearPosted) {
+        dropPostedNeedsInputNotification(postedSession);
+      }
       await retireNeedsInputReplyResult(postedSession, reportDismissFailure);
     }
     return true;
@@ -458,76 +538,117 @@ export async function dismissNeedsInputNotification(kiloSessionId: string): Prom
 export async function applyNeedsInputNotifications(
   plan: NeedsInputNotificationPlan
 ): Promise<NeedsInputNotificationApplyResult> {
-  const dismissed: string[] = [];
-  for (const identifier of plan.dismiss) {
-    // eslint-disable-next-line no-await-in-loop -- ordered so a dismiss/publish pair for one identifier ends posted
-    if (await dismissIdentifier(identifier)) {
-      dismissed.push(identifier);
+  const epoch = getNeedsInputPresentationEpoch();
+  // Stage every publish attempt before the first await so a boundary clear or a
+  // newer plan during the dismissal/permission awaits invalidates this attempt
+  // instead of letting it resurrect a stale row.
+  const updates = new Set(plan.updates);
+  const publishEntries = new Map<NeedsInputNotificationRow, PostedNeedsInputEntry>();
+  const replacedEntries = new Map<
+    NeedsInputNotificationRow,
+    { entry: PostedNeedsInputEntry; previous: PostedNeedsInputEntry | undefined }
+  >();
+  for (const row of plan.publish) {
+    const previous = getPostedNeedsInputEntry(row.sessionId);
+    const entry = stageNeedsInputPublish(row, updates.has(row.sessionId));
+    publishEntries.set(row, entry);
+    if (entry !== previous) {
+      replacedEntries.set(row, { entry, previous });
     }
   }
+  const discardUnpublishedStaged = (
+    publishedRows: Set<NeedsInputNotificationRow>,
+    dismissedIdentifiers: Set<string>
+  ): void => {
+    if (epoch !== getNeedsInputPresentationEpoch()) {
+      return;
+    }
+    for (const [row, { entry, previous }] of replacedEntries) {
+      if (!publishedRows.has(row) && getPostedNeedsInputEntry(row.sessionId) === entry) {
+        const identifier = notificationIdentifierForSession(row.sessionId);
+        discardPostedNeedsInputPublish(row.sessionId, entry);
+        if (!dismissedIdentifiers.has(identifier) && previous !== undefined) {
+          restorePostedNeedsInputEntry(row.sessionId, previous);
+        }
+      }
+    }
+  };
+  // A session this plan both dismisses and re-publishes has its optimistic row
+  // already staged, so the dismissal must not clear it before the post decides
+  // the outcome.
+  const deferredClears = new Map<string, PostedNeedsInputEntry | undefined>();
+  for (const row of plan.publish) {
+    if (
+      plan.dismiss.some(identifier => needsInputSessionOfIdentifier(identifier) === row.sessionId)
+    ) {
+      deferredClears.set(row.sessionId, publishEntries.get(row));
+    }
+  }
+  const settleDeferredClears = (publishedSessions: Set<string>): void => {
+    if (epoch !== getNeedsInputPresentationEpoch()) {
+      return;
+    }
+    for (const [sessionId, stagedEntry] of deferredClears) {
+      const entry = getPostedNeedsInputEntry(sessionId);
+      if (
+        !publishedSessions.has(sessionId) &&
+        entry !== undefined &&
+        (entry === stagedEntry || entry.row === null)
+      ) {
+        dropPostedNeedsInputNotification(sessionId);
+      }
+    }
+  };
+  // Every dismissal settles before the first post, so a dismiss/publish pair
+  // for one identifier ends posted. Within each phase independent sessions run
+  // concurrently; results stay in plan order regardless of completion order.
+  const dismissalResults = await Promise.all(
+    plan.dismiss.map(async identifier => {
+      const sessionId = needsInputSessionOfIdentifier(identifier);
+      const deferred = sessionId !== null && deferredClears.has(sessionId);
+      return {
+        identifier,
+        dismissed: await dismissIdentifier(identifier, !deferred),
+      };
+    })
+  );
+  const dismissed = dismissalResults
+    .filter(result => result.dismissed)
+    .map(result => result.identifier);
+  const dismissedIdentifiers = new Set(dismissed);
   const published: NeedsInputNotificationRow[] = [];
   // A skipped post is not remembered, so the next plan posts it once the user
   // allows notifications again.
   if (plan.publish.length === 0 || !(await canPostNotifications())) {
+    if (epoch === getNeedsInputPresentationEpoch()) {
+      discardUnpublishedStaged(new Set(), dismissedIdentifiers);
+      settleDeferredClears(new Set());
+    }
     return { published, dismissed };
   }
-  const updates = new Set(plan.updates);
-  for (const row of plan.publish) {
-    // eslint-disable-next-line no-await-in-loop -- ordered so a dismiss/publish pair for one identifier ends posted
-    if (await publishRow(row, updates.has(row.sessionId))) {
-      published.push(row);
+  if (epoch !== getNeedsInputPresentationEpoch()) {
+    return { published, dismissed };
+  }
+  const publicationResults = await Promise.all(
+    plan.publish.map(async row => {
+      const entry = publishEntries.get(row);
+      const didPublish =
+        entry !== undefined &&
+        (await publishRow({
+          row,
+          replacesPosted: entry.posted,
+          epoch,
+          entry,
+        }));
+      return { row, didPublish };
+    })
+  );
+  for (const result of publicationResults) {
+    if (result.didPublish) {
+      published.push(result.row);
     }
   }
+  discardUnpublishedStaged(new Set(published), dismissedIdentifiers);
+  settleDeferredClears(new Set(published.map(row => row.sessionId)));
   return { published, dismissed };
-}
-
-/** What the caller committed optimistically, paired with the applier's result. */
-export type NeedsInputApplyCorrection = {
-  /**
-   * The plan the applier ran, minus `updates`: a correction undoes posts and
-   * dismissals, and never needs to know which posts replaced a raise.
-   */
-  plan: Pick<NeedsInputNotificationPlan, 'publish' | 'dismiss'>;
-  /** Every row the optimistic commit removed from the notified set. */
-  dropped: readonly NeedsInputNotificationRow[];
-  result: NeedsInputNotificationApplyResult;
-};
-
-/**
- * Correct the caller's optimistically committed notified set with what the
- * native layer actually did. The caller commits the whole plan before the
- * native calls resolve, so an immediate re-plan does not re-post what is
- * already on its way; this undoes the operations that failed so the next plan
- * retries them.
- *
- * A failed dismissal is put back: its notification is still on screen. A failed
- * post is dropped, and — because a re-publish replaces its previous row under the
- * same identifier — the previous row comes back instead when the post never
- * landed: the old notification is still on screen, and the memory has to keep
- * the row so a later plan where the raise clears can dismiss it. A failed
- * brand-new raise had no previous row, so nothing is restored. A later plan's
- * row for the same session is matched by identity, never dropped here.
- */
-export function reconcileNotifiedAfterApply(
-  notified: readonly NeedsInputNotificationRow[],
-  correction: NeedsInputApplyCorrection
-): NeedsInputNotificationRow[] {
-  const { plan, dropped, result } = correction;
-  const dismissed = new Set(result.dismissed);
-  const published = new Set(result.published);
-  // The exact rows this plan posted that never reached the OS.
-  const failedPosts = new Set(plan.publish.filter(row => !published.has(row)));
-  const failedPublishSessionIds = new Set([...failedPosts].map(row => row.sessionId));
-  const kept = notified.filter(row => !failedPosts.has(row));
-  const restored = dropped.filter(row => {
-    const identifier = notificationIdentifierForSession(row.sessionId);
-    if (dismissed.has(identifier)) {
-      return false;
-    }
-    if (kept.some(current => current.sessionId === row.sessionId)) {
-      return false;
-    }
-    return plan.dismiss.includes(identifier) || failedPublishSessionIds.has(row.sessionId);
-  });
-  return [...restored, ...kept];
 }

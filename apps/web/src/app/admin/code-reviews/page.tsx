@@ -23,10 +23,17 @@ import {
   type FilterParams,
   type ScopeFilterParams,
 } from '@/app/admin/api/code-reviews/hooks';
-import { exportCodeReviewsToCSV } from './utils/csvExport';
+import {
+  downloadCodeReviewsCsv,
+  formatCodeReviewsCsvHeader,
+  formatCodeReviewsCsvRows,
+} from './utils/csvExport';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 import {
+  CODE_REVIEW_EXPORT_MAX_ROWS,
+  CODE_REVIEW_EXPORT_PAGE_SIZE,
   isAllAttemptsMode,
+  type CodeReviewExportCursor,
   type RetryAccountingMode,
 } from '@/app/admin/api/code-reviews/contracts';
 import {
@@ -294,9 +301,45 @@ export default function CodeReviewsPage() {
 
     setIsExporting(true);
     try {
-      const data = await trpcClient.admin.codeReviews.getExportData.query(filterParams);
-      if (data && data.length > 0) {
-        exportCodeReviewsToCSV(data, startDate, endDate);
+      const allAttempts = isAllAttemptsMode(filterParams.retryAccountingMode);
+      const parts: BlobPart[] = [];
+      let exportedRows = 0;
+      let cursor: CodeReviewExportCursor | undefined;
+
+      while (exportedRows < CODE_REVIEW_EXPORT_MAX_ROWS) {
+        const limit = Math.min(
+          CODE_REVIEW_EXPORT_PAGE_SIZE,
+          CODE_REVIEW_EXPORT_MAX_ROWS - exportedRows
+        );
+        const data = await trpcClient.admin.codeReviews.getExportData.query({
+          ...filterParams,
+          limit,
+          ...(cursor ? { cursor } : {}),
+        });
+        if (!data || data.length === 0) break;
+
+        if (exportedRows === 0) {
+          parts.push(`${formatCodeReviewsCsvHeader(data)}\n${formatCodeReviewsCsvRows(data)}`);
+        } else {
+          parts.push(`\n${formatCodeReviewsCsvRows(data)}`);
+        }
+        exportedRows += data.length;
+
+        if (data.length < limit || exportedRows >= CODE_REVIEW_EXPORT_MAX_ROWS) break;
+
+        const last = data[data.length - 1];
+        if (!last?.created_at) break;
+        cursor = {
+          createdAt: last.created_at,
+          id: last.id,
+          ...(allAttempts && last.attempt_number !== null && last.attempt_number !== undefined
+            ? { attemptNumber: last.attempt_number }
+            : {}),
+        };
+      }
+
+      if (exportedRows > 0) {
+        downloadCodeReviewsCsv(parts, startDate, endDate);
       }
     } catch (error) {
       console.error('Export failed:', error);

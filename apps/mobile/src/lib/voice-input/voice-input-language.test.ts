@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   __resetVoiceInputLanguageTagCacheForTests,
   getVoiceRecognitionLocales,
+  invalidateVoiceRecognitionLocalesCache,
   isVoiceInputLanguageInstalledOnDevice,
   pickSupportedVoiceInputLanguageTag,
   resolveVoiceInputStartLanguageTag,
@@ -326,6 +327,54 @@ describe('getVoiceRecognitionLocales', () => {
     });
 
     expect(await getVoiceRecognitionLocales()).toBeNull();
+  });
+
+  it('shares one in-flight probe between concurrent callers', async () => {
+    const resolver: {
+      resolve?: (value: { locales: string[]; installedLocales: string[] }) => void;
+    } = {};
+    const pending = new Promise<{ locales: string[]; installedLocales: string[] }>(resolve => {
+      resolver.resolve = resolve;
+    });
+    getSupportedLocalesMock.mockReturnValue(pending);
+
+    const first = getVoiceRecognitionLocales();
+    const second = getVoiceRecognitionLocales();
+    expect(getSupportedLocalesMock).toHaveBeenCalledTimes(1);
+
+    resolver.resolve?.({ locales: ['de-DE'], installedLocales: [] });
+    await expect(first).resolves.toEqual({ locales: ['de-DE'], installedLocales: [] });
+    await expect(second).resolves.toEqual({ locales: ['de-DE'], installedLocales: [] });
+    expect(getSupportedLocalesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards a probe that resolves after invalidation', async () => {
+    const resolver: {
+      resolve?: (value: { locales: string[]; installedLocales: string[] }) => void;
+    } = {};
+    const stale = new Promise<{ locales: string[]; installedLocales: string[] }>(resolve => {
+      resolver.resolve = resolve;
+    });
+    getSupportedLocalesMock.mockReturnValueOnce(stale);
+
+    const staleCall = getVoiceRecognitionLocales();
+    invalidateVoiceRecognitionLocalesCache();
+    getSupportedLocalesMock.mockResolvedValueOnce({
+      locales: ['fr-FR'],
+      installedLocales: [],
+    });
+
+    expect(await getVoiceRecognitionLocales()).toEqual({
+      locales: ['fr-FR'],
+      installedLocales: [],
+    });
+    resolver.resolve?.({ locales: ['de-DE'], installedLocales: [] });
+    expect(await staleCall).toBeNull();
+    expect(await getVoiceRecognitionLocales()).toEqual({
+      locales: ['fr-FR'],
+      installedLocales: [],
+    });
+    expect(getSupportedLocalesMock).toHaveBeenCalledTimes(2);
   });
 });
 

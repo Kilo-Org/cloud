@@ -21,7 +21,6 @@ const IOS_APP_CONTRACT = require('./ios-app-contract.json');
 // build target with its own Info.plist and entitlements.
 const MODULE_IOS_DIRECTORY = path.join('modules', 'notification-focus-filter', 'ios');
 const TARGET_NAME = 'NotificationServiceExtension';
-const PRINCIPAL_CLASS = 'NotificationService';
 // The app's other extensions use this phase so their products land in PlugIns;
 // the same name keeps one "Embed Foundation Extensions" phase on the app target.
 const EMBED_PHASE_NAME = 'Embed Foundation Extensions';
@@ -43,7 +42,202 @@ const EXTENSION_SOURCE_FILES = [
   },
 ];
 
-function infoPlist(marketingVersion, currentProjectVersion, appGroupIdentifier) {
+// Remove comments, string literals, and extended regex literals while preserving
+// line breaks so the principal-class search only sees real Swift declarations.
+function stripSwiftCommentsAndStrings(source) {
+  let output = '';
+  let i = 0;
+  const length = source.length;
+
+  function skipLineComment(start) {
+    let index = start + 2;
+    while (index < length && source[index] !== '\n') {
+      index += 1;
+    }
+    return index;
+  }
+
+  function skipBlockComment(start) {
+    let depth = 1;
+    let index = start + 2;
+    while (index < length && depth > 0) {
+      if (source[index] === '/' && source[index + 1] === '*') {
+        depth += 1;
+        index += 2;
+      } else if (source[index] === '*' && source[index + 1] === '/') {
+        depth -= 1;
+        index += 2;
+      } else {
+        if (source[index] === '\n') {
+          output += '\n';
+        }
+        index += 1;
+      }
+    }
+    output += ' ';
+    return index;
+  }
+
+  function skipExtendedRegex(start, hashes) {
+    const closingHashes = '#'.repeat(hashes);
+    let index = start + hashes + 1;
+    while (index < length) {
+      if (source[index] === '/' && source.startsWith(closingHashes, index + 1)) {
+        return index + 1 + hashes;
+      }
+      if (source[index] === '\\' && source.startsWith(closingHashes, index + 1)) {
+        const afterHashes = index + 1 + hashes;
+        if (source[afterHashes] === '\n') {
+          output += '\n';
+        }
+        index = afterHashes + 1;
+        continue;
+      }
+      if (source[index] === '\n') {
+        output += '\n';
+      }
+      index += 1;
+    }
+    return index;
+  }
+
+  function skipInterpolation(start) {
+    let depth = 1;
+    let index = start;
+    while (index < length && depth > 0) {
+      const ch = source[index];
+      if (ch === '/' && source[index + 1] === '/') {
+        index = skipLineComment(index);
+        continue;
+      }
+      if (ch === '/' && source[index + 1] === '*') {
+        index = skipBlockComment(index);
+        continue;
+      }
+      if (ch === '"' || ch === '#') {
+        let hashes = 0;
+        while (source[index + hashes] === '#') {
+          hashes += 1;
+        }
+        if (ch === '"' || source[index + hashes] === '"') {
+          index = skipString(index + hashes, hashes);
+          output += ' ';
+          continue;
+        }
+        if (ch === '#' && hashes > 0 && source[index + hashes] === '/') {
+          index = skipExtendedRegex(index, hashes);
+          output += ' ';
+          continue;
+        }
+      }
+      if (ch === '\n') {
+        output += '\n';
+      }
+      if (ch === '(') {
+        depth += 1;
+      } else if (ch === ')') {
+        depth -= 1;
+      }
+      index += 1;
+    }
+    return index;
+  }
+
+  function skipString(quoteIndex, hashes) {
+    const triple = source.startsWith('"""', quoteIndex);
+    const quote = triple ? '"""' : '"';
+    const closingHashes = '#'.repeat(hashes);
+    let index = quoteIndex + quote.length;
+    while (index < length) {
+      if (
+        source.startsWith(quote, index) &&
+        source.startsWith(closingHashes, index + quote.length)
+      ) {
+        return index + quote.length + hashes;
+      }
+      if (source[index] === '\\') {
+        if (hashes === 0) {
+          if (source[index + 1] === '(') {
+            index = skipInterpolation(index + 2);
+            continue;
+          }
+          if (index + 1 < length) {
+            if (source[index + 1] === '\n') {
+              output += '\n';
+            }
+            index += 2;
+            continue;
+          }
+        } else if (source.startsWith(closingHashes, index + 1)) {
+          const afterHashes = index + 1 + hashes;
+          if (source[afterHashes] === '(') {
+            index = skipInterpolation(afterHashes + 1);
+            continue;
+          }
+          if (afterHashes < length) {
+            if (source[afterHashes] === '\n') {
+              output += '\n';
+            }
+            index = afterHashes + 1;
+            continue;
+          }
+          index = afterHashes;
+          continue;
+        }
+      }
+      if (source[index] === '\n') {
+        output += '\n';
+      }
+      index += 1;
+    }
+    return index;
+  }
+
+  while (i < length) {
+    const ch = source[i];
+    if (ch === '/' && source[i + 1] === '/') {
+      i = skipLineComment(i);
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      i = skipBlockComment(i);
+      continue;
+    }
+    if (ch === '"' || ch === '#') {
+      let hashes = 0;
+      while (source[i + hashes] === '#') {
+        hashes += 1;
+      }
+      if (ch === '"' || source[i + hashes] === '"') {
+        i = skipString(i + hashes, hashes);
+        output += ' ';
+        continue;
+      }
+      if (ch === '#' && hashes > 0 && source[i + hashes] === '/') {
+        i = skipExtendedRegex(i, hashes);
+        output += ' ';
+        continue;
+      }
+    }
+    output += ch;
+    i += 1;
+  }
+  return output;
+}
+
+function readPrincipalClass(source) {
+  const match = stripSwiftCommentsAndStrings(source).match(
+    /\bclass\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*UNNotificationServiceExtension\b/
+  );
+  if (!match) {
+    throw new Error(
+      `${EXTENSION_SOURCE_FILES[0].relativeSource} does not declare a UNNotificationServiceExtension subclass; cannot derive NSExtensionPrincipalClass for ${TARGET_NAME}`
+    );
+  }
+  return match[1];
+}
+
+function infoPlist(marketingVersion, currentProjectVersion, appGroupIdentifier, principalClass) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -61,7 +255,7 @@ function infoPlist(marketingVersion, currentProjectVersion, appGroupIdentifier) 
 \t\t<key>NSExtensionPointIdentifier</key>
 \t\t<string>com.apple.usernotifications.service</string>
 \t\t<key>NSExtensionPrincipalClass</key>
-\t\t<string>$(PRODUCT_MODULE_NAME).${PRINCIPAL_CLASS}</string>
+\t\t<string>$(PRODUCT_MODULE_NAME).${principalClass}</string>
 \t</dict>
 </dict>
 </plist>
@@ -88,6 +282,12 @@ function writeExtensionFiles(config, appGroupIdentifier) {
     async config => {
       const moduleDirectory = path.join(config.modRequest.projectRoot, MODULE_IOS_DIRECTORY);
       const targetDirectory = path.join(config.modRequest.platformProjectRoot, TARGET_NAME);
+      const principalClass = readPrincipalClass(
+        fs.readFileSync(
+          path.join(moduleDirectory, EXTENSION_SOURCE_FILES[0].relativeSource),
+          'utf8'
+        )
+      );
       fs.mkdirSync(targetDirectory, { recursive: true });
 
       for (const file of EXTENSION_SOURCE_FILES) {
@@ -101,7 +301,7 @@ function writeExtensionFiles(config, appGroupIdentifier) {
       const currentProjectVersion = config.ios?.buildNumber ?? '1';
       fs.writeFileSync(
         path.join(targetDirectory, 'Info.plist'),
-        infoPlist(marketingVersion, currentProjectVersion, appGroupIdentifier)
+        infoPlist(marketingVersion, currentProjectVersion, appGroupIdentifier, principalClass)
       );
       fs.writeFileSync(
         path.join(targetDirectory, `${TARGET_NAME}.entitlements`),

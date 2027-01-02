@@ -7,23 +7,9 @@ import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { cn } from '@/lib/utils';
+import type { ImportCategoryPreview, ImportFieldChange } from '@kilocode/cloud-agent-profile';
+import type { ImportIssue } from '@kilocode/cloud-agent-profile/import';
 import type { SectionCheckState } from './config-import-selection';
-
-export type ImportIssueView = {
-  severity: 'error' | 'warning';
-  code: string;
-  category: string;
-  path: string | null;
-  field: string | null;
-  message: string;
-};
-
-type FieldChange = { field: string; before?: unknown; after?: unknown };
-
-export type CategoryDiffData<T> = {
-  added: Array<{ id: string; item: T }>;
-  changed: Array<{ id: string; before: T; after: T; changes: FieldChange[] }>;
-};
 
 function formatValue(value: unknown): string {
   if (value === null || value === undefined) return 'none';
@@ -39,7 +25,7 @@ function ItemJson({ item }: { item: unknown }) {
   );
 }
 
-function FieldChanges({ changes }: { changes: FieldChange[] }) {
+function FieldChanges({ changes }: { changes: ImportFieldChange[] }) {
   return (
     <ul className="space-y-0.5">
       {changes.map(change => (
@@ -109,7 +95,7 @@ function DiffItem({
 }
 
 /** One category of importable definitions, each with its own checkbox. */
-export function ImportSection<T>({
+export function ImportSection({
   title,
   preview,
   sectionState,
@@ -118,7 +104,7 @@ export function ImportSection<T>({
   onItemChange,
 }: {
   title: string;
-  preview: CategoryDiffData<T>;
+  preview: ImportCategoryPreview<unknown>;
   sectionState: SectionCheckState;
   isSelected: (id: string) => boolean;
   onSectionChange: (selected: boolean) => void;
@@ -192,7 +178,7 @@ export function ImportSection<T>({
   );
 }
 
-function IssueRow({ issue }: { issue: ImportIssueView }) {
+function IssueRow({ issue }: { issue: ImportIssue }) {
   return (
     <div className="flex items-start gap-2 rounded-md border p-2 text-xs">
       <Badge variant={issue.severity === 'error' ? 'destructive' : 'secondary'}>
@@ -212,7 +198,7 @@ export function ImportIssues({
   issues,
   defaultOpen,
 }: {
-  issues: ImportIssueView[];
+  issues: ImportIssue[];
   defaultOpen: boolean;
 }) {
   const [open, setOpen] = useState(defaultOpen);

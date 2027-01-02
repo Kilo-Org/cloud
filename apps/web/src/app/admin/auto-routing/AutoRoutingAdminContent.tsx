@@ -10,7 +10,7 @@ import {
   type AutoRoutingClassifierModelResponse,
   type UpdateClassifierModelRequest,
 } from '@kilocode/auto-routing-contracts';
-import React, { useEffect, useState, type ReactNode } from 'react';
+import React, { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { BarChart3, Clock3, DollarSign, HelpCircle, RefreshCw, Route, Save } from 'lucide-react';
@@ -356,7 +356,7 @@ export function AutoRoutingBreakdownTables({
   );
 }
 
-function ClassifierTab({
+export function ClassifierTab({
   classifierModelQuery,
   systemOneModelsQuery,
   analyticsQuery,
@@ -369,16 +369,8 @@ function ClassifierTab({
   period: AutoRoutingAnalyticsPeriod;
   onPeriodChange: (period: AutoRoutingAnalyticsPeriod) => void;
 }) {
-  const [selectedModel, setSelectedModel] = useState('');
+  const [draftOverride, setDraftOverride] = useState<string | null>(null);
   const queryClient = useQueryClient();
-
-  useEffect(() => {
-    const override = classifierModelQuery.data?.override;
-    const model = classifierModelQuery.data?.model;
-    if (model !== undefined) {
-      setSelectedModel(override ?? model);
-    }
-  }, [classifierModelQuery.data?.override, classifierModelQuery.data?.model]);
 
   const saveMutation = useMutation({
     mutationFn: (model: string | null) => saveClassifierModel({ model }),
@@ -387,7 +379,7 @@ function ClassifierTab({
         ['auto-routing', 'classifier-model'],
         previous => ({ ...data, regional: previous?.regional ?? data.regional })
       );
-      setSelectedModel(data.override ?? data.model);
+      setDraftOverride(null);
       if (model === null) {
         toast.success(`Override cleared — ${data.model} in effect`);
       } else {
@@ -404,11 +396,13 @@ function ClassifierTab({
   const systemOneModelsError =
     systemOneModelsQuery.error instanceof Error ? systemOneModelsQuery.error.message : undefined;
   const currentOverride = classifierModelQuery.data?.override ?? null;
+  const selectedModel = draftOverride ?? currentOverride ?? '';
   const hasClassifierModelLoaded = classifierModelQuery.isSuccess;
   const hasModelChange =
     hasClassifierModelLoaded &&
-    selectedModel.trim().length > 0 &&
-    selectedModel !== (currentOverride ?? '');
+    draftOverride !== null &&
+    draftOverride !== currentOverride &&
+    selectedModel.trim().length > 0;
   const summary = analyticsQuery.data?.summary;
   const totalRequests = summary?.totalRequests ?? 0;
   const { classifiedRate, cacheHitRate } = summaryRates(summary);
@@ -460,7 +454,7 @@ function ClassifierTab({
               label="Set override"
               models={systemOneModelsQuery.data ?? []}
               value={selectedModel}
-              onValueChange={setSelectedModel}
+              onValueChange={setDraftOverride}
               pinnedModel={
                 currentOverride &&
                 !systemOneModelsQuery.data?.some(option => option.id === currentOverride)

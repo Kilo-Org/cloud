@@ -42,6 +42,7 @@ jest.mock('@/routers/root-router', () => {
       autoRoutingAnalytics: t.router({
         getDailySavings: t.procedure.query(() => ({ baselines: [] })),
         getSavingsBreakdown: t.procedure.query(() => ({ baselines: [] })),
+        getSavings: t.procedure.query(() => ({ baselines: [] })),
         getSummary: t.procedure.query(() => ({})),
       }),
       kfactory: t.router({ uiAccess: t.procedure.query(() => true) }),
@@ -191,6 +192,10 @@ it('marks single and batched requests with a savings read private, no-store; oth
   expect(await cacheControl('ok,kfactory.uiAccess?batch=1')).toBe('private, no-store');
   expect(await cacheControl('autoRoutingAnalytics.getSavingsBreakdown')).toBe('private, no-store');
   expect(await cacheControl('ok,autoRoutingAnalytics.getSavingsBreakdown?batch=1')).toBe(
+    'private, no-store'
+  );
+  expect(await cacheControl('autoRoutingAnalytics.getSavings')).toBe('private, no-store');
+  expect(await cacheControl('ok,autoRoutingAnalytics.getSavings?batch=1')).toBe(
     'private, no-store'
   );
 

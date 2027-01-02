@@ -137,10 +137,24 @@ export async function POST(req: NextRequest) {
 
   const { userId, organizationId } = parsedBody.data;
 
+  const snapshotAbort = new AbortController();
+  const snapshotPromise = buildGlanceableDeliveryForUser(
+    { userId, organizationId },
+    snapshotAbort.signal
+  );
+
   if (typeof organizationId === 'string') {
+    // The snapshot read does not depend on the membership result, so start both
+    // and abort the snapshot if the membership check denies or fails. Attach
+    // a rejection handler immediately so a denied request's in-flight snapshot
+    // failure is still handled when the promise is discarded.
+    void snapshotPromise.catch(() => undefined);
     try {
       await ensureMemberOrganizationAccess({ id: userId }, organizationId);
     } catch (error) {
+      // Stop the in-flight snapshot's database and upstream work before
+      // answering; the request is over either way.
+      snapshotAbort.abort();
       // The worker reads 403 as a lost scope and ends every session card in
       // it, so only a real access denial may answer 403. A database failure is
       // a 500: the worker keeps the cards and retries.
@@ -157,10 +171,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { response, liveActivitySnapshot, sessionCards } = await buildGlanceableDeliveryForUser({
-      userId,
-      organizationId,
-    });
+    const { response, liveActivitySnapshot, sessionCards } = await snapshotPromise;
     // The worker never copies the server-only fields into a data-only wake.
     const result = NextResponse.json({
       ...response.snapshot,

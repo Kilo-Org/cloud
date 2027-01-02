@@ -781,6 +781,46 @@ export async function markOwnerCreditFailure(db: WorkerDb, owner: QueueOwner): P
     .where(ownerWhereOwnerState(owner));
 }
 
+export async function markOwnerTokenFailure(db: WorkerDb, owner: QueueOwner): Promise<void> {
+  await db.execute(sql`
+    UPDATE security_analysis_owner_state
+    SET
+      blocked_until = CASE
+        WHEN block_reason IS NOT NULL
+          AND block_reason <> 'GITHUB_TOKEN_UNAVAILABLE'
+          AND blocked_until > now()
+        THEN blocked_until
+        ELSE GREATEST(COALESCE(blocked_until, now()), now() + interval '6 hours')
+      END,
+      block_reason = CASE
+        WHEN block_reason IS NOT NULL
+          AND block_reason <> 'GITHUB_TOKEN_UNAVAILABLE'
+          AND blocked_until > now()
+        THEN block_reason
+        ELSE 'GITHUB_TOKEN_UNAVAILABLE'
+      END,
+      updated_at = now()
+    WHERE ${ownerWhereOwnerState(owner)}
+  `);
+}
+
+export async function clearOwnerTokenFailure(db: WorkerDb, owner: QueueOwner): Promise<void> {
+  await db.execute(sql`
+    UPDATE security_analysis_owner_state
+    SET
+      blocked_until = CASE
+        WHEN block_reason = 'GITHUB_TOKEN_UNAVAILABLE' THEN NULL
+        ELSE blocked_until
+      END,
+      block_reason = CASE
+        WHEN block_reason = 'GITHUB_TOKEN_UNAVAILABLE' THEN NULL
+        ELSE block_reason
+      END,
+      updated_at = now()
+    WHERE ${ownerWhereOwnerState(owner)}
+  `);
+}
+
 export async function getSecurityFindingById(db: WorkerDb, findingId: string) {
   const rows = await db
     .select(securityFindingSelection)

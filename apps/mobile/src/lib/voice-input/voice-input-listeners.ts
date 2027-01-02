@@ -1,15 +1,19 @@
 import {
-  appendVoiceTranscript,
   applyVoiceRecognitionResult,
   classifyVoiceInputError,
   type VoiceInputFeedback,
   type VoiceTranscriptState,
 } from './voice-input-state';
 import { type VoiceInputNative, type VoiceInputNativeEvent } from './voice-input-controller';
+import { type VoiceInputEngineName } from './voice-input-engine-mode';
 
 export type VoiceInputSession = {
-  baseDraft: string;
-  onDraftChange: (nextDraft: string) => void;
+  /** The engine pinned for this session's whole lifecycle. */
+  engine: VoiceInputEngineName;
+  /** This session's engine listeners, removed on every terminal path. */
+  subscriptions: { remove(): void }[];
+  /** Emits the cumulative session transcript for each non-empty result. */
+  onDraftChange: (transcript: string) => void;
   onFeedback: (feedback: VoiceInputFeedback) => void;
   owner: string;
   /**
@@ -62,6 +66,17 @@ export type VoiceInputSessionController = {
 
 type Subscription = { remove(): void };
 
+type PendingInterim = {
+  transcript: string;
+  cancel: () => void;
+};
+
+/**
+ * Fallback frame budget when `requestAnimationFrame` is unavailable (for
+ * example in node tests). Keeps coalescing bounded without dropping the draft.
+ */
+const INTERIM_FRAME_FALLBACK_MS = 16;
+
 /** Whether this phase has observed its own `start`, so transcripts can belong to it. */
 function hasStarted(phase: VoiceInputActivePhase): boolean {
   if (phase.kind === 'starting') {
@@ -85,10 +100,96 @@ export function withFailedPhase(phase: VoiceInputActivePhase): VoiceInputPhase {
 
 export function installVoiceInputListeners(
   native: VoiceInputNative,
-  controller: VoiceInputSessionController
+  controller: VoiceInputSessionController,
+  installedSession: VoiceInputSession
 ): Subscription[] {
-  const onStart: (event: VoiceInputNativeEvent['start']) => void = () => {
+  const pendingInterims = new Map<VoiceInputSession, PendingInterim>();
+  const lastTranscripts = new WeakMap<VoiceInputSession, string>();
+
+  /** Only events for the session that installed these listeners are honoured. */
+  const ownPhase = (): VoiceInputActivePhase | null => {
     const phase = controller.getPhase();
+    if (phase.kind === 'idle' || phase.session !== installedSession) {
+      return null;
+    }
+    return phase;
+  };
+
+  const dropPendingInterim = (session: VoiceInputSession): void => {
+    const pending = pendingInterims.get(session);
+    if (!pending) {
+      return;
+    }
+    pendingInterims.delete(session);
+    pending.cancel();
+  };
+
+  const cancelAllPendingInterims = (): void => {
+    for (const pending of pendingInterims.values()) {
+      pending.cancel();
+    }
+    pendingInterims.clear();
+  };
+
+  const flushPendingInterim = (session: VoiceInputSession): void => {
+    const pending = pendingInterims.get(session);
+    if (!pending) {
+      return;
+    }
+    pendingInterims.delete(session);
+    const phase = controller.getPhase();
+    if (phase.kind === 'idle' || phase.session !== session || isAborting(phase)) {
+      return;
+    }
+    if (pending.transcript === session.transcriptState.interim) {
+      return;
+    }
+    session.transcriptState = applyVoiceRecognitionResult(session.transcriptState, {
+      isFinal: false,
+      transcript: pending.transcript,
+    });
+    const nextTranscript = session.transcriptState.transcript;
+    if (nextTranscript === (lastTranscripts.get(session) ?? '')) {
+      return;
+    }
+    lastTranscripts.set(session, nextTranscript);
+    session.onDraftChange(nextTranscript);
+  };
+
+  const schedulePendingInterim = (session: VoiceInputSession, transcript: string): void => {
+    const entry: PendingInterim = {
+      transcript,
+      cancel: () => undefined,
+    };
+    const flushEntry = (): void => {
+      if (pendingInterims.get(session) !== entry) {
+        return;
+      }
+      flushPendingInterim(session);
+    };
+    pendingInterims.set(session, entry);
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- environment probe: node tests may not define requestAnimationFrame
+    if (typeof requestAnimationFrame === 'function') {
+      const frameId = requestAnimationFrame(flushEntry);
+      entry.cancel = () => {
+        // oxlint-disable-next-line anti-slop/no-runtime-typeof -- cancelAnimationFrame ships with requestAnimationFrame
+        if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(frameId);
+        }
+      };
+      return;
+    }
+    const timerId = setTimeout(flushEntry, INTERIM_FRAME_FALLBACK_MS);
+    entry.cancel = () => {
+      clearTimeout(timerId);
+    };
+  };
+
+  const onStart: (event: VoiceInputNativeEvent['start']) => void = () => {
+    const phase = ownPhase();
+    if (!phase) {
+      return;
+    }
     if (phase.kind === 'starting') {
       controller.setPhase({
         kind: 'listening',
@@ -109,7 +210,10 @@ export function installVoiceInputListeners(
   };
 
   const onTranscribing: (event: VoiceInputNativeEvent['transcribing']) => void = () => {
-    const phase = controller.getPhase();
+    const phase = ownPhase();
+    if (!phase) {
+      return;
+    }
     if (phase.kind === 'listening') {
       controller.setPhase({
         kind: 'transcribing',
@@ -128,16 +232,23 @@ export function installVoiceInputListeners(
   };
 
   const onProgress: (event: VoiceInputNativeEvent['progress']) => void = () => {
-    const phase = controller.getPhase();
-    if (phase.kind === 'idle') {
+    const phase = ownPhase();
+    if (!phase) {
       return;
     }
     phase.session.progressAt = Date.now();
   };
 
   const onResult: (event: VoiceInputNativeEvent['result']) => void = event => {
-    const phase = controller.getPhase();
-    if (phase.kind === 'idle' || !hasStarted(phase) || isAborting(phase)) {
+    const phase = ownPhase();
+    if (!phase) {
+      return;
+    }
+    if (isAborting(phase)) {
+      dropPendingInterim(phase.session);
+      return;
+    }
+    if (!hasStarted(phase)) {
       return;
     }
     const current = phase.session;
@@ -149,20 +260,34 @@ export function installVoiceInputListeners(
     if (transcript.length === 0) {
       return;
     }
-    current.transcriptState = applyVoiceRecognitionResult(current.transcriptState, {
-      isFinal: event.isFinal,
-      transcript,
-    });
-    const nextDraft = appendVoiceTranscript(current.baseDraft, current.transcriptState.transcript);
-    current.onDraftChange(nextDraft);
     if (event.isFinal) {
+      dropPendingInterim(current);
+      current.transcriptState = applyVoiceRecognitionResult(current.transcriptState, {
+        isFinal: true,
+        transcript,
+      });
+      const nextTranscript = current.transcriptState.transcript;
+      lastTranscripts.set(current, nextTranscript);
+      current.onDraftChange(nextTranscript);
       current.progressAt = Date.now();
+      return;
     }
+    const normalized = transcript.trim();
+    const pending = pendingInterims.get(current);
+    const effectiveInterim = pending ? pending.transcript : current.transcriptState.interim;
+    if (normalized === effectiveInterim) {
+      return;
+    }
+    if (pending) {
+      pending.transcript = normalized;
+      return;
+    }
+    schedulePendingInterim(current, normalized);
   };
 
   const onNomatch: (event: VoiceInputNativeEvent['nomatch']) => void = () => {
-    const phase = controller.getPhase();
-    if (phase.kind === 'idle' || !hasStarted(phase) || isAborting(phase) || phase.failed) {
+    const phase = ownPhase();
+    if (!phase || !hasStarted(phase) || isAborting(phase) || phase.failed) {
       return;
     }
     controller.setPhase(withFailedPhase(phase));
@@ -170,8 +295,8 @@ export function installVoiceInputListeners(
   };
 
   const onError: (event: VoiceInputNativeEvent['error']) => void = event => {
-    const phase = controller.getPhase();
-    if (phase.kind === 'idle') {
+    const phase = ownPhase();
+    if (!phase) {
       return;
     }
     if (isAborting(phase) && event.error === 'aborted') {
@@ -185,20 +310,38 @@ export function installVoiceInputListeners(
   };
 
   const onEnd: (event: VoiceInputNativeEvent['end']) => void = () => {
-    const phase = controller.getPhase();
-    if (phase.kind === 'idle') {
+    const phase = ownPhase();
+    if (!phase) {
       return;
+    }
+    if (isAborting(phase)) {
+      dropPendingInterim(phase.session);
+    } else {
+      flushPendingInterim(phase.session);
     }
     controller.terminalize(phase.session, phase.failed);
   };
 
+  const listen = <K extends keyof VoiceInputNativeEvent>(
+    event: K,
+    listener: (event: VoiceInputNativeEvent[K]) => void
+  ): Subscription => {
+    const subscription = native.addListener(event, listener);
+    return {
+      remove: () => {
+        cancelAllPendingInterims();
+        subscription.remove();
+      },
+    };
+  };
+
   return [
-    native.addListener('start', onStart),
-    native.addListener('transcribing', onTranscribing),
-    native.addListener('progress', onProgress),
-    native.addListener('result', onResult),
-    native.addListener('nomatch', onNomatch),
-    native.addListener('error', onError),
-    native.addListener('end', onEnd),
+    listen('start', onStart),
+    listen('transcribing', onTranscribing),
+    listen('progress', onProgress),
+    listen('result', onResult),
+    listen('nomatch', onNomatch),
+    listen('error', onError),
+    listen('end', onEnd),
   ];
 }

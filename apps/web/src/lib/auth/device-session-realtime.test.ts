@@ -6,6 +6,7 @@ jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
   getEnvVariable: (name: string) =>
     name === 'NEXT_PUBLIC_EVENT_SERVICE_URL' ? 'ws://localhost:8809/' : undefined,
 }));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SESSION_INGEST_WORKER_URL: 'http://localhost:8821/',
 }));

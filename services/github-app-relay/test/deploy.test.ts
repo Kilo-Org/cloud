@@ -17,8 +17,13 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, describe, it } from 'vitest';
 
 const RELAY_DIR = fileURLToPath(new URL('..', import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const DEPLOY_SCRIPT = join(RELAY_DIR, 'deploy', 'deploy.sh');
 const STARTUP_SCRIPT = join(RELAY_DIR, 'deploy', 'startup.sh');
+const NODE_PIN_LINES = readFileSync(STARTUP_SCRIPT, 'utf8')
+  .split('\n')
+  .filter(line => /^NODE_(?:VERSION|SHA256|TARBALL)=/.test(line))
+  .join('\n');
 
 const DEFAULT_APP_SERVER = 'console.log("app-relay-v1");\n';
 const DEFAULT_APP_UNIT = '[Unit]\nDescription=app-relay-v1\n';
@@ -59,6 +64,19 @@ function writeExecutable(path: string, content: string) {
   chmodSync(path, 0o755);
 }
 
+function writeNodeMetadata(root: string, relayDir: string) {
+  const nodeCacheDir = join(root, '.github', 'actions', 'pnpm-store', 'node-cache');
+  mkdirSync(nodeCacheDir, { recursive: true });
+  writeFileSync(join(root, '.nvmrc'), readFileSync(join(REPO_ROOT, '.nvmrc')));
+  writeFileSync(
+    join(nodeCacheDir, 'checksums.json'),
+    readFileSync(
+      join(REPO_ROOT, '.github', 'actions', 'pnpm-store', 'node-cache', 'checksums.json')
+    )
+  );
+  writeFileSync(join(relayDir, 'package.json'), readFileSync(join(RELAY_DIR, 'package.json')));
+}
+
 function createFixture(options: FixtureOptions = {}) {
   const root = mkdtempSync(join(tmpdir(), 'relay-deploy-resilience-'));
   fixtures.push(root);
@@ -85,14 +103,19 @@ function createFixture(options: FixtureOptions = {}) {
       2
     )}\n`
   );
+  writeNodeMetadata(root, relayDir);
   writeFileSync(
     join(deployDir, 'startup.sh'),
     `#!/usr/bin/env bash
 set -euo pipefail
+${NODE_PIN_LINES}
 [[ $1 == --prepare-caddy ]] || exit 1
 if [[ -f "$VM_STATE_DIR/fail-startup" ]]; then
   echo "startup failed" >&2
   exit 1
+fi
+if [[ -f "$VM_STATE_DIR/consume-stdin-during-startup" ]]; then
+  cat > /dev/null || true
 fi
 if [[ -f "$VM_STATE_DIR/new-caddy-unit" ]]; then
   cp "$VM_STATE_DIR/new-caddy-unit" "$RELAY_SYSTEMD_DIR/caddy.service"
@@ -137,10 +160,32 @@ fi
     join(bin, 'sudo'),
     `#!/usr/bin/env bash
 set -euo pipefail
+if [[ "\${1:-}" == "-H" || "\${1:-}" == "-u" || "\${1:-}" == "-E" ]]; then
+  while [[ "\${1:-}" == -* ]]; do
+    case "$1" in
+      -u) shift 2 ;;
+      -H|-E) shift ;;
+      *) break ;;
+    esac
+  done
+  exec "$@"
+fi
 if [[ "$*" == "test /proc/123/exe -ef /usr/local/bin/caddy" ]]; then
   test -f "$VM_STATE_DIR/pinned-caddy"
 elif [[ -f "$VM_STATE_DIR/fail-rollback-restore" && "$1" == "install" && "$*" == *"server.mjs.rollback"* ]]; then
   exit 1
+elif [[ -f "$VM_STATE_DIR/drop-legacy-adoption" && "\${1:-}" == "touch" && "$*" == *"Caddyfile.was-absent"* ]]; then
+  "$@"
+  rm -f "$VM_STATE_DIR/drop-legacy-adoption"
+  touch "$VM_STATE_DIR/transport-dropped"
+  kill -TERM "$PPID"
+  exit 143
+elif [[ "$1" == "flock" ]]; then
+  # Simulate sudo's default env_reset/always_set_home behavior on Debian/Ubuntu:
+  # locked remote scripts must not depend on the invoking user's HOME.
+  mkdir -p "$VM_STATE_DIR/sudo-root-home"
+  export HOME="$VM_STATE_DIR/sudo-root-home"
+  exec "$@"
 else
   exec "$@"
 fi
@@ -153,6 +198,18 @@ fi
     `#!/usr/bin/env bash
 set -euo pipefail
 printf 'curl %s\\n' "$*" >> "$VM_STATE_DIR/curl.log"
+start_lock_holder() {
+  local name="$1"
+  local ready="$VM_STATE_DIR/$name-ready"
+  rm -f "$ready" "$VM_STATE_DIR/$name.pid"
+  setsid flock "$VM_OPT_DIR/.deploy.lock" bash -c 'touch "$1"; sleep 30' bash "$ready" >/dev/null 2>&1 &
+  echo "$!" > "$VM_STATE_DIR/$name.pid"
+  for _ in $(seq 1 500); do
+    if [[ -f "$ready" ]]; then return 0; fi
+    sleep 0.01
+  done
+  return 1
+}
 loopback_matched=false
 for loopback_base in "\${FAKE_LOOPBACK_BASE:-http://127.0.0.1:8080}" "\${FAKE_LOOPBACK_BASE_2:-}"; do
   if [[ -n "$loopback_base" && "$*" == *"$loopback_base/healthz"* ]]; then
@@ -174,6 +231,12 @@ elif [[ "$*" == *"/healthz"* ]]; then
   if [[ -f "$VM_STATE_DIR/overwrite-marker-before-finalize" ]]; then
     printf 'other-deploy\\n' > "$VM_OPT_DIR/.deploy-snapshot-id"
   fi
+  if [[ -f "$VM_STATE_DIR/lock-before-rollback" ]]; then
+    start_lock_holder rollback
+  fi
+  if [[ -f "$VM_STATE_DIR/lock-before-finalize" ]]; then
+    start_lock_holder finalize
+  fi
   printf '%s' "$FAKE_EXTERNAL_HEALTH"
 else
   printf '%s' "$FAKE_EXTERNAL_REFUSAL"
@@ -186,7 +249,11 @@ fi
 set -euo pipefail
 cmd="$1"; shift
 case "$cmd" in
-  daemon-reload) ;;
+  daemon-reload)
+    if [[ -f "$VM_STATE_DIR/fail-daemon-reload-after-legacy-remove" && ! -f "$RELAY_SYSTEMD_DIR/github-relay.service" ]]; then
+      exit 1
+    fi
+    ;;
   reenable) touch "$VM_STATE_DIR/enabled-$1" ;;
   show) echo 123 ;;
   is-active)
@@ -321,6 +388,26 @@ if [[ "$kind" == "apply" ]]; then
     exit 255
   fi
   if [[ -f "$VM_STATE_DIR/reject-apply" ]]; then exit 255; fi
+  if [[ -f "$VM_STATE_DIR/hold-lock-first-apply" && "$attempts" -eq 1 ]]; then
+    archive="$(ls "$VM_HOME"/github-app-relay-deploy-*.tar.gz | head -n1)"
+    stage_dir="$VM_HOME/$(basename "$archive" .tar.gz)"
+    mkdir -p "$stage_dir"
+    printf 'holder-owned\n' > "$stage_dir/active-holder"
+    ready_file="$VM_STATE_DIR/same-stage-lock-ready"
+    rm -f "$ready_file" "$VM_STATE_DIR/same-stage.pid"
+    setsid flock "$VM_OPT_DIR/.deploy.lock" bash -c 'touch "$1"; sleep 30' bash "$ready_file" >/dev/null 2>&1 &
+    echo "$!" > "$VM_STATE_DIR/same-stage.pid"
+    ready=false
+    for _ in $(seq 1 500); do
+      if [[ -f "$ready_file" ]]; then ready=true; break; fi
+      sleep 0.01
+    done
+    if [[ "$ready" != "true" ]]; then
+      echo "same-stage lock holder never became ready" >&2
+      exit 1
+    fi
+    exit 255
+  fi
 fi
 stall_for_fault "$kind"
 rc=0
@@ -396,6 +483,18 @@ function readLog(fixture: Fixture) {
 function applyAttempts(fixture: Fixture) {
   const path = join(fixture.stateDir, 'apply-attempts');
   return existsSync(path) ? Number(readFileSync(path, 'utf8').trim()) : 0;
+}
+
+function stopLockHolder(fixture: Fixture, name: string) {
+  const pidPath = join(fixture.stateDir, `${name}.pid`);
+  if (!existsSync(pidPath)) return;
+  const pid = Number(readFileSync(pidPath, 'utf8').trim());
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    // The holder may already have exited.
+  }
+  rmSync(pidPath, { force: true });
 }
 
 async function startBlackholeListener() {
@@ -1015,6 +1114,38 @@ exit 22
     assert.deepEqual(stagedDirectories(fixture), []);
   });
 
+  it('does not let startup.sh consume the locked deploy script from stdin', () => {
+    const fixture = createFixture();
+    writeFileSync(join(fixture.stateDir, 'consume-stdin-during-startup'), '1');
+    const result = runDeploy(fixture);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_DEPLOY_SERVER);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+    assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
+  it('leaves no stale snapshot marker when finalize fails after removing the legacy unit', () => {
+    const fixture = createFixture();
+    const legacyUnit = '[Unit]\nDescription=legacy-github-relay\n';
+    rmSync(join(fixture.optDir, 'server.mjs'));
+    rmSync(join(fixture.systemdDir, 'github-app-relay.service'));
+    writeFileSync(join(fixture.systemdDir, 'github-relay.service'), legacyUnit);
+    writeFileSync(join(fixture.stateDir, 'fail-daemon-reload-after-legacy-remove'), '1');
+
+    const failed = runDeploy(fixture);
+    assert.equal(failed.status, 1);
+    assert.equal(existsSync(join(fixture.systemdDir, 'github-relay.service')), false);
+    assert.equal(existsSync(join(fixture.optDir, 'legacy-github-relay.service.backup')), false);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+
+    rmSync(join(fixture.stateDir, 'fail-daemon-reload-after-legacy-remove'));
+    const recovered = runDeploy(fixture);
+    assert.equal(recovered.status, 0, recovered.stderr);
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_DEPLOY_SERVER);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+    assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
   it('cleans staging after a checksum mismatch on the VM', () => {
     const fixture = createFixture();
     writeFileSync(join(fixture.stateDir, 'corrupt-scp'), '1');
@@ -1037,8 +1168,8 @@ exit 22
     assert.equal(scpLines.length, 1);
     assert.match(scpLines[0], /github-app-relay-deploy-[^/ ]+\.tar\.gz github-relay:$/);
     const sshLines = log.split('\n').filter(line => line.startsWith('gcloud compute ssh'));
-    assert.equal(sshLines.length, 2);
-    assert.match(sshLines[0], /tar -xzf/);
+    assert.equal(sshLines.length, 1);
+    assert.match(sshLines[0], /tar --no-same-owner -xzf/);
     assert.match(sshLines[0], /sha256sum --check --strict/);
     assert.deepEqual(stagedDirectories(fixture), []);
   });
@@ -1052,6 +1183,100 @@ exit 22
     assert.deepEqual(stagedDirectories(fixture), []);
   });
 
+  const nodePinDriftCases: Array<[string, string, (text: string) => string, RegExp]> = [
+    [
+      'drifted NODE_VERSION',
+      'services/github-app-relay/deploy/startup.sh',
+      (text: string) => text.replace(/^NODE_VERSION=.*$/m, 'NODE_VERSION=24.23.0'),
+      /NODE_VERSION/,
+    ],
+    [
+      'drifted NODE_SHA256',
+      'services/github-app-relay/deploy/startup.sh',
+      (text: string) => text.replace(/^NODE_SHA256=.*$/m, `NODE_SHA256=${'0'.repeat(64)}`),
+      /NODE_SHA256/,
+    ],
+    [
+      'single-quoted unexpanded NODE_TARBALL',
+      'services/github-app-relay/deploy/startup.sh',
+      (text: string) =>
+        text.replace(
+          /^NODE_TARBALL=.*$/m,
+          `NODE_TARBALL='node-v\${NODE_VERSION}-linux-x64.tar.xz'`
+        ),
+      /NODE_TARBALL/,
+    ],
+    [
+      'duplicate NODE_VERSION assignment',
+      'services/github-app-relay/deploy/startup.sh',
+      (text: string) => `${text}\nNODE_VERSION=24.24.0\n`,
+      /exactly one NODE_VERSION/,
+    ],
+    ['invalid .nvmrc', '.nvmrc', () => '24.24\n', /strict X\.Y\.Z/],
+    [
+      'missing checksum',
+      '.github/actions/pnpm-store/node-cache/checksums.json',
+      () => '{}\n',
+      /checksums\.json/,
+    ],
+    [
+      'drifted build target',
+      'services/github-app-relay/package.json',
+      (text: string) => text.replace('--target=node24', '--target=node22'),
+      /--target=node22/,
+    ],
+    [
+      'missing build target',
+      'services/github-app-relay/package.json',
+      (text: string) => text.replace(' --target=node24', ''),
+      /exactly one --target/,
+    ],
+    [
+      'duplicate build target',
+      'services/github-app-relay/package.json',
+      (text: string) => text.replace('--target=node24', '--target=node24 --target=node24'),
+      /exactly one --target/,
+    ],
+  ];
+  it.each(nodePinDriftCases)(
+    'rejects %s before contacting the VM',
+    (_name, relativePath, mutate, expectedError) => {
+      const fixture = createFixture();
+      const targetPath = join(fixture.root, relativePath);
+      writeFileSync(targetPath, mutate(readFileSync(targetPath, 'utf8')));
+      const result = runDeploy(fixture);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, expectedError);
+      assert.equal(readLog(fixture), '');
+      assert.deepEqual(stagedDirectories(fixture), []);
+    }
+  );
+
+  it('accepts a compatible Node.js patch bump when all pins match .nvmrc', () => {
+    const fixture = createFixture();
+    const version = '24.25.1';
+    const tarball = `node-v${version}-linux-x64.tar.xz`;
+    const digest = 'a'.repeat(64);
+    writeFileSync(join(fixture.root, '.nvmrc'), `${version}\n`);
+    const checksumsPath = join(
+      fixture.root,
+      '.github/actions/pnpm-store/node-cache/checksums.json'
+    );
+    const checksums = JSON.parse(readFileSync(checksumsPath, 'utf8'));
+    checksums[tarball] = digest;
+    writeFileSync(checksumsPath, `${JSON.stringify(checksums, null, 2)}\n`);
+    const startupPath = join(fixture.root, 'services/github-app-relay/deploy/startup.sh');
+    writeFileSync(
+      startupPath,
+      readFileSync(startupPath, 'utf8')
+        .replace(/^NODE_VERSION=.*$/m, `NODE_VERSION=${version}`)
+        .replace(/^NODE_SHA256=.*$/m, `NODE_SHA256=${digest}`)
+    );
+    const result = runDeploy(fixture);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /GitHub App relay deployed and verified/);
+  });
+
   it('cleans staging and marker when Caddy restore fails after validation failure', () => {
     const fixture = createFixture();
     writeFileSync(join(fixture.stateDir, 'fail-startup'), '1');
@@ -1062,5 +1287,644 @@ exit 22
     assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_APP_SERVER);
     assert.deepEqual(stagedDirectories(fixture), []);
     assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+  });
+
+  for (const [label, marker] of [
+    ['foreign', 'crashed-deploy\n'],
+    ['empty', ''],
+    ['truncated', 'crashed'],
+  ] as const) {
+    it(`recovers a ${label} snapshot marker on failed deploy without overwriting known-good backups`, () => {
+      const fixture = createFixture();
+      const knownGoodServer = 'console.log("known-good-app");\n';
+      const knownGoodUnit = '[Unit]\nDescription=known-good-app\n';
+      const knownGoodCaddyfile = 'known-good-caddyfile\n';
+      const knownGoodCaddyUnit = '[Unit]\nDescription=known-good-caddy\n';
+      writeFileSync(join(fixture.optDir, 'server.mjs.previous'), knownGoodServer);
+      writeFileSync(join(fixture.optDir, 'github-app-relay.service.previous'), knownGoodUnit);
+      writeFileSync(join(fixture.optDir, 'Caddyfile.previous'), knownGoodCaddyfile);
+      writeFileSync(join(fixture.optDir, 'caddy.service.previous'), knownGoodCaddyUnit);
+      writeFileSync(join(fixture.optDir, '.deploy-snapshot-id'), marker);
+      writeFileSync(join(fixture.optDir, 'server.mjs'), 'console.log("half-applied");\n');
+      writeFileSync(
+        join(fixture.systemdDir, 'github-app-relay.service'),
+        '[Unit]\nDescription=half-applied\n'
+      );
+      writeFileSync(join(fixture.systemdDir, 'caddy.service'), '[Unit]\nDescription=half-caddy\n');
+      writeFileSync(join(fixture.caddyDir, 'Caddyfile'), 'half-applied-caddyfile\n');
+
+      const result = runDeploy(fixture, {
+        FAKE_LOOPBACK_NEW: 'ok',
+        FAKE_EXTERNAL_HEALTH: 'down',
+      });
+
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /External-check rollback restored healthy loopback/);
+      assert.equal(
+        readFileSync(join(fixture.optDir, 'server.mjs.previous'), 'utf8'),
+        knownGoodServer
+      );
+      assert.equal(
+        readFileSync(join(fixture.optDir, 'github-app-relay.service.previous'), 'utf8'),
+        knownGoodUnit
+      );
+      assert.equal(
+        readFileSync(join(fixture.optDir, 'Caddyfile.previous'), 'utf8'),
+        knownGoodCaddyfile
+      );
+      assert.equal(
+        readFileSync(join(fixture.optDir, 'caddy.service.previous'), 'utf8'),
+        knownGoodCaddyUnit
+      );
+      assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), knownGoodServer);
+      assert.equal(
+        readFileSync(join(fixture.systemdDir, 'github-app-relay.service'), 'utf8'),
+        knownGoodUnit
+      );
+      assert.equal(readFileSync(join(fixture.caddyDir, 'Caddyfile'), 'utf8'), knownGoodCaddyfile);
+      assert.equal(
+        readFileSync(join(fixture.systemdDir, 'caddy.service'), 'utf8'),
+        knownGoodCaddyUnit
+      );
+      assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+      assert.deepEqual(stagedDirectories(fixture), []);
+    });
+  }
+
+  it('recovers a first-deploy crash snapshot without Caddyfile.previous', () => {
+    const fixture = createFixture();
+    const knownGoodServer = 'console.log("known-good-app");\n';
+    const knownGoodUnit = '[Unit]\nDescription=known-good-app\n';
+    writeFileSync(join(fixture.optDir, 'server.mjs.previous'), knownGoodServer);
+    writeFileSync(join(fixture.optDir, 'github-app-relay.service.previous'), knownGoodUnit);
+    writeFileSync(join(fixture.optDir, 'caddy.service.was-absent'), '');
+    writeFileSync(join(fixture.optDir, 'Caddyfile.was-absent'), '');
+    rmSync(join(fixture.systemdDir, 'caddy.service'));
+    rmSync(join(fixture.caddyDir, 'Caddyfile'));
+    writeFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'crashed-deploy\n');
+    writeFileSync(join(fixture.optDir, 'server.mjs'), 'console.log("half-applied");\n');
+    writeFileSync(
+      join(fixture.systemdDir, 'github-app-relay.service'),
+      '[Unit]\nDescription=half-applied\n'
+    );
+    writeFileSync(join(fixture.caddyDir, 'Caddyfile'), 'half-applied-caddyfile\n');
+
+    const result = runDeploy(fixture);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      readFileSync(join(fixture.optDir, 'server.mjs.previous'), 'utf8'),
+      knownGoodServer
+    );
+    assert.equal(
+      readFileSync(join(fixture.optDir, 'github-app-relay.service.previous'), 'utf8'),
+      knownGoodUnit
+    );
+    assert.equal(existsSync(join(fixture.optDir, 'Caddyfile.previous')), false);
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_DEPLOY_SERVER);
+    assert.equal(
+      readFileSync(join(fixture.caddyDir, 'Caddyfile'), 'utf8'),
+      DEFAULT_DEPLOY_CADDYFILE
+    );
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+    assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
+  it('recovers a truly blank first-deploy crash snapshot', () => {
+    const fixture = createFixture();
+    rmSync(join(fixture.optDir, 'server.mjs'));
+    rmSync(join(fixture.systemdDir, 'github-app-relay.service'));
+    rmSync(join(fixture.systemdDir, 'caddy.service'));
+    rmSync(join(fixture.caddyDir, 'Caddyfile'));
+    for (const marker of [
+      'server.mjs.was-absent',
+      'github-app-relay.service.was-absent',
+      'caddy.service.was-absent',
+      'Caddyfile.was-absent',
+    ]) {
+      writeFileSync(join(fixture.optDir, marker), '');
+    }
+    writeFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'crashed-deploy\n');
+    writeFileSync(join(fixture.optDir, 'server.mjs'), 'console.log("half-applied");\n');
+    writeFileSync(
+      join(fixture.systemdDir, 'github-app-relay.service'),
+      '[Unit]\nDescription=half-applied\n'
+    );
+    writeFileSync(join(fixture.caddyDir, 'Caddyfile'), 'half-applied-caddyfile\n');
+
+    const result = runDeploy(fixture);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_DEPLOY_SERVER);
+    assert.equal(
+      readFileSync(join(fixture.systemdDir, 'github-app-relay.service'), 'utf8'),
+      DEFAULT_DEPLOY_UNIT
+    );
+    assert.equal(
+      readFileSync(join(fixture.caddyDir, 'Caddyfile'), 'utf8'),
+      DEFAULT_DEPLOY_CADDYFILE
+    );
+    assert.equal(existsSync(join(fixture.optDir, 'server.mjs.previous')), false);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+    assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
+  it('recovers a legacy absent-Caddyfile crash snapshot from the previous deploy script', () => {
+    const fixture = createFixture();
+    rmSync(join(fixture.optDir, 'server.mjs'));
+    rmSync(join(fixture.systemdDir, 'github-app-relay.service'));
+    rmSync(join(fixture.caddyDir, 'Caddyfile'));
+    writeFileSync(
+      join(fixture.optDir, 'caddy.service.previous'),
+      '[Unit]\nDescription=old-caddy\n'
+    );
+    writeFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'crashed-deploy\n');
+    writeFileSync(join(fixture.optDir, 'server.mjs'), 'console.log("half-applied");\n');
+    writeFileSync(
+      join(fixture.systemdDir, 'github-app-relay.service'),
+      '[Unit]\nDescription=half-applied\n'
+    );
+    writeFileSync(join(fixture.caddyDir, 'Caddyfile'), 'half-applied-caddyfile\n');
+
+    const result = runDeploy(fixture);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_DEPLOY_SERVER);
+    assert.equal(
+      readFileSync(join(fixture.systemdDir, 'github-app-relay.service'), 'utf8'),
+      DEFAULT_DEPLOY_UNIT
+    );
+    assert.equal(
+      readFileSync(join(fixture.caddyDir, 'Caddyfile'), 'utf8'),
+      DEFAULT_DEPLOY_CADDYFILE
+    );
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+    assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
+  it('recovers a legacy truly blank first-deploy crash snapshot without absence markers', () => {
+    const fixture = createFixture();
+    rmSync(join(fixture.optDir, 'server.mjs'));
+    rmSync(join(fixture.systemdDir, 'github-app-relay.service'));
+    rmSync(join(fixture.systemdDir, 'caddy.service'));
+    rmSync(join(fixture.caddyDir, 'Caddyfile'));
+    writeFileSync(join(fixture.optDir, 'caddy.service.was-absent'), '');
+    writeFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'crashed-deploy\n');
+    writeFileSync(join(fixture.optDir, 'server.mjs'), 'console.log("half-applied");\n');
+    writeFileSync(
+      join(fixture.systemdDir, 'github-app-relay.service'),
+      '[Unit]\nDescription=half-applied\n'
+    );
+    writeFileSync(join(fixture.caddyDir, 'Caddyfile'), 'half-applied-caddyfile\n');
+
+    const result = runDeploy(fixture);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_DEPLOY_SERVER);
+    assert.equal(
+      readFileSync(join(fixture.systemdDir, 'github-app-relay.service'), 'utf8'),
+      DEFAULT_DEPLOY_UNIT
+    );
+    assert.equal(
+      readFileSync(join(fixture.caddyDir, 'Caddyfile'), 'utf8'),
+      DEFAULT_DEPLOY_CADDYFILE
+    );
+    assert.equal(existsSync(join(fixture.optDir, 'server.mjs.previous')), false);
+    assert.equal(existsSync(join(fixture.optDir, 'server.mjs.was-absent')), true);
+    assert.equal(existsSync(join(fixture.optDir, 'github-app-relay.service.was-absent')), true);
+    assert.equal(existsSync(join(fixture.optDir, 'Caddyfile.was-absent')), true);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+    assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
+  it('recovers when a legacy marker migration is interrupted after the first absence marker', () => {
+    const fixture = createFixture();
+    rmSync(join(fixture.optDir, 'server.mjs'));
+    rmSync(join(fixture.systemdDir, 'github-app-relay.service'));
+    rmSync(join(fixture.systemdDir, 'caddy.service'));
+    rmSync(join(fixture.caddyDir, 'Caddyfile'));
+    writeFileSync(join(fixture.optDir, 'caddy.service.was-absent'), '');
+    writeFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'crashed-deploy\n');
+    writeFileSync(join(fixture.optDir, 'server.mjs'), 'console.log("half-applied");\n');
+    writeFileSync(
+      join(fixture.systemdDir, 'github-app-relay.service'),
+      '[Unit]\nDescription=half-applied\n'
+    );
+    writeFileSync(join(fixture.caddyDir, 'Caddyfile'), 'half-applied-caddyfile\n');
+    writeFileSync(join(fixture.stateDir, 'drop-legacy-adoption'), '1');
+
+    const interrupted = runDeploy(fixture, { RELAY_SSH_ATTEMPTS: '1' });
+    assert.equal(interrupted.status, 1);
+    assert.equal(existsSync(join(fixture.optDir, 'Caddyfile.was-absent')), true);
+    assert.equal(existsSync(join(fixture.optDir, 'server.mjs.was-absent')), false);
+    assert.equal(existsSync(join(fixture.optDir, 'github-app-relay.service.was-absent')), false);
+    assert.equal(
+      readFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'utf8'),
+      'crashed-deploy\n'
+    );
+
+    const recovered = runDeploy(fixture);
+
+    assert.equal(recovered.status, 0, recovered.stderr);
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_DEPLOY_SERVER);
+    assert.equal(
+      readFileSync(join(fixture.systemdDir, 'github-app-relay.service'), 'utf8'),
+      DEFAULT_DEPLOY_UNIT
+    );
+    assert.equal(
+      readFileSync(join(fixture.caddyDir, 'Caddyfile'), 'utf8'),
+      DEFAULT_DEPLOY_CADDYFILE
+    );
+    assert.equal(existsSync(join(fixture.optDir, 'server.mjs.was-absent')), true);
+    assert.equal(existsSync(join(fixture.optDir, 'github-app-relay.service.was-absent')), true);
+    assert.equal(existsSync(join(fixture.optDir, 'Caddyfile.was-absent')), true);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-legacy-adoption')), false);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+    assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
+  it('recovers a legacy absent-Caddyfile snapshot with existing app backups', () => {
+    const fixture = createFixture();
+    const knownGoodServer = 'console.log("known-good-app");\n';
+    const knownGoodUnit = '[Unit]\nDescription=known-good-app\n';
+    const knownGoodCaddyUnit = '[Unit]\nDescription=known-good-caddy\n';
+    writeFileSync(join(fixture.optDir, 'server.mjs.previous'), knownGoodServer);
+    writeFileSync(join(fixture.optDir, 'github-app-relay.service.previous'), knownGoodUnit);
+    writeFileSync(join(fixture.optDir, 'caddy.service.previous'), knownGoodCaddyUnit);
+    writeFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'crashed-deploy\n');
+    writeFileSync(join(fixture.optDir, 'server.mjs'), 'console.log("half-applied");\n');
+    writeFileSync(
+      join(fixture.systemdDir, 'github-app-relay.service'),
+      '[Unit]\nDescription=half-applied\n'
+    );
+    writeFileSync(join(fixture.systemdDir, 'caddy.service'), '[Unit]\nDescription=half-caddy\n');
+    rmSync(join(fixture.caddyDir, 'Caddyfile'));
+
+    const result = runDeploy(fixture, { FAKE_EXTERNAL_HEALTH: 'down' });
+
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /External-check rollback restored healthy loopback/);
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), knownGoodServer);
+    assert.equal(
+      readFileSync(join(fixture.systemdDir, 'github-app-relay.service'), 'utf8'),
+      knownGoodUnit
+    );
+    assert.equal(
+      readFileSync(join(fixture.systemdDir, 'caddy.service'), 'utf8'),
+      knownGoodCaddyUnit
+    );
+    assert.equal(existsSync(join(fixture.caddyDir, 'Caddyfile')), false);
+    assert.equal(existsSync(join(fixture.optDir, 'Caddyfile.was-absent')), true);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+    assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
+  it('removes first-deploy artifacts when external verification fails on a blank host', () => {
+    const fixture = createFixture();
+    rmSync(join(fixture.optDir, 'server.mjs'));
+    rmSync(join(fixture.systemdDir, 'github-app-relay.service'));
+    rmSync(join(fixture.systemdDir, 'caddy.service'));
+    rmSync(join(fixture.caddyDir, 'Caddyfile'));
+
+    const result = runDeploy(fixture, { FAKE_EXTERNAL_HEALTH: 'down' });
+
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(
+      result.stderr,
+      /External-check rollback removed first-deploy github-app-relay artifacts/
+    );
+    assert.equal(existsSync(join(fixture.optDir, 'server.mjs')), false);
+    assert.equal(existsSync(join(fixture.systemdDir, 'github-app-relay.service')), false);
+    assert.equal(existsSync(join(fixture.systemdDir, 'caddy.service')), false);
+    assert.equal(existsSync(join(fixture.caddyDir, 'Caddyfile')), false);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+    assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
+  it('rolls back a resumed blank first-deploy snapshot to absent artifacts when validation fails', () => {
+    const fixture = createFixture();
+    rmSync(join(fixture.optDir, 'server.mjs'));
+    rmSync(join(fixture.systemdDir, 'github-app-relay.service'));
+    rmSync(join(fixture.systemdDir, 'caddy.service'));
+    rmSync(join(fixture.caddyDir, 'Caddyfile'));
+    for (const marker of [
+      'server.mjs.was-absent',
+      'github-app-relay.service.was-absent',
+      'caddy.service.was-absent',
+      'Caddyfile.was-absent',
+    ]) {
+      writeFileSync(join(fixture.optDir, marker), '');
+    }
+    writeFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'crashed-deploy\n');
+    writeFileSync(join(fixture.optDir, 'server.mjs'), 'console.log("half-applied");\n');
+    writeFileSync(
+      join(fixture.systemdDir, 'github-app-relay.service'),
+      '[Unit]\nDescription=half-applied\n'
+    );
+    writeFileSync(join(fixture.caddyDir, 'Caddyfile'), 'half-applied-caddyfile\n');
+    writeFileSync(join(fixture.stateDir, 'fail-startup'), '1');
+
+    const result = runDeploy(fixture);
+
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(
+      result.stderr,
+      /Rollback succeeded: removed first-deploy github-app-relay artifacts/
+    );
+    assert.equal(existsSync(join(fixture.optDir, 'server.mjs')), false);
+    assert.equal(existsSync(join(fixture.systemdDir, 'github-app-relay.service')), false);
+    assert.equal(existsSync(join(fixture.systemdDir, 'caddy.service')), false);
+    assert.equal(existsSync(join(fixture.caddyDir, 'Caddyfile')), false);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+    assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
+  it('clears the marker and preserves known-good backups on a healthy deploy after a crash', () => {
+    const fixture = createFixture();
+    const knownGoodServer = 'console.log("known-good-app");\n';
+    const knownGoodUnit = '[Unit]\nDescription=known-good-app\n';
+    const knownGoodCaddyfile = 'known-good-caddyfile\n';
+    const knownGoodCaddyUnit = '[Unit]\nDescription=known-good-caddy\n';
+    writeFileSync(join(fixture.optDir, 'server.mjs.previous'), knownGoodServer);
+    writeFileSync(join(fixture.optDir, 'github-app-relay.service.previous'), knownGoodUnit);
+    writeFileSync(join(fixture.optDir, 'Caddyfile.previous'), knownGoodCaddyfile);
+    writeFileSync(join(fixture.optDir, 'caddy.service.previous'), knownGoodCaddyUnit);
+    writeFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'crashed-deploy\n');
+    writeFileSync(join(fixture.optDir, 'server.mjs'), 'console.log("half-applied");\n');
+    writeFileSync(join(fixture.systemdDir, 'caddy.service'), '[Unit]\nDescription=half-caddy\n');
+    writeFileSync(join(fixture.caddyDir, 'Caddyfile'), 'half-applied-caddyfile\n');
+
+    const result = runDeploy(fixture);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      readFileSync(join(fixture.optDir, 'server.mjs.previous'), 'utf8'),
+      knownGoodServer
+    );
+    assert.equal(
+      readFileSync(join(fixture.optDir, 'github-app-relay.service.previous'), 'utf8'),
+      knownGoodUnit
+    );
+    assert.equal(
+      readFileSync(join(fixture.optDir, 'Caddyfile.previous'), 'utf8'),
+      knownGoodCaddyfile
+    );
+    assert.equal(
+      readFileSync(join(fixture.optDir, 'caddy.service.previous'), 'utf8'),
+      knownGoodCaddyUnit
+    );
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_DEPLOY_SERVER);
+    assert.equal(
+      readFileSync(join(fixture.systemdDir, 'github-app-relay.service'), 'utf8'),
+      DEFAULT_DEPLOY_UNIT
+    );
+    assert.equal(
+      readFileSync(join(fixture.caddyDir, 'Caddyfile'), 'utf8'),
+      DEFAULT_DEPLOY_CADDYFILE
+    );
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+    assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
+  it('fails closed on an incomplete foreign snapshot without modifying state', () => {
+    const cases: Array<(fixture: Fixture) => void> = [
+      fixture => {
+        // Half-pair: server.mjs.previous exists without the matching unit backup.
+        writeFileSync(join(fixture.optDir, 'server.mjs.previous'), 'known-good-server\n');
+        writeFileSync(join(fixture.optDir, 'Caddyfile.previous'), 'known-good-caddyfile\n');
+        writeFileSync(join(fixture.optDir, 'caddy.service.previous'), 'known-good-caddy\n');
+      },
+      fixture => {
+        // New-format Caddyfile absence marker with missing app backups/markers.
+        writeFileSync(join(fixture.optDir, 'caddy.service.was-absent'), '');
+        writeFileSync(join(fixture.optDir, 'Caddyfile.was-absent'), '');
+      },
+      fixture => {
+        // New-format Caddyfile backup with missing app backups/markers.
+        writeFileSync(join(fixture.optDir, 'caddy.service.was-absent'), '');
+        writeFileSync(join(fixture.optDir, 'Caddyfile.previous'), 'known-good-caddyfile\n');
+      },
+      fixture => {
+        // Contradictory server backup and absence marker.
+        writeFileSync(join(fixture.optDir, 'server.mjs.previous'), 'known-good-server\n');
+        writeFileSync(join(fixture.optDir, 'server.mjs.was-absent'), '');
+        writeFileSync(
+          join(fixture.optDir, 'github-app-relay.service.previous'),
+          'known-good-unit\n'
+        );
+        writeFileSync(join(fixture.optDir, 'Caddyfile.previous'), 'known-good-caddyfile\n');
+        writeFileSync(join(fixture.optDir, 'caddy.service.previous'), 'known-good-caddy\n');
+      },
+      fixture => {
+        // Asymmetric app absence markers.
+        writeFileSync(join(fixture.optDir, 'server.mjs.was-absent'), '');
+        writeFileSync(
+          join(fixture.optDir, 'github-app-relay.service.previous'),
+          'known-good-unit\n'
+        );
+        writeFileSync(join(fixture.optDir, 'Caddyfile.was-absent'), '');
+        writeFileSync(join(fixture.optDir, 'caddy.service.was-absent'), '');
+      },
+      fixture => {
+        // Contradictory Caddyfile backup and absence marker.
+        writeFileSync(join(fixture.optDir, 'server.mjs.previous'), 'known-good-server\n');
+        writeFileSync(
+          join(fixture.optDir, 'github-app-relay.service.previous'),
+          'known-good-unit\n'
+        );
+        writeFileSync(join(fixture.optDir, 'Caddyfile.previous'), 'known-good-caddyfile\n');
+        writeFileSync(join(fixture.optDir, 'Caddyfile.was-absent'), '');
+        writeFileSync(join(fixture.optDir, 'caddy.service.previous'), 'known-good-caddy\n');
+      },
+      fixture => {
+        // Both caddy backup and was-absent marker exist.
+        writeFileSync(join(fixture.optDir, 'server.mjs.previous'), 'known-good-server\n');
+        writeFileSync(
+          join(fixture.optDir, 'github-app-relay.service.previous'),
+          'known-good-unit\n'
+        );
+        writeFileSync(join(fixture.optDir, 'Caddyfile.previous'), 'known-good-caddyfile\n');
+        writeFileSync(join(fixture.optDir, 'caddy.service.previous'), 'known-good-caddy\n');
+        writeFileSync(join(fixture.optDir, 'caddy.service.was-absent'), '');
+      },
+      fixture => {
+        // Neither caddy backup nor was-absent marker exists.
+        writeFileSync(join(fixture.optDir, 'server.mjs.previous'), 'known-good-server\n');
+        writeFileSync(
+          join(fixture.optDir, 'github-app-relay.service.previous'),
+          'known-good-unit\n'
+        );
+        writeFileSync(join(fixture.optDir, 'Caddyfile.previous'), 'known-good-caddyfile\n');
+      },
+      fixture => {
+        // Inverse half-pair: relay unit backup exists without server.mjs.previous.
+        writeFileSync(
+          join(fixture.optDir, 'github-app-relay.service.previous'),
+          'known-good-unit\n'
+        );
+        writeFileSync(join(fixture.optDir, 'Caddyfile.previous'), 'known-good-caddyfile\n');
+        writeFileSync(join(fixture.optDir, 'caddy.service.previous'), 'known-good-caddy\n');
+      },
+      fixture => {
+        // No relay app backup pair and no legacy unit backup.
+        writeFileSync(join(fixture.optDir, 'Caddyfile.previous'), 'known-good-caddyfile\n');
+        writeFileSync(join(fixture.optDir, 'caddy.service.previous'), 'known-good-caddy\n');
+      },
+    ];
+    for (const seed of cases) {
+      const fixture = createFixture();
+      seed(fixture);
+      writeFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'crashed-deploy\n');
+      writeFileSync(join(fixture.optDir, 'server.mjs'), 'live-server\n');
+      writeFileSync(join(fixture.systemdDir, 'github-app-relay.service'), 'live-relay-unit\n');
+      writeFileSync(join(fixture.caddyDir, 'Caddyfile'), 'live-caddyfile\n');
+      const before = Object.fromEntries(
+        readdirSync(fixture.optDir)
+          .filter(name => name !== '.deploy.lock')
+          .map(name => [name, readFileSync(join(fixture.optDir, name), 'utf8')])
+      );
+
+      const result = runDeploy(fixture);
+
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /incomplete or inconsistent/);
+      const after = Object.fromEntries(
+        readdirSync(fixture.optDir)
+          .filter(name => name !== '.deploy.lock')
+          .map(name => [name, readFileSync(join(fixture.optDir, name), 'utf8')])
+      );
+      assert.deepEqual(after, before);
+      assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), 'live-server\n');
+      assert.equal(
+        readFileSync(join(fixture.systemdDir, 'github-app-relay.service'), 'utf8'),
+        'live-relay-unit\n'
+      );
+      assert.equal(readFileSync(join(fixture.caddyDir, 'Caddyfile'), 'utf8'), 'live-caddyfile\n');
+      assert.equal(
+        readFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'utf8'),
+        'crashed-deploy\n'
+      );
+      assert.deepEqual(stagedDirectories(fixture), []);
+    }
+  });
+
+  it('fails fast without mutating backups, live files, or marker when the VM deploy lock is held', async () => {
+    const fixture = createFixture();
+    const knownGoodServer = 'known-good-server\n';
+    writeFileSync(join(fixture.optDir, 'server.mjs.previous'), knownGoodServer);
+    writeFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'crashed-deploy\n');
+    writeFileSync(join(fixture.optDir, 'server.mjs'), 'live-server\n');
+    writeFileSync(join(fixture.caddyDir, 'Caddyfile'), 'live-caddyfile\n');
+    const before = Object.fromEntries(
+      readdirSync(fixture.optDir)
+        .filter(name => name !== '.deploy.lock')
+        .map(name => [name, readFileSync(join(fixture.optDir, name), 'utf8')])
+    );
+    const lockPath = join(fixture.optDir, '.deploy.lock');
+    const readyPath = join(fixture.stateDir, 'lock-ready');
+    const holder = spawn(
+      'bash',
+      [
+        '-c',
+        'exec flock "$1" bash -c \'touch "$1" && sleep 30\' bash "$2"',
+        'bash',
+        lockPath,
+        readyPath,
+      ],
+      { stdio: 'ignore', detached: true }
+    );
+    try {
+      const deadline = Date.now() + 5000;
+      while (!existsSync(readyPath)) {
+        if (Date.now() > deadline) throw new Error('timed out waiting for deploy lock holder');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      const result = runDeploy(fixture);
+      assert.equal(result.status, 75, result.stderr);
+      assert.match(result.stderr, /deploy lock is held by another deploy/);
+      const after = Object.fromEntries(
+        readdirSync(fixture.optDir)
+          .filter(name => name !== '.deploy.lock')
+          .map(name => [name, readFileSync(join(fixture.optDir, name), 'utf8')])
+      );
+      assert.deepEqual(after, before);
+      assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), 'live-server\n');
+      assert.equal(readFileSync(join(fixture.caddyDir, 'Caddyfile'), 'utf8'), 'live-caddyfile\n');
+      // No staging exists yet, so contention removes this deploy's own archive.
+      assert.deepEqual(stagedDirectories(fixture), []);
+    } finally {
+      if (holder.pid !== undefined) {
+        try {
+          process.kill(-holder.pid, 'SIGKILL');
+        } catch {
+          // The holder process group may already have exited.
+        }
+      }
+      if (holder.exitCode === null && holder.signalCode === null) {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(done, 1000);
+          function done() {
+            clearTimeout(timer);
+            holder.off('close', done);
+            resolve();
+          }
+          holder.once('close', done);
+        });
+      }
+    }
+  });
+
+  it('preserves staging for a same-stage retry that hits lock contention', () => {
+    const fixture = createFixture();
+    writeFileSync(join(fixture.stateDir, 'hold-lock-first-apply'), '1');
+    try {
+      const result = runDeploy(fixture);
+      assert.equal(result.status, 75, result.stderr);
+      assert.equal(applyAttempts(fixture), 2);
+      const stageDirs = stagedDirectories(fixture).filter(name => !name.endsWith('.tar.gz'));
+      assert.equal(stageDirs.length, 1);
+      assert.equal(
+        readFileSync(join(fixture.vmHome, stageDirs[0], 'active-holder'), 'utf8'),
+        'holder-owned\n'
+      );
+    } finally {
+      stopLockHolder(fixture, 'same-stage');
+    }
+  });
+
+  it('fails rollback without mutating live state when the VM deploy lock is held', () => {
+    const fixture = createFixture();
+    writeFileSync(join(fixture.stateDir, 'lock-before-rollback'), '1');
+    try {
+      const result = runDeploy(fixture, { FAKE_EXTERNAL_HEALTH: 'down' });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /External verification failed/);
+      assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_DEPLOY_SERVER);
+      assert.equal(
+        readFileSync(join(fixture.optDir, 'server.mjs.previous'), 'utf8'),
+        DEFAULT_APP_SERVER
+      );
+      assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), true);
+    } finally {
+      stopLockHolder(fixture, 'rollback');
+    }
+  });
+
+  it('fails finalize without mutating legacy state when the VM deploy lock is held', () => {
+    const fixture = createFixture();
+    const legacyUnit = '[Unit]\nDescription=legacy-github-relay\n';
+    writeFileSync(join(fixture.systemdDir, 'github-relay.service'), legacyUnit);
+    writeFileSync(join(fixture.stateDir, 'lock-before-finalize'), '1');
+    try {
+      const result = runDeploy(fixture);
+      assert.equal(result.status, 1);
+      assert.equal(
+        readFileSync(join(fixture.systemdDir, 'github-relay.service'), 'utf8'),
+        legacyUnit
+      );
+      assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), true);
+    } finally {
+      stopLockHolder(fixture, 'finalize');
+    }
   });
 });

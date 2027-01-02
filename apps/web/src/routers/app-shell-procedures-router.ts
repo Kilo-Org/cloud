@@ -39,9 +39,11 @@ import { userRouter } from '@/routers/user-router';
  *   `generateAdminPortalLink` action is a web-only admin procedure and is not
  *   mounted: the shell credential must not carry an admin action.
  * - `githubApps.*`, `gitlab.*`, `slack.*`, `linear.*`, `discord.*`: the
- *   provider detail pages' installation reads and connection actions. The
- *   organization-only GitHub procedures are absent because the shell suppresses
- *   the components that call them.
+ *   provider detail pages' installation reads and connection actions, including
+ *   `githubApps.listRepositories` for loading the full repository list on
+ *   demand from the bounded installation preview. The organization-only GitHub
+ *   procedures are absent because the shell suppresses the components that call
+ *   them.
  *
  * Adding a procedure here widens that credential, so a page that needs a new
  * one must add it deliberately, with the same auth middleware it already uses.
@@ -77,6 +79,7 @@ export const appShellProceduresRouter = createTRPCRouter({
     getInstallation: githubAppsRouter.getInstallation,
     checkUserPendingInstallation: githubAppsRouter.checkUserPendingInstallation,
     listIntegrations: githubAppsRouter.listIntegrations,
+    listRepositories: githubAppsRouter.listRepositories,
     mintInstallState: githubAppsRouter.mintInstallState,
     cancelPendingInstallation: githubAppsRouter.cancelPendingInstallation,
     refreshInstallation: githubAppsRouter.refreshInstallation,

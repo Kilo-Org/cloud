@@ -114,6 +114,97 @@ export function useContextPicker(
   };
 }
 
+export type ContextOrganizationDisplayOptions = {
+  scope?: ContextDisplayScope;
+  value?: string | null;
+  failurePlacement?: 'rows' | 'row' | 'none';
+};
+
+/**
+ * The single derivation of the account a context surface names and its
+ * resolved/pending state, failure, and retry action. `ContextControl` renders
+ * it as a control row; `PrReviewContextLine` renders the same state as one
+ * line beside its copy.
+ */
+export function useContextOrganizationDisplay({
+  scope,
+  value,
+  failurePlacement = 'rows',
+}: ContextOrganizationDisplayOptions = {}) {
+  const context = useOrganization();
+  const { hasSession } = useAuth();
+  const { t } = useTranslation();
+  const organizations = useOrganizationsList();
+  const orgs = organizations.data;
+  // A caller-supplied `value` (or a read-only scope) is the screen's own
+  // account; otherwise the active account drives the label.
+  const shownId = value !== undefined ? value : context.organizationId;
+  const organizationId = scope ? scope.organizationId : shownId;
+  const isResolved = scope ? scope.isResolved : context.isLoaded || value !== undefined;
+  const providerError = scope || value !== undefined ? null : context.error;
+  const organization = orgs?.find(entry => entry.organizationId === organizationId);
+  const organizationName = organization?.organizationName;
+  const nameError = isResolved && (!scope || organizationId !== null) && organizations.isError;
+  const unavailable = isResolved && organizationId !== null && orgs !== undefined && !organization;
+  const pending =
+    (!isResolved && providerError !== 'restore') ||
+    (isResolved && organizationId !== null && orgs === undefined && !nameError);
+  let label =
+    organizationId === null ? t('common.personal') : (organizationName ?? t('common.organization'));
+  if (!isResolved) {
+    label = t('profile.selectAccount');
+  }
+  let errorMessage: string | null = null;
+  let retry: (() => void) | undefined = undefined;
+  if (providerError) {
+    // The stored choice's own read or write failed, and nothing else on the
+    // screen reaches that failure: this keeps both the message and the Retry,
+    // whatever the caller asked for the list failure.
+    errorMessage =
+      providerError === 'restore'
+        ? t('common.somethingWentWrong')
+        : t('common.couldNotSaveSetting');
+    retry = context.retry;
+  } else if (failurePlacement !== 'none' && nameError) {
+    errorMessage = t('organization.boundary.loadErrorTitle');
+    retry = () => {
+      void organizations.refetch();
+    };
+  } else if (failurePlacement !== 'none' && unavailable) {
+    errorMessage = t('organization.boundary.organizationUnavailable');
+  }
+  // The one-row placement moves the message and the action into the control's
+  // own row: no message line and no second Retry row, so the header keeps its
+  // height. It applies only while there is no usable list. A failed background
+  // refetch leaves cached memberships present, and the picker still works from
+  // them, so that frame keeps the picker row and simply adds no failure rows.
+  // The provider's own stored-choice failure keeps the default rows under every
+  // placement, because no other surface reaches it.
+  const rowIsRetry =
+    failurePlacement === 'row' && !providerError && retry !== undefined && orgs === undefined;
+  const placedMessage = providerError || failurePlacement === 'rows' ? errorMessage : null;
+  const retryBusy =
+    providerError === 'save' ? context.isSaving : !providerError && organizations.isFetching;
+  const disabled = !isResolved || orgs === undefined;
+  const pickerBusy = pending || (orgs === undefined && hasSession && organizations.isPending);
+  return {
+    organizations,
+    orgs,
+    organizationId,
+    organizationName,
+    isResolved,
+    pending,
+    label,
+    errorMessage,
+    retry,
+    retryBusy,
+    disabled,
+    pickerBusy,
+    rowIsRetry,
+    placedMessage,
+  };
+}
+
 /**
  * An explicit `scope` is always read-only; explicit null never inherits global
  * scope. `value` instead keeps the control switchable while it shows the account
@@ -155,64 +246,27 @@ export function ContextControl({
   variant?: 'inline' | 'field';
   failurePlacement?: 'rows' | 'row' | 'none';
 }>) {
-  const context = useOrganization();
-  const { hasSession } = useAuth();
+  const display = useContextOrganizationDisplay({ scope, value, failurePlacement });
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const organizations = useOrganizationsList();
-  const orgs = organizations.data;
+  const {
+    orgs,
+    organizationId,
+    isResolved,
+    pending,
+    errorMessage,
+    retry,
+    retryBusy,
+    disabled,
+    pickerBusy,
+    rowIsRetry,
+    placedMessage,
+  } = display;
   const { openPicker } = useContextPicker(orgs, onSelectionChange, scope ? undefined : value);
-  // A caller-supplied `value` (or a read-only scope) is the screen's own
-  // account; otherwise the active account drives the label.
-  const shownId = value !== undefined ? value : context.organizationId;
-  const organizationId = scope ? scope.organizationId : shownId;
-  const isResolved = scope ? scope.isResolved : context.isLoaded || value !== undefined;
-  const providerError = scope || value !== undefined ? null : context.error;
-  const org = orgs?.find(entry => entry.organizationId === organizationId);
-  const nameError = isResolved && (!scope || organizationId !== null) && organizations.isError;
-  const unavailable = isResolved && organizationId !== null && orgs !== undefined && !org;
-  const pending =
-    (!isResolved && providerError !== 'restore') ||
-    (isResolved && organizationId !== null && orgs === undefined && !nameError);
-  const organizationName = showOrganizationName ? org?.organizationName : undefined;
-  let label =
-    organizationId === null ? t('common.personal') : (organizationName ?? t('common.organization'));
-  if (!isResolved) {
-    label = t('profile.selectAccount');
-  }
-  let errorMessage: string | null = null;
-  let retry: (() => void) | undefined = undefined;
-  if (providerError) {
-    // The stored choice's own read or write failed, and nothing else on the
-    // screen reaches that failure: this control keeps both the message and the
-    // Retry, whatever the caller asked for the list failure.
-    errorMessage =
-      providerError === 'restore'
-        ? t('common.somethingWentWrong')
-        : t('common.couldNotSaveSetting');
-    retry = context.retry;
-  } else if (failurePlacement !== 'none' && nameError) {
-    errorMessage = t('organization.boundary.loadErrorTitle');
-    retry = () => {
-      void organizations.refetch();
-    };
-  } else if (failurePlacement !== 'none' && unavailable) {
-    errorMessage = t('organization.boundary.organizationUnavailable');
-  }
-  // The one-row placement moves the message and the action into the control's
-  // own row: no message line and no second Retry row, so the header keeps its
-  // height. It applies only while there is no usable list. A failed background
-  // refetch leaves cached memberships present, and the picker still works from
-  // them, so that frame keeps the picker row and simply adds no failure rows.
-  // The provider's own stored-choice failure keeps the default rows under every
-  // placement, because no other surface reaches it.
-  const rowIsRetry =
-    failurePlacement === 'row' && !providerError && retry !== undefined && orgs === undefined;
-  const placedMessage = providerError || failurePlacement === 'rows' ? errorMessage : null;
-  const retryBusy =
-    providerError === 'save' ? context.isSaving : !providerError && organizations.isFetching;
-  const disabled = !isResolved || orgs === undefined;
-  const pickerBusy = pending || (orgs === undefined && hasSession && organizations.isPending);
+  const label =
+    !showOrganizationName && isResolved && organizationId !== null
+      ? t('common.organization')
+      : display.label;
   const field = variant === 'field';
   const rowLabel = rowIsRetry ? (errorMessage ?? label) : label;
   const content = pending ? (

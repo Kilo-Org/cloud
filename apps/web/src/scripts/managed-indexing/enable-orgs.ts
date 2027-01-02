@@ -1,22 +1,20 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organizations, kilocode_users, type Organization } from '@kilocode/db/schema';
-import { isNull, eq, and, or, gt, gte, sql } from 'drizzle-orm';
+import { isNull, eq, and, or, gt, sql } from 'drizzle-orm';
+import { ORGANIZATION_TRIAL_DURATION_DAYS } from '@kilocode/organization-entitlement';
 import { mutateOrganizationSettings } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { cliConfirm } from '@/scripts/lib/cli-confirm';
 import type { ScriptOutcome } from '@/scripts/lib/script-outcome';
 
 async function getTrialOrgs(): Promise<Organization[]> {
-  const fortyDaysAgo = new Date();
-  fortyDaysAgo.setDate(fortyDaysAgo.getDate() - 40);
-
   return db
     .select()
     .from(organizations)
     .where(
       and(
         isNull(organizations.deleted_at),
-        gte(organizations.created_at, fortyDaysAgo.toISOString()),
+        sql`COALESCE(${organizations.free_trial_end_at}, ${organizations.created_at} + ${ORGANIZATION_TRIAL_DURATION_DAYS} * INTERVAL '1 day') >= NOW()`,
         or(
           isNull(organizations.settings),
           sql`(${organizations.settings}->>'code_indexing_enabled')::boolean IS NOT TRUE`
@@ -122,7 +120,7 @@ export async function run(): Promise<ScriptOutcome | void> {
   console.log(
     `   Found ${uniqueOrgs.length} eligible organizations (without code indexing enabled):`
   );
-  console.log(`   - ${trialOrgs.length} in free trial (< 40 days old)`);
+  console.log(`   - ${trialOrgs.length} in free trial`);
   console.log(`   - ${seatsOrgs.length} with seats`);
   console.log('');
 

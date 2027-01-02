@@ -60,7 +60,39 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@/components/screen-header', () => ({
   ScreenHeader: ({ headerRight }: { headerRight?: ReactNode }) => headerRight ?? null,
 }));
-vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
+vi.mock('@shopify/flash-list', async () => {
+  const { createElement: create } = await import('react');
+  return {
+    FlashList: (props: {
+      data?: readonly unknown[];
+      renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+      keyExtractor?: (item: unknown, index: number) => string;
+      ListHeaderComponent?: ReactNode;
+      ListFooterComponent?: ReactNode;
+    }) => {
+      const data = props.data ?? [];
+      const rows = data.map((item, index) =>
+        create(
+          'FlashListRow',
+          { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) },
+          props.renderItem ? props.renderItem({ item, index }) : null
+        )
+      );
+      return create(
+        'FlashList',
+        props,
+        props.ListHeaderComponent ?? null,
+        ...rows,
+        props.ListFooterComponent ?? null
+      );
+    },
+  };
+});
+vi.mock('@/components/tab-screen', () => ({
+  TAB_SCREEN_TRAILING_GAP: 16,
+  TabScreenScrollView: 'ScrollView',
+  useTabScreenFrame: () => ({ frameStyle: {}, measureFrame: () => undefined }),
+}));
 vi.mock('@/components/empty-state', () => ({
   EmptyState: 'EmptyState',
   StateAction: 'StateAction',
@@ -130,19 +162,22 @@ describe('ProfilesListScreen repo defaults entry', () => {
   it('follows the profile rows as its own group without repeating the screen title', async () => {
     const { renderer, unmount } = await mount();
 
-    // The rows and the entry are two sections, spaced by the body's own gap;
-    // the rows carry no heading that would repeat the screen title.
-    const scroll = findOne(renderer.root, 'ScrollView');
-    expect(groupChildren(scroll)).toHaveLength(2);
+    // The rows and the entry ride in one flat FlashList: the owner section,
+    // then the trailing Repositories heading and its row group.
+    const list = findOne(renderer.root, 'FlashList');
+    expect((list.props.data as { kind: string }[]).map(item => item.kind)).toEqual([
+      'section-heading',
+      'profile',
+      'repo-heading',
+      'repo-defaults',
+    ]);
+    expect(findAll(renderer.root, 'ScrollView')).toHaveLength(0);
     expect(groupTexts(renderer.root).map(node => node.props.children)).toEqual([
       'Personal',
       REPO_DEFAULTS_HEADING,
     ]);
-    // The entry sits in the second section, in a row group of its own.
+    // The entry sits in a row group of its own.
     const settingsGroup = rowGroup(renderer.root, repoDefaultsRow(renderer.root));
-    const secondSection = groupChildren(scroll)[1];
-    expect(secondSection).toBeDefined();
-    expect(secondSection?.findAll(node => node === settingsGroup)).toHaveLength(1);
     expect(groupChildren(settingsGroup)).toEqual([repoDefaultsRow(renderer.root)]);
 
     unmount();

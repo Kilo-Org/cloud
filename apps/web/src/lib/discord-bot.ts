@@ -38,6 +38,8 @@ import { getDiscordBotAuthTokenForOwner } from '@/lib/discord/auth';
 import { buildDiscordMessageLink } from '@/lib/discord-bot/discord-utils';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { PROMPT_CONTEXT_TAGS, formatPlatformConversationContext } from '@/lib/bot/platforms/shared';
+import { buildPrSignature } from '@/lib/bot/pr-signature';
+import type { RequesterInfo } from '@/lib/bot/platforms';
 import type { PlatformIntegration } from '@kilocode/db';
 import {
   botCloudAgentToken,
@@ -165,25 +167,6 @@ const SPAWN_CLOUD_AGENT_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   },
 };
 
-type DiscordRequesterInfo = {
-  displayName: string;
-  messageLink?: string;
-};
-
-function buildPrSignature(requesterInfo: DiscordRequesterInfo): string {
-  const requesterPart = requesterInfo.messageLink
-    ? `[${requesterInfo.displayName}](${requesterInfo.messageLink})`
-    : requesterInfo.displayName;
-
-  return `
-
----
-**PR Signature to include in the PR description:**
-When you create a pull request, include the following signature at the end of the PR description:
-
-Built for ${requesterPart} by [Kilo for Discord](https://kilo.ai)`;
-}
-
 /**
  * Spawn a Cloud Agent session
  */
@@ -198,7 +181,7 @@ async function spawnCloudAgentSession(
     integrationId: string;
     guildId: string;
   },
-  requesterInfo?: DiscordRequesterInfo
+  requesterInfo?: RequesterInfo
 ): Promise<{ response: string; sessionId?: string; direct?: boolean }> {
   const repository = await resolveGitHubRepositoryForOwner(owner, args.githubRepo);
   if (!repository) {
@@ -410,7 +393,7 @@ export async function processDiscordBotMessage(
   ]);
 
   let discordContextForPrompt = '';
-  let requesterInfo: DiscordRequesterInfo | undefined;
+  let requesterInfo: RequesterInfo | undefined;
   const hasOtherParticipantMessages =
     discordEventContext !== undefined &&
     conversationContext !== undefined &&
@@ -422,14 +405,26 @@ export async function processDiscordBotMessage(
     );
 
   if (discordEventContext && conversationContext) {
+    // Channel names and topics are editable by anyone with Discord's Manage
+    // Channels permission, independently of recent message authorship. Omit
+    // them from model context whenever the agent tool stays enabled.
+    const conversationContextForPrompt = hasOtherParticipantMessages
+      ? conversationContext
+      : {
+          ...conversationContext,
+          channel: conversationContext.channel
+            ? { ...conversationContext.channel, name: null, topic: null }
+            : null,
+        };
     discordContextForPrompt = formatDiscordConversationContextForPrompt(
-      conversationContext,
+      conversationContextForPrompt,
       discordEventContext
     );
 
     // Build requester info for PR signatures
     requesterInfo = {
       displayName: `Discord user <@${discordEventContext.userId}>`,
+      platform: PLATFORM.DISCORD,
       messageLink: buildDiscordMessageLink(
         discordEventContext.guildId,
         discordEventContext.channelId,

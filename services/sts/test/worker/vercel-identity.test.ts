@@ -7,6 +7,7 @@ import { loadPolicies } from '../../src/policy/load';
 import {
   createProvider,
   providerFetch,
+  sharedProvider,
   signToken,
   type CountingFetch,
   type TestProvider,
@@ -44,8 +45,8 @@ async function fixture(
   environment: StsEnvironment,
   audience: string = STS_ISSUER
 ): Promise<Fixture> {
-  const slug = await createProvider(SLUG_ISSUER, STS_ISSUER);
-  const teamId = await createProvider(TEAM_ID_ISSUER, STS_ISSUER);
+  const slug = await sharedProvider(SLUG_ISSUER, STS_ISSUER);
+  const teamId = await sharedProvider(TEAM_ID_ISSUER, STS_ISSUER);
   const local = providerFetch([slug, teamId]);
   const verifier = new IdentityVerifier({
     policies: policies.all(),
@@ -415,6 +416,55 @@ describe('Vercel provider outages', () => {
       expect(calls).toBe(1);
     }
   );
+
+  it('cancels and unlocks a stalled JWKS body when the first attempt times out and retries', async () => {
+    const key = await createProvider(SLUG_ISSUER, STS_ISSUER);
+    const token = await signToken(key, vercelClaims('production'));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const started = Promise.withResolvers<void>();
+      let requests = 0;
+      let stream: ReadableStream<Uint8Array> | undefined;
+      let cancelledReason: unknown;
+      const verifier = new IdentityVerifier({
+        policies: policies.all(),
+        environment: 'production',
+        audience: STS_ISSUER,
+        fetch: async (url, init) => {
+          expect(url).toBe(`${SLUG_ISSUER}/.well-known/jwks`);
+          expect(init?.redirect).toBe('manual');
+          requests += 1;
+          if (requests === 1) {
+            stream = new ReadableStream<Uint8Array>({
+              cancel(reason) {
+                cancelledReason = reason;
+              },
+            });
+            started.resolve();
+            return new Response(stream, {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          return Response.json(key.jwks);
+        },
+      });
+      const pending = verifier.verify(token);
+      await started.promise;
+      for (let attempt = 0; attempt < 10 && stream?.locked !== true; attempt += 1) {
+        await Promise.resolve();
+      }
+      expect(stream?.locked).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(await pending).toMatchObject({ status: 'verified', workload: 'web' });
+      await Promise.resolve();
+      expect(requests).toBe(2);
+      expect(cancelledReason).toBeDefined();
+      expect(stream?.locked).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('does not retry for an unknown kid or take a key URL from the JWT', async () => {
     const { verify, slug, local } = await fixture('production');

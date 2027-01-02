@@ -99,7 +99,7 @@ async function expectDueWorkspaceWorkCleaned(stub: DurableObjectStub<SandboxCont
  */
 const FUTURE_MS = 10_000;
 
-const stopPayload = { requestedAt: 1, stopEpoch: 1, attemptId: 'attempt-1' };
+const stopPayload = { requestedAt: Date.now(), stopEpoch: 1, attemptId: 'attempt-1' };
 
 type Seed = (state: DurableObjectState, at: number, allocationId: string) => void;
 const seeds: Record<string, Seed> = {

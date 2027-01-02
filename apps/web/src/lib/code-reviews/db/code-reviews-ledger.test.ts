@@ -10,6 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/glo
 
 const mockAdmitOperation = jest.fn<Promise<unknown>, unknown[]>();
 const mockSettleOperation = jest.fn<Promise<unknown>, unknown[]>();
+const mockSettleOperationsBatch = jest.fn<Promise<unknown>, unknown[]>();
 
 jest.mock('@kilocode/db/operation-ledger', () => {
   const actual = jest.requireActual('@kilocode/db/operation-ledger');
@@ -17,6 +18,7 @@ jest.mock('@kilocode/db/operation-ledger', () => {
     ...actual,
     admitOperation: (...args: unknown[]) => mockAdmitOperation(...args),
     settleOperation: (...args: unknown[]) => mockSettleOperation(...args),
+    settleOperationsBatch: (...args: unknown[]) => mockSettleOperationsBatch(...args),
   };
 });
 
@@ -27,6 +29,7 @@ import {
   agent_configs,
   cloud_agent_code_reviews,
   kilocode_users,
+  operation_ledgers,
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
@@ -186,9 +189,11 @@ describe('cancel settle is best-effort', () => {
     const actual = jest.requireActual('@kilocode/db/operation-ledger') as {
       admitOperation: (...args: unknown[]) => Promise<unknown>;
       settleOperation: (...args: unknown[]) => Promise<unknown>;
+      settleOperationsBatch: (...args: unknown[]) => Promise<unknown>;
     };
     mockAdmitOperation.mockImplementation(actual.admitOperation);
     mockSettleOperation.mockRejectedValue(new Error('ledger unavailable'));
+    mockSettleOperationsBatch.mockImplementation(actual.settleOperationsBatch);
   });
 
   it('still cancels reviews when the ledger settle fails (cancelActiveCodeReviewsById)', async () => {
@@ -273,5 +278,74 @@ describe('cancel settle is best-effort', () => {
         )
       );
     expect(config?.isEnabled).toBe(false);
+  });
+
+  it('falls back to per-row settlement when the batch settle fails', async () => {
+    const firstId = await createCodeReview({
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      platformIntegrationId: githubIntegrationId,
+      repoFullName: `${REPO}-settle-fallback`,
+      prNumber: 3,
+      prUrl: `https://github.com/${REPO}-settle-fallback/pull/3`,
+      prTitle: 'ledger settle fallback first',
+      prAuthor: 'octocat',
+      baseRef: 'main',
+      headRef: 'feature/ledger-settle-fallback-first',
+      headSha: sha('ledger-settle-fallback-first-head-sha'),
+      platform: 'github',
+      triggerSource: 'manual',
+    });
+    const secondId = await createCodeReview({
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      platformIntegrationId: githubIntegrationId,
+      repoFullName: `${REPO}-settle-fallback`,
+      prNumber: 4,
+      prUrl: `https://github.com/${REPO}-settle-fallback/pull/4`,
+      prTitle: 'ledger settle fallback second',
+      prAuthor: 'octocat',
+      baseRef: 'main',
+      headRef: 'feature/ledger-settle-fallback-second',
+      headSha: sha('ledger-settle-fallback-second-head-sha'),
+      platform: 'github',
+      triggerSource: 'manual',
+    });
+    createdReviewIds.push(firstId, secondId);
+
+    const actual = jest.requireActual('@kilocode/db/operation-ledger') as {
+      settleOperation: (...args: unknown[]) => Promise<unknown>;
+    };
+    const firstKey = `review:${firstId}`;
+    const secondKey = `review:${secondId}`;
+    const [firstLedger] = await db
+      .select({ id: operation_ledgers.id })
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.operation_key, firstKey));
+    if (!firstLedger) throw new Error('Expected admitted ledger row for first review');
+
+    mockSettleOperationsBatch.mockRejectedValue(new Error('batch settle unavailable'));
+    mockSettleOperation.mockImplementation(async (...args: unknown[]) => {
+      const input = args[1] as { rowId: string };
+      if (input.rowId === firstLedger.id) {
+        throw new Error('row settle unavailable');
+      }
+      return actual.settleOperation(...args);
+    });
+
+    const cancelled = await cancelActiveCodeReviewsById(
+      [firstId, secondId],
+      'Superseded by new push'
+    );
+
+    expect(cancelled.map(row => row.id).sort()).toEqual([firstId, secondId].sort());
+    expect(mockSettleOperationsBatch).toHaveBeenCalledTimes(1);
+    expect(mockSettleOperation).toHaveBeenCalledTimes(2);
+
+    const ledgerRows = await db
+      .select({ operationKey: operation_ledgers.operation_key, status: operation_ledgers.status })
+      .from(operation_ledgers)
+      .where(inArray(operation_ledgers.operation_key, [firstKey, secondKey]));
+    const statusByKey = new Map(ledgerRows.map(row => [row.operationKey, row.status]));
+    expect(statusByKey.get(firstKey)).toBe('admitted');
+    expect(statusByKey.get(secondKey)).toBe('superseded');
   });
 });

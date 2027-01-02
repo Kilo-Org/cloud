@@ -1,6 +1,6 @@
-import { createSessionCallerForUser } from '@/routers/test-utils';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
-import { rootRouter } from '@/routers/root-router';
+import { createSessionCallerForRouter } from '@/routers/router-test-caller';
+import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { adminRouter } from '@/routers/admin-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
 import {
@@ -27,6 +27,8 @@ jest.mock('@/lib/admin/github-installation-uninstall', () => ({
   uninstallGitHubOrganizationInstallation: jest.fn(),
 }));
 
+const testRouter = createTRPCRouter({ admin: adminRouter });
+
 let regularUser: User;
 let adminUser: User;
 
@@ -50,7 +52,7 @@ describe('admin.github.getKilocodeOpenPullRequestCounts', () => {
   });
 
   it('throws FORBIDDEN for non-admin users', async () => {
-    const caller = await createSessionCallerForUser(regularUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, regularUser.id);
 
     await expect(caller.admin.github.getKilocodeOpenPullRequestCounts()).rejects.toThrow(
       'Admin access required'
@@ -60,7 +62,7 @@ describe('admin.github.getKilocodeOpenPullRequestCounts', () => {
 
 describe('admin.github.lookupOrganizationInstallation', () => {
   it('denies anonymous callers before a lookup', async () => {
-    const createCaller = createCallerFactory(rootRouter);
+    const createCaller = createCallerFactory(testRouter);
     const caller = createCaller({ user: null } as never);
 
     await expect(
@@ -70,7 +72,7 @@ describe('admin.github.lookupOrganizationInstallation', () => {
   });
 
   it('denies non-admin callers before a lookup', async () => {
-    const caller = await createSessionCallerForUser(regularUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, regularUser.id);
 
     await expect(
       caller.admin.github.lookupOrganizationInstallation({ organization: 'acme' })
@@ -88,7 +90,7 @@ describe('admin.github.lookupOrganizationInstallation', () => {
     };
     (lookupGitHubOrganizationInstallation as jest.Mock).mockResolvedValue(response);
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     await expect(
       caller.admin.github.lookupOrganizationInstallation({
         organization: 'https://github.com/acme/',
@@ -100,7 +102,7 @@ describe('admin.github.lookupOrganizationInstallation', () => {
   it('returns a generic error when the database lookup fails', async () => {
     const sentinel = 'SELECT secret FROM platform_integrations WHERE account = acme';
     (lookupGitHubOrganizationInstallation as jest.Mock).mockRejectedValue(new Error(sentinel));
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
 
     const error = await caller.admin.github
       .lookupOrganizationInstallation({ organization: 'acme' })
@@ -120,7 +122,7 @@ describe('admin.github.lookupOrganizationInstallation', () => {
     });
 
     try {
-      const caller = await createSessionCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
       await caller.admin.github.lookupOrganizationInstallation({
         organization: 'private-lookup-target',
       });
@@ -140,7 +142,7 @@ describe('admin.github.lookupOrganizationInstallation', () => {
   });
 
   it('rejects invalid input without calling the lookup', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
 
     await expect(
       caller.admin.github.lookupOrganizationInstallation({ organization: 'acme--tools' })
@@ -160,7 +162,7 @@ describe('admin.github.uninstallOrganizationInstallation', () => {
   };
 
   it('denies anonymous callers before local or upstream work', async () => {
-    const createCaller = createCallerFactory(rootRouter);
+    const createCaller = createCallerFactory(testRouter);
     const caller = createCaller({ user: null } as never);
 
     await expect(caller.admin.github.uninstallOrganizationInstallation(input)).rejects.toThrow();
@@ -168,7 +170,7 @@ describe('admin.github.uninstallOrganizationInstallation', () => {
   });
 
   it('denies non-admin callers before local or upstream work', async () => {
-    const caller = await createSessionCallerForUser(regularUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, regularUser.id);
 
     await expect(caller.admin.github.uninstallOrganizationInstallation(input)).rejects.toThrow(
       'Admin access required'
@@ -181,7 +183,7 @@ describe('admin.github.uninstallOrganizationInstallation', () => {
       status: 'uninstalled',
       localCleanup: 'complete',
     });
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
 
     await expect(caller.admin.github.uninstallOrganizationInstallation(input)).resolves.toEqual({
       status: 'uninstalled',
@@ -196,7 +198,7 @@ describe('admin.github.uninstallOrganizationInstallation', () => {
 
 describe('admin.github.getKilocodeOpenPullRequestsSummary', () => {
   it('throws FORBIDDEN for non-admin users', async () => {
-    const caller = await createSessionCallerForUser(regularUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, regularUser.id);
 
     await expect(caller.admin.github.getKilocodeOpenPullRequestsSummary()).rejects.toThrow(
       'Admin access required'
@@ -214,7 +216,7 @@ describe('admin.github.getKilocodeOpenPullRequestsSummary', () => {
 
     (getKilocodeRepoOpenPullRequestsSummary as jest.Mock).mockResolvedValue(mockSummary);
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const result = await caller.admin.github.getKilocodeOpenPullRequestsSummary({
       repos: ['kilocode', 'cloud'],
       includeDrafts: true,
@@ -232,7 +234,7 @@ describe('admin.github.getKilocodeOpenPullRequestsSummary', () => {
 
 describe('admin.github.getKilocodeRecentlyMergedExternalPRs', () => {
   it('throws FORBIDDEN for non-admin users', async () => {
-    const caller = await createSessionCallerForUser(regularUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, regularUser.id);
 
     await expect(caller.admin.github.getKilocodeRecentlyMergedExternalPRs()).rejects.toThrow(
       'Admin access required'
@@ -242,7 +244,7 @@ describe('admin.github.getKilocodeRecentlyMergedExternalPRs', () => {
 
 describe('admin.github.getKilocodeRecentlyClosedExternalPRs', () => {
   it('throws FORBIDDEN for non-admin users', async () => {
-    const caller = await createSessionCallerForUser(regularUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, regularUser.id);
 
     await expect(caller.admin.github.getKilocodeRecentlyClosedExternalPRs()).rejects.toThrow(
       'Admin access required'
@@ -283,7 +285,7 @@ describe('admin.github.getKilocodeRecentlyClosedExternalPRs', () => {
 
     (getKilocodeRepoRecentlyClosedExternalPRs as jest.Mock).mockResolvedValue(mockClosedPrs);
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const result = await caller.admin.github.getKilocodeRecentlyClosedExternalPRs({
       repos: ['cloud'],
     });

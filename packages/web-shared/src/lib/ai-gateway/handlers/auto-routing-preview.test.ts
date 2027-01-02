@@ -251,6 +251,42 @@ test('sends spend-watch context with the admitted classifier call', async () => 
   );
 });
 
+test('forwards validated inbound trace context to the preview worker call', async () => {
+  const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const tracestate = 'congo=t61rcWkgMzE';
+  const req = new Request('https://gateway.test/api/v1/auto-routing/preview', {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer fixture',
+      'content-type': 'application/json',
+      traceparent,
+      tracestate,
+    },
+    body: JSON.stringify({ prompt: 'Write a test', profile: 'frontier' }),
+  });
+
+  expect((await handleAutoRoutingPreview(req)).status).toBe(200);
+  expect(fetchPreview).toHaveBeenCalledWith(expect.anything(), {
+    traceContext: { traceparent, tracestate, traceId: '4bf92f3577b34da6a3ce929d0e0e4736' },
+  });
+});
+
+test('drops malformed trace context before calling the preview worker', async () => {
+  const req = new Request('https://gateway.test/api/v1/auto-routing/preview', {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer fixture',
+      'content-type': 'application/json',
+      traceparent: 'ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+      tracestate: 'congo=t61rcWkgMzE',
+    },
+    body: JSON.stringify({ prompt: 'Write a test', profile: 'frontier' }),
+  });
+
+  expect((await handleAutoRoutingPreview(req)).status).toBe(200);
+  expect(fetchPreview).toHaveBeenCalledWith(expect.anything());
+});
+
 test.each([
   { prompt: '   ', profile: 'frontier' },
   { prompt: 'draft' },

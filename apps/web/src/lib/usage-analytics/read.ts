@@ -325,7 +325,8 @@ function accessibleOrganizationsKey(ctx: TRPCContext): string {
 export async function authorizeAndPlan(
   ctx: TRPCContext,
   filters: UsageAnalyticsFilters,
-  route: string
+  route: string,
+  salesDemoLookup: typeof isSalesDemoScope = isSalesDemoScope
 ): Promise<UsagePlan | null> {
   const scope = currentUsageReadScope();
   const organizationIds = scopeOrganizationIds(filters);
@@ -346,7 +347,7 @@ export async function authorizeAndPlan(
       ensureScopeAccess(ctx, filters).then(allowed => {
         canSeeAllMembers = allowed;
       }),
-      organizationIds ? isSalesDemoScope(organizationIds) : false
+      organizationIds ? salesDemoLookup(organizationIds) : false
     );
   }
   if (organizationIds && salesDemo) {

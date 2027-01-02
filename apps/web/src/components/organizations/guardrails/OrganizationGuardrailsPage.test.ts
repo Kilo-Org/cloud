@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- @swc/jest does not hoist `jest.mock` above imports, so the mocked module is required after the mock registers. */
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { QueryClient, QueryClientProvider, type UseMutationOptions } from '@tanstack/react-query';
 import { createRequire } from 'node:module';
@@ -7,17 +8,23 @@ import {
   createEmptyEnkryptOutputDetectors,
   createDefaultEnkryptInputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
-import type { EnkryptGuardrailsConfig, GuardrailGroup } from './enkrypt-guardrails-draft';
+import type * as EnkryptGuardrailsDraftModule from './enkrypt-guardrails-draft';
 import type { OrganizationGuardrailsPage as PageComponent } from './OrganizationGuardrailsPage';
 
+type EnkryptGuardrailsConfig = EnkryptGuardrailsDraftModule.EnkryptGuardrailsConfig;
+type GuardrailGroup = EnkryptGuardrailsDraftModule.GuardrailGroup;
 type GuardrailsResponse = EnkryptGuardrailsConfig & {
   groups: GuardrailGroup[];
   output: { enabled: false; detectors: ReturnType<typeof createEmptyEnkryptOutputDetectors> };
   output_available: false;
   invalid_saved_detectors: boolean;
   invalid_saved_output_detectors: false;
+  version: string;
 };
-type GuardrailsUpdate = EnkryptGuardrailsConfig & { organizationId: string };
+type GuardrailsUpdate = EnkryptGuardrailsConfig & {
+  organizationId: string;
+  expected_version?: string;
+};
 
 const BLOCKING_DELAY_NOTICE =
   'Enkrypt has speed and capacity limits, so blocking scans can delay requests that are large or sent during busy periods.';
@@ -25,8 +32,24 @@ const organizationId = 'aaaaaaaa-1111-4111-8111-111111111111';
 const engineering = { id: 'bbbbbbbb-2222-4222-8222-222222222222', name: 'Engineering' };
 const support = { id: 'cccccccc-3333-4333-8333-333333333333', name: 'Support' };
 const queryKey = ['organization-guardrails', organizationId];
+const initialVersion = '1'.repeat(64);
 let mockConfig: GuardrailsResponse;
+let mockRefetchGate: Promise<void> | null = null;
 const mockUpdate = jest.fn<(input: GuardrailsUpdate) => Promise<GuardrailsResponse>>();
+
+jest.mock('./enkrypt-guardrails-draft', () => {
+  const actual = jest.requireActual<typeof EnkryptGuardrailsDraftModule>(
+    './enkrypt-guardrails-draft'
+  );
+  return {
+    ...actual,
+    configKey: jest.fn(actual.configKey),
+    fromDraft: jest.fn(actual.fromDraft),
+    getEnkryptGuardrailsIssues: jest.fn(actual.getEnkryptGuardrailsIssues),
+  };
+});
+const { configKey, fromDraft, getEnkryptGuardrailsIssues } =
+  require('./enkrypt-guardrails-draft') as typeof EnkryptGuardrailsDraftModule;
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -35,7 +58,10 @@ jest.mock('@/lib/trpc/utils', () => ({
         get: {
           queryOptions: () => ({
             queryKey,
-            queryFn: () => Promise.resolve(mockConfig),
+            queryFn: async () => {
+              if (mockRefetchGate) await mockRefetchGate;
+              return mockConfig;
+            },
             initialData: mockConfig,
             staleTime: Infinity,
           }),
@@ -133,7 +159,12 @@ describe('OrganizationGuardrailsPage', () => {
       output_available: false,
       invalid_saved_detectors: false,
       invalid_saved_output_detectors: false,
+      version: initialVersion,
     };
+    jest.mocked(configKey).mockClear();
+    jest.mocked(fromDraft).mockClear();
+    jest.mocked(getEnkryptGuardrailsIssues).mockClear();
+    mockRefetchGate = null;
     mockUpdate.mockReset().mockImplementation(async input => {
       mockConfig = {
         ...mockConfig,
@@ -377,6 +408,7 @@ describe('OrganizationGuardrailsPage', () => {
       enabled: true,
       group_id: support.id,
       detectors: mockConfig.detectors,
+      expected_version: initialVersion,
     });
     expect(container.textContent).toContain('All changes saved.');
 
@@ -589,8 +621,50 @@ describe('OrganizationGuardrailsPage', () => {
       enabled: true,
       group_id: null,
       detectors: mockConfig.detectors,
+      expected_version: initialVersion,
     });
     expect(container.textContent).not.toContain("Saved input detector settings can't be read");
+  });
+
+  it('recomputes canonical keys and validation only when a referenced configuration changes', async () => {
+    let resolveUpdate: (() => void) | undefined;
+    mockUpdate.mockImplementationOnce(
+      input =>
+        new Promise(resolve => {
+          resolveUpdate = () => {
+            mockConfig = {
+              ...mockConfig,
+              enabled: input.enabled,
+              group_id: input.group_id,
+              detectors: input.detectors,
+              invalid_saved_detectors: false,
+            };
+            resolve(mockConfig);
+          };
+        })
+    );
+
+    render();
+    expect(jest.mocked(getEnkryptGuardrailsIssues)).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(fromDraft)).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(configKey)).toHaveBeenCalledTimes(3);
+
+    jest.mocked(getEnkryptGuardrailsIssues).mockClear();
+    jest.mocked(fromDraft).mockClear();
+    jest.mocked(configKey).mockClear();
+
+    choose('Prompt injection', 'Block');
+    expect(jest.mocked(getEnkryptGuardrailsIssues)).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(fromDraft)).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(configKey)).toHaveBeenCalledTimes(2);
+
+    await advance();
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(getEnkryptGuardrailsIssues)).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(fromDraft)).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(configKey)).toHaveBeenCalledTimes(2);
+
+    await act(async () => resolveUpdate?.());
   });
 
   it('keeps failed autosaves paused until a manual retry', async () => {
@@ -609,5 +683,210 @@ describe('OrganizationGuardrailsPage', () => {
     expect(mockUpdate).toHaveBeenCalledTimes(2);
     expect(mockUpdate.mock.calls.every(([input]) => !('output' in input))).toBe(true);
     expect(container.textContent).toContain('All changes saved.');
+  });
+
+  it('pauses stale saves on conflict and adopts the latest settings only after reloading', async () => {
+    const newerVersion = '2'.repeat(64);
+    render();
+    const conflict = Object.assign(new Error('AI Guardrails changed on the server.'), {
+      data: { code: 'CONFLICT' },
+    });
+    mockUpdate.mockRejectedValueOnce(conflict);
+    choose('Prompt injection', 'Block');
+    mockConfig = { ...mockConfig, enabled: false, version: newerVersion };
+    await advance();
+
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockUpdate.mock.calls[0][0].expected_version).toBe(initialVersion);
+    expect(container.textContent).toContain('AI Guardrails changed on the server.');
+    expect(container.textContent).toContain('Reload latest settings');
+    expect(container.textContent).not.toContain('Try again');
+    expect(switchControl('Input guardrails').getAttribute('aria-checked')).toBe('true');
+
+    await advance();
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+
+    await act(async () => button('Reload latest settings').click());
+    await advance(0);
+    expect(switchControl('Input guardrails').getAttribute('aria-checked')).toBe('false');
+    expect(container.textContent).not.toContain('Reload latest settings');
+
+    act(() => switchControl('Input guardrails').click());
+    await advance();
+    expect(mockUpdate).toHaveBeenCalledTimes(2);
+    expect(mockUpdate.mock.calls[1][0].expected_version).toBe(newerVersion);
+  });
+
+  it('pauses autosave when a refetch brings a newer version while edits are unsaved', async () => {
+    const newerVersion = '2'.repeat(64);
+    render();
+    choose('Prompt injection', 'Block');
+    mockConfig = { ...mockConfig, enabled: false, version: newerVersion };
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey });
+    });
+    await advance();
+
+    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Reload latest settings');
+    expect(switchControl('Input guardrails').getAttribute('aria-checked')).toBe('true');
+
+    await act(async () => button('Reload latest settings').click());
+    await advance(0);
+    expect(switchControl('Input guardrails').getAttribute('aria-checked')).toBe('false');
+    expect(container.textContent).not.toContain('Reload latest settings');
+  });
+
+  it('adopts newer settings and version when a refetch arrives without unsaved edits', async () => {
+    const newerVersion = '2'.repeat(64);
+    render();
+    mockConfig = { ...mockConfig, enabled: false, version: newerVersion };
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey });
+    });
+    await advance(0);
+
+    expect(switchControl('Input guardrails').getAttribute('aria-checked')).toBe('false');
+    expect(container.textContent).not.toContain('Reload latest settings');
+
+    act(() => switchControl('Input guardrails').click());
+    await advance();
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockUpdate.mock.calls[0][0].expected_version).toBe(newerVersion);
+  });
+
+  it('disables Reload latest settings while a save is in flight', async () => {
+    const newerVersion = '2'.repeat(64);
+    let resolveSave: (() => void) | undefined;
+    mockUpdate.mockImplementationOnce(
+      input =>
+        new Promise(resolve => {
+          resolveSave = () => {
+            mockConfig = {
+              ...mockConfig,
+              enabled: input.enabled,
+              group_id: input.group_id,
+              detectors: input.detectors,
+              version: newerVersion,
+            };
+            resolve(mockConfig);
+          };
+        })
+    );
+    render();
+    choose('Prompt injection', 'Block');
+    await advance();
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+
+    mockConfig = { ...mockConfig, enabled: false, version: newerVersion };
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey });
+    });
+    await advance(0);
+    const reload = button('Reload latest settings') as HTMLButtonElement;
+    expect(reload.disabled).toBe(true);
+
+    await act(async () => {
+      reload.click();
+      resolveSave?.();
+    });
+    await advance(0);
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('keys the saved response by its configuration without the response version', async () => {
+    render();
+    choose('Prompt injection', 'Block');
+    await advance();
+
+    const keyed = jest.mocked(configKey).mock.calls.map(([config]) => config);
+    expect(keyed.some(config => 'version' in config)).toBe(false);
+  });
+
+  it('reloads using the snapshot configuration without the response version', async () => {
+    const newerVersion = '2'.repeat(64);
+    render();
+    choose('Prompt injection', 'Block');
+    mockUpdate.mockRejectedValueOnce(
+      Object.assign(new Error('AI Guardrails changed on the server.'), {
+        data: { code: 'CONFLICT' },
+      })
+    );
+    mockConfig = { ...mockConfig, enabled: false, version: newerVersion };
+    await advance();
+    jest.mocked(configKey).mockClear();
+
+    await act(async () => button('Reload latest settings').click());
+    await advance(0);
+
+    const keyed = jest.mocked(configKey).mock.calls.map(([config]) => config);
+    expect(keyed.length).toBeGreaterThan(0);
+    expect(keyed.some(config => 'version' in config)).toBe(false);
+    expect(container.textContent).not.toContain('Reload latest settings');
+  });
+
+  it('keeps edits made while a reload is in flight', async () => {
+    const newerVersion = '2'.repeat(64);
+    render();
+    choose('Prompt injection', 'Block');
+    mockUpdate.mockRejectedValueOnce(
+      Object.assign(new Error('AI Guardrails changed on the server.'), {
+        data: { code: 'CONFLICT' },
+      })
+    );
+    mockConfig = { ...mockConfig, enabled: false, version: newerVersion };
+    await advance();
+    expect(container.textContent).toContain('Reload latest settings');
+
+    let releaseRefetch: (() => void) | undefined;
+    mockRefetchGate = new Promise(resolve => {
+      releaseRefetch = resolve;
+    });
+    await act(async () => {
+      button('Reload latest settings').click();
+      await Promise.resolve();
+    });
+    choose('Prompt injection', 'Log only');
+    await act(async () => {
+      releaseRefetch?.();
+      await Promise.resolve();
+    });
+    await advance(0);
+
+    expect(checkedChoice('Prompt injection')).toBe('Log only');
+    expect(container.textContent).toContain('Reload latest settings');
+  });
+
+  it('advances the version on save success so edits made during the save use the new version', async () => {
+    const newerVersion = '2'.repeat(64);
+    let resolveFirst: (() => void) | undefined;
+    mockUpdate.mockImplementationOnce(
+      input =>
+        new Promise(resolve => {
+          resolveFirst = () => {
+            mockConfig = {
+              ...mockConfig,
+              enabled: input.enabled,
+              group_id: input.group_id,
+              detectors: input.detectors,
+              version: newerVersion,
+            };
+            resolve(mockConfig);
+          };
+        })
+    );
+    render();
+    choose('Prompt injection', 'Block');
+    await advance();
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockUpdate.mock.calls[0][0].expected_version).toBe(initialVersion);
+
+    choose('Personal data and credentials', 'Block');
+    await act(async () => resolveFirst?.());
+    await advance(0);
+    await advance();
+
+    expect(mockUpdate).toHaveBeenCalledTimes(2);
+    expect(mockUpdate.mock.calls[1][0].expected_version).toBe(newerVersion);
   });
 });

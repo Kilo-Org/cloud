@@ -1,9 +1,6 @@
 /* eslint-disable react-native/no-inline-styles -- the Android widget host requires native style objects */
 'use no memo';
 
-import { type ReactNode } from 'react';
-import { FlexWidget, OverlapWidget, TextWidget } from 'react-native-android-widget';
-
 import { LAUNCHER_NEW_AGENT_URL } from '@/lib/launcher-surfaces';
 
 import { glyph, plusStrokes } from './active-agents-widget-glyphs';
@@ -14,6 +11,7 @@ import {
   PAD,
   place,
   type Rect,
+  type SceneNode,
   textAlign,
 } from './active-agents-widget-parts';
 
@@ -24,16 +22,15 @@ const ACTION_TARGET = 48;
 export const HEADER_GLYPH = { cy: CARD_PAD + 12, r: 12, pad: CARD_PAD } as const;
 
 /** An invisible touch target over the `+` action; it may reach into the padding band. */
-function createTarget(f: Frame, rect: Rect) {
-  return (
-    <FlexWidget
-      key="create-target"
-      clickAction="OPEN_URI"
-      clickActionData={{ uri: LAUNCHER_NEW_AGENT_URL }}
-      accessibilityLabel={f.props.actions.newAgentLabel}
-      style={place(f, rect)}
-    />
-  );
+function createTarget(f: Frame, rect: Rect): SceneNode {
+  return {
+    type: 'flex',
+    key: 'create-target',
+    clickAction: 'OPEN_URI',
+    clickActionData: { uri: LAUNCHER_NEW_AGENT_URL },
+    accessibilityLabel: f.props.actions.newAgentLabel,
+    style: place(f, rect),
+  };
 }
 
 /** A target's 48dp-tall band (the cell's height when shorter) centred on `cy`, kept in the cell. */
@@ -71,11 +68,11 @@ export function actionsStart(f: Frame, r: number): number {
 export function roundActions(
   f: Frame,
   spec: { cy: number; r: number; create: boolean; pad?: number }
-) {
+): SceneNode[] {
   const { cy, r } = spec;
   const { plusX, split } = slots(f, r, spec.pad ?? PAD);
   const { y, height } = band(f, cy);
-  const nodes: ReactNode[] = [];
+  const nodes: SceneNode[] = [];
   if (spec.create) {
     nodes.push(
       glyph(f, 'create', { cx: plusX + r, cy, r }),
@@ -86,11 +83,11 @@ export function roundActions(
 }
 
 /** Medium/Large: the header `+` at the trailing edge. */
-export function pillActions(f: Frame, create: boolean) {
+export function pillActions(f: Frame, create: boolean): SceneNode[] {
   const { cy, r, pad } = HEADER_GLYPH;
   const { plusX, split } = slots(f, r, pad);
   const { y, height } = band(f, cy);
-  const nodes: ReactNode[] = [];
+  const nodes: SceneNode[] = [];
   if (create) {
     nodes.push(
       glyph(f, 'create', { cx: plusX + r, cy, r }),
@@ -104,52 +101,59 @@ export function pillActions(f: Frame, create: boolean) {
 export function newAgentPill(
   f: Frame,
   spec: { x: number; y: number; height: number; size: number; arm: number; centred: boolean }
-) {
+): SceneNode[] {
   const value = f.props.actions.newAgentLabel;
   const lead = spec.height;
   const natural = Math.ceil(estimateWidth(value, spec.size, true)) + lead + 12;
   const width = Math.min(f.width - 2 * CARD_PAD, Math.max(spec.centred ? 120 : 104, natural));
   const x = spec.centred ? (f.width - width) / 2 : spec.x;
-  const children = [
-    <OverlapWidget key="glyph" style={{ width: lead, height: spec.height }}>
-      {plusStrokes('new', {
+  const children: SceneNode[] = [
+    {
+      type: 'overlap',
+      key: 'glyph',
+      style: { width: lead, height: spec.height },
+      children: plusStrokes('new', {
         size: spec.height,
         arm: spec.arm,
-        color: f.paint.palette.foreground,
+        color: 'foreground',
         width: 2,
-      })}
-    </OverlapWidget>,
-    <FlexWidget key="label" style={{ width: 0, flex: 1 }}>
-      <TextWidget
-        text={value}
-        maxLines={1}
-        truncate="END"
-        allowFontScaling={false}
-        style={{
+      }),
+    },
+    {
+      type: 'flex',
+      key: 'label',
+      style: { width: 0, flex: 1 },
+      children: {
+        type: 'text',
+        text: value,
+        maxLines: 1,
+        truncate: 'END',
+        allowFontScaling: false,
+        style: {
           width: 'match_parent',
           fontSize: spec.size,
           fontWeight: '600',
-          color: f.paint.palette.foreground,
+          color: 'foreground',
           textAlign: textAlign(f, 'start'),
-        }}
-      />
-    </FlexWidget>,
+        },
+      },
+    },
   ];
   // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
   const orderedChildren = f.paint.rtl ? [...children].reverse() : children;
   return [
-    <FlexWidget
-      key="new-agent-pill"
-      style={{
+    {
+      type: 'flex',
+      key: 'new-agent-pill',
+      style: {
         ...place(f, { x, y: spec.y, width, height: spec.height }),
         borderRadius: spec.height / 2,
-        backgroundColor: f.paint.palette.secondary,
+        backgroundColor: 'secondary',
         flexDirection: 'row',
         alignItems: 'center',
-      }}
-    >
-      {orderedChildren}
-    </FlexWidget>,
+      },
+      children: orderedChildren,
+    },
     createTarget(f, { x, width, ...band(f, spec.y + spec.height / 2) }),
   ];
 }

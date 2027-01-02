@@ -4,6 +4,20 @@
 
 const inFlightSaves = new Map<string, Promise<unknown>>();
 
+export type CoalesceSaveResult<T> = { kind: 'completed'; value: T } | { kind: 'superseded' };
+
+type PendingCoalescedSave = {
+  run: () => Promise<void>;
+  supersede: () => void;
+  reject: (error: unknown) => void;
+};
+
+type CoalescedSaveEntry = {
+  pending: PendingCoalescedSave | null;
+};
+
+const coalescedSaves = new Map<string, CoalescedSaveEntry>();
+
 async function awaitSettled(promise: Promise<unknown>): Promise<void> {
   try {
     await promise;
@@ -47,14 +61,80 @@ export async function chainSave<T>(key: string, run: () => Promise<T>): Promise<
  * rejected read block subsequent writers.
  */
 export async function awaitSaveChain(key: string): Promise<void> {
-  const inFlight = inFlightSaves.get(key);
-  if (inFlight) {
+  for (;;) {
+    const inFlight = inFlightSaves.get(key);
+    if (!inFlight) {
+      return;
+    }
+    // eslint-disable-next-line no-await-in-loop -- a newer chain can be registered while the current one settles
     await inFlight;
   }
+}
+
+/** Whether a save or clear is currently chained for `key`. */
+export function hasInFlightSave(key: string): boolean {
+  return inFlightSaves.has(key);
 }
 
 // Test-only: exposes the internal map size so tests can assert keys are
 // released once their chain settles, without reaching into module internals.
 export function inFlightSaveCount(): number {
   return inFlightSaves.size;
+}
+
+/**
+ * Latest-wins coalescing for saves that replace a whole resource. While one
+ * save for `key` is running, additional calls replace a single pending slot:
+ * displaced callers resolve with `{ kind: 'superseded' }` without running
+ * their callback, and the latest callback runs once the active save settles.
+ * The drain loop delegates to {@link chainSave}, so coalesced saves stay
+ * serialized with ordinary chainSave/awaitSaveChain users on the same key.
+ */
+export function coalesceSave<T>(
+  key: string,
+  run: () => Promise<T>
+): Promise<CoalesceSaveResult<T>> {
+  return new Promise<CoalesceSaveResult<T>>((resolve, reject) => {
+    const pending: PendingCoalescedSave = {
+      run: async () => {
+        const value = await run();
+        resolve({ kind: 'completed', value });
+      },
+      supersede: () => {
+        resolve({ kind: 'superseded' });
+      },
+      reject,
+    };
+    const existing = coalescedSaves.get(key);
+    if (existing) {
+      const displaced = existing.pending;
+      existing.pending = pending;
+      if (displaced) {
+        displaced.supersede();
+      }
+      return;
+    }
+    const entry: CoalescedSaveEntry = { pending };
+    coalescedSaves.set(key, entry);
+    void chainSave(key, async () => {
+      try {
+        // Each pending save must finish before the next starts so whole-resource
+        // writes stay ordered on the chain key.
+        while (entry.pending) {
+          const current = entry.pending;
+          entry.pending = null;
+          try {
+            // eslint-disable-next-line eslint/no-await-in-loop -- saves on one key serialize by design
+            await current.run();
+          } catch (error) {
+            current.reject(error);
+          }
+        }
+      } finally {
+        if (coalescedSaves.get(key) === entry) {
+          coalescedSaves.delete(key);
+        }
+      }
+    });
+  });
 }

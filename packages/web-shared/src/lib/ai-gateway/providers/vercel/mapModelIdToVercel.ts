@@ -1,3 +1,4 @@
+import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { VercelModelIdOverridesConfigSchema } from '@kilocode/db/schema-types';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { readVercelModelIdOverridesConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/ai-gateway-config-row';
@@ -47,15 +48,17 @@ const versionedModelMappings = [
 ];
 
 /** Throws on an invalid stored config, so the cached getter keeps its last valid value. */
-export async function readVercelModelIdOverrides(): Promise<VercelModelIdOverrides> {
-  const stored = await readVercelModelIdOverridesConfig();
+export async function readVercelModelIdOverrides(
+  connection?: DrizzleConnection
+): Promise<VercelModelIdOverrides> {
+  const stored = await readVercelModelIdOverridesConfig(connection);
   if (!stored) return new Map();
   const { overrides } = VercelModelIdOverridesConfigSchema.parse(stored);
   return new Map(overrides.map(o => [o.openrouter_model_id, o.vercel_model_id]));
 }
 
 export const getVercelModelIdOverrides = createCachedFetch<VercelModelIdOverrides>(
-  readVercelModelIdOverrides,
+  () => readVercelModelIdOverrides(),
   60_000,
   new Map(),
   { name: 'vercelModelIdOverrides' }

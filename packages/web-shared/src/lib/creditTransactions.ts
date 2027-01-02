@@ -1,11 +1,28 @@
 import { eq, desc, and, isNull, exists, inArray, notExists, or } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { db, readDb, sql } from './drizzle';
+import { CREDIT_EXPIRATION_CLOSURE_CATEGORIES } from '@kilocode/db/credit-expiration';
 import type { Organization } from '@kilocode/db/schema';
-import { credit_transactions, kilo_pass_issuance_items, kilocode_users } from '@kilocode/db/schema';
+import {
+  credit_transactions,
+  kilo_pass_issuance_items,
+  kilo_pass_org_issuance_snapshots,
+  kilocode_users,
+} from '@kilocode/db/schema';
 import { isPaidCreditReportingSql, paidCreditPrincipalSql } from './paidCreditReporting';
+import { isPromotionalGrantEligibleForExpiryEdit } from './creditAdjustments';
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../types/pagination';
 import { excludeOrganizationConsumptionTransactionsSql } from '@kilocode/worker-utils/organization-consumption';
+import type {
+  AdminCreditTransaction,
+  AdminCreditTransactionsSummary,
+} from '../types/admin-credit-transactions';
+
+export type {
+  AdminCreditTransaction,
+  AdminCreditTransactionsSummary,
+} from '../types/admin-credit-transactions';
 
 export {
   ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_PREFIX,
@@ -19,33 +36,6 @@ export type CreditSummary = {
   total_purchased_musd: number;
   credit_transaction_count: number;
 };
-
-export async function getCreditTransactionsSummaryByUserId(
-  kiloUserId: string
-): Promise<CreditSummary> {
-  const { rows } = await db.execute(
-    sql`
-    select
-      coalesce(sum(amount_microdollars) filter (where is_free and paid_credit_policy is null),0) :: bigint total_promotional_musd,
-      coalesce(sum(${paidCreditPrincipalSql}) filter (where ${isPaidCreditReportingSql}),0) :: bigint total_purchased_musd,
-      count(*) as credit_transaction_count
-    from public.credit_transactions
-    where kilo_user_id = ${kiloUserId}
-      and organization_id is null
-  `
-  );
-  const result = rows[0] as {
-    total_promotional_musd: string;
-    total_purchased_musd: string;
-    credit_transaction_count: string;
-  };
-
-  return {
-    total_promotional_musd: Number(result.total_promotional_musd),
-    total_purchased_musd: Number(result.total_purchased_musd),
-    credit_transaction_count: Number(result.credit_transaction_count),
-  };
-}
 
 export async function getCreditTransactionsSummaryForOrganization(
   organizationId: Organization['id']
@@ -322,41 +312,22 @@ export async function getCreditTransactionsForOrganizationPage(
 export const ADMIN_CREDIT_TRANSACTIONS_DEFAULT_PAGE_SIZE = DEFAULT_PAGE_SIZE;
 export const ADMIN_CREDIT_TRANSACTIONS_MAX_PAGE_SIZE = MAX_PAGE_SIZE;
 
-export type AdminUserCreditTransaction = {
-  id: string;
-  amount_microdollars: number;
-  expiration_baseline_microdollars_used: number | null;
-  is_free: boolean;
-  description: string | null;
-  stripe_payment_id: string | null;
-  credit_category: string | null;
-  expiry_date: string | null;
-  paid_credit_policy: string | null;
-  credit_source: string | null;
-  created_at: string;
-  created_by_kilo_user_id: string | null;
-  created_by_user_name: string | null;
-  created_by_user_email: string | null;
-};
-
-export type AdminCreditTransactionsSummary = {
-  total_count: number;
-  total_microdollars: number;
-};
+export type AdminUserCreditTransaction = AdminCreditTransaction;
 
 export type AdminCreditTransactionsPage = {
   entries: AdminUserCreditTransaction[];
   nextCursor: string | null;
   hasMore: boolean;
-  summary: AdminCreditTransactionsSummary;
+  summary: AdminCreditTransactionsSummary | null;
 };
 
 export async function getAdminCreditTransactionsForUserPage(
   kiloUserId: string,
-  options: { cursor?: string | null; limit?: number } = {}
+  options: { cursor?: string | null; limit?: number; includeSummary?: boolean } = {}
 ): Promise<AdminCreditTransactionsPage> {
   const pageSize = options.limit ?? ADMIN_CREDIT_TRANSACTIONS_DEFAULT_PAGE_SIZE;
   const decoded = options.cursor ? decodeLedgerCursor(options.cursor) : null;
+  const includeSummary = options.includeSummary !== false;
 
   // Bound the base table scan first, then join the creator only for the
   // selected page rows so join work stays O(page) instead of O(history).
@@ -411,18 +382,20 @@ export async function getAdminCreditTransactionsForUserPage(
       .from(pageRows)
       .leftJoin(kilocode_users, eq(pageRows.created_by_kilo_user_id, kilocode_users.id))
       .orderBy(desc(pageRows.created_at), desc(pageRows.id)),
-    db
-      .select({
-        total_count: sql<number>`count(*)::int`,
-        total_microdollars: sql<number>`coalesce(sum(${credit_transactions.amount_microdollars}), 0)::float`,
-      })
-      .from(credit_transactions)
-      .where(
-        and(
-          eq(credit_transactions.kilo_user_id, kiloUserId),
-          isNull(credit_transactions.organization_id)
-        )
-      ),
+    includeSummary
+      ? db
+          .select({
+            total_count: sql<number>`count(*)::int`,
+            total_microdollars: sql<number>`coalesce(sum(${credit_transactions.amount_microdollars}), 0)::float`,
+          })
+          .from(credit_transactions)
+          .where(
+            and(
+              eq(credit_transactions.kilo_user_id, kiloUserId),
+              isNull(credit_transactions.organization_id)
+            )
+          )
+      : Promise.resolve([]),
   ]);
 
   const hasMore = transactions.length > pageSize;
@@ -438,10 +411,12 @@ export async function getAdminCreditTransactionsForUserPage(
     })),
     nextCursor: hasMore && lastEntry ? encodeLedgerCursor(lastEntry) : null,
     hasMore,
-    summary: {
-      total_count: Number(summaryRow?.total_count ?? 0),
-      total_microdollars: Number(summaryRow?.total_microdollars ?? 0),
-    },
+    summary: includeSummary
+      ? {
+          total_count: Number(summaryRow?.total_count ?? 0),
+          total_microdollars: Number(summaryRow?.total_microdollars ?? 0),
+        }
+      : null,
   };
 }
 
@@ -455,10 +430,13 @@ export async function getAdminCreditTransactionsForOrganization(
 
   // Bound the base table scan first, then join the creator only for the
   // selected rows so join work stays O(limit) instead of O(history).
+  const closures = alias(credit_transactions, 'admin_org_credit_closures');
   const pageRows = db
     .select({
       id: credit_transactions.id,
       amount_microdollars: credit_transactions.amount_microdollars,
+      consumed_microdollars: credit_transactions.consumed_microdollars,
+      retired_microdollars: credit_transactions.retired_microdollars,
       expiration_baseline_microdollars_used:
         credit_transactions.expiration_baseline_microdollars_used,
       is_free: credit_transactions.is_free,
@@ -466,6 +444,7 @@ export async function getAdminCreditTransactionsForOrganization(
       credit_source: credit_transactions.credit_source,
       description: credit_transactions.description,
       stripe_payment_id: credit_transactions.stripe_payment_id,
+      coinbase_credit_block_id: credit_transactions.coinbase_credit_block_id,
       credit_category: credit_transactions.credit_category,
       expiry_date: credit_transactions.expiry_date,
       created_at: credit_transactions.created_at,
@@ -487,14 +466,35 @@ export async function getAdminCreditTransactionsForOrganization(
       .select({
         id: pageRows.id,
         amount_microdollars: pageRows.amount_microdollars,
+        consumed_microdollars: pageRows.consumed_microdollars,
+        retired_microdollars: pageRows.retired_microdollars,
         expiration_baseline_microdollars_used: pageRows.expiration_baseline_microdollars_used,
         is_free: pageRows.is_free,
         paid_credit_policy: pageRows.paid_credit_policy,
         credit_source: pageRows.credit_source,
         description: pageRows.description,
         stripe_payment_id: pageRows.stripe_payment_id,
+        coinbase_credit_block_id: pageRows.coinbase_credit_block_id,
         credit_category: pageRows.credit_category,
         expiry_date: pageRows.expiry_date,
+        is_closed: sql<boolean>`${exists(
+          db
+            .select({ id: closures.id })
+            .from(closures)
+            .where(
+              and(
+                eq(closures.organization_id, organizationId),
+                eq(closures.original_transaction_id, pageRows.id),
+                inArray(closures.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
+              )
+            )
+        )}`,
+        is_kilo_pass_base: sql<boolean>`${exists(
+          db
+            .select({ id: kilo_pass_org_issuance_snapshots.id })
+            .from(kilo_pass_org_issuance_snapshots)
+            .where(eq(kilo_pass_org_issuance_snapshots.base_credit_transaction_id, pageRows.id))
+        )}`,
         created_at: pageRows.created_at,
         created_by_kilo_user_id: pageRows.created_by_kilo_user_id,
         created_by_user_name: kilocode_users.google_user_name,
@@ -516,12 +516,39 @@ export async function getAdminCreditTransactionsForOrganization(
       ),
   ]);
 
+  const nowMs = Date.now();
   return {
-    transactions: transactions.map(transaction => ({
-      ...transaction,
-      created_at: new Date(transaction.created_at).toISOString(),
-      expiry_date: transaction.expiry_date ? new Date(transaction.expiry_date).toISOString() : null,
-    })),
+    transactions: transactions.map(
+      ({ coinbase_credit_block_id, is_kilo_pass_base, ...transaction }) => {
+        const isClosed = Boolean(transaction.is_closed);
+        const expiryIso = transaction.expiry_date
+          ? new Date(transaction.expiry_date).toISOString()
+          : null;
+        const canEditExpiry =
+          isPromotionalGrantEligibleForExpiryEdit({
+            amount_microdollars: transaction.amount_microdollars,
+            is_free: transaction.is_free,
+            paid_credit_policy: transaction.paid_credit_policy,
+            credit_source: transaction.credit_source,
+            credit_category: transaction.credit_category,
+            stripe_payment_id: transaction.stripe_payment_id,
+            coinbase_credit_block_id,
+            is_kilo_pass_base: Boolean(is_kilo_pass_base),
+          }) &&
+          !isClosed &&
+          transaction.consumed_microdollars + transaction.retired_microdollars <
+            transaction.amount_microdollars &&
+          (expiryIso === null || new Date(expiryIso).getTime() > nowMs);
+
+        return {
+          ...transaction,
+          is_closed: isClosed,
+          can_edit_expiry: canEditExpiry,
+          created_at: new Date(transaction.created_at).toISOString(),
+          expiry_date: expiryIso,
+        };
+      }
+    ),
     total_count: Number(countRows[0]?.total_count ?? 0),
   };
 }

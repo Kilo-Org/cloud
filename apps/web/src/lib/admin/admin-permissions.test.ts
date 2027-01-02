@@ -4,6 +4,8 @@ import {
   canCurrentUserUseInternalReadProxy,
   canCurrentUserViewSessions,
   getCurrentKFactoryAccessState,
+  isCurrentUserAdmin,
+  isCurrentUserSuperadmin,
   userCanAccessKFactory,
   userCanExportApiRequestLogs,
   userCanUseInternalReadProxy,
@@ -213,6 +215,63 @@ describe('admin permissions', () => {
       });
 
       expect(await canCurrentUserExportApiRequestLogs(blocked.id)).toBe(false);
+    });
+
+    it('rejects a rotated or invalidated web session when a pepper is supplied', async () => {
+      const exporter = await createUser({
+        is_admin: true,
+        can_export_api_request_logs: true,
+        web_session_pepper: 'current-session-pepper',
+      });
+
+      expect(
+        await canCurrentUserExportApiRequestLogs(exporter.id, {
+          webSessionPepper: 'current-session-pepper',
+        })
+      ).toBe(true);
+      expect(
+        await canCurrentUserExportApiRequestLogs(exporter.id, {
+          webSessionPepper: 'rotated-session-pepper',
+        })
+      ).toBe(false);
+      expect(
+        await canCurrentUserExportApiRequestLogs(exporter.id, { webSessionPepper: null })
+      ).toBe(false);
+    });
+  });
+
+  describe('isCurrentUserAdmin and isCurrentUserSuperadmin', () => {
+    const createdUserIds: string[] = [];
+
+    afterEach(async () => {
+      if (createdUserIds.length > 0) {
+        await db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
+      }
+      createdUserIds.length = 0;
+    });
+
+    it('checks the primary role and web session validity', async () => {
+      const superadmin = await insertTestUser({
+        is_admin: true,
+        is_super_admin: true,
+        web_session_pepper: 'current-session-pepper',
+      });
+      const admin = await insertTestUser({ is_admin: true });
+      createdUserIds.push(superadmin.id, admin.id);
+
+      expect(await isCurrentUserAdmin(admin.id)).toBe(true);
+      expect(await isCurrentUserSuperadmin(admin.id)).toBe(false);
+      expect(
+        await isCurrentUserSuperadmin(superadmin.id, {
+          webSessionPepper: 'current-session-pepper',
+        })
+      ).toBe(true);
+      expect(
+        await isCurrentUserSuperadmin(superadmin.id, {
+          webSessionPepper: 'rotated-session-pepper',
+        })
+      ).toBe(false);
+      expect(await isCurrentUserAdmin('missing-admin-user')).toBe(false);
     });
   });
 

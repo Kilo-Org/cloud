@@ -11,11 +11,18 @@ import {
   MAX_CACHED_MIRROR_ROOTS,
   mirrorSessionDir,
   readArtifactMirror,
+  readArtifactMirrorSnapshot,
 } from '@/lib/artifacts/artifact-mirror';
 import {
   ARTIFACT_MIRROR_MANIFEST_VERSION,
   type ArtifactMirrorManifest,
+  serializeArtifactMirrorManifest,
 } from '@/lib/artifacts/artifact-mirror-manifest';
+import {
+  currentMirrorVerificationGeneration,
+  hasFreshMirrorVerification,
+  rememberMirrorVerification,
+} from '@/lib/artifacts/artifact-mirror-verification';
 import {
   ARTIFACT_APP_GROUP_ID,
   ARTIFACT_MIRROR_DIR_NAME,
@@ -50,6 +57,7 @@ const fakeFs = vi.hoisted(() => {
   const nodes = new Map<string, FakeNode>();
   const operations: string[] = [];
   const listCalls: string[] = [];
+  const stats = { textSyncCalls: 0 };
   // The document the mirror must replace rather than write in place, and what
   // it did to it. A case seeds fixtures through `seedFile`, which bypasses the
   // guard; `beforeEach` arms the guard for the mirror's own writes.
@@ -59,6 +67,7 @@ const fakeFs = vi.hoisted(() => {
   // Paths whose delete the filesystem refuses, standing in for an entry that
   // another process holds open.
   const refusedDeletes = new Set<string>();
+  let rootLookupThrows = false;
   const appGroup = { id: 'group.com.kilocode.kiloapp', uri: 'file:///app-group' };
 
   // eslint-disable-next-line unicorn/consistent-function-scoping -- vi.hoisted runs before module scope
@@ -143,6 +152,7 @@ const fakeFs = vi.hoisted(() => {
         writeNode(uri, content);
       },
       textSync() {
+        stats.textSyncCalls += 1;
         const node = nodes.get(uri);
         if (node?.kind !== 'file') {
           throw new Error(`not a file: ${uri}`);
@@ -187,6 +197,9 @@ const fakeFs = vi.hoisted(() => {
   }
 
   const Directory = vi.fn(function DirectoryMock(...parts: unknown[]) {
+    if (rootLookupThrows) {
+      throw new Error(`root unavailable: ${parts.map(String).join('/')}`);
+    }
     return entryOf(joinUri(...parts));
   });
   const File = vi.fn(function FileMock(...parts: unknown[]) {
@@ -205,6 +218,7 @@ const fakeFs = vi.hoisted(() => {
     appGroup,
     operations,
     listCalls,
+    stats,
     directIndexWrites,
     indexReplacements,
     setAppGroup: (available: boolean) => {
@@ -243,6 +257,14 @@ const fakeFs = vi.hoisted(() => {
     restoreDelete: (uri: string) => {
       refusedDeletes.delete(uri);
     },
+    /** Make mirror root resolution throw until `restoreRootLookup` or a reset. */
+    failRootLookup: () => {
+      rootLookupThrows = true;
+    },
+    /** Let mirror root resolution succeed again. */
+    restoreRootLookup: () => {
+      rootLookupThrows = false;
+    },
     /** Deep, order-independent snapshot of the whole tree. */
     snapshot: () =>
       [...nodes.entries()]
@@ -252,9 +274,11 @@ const fakeFs = vi.hoisted(() => {
       nodes.clear();
       operations.length = 0;
       listCalls.length = 0;
+      stats.textSyncCalls = 0;
       directIndexWrites.length = 0;
       indexReplacements.length = 0;
       refusedDeletes.clear();
+      rootLookupThrows = false;
       paths.document = 'file:///documents';
       // The guard outlives a reset: a case that resets mid-case keeps the
       // protection, so no apply can write the index in place unnoticed.
@@ -514,6 +538,134 @@ describe('applyArtifactSnapshot', () => {
     expect(fakeFs.listCalls.length).toBeGreaterThan(0);
   });
 
+  it('repairs only dirty, new, and removed session folders when a snapshot changes', () => {
+    const initial = snapshotOf([
+      { id: 's1', files: ['f1'] },
+      { id: 's2', files: ['f2-old'] },
+      { id: 's3' },
+      { id: 's4' },
+    ]);
+    applyArtifactSnapshot(initial);
+    fakeFs.seedFile(`${SESSIONS_DIR}/s2/stale`, 'stale');
+    fakeFs.listCalls.length = 0;
+
+    const changed = snapshotOf([
+      { id: 's2', files: ['f2'] },
+      { id: 's3' },
+      { id: 's4', files: ['f4'] },
+      { id: 's5' },
+    ]);
+    expect(applyArtifactSnapshot(changed)).toBe(true);
+
+    expect(fakeFs.has(`${SESSIONS_DIR}/s1`)).toBe(false);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s2/stale`)).toBe(false);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s3`)).toBe(true);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s4`)).toBe(true);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s5`)).toBe(true);
+    expect(fakeFs.listCalls).toEqual([
+      `${SESSIONS_DIR}/s2`,
+      `${SESSIONS_DIR}/s4`,
+      `${SESSIONS_DIR}/s5`,
+    ]);
+    expect(readArtifactMirror()).toEqual(changed);
+  });
+
+  it('updates only the index when a snapshot changes outside its file sets', () => {
+    const initial = snapshotOf([{ id: 's1', files: ['f1'] }, { id: 's2' }]);
+    applyArtifactSnapshot(initial);
+    const renamed: ArtifactMirrorManifest = {
+      ...initial,
+      sessions: initial.sessions.map(session => ({
+        id: session.id,
+        title: `${session.title} renamed`,
+        updatedAt: session.updatedAt,
+        files: session.files,
+      })),
+    };
+    fakeFs.listCalls.length = 0;
+
+    expect(applyArtifactSnapshot(renamed)).toBe(false);
+
+    expect(fakeFs.listCalls).toEqual([]);
+    expect(fakeFs.indexReplacements.at(-1)?.staged).toBe(JSON.stringify(renamed));
+    expect(readArtifactMirror()).toEqual(renamed);
+
+    // The cached bytes advanced with the index, so repeating it still skips.
+    expect(applyArtifactSnapshot(renamed)).toBe(false);
+    expect(fakeFs.listCalls).toEqual([]);
+  });
+
+  it('still performs periodic full repair when every snapshot changes', () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const initial = snapshotOf([
+      { id: 's1', files: ['keep'] },
+      { id: 's2', files: ['f0'] },
+    ]);
+    applyArtifactSnapshot(initial);
+    fakeFs.seedFile(`${SESSIONS_DIR}/s1/stale`, 'stale');
+
+    for (let run = 0; run < ARTIFACT_MIRROR_REPAIR_RUN_INTERVAL; run += 1) {
+      now += 1;
+      fakeFs.listCalls.length = 0;
+      const next = snapshotOf([
+        { id: 's1', files: ['keep'] },
+        { id: 's2', files: [`f${run + 1}`] },
+      ]);
+      expect(applyArtifactSnapshot(next)).toBe(false);
+      expect(fakeFs.listCalls).toEqual([`${SESSIONS_DIR}/s2`]);
+    }
+    expect(fakeFs.has(`${SESSIONS_DIR}/s1/stale`)).toBe(true);
+
+    fakeFs.listCalls.length = 0;
+    now += 1;
+    const repairedSnapshot = snapshotOf([
+      { id: 's1', files: ['keep'] },
+      { id: 's2', files: ['final'] },
+    ]);
+    expect(applyArtifactSnapshot(repairedSnapshot)).toBe(true);
+    expect(fakeFs.listCalls).toContain(SESSIONS_DIR);
+    expect(fakeFs.listCalls).toContain(`${SESSIONS_DIR}/s1`);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s1/stale`)).toBe(false);
+  });
+
+  it('invalidates the cache and forces full repair after refusing to delete a removed session', () => {
+    const initial = snapshotOf([{ id: 's1' }, { id: 's2' }]);
+    applyArtifactSnapshot(initial);
+    const key = 'session-verification-removed';
+    rememberMirrorVerification({
+      key,
+      verifiedAt: 1_000,
+      generation: currentMirrorVerificationGeneration(),
+    });
+    fakeFs.refuseDelete(`${SESSIONS_DIR}/s2`);
+
+    const removed = snapshotOf([{ id: 's1' }]);
+    expect(applyArtifactSnapshot(removed)).toBe(false);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s2`)).toBe(true);
+    expect(hasFreshMirrorVerification(key, 1_000)).toBe(false);
+
+    fakeFs.restoreDelete(`${SESSIONS_DIR}/s2`);
+    fakeFs.listCalls.length = 0;
+    expect(applyArtifactSnapshot(removed)).toBe(true);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s2`)).toBe(false);
+    expect(fakeFs.listCalls).toContain(SESSIONS_DIR);
+  });
+
+  it('forces full repair after a changed session folder cannot be listed', () => {
+    const initial = snapshotOf([{ id: 's1' }, { id: 's2', files: ['f1'] }]);
+    applyArtifactSnapshot(initial);
+    fakeFs.seedFile(`${SESSIONS_DIR}/s2`, 'not a dir');
+
+    const changed = snapshotOf([{ id: 's1' }, { id: 's2', files: ['f2'] }]);
+    expect(applyArtifactSnapshot(changed)).toBe(false);
+    expect(fakeFs.readFile(MANIFEST_URI)).toBe(JSON.stringify(changed));
+
+    fakeFs.listCalls.length = 0;
+    expect(applyArtifactSnapshot(changed)).toBe(false);
+    expect(fakeFs.listCalls).toContain(SESSIONS_DIR);
+  });
+
   it('skips unchanged snapshots across several sync intervals within the repair window', () => {
     let now = 1_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -579,6 +731,32 @@ describe('applyArtifactSnapshot', () => {
     expect(applyArtifactSnapshot(snapshot)).toBe(true);
     expect(fakeFs.listCalls.length).toBeGreaterThan(0);
     expect(fakeFs.has(`${SESSIONS_DIR}/s1/stale-clock`)).toBe(false);
+  });
+
+  it('invalidates cached disk verifications when it repairs or clears the mirror', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['keep'] }]);
+    applyArtifactSnapshot(snapshot);
+
+    const key = 'session-verification';
+    rememberMirrorVerification({
+      key,
+      verifiedAt: 1_000,
+      generation: currentMirrorVerificationGeneration(),
+    });
+    expect(hasFreshMirrorVerification(key, 1_000)).toBe(true);
+
+    fakeFs.seedFile(`${SESSIONS_DIR}/s1/stale`, 'stale');
+    expect(applyArtifactSnapshot(snapshot, { forceRepair: true })).toBe(true);
+    expect(hasFreshMirrorVerification(key, 1_000)).toBe(false);
+
+    const keyAfterRepair = 'session-verification-after-repair';
+    rememberMirrorVerification({
+      key: keyAfterRepair,
+      verifiedAt: 1_000,
+      generation: currentMirrorVerificationGeneration(),
+    });
+    clearArtifactMirror();
+    expect(hasFreshMirrorVerification(keyAfterRepair, 1_000)).toBe(false);
   });
 
   it('invalidates the verification cache after a refused delete or clear', () => {
@@ -648,6 +826,56 @@ describe('applyArtifactSnapshot', () => {
   });
 });
 
+describe('applyArtifactSnapshot precomputed index', () => {
+  it('uses supplied canonical bytes and read bytes without re-reading or re-serializing', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    const canonical = serializeArtifactMirrorManifest(snapshot);
+    fakeFs.stats.textSyncCalls = 0;
+
+    expect(applyArtifactSnapshot(snapshot, { bytes: canonical, currentBytes: null })).toBe(true);
+    expect(fakeFs.readFile(MANIFEST_URI)).toBe(canonical);
+    expect(fakeFs.stats.textSyncCalls).toBe(0);
+
+    fakeFs.stats.textSyncCalls = 0;
+    expect(applyArtifactSnapshot(snapshot, { bytes: canonical, currentBytes: canonical })).toBe(
+      false
+    );
+    expect(fakeFs.stats.textSyncCalls).toBe(0);
+    expect(fakeFs.readFile(MANIFEST_URI)).toBe(canonical);
+
+    const changed = snapshotOf([{ id: 's1', files: ['f2'] }]);
+    const changedBytes = serializeArtifactMirrorManifest(changed);
+    fakeFs.stats.textSyncCalls = 0;
+    expect(applyArtifactSnapshot(changed, { bytes: changedBytes, currentBytes: canonical })).toBe(
+      false
+    );
+    expect(fakeFs.stats.textSyncCalls).toBe(0);
+    expect(fakeFs.readFile(MANIFEST_URI)).toBe(changedBytes);
+  });
+
+  it('still checks the index bytes for direct callers', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    applyArtifactSnapshot(snapshot);
+
+    fakeFs.stats.textSyncCalls = 0;
+    expect(applyArtifactSnapshot(snapshot, { forceRepair: true })).toBe(false);
+    expect(fakeFs.stats.textSyncCalls).toBe(1);
+  });
+
+  it('rewrites a missing index even when supplied bytes match the pre-read snapshot', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    const canonical = serializeArtifactMirrorManifest(snapshot);
+    applyArtifactSnapshot(snapshot, { bytes: canonical, currentBytes: null });
+    fakeFs.remove(MANIFEST_URI);
+
+    fakeFs.stats.textSyncCalls = 0;
+    applyArtifactSnapshot(snapshot, { bytes: canonical, currentBytes: canonical });
+
+    expect(fakeFs.readFile(MANIFEST_URI)).toBe(canonical);
+    expect(fakeFs.stats.textSyncCalls).toBe(0);
+  });
+});
+
 describe('readArtifactMirror', () => {
   it('reads back the snapshot that was applied', () => {
     const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }, { id: 's2' }]);
@@ -655,6 +883,10 @@ describe('readArtifactMirror', () => {
     applyArtifactSnapshot(snapshot);
 
     expect(readArtifactMirror()).toEqual(snapshot);
+    expect(readArtifactMirrorSnapshot()).toEqual({
+      bytes: serializeArtifactMirrorManifest(snapshot),
+      manifest: snapshot,
+    });
   });
 
   it('reads a missing, unparseable, unknown-version, or unreadable manifest as absent', () => {
@@ -662,6 +894,7 @@ describe('readArtifactMirror', () => {
 
     fakeFs.seedFile(MANIFEST_URI, '{ not json');
     expect(readArtifactMirror()).toBeNull();
+    expect(readArtifactMirrorSnapshot()).toBeNull();
 
     fakeFs.seedFile(MANIFEST_URI, '{"version":2,"updatedAt":"","sessions":[]}');
     expect(readArtifactMirror()).toBeNull();
@@ -717,5 +950,84 @@ describe('clearArtifactMirror', () => {
     expect(() => {
       clearArtifactMirror();
     }).not.toThrow();
+  });
+
+  it('fences reads after a failed clear even when the index cannot be deleted', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    applyArtifactSnapshot(snapshot);
+    fakeFs.refuseDelete(MIRROR_ROOT);
+    fakeFs.refuseDelete(MANIFEST_URI);
+
+    clearArtifactMirror();
+
+    expect(fakeFs.has(MANIFEST_URI)).toBe(true);
+    expect(readArtifactMirrorSnapshot()).toBeNull();
+    expect(readArtifactMirror()).toBeNull();
+
+    fakeFs.restoreDelete(MIRROR_ROOT);
+    fakeFs.restoreDelete(MANIFEST_URI);
+    applyArtifactSnapshot(snapshot);
+
+    expect(readArtifactMirror()).toEqual(snapshot);
+  });
+
+  it('deletes manifest.json directly when only the root delete fails', () => {
+    applyArtifactSnapshot(snapshotOf([{ id: 's1', files: ['f1'] }]));
+    fakeFs.refuseDelete(MIRROR_ROOT);
+
+    clearArtifactMirror();
+
+    expect(fakeFs.has(MANIFEST_URI)).toBe(false);
+    expect(fakeFs.has(SESSIONS_DIR)).toBe(true);
+    expect(readArtifactMirror()).toBeNull();
+  });
+
+  it('keeps the fence after an incomplete apply and lifts it after a complete one', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['keep', 'stale'] }]);
+    applyArtifactSnapshot(snapshot);
+    fakeFs.refuseDelete(MIRROR_ROOT);
+    fakeFs.refuseDelete(MANIFEST_URI);
+    clearArtifactMirror();
+
+    const next = snapshotOf([{ id: 's1', files: ['keep'] }]);
+    fakeFs.seedFile(`${SESSIONS_DIR}/s1/stale`, 'stale');
+    fakeFs.refuseDelete(`${SESSIONS_DIR}/s1/stale`);
+    applyArtifactSnapshot(next);
+
+    expect(readArtifactMirrorSnapshot()).toBeNull();
+
+    fakeFs.restoreDelete(`${SESSIONS_DIR}/s1/stale`);
+    applyArtifactSnapshot(next);
+
+    expect(readArtifactMirror()).toEqual(next);
+  });
+
+  it('lifts the fence when a readable root applies a complete snapshot', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    applyArtifactSnapshot(snapshot);
+    fakeFs.failRootLookup();
+    clearArtifactMirror();
+    fakeFs.restoreRootLookup();
+
+    expect(readArtifactMirror()).toBeNull();
+
+    applyArtifactSnapshot(snapshot);
+
+    expect(readArtifactMirror()).toEqual(snapshot);
+  });
+
+  it('lifts the fence when a readable root clears successfully', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    applyArtifactSnapshot(snapshot);
+    fakeFs.failRootLookup();
+    clearArtifactMirror();
+    fakeFs.restoreRootLookup();
+
+    expect(readArtifactMirror()).toBeNull();
+
+    clearArtifactMirror();
+    fakeFs.seedFile(MANIFEST_URI, serializeArtifactMirrorManifest(snapshot));
+
+    expect(readArtifactMirror()).toEqual(snapshot);
   });
 });

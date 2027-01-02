@@ -7,32 +7,24 @@ import type {
 } from '@kilocode/auto-routing-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, Workflow } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import { Skeleton } from '@/components/ui/skeleton';
-import { cn } from '@/lib/utils';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { useTRPC } from '@/lib/trpc/utils';
 import { showErrorToast } from '@/lib/observability/error-toast';
 import { CustomRouterDialog } from './CustomRouterDialog';
 import { PoolBenchmarkButton } from './PoolBenchmarkButton';
-import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
 import {
-  BASE_ROUTER_OPTIONS,
   CUSTOM_ROUTERS_POLL_INTERVAL_MS,
-  MODE_OPTIONS,
   customRoutersQueryKey,
   deleteCustomRouter,
-  entryLabel,
-  entryRoutingStatus,
   fetchCustomRouters,
   hasUnsettledEntries,
 } from './custom-router-display';
+import { CustomRouterItem } from './CustomRouterItem';
 
 type Props = {
   organizationId?: string;
@@ -154,10 +146,28 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
                 key={router.id}
                 router={router}
                 organizationId={organizationId}
-                canEdit={!readonly && router.canEdit}
+                canDelete={!readonly && router.canEdit}
                 deleting={deleteMutation.isPending && deleteMutation.variables?.id === router.id}
-                onEdit={() => setEditor({ router })}
                 onDelete={() => deleteMutation.mutateAsync(router)}
+                actions={
+                  !readonly && router.canEdit ? (
+                    <>
+                      <PoolBenchmarkButton router={router} organizationId={organizationId} />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={
+                          deleteMutation.isPending && deleteMutation.variables?.id === router.id
+                        }
+                        onClick={() => setEditor({ router })}
+                      >
+                        <Pencil className="size-4" aria-hidden />
+                        Edit
+                      </Button>
+                    </>
+                  ) : null
+                }
               />
             ))}
           </ul>
@@ -178,141 +188,5 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
         />
       ) : null}
     </Card>
-  );
-}
-
-function CustomRouterItem({
-  router,
-  organizationId,
-  canEdit,
-  deleting,
-  onEdit,
-  onDelete,
-}: {
-  router: CustomRouterSummary;
-  organizationId: string | undefined;
-  canEdit: boolean;
-  deleting: boolean;
-  onEdit: () => void;
-  onDelete: () => Promise<void>;
-}) {
-  const baseLabel = BASE_ROUTER_OPTIONS.find(option => option.value === router.baseRouter)?.label;
-  const modeLabel = MODE_OPTIONS.find(option => option.value === router.mode)?.label;
-  const defaultEntry = router.entries.find(entry => entry.key === router.defaultEntryKey);
-  const needsEval = router.entries.some(entry => entry.needsClientEval);
-
-  // The list response directly carries the latest request's paused summary, so the card
-  // renders paused entries without a per-router progress query or poll timer.
-  const pausedRequest = router.pausedBenchmark
-    ? { reason: router.pausedBenchmark.reason, models: router.pausedBenchmark.pausedModels }
-    : null;
-
-  // The catalog's live alias target is what distinguishes "still serving the
-  // benchmarked target" from "must re-benchmark"; concrete pools never load it.
-  const hasAliasEntry = router.entries.some(
-    entry => entry.entry.kind === 'gateway' && entry.entry.model.startsWith('~')
-  );
-  const modelsQuery = useModelSelectorList(organizationId, hasAliasEntry);
-  const aliasTargets = useMemo(() => {
-    const targets = new Map<string, string>();
-    for (const model of modelsQuery.data?.data ?? []) {
-      if (model.alias_target !== undefined) targets.set(model.id, model.alias_target);
-    }
-    return targets;
-  }, [modelsQuery.data]);
-
-  return (
-    <li className="bg-card space-y-3 rounded-md border p-4">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0 space-y-1">
-          <p className="font-medium">{router.name}</p>
-          <p className="text-muted-foreground truncate font-mono text-sm">{router.modelId}</p>
-          <p className="text-muted-foreground text-sm">
-            {baseLabel} benchmark difficulty · {modeLabel}
-            {defaultEntry ? ` · Default: ${entryLabel(defaultEntry.entry)}` : null}
-          </p>
-        </div>
-        {canEdit ? (
-          <div className="flex shrink-0 flex-wrap items-start gap-2">
-            <PoolBenchmarkButton router={router} organizationId={organizationId} />
-            <Button type="button" variant="ghost" size="sm" disabled={deleting} onClick={onEdit}>
-              <Pencil className="size-4" aria-hidden />
-              Edit
-            </Button>
-            <InlineDeleteConfirmation
-              onDelete={onDelete}
-              isLoading={deleting}
-              confirmText="Delete router"
-              warningText={`Requests that use ${router.modelId} will fail.`}
-            />
-          </div>
-        ) : null}
-      </div>
-
-      <PoolBenchmarkWarnings router={router} />
-
-      <ul className="space-y-1.5">
-        {router.entries.map(entry => {
-          const status = entryRoutingStatus(entry, { paused: pausedRequest, aliasTargets });
-          const label = entryLabel(entry.entry);
-          const servingModels = [
-            ...new Set(
-              entry.variants
-                .map(variant => variant.servingModel ?? null)
-                .filter((model): model is string => model !== null && model !== label)
-            ),
-          ];
-          return (
-            <li
-              key={entry.key}
-              className="flex flex-col gap-1 text-sm sm:flex-row sm:items-center sm:justify-between"
-            >
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span className="truncate font-mono">{label}</span>
-                {servingModels.length > 0 ? (
-                  <span className="text-muted-foreground font-mono text-xs break-all">
-                    Serving {servingModels.join(', ')}
-                  </span>
-                ) : null}
-                {entry.entry.kind === 'client' ? <Badge variant="secondary">Client</Badge> : null}
-                {entry.entry.measuredAs ? (
-                  <Badge variant="outline" className="max-w-full whitespace-normal break-all">
-                    Linked to {entry.entry.measuredAs}
-                  </Badge>
-                ) : null}
-              </div>
-              <div className="flex flex-col sm:items-end">
-                <span
-                  data-status={status.kind}
-                  className={cn(
-                    'font-medium',
-                    status.tone === 'destructive' && 'text-destructive',
-                    status.tone === 'warning' && 'text-amber-500',
-                    status.tone === 'muted' && 'text-muted-foreground'
-                  )}
-                >
-                  {status.label}
-                </span>
-                {status.detail ? (
-                  <span className="text-muted-foreground text-xs">{status.detail}</span>
-                ) : null}
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-
-      {needsEval ? (
-        <Alert>
-          <AlertTitle>Client eval needed</AlertTitle>
-          <AlertDescription>
-            <span>
-              Some models in this pool are measured on your machine. Run{' '}
-              <code className="font-mono">kilo auto eval {router.modelId}</code> in the CLI.
-            </span>
-          </AlertDescription>
-        </Alert>
-      ) : null}
-    </li>
   );
 }

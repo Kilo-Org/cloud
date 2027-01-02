@@ -31,7 +31,7 @@ import {
 import { ComposerInlineError } from '@/components/pr-review/composer-inline-error';
 import { PrFormSheetFooter, PrFormSheetHeader } from '@/components/pr-review/pr-form-sheet-chrome';
 import { CommentBodyField } from '@/components/pr-review/pr-review-comment-composer-parts';
-import { ensureTermsAcceptedOutcome } from '@/components/pr-review/discussion/reply-input';
+import { useTermsGate } from '@/components/pr-review/use-terms-gate';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { Text } from '@/components/ui/text';
@@ -39,7 +39,6 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { connectionRefusesWrites } from '@/lib/hooks/use-offline-banner-state';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
-import { type SurfaceAttempt } from '@/lib/surface-feedback';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
 import { type PrCommentKind } from '@/lib/pr-review/discussion/review-discussion-types';
 import { useUpdatePrCommentMutation } from '@/lib/pr-review/discussion/use-pr-comment-crud-mutations';
@@ -86,10 +85,8 @@ export function PrCommentEditSheet({
 
   const isSubmitting = feedback.status === 'pending';
   // Close must stay live while only the pre-submit Terms gate is in flight.
-  const [awaitingGate, setAwaitingGate] = useState(false);
+  const { awaitingGate, cancelGate, runGate } = useTermsGate(userId);
   const dismissalLocked = isSubmitting && !awaitingGate;
-  // The attempt admitted for a submit whose Terms gate is still running.
-  const gateAttemptRef = useRef<SurfaceAttempt<PrInlineFailure> | null>(null);
 
   // automaticallyAdjustKeyboardInsets can scroll the focused field under the
   // pinned header. Compact kb layout fits at offset 0 — snap back so body +
@@ -143,29 +140,7 @@ export function PrCommentEditSheet({
       });
       return;
     }
-    setAwaitingGate(true);
-    gateAttemptRef.current = attempt;
-    const outcome = await ensureTermsAcceptedOutcome({ userId });
-    // A newer attempt may own the slot by now (the user cancelled this one and
-    // started another while this gate was pending): only the owner clears it.
-    if (gateAttemptRef.current === attempt) {
-      gateAttemptRef.current = null;
-      setAwaitingGate(false);
-    }
-    if (!attempt.owns()) {
-      // Dismissed (or unmounted) while the gate ran: nothing may be written.
-      return;
-    }
-    if (outcome.kind === 'dismissed') {
-      attempt.abandon();
-      return;
-    }
-    if (outcome.kind === 'outdated') {
-      attempt.fail({
-        kind: 'bad-request',
-        message: t('prReview.discussion.termsOutdatedCopy'),
-        announce: 'toast',
-      });
+    if (!(await runGate(attempt))) {
       return;
     }
     try {
@@ -194,8 +169,7 @@ export function PrCommentEditSheet({
       return;
     }
     // A pending gate is not a write: leaving abandons the admitted attempt.
-    gateAttemptRef.current?.abandon();
-    gateAttemptRef.current = null;
+    cancelGate();
     // Read the ref, not the derived `dirty` state: the gate must see the text
     // the user just typed, even before the re-render that refreshes the
     // header/footer handlers.

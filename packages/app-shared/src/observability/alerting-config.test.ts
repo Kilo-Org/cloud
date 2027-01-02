@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  ALERTING_BASELINE_PATH,
+  ALERTING_CONFIG_PATH,
   ALERTING_MODEL_ID_MAX_LENGTH,
   AlertingBaselineResponseSchema,
   AlertingBaselineSchema,
@@ -11,6 +13,8 @@ import {
   AlertingMinRequestsPerWindowSchema,
   AlertingModelIdSchema,
   AlertingSloSchema,
+  TTFB_ALERTING_BASELINE_PATH,
+  TTFB_ALERTING_CONFIG_PATH,
   TtfbAlertingConfigInputSchema,
   TtfbAlertingConfigResponseSchema,
   TtfbAlertingConfigSchema,
@@ -54,6 +58,15 @@ const validTtfbBaseline = {
   p99Ttfb3d: 2400,
   requests3d: 300,
 };
+
+describe('alerting route paths', () => {
+  it('exports the canonical alerting HTTP route paths', () => {
+    expect(ALERTING_CONFIG_PATH).toBe('/alerting/config');
+    expect(ALERTING_BASELINE_PATH).toBe('/alerting/baseline');
+    expect(TTFB_ALERTING_CONFIG_PATH).toBe('/alerting/ttfb-config');
+    expect(TTFB_ALERTING_BASELINE_PATH).toBe('/alerting/ttfb-baseline');
+  });
+});
 
 describe('AlertingModelIdSchema', () => {
   it('accepts normal slugs, alias ids, and exactly the maximum length', () => {

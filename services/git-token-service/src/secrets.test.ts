@@ -1,6 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
-import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import { readGitTokenServiceSecret, type GitTokenServiceSecretName } from './secrets';
+import { describe, expect, it } from 'vitest';
+import {
+  assertStsSecretReaderContract,
+  makeBundleBinding,
+  makeOkBundle,
+  TEST_STS_BROKER_HMAC_KEY,
+} from '@kilocode/secrets-client/testing';
+import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
+import {
+  BINDINGS,
+  readGitTokenServiceSecret,
+  stsBrokerProof,
+  type GitTokenServiceSecretName,
+} from './secrets';
 
 const NAMES: GitTokenServiceSecretName[] = [
   'NEXTAUTH_SECRET',
@@ -11,97 +22,68 @@ const NAMES: GitTokenServiceSecretName[] = [
   'GITHUB_APP_CLIENT_SECRET',
   'GITLAB_CLIENT_SECRET',
 ];
-const ETAG = '"0123456789abcdef"';
 
-function okBundle(secrets: Record<string, string>, missing: string[] = []) {
-  return {
-    status: 'ok' as const,
-    workload: 'git-token-service',
-    environment: 'production' as const,
-    etag: ETAG,
-    stale: false,
-    fetchedAt: '2026-11-27T00:00:00.000Z',
-    secrets: Object.fromEntries(
-      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
-    ),
-    missing,
-  };
-}
+describe('worker secret contract', () => {
+  it('serves its bindings from the shared contract', () => {
+    expect(BINDINGS).toBe(WORKER_SECRET_CONTRACTS['git-token-service'].bindings);
+  });
 
-/** A fresh binding per call: the client keeps one bundle per binding for the isolate. */
-function stsBinding(bundle = okBundle({ NEXTAUTH_SECRET: 'bundle-nexauth' })) {
-  const getBundle = vi.fn<BundleBinding['getBundle']>(async () => bundle);
-  return { binding: { getBundle } satisfies BundleBinding, getBundle };
-}
+  it('selects the development caller only in development', () => {
+    const env = { STS_BROKER_CALLER_HMAC_KEY: TEST_STS_BROKER_HMAC_KEY };
+    expect(stsBrokerProof({ ...env, WORKER_ENV: 'development' })).toMatchObject({
+      caller: 'git-token-service-dev',
+      environment: 'development',
+    });
+    for (const workerEnv of ['production', 'staging', undefined]) {
+      expect(stsBrokerProof({ ...env, WORKER_ENV: workerEnv })).toMatchObject({
+        caller: 'git-token-service',
+        environment: 'production',
+      });
+    }
+  });
+});
 
 describe('readGitTokenServiceSecret', () => {
-  it.each(NAMES)('reads %s from the bundle', async name => {
-    const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
-    expect(
-      await readGitTokenServiceSecret(
-        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
-        name
-      )
-    ).toBe('bundle-value');
-    expect(sts.getBundle).toHaveBeenCalledOnce();
-  });
-
-  it('refuses a name the bundle does not serve', async () => {
-    const sts = stsBinding(okBundle({}, ['NEXTAUTH_SECRET']));
-    await expect(
-      readGitTokenServiceSecret(
-        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
-        'NEXTAUTH_SECRET'
-      )
-    ).rejects.toBeInstanceOf(SecretUnavailableError);
-  });
-
-  it('fails closed without the STS binding', async () => {
-    await expect(
-      readGitTokenServiceSecret(
-        {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          NEXTAUTH_SECRET: 'unused-dev-value',
-        },
-        'NEXTAUTH_SECRET'
-      )
-    ).rejects.toThrow(/STS service binding is missing/);
+  it('enforces the shared STS secret reader contract', async () => {
+    await assertStsSecretReaderContract({
+      workload: 'git-token-service',
+      names: NAMES,
+      missingName: 'NEXTAUTH_SECRET',
+      readSecret: readGitTokenServiceSecret,
+      buildEnv: sts => ({ STS_BROKER_CALLER_HMAC_KEY: TEST_STS_BROKER_HMAC_KEY, STS: sts }),
+      noStsEnv: {
+        STS_BROKER_CALLER_HMAC_KEY: TEST_STS_BROKER_HMAC_KEY,
+        NEXTAUTH_SECRET: 'unused-dev-value',
+      },
+    });
   });
 
   it.each(NAMES)('reads %s from the existing dev binding without calling STS', async name => {
-    const sts = stsBinding();
+    const sts = makeBundleBinding(
+      makeOkBundle('git-token-service', { NEXTAUTH_SECRET: 'bundle-nextauth' })
+    );
     const env = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS_BROKER_CALLER_HMAC_KEY: TEST_STS_BROKER_HMAC_KEY,
       GIT_TOKEN_DEV_SECRET_BINDINGS: 'true',
       WORKER_ENV: 'development',
       [name]: { get: async () => 'dev-value' },
       STS: sts.binding,
     };
     expect(await readGitTokenServiceSecret(env, name)).toBe('dev-value');
-    expect(sts.getBundle).not.toHaveBeenCalled();
+    expect(sts.getCalls()).toBe(0);
   });
 
   it('ignores the dev binding flag in production', async () => {
-    const sts = stsBinding();
+    const sts = makeBundleBinding(
+      makeOkBundle('git-token-service', { NEXTAUTH_SECRET: 'bundle-nextauth' })
+    );
     const env = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS_BROKER_CALLER_HMAC_KEY: TEST_STS_BROKER_HMAC_KEY,
       WORKER_ENV: 'production',
       GIT_TOKEN_DEV_SECRET_BINDINGS: 'true',
       NEXTAUTH_SECRET: 'unused-dev-value',
       STS: sts.binding,
     };
-    expect(await readGitTokenServiceSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
-  });
-
-  it('serves every read in an isolate from one bundle call', async () => {
-    const sts = stsBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-nexauth' }));
-    const env = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      STS: sts.binding,
-    };
-
-    expect(await readGitTokenServiceSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
-    expect(await readGitTokenServiceSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
-    expect(sts.getBundle).toHaveBeenCalledOnce();
+    expect(await readGitTokenServiceSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nextauth');
   });
 });

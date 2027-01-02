@@ -53,6 +53,7 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
 import { acceptInviteAction } from './actions';
 import AcceptInvitePage from './page';
+import { buildAcceptInviteCallbackPath, buildAcceptInviteSignInUrl } from './paths';
 
 const TOKEN = 'invite-token';
 const SIGN_IN_URL = '/users/sign_in?callbackPath=%2Fusers%2Faccept-invite%2Finvite-token';
@@ -172,6 +173,23 @@ function acceptInvite() {
 function utsReads() {
   return uts.calls.filter(call => call.path === READ_PATH).length;
 }
+
+describe('invitation callback path and sign-in URL helpers', () => {
+  test('encode the token into a single accept-invite path segment', () => {
+    expect(buildAcceptInviteCallbackPath('a/b?c')).toBe('/users/accept-invite/a%2Fb%3Fc');
+    expect(buildAcceptInviteSignInUrl('/users/accept-invite/a%2Fb%3Fc')).toBe(
+      '/users/sign_in?callbackPath=%2Fusers%2Faccept-invite%2Fa%252Fb%253Fc'
+    );
+  });
+
+  test('match the redirect URLs emitted by the page and server action', async () => {
+    expect(buildAcceptInviteCallbackPath(TOKEN)).toBe('/users/accept-invite/invite-token');
+    expect(buildAcceptInviteSignInUrl(buildAcceptInviteCallbackPath(TOKEN))).toBe(SIGN_IN_URL);
+
+    requestWith({});
+    await expect(renderPage()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
+  });
+});
 
 describe('the invitation GET page is a read-only confirmation', () => {
   test('renders the signed-in account without accepting the invitation', async () => {

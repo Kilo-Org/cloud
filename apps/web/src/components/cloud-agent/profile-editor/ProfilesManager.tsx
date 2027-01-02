@@ -1,5 +1,6 @@
 'use client';
 
+import { isEffectiveProfileSelectorDefault } from '@kilocode/app-shared/agent-profile';
 import { useEffect, useId, useState } from 'react';
 import { toast } from 'sonner';
 import { Star, Plus, Loader2, AlertCircle, Building, User } from 'lucide-react';
@@ -68,7 +69,9 @@ export function ProfilesManager({
         ? combinedQuery.data?.orgProfiles
         : combinedQuery.data?.personalProfiles) ?? [])
     : (regularQuery.data ?? []).map(p => ({ ...p, ownerType: 'user' as const }));
-  const effectiveDefaultId = organizationId ? combinedQuery.data?.effectiveDefaultId : null;
+  const effectiveDefaultId = organizationId
+    ? (combinedQuery.data?.effectiveDefaultId ?? null)
+    : null;
 
   const combinedMutations = useCombinedProfileMutations({ organizationId: organizationId ?? '' });
   const regularMutations = useProfileMutations({ organizationId: undefined });
@@ -142,7 +145,7 @@ export function ProfilesManager({
   };
 
   const isEffectiveDefault = (profile: ProfileMetadataWithOwner) =>
-    organizationId ? profile.id === effectiveDefaultId : profile.isDefault;
+    isEffectiveProfileSelectorDefault(profile, organizationId, effectiveDefaultId);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col md:flex-row">

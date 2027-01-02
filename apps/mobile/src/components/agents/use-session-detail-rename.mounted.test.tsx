@@ -168,6 +168,21 @@ describe('useSessionDetailRename live title overrides', () => {
     });
   });
 
+  it('replaces a successful optimistic rename with a newer live title', async () => {
+    const { renderer, api } = mount('Server title');
+    act(() => {
+      api.current?.openModal();
+    });
+    await act(async () => {
+      await api.current?.submit('Optimistic title');
+    });
+    expect(probeValue(renderer).title).toBe('Optimistic title');
+
+    emitSessionTitle(SESSION_ID, 'Live title');
+
+    expect(probeValue(renderer).title).toBe('Live title');
+  });
+
   it('clears the live override when switching sessions', () => {
     const { renderer, props } = mount('Server title');
     emitSessionTitle(SESSION_ID, 'Live title');

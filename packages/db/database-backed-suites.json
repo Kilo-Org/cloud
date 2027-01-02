@@ -1,0 +1,6 @@
+[
+  "src/schema.test.ts",
+  "src/kiloclaw-commit-switch-qualification-repository.test.ts",
+  "src/webhook-events-partitioning.test.ts",
+  "src/device-session-realtime-outbox.test.ts"
+]

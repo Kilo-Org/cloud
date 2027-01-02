@@ -13,7 +13,7 @@ import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { type NewSessionRepository } from '@/components/agents/new-session-repository-state';
 import { getAgentSessionPath } from '@/components/agents/session-detail-routes';
 import { withComposerHandoff } from '@/lib/share-navigation';
-import { useHoistedOperationKey } from '@/lib/operation-key';
+import { getKey, rotateKey } from '@/lib/app-actions/start-agent-operation-key';
 import { useMutationOutbox } from '@/lib/persist/use-mutation-outbox';
 import { captureEvent, SESSION_CREATED_EVENT } from '@/lib/analytics/posthog';
 import { invalidateAgentSessionQueries } from '@/lib/agent-session-cache';
@@ -42,8 +42,8 @@ export function useContinueCloudCreate(
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   // P1-A-08b: cloud prepares and remote spawns are different intents, so each
-  // destination family holds its own hoisted `operationKey`.
-  const cloudOperationKey = useHoistedOperationKey();
+  // destination family holds its own operation-key fingerprint; the key holder
+  // itself is shared with the headless StartAgent path.
   // P1-E-40c: persist the safe-retry row across relaunch so a crash mid-flight
   // reuses the same key instead of minting a duplicate session.
   const {
@@ -72,10 +72,8 @@ export function useContinueCloudCreate(
           organizationId,
         },
         {
-          getKey: (fingerprint: string) => cloudOperationKey.getKey(fingerprint),
-          rotateKey: () => {
-            cloudOperationKey.rotateKey();
-          },
+          getKey,
+          rotateKey,
           getStoredOperationKey,
           writeSafeRetry,
           removeOutboxRow,
@@ -144,7 +142,6 @@ export function useContinueCloudCreate(
       queryClient,
       router,
       trpc,
-      cloudOperationKey,
       getStoredOperationKey,
       writeSafeRetry,
       removeOutboxRow,

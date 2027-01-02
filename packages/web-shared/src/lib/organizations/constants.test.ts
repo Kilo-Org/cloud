@@ -7,6 +7,7 @@ import {
   MAX_ORGANIZATION_SEATS_MESSAGE,
   MIN_ORGANIZATION_SEATS,
   SEAT_PRICING,
+  SubscriptionsSeatQuantitySchema,
   annualDiscountPercent,
   clampOrganizationSeatCount,
   seatPrice,
@@ -52,5 +53,15 @@ describe('organization seat-count bounds', () => {
     expect(clampOrganizationSeatCount(42)).toBe(42);
     expect(clampOrganizationSeatCount(MAX_ORGANIZATION_SEATS)).toBe(MAX_ORGANIZATION_SEATS);
     expect(clampOrganizationSeatCount(101)).toBe(MAX_ORGANIZATION_SEATS);
+  });
+
+  it('validates subscription seat quantities against the shared bounds', () => {
+    expect(SubscriptionsSeatQuantitySchema.safeParse(MIN_ORGANIZATION_SEATS).success).toBe(true);
+    expect(SubscriptionsSeatQuantitySchema.safeParse(MAX_ORGANIZATION_SEATS).success).toBe(true);
+    expect(SubscriptionsSeatQuantitySchema.safeParse(0).success).toBe(false);
+    expect(SubscriptionsSeatQuantitySchema.safeParse(MAX_ORGANIZATION_SEATS + 1).success).toBe(
+      false
+    );
+    expect(SubscriptionsSeatQuantitySchema.safeParse(1.5).success).toBe(false);
   });
 });

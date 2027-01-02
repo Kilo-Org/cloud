@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { signOutBrowser, useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
+import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { Button, type ButtonProps } from '@/components/ui/button';
 import { buildEnterpriseSsoHref, buildNormalSignInHref } from '@/lib/auth/sign-in-navigation';
 
@@ -12,7 +12,8 @@ type InviteSignOutButtonProps = {
   expectedUserId?: string;
   variant?: ButtonProps['variant'];
   disabled?: boolean;
-  onBusyChange?: (busy: boolean) => void;
+  isSigningOut: boolean;
+  onSigningOutChange?: (busy: boolean) => void;
 };
 
 export function InviteSignOutButton({
@@ -21,30 +22,32 @@ export function InviteSignOutButton({
   expectedUserId,
   variant,
   disabled = false,
-  onBusyChange,
+  isSigningOut,
+  onSigningOutChange,
 }: InviteSignOutButtonProps) {
-  const mode = useBrowserSessionMode();
-  const [isSigningOut, setIsSigningOut] = useState(false);
+  const attemptSignOut = useBrowserSignOut();
   const [signOutFailed, setSignOutFailed] = useState(false);
   const isDisabled = isSigningOut || disabled;
 
   async function handleSignOut() {
     if (isDisabled) return;
-    setIsSigningOut(true);
-    onBusyChange?.(true);
     setSignOutFailed(false);
     try {
       const searchParams = { callbackPath };
-      await signOutBrowser(mode, {
+      await attemptSignOut({
         callbackUrl: requireSso
           ? buildEnterpriseSsoHref(searchParams)
           : buildNormalSignInHref(searchParams),
         revokeAllBrowsers: false,
         ...(expectedUserId === undefined ? {} : { expectedUserId }),
+        onStart: () => onSigningOutChange?.(true),
+        onUnfinished: () => {
+          onSigningOutChange?.(false);
+          setSignOutFailed(true);
+        },
       });
     } catch {
-      setIsSigningOut(false);
-      onBusyChange?.(false);
+      onSigningOutChange?.(false);
       setSignOutFailed(true);
     }
   }

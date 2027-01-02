@@ -53,6 +53,7 @@ export function renderSelector(
     options: SessionModelOption[];
     acceptsVariant: boolean;
     isLoading: boolean;
+    optionsDeferred: boolean;
     disabled: boolean;
     lockLabel: string;
     onRetryModels: () => void;
@@ -67,6 +68,7 @@ export function renderSelector(
         options: overrides.options ?? [],
         acceptsVariant: overrides.acceptsVariant ?? true,
         isLoading: overrides.isLoading ?? false,
+        optionsDeferred: overrides.optionsDeferred ?? false,
         disabled: overrides.disabled ?? false,
         lockLabel: overrides.lockLabel,
         onSelect: vi.fn<(modelId: string, variant: string) => void>(),

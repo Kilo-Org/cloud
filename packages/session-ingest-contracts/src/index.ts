@@ -45,6 +45,7 @@ export * from './cloud-agent-task-contracts';
 
 export const ACTIVE_SESSIONS_REFUSAL_ID_HEADER = 'x-kilo-active-sessions-refusal-id';
 
+export * from './session-ingest-routes';
 export * from './session-ingest-wire';
 export * from './session-snapshot';
 export * from './tenant-roster-selection';

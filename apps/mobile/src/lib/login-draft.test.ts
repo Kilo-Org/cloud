@@ -13,9 +13,9 @@ import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sin
 import {
   _resetLoginDraftForTests,
   beginLoginEmail,
-  holdLoginEmail,
   holdSsoRecovery,
   persistLoginDrafts,
+  readLoginDraft,
   restoreLoginDrafts,
   retireLoginAttempt,
 } from './login-draft';
@@ -188,11 +188,11 @@ describe('a sign-in attempt', () => {
     await persistLoginDrafts();
     await retireLoginAttempt();
 
-    // The login screen seeds what it restored, and its banner effect clears a
-    // banner on every mount: neither is a person typing an address.
-    holdLoginEmail('restored@b.c');
+    // Its banner effect clears a banner on every mount: that is not a person
+    // typing an address.
     holdSsoRecovery(null);
 
+    expect(readLoginDraft()).toEqual({ email: '', ssoRecovery: null });
     await expect(restoreLoginDrafts()).resolves.toEqual({ email: '', ssoRecovery: null });
 
     const reloaded = await reload();
@@ -222,6 +222,37 @@ describe('a sign-in attempt', () => {
       email: 'newer@b.c',
       ssoRecovery: null,
     });
+  });
+
+  it('keeps the held recovery banner when another address was typed before restore', async () => {
+    beginLoginEmail('stored@b.c');
+    holdSsoRecovery({ email: 'stored@b.c', ssoOrganizationId: 'org-1' });
+    await persistLoginDrafts();
+
+    const reloaded = await reload();
+    reloaded.beginLoginEmail('typed@b.c');
+
+    const recovery = { email: 'stored@b.c', ssoOrganizationId: 'org-1' };
+    await expect(reloaded.restoreLoginDrafts()).resolves.toEqual({
+      email: 'typed@b.c',
+      ssoRecovery: recovery,
+    });
+    expect(reloaded.readLoginDraft()).toEqual({ email: 'typed@b.c', ssoRecovery: recovery });
+  });
+
+  it('restores the recovery address into an empty held field before the form mounts', async () => {
+    beginLoginEmail('invited@b.c');
+    holdSsoRecovery({ email: 'invited@b.c', ssoOrganizationId: 'org-1' });
+    beginLoginEmail('');
+    await persistLoginDrafts();
+
+    const reloaded = await reload();
+    const recovery = { email: 'invited@b.c', ssoOrganizationId: 'org-1' };
+    await expect(reloaded.restoreLoginDrafts()).resolves.toEqual({
+      email: 'invited@b.c',
+      ssoRecovery: recovery,
+    });
+    expect(reloaded.readLoginDraft()).toEqual({ email: 'invited@b.c', ssoRecovery: recovery });
   });
 
   it('deletes a legacy key and never restores it', async () => {
@@ -316,9 +347,11 @@ describe('a sign-in attempt', () => {
 
   it('keeps a followed invite across a language reload', async () => {
     const reloaded = await reload();
-    /* idle-auth.tsx:220-229 seeds the invite's address before its banner effect. */
-    reloaded.holdLoginEmail('invited@b.c');
     reloaded.holdSsoRecovery({ email: 'invited@b.c', ssoOrganizationId: 'org-1' });
+    expect(reloaded.readLoginDraft()).toEqual({
+      email: 'invited@b.c',
+      ssoRecovery: { email: 'invited@b.c', ssoOrganizationId: 'org-1' },
+    });
     await reloaded.persistLoginDrafts();
 
     const again = await reload();
@@ -326,6 +359,28 @@ describe('a sign-in attempt', () => {
       email: 'invited@b.c',
       ssoRecovery: { email: 'invited@b.c', ssoOrganizationId: 'org-1' },
     });
+  });
+
+  it('seeds an invite address without replacing an existing typed address', () => {
+    beginLoginEmail('typed@b.c');
+    holdSsoRecovery({ email: 'invited@b.c', ssoOrganizationId: 'org-1' });
+
+    expect(readLoginDraft()).toEqual({
+      email: 'typed@b.c',
+      ssoRecovery: { email: 'invited@b.c', ssoOrganizationId: 'org-1' },
+    });
+  });
+
+  it('reads the live draft and returns blanks once the attempt is retired', async () => {
+    beginLoginEmail('typed@b.c');
+    holdSsoRecovery({ email: 'typed@b.c', ssoOrganizationId: 'org-1' });
+    expect(readLoginDraft()).toEqual({
+      email: 'typed@b.c',
+      ssoRecovery: { email: 'typed@b.c', ssoOrganizationId: 'org-1' },
+    });
+
+    await retireLoginAttempt();
+    expect(readLoginDraft()).toEqual({ email: '', ssoRecovery: null });
   });
 
   it('does not write a blank draft over an unreadable record', async () => {

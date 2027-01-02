@@ -2,180 +2,27 @@
 // (iOS ref pattern) per the repo's iOS rule. Submit calls the
 // (non-optimistic) reply mutation and re-fetches the list on settle.
 
-import { router } from 'expo-router';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, TextInput, View } from 'react-native';
+import { TextInput, View } from 'react-native';
 
-import { CURRENT_UGC_TERMS_VERSION, UGC_AGE_POSTURE } from '@kilocode/app-shared/moderation';
 import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
 
 import { ComposerInlineError } from '@/components/pr-review/composer-inline-error';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
-import { i18n } from '@/i18n';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { connectionRefusesWrites } from '@/lib/hooks/use-offline-banner-state';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { clearDraft, clearDraftIfStill, prReplyDraftKey, saveDraft } from '@/lib/persist/drafts';
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
-import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
-import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
+import { useFencedReplyDraftLoad } from '@/lib/persist/use-draft-load';
 import { type ReplyMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
-import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
-import {
-  captureUgcTermsAcceptanceFence,
-  hasAcceptedUgcTermsCached,
-  invalidateUgcTermsAcceptanceCacheForUser,
-  markUgcTermsAcceptanceCached,
-} from '@/lib/pr-review/ugc-terms-cache';
-import { trpcClient } from '@/lib/trpc';
-
-/**
- * Outcome of the UGC Terms gate. `accepted` means the current version is
- * already accepted or the user accepted now (the caller may post).
- * `dismissed` means the gate closed without acceptance: the user cancelled, or
- * they opened the terms to read them. `outdated` means the accept was rejected
- * because the version is stale — terminal, the caller must not post. `unknown`
- * means the Terms status could not be read, so acceptance is unconfirmed.
- */
-export type TermsGateOutcome =
-  | { kind: 'accepted' }
-  | { kind: 'dismissed' }
-  | { kind: 'outdated' }
-  | { kind: 'unknown' };
-
-/**
- * Best-effort UGC Terms gate. Returns `accepted` when the current version is
- * already accepted, or when the user accepts now. A transient accept failure
- * re-prompts with a Retry CTA; an outdated-version reject returns `outdated`
- * (terminal). A `getTermsStatus` failure returns `unknown`: the write may still
- * be attempted (the server enforces Terms), but a pending Terms error must stay
- * visible instead of being cleared as if acceptance was confirmed.
- */
-export type EnsureTermsAcceptedOptions = {
-  /** Known account id. Absent or empty disables cache reads and writes. */
-  readonly userId?: string;
-  /** Terms version to key the cache by. Defaults to the current app version. */
-  readonly termsVersion?: string;
-  /** Drops cached entries before querying, for server-rejected writes. */
-  readonly forceRefresh?: boolean;
-};
-
-export async function ensureTermsAcceptedOutcome(
-  options: EnsureTermsAcceptedOptions = {}
-): Promise<TermsGateOutcome> {
-  const termsVersion = options.termsVersion ?? CURRENT_UGC_TERMS_VERSION;
-  const { userId } = options;
-  if (options.forceRefresh) {
-    invalidateUgcTermsAcceptanceCacheForUser(userId);
-  }
-  if (hasAcceptedUgcTermsCached(userId, termsVersion)) {
-    return { kind: 'accepted' };
-  }
-  const fence = captureUgcTermsAcceptanceFence();
-  try {
-    const status = await trpcClient.moderation.getTermsStatus.query();
-    if (status.accepted) {
-      markUgcTermsAcceptanceCached({ userId, termsVersion, fence });
-      return { kind: 'accepted' };
-    }
-    return await promptTermsAcceptance(status.currentVersion, { userId, termsVersion, fence });
-  } catch {
-    return { kind: 'unknown' };
-  }
-}
-
-async function promptTermsAcceptance(
-  version: string,
-  context: {
-    readonly userId: string | undefined;
-    readonly termsVersion: string;
-    readonly fence: ReturnType<typeof captureUgcTermsAcceptanceFence>;
-  }
-): Promise<TermsGateOutcome> {
-  const { userId, termsVersion, fence } = context;
-  const outcome = await new Promise<TermsGateOutcome>(resolve => {
-    async function accept() {
-      try {
-        await trpcClient.moderation.acceptTerms.mutate({
-          version,
-          agePosture: UGC_AGE_POSTURE,
-        });
-        markUgcTermsAcceptanceCached({ userId, termsVersion, fence });
-        resolve({ kind: 'accepted' });
-      } catch (error) {
-        // A BAD_REQUEST reject is the server's stale-version marker: terminal.
-        // Anything else (network, 5xx) is transient and re-prompts with Retry.
-        if (classifyPrReviewMutationError(error).kind === 'bad-request') {
-          resolve({ kind: 'outdated' });
-        } else {
-          showRetry();
-        }
-      }
-    }
-    function showRetry() {
-      Alert.alert(
-        i18n.t('common.termsOfService'),
-        i18n.t('prReview.discussion.termsAcceptRetry'),
-        [
-          {
-            text: i18n.t('common.cancel'),
-            style: 'cancel',
-            onPress: () => {
-              resolve({ kind: 'dismissed' });
-            },
-          },
-          {
-            text: i18n.t('common.retry'),
-            onPress: () => {
-              void accept();
-            },
-          },
-        ],
-        { cancelable: false }
-      );
-    }
-    const show = () => {
-      Alert.alert(
-        i18n.t('common.termsOfService'),
-        i18n.t('prReview.discussion.termsCopy'),
-        [
-          {
-            text: i18n.t('common.cancel'),
-            style: 'cancel',
-            onPress: () => {
-              resolve({ kind: 'dismissed' });
-            },
-          },
-          {
-            text: i18n.t('prReview.discussion.viewTerms'),
-            onPress: () => {
-              // Tapping any button dismisses the alert, so this arm must settle
-              // the gate itself: the submit that awaited it abandons its attempt
-              // instead of staying pending behind a spinner. Acceptance is still
-              // unconfirmed, so sending again re-enters this gate.
-              resolve({ kind: 'dismissed' });
-              // The terms render in their own native screen, not a browser.
-              router.push({ pathname: '/(app)/legal/[document]', params: { document: 'terms' } });
-            },
-          },
-          {
-            text: i18n.t('prReview.discussion.acceptTerms'),
-            onPress: () => {
-              void accept();
-            },
-          },
-        ],
-        { cancelable: false }
-      );
-    };
-    show();
-  });
-  return outcome;
-}
+import { prMutationRetryableCopyKey } from '@/lib/pr-review/merge/pr-operation-ledger';
+import { type ProviderPrRef, useProviderPrScopeOrNull } from '@/lib/pr-review/provider-pr-ref';
+import { ensureTermsAcceptedOutcome } from '@/lib/pr-review/ugc-terms-gate';
 
 type ReplyInputProps = {
   readonly owner: string;
@@ -233,11 +80,13 @@ export function ReplyInput({
   // Durable reply draft, keyed by account and thread. Nothing is saved or
   // restored while the user id is unknown.
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
-  const positionReplyDraftKey = prReplyDraftKey(owner, repo, number, commentId);
-  // Provider arms fold the collision-free ref identity into the key (identity
-  // rule 17); the GitHub bytes stay exactly as stored before this slice.
-  const replyDraftKey = providerPrScopedKey(provider?.ref, positionReplyDraftKey);
-  const draft = useFencedDraftLoad({ userId, isIdentityLoading, entityKey: replyDraftKey });
+  const providerScope = useProviderPrScopeOrNull();
+  // Provider arms fold the collision-free ref identity (rule 17) and live organization scope.
+  let replyDraftKey = prReplyDraftKey(owner, repo, number, commentId);
+  if (provider && provider.ref.platform !== 'github') {
+    replyDraftKey = `${providerPrScopedKey(provider.ref, replyDraftKey)}@org:${JSON.stringify(providerScope?.organizationId ?? null)}`;
+  }
+  const draft = useFencedReplyDraftLoad({ userId, isIdentityLoading, entityKey: replyDraftKey });
   useDraftFlushOnBackground(userId, replyDraftKey, true);
 
   // Seed the field once per identity/thread, during render, before the input
@@ -276,7 +125,7 @@ export function ReplyInput({
     if (connectionRefusesWrites()) {
       attempt.fail({
         kind: 'retryable',
-        message: t('prReview.operation.couldNotReply'),
+        message: t(prMutationRetryableCopyKey('reply')),
         // A local rejection with no toast owner: the inline box announces it,
         // like the composer's and the edit sheet's own validations.
         announce: 'here',

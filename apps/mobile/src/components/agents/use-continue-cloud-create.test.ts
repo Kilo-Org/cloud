@@ -67,8 +67,9 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({}),
 }));
 
-vi.mock('@/lib/operation-key', () => ({
-  useHoistedOperationKey: () => operationKeyMock,
+vi.mock('@/lib/app-actions/start-agent-operation-key', () => ({
+  getKey: (fingerprint: string) => operationKeyMock.getKey(fingerprint),
+  rotateKey: () => operationKeyMock.rotateKey(),
 }));
 
 vi.mock('@/lib/persist/use-mutation-outbox', () => ({
@@ -78,29 +79,11 @@ vi.mock('@/lib/persist/use-mutation-outbox', () => ({
 const putSharePayloadMock = vi.hoisted(() => vi.fn((_payload: unknown) => 'share-fork-1'));
 vi.mock('@/lib/share-payload', () => ({ putSharePayload: putSharePayloadMock }));
 
-// Mirror of the real retryability predicate (covered by its own suite); this
-// test only needs to distinguish one retryable and one terminal shape so the
-// hook's key/outbox behavior is exercised per branch.
-vi.mock('@/components/agents/mobile-session-manager', () => ({
-  isCloudPrepareRetryableError: (error: unknown) => {
-    const record = error as { data?: { code?: string }; code?: string; message?: string };
-    const code = record.data?.code ?? record.code;
-    if (code === undefined) {
-      return true;
-    }
-    if (code === 'CONFLICT') {
-      return record.message === 'creation_in_progress';
-    }
-    return new Set([
-      'INTERNAL_SERVER_ERROR',
-      'BAD_GATEWAY',
-      'SERVICE_UNAVAILABLE',
-      'GATEWAY_TIMEOUT',
-      'TIMEOUT',
-      'TOO_MANY_REQUESTS',
-    ]).has(code);
-  },
-}));
+vi.mock('@/components/agents/mobile-session-manager', async () => {
+  const { isCloudPrepareRetryableError } =
+    await import('@/components/agents/cloud-prepare-retryable');
+  return { isCloudPrepareRetryableError };
+});
 
 type RunContinue = ReturnType<typeof useContinueCloudCreate>;
 

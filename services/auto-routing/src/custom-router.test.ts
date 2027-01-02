@@ -113,6 +113,7 @@ vi.mock('./model-capabilities', async importOriginal => ({
 vi.mock('./classifier-config', async importOriginal => ({
   ...(await importOriginal<typeof ClassifierConfigModule>()),
   getClassifierModel: async () => 'test/classifier',
+  getConfiguredClassifierModel: async () => 'test/classifier',
   getDecisionLogSampleRate: async () => 0,
   getShadowRoutingTable: async () => null,
 }));

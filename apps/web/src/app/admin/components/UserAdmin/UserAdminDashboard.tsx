@@ -7,12 +7,13 @@ import {
   BreadcrumbSeparator,
 } from '@/components/ui/breadcrumb';
 import { UserAdminTabbedSections } from '@/app/admin/components/UserAdmin/UserAdminTabbedSections';
-import { getPromoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
-import { toGuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
+import type { GuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
 import { UtsAccountCanary } from './UtsAccountCanary';
 
-export async function UserAdminDashboard({ ...user }: UserDetailProps) {
-  const guiCreditCategories = (await getPromoCreditCategories()).map(toGuiCreditCategory);
+export function UserAdminDashboard({
+  promoCreditCategories,
+  ...user
+}: UserDetailProps & { promoCreditCategories: readonly GuiCreditCategory[] }) {
   const breadcrumbs = (
     <>
       <BreadcrumbItem>
@@ -29,7 +30,7 @@ export async function UserAdminDashboard({ ...user }: UserDetailProps) {
     <AdminPage breadcrumbs={breadcrumbs}>
       <div className="flex w-full flex-col gap-y-4">
         <UtsAccountCanary userId={user.id} />
-        <UserAdminTabbedSections {...user} promoCreditCategories={guiCreditCategories} />
+        <UserAdminTabbedSections {...user} promoCreditCategories={promoCreditCategories} />
       </div>
     </AdminPage>
   );

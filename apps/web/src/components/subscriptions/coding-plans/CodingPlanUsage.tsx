@@ -1,6 +1,5 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
 import { Gauge } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -8,7 +7,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { CodingPlanQuotaWindow } from '@/lib/coding-plans/usage-contract';
-import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
 import {
   formatCodingPlanQuotaPeriod,
@@ -18,21 +16,27 @@ import {
   isCodingPlanQuotaLow,
 } from './coding-plan-usage-format';
 
+export type CodingPlanUsageQueryState = {
+  data: { subscription: { windows: CodingPlanQuotaWindow[] } } | undefined;
+  isLoading: boolean;
+  isError: boolean;
+  isFetching: boolean;
+  error: unknown;
+  refetch: () => unknown;
+};
+
 export type CodingPlanUsageViewState =
   | { status: 'loading' }
   | { status: 'error'; onRetry?: () => void; isFetching?: boolean }
   | { status: 'ready'; windows: readonly CodingPlanQuotaWindow[] };
 
 export function CodingPlanUsage({
-  subscriptionId,
   variant,
+  query: usageQuery,
 }: {
-  subscriptionId: string;
   variant: 'compact' | 'full';
+  query: CodingPlanUsageQueryState;
 }) {
-  const trpc = useTRPC();
-  const usageQuery = useQuery(trpc.codingPlans.getUsage.queryOptions({ subscriptionId }));
-
   if (usageQuery.isLoading) {
     return <CodingPlanUsageView variant={variant} state={{ status: 'loading' }} />;
   }

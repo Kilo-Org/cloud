@@ -1,5 +1,5 @@
-import { withSentryConfig } from '@sentry/nextjs/config';
 import { resolve } from 'path';
+import { withKiloSentryConfig } from '../../packages/web-shared/sentry-next-config.mjs';
 
 const monorepoRoot = resolve(import.meta.dirname, '../..');
 
@@ -71,7 +71,7 @@ const nextConfig = {
       {
         key: 'Access-Control-Expose-Headers',
         value:
-          'Retry-After, retry-after-ms, WWW-Authenticate, x-should-retry, x-request-id, request-id, x-kilo-resolved-model',
+          'Retry-After, retry-after-ms, WWW-Authenticate, x-should-retry, x-request-id, request-id, x-kilo-resolved-model, x-kilo-credits-fallback',
       },
       { key: 'Access-Control-Max-Age', value: '86400' },
     ];
@@ -104,20 +104,4 @@ const nextConfig = {
   },
 };
 
-/** @type {import('@sentry/nextjs/config').SentryBuildOptions} */
-const sentryConfig = {
-  org: process.env.SENTRY_ORG,
-  project: process.env.SENTRY_PROJECT,
-  authToken: process.env.SENTRY_AUTH_TOKEN,
-  silent: !process.env.CI,
-  bundleSizeOptimizations: {
-    excludeDebugStatements: true,
-  },
-  telemetry: false,
-};
-
-const skipSentry = process.env.CI_SKIP_SENTRY === '1' && !process.env.SENTRY_AUTH_TOKEN;
-
-export default process.env.NODE_ENV === 'development' || skipSentry
-  ? nextConfig
-  : withSentryConfig(nextConfig, sentryConfig);
+export default withKiloSentryConfig(nextConfig);

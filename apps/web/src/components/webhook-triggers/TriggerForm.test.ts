@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { EnvironmentSummary } from '@kilocode/cloud-agent-profile';
@@ -10,6 +9,7 @@ import {
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import type * as EnvironmentHooks from '@/hooks/useCloudAgentEnvironments';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 import type { TriggerForm as TriggerFormComponent, TriggerFormProps } from './TriggerForm';
 
 const environmentsRefetch = jest.fn();
@@ -18,6 +18,7 @@ let capturedRepositoryProps: { onValueChange?: (value: string) => void } = {};
 let capturedModelProps: { onValueChange?: (value: string) => void } = {};
 let capturedVariantProps: { variants?: string[]; onClear?: () => void } = {};
 let capturedProfileProps: { onRepoDefaultsClick?: () => void } = {};
+let mockDialogCloseAutoFocus: ((event: { preventDefault: () => void }) => void) | undefined;
 
 jest.mock('@/hooks/useCloudAgentEnvironments', () => {
   const actual = jest.requireActual<typeof EnvironmentHooks>('@/hooks/useCloudAgentEnvironments');
@@ -37,7 +38,11 @@ jest.mock('@/components/auth/UtsSessionProvider', () => ({
     email: 'creator@example.com',
   }),
 }));
-jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
+jest.mock(
+  'lucide-react',
+  () =>
+    new Proxy({}, { get: () => (props: Record<string, unknown>) => createElement('svg', props) })
+);
 jest.mock('@/components/ui/card', () => ({
   Card: ({ children }: { children: React.ReactNode }) => createElement('div', {}, children),
   CardContent: ({ children }: { children: React.ReactNode }) => createElement('div', {}, children),
@@ -61,7 +66,20 @@ jest.mock('@/components/ui/label', () => ({
   Label: ({ children, ...props }: React.LabelHTMLAttributes<HTMLLabelElement>) =>
     createElement('label', props, children),
 }));
-jest.mock('@/components/ui/switch', () => ({ Switch: () => null }));
+jest.mock('@/components/ui/switch', () => ({
+  Switch: ({
+    onCheckedChange,
+    ...props
+  }: React.InputHTMLAttributes<HTMLInputElement> & {
+    onCheckedChange?: (checked: boolean) => void;
+  }) =>
+    createElement('input', {
+      ...props,
+      type: 'checkbox',
+      onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
+        onCheckedChange?.(event.target.checked),
+    }),
+}));
 jest.mock('@/components/ui/checkbox', () => ({
   Checkbox: ({
     onCheckedChange,
@@ -149,12 +167,21 @@ jest.mock('@/components/ui/select', () => ({
     ),
 }));
 jest.mock('@/components/ui/inline-delete-confirmation', () => ({
-  InlineDeleteConfirmation: () => null,
+  InlineDeleteConfirmation: ({ buttonText = 'Delete' }: { buttonText?: string }) =>
+    createElement('button', { type: 'button' }, buttonText),
 }));
 jest.mock('@/components/ui/dialog', () => ({
   Dialog: ({ children }: { children: React.ReactNode }) => createElement('div', {}, children),
-  DialogContent: ({ children }: { children: React.ReactNode }) =>
-    createElement('div', {}, children),
+  DialogContent: ({
+    children,
+    onCloseAutoFocus,
+  }: {
+    children: React.ReactNode;
+    onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+  }) => {
+    mockDialogCloseAutoFocus = onCloseAutoFocus;
+    return createElement('div', {}, children);
+  },
   DialogDescription: ({ children }: { children: React.ReactNode }) =>
     createElement('p', {}, children),
   DialogFooter: ({ children }: { children: React.ReactNode }) => createElement('div', {}, children),
@@ -313,6 +340,7 @@ jest.mock('./ScheduleBuilder', () => ({ ScheduleBuilder: () => null }));
 jest.mock('./TimezoneSelector', () => ({ TimezoneSelector: () => null }));
 
 beforeEach(() => {
+  mockDialogCloseAutoFocus = undefined;
   environmentsRefetch.mockReset();
   mockUseCloudAgentEnvironments.mockReset();
   mockUseCloudAgentEnvironments.mockReturnValue({
@@ -322,50 +350,6 @@ beforeEach(() => {
     refetch: environmentsRefetch,
   } as unknown as ReturnType<typeof EnvironmentHooks.useCloudAgentEnvironments>);
 });
-
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };
-};
-
-function installDom() {
-  const requireFromHere = createRequire(__filename);
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  const parsed = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const previous = new Map<string, unknown>();
-  for (const name of [
-    'React',
-    'window',
-    'document',
-    'HTMLElement',
-    'Element',
-    'Node',
-    'Event',
-    'IS_REACT_ACT_ENVIRONMENT',
-  ]) {
-    previous.set(name, globals[name]);
-  }
-  Object.assign(globals, {
-    React,
-    window: parsed.window,
-    document: parsed.document,
-    HTMLElement: (parsed.window as { HTMLElement: typeof HTMLElement }).HTMLElement,
-    Element: (parsed.window as { Element: typeof Element }).Element,
-    Node: (parsed.window as { Node: typeof Node }).Node,
-    Event: (parsed.window as { Event: typeof Event }).Event,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-  const container = parsed.document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    container: container as HTMLElement,
-    cleanup: () => {
-      for (const [name, value] of previous) globals[name] = value;
-    },
-  };
-}
 
 const models = [
   { id: 'alpha', name: 'Alpha', variants: ['high', 'none'] },
@@ -491,6 +475,22 @@ function changeValue(element: HTMLInputElement | HTMLTextAreaElement, value: str
   });
 }
 
+function setCheckbox(element: HTMLInputElement, checked: boolean) {
+  act(() => {
+    const reactPropsKey = Object.keys(element).find(key => key.startsWith('__reactProps'));
+    const reactProps = reactPropsKey
+      ? (
+          element as unknown as Record<
+            string,
+            { onChange?: (event: { target: { checked: boolean } }) => void }
+          >
+        )[reactPropsKey]
+      : undefined;
+    if (!reactProps?.onChange) throw new Error('checkbox change handler missing');
+    reactProps.onChange({ target: { checked } });
+  });
+}
+
 function expectSubmittedVariantToBeOmitted(onSubmit: jest.Mock<TriggerFormProps['onSubmit']>) {
   const [submission] = onSubmit.mock.calls.at(-1) ?? [];
   if (!submission) throw new Error('form submission missing');
@@ -550,7 +550,7 @@ describe('TriggerForm variants', () => {
   });
 
   function render(props: Partial<TriggerFormProps>) {
-    const dom = installDom();
+    const dom = installLinkedom({ globals: { React } });
     cleanup = dom.cleanup;
     root = createRoot(dom.container);
     const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
@@ -589,6 +589,24 @@ describe('TriggerForm variants', () => {
     expect(capturedVariantProps.onClear).toBe(variantOnClear);
     expect(capturedProfileProps.onRepoDefaultsClick).toBe(profileDefaultsClick);
     expect(capturedVariantProps.variants).toBe(variants);
+  });
+
+  it('restores focus to the Delete Trigger button when the delete dialog closes', () => {
+    const { container } = render({ onDelete: async () => {} });
+    const deleteButton = Array.from(container.querySelectorAll('button')).find(
+      candidate => candidate.textContent === 'Delete Trigger'
+    );
+    expect(deleteButton).toBeDefined();
+    const focusSpy = jest.spyOn(deleteButton!, 'focus');
+    const preventDefault = jest.fn();
+
+    expect(mockDialogCloseAutoFocus).toBeDefined();
+    act(() => {
+      mockDialogCloseAutoFocus?.({ preventDefault });
+    });
+
+    expect(preventDefault).toHaveBeenCalled();
+    expect(focusSpy).toHaveBeenCalled();
   });
 
   it.each(['architect', 'code', 'ask', 'debug', 'orchestrator', 'plan', 'build'])(
@@ -726,6 +744,103 @@ describe('TriggerForm variants', () => {
     expect(container.querySelector<HTMLInputElement>('#customAgentSlug')?.value).toBe('reviewer-2');
     submit(container);
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ mode: 'reviewer-2' }));
+  });
+
+  it('preserves in-progress edits, secret, and body schema when initialData is recreated with identical values', () => {
+    const schemaA = { type: 'object', properties: { a: { type: 'string' } } };
+    const schemaB = { type: 'object', properties: { b: { type: 'number' } } };
+    const { container, allProps, onSubmit } = render({
+      initialData: {
+        ...initialData(),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+        bodySchema: schemaA,
+      },
+    });
+
+    const prompt = container.querySelector<HTMLTextAreaElement>('#promptTemplate');
+    if (!prompt) throw new Error('prompt template missing');
+    changeValue(prompt, 'Edited prompt');
+
+    const secret = container.querySelector<HTMLInputElement>('#webhookAuthSecret');
+    if (!secret) throw new Error('webhook secret missing');
+    changeValue(secret, 'super-secret-value-123');
+
+    const textarea = container.querySelector<HTMLTextAreaElement>('#bodySchema');
+    if (!textarea) throw new Error('body schema textarea missing');
+    changeValue(textarea, JSON.stringify(schemaB));
+
+    act(() =>
+      root?.render(
+        createElement(TriggerForm, {
+          ...allProps,
+          initialData: {
+            ...initialData(),
+            webhookAuthConfigured: true,
+            webhookAuthHeader: 'x-webhook-secret',
+            bodySchema: { type: 'object', properties: { a: { type: 'string' } } },
+          },
+        })
+      )
+    );
+
+    expect(container.querySelector<HTMLTextAreaElement>('#promptTemplate')?.value).toBe(
+      'Edited prompt'
+    );
+    expect(container.querySelector<HTMLInputElement>('#webhookAuthSecret')?.value).toBe(
+      'super-secret-value-123'
+    );
+    expect(container.querySelector<HTMLTextAreaElement>('#bodySchema')?.value).toBe(
+      JSON.stringify(schemaB)
+    );
+
+    submit(container);
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        promptTemplate: 'Edited prompt',
+        webhookAuth: {
+          enabled: true,
+          header: 'x-webhook-secret',
+          secret: 'super-secret-value-123',
+        },
+        bodySchema: schemaB,
+      })
+    );
+  });
+
+  it('resets body schema edits on a real initialData change even when bodySchema stays null', () => {
+    const { container, allProps, onSubmit } = render({
+      initialData: { ...initialData(), bodySchema: null },
+    });
+    const checkbox = container.querySelector<HTMLInputElement>('#bodyValidationEnabled');
+    if (!checkbox) throw new Error('body validation checkbox missing');
+    setCheckbox(checkbox, true);
+
+    const textarea = container.querySelector<HTMLTextAreaElement>('#bodySchema');
+    if (!textarea) throw new Error('body schema textarea missing');
+    changeValue(
+      textarea,
+      JSON.stringify({ type: 'object', properties: { b: { type: 'number' } } })
+    );
+
+    act(() =>
+      root?.render(
+        createElement(TriggerForm, {
+          ...allProps,
+          initialData: {
+            ...initialData(),
+            promptTemplate: 'Changed from server',
+            bodySchema: null,
+          },
+        })
+      )
+    );
+
+    expect(container.querySelector('#bodySchema')).toBeNull();
+    submit(container);
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ bodySchema: null, promptTemplate: 'Changed from server' })
+    );
   });
 
   it('does not offer creator mode for personal triggers', () => {
@@ -949,7 +1064,7 @@ describe('TriggerForm sandbox allocation', () => {
   });
 
   function render(props: Partial<TriggerFormProps>) {
-    const dom = installDom();
+    const dom = installLinkedom({ globals: { React } });
     cleanup = dom.cleanup;
     root = createRoot(dom.container);
     const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
@@ -1329,7 +1444,7 @@ describe('TriggerForm environments', () => {
   });
 
   function render(props: Partial<TriggerFormProps>) {
-    const dom = installDom();
+    const dom = installLinkedom({ globals: { React } });
     cleanup = dom.cleanup;
     root = createRoot(dom.container);
     const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
@@ -1565,7 +1680,7 @@ describe('TriggerForm save and invoke', () => {
   });
 
   function render(props: Partial<TriggerFormProps>) {
-    const dom = installDom();
+    const dom = installLinkedom({ globals: { React } });
     cleanup = dom.cleanup;
     root = createRoot(dom.container);
     const onSubmit = jest.fn<TriggerFormProps['onSubmit']>().mockResolvedValue(undefined);
@@ -1736,5 +1851,565 @@ describe('TriggerForm save and invoke', () => {
 
     expect(mounted.onSubmit).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith('Please fix form errors before submitting');
+  });
+
+  it('omits isActive when editing another field without toggling activation', () => {
+    const { container, onSubmit } = render({ initialData: initialData('high') });
+    const prompt = container.querySelector<HTMLTextAreaElement>('#promptTemplate');
+    if (!prompt) throw new Error('prompt template missing');
+    changeValue(prompt, 'Edited prompt');
+
+    submit(container);
+
+    const [submission] = onSubmit.mock.calls.at(-1) ?? [];
+    if (!submission) throw new Error('form submission missing');
+    expect(submission.isActive).toBeUndefined();
+  });
+
+  it.each([
+    [true, false],
+    [false, true],
+  ])(
+    'submits isActive when the toggle changes from %s to %s',
+    (initialIsActive, toggledIsActive) => {
+      const { container, onSubmit } = render({
+        initialData: { ...initialData('high'), isActive: initialIsActive },
+      });
+      const toggle = container.querySelector<HTMLInputElement>('#isActive');
+      if (!toggle) throw new Error('activation toggle missing');
+      setCheckbox(toggle, toggledIsActive);
+
+      submit(container);
+
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ isActive: toggledIsActive }));
+    }
+  );
+});
+
+describe('TriggerForm webhook authentication', () => {
+  let root: Root | undefined;
+  let cleanup: (() => void) | undefined;
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+  });
+
+  function render(props: Partial<TriggerFormProps>) {
+    const dom = installLinkedom({ globals: { React } });
+    cleanup = dom.cleanup;
+    root = createRoot(dom.container);
+    const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
+    onSubmit.mockResolvedValue(undefined);
+    const allProps: TriggerFormProps = {
+      mode: 'edit',
+      initialData: initialData('high', 'webhook'),
+      repositories: [],
+      models,
+      onSubmit,
+      ...props,
+    };
+    act(() => root?.render(createElement(TriggerForm, allProps)));
+    return { container: dom.container, onSubmit, allProps };
+  }
+
+  it('omits unchanged authentication in edit submissions', async () => {
+    const unauthenticated = render({
+      initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+    });
+    submit(unauthenticated.container);
+    await act(async () => Promise.resolve());
+    const [disabledSubmission] = unauthenticated.onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(disabledSubmission as object, 'webhookAuth')).toBe(false);
+
+    act(() => root?.unmount());
+    const scheduled = render({
+      initialData: {
+        ...initialData('high', 'scheduled'),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+      },
+    });
+    submit(scheduled.container);
+    await act(async () => Promise.resolve());
+    const [scheduledSubmission] = scheduled.onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(scheduledSubmission as object, 'webhookAuth')).toBe(false);
+
+    act(() => root?.unmount());
+    const unchanged = render({
+      initialData: {
+        ...initialData('high', 'webhook'),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'X-Webhook-Secret',
+      },
+    });
+    submit(unchanged.container);
+    await act(async () => Promise.resolve());
+    const [unchangedSubmission] = unchanged.onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(unchangedSubmission as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('sends explicit disable only when authentication was configured', async () => {
+    const configured = render({
+      initialData: {
+        ...initialData('high', 'webhook'),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+      },
+    });
+    const toggle = configured.container.querySelector<HTMLInputElement>('#webhookAuthEnabled');
+    if (!toggle) throw new Error('webhook auth toggle missing');
+    setCheckbox(toggle, false);
+    submit(configured.container);
+    await act(async () => Promise.resolve());
+    expect(configured.onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ webhookAuth: { enabled: false } })
+    );
+
+    act(() => root?.unmount());
+    const unconfigured = render({
+      initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+    });
+    submit(unconfigured.container);
+    await act(async () => Promise.resolve());
+    const [submission] = unconfigured.onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(submission as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('emits enable, header change, and secret rotation updates', async () => {
+    const unconfigured = render({
+      initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+    });
+    const toggle = unconfigured.container.querySelector<HTMLInputElement>('#webhookAuthEnabled');
+    if (!toggle) throw new Error('webhook auth toggle missing');
+    setCheckbox(toggle, true);
+    const headerInput =
+      unconfigured.container.querySelector<HTMLInputElement>('#webhookAuthHeader');
+    const secretInput =
+      unconfigured.container.querySelector<HTMLInputElement>('#webhookAuthSecret');
+    if (!headerInput || !secretInput) throw new Error('webhook auth inputs missing');
+    changeValue(headerInput, 'x-new-header');
+    changeValue(secretInput, '0123456789abcdef');
+    submit(unconfigured.container);
+    await act(async () => Promise.resolve());
+    expect(unconfigured.onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhookAuth: { enabled: true, header: 'x-new-header', secret: '0123456789abcdef' },
+      })
+    );
+
+    act(() => root?.unmount());
+    const configured = render({
+      initialData: {
+        ...initialData('high', 'webhook'),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+      },
+    });
+    const configuredHeader =
+      configured.container.querySelector<HTMLInputElement>('#webhookAuthHeader');
+    if (!configuredHeader) throw new Error('webhook auth header missing');
+    changeValue(configuredHeader, 'x-rotated-header');
+    submit(configured.container);
+    await act(async () => Promise.resolve());
+    expect(configured.onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhookAuth: { enabled: true, header: 'x-rotated-header' },
+      })
+    );
+
+    act(() => root?.unmount());
+    const rotated = render({
+      initialData: {
+        ...initialData('high', 'webhook'),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+      },
+    });
+    const rotatedSecret = rotated.container.querySelector<HTMLInputElement>('#webhookAuthSecret');
+    if (!rotatedSecret) throw new Error('webhook auth secret missing');
+    changeValue(rotatedSecret, 'fedcba9876543210');
+    submit(rotated.container);
+    await act(async () => Promise.resolve());
+    expect(rotated.onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhookAuth: { enabled: true, header: 'x-webhook-secret', secret: 'fedcba9876543210' },
+      })
+    );
+  });
+
+  it('omits authentication after toggling off and back on or resetting changed edit data', async () => {
+    const toggled = render({
+      initialData: {
+        ...initialData('high', 'webhook'),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+      },
+    });
+    const toggle = toggled.container.querySelector<HTMLInputElement>('#webhookAuthEnabled');
+    if (!toggle) throw new Error('webhook auth toggle missing');
+    setCheckbox(toggle, false);
+    setCheckbox(toggle, true);
+    submit(toggled.container);
+    await act(async () => Promise.resolve());
+    const [toggledSubmission] = toggled.onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(toggledSubmission as object, 'webhookAuth')).toBe(false);
+
+    act(() => root?.unmount());
+    const reset = render({
+      initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+    });
+    act(() =>
+      root?.render(
+        createElement(TriggerForm, {
+          ...reset.allProps,
+          initialData: {
+            ...initialData('high', 'webhook'),
+            webhookAuthConfigured: true,
+            webhookAuthHeader: 'x-webhook-secret',
+          },
+        })
+      )
+    );
+    submit(reset.container);
+    await act(async () => Promise.resolve());
+    const [resetSubmission] = reset.onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(resetSubmission as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('omits authentication when a refetch clears configured auth', async () => {
+    const form = render({
+      initialData: {
+        ...initialData('high', 'webhook'),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+      },
+    });
+    act(() =>
+      root?.render(
+        createElement(TriggerForm, {
+          ...form.allProps,
+          initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+        })
+      )
+    );
+    submit(form.container);
+    await act(async () => Promise.resolve());
+    const [submission] = form.onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(submission as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('omits authentication when a refetch enables configured auth before the form state commits', async () => {
+    const dom = installLinkedom({ globals: { React } });
+    cleanup = dom.cleanup;
+    root = createRoot(dom.container);
+    const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
+    onSubmit.mockResolvedValue(undefined);
+    const baseProps: TriggerFormProps = {
+      mode: 'edit',
+      initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+      repositories: [],
+      models,
+      onSubmit,
+    };
+    let currentInitialData = baseProps.initialData;
+    let submitOnNextCommit = false;
+    function Probe() {
+      React.useEffect(() => {
+        if (!submitOnNextCommit) return;
+        submitOnNextCommit = false;
+        const formElement = dom.container.querySelector('form');
+        if (!formElement) throw new Error('form not found');
+        formElement.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      }, [currentInitialData]);
+      return createElement(TriggerForm, { ...baseProps, initialData: currentInitialData });
+    }
+
+    act(() => root?.render(createElement(Probe)));
+    currentInitialData = {
+      ...initialData('high', 'webhook'),
+      webhookAuthConfigured: true,
+      webhookAuthHeader: 'x-webhook-secret',
+    };
+    submitOnNextCommit = true;
+    act(() => root?.render(createElement(Probe)));
+    await act(async () => Promise.resolve());
+
+    const [submission] = onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(submission as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('keeps create mode authentication updates', async () => {
+    const enabled = render({
+      mode: 'create',
+      initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+    });
+    const toggle = enabled.container.querySelector<HTMLInputElement>('#webhookAuthEnabled');
+    if (!toggle) throw new Error('webhook auth toggle missing');
+    setCheckbox(toggle, true);
+    const headerInput = enabled.container.querySelector<HTMLInputElement>('#webhookAuthHeader');
+    const secretInput = enabled.container.querySelector<HTMLInputElement>('#webhookAuthSecret');
+    if (!headerInput || !secretInput) throw new Error('webhook auth inputs missing');
+    changeValue(headerInput, 'x-create-header');
+    changeValue(secretInput, '0123456789abcdef');
+    submit(enabled.container);
+    await act(async () => Promise.resolve());
+    expect(enabled.onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhookAuth: {
+          enabled: true,
+          header: 'x-create-header',
+          secret: '0123456789abcdef',
+        },
+      })
+    );
+
+    act(() => root?.unmount());
+    const disabled = render({
+      mode: 'create',
+      initialData: { ...initialData('high', 'scheduled'), webhookAuthConfigured: false },
+    });
+    submit(disabled.container);
+    await act(async () => Promise.resolve());
+    expect(disabled.onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ webhookAuth: { enabled: false } })
+    );
+  });
+});
+
+describe('TriggerForm webhook URL copy accessibility', () => {
+  const inboundUrl = 'https://example.com/api/webhooks/daily-report';
+  let root: Root | undefined;
+  let cleanup: (() => void) | undefined;
+  let originalNavigator: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask'] });
+    originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  });
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+    jest.useRealTimers();
+    if (originalNavigator) {
+      Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    }
+  });
+
+  function installClipboard(writeText: jest.Mock<(url: string) => Promise<void>>) {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { clipboard: { writeText } },
+    });
+  }
+
+  function render() {
+    const dom = installLinkedom({ globals: { React } });
+    cleanup = dom.cleanup;
+    root = createRoot(dom.container);
+    const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
+    onSubmit.mockResolvedValue(undefined);
+    const props: TriggerFormProps = {
+      mode: 'edit',
+      initialData: initialData('high', 'webhook'),
+      repositories: [],
+      models,
+      inboundUrl,
+      onSubmit,
+    };
+    act(() => root?.render(createElement(TriggerForm, props)));
+    return { container: dom.container };
+  }
+
+  function getCopyButton(container: HTMLElement) {
+    const button = container.querySelector<HTMLButtonElement>('button[title="Copy webhook URL"]');
+    if (!button) throw new Error('webhook URL copy button missing');
+    return button;
+  }
+
+  function getStatus(container: HTMLElement) {
+    const status = container.querySelector<HTMLElement>('[role="status"]');
+    if (!status) throw new Error('copy status live region missing');
+    return status;
+  }
+
+  it('exposes an accessible name, decorative hidden icons, and a persistent polite status region', () => {
+    const { container } = render();
+    const button = getCopyButton(container);
+
+    expect(button.getAttribute('type')).toBe('button');
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(button.disabled).toBe(false);
+    expect(button.getAttribute('tabindex')).toBeNull();
+    expect(button.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+
+    const status = getStatus(container);
+    expect(status.getAttribute('aria-live')).toBe('polite');
+    expect(status.getAttribute('aria-atomic')).toBe('true');
+    expect(status.textContent).toBe('');
+  });
+
+  it('announces a successful copy and resets after 2000ms', async () => {
+    const writeText = jest.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined);
+    const { container } = render();
+    installClipboard(writeText);
+    const button = getCopyButton(container);
+
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(writeText).toHaveBeenCalledWith(inboundUrl);
+    expect(button.getAttribute('aria-label')).toBe('Webhook URL copied');
+    expect(button.getAttribute('title')).toBe('Webhook URL copied');
+    expect(button.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    expect(getStatus(container).textContent).toBe('Webhook URL copied to clipboard');
+
+    act(() => {
+      jest.advanceTimersByTime(2000);
+    });
+
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(getStatus(container).textContent).toBe('');
+  });
+
+  it('does not show or announce copied state when the clipboard write fails', async () => {
+    const writeText = jest
+      .fn<(url: string) => Promise<void>>()
+      .mockRejectedValue(new Error('clipboard unavailable'));
+    const { container } = render();
+    jest.mocked(toast.error).mockClear();
+    installClipboard(writeText);
+    const button = getCopyButton(container);
+
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(getStatus(container).textContent).toBe('');
+    expect(toast.error).toHaveBeenCalledWith('Failed to copy URL');
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('clears a pending reset timer when a later copy fails and on unmount', async () => {
+    const writeText = jest
+      .fn<(url: string) => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('clipboard unavailable'));
+    const { container } = render();
+    installClipboard(writeText);
+    const button = getCopyButton(container);
+
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getStatus(container).textContent).toBe('Webhook URL copied to clipboard');
+
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(getStatus(container).textContent).toBe('');
+    expect(jest.getTimerCount()).toBe(0);
+
+    writeText.mockResolvedValueOnce(undefined);
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(jest.getTimerCount()).toBe(1);
+    act(() => root?.unmount());
+    root = undefined;
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('ignores stale overlapping copy outcomes and lets the latest copy own the timer', async () => {
+    let rejectFirst!: (error: Error) => void;
+    const first = new Promise<void>((_resolve, reject) => {
+      rejectFirst = reject;
+    });
+    const second = Promise.resolve();
+    let resolveThird!: () => void;
+    const third = new Promise<void>(resolve => {
+      resolveThird = resolve;
+    });
+    const fourth = Promise.reject(new Error('clipboard unavailable'));
+    fourth.catch(() => {});
+    const writeText = jest
+      .fn<(url: string) => Promise<void>>()
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(second)
+      .mockReturnValueOnce(third)
+      .mockReturnValueOnce(fourth);
+    const { container } = render();
+    installClipboard(writeText);
+    const button = getCopyButton(container);
+
+    await act(async () => {
+      button.click();
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(getStatus(container).textContent).toBe('Webhook URL copied to clipboard');
+    expect(jest.getTimerCount()).toBe(1);
+
+    await act(async () => {
+      rejectFirst(new Error('stale clipboard failure'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getStatus(container).textContent).toBe('Webhook URL copied to clipboard');
+    expect(jest.getTimerCount()).toBe(1);
+
+    act(() => {
+      jest.advanceTimersByTime(2000);
+    });
+    expect(getStatus(container).textContent).toBe('');
+
+    await act(async () => {
+      button.click();
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(4);
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(jest.getTimerCount()).toBe(0);
+
+    await act(async () => {
+      resolveThird();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(getStatus(container).textContent).toBe('');
+    expect(jest.getTimerCount()).toBe(0);
   });
 });

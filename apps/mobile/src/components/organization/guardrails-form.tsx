@@ -26,16 +26,15 @@ import { type SettingsSaveFailure, settingsSaveStatus } from '@/lib/organization
 import { orgGuardrailsFormDraftKey } from '@/lib/persist/drafts';
 import { useFormDraft } from '@/lib/persist/use-form-draft';
 import { knownServerErrorMessage } from '@/lib/server-error-copy';
+import { readTrpcErrorField } from '@/lib/trpc-error';
 
 /**
  * The guardrails form: the dirty draft, its save, and the keep-editing gate.
  *
  * The web page autosaves; the phone saves on request, so a flaky connection
- * cannot half-apply a configuration. The keep-editing gate reads a ref the
- * removal handler cannot recompute, so every draft change reports the next
- * dirty state to it, the same shape mode-form's `syncDirty` uses for its
- * event-driven form; Back while the draft holds edits asks Keep editing /
- * Discard, and a settled save (or Cancel) disarms it.
+ * cannot half-apply a configuration. The keep-editing gate derives its phase
+ * from the live draft comparison on every render; Back while the draft holds
+ * edits asks Keep editing / Discard, and a settled save (or Cancel) disarms it.
  *
  * The draft also lives in the account-scoped encrypted store: a device language
  * change that flips the text direction reloads the bundle, which kills this tree
@@ -48,11 +47,13 @@ export function GuardrailsForm({
   organizationId,
   canManageBilling = false,
   data,
+  onReload,
 }: Readonly<{
   organizationId: string;
   /** Whether the reader may change the plan; it picks the refusal's sentence. */
   canManageBilling?: boolean;
   data: OrgGuardrails;
+  onReload?: () => Promise<OrgGuardrails | undefined>;
 }>) {
   const { t } = useTranslation();
   // The screen resolves the reader's role once and hands it down: this form
@@ -71,9 +72,14 @@ export function GuardrailsForm({
     [data.enabled, data.group_id, data.detectors]
   );
   const serverKey = useMemo(() => configKey(config), [config]);
+  const serverVersion = data.version;
   const [syncedKey, setSyncedKey] = useState(serverKey);
-  const [baseline, setBaseline] = useState(() => toDraft(config));
-  const [draft, setDraft] = useState(() => toDraft(config));
+  const [syncedVersion, setSyncedVersion] = useState(serverVersion);
+  const lastServerRef = useRef({ key: serverKey, version: serverVersion });
+  const [baseline, setBaseline] = useState(() => toDraft(config, serverVersion));
+  const [draft, setDraft] = useState(() => toDraft(config, serverVersion));
+  const [hasConflict, setHasConflict] = useState(false);
+  const [isReloading, setIsReloading] = useState(false);
   const dirty = useMemo(() => !draftsEqual(draft, baseline), [draft, baseline]);
   // An edit has to build on the latest draft, including one a refetch rebased,
   // rather than the one its render closed over, so both writers keep this ref in
@@ -109,6 +115,7 @@ export function GuardrailsForm({
   // takes it.
   const guard = useMetadataLeaveGuard({
     enabled: true,
+    isDirty: () => dirty,
     saving,
     // A confirmed Discard is the person dropping the draft on purpose, whether
     // or not the store has answered: `clear` writes through while loading.
@@ -123,33 +130,44 @@ export function GuardrailsForm({
       return;
     }
     restoredRef.current = true;
+    // A draft stored by a build before versions existed has no trustworthy
+    // base version, so it stays stale until the person reloads the server copy.
     replaceDraft(restoredDraft);
-    guard.handleDirtyChange(!draftsEqual(restoredDraft, baseline));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
-  }, [restoredDraft, guard, baseline]);
+  }, [restoredDraft]);
 
   // A refetch that moved the server's configuration rebases the form, unless
-  // the form holds edits of its own: those win, and the next save replaces the
-  // newer settings. The guard follows the post-rebase state: a rebased clean
-  // draft becomes `next`, so it reports clean and Back never asks; a draft
-  // that keeps its edits reports dirty against the new configuration.
-  if (serverKey !== syncedKey) {
-    setSyncedKey(serverKey);
-    const next = toDraft(config);
-    const clean = !dirty;
-    setBaseline(next);
-    if (clean) {
-      replaceDraft(next);
+  // the form holds edits of its own or a save is in flight: those win, and the
+  // next save sends their original base version, so the server refuses to
+  // replace the newer settings. A rebased clean draft becomes `next`; a draft
+  // that keeps its edits stays dirty and stale against the newer version until
+  // the person reloads. While a save is in flight its settled result adopts the
+  // baseline it produced, so a stray refetch cannot make the draft stale mid-save.
+  const serverChanged =
+    lastServerRef.current.key !== serverKey || lastServerRef.current.version !== serverVersion;
+  if (!saving && serverChanged) {
+    lastServerRef.current = { key: serverKey, version: serverVersion };
+    if (serverKey !== syncedKey || serverVersion !== syncedVersion) {
+      setSyncedKey(serverKey);
+      setSyncedVersion(serverVersion);
+      const next = toDraft(config, serverVersion);
+      const clean = !dirty;
+      setBaseline(next);
+      if (clean) {
+        replaceDraft(next);
+      }
     }
-    guard.handleDirtyChange(!clean && !draftsEqual(draft, next));
   }
 
   const issues = guardrailsIssues(draft);
   const firstIssue = issues[0];
+  const isStale = hasConflict || draft.version !== baseline.version;
+  const editRevisionRef = useRef(0);
   const editDraft = (update: (current: GuardrailsDraft) => GuardrailsDraft) => {
     clearWhere(() => true);
     const next = update(draftRef.current);
     draftRef.current = next;
+    editRevisionRef.current += 1;
     // An edit owns the form: a stored draft that lands later must not replace
     // the fields the person has already typed into.
     touchedRef.current = true;
@@ -157,20 +175,25 @@ export function GuardrailsForm({
     // The whole draft, on every edit: a reload may follow any of them, and the
     // hook writes through while it still reports `loading`.
     formDraft.save(next);
-    guard.handleDirtyChange(!draftsEqual(next, baseline));
   };
 
+  const saveAttemptRef = useRef(0);
   const onSave = async () => {
+    if (isStale || saving || isReloading) {
+      return;
+    }
     const attempt = begin();
     if (attempt === null) {
       return;
     }
+    const attemptId = saveAttemptRef.current + 1;
+    saveAttemptRef.current = attemptId;
     try {
       const result = await save.mutateAsync({
         organizationId,
         ...buildUpdateInput(draft),
       });
-      if (!attempt.owns()) {
+      if (!attempt.owns() || attemptId !== saveAttemptRef.current) {
         return;
       }
       const saved: OrgGuardrailsConfig = {
@@ -178,31 +201,88 @@ export function GuardrailsForm({
         group_id: result.group_id,
         detectors: result.detectors,
       };
+      const savedDraft = toDraft(saved, result.version);
       setSyncedKey(configKey(saved));
-      const savedDraft = toDraft(saved);
+      setSyncedVersion(result.version);
       setBaseline(savedDraft);
       replaceDraft(savedDraft);
+      setHasConflict(false);
       // The draft became the saved record; nothing is left to restore.
       restoredRef.current = true;
       formDraft.clear();
-      guard.handleDirtyChange(false);
       attempt.succeed();
     } catch (error) {
+      if (!attempt.owns() || attemptId !== saveAttemptRef.current) {
+        return;
+      }
+      const conflict = readTrpcErrorField(error, 'code') === 'CONFLICT';
+      if (conflict) {
+        setHasConflict(true);
+      }
+      const failureMessage =
+        knownServerErrorMessage(error, canManageBilling, 'absent') ??
+        t('organizationGuardrails.statusFailed');
       attempt.fail({
         kind: 'save-failed',
-        message:
-          knownServerErrorMessage(error, canManageBilling, 'absent') ??
-          t('organizationGuardrails.statusFailed'),
+        message: conflict ? t('prReview.mutationError.conflict') : failureMessage,
       });
+      if (conflict && onReload) {
+        try {
+          await onReload();
+        } catch {
+          // The conflict stays on screen so the person can retry the reload.
+        }
+      }
     }
   };
 
-  const statusMessage = settingsSaveStatus({
-    t,
-    feedback,
-    draftIsDirty: dirty,
-    blockingIssue: firstIssue === undefined ? null : issueMessage(t, firstIssue),
-  });
+  const reloadLatest = async () => {
+    if (isReloading || saving) {
+      return;
+    }
+    const attemptId = saveAttemptRef.current + 1;
+    saveAttemptRef.current = attemptId;
+    const editRevision = editRevisionRef.current;
+    setIsReloading(true);
+    try {
+      const latest = onReload ? await onReload() : data;
+      if (
+        !latest ||
+        attemptId !== saveAttemptRef.current ||
+        editRevision !== editRevisionRef.current
+      ) {
+        return;
+      }
+      const latestConfig: OrgGuardrailsConfig = {
+        enabled: latest.enabled,
+        group_id: latest.group_id,
+        detectors: latest.detectors,
+      };
+      const next = toDraft(latestConfig, latest.version);
+      setSyncedKey(configKey(latestConfig));
+      setSyncedVersion(latest.version);
+      setBaseline(next);
+      replaceDraft(next);
+      setHasConflict(false);
+      clearWhere(() => true);
+      touchedRef.current = false;
+      restoredRef.current = true;
+      formDraft.clear();
+    } catch {
+      // The stale form stays as it was so the person can retry the reload.
+    } finally {
+      setIsReloading(false);
+    }
+  };
+
+  const statusMessage = isStale
+    ? t('prReview.mutationError.conflict')
+    : settingsSaveStatus({
+        t,
+        feedback,
+        draftIsDirty: dirty,
+        blockingIssue: firstIssue === undefined ? null : issueMessage(t, firstIssue),
+      });
 
   return (
     <View className="gap-6">
@@ -219,7 +299,7 @@ export function GuardrailsForm({
         key={`input-${draftGeneration}`}
         draft={draft}
         groups={groups}
-        disabled={saving}
+        disabled={saving || isReloading}
         onChange={editDraft}
       />
 
@@ -229,10 +309,20 @@ export function GuardrailsForm({
         <View className="min-h-5 justify-center">
           <AccessibleStatus
             message={statusMessage}
-            tone={feedback.status === 'failed' ? 'error' : 'status'}
+            tone={isStale || feedback.status === 'failed' ? 'error' : 'status'}
             className="text-sm"
           />
         </View>
+        {isStale ? (
+          <Button
+            variant="outline"
+            disabled={isReloading || saving}
+            loading={isReloading}
+            onPress={() => void reloadLatest()}
+          >
+            <Text>{t('common.refresh')}</Text>
+          </Button>
+        ) : null}
         <View className="flex-row gap-3">
           <Button
             variant="outline"
@@ -240,11 +330,11 @@ export function GuardrailsForm({
             disabled={!dirty || saving}
             onPress={() => {
               clearWhere(() => true);
+              setHasConflict(false);
               // Cancel drops the draft on purpose, so the stored copy goes too.
               touchedRef.current = true;
               formDraft.clear();
               replaceDraft(baseline);
-              guard.handleDirtyChange(false);
             }}
           >
             <Text>{t('common.cancel')}</Text>
@@ -252,7 +342,7 @@ export function GuardrailsForm({
           <Button
             className="flex-1"
             loading={saving}
-            disabled={!dirty || saving || issues.length > 0}
+            disabled={!dirty || saving || issues.length > 0 || isStale}
             onPress={() => void onSave()}
           >
             <Text>{t('common.save')}</Text>

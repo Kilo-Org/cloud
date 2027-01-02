@@ -10,6 +10,7 @@ import {
   buildAppShellTargetPath,
   isAppShellPath,
   isAppShellPlatform,
+  parseAppShellTarget,
 } from './shell-paths';
 
 const ORGANIZATION_ID = '00000000-0000-4000-8000-000000000001';
@@ -95,6 +96,44 @@ describe('appShellTargetSchema', () => {
       appShellTargetSchema.safeParse({ page: 'github-app', organizationId: '../../credits' })
         .success
     ).toBe(false);
+  });
+});
+
+describe('parseAppShellTarget', () => {
+  it('accepts valid targets from URL search params and search param records', () => {
+    const expected = { page: 'github-app', organizationId: ORGANIZATION_ID } as const;
+    expect(
+      parseAppShellTarget(
+        new URLSearchParams({ page: 'github-app', organizationId: ORGANIZATION_ID })
+      )
+    ).toEqual(expected);
+    expect(parseAppShellTarget({ page: 'github-app', organizationId: ORGANIZATION_ID })).toEqual(
+      expected
+    );
+  });
+
+  it('refuses repeated keys in URL search params, including keys outside the schema', () => {
+    expect(
+      parseAppShellTarget(new URLSearchParams('page=connected-accounts&page=github-app'))
+    ).toBeNull();
+    expect(
+      parseAppShellTarget(new URLSearchParams('page=connected-accounts&extra=1&extra=2'))
+    ).toBeNull();
+  });
+
+  it('refuses array values in search param records', () => {
+    expect(parseAppShellTarget({ page: ['connected-accounts', 'github-app'] })).toBeNull();
+    expect(parseAppShellTarget({ page: 'connected-accounts', extra: ['a', 'b'] })).toBeNull();
+  });
+
+  it('refuses unknown pages and malformed organization ids', () => {
+    expect(parseAppShellTarget({ page: 'credits' })).toBeNull();
+    expect(parseAppShellTarget({ page: 'github-app', organizationId: 'not-a-uuid' })).toBeNull();
+    expect(
+      parseAppShellTarget(
+        new URLSearchParams({ page: 'github-app', organizationId: '../../credits' })
+      )
+    ).toBeNull();
   });
 });
 

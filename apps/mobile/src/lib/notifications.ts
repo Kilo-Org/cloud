@@ -3,7 +3,7 @@ import * as BackgroundTask from 'expo-background-task';
 import expoConstants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
-import * as TaskManager from 'expo-task-manager';
+import type * as TaskManager from 'expo-task-manager';
 import { AppState, Platform } from 'react-native';
 import { z } from 'zod';
 
@@ -19,6 +19,7 @@ import {
   NOTIFICATION_PERMISSION_RESPONDED_EVENT,
   NOTIFICATION_TOKEN_UPDATED_EVENT,
 } from '@kilocode/app-shared/analytics';
+import { readTrpcErrorEnvelopeData } from '@kilocode/app-shared/control-plane';
 import {
   buildOpaqueScopeKey,
   GLANCEABLE_TERMINAL_MS,
@@ -57,11 +58,16 @@ import {
   getGlanceableSnapshotForSignedInScope,
   getLastGlanceableSnapshot,
   getLocalScopeKey,
+  getRestoredSignedInScope,
   persistGlanceableSink,
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
 import { setNotificationPermissionGrantedValue } from '@/lib/glanceable/live-activity-switch';
-import { getActiveUserId, getSelectedOrganizationId } from '@/lib/glanceable/scope';
+import {
+  getActiveUserId,
+  getSelectedOrganizationId,
+  readSignedInScope,
+} from '@/lib/glanceable/scope';
 import {
   getGlanceableSinks,
   type GlanceableSink,
@@ -70,14 +76,19 @@ import {
 import { publishTrayOnce } from '@/lib/glanceable/tray-refresh';
 import { readWaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { chainSave } from '@/lib/hooks/save-chain';
+import {
+  refreshLiveActivityPreference,
+  whenLiveActivityPreferenceLoaded,
+} from '@/lib/hooks/use-live-activity-preference';
 import { isAccountBlockedTrpcError, isPermissionDeniedError } from '@/lib/trpc-error';
 import { getDndAccessGranted } from '@/glanceable-android/live-update';
 import { i18n } from '@/i18n';
 import { setPendingDeepLink } from './deep-link-launch';
-import { BACKGROUND_NOTIFICATION_TASK } from './notification-background-task';
+import { registerNotificationBackgroundTask } from './notification-background-task';
 import {
   handleNeedsInputNotificationResponse,
   isNeedsInputActionIdentifier,
+  isNeedsInputAnswerActionIdentifier,
   type NeedsInputActionDeps,
   pendingDeepLinkOptionsForData,
   restoreReplyDraftFromData,
@@ -90,6 +101,9 @@ import {
   readNeedsInputPresentation,
 } from './needs-input-presentation';
 import { ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY } from './storage-keys';
+
+/** The single cache key every surface reads and invalidates for the device push token. */
+export const DEVICE_PUSH_TOKEN_QUERY_KEY = ['devicePushToken'] as const;
 
 const easConfigSchema = z.object({ projectId: z.string().min(1) });
 
@@ -240,10 +254,18 @@ export async function applyGlanceablePushData(
     return false;
   }
 
-  const [organizationId, userId] = await Promise.all([
-    getSelectedOrganizationId(),
-    getActiveUserId(),
-  ]);
+  const restoredScope = getRestoredSignedInScope();
+  let organizationId: string | null = null;
+  let userId: string | null = null;
+  if (restoredScope?.status === 'known') {
+    // A headless handler restored the persisted state just before applying the
+    // push. The restore already read both identity hints; reuse them instead of
+    // paying for another pair of keychain round trips.
+    organizationId = restoredScope.organizationId;
+    userId = restoredScope.userId;
+  } else {
+    [organizationId, userId] = await Promise.all([getSelectedOrganizationId(), getActiveUserId()]);
+  }
   if (
     currentAuthEpoch() !== authEpoch ||
     getTerminalBlankEpoch() !== blankEpoch ||
@@ -513,7 +535,6 @@ async function handleBackgroundNotificationTask(
     // follow map is empty in this fresh process, so hydrate it first: without
     // that, a push for a followed session reads as one for a stranger and its
     // server row would be dropped.
-    await restorePersistedGlanceable();
     const followsKnown = await restoreFollowedSessionsFromStorage();
     const applied = await applySessionLiveUpdate(
       pushData.event,
@@ -556,8 +577,9 @@ async function handleBackgroundNotificationTask(
 
 /**
  * The setup every headless glanceable run needs before it touches a sink:
- * the stored language, the glanceable sinks — a fresh headless process has none
- * registered — the Android channels, and the notification permission read.
+ * the stored language, the persisted Live Activity switch, the glanceable sinks
+ * — a fresh headless process has none registered — the Android channels, and
+ * the notification permission read.
  */
 async function prepareHeadlessGlanceableRun(): Promise<void> {
   // A killed process starts on the bundled English catalog, and nothing else on
@@ -565,6 +587,15 @@ async function prepareHeadlessGlanceableRun(): Promise<void> {
   // written, or the names below revert the user's notification settings to
   // English until the app is next opened.
   await applyStoredLanguage();
+  // A fresh headless process starts with the sink switch default-on and never
+  // runs the settings hook, so hydrate the persisted Live Activity preference
+  // before registering sinks. The sink mirror derives from confirmed store
+  // state, so an unconfirmed read stays fail-closed.
+  try {
+    await whenLiveActivityPreferenceLoaded();
+  } catch {
+    // The sink mirror already holds the fail-closed unconfirmed value.
+  }
   ensureGlanceableSinksLoaded();
   // A headless start never evaluates the root layout, so the Android channels
   // the server routes pushes to (`agent-progress` among them) do not exist yet.
@@ -598,7 +629,14 @@ export async function runBackgroundNotificationTask(
   if (body.error) {
     return Notifications.BackgroundNotificationTaskResult.Failed;
   }
-  if (!('actionIdentifier' in body.data)) {
+  if ('actionIdentifier' in body.data) {
+    // Only answering actions need the glanceable runtime: they post a result
+    // notification and republish surfaces. Body taps and open actions only
+    // stash a pending deep link, so run them without the setup.
+    if (!isNeedsInputAnswerActionIdentifier(body.data.actionIdentifier)) {
+      return handleBackgroundNotificationTask(body);
+    }
+  } else {
     const pushData = parseHeadlessPushData(body.data.data);
     if (pushData?.type !== 'active_agents_glanceable' && pushData?.type !== 'session_live_update') {
       return Notifications.BackgroundNotificationTaskResult.NoData;
@@ -623,37 +661,6 @@ function findMobileUtsError(error: unknown): MobileUtsError | null {
     current = current.cause;
   }
   return null;
-}
-
-const trpcRefusalEnvelopeSchema = z.looseObject({
-  data: z.unknown().optional(),
-  shape: z.looseObject({ data: z.unknown().optional() }).optional(),
-});
-
-const trpcRefusalDataSchema = z.looseObject({
-  code: z.string().optional(),
-  httpStatus: z.number().optional(),
-});
-
-type TrpcRefusalFacts = {
-  code: string | undefined;
-  httpStatus: number | undefined;
-};
-
-/** The tRPC envelope's code and HTTP status, without reading unrelated top-level fields. */
-function readTrpcRefusalFacts(error: unknown): TrpcRefusalFacts {
-  const envelope = trpcRefusalEnvelopeSchema.safeParse(error);
-  if (!envelope.success) {
-    return { code: undefined, httpStatus: undefined };
-  }
-  const direct = trpcRefusalDataSchema.safeParse(envelope.data.data);
-  const shaped = trpcRefusalDataSchema.safeParse(envelope.data.shape?.data);
-  const directData = direct.success ? direct.data : undefined;
-  const shapedData = shaped.success ? shaped.data : undefined;
-  return {
-    code: directData?.code ?? shapedData?.code,
-    httpStatus: directData?.httpStatus ?? shapedData?.httpStatus,
-  };
 }
 
 type GlanceableRefreshRefusal = 'signed_out' | 'privacy' | 'lost_org';
@@ -694,19 +701,19 @@ async function classifyGlanceableRefreshRefusal(
   if (isPermissionDeniedError(error)) {
     return organizationId !== null ? 'lost_org' : 'privacy';
   }
-  const facts = readTrpcRefusalFacts(error);
-  if (facts.code === 'NOT_FOUND') {
+  const facts = readTrpcErrorEnvelopeData(error);
+  if (facts?.code === 'NOT_FOUND') {
     // A selected organization that was removed answers NOT_FOUND. That ends
     // the organization scope instead of leaving its snapshot in place.
     return organizationId !== null ? 'lost_org' : null;
   }
-  if (facts.code !== undefined) {
+  if (facts?.code !== undefined) {
     return null;
   }
-  if (facts.httpStatus === 401) {
+  if (facts?.httpStatus === 401) {
     return 'signed_out';
   }
-  if (facts.httpStatus === 403) {
+  if (facts?.httpStatus === 403) {
     return organizationId !== null ? 'lost_org' : 'privacy';
   }
   return null;
@@ -755,14 +762,21 @@ export async function runGlanceableBackgroundRefresh(): Promise<BackgroundTask.B
   await readWaitingAsk();
   const authEpoch = currentAuthEpoch();
   const blankEpoch = getTerminalBlankEpoch();
-  const userId = await getActiveUserId();
-  if (userId === null) {
+  // The restore just read both identity hints concurrently; reuse its answer
+  // instead of paying for two more serial keychain round trips. Without one,
+  // read the same three-outcome scope so an unreadable organization selection
+  // is never folded into the personal scope.
+  const scope = getRestoredSignedInScope() ?? (await readSignedInScope());
+  if (scope.status === 'absent') {
     return BackgroundTask.BackgroundTaskResult.Success;
   }
-  const organizationId = await getSelectedOrganizationId();
+  if (scope.status === 'unavailable') {
+    return BackgroundTask.BackgroundTaskResult.Failed;
+  }
   if (currentAuthEpoch() !== authEpoch || getTerminalBlankEpoch() !== blankEpoch) {
     return BackgroundTask.BackgroundTaskResult.Failed;
   }
+  const { userId, organizationId } = scope;
   try {
     await publishTrayOnce({ userId, organizationId });
   } catch (error) {
@@ -779,41 +793,17 @@ export async function runGlanceableBackgroundRefresh(): Promise<BackgroundTask.B
   return BackgroundTask.BackgroundTaskResult.Success;
 }
 
-async function registerBackgroundNotificationTask(): Promise<void> {
-  try {
-    await Notifications.registerTaskAsync(BACKGROUND_NOTIFICATION_TASK);
-  } catch (error) {
-    Sentry.captureException(error, {
-      tags: {
-        'error.subsystem': 'notifications',
-        'error.operation': 'register_background_task',
-      },
-    });
-  }
-}
-
 /**
  * Register the background notification task so a data-only
  * `active_agents_glanceable` push is applied while the app is backgrounded or
  * killed, and a notification response (an Approve / Reply tap with the app
- * closed) is dispatched headless. One name only: the native side delivers a
- * response to every registered consumer, so a second name would run the action
- * twice.
- *
- * The same task name is also defined and registered from the app entry
- * (`notification-background-task.ts`, executor lazy-loading this module): a
- * headless JS start — an action tap with the app closed — evaluates only the
- * entry and never this module, so the entry must define the task too or the
- * app-closed path never runs. Both definitions overwrite the same name, and
- * the native registration is idempotent.
+ * closed) is dispatched headless. Delegates to the entry's single registration
+ * with `runBackgroundNotificationTask` as the executor, so the warm task runs
+ * the same preflight and handler path as a headless start.
  */
 export function setupNotificationBackgroundHandler(): void {
   registerGlanceableBaseSinks();
-  TaskManager.defineTask<Notifications.NotificationTaskPayload>(
-    BACKGROUND_NOTIFICATION_TASK,
-    handleBackgroundNotificationTask
-  );
-  void registerBackgroundNotificationTask();
+  void registerNotificationBackgroundTask(runBackgroundNotificationTask);
 }
 
 export function setupNotificationResponseHandler(deps: NeedsInputActionDeps = {}) {
@@ -1323,16 +1313,43 @@ export type DevicePushTokenOutcome =
   | { kind: 'lookup-failed' };
 
 /**
- * Three-outcome device push token read for sign-out cleanup. `'none'` means
- * the permission is not granted (denied or undetermined), so the device never
- * obtained a token this install and there is nothing to unregister. `'token'`
- * is the stable per-device Expo push token. `'lookup-failed'` means either
- * expo call threw, so a server row may exist and reconciliation must re-read.
+ * Three-outcome device push token read gated on an active notification
+ * permission. `'none'` means the permission is not granted (denied or
+ * undetermined), so there is nothing to register or report as enabled.
+ * `'token'` is the stable per-device Expo push token. `'lookup-failed'` means
+ * either expo call threw, so a server row may exist and reconciliation must
+ * re-read.
  */
 export async function getDevicePushTokenOutcome(): Promise<DevicePushTokenOutcome> {
   try {
     const token = await getDevicePushToken();
     return token === null ? { kind: 'none' } : { kind: 'token', token };
+  } catch {
+    return { kind: 'lookup-failed' };
+  }
+}
+
+/**
+ * Three-outcome device push token read for sign-out cleanup. Unlike
+ * `getDevicePushTokenOutcome`, a `DENIED` permission still reads the stable
+ * Expo push token without prompting: the permission may have been revoked
+ * after the server row was registered, so the cleanup must still target it.
+ * `'none'` is returned only when the permission was never decided
+ * (`UNDETERMINED`), so the install never obtained a token. `'lookup-failed'`
+ * means either expo call threw or returned an empty token.
+ */
+export async function getDevicePushTokenForCleanup(): Promise<DevicePushTokenOutcome> {
+  try {
+    const { status } = await Notifications.getPermissionsAsync();
+    if (status === Notifications.PermissionStatus.UNDETERMINED) {
+      return { kind: 'none' };
+    }
+    const tokenResponse = await Notifications.getExpoPushTokenAsync({
+      projectId: getProjectId(),
+    });
+    return tokenResponse.data
+      ? { kind: 'token', token: tokenResponse.data }
+      : { kind: 'lookup-failed' };
   } catch {
     return { kind: 'lookup-failed' };
   }
@@ -1361,9 +1378,13 @@ export function setupNotificationPermissionGate(): void {
     }
   };
   void refresh();
+  // A read that found the switch unconfirmed may confirm on the next
+  // foreground (for example once the widget-store marker lands).
+  void refreshLiveActivityPreference();
   AppState.addEventListener('change', state => {
     if (state === 'active') {
       void refresh();
+      void refreshLiveActivityPreference();
     }
   });
 }

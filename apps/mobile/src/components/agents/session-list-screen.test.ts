@@ -24,6 +24,12 @@ describe('getNewAgentSessionPath', () => {
       '/(app)/agent-chat/new?organizationId=org_123&preselectRunOn=computer'
     );
   });
+
+  it('encodes organization and run-on values with reserved characters', () => {
+    expect(getNewAgentSessionPath('org 123&team=1', { preselectRunOn: 'cloud agent' })).toBe(
+      '/(app)/agent-chat/new?organizationId=org%20123%26team%3D1&preselectRunOn=cloud%20agent'
+    );
+  });
 });
 
 describe('new-session route constants', () => {

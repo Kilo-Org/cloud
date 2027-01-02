@@ -244,6 +244,7 @@ vi.mock('@/lib/hooks/use-agent-sessions', () => ({
       isFetchNextPageError: false,
       fetchNextPage: vi.fn(),
       refetch: refetchControl.refetch,
+      refetchStored: refetchControl.refetch,
     };
   },
   useAgentSessionSearch: () => ({

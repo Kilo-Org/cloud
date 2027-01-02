@@ -1,10 +1,11 @@
 import React from 'react';
-import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
+import { HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { periodToDateRange } from '@/components/usage-analytics/date-range';
 import { personalUsageQueryInputs } from '@/components/usage-analytics/usage-query-inputs';
 import { currentUsageReadScope } from '@/lib/usage-analytics/read-scope';
+import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.helper';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -18,6 +19,7 @@ function breakdownData(dimension: string) {
 }
 const DASHBOARD_DATA = {
   summary: SUMMARY_DATA,
+  timeseries: TIMESERIES_DATA,
   featureBreakdown: breakdownData('feature'),
   modelBreakdown: breakdownData('model'),
   projectBreakdown: breakdownData('project'),
@@ -28,6 +30,7 @@ const DASHBOARD_DATA = {
     pools: [],
     hasMorePools: false,
   },
+  table: TABLE_DATA,
   users: [],
 };
 
@@ -89,28 +92,10 @@ jest.mock('@/components/usage-analytics/UsageAnalyticsDashboard', () => ({
 }));
 jest.mock('@/components/chatgpt/ChatGptUsageLink', () => ({ ChatGptUsageLink: () => null }));
 
-type PageElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
-type PageElement = React.ReactElement<PageElementProps>;
-
-function collectElements(node: React.ReactNode): PageElement[] {
-  if (!React.isValidElement<PageElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
-
 function hydratedState(node: React.ReactNode): { queries?: unknown[] } {
   const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
   if (!boundary) throw new Error('missing HydrationBoundary');
   return boundary.props.state as { queries?: unknown[] };
-}
-
-function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
-  if (!boundary) throw new Error('missing HydrationBoundary');
-  const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
-  const data = client.getQueryData(key);
-  client.clear();
-  return data;
 }
 
 async function loadPage() {
@@ -175,7 +160,7 @@ afterEach(() => {
 });
 
 describe('UsagePage overview prefetch', () => {
-  it('hydrates the overview queries so the settled zero-usage states paint first', async () => {
+  it('hydrates the single consolidated overview query so the settled states paint first', async () => {
     const page = await loadPageElement();
     const inputs = expectedInputs();
 
@@ -184,25 +169,22 @@ describe('UsagePage overview prefetch', () => {
     expect(mockGetUserFromAuthOrRedirect).not.toHaveBeenCalled();
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
     expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH });
+    expect(mockDashboardQueryOptions).toHaveBeenCalledTimes(1);
     expect(mockDashboardQueryOptions).toHaveBeenCalledWith(inputs.dashboard);
-    expect(mockTimeseriesQueryOptions).toHaveBeenCalledWith(inputs.timeseries);
-    expect(mockTableQueryOptions).toHaveBeenCalledWith(inputs.table);
-    expect(hydratedState(page).queries).toHaveLength(3);
+    expect(mockTimeseriesQueryOptions).not.toHaveBeenCalled();
+    expect(mockTableQueryOptions).not.toHaveBeenCalled();
+    expect(mockGetTimeseries).not.toHaveBeenCalled();
+    expect(mockGetTable).not.toHaveBeenCalled();
+    expect(hydratedState(page).queries).toHaveLength(1);
     expect(hydratedQueryData(page, ['usageAnalytics', 'getDashboard', inputs.dashboard])).toEqual(
       DASHBOARD_DATA
-    );
-    expect(hydratedQueryData(page, ['usageAnalytics', 'getTimeseries', inputs.timeseries])).toEqual(
-      TIMESERIES_DATA
-    );
-    expect(hydratedQueryData(page, ['usageAnalytics', 'getTable', inputs.table])).toEqual(
-      TABLE_DATA
     );
     expect(
       collectElements(page).some(element => element.type === mockUsageAnalyticsDashboard)
     ).toBe(true);
   });
 
-  it('runs all three overview queries in one shared read scope and clears it after prefetch', async () => {
+  it('runs the consolidated overview query in one shared read scope and clears it after prefetch', async () => {
     const scopes: ReturnType<typeof currentUsageReadScope>[] = [];
     let cachedLookups = 0;
     const recordScope = () => {
@@ -217,22 +199,13 @@ describe('UsagePage overview prefetch', () => {
       recordScope();
       return DASHBOARD_DATA;
     });
-    mockGetTimeseries.mockImplementation(async () => {
-      recordScope();
-      return TIMESERIES_DATA;
-    });
-    mockGetTable.mockImplementation(async () => {
-      recordScope();
-      return TABLE_DATA;
-    });
 
     const page = await loadPageElement();
 
-    expect(hydratedState(page).queries).toHaveLength(3);
-    expect(scopes).toHaveLength(3);
+    expect(hydratedState(page).queries).toHaveLength(1);
+    expect(scopes).toHaveLength(1);
     const scope = scopes[0];
     expect(scope).toBeDefined();
-    expect(scopes.every(candidate => candidate === scope)).toBe(true);
     expect(scope!.size).toBe(0);
     expect(currentUsageReadScope()).toBeUndefined();
   });
@@ -273,8 +246,8 @@ describe('UsagePage overview prefetch', () => {
     });
 
     expect(mockDashboardQueryOptions).toHaveBeenCalledWith(inputs.dashboard);
-    expect(mockTimeseriesQueryOptions).toHaveBeenCalledWith(inputs.timeseries);
-    expect(mockTableQueryOptions).toHaveBeenCalledWith(inputs.table);
+    expect(mockTimeseriesQueryOptions).not.toHaveBeenCalled();
+    expect(mockTableQueryOptions).not.toHaveBeenCalled();
     expect(hydratedQueryData(page, ['usageAnalytics', 'getDashboard', inputs.dashboard])).toEqual(
       DASHBOARD_DATA
     );
@@ -300,7 +273,7 @@ describe('UsagePage overview prefetch', () => {
 
     if (expected) {
       expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
-      expect(hydratedState(page).queries).toHaveLength(3);
+      expect(hydratedState(page).queries).toHaveLength(1);
     } else {
       expect(mockCreateTRPCContext).not.toHaveBeenCalled();
       expect(hydratedState(page).queries).toEqual([]);
@@ -332,20 +305,17 @@ describe('UsagePage overview prefetch', () => {
     }
   );
 
-  it('keeps the successful queries hydrated when one overview query fails', async () => {
+  it('reports a failed consolidated prefetch without hydrating partial data', async () => {
     const failure = new Error('dashboard unavailable');
     mockGetDashboard.mockRejectedValue(failure);
     const page = await loadPageElement();
 
     expect(mockCaptureException).toHaveBeenCalledWith(failure);
-    expect(hydratedState(page).queries).toHaveLength(2);
+    expect(hydratedState(page).queries).toHaveLength(0);
     const inputs = expectedInputs();
     expect(
       hydratedQueryData(page, ['usageAnalytics', 'getDashboard', inputs.dashboard])
     ).toBeUndefined();
-    expect(hydratedQueryData(page, ['usageAnalytics', 'getTable', inputs.table])).toEqual(
-      TABLE_DATA
-    );
   });
 
   it.each([
@@ -369,7 +339,7 @@ describe('UsagePage overview prefetch', () => {
       const page = await loadPageElement();
 
       expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(hydratedState(page).queries).toHaveLength(2);
+      expect(hydratedState(page).queries).toHaveLength(0);
     }
   );
 
@@ -432,12 +402,12 @@ describe('UsagePage overview prefetch', () => {
     expect(hydratedState(page).queries).toEqual([]);
   });
 
-  it('cancels in-flight prefetches on timeout while keeping settled queries', async () => {
-    let rejectTimeseries: (reason: Error) => void = () => {};
-    mockGetTimeseries.mockImplementation(
+  it('cancels the in-flight prefetch on timeout without hydrating late results', async () => {
+    let rejectDashboard: (reason: Error) => void = () => {};
+    mockGetDashboard.mockImplementation(
       () =>
-        new Promise<typeof TIMESERIES_DATA>((_resolve, reject) => {
-          rejectTimeseries = reject;
+        new Promise<typeof DASHBOARD_DATA>((_resolve, reject) => {
+          rejectDashboard = reject;
         })
     );
     const cancelSpy = jest.spyOn(QueryClient.prototype, 'cancelQueries');
@@ -449,17 +419,10 @@ describe('UsagePage overview prefetch', () => {
       const page = await pagePromise;
 
       expect(cancelSpy).toHaveBeenCalledTimes(1);
-      expect(hydratedState(page).queries).toHaveLength(2);
-      const inputs = expectedInputs();
-      expect(hydratedQueryData(page, ['usageAnalytics', 'getDashboard', inputs.dashboard])).toEqual(
-        DASHBOARD_DATA
-      );
-      expect(
-        hydratedQueryData(page, ['usageAnalytics', 'getTimeseries', inputs.timeseries])
-      ).toBeUndefined();
+      expect(hydratedState(page).queries).toHaveLength(0);
       expect(mockCaptureException).not.toHaveBeenCalled();
 
-      rejectTimeseries(new Error('late failure after timeout'));
+      rejectDashboard(new Error('late failure after timeout'));
       await jest.advanceTimersByTimeAsync(0);
       expect(mockCaptureException).not.toHaveBeenCalled();
     } finally {

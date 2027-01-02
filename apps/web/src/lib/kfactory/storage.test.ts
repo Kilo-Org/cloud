@@ -9,7 +9,6 @@ import {
   agent_environment_profile_instructions,
   agent_environment_profile_skills,
   agent_environment_profiles,
-  device_sessions,
   kilocode_users,
   organizations,
 } from '@kilocode/db/schema';
@@ -17,6 +16,7 @@ import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { generateApiToken } from '../auth/kilo-token-signing';
+import { createDeviceToken, memoryStore } from '@/tests/helpers/kfactory.helper';
 import { kfactoryRouter } from '@/routers/kfactory-router';
 import { admitKFactoryApiRequest } from './api-access';
 import { acknowledgeKFactoryArtifactConsumption, withdrawKFactoryArtifact } from './artifacts';
@@ -30,6 +30,7 @@ import {
   KFactoryContentUnavailableError,
   publishKFactoryContent,
   readKFactoryContent,
+  readKFactoryContents,
   stageKFactoryContent,
 } from './content';
 import {
@@ -80,6 +81,7 @@ import {
   idempotencyRecords,
   instructionVersions,
 } from './schema';
+import { resetKFactoryStorageReadinessForTests } from './runtime';
 import { createKFactoryTask } from './tasks';
 import { DEFAULT_KFACTORY_WORKFLOW_DEFINITION, type KFactoryWorkflowDefinition } from './workflows';
 import {
@@ -94,40 +96,17 @@ jest.mock('./database', () => ({
   openKFactoryDatabase: jest.fn(),
 }));
 
+beforeEach(() => {
+  resetKFactoryStorageReadinessForTests();
+});
+
 function personalWorkspace(userId: string) {
   return `user:${userId}`;
-}
-
-function memoryStore(overrides: Partial<KFactoryBlobStore> = {}) {
-  const objects = new Map<string, string>();
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      objects.set(key, text);
-    },
-    get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
-    },
-    delete: async key => {
-      objects.delete(key);
-    },
-    ...overrides,
-  };
-  return { objects, store };
 }
 
 async function responseText(stream: ReadableStream<Uint8Array> | null) {
   if (!stream) throw new Error('Expected a content stream');
   return new Response(stream).text();
-}
-
-async function createDeviceToken(user: Parameters<typeof generateApiToken>[0]) {
-  const [session] = await cloudDb
-    .insert(device_sessions)
-    .values({ kilo_user_id: user.id })
-    .returning({ id: device_sessions.id });
-  if (!session) throw new Error('Expected a device session');
-  return generateApiToken(user, { deviceSessionId: session.id }, { expiresIn: 3600 });
 }
 
 function kfactoryApiRequest(
@@ -929,6 +908,7 @@ describe('KFactory storage with real PostgreSQL', () => {
 
   it('admits only current permitted device-session bearer tokens and revokes immediately', async () => {
     const { store } = memoryStore();
+    const blobCallsBefore = jest.mocked(kfactoryBlobStore).mock.calls.length;
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
       FACTORY_DATABASE_URL: databaseName,
@@ -976,6 +956,7 @@ describe('KFactory storage with real PostgreSQL', () => {
         },
         credential: 'bearer',
       });
+      expect(jest.mocked(kfactoryBlobStore).mock.calls.length).toBe(blobCallsBefore + 1);
 
       for (const denied of [legacyToken, unmarkedOwnerToken, delegatedToken]) {
         const admission = await admitKFactoryApiRequest(apiRequest(denied));
@@ -1080,9 +1061,11 @@ describe('KFactory storage with real PostgreSQL', () => {
     const ownerId = `owner-${randomUUID()}`;
     const otherOwnerId = `owner-${randomUUID()}`;
     const { objects, store } = memoryStore({
-      put: async (key, text) => {
-        objects.set(key, text);
-        if (text === 'failed') throw new Error('Blob write confirmation failed');
+      overrides: {
+        put: async (key, text) => {
+          objects.set(key, text);
+          if (text === 'failed') throw new Error('Blob write confirmation failed');
+        },
       },
     });
 
@@ -1294,6 +1277,36 @@ describe('KFactory storage with real PostgreSQL', () => {
     expect(await readKFactoryContent(db, store, otherOwnerId, versionId)).toBeNull();
   });
 
+  it('cancels resolved content streams when a parallel content read rejects', async () => {
+    const ownerId = `owner-${randomUUID()}`;
+    const firstId = await stageKFactoryContent(db, memoryStore().store, ownerId, 'first');
+    const secondId = await stageKFactoryContent(db, memoryStore().store, ownerId, 'second');
+    await db.transaction(async tx => {
+      await publishKFactoryContent(tx, ownerId, firstId);
+      await publishKFactoryContent(tx, ownerId, secondId);
+    });
+
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { store } = memoryStore({
+      overrides: {
+        get: async key => {
+          if (key === `content/${firstId}`) return stream;
+          throw new Error('blob read failed');
+        },
+      },
+    });
+
+    await expect(readKFactoryContents(db, store, ownerId, [firstId, secondId])).rejects.toThrow(
+      'blob read failed'
+    );
+    expect(cancelled).toBe(true);
+  });
+
   it('rejects stale, pending, abandoned, foreign and missing content references', async () => {
     const { store } = memoryStore();
     const ownerId = `owner-${randomUUID()}`;
@@ -1335,9 +1348,11 @@ describe('KFactory storage with real PostgreSQL', () => {
 
   it('reclaims failed uploads and old pending content in bounded batches without touching ready content', async () => {
     const { objects, store } = memoryStore({
-      put: async (key, text) => {
-        if (text === 'failed upload') throw new Error('Blob upload failed');
-        objects.set(key, text);
+      overrides: {
+        put: async (key, text) => {
+          if (text === 'failed upload') throw new Error('Blob upload failed');
+          objects.set(key, text);
+        },
       },
     });
     const ownerId = `owner-${randomUUID()}`;
@@ -1810,9 +1825,11 @@ describe('KFactory storage with real PostgreSQL', () => {
 
   it('drives personal configurations through authenticated routes with real PostgreSQL and private Blob staging', async () => {
     const { objects, store } = memoryStore({
-      put: async (key, text) => {
-        objects.set(key, text);
-        if (text === 'rejected skill text') throw new Error('Blob write confirmation failed');
+      overrides: {
+        put: async (key, text) => {
+          objects.set(key, text);
+          if (text === 'rejected skill text') throw new Error('Blob write confirmation failed');
+        },
       },
     });
     const env = jest.replaceProperty(process, 'env', {
@@ -3082,8 +3099,15 @@ describe('KFactory storage with real PostgreSQL', () => {
       });
       const failingProfileStore: KFactoryProfileStore = {
         ...realProfileStore,
-        async updateSkill() {
-          throw new Error('Simulated partial skill update failure');
+        async syncSkills(profileId, plan) {
+          const applied = await realProfileStore.syncSkills(profileId, {
+            ...plan,
+            updates: [],
+          });
+          return {
+            ...applied,
+            updates: plan.updates.map(item => ({ ...item, status: 'failed' as const })),
+          };
         },
       };
       const partialResult = await publishKFactoryConfigurationProfile({
@@ -3706,6 +3730,17 @@ describe('KFactory storage with real PostgreSQL', () => {
           )
       ).toHaveLength(1);
 
+      const duplicateConflict = await bindKFactoryConfigurationProfile({
+        db,
+        store: realProfileStore,
+        ownerId: personalWorkspace(owner.id),
+        actorUserId: owner.id,
+        configurationId: duplicateConfig.id,
+        idempotencyKey: 'duplicate-create-key',
+        choice: { create: { name: `Duplicate Conflict ${randomUUID()}` } },
+      });
+      expect(duplicateConflict).toEqual({ status: 'error', error: 'idempotency_conflict' });
+
       const distinctConfig = await createConfig('distinct-duplicate-config');
       const distinctName = `Distinct Duplicate ${randomUUID()}`;
       let distinctArrivals = 0;
@@ -4280,9 +4315,11 @@ describe('KFactory storage with real PostgreSQL', () => {
 
   it('enforces task preview edit repin stale retry failed upload validation and owner isolation through authenticated routes', async () => {
     const { objects, store } = memoryStore({
-      put: async (key, text) => {
-        objects.set(key, text);
-        if (text === 'rejected task upload') throw new Error('Blob write confirmation failed');
+      overrides: {
+        put: async (key, text) => {
+          objects.set(key, text);
+          if (text === 'rejected task upload') throw new Error('Blob write confirmation failed');
+        },
       },
     });
     const env = jest.replaceProperty(process, 'env', {

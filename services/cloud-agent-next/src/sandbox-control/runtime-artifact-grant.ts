@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
+import { verifyGrant } from './grant-verification.js';
 import { SHA256_PATTERN } from './runtime-release.js';
 
 const audience = 'cloud-agent-runtime-artifact-read';
@@ -35,22 +36,6 @@ export function validateRuntimeArtifactGrant(
   authorization: string | null,
   secret: string | null
 ): RuntimeArtifactGrant | undefined {
-  if (!secret || !authorization || authorization.length > RUNTIME_ARTIFACT_GRANT_MAX_HEADER_LENGTH)
-    return undefined;
-  const match = /^Bearer (\S+)$/.exec(authorization);
-  if (!match) return undefined;
-  try {
-    const parsed = grantSchema.safeParse(
-      jwt.verify(match[1], secret, { algorithms: ['HS384', 'HS256'], audience })
-    );
-    if (
-      !parsed.success ||
-      parsed.data.exp <= parsed.data.iat ||
-      parsed.data.iat > Date.now() / 1000 + 30
-    )
-      return undefined;
-    return { hashes: parsed.data.hashes };
-  } catch {
-    return undefined;
-  }
+  const grant = verifyGrant(authorization, secret, grantSchema, { audience });
+  return grant ? { hashes: grant.hashes } : undefined;
 }

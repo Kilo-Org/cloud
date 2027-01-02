@@ -18,6 +18,7 @@ import { mintDoCapability } from '../dos/capability-auth';
 import { getDeployTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { mintPolicyIdentityDigest, type PolicyIndex } from '../policy/load';
+import { currentRpcTraceContext } from '../trace';
 import { cloudflareDeployGrant } from '../policy/schema';
 import { selectDeployTokenScriptTags } from './script-selection';
 
@@ -108,7 +109,8 @@ export async function serveDeployToken(
           requestedAt,
           policyIdentityDigest: identityDigest,
         },
-        await mintDoCapability(env, 'DeployTokenDO', 'mint', config.environment)
+        await mintDoCapability(env, 'DeployTokenDO', 'mint', config.environment),
+        currentRpcTraceContext()
       ),
     deadlineMs: DEPLOY_TOKEN_OBJECT_DEADLINE_MS,
   });
@@ -154,7 +156,8 @@ export async function serveDeployTokenRevoke(
     revoke: async (stub): Promise<DeployTokenRevokeOutcome> =>
       stub.revoke(
         { environment: config.environment, caller: auditCaller, tokenId },
-        await mintDoCapability(env, 'DeployTokenDO', 'revoke', config.environment)
+        await mintDoCapability(env, 'DeployTokenDO', 'revoke', config.environment),
+        currentRpcTraceContext()
       ),
     label: 'deploy-token',
     workload: caller.workload,

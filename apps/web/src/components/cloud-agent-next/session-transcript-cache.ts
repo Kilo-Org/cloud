@@ -3,7 +3,7 @@ import type { CachedSessionSnapshotPage, KiloSessionId } from '@kilocode/cloud-a
 import { removeToolDetailQueries } from './tool-part-detail-state';
 
 const TRANSCRIPT_CACHE_ROOT = 'cloud-agent-transcript';
-const CACHED_MESSAGE_LIMIT = 50;
+export const CACHED_MESSAGE_LIMIT = 50;
 
 /** The signed-in user and the account context the chat is read in. */
 export type TranscriptCacheScope = { userId: string; organizationId: string | null };

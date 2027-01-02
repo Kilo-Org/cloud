@@ -463,21 +463,24 @@ function stepNamed(job, name) {
 
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 
-test('the release jobs run on Blacksmith and use the pinned checkout', () => {
+const defaultRunner = "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}";
+
+test('the release jobs use expected runners and the pinned checkout', () => {
   const jobs = releaseWorkflow().jobs;
-  for (const [name, count] of [
-    ['prepare', 1],
+  for (const [name, count, expectedRunner] of [
+    ['prepare', 1, defaultRunner],
     // Candidate, STS action, and the trusted deploy-gate side checkout.
-    ['tag', 3],
-    ['publish', 3],
+    ['tag', 3, defaultRunner],
+    ['publish', 3, defaultRunner],
   ]) {
-    assert.equal(jobs[name]['runs-on'], 'blacksmith-2vcpu-ubuntu-2404');
+    assert.equal(jobs[name]['runs-on'], expectedRunner);
     assert.deepEqual(
       jobs[name].steps.filter(step => step.uses?.includes('/checkout@')).map(step => step.uses),
       Array(count).fill(blacksmithCheckout),
       name
     );
   }
+  assert.equal(jobs['open-pr']['runs-on'], defaultRunner);
 });
 
 test('the release tag token is minted from STS only by the isolated tag job', () => {

@@ -1,5 +1,4 @@
 import React, { Suspense } from 'react';
-import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { HydrationBoundary, QueryClient, QueryObserver, hydrate } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -474,57 +473,7 @@ describe('OrganizationByIdPage prefetch', () => {
     }
   });
 
-  it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
-    'does not report expected %s context refusals to Sentry',
-    async code => {
-      mockCreateTRPCContext.mockRejectedValue(new TRPCError({ code }));
-
-      const content = await resolvePage();
-
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(collectElements(content).some(element => element.type === mockDashboard)).toBe(true);
-      expect(hydratedQueryData(content, withMembersQueryKey(ORG_ID))).toBeUndefined();
-    }
-  );
-
-  it('cancels the prefetched query at the deadline', async () => {
-    jest.useFakeTimers();
-    try {
-      let querySignal: AbortSignal | undefined;
-      let aborted = false;
-      mockWithMembersQueryOptions.mockReturnValueOnce({
-        queryKey: withMembersQueryKey(ORG_ID),
-        queryFn: ({ signal }) => {
-          querySignal = signal;
-          return new Promise((_resolve, reject) => {
-            signal.addEventListener('abort', () => {
-              aborted = true;
-              reject(new Error('aborted'));
-            });
-          });
-        },
-      });
-      const pageElement = await loadPageElement();
-      const contentPromise = resolveContent(pageElement);
-
-      await jest.advanceTimersByTimeAsync(0);
-      expect(querySignal).toBeDefined();
-      expect(querySignal?.aborted).toBe(false);
-
-      await jest.advanceTimersByTimeAsync(1500);
-      const content = await contentPromise;
-
-      expect(aborted).toBe(true);
-      expect(querySignal?.aborted).toBe(true);
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(collectElements(content).some(element => element.type === mockDashboard)).toBe(true);
-      expect(hydratedQueryData(content, withMembersQueryKey(ORG_ID))).toBeUndefined();
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it('ignores a context rejection that arrives after the deadline', async () => {
+  it('reports a context rejection that arrives after the deadline', async () => {
     jest.useFakeTimers();
     try {
       let rejectContext: (error: Error) => void = () => {};

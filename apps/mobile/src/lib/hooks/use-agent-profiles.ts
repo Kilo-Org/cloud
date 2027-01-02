@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { hashKey, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 import { splitProfilesByOwner } from '@/components/profiles/profile-owner-model';
@@ -30,9 +30,9 @@ export function keepPreviousDataForQueryKey<TQueryData>(
   previousData: TQueryData | undefined,
   previousQuery: { queryKey: readonly unknown[] } | undefined
 ) => TQueryData | undefined {
-  const currentKey = JSON.stringify(queryKey);
+  const currentKey = hashKey(queryKey);
   return (previousData, previousQuery) =>
-    previousQuery !== undefined && JSON.stringify(previousQuery.queryKey) === currentKey
+    previousQuery !== undefined && hashKey(previousQuery.queryKey) === currentKey
       ? previousData
       : undefined;
 }
@@ -272,18 +272,22 @@ export function useAgentProfileInstruction(
  * key used by callers that stay within one owner.
  */
 export function useAgentProfileAgents(
-  profileId: string,
+  profileId: string | undefined,
   organizationId: string | undefined,
   options: { enabled?: boolean; includePersonal?: boolean } = {}
 ) {
   const trpc = useTRPC();
   const enabled = options.enabled ?? true;
   const includePersonal = options.includePersonal ?? false;
-  const input = includePersonal
-    ? { profileId, organizationId, includePersonal: true }
-    : { profileId, organizationId };
+  const input = {
+    ...(profileId !== undefined ? { profileId } : {}),
+    organizationId,
+    ...(includePersonal ? { includePersonal: true } : {}),
+  };
   return useQuery({
-    ...trpc.agentProfiles.agents.queryOptions(input, { enabled: enabled && Boolean(profileId) }),
+    ...trpc.agentProfiles.agents.queryOptions(input, {
+      enabled: enabled && profileId !== '',
+    }),
     ...PROFILE_READ_OPTIONS,
   });
 }

@@ -325,6 +325,7 @@ describe('POST /api/chat/link-account', () => {
 
     expect(mockedAfter).toHaveBeenCalledTimes(1);
     await mockedAfter.mock.calls[0]![0]();
+    expect(mockedGetPlatformIntegration).toHaveBeenCalledTimes(1);
     expect(mockedGetBotPlatform.mock.lastCall?.[0]).toMatchObject({ name: 'slack' });
     expect(mockedProcessLinkedMessage).toHaveBeenCalledWith(
       expect.objectContaining({

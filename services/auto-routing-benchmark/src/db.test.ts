@@ -8,7 +8,6 @@ import {
   getPendingDeciderOutput,
   getRoutingCaseResultsForEntries,
   getSummariesForRuns,
-  isPlatformPoolPair,
   listQueuedRemeasures,
   listReadyCurrentProfilesForEntries,
   mapRunRow,
@@ -65,6 +64,31 @@ describe('routing case results provenance read', () => {
       roundTrips = 0;
       expect(await getRoutingCaseResultsForEntries(db, [])).toEqual([]);
       expect(roundTrips).toBe(0);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('returns each row once when an entry is repeated', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE case_results (
+        run_id TEXT, model TEXT, variant TEXT, case_id TEXT, route_key TEXT,
+        rep INTEGER, score REAL, cost_usd REAL, latency_ms INTEGER, error TEXT
+      );
+      INSERT INTO case_results VALUES
+        ('run-a', 'shared/model', 'low', 'case-a', 'implementation/code_generation', 0, 1, 0.01, 100, NULL);
+    `);
+    const db = sqliteD1(sqlite);
+    try {
+      const repeated = {
+        entry: { model: 'shared/model', variant: 'low' as const },
+        runId: 'run-a',
+      };
+      const results = await getRoutingCaseResultsForEntries(db, [repeated, repeated]);
+      expect(results).toHaveLength(1);
+      expect(results[0]?.results).toHaveLength(1);
+      expect(results[0]?.results[0]?.caseId).toBe('case-a');
     } finally {
       sqlite.close();
     }
@@ -337,32 +361,10 @@ describe('batched profile claims and routing-table reads', () => {
        VALUES ('efficient', ?, '', 'engine-1', 1, ?, ?, ?, ?, ?, 0)`
     );
     insertProfile.run('parked', 'pending', null, PARKED_REQUESTED_AT, now, 1);
-    insertProfile.run('parked-ready', 'ready', 'run-parked', PARKED_REQUESTED_AT, now, 1);
     insertProfile.run('pre-cutover', 'pending', null, '2026-02-01T00:00:00.000Z', now, 1);
-    insertProfile.run('ready-pre-cutover', 'ready', null, '2026-02-01T00:00:00.000Z', now, 1);
-    insertProfile.run(
-      'ready-pre-cutover-ranked',
-      'ready',
-      'run-ranked',
-      '2026-02-01T00:00:00.000Z',
-      now,
-      1
-    );
     insertProfile.run('live', 'pending', null, now, now, 1);
-    insertProfile.run('user-parked', 'pending', null, PARKED_REQUESTED_AT, now, 0);
     const current = { engineIdentity: 'engine-1', repetitions: 1 };
     try {
-      for (const [model, expected] of [
-        ['parked', false],
-        ['parked-ready', false],
-        ['pre-cutover', false],
-        ['ready-pre-cutover', false],
-        ['ready-pre-cutover-ranked', true],
-        ['live', true],
-        ['user-parked', false],
-      ] as const) {
-        expect(await isPlatformPoolPair(db, current, model, '')).toBe(expected);
-      }
       expect(
         await markProfilesRunningForRun(
           db,

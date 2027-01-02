@@ -5,7 +5,6 @@ import { Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SelectableSandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { Button } from '@/components/ui/button';
-import { useCombinedProfileMetadata, useProfileMetadata } from '@/hooks/useCloudAgentProfiles';
 import {
   useRemoveRepositorySettingsMutation,
   useSetRepositorySettingsMutation,
@@ -14,6 +13,7 @@ import {
 } from '@/hooks/useCloudAgentSettings';
 import { RepositoryPicker, type RepositoryOption } from './RepositoryPicker';
 import { RepositoryRow } from './RepositoryRow';
+import type { ProfileOption } from './ProfileSelect';
 import {
   describeDefaultSandbox,
   getEligibleAllocationChoices,
@@ -29,6 +29,7 @@ type RowValues = {
 type RepositoryOverridesSectionProps = {
   organizationId?: string;
   settings: CloudAgentSettingsData;
+  profiles: ProfileOption[];
   onManageProfiles: () => void;
 };
 
@@ -46,6 +47,7 @@ const toDraftRow = (repository: RepositoryOption): CloudAgentSettingsRepositoryR
 export function RepositoryOverridesSection({
   organizationId,
   settings,
+  profiles,
   onManageProfiles,
 }: RepositoryOverridesSectionProps) {
   const { canManage, repositories, capabilitiesByPlatform } = settings;
@@ -53,18 +55,6 @@ export function RepositoryOverridesSection({
   const save = useSetRepositorySettingsMutation(organizationId);
   const remove = useRemoveRepositorySettingsMutation(organizationId);
   const [draft, setDraft] = useState<RepositoryOption | null>(null);
-
-  const personalProfiles = useProfileMetadata({
-    organizationId: undefined,
-    enabled: !organizationId,
-  });
-  const combinedProfiles = useCombinedProfileMetadata({
-    organizationId: organizationId ?? '',
-    enabled: !!organizationId,
-  });
-  const profiles = organizationId
-    ? (combinedProfiles.data?.orgProfiles ?? [])
-    : (personalProfiles.data ?? []);
 
   const disabled = !canManage || save.isPending || remove.isPending;
   const canChooseSandbox = settings.capabilities?.enabled;

@@ -11,12 +11,6 @@ import { shellUser } from '@/tests/helpers/shell-user.helper';
 const mockHeaders = jest.fn<() => Promise<Headers>>();
 
 jest.mock('next/headers', () => ({ headers: () => mockHeaders() }));
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
-  db: { insert: jest.fn() },
-}));
-jest.mock('@kilocode/db/schema', () => ({
-  referral_codes: { kilo_user_id: 'kilo_user_id' },
-}));
 jest.mock('@/lib/app-shell/session', () => ({
   requireAppShellUser: jest.fn(),
 }));
@@ -26,9 +20,7 @@ jest.mock('@/lib/impact/advocate', () => ({
   issueImpactAdvocateVerifiedAccessToken: jest.fn(),
 }));
 jest.mock('@/lib/impact/referral', () => ({
-  countryCodeFromHeaders: jest.fn(),
-  localeFromHeaders: jest.fn(),
-  queueImpactAdvocateSelfRegistration: jest.fn(),
+  prepareImpactAdvocateReferralSharing: jest.fn(),
 }));
 jest.mock('../components/referral-widget', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
@@ -56,14 +48,13 @@ jest.mock('../components/shell-outcome', () => {
   };
 });
 
-const { db } = jest.requireMock<{ db: { insert: jest.Mock } }>('@kilocode/web-shared/lib/drizzle');
 const { requireAppShellUser } = jest.requireMock<typeof SessionModule>('@/lib/app-shell/session');
 const {
   getImpactAdvocateProgramKeyForProduct,
   getImpactAdvocateWidgetId,
   issueImpactAdvocateVerifiedAccessToken,
 } = jest.requireMock<typeof AdvocateModule>('@/lib/impact/advocate');
-const { countryCodeFromHeaders, localeFromHeaders, queueImpactAdvocateSelfRegistration } =
+const { prepareImpactAdvocateReferralSharing } =
   jest.requireMock<typeof ReferralModule>('@/lib/impact/referral');
 const AppShellKiloPassReferPage = jest.requireActual<typeof PageModule>('./page').default;
 
@@ -71,9 +62,7 @@ const mockRequireUser = jest.mocked(requireAppShellUser);
 const mockProgramKey = jest.mocked(getImpactAdvocateProgramKeyForProduct);
 const mockWidgetId = jest.mocked(getImpactAdvocateWidgetId);
 const mockIssueToken = jest.mocked(issueImpactAdvocateVerifiedAccessToken);
-const mockLocale = jest.mocked(localeFromHeaders);
-const mockCountry = jest.mocked(countryCodeFromHeaders);
-const mockQueueRegistration = jest.mocked(queueImpactAdvocateSelfRegistration);
+const mockPrepareReferralSharing = jest.mocked(prepareImpactAdvocateReferralSharing);
 
 const USER_ID = '00000000-0000-4000-8000-000000000001';
 const USER = shellUser(USER_ID);
@@ -94,12 +83,7 @@ beforeEach(() => {
   mockProgramKey.mockReturnValue(ImpactAdvocateProgramKey.KiloPass);
   mockWidgetId.mockReturnValue('widget-1');
   mockIssueToken.mockResolvedValue('verified-access-token' as never);
-  mockLocale.mockReturnValue('de');
-  mockCountry.mockReturnValue('DE');
-  mockQueueRegistration.mockResolvedValue(undefined as never);
-  const onConflictDoNothing = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
-  const values = jest.fn().mockReturnValue({ onConflictDoNothing });
-  db.insert.mockReturnValue({ values });
+  mockPrepareReferralSharing.mockResolvedValue(undefined as never);
 });
 
 afterAll(() => {
@@ -122,14 +106,11 @@ describe('AppShellKiloPassReferPage', () => {
     expect(mockIssueToken).toHaveBeenCalledWith(USER, expect.any(Date), {
       programKey: ImpactAdvocateProgramKey.KiloPass,
     });
-    expect(db.insert).toHaveBeenCalledTimes(1);
-    expect(mockLocale).toHaveBeenCalledWith(requestHeaders);
-    expect(mockCountry).toHaveBeenCalledWith(requestHeaders);
-    expect(mockQueueRegistration).toHaveBeenCalledWith({
+    expect(mockHeaders).toHaveBeenCalled();
+    expect(mockPrepareReferralSharing).toHaveBeenCalledWith({
       programKey: ImpactAdvocateProgramKey.KiloPass,
       user: USER,
-      locale: 'de',
-      countryCode: 'DE',
+      headers: requestHeaders,
     });
   });
 
@@ -140,8 +121,7 @@ describe('AppShellKiloPassReferPage', () => {
     expect(html).toContain('data-outcome="failure"');
     expect(html).toContain('Start again from the Kilo App');
     expect(mockIssueToken).not.toHaveBeenCalled();
-    expect(db.insert).not.toHaveBeenCalled();
-    expect(mockQueueRegistration).not.toHaveBeenCalled();
+    expect(mockPrepareReferralSharing).not.toHaveBeenCalled();
   });
 
   it('rejects a bot account without minting a token', async () => {
@@ -151,8 +131,7 @@ describe('AppShellKiloPassReferPage', () => {
     expect(html).toContain('data-outcome="failure"');
     expect(html).toContain('Referral sharing unavailable');
     expect(mockIssueToken).not.toHaveBeenCalled();
-    expect(db.insert).not.toHaveBeenCalled();
-    expect(mockQueueRegistration).not.toHaveBeenCalled();
+    expect(mockPrepareReferralSharing).not.toHaveBeenCalled();
   });
 
   it('fails closed when the widget token is unavailable', async () => {
@@ -160,8 +139,23 @@ describe('AppShellKiloPassReferPage', () => {
     const html = await renderPage();
 
     expect(html).toContain('Referral sharing unavailable');
-    expect(db.insert).not.toHaveBeenCalled();
-    expect(mockQueueRegistration).not.toHaveBeenCalled();
+    expect(mockHeaders).not.toHaveBeenCalled();
+    expect(mockPrepareReferralSharing).not.toHaveBeenCalled();
+  });
+
+  it('fails closed before preparing referral sharing when headers reject', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      mockHeaders.mockRejectedValue(new Error('headers unavailable'));
+      const html = await renderPage();
+
+      expect(html).toContain('data-outcome="failure"');
+      expect(html).toContain('Referral sharing unavailable');
+      expect(consoleError).toHaveBeenCalled();
+      expect(mockPrepareReferralSharing).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it('fails closed when token issuance rejects', async () => {
@@ -173,21 +167,21 @@ describe('AppShellKiloPassReferPage', () => {
       expect(html).toContain('data-outcome="failure"');
       expect(html).toContain('Referral sharing unavailable');
       expect(consoleError).toHaveBeenCalled();
-      expect(db.insert).not.toHaveBeenCalled();
-      expect(mockQueueRegistration).not.toHaveBeenCalled();
+      expect(mockPrepareReferralSharing).not.toHaveBeenCalled();
     } finally {
       consoleError.mockRestore();
     }
   });
 
-  it('fails closed when self-registration cannot be queued', async () => {
+  it('fails closed when referral sharing cannot be prepared', async () => {
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
-      mockQueueRegistration.mockRejectedValue(new Error('queue unavailable') as never);
+      mockPrepareReferralSharing.mockRejectedValue(new Error('queue unavailable') as never);
       const html = await renderPage();
 
       expect(html).toContain('Referral sharing unavailable');
       expect(consoleError).toHaveBeenCalled();
+      expect(mockPrepareReferralSharing).toHaveBeenCalledTimes(1);
     } finally {
       consoleError.mockRestore();
     }

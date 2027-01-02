@@ -151,7 +151,7 @@ describe('withAndroidRotationSurface', () => {
     expect(styleItems(styles, 'AppTheme', 'android:windowBackground')).toHaveLength(1);
   });
 
-  it('leaves styles unchanged when AppTheme is absent', async () => {
+  it('rejects when AppTheme is absent', async () => {
     const config = loadConfig();
     const androidMods = config.mods.android ?? {};
     const styles: AndroidModResults = {
@@ -165,9 +165,9 @@ describe('withAndroidRotationSurface', () => {
       },
     };
 
-    const result = await runAndroidMod(config, androidMods.styles, styles);
-
-    expect(result).toEqual(styles);
+    await expect(runAndroidMod(config, androidMods.styles, styles)).rejects.toThrow(
+      /withAndroidRotationSurface.*missing.*AppTheme/
+    );
   });
 
   it('derives emitted colors and references from the shared inputs', async () => {

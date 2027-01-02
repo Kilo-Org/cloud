@@ -884,10 +884,11 @@ function isClassConstant(node) {
  * and one nested inside another surface is already part of it.
  *
  * A surface's chunks are selected from the file's one collection by position,
- * the same way `classTokens` reads an element's attribute, so the walk here
- * finds the surfaces and nothing re-reads a chunk the tree already yielded.
+ * the same way `classTokens` reads an element's attribute, so the surfaces
+ * come from the facts `fileFacts` gathered and nothing re-reads a chunk the
+ * tree already yielded.
  */
-function layoutGroups(program, chunks) {
+function layoutGroups(surfaces, calls, chunks) {
   const groups = [];
   const covered = new Set();
   const add = (start, surfaceChunks) => {
@@ -902,23 +903,14 @@ function layoutGroups(program, chunks) {
   };
   const argumentChunks = node => node.arguments.flatMap(argument => chunksWithin(chunks, argument));
 
-  walk(program, node => {
-    if (
-      node.type === 'JSXAttribute' &&
-      node.name.type === 'JSXIdentifier' &&
-      CLASS_ATTRIBUTES.has(node.name.name) &&
-      node.value !== null
-    ) {
+  for (const node of surfaces) {
+    if (node.type === 'JSXAttribute') {
       add(node.start, chunksWithin(chunks, node.value));
-    } else if (
-      node.type === 'VariableDeclarator' &&
-      isClassConstant(node.id) &&
-      node.init !== null
-    ) {
+    } else {
       add(node.start, chunksWithin(chunks, node.init));
     }
-  });
-  walk(program, node => {
+  }
+  for (const node of calls) {
     if (
       node.type === 'CallExpression' &&
       node.callee.type === 'Identifier' &&
@@ -926,7 +918,7 @@ function layoutGroups(program, chunks) {
     ) {
       add(node.start, argumentChunks(node));
     }
-  });
+  }
   return groups;
 }
 
@@ -1027,12 +1019,9 @@ function anyPadding(token) {
  * padding of `0` is not carved out — a content container with no gutter is the
  * gutterless column that policy exists for.
  */
-function detectScrollGutters({ program, chunks, text, lineOf }) {
+function detectScrollGutters({ elements, chunks, text, lineOf }) {
   const problems = [];
-  walk(program, node => {
-    if (node.type !== 'JSXOpeningElement') {
-      return;
-    }
+  for (const node of elements) {
     // `Animated.X` and `X` are one element to every rule here, so the wrapper
     // is removed once and each lookup below reads the same bare tag.
     const name = bareTagName(tagName(node, text));
@@ -1043,7 +1032,7 @@ function detectScrollGutters({ program, chunks, text, lineOf }) {
           ? 'className'
           : null;
     if (gutter === null) {
-      return;
+      continue;
     }
     const { attribute, tokens } = classTokens(chunks, node, gutter, classes =>
       gutter === 'className' ? anyPadding(classes) : wrongGutter(classes)
@@ -1054,7 +1043,7 @@ function detectScrollGutters({ program, chunks, text, lineOf }) {
         offending: `${token} on <${tagName(node, text)}> ${gutter}`,
       });
     }
-  });
+  }
   return problems;
 }
 
@@ -1166,12 +1155,9 @@ function styleObjects(value) {
     .filter(element => element.type === 'ObjectExpression');
 }
 
-function detectInlineStyles({ program, text, lineOf }) {
+function detectInlineStyles({ elements, text, lineOf }) {
   const problems = [];
-  walk(program, node => {
-    if (node.type !== 'JSXOpeningElement') {
-      return;
-    }
+  for (const node of elements) {
     // `style` and every `*Style` prop (`contentContainerStyle`,
     // `columnWrapperStyle`, `ListHeaderComponentStyle`…) reach the same native
     // style object, so they are read the same way, and one element may carry
@@ -1203,7 +1189,7 @@ function detectInlineStyles({ program, text, lineOf }) {
         }
       }
     }
-  });
+  }
   return problems;
 }
 
@@ -1242,17 +1228,14 @@ const TITLE_CONTENT_ALLOWLIST = new Set([
   'apps/mobile/src/components/profiles/profile-overview-screen.tsx',
 ]);
 
-function detectTitleContent({ relative, program, lineOf }) {
+function detectTitleContent({ relative, titleContentAttributes, lineOf }) {
   if (TITLE_CONTENT_ALLOWLIST.has(relative)) {
     return [];
   }
   const problems = [];
-  walk(program, node => {
-    if (!isJsxAttributeNamed(node, 'titleContent')) {
-      return;
-    }
+  for (const node of titleContentAttributes) {
     problems.push({ line: lineOf(node.start), offending: 'titleContent' });
-  });
+  }
   return problems;
 }
 
@@ -1283,20 +1266,15 @@ const SHEET_ALLOWLIST = new Set([
  * where `Body` draws the `SheetHeader` reads as a header even though the tag is
  * outside the sheet's own JSX.
  */
-function localComponents(program) {
+function localComponents(declarations) {
   const components = new Map();
-  walk(program, node => {
-    if (node.type === 'FunctionDeclaration' && node.id !== null) {
+  for (const node of declarations) {
+    if (node.type === 'FunctionDeclaration') {
       components.set(node.id.name, node);
-    } else if (
-      node.type === 'VariableDeclarator' &&
-      node.id.type === 'Identifier' &&
-      node.init !== null &&
-      (node.init.type === 'ArrowFunctionExpression' || node.init.type === 'FunctionExpression')
-    ) {
+    } else {
       components.set(node.id.name, node.init);
     }
-  });
+  }
   return components;
 }
 
@@ -1325,7 +1303,14 @@ function localComponentDrawsHeader(name, text, components, visited) {
   );
 }
 
-function detectSheetHeader({ relative, imports, program, text, lineOf }) {
+function detectSheetHeader({
+  relative,
+  imports,
+  jsxElements,
+  componentDeclarations,
+  text,
+  lineOf,
+}) {
   if (SHEET_ALLOWLIST.has(relative)) {
     return [];
   }
@@ -1342,14 +1327,11 @@ function detectSheetHeader({ relative, imports, program, text, lineOf }) {
     return [];
   }
   const problems = [];
-  const components = localComponents(program);
-  walk(program, node => {
-    if (node.type !== 'JSXElement') {
-      return;
-    }
+  const components = localComponents(componentDeclarations);
+  for (const node of jsxElements) {
     const name = tagName(node.openingElement, text);
     if (!sheetNames.has(name)) {
-      return;
+      continue;
     }
     // The header belongs to this sheet's own subtree: a header inside a nested
     // sheet is that sheet's, not this one's, and the same nesting rule serves
@@ -1388,7 +1370,7 @@ function detectSheetHeader({ relative, imports, program, text, lineOf }) {
     if (!header) {
       problems.push({ line: lineOf(node.start), offending: `<${name}>` });
     }
-  });
+  }
   return problems;
 }
 
@@ -1401,24 +1383,23 @@ function detectSheetHeader({ relative, imports, program, text, lineOf }) {
 const STATE_ACTION_TAGS = new Set(['EmptyState', 'QueryError']);
 
 /** The first `Button` element inside one JSX expression, nested wrappers included. */
-function stateActionButton(expression, text) {
-  let found = null;
-  walk(expression, node => {
-    if (found !== null || node.type !== 'JSXOpeningElement') {
-      return;
+function stateActionButton(expression, elements, text) {
+  for (const node of elements) {
+    if (node.start < expression.start || node.end > expression.end) {
+      continue;
     }
     if (tagName(node, text) === 'Button') {
-      found = node;
+      return node;
     }
-  });
-  return found;
+  }
+  return null;
 }
 
-function detectStateActionButtons({ program, text, lineOf }) {
+function detectStateActionButtons({ elements, text, lineOf }) {
   const problems = [];
-  walk(program, node => {
-    if (node.type !== 'JSXOpeningElement' || !STATE_ACTION_TAGS.has(tagName(node, text))) {
-      return;
+  for (const node of elements) {
+    if (!STATE_ACTION_TAGS.has(tagName(node, text))) {
+      continue;
     }
     for (const attribute of node.attributes) {
       if (!isJsxAttributeNamed(attribute, 'action')) {
@@ -1427,12 +1408,12 @@ function detectStateActionButtons({ program, text, lineOf }) {
       if (attribute.value === null || attribute.value.type !== 'JSXExpressionContainer') {
         continue;
       }
-      const button = stateActionButton(attribute.value.expression, text);
+      const button = stateActionButton(attribute.value.expression, elements, text);
       if (button !== null) {
         problems.push({ line: lineOf(button.start), offending: '<Button>' });
       }
     }
-  });
+  }
   return problems;
 }
 
@@ -1453,11 +1434,19 @@ function layoutExempt(path) {
 
 /**
  * Every layout finding one file has, from the table's rules, as records. The
- * printable line is built from a record only where the report is printed.
- * `imports` is the collection `fileFacts` gathered, handed to the rules that
- * read import declarations so they do not walk the tree for them again.
+ * printable line is built from a record only where the report is printed. The
+ * facts `fileFacts` gathered supply the nodes every layout detector reads, so
+ * each rule reports source order without walking the tree again.
  */
-export function checkLayout(relative, program, chunks, imports, text, lineOf) {
+export function checkLayout(
+  relative,
+  program,
+  chunks,
+  imports,
+  text,
+  lineOf,
+  facts = fileFacts(program, text)
+) {
   if (layoutExempt(relative)) {
     return [];
   }
@@ -1467,7 +1456,7 @@ export function checkLayout(relative, program, chunks, imports, text, lineOf) {
   // Each chunk belongs to exactly one group: `layoutGroups` filters every
   // candidate through its `covered` set and records what it hands out, so this
   // dispatch reads each chunk once without a second guard of its own.
-  for (const group of layoutGroups(program, chunks)) {
+  for (const group of layoutGroups(facts.layoutSurfaces, facts.calls, chunks)) {
     for (const chunk of group.chunks) {
       for (const rule of LAYOUT_RULES) {
         for (const pattern of rule.patterns ?? []) {
@@ -1488,13 +1477,22 @@ export function checkLayout(relative, program, chunks, imports, text, lineOf) {
       );
     }
   }
+  const detected = {
+    relative,
+    chunks,
+    imports,
+    elements: facts.elements,
+    jsxElements: facts.jsxElements,
+    titleContentAttributes: facts.titleContentAttributes,
+    componentDeclarations: facts.componentDeclarations,
+    text,
+    lineOf,
+  };
   for (const rule of LAYOUT_RULES) {
     if (rule.detect === undefined) {
       continue;
     }
-    problems.push(
-      ...records(rule, rule.detect({ relative, program, chunks, imports, text, lineOf }))
-    );
+    problems.push(...records(rule, rule.detect(detected)));
   }
   return problems;
 }
@@ -1713,12 +1711,11 @@ export function checkCompilerStillDropsThese() {
 }
 
 /**
- * The per-file facts the four syntax rules read, gathered in one traversal.
- * `walk` rebuilds and sorts a child list at every node, so four rules that
- * each walked the file paid that cost four times over, plus a fifth walk for
- * the chunks. One pre-order visit keeps every rule's output order identical: a
- * rule reports the collected nodes in source order, arm for arm with the walk
- * it used to run.
+ * The per-file facts the syntax rules and layout detectors read, gathered in
+ * one traversal. `walk` rebuilds and sorts a child list at every node, so every
+ * rule that walked the file paid that cost again. One pre-order visit keeps
+ * every rule's output order identical: a rule reports the collected nodes in
+ * source order, arm for arm with the walk it used to run.
  */
 function fileFacts(program, text) {
   const chunks = [];
@@ -1726,29 +1723,86 @@ function fileFacts(program, text) {
   const imports = [];
   const calls = [];
   const memberUses = [];
+  const jsxElements = [];
+  const titleContentAttributes = [];
+  const layoutSurfaces = [];
+  const componentDeclarations = [];
   walk(program, node => {
     const chunk = chunkOf(node, text);
     if (chunk !== null) {
       chunks.push(chunk);
-    } else if (node.type === 'JSXOpeningElement') {
+      return;
+    }
+    if (node.type === 'JSXElement') {
+      jsxElements.push(node);
+      return;
+    }
+    if (node.type === 'JSXOpeningElement') {
       elements.push(node);
-    } else if (node.type === 'ImportDeclaration') {
+      return;
+    }
+    if (node.type === 'JSXAttribute') {
+      if (isJsxAttributeNamed(node, 'titleContent')) {
+        titleContentAttributes.push(node);
+      }
+      if (
+        node.name.type === 'JSXIdentifier' &&
+        CLASS_ATTRIBUTES.has(node.name.name) &&
+        node.value !== null
+      ) {
+        layoutSurfaces.push(node);
+      }
+      return;
+    }
+    if (node.type === 'ImportDeclaration') {
       imports.push(node);
-    } else if (node.type === 'NewExpression' || node.type === 'CallExpression') {
+      return;
+    }
+    if (node.type === 'NewExpression' || node.type === 'CallExpression') {
       calls.push(node);
-    } else if (node.type === 'JSXMemberExpression' || node.type === 'MemberExpression') {
+      return;
+    }
+    if (node.type === 'JSXMemberExpression' || node.type === 'MemberExpression') {
       const name = textMemberUse(node.object, node.property, node.computed);
       if (name !== null) {
         memberUses.push(name);
       }
-    } else if (node.type === 'VariableDeclarator') {
+      return;
+    }
+    if (node.type === 'FunctionDeclaration') {
+      if (node.id !== null) {
+        componentDeclarations.push(node);
+      }
+      return;
+    }
+    if (node.type === 'VariableDeclarator') {
       const name = destructuredTextSource(node.id, node.init);
       if (name !== null) {
         memberUses.push(name);
       }
+      if (isClassConstant(node.id) && node.init !== null) {
+        layoutSurfaces.push(node);
+      }
+      if (
+        node.id.type === 'Identifier' &&
+        node.init !== null &&
+        (node.init.type === 'ArrowFunctionExpression' || node.init.type === 'FunctionExpression')
+      ) {
+        componentDeclarations.push(node);
+      }
     }
   });
-  return { chunks, elements, imports, calls, memberUses };
+  return {
+    chunks,
+    elements,
+    imports,
+    calls,
+    memberUses,
+    jsxElements,
+    titleContentAttributes,
+    layoutSurfaces,
+    componentDeclarations,
+  };
 }
 
 /**
@@ -1806,12 +1860,12 @@ function destructuredTextSource(pattern, init) {
  * for lines once. A file the parser refused is reported here, once: its tree is
  * empty, so leaving it out would report the file as clean.
  *
- * The four syntax rules read the facts one traversal gathered, and so do the two
- * layout rules that read imports; the other layout rules walk the tree for their
- * surfaces and select each surface's chunks from that same collection.
+ * The syntax rules and the layout detectors read the collections one traversal
+ * gathered, selecting each surface's chunks from that same collection.
  */
 export function checkParsedFile({ file, path, text, program, lineOf, problems }) {
-  const { chunks, elements, imports, calls, memberUses } = fileFacts(program, text);
+  const facts = fileFacts(program, text);
+  const { chunks, elements, imports, calls, memberUses } = facts;
   return {
     problems: [
       ...problems,
@@ -1820,7 +1874,7 @@ export function checkParsedFile({ file, path, text, program, lineOf, problems })
       ...checkDirectIntl(path, file, calls, lineOf),
       ...checkRules(path, chunks, lineOf),
     ],
-    layout: checkLayout(path, program, chunks, imports, text, lineOf),
+    layout: checkLayout(path, program, chunks, imports, text, lineOf, facts),
   };
 }
 
@@ -1979,7 +2033,7 @@ function compareLayoutBaseline(findings, baseline) {
 /**
  * The whole audit: every source file, then the compiler pins, then the report.
  *
- * Four seams let a test drive one run without the process's own arguments or
+ * Five seams let a test drive one run without the process's own arguments or
  * files, and each replaces exactly what it names:
  * - `read` is handed to the walk in place of the filesystem.
  * - `writeBaseline` is the writer a `--write-layout-baseline` run uses (null on
@@ -1988,6 +2042,8 @@ function compareLayoutBaseline(findings, baseline) {
  *   the failure that skips it, so a run never compares against a file it could
  *   not read.
  * - `readTheme` supplies the `@theme inline` tokens and their failure.
+ * - `pins` supplies the compiler problems, defaulting to the real compiler pins
+ *   so a unit test can run the audit without the compiler.
  *
  * The theme read and the ban list are scoped to the run: the memos are seeded
  * from this run's reader, and the caches the module held before it are
@@ -2011,6 +2067,7 @@ function auditRun({
   read = readFileSync,
   writeBaseline = process.argv.includes('--write-layout-baseline') ? writeLayoutBaseline : null,
   readBaseline = readLayoutBaseline,
+  pins = checkCompilerStillDropsThese,
 } = {}) {
   const problems = [];
   const layout = [];
@@ -2060,7 +2117,7 @@ function auditRun({
   if (baselineFailure !== null) {
     problems.push(baselineFailure);
   }
-  problems.push(...checkCompilerStillDropsThese());
+  problems.push(...pins());
 
   // A baseline that could not be read is not compared: its own failure above
   // says why, and a comparison against the empty shape would report every

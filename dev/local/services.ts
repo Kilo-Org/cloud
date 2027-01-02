@@ -1,10 +1,12 @@
-import { execSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { LOCAL_AI_GATEWAY_BASE_PORT } from '../../apps/web/ai-gateway-rewrites.mjs';
-import { authDir, feedOrigin, managerOrigin, stsOrigin, utsOrigin } from './auth/paths';
+import { authDir, localAuthOrigins } from './auth/paths';
 import { localBrokerCallerKey, localDirectBrokerCallers } from './auth/broker-keys';
+import { readLocalPortOffset } from './port-offset';
+
+export { computePortOffset, readPersistedPortOffset } from './port-offset';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 
@@ -340,64 +342,6 @@ function dockerComposeUp(service: string): string[] {
   return ['docker', 'compose', '-f', 'dev/docker-compose.yml', 'up', '-d', service];
 }
 
-function isPrimaryWorktree(): boolean {
-  const gitDir = execSync('git rev-parse --git-dir', { encoding: 'utf-8' }).trim();
-  const gitCommonDir = execSync('git rev-parse --git-common-dir', { encoding: 'utf-8' }).trim();
-  return path.resolve(gitDir) === path.resolve(gitCommonDir);
-}
-
-export function computePortOffset(args: {
-  explicit: string | undefined;
-  persisted?: number;
-  isPrimary: boolean;
-  slug: string;
-}): number {
-  const { explicit, persisted, isPrimary, slug } = args;
-  if (explicit !== undefined && explicit !== 'auto') {
-    const value = Number(explicit);
-    if (!Number.isInteger(value) || value < 0) {
-      throw new Error(`Invalid KILO_PORT_OFFSET: ${explicit}`);
-    }
-    return value;
-  }
-  // A previously started stack persisted the offset it actually used; keep it
-  // so every later port-computing command agrees without a KILO_PORT_OFFSET
-  // prefix. Stability beats reshuffling — dev:start re-probes only when these
-  // ports turn out to be foreign-occupied.
-  if (persisted !== undefined) return persisted;
-  if (isPrimary) return 0;
-  let hash = 0;
-  for (let i = 0; i < slug.length; i++) {
-    hash = ((hash << 5) - hash + slug.charCodeAt(i)) | 0;
-  }
-  const bucket = ((hash % 50) + 50) % 50;
-  return (bucket === 0 ? 50 : bucket) * 100;
-}
-
-// Offset persisted by dev:start alongside the running-stack manifest. Reading
-// it back keeps dev:restart, dev:env, dev:status, and the dev:start reuse path
-// on the ports of the stack that was actually started, even when dev:start
-// auto-probed away from the hash default.
-export function readPersistedPortOffset(repoRoot: string): number | undefined {
-  try {
-    const value = Number(
-      fs.readFileSync(path.join(repoRoot, 'dev', 'logs', 'port-offset'), 'utf-8').trim()
-    );
-    if (Number.isInteger(value) && value >= 0) return value;
-  } catch {
-    // A stack started before the dedicated file may still have a manifest.
-  }
-  try {
-    const raw = JSON.parse(
-      fs.readFileSync(path.join(repoRoot, 'dev', 'logs', 'manifest.json'), 'utf-8')
-    );
-    const value = raw?.portOffset;
-    return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export function writePersistedPortOffset(repoRoot: string, value: number): void {
   const logs = path.join(repoRoot, 'dev', 'logs');
   fs.mkdirSync(logs, { recursive: true });
@@ -416,17 +360,7 @@ export function clearDevLogs(repoRoot: string): void {
   }
 }
 
-function getPortOffset(): number {
-  const root = execSync('git rev-parse --show-toplevel', { encoding: 'utf-8' }).trim();
-  return computePortOffset({
-    explicit: process.env.KILO_PORT_OFFSET,
-    persisted: readPersistedPortOffset(root),
-    isPrimary: isPrimaryWorktree(),
-    slug: path.basename(root),
-  });
-}
-
-export let portOffset = getPortOffset();
+export let portOffset = readLocalPortOffset();
 
 function getNextjsTargetPort(): number {
   const explicit = process.env.PORT;
@@ -624,6 +558,7 @@ function aiGatewayPort(): number {
 
 function buildServiceDefs(): ServiceDef[] {
   const repoRoot = REPO_ROOT;
+  const { feedOrigin, managerOrigin, stsOrigin, utsOrigin } = localAuthOrigins(portOffset);
   const o11yPort = readWranglerPort(path.join(repoRoot, 'services/o11y')) + portOffset;
   const o11yOrigin = `http://localhost:${o11yPort}`;
   const defs: ServiceDef[] = [];

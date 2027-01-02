@@ -7,6 +7,8 @@ import {
   resolveContextWindow,
 } from '@kilocode/cloud-agent-sdk/model-context-lengths';
 
+import { resolveModelOptionIdentity } from './model-id';
+import { chatTargetKind } from './chat/chat-target-kind';
 import { type SessionModelOption } from './hooks/use-session-model-options';
 
 export type SessionContextInfo = {
@@ -43,6 +45,11 @@ export function resolveSessionContextInfo(
 
 const EMPTY_CONTEXT_LENGTHS: ReadonlyMap<string, number> = new Map();
 
+const contextLengthIndexCache = new WeakMap<
+  readonly SessionModelOption[],
+  ReturnType<typeof buildContextLengthByProviderAndModel>
+>();
+
 function isRecordable(option: SessionModelOption): option is SessionModelOption & {
   contextWindow: number;
 } {
@@ -55,10 +62,9 @@ function isRecordable(option: SessionModelOption): option is SessionModelOption 
   return Number.isFinite(option.contextWindow) && option.contextWindow > 0;
 }
 
-function resolveContextWindowFromOptions(
-  contextUsage: ContextUsage,
+function buildContextLengthIndex(
   options: readonly SessionModelOption[]
-): number | undefined {
+): ReturnType<typeof buildContextLengthByProviderAndModel> {
   const providers: {
     id: string;
     models: { id: string; limits: { context: number } }[];
@@ -66,21 +72,36 @@ function resolveContextWindowFromOptions(
 
   for (const option of options) {
     if (isRecordable(option)) {
-      const providerID =
-        option.modelRef?.providerID ?? (option.showGatewayMetadata ? 'kilo' : null);
-      const modelID = option.modelRef?.modelID ?? (option.showGatewayMetadata ? option.id : null);
-      if (providerID && modelID) {
+      const kind = chatTargetKind(option.id);
+      // A custom or on-device target id carries its own identity; gateway
+      // metadata only names who serves an unprefixed Kilo model.
+      const identity = resolveModelOptionIdentity(option, kind === 'kilo' ? undefined : kind);
+      if (identity?.providerID && identity.modelID) {
         providers.push({
-          id: providerID,
-          models: [{ id: modelID, limits: { context: option.contextWindow } }],
+          id: identity.providerID,
+          models: [{ id: identity.modelID, limits: { context: option.contextWindow } }],
         });
       }
     }
   }
 
-  return resolveContextWindow(
-    contextUsage,
-    EMPTY_CONTEXT_LENGTHS,
-    buildContextLengthByProviderAndModel(providers)
-  );
+  return buildContextLengthByProviderAndModel(providers);
+}
+
+function getContextLengthIndex(
+  options: readonly SessionModelOption[]
+): ReturnType<typeof buildContextLengthByProviderAndModel> {
+  let index = contextLengthIndexCache.get(options);
+  if (!index) {
+    index = buildContextLengthIndex(options);
+    contextLengthIndexCache.set(options, index);
+  }
+  return index;
+}
+
+function resolveContextWindowFromOptions(
+  contextUsage: ContextUsage,
+  options: readonly SessionModelOption[]
+): number | undefined {
+  return resolveContextWindow(contextUsage, EMPTY_CONTEXT_LENGTHS, getContextLengthIndex(options));
 }

@@ -391,13 +391,13 @@ describe('OrgKiloPassGroup', () => {
     expect(html).not.toContain('Unable to load');
   });
 
-  test('starts summary and eligible seat purchase lookups in the same initial wave', () => {
+  test('waits for the summary before enabling the eligible seat purchase lookup', () => {
     mockSummaryQuery = pending();
     mockSeatQuery = pending();
 
     render();
 
-    expect(mockQueryEnabled).toEqual({ summary: true, seats: true });
+    expect(mockQueryEnabled).toEqual({ summary: true, seats: false });
   });
 
   test.each([

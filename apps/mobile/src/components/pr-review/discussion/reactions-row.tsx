@@ -64,6 +64,10 @@ export function ReactionsRow({
   const colors = useThemeColors();
   const { t } = useTranslation();
   const [pickerOpen, setPickerOpen] = useState(false);
+  // The picker mounts only after the user first opens it: a closed sheet still
+  // runs its hooks and state subscriptions, which is wasted work on every row
+  // in a virtualized discussion list.
+  const [pickerMounted, setPickerMounted] = useState(false);
   const addReactionRef = useRef<ViewInstance>(null);
   const focusTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pills = selectReactionPills(reactions);
@@ -79,6 +83,7 @@ export function ReactionsRow({
   // unmounted row needs no cleanup: `requestA11yFocus` no-ops on an empty ref.
   function openPicker() {
     clearTimeout(focusTimerRef.current);
+    setPickerMounted(true);
     setPickerOpen(true);
   }
 
@@ -128,16 +133,18 @@ export function ReactionsRow({
           <SmilePlus size={16} color={colors.mutedForeground} />
         </Pressable>
       )}
-      <ReactionPickerSheet
-        visible={pickerOpen}
-        reactions={reactions}
-        onClose={closePicker}
-        onPick={content => {
-          selectionHaptic();
-          onToggle(content);
-          closePicker();
-        }}
-      />
+      {isReadOnly || !pickerMounted ? null : (
+        <ReactionPickerSheet
+          visible={pickerOpen}
+          reactions={reactions}
+          onClose={closePicker}
+          onPick={content => {
+            selectionHaptic();
+            onToggle(content);
+            closePicker();
+          }}
+        />
+      )}
     </View>
   );
 }

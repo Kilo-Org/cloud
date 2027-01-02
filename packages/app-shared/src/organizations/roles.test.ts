@@ -6,6 +6,7 @@ import {
   canManageOrganization,
   canManageOrganizationBilling,
   canManageOrganizationOwners,
+  canViewOrganizationAuditLogs,
   invitableOrganizationRoles,
   isAttributionOrganizationRole,
   ORGANIZATION_BILLING_ROLES,
@@ -115,6 +116,21 @@ describe('canManageOrganizationBilling', () => {
         canManageOrganizationBilling(role)
       );
     }
+  });
+});
+
+describe('canViewOrganizationAuditLogs', () => {
+  it('admits only enterprise owners', () => {
+    expect(canViewOrganizationAuditLogs('owner', 'enterprise')).toBe(true);
+  });
+
+  it('refuses non-owner roles and non-enterprise or missing plans', () => {
+    expect(canViewOrganizationAuditLogs('admin', 'enterprise')).toBe(false);
+    expect(canViewOrganizationAuditLogs('billing_manager', 'enterprise')).toBe(false);
+    expect(canViewOrganizationAuditLogs('member', 'enterprise')).toBe(false);
+    expect(canViewOrganizationAuditLogs(undefined, 'enterprise')).toBe(false);
+    expect(canViewOrganizationAuditLogs('owner', 'teams')).toBe(false);
+    expect(canViewOrganizationAuditLogs('owner', undefined)).toBe(false);
   });
 });
 

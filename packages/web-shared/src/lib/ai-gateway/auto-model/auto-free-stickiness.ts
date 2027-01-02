@@ -16,11 +16,11 @@ export const AUTO_FREE_STICKY_TTL_SECONDS = 60 * 60;
 export type AutoFreeStickiness = { key: RedisKey; model: string };
 
 /**
- * Keyed by the session, else the user id, else the client IP. Sessions are not scoped to the
- * caller; a remembered model must still be one of the reader's own eligible candidates.
+ * Sessions are not scoped to the caller; a remembered model must still be one of the
+ * reader's own eligible candidates.
  */
-export function autoFreeStickyKey(routingIdentity: string): RedisKey {
-  return autoFreeStickyModelRedisKey(sessionCacheDigest([routingIdentity]));
+export function autoFreeStickyKey(sessionId: string): RedisKey {
+  return autoFreeStickyModelRedisKey(sessionCacheDigest([sessionId]));
 }
 
 /** The model the session last succeeded with, or null on a miss or Redis trouble. */

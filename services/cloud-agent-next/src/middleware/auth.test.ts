@@ -90,7 +90,8 @@ vi.mock('../logger.js', () => {
   };
 });
 
-const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
+const { authMiddleware, clearScopedAdmissionCaches, sessionReaderResourceMetadata } =
+  await import('./auth.js');
 const { appRouter } = await import('../router.js');
 const { createTrpcContext } = await import('../trpc-context.js');
 const { currentInteractiveSessionSso, requireInteractiveSessionSso } =
@@ -104,6 +105,7 @@ const { logger } = await import('../logger.js');
 const fixture = utsFixture;
 
 beforeEach(() => {
+  clearScopedAdmissionCaches();
   admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
   readInteractiveOrganizationAccess.mockReset().mockResolvedValue('admitted');
 });
@@ -1183,7 +1185,7 @@ describe('UTS session-reader admission', () => {
 
   it('refuses an ungated UTS credential before reading the legacy secret', async () => {
     const token = await mint();
-    const { response, secret } = await request(token, { path: '/trpc/listWorkspaceArtifacts' });
+    const { response, secret } = await request(token, { path: '/trpc/getEgressAudit' });
     expect(response.status).toBe(401);
     expect(secret.get).not.toHaveBeenCalled();
     expect(validateKiloToken).not.toHaveBeenCalled();
@@ -1565,6 +1567,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
         organization: c.get('utsSessionReaderOrganizationId'),
         sessionDeleteUserId: c.get('utsSessionDeleteUserId'),
         hostedDeleteUserId: c.get('utsHostedWorkspaceDeleteUserId'),
+        worktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
         hasToken: c.get('authToken') !== undefined,
       })
     );
@@ -1660,40 +1663,43 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     expect((await request(write, { path: '/trpc/getSession' })).status).toBe(200);
     // The read does not widen to another read procedure.
     expect((await request(write, { path: '/trpc/getPreparationAttempts' })).status).toBe(403);
-    expect((await request(write, { path: '/trpc/listWorkspaceArtifacts' })).status).toBe(401);
+    expect((await request(write, { path: '/trpc/getEgressAudit' })).status).toBe(401);
   });
 
-  it('admits a write grant on both personal delete procedures and no read grant', async () => {
-    const write = await mint(writeClaims);
-    for (const [route, identity] of [
-      ['deleteSession', 'sessionDeleteUserId'],
-      ['deleteHostedWorkspaceSession', 'hostedDeleteUserId'],
-    ] as const) {
-      const options = { path: `/trpc/${route}`, method: 'POST' };
-      const admitted = await request(write, options);
-      expect(admitted.status, route).toBe(200);
-      // The personal handler runs on the delete identity alone, never a general user identity.
-      await expect(admitted.json()).resolves.toEqual({
-        [identity]: readClaims.sub,
-        hasToken: false,
-      });
-      expect((await request(await mint(), options)).status, route).toBe(403);
-      // A personal delete names no organization, so an organization-bearing grant stays refused.
-      const organization = await mint({
-        ...writeClaims,
-        org: '22222222-2222-4222-8222-222222222222',
-      });
-      expect((await request(organization, options)).status, route).toBe(403);
+  it.each(['kilo-mobile', 'kilo-extension'])(
+    'admits only a personal %s write grant on exact delete POSTs',
+    async clientId => {
+      const claims = { ...writeClaims, client_id: clientId };
+      const write = await mint(claims);
+      const read = await mint({ client_id: clientId });
+      const organization = await mint({ ...claims, org: '22222222-2222-4222-8222-222222222222' });
+      for (const [route, identity] of [
+        ['deleteSession', 'sessionDeleteUserId'],
+        ['deleteHostedWorkspaceSession', 'hostedDeleteUserId'],
+        ['deleteWorktree', 'worktreeDeleteUserId'],
+      ] as const) {
+        const path = `/trpc/${route}`;
+        const options = { path, method: 'POST' };
+        const admitted = await request(write, options);
+        expect(admitted.status, route).toBe(200);
+        // The personal handler runs on the delete identity alone, never a general user identity.
+        await expect(admitted.json()).resolves.toEqual({
+          [identity]: claims.sub,
+          hasToken: false,
+        });
+        expect((await request(read, options)).status, route).toBe(403);
+        expect((await request(organization, options)).status, route).toBe(403);
+        for (const outside of [
+          { path, method: 'GET' },
+          { path: `${path}?batch=1`, method: 'POST' },
+          { path: `${path},deleteHostedWorkspaceSession?batch=1`, method: 'POST' },
+        ]) {
+          expect((await request(write, outside)).status, route).toBe(401);
+        }
+      }
+      expect(validateKiloToken).not.toHaveBeenCalled();
     }
-    for (const outside of [
-      { path: '/trpc/deleteSession?batch=1', method: 'POST' },
-      { path: '/trpc/deleteSession', method: 'GET' },
-      { path: '/trpc/deleteSession,deleteHostedWorkspaceSession?batch=1', method: 'POST' },
-    ]) {
-      expect((await request(write, outside)).status).toBe(401);
-    }
-    expect(validateKiloToken).not.toHaveBeenCalled();
-  });
+  );
 
   it('keeps the audiences isolated', async () => {
     const cloudAgentNext = await mint({
@@ -1707,9 +1713,9 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       )
     ).toBe(true);
     const kiloApiOnUndispatched = await mint();
-    expect(
-      (await request(kiloApiOnUndispatched, { path: '/trpc/listWorkspaceArtifacts' })).status
-    ).toBe(401);
+    expect((await request(kiloApiOnUndispatched, { path: '/trpc/getEgressAudit' })).status).toBe(
+      401
+    );
   });
 
   it('carries a personal grant to the header organization and refuses a mismatched signed one', async () => {
@@ -1855,6 +1861,7 @@ describe('UTS kilo-api environment build status admission', () => {
       amr: undefined,
     });
 
+    clearScopedAdmissionCaches();
     admitsInteractiveOrganizationCredential.mockResolvedValue(false);
     const refused = await request(await mint(), { headers });
     expect(refused.status).toBe(403);
@@ -3174,6 +3181,148 @@ describe('UTS concurrent auth lookups', () => {
 
     expect(response.status).toBe(200);
     expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('reuses cached positive scoped account and SSO decisions across requests', async () => {
+    const token = await mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      sub: 'cached-user',
+      client_id: 'kilo-web',
+      org: organization,
+    });
+    const headers = { 'x-kilocode-organizationid': organization };
+
+    expect((await request(token, { path: '/trpc/getSession', headers })).status).toBe(200);
+    expect((await request(token, { path: '/trpc/getSession', headers })).status).toBe(200);
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledOnce();
+  });
+
+  it('keys cached SSO decisions on the credential SSO facts', async () => {
+    const base = {
+      aud: 'cloud-agent-next' as const,
+      scope: 'cloud-agent-next:sessions.read',
+      sub: 'keyed-user',
+      client_id: 'kilo-web',
+      org: organization,
+    };
+    const first = await mint({ ...base, amr: ['pwd'], sso_org: 'org_workos_one' });
+    const second = await mint({ ...base, amr: ['sso'], sso_org: 'org_workos_two' });
+    const headers = { 'x-kilocode-organizationid': organization };
+
+    expect((await request(first, { path: '/trpc/getSession', headers })).status).toBe(200);
+    expect((await request(second, { path: '/trpc/getSession', headers })).status).toBe(200);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires scoped admission cache entries after the feed refresh interval', async () => {
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    try {
+      const token = await mint({
+        aud: 'cloud-agent-next',
+        scope: 'cloud-agent-next:sessions.read',
+        sub: 'ttl-user',
+        client_id: 'kilo-web',
+        org: organization,
+      });
+      const headers = { 'x-kilocode-organizationid': organization };
+
+      expect((await request(token, { path: '/trpc/getSession', headers })).status).toBe(200);
+      vi.setSystemTime(start + 9_999);
+      expect((await request(token, { path: '/trpc/getSession', headers })).status).toBe(200);
+      expect(findKiloUserPepper).toHaveBeenCalledOnce();
+      expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledOnce();
+
+      vi.setSystemTime(start + 10_000);
+      expect((await request(token, { path: '/trpc/getSession', headers })).status).toBe(200);
+      expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+      expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not cache missing or blocked accounts', async () => {
+    const token = await mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      sub: 'refused-account',
+      client_id: 'kilo-web',
+      org: organization,
+    });
+    const headers = { 'x-kilocode-organizationid': organization };
+    vi.mocked(findKiloUserPepper).mockResolvedValue(undefined);
+
+    expect((await request(token, { path: '/trpc/getSession', headers })).status).toBe(401);
+    expect((await request(token, { path: '/trpc/getSession', headers })).status).toBe(401);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: true });
+    expect((await request(token, { path: '/trpc/getSession', headers })).status).toBe(401);
+    expect((await request(token, { path: '/trpc/getSession', headers })).status).toBe(401);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not cache SSO refusals', async () => {
+    const token = await mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      sub: 'sso-refused',
+      client_id: 'kilo-web',
+      org: organization,
+    });
+    const headers = { 'x-kilocode-organizationid': organization };
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+
+    const first = await request(token, { path: '/trpc/getSession', headers });
+    const second = await request(token, { path: '/trpc/getSession', headers });
+    expect(first.status).toBe(403);
+    expect(first.headers.get('cache-control')).toBe('no-store');
+    expect(second.status).toBe(403);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache scoped account lookup errors', async () => {
+    const token = await mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      sub: 'account-error-user',
+      client_id: 'kilo-web',
+      org: organization,
+    });
+    const headers = { 'x-kilocode-organizationid': organization };
+    vi.mocked(findKiloUserPepper)
+      .mockRejectedValueOnce(new Error('synthetic account outage'))
+      .mockResolvedValue({ pepper: 'worktree-pepper', blocked: false });
+
+    expect((await request(token, { path: '/trpc/getSession', headers })).status).toBe(503);
+    expect((await request(token, { path: '/trpc/getSession', headers })).status).toBe(200);
+    expect((await request(token, { path: '/trpc/getSession', headers })).status).toBe(200);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache scoped SSO lookup errors', async () => {
+    const token = await mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      sub: 'sso-error-user',
+      client_id: 'kilo-web',
+      org: organization,
+    });
+    const headers = { 'x-kilocode-organizationid': organization };
+    admitsInteractiveOrganizationCredential
+      .mockRejectedValueOnce(new Error('synthetic policy outage'))
+      .mockResolvedValue(true);
+
+    const failed = await request(token, { path: '/trpc/getSession', headers });
+    expect(failed.status).toBe(503);
+    expect(failed.headers.get('cache-control')).toBe('no-store');
+    expect((await request(token, { path: '/trpc/getSession', headers })).status).toBe(200);
+    expect((await request(token, { path: '/trpc/getSession', headers })).status).toBe(200);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledTimes(2);
   });
 
   it('observes verified UTS and legacy user bearers and emits nothing for invalid legacy bearers', async () => {

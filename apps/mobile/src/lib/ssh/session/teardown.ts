@@ -7,7 +7,7 @@ import { clearAllSessionForwards } from '../forwards-runtime';
 import { sshPackage } from '../native';
 import { resetKeyAccess } from './biometric-state';
 import { clearIdleNotify } from './idle-notify';
-import { clearTimer, live, openingNativeSessionIds } from './live';
+import { clearLiveSessionRuntime, live, openingNativeSessionIds } from './live';
 import {
   cancelPromptsQuietlySync,
   closeShellQuietlySync,
@@ -46,13 +46,6 @@ export function clearSshSessions(): Promise<void> {
   for (const entry of live.values()) {
     const hostKeyRequestId = entry.hostKey?.requestId ?? null;
     const promptsRequestId = entry.prompts?.requestId ?? null;
-    clearTimer(entry);
-    entry.attemptAbort?.abort();
-    entry.passwords.clear();
-    entry.passphrase = null;
-    entry.authHostId = null;
-    entry.hostKey = null;
-    entry.prompts = null;
     const shellId = sessionById(entry.id)?.shellId ?? null;
     const nativeChain: string[] = [];
     if (entry.nativeSessionId !== null) {
@@ -63,6 +56,7 @@ export function clearSshSessions(): Promise<void> {
       nativeChain.push(hopId);
     }
     tracked.push({ shellId, hostKeyRequestId, promptsRequestId, nativeChain });
+    clearLiveSessionRuntime(entry);
   }
   // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
   const openingIds = [...openingNativeSessionIds.keys()].reverse();

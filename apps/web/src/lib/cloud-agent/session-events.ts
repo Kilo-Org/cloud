@@ -9,6 +9,7 @@ import {
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
 } from '@kilocode/sts-contracts';
+import { sessionRenameNotifyPath } from '@kilocode/session-ingest-contracts';
 import { withinBudget } from '@/lib/bounded-service-fetch';
 import {
   assertSessionIngestWebDestination,
@@ -109,7 +110,7 @@ export async function notifyCliSessionRenamed({
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const path: `/api/${string}` = `/api/session/${encodeURIComponent(sessionId)}/rename-notify`;
+  const path = sessionRenameNotifyPath(sessionId);
   // One deadline for the credential and the notify: a cold mint must not add
   // its own wait to the request's, and a mint that never settles fails this
   // best-effort notify inside it instead of holding the caller open.

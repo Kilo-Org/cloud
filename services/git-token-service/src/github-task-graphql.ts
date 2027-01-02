@@ -20,55 +20,78 @@ import {
   type GitHubTaskGrant,
 } from '@kilocode/worker-utils/github-task-grant';
 
-function authorizeMutation(
-  name: string,
-  input: unknown,
-  grant: GitHubTaskGrant
-): GitHubTaskDecision {
-  if (name === 'createPullRequest') {
-    const parsed = graphqlCreatePullRequestSchema.safeParse(input);
-    if (!parsed.success) return deny('invalid_upstream_request');
-    if (parsed.data.repositoryId !== grant.repository.nodeId) return deny('repository_mismatch');
-    return allow();
-  }
-  if (name === 'createIssue') {
-    const parsed = graphqlCreateIssueSchema.safeParse(input);
+type MutationPolicy = {
+  payload: string;
+  authorize: (input: unknown, grant: GitHubTaskGrant) => GitHubTaskDecision;
+};
+type Schema<T> = {
+  safeParse(input: unknown): { success: true; data: T } | { success: false };
+};
+
+function repositoryCreate<T extends { repositoryId: string }>(schema: Schema<T>) {
+  return (input: unknown, grant: GitHubTaskGrant): GitHubTaskDecision => {
+    const parsed = schema.safeParse(input);
     if (!parsed.success) return deny('invalid_upstream_request');
     return parsed.data.repositoryId === grant.repository.nodeId
       ? allow()
       : deny('repository_mismatch');
-  }
-  if (name === 'updateIssue') {
-    const parsed = graphqlUpdateIssueSchema.safeParse(input);
-    return parsed.success
-      ? allow([{ kind: 'repository-issue-node', nodeId: parsed.data.id }])
-      : deny('invalid_upstream_request');
-  }
-  if (name === 'closeIssue' || name === 'reopenIssue') {
-    const parsed = graphqlIssueActionSchema.safeParse(input);
-    return parsed.success
-      ? allow([{ kind: 'repository-issue-node', nodeId: parsed.data.issueId }])
-      : deny('invalid_upstream_request');
-  }
-  if (name === 'addComment') {
-    const parsed = graphqlCommentSchema.safeParse(input);
-    return parsed.success
-      ? allow([{ kind: 'repository-subject-node', nodeId: parsed.data.subjectId }])
-      : deny('invalid_upstream_request');
-  }
-  if (name === 'addPullRequestReview') {
-    const parsed = graphqlReviewSchema.safeParse(input);
-    return parsed.success
-      ? allow([{ kind: 'repository-pull-request-node', nodeId: parsed.data.pullRequestId }])
-      : deny('invalid_upstream_request');
-  }
-  const parsed = (
-    name === 'updatePullRequest' ? graphqlUpdatePullRequestSchema : graphqlPullActionSchema
-  ).safeParse(input);
-  return parsed.success
-    ? allow([{ kind: 'repository-pull-request-node', nodeId: parsed.data.pullRequestId }])
-    : deny('invalid_upstream_request');
+  };
 }
+
+function auth<T>(schema: Schema<T>, check: (data: T) => GitHubTaskCheck) {
+  return (input: unknown): GitHubTaskDecision => {
+    const parsed = schema.safeParse(input);
+    return parsed.success ? allow([check(parsed.data)]) : deny('invalid_upstream_request');
+  };
+}
+
+const pullAuth = (schema: Schema<{ pullRequestId: string }>) =>
+  auth(schema, d => ({ kind: 'repository-pull-request-node', nodeId: d.pullRequestId }));
+const issueIdAuth = (schema: Schema<{ issueId: string }>) =>
+  auth(schema, d => ({ kind: 'repository-issue-node', nodeId: d.issueId }));
+const updateIssueAuth = (schema: Schema<{ id: string }>) =>
+  auth(schema, d => ({ kind: 'repository-issue-node', nodeId: d.id }));
+const subjectAuth = (schema: Schema<{ subjectId: string }>) =>
+  auth(schema, d => ({ kind: 'repository-subject-node', nodeId: d.subjectId }));
+
+const mutationPolicies: Record<string, MutationPolicy> = {
+  createPullRequest: {
+    payload: 'pullPayload',
+    authorize: repositoryCreate(graphqlCreatePullRequestSchema),
+  },
+  createIssue: {
+    payload: 'issuePayload',
+    authorize: repositoryCreate(graphqlCreateIssueSchema),
+  },
+  updateIssue: { payload: 'issuePayload', authorize: updateIssueAuth(graphqlUpdateIssueSchema) },
+  closeIssue: { payload: 'issuePayload', authorize: issueIdAuth(graphqlIssueActionSchema) },
+  reopenIssue: { payload: 'issuePayload', authorize: issueIdAuth(graphqlIssueActionSchema) },
+  updatePullRequest: {
+    payload: 'pullPayload',
+    authorize: pullAuth(graphqlUpdatePullRequestSchema),
+  },
+  closePullRequest: { payload: 'pullPayload', authorize: pullAuth(graphqlPullActionSchema) },
+  reopenPullRequest: { payload: 'pullPayload', authorize: pullAuth(graphqlPullActionSchema) },
+  markPullRequestReadyForReview: {
+    payload: 'pullPayload',
+    authorize: pullAuth(graphqlPullActionSchema),
+  },
+  convertPullRequestToDraft: {
+    payload: 'pullPayload',
+    authorize: pullAuth(graphqlPullActionSchema),
+  },
+  addComment: { payload: 'commentPayload', authorize: subjectAuth(graphqlCommentSchema) },
+  addPullRequestReview: { payload: 'reviewPayload', authorize: pullAuth(graphqlReviewSchema) },
+};
+
+shapes.mutation = {
+  types: ['Mutation'],
+  scalars: [],
+  children: Object.fromEntries(
+    Object.entries(mutationPolicies).map(([name, policy]) => [name, policy.payload])
+  ),
+  arguments: Object.fromEntries(Object.keys(mutationPolicies).map(name => [name, ['input']])),
+};
 
 export function authorizeGitHubTaskGraphql(
   body: unknown,
@@ -145,9 +168,9 @@ export function authorizeGitHubTaskGraphql(
           checks.push({ kind: 'owner-read' });
         }
         if (shapeName === 'mutation') {
-          if (++mutations > 1 || !Object.hasOwn(shape.children ?? {}, name))
-            return deny('operation_not_allowed');
-          const decision = authorizeMutation(name, args.input, grant);
+          const policy = Object.hasOwn(mutationPolicies, name) ? mutationPolicies[name] : undefined;
+          if (++mutations > 1 || !policy) return deny('operation_not_allowed');
+          const decision = policy.authorize(args.input, grant);
           if (!decision.allowed) return decision;
           checks.push(...decision.checks);
         }

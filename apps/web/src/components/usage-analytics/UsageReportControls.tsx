@@ -9,6 +9,7 @@ import {
 import {
   DIMENSION_LABELS,
   GRANULARITY_LABELS,
+  METRIC_OPTIONS,
   metricLabelForCostSource,
   type CostSource,
   type Dimension,
@@ -16,21 +17,6 @@ import {
   type MetricKey,
 } from './types';
 import { groupByOptionsFor } from './control-derivations';
-
-export const METRIC_OPTIONS: MetricKey[] = [
-  'cost',
-  'requests',
-  'tokens',
-  'inputTokens',
-  'outputTokens',
-  'costPerRequest',
-  'tokensPerRequest',
-  'errorRate',
-  'avgLatencyMs',
-  'avgGenerationTimeMs',
-  'cacheHitRatio',
-  'outputInputRatio',
-];
 
 export type UsageReportControlsProps = {
   chartMetric: MetricKey;

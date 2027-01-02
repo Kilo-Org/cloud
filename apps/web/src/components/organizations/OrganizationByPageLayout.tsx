@@ -120,16 +120,13 @@ export async function OrganizationByPageLayout({
       try {
         const trialStatus = await resolveOrganizationTrialStatus({
           organization,
-          organizationId,
+          organizationId: organization.id,
           access,
           requestAuth: auth,
           signal,
         });
         if (signal.aborted) return;
         queryClient.setQueryData(organizationTrialStatusQueryKey(organization.id), trialStatus);
-        if (organizationId !== organization.id) {
-          queryClient.setQueryData(organizationTrialStatusQueryKey(organizationId), trialStatus);
-        }
       } catch (error) {
         if (signal.aborted) return;
         if (!isExpectedTrialStatusPrefetchError(error)) Sentry.captureException(error);

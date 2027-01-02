@@ -285,6 +285,29 @@ export const CLOUD_AGENT_FAILURE_REASONS = [
 export const CloudAgentFailureReasonSchema = z.enum(CLOUD_AGENT_FAILURE_REASONS);
 export type CloudAgentFailureReason = z.infer<typeof CloudAgentFailureReasonSchema>;
 
+export const CLOUD_AGENT_FAILURE_NULL_DEFAULTS = {
+  setup: {
+    stage: 'unknown',
+    code: 'unclassified',
+    responsibility: 'unknown',
+    reason: 'unclassified',
+  },
+  run: {
+    stage: 'unknown',
+    code: 'unclassified',
+    responsibility: 'unknown',
+    reason: 'unclassified',
+  },
+} as const satisfies Record<
+  'setup' | 'run',
+  {
+    stage: string;
+    code: string;
+    responsibility: CloudAgentFailureResponsibility;
+    reason: CloudAgentFailureReason;
+  }
+>;
+
 export const CLOUD_AGENT_PROVIDER_OWNERSHIPS = ['managed', 'byok', 'unknown'] as const;
 export const CloudAgentProviderOwnershipSchema = z.enum(CLOUD_AGENT_PROVIDER_OWNERSHIPS);
 export type CloudAgentProviderOwnership = z.infer<typeof CloudAgentProviderOwnershipSchema>;
@@ -649,6 +672,16 @@ const ModelNotFoundRuntimeDiagnosticsSchema = z.object({
   suggestionSource: z.enum(['fuzzy', 'first-five', 'none']),
 });
 
+export const MAX_CALLBACK_TEXT_LENGTH = 12_000;
+
+export const ExecutionCallbackStatusSchema = z.enum(['completed', 'failed', 'interrupted']);
+
+export type ExecutionCallbackStatus = z.infer<typeof ExecutionCallbackStatusSchema>;
+
+export function parseExecutionCallbackStatus(status: string): ExecutionCallbackStatus {
+  return status === 'completed' || status === 'interrupted' ? status : 'failed';
+}
+
 export const ExecutionCallbackPayloadSchema = z.object({
   sessionId: z.string().min(1),
   cloudAgentSessionId: z.string().min(1),
@@ -656,7 +689,7 @@ export const ExecutionCallbackPayloadSchema = z.object({
   executionId: z.string().optional(),
   /** Message ID correlated with this execution. */
   messageId: z.string().optional(),
-  status: z.enum(['completed', 'failed', 'interrupted']),
+  status: ExecutionCallbackStatusSchema,
   errorMessage: z.string().optional(),
   failure: CloudAgentCallbackFailureSchema,
   modelNotFoundRuntimeDiagnostics: ModelNotFoundRuntimeDiagnosticsSchema.optional(),
@@ -672,9 +705,9 @@ export const ExecutionCallbackPayloadSchema = z.object({
    * Concatenated text of the latest assistant message at the time of callback.
    * Undefined when no assistant message has been recorded yet.
    */
-  lastAssistantMessageText: z.string().optional(),
+  lastAssistantMessageText: z.string().optional().catch(undefined),
   /** Partial chronological activity, at most 12,000 JS chars: assistant text and tool names/statuses only. */
-  recentActivity: z.string().optional(),
+  recentActivity: z.string().max(MAX_CALLBACK_TEXT_LENGTH).optional().catch(undefined),
   /** Present when lastAssistantMessageText was omitted to fit the callback queue. */
   lastAssistantMessageTextTruncation: CallbackTextTruncationSchema.optional(),
   /**

@@ -8,6 +8,7 @@ import { formatError } from '@kilocode/worker-utils';
 import type { z } from 'zod';
 import { logger, withLogTags } from '../util/logger';
 import { getConversationContext, pushEventToHumanMembers } from '../services/event-push';
+import { isDefiniteUnreachable } from '../services/bot-status-request';
 import type {
   NotifyDeliveryFailedResult,
   RevertActionResolutionResult,
@@ -97,6 +98,13 @@ export async function deliverToBot(
         await env.KILOCLAW.deliverChatWebhook(rpcPayload);
         return;
       } catch (err) {
+        if (isDefiniteUnreachable(err)) {
+          logger.warn('Webhook delivery skipped: bot definitely unreachable', {
+            attempt: attempt + 1,
+            ...formatError(err),
+          });
+          break;
+        }
         logger.error('Webhook delivery failed', { attempt: attempt + 1, ...formatError(err) });
         if (attempt < MAX_RETRIES) {
           await new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt));
@@ -229,6 +237,13 @@ export async function deliverActionExecutedToBot(
         await env.KILOCLAW.deliverChatWebhook(rpcPayload);
         return;
       } catch (err) {
+        if (isDefiniteUnreachable(err)) {
+          logger.warn('Action webhook delivery skipped: bot definitely unreachable', {
+            attempt: attempt + 1,
+            ...formatError(err),
+          });
+          break;
+        }
         logger.error('Action webhook delivery failed', {
           attempt: attempt + 1,
           ...formatError(err),

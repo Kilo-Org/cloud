@@ -3,6 +3,8 @@ import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/pr
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type * as AutoFreeConfigModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config';
 import type * as AutoFreeStickinessModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import type * as FreeModelUpstreamErrorCacheModule from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
+import type { FreeModelGateway } from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
 
 const claudeReasoning: GatewayModelMap[string]['reasoning'] = {
   mandatory: false,
@@ -52,6 +54,16 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness',
   ),
   readAutoFreeStickyModel: jest.fn(async () => null),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache', () => ({
+  ...jest.requireActual<typeof FreeModelUpstreamErrorCacheModule>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache'
+  ),
+  getFreeModelCooldownGateways: jest.fn(async () => new Map()),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
+  isVercelModel: jest.fn(async (model: string) => model === 'dual/model:free'),
+  isVercelRoutingEnabledForModel: jest.fn(async () => true),
+}));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
   findCustomRouter: jest.fn(),
@@ -87,7 +99,6 @@ import type {
 import type { CustomRouterResolution } from './custom-router';
 import type * as CustomRouters from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import type { User } from '@kilocode/db';
 
 const { resolveAutoModel, applyResolvedAutoModel, applyResolvedModel } =
   jest.requireActual<typeof AutoModelResolution>('./resolution');
@@ -96,11 +107,9 @@ const baseParams = {
   model: KILO_AUTO_EFFICIENT_MODEL.id,
   modeHeader: null,
   sessionId: null,
-  clientIp: null,
   isAutoFreeCandidateAllowed: null,
 };
 
-const nullUserPromise = Promise.resolve(null);
 const zeroBalancePromise = Promise.resolve(0);
 const efficientFallback = { model: 'deepseek/deepseek-v4.1-flash-1214' };
 const frontierFallback = { model: 'openai/gpt-6.1-terra' };
@@ -128,6 +137,9 @@ const { autoFreeStickyKey, readAutoFreeStickyModel: mockedReadAutoFreeStickyMode
 const { findCustomRouter: mockedFindCustomRouter } = jest.requireMock<
   jest.Mocked<typeof CustomRouters>
 >('@kilocode/web-shared/lib/ai-gateway/custom-routers');
+const { getFreeModelCooldownGateways: mockedGetFreeModelCooldownGateways } = jest.requireMock<
+  jest.Mocked<typeof FreeModelUpstreamErrorCacheModule>
+>('@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache');
 
 const sampleDecision: AutoRoutingDecision = {
   model: 'anthropic/claude-haiku-4',
@@ -159,7 +171,6 @@ describe('resolveAutoModel Auto Small', () => {
         apiKind: 'chat_completions',
         ...params,
       },
-      nullUserPromise,
       Promise.resolve(balance)
     );
   }
@@ -201,7 +212,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         efficientDecision: async () => null,
         resolveFallback,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -221,7 +231,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         efficientDecision: async () => null,
         resolveFallback: async () => null,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -236,7 +245,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: async () => sampleDecision,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -254,7 +262,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: async () => sampleDecision,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -301,7 +308,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         efficientDecision: async () => decision,
         frontierDecision: async () => decision,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
     expect(result).toEqual({
@@ -326,7 +332,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: async () => ({ ...sampleDecision, reasoningEffort: 'minimal' }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -347,7 +352,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: async () => ({ ...sampleDecision, reasoningEffort: null }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -361,7 +365,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
   it('uses the Efficient fallback when no thunk is provided and apiKind=responses', async () => {
     const result = await resolveAutoModel(
       { ...baseParams, apiKind: 'responses' },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -375,7 +378,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
   it('uses the Efficient fallback when no thunk is provided and apiKind=messages', async () => {
     const result = await resolveAutoModel(
       { ...baseParams, apiKind: 'messages' },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -389,7 +391,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
   it('uses the Efficient fallback when no thunk is provided and apiKind=chat_completions', async () => {
     const result = await resolveAutoModel(
       { ...baseParams, apiKind: 'chat_completions' },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -410,7 +411,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           apiKind: 'chat_completions',
           efficientDecision: async () => null,
         },
-        nullUserPromise,
         zeroBalancePromise
       );
 
@@ -432,7 +432,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           model: KILO_AUTO_EFFICIENT_MODEL.id,
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -452,7 +451,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: thunk,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -472,7 +470,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'xhigh',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
     const maxResult = await resolveAutoModel(
@@ -485,7 +482,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'max',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -522,7 +518,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'max',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -549,7 +544,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'thinking',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -571,7 +565,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'high',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -595,7 +588,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'thinking',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
     const instantResult = await resolveAutoModel(
@@ -608,7 +600,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'instant',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -637,7 +628,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: async () => ({ ...sampleDecision, reasoningEffort: 'high' }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
     const withoutEffort = await resolveAutoModel(
@@ -646,7 +636,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: async () => sampleDecision,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
     const nullEffort = await resolveAutoModel(
@@ -655,7 +644,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: async () => ({ ...sampleDecision, reasoningEffort: null }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -690,7 +678,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'high',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -712,7 +699,6 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
         apiKind: 'chat_completions',
         frontierDecision: async () => null,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -731,7 +717,6 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
           apiKind: 'chat_completions',
           efficientDecision,
         },
-        nullUserPromise,
         zeroBalancePromise
       );
 
@@ -759,7 +744,6 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
         frontierDecision,
         efficientDecision,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -789,7 +773,6 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
         apiKind: 'chat_completions',
         frontierDecision: async () => decision,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -806,7 +789,6 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
           throw new Error('upstream failure');
         },
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -817,7 +799,6 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
     const frontierDecision = jest.fn(async () => sampleDecision);
     const result = await resolveAutoModel(
       { ...baseParams, apiKind: 'chat_completions', frontierDecision },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -851,8 +832,6 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
   });
 
   describe('session stickiness', () => {
-    const user = { id: 'user-1' } as User;
-    const userPromise = Promise.resolve(user);
     const stickyKey = autoFreeStickyKey('task-1');
     const freeParams = {
       ...baseParams,
@@ -874,7 +853,7 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       const model = 'poolside/laguna-s-2.1:free';
       mockedReadAutoFreeStickyModel.mockResolvedValue(model);
 
-      const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+      const result = await resolveAutoModel(freeParams, zeroBalancePromise);
 
       expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(stickyKey);
       expect(random).not.toHaveBeenCalled();
@@ -891,7 +870,7 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
         'nvidia/nemotron-3-ultra-550b-a55b:free',
         'poolside/laguna-s-2.1:free',
       ]) {
-        const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+        const result = await resolveAutoModel(freeParams, zeroBalancePromise);
         expect(result).toMatchObject({
           kind: 'ok',
           resolved: { model },
@@ -905,7 +884,7 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       ['configured but not eligible', 'test/absent:free'],
     ])('ignores a remembered model that is %s', async (_, remembered) => {
       mockedReadAutoFreeStickyModel.mockResolvedValue(remembered);
-      const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+      const result = await resolveAutoModel(freeParams, zeroBalancePromise);
       if (result.kind !== 'ok') throw new Error('expected a routed result');
       expect(result.resolved.model).not.toBe(remembered);
       expect(result.autoFreeStickiness).toEqual({ key: stickyKey, model: result.resolved.model });
@@ -916,7 +895,7 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       mockedReadAutoFreeStickyModel.mockResolvedValue(model);
       mockedGetConfiguredAutoFreeModels.mockResolvedValue([{ model, weight: 0, reasoning: {} }]);
 
-      const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+      const result = await resolveAutoModel(freeParams, zeroBalancePromise);
       expect(result).toMatchObject({
         kind: 'ok',
         resolved: { model: 'openrouter/free' },
@@ -931,7 +910,6 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
           ...freeParams,
           isAutoFreeCandidateAllowed: async modelId => modelId === 'poolside/laguna-s-2.1:free',
         },
-        userPromise,
         zeroBalancePromise
       );
       expect(result).toMatchObject({
@@ -941,37 +919,23 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       });
     });
 
-    it('keys a session by the session alone, without waiting for the caller', async () => {
-      const result = await resolveAutoModel(
-        freeParams,
-        new Promise<User | null>(() => {}),
-        zeroBalancePromise
-      );
-      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(stickyKey);
-      expect(result).toMatchObject({ kind: 'ok', autoFreeStickiness: { key: stickyKey } });
-    });
+    it('draws independently without reading or pinning a model when there is no session', async () => {
+      jest.spyOn(Math, 'random').mockReturnValueOnce(0).mockReturnValueOnce(0.9);
+      const params = { ...freeParams, sessionId: null };
+      const first = await resolveAutoModel(params, zeroBalancePromise);
+      const second = await resolveAutoModel(params, zeroBalancePromise);
 
-    it.each([
-      ['the user', userPromise, '203.0.113.1', 'user-1'],
-      ['the client IP of an anonymous caller', nullUserPromise, '203.0.113.1', '203.0.113.1'],
-    ])('keys a request without a session by %s', async (_, user, clientIp, identity) => {
-      await resolveAutoModel(
-        { ...freeParams, sessionId: null, clientIp },
-        user,
-        zeroBalancePromise
-      );
-      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(autoFreeStickyKey(identity));
-    });
-
-    it('is not sticky without a session, user or client IP', async () => {
-      const result = await resolveAutoModel(
-        { ...freeParams, sessionId: null },
-        nullUserPromise,
-        zeroBalancePromise
-      );
+      expect(first).toMatchObject({
+        kind: 'ok',
+        resolved: { model: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+      });
+      expect(second).toMatchObject({
+        kind: 'ok',
+        resolved: { model: 'poolside/laguna-s-2.1:free' },
+      });
       expect(mockedReadAutoFreeStickyModel).not.toHaveBeenCalled();
-      expect(result).toMatchObject({ kind: 'ok' });
-      expect(result).not.toHaveProperty('autoFreeStickiness');
+      expect(first).not.toHaveProperty('autoFreeStickiness');
+      expect(second).not.toHaveProperty('autoFreeStickiness');
     });
   });
 
@@ -987,7 +951,6 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
         apiKind: 'chat_completions',
         isAutoFreeCandidateAllowed,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1010,7 +973,6 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
         apiKind: 'chat_completions',
         isAutoFreeCandidateAllowed,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1026,7 +988,6 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
         apiKind: 'chat_completions',
         isAutoFreeCandidateAllowed: async modelId => modelId === 'openrouter/free',
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1047,7 +1008,6 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
 
     const result = await resolveAutoModel(
       { ...baseParams, model: KILO_AUTO_FREE_MODEL.id, apiKind: 'chat_completions' },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1065,13 +1025,321 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
 
     const result = await resolveAutoModel(
       { ...baseParams, model: KILO_AUTO_FREE_MODEL.id, apiKind: 'chat_completions' },
-      nullUserPromise,
       zeroBalancePromise
     );
 
     expect(result).toEqual({
       kind: 'ok',
       resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: false } },
+    });
+  });
+
+  it('routes around a free model cooling down on every gateway that serves it', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'nvidia/nemotron-3-ultra-550b-a55b:free', weight: 100, reasoning: {} },
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([
+        ['nvidia/nemotron-3-ultra-550b-a55b:free', new Set<FreeModelGateway>(['openrouter'])],
+      ])
+    );
+
+    const result = await resolveAutoModel(
+      { ...baseParams, model: KILO_AUTO_FREE_MODEL.id, apiKind: 'chat_completions' },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+  });
+
+  it('ignores a remembered sticky model that is cooling down', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'nvidia/nemotron-3-ultra-550b-a55b:free', weight: 1, reasoning: {} },
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: {} },
+    ]);
+    mockedReadAutoFreeStickyModel.mockReset().mockResolvedValueOnce('poolside/laguna-s-2.1:free');
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['poolside/laguna-s-2.1:free', new Set<FreeModelGateway>(['openrouter'])]])
+    );
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        sessionId: 'task-1',
+      },
+      zeroBalancePromise
+    );
+
+    expect(result).toMatchObject({
+      kind: 'ok',
+      resolved: { model: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+    });
+  });
+
+  it('keeps a candidate when only one of its gateways is cooling down', async () => {
+    mockedGetOpenRouterChatModelIds.mockResolvedValue(new Set(['dual/model:free']));
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'dual/model:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['dual/model:free', new Set<FreeModelGateway>(['openrouter'])]])
+    );
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        getAutoFreeRouteGateways: async () => ({ openRouter: true, vercel: true }),
+      },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'dual/model:free', reasoning: { enabled: true } },
+    });
+  });
+
+  it('skips a candidate with a healthy OpenRouter route when the organization disables OpenRouter', async () => {
+    mockedGetOpenRouterChatModelIds.mockResolvedValue(
+      new Set(['dual/model:free', 'poolside/laguna-s-2.1:free'])
+    );
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'dual/model:free', weight: 100, reasoning: { enabled: true } },
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['dual/model:free', new Set<FreeModelGateway>(['vercel'])]])
+    );
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        openRouterDisabled: true,
+        getAutoFreeRouteGateways: async () => ({ openRouter: false, vercel: true }),
+      },
+      zeroBalancePromise
+    );
+    random.mockRestore();
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+  });
+
+  it('treats a cooling Vercel-opted-out candidate as unhealthy when OpenRouter is disabled', async () => {
+    mockedGetOpenRouterChatModelIds.mockResolvedValue(
+      new Set(['dual/model:free', 'poolside/laguna-s-2.1:free'])
+    );
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'dual/model:free', weight: 100, reasoning: { enabled: true } },
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['dual/model:free', new Set<FreeModelGateway>(['vercel'])]])
+    );
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        openRouterDisabled: true,
+        getAutoFreeRouteGateways: async () => ({ openRouter: false, vercel: false }),
+      },
+      zeroBalancePromise
+    );
+    random.mockRestore();
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+  });
+
+  it('keeps policy-allowed candidates and attempts upstream when every candidate is cooling down', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    const isAutoFreeCandidateAllowed = jest.fn(
+      async (modelId: string) => modelId === 'poolside/laguna-s-2.1:free'
+    );
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['poolside/laguna-s-2.1:free', new Set<FreeModelGateway>(['openrouter'])]])
+    );
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        isAutoFreeCandidateAllowed,
+      },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+    expect(isAutoFreeCandidateAllowed).toHaveBeenCalledWith('poolside/laguna-s-2.1:free');
+  });
+
+  it('skips openrouter/free fallback when effective provider preferences reject it', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['poolside/laguna-s-2.1:free', new Set<FreeModelGateway>(['openrouter'])]])
+    );
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        getAutoFreeRouteGateways: async modelId => ({
+          openRouter: modelId === 'poolside/laguna-s-2.1:free',
+          vercel: false,
+        }),
+      },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+  });
+
+  it('selects a healthy openrouter/free fallback when every configured candidate is cooling', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['poolside/laguna-s-2.1:free', new Set<FreeModelGateway>(['openrouter'])]])
+    );
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+      },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'openrouter/free', reasoning: { enabled: true } },
+    });
+    expect(mockedGetFreeModelCooldownGateways).toHaveBeenLastCalledWith([
+      'poolside/laguna-s-2.1:free',
+      'openrouter/free',
+    ]);
+  });
+
+  it('keeps policy-allowed candidates when the openrouter/free fallback is also cooling', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([
+        ['poolside/laguna-s-2.1:free', new Set<FreeModelGateway>(['openrouter'])],
+        ['openrouter/free', new Set<FreeModelGateway>(['openrouter'])],
+      ])
+    );
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+      },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+  });
+
+  it('treats a candidate as unhealthy when OpenRouter endpoints reject the effective provider restrictions', async () => {
+    mockedGetOpenRouterChatModelIds.mockResolvedValue(
+      new Set(['dual/model:free', 'poolside/laguna-s-2.1:free'])
+    );
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'dual/model:free', weight: 100, reasoning: { enabled: true } },
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['dual/model:free', new Set<FreeModelGateway>(['vercel'])]])
+    );
+    const getAutoFreeRouteGateways = jest.fn(async (modelId: string) =>
+      modelId === 'dual/model:free'
+        ? { openRouter: false, vercel: true }
+        : { openRouter: true, vercel: false }
+    );
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        getAutoFreeRouteGateways,
+      },
+      zeroBalancePromise
+    );
+    random.mockRestore();
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+    expect(getAutoFreeRouteGateways).toHaveBeenCalledWith('dual/model:free');
+  });
+
+  it('does not treat Vercel as a failover for a cooling OpenRouter-preferred candidate', async () => {
+    mockedGetOpenRouterChatModelIds.mockResolvedValue(
+      new Set(['dual/model:free', 'poolside/laguna-s-2.1:free'])
+    );
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'dual/model:free', weight: 100, reasoning: { enabled: true } },
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['dual/model:free', new Set<FreeModelGateway>(['openrouter'])]])
+    );
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        getAutoFreeRouteGateways: async () => ({ openRouter: true, vercel: false }),
+      },
+      zeroBalancePromise
+    );
+    random.mockRestore();
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
     });
   });
 });
@@ -1093,7 +1361,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
     expect(result).toEqual({
@@ -1126,7 +1393,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1159,7 +1425,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1191,7 +1456,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1223,7 +1487,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1252,7 +1515,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1289,7 +1551,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
     const architectResult = await resolveAutoModel(
@@ -1307,7 +1568,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1334,7 +1594,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1353,7 +1612,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
         model: ORG_AUTO_MODEL.id,
         apiKind: 'chat_completions',
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1381,7 +1639,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1410,7 +1667,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1444,7 +1700,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1499,7 +1754,6 @@ describe('resolveAutoModel — custom routers', () => {
         efficientDecision: async () => sampleDecision,
         customRouterDecision,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
   }
@@ -1605,7 +1859,6 @@ describe('resolveAutoModel — custom routers', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1645,7 +1898,6 @@ describe('resolveAutoModel — custom routers', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1677,7 +1929,6 @@ describe('applyResolvedAutoModel', () => {
         }),
       },
       request,
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1705,7 +1956,6 @@ describe('applyResolvedAutoModel', () => {
         efficientDecision: async () => sampleDecision,
       },
       request,
-      nullUserPromise,
       zeroBalancePromise
     );
 

@@ -22,6 +22,13 @@ describe('extractSearchUrls', () => {
       );
     }
   );
+
+  it('extracts IPv6 host URLs', () => {
+    expect(extractSearchUrls('See https://[2001:db8::1]/docs.')).toEqual([
+      'https://[2001:db8::1]/docs',
+    ]);
+  });
+
   it('extracts native, Markdown, and plain-text links in output order', () => {
     const output = [
       'Title: A result',
@@ -176,6 +183,11 @@ describe('extractSearchUrls', () => {
     } finally {
       exec.mockRestore();
     }
+  });
+
+  it('preserves URLs longer than the default linkify length limit', () => {
+    const url = `https://example.com/${'a'.repeat(20_000)}`;
+    expect(extractSearchUrls(url)).toEqual([url]);
   });
 
   it('keeps long dot and exclamation runs without repeated scanning', () => {

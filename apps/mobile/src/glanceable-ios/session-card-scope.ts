@@ -6,6 +6,7 @@ import {
   widgetSecureStore,
   writeGatedValue,
 } from '@/lib/auth/secure-store-gated';
+import { type FollowScope } from '@/lib/glanceable/scope';
 import { SESSION_CARD_SCOPE_KEY } from '@/lib/glanceable/widget-store';
 
 /**
@@ -32,7 +33,7 @@ const storedScopeSchema = z.object({
   userId: z.string().min(1),
   /** The organization, or null for the personal scope. */
   organizationId: z.string().min(1).nullable(),
-});
+}) satisfies z.ZodType<FollowScope>;
 
 const storedRecordSchema = storedScopeSchema.extend({
   /** The write that put the record there; a record from an earlier build reads as 0. */
@@ -45,7 +46,7 @@ const storedScopesSchema = z.object({
 });
 
 /** The account a card was followed under. */
-export type SessionCardScope = z.infer<typeof storedScopeSchema>;
+export type SessionCardScope = FollowScope;
 
 /** A stored record: the account, and the write that put it there. */
 export type SessionCardRecord = SessionCardScope & { readonly revision: number };
@@ -117,7 +118,7 @@ async function flushPendingMutations(generation: number): Promise<void> {
         return;
       }
       // eslint-disable-next-line no-await-in-loop -- one read per coalesced batch, in order
-      const scopes = await readSessionCardScopes();
+      const scopes = await readStoredScopes();
       if (generation !== flushGeneration) {
         return;
       }
@@ -161,11 +162,7 @@ function enqueue(mutate: ScopeMutation): void {
   writes = flushPendingMutations(generation);
 }
 
-/**
- * The scope recorded for each followed session, or null when the records
- * cannot be read now. A null answer leaves the cards as they are.
- */
-export async function readSessionCardScopes(): Promise<Map<string, SessionCardRecord> | null> {
+async function readStoredScopes(): Promise<Map<string, SessionCardRecord> | null> {
   const stored = await readGatedValueForUpdate(getSecureStore, SESSION_CARD_SCOPE_KEY);
   // A locked device reads as unconfirmed, not as empty: an empty map here would
   // make every followed card out of scope and end it.
@@ -192,6 +189,15 @@ export async function readSessionCardScopes(): Promise<Map<string, SessionCardRe
   } catch {
     return null;
   }
+}
+
+/**
+ * The scope recorded for each followed session, or null when the records
+ * cannot be read now. A null answer leaves the cards as they are.
+ */
+export async function readSessionCardScopes(): Promise<Map<string, SessionCardRecord> | null> {
+  await writes;
+  return readStoredScopes();
 }
 
 async function writeStored(scopes: Map<string, SessionCardRecord>): Promise<void> {

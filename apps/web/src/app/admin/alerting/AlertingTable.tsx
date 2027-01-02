@@ -8,41 +8,20 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Switch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
 import { formatPercent } from '@/app/admin/alerting/utils';
-import { BaselineCell } from '@/app/admin/alerting/BaselineCell';
-import type { AlertingDraft, AlertingBaseline, BaselineEntry } from '@/app/admin/alerting/types';
-import { Info } from 'lucide-react';
+import {
+  AlertingTableRow,
+  MinRequestsColumnHead,
+  type AlertingTableBaseProps,
+} from '@/app/admin/alerting/AlertingTableRow';
+import type { AlertingDraft, AlertingBaseline } from '@/app/admin/alerting/types';
 
-type AlertingTableProps = {
-  configs: Array<{ model: string }>;
-  drafts: Record<string, AlertingDraft>;
-  baselines: Record<string, BaselineEntry<AlertingBaseline>>;
-  savingAll: boolean;
-  deletingModelId: string | null;
-  onToggleEnabled: (modelId: string, enabled: boolean) => void;
+type AlertingTableProps = AlertingTableBaseProps<AlertingDraft, AlertingBaseline> & {
   onErrorRateChange: (modelId: string, value: string) => void;
-  onMinRequestsChange: (modelId: string, value: string) => void;
-  onLoadBaseline: (modelId: string) => void;
-  onSuggestDefaults: (modelId: string) => void;
-  onDelete: (modelId: string) => void;
 };
 
-export function AlertingTable({
-  configs,
-  drafts,
-  baselines,
-  savingAll,
-  deletingModelId,
-  onToggleEnabled,
-  onErrorRateChange,
-  onMinRequestsChange,
-  onLoadBaseline,
-  onSuggestDefaults,
-  onDelete,
-}: AlertingTableProps) {
+export function AlertingTable(props: AlertingTableProps) {
   return (
     <div className="rounded-lg border">
       <Table>
@@ -52,117 +31,69 @@ export function AlertingTable({
             <TableHead>Enabled</TableHead>
             <TableHead>Error Rate (%)</TableHead>
             <TableHead>
-              <div className="flex items-center gap-1">
-                <span>Min Requests</span>
-                <span title="Minimum requests required in each short window">
-                  <Info className="text-muted-foreground h-4 w-4" />
-                </span>
-              </div>
+              <MinRequestsColumnHead />
             </TableHead>
             <TableHead>Baselines</TableHead>
             <TableHead>Actions</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {configs.length === 0 ? (
+          {props.configs.length === 0 ? (
             <TableRow>
               <TableCell colSpan={6} className="text-center">
                 No alerting models found
               </TableCell>
             </TableRow>
           ) : (
-            configs.map(config => {
-              const modelId = config.model;
-              const draft = drafts[modelId];
-              const entry = baselines[modelId];
-              const isLoading = entry?.status === 'loading';
-              const isDeleting = deletingModelId === modelId;
-              const isDisabled = savingAll || isDeleting;
+            props.configs.map(({ model: modelId }) => {
+              const draft = props.drafts[modelId];
 
               return (
-                <TableRow key={modelId} className={isDisabled ? 'opacity-60' : ''}>
-                  <TableCell className="font-mono text-sm">{modelId}</TableCell>
-                  <TableCell>
-                    <Switch
-                      checked={draft?.enabled ?? false}
-                      onCheckedChange={checked => onToggleEnabled(modelId, checked)}
-                      disabled={isDisabled}
-                    />
-                  </TableCell>
+                <AlertingTableRow
+                  key={modelId}
+                  modelId={modelId}
+                  draft={draft}
+                  entry={props.baselines[modelId]}
+                  savingAll={props.savingAll}
+                  deletingModelId={props.deletingModelId}
+                  onToggleEnabled={props.onToggleEnabled}
+                  onMinRequestsChange={props.onMinRequestsChange}
+                  onLoadBaseline={props.onLoadBaseline}
+                  onSuggestDefaults={props.onSuggestDefaults}
+                  onDelete={props.onDelete}
+                  switchAriaLabel={`Enable alerting for ${modelId}`}
+                  minRequestsAriaLabel={`Min requests for ${modelId}`}
+                  renderBaseline={baseline => (
+                    <div className="text-muted-foreground text-xs">
+                      <div>
+                        1d: {formatPercent(baseline.errorRate1d)} (
+                        {baseline.requests1d.toLocaleString()})
+                      </div>
+                      <div>
+                        3d: {formatPercent(baseline.errorRate3d)} (
+                        {baseline.requests3d.toLocaleString()})
+                      </div>
+                      <div>
+                        7d: {formatPercent(baseline.errorRate7d)} (
+                        {baseline.requests7d.toLocaleString()})
+                      </div>
+                    </div>
+                  )}
+                >
                   <TableCell>
                     <Input
+                      aria-label={`Error rate (%) for ${modelId}`}
                       type="number"
                       step="0.01"
                       min="0.01"
                       max="99.99"
                       value={draft?.errorRatePercent ?? ''}
-                      onChange={e => onErrorRateChange(modelId, e.target.value)}
+                      onChange={e => props.onErrorRateChange(modelId, e.target.value)}
                       className="w-28"
-                      disabled={isDisabled}
+                      disabled={props.savingAll || props.deletingModelId === modelId}
                     />
                   </TableCell>
-                  <TableCell>
-                    <Input
-                      type="number"
-                      step="1"
-                      min="1"
-                      value={draft?.minRequestsPerWindow ?? ''}
-                      onChange={e => onMinRequestsChange(modelId, e.target.value)}
-                      className="w-24"
-                      disabled={isDisabled}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <BaselineCell
-                      entry={entry}
-                      renderBaseline={baseline => (
-                        <div className="text-muted-foreground text-xs">
-                          <div>
-                            1d: {formatPercent(baseline.errorRate1d)} (
-                            {baseline.requests1d.toLocaleString()})
-                          </div>
-                          <div>
-                            3d: {formatPercent(baseline.errorRate3d)} (
-                            {baseline.requests3d.toLocaleString()})
-                          </div>
-                          <div>
-                            7d: {formatPercent(baseline.errorRate7d)} (
-                            {baseline.requests7d.toLocaleString()})
-                          </div>
-                        </div>
-                      )}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => onLoadBaseline(modelId)}
-                        disabled={isLoading || isDisabled}
-                      >
-                        {isLoading ? 'Loading...' : 'Load baseline'}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => onSuggestDefaults(modelId)}
-                        disabled={isLoading || isDisabled}
-                      >
-                        Suggest
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => onDelete(modelId)}
-                        disabled={isDisabled}
-                        className="text-destructive hover:text-destructive"
-                      >
-                        {isDeleting ? 'Deleting...' : 'Delete'}
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
+                </AlertingTableRow>
               );
             })
           )}

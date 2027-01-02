@@ -124,15 +124,24 @@ The dashboards are loaded from `dev/grafana/dashboards/` and update automaticall
 
 Queries `kiloclaw_events` and includes panels for:
 
-- overall event volume
-- distinct sandboxes
-- error rate
-- average operation duration
-- event throughput by event name
-- delivery volume by source (`http`, `do`, `reconcile`, `queue`)
-- reconcile and restore activity
-- top events, top errors, capacity evictions
-- recent failures and recent lifecycle activity
+- Total Events
+- Distinct Sandboxes
+- Error Rate
+- P95 Duration
+- Event Throughput
+- Delivery Volume
+- Reconcile Actions
+- Restore Activity
+- Top Events
+- Top Erroring Events
+- Capacity Evictions
+- Top Error Messages
+- Recent Failures
+- Recent Lifecycle Events
+- Trial Inactivity Stops
+- Trial Stops by Interval
+- Recent Trial Inactivity Stops
+- Duration Percentiles (P50 / P95 / P99)
 
 Available filters:
 
@@ -141,19 +150,30 @@ Available filters:
 - `Delivery`
 - `Fly Region`
 - `Event`
+- `OpenClaw Version`
+- `Image Tag`
+- `Org ID`
+- `Instance ID`
 
 ### KiloClaw Controller Telemetry
 
 Queries `kiloclaw_controller_telemetry` and includes panels for:
 
-- distinct sandboxes and machines
-- average load and uptime
-- check-ins by supervisor state
-- restart deltas
-- bandwidth in and out
-- supervisor state distribution
-- top restarting sandboxes
-- latest controller check-ins
+- Distinct Sandboxes
+- Distinct Machines
+- Avg Load
+- Avg Uptime
+- Check-ins by Supervisor State
+- Average Load by Supervisor State
+- Average Uptime by Supervisor State
+- Crashed Check-ins
+- Supervisor State Distribution
+- Top Host Bandwidth Deltas
+- Latest Check-ins
+- Disk Fill % by Region
+- Top Hosts by Disk Fill
+- Top Exit Reasons
+- Top Hosts by Restart Delta
 
 Available filters:
 

@@ -18,25 +18,35 @@ import { WebhookRequestLogs } from './WebhookRequestLogs';
 import { MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
 
 type QueryOptionsInput = Record<string, unknown>;
-type MockQueryContext = { queryKey: readonly unknown[] };
 
 const mockFetchLogs = jest.fn();
-const mockPersonalOptions = jest.fn((input: QueryOptionsInput) => ({
-  queryKey: ['personal', input] as const,
-  queryFn: (context: MockQueryContext) =>
-    mockFetchLogs((context.queryKey[1] ?? {}) as QueryOptionsInput),
-}));
-const mockAdminOptions = jest.fn((input: QueryOptionsInput) => ({
-  queryKey: ['admin', input] as const,
-  queryFn: (context: MockQueryContext) =>
-    mockFetchLogs((context.queryKey[1] ?? {}) as QueryOptionsInput),
-}));
+const mockPersonalQueryKey = jest.fn((input: QueryOptionsInput) => ['personal', input] as const);
+const mockAdminQueryKey = jest.fn((input: QueryOptionsInput) => ['admin', input] as const);
+const mockPersonalQuery = jest.fn((input: QueryOptionsInput, options?: unknown) =>
+  options ? mockFetchLogs(input, options) : mockFetchLogs(input)
+);
+const mockAdminQuery = jest.fn((input: QueryOptionsInput, options?: unknown) =>
+  options ? mockFetchLogs(input, options) : mockFetchLogs(input)
+);
 const mockUseQuery = jest.fn();
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
-    webhookTriggers: { getRequestLogs: { queryOptions: mockPersonalOptions } },
-    admin: { webhookTriggers: { getRequestLogs: { queryOptions: mockAdminOptions } } },
+    webhookTriggers: { getRequestLogs: { queryKey: mockPersonalQueryKey } },
+    admin: { webhookTriggers: { getRequestLogs: { queryKey: mockAdminQueryKey } } },
+    organizations: {
+      effectivePolicies: {
+        getPermissionPolicy: {
+          queryOptions: (input: QueryOptionsInput) => ({
+            queryKey: ['permission-policy', input] as const,
+          }),
+        },
+      },
+    },
+  }),
+  useRawTRPCClient: () => ({
+    webhookTriggers: { getRequestLogs: { query: mockPersonalQuery } },
+    admin: { webhookTriggers: { getRequestLogs: { query: mockAdminQuery } } },
   }),
 }));
 jest.mock('@tanstack/react-query', () => ({
@@ -106,12 +116,30 @@ function logsSnapshot(
 }
 
 function capturedQueryOptions() {
-  return mockUseQuery.mock.calls.at(-1)?.[0] as {
+  const logsCall = mockUseQuery.mock.calls.find(([options]) => {
+    const key = (options as { queryKey?: unknown }).queryKey;
+    return Array.isArray(key) && (key[0] === 'personal' || key[0] === 'admin');
+  });
+  return logsCall?.[0] as {
     queryKey: readonly unknown[];
     queryFn: (context: {
       queryKey: readonly unknown[];
       client: QueryClient;
+      signal?: AbortSignal;
     }) => Promise<WebhookRequestLogsResult>;
+  };
+}
+
+function capturedPollingOptions() {
+  const logsCall = mockUseQuery.mock.calls.find(
+    ([options]) =>
+      typeof (options as { refetchInterval?: unknown } | undefined)?.refetchInterval === 'function'
+  );
+  return logsCall?.[0] as {
+    refetchInterval: (query: {
+      state: { data?: { processStatus?: string }; error?: unknown };
+    }) => number | false;
+    retry: (count: number, error: unknown) => boolean;
   };
 }
 
@@ -129,27 +157,34 @@ beforeEach(() => {
 
 it('loads logs by request and trigger in the organization scope without sharing a session', () => {
   expect(render({ organizationId: 'org' })).toContain('Waiting for cloud agent logs');
-  expect(mockPersonalOptions).toHaveBeenCalledWith({
+  expect(mockPersonalQueryKey).toHaveBeenCalledWith({
     triggerId: 'trigger',
     requestId: 'request',
     organizationId: 'org',
+    errorsOnly: true,
   });
-  expect(mockAdminOptions).not.toHaveBeenCalled();
+  expect(mockAdminQueryKey).not.toHaveBeenCalled();
 });
 
 it('uses the separately authorized admin endpoint', () => {
   render({ adminScope: { scope: 'user', userId: 'owner' } });
-  expect(mockAdminOptions).toHaveBeenCalledWith({
+  expect(mockAdminQueryKey).toHaveBeenCalledWith({
     triggerId: 'trigger',
     requestId: 'request',
     scope: 'user',
     userId: 'owner',
+    errorsOnly: true,
   });
-  expect(mockPersonalOptions).not.toHaveBeenCalled();
+  expect(mockPersonalQueryKey).not.toHaveBeenCalled();
 });
 
 it('reads the cached cursor from the query cache and merges incremental deltas', async () => {
-  const baseInput = { triggerId: 'trigger', requestId: 'request', organizationId: 'org' };
+  const baseInput = {
+    triggerId: 'trigger',
+    requestId: 'request',
+    organizationId: 'org',
+    errorsOnly: true,
+  };
   const messages = [storedMessage('m1', 'one'), storedMessage('m2', 'two')];
   const logs = [logEntry('one'), logEntry('two')];
   const initial = applyWebhookRequestLogsCursor(logsSnapshot(messages, logs));
@@ -211,7 +246,12 @@ it('reads the cached cursor from the query cache and merges incremental deltas',
 });
 
 it('does not send a stale cursor after the cached snapshot is evicted', async () => {
-  const baseInput = { triggerId: 'trigger', requestId: 'request', organizationId: 'org' };
+  const baseInput = {
+    triggerId: 'trigger',
+    requestId: 'request',
+    organizationId: 'org',
+    errorsOnly: true,
+  };
   const initial = applyWebhookRequestLogsCursor(
     logsSnapshot([storedMessage('m1', 'one'), storedMessage('m2', 'two')], [logEntry('one')])
   );
@@ -244,7 +284,12 @@ it('does not send a stale cursor after the cached snapshot is evicted', async ()
 });
 
 it('refetches a full snapshot when an incremental delta cannot be merged', async () => {
-  const baseInput = { triggerId: 'trigger', requestId: 'request', organizationId: 'org' };
+  const baseInput = {
+    triggerId: 'trigger',
+    requestId: 'request',
+    organizationId: 'org',
+    errorsOnly: true,
+  };
   const messages = [storedMessage('m1', 'one'), storedMessage('m2', 'two')];
   const logs = [logEntry('one'), logEntry('two')];
   const initial = applyWebhookRequestLogsCursor(logsSnapshot(messages, logs));
@@ -279,6 +324,7 @@ it('reads the cursor for the admin endpoint from its own cached snapshot', async
     requestId: 'request',
     scope: 'organization',
     organizationId: 'org',
+    errorsOnly: true,
   };
   const messages = [storedMessage('m1', 'one')];
   const logs = [logEntry('one')];
@@ -293,7 +339,7 @@ it('reads the cursor for the admin endpoint from its own cached snapshot', async
   render({ adminScope: { scope: 'organization', organizationId: 'org' } });
   const options = capturedQueryOptions();
   expect(options.queryKey).toEqual(['admin', baseAdminInput]);
-  expect(mockPersonalOptions).not.toHaveBeenCalled();
+  expect(mockPersonalQueryKey).not.toHaveBeenCalled();
 
   const client = new QueryClient();
   const context = { queryKey: options.queryKey, client };
@@ -304,8 +350,30 @@ it('reads the cursor for the admin endpoint from its own cached snapshot', async
     ...baseAdminInput,
     cursor: initial.nextCursor,
   });
+  expect(mockAdminQuery).toHaveBeenCalled();
+  expect(mockPersonalQuery).not.toHaveBeenCalled();
   expect(result.transcript?.messages).toEqual([...messages, appended]);
-  expect(mockPersonalOptions).not.toHaveBeenCalled();
+  expect(mockPersonalQueryKey).not.toHaveBeenCalled();
+});
+
+it('forwards the abort signal to the raw query and omits it when absent', async () => {
+  const baseInput = {
+    triggerId: 'trigger',
+    requestId: 'request',
+    organizationId: 'org',
+    errorsOnly: true,
+  };
+  mockFetchLogs.mockResolvedValue(applyWebhookRequestLogsCursor(logsSnapshot([], [])));
+  render({ organizationId: 'org' });
+  const options = capturedQueryOptions();
+  const client = new QueryClient();
+
+  await options.queryFn({ queryKey: options.queryKey, client });
+  expect(mockFetchLogs).toHaveBeenLastCalledWith(baseInput);
+
+  const controller = new AbortController();
+  await options.queryFn({ queryKey: options.queryKey, client, signal: controller.signal });
+  expect(mockFetchLogs).toHaveBeenLastCalledWith(baseInput, { signal: controller.signal });
 });
 
 it('renders shared-session chat with collapsed tool work and escaped output', () => {
@@ -342,6 +410,50 @@ it('renders shared-session chat with collapsed tool work and escaped output', ()
   expect(html).toContain('aria-expanded="false"');
   expect(html).toContain('&lt;script&gt;bad&lt;/script&gt;');
   expect(html).not.toContain('Auto-refreshing');
+});
+
+it('announces incremental execution output and auto-refresh status to screen readers', () => {
+  mockUseQuery.mockReturnValue({
+    data: {
+      processStatus: 'inprogress',
+      logsReady: true,
+      transcript: {
+        version: 'v2',
+        messages: [storedMessage('m1', 'Working on the webhook')],
+      },
+    },
+    isLoading: false,
+    isFetching: false,
+    refetch: jest.fn(),
+  });
+  const activeHtml = render();
+  expect(activeHtml).toContain('role="log"');
+  expect(activeHtml).toContain('aria-label="Cloud agent execution output"');
+  expect(activeHtml).toContain('aria-live="polite"');
+  expect(activeHtml).toContain('aria-atomic="false"');
+  expect(activeHtml).toContain('aria-relevant="additions text"');
+  expect(activeHtml).toContain('tabindex="0"');
+  expect(activeHtml).toContain(
+    '<span role="status" aria-live="polite" class="text-muted-foreground text-xs">Auto-refreshing</span>'
+  );
+
+  mockUseQuery.mockReturnValue({
+    data: {
+      processStatus: 'success',
+      logsReady: true,
+      transcript: {
+        version: 'v2',
+        messages: [storedMessage('m1', 'Finished the webhook')],
+      },
+    },
+    isLoading: false,
+    isFetching: false,
+    refetch: jest.fn(),
+  });
+  const terminalHtml = render();
+  expect(terminalHtml).toContain('role="log"');
+  expect(terminalHtml).toContain('<span role="status" aria-live="polite" class="sr-only"></span>');
+  expect(terminalHtml).not.toContain('Auto-refreshing');
 });
 
 it('renders older runs with the existing legacy chat renderer', () => {
@@ -414,9 +526,7 @@ it('polls active runs and bounds terminal reconciliation to 30 seconds', () => {
   jest.useFakeTimers();
   try {
     render();
-    const options = mockUseQuery.mock.calls[0][0] as {
-      refetchInterval: (query: { state: { data: { processStatus: string } } }) => number | false;
-    };
+    const options = capturedPollingOptions();
     const active = { state: { data: { processStatus: 'inprogress' } } };
     const terminal = { state: { data: { processStatus: 'success' } } };
     expect(options.refetchInterval(active)).toBe(3000);
@@ -438,11 +548,7 @@ it('does not poll already-terminal or non-active requests', () => {
       refetch: jest.fn(),
     });
     render();
-    const options = mockUseQuery.mock.calls[0][0] as {
-      refetchInterval: (query: {
-        state: { data?: { processStatus?: string }; error?: unknown };
-      }) => number | false;
-    };
+    const options = capturedPollingOptions();
     expect(options.refetchInterval({ state: { data: { processStatus: 'success' } } })).toBe(false);
     expect(options.refetchInterval({ state: { data: { processStatus: 'failed' } } })).toBe(false);
     expect(options.refetchInterval({ state: {} })).toBe(false);
@@ -450,9 +556,7 @@ it('does not poll already-terminal or non-active requests', () => {
 
     jest.clearAllMocks();
     render();
-    const freshOptions = mockUseQuery.mock.calls[0][0] as {
-      refetchInterval: (query: { state: { data?: { processStatus?: string } } }) => number | false;
-    };
+    const freshOptions = capturedPollingOptions();
     expect(freshOptions.refetchInterval({ state: { data: { processStatus: 'failed' } } })).toBe(
       false
     );
@@ -472,9 +576,7 @@ it('refreshes terminal logs once without arming reconciliation polling', () => {
       refetch,
     });
     render();
-    const options = mockUseQuery.mock.calls[0][0] as {
-      refetchInterval: (query: { state: { data?: { processStatus?: string } } }) => number | false;
-    };
+    const options = capturedPollingOptions();
     const { __state } = jest.requireMock('@/components/ui/button') as {
       __state: { onClick?: () => void };
     };
@@ -494,9 +596,7 @@ it('arms reconciliation only after observing an active status for the current re
   jest.useFakeTimers();
   try {
     render();
-    const options = mockUseQuery.mock.calls[0][0] as {
-      refetchInterval: (query: { state: { data?: { processStatus?: string } } }) => number | false;
-    };
+    const options = capturedPollingOptions();
     const captured = { state: { data: { processStatus: 'captured' } } };
     const terminal = { state: { data: { processStatus: 'success' } } };
     expect(options.refetchInterval(captured)).toBe(3000);
@@ -529,10 +629,7 @@ it('stops polling and retrying when access is denied', () => {
   const html = render();
   expect(html).toContain('you do not have access to this run');
   expect(html).not.toContain('Previously cached output');
-  const options = mockUseQuery.mock.calls[0][0] as {
-    refetchInterval: (query: { state: { error: unknown } }) => number | false;
-    retry: (count: number, error: unknown) => boolean;
-  };
+  const options = capturedPollingOptions();
   expect(options.refetchInterval({ state: { error } })).toBe(false);
   expect(options.retry(0, error)).toBe(false);
   expect(options.retry(0, new Error('temporary'))).toBe(true);

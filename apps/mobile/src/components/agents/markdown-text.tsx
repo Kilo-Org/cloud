@@ -481,6 +481,8 @@ const MarkdownRun = memo(function MarkdownRun({
   // The snapshot is committed in an effect so a render React discards never
   // installs state from a raw value that was never shown. A streaming append
   // scans only from the previous newline boundary; a replacement starts over.
+  // Callers must only extend the previous value: a longer replacement that
+  // rewrites the unverified middle of a large value is outside that contract.
   const snapshotRef = useRef<MarkdownFencesSnapshot | undefined>(undefined);
   const fences = useMemo(() => splitMarkdownFencesIncremental(raw, snapshotRef.current), [raw]);
   useEffect(() => {

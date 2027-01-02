@@ -30,7 +30,9 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
   private var sourceId: String? = null
   private var source: TerminalByteSource? = null
   private var fontSizePx = dpSize(DEFAULT_FONT_SIZE_DP)
+  private var appliedFontFamily: String? = null
   private var theme = TerminalTheme()
+  private var themedEmulator: TerminalEmulator? = null
   private var appliedColumns = 0
   private var appliedRows = 0
   private var scaleAccumulator = 1f
@@ -41,7 +43,11 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
   private val outputQueue = BoundedOutputQueue(
     scheduleDrain = { runnable -> mainHandler.post(runnable) },
-    deliverData = { bytes, offset, count -> session.appendOutput(bytes, offset, count) },
+    deliverData = { bytes, offset, count -> session.appendOutputDeferred(bytes, offset, count) },
+    deliverContinuation = { bytes, offset, count ->
+      session.appendOutputContinuation(bytes, offset, count)
+    },
+    deliverDrainComplete = { session.notifyOutputDrained() },
     deliverClosed = { exitStatus, error ->
       // One transport closes once: the notice and the event are skipped for
       // every later close report, and a rebound source starts a new cycle.
@@ -94,6 +100,7 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     transport,
     TerminalSessionClientBridge(this),
     TRANSCRIPT_ROWS,
+    theme.defaultColors(),
   )
 
   init {
@@ -104,9 +111,8 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     terminal.setTerminalViewClient(TerminalViewClientBridge(this))
     addView(terminal)
     terminal.setTextSize(fontSizePx)
-    terminal.setBackgroundColor(theme.background)
-    terminal.setSelectionColor(theme.selection)
     terminal.attachSession(session)
+    applyTheme(theme)
   }
 
   override fun onAttachedToWindow() {
@@ -136,19 +142,24 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
   }
 
   fun applyFontFamily(fontFamily: String?) {
-    terminal.setTypeface(resolveTypeface(fontFamily))
+    val normalizedFontFamily = fontFamily?.takeIf { it.isNotEmpty() }
+    if (normalizedFontFamily == appliedFontFamily) return
+    appliedFontFamily = normalizedFontFamily
+    terminal.setTypeface(resolveTypeface(normalizedFontFamily))
   }
 
   fun applyFontSize(fontSizeDp: Double) {
-    fontSizePx = dpSize(fontSizeDp.coerceIn(MIN_FONT_SIZE_DP, MAX_FONT_SIZE_DP))
+    val nextFontSizePx = dpSize(fontSizeDp.coerceIn(MIN_FONT_SIZE_DP, MAX_FONT_SIZE_DP))
+    if (nextFontSizePx == fontSizePx) return
+    fontSizePx = nextFontSizePx
     terminal.setTextSize(fontSizePx)
   }
 
   fun applyTheme(theme: TerminalTheme) {
     this.theme = theme
-    terminal.setBackgroundColor(theme.background)
     terminal.setSelectionColor(theme.selection)
     session.emulator?.let { theme.applyTo(it) }
+    themedEmulator = session.emulator
     terminal.invalidate()
   }
 
@@ -197,8 +208,10 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
   internal fun onEmulatorReady() {
     val emulator = session.emulator ?: return
-    theme.applyTo(emulator)
-    emulator.setCursorStyle()
+    if (emulator !== themedEmulator) {
+      theme.applyTo(emulator)
+      themedEmulator = emulator
+    }
     terminal.invalidate()
 
     if (emulator.mColumns != appliedColumns || emulator.mRows != appliedRows) {
@@ -286,7 +299,16 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
     if (next != null && transportClosed) {
       transportClosed = false
-      session = TerminalSession(transport, TerminalSessionClientBridge(this), TRANSCRIPT_ROWS)
+      session = TerminalSession(
+        transport,
+        TerminalSessionClientBridge(this),
+        TRANSCRIPT_ROWS,
+        theme.defaultColors(),
+      )
+      // Drop the previous emulator reference before attaching the replacement:
+      // if attachSession cannot create the emulator yet (for example while the
+      // view has zero size), the old transcript must still be collectable.
+      themedEmulator = null
       terminal.attachSession(session)
       appliedColumns = 0
       appliedRows = 0
@@ -305,8 +327,7 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     val nextDp = (currentDp + deltaDp).coerceIn(MIN_FONT_SIZE_DP.toInt(), MAX_FONT_SIZE_DP.toInt())
     if (nextDp == currentDp) return
 
-    fontSizePx = dpSize(nextDp.toDouble())
-    terminal.setTextSize(fontSizePx)
+    applyFontSize(nextDp.toDouble())
     TerminalViewEvents.emit(this, "onFontSizeChange", Bundle().apply { putInt("fontSize", nextDp) })
     scaleAccumulator = 1f
   }

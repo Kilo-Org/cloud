@@ -68,6 +68,7 @@ import { RequestCookies } from 'next/dist/server/web/spec-extension/cookies';
 import type { ReadonlyRequestCookies } from 'next/dist/server/web/spec-extension/adapters/request-cookies';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import type * as WebBrowserAuthority from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   createBrowserBinding,
   publishBrowserAuthority,
@@ -224,31 +225,49 @@ async function startWithBinding() {
   return { started, binding };
 }
 
+/** The PKCE verifier of the transaction cookie the start answered with. */
+function verifierOf(transactionCookie: string): string {
+  const value = transactionCookie.slice(transactionCookie.indexOf('=') + 1);
+  const transaction = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as {
+    verifier: string;
+  };
+  return transaction.verifier;
+}
+
+/** The callback the browser follows from UTS, carrying the transaction and authority cookies. */
+function callbackRequest(state: string, code: string, cookie: string): NextRequest {
+  return new NextRequest(
+    `${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`,
+    { headers: { cookie, 'sec-fetch-site': 'cross-site' } }
+  );
+}
+
+/** Issues the code for the transaction's own PKCE challenge, as UTS would after the sign-in. */
+function issueCodeFor(
+  transactionCookie: string,
+  subject: string,
+  signInMethod?: FakeSignIn,
+  options?: { sessionHandle: string }
+): string {
+  return uts.issueCode(
+    subject,
+    REDIRECT_URI,
+    createHash('sha256').update(verifierOf(transactionCookie)).digest('base64url'),
+    signInMethod,
+    options
+  );
+}
+
 /** A real start's pending callback: the transaction cookie the start route stored. */
 async function pendingBrowserFlow(userId: string) {
   const { started, binding } = await startWithBinding();
   const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
-  const { verifier } = JSON.parse(
-    Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
-  ) as { verifier: string };
   const state = new URL(started.headers.get('location') ?? '').searchParams.get('state') ?? '';
-  const code = uts.issueCode(
-    userId,
-    REDIRECT_URI,
-    createHash('sha256').update(verifier).digest('base64url')
-  );
+  const code = issueCodeFor(transaction, userId);
   return {
     binding,
     transaction,
-    request: () =>
-      callback(
-        new NextRequest(
-          `${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`,
-          {
-            headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
-          }
-        )
-      ),
+    request: () => callback(callbackRequest(state, code, `${binding}; ${transaction}`)),
   };
 }
 
@@ -256,28 +275,13 @@ async function pendingBrowserFlow(userId: string) {
 async function signIn(userId: string, signInMethod?: FakeSignIn, ...priorCookies: string[]) {
   const { started, binding } = await startWithBinding();
   const transaction = firstPair(started.headers.getSetCookie()[0]);
-  const { verifier } = JSON.parse(
-    Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
-  ) as { verifier: string };
   const location = new URL(started.headers.get('Location') ?? '');
-  const code = uts.issueCode(
-    userId,
-    REDIRECT_URI,
-    createHash('sha256').update(verifier).digest('base64url'),
-    signInMethod
-  );
-  const query = new URLSearchParams({
-    code,
-    state: location.searchParams.get('state') ?? '',
-    iss: uts.issuer,
-  });
   const completed = await callback(
-    new NextRequest(`${REDIRECT_URI}?${query}`, {
-      headers: {
-        cookie: [binding, transaction, ...priorCookies].join('; '),
-        'sec-fetch-site': 'cross-site',
-      },
-    })
+    callbackRequest(
+      location.searchParams.get('state') ?? '',
+      issueCodeFor(transaction, userId, signInMethod),
+      [binding, transaction, ...priorCookies].join('; ')
+    )
   );
   const issued = completed.headers.getSetCookie().map(firstPair);
   const authority = issued.find(pair => pair.startsWith('kilo-web-authority-'));
@@ -403,19 +407,9 @@ describe('UTS browser session routes', () => {
     if (!issuedTransaction) throw new Error('Expected the replacement transaction');
     const transaction = browser.get(pairName(issuedTransaction))?.pair ?? '';
 
-    const { verifier } = JSON.parse(
-      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
-    ) as { verifier: string };
     const state = new URL(response.headers.get('location') ?? '').searchParams.get('state') ?? '';
-    const code = uts.issueCode(
-      user.id,
-      REDIRECT_URI,
-      createHash('sha256').update(verifier).digest('base64url')
-    );
     const completed = await callback(
-      new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
-        headers: { cookie: jarCookieHeader(browser), 'sec-fetch-site': 'cross-site' },
-      })
+      callbackRequest(state, issueCodeFor(transaction, user.id), jarCookieHeader(browser))
     );
     applySetCookies(browser, completed.headers.getSetCookie());
     expect(completed.status).toBe(303);
@@ -442,29 +436,14 @@ describe('UTS browser session routes', () => {
     const transaction = issued.find(pair => pair.startsWith('kilo-web-tx-')) ?? '';
     // A duplicate start left a second unused binding in the same browser before the callback.
     const competing = firstPair(await createBrowserBinding(false));
-    const { verifier } = JSON.parse(
-      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
-    ) as { verifier: string };
     const state = new URL(started.headers.get('location') ?? '').searchParams.get('state') ?? '';
-    const code = uts.issueCode(
-      user.id,
-      REDIRECT_URI,
-      createHash('sha256').update(verifier).digest('base64url')
-    );
+    const code = issueCodeFor(transaction, user.id);
     const events: AuthActionEvent[] = [];
     setAuthActionSinkForTest(event => events.push(event));
     let response: Response;
     try {
       response = await callback(
-        new NextRequest(
-          `${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`,
-          {
-            headers: {
-              cookie: `${binding}; ${competing}; ${transaction}`,
-              'sec-fetch-site': 'cross-site',
-            },
-          }
-        )
+        callbackRequest(state, code, `${binding}; ${competing}; ${transaction}`)
       );
     } finally {
       setAuthActionSinkForTest(null);
@@ -659,25 +638,12 @@ describe('UTS browser session routes', () => {
     );
     expect(started.status).toBe(303);
     const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
-    const { verifier } = JSON.parse(
-      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
-    ) as { verifier: string };
     const location = new URL(started.headers.get('Location') ?? '');
-    const code = uts.issueCode(
-      user.id,
-      REDIRECT_URI,
-      createHash('sha256').update(verifier).digest('base64url')
-    );
     const completed = await callback(
-      new NextRequest(
-        `${REDIRECT_URI}?${new URLSearchParams({
-          code,
-          state: location.searchParams.get('state') ?? '',
-          iss: uts.issuer,
-        })}`,
-        {
-          headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
-        }
+      callbackRequest(
+        location.searchParams.get('state') ?? '',
+        issueCodeFor(transaction, user.id),
+        `${binding}; ${transaction}`
       )
     );
     expect(completed.status).toBe(303);
@@ -698,25 +664,12 @@ describe('UTS browser session routes', () => {
     );
     expect(started.status).toBe(303);
     const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
-    const { verifier } = JSON.parse(
-      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
-    ) as { verifier: string };
     const location = new URL(started.headers.get('Location') ?? '');
-    const code = uts.issueCode(
-      other.id,
-      REDIRECT_URI,
-      createHash('sha256').update(verifier).digest('base64url')
-    );
     const completed = await callback(
-      new NextRequest(
-        `${REDIRECT_URI}?${new URLSearchParams({
-          code,
-          state: location.searchParams.get('state') ?? '',
-          iss: uts.issuer,
-        })}`,
-        {
-          headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
-        }
+      callbackRequest(
+        location.searchParams.get('state') ?? '',
+        issueCodeFor(transaction, other.id),
+        `${binding}; ${transaction}`
       )
     );
     expect(completed.status).toBe(503);
@@ -734,30 +687,16 @@ describe('UTS browser session routes', () => {
     );
     expect(started.status).toBe(303);
     const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
-    const { verifier } = JSON.parse(
-      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
-    ) as { verifier: string };
     const location = new URL(started.headers.get('Location') ?? '');
-    const code = uts.issueCode(
-      user.id,
-      REDIRECT_URI,
-      createHash('sha256').update(verifier).digest('base64url'),
-      undefined,
-      { sessionHandle }
-    );
+    const code = issueCodeFor(transaction, user.id, undefined, { sessionHandle });
     jest.mocked(publishBrowserAuthority).mockResolvedValueOnce(null);
     let failed: Response;
     try {
       failed = await callback(
-        new NextRequest(
-          `${REDIRECT_URI}?${new URLSearchParams({
-            code,
-            state: location.searchParams.get('state') ?? '',
-            iss: uts.issuer,
-          })}`,
-          {
-            headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
-          }
+        callbackRequest(
+          location.searchParams.get('state') ?? '',
+          code,
+          `${binding}; ${transaction}`
         )
       );
     } finally {
@@ -779,11 +718,6 @@ describe('UTS browser session routes', () => {
     expect(new URL(retry.headers.get('Location') ?? '').origin).toBe(uts.issuer);
     // The released reservation lets the second callback finish the sign-in it just started.
     const retryTransaction = firstPair(retry.headers.getSetCookie()[0] ?? '');
-    const { verifier: retryVerifier } = JSON.parse(
-      Buffer.from(retryTransaction.slice(retryTransaction.indexOf('=') + 1), 'base64url').toString(
-        'utf8'
-      )
-    ) as { verifier: string };
     const retryLocation = new URL(retry.headers.get('Location') ?? '');
     // Publication of the retry carries the predecessor handles into a retirement receipt.
     const previousCohortKey = process.env.UTS_BROWSER_COHORT_KEY;
@@ -791,19 +725,10 @@ describe('UTS browser session routes', () => {
     let published: Response;
     try {
       published = await callback(
-        new NextRequest(
-          `${REDIRECT_URI}?${new URLSearchParams({
-            code: uts.issueCode(
-              user.id,
-              REDIRECT_URI,
-              createHash('sha256').update(retryVerifier).digest('base64url')
-            ),
-            state: retryLocation.searchParams.get('state') ?? '',
-            iss: uts.issuer,
-          })}`,
-          {
-            headers: { cookie: `${cookie}; ${retryTransaction}`, 'sec-fetch-site': 'cross-site' },
-          }
+        callbackRequest(
+          retryLocation.searchParams.get('state') ?? '',
+          issueCodeFor(retryTransaction, user.id),
+          `${cookie}; ${retryTransaction}`
         )
       );
     } finally {
@@ -827,26 +752,14 @@ describe('UTS browser session routes', () => {
     );
     expect(started.status).toBe(303);
     const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
-    const { verifier } = JSON.parse(
-      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
-    ) as { verifier: string };
     const location = new URL(started.headers.get('Location') ?? '');
-    const code = uts.issueCode(
-      user.id,
-      REDIRECT_URI,
-      createHash('sha256').update(verifier).digest('base64url')
-    );
+    const code = issueCodeFor(transaction, user.id);
     const request = () =>
       callback(
-        new NextRequest(
-          `${REDIRECT_URI}?${new URLSearchParams({
-            code,
-            state: location.searchParams.get('state') ?? '',
-            iss: uts.issuer,
-          })}`,
-          {
-            headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
-          }
+        callbackRequest(
+          location.searchParams.get('state') ?? '',
+          code,
+          `${binding}; ${transaction}`
         )
       );
     jest.mocked(publishBrowserAuthority).mockResolvedValueOnce(null);
@@ -899,32 +812,13 @@ describe('UTS browser session routes', () => {
     );
     expect(recovery.status).toBe(303);
     const transaction = firstPair(recovery.headers.getSetCookie()[0] ?? '');
-    const { verifier } = JSON.parse(
-      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
-    ) as { verifier: string };
     const location = new URL(recovery.headers.get('Location') ?? '');
-    const code = uts.issueCode(
-      user.id,
-      REDIRECT_URI,
-      createHash('sha256').update(verifier).digest('base64url')
-    );
+    const code = issueCodeFor(transaction, user.id);
     jest.mocked(publishBrowserAuthority).mockResolvedValueOnce(null);
     let failed: Response;
     try {
       failed = await callback(
-        new NextRequest(
-          `${REDIRECT_URI}?${new URLSearchParams({
-            code,
-            state: location.searchParams.get('state') ?? '',
-            iss: uts.issuer,
-          })}`,
-          {
-            headers: {
-              cookie: `${cookie}; ${transaction}`,
-              'sec-fetch-site': 'cross-site',
-            },
-          }
-        )
+        callbackRequest(location.searchParams.get('state') ?? '', code, `${cookie}; ${transaction}`)
       );
     } finally {
       // The once must not leak into the next test when this callback refuses before publication.
@@ -2157,6 +2051,254 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  async function withDeadline<T>(promise: Promise<T>, message: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(message)), 2000);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  async function expectJa4OverlapsAuthorityWrite(
+    method:
+      | 'createBrowserBindingWithContinuation'
+      | 'storeBrowserContinuation'
+      | 'recoverBrowserAuthority',
+    invoke: () => Promise<Response>
+  ) {
+    const authorityModule = jest.requireMock<typeof WebBrowserAuthority>(
+      '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
+    );
+    const actual = jest.requireActual<typeof WebBrowserAuthority>(
+      '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
+    );
+    const original = actual[method] as (...args: unknown[]) => Promise<unknown>;
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>(resolve => {
+      releaseWrite = resolve;
+    });
+    let markWriteEntered!: () => void;
+    const writeEntered = new Promise<void>(resolve => {
+      markWriteEntered = resolve;
+    });
+    const spy = jest.spyOn(authorityModule, method) as jest.SpyInstance;
+    spy.mockImplementation(async (...args: unknown[]) => {
+      markWriteEntered();
+      await writeGate;
+      return original(...args);
+    });
+    let releaseJa4!: () => void;
+    const ja4Gate = new Promise<void>(resolve => {
+      releaseJa4 = resolve;
+    });
+    let markJa4Entered!: () => void;
+    const ja4Entered = new Promise<void>(resolve => {
+      markJa4Entered = resolve;
+    });
+    let ja4Finished = false;
+    const calls: string[] = [];
+    globalThis.fetch = jest.fn(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/internal/signup-ja4')) {
+        calls.push(url);
+        markJa4Entered();
+        await ja4Gate;
+        ja4Finished = true;
+        return new Response(null, { status: 204 });
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+    try {
+      const responsePromise = invoke();
+      // Neither the authority write nor the JA4 POST may wait for the other to finish before
+      // starting, so both must enter while their gates are still held.
+      await withDeadline(
+        Promise.all([writeEntered, ja4Entered]),
+        'JA4 registration did not overlap the authority write'
+      );
+      expect(ja4Finished).toBe(false);
+      expect(calls).toHaveLength(1);
+      // Release the fail-open registration before the real authority write runs, so the
+      // production signup-JA4 deadline cannot race a slow database write.
+      releaseJa4();
+      releaseWrite();
+      const response = await withDeadline(responsePromise, 'start did not answer');
+      expect(response.status).toBe(303);
+      expect(calls).toHaveLength(1);
+    } finally {
+      releaseWrite();
+      releaseJa4();
+      spy.mockRestore();
+    }
+  }
+
+  test('starts signup JA4 registration while a fresh binding write is still pending', async () => {
+    await expectJa4OverlapsAuthorityWrite('createBrowserBindingWithContinuation', () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  test('starts signup JA4 registration while a continuation write is still pending', async () => {
+    const user = await insertTestUser();
+    const { binding } = await signIn(user.id);
+    // A live authority without its credential cookie is the continuation-store path.
+    await expectJa4OverlapsAuthorityWrite('storeBrowserContinuation', () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          cookie: binding,
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  test('starts signup JA4 registration while a recovery write is still pending', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    const selected = await readBrowserAuthority(cookie, false);
+    if (selected.kind !== 'current') throw new Error('Expected a current session');
+    await db
+      .update(web_browser_authorities)
+      .set({ expires_at: sql`clock_timestamp() - interval '1 second'` })
+      .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
+    await expectJa4OverlapsAuthorityWrite('recoverBrowserAuthority', () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          cookie,
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  async function expectJa4CancelledWhenWriteDoesNotAdmit(
+    method:
+      | 'createBrowserBindingWithContinuation'
+      | 'storeBrowserContinuation'
+      | 'recoverBrowserAuthority',
+    expectedStatus: number,
+    invoke: () => Promise<Response>,
+    options: { reject?: boolean } = {}
+  ) {
+    const authorityModule = jest.requireMock<typeof WebBrowserAuthority>(
+      '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
+    );
+    const spy = jest.spyOn(authorityModule, method) as jest.SpyInstance;
+    if (options.reject || method === 'createBrowserBindingWithContinuation') {
+      spy.mockRejectedValue(new Error('authority write failed'));
+    } else if (method === 'recoverBrowserAuthority') spy.mockResolvedValue(undefined);
+    else spy.mockResolvedValue(false);
+    let releaseMint!: () => void;
+    const mintGate = new Promise<void>(resolve => {
+      releaseMint = resolve;
+    });
+    let markMintEntered!: () => void;
+    const mintEntered = new Promise<void>(resolve => {
+      markMintEntered = resolve;
+    });
+    jest.mocked(stsServiceTokenWithin).mockImplementation(async () => {
+      markMintEntered();
+      await mintGate;
+      return 'sts-ja4-token';
+    });
+    const calls: string[] = [];
+    globalThis.fetch = jest.fn(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/internal/signup-ja4')) {
+        calls.push(url);
+        return new Response(null, { status: 204 });
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+    try {
+      const responsePromise = invoke();
+      await withDeadline(mintEntered, 'JA4 registration did not start');
+      // Let the non-admitting write settle and cancel the registration before its mint returns.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      releaseMint();
+      const response = await withDeadline(responsePromise, 'start did not answer');
+      expect(response.status).toBe(expectedStatus);
+      expect(calls).toHaveLength(0);
+      return { status: response.status, calls };
+    } finally {
+      releaseMint();
+      spy.mockRestore();
+    }
+  }
+
+  test('cancels signup JA4 registration when a fresh binding write rejects', async () => {
+    await expectJa4CancelledWhenWriteDoesNotAdmit('createBrowserBindingWithContinuation', 503, () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  test('cancels signup JA4 registration when a continuation write is refused', async () => {
+    const user = await insertTestUser();
+    const { binding } = await signIn(user.id);
+    await expectJa4CancelledWhenWriteDoesNotAdmit('storeBrowserContinuation', 429, () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          cookie: binding,
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  test('cancels signup JA4 registration when a continuation write rejects', async () => {
+    const user = await insertTestUser();
+    const { binding } = await signIn(user.id);
+    const result = await expectJa4CancelledWhenWriteDoesNotAdmit(
+      'storeBrowserContinuation',
+      503,
+      () =>
+        start(
+          navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+            cookie: binding,
+            'x-vercel-ja4-digest': JA4,
+          })
+        ),
+      { reject: true }
+    );
+    expect(result.status).toBe(503);
+    expect(result.calls).toHaveLength(0);
+  });
+
+  test('cancels signup JA4 registration when a recovery write does not admit', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    const selected = await readBrowserAuthority(cookie, false);
+    if (selected.kind !== 'current') throw new Error('Expected a current session');
+    await db
+      .update(web_browser_authorities)
+      .set({ expires_at: sql`clock_timestamp() - interval '1 second'` })
+      .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
+    await expectJa4CancelledWhenWriteDoesNotAdmit('recoverBrowserAuthority', 503, () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          cookie,
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
   });
 
   test('forwards canonical JA4 with the exact transaction tuple on the final admitted redirect', async () => {

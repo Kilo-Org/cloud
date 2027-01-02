@@ -388,7 +388,6 @@ export function OrganizationsTable({
               limit: currentPageSize,
             }
           }
-          pageSize={currentPageSize}
           onPageChange={handlePageChange}
           onPageSizeChange={handlePageSizeChange}
           isLoading={isLoading}

@@ -1,5 +1,6 @@
 import {
   OrganizationDataRegionSchema,
+  type Endpoint,
   type OrganizationDataRegion,
 } from '@kilocode/db/schema-types';
 import {
@@ -197,6 +198,26 @@ export type VercelEndpointRoutingInfo = {
   regions: ReadonlySet<OrganizationDataRegion>;
 };
 
+type VercelInferenceRegion = NonNullable<Endpoint['inference_regions']>[number];
+
+/**
+ * The regions Kilo can pin the endpoint's inference to, with Vercel's entries for each. Kilo pins a
+ * whole geography (`scope: 'zone'`). Vercel also serves that pin from an endpoint it lists only as a
+ * `specific` provider region inside the geography, such as Bedrock's `eu-central-1` for `eu`.
+ */
+export function getPinnableInferenceRegions(
+  endpoint: Pick<Endpoint, 'inference_regions'>
+): Map<OrganizationDataRegion, VercelInferenceRegion[]> {
+  const regions = new Map<OrganizationDataRegion, VercelInferenceRegion[]>();
+  for (const entry of endpoint.inference_regions ?? []) {
+    if (entry.scope !== undefined && entry.scope !== 'zone' && entry.scope !== 'specific') continue;
+    const region = OrganizationDataRegionSchema.safeParse(entry.geo_region);
+    if (!region.success) continue;
+    regions.set(region.data, [...(regions.get(region.data) ?? []), entry]);
+  }
+  return regions;
+}
+
 /** Per-endpoint routing and data-handling metadata Vercel reports for a model. */
 export function extractVercelEndpointRoutingInfo(
   model: GatewayModelWithEndpoints
@@ -204,17 +225,11 @@ export function extractVercelEndpointRoutingInfo(
   const endpoints: VercelEndpointRoutingInfo[] = [];
   for (const endpoint of model.endpoints) {
     if (endpoint.provider_name === undefined) continue;
-    const regions = new Set<OrganizationDataRegion>();
-    for (const { geo_region, scope, provider_region } of endpoint.inference_regions ?? []) {
-      if ((scope !== undefined && scope !== 'zone') || provider_region !== undefined) continue;
-      const region = OrganizationDataRegionSchema.safeParse(geo_region);
-      if (region.success) regions.add(region.data);
-    }
     endpoints.push({
       providerId: endpoint.provider_name,
       hasNoTraining: endpoint.has_no_training === true,
       hasZdr: endpoint.has_zdr === true,
-      regions,
+      regions: new Set(getPinnableInferenceRegions(endpoint).keys()),
     });
   }
   return endpoints;

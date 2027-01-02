@@ -2,6 +2,7 @@ import { DIMENSION_FILTER_FIELDS } from '@/routers/usage-analytics-schemas';
 import {
   deserializeFiltersFromParams,
   parseDashboardStateFromParams,
+  serializeDashboardStateToParams,
   serializeFiltersToParams,
 } from './dashboard-state';
 import { EMPTY_FILTERS, type UsageFilters } from './usage-query-inputs';
@@ -125,5 +126,38 @@ describe('inferenceProvider filter URL persistence', () => {
       projects: [],
       excludedProjects: [],
     });
+  });
+});
+
+describe('serializeDashboardStateToParams', () => {
+  it('omits defaults and legacy viewAs params while round-tripping explicit state', () => {
+    const defaults = parseDashboardStateFromParams(new URLSearchParams());
+    const cleared = new URLSearchParams(
+      'period=30d&granularity=day&metric=tokens&group=model&costSource=market&accounts=bots&personalView=all-usage&scope=org-1&view=ai-usage&viewAs=all'
+    );
+
+    serializeDashboardStateToParams(cleared, defaults, 'self');
+
+    expect(cleared.toString()).toBe('period=7d&granularity=hour&metric=cost&group=none');
+    expect(parseDashboardStateFromParams(cleared, { orgScope: 'self' })).toEqual(defaults);
+
+    const explicit = parseDashboardStateFromParams(
+      new URLSearchParams(
+        'period=30d&granularity=day&costSource=market&metric=tokens&group=model&personalView=all-usage&scope=self&accounts=bots&view=ai-usage&filter.include.model=model-a'
+      )
+    );
+    const params = new URLSearchParams('viewAs=all');
+
+    serializeDashboardStateToParams(params, explicit, 'org-1');
+
+    expect(params.get('period')).toBe('30d');
+    expect(params.get('costSource')).toBe('market');
+    expect(params.get('accounts')).toBe('bots');
+    expect(params.get('personalView')).toBe('all-usage');
+    expect(params.get('scope')).toBe('self');
+    expect(params.get('view')).toBe('ai-usage');
+    expect(params.get('filter.include.model')).toBe('model-a');
+    expect(params.has('viewAs')).toBe(false);
+    expect(parseDashboardStateFromParams(params, { orgScope: 'org-1' })).toEqual(explicit);
   });
 });

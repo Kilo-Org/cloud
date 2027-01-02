@@ -1,79 +1,80 @@
-import type {
-  EnvironmentIdentityResponse,
-  EnvironmentRepositoryEntry,
+import {
+  environmentRepositoryKey,
+  environmentRepositoryMemberOf,
+  environmentRepositoryMembers,
+  gitlabProjectPath,
+  type EnvironmentIdentityResponse,
+  type EnvironmentRepositoryEntry,
+  type EnvironmentRepositoryMember,
 } from '@kilocode/cloud-agent-profile';
 import type { EnvironmentRepository } from '@/hooks/useCloudAgentEnvironments';
-import { parseGitLabProjectPath } from './cloud-session-fork';
+
+export { gitlabProjectPath };
 
 export function repositoryName(repository: EnvironmentRepository): string {
   return repository.platform === 'gitlab' ? repository.projectPath : repository.fullName;
 }
 
-/** Identity of a repository as the server compares it: the UUID pair for Bitbucket, else the path. */
+/** Identity of a repository as the server compares it. */
 export function repositoryKey(repository: EnvironmentRepository): string {
-  return repository.platform === 'bitbucket'
-    ? `bitbucket:${repository.workspaceUuid.toLowerCase()}:${repository.repositoryUuid.toLowerCase()}`
-    : `${repository.platform}:${repositoryName(repository).toLowerCase()}`;
+  switch (repository.platform) {
+    case 'github':
+      return environmentRepositoryKey({ platform: 'github', repoFullName: repository.fullName });
+    case 'gitlab':
+      return environmentRepositoryKey({ platform: 'gitlab', repoFullName: repository.projectPath });
+    case 'bitbucket':
+      return environmentRepositoryKey({
+        platform: 'bitbucket',
+        repoFullName: repository.fullName,
+        bitbucketWorkspaceUuid: repository.workspaceUuid,
+        bitbucketRepositoryUuid: repository.repositoryUuid,
+      });
+  }
 }
 
-function gitlabProjectPath(repoFullName: string, cloneUrl: string | null | undefined): string {
-  const projectPath = parseGitLabProjectPath(cloneUrl ?? '')
-    ?.split('/')
-    .slice(-repoFullName.split('/').length)
-    .join('/');
-  return projectPath?.toLowerCase() === repoFullName.toLowerCase() ? projectPath : repoFullName;
+function memberToRepository(member: EnvironmentRepositoryMember): EnvironmentRepository {
+  switch (member.platform) {
+    case 'github':
+      return { platform: 'github', fullName: member.repoFullName };
+    case 'gitlab':
+      return {
+        platform: 'gitlab',
+        projectPath: gitlabProjectPath(member.repoFullName, member.gitlabCloneUrl),
+      };
+    case 'bitbucket':
+      if (!member.bitbucketWorkspaceUuid || !member.bitbucketRepositoryUuid) {
+        throw new Error('Environment Bitbucket repository identity is incomplete');
+      }
+      return {
+        platform: 'bitbucket',
+        fullName: member.repoFullName,
+        workspaceUuid: member.bitbucketWorkspaceUuid,
+        repositoryUuid: member.bitbucketRepositoryUuid,
+      };
+  }
+}
+
+/** Identity of a member using the same normalization as repository comparison. */
+export function memberKey(member: EnvironmentRepositoryMember): string | null {
+  if (
+    member.platform === 'bitbucket' &&
+    (!member.bitbucketWorkspaceUuid || !member.bitbucketRepositoryUuid)
+  ) {
+    return null;
+  }
+  return environmentRepositoryKey(member);
 }
 
 /** A stored V2 repository as the create and update inputs take it. */
 export function entryToRepository(entry: EnvironmentRepositoryEntry): EnvironmentRepository {
-  switch (entry.platform) {
-    case 'github':
-      return { platform: 'github', fullName: entry.repoFullName };
-    case 'gitlab':
-      return {
-        platform: 'gitlab',
-        projectPath: gitlabProjectPath(entry.repoFullName, entry.gitlabCloneUrl),
-      };
-    case 'bitbucket':
-      return {
-        platform: 'bitbucket',
-        fullName: entry.repoFullName,
-        workspaceUuid: entry.bitbucketWorkspaceUuid,
-        repositoryUuid: entry.bitbucketRepositoryUuid,
-      };
-  }
+  return memberToRepository(environmentRepositoryMemberOf(entry));
 }
 
 /** Normalize saved environments to the repository list used by the editor. */
 export function repositoriesForEnvironment(
   environment: EnvironmentIdentityResponse
 ): EnvironmentRepository[] {
-  if (environment.repositories !== undefined) {
-    return environment.repositories.map(entryToRepository);
-  }
-  switch (environment.platform) {
-    case 'github':
-      return [{ platform: 'github', fullName: environment.repoFullName }];
-    case 'gitlab':
-      return [
-        {
-          platform: 'gitlab',
-          projectPath: gitlabProjectPath(environment.repoFullName, environment.gitlabCloneUrl),
-        },
-      ];
-    case 'bitbucket':
-      if (!environment.bitbucketWorkspaceUuid || !environment.bitbucketRepositoryUuid) {
-        throw new Error('Environment Bitbucket repository identity is incomplete');
-      }
-      return [
-        {
-          platform: 'bitbucket',
-          fullName: environment.repoFullName,
-          workspaceUuid: environment.bitbucketWorkspaceUuid,
-          repositoryUuid: environment.bitbucketRepositoryUuid,
-        },
-      ];
-  }
+  return environmentRepositoryMembers(environment).map(memberToRepository);
 }
 
 /** Adds a repository at the end. A repository already in the list stays where it is. */

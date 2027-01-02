@@ -18,7 +18,10 @@ export const session = sqliteTable('session', {
   creator_id: text('creator_id').notNull(),
   /** Null before the first authenticated runner binds its capture lineage. */
   source_id: text('source_id'),
-  /** Monotone write-lease fence; the precreated state is epoch 0. */
+  /**
+   * Monotone write-lease fence. Defaults to epoch 0 while unbound; hosted `precreate` and `adopt`
+   * start at epoch 1 when an `allocationID` is provided.
+   */
   producer_epoch: integer('producer_epoch').notNull().default(0),
   /** The hosted allocation that currently owns the lease; null for a local session. */
   hosted_allocation_id: text('hosted_allocation_id'),
@@ -46,7 +49,10 @@ export const session = sqliteTable('session', {
   tenant_lease: integer('tenant_lease').notNull().default(0),
   created_at: integer('created_at').notNull(),
   updated_at: integer('updated_at').notNull(),
-  /** Registration anchors empty sessions; only accepted batches/blob commits refresh it. */
+  /**
+   * Registration anchors empty sessions. Accepted batches, blob commits, and producer status
+   * transitions (`setStatus`) refresh it; hosted status updates (`setHostedStatus`) do not.
+   */
   last_write_at: integer('last_write_at').notNull().default(0),
   deleted_at: integer('deleted_at'),
 });

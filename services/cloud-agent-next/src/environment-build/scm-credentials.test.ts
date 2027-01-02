@@ -205,6 +205,88 @@ describe('EC2 environment builder SCM issuance', () => {
     expect(result?.grant.additionalRepositories?.[0].scm.alias).toBe(grant.scm.alias);
   });
 
+  it('skips schema parsing for a grant already validated by the AWS build state reader', async () => {
+    const f = fixture();
+    const grant = await issueBuildScmGrant(f.input);
+    f.issue.mockClear();
+    const safeParse = vi.spyOn(buildScmGrantSchema, 'safeParse');
+    const parse = vi.spyOn(buildScmGrantSchema, 'parse');
+    try {
+      const result = await resolveBuildScmCredential({
+        env: f.input.env,
+        grant,
+        credential: grant.scm.alias!,
+        url: 'https://github.com/acme/one.git',
+        outboundContainerId: grant.outboundContainerId,
+        now: 2000,
+        grantValidated: true,
+      });
+      expect(result?.credential).toBe('kgh2.synthetic-build');
+      expect(f.issue).not.toHaveBeenCalled();
+      expect(safeParse).not.toHaveBeenCalled();
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      safeParse.mockRestore();
+      parse.mockRestore();
+    }
+  });
+
+  it('still validates renewed grants when the persisted grant was already validated', async () => {
+    const f = fixture();
+    const grant = await issueBuildScmGrant(f.input);
+    grant.additionalRepositories![0].scm.capability!.expiresAt = 1500;
+    f.issue.mockClear();
+    const safeParse = vi.spyOn(buildScmGrantSchema, 'safeParse');
+    const parse = vi.spyOn(buildScmGrantSchema, 'parse');
+    try {
+      const result = await resolveBuildScmCredential({
+        env: f.input.env,
+        grant,
+        credential: grant.scm.alias!,
+        url: 'https://api.github.com/repos/acme/two/issues',
+        outboundContainerId: grant.outboundContainerId,
+        now: 2000,
+        grantValidated: true,
+      });
+      expect(result?.credential).toBe('kgh2.synthetic-build');
+      expect(f.issue).toHaveBeenCalledOnce();
+      expect(safeParse).not.toHaveBeenCalled();
+      expect(parse).toHaveBeenCalledOnce();
+    } finally {
+      safeParse.mockRestore();
+      parse.mockRestore();
+    }
+  });
+
+  it.each(['expired', 'binding', 'alias', 'target'] as const)(
+    'enforces %s authority with a validated grant',
+    async change => {
+      const f = fixture();
+      const grant = await issueBuildScmGrant(f.input);
+      f.issue.mockClear();
+      let now = 2000;
+      let credential = grant.scm.alias!;
+      let outboundContainerId = grant.outboundContainerId;
+      let url = 'https://github.com/acme/one.git';
+      if (change === 'expired') now = grant.expiresAt;
+      if (change === 'binding') outboundContainerId = 'other';
+      if (change === 'alias') credential = grant.scm.alias!.replace('github', 'gitlab');
+      if (change === 'target') url = 'http://github.com/acme/one.git';
+      expect(
+        await resolveBuildScmCredential({
+          env: f.input.env,
+          grant,
+          credential,
+          url,
+          outboundContainerId,
+          now,
+          grantValidated: true,
+        })
+      ).toBeNull();
+      expect(f.issue).not.toHaveBeenCalled();
+    }
+  );
+
   it.each(['expired', 'binding', 'alias', 'raw-token', 'workflow', 'user-fallback'])(
     'rejects %s authority before renewal',
     async change => {

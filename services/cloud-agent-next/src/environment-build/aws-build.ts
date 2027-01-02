@@ -111,6 +111,76 @@ function buildAllowlist(
   });
 }
 
+const EGRESS_CACHE_MAX = 64;
+const EGRESS_CACHE_TTL_MS = 60_000;
+
+type EgressDerivation = {
+  revision: number;
+  deadlineAt: number;
+  input: string;
+  workerUrl: string | undefined;
+  allowlist: readonly string[] | undefined;
+  identityPrefix: string;
+  at: number;
+};
+
+/** Bounded, short-lived per-service cache of compiled build egress derivations. */
+export function createAwsEgressCache(now: () => number = Date.now) {
+  const derivations = new Map<string, EgressDerivation>();
+  function pruneExpired(at: number): void {
+    for (const [buildId, entry] of derivations) {
+      if (at < entry.at || at - entry.at >= EGRESS_CACHE_TTL_MS) derivations.delete(buildId);
+    }
+  }
+  function invalidate(buildId?: string): void {
+    if (buildId === undefined) derivations.clear();
+    else derivations.delete(buildId);
+  }
+  function derive(env: AwsBuildContextDeps['env'], context: AwsPinnedBuild): EgressDerivation {
+    const { build } = context;
+    const at = now();
+    pruneExpired(at);
+    const workerUrl = env.WORKER_URL;
+    const cached = derivations.get(build.id);
+    if (
+      cached &&
+      cached.revision === build.revision &&
+      cached.deadlineAt === build.deadline_at &&
+      cached.input === build.input &&
+      cached.workerUrl === workerUrl
+    ) {
+      derivations.delete(build.id);
+      derivations.set(build.id, cached);
+      return cached;
+    }
+    if (cached) derivations.delete(build.id);
+    const allowlist = buildAllowlist(env, context);
+    const identityPrefix = JSON.stringify([
+      build.id,
+      build.revision,
+      build.deadline_at,
+      build.input,
+    ]).slice(0, -1);
+    const entry: EgressDerivation = {
+      revision: build.revision,
+      deadlineAt: build.deadline_at,
+      input: build.input,
+      workerUrl,
+      allowlist,
+      identityPrefix,
+      at,
+    };
+    if (derivations.size >= EGRESS_CACHE_MAX) {
+      const oldest = derivations.keys().next().value;
+      if (oldest !== undefined) derivations.delete(oldest);
+    }
+    derivations.set(build.id, entry);
+    return entry;
+  }
+  return { derive, invalidate };
+}
+export type AwsEgressCache = ReturnType<typeof createAwsEgressCache>;
+
 /**
  * Egress authority for one build. A retired grant, or a build that left `preparing`, yields no SCM
  * grant or live member, and the identity binding changes on retirement to fence in-flight admissions.
@@ -118,10 +188,12 @@ function buildAllowlist(
 export function awsBuildEgressContext(
   env: AwsBuildContextDeps['env'],
   context: AwsPinnedBuild,
-  available: boolean
+  available: boolean,
+  cache: AwsEgressCache = createAwsEgressCache()
 ): AwsBuildEgressContext {
   const { allocation, build, state } = context;
-  const allowlist = buildAllowlist(env, context);
+  const { allowlist, identityPrefix } = cache.derive(env, context);
+  const scmState = state.scm === 'retired' ? 'retired' : 'active';
   const scm = state.scm === 'retired' ? undefined : state.scm;
   const scmActive = available && scm !== undefined;
   const ec2 = state.workspace ?? null;
@@ -141,13 +213,7 @@ export function awsBuildEgressContext(
     outboundContainerId: awsBuildOutboundContainerId(allocation),
     grants: scmActive && scm ? [scm] : [],
     liveMemberIds: scmActive ? [build.id] : [],
-    identityBinding: JSON.stringify([
-      build.id,
-      build.revision,
-      build.deadline_at,
-      build.input,
-      state.scm === 'retired' ? 'retired' : 'active',
-    ]),
+    identityBinding: `${identityPrefix},${JSON.stringify(scmState)}]`,
     allowlist,
     // Build input stores no audit setting, so build egress is not audited.
     audit: false,
@@ -160,6 +226,7 @@ export function createAwsEnvironmentBuildServices(
   ctx?: SecretsExecutionContext
 ) {
   const now = deps.now ?? Date.now;
+  const egressCache = createAwsEgressCache(now);
   const byocConfiguration = createAwsByocConfigurationCache({
     now,
     resolve: source => resolveAwsEc2ByocConfiguration(deps.env, source, ctx),
@@ -173,6 +240,8 @@ export function createAwsEnvironmentBuildServices(
   const refuseBuild = async (buildId: string, reason: BuilderRefusal) => {
     if (scm.admissionExpired()) return;
     byocConfiguration.invalidate();
+    contexts.invalidate(buildId);
+    egressCache.invalidate(buildId);
     await deps.refuse(buildId, reason);
   };
   const contexts = createAwsBuildContexts({
@@ -212,7 +281,7 @@ export function createAwsEnvironmentBuildServices(
   /** Reads only synchronous local state; never performs PostgreSQL or HTTP I/O. */
   function localEgressContext(buildId: string): AwsBuildEgressContext {
     const local = contexts.local(buildId);
-    return awsBuildEgressContext(deps.env, local.context, local.available);
+    return awsBuildEgressContext(deps.env, local.context, local.available, egressCache);
   }
   /** Checks local state and current PostgreSQL authority; false refuses and denies the build. */
   async function confirmAdmissionAuthority(
@@ -272,7 +341,13 @@ export function createAwsEnvironmentBuildServices(
       serial: scm.serial,
       readContext: () => Promise.resolve(localEgressContext(buildId)),
       now: contexts.now,
-      resolve: input => resolveBuildScmCredential({ ...input, env: deps.env, now: contexts.now() }),
+      resolve: input =>
+        resolveBuildScmCredential({
+          ...input,
+          env: deps.env,
+          now: contexts.now(),
+          grantValidated: true,
+        }),
       persist: grant => scm.persist(scmTarget(contexts.pinned(buildId)), grant),
       revalidate: () => confirmAdmissionAuthority(buildId, { freshAuthority: true }),
       resolveEc2Configuration: source => byocConfiguration.resolve(source),
@@ -321,6 +396,8 @@ export function createAwsEnvironmentBuildServices(
     async stop(allocation: AwsEc2BuilderAllocation, state: BuilderLifecycleState) {
       const context = contexts.pinned(allocation.buildId);
       contexts.assertAllocation(context, allocation);
+      contexts.invalidate(allocation.buildId);
+      egressCache.invalidate(allocation.buildId);
       byocConfiguration.invalidate({
         ...(allocation.owner.type === 'organization'
           ? { organizationId: allocation.owner.id }
@@ -350,6 +427,8 @@ export function createAwsEnvironmentBuildServices(
         scm.retire(scmTarget(contexts.pinned(buildId)));
       } finally {
         byocConfiguration.invalidate(byocSource(buildId));
+        contexts.invalidate(buildId);
+        egressCache.invalidate(buildId);
       }
     },
     /** An AWS build always holds a grant before its runner can report; it must be retired. */
@@ -366,7 +445,7 @@ export function createAwsEnvironmentBuildServices(
         const response = await admission(buildId).audit(proof, value);
         if (response.status === 403) {
           try {
-            const body = (await response.clone().json()) as { code?: string };
+            const body = await response.clone().json<{ code?: string }>();
             if (body.code === 'connection_changed')
               byocConfiguration.invalidate(byocSource(buildId));
           } catch {

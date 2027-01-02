@@ -163,7 +163,8 @@ async function resolveCachedSession(
   user: User,
   key: string,
   cached: CachedSessionDetails,
-  auth: GetAuthResponse
+  auth: GetAuthResponse,
+  requestMethod: 'GET' | 'POST'
 ): Promise<TopUpTransactionLookup> {
   let ownerFilter: SQL | undefined;
   if (cached.organizationId) {
@@ -173,7 +174,7 @@ async function resolveCachedSession(
     const organizationContext = await getAuthorizedOrgContext(
       cached.organizationId,
       ORGANIZATION_BILLING_ROLES,
-      { requestMethod: 'POST', membershipOnly: true, resolvedAuth: auth }
+      { requestMethod, membershipOnly: true, resolvedAuth: auth }
     );
     if (!organizationContext.success) {
       sessionCache.delete(key);
@@ -198,14 +199,21 @@ async function resolveCachedSession(
   return { status: 'found', transaction: toSummary(transaction) };
 }
 
+export type FetchTopUpTransactionOptions = {
+  resolvedAuth?: GetAuthResponse;
+  requestMethod?: 'GET' | 'POST';
+};
+
 export async function fetchTopUpTransactionForStripeSession(
-  sessionId: string
+  sessionId: string,
+  options: FetchTopUpTransactionOptions = {}
 ): Promise<TopUpTransactionLookup> {
   if (typeof sessionId !== 'string' || !STRIPE_CHECKOUT_SESSION_ID_PATTERN.test(sessionId)) {
     return { status: 'unavailable' };
   }
 
-  const auth = await getUserFromAuth({ adminOnly: false, requestMethod: 'POST' });
+  const requestMethod = options.requestMethod ?? 'POST';
+  const auth = options.resolvedAuth ?? (await getUserFromAuth({ adminOnly: false, requestMethod }));
   const { user } = auth;
   if (!user) {
     return { status: 'unavailable' };
@@ -217,7 +225,7 @@ export async function fetchTopUpTransactionForStripeSession(
     return { status: 'unavailable' };
   }
   if (cached) {
-    return await resolveCachedSession(user, key, cached, auth);
+    return await resolveCachedSession(user, key, cached, auth, requestMethod);
   }
 
   // A limited caller keeps polling as if the payment were still settling. A limiter that cannot
@@ -270,7 +278,7 @@ export async function fetchTopUpTransactionForStripeSession(
     const organizationContext = await getAuthorizedOrgContext(
       sessionOrganizationId,
       ORGANIZATION_BILLING_ROLES,
-      { requestMethod: 'POST', membershipOnly: true, resolvedAuth: auth }
+      { requestMethod, membershipOnly: true, resolvedAuth: auth }
     );
     if (!organizationContext.success) {
       sessionCache.delete(key);

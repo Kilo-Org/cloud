@@ -3,16 +3,24 @@ import { type Part, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { i18n } from '@/i18n';
 
 import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
-import { isMarkdownPath, resolveReadCodeBody } from './read-tool-markdown';
+import { isMarkdownPath, type ReadFileDisplay, resolveReadFileDisplay } from './read-tool-markdown';
 import { getToolFileAttachments, getToolImageAttachments } from './tool-card-attachments';
 import { getToolDisplay } from './tool-card-display';
-import { buildResultRowsModel, buildTodoListModel, type ResultRowsModel } from './tool-list-model';
+import {
+  buildResultRowsModel,
+  buildTodoListModel,
+  type ResultRowsModel,
+  type TodoListModel,
+} from './tool-list-model';
 import { toolInputFields } from './tool-input-fields';
 import { toolPartInput } from './tool-part-input';
+import { resolveToolPresentationKind } from './tool-presentation';
 
 export type ShouldCenterPartDetailOptions = {
   imageFailed?: boolean;
   resultModel?: ResultRowsModel;
+  readDisplay?: ReadFileDisplay | null;
+  todoModel?: TodoListModel | null;
 };
 
 export function shouldCenterPartDetail(
@@ -23,6 +31,9 @@ export function shouldCenterPartDetail(
   const imageFailed =
     options === true || options === false ? options : (options.imageFailed ?? false);
   const resultModel = options === true || options === false ? undefined : options.resultModel;
+  const providedReadDisplay =
+    options === true || options === false ? undefined : options.readDisplay;
+  const providedTodoModel = options === true || options === false ? undefined : options.todoModel;
   if (!isToolPart(part)) {
     return false;
   }
@@ -40,51 +51,46 @@ export function shouldCenterPartDetail(
   const output = state.status === 'completed' ? state.output : '';
   const hasState = hasAttachments || (state.status === 'error' && Boolean(state.error));
 
-  switch (tool) {
-    case 'read': {
-      const body = resolveReadCodeBody(part);
-      const filePath = fields.filePath ?? '';
-      if (body && (!hasImages || isMarkdownPath(filePath))) {
-        return body.text === '';
-      }
-      return hasState && (hasImages || !output);
+  const presentationKind = resolveToolPresentationKind(tool);
+  if (presentationKind === 'read') {
+    const display =
+      providedReadDisplay !== undefined
+        ? (providedReadDisplay ?? undefined)
+        : resolveReadFileDisplay(part);
+    const filePath = fields.filePath ?? '';
+    if (display && (!hasImages || isMarkdownPath(filePath))) {
+      return display.text === '';
     }
-    case 'write': {
-      const content = fields.content ?? '';
-      return content === '' && (state.status === 'completed' || state.status === 'error');
-    }
-    case 'todoread':
-    case 'todowrite': {
-      const model = buildTodoListModel(part);
-      return model ? model.tasks.length === 0 : hasState && !output;
-    }
-    case 'glob':
-    case 'grep':
-    case 'list': {
-      const model = resultModel ?? (output ? buildResultRowsModel(output, tool) : undefined);
-      return model
-        ? model.rows.length === 0 && (Boolean(model.caption) || model.truncated || hasAttachments)
-        : hasState;
-    }
-    case 'edit': {
-      return hasState && !fields.oldString && !fields.newString;
-    }
-    case 'bash': {
-      return hasState && !fields.command && !output;
-    }
-    case 'task':
-    case 'websearch':
-    case 'codesearch':
-    case 'webfetch': {
-      return hasState && !output;
-    }
-    case 'suggest': {
-      return false;
-    }
-    default: {
-      return hasState && Object.keys(input).length === 0 && !output;
-    }
+    return hasState && (hasImages || !output);
   }
+  if (presentationKind === 'write') {
+    const content = fields.content ?? '';
+    return content === '' && (state.status === 'completed' || state.status === 'error');
+  }
+  if (presentationKind === 'todo') {
+    const model = providedTodoModel !== undefined ? providedTodoModel : buildTodoListModel(part);
+    return model ? model.tasks.length === 0 : hasState && !output;
+  }
+  if (presentationKind === 'glob' || presentationKind === 'grep' || presentationKind === 'list') {
+    const model =
+      resultModel ?? (output ? buildResultRowsModel(output, presentationKind) : undefined);
+    return model
+      ? model.rows.length === 0 && (Boolean(model.caption) || model.truncated || hasAttachments)
+      : hasState;
+  }
+  if (presentationKind === 'edit') {
+    return hasState && !fields.oldString && !fields.newString;
+  }
+  if (presentationKind === 'bash') {
+    return hasState && !fields.command && !output;
+  }
+  if (presentationKind === 'task' || presentationKind === 'websearch') {
+    return hasState && !output;
+  }
+  if (presentationKind === 'suggest') {
+    return false;
+  }
+  return hasState && Object.keys(input).length === 0 && !output;
 }
 
 /**
@@ -310,12 +316,16 @@ export function getPartDetailTitle(part: Part): PartDetailTitle {
     // A bash/task call whose `description` is the empty string projects an
     // empty subtitle, and an empty header tells the user nothing about the
     // call; fall back to the tool title the row's prefix would have shown.
-    const hasSubtitle = Boolean(display.subtitle);
+    // The same applies when the subtitle only repeats the title (an unknown
+    // tool that reports its own id): `title: title` names nothing twice.
+    const hasDistinctSubtitle = Boolean(display.subtitle) && display.subtitle !== display.title;
+    if (!hasDistinctSubtitle) {
+      return { prefix: null, text: display.title, translatable: false };
+    }
     return {
-      prefix: display.subtitle ? display.title : null,
-      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- an empty subtitle must fall back to the tool title; ?? keeps the blank header
-      text: display.subtitle || display.title,
-      translatable: hasSubtitle && display.translatable,
+      prefix: display.title,
+      text: display.subtitle ?? display.title,
+      translatable: display.translatable,
     };
   }
   return { prefix: null, text: i18n.t('common.details'), translatable: false };

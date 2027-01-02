@@ -1,10 +1,18 @@
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { salesDemoRouter } from './sales-demo-router';
+import { getProfileRedirectPath } from '@/lib/user/profile-redirect-path';
+import { clearProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   credit_transactions,
   kilocode_users,
   microdollar_usage,
   microdollar_usage_metadata,
+  organization_group_policy_settings,
   organization_memberships,
   organization_user_limits,
   organization_user_usage,
@@ -21,6 +29,12 @@ import {
   salesDemoMemberName,
 } from '@/lib/organizations/sales-demo';
 import type { User } from '@kilocode/db/schema';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ salesDemo: salesDemoRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 describe('sales demo router', () => {
   let admin: User;
@@ -88,6 +102,9 @@ describe('sales demo router', () => {
         .delete(organization_user_limits)
         .where(inArray(organization_user_limits.organization_id, orgIds));
       await db
+        .delete(organization_group_policy_settings)
+        .where(inArray(organization_group_policy_settings.organization_id, orgIds));
+      await db
         .delete(organization_memberships)
         .where(inArray(organization_memberships.organization_id, orgIds));
       await db
@@ -140,10 +157,14 @@ describe('sales demo router', () => {
 
   it('creates an enterprise sales demo org with $25.03 remaining and 26 members', async () => {
     const caller = await createSessionCallerForUser(admin.id);
+    clearProfileRedirectPathCache();
+    expect(await getProfileRedirectPath(target)).toBe('/profile');
+
     const result = await caller.admin.salesDemo.create({ email: target.google_user_email });
 
     firstOrgId = result.organizationId;
     firstOrgName = result.organizationName;
+    expect(await getProfileRedirectPath(target)).toBe(`/organizations/${firstOrgId}`);
 
     const [org] = await db
       .select()
@@ -175,6 +196,14 @@ describe('sales demo router', () => {
       )
       .limit(1);
     expect(ownerMembership?.role).toBe('owner');
+    expect(ownerMembership?.invited_by).toBe(admin.id);
+
+    const [policySettings] = await db
+      .select()
+      .from(organization_group_policy_settings)
+      .where(eq(organization_group_policy_settings.organization_id, firstOrgId))
+      .limit(1);
+    expect(policySettings?.policy_revision).toBe(1);
 
     const members = await db
       .select({
@@ -354,6 +383,39 @@ describe('sales demo router', () => {
         )
       );
     expect(liveDemos).toHaveLength(1);
+  });
+
+  it('returns CONFLICT when a retained legacy truthy demo row blocks create', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    // Simulate legacy rows matching the retained partial unique index but not
+    // the strict v2 predicate: the strict lookup misses them, yet the legacy
+    // index still rejects the insert.
+    for (const legacyValue of ['true', 'yes']) {
+      await db
+        .update(organizations)
+        .set({
+          settings: sql`jsonb_set(${organizations.settings}, '{is_sales_demo}', to_jsonb(${legacyValue}::text))`,
+        })
+        .where(eq(organizations.id, thirdOrgId));
+
+      await expect(
+        caller.admin.salesDemo.create({ email: target3.google_user_email })
+      ).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: `ALREADY_OWNS_DEMO:${thirdOrgId}:Kilo Enterprise Demo (${target3.google_user_email})`,
+      });
+    }
+
+    const liveDemos = await db
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(
+        and(
+          eq(organizations.created_by_kilo_user_id, target3.id),
+          sql`${organizations.deleted_at} IS NULL`
+        )
+      );
+    expect(liveDemos).toEqual([{ id: thirdOrgId }]);
   });
 
   it('resets a dirty demo org, ledgering only the real spend above seeded', async () => {

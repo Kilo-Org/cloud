@@ -3,19 +3,23 @@ import { afterEach } from 'vitest';
 import { getRefresherStub } from '../../src/dos/stubs';
 import { config, env } from './test-env';
 
-// Must exceed the slowest stubbed manager fetch (`installManager({ latencyMs: 50 })` in
-// bundle-do.test.ts), so a handler in flight re-arms inside the quiet window, not after it.
-const SETTLE_POLL_MS = 60;
+// Poll only while the object reports in-flight work: a handler awaiting a slow stubbed manager
+// fetch (`installManager({ latencyMs: 50 })` in bundle-do.test.ts) re-arms after that fetch, and
+// tracking active work waits for it without sleeping on every unrelated test.
+const ACTIVE_POLL_MS = 5;
+// Two 5 ms quiet checks bound queued DO RPCs on loaded workers while giving back most of the old
+// 60 ms per-test settle wait.
+const INACTIVE_POLL_MS = 5;
 // A handler in flight can take much longer on a loaded worker; this bounds only a stuck loop and
 // stays below the hook timeout in vitest.config.ts.
 const SETTLE_DEADLINE_MS = 15_000;
 const QUIET_CHECKS = 2;
 
-async function deleteRefresherAlarm(): Promise<boolean> {
-  return runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
-    if ((await state.storage.getAlarm()) === null) return false;
-    await state.storage.deleteAlarm();
-    return true;
+async function disarmRefresher(): Promise<{ deleted: boolean; active: boolean }> {
+  return runInDurableObject(getRefresherStub(env, config), async (instance, state) => {
+    const alarm = await state.storage.getAlarm();
+    if (alarm !== null) await state.storage.deleteAlarm();
+    return { deleted: alarm !== null, active: instance.activeWork > 0 };
   });
 }
 
@@ -28,9 +32,9 @@ async function deleteRefresherAlarm(): Promise<boolean> {
  * `resetRefresherObject` is too late at a file boundary, because the storage stack is popped first.
  *
  * A handler already in flight gives up the input gate while its manager fetch is pending, so it can
- * re-arm after the first delete. The loop keeps deleting until the alarm reads null on consecutive
- * checks, and fails the test if it is still re-arming at the deadline, rather than leaving it to
- * wedge the run.
+ * re-arm after the first delete. The loop keeps deleting until the object reports no in-flight work
+ * and the alarm reads null on consecutive checks, and fails the test if it is still re-arming at
+ * the deadline, rather than leaving it to wedge the run.
  */
 afterEach(async () => {
   // A cold object start (schema migration) can take seconds under parallel CI load and is not
@@ -38,17 +42,17 @@ afterEach(async () => {
   let deadline: number | null = null;
   let quiet = 0;
   while (quiet < QUIET_CHECKS) {
-    const deleted = await deleteRefresherAlarm();
+    const { deleted, active } = await disarmRefresher();
     deadline ??= Date.now() + SETTLE_DEADLINE_MS;
     if (Date.now() > deadline) {
       throw new Error(
         `refresher alarm still re-arming ${SETTLE_DEADLINE_MS} ms after the test; teardown cannot disarm it, and the next test file may hang`
       );
     }
-    quiet = deleted ? 0 : quiet + 1;
+    quiet = deleted || active ? 0 : quiet + 1;
     if (quiet < QUIET_CHECKS) {
       const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, SETTLE_POLL_MS);
+      setTimeout(resolve, active || deleted ? ACTIVE_POLL_MS : INACTIVE_POLL_MS);
       await promise;
     }
   }

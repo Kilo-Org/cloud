@@ -1,7 +1,7 @@
 import { FlashList } from '@shopify/flash-list';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
@@ -31,7 +31,12 @@ import { useManualRefresh } from '@/lib/hooks/use-manual-refresh';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useRouteFocused } from '@/lib/navigation/route-focus';
-import { reconcileFirstPage } from '@/lib/query/infinite-retention';
+import {
+  hasRetentionBudget,
+  reconcileFirstPage,
+  stoppedAtRetentionBound,
+  withInfiniteRetention,
+} from '@/lib/query/infinite-retention';
 import { useSideInsetStyle } from '@/lib/screen-insets';
 import { useTRPC } from '@/lib/trpc';
 
@@ -67,20 +72,35 @@ export function BriefingListScreen() {
   } else if (organizationId === null) {
     scope = 'personal';
   }
+  const listOptions = useMemo(
+    () =>
+      withInfiniteRetention(
+        trpc.agentBriefing.list.infiniteQueryOptions(
+          {
+            currentOnly: !history,
+            limit: 30,
+            scope,
+            organizationId: organizationId ?? undefined,
+          },
+          {
+            // A newest-first list reaches its retention bound by refusing the
+            // next page: `maxPages` alone would drop index 0, which is the
+            // newest page.
+            getNextPageParam: (lastPage, pages) =>
+              hasRetentionBudget(pages.length) ? (lastPage.nextCursor ?? undefined) : undefined,
+          }
+        )
+      ),
+    [history, organizationId, scope, trpc]
+  );
   const query = useInfiniteQuery({
-    ...trpc.agentBriefing.list.infiniteQueryOptions(
-      {
-        currentOnly: !history,
-        limit: 30,
-        scope,
-        organizationId: organizationId ?? undefined,
-      },
-      {
-        getNextPageParam: page => page.nextCursor ?? undefined,
-      }
-    ),
+    ...listOptions,
     enabled: access.enabled,
   });
+  const reconcileList = useCallback(
+    () => reconcileFirstPage(queryClient, trpc.agentBriefing.list.pathFilter().queryKey),
+    [queryClient, trpc]
+  );
   // The list does not poll: an infinite-query refetch re-requests every loaded
   // page. Refresh only page one when the route regains focus, keeping the
   // retained pages on screen until it arrives.
@@ -91,9 +111,18 @@ export function BriefingListScreen() {
     if (!regainedFocus || !access.enabled || offline) {
       return;
     }
-    void reconcileFirstPage(queryClient, trpc.agentBriefing.list.pathFilter().queryKey);
-  }, [access.enabled, offline, queryClient, routeFocused, trpc]);
-  const [refreshing, onRefresh] = useManualRefresh(query.refetch, t('common.couldNotRefresh'));
+    void reconcileList();
+  }, [access.enabled, offline, reconcileList, routeFocused]);
+  const refreshList = useCallback(async () => {
+    await reconcileList();
+    return {
+      // The reconcile refreshes every filtered entry under the path prefix, but
+      // the pull reports the outcome of the list on screen: its cache entry is
+      // keyed by the input, not by the bare path prefix.
+      isError: queryClient.getQueryState(listOptions.queryKey)?.status === 'error',
+    };
+  }, [listOptions, queryClient, reconcileList]);
+  const [refreshing, onRefresh] = useManualRefresh(refreshList, t('common.couldNotRefresh'));
   useBriefingInvalidation(query.error);
   const reports = briefingAccessDenied(query.error)
     ? []
@@ -118,7 +147,16 @@ export function BriefingListScreen() {
     phase === 'empty' && !emptySettingsAction
       ? t(history ? 'agentBriefing.historyHint' : 'agentBriefing.emptyHint')
       : undefined;
-  let footer = <View className="h-8" />;
+  const pages = query.data?.pages;
+  const capped =
+    pages !== undefined && stoppedAtRetentionBound(pages.length, pages.at(-1)?.nextCursor != null);
+  let footer = capped ? (
+    <View className="h-8 items-center justify-center px-4">
+      <Text variant="caption">{t('agentBriefing.capped')}</Text>
+    </View>
+  ) : (
+    <View className="h-8" />
+  );
   if (query.isFetchNextPageError) {
     footer = (
       <Button
@@ -191,7 +229,7 @@ export function BriefingListScreen() {
           <QueryError
             title={t('agentBriefing.loadError')}
             onRetry={() => {
-              void query.refetch();
+              void reconcileList();
             }}
           />
         )}

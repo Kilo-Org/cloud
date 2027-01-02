@@ -40,7 +40,7 @@ jest.mock('@/contexts/PageTitleContext', () => ({
 jest.mock('@/contexts/EventServiceContext', () => ({
   EventServiceProvider: ({ children }: { children?: React.ReactNode }) => children,
 }));
-jest.mock('@/components/admin-omnibox', () => ({ AdminOmnibox: () => null }));
+jest.mock('@/components/admin-omnibox/AdminOmnibox', () => ({ AdminOmnibox: () => null }));
 jest.mock('@/components/AppShellSkipLink', () => ({ AppShellSkipLink: () => null }));
 jest.mock('./components/AppSidebar', () => ({ default: () => null }));
 jest.mock('./components/AppTopbar', () => ({ AppTopbar: () => null }));

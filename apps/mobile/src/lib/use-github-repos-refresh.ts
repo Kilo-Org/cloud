@@ -1,16 +1,10 @@
 import { useCallback, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
-import { i18n } from '@/i18n';
-import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
-import {
-  openAuthorizationAndWaitForReturn,
-  reportLateLaunchFailure,
-} from '@/lib/pr-review/connect-gate-platform';
+import { forceRefreshRepositoryProvider } from '@/lib/cloud-agent-repository-queries';
+import { runProviderConnectFlow } from '@/lib/provider-connect-flow';
 import { useTRPC } from '@/lib/trpc';
 import { shouldToastRepositoryRefreshFailure } from './use-github-repos-refresh-helpers';
 
@@ -51,36 +45,13 @@ export function useGitHubReposRefresh({
       }
       setIsRefreshingRepos(true);
       try {
-        const fresh = await queryClient.query({
-          ...(organizationId
-            ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
-                organizationId,
-                forceRefresh: true,
-              })
-            : trpc.cloudAgentNext.listGitHubRepositories.queryOptions({
-                forceRefresh: true,
-              })),
-          staleTime: 0,
+        await forceRefreshRepositoryProvider({
+          trpc,
+          queryClient,
+          provider: 'github',
+          organizationId,
+          epoch,
         });
-        if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-          return;
-        }
-        queryClient.setQueryData(
-          organizationId
-            ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryKey({
-                organizationId,
-                forceRefresh: false,
-              })
-            : trpc.cloudAgentNext.listGitHubRepositories.queryKey({
-                forceRefresh: false,
-              }),
-          fresh
-        );
-      } catch (error: unknown) {
-        if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-          return;
-        }
-        throw error;
       } finally {
         setIsRefreshingRepos(false);
       }
@@ -90,52 +61,18 @@ export function useGitHubReposRefresh({
 
   // ── Open GitHub integration ──────────────────────────────────────
   const openGitHubIntegration = useCallback(async () => {
-    const epoch = currentAuthEpoch();
-    if (isSignOutActive()) {
-      return;
-    }
-    try {
-      const url = await appShellHandoffUrl({
+    await runProviderConnectFlow({
+      target: {
         page: 'github-app',
         ...(organizationId ? { organizationId } : {}),
-      });
-      if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-        return;
-      }
-      const wait = await openAuthorizationAndWaitForReturn(url);
-      if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-        return;
-      }
-      // A launch that fails after the app's own return edge ended the wait
-      // never reaches the catch below.
-      reportLateLaunchFailure(wait, {
-        onFailure: () => {
-          if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-            return;
-          }
-          announcingToast.error(i18n.t('codeReviewer.providerConnect.githubError'));
-        },
-      });
-    } catch (error: unknown) {
-      if (isCurrentAuthEpoch(epoch) && !isSignOutActive() && !isExpectedAuthFailure(error)) {
-        announcingToast.error(i18n.t('codeReviewer.providerConnect.githubError'));
-      }
-      return;
-    }
-    if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-      return;
-    }
-    try {
-      await performForceFresh(epoch);
-    } catch (error: unknown) {
-      if (
-        isCurrentAuthEpoch(epoch) &&
-        !isSignOutActive() &&
+      },
+      launchFailureMessageKey: 'codeReviewer.providerConnect.githubError',
+      refresh: performForceFresh,
+      refreshFailureMessageKey: error =>
         shouldToastRepositoryRefreshFailure([error])
-      ) {
-        announcingToast.error(i18n.t('agentChat.newSession.couldNotRefreshRepositories'));
-      }
-    }
+          ? 'agentChat.newSession.couldNotRefreshRepositories'
+          : null,
+    });
   }, [organizationId, performForceFresh]);
 
   const refreshReposForceFresh = useCallback(async () => {

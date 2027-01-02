@@ -20,7 +20,14 @@ jest.mock('@/lib/integrations/gitlab-service', () => ({
 // that hoist, so the mocks below would register AFTER `createCallerForUser`
 // pulls in the real gitlab-service. Using global `jest` keeps the mocks hoisted.
 import { afterAll, beforeEach, describe, expect, it } from '@jest/globals';
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { organizationReviewAgentRouter } from './organization-code-reviews-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -34,6 +41,14 @@ import {
   support_access_grants,
 } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ reviewAgent: organizationReviewAgentRouter }),
+});
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 const CREATED_ORG_IDS: string[] = [];
 const SEED_USER_IDS: string[] = [];

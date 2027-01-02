@@ -1,10 +1,6 @@
-import type { NextRequest } from 'next/server';
-import { NextResponse } from 'next/server';
-
-import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
 import { addDirectoryMembership, removeDirectoryMembership } from '@/lib/scim/directory-sync';
+import { createDirectorySyncHandler } from '@/lib/scim/directory-sync-response';
 import { DirectoryMembershipSchema } from '@kilocode/scim-contracts';
-import { directorySyncErrorResponse } from '@/lib/scim/directory-sync-response';
 
 /** Writes to the PostgreSQL primary, so it must run beside it. */
 export const preferredRegion = 'fra1';
@@ -18,21 +14,13 @@ export const preferredRegion = 'fra1';
  * does not outlive the directory's view. The response reports when that
  * happened.
  */
-export async function PUT(request: NextRequest): Promise<NextResponse> {
-  const auth = await authorizeInternalRouteRequest(request, 'scim_sync', 'scim_memberships');
-  if (auth instanceof Response) return auth;
-
-  const parsed = DirectoryMembershipSchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
-  }
-
-  try {
-    return NextResponse.json(await addDirectoryMembership(parsed.data));
-  } catch (error) {
-    return directorySyncErrorResponse('add membership', parsed.data.directoryGroupId, error);
-  }
-}
+export const PUT = createDirectorySyncHandler({
+  route: 'scim_memberships',
+  operation: 'add membership',
+  schema: DirectoryMembershipSchema,
+  identifier: body => body.directoryGroupId,
+  run: (_identifier, body) => addDirectoryMembership(body),
+});
 
 /**
  * Removes a directory user from the sub-organization its group maps to, writing
@@ -53,18 +41,10 @@ export async function PUT(request: NextRequest): Promise<NextResponse> {
  * identified by a pair. `DELETE` with a body is unusual, but the alternative is
  * encoding two WorkOS identifiers into a path segment.
  */
-export async function DELETE(request: NextRequest): Promise<NextResponse> {
-  const auth = await authorizeInternalRouteRequest(request, 'scim_sync', 'scim_memberships');
-  if (auth instanceof Response) return auth;
-
-  const parsed = DirectoryMembershipSchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
-  }
-
-  try {
-    return NextResponse.json(await removeDirectoryMembership(parsed.data));
-  } catch (error) {
-    return directorySyncErrorResponse('remove membership', parsed.data.directoryGroupId, error);
-  }
-}
+export const DELETE = createDirectorySyncHandler({
+  route: 'scim_memberships',
+  operation: 'remove membership',
+  schema: DirectoryMembershipSchema,
+  identifier: body => body.directoryGroupId,
+  run: (_identifier, body) => removeDirectoryMembership(body),
+});

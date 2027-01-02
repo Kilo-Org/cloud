@@ -1,5 +1,5 @@
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { getProfileBalance } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { normalizeOrganizationId } from '@kilocode/app-shared/organizations';
 import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
 import { interactiveSsoProof, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
@@ -7,13 +7,12 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { waitUntil } from '@vercel/functions';
-import { createVerifier, type Verifier } from '@kilocode/verify';
+import { bearerChallengeHeader, createVerifier, type Verifier } from '@kilocode/verify';
 import {
-  hasInteractiveBrowserSignIn,
-  KILO_WEB_CLIENT_ID,
-  PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS,
+  isPersonalRuntimeControlAdmitted,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   resourceOriginOf,
+  UTS_PROTECTED_RESOURCE_METADATA_PATH,
 } from '@kilocode/uts-contracts';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -21,6 +20,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { enforceOrganizationSsoPolicy } from '@/lib/organizations/organization-sso-admission';
+import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 
@@ -43,7 +43,7 @@ function balanceVerifier() {
   verifier = createVerifier({
     audience: CLOUD_AGENT_NEXT_AUDIENCE,
     environment: transport.environment,
-    resourceMetadataUrl: `${origin}/.well-known/oauth-protected-resource`,
+    resourceMetadataUrl: `${origin}${UTS_PROTECTED_RESOURCE_METADATA_PATH}`,
     uts: transport,
   });
   return verifier;
@@ -61,17 +61,11 @@ function unauthorized(error?: 'invalid_token') {
     config.status === 'configured'
       ? resourceOriginOf(config.transport.environment, CLOUD_AGENT_NEXT_AUDIENCE)
       : null;
-  const metadata =
-    origin === null ? '' : `resource_metadata="${origin}/.well-known/oauth-protected-resource"`;
-  const challenge =
-    error === undefined
-      ? metadata === ''
-        ? 'Bearer'
-        : `Bearer ${metadata}`
-      : metadata === ''
-        ? `Bearer error="${error}"`
-        : `Bearer error="${error}", ${metadata}`;
-  return status(401, { 'www-authenticate': challenge });
+  const resourceMetadataUrl =
+    origin === null ? undefined : `${origin}${UTS_PROTECTED_RESOURCE_METADATA_PATH}`;
+  return status(401, {
+    'www-authenticate': bearerChallengeHeader({ error, resourceMetadataUrl }),
+  });
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -104,15 +98,14 @@ export async function POST(request: Request): Promise<Response> {
   }
   const { caller, claims } = result;
   if (
-    caller.clientId !== KILO_WEB_CLIENT_ID ||
-    caller.org !== null ||
-    caller.actor !== null ||
-    claims.req !== undefined ||
-    claims.bot_user !== undefined ||
-    claims.cloud_session !== sessionId ||
-    claims.exp - claims.iat > PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS ||
-    !hasInteractiveBrowserSignIn(claims.amr) ||
-    request.headers.has('x-kilocode-organizationid')
+    !isPersonalRuntimeControlAdmitted({
+      clientId: caller.clientId,
+      org: caller.org,
+      actor: caller.actor,
+      claims,
+      expectedCloudSession: sessionId,
+      hasOrganizationHeader: request.headers.has('x-kilocode-organizationid'),
+    })
   )
     return status(403);
   const [user, session] = await Promise.all([
@@ -123,7 +116,7 @@ export async function POST(request: Request): Promise<Response> {
     return unauthorized('invalid_token');
   }
   if (!session) return status(403);
-  const { balance } = await getBalanceAndOrgSettings(undefined, user);
+  const balance = await getProfileBalance(undefined, user);
   return status(meetsCloudAgentMinimumBalance(balance) ? 204 : 402);
 }
 
@@ -159,12 +152,13 @@ export async function GET(): Promise<
         organizationId: canonicalOrganizationId,
         proof: ssoProof,
         deniedError: 'This organization requires SSO sign-in',
+        resolvePolicy: resolveCachedOrganizationSsoPolicy,
       });
       if (refusal) return refusal;
     }
   }
 
-  const { balance } = await getBalanceAndOrgSettings(organizationId, user);
+  const balance = await getProfileBalance(organizationId, user);
 
   return NextResponse.json({ balance, isDepleted: balance <= 0 });
 }

@@ -47,6 +47,14 @@ describe('quantizeRelativeTimeNow', () => {
     expect(quantizeRelativeTimeNow(anchor + 3_600_000, anchor)).toBe(anchor + 3_600_000);
     expect(quantizeRelativeTimeNow(anchor + 24 * 3_600_000, anchor)).toBe(anchor + 24 * 3_600_000);
   });
+
+  it('snaps calendar-day labels to local midnight instead of the anchor time of day', () => {
+    const anchor = Date.parse('2026-01-01T20:00:00.000Z');
+    const now = Date.parse('2026-01-03T01:00:00.000Z');
+    expect(quantizeRelativeTimeNow(now, anchor, 'UTC')).toBe(
+      Date.parse('2026-01-03T00:00:00.000Z')
+    );
+  });
 });
 
 describe('useNowTicker mounted', () => {

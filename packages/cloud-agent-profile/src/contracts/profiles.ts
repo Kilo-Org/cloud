@@ -1,4 +1,4 @@
-import { StoredAgentConfigSchema } from '@kilocode/db/schema-types';
+import { SKILL_SOURCE_TYPES, StoredAgentConfigSchema } from '@kilocode/db/schema-types';
 import * as z from 'zod';
 
 /**
@@ -42,6 +42,11 @@ export const profileSummarySchema = profileMetadataSchema.extend({
 
 export const profileSummaryWithOwnerSchema = profileSummarySchema.extend({
   ownerType: profileOwnerTypeSchema,
+});
+
+export const profileSelectorSummarySchema = profileMetadataSchema.extend({
+  varCount: z.number(),
+  commandCount: z.number(),
 });
 
 export const profileOverviewSchema = profileSummarySchema.extend({
@@ -95,7 +100,7 @@ export const profileSkillResponseSchema = z.object({
   id: z.uuid(),
   name: z.string(),
   description: z.string().nullable(),
-  sourceType: z.enum(['marketplace', 'custom', 'skills-sh']),
+  sourceType: z.enum(SKILL_SOURCE_TYPES),
   sourceUrl: z.string().nullable(),
   rawMarkdown: z.string(),
   files: z.record(z.string(), z.string()),

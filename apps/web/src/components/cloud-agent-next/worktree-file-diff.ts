@@ -22,6 +22,12 @@ const emptyGitBlobIds = [
   '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813',
 ];
 
+function countNewlineMarkers(hunk: FileDiffMetadata['hunks'][number]): number {
+  return hunk.hunkContent.at(-1)?.type === 'context'
+    ? Number(hunk.noEOFCRAdditions || hunk.noEOFCRDeletions)
+    : Number(hunk.noEOFCRAdditions) + Number(hunk.noEOFCRDeletions);
+}
+
 export function parseSavedWorktreePatch(patch: string, path: string): FileDiffMetadata | null {
   try {
     if (!patch.endsWith('\n')) return null;
@@ -66,11 +72,7 @@ export function parseSavedWorktreePatch(patch: string, path: string): FileDiffMe
       ) {
         return null;
       }
-      const newlineMarkers =
-        hunk.hunkContent.at(-1)?.type === 'context'
-          ? Number(hunk.noEOFCRAdditions || hunk.noEOFCRDeletions)
-          : Number(hunk.noEOFCRAdditions) + Number(hunk.noEOFCRDeletions);
-      parsedLines += 1 + hunk.unifiedLineCount + newlineMarkers;
+      parsedLines += 1 + hunk.unifiedLineCount + countNewlineMarkers(hunk);
     }
     const lines = patch.split('\n');
     if (
@@ -159,11 +161,7 @@ export function getWorktreeDiffExpansion(
       currentEnd = additionStart + hunk.additionCount;
       additionIndex += hunk.additionCount;
       deletionIndex += hunk.deletionCount;
-      const newlineMarkers =
-        hunk.hunkContent.at(-1)?.type === 'context'
-          ? Number(hunk.noEOFCRAdditions || hunk.noEOFCRDeletions)
-          : Number(hunk.noEOFCRAdditions) + Number(hunk.noEOFCRDeletions);
-      expandedLineCount += hunk.unifiedLineCount - hunk.additionCount + newlineMarkers;
+      expandedLineCount += hunk.unifiedLineCount - hunk.additionCount + countNewlineMarkers(hunk);
       hasHiddenLines ||= unchangedLines > 0;
     }
 

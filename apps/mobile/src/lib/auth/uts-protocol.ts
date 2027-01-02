@@ -12,6 +12,7 @@ import {
   TicketResponseSchema,
   type TokenResponse,
   TokenResponseSchema,
+  UTS_ATTESTATION_REFUSAL_HEADER,
   UTS_GRANT_TYPES,
   UTS_REFRESH_TOKEN_PREFIX,
   UTS_REFRESH_TOKEN_TYPE_URN,
@@ -125,7 +126,9 @@ async function requestUtsGrant<T>(
       ) {
         throw new MobileUtsError('server_error');
       }
-      throw new MobileUtsError(code);
+      const refused =
+        code === 'invalid_grant' && response.headers.get(UTS_ATTESTATION_REFUSAL_HEADER) === '1';
+      throw new MobileUtsError(refused ? 'device_attestation_refused' : code);
     }
     return parseResponse(schema, body);
   } finally {

@@ -14,12 +14,23 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { adminGatewayConfigRouter } from './gateway-config-router';
 import {
   installServerSecretRead,
   type ServerSecretRead,
 } from '@kilocode/web-shared/lib/server-secret';
 import { eq } from 'drizzle-orm';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ gatewayConfig: adminGatewayConfigRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 let admin: User;
 

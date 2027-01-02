@@ -2,10 +2,7 @@ import type { Context } from 'hono';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { z } from 'zod';
 import { FEED_REFRESH_AFTER_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
-import {
-  CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
-  isInteractiveUserUtsGrant,
-} from '@kilocode/uts-contracts';
+import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
@@ -14,8 +11,9 @@ import { ssoOrganizationIdSchema } from '@kilocode/worker-utils/kilo-token';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
-import { createUtsUserGate, userBearerFamily, type UtsUserRoute } from '@kilocode/worker-uts-auth';
+import { userBearerFamily } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
+import { cloudAgentGate } from '../uts/cloud-agent-gate.js';
 import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import { logger } from '../logger.js';
@@ -25,6 +23,33 @@ import {
   interactiveOrganizationSsoDb,
   interactiveOrganizationSsoProof,
 } from '../interactive-session-sso.js';
+import {
+  authCacheKey,
+  createSingleFlightTtlCache,
+  sortedUniqueAmrOrNull,
+} from './auth-lookup-cache.js';
+
+export const STREAM_REVALIDATION_MS = 30_000;
+const HOSTED_CLI_CACHE_MAX_ENTRIES = 1024;
+type HostedCliAccount = Awaited<ReturnType<typeof findKiloUserPepper>>;
+
+const hostedCliAccountCache = createSingleFlightTtlCache<HostedCliAccount>({
+  maxEntries: HOSTED_CLI_CACHE_MAX_ENTRIES,
+  ttlMs: STREAM_REVALIDATION_MS,
+  shouldCache: account => account !== null && account !== undefined && !account.blocked,
+});
+
+const hostedCliOrganizationAccessCache = createSingleFlightTtlCache<boolean>({
+  maxEntries: HOSTED_CLI_CACHE_MAX_ENTRIES,
+  ttlMs: STREAM_REVALIDATION_MS,
+  shouldCache: admitted => admitted === true,
+});
+
+/** Drops every positive hosted CLI stream lookup cached in this isolate. */
+export function clearHostedCliAuthCaches() {
+  hostedCliAccountCache.clear();
+  hostedCliOrganizationAccessCache.clear();
+}
 
 const CLI_CLIENT = 'kilo-cli';
 const procedures: Readonly<Record<string, 'read' | 'write' | 'delete'>> = {
@@ -58,27 +83,6 @@ const personalOnlyOperations: ReadonlySet<string> = new Set([
   'GET /trpc/getHostedTurnResult',
   'POST /trpc/send',
 ]);
-
-const scopes = {
-  read: CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
-  write: 'cloud-agent-next:sessions.write',
-  delete: 'cloud-agent-next:sessions.delete',
-} as const;
-
-// A request that names no organization needs a personal token. One that names an organization
-// needs a token bound to it: the mint checked the membership, and the gate compares the claim
-// with the request, so the derived credential only ever carries a verified organization.
-const gate = createUtsUserGate({
-  audience: CLOUD_AGENT_NEXT_AUDIENCE,
-  routes: {
-    read: { scope: scopes.read, requiresSession: true, org: 'forbidden' },
-    write: { scope: scopes.write, requiresSession: true, org: 'forbidden' },
-    delete: { scope: scopes.delete, requiresSession: true, org: 'forbidden' },
-    'read.org': { scope: scopes.read, requiresSession: true, org: 'required' },
-    'write.org': { scope: scopes.write, requiresSession: true, org: 'required' },
-    'delete.org': { scope: scopes.delete, requiresSession: true, org: 'required' },
-  } satisfies Record<string, UtsUserRoute>,
-});
 
 type CallerRoute = {
   method: 'GET' | 'POST';
@@ -181,7 +185,6 @@ function operation(
 const headers = { 'Cache-Control': 'no-store' };
 const refusal = (status: number, message: string) => new Response(message, { status, headers });
 const organization = z.uuid();
-export const STREAM_REVALIDATION_MS = 30_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /** Starts a lookup immediately while turning a synchronous throw into a rejection. */
@@ -248,10 +251,19 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
   try {
     const feedEnv = cloudAgentFeedEnv(c.env);
     const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
+    // A request that names no organization needs a personal grant. One that names an organization
+    // needs a grant bound to it: the mint checked the membership, and the gate compares the claim
+    // with the request, so the derived authorization only ever carries a verified organization.
     const decision =
       requestOrg === undefined
-        ? await gate.decide(token, feedEnv, route.access, waitUntil)
-        : await gate.decide(token, feedEnv, `${route.access}.org`, waitUntil, requestOrg);
+        ? await cloudAgentGate.decide(token, feedEnv, `sessions.${route.access}`, waitUntil)
+        : await cloudAgentGate.decide(
+            token,
+            feedEnv,
+            `sessions.${route.access}.org`,
+            waitUntil,
+            requestOrg
+          );
     if (decision.kind === 'refused') {
       logRefusal(route.label, decision.reason);
       return decision.response;
@@ -271,19 +283,46 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     // An interactive user token acting for an organization answers to that organization's live
     // SSO policy. The hosted CLI's personal operations carry no organization and are unaffected.
     const ssoProof = interactiveOrganizationSsoProof(decision.claims);
+    const accountLookup = (): Promise<HostedCliAccount> =>
+      stream
+        ? hostedCliAccountCache.getOrLoad(authCacheKey([connectionString, userId]), () =>
+            findKiloUserPepper(connectionString, userId)
+          )
+        : findKiloUserPepper(connectionString, userId);
     const organizationAdmitted = async (): Promise<boolean> => {
       if (org === null) return true;
-      const db = interactiveOrganizationSsoDb(connectionString);
-      if (interactive) {
-        return (
-          (await readInteractiveOrganizationAccess(db, {
-            kiloUserId: userId,
-            organizationId: org,
-            ...ssoProof,
-          })) === 'admitted'
-        );
-      }
-      return await hasEffectiveOrganizationAccess(db, { kiloUserId: userId, organizationId: org });
+      const organizationId = org;
+      const load = async () => {
+        const db = interactiveOrganizationSsoDb(connectionString);
+        if (interactive) {
+          return (
+            (await readInteractiveOrganizationAccess(db, {
+              kiloUserId: userId,
+              organizationId,
+              ...ssoProof,
+            })) === 'admitted'
+          );
+        }
+        return await hasEffectiveOrganizationAccess(db, {
+          kiloUserId: userId,
+          organizationId,
+        });
+      };
+      if (!stream) return load();
+      const key = authCacheKey([
+        interactive ? 'interactive' : 'membership',
+        connectionString,
+        userId,
+        organizationId.toLowerCase(),
+        ...(interactive
+          ? [
+              sortedUniqueAmrOrNull(ssoProof.amr),
+              ssoProof.tokenOrganizationId ?? null,
+              ssoProof.ssoOrganizationId ?? null,
+            ]
+          : []),
+      ]);
+      return hostedCliOrganizationAccessCache.getOrLoad(key, load);
     };
     // Organization-scoped requests check live membership and policy before any token is minted.
     const organizationLookup = org === null ? undefined : organizationAdmitted;
@@ -292,7 +331,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     // before allSettled attaches. allSettled keeps each failure as an outcome; the original
     // precedence is applied below.
     const [accountResult, orgResult, secretResult] = await Promise.allSettled([
-      lookup(() => findKiloUserPepper(connectionString, userId)),
+      lookup(accountLookup),
       organizationLookup === undefined ? undefined : lookup(organizationLookup),
       lookup(() => readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', ctx)),
     ]);
@@ -359,10 +398,10 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       observeUserAuth('cloud-agent-next', 'hosted_cli', 'uts');
       return { userId, token: control.token, tenant, bindStream: undefined };
     }
-    const liveAccess = throttledLiveAccess(async () => {
+    const liveAccess = async () => {
       try {
         const [liveAccount, orgAccess] = await Promise.all([
-          findKiloUserPepper(connectionString, userId),
+          accountLookup(),
           organizationAdmitted(),
         ]);
         return (
@@ -371,7 +410,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       } catch {
         return false;
       }
-    });
+    };
     // The stream outlives this admission: recheck the verified token against the revocation feed,
     // which must stay fresh within 60 s, without verifying the bearer again.
     const { kid } = decodeProtectedHeader(token);
@@ -393,35 +432,14 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
           response,
           decision.claims.exp * 1000,
           async () =>
-            (await gate.checkTokenRecord(record, feedEnv, waitUntil)).ok && (await liveAccess())
+            (await cloudAgentGate.checkTokenRecord(record, feedEnv, waitUntil)).ok &&
+            (await liveAccess())
         ),
     };
   } catch {
     logAuthFailure(route.label, 'credential_exchange_failed');
     return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');
   }
-}
-
-function throttledLiveAccess(check: () => Promise<boolean>): () => Promise<boolean> {
-  let inFlight: Promise<boolean> | undefined;
-  let lastStartedAt = Date.now();
-  let failed = false;
-  return () => {
-    if (failed) return Promise.resolve(false);
-    if (inFlight !== undefined) return inFlight;
-    if (Date.now() - lastStartedAt < STREAM_REVALIDATION_MS) return Promise.resolve(true);
-    lastStartedAt = Date.now();
-    inFlight = check()
-      .catch(() => false)
-      .then(ok => {
-        if (!ok) failed = true;
-        return ok;
-      })
-      .finally(() => {
-        inFlight = undefined;
-      });
-    return inFlight;
-  };
 }
 
 export function bindStream(

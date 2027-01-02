@@ -3,81 +3,30 @@
 
 import { useRef } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type {
-  EnvironmentPlatform,
-  EnvironmentResponse,
-  EnvironmentSecretChange,
-  EnvironmentSummary,
+import {
+  environmentRepositoryMembers,
+  type EnvironmentRepositoryFilter,
+  type EnvironmentRepositoryMember,
+  type EnvironmentRepositorySelection,
+  type EnvironmentResponse,
+  type EnvironmentSecretChange,
+  type EnvironmentSummary,
 } from '@kilocode/cloud-agent-profile';
-import { useTRPC } from '@/lib/trpc/utils';
+import type { EnvironmentBuildLogs } from '@cloud-agent-shared/environment-build-status';
+import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 
 export type { EnvironmentResponse, EnvironmentSecretChange, EnvironmentSummary };
 
 /** One repository of an environment, as the settings UI shows it. */
-export type EnvironmentMemberResponse = {
-  platform: EnvironmentPlatform;
-  repoFullName: string;
-  gitlabCloneUrl: string | null;
-  bitbucketWorkspaceUuid: string | null;
-  bitbucketRepositoryUuid: string | null;
-};
+export type EnvironmentMemberResponse = EnvironmentRepositoryMember;
 
-/**
- * The repositories of an environment: the V2 list, or the V1 identity as one
- * repository. A stored environment always has at least one.
- */
-export function environmentMembers(
-  environment: EnvironmentSummary | EnvironmentResponse
-): EnvironmentMemberResponse[] {
-  if (environment.repositories !== undefined) {
-    return environment.repositories.map(entry => ({
-      platform: entry.platform,
-      repoFullName: entry.repoFullName,
-      gitlabCloneUrl: entry.platform === 'gitlab' ? entry.gitlabCloneUrl : null,
-      bitbucketWorkspaceUuid: entry.platform === 'bitbucket' ? entry.bitbucketWorkspaceUuid : null,
-      bitbucketRepositoryUuid:
-        entry.platform === 'bitbucket' ? entry.bitbucketRepositoryUuid : null,
-    }));
-  }
-  return [
-    {
-      platform: environment.platform,
-      repoFullName: environment.repoFullName,
-      gitlabCloneUrl: environment.gitlabCloneUrl,
-      bitbucketWorkspaceUuid: environment.bitbucketWorkspaceUuid,
-      bitbucketRepositoryUuid: environment.bitbucketRepositoryUuid,
-    },
-  ];
-}
+export { environmentRepositoryMembers as environmentMembers };
 
 /** The selected repository, in the shape the picker and dialog need. */
-export type EnvironmentRepository =
-  | { platform: 'github'; fullName: string }
-  | { platform: 'gitlab'; projectPath: string }
-  | { platform: 'bitbucket'; fullName: string; workspaceUuid: string; repositoryUuid: string };
-
-type EnvironmentListRepository =
-  | { platform: 'github'; fullName: string }
-  | { platform: 'gitlab'; projectPath: string }
-  | { platform: 'bitbucket'; workspaceUuid: string; repositoryUuid: string };
-
-function toListRepository(repository: EnvironmentRepository): EnvironmentListRepository {
-  switch (repository.platform) {
-    case 'github':
-      return { platform: 'github', fullName: repository.fullName };
-    case 'gitlab':
-      return { platform: 'gitlab', projectPath: repository.projectPath };
-    case 'bitbucket':
-      return {
-        platform: 'bitbucket',
-        workspaceUuid: repository.workspaceUuid,
-        repositoryUuid: repository.repositoryUuid,
-      };
-  }
-}
+export type EnvironmentRepository = EnvironmentRepositorySelection;
 
 // Never fetched: the query is disabled until a repository is selected.
-const NO_REPOSITORY: EnvironmentListRepository = { platform: 'github', fullName: '' };
+const NO_REPOSITORY: EnvironmentRepositoryFilter = { platform: 'github', fullName: '' };
 
 type UseEnvironmentsOptions = {
   organizationId?: string;
@@ -93,7 +42,7 @@ export function useCloudAgentEnvironments(options: UseEnvironmentsOptions) {
     trpc.cloudEnvironments.list.queryOptions(
       {
         organizationId,
-        repository: repository ? toListRepository(repository) : NO_REPOSITORY,
+        repository: repository ?? NO_REPOSITORY,
       },
       {
         enabled: enabled && !!repository,
@@ -179,6 +128,20 @@ export function useCloudAgentEnvironmentMutations() {
 }
 
 const BUILD_POLL_MS = 3_000;
+const BUILD_LOG_WINDOW = 500;
+
+function mergeBuildLogs(
+  cached: EnvironmentBuildLogs,
+  latest: EnvironmentBuildLogs
+): EnvironmentBuildLogs {
+  const linesBySeq = new Map<number, EnvironmentBuildLogs['lines'][number]>();
+  for (const line of cached.lines) linesBySeq.set(line.seq, line);
+  for (const line of latest.lines) linesBySeq.set(line.seq, line);
+  return {
+    ...latest,
+    lines: [...linesBySeq.values()].sort((a, b) => a.seq - b.seq).slice(-BUILD_LOG_WINDOW),
+  };
+}
 
 /**
  * Snapshot build status for one environment. It polls only while `poll` is set
@@ -203,7 +166,11 @@ export function useEnvironmentBuildStatus(
   );
 }
 
-/** The latest retained build output, refreshed while the build is running. */
+/**
+ * The latest retained build output. The log, not the build status, decides when
+ * to stop: a build that finishes between status polls would otherwise freeze
+ * at the lines fetched before it ended, leaving the failure tail unread.
+ */
 export function useEnvironmentBuildLogs(
   environmentId: string | null,
   buildId: string | null,
@@ -211,15 +178,31 @@ export function useEnvironmentBuildLogs(
 ) {
   const { organizationId, enabled = true, live = false } = options;
   const trpc = useTRPC();
-  return useQuery(
-    trpc.cloudEnvironments.buildLogs.queryOptions(
-      { organizationId, environmentId: environmentId ?? '', buildId: buildId ?? '' },
-      {
-        enabled: enabled && !!environmentId && !!buildId,
-        refetchInterval: live ? BUILD_POLL_MS : false,
+  const trpcClient = useRawTRPCClient();
+  const queryClient = useQueryClient();
+  const input = { organizationId, environmentId: environmentId ?? '', buildId: buildId ?? '' };
+  const queryOptions = trpc.cloudEnvironments.buildLogs.queryOptions(input, {
+    enabled: enabled && !!environmentId && !!buildId,
+    refetchInterval: query => {
+      if (query.state.data?.complete === true) return false;
+      return live || query.state.data !== undefined ? BUILD_POLL_MS : false;
+    },
+  });
+
+  return useQuery({
+    ...queryOptions,
+    queryFn: async ({ signal }) => {
+      const cached = queryClient.getQueryData<EnvironmentBuildLogs>(queryOptions.queryKey);
+      if (!cached || cached.buildId !== input.buildId) {
+        return trpcClient.cloudEnvironments.buildLogs.query(input, { signal });
       }
-    )
-  );
+      const latest = await trpcClient.cloudEnvironments.buildLogs.query(
+        { ...input, cursor: cached.nextCursor },
+        { signal }
+      );
+      return mergeBuildLogs(cached, latest);
+    },
+  });
 }
 
 /**

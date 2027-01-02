@@ -3,6 +3,7 @@ import type {
   KiloPassOrgAgreementState,
   KiloPassOrgBonusState,
   KiloPassOrgConditionKind,
+  KiloPassOrgTerms,
   KiloPassTierValue,
 } from '@kilocode/app-shared/commerce';
 
@@ -11,20 +12,7 @@ export type OrgKiloPassCadence = `${KiloPassCadence}`;
 export type OrgKiloPassCommercialState = KiloPassOrgAgreementState;
 export type OrgKiloPassBonusState = KiloPassOrgBonusState;
 
-/**
- * Versioned display terms for one organization Pass tier. The summary, setup,
- * and detail API outputs each carry these so the UI renders the agreed terms
- * rather than deriving them from the tier key.
- */
-export type OrgKiloPassTerms = {
-  tier: OrgKiloPassTier;
-  tierName: string;
-  pricePerPassUsd: number;
-  baseCreditsPerPassUsd: number;
-  bonusCreditsPerPassUsd: number;
-  unlockSpendPerPassUsd: number;
-  bonusMode: 'after_base' | 'upfront';
-};
+export type OrgKiloPassTerms = KiloPassOrgTerms;
 
 export type OrgKiloPassAllocation = {
   organizationId: string;

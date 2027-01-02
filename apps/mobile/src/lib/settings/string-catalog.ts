@@ -1,8 +1,5 @@
 import { i18n } from '@/i18n';
-import {
-  getStoredModelPreference,
-  setDefaultModelForContext,
-} from '@/lib/hooks/use-persisted-agent-model';
+import { getStoredModelPreference } from '@/lib/hooks/use-persisted-agent-model';
 import {
   readToolSummaryTranslationModel,
   writeToolSummaryTranslationModel,
@@ -17,6 +14,7 @@ import {
 } from '@/lib/voice-input/voice-input-language-preference';
 
 import { stringSetting } from './bindings';
+import { applyModelPreference } from './model-preference';
 import { type AppSettingEntry } from './types';
 
 const MODEL_ID_MAX_LENGTH = 128;
@@ -112,12 +110,17 @@ export const stringSettingEntries: readonly AppSettingEntry[] = [
       stringSetting(
         'defaultModel',
         () => getStoredModelPreference(organizationId)?.model ?? '',
-        value => {
-          setDefaultModelForContext(organizationId, {
-            model: value,
-            variant: getStoredModelPreference(organizationId)?.variant ?? '',
-          });
-        },
+        value =>
+          applyModelPreference(organizationId, current => {
+            if (value === '') {
+              return { action: 'clear' };
+            }
+            // Variants are model-specific: preserve the canonical server
+            // variant only when the requested model matches the server's
+            // current model, and clear it when the model changes.
+            const variant = current?.model === value ? (current.variant ?? '') : '';
+            return { action: 'set', entry: { model: value, variant } };
+          }),
         {
           maxLength: MODEL_ID_MAX_LENGTH,
           isValid: isOptionalModelId,
@@ -134,12 +137,22 @@ export const stringSettingEntries: readonly AppSettingEntry[] = [
       stringSetting(
         'defaultVariant',
         () => getStoredModelPreference(organizationId)?.variant ?? '',
-        value => {
-          setDefaultModelForContext(organizationId, {
-            model: getStoredModelPreference(organizationId)?.model ?? '',
-            variant: value,
-          });
-        },
+        value =>
+          // Base the decision on the canonical server preference read inside
+          // the serialized operation: the local SecureStore entry may be empty
+          // or stale relative to the server, so an absent server preference
+          // stays a local variant-only write that keeps any stored local model.
+          applyModelPreference(organizationId, current =>
+            current?.model
+              ? { action: 'set', entry: { model: current.model, variant: value } }
+              : {
+                  action: 'local',
+                  entry: {
+                    model: getStoredModelPreference(organizationId)?.model ?? '',
+                    variant: value,
+                  },
+                }
+          ),
         {
           maxLength: VARIANT_MAX_LENGTH,
           isValid: isOptionalVariant,

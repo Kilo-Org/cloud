@@ -44,7 +44,20 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
-import { createCallerForUser, createUtsBearerCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createCallerForRouter,
+  createUtsBearerCallerForRouter,
+  type CallerForRouterOptions,
+  type UtsBearerCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { cliSessionsV2Router } from './cli-sessions-v2-router';
+
+const testRouter = createTRPCRouter({ cliSessionsV2: cliSessionsV2Router });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createUtsBearerCallerForUser = (userId: string, opts?: UtsBearerCallerForRouterOptions) =>
+  createUtsBearerCallerForRouter(testRouter, userId, opts);
 
 const PERSONAL_SESSION = 'ses_11111111111111111111111111';
 const ORG_SESSION = 'ses_22222222222222222222222222';

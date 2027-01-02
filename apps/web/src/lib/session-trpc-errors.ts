@@ -15,6 +15,20 @@ import {
 const MAPPED_READ_UNAVAILABLE = Symbol.for('kilocode.session-read-unavailable.mapped');
 
 /**
+ * Retryable copy for a cloud-agent read that did not settle inside the mobile
+ * procedure budget. Fixed text: never the worker's own message.
+ */
+export const CLOUD_AGENT_READ_ERRORS = {
+  sessionState: 'Session state is temporarily unavailable. Try again.',
+  sessionMessages: 'Session messages are temporarily unavailable. Try again.',
+  workspaceArtifacts: 'Workspace artifacts are temporarily unavailable. Try again.',
+  branchListing: 'Repository branches took too long to load. Try again.',
+  messageResult: 'Message result is temporarily unavailable. Try again.',
+  hostedWorkspaceData: 'Hosted workspace data is temporarily unavailable. Try again.',
+  sandboxStatus: 'Sandbox status is temporarily unavailable. Try again.',
+};
+
+/**
  * The tRPC answer for a resolver whose caller already closed the request.
  *
  * A caller that gave up is not a defect in this control plane. tRPC wraps a

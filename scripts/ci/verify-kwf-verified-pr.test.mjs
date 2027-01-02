@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { verifyKwfVerifiedPr } from './verify-kwf-verified-pr.mjs';
@@ -57,6 +58,11 @@ function makeFetch(commit, overrides = {}) {
           signer: { login: 'iscekic' },
         }
       : overrides.signature;
+  const compare = overrides.compare ?? {
+    status: 'ahead',
+    ahead_by: 1,
+    files: overrides.files ?? [{ filename: 'apps/web/src/components/foo.tsx' }],
+  };
   return async (url, init) => {
     overrides.urls?.push({ url, init });
     if (overrides.status) return jsonResponse({}, overrides.status);
@@ -66,9 +72,55 @@ function makeFetch(commit, overrides = {}) {
       return jsonResponse({ data: { repository: { object: { signature } } } });
     }
     if (url.endsWith(`/repos/Kilo-Org/cloud/commits/${HEAD_SHA}`)) return jsonResponse(commit);
+    if (url.endsWith(`/repos/Kilo-Org/cloud/compare/${BASE_SHA}...${HEAD_SHA}`)) {
+      if (overrides.compareThrow) throw new Error('compare down');
+      if (overrides.compareStatus) return jsonResponse({}, overrides.compareStatus);
+      return jsonResponse(compare);
+    }
     return jsonResponse({}, 404);
   };
 }
+
+test('keeps a zero-repository static-import trust boundary', () => {
+  for (const script of ['verify-kwf-receipt.mjs', 'verify-kwf-verified-pr.mjs']) {
+    const source = readFileSync(new URL(`./${script}`, import.meta.url), 'utf8');
+    const staticSpecifiers = [
+      ...source.matchAll(/(?:^|\n)\s*import\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g),
+      ...source.matchAll(/(?:^|\n)\s*export\s+[^'"]*?\s+from\s+['"]([^'"]+)['"]/g),
+    ].map(match => match[1]);
+    for (const specifier of staticSpecifiers) {
+      assert.ok(
+        specifier.startsWith('node:') || specifier === './sensitive-paths.mjs',
+        `${script}: unexpected static import ${specifier}`
+      );
+    }
+    assert.match(source, /await import\(['"]\.\/match-path-filters\.mjs['"]\)/);
+  }
+  const leaf = readFileSync(new URL('./sensitive-paths.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(
+    leaf,
+    /(?:^|\n)\s*import\b|\bimport\s*\(|\brequire\s*\(|\bexport\s+[^'"]*?\s+from\b/
+  );
+});
+
+test('does not flag design-token helper paths but still fails closed on auth design tokens', async () => {
+  const commit = makeCommit(`feat: change\n\n${trailer()}\n`);
+  for (const filename of [
+    'apps/extension/tests/e2e/design-tokens.test.ts',
+    'apps/extension/entrypoints/sidepanel/design-token-drift.test.ts',
+  ]) {
+    const result = await verifyKwfVerifiedPr(baseEnv, {
+      fetchImpl: makeFetch(commit, { files: [{ filename }] }),
+    });
+    assert.equal(result.verified, true, filename);
+  }
+  const authDesignTokens = await verifyKwfVerifiedPr(baseEnv, {
+    fetchImpl: makeFetch(commit, {
+      files: [{ filename: 'apps/web/src/lib/auth/design-tokens.ts' }],
+    }),
+  });
+  assert.deepEqual(authDesignTokens, { verified: false, scopes: [], reason: 'sensitive-path' });
+});
 
 test('verifies a GPG-signed Kwf-Verified PR commit and returns its scopes', async () => {
   const urls = [];
@@ -80,11 +132,190 @@ test('verifies a GPG-signed Kwf-Verified PR commit and returns its scopes', asyn
   assert.equal(result.baseSha, BASE_SHA);
   assert.equal(result.patchSha, '0123456789ab');
   assert.deepEqual(result.scopes, SCOPES);
-  assert.equal(urls.length, 2);
+  assert.equal(urls.length, 3);
   assert.equal(urls[0].url, `https://api.github.test/repos/Kilo-Org/cloud/commits/${HEAD_SHA}`);
   assert.equal(urls[0].init.headers.Authorization, 'Bearer test-token');
   assert.equal(urls[1].url, 'https://api.github.test/graphql');
   assert.equal(urls[1].init.method, 'POST');
+  assert.equal(
+    urls[2].url,
+    `https://api.github.test/repos/Kilo-Org/cloud/compare/${BASE_SHA}...${HEAD_SHA}`
+  );
+});
+
+test('fails closed on sensitive paths in PR files even with a valid signed trailer', async () => {
+  const files = [
+    ['apps/web/src/lib/auth/index.ts'],
+    ['apps/web/src/routers/billing/router.ts'],
+    ['apps/web/src/lib/payments/stripe.ts'],
+    ['packages/db/src/migrations/001.sql'],
+    ['services/sts/src/foo.ts'],
+    ['services/uts/src/foo.ts'],
+    ['.github/workflows/ci.yml'],
+    ['config/env/github.yaml'],
+    ['apps/web/src/lib/workos.ts'],
+    ['apps/web/src/lib/organizations/workos-authority.ts'],
+    ['apps/web/src/app/admin/components/OrganizationAdmin/OrganizationWorkOSCard.tsx'],
+    ['apps/web/src/components/profile/PasskeysCard.tsx'],
+    ['apps/mobile/src/components/passkeys-screen.tsx'],
+    ['apps/web/src/lib/OAuth2Client.ts'],
+    ['apps/web/src/lib/WebAuthnHelper.ts'],
+    ['apps/web/src/components/organizations/SSOSignupCard.tsx'],
+    ['apps/web/src/components/profile/ResetAPITokenDialog.tsx'],
+    ['apps/web/src/middleware/withAuthenticatedAdminApiRoutes.ts'],
+    ['apps/web/src/routers/step-up-router.ts'],
+    ['apps/web/src/hooks/usePasskeySignIn.ts'],
+    ['apps/web/src/lib/service-fees/refunds.ts'],
+    ['apps/mobile/src/components/login-screen.tsx'],
+    ['services/scim-sync/src/index.ts'],
+    ['packages/web-shared/src/lib/uts-bff/web-authority-hold.ts'],
+    ['packages/web-shared/src/lib/admin/step-up-guard.ts'],
+    ['packages/db/src/schema-types.ts'],
+    ['packages/scim-contracts/src/index.ts'],
+    ['packages/encryption/src/index.ts'],
+    ['apps/web/src/lib/webauthn.ts'],
+    ['apps/web/src/lib/invoices.ts'],
+    ['apps/web/src/lib/checkout.ts'],
+    ['apps/web/src/lib/migrate.ts'],
+    ['apps/web/src/lib/kms.ts'],
+    ['apps/web/src/lib/encryption.ts'],
+    ['apps/web/src/routers/admin/uts-signing-keys-router.ts'],
+    ['apps/web/src/lib/integrations/platforms/github/signing-key.ts'],
+    ['apps/web/src/lib/user/deletion-queue/deletion-crypto.ts'],
+    ['apps/web/src/lib/api-key.ts'],
+    ['apps/web/src/lib/jwt.ts'],
+    ['apps/web/src/lib/password.ts'],
+    ['apps/web/src/lib/signup.ts'],
+    ['apps/web/src/lib/stepUp.ts'],
+    ['apps/web/src/lib/sign-in.ts'],
+    ['apps/web/src/lib/auth/design-tokens.ts'],
+    ['apps/web/.env'],
+    ['.env.local.example'],
+    ['apps/mobile/.env'],
+    ['apps/web/vercel.json'],
+    ['services/auto-routing/wrangler.jsonc'],
+    ['services/o11y/.dev.vars.example'],
+    ['services/kilo-mcp/src/db/sqlite-schema.ts'],
+    ['services/kiloclaw/src/db/sqlite-schema.ts'],
+    ['scripts/foo.mjs'],
+    ['.npmrc'],
+    ['apps/ai-gateway/src/app.ts'],
+    ['apps/web/jest.config.ts'],
+    ['packages/worker-utils/src/index.ts'],
+    ['apps/web/src/components/safe.tsx', 'apps/web/src/lib/auth/index.ts'],
+    ['services/kilo-mcp/src/otp/totp.ts'],
+    ['apps/web/src/lib/user/deletion-queue/substack-totp.ts'],
+    ['apps/mobile/src/lib/byok/private-key.ts'],
+    ['services/o11y/src/admin-middleware.ts'],
+    ['services/kiloclaw/src/gateway/env.ts'],
+    ['services/kilo-mcp/src/uts/bearer.ts'],
+    ['apps/mobile/src/lib/persist/encrypted-kv.ts'],
+    ['packages/web-shared/src/lib/admin/privileged-access.ts'],
+    ['packages/web-shared/src/lib/admin/privileged-inventory.ts'],
+    ['apps/web/src/routers/privileged-inventory.ts'],
+    ['apps/web/src/lib/security-agent/github/permissions.ts'],
+    ['apps/web/src/app/admin/support-access/AdminViewOrganizationButton.tsx'],
+    ['services/uts-feed/src/index.ts'],
+    ['services/kilo-chat/src/db/conversation-schema.ts'],
+    ['services/kilo-chat/src/db/membership-schema.ts'],
+    ['services/kilo-chat/src/db/sandbox-status-schema.ts'],
+    ['services/auto-routing-benchmark/src/db-schema.ts'],
+  ];
+  for (const [filename, previousFilename] of files) {
+    const result = await verifyKwfVerifiedPr(baseEnv, {
+      fetchImpl: makeFetch(makeCommit(`feat: change\n\n${trailer()}\n`), {
+        files: [
+          {
+            filename,
+            ...(previousFilename ? { previous_filename: previousFilename } : {}),
+          },
+        ],
+      }),
+    });
+    assert.deepEqual(result, { verified: false, scopes: [], reason: 'sensitive-path' }, filename);
+  }
+});
+
+test('fails closed on shared fail-closed filter paths', async () => {
+  const commit = makeCommit(`feat: change\n\n${trailer()}\n`);
+  const cases = [
+    ['packages/db/src/database-url.ts', 'sts_db_lease'],
+    ['packages/app-shared/src/remote-mcp-url.ts', 'test_scripts_db'],
+    ['services/cloud-agent-next/src/index.ts', 'cloud_agent_next'],
+    ['apps/web/src/scripts/cleanup-stale-membership-removals.ts', 'sts_db_lease'],
+    ['apps/mobile/src/app/force-update.tsx', 'test_scripts'],
+    ['config/ci-quarantine.json', 'wiring'],
+    ['.gitignore', 'wiring'],
+    ['.nvmrc', 'wiring'],
+    ['apps/mobile/eas.json', 'wiring'],
+    ['tools/oxlint/foo.ts', 'test_scripts'],
+    ['dev/foo.ts', 'test_scripts'],
+  ];
+  for (const [filename, filterName] of cases) {
+    const result = await verifyKwfVerifiedPr(baseEnv, {
+      fetchImpl: makeFetch(commit, { files: [{ filename }] }),
+    });
+    assert.deepEqual(
+      result,
+      { verified: false, scopes: [], reason: `filter-gated-path:${filterName}` },
+      filename
+    );
+  }
+});
+
+test('fails closed on compare API errors, malformed file entries, and the 300-file cap', async () => {
+  const commit = makeCommit(`feat: change\n\n${trailer()}\n`);
+  const cases = [
+    [{ compareStatus: 500 }, 'api-error'],
+    [{ compareThrow: true }, 'api-error'],
+    [{ compare: { status: 'identical', ahead_by: 0, files: [] } }, 'invalid-pr-compare-status'],
+    [{ compare: { status: 'ahead', ahead_by: 1 } }, 'api-error'],
+    [{ compare: { status: 'ahead', ahead_by: 1, files: [{ filename: '' }] } }, 'api-error'],
+    [
+      {
+        compare: {
+          status: 'ahead',
+          ahead_by: 1,
+          files: [{ filename: 'apps/web/src/a.ts', previous_filename: '' }],
+        },
+      },
+      'api-error',
+    ],
+    [
+      {
+        compare: {
+          status: 'ahead',
+          ahead_by: 1,
+          files: Array.from({ length: 300 }, (_, index) => ({
+            filename: `apps/web/src/f${index}.ts`,
+          })),
+        },
+      },
+      'too-many-files',
+    ],
+  ];
+  for (const [overrides, reason] of cases) {
+    const result = await verifyKwfVerifiedPr(baseEnv, {
+      fetchImpl: makeFetch(commit, overrides),
+    });
+    assert.deepEqual(
+      result,
+      { verified: false, scopes: [], reason },
+      JSON.stringify(overrides).slice(0, 80)
+    );
+  }
+
+  // A non-sensitive file list still verifies.
+  const ok = await verifyKwfVerifiedPr(baseEnv, {
+    fetchImpl: makeFetch(commit, {
+      files: [
+        { filename: 'apps/web/src/components/foo.tsx' },
+        { filename: 'apps/web/src/components/author.tsx' },
+        { filename: 'apps/web/src/lib/images-schema.ts' },
+      ],
+    }),
+  });
+  assert.equal(ok.verified, true);
 });
 
 test('accepts a trailer appended after a body paragraph', async () => {

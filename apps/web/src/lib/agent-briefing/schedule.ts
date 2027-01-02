@@ -1,5 +1,11 @@
 import { Cron } from 'croner';
 import { briefingTimesRefusal, isBriefingTimezoneValid } from '@kilocode/app-shared/agent-briefing';
+import {
+  offsetTransitionsBetween,
+  timezoneOffsetMs,
+  wallTimeAsUtcMs,
+  zonedWallTime,
+} from '../timezone-wall-time';
 
 export type BriefingSchedule = {
   timezone: string;
@@ -24,11 +30,66 @@ export function validateBriefingSchedule(schedule: BriefingSchedule): void {
   if (refusal !== null)
     throw new Error('Night and morning windows must be nonempty and not overlap');
 }
+function gapShiftedOccurrence(
+  hour: number,
+  minute: number,
+  gapStartWall: number,
+  gapEndWall: number,
+  transitionMs: number
+): number | null {
+  // Derive the requested date from the gap start so gaps crossing midnight
+  // keep the pre-gap calendar date.
+  const gapStart = new Date(gapStartWall);
+  const requestedWall = Date.UTC(
+    gapStart.getUTCFullYear(),
+    gapStart.getUTCMonth(),
+    gapStart.getUTCDate(),
+    hour,
+    minute,
+    0
+  );
+  if (requestedWall < gapStartWall || requestedWall >= gapEndWall) return null;
+  return transitionMs + (requestedWall - gapStartWall);
+}
+
 export function nextBriefingTime(time: string, timezone: string, after: Date): Date {
   const [hour, minute] = time.split(':').map(Number);
   const next = new Cron(`${minute} ${hour} * * *`, { timezone, paused: true }).nextRun(after);
   if (!next) throw new Error('No next briefing time');
-  return next;
+  const local = zonedWallTime(next, timezone);
+  if (local.hour !== hour || local.minute !== minute) {
+    // Croner 11 resolves fixed times in a DST gap to the gap end. Keep the previous
+    // behavior of shifting the requested local time forward by the gap duration.
+    const gapMs =
+      timezoneOffsetMs(next, timezone) - timezoneOffsetMs(new Date(next.getTime() - 1), timezone);
+    if (gapMs > 0) {
+      const gapEndWall = wallTimeAsUtcMs(local);
+      const shiftedMs = gapShiftedOccurrence(
+        hour,
+        minute,
+        gapEndWall - gapMs,
+        gapEndWall,
+        next.getTime()
+      );
+      if (shiftedMs !== null) return new Date(shiftedMs);
+    }
+    return next;
+  }
+  // When the cursor is after the gap end but before the shifted time, croner
+  // advances to the next day and skips the occurrence for the gap day.
+  const afterMs = after.getTime();
+  const transitions = offsetTransitionsBetween(afterMs - 48 * 60 * 60 * 1000, afterMs, timezone);
+  let shiftedMs: number | null = null;
+  for (const transition of transitions) {
+    if (transition.after <= transition.before) continue;
+    const gapStartWall = transition.at + transition.before;
+    const gapEndWall = transition.at + transition.after;
+    const candidateMs = gapShiftedOccurrence(hour, minute, gapStartWall, gapEndWall, transition.at);
+    if (candidateMs === null) continue;
+    if (candidateMs <= afterMs || candidateMs >= next.getTime()) continue;
+    if (shiftedMs === null || candidateMs < shiftedMs) shiftedMs = candidateMs;
+  }
+  return shiftedMs === null ? next : new Date(shiftedMs);
 }
 export function briefingWindow(schedule: BriefingSchedule, nightStart: Date): BriefingWindow {
   validateBriefingSchedule(schedule);

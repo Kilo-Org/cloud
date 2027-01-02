@@ -32,7 +32,8 @@ export function buildPrInboxQueryOptions(
       enabled,
       staleTime: 30_000,
       ...(options.retry === false ? { retry: false } : {}),
-      getNextPageParam: lastPage => lastPage.nextCursor ?? undefined,
+      getNextPageParam: (lastPage, allPages) =>
+        allPages.length >= INBOX_MAX_PAGES ? undefined : (lastPage.nextCursor ?? undefined),
       maxPages: INBOX_MAX_PAGES,
     }
   );
@@ -40,7 +41,8 @@ export function buildPrInboxQueryOptions(
 
 export function usePrInbox(enabled: boolean, options: { retry?: boolean } = {}) {
   const trpc = useTRPC();
-  const query = useInfiniteQuery(buildPrInboxQueryOptions(trpc, enabled, options));
+  const queryOptions = buildPrInboxQueryOptions(trpc, enabled, options);
+  const query = useInfiniteQuery(queryOptions);
 
   const errorState = query.error ? classifyPrReviewQueryState(query.error) : null;
   // A first-page error is one where NO page has loaded yet. A failure while
@@ -56,6 +58,7 @@ export function usePrInbox(enabled: boolean, options: { retry?: boolean } = {}) 
 
   return {
     query,
+    queryKey: queryOptions.queryKey,
     items,
     errorState,
     firstPageErrorState,

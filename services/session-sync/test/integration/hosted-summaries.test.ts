@@ -17,13 +17,14 @@ import {
   SUMMARY_RETRY_MS,
   SessionSyncDO,
 } from '../../src/dos/SessionSyncDO';
-import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
+import { getTenantStub, type SessionSyncTenantDO } from '../../src/dos/SessionSyncTenantDO';
 import * as eraseOps from '../../src/dos/session-sync/erase';
 import * as sessionOps from '../../src/dos/session-sync/session';
 import type { Meta } from '../../src/dos/session-sync/session';
 import { initialSummaryFields } from '../../src/dos/session-sync/summary';
 import type { Env } from '../../src/env';
-import type { Principal, SessionStatus, Tenant } from '../../src/protocol';
+import type { SessionNotification } from '../../src/notifications/protocol';
+import type { Change, Principal, SessionStatus, Tenant } from '../../src/protocol';
 import { batch, member, newSessionID, personal, sha256, testEnv } from '../helpers';
 import {
   eraseStsConfig,
@@ -102,27 +103,61 @@ async function local(principal: Principal): Promise<Fixture> {
   return { sessionID, title: '' };
 }
 
+type TenantStubMethod =
+  | 'reserve'
+  | 'release'
+  | 'trackCreatedSession'
+  | 'forgetCreatedSession'
+  | 'upsertSessionSummary';
+
+type TenantStubOverride<K extends TenantStubMethod> = (
+  input: unknown,
+  forward: () => ReturnType<SessionSyncTenantDO[K]>
+) => ReturnType<SessionSyncTenantDO[K]>;
+
+type TenantStubOverrides = { [K in TenantStubMethod]?: TenantStubOverride<K> };
+
+function installTenantStubOverrides(instance: unknown, overrides: TenantStubOverrides) {
+  const exposed = instance as unknown as { env: Env };
+  const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
+  exposed.env = {
+    ...exposed.env,
+    SESSION_SYNC_TENANT_DO: {
+      idFromName: namespace.idFromName.bind(namespace),
+      get: (id: DurableObjectId) => {
+        const target = namespace.get(id);
+        const wrap = <K extends TenantStubMethod>(method: K) => {
+          const override = overrides[method];
+          return (input: unknown): ReturnType<SessionSyncTenantDO[K]> => {
+            const forward = () =>
+              (target[method] as (input: unknown) => ReturnType<SessionSyncTenantDO[K]>)(input);
+            return override ? override(input, forward) : forward();
+          };
+        };
+        return {
+          reserve: wrap('reserve'),
+          release: wrap('release'),
+          trackCreatedSession: wrap('trackCreatedSession'),
+          forgetCreatedSession: wrap('forgetCreatedSession'),
+          upsertSessionSummary: wrap('upsertSessionSummary'),
+        };
+      },
+    } as unknown as Env['SESSION_SYNC_TENANT_DO'],
+  };
+}
+
 /**
  * Makes the tenant release fail so the creator index row survives a deletion. The tombstoned
  * summary then proves the object wrote it before asking the tenant to release anything.
  */
 async function failTenantRelease(stub: ReturnType<typeof getSessionSyncDOStub>) {
   await runInDurableObject(stub, instance => {
-    const exposed = instance as unknown as { env: Env };
-    const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
-    exposed.env = {
-      ...exposed.env,
-      SESSION_SYNC_TENANT_DO: {
-        idFromName: namespace.idFromName.bind(namespace),
-        get: (id: DurableObjectId) => ({
-          release: async () => ({
-            ok: false,
-            error: { code: 'tenant_unavailable', message: 'Synthetic release failure' },
-          }),
-          upsertSessionSummary: (input: unknown) => namespace.get(id).upsertSessionSummary(input),
-        }),
-      } as unknown as Env['SESSION_SYNC_TENANT_DO'],
-    };
+    installTenantStubOverrides(instance, {
+      release: async () => ({
+        ok: false,
+        error: { code: 'tenant_unavailable', message: 'Synthetic release failure' },
+      }),
+    });
   });
 }
 
@@ -618,6 +653,237 @@ describe('summary delivery guarantees', () => {
     ).toMatchObject({ ok: true, value: { title: 'Native title' } });
   });
 
+  it('drops a speculative batch title when a leased attempt rolls back', async () => {
+    const principal = personal(`cache-rollback-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const sourceID = crypto.randomUUID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    expect(
+      await stub.register({ principal, sessionID, request: { version: 1, sourceID } })
+    ).toMatchObject({ ok: true });
+
+    const outcome = await runInDurableObject(stub, async instance => {
+      const events: SessionNotification[] = [];
+      const previousNotify = Reflect.get(instance, 'notify');
+      Reflect.set(instance, 'notify', (_userID: string, event: SessionNotification | undefined) => {
+        if (event) events.push(event);
+      });
+      installTenantStubOverrides(instance, {
+        reserve: async () => ({
+          ok: false,
+          error: { code: 'tenant_unavailable', message: 'Synthetic reserve failure' },
+        }),
+      });
+      try {
+        const rejected = await instance.applyBatch({
+          principal,
+          sessionID,
+          body: JSON.stringify(
+            batch(sourceID, 0, 1, [
+              {
+                op: 'put',
+                kind: 'session',
+                id: sessionID,
+                value: { title: 'Speculative title' },
+              },
+            ])
+          ),
+        });
+        const applied = await instance.applyBatch({
+          principal,
+          sessionID,
+          body: JSON.stringify(batch(sourceID, 0, 1, [])),
+        });
+        return { rejected, applied, events };
+      } finally {
+        Reflect.set(instance, 'notify', previousNotify);
+      }
+    });
+
+    expect(outcome.rejected).toMatchObject({
+      ok: false,
+      error: { code: 'tenant_unavailable' },
+    });
+    expect(outcome.applied).toMatchObject({ ok: true });
+    expect(outcome.events).toHaveLength(1);
+    expect(outcome.events[0]?.session).not.toHaveProperty('title');
+  });
+
+  it('refreshes cached batch titles across hosted rename, clear and generated fallback', async () => {
+    const principal = personal(`cache-hosted-${crypto.randomUUID()}`);
+    const fixture = await hosted(principal, 'Initial override');
+    const sourceID = crypto.randomUUID();
+    const stub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: fixture.sessionID,
+    });
+    expect(
+      await stub.register(
+        {
+          principal,
+          sessionID: fixture.sessionID,
+          request: { version: 1, sourceID },
+        },
+        { allocationID: ALLOCATION, producerEpoch: 1 }
+      )
+    ).toMatchObject({ ok: true });
+
+    const titles = await runInDurableObject(stub, async instance => {
+      const events: SessionNotification[] = [];
+      const previousNotify = Reflect.get(instance, 'notify');
+      Reflect.set(instance, 'notify', (_userID: string, event: SessionNotification | undefined) => {
+        if (event) events.push(event);
+      });
+      try {
+        const apply = async (after: number, through: number, changes: Change[]) => {
+          const before = events.length;
+          const applied = await instance.applyBatch(
+            {
+              principal,
+              sessionID: fixture.sessionID,
+              body: JSON.stringify(batch(sourceID, after, through, changes)),
+            },
+            { allocationID: ALLOCATION, producerEpoch: 1 }
+          );
+          expect(applied).toMatchObject({ ok: true });
+          return {
+            event: events.slice(before).find(event => event.type === 'session.updated'),
+          };
+        };
+        const observed: Array<{ title?: string | null; hasTitle: boolean }> = [];
+        const record = async (after: number, through: number, changes: Change[]) => {
+          const { event } = await apply(after, through, changes);
+          observed.push({
+            ...(event?.session.title === undefined ? {} : { title: event.session.title }),
+            hasTitle: event ? 'title' in event.session : false,
+          });
+        };
+
+        await record(0, 1, []);
+        expect(
+          await instance.updateHostedMetadata({
+            sessionID: fixture.sessionID,
+            request: { version: 1, principal, title: 'Renamed override' },
+          })
+        ).toMatchObject({ ok: true });
+        await record(1, 2, []);
+
+        expect(
+          await instance.updateHostedMetadata({
+            sessionID: fixture.sessionID,
+            request: { version: 1, principal, title: null },
+          })
+        ).toMatchObject({ ok: true });
+        await record(2, 3, []);
+
+        await record(3, 4, [
+          {
+            op: 'put',
+            kind: 'session',
+            id: fixture.sessionID,
+            value: { title: 'CLI title' },
+          },
+        ]);
+
+        await record(4, 5, [
+          {
+            op: 'put',
+            kind: 'session',
+            id: fixture.sessionID,
+            value: { title: 'New session - 2026-01-01T00:00:00.000Z' },
+          },
+        ]);
+
+        expect(
+          await instance.updateHostedMetadata({
+            sessionID: fixture.sessionID,
+            request: { version: 1, principal, generatedTitle: 'Generated title' },
+          })
+        ).toMatchObject({ ok: true });
+        await record(5, 6, []);
+        return observed;
+      } finally {
+        Reflect.set(instance, 'notify', previousNotify);
+      }
+    });
+
+    expect(titles).toEqual([
+      { title: 'Initial override', hasTitle: true },
+      { title: 'Renamed override', hasTitle: true },
+      { hasTitle: false },
+      { title: 'CLI title', hasTitle: true },
+      { title: 'New session - 2026-01-01T00:00:00.000Z', hasTitle: true },
+      { title: 'Generated title', hasTitle: true },
+    ]);
+  });
+
+  it('refreshes the cached batch title when a local session is adopted', async () => {
+    const principal = personal(`cache-adopt-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const sourceID = crypto.randomUUID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    expect(
+      await stub.register({ principal, sessionID, request: { version: 1, sourceID } })
+    ).toMatchObject({ ok: true });
+
+    const outcome = await runInDurableObject(stub, async instance => {
+      const events: SessionNotification[] = [];
+      const previousNotify = Reflect.get(instance, 'notify');
+      Reflect.set(instance, 'notify', (_userID: string, event: SessionNotification | undefined) => {
+        if (event) events.push(event);
+      });
+      try {
+        const beforeAdopt = await instance.applyBatch({
+          principal,
+          sessionID,
+          body: JSON.stringify(
+            batch(sourceID, 0, 1, [
+              {
+                op: 'put',
+                kind: 'session',
+                id: sessionID,
+                value: { title: 'Local title' },
+              },
+            ])
+          ),
+        });
+        const adopted = await instance.precreateHostedSession({
+          sessionID,
+          request: {
+            version: 1,
+            principal,
+            allocationID: ALLOCATION,
+            adoptExisting: true,
+            title: 'Adopted title',
+          },
+        });
+        const afterAdopt = await instance.applyBatch(
+          {
+            principal,
+            sessionID,
+            body: JSON.stringify(batch(sourceID, 1, 2, [])),
+          },
+          { allocationID: ALLOCATION, producerEpoch: 1 }
+        );
+        return {
+          beforeAdopt,
+          adopted,
+          afterAdopt,
+          enteredTitle: events[0]?.session.title,
+          adoptedTitle: events.at(-1)?.session.title,
+        };
+      } finally {
+        Reflect.set(instance, 'notify', previousNotify);
+      }
+    });
+
+    expect(outcome.beforeAdopt).toMatchObject({ ok: true });
+    expect(outcome.adopted).toMatchObject({ ok: true, value: { adopted: true } });
+    expect(outcome.afterAdopt).toMatchObject({ ok: true });
+    expect(outcome.enteredTitle).toBe('Local title');
+    expect(outcome.adoptedTitle).toBe('Adopted title');
+  });
+
   it('retries a failed summary delivery through the alarm without a new mutation', async () => {
     const principal = personal(`summary-retry-${crypto.randomUUID()}`);
     const fixture = await hosted(principal, 'Before rename');
@@ -628,26 +894,18 @@ describe('summary delivery guarantees', () => {
     });
     let failures = 1;
     await runInDurableObject(stub, instance => {
-      const exposed = instance as unknown as { env: Env };
-      const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
-      exposed.env = {
-        ...exposed.env,
-        SESSION_SYNC_TENANT_DO: {
-          idFromName: namespace.idFromName.bind(namespace),
-          get: (id: DurableObjectId) => ({
-            upsertSessionSummary: async (input: unknown) => {
-              if (failures > 0) {
-                failures--;
-                return {
-                  ok: false,
-                  error: { code: 'tenant_unavailable', message: 'Synthetic summary failure' },
-                };
-              }
-              return namespace.get(id).upsertSessionSummary(input);
-            },
-          }),
-        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
-      };
+      installTenantStubOverrides(instance, {
+        upsertSessionSummary: async (_input, forward) => {
+          if (failures > 0) {
+            failures--;
+            return {
+              ok: false,
+              error: { code: 'tenant_unavailable', message: 'Synthetic summary failure' },
+            };
+          }
+          return forward();
+        },
+      });
     });
 
     expect(
@@ -690,33 +948,21 @@ describe('summary delivery guarantees', () => {
     );
 
     const outcome = await runInDurableObject(stub, async (instance, state) => {
-      const exposed = instance as unknown as { env: Env };
-      const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
       let release!: () => void;
       const held = new Promise<void>(resolve => (release = resolve));
       let entered!: () => void;
       const started = new Promise<void>(resolve => (entered = resolve));
       let hold = true;
-      exposed.env = {
-        ...exposed.env,
-        SESSION_SYNC_TENANT_DO: {
-          idFromName: namespace.idFromName.bind(namespace),
-          get: (id: DurableObjectId) => ({
-            reserve: (input: unknown) => namespace.get(id).reserve(input),
-            release: (input: unknown) => namespace.get(id).release(input),
-            trackCreatedSession: (input: unknown) => namespace.get(id).trackCreatedSession(input),
-            forgetCreatedSession: (input: unknown) => namespace.get(id).forgetCreatedSession(input),
-            upsertSessionSummary: async (input: unknown) => {
-              if (hold) {
-                hold = false;
-                entered();
-                await held;
-              }
-              return namespace.get(id).upsertSessionSummary(input);
-            },
-          }),
-        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
-      };
+      installTenantStubOverrides(instance, {
+        upsertSessionSummary: async (_input, forward) => {
+          if (hold) {
+            hold = false;
+            entered();
+            await held;
+          }
+          return forward();
+        },
+      });
 
       const producer = { allocationID: ALLOCATION, producerEpoch: 1 };
       // The source binding above published an activity summary, so advance past its window.
@@ -787,20 +1033,12 @@ describe('summary delivery guarantees', () => {
       sessionID: fixture.sessionID,
     });
     await runInDurableObject(stub, instance => {
-      const exposed = instance as unknown as { env: Env };
-      const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
-      exposed.env = {
-        ...exposed.env,
-        SESSION_SYNC_TENANT_DO: {
-          idFromName: namespace.idFromName.bind(namespace),
-          get: () => ({
-            upsertSessionSummary: async () => ({
-              ok: false,
-              error: { code: 'tenant_unavailable', message: 'Synthetic summary failure' },
-            }),
-          }),
-        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
-      };
+      installTenantStubOverrides(instance, {
+        upsertSessionSummary: async () => ({
+          ok: false,
+          error: { code: 'tenant_unavailable', message: 'Synthetic summary failure' },
+        }),
+      });
     });
 
     // A forced rename fails once and records a retry in the future.
@@ -1073,8 +1311,6 @@ describe('coalesced activity delivery', () => {
     ).toMatchObject({ ok: true, value: { created: true } });
 
     const result = await runInDurableObject(stub, async (instance, state) => {
-      const exposed = instance as unknown as { env: Env };
-      const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
       const summaries: { title: string | null; deletedAt: number | null }[] = [];
       const firstStarted = Promise.withResolvers<void>();
       const firstRelease = Promise.withResolvers<void>();
@@ -1116,34 +1352,24 @@ describe('coalesced activity delivery', () => {
         syncSchedules++;
         return originalSweep();
       });
-      exposed.env = {
-        ...exposed.env,
-        SESSION_SYNC_TENANT_DO: {
-          idFromName: namespace.idFromName.bind(namespace),
-          get: (id: DurableObjectId) => ({
-            reserve: (input: unknown) => namespace.get(id).reserve(input),
-            release: (input: unknown) => namespace.get(id).release(input),
-            trackCreatedSession: (input: unknown) => namespace.get(id).trackCreatedSession(input),
-            forgetCreatedSession: (input: unknown) => namespace.get(id).forgetCreatedSession(input),
-            upsertSessionSummary: async (input: unknown) => {
-              summaries.push(
-                (
-                  input as {
-                    summary: { title: string | null; deletedAt: number | null };
-                  }
-                ).summary
-              );
-              const current = gate;
-              if (current) {
-                gate = undefined;
-                current.started();
-                await current.release;
+      installTenantStubOverrides(instance, {
+        upsertSessionSummary: async (input, forward) => {
+          summaries.push(
+            (
+              input as {
+                summary: { title: string | null; deletedAt: number | null };
               }
-              return namespace.get(id).upsertSessionSummary(input);
-            },
-          }),
-        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
-      };
+            ).summary
+          );
+          const current = gate;
+          if (current) {
+            gate = undefined;
+            current.started();
+            await current.release;
+          }
+          return forward();
+        },
+      });
       const originalWaitUntil = state.waitUntil.bind(state);
       state.waitUntil = promise => {
         if (trackingSummaryWait) summaryWaits++;
@@ -1257,8 +1483,6 @@ describe('coalesced activity delivery', () => {
     );
 
     const result = await runInDurableObject(stub, async (instance, state) => {
-      const exposed = instance as unknown as { env: Env };
-      const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
       const summaries: { title: string | null; deletedAt: number | null }[] = [];
       const firstStarted = Promise.withResolvers<void>();
       const firstRelease = Promise.withResolvers<void>();
@@ -1266,34 +1490,24 @@ describe('coalesced activity delivery', () => {
         started: () => firstStarted.resolve(),
         release: firstRelease.promise,
       };
-      exposed.env = {
-        ...exposed.env,
-        SESSION_SYNC_TENANT_DO: {
-          idFromName: namespace.idFromName.bind(namespace),
-          get: (id: DurableObjectId) => ({
-            reserve: (input: unknown) => namespace.get(id).reserve(input),
-            release: (input: unknown) => namespace.get(id).release(input),
-            trackCreatedSession: (input: unknown) => namespace.get(id).trackCreatedSession(input),
-            forgetCreatedSession: (input: unknown) => namespace.get(id).forgetCreatedSession(input),
-            upsertSessionSummary: async (input: unknown) => {
-              summaries.push(
-                (
-                  input as {
-                    summary: { title: string | null; deletedAt: number | null };
-                  }
-                ).summary
-              );
-              const current = gate;
-              if (current) {
-                gate = undefined;
-                current.started();
-                await current.release;
+      installTenantStubOverrides(instance, {
+        upsertSessionSummary: async (input, forward) => {
+          summaries.push(
+            (
+              input as {
+                summary: { title: string | null; deletedAt: number | null };
               }
-              return namespace.get(id).upsertSessionSummary(input);
-            },
-          }),
-        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
-      };
+            ).summary
+          );
+          const current = gate;
+          if (current) {
+            gate = undefined;
+            current.started();
+            await current.release;
+          }
+          return forward();
+        },
+      });
       const originalWaitUntil = state.waitUntil.bind(state);
       state.waitUntil = promise => originalWaitUntil(promise);
       const deletedAtPublish = Promise.withResolvers<void>();
@@ -1387,30 +1601,17 @@ describe('coalesced activity delivery', () => {
     const release = Promise.withResolvers<void>();
     try {
       const outcome = await runInDurableObject(stub, async (instance, state) => {
-        const exposed = instance as unknown as { env: Env };
-        const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
         let hold = true;
-        exposed.env = {
-          ...exposed.env,
-          SESSION_SYNC_TENANT_DO: {
-            idFromName: namespace.idFromName.bind(namespace),
-            get: (id: DurableObjectId) => ({
-              reserve: (input: unknown) => namespace.get(id).reserve(input),
-              release: (input: unknown) => namespace.get(id).release(input),
-              trackCreatedSession: (input: unknown) => namespace.get(id).trackCreatedSession(input),
-              forgetCreatedSession: (input: unknown) =>
-                namespace.get(id).forgetCreatedSession(input),
-              upsertSessionSummary: async (input: unknown) => {
-                if (hold) {
-                  hold = false;
-                  entered.resolve();
-                  await release.promise;
-                }
-                return namespace.get(id).upsertSessionSummary(input);
-              },
-            }),
-          } as unknown as Env['SESSION_SYNC_TENANT_DO'],
-        };
+        installTenantStubOverrides(instance, {
+          upsertSessionSummary: async (_input, forward) => {
+            if (hold) {
+              hold = false;
+              entered.resolve();
+              await release.promise;
+            }
+            return forward();
+          },
+        });
         const clock = vi.spyOn(Date, 'now').mockReturnValue(base);
         try {
           const result = await instance.applyBatch({
@@ -1499,25 +1700,13 @@ describe('coalesced activity delivery', () => {
       return typeof summary.title === 'string' ? summary.title : null;
     };
     const outcome = await runInDurableObject(stub, async (instance, state) => {
-      const exposed = instance as unknown as { env: Env };
-      const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
       const titles: (string | null)[] = [];
-      exposed.env = {
-        ...exposed.env,
-        SESSION_SYNC_TENANT_DO: {
-          idFromName: namespace.idFromName.bind(namespace),
-          get: (id: DurableObjectId) => ({
-            reserve: (input: unknown) => namespace.get(id).reserve(input),
-            release: (input: unknown) => namespace.get(id).release(input),
-            trackCreatedSession: (input: unknown) => namespace.get(id).trackCreatedSession(input),
-            forgetCreatedSession: (input: unknown) => namespace.get(id).forgetCreatedSession(input),
-            upsertSessionSummary: async (input: unknown) => {
-              titles.push(summaryTitle(input));
-              return namespace.get(id).upsertSessionSummary(input);
-            },
-          }),
-        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
-      };
+      installTenantStubOverrides(instance, {
+        upsertSessionSummary: async (input, forward) => {
+          titles.push(summaryTitle(input));
+          return forward();
+        },
+      });
 
       const putEntered = Promise.withResolvers<void>();
       const putRelease = Promise.withResolvers<void>();
@@ -1765,33 +1954,22 @@ describe('summary publication on session mutations', () => {
     const writes: unknown[] = [];
     let failTracking = options.failTracking ?? 0;
     await runInDurableObject(stub, instance => {
-      const exposed = instance as unknown as { env: Env };
-      const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
-      exposed.env = {
-        ...exposed.env,
-        SESSION_SYNC_TENANT_DO: {
-          idFromName: namespace.idFromName.bind(namespace),
-          get: (id: DurableObjectId) => ({
-            reserve: (input: unknown) => namespace.get(id).reserve(input),
-            release: (input: unknown) => namespace.get(id).release(input),
-            trackCreatedSession: (input: unknown) => {
-              if (failTracking > 0) {
-                failTracking--;
-                return Promise.resolve({
-                  ok: false as const,
-                  error: { code: 'tenant_unavailable', message: 'Synthetic tracking failure' },
-                });
-              }
-              return namespace.get(id).trackCreatedSession(input);
-            },
-            forgetCreatedSession: (input: unknown) => namespace.get(id).forgetCreatedSession(input),
-            upsertSessionSummary: (input: unknown) => {
-              writes.push(input);
-              return namespace.get(id).upsertSessionSummary(input);
-            },
-          }),
-        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
-      };
+      installTenantStubOverrides(instance, {
+        trackCreatedSession: (_input, forward) => {
+          if (failTracking > 0) {
+            failTracking--;
+            return Promise.resolve({
+              ok: false as const,
+              error: { code: 'tenant_unavailable', message: 'Synthetic tracking failure' },
+            });
+          }
+          return forward();
+        },
+        upsertSessionSummary: (input, forward) => {
+          writes.push(input);
+          return forward();
+        },
+      });
     });
     return writes;
   }
@@ -2125,24 +2303,12 @@ describe('deletion index recovery', () => {
 
   async function failTenantSummary(stub: ReturnType<typeof getSessionSyncDOStub>) {
     await runInDurableObject(stub, instance => {
-      const exposed = instance as unknown as { env: Env };
-      const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
-      exposed.env = {
-        ...exposed.env,
-        SESSION_SYNC_TENANT_DO: {
-          idFromName: namespace.idFromName.bind(namespace),
-          get: (id: DurableObjectId) => ({
-            reserve: (input: unknown) => namespace.get(id).reserve(input),
-            release: (input: unknown) => namespace.get(id).release(input),
-            trackCreatedSession: (input: unknown) => namespace.get(id).trackCreatedSession(input),
-            forgetCreatedSession: (input: unknown) => namespace.get(id).forgetCreatedSession(input),
-            upsertSessionSummary: async () => ({
-              ok: false,
-              error: { code: 'tenant_unavailable', message: 'Synthetic index failure' },
-            }),
-          }),
-        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
-      };
+      installTenantStubOverrides(instance, {
+        upsertSessionSummary: async () => ({
+          ok: false,
+          error: { code: 'tenant_unavailable', message: 'Synthetic index failure' },
+        }),
+      });
     });
   }
 

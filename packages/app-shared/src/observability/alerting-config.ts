@@ -7,6 +7,11 @@ import { z } from 'zod';
  * the same validation without drift.
  */
 
+export const ALERTING_CONFIG_PATH = '/alerting/config';
+export const ALERTING_BASELINE_PATH = '/alerting/baseline';
+export const TTFB_ALERTING_CONFIG_PATH = '/alerting/ttfb-config';
+export const TTFB_ALERTING_BASELINE_PATH = '/alerting/ttfb-baseline';
+
 export const ALERTING_MODEL_ID_PATTERN = /^[A-Za-z0-9._:/@~-]+$/;
 export const ALERTING_MODEL_ID_MAX_LENGTH = 200;
 

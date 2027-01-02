@@ -14,7 +14,10 @@ export function useAdminSessionTrace(sessionId: string | null, enabled = true) {
 export function useAdminSessionContainerTelemetry(sessionId: string | null, enabled = true) {
   const trpc = useTRPC();
   return useQuery({
-    ...trpc.admin.sessionTraces.getContainerMetrics.queryOptions({ session_id: sessionId ?? '' }),
+    ...trpc.admin.sessionTraces.getContainerMetrics.queryOptions(
+      { session_id: sessionId ?? '' },
+      { trpc: { context: { skipBatch: true } } }
+    ),
     enabled: enabled && !!sessionId,
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,

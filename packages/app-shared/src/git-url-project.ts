@@ -1,66 +1,244 @@
-import { decodePercentEncodedSegments } from './percent-encoded-segments';
+export type GitUrlPlatform = 'github' | 'gitlab' | 'bitbucket';
+
+export type GitPlatformDetectionOptions = {
+  /** A GitLab instance URL explicitly configured for the caller. */
+  gitlabInstanceUrl?: string;
+  /** Let hosts whose name contains `gitlab` count as GitLab (branch listing fallback). */
+  includeSelfHostedGitLab?: boolean;
+};
+
+export type ParsedGitUrl = {
+  protocol: 'http:' | 'https:' | 'ssh:' | 'git:' | 'scp';
+  /** Lowercased hostname without credentials or port. */
+  host: string;
+  /** Origin for browse URLs: the HTTP(S) origin, or `https://host` for SSH/SCP. */
+  origin: string;
+  /** Raw path segments with trailing empty segments removed; internal empties kept. */
+  rawSegments: string[];
+  /** Percent-decoded copy of `rawSegments`; malformed escapes stay raw. */
+  decodedSegments: string[];
+  /** Decoded non-empty project segments, stopping before a GitLab `/-/` suffix. */
+  projectSegments: string[];
+  /** Raw (still percent-encoded) copy of `projectSegments`. */
+  projectRawSegments: string[];
+  hasEmptySegment: boolean;
+};
+
+const SUPPORTED_PROTOCOLS = new Set(['http:', 'https:', 'ssh:', 'git:']);
 
 /** Drop one trailing `.git`, the suffix a clone URL carries and a name does not. */
-function stripGitSuffix(value: string): string {
+export function stripGitSuffix(value: string): string {
   return value.toLowerCase().endsWith('.git') ? value.slice(0, -4) : value;
 }
 
-/**
- * Split a raw URL path into the segments that belong to the project. Empty
- * segments are dropped, so a trailing slash or a doubled separator adds no
- * part. A GitLab `-` separator at index 2 or later ends the project path: the
- * parts after it (`tree`, `blob`, `issues`) address something inside the
- * repository rather than the repository itself.
- */
-function projectPathSegments(path: string): string[] {
-  const segments = path.split('/').filter(Boolean);
-  const dashIndex = segments.indexOf('-');
-  return dashIndex >= 2 ? segments.slice(0, dashIndex) : segments;
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
 }
 
-/**
- * The query and the fragment are not part of the path, so the first `?` or `#`
- * ends it.
- */
 function pathWithoutQueryOrFragment(pathText: string): string {
   const pathEnd = pathText.search(/[?#]/);
   return pathEnd === -1 ? pathText : pathText.slice(0, pathEnd);
 }
 
-/**
- * Extract the project path segments from a git URL. Both scp-style
- * (`git@host:owner/repo`) and protocol URLs (`https://`, `ssh://`, …) reach the
- * same segment pipeline. Non-URL values return `null` so callers can pass them
- * through unchanged.
- */
-function projectSegmentsFromUrl(gitUrl: string): string[] | null {
-  const sshMatch = /^git@[^:]+:(.+)$/.exec(gitUrl);
-  if (sshMatch?.[1]) {
-    return projectPathSegments(pathWithoutQueryOrFragment(sshMatch[1]));
+function trimTrailingEmptySegments(segments: string[]): string[] {
+  while (segments.length > 0 && segments.at(-1) === '') {
+    segments.pop();
   }
+  return segments;
+}
 
-  const protocolIndex = gitUrl.indexOf('://');
-  if (protocolIndex === -1) {
-    return null;
+function buildParsedGitUrl(
+  protocol: ParsedGitUrl['protocol'],
+  host: string,
+  origin: string,
+  rawPath: string,
+  strict: boolean
+): ParsedGitUrl | null {
+  const normalizedPath = rawPath.replace(/^\/+/, '');
+  const rawSegments =
+    normalizedPath === '' ? [] : trimTrailingEmptySegments(normalizedPath.split('/'));
+  const decodedSegments: string[] = [];
+  for (const segment of rawSegments) {
+    if (segment === '') {
+      decodedSegments.push('');
+      continue;
+    }
+    if (strict && /%2f|%5c/i.test(segment)) return null;
+    const decoded = decodeSegment(segment);
+    if (strict && (decoded === '.' || decoded === '..')) return null;
+    decodedSegments.push(decoded);
   }
-
-  const pathStart = gitUrl.indexOf('/', protocolIndex + 3);
-  if (pathStart === -1) {
-    return null;
-  }
-
-  return projectPathSegments(pathWithoutQueryOrFragment(gitUrl.slice(pathStart + 1)));
+  const nonEmpty = rawSegments
+    .map((raw, index) => ({ raw, decoded: decodedSegments[index] ?? '' }))
+    .filter(entry => entry.raw !== '');
+  const dashIndex = nonEmpty.findIndex(entry => entry.raw === '-');
+  const project = dashIndex >= 2 ? nonEmpty.slice(0, dashIndex) : nonEmpty;
+  return {
+    protocol,
+    host,
+    origin,
+    rawSegments,
+    decodedSegments,
+    projectSegments: project.map(entry => entry.decoded),
+    projectRawSegments: project.map(entry => entry.raw),
+    hasEmptySegment: rawSegments.includes(''),
+  };
 }
 
 /**
- * The `owner/repo` path `segments` name: decoded once, one `.git` stripped. Fewer
- * than two parts is not a project path, so it returns `fallback` instead.
+ * Parse a protocol URL (`https://`, `ssh://`, …) or an SCP-style remote
+ * (`git@host:owner/repo`) into one canonical representation. Query strings,
+ * fragments, and trailing slashes are dropped, and each path segment is
+ * percent-decoded once with malformed escapes kept raw.
+ *
+ * Malformed authority/scheme forms, raw whitespace or backslash separators,
+ * dot segments, and encoded path separators are rejected so validated clone
+ * consumers keep their existing rejection behavior.
  */
-function formatProjectSegments(segments: readonly string[], fallback: string): string {
-  if (segments.length < 2) {
-    return fallback;
+export function parseGitRemoteUrl(gitUrl: string): ParsedGitUrl | null {
+  return parseGitRemoteUrlWithOptions(gitUrl, true);
+}
+
+/**
+ * Display and project-name helpers historically decoded a segment's escape
+ * sequence even when it contained an encoded separator (`%2F`) or a dot
+ * segment; clone-validation consumers still need the strict parser above.
+ */
+function parseGitRemoteUrlWithOptions(gitUrl: string, strict: boolean): ParsedGitUrl | null {
+  if (!gitUrl || /[\s\\]/.test(gitUrl)) return null;
+
+  const scpMatch = /^[^@/\s:]+@([^:/\s]+):(.+)$/.exec(gitUrl);
+  if (scpMatch?.[1] && scpMatch[2]) {
+    const host = scpMatch[1].toLowerCase();
+    const rawPath = pathWithoutQueryOrFragment(scpMatch[2]);
+    return buildParsedGitUrl('scp', host, `https://${host}`, rawPath, strict);
   }
-  return stripGitSuffix(decodePercentEncodedSegments(segments.join('/')));
+
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(gitUrl);
+  if (!schemeMatch?.[1]) return null;
+  const protocol = `${schemeMatch[1].toLowerCase()}:`;
+  if (!SUPPORTED_PROTOCOLS.has(protocol)) return null;
+
+  const rest = gitUrl.slice(schemeMatch[0].length);
+  const authorityEnd = rest.search(/[/?#]/);
+  const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
+  if (authority === '') return null;
+
+  let parsed: URL;
+  let parsedAuthority: URL;
+  try {
+    parsed = new URL(gitUrl);
+    parsedAuthority = new URL(`${protocol}//${authority}`);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== protocol || !parsed.hostname || parsedAuthority.host !== parsed.host) {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const origin = protocol === 'http:' || protocol === 'https:' ? parsed.origin : `https://${host}`;
+  const afterAuthority = authorityEnd === -1 ? '' : rest.slice(authorityEnd);
+  const rawPath = afterAuthority.split(/[?#]/, 1)[0] ?? '';
+  return buildParsedGitUrl(protocol as ParsedGitUrl['protocol'], host, origin, rawPath, strict);
+}
+
+function hostnameOfUrl(url: string): string | undefined {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+export function gitPlatformForHost(
+  host: string,
+  options: GitPlatformDetectionOptions = {}
+): GitUrlPlatform | undefined {
+  const normalized = host.toLowerCase();
+  if (normalized === 'github.com' || normalized === 'www.github.com') return 'github';
+  if (normalized === 'bitbucket.org') return 'bitbucket';
+  if (normalized === 'gitlab.com' || normalized.endsWith('.gitlab.com')) return 'gitlab';
+  const instanceHost = options.gitlabInstanceUrl
+    ? hostnameOfUrl(options.gitlabInstanceUrl)
+    : undefined;
+  if (instanceHost !== undefined && instanceHost === normalized) return 'gitlab';
+  if (options.includeSelfHostedGitLab && normalized.includes('gitlab')) return 'gitlab';
+  return undefined;
+}
+
+export function detectGitPlatform(
+  gitUrl: string | null | undefined,
+  options: GitPlatformDetectionOptions = {}
+): GitUrlPlatform | undefined {
+  if (!gitUrl) return undefined;
+  const parsed = parseGitRemoteUrl(gitUrl);
+  return parsed ? gitPlatformForHost(parsed.host, options) : undefined;
+}
+
+export function gitUrlHost(gitUrl: string): string | undefined {
+  return parseGitRemoteUrl(gitUrl)?.host;
+}
+
+function selectRepositorySegments(
+  parsed: ParsedGitUrl,
+  platform: GitUrlPlatform | undefined
+): string[] {
+  if (platform === 'github' || platform === 'bitbucket') {
+    return parsed.projectSegments.slice(0, 2);
+  }
+  return parsed.projectSegments;
+}
+
+function selectRepositoryRawSegments(
+  parsed: ParsedGitUrl,
+  platform: GitUrlPlatform | undefined
+): string[] {
+  if (platform === 'github' || platform === 'bitbucket') {
+    return parsed.projectRawSegments.slice(0, 2);
+  }
+  return parsed.projectRawSegments;
+}
+
+/** Strip one `.git` suffix from the final segment, rejecting an empty result. */
+function stripGitSuffixFromSegments(segments: readonly string[]): string | null {
+  if (segments.length === 0) return null;
+  const last = stripGitSuffix(segments[segments.length - 1] ?? '');
+  if (last === '') return null;
+  return [...segments.slice(0, -1), last].join('/');
+}
+
+/**
+ * Extract `owner/repo`, `group/project`, or nested GitLab `group/sub/project`
+ * from a git URL. GitHub and Bitbucket paths stop at two segments; GitLab and
+ * self-hosted repository paths preserve nested groups and stop before a `/-/`
+ * resource suffix. Returns `undefined` for non-URLs and paths with fewer than
+ * two segments.
+ */
+export function extractRepoFromGitUrl(gitUrl: string | null | undefined): string | undefined {
+  if (!gitUrl) return undefined;
+  const parsed = parseGitRemoteUrl(gitUrl);
+  if (!parsed) return undefined;
+  const platform = gitPlatformForHost(parsed.host);
+  const segments = selectRepositorySegments(parsed, platform);
+  if (segments.length < 2) return undefined;
+  return stripGitSuffixFromSegments(segments) ?? undefined;
+}
+
+/** Build the web browse URL for a repository, preserving its provider path shape. */
+export function buildRepoBrowseUrl(gitUrl: string | null | undefined): string | undefined {
+  if (!gitUrl) return undefined;
+  const parsed = parseGitRemoteUrl(gitUrl);
+  if (!parsed) return undefined;
+  const platform = gitPlatformForHost(parsed.host);
+  const segments = selectRepositoryRawSegments(parsed, platform);
+  const path = stripGitSuffixFromSegments(segments);
+  if (path === null) return undefined;
+  return `${parsed.origin}/${path}`;
 }
 
 /**
@@ -76,11 +254,11 @@ function formatProjectSegments(segments: readonly string[], fallback: string): s
  * two parts, is returned unchanged.
  */
 export function formatGitUrlProject(gitUrl: string): string {
-  const segments = projectSegmentsFromUrl(gitUrl);
-  if (!segments) {
-    return gitUrl;
-  }
-  return formatProjectSegments(segments, gitUrl);
+  const parsed = parseGitRemoteUrlWithOptions(gitUrl, false);
+  if (!parsed) return gitUrl;
+  const segments = parsed.projectSegments;
+  if (segments.length < 2) return gitUrl;
+  return stripGitSuffixFromSegments(segments) ?? gitUrl;
 }
 
 /**
@@ -95,14 +273,11 @@ export function repositoryNameFromGitUrl(gitUrl: string): string {
     return gitUrl;
   }
 
-  const segments = projectSegmentsFromUrl(gitUrl);
-  if (!segments || segments.length === 0) {
-    return gitUrl;
-  }
-
-  const lastSegment = segments.at(-1);
+  const parsed = parseGitRemoteUrlWithOptions(gitUrl, false);
+  const lastSegment = parsed?.projectSegments.at(-1);
   if (lastSegment === undefined) {
     return gitUrl;
   }
-  return stripGitSuffix(decodePercentEncodedSegments(lastSegment));
+  const name = stripGitSuffix(lastSegment);
+  return name === '' ? gitUrl : name;
 }

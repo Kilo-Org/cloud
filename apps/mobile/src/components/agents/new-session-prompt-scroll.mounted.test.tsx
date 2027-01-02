@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- The scroll gate and both clip-edge fade bands share one native-mock harness and the same mount helpers, so a second file would duplicate that harness. */
-import { useRef } from 'react';
+import { createElement, forwardRef, useRef } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, type ReactTestRenderer } from '@/test/renderer';
@@ -7,6 +7,7 @@ import { act, type ReactTestRenderer } from '@/test/renderer';
 import {
   NEW_SESSION_PROMPT_DEFAULT_LINES,
   NEW_SESSION_PROMPT_LINE_HEIGHT,
+  NEW_SESSION_PROMPT_VERTICAL_INSET,
   resolveNewSessionPromptHeight,
 } from '@/components/agents/chat-composer-input-height';
 import {
@@ -14,6 +15,7 @@ import {
   makeProps,
   mountPrompt,
   type PromptProps,
+  promptView,
 } from './new-session-prompt.mounted.test-helpers';
 
 /**
@@ -31,6 +33,8 @@ const platform = vi.hoisted(() => ({ OS: 'ios' as 'android' | 'ios' }));
  */
 const keyboardMotion = vi.hoisted(() => ({ value: 0 }));
 const keyboardDismissMock = vi.hoisted(() => vi.fn());
+const toolbarRenders = vi.hoisted(() => ({ count: 0 }));
+const inputScrollRenders = vi.hoisted(() => ({ values: [] as boolean[] }));
 
 vi.mock('@/components/keyboard-motion-provider', () => ({
   useKeyboardMotionProgress: () => keyboardMotion,
@@ -52,7 +56,10 @@ function reactNativeMock() {
     Platform: platform,
     Pressable: 'Pressable',
     Text: 'Text',
-    TextInput: 'TextInput',
+    TextInput: forwardRef(function MockTextInput(props: Record<string, unknown>, ref: unknown) {
+      inputScrollRenders.values.push(props.scrollEnabled === true);
+      return createElement('TextInput', { ...props, ref });
+    }),
     View: 'View',
     useWindowDimensions: () => ({ fontScale: 1, height: 891, scale: 2.625, width: 411 }),
   };
@@ -86,7 +93,12 @@ vi.mock('@/components/voice-input-control', () => ({
 vi.mock('@/components/agents/attachment-preview-strip', () => ({
   AttachmentPreviewStrip: 'AttachmentPreviewStrip',
 }));
-vi.mock('@/components/agents/chat-toolbar', () => ({ ChatToolbar: 'ChatToolbar' }));
+vi.mock('@/components/agents/chat-toolbar', () => ({
+  ChatToolbar: () => {
+    toolbarRenders.count += 1;
+    return null;
+  },
+}));
 vi.mock('@/components/agents/new-session-prompt-controls', () => ({
   NewSessionPromptControls: 'NewSessionPromptControls',
 }));
@@ -133,6 +145,7 @@ vi.mock('@/lib/voice-input/use-voice-input', () => ({
 
 vi.mock('@/lib/voice-input/voice-input-draft', () => ({
   applyVoiceDraftAtSelection: vi.fn(),
+  prepareVoiceInsertion: vi.fn(),
 }));
 
 vi.mock('@/lib/agent-attachments/use-clipboard-paste', () => ({
@@ -214,10 +227,70 @@ describe('NewSessionPrompt input scroll gate', () => {
 
     renderer.unmount();
   });
+
+  it('does not rerender the prompt for content heights that keep the Android gate closed', async () => {
+    platform.OS = 'android';
+    const renderer = await mountPrompt();
+    toolbarRenders.count = 0;
+
+    reportContentHeight(renderer, 10);
+    reportContentHeight(renderer, PROMPT_HEIGHT - 30);
+    reportContentHeight(renderer, PROMPT_HEIGHT - 1);
+
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(false);
+    expect(toolbarRenders.count).toBe(0);
+
+    reportContentHeight(renderer, PROMPT_HEIGHT);
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(true);
+    const afterCrossing = toolbarRenders.count;
+    expect(afterCrossing).toBeGreaterThan(0);
+
+    reportContentHeight(renderer, PROMPT_HEIGHT + 8);
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(true);
+    expect(toolbarRenders.count).toBe(afterCrossing);
+
+    renderer.unmount();
+  });
+
+  it('recomputes the Android scroll gate when the prompt height changes without another content report', async () => {
+    platform.OS = 'android';
+    const renderer = await mountPrompt({ keyboardClosedLineCount: 3, lineCount: 3 });
+    toolbarRenders.count = 0;
+
+    // Fits the three-line field but not the one-line field the next frame
+    // chooses, so the gate opens on the height change alone.
+    reportContentHeight(renderer, 50);
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(false);
+    expect(toolbarRenders.count).toBe(0);
+
+    act(() => {
+      renderer.update(promptView({ keyboardClosedLineCount: 1, lineCount: 1 }));
+    });
+
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(true);
+    expect(toolbarRenders.count).toBeGreaterThan(0);
+    renderer.unmount();
+  });
+
+  it('applies the Android scroll gate on the same commit as the prompt height change', async () => {
+    platform.OS = 'android';
+    const renderer = await mountPrompt({ keyboardClosedLineCount: 3, lineCount: 3 });
+    reportContentHeight(renderer, 50);
+    inputScrollRenders.values.length = 0;
+
+    act(() => {
+      renderer.update(promptView({ keyboardClosedLineCount: 1, lineCount: 1 }));
+    });
+
+    // The first commit after the height change must already pass the updated
+    // gate, without waiting for a passive effect to trigger a second render.
+    expect(inputScrollRenders.values[0]).toBe(true);
+    renderer.unmount();
+  });
 });
 
-/** The input's `py-2` in dp: NativeWind's native rem is 14, so the utility is 7. */
-const PROMPT_INPUT_INSET = 7;
+/** The input's vertical inset in dp, shared with the height and fade math. */
+const PROMPT_INPUT_INSET = NEW_SESSION_PROMPT_VERTICAL_INSET;
 /**
  * A scroll offset where the two platforms' cut lines differ: 10 points into the
  * line under iOS's field top, which is 17 points into the line under Android's
@@ -268,6 +341,22 @@ function reportScrollOffset(
     props.onScroll({ nativeEvent: { contentOffset: { y } } });
   });
 }
+
+describe('NewSessionPrompt input geometry', () => {
+  it('sets vertical padding and line height inline from the shared constants', async () => {
+    const renderer = await mountPrompt();
+    const input = findPromptInput(renderer);
+    const style = input.props.style as Record<string, unknown>[];
+    const verticalInset = style.find(entry => entry.paddingVertical !== undefined)?.paddingVertical;
+    const lineHeight = style.find(entry => entry.lineHeight !== undefined)?.lineHeight;
+    expect(verticalInset).toBe(NEW_SESSION_PROMPT_VERTICAL_INSET);
+    expect(lineHeight).toBe(NEW_SESSION_PROMPT_LINE_HEIGHT);
+    const className = String(input.props.className);
+    expect(className).not.toContain('py-2');
+    expect(className).not.toContain('leading-[1.5rem]');
+    renderer.unmount();
+  });
+});
 
 describe('NewSessionPrompt top fade band', () => {
   beforeEach(() => {

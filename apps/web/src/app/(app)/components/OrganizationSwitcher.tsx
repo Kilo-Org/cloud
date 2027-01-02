@@ -10,7 +10,6 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Badge } from '@/components/ui/badge';
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
 import { AlertCircle, Building2, Check, ChevronDown, User } from 'lucide-react';
@@ -19,15 +18,17 @@ import { useRouter } from 'next/navigation';
 import { getRoleLabel } from '@/lib/organizations/organization-shared-utils';
 import { useUser } from '@/hooks/useUser';
 import { Fragment } from 'react';
+import {
+  partitionWorkspaceOrganizations,
+  resolveActiveWorkspaceOrganization,
+  type WorkspaceOrganization,
+} from './workspace-selection';
 
 type OrganizationSwitcherProps = {
   organizationId?: string | null;
 };
 
-export type OrganizationSwitcherOrganization = {
-  organizationId: string;
-  organizationName: string;
-  role: OrganizationRole;
+export type OrganizationSwitcherOrganization = Omit<WorkspaceOrganization, 'inheritedChildren'> & {
   inheritedChildren?: OrganizationSwitcherChildOrganization[];
 };
 
@@ -77,7 +78,7 @@ export default function OrganizationSwitcher({ organizationId = null }: Organiza
     isError,
     refetch,
   } = useQuery(
-    trpc.organizations.list.queryOptions(undefined, {
+    trpc.organizations.listSidebar.queryOptions(undefined, {
       trpc: {
         context: {
           skipBatch: true,
@@ -118,14 +119,9 @@ export function OrganizationSwitcherView({
   onOrganizationSwitch,
   onRetry,
 }: OrganizationSwitcherViewProps) {
-  const inheritedChildren = organizations.flatMap(org => org.inheritedChildren ?? []);
-  const inheritedChildIds = new Set(inheritedChildren.map(child => child.organizationId));
-  const visibleOrganizations = organizations.filter(
-    organization => !inheritedChildIds.has(organization.organizationId)
-  );
-  const currentOrg =
-    inheritedChildren.find(org => org.organizationId === organizationId) ??
-    visibleOrganizations.find(org => org.organizationId === organizationId);
+  const { visibleOrganizations } = partitionWorkspaceOrganizations(organizations);
+  const currentOrg = resolveActiveWorkspaceOrganization(organizations, organizationId);
+  const isOrganizationWorkspace = Boolean(organizationId) || currentOrg !== undefined;
   const hasOrganizations = organizations.length > 0;
 
   // Show loading skeleton on initial load (before any data is available)
@@ -185,10 +181,10 @@ export function OrganizationSwitcherView({
           <Button variant="ghost" className={triggerClassName}>
             <span
               className={workspaceIconContainerClassName}
-              data-workspace-icon={currentOrg ? 'organization' : 'personal'}
+              data-workspace-icon={isOrganizationWorkspace ? 'organization' : 'personal'}
               aria-hidden="true"
             >
-              {currentOrg ? (
+              {isOrganizationWorkspace ? (
                 <Building2 className={workspaceIconGlyphClassName} aria-hidden="true" />
               ) : (
                 <User className={workspaceIconGlyphClassName} aria-hidden="true" />
@@ -196,10 +192,18 @@ export function OrganizationSwitcherView({
             </span>
             <div className={switcherTextClassName}>
               <div className={switcherTitleClassName}>
-                {currentOrg ? currentOrg.organizationName : 'Personal'}
+                {currentOrg
+                  ? currentOrg.organizationName
+                  : isOrganizationWorkspace
+                    ? 'Organization'
+                    : 'Personal'}
               </div>
               <div className={switcherSubtitleClassName}>
-                {currentOrg ? getRoleLabel(currentOrg.role) : 'Your workspace'}
+                {currentOrg
+                  ? getRoleLabel(currentOrg.role)
+                  : isOrganizationWorkspace
+                    ? 'Workspace'
+                    : 'Your workspace'}
               </div>
             </div>
             <ChevronDown className={switcherIconClassName} aria-hidden="true" />

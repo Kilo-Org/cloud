@@ -4,6 +4,7 @@ import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { personalUtsBearerSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { isExemptNonInteractiveCredential } from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { eq, and, isNull } from 'drizzle-orm';
@@ -15,7 +16,7 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { isForgeableCookieSubmission } from '@/lib/auth/same-origin';
-import { generateSignedUploadUrl, getBlobKey } from '@/lib/r2/cli-sessions';
+import { generateSignedUploadUrl } from '@/lib/r2/cli-sessions';
 import { BLOB_TYPES, CLI_SESSION_BLOB_MAX_BYTES } from '@/lib/cli-sessions/session-copies';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { trpcErrorResponse } from '@/lib/trpc/error-response';
@@ -40,17 +41,6 @@ type AuthenticatedRequest = Extract<
   { authFailedResponse: null }
 >;
 
-function isNonInteractiveCredential(authenticated: AuthenticatedRequest): boolean {
-  return (
-    authenticated.user.is_bot ||
-    authenticated.botId !== undefined ||
-    authenticated.cloudAgentAuthority !== undefined ||
-    authenticated.internalApiUse === true ||
-    authenticated.credential === 'delegated_workload' ||
-    authenticated.credential === 'service_assertion'
-  );
-}
-
 function organizationUploadAccessContext(
   authenticated: AuthenticatedRequest,
   request: NextRequest
@@ -64,7 +54,7 @@ function organizationUploadAccessContext(
   if (
     context.userBearerFamily === 'uts' ||
     context.browserSso !== undefined ||
-    isNonInteractiveCredential(authenticated)
+    isExemptNonInteractiveCredential(authenticated)
   ) {
     return context;
   }
@@ -140,9 +130,7 @@ export async function POST(request: NextRequest) {
     throw error;
   }
 
-  const blobKey = getBlobKey(session_id, 'sessions', blob_type);
-
-  const { signedUrl } = await generateSignedUploadUrl(
+  const { signedUrl, key: blobKey } = await generateSignedUploadUrl(
     session_id,
     user.id,
     'sessions',
@@ -174,9 +162,12 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Session not found' }, { status: 404 });
   }
 
-  return NextResponse.json({
-    signed_url: signedUrl,
-    session_id: updatedSession.session_id,
-    updated_at: updatedSession.updated_at,
-  });
+  return NextResponse.json(
+    {
+      signed_url: signedUrl,
+      session_id: updatedSession.session_id,
+      updated_at: updatedSession.updated_at,
+    },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }

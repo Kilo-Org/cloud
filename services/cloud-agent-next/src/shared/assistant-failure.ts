@@ -719,6 +719,19 @@ export function assistantErrorDetail(source: unknown): string | undefined {
   return recognizedAssistantErrorMessage(source) ?? 'Assistant message failed';
 }
 
+const NO_ACTIONABLE_OUTPUT_FRAGMENT = /no actionable output/i;
+const OUTPUT_LIMIT_FRAGMENT = /(?:output|token) limit/i;
+
+/** Matches the "no actionable output" half of the output-limit notice. */
+export function assistantTextReportsNoActionableOutput(text: string): boolean {
+  return NO_ACTIONABLE_OUTPUT_FRAGMENT.test(text);
+}
+
+/** Matches the "output/token limit" half of the output-limit notice. */
+export function assistantTextReportsOutputLimit(text: string): boolean {
+  return OUTPUT_LIMIT_FRAGMENT.test(text);
+}
+
 /**
  * The CLI ends a turn whose model hit its output limit mid-reasoning with a
  * plain assistant text notice instead of a terminal error. Matched as two
@@ -726,6 +739,10 @@ export function assistantErrorDetail(source: unknown): string | undefined {
  * a review that merely discusses output limits cannot false-positive without
  * the "no actionable output" half. Shared by the wrapper lifecycle and the
  * wrapper supervisor so the rule has one owner.
+ *
+ * Both fragments contain only literal spaces, so testing each part and OR-ing
+ * the flags is equivalent to testing their newline-joined text. Callers that
+ * observe parts incrementally can use the per-text helpers directly.
  */
 export function assistantReportsNoActionableOutput(parts: readonly unknown[]): boolean {
   const texts: string[] = [];
@@ -737,7 +754,7 @@ export function assistantReportsNoActionableOutput(parts: readonly unknown[]): b
     if (typeof text === 'string') texts.push(text);
   }
   const text = texts.join('\n');
-  return /no actionable output/i.test(text) && /(?:output|token) limit/i.test(text);
+  return NO_ACTIONABLE_OUTPUT_FRAGMENT.test(text) && OUTPUT_LIMIT_FRAGMENT.test(text);
 }
 
 export function projectSafeSdkAssistantError(source: unknown): KiloSdkAssistantError | undefined {

@@ -112,7 +112,8 @@ const {
   forgetViewDocumentsFor,
 } = await import('./remote-mcp-views');
 const { mcpCallResultOf } = await import('./remote-mcp-call-results');
-const { remoteServerView } = await import('./remote-mcp-surface');
+const { publishRemoteMcpViews, rememberRemoteMcpCallView, remoteServerView } =
+  await import('./remote-mcp-surface');
 
 const chart = viewTool('mcp_alpha_chart', 'chart', 'ui://alpha/chart.html');
 
@@ -224,6 +225,112 @@ describe('the view a tool carries', () => {
       resourceUri: 'ui://beta/chart.html',
     });
   });
+
+  it('resolves a call only against the server and config it was recorded with', async () => {
+    const alpha = server({ id: 'alpha' });
+    const view = await discoveredWithChart();
+    world.calls[0]?.deps.onCallResult?.({
+      tool: 'chart',
+      callId: 'call_1',
+      content: [],
+      structuredContent: undefined,
+    });
+
+    expect(remoteServerView('mcp_alpha_chart', 'call_1')).toEqual(view);
+    expect(remoteServerView('mcp_alpha_chart', 'call_unrecorded')).toBeUndefined();
+
+    world.servers = [{ ...alpha, url: 'https://moved.example/mcp' }];
+    emit(world.listeners);
+    await ensureRemoteMcp(place, { retry: true });
+
+    expect(remoteServerView('mcp_alpha_chart')).toBeDefined();
+    expect(remoteServerView('mcp_alpha_chart', 'call_1')).toBeUndefined();
+  });
+
+  it('does not resurrect a call when an edited server is changed back', async () => {
+    const alpha = server({ id: 'alpha' });
+    await discoveredWithChart();
+    world.calls[0]?.deps.onCallResult?.({
+      tool: 'chart',
+      callId: 'call_1',
+      content: [],
+      structuredContent: undefined,
+    });
+
+    world.servers = [{ ...alpha, url: 'https://moved.example/mcp' }];
+    emit(world.listeners);
+    await ensureRemoteMcp(place, { retry: true });
+    world.servers = [alpha];
+    emit(world.listeners);
+    await ensureRemoteMcp(place, { retry: true });
+
+    expect(remoteServerView('mcp_alpha_chart')).toBeDefined();
+    expect(remoteServerView('mcp_alpha_chart', 'call_1')).toBeUndefined();
+  });
+
+  it('does not attach a shadowing server’s view to an earlier call', async () => {
+    const alpha = server({ id: 'alpha' });
+    const beta = server({ id: 'beta' });
+    world.servers = [alpha, beta];
+    answers.tools = chartFrom;
+    await ensureRemoteMcp(place);
+    world.calls[0]?.deps.onCallResult?.({
+      tool: 'chart',
+      callId: 'call_1',
+      content: [],
+      structuredContent: undefined,
+    });
+    expect(remoteServerView('mcp_alpha_chart', 'call_1')?.serverId).toBe('alpha');
+
+    world.servers = [{ ...alpha, enabled: false }, beta];
+    emit(world.listeners);
+
+    expect(remoteServerView('mcp_alpha_chart')?.serverId).toBe('beta');
+    expect(remoteServerView('mcp_alpha_chart', 'call_1')).toBeUndefined();
+  });
+
+  it('resolves a recorded call only against the tool, server, resource and config it names', () => {
+    const config = 'https://alpha.example/mcp\u001Fnone\u001F1';
+    publishRemoteMcpViews(
+      new Map([
+        [
+          'mcp_alpha_chart',
+          { serverId: 'alpha', serverToolName: 'chart', resourceUri: 'ui://alpha/chart.html' },
+        ],
+      ]),
+      new Map([['alpha', config]])
+    );
+    const provenance = {
+      toolName: 'mcp_alpha_chart',
+      serverId: 'alpha',
+      serverToolName: 'chart',
+      resourceUri: 'ui://alpha/chart.html',
+      config,
+    };
+    rememberRemoteMcpCallView('call_match', provenance);
+    rememberRemoteMcpCallView('call_tool', { ...provenance, toolName: 'mcp_alpha_other' });
+    rememberRemoteMcpCallView('call_server_tool', { ...provenance, serverToolName: 'other' });
+    rememberRemoteMcpCallView('call_server', { ...provenance, serverId: 'beta' });
+    rememberRemoteMcpCallView('call_resource', {
+      ...provenance,
+      resourceUri: 'ui://alpha/other.html',
+    });
+    rememberRemoteMcpCallView('call_config', {
+      ...provenance,
+      config: 'https://moved.example/mcp\u001Fnone\u001F1',
+    });
+
+    expect(remoteServerView('mcp_alpha_chart', 'call_match')).toEqual({
+      serverId: 'alpha',
+      serverToolName: 'chart',
+      resourceUri: 'ui://alpha/chart.html',
+    });
+    expect(remoteServerView('mcp_alpha_chart', 'call_tool')).toBeUndefined();
+    expect(remoteServerView('mcp_alpha_chart', 'call_server_tool')).toBeUndefined();
+    expect(remoteServerView('mcp_alpha_chart', 'call_server')).toBeUndefined();
+    expect(remoteServerView('mcp_alpha_chart', 'call_resource')).toBeUndefined();
+    expect(remoteServerView('mcp_alpha_chart', 'call_config')).toBeUndefined();
+  });
 });
 
 describe('the document a view is drawn from', () => {
@@ -279,6 +386,42 @@ describe('the document a view is drawn from', () => {
     const view = await discoveredWithChart();
 
     expect(await readRemoteMcpView(view)).toEqual({ kind: 'tooLarge' });
+  });
+
+  it('counts surrogate pairs as four bytes against the cap', async () => {
+    answering('😀'.repeat(MAX_VIEW_BYTES / 4 + 1), undefined);
+    const view = await discoveredWithChart();
+
+    expect(await readRemoteMcpView(view)).toEqual({ kind: 'tooLarge' });
+  });
+
+  it('rejects an over-cap document without scanning it by length', async () => {
+    answering('x'.repeat(MAX_VIEW_BYTES + 1), undefined);
+    const view = await discoveredWithChart();
+    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+    try {
+      expect(await readRemoteMcpView(view)).toEqual({ kind: 'tooLarge' });
+      expect(charCodeAt).not.toHaveBeenCalled();
+    } finally {
+      charCodeAt.mockRestore();
+    }
+  });
+
+  it('scans an accepted document once before caching it', async () => {
+    const html = `<html><head></head><body>${'x'.repeat(4000)}</body></html>`;
+    answering(html, undefined);
+    const view = await discoveredWithChart();
+    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+    try {
+      const read = await readRemoteMcpView(view);
+      expect(read.kind).toBe('ready');
+      // The raw HTML is scanned once, then the small inserted policy meta once;
+      // counting the whole wrapped document again would exceed this bound.
+      expect(charCodeAt.mock.calls.length).toBeGreaterThanOrEqual(html.length);
+      expect(charCodeAt.mock.calls.length).toBeLessThan(html.length + 1024);
+    } finally {
+      charCodeAt.mockRestore();
+    }
   });
 
   it('is drawn when the document is exactly at the cap', async () => {
@@ -538,6 +681,35 @@ describe('the document a view is drawn from', () => {
 
     await readRemoteMcpView(viewAt(0));
     expect(world.clients).toHaveLength(count + 1);
+  });
+
+  it('counts the inserted policy bytes against the cache byte budget', async () => {
+    const text = 'x'.repeat(MAX_VIEW_BYTES);
+    const held = Array.from({ length: 4 }, (_, index) =>
+      viewTool(`mcp_alpha_tool_${index}`, `tool_${index}`, `ui://alpha/${index}.html`)
+    );
+    world.servers = [server({ id: 'alpha' })];
+    answers.tools = () => Effect.succeed(held);
+    answering(text, undefined);
+    await ensureRemoteMcp(place);
+    const viewAt = (index: number) => {
+      const found = remoteServerView(`mcp_alpha_tool_${index}`);
+      if (found === undefined) {
+        throw new Error('the tool carries no view');
+      }
+      return found;
+    };
+
+    for (let index = 0; index < held.length; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- order decides which entry is evicted.
+      await readRemoteMcpView(viewAt(index));
+    }
+    // Four raw documents are exactly the budget, but the inserted policy bytes
+    // put the oldest entry over it, so reading it again fetches a fresh copy.
+    expect(world.clients).toHaveLength(4);
+
+    await readRemoteMcpView(viewAt(0));
+    expect(world.clients).toHaveLength(5);
   });
 });
 

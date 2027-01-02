@@ -11,6 +11,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -91,9 +92,7 @@ class KiloAndroidModelModule : Module() {
       ) { operation ->
         if (id.isEmpty()) throw ModelFailure("invalid_request")
         createBackend(operation).generate(ModelRequest.parse(request)) { text ->
-          if (!operation.terminal) {
-            sendEvent("onModelEvent", mapOf("id" to id, "kind" to "delta", "text" to text))
-          }
+          appendDelta(operation, text)
         }
       }
     }
@@ -141,14 +140,20 @@ class KiloAndroidModelModule : Module() {
         currentCoroutineContext().ensureActive()
         if (!operation.terminal) {
           operation.terminal = true
+          flushPendingDelta(operation)
           complete(result)
         }
       } catch (error: CancellationException) {
         fail(operation, "cancelled")
       } catch (error: Exception) {
-        fail(operation, (error as? ModelFailure)?.reason
-          ?: operation.backend?.classify(error) ?: "provider_error")
+        fail(
+          operation,
+          (error as? ModelFailure)?.reason
+            ?: operation.backend?.classify(error) ?: "provider_error",
+          flushPending = true
+        )
       } finally {
+        cancelPendingDelta(operation)
         close(operation)
         if (active === operation) active = null
       }
@@ -198,9 +203,10 @@ class KiloAndroidModelModule : Module() {
     active = null
   }
 
-  private fun fail(operation: Operation, reason: String) {
+  private fun fail(operation: Operation, reason: String, flushPending: Boolean = false) {
     if (operation.terminal) return
     operation.terminal = true
+    if (flushPending) flushPendingDelta(operation) else cancelPendingDelta(operation)
     operation.id?.let { id ->
       sendEvent("onModelEvent", mapOf("id" to id, "kind" to "error", "reason" to reason))
     }
@@ -209,6 +215,52 @@ class KiloAndroidModelModule : Module() {
     }
     // Never attach provider exceptions: their messages may contain prompt data.
     operation.promise.reject(reason, reason, null)
+  }
+
+  private fun appendDelta(operation: Operation, text: String) {
+    if (operation.terminal || text.isEmpty()) return
+    val outcome = operation.deltaCoalescer.append(text)
+    if (outcome.flushed != null || outcome.immediate != null) cancelDeltaTimer(operation)
+    outcome.flushed?.let { batch -> sendDeltaEvent(operation, batch) }
+    outcome.immediate?.let { chunk -> sendDeltaEvent(operation, chunk) }
+    if (outcome.scheduleFlush) scheduleDeltaFlush(operation)
+  }
+
+  private fun sendDeltaEvent(operation: Operation, text: String) {
+    operation.id?.let { id ->
+      sendEvent("onModelEvent", mapOf("id" to id, "kind" to "delta", "text" to text))
+    }
+  }
+
+  private fun scheduleDeltaFlush(operation: Operation) {
+    if (operation.terminal) return
+    val generation = operation.deltaFlushGeneration
+    operation.deltaFlushJob?.cancel()
+    operation.deltaFlushJob = scope.launch {
+      delay(DeltaCoalescer.COALESCE_INTERVAL_MS)
+      if (operation.terminal || generation != operation.deltaFlushGeneration) return@launch
+      operation.deltaFlushJob = null
+      flushPendingDelta(operation)
+    }
+  }
+
+  private fun flushPendingDelta(operation: Operation) {
+    cancelDeltaTimer(operation)
+    val text = operation.deltaCoalescer.flush() ?: return
+    sendDeltaEvent(operation, text)
+  }
+
+  private fun cancelDeltaTimer(operation: Operation) {
+    operation.deltaFlushGeneration++
+    operation.deltaFlushJob?.cancel()
+    operation.deltaFlushJob = null
+  }
+
+  private fun cancelPendingDelta(operation: Operation) {
+    operation.deltaCoalescer.cancel()
+    operation.deltaFlushGeneration++
+    operation.deltaFlushJob?.cancel()
+    operation.deltaFlushJob = null
   }
 
   private fun close(operation: Operation) {
@@ -232,6 +284,9 @@ class KiloAndroidModelModule : Module() {
     val isDownload: Boolean,
     val job: Job,
     var backend: PromptBackend? = null,
-    var terminal: Boolean = false
+    var terminal: Boolean = false,
+    val deltaCoalescer: DeltaCoalescer = DeltaCoalescer(),
+    var deltaFlushJob: Job? = null,
+    var deltaFlushGeneration: Long = 0L
   )
 }

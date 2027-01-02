@@ -2,6 +2,7 @@ import * as Clipboard from 'expo-clipboard';
 import { toast } from 'sonner-native';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { COPY_TOAST_DURATION_MS } from '@/components/agents/copy-toast-duration';
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 
@@ -28,7 +29,10 @@ describe('copyWebhookUrl', () => {
     await copyWebhookUrl(URL);
 
     expect(Clipboard.setStringAsync).toHaveBeenCalledWith(URL);
-    expect(announcingToast.success).toHaveBeenCalledWith(i18n.t('cloudAgent.triggers.urlCopied'));
+    expect(announcingToast.success).toHaveBeenCalledWith(i18n.t('cloudAgent.triggers.urlCopied'), {
+      duration: COPY_TOAST_DURATION_MS,
+    });
+    expect(announcingToast.error).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -38,7 +42,8 @@ describe('copyWebhookUrl', () => {
     await copyWebhookUrl(URL);
 
     expect(announcingToast.success).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith(i18n.t('common.couldNotCopyToClipboard'));
+    expect(announcingToast.error).toHaveBeenCalledWith(i18n.t('common.couldNotCopyToClipboard'));
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('reports failure when the clipboard write resolves undefined', async () => {
@@ -47,7 +52,8 @@ describe('copyWebhookUrl', () => {
     await copyWebhookUrl(URL);
 
     expect(announcingToast.success).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith(i18n.t('common.couldNotCopyToClipboard'));
+    expect(announcingToast.error).toHaveBeenCalledWith(i18n.t('common.couldNotCopyToClipboard'));
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('reports failure when the clipboard write rejects', async () => {
@@ -56,6 +62,7 @@ describe('copyWebhookUrl', () => {
     await copyWebhookUrl(URL);
 
     expect(announcingToast.success).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith(i18n.t('common.couldNotCopyToClipboard'));
+    expect(announcingToast.error).toHaveBeenCalledWith(i18n.t('common.couldNotCopyToClipboard'));
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

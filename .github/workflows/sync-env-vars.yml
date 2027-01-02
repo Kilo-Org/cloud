@@ -47,11 +47,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: sync-env-vars-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Check whether `config/env/` contains manifest files yet so the workflow stays green
   # before the initial inventory cutover PR lands.
   detect-manifest:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -64,6 +68,11 @@ jobs:
           BLACKSMITH_VM_ID: ''
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /config/env
+            /config/env/
 
       - name: Detect config/env manifest files
         id: check

@@ -25,7 +25,7 @@ import {
 // state that renders a row-level price status beside a priced row,
 // `state=priced-expiring` prices every pack from the backend's expiring Play
 // catalog at the same fixed prices, so every pack grants credits that expire one
-// calendar year after purchase while the empty credit-block answer stays, and
+// calendar year after purchase while the empty credit-summary answer stays, and
 // `state=completing` prices every pack and starts a purchase on the first one,
 // which an emulator cannot reach without a store. The remaining states seed the
 // money-safety surfaces with inert exits: `unresolved` restores an earlier
@@ -130,12 +130,10 @@ const EXPIRING_BACKENDS: typeof backends = {
   })),
 };
 
-const creditBlocks: RouterOutputs['user']['getCreditBlocks'] = {
-  creditBlocks: [],
-  deductions: [],
+const creditSummary: RouterOutputs['user']['getCreditSummary'] = {
   totalBalance_mUsd: 0,
+  expiringCreditGroups: [],
   isFirstPurchase: true,
-  autoTopUpEnabled: false,
 };
 
 const grantHistory: RouterOutputs['user']['getCreditGrantHistory'] = {
@@ -214,8 +212,8 @@ function createFixtureClient(state: CreditPackPricesFixtureState) {
               isDepleted: true,
             } satisfies RouterOutputs['user']['getContextBalance']);
           }
-          if (url.includes('/user.getCreditBlocks')) {
-            return fixtureResponse(creditBlocks);
+          if (url.includes('/user.getCreditSummary')) {
+            return fixtureResponse(creditSummary);
           }
           if (url.includes('/user.getCreditGrantHistory')) {
             return fixtureResponse(grantHistory);
@@ -244,8 +242,8 @@ function SeededScreen({ state }: { state: CreditPackPricesFixtureState }) {
     queryClient.setQueryData(me.queryKey, meResponse);
     const balance = trpc.user.getContextBalance.queryOptions({});
     queryClient.setQueryData(balance.queryKey, balanceResponse);
-    const blocks = trpc.user.getCreditBlocks.queryOptions({});
-    queryClient.setQueryData(blocks.queryKey, creditBlocks);
+    const summary = trpc.user.getCreditSummary.queryOptions({});
+    queryClient.setQueryData(summary.queryKey, creditSummary);
     queryClient.setQueryData(
       creditStoreProductsKey(meResponse.id),
       joinStoreCreditProducts({

@@ -544,6 +544,35 @@ describe('PrReviewDiscussionTab merged list memoization (Fix 11)', () => {
     renderer.unmount();
   });
 
+  it('keeps the list onToggleExpand callback identity stable across expansion updates', () => {
+    discussionState.threads = [
+      { threadId: 'T1', isResolved: false, comments: [] },
+      { threadId: 'T2', isResolved: false, comments: [] },
+    ];
+    const renderer = mountTab();
+
+    const first = renderer.root.find(node => String(node.type) === 'PrReviewDiscussionList');
+    // Unresolved threads seed expanded, so this toggle takes the synchronous
+    // collapse path and proves a real expansion update (not the seeded state).
+    expect(first.props.expansion).toMatchObject({ T1: true, T2: true });
+    const firstToggle = first.props.onToggleExpand;
+
+    act(() => {
+      (firstToggle as (thread: unknown, index: number) => void)(discussionState.threads[0], 0);
+    });
+
+    const second = renderer.root.find(node => String(node.type) === 'PrReviewDiscussionList');
+    expect(second.props.expansion).toMatchObject({ T1: false, T2: true });
+    expect(second.props.onToggleExpand).toBe(firstToggle);
+
+    rerenderTab(renderer);
+
+    const third = renderer.root.find(node => String(node.type) === 'PrReviewDiscussionList');
+    expect(third.props.onToggleExpand).toBe(firstToggle);
+
+    renderer.unmount();
+  });
+
   it('mounts the happy list inside the shared comment-moderation and discussion-mutation providers', () => {
     discussionState.conversation = [{ nodeId: 'c1', createdAt: null }];
     const renderer = mountTab();

@@ -15,9 +15,7 @@ import {
   sessionChangesFileKey,
   sessionChangesFilePatch,
   type SessionChangesFileResult,
-  sessionChangesQuoteLineFromParsedLine,
   sessionChangesQuoteLineIndexFromPatch,
-  sessionChangesQuoteLinesForParsedPatch,
   sessionChangesReviewDraftScope,
   sessionChangesReviewLineForParsedLine,
   sessionChangesReviewLineKey,
@@ -732,17 +730,18 @@ describe('sessionChangesAnchorForLine', () => {
   it('matches shared patch anchors for parsed rows and EOF lines', () => {
     const patches = [PATCH, NO_NEWLINE_PATCH, NO_NEWLINE_CONTEXT_PATCH];
     for (const patch of patches) {
+      const rawIndex = sessionChangesQuoteLineIndexFromPatch(patch);
       const parsed = parsePatch(patch);
       for (const hunk of parsed.hunks) {
         for (const parsedLine of hunk.lines) {
-          const quoteLine = sessionChangesQuoteLineFromParsedLine(parsedLine);
-          expect(quoteLine).not.toBeNull();
-          if (quoteLine === null) {
-            throw new Error('expected a quote line');
-          }
           const line = sessionChangesReviewLineForParsedLine(parsedLine);
           if (line === null) {
             throw new Error('expected a review line');
+          }
+          const quoteLine = rawIndex.get(sessionChangesReviewLineKey(line.side, line.lineNumber));
+          expect(quoteLine).toBeDefined();
+          if (quoteLine === undefined) {
+            throw new Error('expected a quote line');
           }
           const actual = sessionChangesAnchorForLine({
             capture: capture(),
@@ -794,16 +793,17 @@ describe('sessionChangesAnchorForLine', () => {
     expect(sessionChangesReviewLineKey('additions', 8)).toBe('additions:8');
   });
 
-  it('builds the same quote lines as the raw patch index and skips CRLF parsed rows', () => {
-    const parsedIndex = sessionChangesQuoteLinesForParsedPatch(PATCH, parsePatch(PATCH));
+  it('resolves CRLF quote lines from the raw patch index matching shared anchors', () => {
     const rawIndex = sessionChangesQuoteLineIndexFromPatch(PATCH);
-    expect([...parsedIndex.keys()].sort()).toEqual([...rawIndex.keys()].sort());
-    for (const [key, raw] of rawIndex) {
-      expect(parsedIndex.get(key)).toEqual({ patch: PATCH, line: raw });
-    }
+    expect(rawIndex).toEqual(
+      new Map([
+        ['additions:1', { lineNumber: 1, kind: 'context', text: 'one\n' }],
+        ['deletions:2', { lineNumber: 2, kind: 'deletion', text: 'two\n' }],
+        ['additions:2', { lineNumber: 2, kind: 'addition', text: 'three\n' }],
+        ['additions:3', { lineNumber: 3, kind: 'context', text: 'four\n' }],
+      ])
+    );
 
-    const crlfIndex = sessionChangesQuoteLinesForParsedPatch(CRLF_PATCH, parsePatch(CRLF_PATCH));
-    expect(crlfIndex.size).toBe(0);
     const crlfRaw = sessionChangesQuoteLineIndexFromPatch(CRLF_PATCH).get('additions:2');
     expect(crlfRaw?.text).toBe('three\r\n');
     const line = { side: 'additions' as const, lineNumber: 2 };
@@ -821,23 +821,6 @@ describe('sessionChangesAnchorForLine', () => {
       quoteLine: crlfRaw === undefined ? undefined : { patch: CRLF_PATCH, line: crlfRaw },
     });
     expect(crlfRawActual).toEqual(
-      crlfExpected.ok ? { ok: true, anchor: crlfExpected.value } : crlfExpected
-    );
-    const parsedCrlfLine = parsePatch(CRLF_PATCH).hunks[0]?.lines.find(
-      parsedLine => parsedLine.newLine === 2
-    );
-    const parsedCrlfQuote =
-      parsedCrlfLine === undefined ? null : sessionChangesQuoteLineFromParsedLine(parsedCrlfLine);
-    expect(parsedCrlfQuote?.text).toBe('three\n');
-    const crlfParsedActual = sessionChangesAnchorForLine({
-      capture: capture(),
-      path: file.path,
-      patch: CRLF_PATCH,
-      line,
-      quoteLine:
-        parsedCrlfQuote === null ? undefined : { patch: CRLF_PATCH, line: parsedCrlfQuote },
-    });
-    expect(crlfParsedActual).toEqual(
       crlfExpected.ok ? { ok: true, anchor: crlfExpected.value } : crlfExpected
     );
   });

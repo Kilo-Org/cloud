@@ -10,6 +10,7 @@ import {
   OidcTrustPolicyListSchema,
   OidcTrustPolicySummarySchema,
   PatListSchema,
+  StoredServiceAccountUserIdSchema,
   isSandboxV1Scope,
   readSandboxV1Allowlist,
   sandboxV1AllowlistAdmits,
@@ -180,6 +181,20 @@ function rowOf(row: CredentialRow): CredentialRow {
 function patListRows(body: unknown): CredentialRow[] | null {
   const parsed = PatListSchema.safeParse(body);
   return parsed.success ? parsed.data.pats.map(rowOf) : null;
+}
+
+function optionalBotUserId(request: Request): string | Response | undefined {
+  const raw = new URL(request.url).searchParams.get('bot_user_id');
+  if (raw === null) return undefined;
+  const parsed = StoredServiceAccountUserIdSchema.safeParse(raw);
+  return parsed.success ? parsed.data : credentialError(400, 'invalid_credential');
+}
+
+async function requireOrgManager(userId: string, orgId: string): Promise<Response | null> {
+  const memberships = await loadEffectiveMembershipRowsWithOrganization(userId, orgId);
+  return canManageOrganization(effectiveMembershipRole(memberships) ?? undefined)
+    ? null
+    : credentialError(403, 'credential_access_denied');
 }
 
 function accountApiRequest(
@@ -445,6 +460,13 @@ export async function manageAccountCredential(
   if ('id' in operation && !UUID.safeParse(operation.id).success)
     return credentialError(404, 'not_found');
 
+  let botUserId: string | undefined;
+  if (target.kind === 'bot' && operation.action === 'list') {
+    const parsedBotUserId = optionalBotUserId(request);
+    if (parsedBotUserId instanceof Response) return parsedBotUserId;
+    botUserId = parsedBotUserId;
+  }
+
   const verified = await verifiedCardSession(
     request,
     operation.action === 'list' ? 'read' : 'write'
@@ -453,9 +475,8 @@ export async function manageAccountCredential(
   const { session } = verified;
 
   if (target.kind === 'bot') {
-    const rows = await loadEffectiveMembershipRowsWithOrganization(session.userId, target.orgId);
-    if (!canManageOrganization(effectiveMembershipRole(rows) ?? undefined))
-      return credentialError(403, 'credential_access_denied');
+    const denied = await requireOrgManager(session.userId, target.orgId);
+    if (denied !== null) return denied;
   }
 
   let body: string | undefined;
@@ -542,7 +563,11 @@ export async function manageAccountCredential(
   const endpoint =
     target.kind === 'pat' ? UTS_PATS_PATH : `${UTS_ORGS_PATH}/${target.orgId}/bot-keys`;
   const suffix =
-    'id' in operation ? `/${operation.id}${operation.action === 'keep' ? '/keep' : ''}` : '';
+    'id' in operation
+      ? `/${operation.id}${operation.action === 'keep' ? '/keep' : ''}`
+      : botUserId === undefined
+        ? ''
+        : `?bot_user_id=${encodeURIComponent(botUserId)}`;
   try {
     const response = await accountApiRequest(
       session.setup.issuer,
@@ -578,6 +603,12 @@ export async function manageOrgOidcPolicies(
   if (operation.action === 'revoke' && !UUID.safeParse(operation.id).success) {
     return credentialError(404, 'not_found');
   }
+  let botUserId: string | undefined;
+  if (operation.action === 'list') {
+    const parsedBotUserId = optionalBotUserId(request);
+    if (parsedBotUserId instanceof Response) return parsedBotUserId;
+    botUserId = parsedBotUserId;
+  }
   const verified = await verifiedCardSession(
     request,
     operation.action === 'list' ? 'read' : 'write'
@@ -585,10 +616,8 @@ export async function manageOrgOidcPolicies(
   if (!verified.ok) return verified.response;
   const { session } = verified;
 
-  const memberships = await loadEffectiveMembershipRowsWithOrganization(session.userId, orgId);
-  if (!canManageOrganization(effectiveMembershipRole(memberships) ?? undefined)) {
-    return credentialError(403, 'credential_access_denied');
-  }
+  const denied = await requireOrgManager(session.userId, orgId);
+  if (denied !== null) return denied;
 
   let body: string | undefined;
   if (operation.action === 'create') {
@@ -605,22 +634,21 @@ export async function manageOrgOidcPolicies(
   );
   if (!minted.ok) return minted.response;
 
-  const suffix = operation.action === 'revoke' ? `/${operation.id}` : '';
+  const suffix =
+    operation.action === 'revoke'
+      ? `/${operation.id}`
+      : botUserId === undefined
+        ? ''
+        : `?bot_user_id=${encodeURIComponent(botUserId)}`;
   try {
-    const response = await fetch(
-      `${session.setup.issuer}${UTS_ORGS_PATH}/${orgId}/oidc-policies${suffix}`,
+    const response = await accountApiRequest(
+      session.setup.issuer,
+      `${UTS_ORGS_PATH}/${orgId}/oidc-policies${suffix}`,
+      minted.token,
       {
         method:
           operation.action === 'list' ? 'GET' : operation.action === 'revoke' ? 'DELETE' : 'POST',
-        headers: {
-          authorization: `Bearer ${minted.token}`,
-          accept: 'application/json',
-          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-        },
         body,
-        cache: 'no-store',
-        redirect: 'error',
-        signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
       }
     );
     if (operation.action === 'revoke' && response.status === 204) {

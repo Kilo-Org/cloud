@@ -92,3 +92,51 @@ export function isValidWebhookTriggerMode(mode: string): boolean {
 export function meetsWebhookSecretStrength(secret: string | null | undefined): boolean {
   return typeof secret !== 'string' || secret.trim().length >= MIN_WEBHOOK_SECRET_LENGTH;
 }
+
+/** The immutable keyset position of one trigger row in the paged list. */
+export type WebhookTriggerListCursor = Readonly<{
+  /** PostgreSQL's `created_at` text, keeping its full microsecond precision. */
+  createdAt: string;
+  id: string;
+}>;
+
+const LIST_CURSOR_MAX_LENGTH = 256;
+const LIST_CURSOR_TIMESTAMP_PATTERN =
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
+const LIST_CURSOR_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isCursorTimestamp(value: string): boolean {
+  if (!LIST_CURSOR_TIMESTAMP_PATTERN.test(value)) {
+    return false;
+  }
+  const iso = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+  return !Number.isNaN(Date.parse(iso));
+}
+
+/**
+ * Encode `(created_at, id)` into a self-contained list cursor.
+ *
+ * The cursor carries the keyset values themselves instead of an anchor row id:
+ * a later page stays reachable even when the anchor trigger was deleted between
+ * page requests, and the timestamp text keeps PostgreSQL's full precision.
+ */
+export function encodeWebhookTriggerCursor(cursor: WebhookTriggerListCursor): string {
+  return `${cursor.createdAt}|${cursor.id}`;
+}
+
+/** Decode a list cursor, or `null` when it is malformed. */
+export function decodeWebhookTriggerCursor(value: string): WebhookTriggerListCursor | null {
+  if (value.length === 0 || value.length > LIST_CURSOR_MAX_LENGTH) {
+    return null;
+  }
+  const separator = value.indexOf('|');
+  if (separator <= 0 || separator !== value.lastIndexOf('|')) {
+    return null;
+  }
+  const createdAt = value.slice(0, separator);
+  const id = value.slice(separator + 1);
+  if (!isCursorTimestamp(createdAt) || !LIST_CURSOR_ID_PATTERN.test(id)) {
+    return null;
+  }
+  return { createdAt, id };
+}

@@ -53,7 +53,7 @@ jest.mock('@/lib/admin/admin-fetch', () => ({ adminFetch: mockAdminFetch }));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({ IS_DEVELOPMENT: true }));
 jest.mock('@/lib/admin-utils', () => ({
   formatMicrodollars: (value: number) => `$${value}`,
-  formatRelativeTime: () => 'now',
+  formatRelativeTime: (value: string | Date) => `at:${String(value)}`,
 }));
 jest.mock('lucide-react', () => ({
   AlertTriangle: () => null,
@@ -198,7 +198,12 @@ describe('UserAdminUsageBilling', () => {
           total_microdollars_acquired: 0,
           next_credit_expiration_at: null,
           auto_top_up_enabled: false,
-          creditInfo: { balance: 0 },
+          creditInfo: {
+            balance: 0,
+            microdollars_used: 0,
+            total_microdollars_acquired: 0,
+            next_credit_expiration_at: null,
+          },
           autoTopUpConfig: null,
         } as Parameters<typeof UserAdminUsageBilling>[0])
       );
@@ -218,6 +223,36 @@ describe('UserAdminUsageBilling', () => {
     } finally {
       dom?.cleanup();
     }
+  });
+
+  it('renders reconciled usage, acquired totals, and expiration from creditInfo', async () => {
+    const expiration = '2030-01-01T00:00:00.000Z';
+    await act(async () => {
+      root.render(
+        createElement(UserAdminUsageBilling, {
+          id: 'user-1',
+          microdollars_used: 111,
+          total_microdollars_acquired: 222,
+          next_credit_expiration_at: '1999-01-01T00:00:00.000Z',
+          auto_top_up_enabled: false,
+          creditInfo: {
+            balance: 42,
+            microdollars_used: 333,
+            total_microdollars_acquired: 444,
+            next_credit_expiration_at: expiration,
+          },
+          autoTopUpConfig: null,
+        } as Parameters<typeof UserAdminUsageBilling>[0])
+      );
+    });
+
+    expect(dom.container.textContent).toContain('$42.00');
+    expect(dom.container.textContent).toContain('$333');
+    expect(dom.container.textContent).toContain('$444');
+    expect(dom.container.textContent).toContain(`at:${expiration}`);
+    expect(dom.container.textContent).not.toContain('$111');
+    expect(dom.container.textContent).not.toContain('$222');
+    expect(dom.container.textContent).not.toContain('1999-01-01');
   });
 
   it('dry-run recompute updates local discrepancy state without refreshing server props', async () => {

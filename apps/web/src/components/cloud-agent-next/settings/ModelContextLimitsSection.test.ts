@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import * as React from 'react';
 import type { Root } from 'react-dom/client';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
 import type { CloudAgentSettingsData } from '@/hooks/useCloudAgentSettings';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
+import { installLinkedomDom, type InstalledLinkedomDom } from '../linkedom-test-utils';
 
 const MODEL = 'example/model';
 const LARGE_MODEL = 'example/large';
@@ -109,15 +109,11 @@ jest.mock('@/components/shared/ModelCombobox', () => ({
 
 jest.mock('sonner', () => ({ toast: { error: mockToastError } }));
 
-const requireFromHere = createRequire(__filename);
-const { parseHTML } = requireFromHere('linkedom') as {
-  parseHTML: (html: string) => { window: typeof globalThis; document: Document };
-};
-
 describe('ModelContextLimitsSection', () => {
   let root: Root;
+  let dom: InstalledLinkedomDom;
   let container: HTMLElement;
-  let restoreGlobals: () => void;
+  let restoreReact: () => void;
 
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -131,31 +127,31 @@ describe('ModelContextLimitsSection', () => {
     mockCatalogFetching = false;
     mockCatalogError = null;
     mockModelSelectorListCalls.length = 0;
-    const { window, document } = parseHTML('<!doctype html><html><body></body></html>');
-    document.oninput = null;
-    const globals = {
-      React,
-      window,
-      document,
-      HTMLElement: window.HTMLElement,
-      HTMLInputElement: window.HTMLInputElement,
-      Event: window.Event,
-      IS_REACT_ACT_ENVIRONMENT: true,
+    dom = installLinkedomDom({
+      location: new URL('https://example.test/'),
+      setTimeout,
+      clearTimeout,
+    });
+    dom.document.oninput = null;
+    const previousReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
+    Object.defineProperty(globalThis, 'React', {
+      value: React,
+      configurable: true,
+      writable: true,
+    });
+    restoreReact = () => {
+      if (previousReact) Object.defineProperty(globalThis, 'React', previousReact);
+      else Reflect.deleteProperty(globalThis, 'React');
     };
-    const previous = Object.fromEntries(
-      Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)])
-    );
-    Object.assign(globalThis, globals);
-    restoreGlobals = () => void Object.assign(globalThis, previous);
     const { createRoot } = await import('react-dom/client');
-    container = document.createElement('div');
-    document.body.append(container);
+    container = dom.container;
     root = createRoot(container);
   });
 
   afterEach(() => {
     React.act(() => root.unmount());
-    restoreGlobals();
+    dom.cleanup();
+    restoreReact();
   });
 
   async function render(limits: Record<string, number> = {}) {
@@ -295,14 +291,27 @@ describe('ModelContextLimitsSection', () => {
     expect(input().getAttribute('max')).toBe('10000000');
   });
 
-  it('removes only the selected cap', async () => {
+  it('removes only the selected cap when the canonical settings prop updates', async () => {
     await render({ [MODEL]: 30_000, [LARGE_MODEL]: 100_000 });
     click(`[aria-label="Remove context limit for ${MODEL}"]`);
     expect(mockMutate).toHaveBeenCalledWith(
       { limits: { [LARGE_MODEL]: 100_000 } },
       expect.anything()
     );
+    expect(container.querySelector(`[aria-label="Context limit for ${MODEL}"]`)).not.toBeNull();
+
+    await render({ [LARGE_MODEL]: 100_000 });
     expect(container.querySelector(`[aria-label="Context limit for ${MODEL}"]`)).toBeNull();
+  });
+
+  it('adds a row only when the canonical settings prop updates', async () => {
+    await render();
+    click(`[aria-label="Add ${MODEL}"]`);
+    expect(mockMutate).toHaveBeenCalledWith({ limits: { [MODEL]: 32_000 } }, expect.anything());
+    expect(container.querySelector(`[aria-label="Context limit for ${MODEL}"]`)).toBeNull();
+
+    await render({ [MODEL]: 32_000 });
+    expect(container.querySelector(`[aria-label="Context limit for ${MODEL}"]`)).not.toBeNull();
   });
 
   it('hides the picker when all 50 slots are in use', async () => {
@@ -389,13 +398,17 @@ describe('ModelContextLimitsSection', () => {
     );
   });
 
-  it('restores the saved limit and reports a rejected mutation', async () => {
+  it('follows canonical settings updates and reports a rejected mutation', async () => {
     await render({ [MODEL]: 30_000 });
     edit('20000');
     expect(input().value).toBe('20000');
     const call = mockMutate.mock.calls[0];
     if (!call) throw new Error('No save attempted');
 
+    await render({ [MODEL]: 20_000 });
+    expect(input().value).toBe('20000');
+
+    await render({ [MODEL]: 30_000 });
     React.act(() => {
       call[1].onError(new Error('Unable to save the limit'));
     });

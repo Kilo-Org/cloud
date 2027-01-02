@@ -1,13 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createElement, useRef } from 'react';
+import { type ViewInstance } from 'react-native';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  type SettledSheetHeaderTopClearance,
   sheetHeaderSettledTopClearance,
   sheetHeaderTopClearance,
   type SheetHeaderTopInset,
   useFormSheetDetents,
   useFormSheetScreenOptions,
+  useSettledSheetHeaderTopClearance,
   useSheetHeaderTopClearance,
 } from '@/lib/form-sheet';
+import { act, TestRenderer } from '@/test/renderer';
 
 const mocks = vi.hoisted(() => {
   const platform = { OS: 'android' as string };
@@ -17,18 +22,43 @@ const mocks = vi.hoisted(() => {
   // The native startup metrics: a frame height of 0 matches no window, which is
   // the state a runtime without them reports.
   const initial = { insets: { top: 0 }, frame: { height: 0 } };
+  const keyboardListeners: { event: string; listener: () => void }[] = [];
+  const keyboard = {
+    addListener: vi.fn((event: string, listener: () => void) => {
+      const entry = { event, listener };
+      keyboardListeners.push(entry);
+      return {
+        remove: () => {
+          const index = keyboardListeners.indexOf(entry);
+          if (index !== -1) {
+            keyboardListeners.splice(index, 1);
+          }
+        },
+      };
+    }),
+  };
+  const emitKeyboard = (event: string) => {
+    for (const entry of keyboardListeners) {
+      if (entry.event === event) {
+        entry.listener();
+      }
+    }
+  };
   return {
     platform,
     insets,
     statusBar,
     dimensions,
     initial,
+    keyboard,
+    emitKeyboard,
     useSafeAreaInsets: vi.fn(() => insets),
     useWindowDimensions: vi.fn(() => dimensions),
   };
 });
 
 vi.mock('react-native', () => ({
+  Keyboard: mocks.keyboard,
   Platform: mocks.platform,
   StatusBar: mocks.statusBar,
   useWindowDimensions: mocks.useWindowDimensions,
@@ -277,5 +307,197 @@ describe('useSheetHeaderTopClearance', () => {
     mocks.insets.top = 51.81;
 
     expect(useSheetHeaderTopClearance('android-window-top')).toBe(51.81);
+  });
+});
+
+describe('useSettledSheetHeaderTopClearance', () => {
+  type Surface = { getBoundingClientRect: () => { top: number } };
+  type ProbeProps = {
+    topInset?: SheetHeaderTopInset;
+    clearance?: number;
+    surface: Surface;
+  };
+
+  let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+  let result: SettledSheetHeaderTopClearance | undefined = undefined;
+
+  function Probe({ topInset = 'android-window-top', clearance = 0, surface }: ProbeProps) {
+    const surfaceRef = useRef<ViewInstance | null>(null);
+    surfaceRef.current = surface as unknown as ViewInstance;
+    result = useSettledSheetHeaderTopClearance({ topInset, clearance, surfaceRef });
+    return null;
+  }
+
+  async function mountProbe(props: ProbeProps) {
+    await act(() => {
+      renderer = TestRenderer.create(createElement(Probe, props));
+    });
+  }
+
+  async function updateProbe(props: ProbeProps) {
+    await act(() => {
+      renderer?.update(createElement(Probe, props));
+    });
+  }
+
+  async function advanceBy(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  beforeEach(() => {
+    mocks.platform.OS = 'android';
+    mocks.insets.top = 51.81;
+    mocks.statusBar.currentHeight = null;
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    result = undefined;
+  });
+
+  afterEach(() => {
+    act(() => {
+      renderer?.unmount();
+    });
+    renderer = undefined;
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  it('keeps one pending sample and coalesces overlapping movement bursts', async () => {
+    let calls = 0;
+    const surface: Surface = {
+      getBoundingClientRect: () => {
+        calls += 1;
+        return { top: 32 };
+      },
+    };
+
+    await mountProbe({ surface, clearance: 12 });
+    expect(vi.getTimerCount()).toBe(1);
+    expect(calls).toBe(0);
+
+    // Presentation offsets: 0, 120, 280, 500, 750 ms.
+    await advanceBy(0);
+    expect(calls).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+    await advanceBy(119);
+    expect(calls).toBe(1);
+    await advanceBy(1);
+    expect(calls).toBe(2);
+    await advanceBy(160);
+    expect(calls).toBe(3);
+    await advanceBy(220);
+    expect(calls).toBe(4);
+    await advanceBy(250);
+    expect(calls).toBe(5);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(result?.clearance).toBeCloseTo(19.81);
+
+    // Overlapping layout and keyboard triggers replace the pending burst.
+    act(() => {
+      result?.onLayout();
+      result?.onLayout();
+      mocks.emitKeyboard('keyboardDidShow');
+      mocks.emitKeyboard('keyboardDidShow');
+      result?.onLayout();
+    });
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Movement offsets: 0, 100, 200, 320, 450, 600, 800, 1000 ms.
+    await advanceBy(0);
+    expect(calls).toBe(6);
+    await advanceBy(100);
+    expect(calls).toBe(7);
+    await advanceBy(100);
+    expect(calls).toBe(8);
+    await advanceBy(120);
+    expect(calls).toBe(9);
+    await advanceBy(130);
+    expect(calls).toBe(10);
+    await advanceBy(150);
+    expect(calls).toBe(11);
+    await advanceBy(200);
+    expect(calls).toBe(12);
+    await advanceBy(200);
+    expect(calls).toBe(13);
+    expect(vi.getTimerCount()).toBe(0);
+    await advanceBy(2000);
+    expect(calls).toBe(13);
+  });
+
+  it('clears the pending sample on unmount', async () => {
+    let calls = 0;
+    const surface: Surface = {
+      getBoundingClientRect: () => {
+        calls += 1;
+        return { top: 32 };
+      },
+    };
+
+    await mountProbe({ surface });
+    await advanceBy(120);
+    expect(calls).toBe(2);
+    expect(vi.getTimerCount()).toBe(1);
+
+    act(() => {
+      renderer?.unmount();
+    });
+    renderer = undefined;
+    expect(vi.getTimerCount()).toBe(0);
+
+    await advanceBy(2000);
+    expect(calls).toBe(2);
+  });
+
+  it('clears the pending sample when the read becomes unreadable', async () => {
+    let calls = 0;
+    const surface: Surface = {
+      getBoundingClientRect: () => {
+        calls += 1;
+        return { top: 32 };
+      },
+    };
+
+    await mountProbe({ surface });
+    await advanceBy(120);
+    expect(calls).toBe(2);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await updateProbe({ surface, topInset: 'never' });
+    expect(vi.getTimerCount()).toBe(0);
+
+    await advanceBy(2000);
+    expect(calls).toBe(2);
+
+    act(() => {
+      mocks.emitKeyboard('keyboardDidShow');
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps the smallest finite top across failed and noisy samples', async () => {
+    const reads = [
+      () => {
+        throw new Error('mid-teardown');
+      },
+      () => ({ top: Number.NaN }),
+      () => ({ top: 40 }),
+      () => ({ top: 24 }),
+      () => ({ top: 60 }),
+    ];
+    let calls = 0;
+    const surface: Surface = {
+      getBoundingClientRect: () => {
+        const read = reads[Math.min(calls, reads.length - 1)];
+        calls += 1;
+        return read === undefined ? { top: Number.NaN } : read();
+      },
+    };
+
+    await mountProbe({ surface, clearance: 0 });
+    await advanceBy(750);
+    expect(calls).toBe(5);
+    expect(result?.clearance).toBeCloseTo(27.81);
   });
 });

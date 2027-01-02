@@ -15,7 +15,11 @@ import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { eq } from 'drizzle-orm';
 
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import type { runBulkCancelAndRefundKiloPass as RunBulkCancelAndRefundKiloPass } from './kilo-pass-router';
+import type { AdminActionEntry } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import type {
+  runBulkCancelAndRefundKiloPass as RunBulkCancelAndRefundKiloPass,
+  runWithBulkAudit as RunWithBulkAudit,
+} from './kilo-pass-router';
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
@@ -68,13 +72,25 @@ function getStripeMock(): StripeMock {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-let createSessionCallerForUser: (userId: string) => Promise<any>;
+let createSessionCallerForUser: (
+  userId: string,
+  opts?: { webSessionPepper?: string | null }
+) => Promise<any>;
 let runBulkCancelAndRefundKiloPass: typeof RunBulkCancelAndRefundKiloPass;
+let runWithBulkAudit: typeof RunWithBulkAudit;
 
 beforeAll(async () => {
   ({ createSessionCallerForUser } = await import('@/routers/test-utils'));
-  ({ runBulkCancelAndRefundKiloPass } = await import('./kilo-pass-router'));
+  ({ runBulkCancelAndRefundKiloPass, runWithBulkAudit } = await import('./kilo-pass-router'));
 });
+
+function testAuditEntry(targetId: string): AdminActionEntry {
+  return {
+    action: 'kilo_pass.cancel_refund',
+    target: { type: 'user', id: targetId },
+    message: 'Cancelled Kilo Pass via bulk admin cancel',
+  };
+}
 
 async function insertActiveKiloPass(kiloUserId: string, stripeSubscriptionId: string) {
   const now = new Date().toISOString();
@@ -233,6 +249,143 @@ describe('admin.kiloPass.cancelAndRefundKiloPassBulk', () => {
     // The audit table is browsable by every platform admin, so it must not
     // carry the customer email.
     expect(JSON.stringify(audits[0]?.metadata)).not.toContain('example.com');
+  });
+
+  it('batches audit inserts for multiple cancelled accounts instead of one per account', async () => {
+    const stripeMock = getStripeMock();
+    setupHappyPathStripe(stripeMock);
+
+    const emails: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const email = `bulk-audit-batch-${i}@example.com`;
+      const target = await insertTestUser({ google_user_email: email });
+      await insertActiveKiloPass(target.id, `sub_audit_batch_${i}`);
+      emails.push(email);
+    }
+
+    const insertSpy = jest.spyOn(db, 'insert');
+    let auditInsertCount = 0;
+    try {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const result = await caller.admin.kiloPass.cancelAndRefundKiloPassBulk({
+        emails,
+        reason: 'chargeback',
+      });
+      expect(result.summary.cancelled).toBe(3);
+    } finally {
+      // Capture calls before mockRestore, which clears the spy's recorded calls.
+      auditInsertCount = insertSpy.mock.calls.filter(
+        ([table]) => table === admin_action_audit_logs
+      ).length;
+      insertSpy.mockRestore();
+    }
+
+    expect(auditInsertCount).toBe(1);
+    expect(await refundAuditRows()).toHaveLength(3);
+  });
+
+  it('flushes buffered audit entries in bounded chunks and flushes the remainder', async () => {
+    const entries = Array.from({ length: 5 }, (_, index) => testAuditEntry(`user-chunk-${index}`));
+    const chunks: AdminActionEntry[][] = [];
+
+    const result = await runWithBulkAudit({
+      flushSize: 2,
+      flushEntries: async chunk => {
+        chunks.push(chunk);
+      },
+      run: async onEntry => {
+        for (const entry of entries) {
+          await onEntry(entry);
+        }
+        return 'ok';
+      },
+    });
+
+    expect(result).toBe('ok');
+    expect(chunks.map(chunk => chunk.length)).toEqual([2, 2, 1]);
+    expect(chunks.flat()).toEqual(entries);
+  });
+
+  it('flushes buffered audit entries in finally when the batch throws', async () => {
+    const entry = testAuditEntry('user-finally');
+    const flushed: AdminActionEntry[][] = [];
+
+    await expect(
+      runWithBulkAudit({
+        flushEntries: async chunk => {
+          flushed.push(chunk);
+        },
+        run: async onEntry => {
+          await onEntry(entry);
+          throw new Error('batch failed');
+        },
+      })
+    ).rejects.toThrow('batch failed');
+
+    expect(flushed).toEqual([[entry]]);
+  });
+
+  it('does not strand entries from a concurrent worker that finishes after a sibling rejects', async () => {
+    const first = testAuditEntry('user-first');
+    const late = testAuditEntry('user-late');
+    const flushed: AdminActionEntry[] = [];
+    const gate = Promise.withResolvers<void>();
+    let lateRecord: Promise<void> | undefined;
+
+    await expect(
+      runWithBulkAudit({
+        flushEntries: async chunk => {
+          flushed.push(...chunk);
+        },
+        run: async onEntry => {
+          await onEntry(first);
+          lateRecord = (async () => {
+            await gate.promise;
+            await onEntry(late);
+          })();
+          throw new Error('worker failed');
+        },
+      })
+    ).rejects.toThrow('worker failed');
+
+    expect(flushed).toEqual([first]);
+    gate.resolve();
+    await lateRecord;
+    expect(flushed).toEqual([first, late]);
+  });
+
+  it('chunks bulk audit inserts once the buffer fills', async () => {
+    const stripeMock = getStripeMock();
+    setupHappyPathStripe(stripeMock);
+
+    const count = 51;
+    const emails: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const email = `bulk-audit-chunk-${i}@example.com`;
+      const target = await insertTestUser({ google_user_email: email });
+      await insertActiveKiloPass(target.id, `sub_audit_chunk_${i}`);
+      emails.push(email);
+    }
+
+    const insertSpy = jest.spyOn(db, 'insert');
+    let auditInsertCount = 0;
+    try {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const result = await caller.admin.kiloPass.cancelAndRefundKiloPassBulk({
+        emails,
+        reason: 'chargeback',
+        refundLatestPayment: false,
+      });
+      expect(result.summary.cancelled).toBe(count);
+    } finally {
+      auditInsertCount = insertSpy.mock.calls.filter(
+        ([table]) => table === admin_action_audit_logs
+      ).length;
+      insertSpy.mockRestore();
+    }
+
+    expect(auditInsertCount).toBe(2);
+    expect(await refundAuditRows()).toHaveLength(count);
   });
 
   it('groups one request under one batch id and redacts an address in the reason', async () => {
@@ -932,6 +1085,94 @@ describe('admin.kiloPass.cancelAndRefundKiloPassBulk', () => {
 
     expect(result?.summary.cancelled).toBe(7);
     expect(maxActive).toBe(3);
+  });
+
+  it('stops claiming accounts when superadmin authorization is revoked mid-batch', async () => {
+    const stripeMock = getStripeMock();
+    setupHappyPathStripe(stripeMock);
+    const emails: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const email = `bulk-revoke-helper-${i}@example.com`;
+      const target = await insertTestUser({ google_user_email: email });
+      await insertActiveKiloPass(target.id, `sub_revoke_helper_${i}`);
+      emails.push(email);
+    }
+    let revoked = false;
+    stripeMock.subscriptions.cancel.mockImplementation(async () => {
+      if (!revoked) {
+        revoked = true;
+        await db
+          .update(kilocode_users)
+          .set({ is_super_admin: false })
+          .where(eq(kilocode_users.id, adminUser.id));
+      }
+      return {};
+    });
+
+    await expect(
+      runBulkCancelAndRefundKiloPass({
+        emails,
+        reason: 'revoked-mid-batch',
+        adminKiloUserId: adminUser.id,
+        stripe: stripeMock as unknown as Parameters<
+          typeof runBulkCancelAndRefundKiloPass
+        >[0]['stripe'],
+        refundLatestPayment: false,
+        concurrency: 1,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Superadmin access required' });
+
+    const cancelCalls = stripeMock.subscriptions.cancel.mock.calls.length;
+    expect(cancelCalls).toBe(1);
+    const subscriptions = await db.select().from(kilo_pass_subscriptions);
+    expect(subscriptions.filter(row => row.status === 'active')).toHaveLength(emails.length - 1);
+  });
+
+  it('stops starting accounts and flushes audits when the superadmin web session is revoked mid-batch', async () => {
+    const stripeMock = getStripeMock();
+    setupHappyPathStripe(stripeMock);
+    await db
+      .update(kilocode_users)
+      .set({ web_session_pepper: 'current-session-pepper' })
+      .where(eq(kilocode_users.id, adminUser.id));
+    const emails: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const email = `bulk-revoke-router-${i}@example.com`;
+      const target = await insertTestUser({ google_user_email: email });
+      await insertActiveKiloPass(target.id, `sub_revoke_router_${i}`);
+      emails.push(email);
+    }
+    let revoked = false;
+    stripeMock.subscriptions.cancel.mockImplementation(async () => {
+      if (!revoked) {
+        revoked = true;
+        await db
+          .update(kilocode_users)
+          .set({ web_session_pepper: 'rotated-session-pepper' })
+          .where(eq(kilocode_users.id, adminUser.id));
+      }
+      return {};
+    });
+
+    const caller = await createSessionCallerForUser(adminUser.id, {
+      webSessionPepper: 'current-session-pepper',
+    });
+    await expect(
+      caller.admin.kiloPass.cancelAndRefundKiloPassBulk({
+        emails,
+        reason: 'revoked-session-mid-batch',
+        refundLatestPayment: false,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Superadmin access required' });
+
+    const cancelCalls = stripeMock.subscriptions.cancel.mock.calls.length;
+    expect(cancelCalls).toBeGreaterThan(0);
+    expect(cancelCalls).toBeLessThan(emails.length);
+    expect(await refundAuditRows()).toHaveLength(cancelCalls);
+    const subscriptions = await db.select().from(kilo_pass_subscriptions);
+    expect(subscriptions.filter(row => row.status === 'active')).toHaveLength(
+      emails.length - cancelCalls
+    );
   });
 
   it('preserves input order in results when active cancellations finish out of order', async () => {

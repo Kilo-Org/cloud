@@ -10,12 +10,14 @@ import {
   type RefreshWorktreeChangesOutput,
   type WorktreeChangesSnapshot,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import type { WorktreeChangesRefreshResult } from '../../control-plane/session/worktree-changes.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import {
   getHostedWorkspaceChangeFileInput,
   getHostedWorkspaceChangeFileOutput,
   getHostedWorkspaceChangesInput,
   getHostedWorkspaceChangesOutput,
+  hostedWorkspaceChangeStatesSchema,
   refreshHostedWorkspaceChangesOutput,
   type HostedWorkspaceChangeComparison,
   type HostedWorkspaceChangeFile,
@@ -47,6 +49,33 @@ async function readSessionChangeStates(
   session: WorkspaceRootSession
 ): Promise<WorkspaceChangeStates> {
   return await sessionStub(ctx, workspace, session).getWorktreeChangeStates();
+}
+
+async function parseSessionRefresh(
+  result: Promise<WorktreeChangesRefreshResult>
+): Promise<WorktreeChangesRefreshResult> {
+  const raw = await result;
+  const { states, ...refresh } = raw;
+  const parsed = refreshWorktreeChangesOutputSchema.parse(refresh);
+  const bundled =
+    states === undefined ? undefined : hostedWorkspaceChangeStatesSchema.safeParse(states);
+  return bundled?.success ? { ...parsed, states: bundled.data } : parsed;
+}
+
+function statesMatchSnapshot(
+  snapshot: WorktreeChangesSnapshot,
+  states: readonly HostedWorkspaceChangeState[]
+): boolean {
+  if (states.length !== snapshot.files.length) return false;
+  return snapshot.files.every((file, index) => {
+    const state = states[index];
+    return (
+      state !== undefined &&
+      state.path === file.path &&
+      state.scope === file.scope &&
+      state.revision === file.revision
+    );
+  });
 }
 
 const SIBLING_PROBE_BATCH_SIZE = 6;
@@ -303,7 +332,7 @@ async function finishRefresh(
   ctx: Pick<TRPCContext, 'env'>,
   workspace: CloudAgentWorkspaceSummary,
   session: WorkspaceRootSession,
-  refresh: RefreshWorktreeChangesOutput,
+  refresh: WorktreeChangesRefreshResult,
   probed?: WorkspaceChangeStates
 ) {
   if (refresh.snapshot === null) {
@@ -319,7 +348,9 @@ async function finishRefresh(
     };
   }
   let states: WorkspaceChangeStates;
-  if (
+  if (refresh.states !== undefined && statesMatchSnapshot(refresh.snapshot, refresh.states)) {
+    states = { snapshot: refresh.snapshot, states: refresh.states };
+  } else if (
     probed?.snapshot != null &&
     refresh.status !== 'refreshed' &&
     probed.snapshot.revision === refresh.snapshot.revision &&
@@ -357,8 +388,10 @@ async function refreshSibling(
       changes: emptyChanges(workspace.workspaceId, 'not_captured'),
     };
   }
-  const refresh = refreshWorktreeChangesOutputSchema.parse(
-    await sessionStub(ctx, workspace, found.session).refreshWorktreeChanges()
+  const refresh = await parseSessionRefresh(
+    sessionStub(ctx, workspace, found.session).refreshWorktreeChanges({
+      includeChangeStates: true,
+    })
   );
   return await finishRefresh(ctx, workspace, found.session, refresh, found.value);
 }
@@ -375,10 +408,12 @@ export const refreshHostedWorkspaceChanges = protectedProcedure
         changes: emptyChanges(workspace.workspaceId, 'not_captured'),
       };
     }
-    let refresh: RefreshWorktreeChangesOutput;
+    let refresh: WorktreeChangesRefreshResult;
     try {
-      refresh = refreshWorktreeChangesOutputSchema.parse(
-        await sessionStub(ctx, workspace, first).refreshWorktreeChanges()
+      refresh = await parseSessionRefresh(
+        sessionStub(ctx, workspace, first).refreshWorktreeChanges({
+          includeChangeStates: true,
+        })
       );
     } catch (error) {
       if (siblings.length === 0) throw error;

@@ -302,6 +302,11 @@ export function buildPrOverviewQueryOptions(trpc: Trpc, scope: ProviderPrScope) 
   );
 }
 
+/** The canonical overview cache key, matching the read query above. */
+export function buildPrOverviewQueryKey(trpc: Trpc, scope: ProviderPrScope) {
+  return buildPrOverviewQueryOptions(trpc, scope).queryKey;
+}
+
 function githubChecksOptions(
   trpc: Trpc,
   input: { owner: string; repo: string; ref: string },
@@ -331,6 +336,11 @@ export function buildPrChecksQueryOptions(
   );
 }
 
+/** The canonical checks cache key, matching the read query above. */
+export function buildPrChecksQueryKey(trpc: Trpc, scope: ProviderPrScope, headSha: string) {
+  return buildPrChecksQueryOptions(trpc, scope, { headSha, enabled: true }).queryKey;
+}
+
 function githubFilesOptions(trpc: Trpc, input: ProviderPrTriple, enabled: boolean) {
   return trpc.githubPrReview.listFiles.infiniteQueryOptions(input, {
     staleTime: 30_000,
@@ -352,6 +362,11 @@ export function buildPrFilesQueryOptions(trpc: Trpc, scope: ProviderPrScope, ena
   );
 }
 
+/** The canonical files cache key, matching the read query above. */
+export function buildPrFilesQueryKey(trpc: Trpc, scope: ProviderPrScope) {
+  return buildPrFilesQueryOptions(trpc, scope, true).queryKey;
+}
+
 function githubThreadsOptions(trpc: Trpc, input: ProviderPrTriple) {
   return trpc.githubPrReview.listReviewThreads.infiniteQueryOptions(input, {
     staleTime: 15_000,
@@ -370,6 +385,11 @@ export function buildPrThreadsQueryOptions(trpc: Trpc, scope: ProviderPrScope) {
       getNextPageParam: nextProviderCursor,
     })
   );
+}
+
+/** The canonical review-threads cache key, matching the read query above. */
+export function buildPrThreadsQueryKey(trpc: Trpc, scope: ProviderPrScope) {
+  return buildPrThreadsQueryOptions(trpc, scope).queryKey;
 }
 
 export type PrFileLinesInput = { ref: string; path: string; startLine: number; endLine: number };

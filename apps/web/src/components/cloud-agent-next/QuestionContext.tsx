@@ -1,47 +1,78 @@
 'use client';
 
-import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
 
-type QuestionContextValue = {
-  questionRequestIds: Map<string, string>;
+export type PermissionResponse = 'once' | 'always' | 'reject';
+
+type InteractionContextValue = {
   cloudAgentSessionId: string | null;
   organizationId: string | null;
-  /** When set, QuestionToolCard routes through the session manager instead of tRPC. */
+  /** Supplied by the host to route card interactions through the session manager. */
   answerQuestion?: (requestId: string, answers: string[][]) => Promise<void>;
   rejectQuestion?: (requestId: string) => Promise<void>;
+  respondToPermission?: (requestId: string, response: PermissionResponse) => Promise<void>;
 };
 
-const QuestionContext = createContext<QuestionContextValue>({
-  questionRequestIds: new Map(),
+const InteractionContext = createContext<InteractionContextValue>({
   cloudAgentSessionId: null,
   organizationId: null,
 });
 
-export function useQuestionContext(): QuestionContextValue {
-  return useContext(QuestionContext);
-}
-
-type QuestionContextProviderProps = QuestionContextValue & {
+type InteractionContextProviderProps = InteractionContextValue & {
   children: ReactNode;
 };
 
-export function QuestionContextProvider({
-  questionRequestIds,
+export function InteractionContextProvider({
   cloudAgentSessionId,
   organizationId,
   answerQuestion,
   rejectQuestion,
+  respondToPermission,
   children,
-}: QuestionContextProviderProps) {
+}: InteractionContextProviderProps) {
   const value = useMemo(
     () => ({
-      questionRequestIds,
       cloudAgentSessionId,
       organizationId,
       answerQuestion,
       rejectQuestion,
+      respondToPermission,
     }),
-    [questionRequestIds, cloudAgentSessionId, organizationId, answerQuestion, rejectQuestion]
+    [cloudAgentSessionId, organizationId, answerQuestion, rejectQuestion, respondToPermission]
   );
-  return <QuestionContext.Provider value={value}>{children}</QuestionContext.Provider>;
+  return <InteractionContext.Provider value={value}>{children}</InteractionContext.Provider>;
+}
+
+export function useCloudAgentInteraction() {
+  const {
+    answerQuestion: answerQuestionOverride,
+    rejectQuestion: rejectQuestionOverride,
+    respondToPermission: respondToPermissionOverride,
+  } = useContext(InteractionContext);
+
+  const answerQuestion = useCallback(
+    async (requestId: string, answers: string[][]) => {
+      if (answerQuestionOverride) return answerQuestionOverride(requestId, answers);
+    },
+    [answerQuestionOverride]
+  );
+
+  const rejectQuestion = useCallback(
+    async (requestId: string) => {
+      if (rejectQuestionOverride) return rejectQuestionOverride(requestId);
+    },
+    [rejectQuestionOverride]
+  );
+
+  const respondToPermission = useCallback(
+    async (requestId: string, response: PermissionResponse) => {
+      if (respondToPermissionOverride) return respondToPermissionOverride(requestId, response);
+    },
+    [respondToPermissionOverride]
+  );
+
+  return useMemo(
+    () => ({ answerQuestion, rejectQuestion, respondToPermission }),
+    [answerQuestion, rejectQuestion, respondToPermission]
+  );
 }

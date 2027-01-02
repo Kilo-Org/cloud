@@ -1,22 +1,20 @@
 import { z } from 'zod';
 
-import { readRow, readRows, requireAccountId, type SshDatabase } from './database';
+import { sshKnownHosts } from '@/lib/persist/schema';
+
+import {
+  readRow,
+  readRows,
+  requireAccountId,
+  type SshDatabase,
+  sshRowSchema,
+  sshSelectColumns,
+} from './database';
 import { newId } from './id';
 
-const COLUMNS = `
-  id, host_pattern as hostPattern, key_algorithm as keyAlgorithm,
-  public_key_base64 as publicKeyBase64, fingerprint_sha256 as fingerprintSha256,
-  added_at as addedAt
-`;
+const COLUMNS = sshSelectColumns(sshKnownHosts);
 
-const knownHostRowSchema = z.object({
-  id: z.string(),
-  hostPattern: z.string(),
-  keyAlgorithm: z.string(),
-  publicKeyBase64: z.string(),
-  fingerprintSha256: z.string(),
-  addedAt: z.number(),
-});
+const knownHostRowSchema = sshRowSchema(sshKnownHosts);
 
 export type SshKnownHost = z.infer<typeof knownHostRowSchema>;
 
@@ -55,7 +53,8 @@ export function findKnownHosts(db: SshDatabase, hostPattern: string): SshKnownHo
   return readRows({
     db,
     source: `select ${COLUMNS} from ssh_known_hosts
-      where account_id = ? and host_pattern = ? order by key_algorithm`,
+      where account_id = ? and lower(host_pattern) = lower(?)
+      order by key_algorithm, rowid`,
     params: [accountId, hostPattern],
     schema: knownHostRowSchema,
   });

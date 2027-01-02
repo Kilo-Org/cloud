@@ -7,6 +7,8 @@ interface HttpResponse {
   readonly ok: boolean;
   readonly status: number;
   readonly text: () => Promise<string>;
+  /** Releases an unconsumed body without reading it. */
+  readonly cancel?: () => Promise<void>;
   /** Decoded body chunks. A caller that streams must supply this. */
   readonly stream?: () => AsyncIterable<string>;
 }

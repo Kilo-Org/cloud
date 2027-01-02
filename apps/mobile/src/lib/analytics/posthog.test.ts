@@ -647,17 +647,38 @@ describe('resumePostHog', () => {
     vi.useRealTimers();
   });
 
-  it('returns a Promise and unseals storage after the 110 ms debounce', async () => {
+  it('returns a Promise and unseals immediately on a clean cold start', async () => {
     const { resumePostHog } = await loadModule();
     const promise = resumePostHog();
     expect(promise).toBeInstanceOf(Promise);
-    expect(hoisted.storage.unsealPostHogStorage).not.toHaveBeenCalled();
-    // advanceTimersByTimeAsync processes microtasks (the await discardChain
-    // continuation), then the 110 ms setTimeout, then the microtask from the
-    // resolved setTimeout promise, so unsealPostHogStorage runs synchronously.
-    await vi.advanceTimersByTimeAsync(110);
-    expect(hoisted.storage.unsealPostHogStorage).toHaveBeenCalledTimes(1);
+    // No live client was ever discarded, so there is no pending debounced
+    // write to drain: resume unseals without scheduling a timer or purging.
     await promise;
+    expect(hoisted.storage.unsealPostHogStorage).toHaveBeenCalledTimes(1);
+    expect(hoisted.storage.purgePostHogPersistence).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('waits the full debounce and purges before unsealing after a live client is discarded', async () => {
+    const { initPostHog, discardPostHog, resumePostHog } = await loadModule();
+    initPostHog();
+    await discardPostHog();
+
+    const promise = resumePostHog();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    expect(hoisted.storage.purgePostHogPersistence).not.toHaveBeenCalled();
+    expect(hoisted.storage.unsealPostHogStorage).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(109);
+    expect(hoisted.storage.purgePostHogPersistence).not.toHaveBeenCalled();
+    expect(hoisted.storage.unsealPostHogStorage).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    await promise;
+
+    expect(hoisted.storage.purgePostHogPersistence).toHaveBeenCalledTimes(1);
+    expect(hoisted.storage.unsealPostHogStorage).toHaveBeenCalledTimes(1);
   });
 
   it('awaits active discard before unsealing', async () => {
@@ -687,9 +708,12 @@ describe('resumePostHog', () => {
   });
 
   it('awaits async purge before unsealing storage', async () => {
+    const { initPostHog, discardPostHog, resumePostHog } = await loadModule();
+    initPostHog();
+    await discardPostHog();
+
     const purgeGate = Promise.withResolvers<undefined>();
     hoisted.storage.purgePostHogPersistence.mockImplementationOnce(() => purgeGate.promise);
-    const { resumePostHog } = await loadModule();
     const promise = resumePostHog();
 
     await vi.advanceTimersByTimeAsync(110);

@@ -6,6 +6,7 @@ import { experimental_readRawConfig } from 'wrangler';
 import { parsePolicySources } from '../../src/policy/load';
 import { effectivePolicy, PolicySchema } from '../../src/policy/schema';
 import {
+  deriveAppPolicyGrants,
   deriveWorkerSecretPolicyGrants,
   renderWorkerSecretsModule,
 } from '../../scripts/compile-policies.mjs';
@@ -92,19 +93,17 @@ const DEPLOYMENT_CONFIGS: Readonly<Record<string, true>> = {
 
 /**
  * Names a reader still maps while its shipped policy grants no such secret. The migrated Workers
- * declare theirs in `WORKER_SECRET_CONTRACTS`; the remaining readers keep `INTERNAL_API_SECRET` or
- * `NEXTAUTH_SECRET` for a non-production arm: `kilo-code-review-worker` for its `legacy` caller
- * arm, `cloud-agent-next` for its local `pnpm dev` and e2e profiles, `auto-routing-benchmark` for
- * its local assignment signing, and `git-token-service` for its local shared-key git assertion.
- * Production mints every bot token at UTS and pins the STS sender, so the policy grants none of
- * them.
+ * declare theirs in `WORKER_SECRET_CONTRACTS`; the remaining readers keep `INTERNAL_API_SECRET`
+ * for a non-production arm: `kilo-code-review-worker` for its `legacy` caller arm,
+ * `cloud-agent-next` for its local `pnpm dev` and e2e profiles, and `auto-routing-benchmark` for
+ * its local assignment signing. Production mints every bot token at UTS and pins the STS sender,
+ * so the policy grants none of them.
  */
 const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
   'kilo-code-review-worker': ['INTERNAL_API_SECRET'],
   'cloudflare-gmail-push': ['INTERNAL_API_SECRET'],
   'cloud-agent-next': ['INTERNAL_API_SECRET'],
   'auto-routing-benchmark': ['INTERNAL_API_SECRET'],
-  'git-token-service': ['NEXTAUTH_SECRET'],
 };
 
 const migratedContracts = Object.entries(WORKER_SECRET_CONTRACTS);
@@ -166,8 +165,11 @@ describe('policy secrets match the reader that serves them', () => {
   });
 
   it('keeps the generated worker secret grants in sync with the shipped policy YAML sources', () => {
-    const grants = deriveWorkerSecretPolicyGrants(parsePolicySources(shippedPolicySources()));
-    const expected = renderWorkerSecretsModule(grants);
+    const documents = parsePolicySources(shippedPolicySources());
+    const expected = renderWorkerSecretsModule(
+      deriveWorkerSecretPolicyGrants(documents),
+      deriveAppPolicyGrants(documents)
+    );
     const generated = readFileSync(
       join(repoRoot, 'packages/sts-contracts/src/worker-secrets.generated.ts'),
       'utf8'

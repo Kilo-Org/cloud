@@ -165,6 +165,7 @@ function Sidebar({
   collapsible?: 'offcanvas' | 'icon' | 'none';
 }) {
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar();
+  const mobileOpenerRef = React.useRef<HTMLElement | null>(null);
 
   if (collapsible === 'none') {
     return (
@@ -185,6 +186,18 @@ function Sidebar({
     return (
       <Sheet open={openMobile} onOpenChange={setOpenMobile} {...props}>
         <SheetContent
+          onOpenAutoFocus={() => {
+            if (document.activeElement instanceof HTMLElement) {
+              mobileOpenerRef.current = document.activeElement;
+            }
+          }}
+          onCloseAutoFocus={event => {
+            const opener = mobileOpenerRef.current;
+            mobileOpenerRef.current = null;
+            if (!opener?.isConnected || opener === document.body) return;
+            event.preventDefault();
+            opener.focus();
+          }}
           data-sidebar="sidebar"
           data-slot="sidebar"
           data-mobile="true"

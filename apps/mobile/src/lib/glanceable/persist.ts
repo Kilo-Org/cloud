@@ -5,20 +5,24 @@ import {
   glanceableAgentsSnapshotSchema,
   isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   type GatedSecureStore,
   readGatedValueForUpdate,
   widgetSecureStore,
-  writeGatedValue,
 } from '@/lib/auth/secure-store-gated';
 import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 import {
+  _flushHomeWidgetMirrorForTests,
   _resetHomeWidgetDataForTests,
   _setHomeWidgetStoreForTests,
   applyHomeWidgetDataRestore,
+  parseStoredHomeWidgetRecord,
+  persistGlanceableSnapshot,
   readHomeWidgetDataForRestore,
+  type StoredHomeWidgetRecord,
 } from './home-widget-data';
 import { readSignedInScope, type SignedInScope } from './scope';
 
@@ -59,34 +63,6 @@ let localScopeKey: string | null = null;
 // its async read and only fills when it is unchanged, so a live publish during
 // the read can never be clobbered by a stale persisted record.
 let persistEpoch = 0;
-
-// What the disk mirror is known to hold. Until a SecureStore write succeeds
-// (or after one fails) the disk may hold an older record, so the next publish
-// must write; once a write succeeds an identical serialized snapshot is
-// skipped.
-type MirrorState = { status: 'unknown' } | { status: 'synced'; value: string };
-
-let mirrorState: MirrorState = { status: 'unknown' };
-
-// One in-flight SecureStore write with a single-slot queue holding only the
-// latest serialized snapshot made while it runs. Bursts therefore coalesce in
-// O(1) memory: the running write finishes, then at most one write of the
-// latest snapshot lands, and two rapid publishes can never reach the disk out
-// of order.
-type MirrorWriter =
-  | { status: 'idle' }
-  | {
-      status: 'running';
-      runningRaw: string;
-      queued: { value: string } | null;
-      promise: Promise<void>;
-    };
-
-let mirrorWriter: MirrorWriter = { status: 'idle' };
-
-// Bumped whenever the module resets, so a drain from an earlier test that
-// settles later cannot mutate state owned by the current one.
-let mirrorGeneration = 0;
 
 // True when the last restore could not read the persisted mirror. A null
 // in-memory snapshot then means "unknown", not "nothing persisted": the record
@@ -260,80 +236,7 @@ export function adoptGlanceableScopeKey(scopeKey: string): void {
   clearRestoredSignedInScope();
 }
 
-/**
- * One mirror write at a time. The snapshot carries its own scope key, so one
- * write is the whole record: a restart can never pair one publish's snapshot
- * with another publish's scope key. The in-memory snapshot is authoritative,
- * so a failed write is reported at warning level with the stable write
- * fingerprint and never rejects: a `void`-ed native rejection here would
- * surface as an unhandled error with no caller able to recover it. The widget
- * store's `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY` class keeps the mirror readable
- * while the phone is locked, so a background publish lands there; only a
- * device that has not been unlocked since boot refuses it, and the next
- * publish mirrors the frame again.
- */
-async function drainMirror(
-  running: Extract<MirrorWriter, { status: 'running' }>,
-  generation: number
-): Promise<void> {
-  for (;;) {
-    let raw = running.runningRaw;
-    // eslint-disable-next-line no-await-in-loop -- writes are serialized one at a time
-    const succeeded = await writeGatedValue(getSecureStore, GLANCEABLE_SNAPSHOT_KEY, raw);
-    if (generation !== mirrorGeneration) {
-      return;
-    }
-    mirrorState = succeeded ? { status: 'synced', value: raw } : { status: 'unknown' };
-    if (running.queued === null) {
-      if (mirrorWriter === running) {
-        mirrorWriter = { status: 'idle' };
-      }
-      return;
-    }
-    // A burst that returns to the value just settled (A -> B -> A) needs no
-    // second write: the disk already holds the latest serialized snapshot.
-    if (succeeded && running.queued.value === raw) {
-      running.queued = null;
-      if (mirrorWriter === running) {
-        mirrorWriter = { status: 'idle' };
-      }
-      return;
-    }
-    raw = running.queued.value;
-    running.runningRaw = raw;
-    running.queued = null;
-  }
-}
-
-function startMirror(raw: string): void {
-  const generation = mirrorGeneration;
-  const running: Extract<MirrorWriter, { status: 'running' }> = {
-    status: 'running',
-    runningRaw: raw,
-    queued: null,
-    promise: Promise.resolve(),
-  };
-  mirrorWriter = running;
-  running.promise = drainMirror(running, generation);
-}
-
-function mirrorSnapshot(raw: string): void {
-  if (mirrorWriter.status === 'running') {
-    // Keep the latest publish in the single slot, including one equal to the
-    // running write: a matching publish still needs to retry if that write
-    // fails, and drainMirror discards the duplicate only once it succeeds.
-    if (mirrorWriter.queued?.value !== raw) {
-      mirrorWriter.queued = { value: raw };
-    }
-    return;
-  }
-  if (mirrorState.status === 'synced' && mirrorState.value === raw) {
-    return;
-  }
-  startMirror(raw);
-}
-
-/** In-memory write plus a fire-and-forget SecureStore mirror. */
+/** In-memory write plus a delegated write to the canonical Home-widget record. */
 function persistSnapshot(snapshot: GlanceableAgentsSnapshot): void {
   persistEpoch += 1;
   snapshotWrittenInProcess = true;
@@ -343,7 +246,7 @@ function persistSnapshot(snapshot: GlanceableAgentsSnapshot): void {
   // process can act for without a keychain round trip — including a terminal
   // blank, whose key refuses every real scope's ask.
   localScopeKey = snapshot.scopeKey;
-  mirrorSnapshot(JSON.stringify(snapshot));
+  persistGlanceableSnapshot(snapshot);
 }
 
 /** How a record's scope key relates to the signed-in scope the restore read. */
@@ -370,6 +273,47 @@ function parseStoredSnapshot(raw: string): GlanceableAgentsSnapshot | null {
   } catch {
     return null;
   }
+}
+
+/** The generic snapshot carried by a canonical record, or its retained Home snapshot. */
+function genericSnapshotOf(record: StoredHomeWidgetRecord): GlanceableAgentsSnapshot {
+  return record.glanceableSnapshot ?? record.snapshot;
+}
+
+function isTerminalSnapshot(snapshot: GlanceableAgentsSnapshot): boolean {
+  return isTerminalGlanceableStatus(snapshot.status) || snapshot.scopeKey.startsWith('terminal:');
+}
+
+/**
+ * A terminal canonical record always supersedes the read-only legacy snapshot:
+ * the legacy key is never updated or cleared after the migration, so a legacy
+ * frame whose timestamp is ahead (built on a server clock or before the device
+ * clock moved back) must not resurrect after a privacy or sign-out blank.
+ * Otherwise choose the newer valid snapshot; an exact tie keeps the legacy
+ * record's answer.
+ */
+function selectRestoredSnapshot(
+  legacy: GlanceableAgentsSnapshot | null,
+  canonical: GlanceableAgentsSnapshot | null
+): GlanceableAgentsSnapshot | null {
+  if (canonical !== null && isTerminalSnapshot(canonical)) {
+    return canonical;
+  }
+  if (legacy === null) {
+    return canonical;
+  }
+  if (canonical === null) {
+    return legacy;
+  }
+  const legacyAt = parseTimestamp(legacy.updatedAt).getTime();
+  const canonicalAt = parseTimestamp(canonical.updatedAt).getTime();
+  if (canonicalAt > legacyAt) {
+    return canonical;
+  }
+  if (canonicalAt < legacyAt) {
+    return legacy;
+  }
+  return canonical.revision > legacy.revision ? canonical : legacy;
 }
 
 /**
@@ -434,17 +378,21 @@ async function runPersistedRestore(token: symbol): Promise<void> {
   // "not read yet" until this read lands too.
   restoresInFlight += 1;
   try {
-    // Snapshot, signed-in scope, and Home-widget records are independent
-    // SecureStore items: start all three reads before awaiting any of them so a
-    // cold restore is one keychain round trip instead of serial awaits.
-    const snapshotRead = readGatedValueForUpdate(getSecureStore, GLANCEABLE_SNAPSHOT_KEY);
-    const signedInScopeRead = readSignedInScope(getSecureStore());
+    // The canonical wide record, the legacy glanceable mirror, and the
+    // signed-in scope are independent SecureStore items: start them all before
+    // awaiting so a cold restore is one keychain round trip.
     const homeWidgetRestore = readHomeWidgetDataForRestore();
-    const snapshot = await snapshotRead;
-    // A mirror the keychain would not hand over — a locked device, or a read
-    // that failed — may still name an owner, so the uncertainty is recorded
-    // instead of the null snapshot reading as an empty mirror.
-    if (snapshot.status === 'unreadable') {
+    const legacySnapshotRead = readGatedValueForUpdate(getSecureStore, GLANCEABLE_SNAPSHOT_KEY);
+    const signedInScopeRead = readSignedInScope(getSecureStore());
+    const [homeRead, snapshot, authenticatedScope] = await Promise.all([
+      homeWidgetRestore.read,
+      legacySnapshotRead,
+      signedInScopeRead,
+    ]);
+    // A source the keychain would not hand over — a locked device, or a read
+    // that failed — may still name an owner, so either record makes the whole
+    // restore unavailable instead of reading as an empty mirror.
+    if (snapshot.status === 'unreadable' || homeRead.status === 'unreadable') {
       restoreUnavailable = true;
       return;
     }
@@ -452,14 +400,13 @@ async function runPersistedRestore(token: symbol): Promise<void> {
     if (persistEpoch !== startEpoch) {
       return;
     }
-    const stored = snapshot.value === null ? null : parseStoredSnapshot(snapshot.value);
-    const authenticatedScope = await signedInScopeRead;
-    // A live write that landed during the identity read owns the state, the
-    // same as one that landed during the record read: skip the fill rather than
-    // clobber it with what was read before it.
-    if (persistEpoch !== startEpoch) {
-      return;
-    }
+    const legacyStored = snapshot.value === null ? null : parseStoredSnapshot(snapshot.value);
+    const canonicalRecord =
+      homeRead.value === null ? null : parseStoredHomeWidgetRecord(homeRead.value);
+    const stored = selectRestoredSnapshot(
+      legacyStored,
+      canonicalRecord === null ? null : genericSnapshotOf(canonicalRecord)
+    );
     // An auth transition while the read was in flight already invalidates the
     // scope it may have captured, so only an unchanged epoch may retain it.
     if (currentAuthEpoch() === startAuthEpoch) {
@@ -580,18 +527,13 @@ export function _setGlanceableRestoreUnavailableForTests(unavailable: boolean): 
   restoreUnavailable = unavailable;
 }
 
-/** Settle the mirror chain so a case can assert what landed on disk. */
+/** Settle the canonical mirror chain so a case can assert what landed on disk. */
 export async function _flushGlanceableMirrorForTests(): Promise<void> {
-  if (mirrorWriter.status === 'running') {
-    await mirrorWriter.promise;
-  }
+  await _flushHomeWidgetMirrorForTests();
 }
 
 export function _resetGlanceablePersistForTests(): void {
   persistEpoch = 0;
-  mirrorGeneration += 1;
-  mirrorWriter = { status: 'idle' };
-  mirrorState = { status: 'unknown' };
   clearRestoredSignedInScope();
   lastSnapshot = null;
   restoredScope = 'none';

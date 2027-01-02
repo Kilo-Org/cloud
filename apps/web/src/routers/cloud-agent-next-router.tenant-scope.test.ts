@@ -5,6 +5,18 @@ import { describe, expect, it, beforeEach } from '@jest/globals';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import type { User } from '@kilocode/db/schema';
 import { cloudAgentNextRouter } from './cloud-agent-next-router';
+import type * as CloudAgentAttachmentsModule from '@/lib/r2/cloud-agent-attachments';
+import type * as PendingUploadsModule from '@/lib/r2/cloud-agent-pending-uploads';
+import type * as CloudAgentClientModule from '@/lib/cloud-agent-next/cloud-agent-client';
+import type * as PreviewWorktreeAccessModule from '@/lib/cloud-agent-next/preview-worktree-access';
+import type * as RequestControlTokenModule from '@/lib/cloud-agent-next/request-control-token';
+import type * as ScopedBrowserReadModule from '@/lib/cloud-agent-next/scoped-browser-read';
+import type * as WorktreeReviewAccessModule from '@/lib/cloud-agent-next/worktree-review-access';
+import type * as GitHubIntegrationHelpersModule from '@/lib/cloud-agent/github-integration-helpers';
+import type * as GitLabIntegrationHelpersModule from '@/lib/cloud-agent/gitlab-integration-helpers';
+import type * as OrderRepositoriesModule from '@/lib/cloud-agent/order-repositories';
+import type * as SessionOwnershipModule from '@/lib/cloud-agent/session-ownership';
+import type * as BalanceModule from '@kilocode/web-shared/lib/user/balance';
 
 const USER_ID = 'user-1';
 const ORG_A = '11111111-1111-4111-8111-111111111111';
@@ -15,55 +27,105 @@ const MESSAGE_UUID = '12345678-1234-4234-9234-123456789abc';
 const ATTACHMENT_ID = '87654321-4321-4321-8321-cba987654321';
 const HOST_TEMPLATE = 'p{port}-11111111111141118111111111111111.preview.test';
 
-const mockCreateCloudAgentControlToken = jest.fn(async () => 'legacy-control-token');
-const mockGetPreviewOptions = jest.fn(
-  async (_input: {
-    cloudAgentSessionId?: string;
-    worktreeId?: string;
-    organizationId?: string;
-  }) => ({ enabled: true as boolean, hostTemplate: HOST_TEMPLATE })
+const mockCreateCloudAgentControlToken = jest.fn<
+  ReturnType<typeof RequestControlTokenModule.createCloudAgentControlToken>,
+  Parameters<typeof RequestControlTokenModule.createCloudAgentControlToken>
+>(async () => 'legacy-control-token');
+const mockGetPreviewOptions = jest.fn<
+  ReturnType<CloudAgentClientModule.CloudAgentNextClient['getPreviewOptions']>,
+  Parameters<CloudAgentClientModule.CloudAgentNextClient['getPreviewOptions']>
+>(async () => ({
+  enabled: true,
+  hostTemplate: HOST_TEMPLATE,
+}));
+const mockGenerateUploadUrl = jest.fn<
+  ReturnType<typeof CloudAgentAttachmentsModule.generateCloudAgentAttachmentUploadUrl>,
+  Parameters<typeof CloudAgentAttachmentsModule.generateCloudAgentAttachmentUploadUrl>
+>(async () => ({
+  signedUrl: 'signed',
+  key: 'key',
+  expiresAt: 'expires',
+}));
+const mockGenerateDownloadUrl = jest.fn<
+  ReturnType<typeof CloudAgentAttachmentsModule.generateCloudAgentAttachmentDownloadUrl>,
+  Parameters<typeof CloudAgentAttachmentsModule.generateCloudAgentAttachmentDownloadUrl>
+>(async () => ({
+  signedUrl: 'signed',
+  key: 'key',
+  expiresAt: 'expires',
+}));
+const mockReleasePendingUploads = jest.fn<
+  ReturnType<typeof PendingUploadsModule.releasePendingUploads>,
+  Parameters<typeof PendingUploadsModule.releasePendingUploads>
+>(async () => {});
+const mockGetBalanceForUser = jest.fn<
+  ReturnType<typeof BalanceModule.getBalanceForUser>,
+  Parameters<typeof BalanceModule.getBalanceForUser>
+>(async () => ({
+  balance: 10,
+  microdollars_used: 0,
+  total_microdollars_acquired: 0,
+  next_credit_expiration_at: null,
+}));
+const mockFetchGitHubRepositoriesForUser = jest.fn<
+  ReturnType<typeof GitHubIntegrationHelpersModule.fetchGitHubRepositoriesForUser>,
+  Parameters<typeof GitHubIntegrationHelpersModule.fetchGitHubRepositoriesForUser>
+>(async () => ({
+  repositories: [],
+  integrationInstalled: false,
+  syncedAt: null,
+}));
+const mockFetchGitLabRepositoriesForUser = jest.fn<
+  ReturnType<typeof GitLabIntegrationHelpersModule.fetchGitLabRepositoriesForUser>,
+  Parameters<typeof GitLabIntegrationHelpersModule.fetchGitLabRepositoriesForUser>
+>(async () => ({
+  repositories: [],
+  integrationInstalled: false,
+  syncedAt: null,
+}));
+const mockFetchRepositoryUsageByKey = jest.fn<
+  ReturnType<typeof OrderRepositoriesModule.fetchRepositoryUsageByKey>,
+  Parameters<typeof OrderRepositoriesModule.fetchRepositoryUsageByKey>
+>(async () => null);
+const mockSortRepositoriesByUsage = jest.fn(
+  <T extends { fullName: string }>(params: {
+    platform: 'github' | 'gitlab' | 'bitbucket';
+    repositories: T[];
+    usageByKey: Map<string, { count: number; latestUsedAt: string }> | null | undefined;
+    gitlabInstanceUrl?: string;
+  }): T[] => params.repositories
 );
-const mockGenerateUploadUrl = jest.fn(async () => ({
-  signedUrl: 'signed',
-  key: 'key',
-  expiresAt: 'expires',
-}));
-const mockGenerateDownloadUrl = jest.fn(async () => ({
-  signedUrl: 'signed',
-  key: 'key',
-  expiresAt: 'expires',
-}));
-const mockReleasePendingUploads = jest.fn(async () => {});
-const mockGetBalanceForUser = jest.fn(async () => ({ balance: 10 }));
-const mockFetchGitHubRepositoriesForUser = jest.fn(async () => ({
-  repositories: [],
-  integrationInstalled: false,
-  syncedAt: null,
-}));
-const mockFetchGitLabRepositoriesForUser = jest.fn(async () => ({
-  repositories: [],
-  integrationInstalled: false,
-  syncedAt: null,
-}));
-const mockFetchRepositoryUsageByKey = jest.fn(async () => null);
-const mockSortRepositoriesByUsage = jest.fn(({ repositories }: any) => repositories);
-const mockVerifyUserOwnsSession = jest.fn(async () => ({
+const mockVerifyUserOwnsSession = jest.fn<
+  ReturnType<typeof SessionOwnershipModule.verifyUserOwnsSessionV2ByCloudAgentId>,
+  Parameters<typeof SessionOwnershipModule.verifyUserOwnsSessionV2ByCloudAgentId>
+>(async () => ({
   kiloSessionId: 'ses_12345678901234567890123456',
 }));
-const mockAssertSessionWorktree = jest.fn(async () => {});
-const mockVerifyUserOwnsPreviewWorktree = jest.fn(async () => true);
-const mockQueryScopedPreviewOptions = jest.fn(async () => ({
+const mockAssertSessionWorktree = jest.fn<
+  ReturnType<typeof WorktreeReviewAccessModule.assertSessionWorktree>,
+  Parameters<typeof WorktreeReviewAccessModule.assertSessionWorktree>
+>(async () => {});
+const mockVerifyUserOwnsPreviewWorktree = jest.fn<
+  ReturnType<typeof PreviewWorktreeAccessModule.verifyUserOwnsPreviewWorktree>,
+  Parameters<typeof PreviewWorktreeAccessModule.verifyUserOwnsPreviewWorktree>
+>(async () => true);
+const mockQueryScopedPreviewOptions = jest.fn<
+  ReturnType<typeof ScopedBrowserReadModule.queryScopedPreviewOptions>,
+  Parameters<typeof ScopedBrowserReadModule.queryScopedPreviewOptions>
+>(async () => ({
   enabled: true as const,
   hostTemplate: HOST_TEMPLATE,
 }));
 
 jest.mock('@/lib/cloud-agent-next/request-control-token', () => ({
-  createCloudAgentControlToken: (...args: unknown[]) =>
-    mockCreateCloudAgentControlToken(...(args as [])),
+  createCloudAgentControlToken: (
+    ...args: Parameters<typeof RequestControlTokenModule.createCloudAgentControlToken>
+  ) => mockCreateCloudAgentControlToken(...args),
 }));
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(() => ({
-    getPreviewOptions: (input: { organizationId?: string }) => mockGetPreviewOptions(input),
+    getPreviewOptions: (input: CloudAgentClientModule.GetPreviewOptionsInput) =>
+      mockGetPreviewOptions(input),
     listWorkspaceArtifacts: jest.fn(),
     getWorkspaceArtifactDownloadUrl: jest.fn(),
     deleteWorkspaceArtifact: jest.fn(),
@@ -77,14 +139,19 @@ jest.mock('@/lib/cloud-agent-next/balance-check-eligibility', () => ({
   computeCloudAgentNextBalanceCheckEligibility: jest.fn(),
 }));
 jest.mock('@/lib/cloud-agent-next/scoped-browser-read', () => ({
-  queryScopedPreviewOptions: (...args: unknown[]) => mockQueryScopedPreviewOptions(...(args as [])),
+  queryScopedPreviewOptions: (
+    ...args: Parameters<typeof ScopedBrowserReadModule.queryScopedPreviewOptions>
+  ) => mockQueryScopedPreviewOptions(...args),
 }));
 jest.mock('@/lib/cloud-agent-next/worktree-review-access', () => ({
-  assertSessionWorktree: (...args: unknown[]) => mockAssertSessionWorktree(...(args as [])),
+  assertSessionWorktree: (
+    ...args: Parameters<typeof WorktreeReviewAccessModule.assertSessionWorktree>
+  ) => mockAssertSessionWorktree(...args),
 }));
 jest.mock('@/lib/cloud-agent-next/preview-worktree-access', () => ({
-  verifyUserOwnsPreviewWorktree: (...args: unknown[]) =>
-    mockVerifyUserOwnsPreviewWorktree(...(args as [])),
+  verifyUserOwnsPreviewWorktree: (
+    ...args: Parameters<typeof PreviewWorktreeAccessModule.verifyUserOwnsPreviewWorktree>
+  ) => mockVerifyUserOwnsPreviewWorktree(...args),
 }));
 jest.mock('@/lib/cloud-agent/preview-open-url', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/cloud-agent/preview-open-url'),
@@ -99,35 +166,48 @@ jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   isFeatureFlagEnabledOrDevelopment: jest.fn(async () => false),
 }));
 jest.mock('@kilocode/web-shared/lib/user/balance', () => ({
-  getBalanceForUser: (...args: unknown[]) => mockGetBalanceForUser(...(args as [])),
+  getBalanceForUser: (...args: Parameters<typeof BalanceModule.getBalanceForUser>) =>
+    mockGetBalanceForUser(...args),
 }));
 jest.mock('@/lib/cloud-agent/github-integration-helpers', () => ({
-  fetchGitHubRepositoriesForUser: (...args: unknown[]) =>
-    mockFetchGitHubRepositoriesForUser(...(args as [])),
+  fetchGitHubRepositoriesForUser: (
+    ...args: Parameters<typeof GitHubIntegrationHelpersModule.fetchGitHubRepositoriesForUser>
+  ) => mockFetchGitHubRepositoriesForUser(...args),
 }));
 jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
   buildGitLabCloneUrl: jest.fn(),
-  fetchGitLabRepositoriesForUser: (...args: unknown[]) =>
-    mockFetchGitLabRepositoriesForUser(...(args as [])),
+  fetchGitLabRepositoriesForUser: (
+    ...args: Parameters<typeof GitLabIntegrationHelpersModule.fetchGitLabRepositoriesForUser>
+  ) => mockFetchGitLabRepositoriesForUser(...args),
   getGitLabInstanceUrlForUser: jest.fn(),
 }));
 jest.mock('@/lib/cloud-agent/order-repositories', () => ({
-  fetchRepositoryUsageByKey: (...args: unknown[]) => mockFetchRepositoryUsageByKey(...(args as [])),
-  sortRepositoriesByUsage: (...args: unknown[]) => mockSortRepositoriesByUsage(...(args as [any])),
+  fetchRepositoryUsageByKey: (
+    ...args: Parameters<typeof OrderRepositoriesModule.fetchRepositoryUsageByKey>
+  ) => mockFetchRepositoryUsageByKey(...args),
+  sortRepositoriesByUsage: <T extends { fullName: string }>(
+    ...args: Parameters<typeof OrderRepositoriesModule.sortRepositoriesByUsage<T>>
+  ) => mockSortRepositoriesByUsage(...args),
+  REPOSITORY_SEARCH_MAX_LENGTH: 200,
+  REPOSITORY_PAGE_MAX_LIMIT: 100,
 }));
 jest.mock('@/lib/r2/cloud-agent-attachments', () => ({
-  generateCloudAgentAttachmentUploadUrl: (...args: unknown[]) =>
-    mockGenerateUploadUrl(...(args as [])),
-  generateCloudAgentAttachmentDownloadUrl: (...args: unknown[]) =>
-    mockGenerateDownloadUrl(...(args as [])),
+  generateCloudAgentAttachmentUploadUrl: (
+    ...args: Parameters<typeof CloudAgentAttachmentsModule.generateCloudAgentAttachmentUploadUrl>
+  ) => mockGenerateUploadUrl(...args),
+  generateCloudAgentAttachmentDownloadUrl: (
+    ...args: Parameters<typeof CloudAgentAttachmentsModule.generateCloudAgentAttachmentDownloadUrl>
+  ) => mockGenerateDownloadUrl(...args),
 }));
 jest.mock('@/lib/r2/cloud-agent-pending-uploads', () => ({
   linkAttachmentsForDispatch: jest.fn(),
-  releasePendingUploads: (...args: unknown[]) => mockReleasePendingUploads(...(args as [])),
+  releasePendingUploads: (...args: Parameters<typeof PendingUploadsModule.releasePendingUploads>) =>
+    mockReleasePendingUploads(...args),
 }));
 jest.mock('@/lib/cloud-agent/session-ownership', () => ({
-  verifyUserOwnsSessionV2ByCloudAgentId: (...args: unknown[]) =>
-    mockVerifyUserOwnsSession(...(args as [])),
+  verifyUserOwnsSessionV2ByCloudAgentId: (
+    ...args: Parameters<typeof SessionOwnershipModule.verifyUserOwnsSessionV2ByCloudAgentId>
+  ) => mockVerifyUserOwnsSession(...args),
 }));
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getIntegrationForOwner: jest.fn(),
@@ -175,7 +255,12 @@ beforeEach(() => {
     expiresAt: 'expires',
   });
   mockReleasePendingUploads.mockResolvedValue(undefined);
-  mockGetBalanceForUser.mockResolvedValue({ balance: 10 });
+  mockGetBalanceForUser.mockResolvedValue({
+    balance: 10,
+    microdollars_used: 0,
+    total_microdollars_acquired: 0,
+    next_credit_expiration_at: null,
+  });
   mockFetchGitHubRepositoriesForUser.mockResolvedValue({
     repositories: [],
     integrationInstalled: false,
@@ -186,7 +271,9 @@ beforeEach(() => {
     integrationInstalled: false,
     syncedAt: null,
   });
-  mockSortRepositoriesByUsage.mockImplementation(({ repositories }: any) => repositories);
+  mockSortRepositoriesByUsage.mockImplementation(
+    <T extends { fullName: string }>({ repositories }: { repositories: T[] }) => repositories
+  );
   mockVerifyUserOwnsSession.mockResolvedValue({
     kiloSessionId: 'ses_12345678901234567890123456',
   });

@@ -18,6 +18,8 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { readBoundedJson } from '@/lib/auth/bounded-json';
+import type * as BoundedJson from '@/lib/auth/bounded-json';
 import { __test__ as rateLimitTest } from '@/lib/auth/firewall-rate-limit';
 import { createSignedToken } from '@/lib/signed-token';
 import { createPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
@@ -62,6 +64,10 @@ jest.mock('@/lib/organizations/organization-member-search', () => {
     isDirectOrganizationMember: jest.fn(actual.isDirectOrganizationMember),
   };
 });
+jest.mock('@/lib/auth/bounded-json', () => {
+  const actual = jest.requireActual<typeof BoundedJson>('@/lib/auth/bounded-json');
+  return { ...actual, readBoundedJson: jest.fn(actual.readBoundedJson) };
+});
 
 const mockCheckRateLimit = jest.mocked(checkRateLimit);
 const mockCaptureMessage = jest.mocked(captureMessage);
@@ -69,6 +75,7 @@ const mockIsUserBlacklistedByDomain = jest.mocked(isUserBlacklistedByDomain);
 const mockAssertOrganizationSso = jest.mocked(assertOrganizationSso);
 const mockFindOrganizationMembers = jest.mocked(findOrganizationMembers);
 const mockIsDirectOrganizationMember = jest.mocked(isDirectOrganizationMember);
+const mockReadBoundedJson = jest.mocked(readBoundedJson);
 
 /** The production Pages deployment. */
 const PAGES_PROD = 'pages';
@@ -192,11 +199,13 @@ describe('POST /api/pages-auth/organization-members', () => {
       [await searchBody(), STS_BEARER],
       [await searchBody(), null],
       ['not json', STS_BEARER],
+      [JSON.stringify({ oversized: 'x'.repeat(64 * 1024) }), STS_BEARER],
     ] as const) {
       const response = await call(body, credential);
       expect(response.status).toBe(404);
       expect(await response.json()).toEqual({ error: 'not_found' });
     }
+    expect(verifyServiceToken).not.toHaveBeenCalled();
     expect(mockCheckRateLimit).not.toHaveBeenCalled();
   });
 
@@ -282,6 +291,108 @@ describe('POST /api/pages-auth/organization-members', () => {
 
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'invalid_request' });
+  });
+
+  test('refuses an oversized JSON body with 413 before authenticating the caller', async () => {
+    const response = await call(
+      JSON.stringify({ ...(await searchBody()), ignored: 'x'.repeat(64 * 1024) })
+    );
+
+    expect(response.status).toBe(413);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'invalid_request' });
+    expect(verifyServiceToken).not.toHaveBeenCalled();
+    expect(mockCheckRateLimit).not.toHaveBeenCalled();
+  });
+
+  test('refuses a declared Content-Length above 64 KiB with 413', async () => {
+    const response = await POST(
+      new NextRequest('https://example.test/api/pages-auth/organization-members', {
+        method: 'POST',
+        body: JSON.stringify(await searchBody()),
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(64 * 1024 + 1),
+          Authorization: `Bearer ${STS_BEARER}`,
+        },
+      })
+    );
+
+    expect(response.status).toBe(413);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'invalid_request' });
+    expect(verifyServiceToken).not.toHaveBeenCalled();
+    expect(mockCheckRateLimit).not.toHaveBeenCalled();
+  });
+
+  test('refuses a chunked oversized stream with 413 and cancels it early', async () => {
+    let pulled = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new Uint8Array(32 * 1024).fill(0x78));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body,
+      duplex: 'half',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${STS_BEARER}`,
+      },
+    };
+
+    const response = await POST(
+      new Request('https://example.test/api/pages-auth/organization-members', init)
+    );
+
+    expect(response.status).toBe(413);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'invalid_request' });
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThanOrEqual(4);
+    expect(verifyServiceToken).not.toHaveBeenCalled();
+    expect(mockCheckRateLimit).not.toHaveBeenCalled();
+  });
+
+  test('refuses an unreadable stream with 400', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error('stream failed'));
+      },
+    });
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body,
+      duplex: 'half',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${STS_BEARER}`,
+      },
+    };
+
+    const response = await POST(
+      new Request('https://example.test/api/pages-auth/organization-members', init)
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'invalid_request' });
+    expect(verifyServiceToken).not.toHaveBeenCalled();
+    expect(mockCheckRateLimit).not.toHaveBeenCalled();
+  });
+
+  test('rethrows unexpected body read failures', async () => {
+    mockReadBoundedJson.mockRejectedValueOnce(new Error('body read failed'));
+
+    await expect(call(await searchBody())).rejects.toThrow('body read failed');
+    expect(verifyServiceToken).not.toHaveBeenCalled();
+    expect(mockCheckRateLimit).not.toHaveBeenCalled();
   });
 
   test.each(['not-an-email', 'user@localhost', 'a b@example.com'])(

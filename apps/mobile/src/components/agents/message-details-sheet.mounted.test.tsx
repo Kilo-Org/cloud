@@ -1,12 +1,13 @@
 /* eslint-disable max-lines -- The mounted sheet suite shares native boundaries across actions, selection, and announcements. */
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { type ComponentProps, createElement, type ReactElement } from 'react';
-import { ScrollView } from 'react-native';
+import { Platform, ScrollView } from 'react-native';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import type * as AnnounceModule from '@/lib/a11y/announce';
 
 import { SheetHeader } from '@/components/sheet-header';
 import { SelectableText } from '@/components/ui/selectable-text';
@@ -28,6 +29,9 @@ const native = vi.hoisted(() => ({
   writes: 0,
   gate: null as Promise<unknown> | null,
 }));
+const a11yMock = vi.hoisted(() => ({
+  requestA11yFocus: vi.fn<(ref: { current: unknown }) => boolean>(() => true),
+}));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ background: '#000', mutedForeground: '#999' }),
 }));
@@ -42,6 +46,7 @@ vi.mock('@/components/ui/icons', () => ({
 vi.mock('react-native', () => ({
   AccessibilityInfo: { announceForAccessibility: native.announce },
   ActivityIndicator: 'ActivityIndicator',
+  BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
   ScrollView: 'ScrollView',
   Pressable: 'Pressable',
   View: 'View',
@@ -71,6 +76,10 @@ vi.mock('@/lib/trpc', () => ({
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: vi.fn(), error: vi.fn() },
 }));
+vi.mock('@/lib/a11y/announce', async importOriginal => {
+  const actual = await importOriginal<typeof AnnounceModule>();
+  return { ...actual, requestA11yFocus: a11yMock.requestA11yFocus };
+});
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
 }));
@@ -84,9 +93,16 @@ vi.mock('@/components/centered-state-surface', () => ({ StateSurface: 'View' }))
 vi.mock('@/components/ui/activity-indicator', () => ({
   ActivityIndicator: 'ActivityIndicator',
 }));
-vi.mock('@/components/sheet-header', () => ({
-  SheetHeader: 'SheetHeader',
-}));
+vi.mock('@/components/sheet-header', async () => {
+  const React = await import('react');
+  return {
+    SheetHeader: ({
+      titleRef,
+      ...props
+    }: Record<string, unknown> & { titleRef?: React.Ref<unknown> }) =>
+      React.createElement('SheetHeader', { ...props, ref: titleRef }),
+  };
+});
 vi.mock('@/components/ui/text', async () => {
   const React = await import('react');
   return {
@@ -118,11 +134,14 @@ vi.mock('expo-haptics', () => ({
 vi.mock('sonner-native', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 beforeEach(() => {
+  (Platform as { OS: string }).OS = 'ios';
   native.clipboard = '';
   native.copyFails = false;
   native.announce.mockClear();
   native.writes = 0;
   native.gate = null;
+  a11yMock.requestA11yFocus.mockReset();
+  a11yMock.requestA11yFocus.mockReturnValue(true);
 });
 
 type SheetOverrides = Partial<ComponentProps<typeof MessageDetailsSheet>>;
@@ -408,6 +427,53 @@ describe('MessageDetailsSheet mounted', () => {
     await unmount(renderer);
   });
 
+  it('announces Copy success and failure once on iOS and exposes a polite live region on Android', async () => {
+    const message = storedMessage(assistantInfo(), [textPart('copy this response')]);
+    const renderer = await mountSheet(message);
+    const feedback = () => findByTestID(renderer.root, 'message-details-copy-feedback')[0];
+    const pressCopy = async () => {
+      await act(async () => {
+        press(findByTestID(renderer.root, 'message-details-copy')[0]);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
+    await pressCopy();
+    expect(feedback()?.props.children).toBe('Copied to clipboard');
+    expect(feedback()?.props.accessibilityLiveRegion).toBeUndefined();
+    expect(native.announce.mock.calls).toEqual([['Copied to clipboard']]);
+
+    native.copyFails = true;
+    await pressCopy();
+    expect(feedback()?.props.children).toBe('Could not copy to clipboard');
+    expect(feedback()?.props.accessibilityLiveRegion).toBeUndefined();
+    expect(native.announce.mock.calls).toEqual([
+      ['Copied to clipboard'],
+      ['Could not copy to clipboard'],
+    ]);
+
+    await unmount(renderer);
+
+    (Platform as { OS: string }).OS = 'android';
+    native.announce.mockClear();
+    native.copyFails = false;
+    const androidRenderer = await mountSheet(message);
+    await act(async () => {
+      press(findByTestID(androidRenderer.root, 'message-details-copy')[0]);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const androidFeedback = findByTestID(androidRenderer.root, 'message-details-copy-feedback')[0];
+    expect(androidFeedback?.props.children).toBe('Copied to clipboard');
+    expect(androidFeedback?.props.accessibilityLiveRegion).toBe('polite');
+    expect(native.announce).not.toHaveBeenCalled();
+
+    await unmount(androidRenderer);
+  });
+
   it('overlays the Copy outcome on a reserve holding both translated copies so a settlement moves no control', async () => {
     const renderer = await mountSheet(
       storedMessage(assistantInfo(), [textPart('copy this response')])
@@ -571,6 +637,49 @@ describe('MessageDetailsSheet mounted', () => {
     await unmount(renderer);
   });
 
+  it('does not serialize tool inputs until the Select text view opens', async () => {
+    let serializations = 0;
+    const message = storedMessage(assistantInfo(), [
+      {
+        id: 'p-tool',
+        sessionID: 'ses-1',
+        messageID: 'msg-1',
+        type: 'tool',
+        callID: 'call-1',
+        tool: 'bash',
+        state: {
+          status: 'completed',
+          input: {
+            command: 'echo hi',
+            toJSON() {
+              serializations += 1;
+              return { command: 'echo hi' };
+            },
+          },
+          output: 'hi',
+          title: 'bash',
+          metadata: {},
+          time: { start: 1, end: 2 },
+        },
+      },
+    ]);
+    const renderer = await mountSheet(message);
+
+    expect(findByTestID(renderer.root, 'message-details-select-text')).toHaveLength(1);
+    expect(serializations).toBe(0);
+
+    await act(async () => {
+      await Promise.resolve();
+      press(findByTestID(renderer.root, 'message-details-select-text')[0]);
+    });
+
+    expect(serializations).toBeGreaterThan(0);
+    const selectable = renderer.root.findAll(node => node.type === SelectableText);
+    expect(selectable[0]?.props.children).toContain('echo hi');
+
+    await unmount(renderer);
+  });
+
   it('offers Select text, without Copy message, for a finished reasoning-only message', async () => {
     const message = storedMessage(assistantInfo(), [
       {
@@ -671,6 +780,63 @@ describe('MessageDetailsSheet mounted', () => {
     const selectable = renderer.root.findAll(node => node.type === SelectableText);
     expect(selectable).toHaveLength(1);
     expect(selectable[0]?.props.children).toBe('selectable body');
+
+    await unmount(renderer);
+  });
+
+  it('moves assistive focus into the Select text heading and restores it to the Select text button', async () => {
+    const renderer = await mountSheet(storedMessage(userInfo(), [textPart('selectable body')]));
+    a11yMock.requestA11yFocus.mockClear();
+
+    await act(async () => {
+      await Promise.resolve();
+      press(findByTestID(renderer.root, 'message-details-select-text')[0]);
+    });
+
+    expect(a11yMock.requestA11yFocus).toHaveBeenCalledTimes(1);
+    const headingRef = a11yMock.requestA11yFocus.mock.calls[0]?.[0];
+    expect(headingRef?.current).not.toBeNull();
+    const selectHeader = renderer.root.findAll(node => node.type === SheetHeader)[0];
+    expect(selectHeader?.props.titleRef).toBe(headingRef);
+
+    const sheet = renderer.root.findAll(node => (node.type as string) === 'BottomSheet')[0];
+    const onClose = sheet?.props.onClose as (() => void) | undefined;
+    await act(async () => {
+      await Promise.resolve();
+      onClose?.();
+    });
+
+    expect(a11yMock.requestA11yFocus).toHaveBeenCalledTimes(2);
+    const buttonRef = a11yMock.requestA11yFocus.mock.calls[1]?.[0];
+    expect(buttonRef?.current).not.toBeNull();
+    expect(buttonRef).not.toBe(headingRef);
+
+    await unmount(renderer);
+  });
+
+  it('resets Select text on hide without requesting focus on the hidden details button', async () => {
+    const message = storedMessage(userInfo(), [textPart('selectable body')]);
+    const renderer = await mountSheet(message);
+
+    await act(async () => {
+      await Promise.resolve();
+      press(findByTestID(renderer.root, 'message-details-select-text')[0]);
+    });
+    expect(a11yMock.requestA11yFocus).toHaveBeenCalledTimes(1);
+    a11yMock.requestA11yFocus.mockClear();
+
+    await act(async () => {
+      renderer.update(sheetElement(message, { visible: false }));
+      await Promise.resolve();
+    });
+    expect(a11yMock.requestA11yFocus).not.toHaveBeenCalled();
+    expect(headerTitles(renderer)).toContain('Message details');
+
+    await act(async () => {
+      renderer.update(sheetElement(message));
+      await Promise.resolve();
+    });
+    expect(a11yMock.requestA11yFocus).not.toHaveBeenCalled();
 
     await unmount(renderer);
   });

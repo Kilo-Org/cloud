@@ -11,10 +11,16 @@ import {
   useImperativeHandle,
 } from 'react';
 import { type Href } from 'expo-router';
+import { type QueryClient, useInfiniteQuery } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act, type ReactTestInstance } from '@/test/renderer';
-import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
+import {
+  createTestQueryClient,
+  renderWithProviders,
+  type RenderWithProvidersResult,
+  waitFor,
+} from '@/test/render-with-providers';
 
 import { type Invoice } from '@/components/invoice-list-row';
 
@@ -108,7 +114,8 @@ vi.mock('@/components/ui/refresh-control', () => ({ RefreshControl: 'RefreshCont
 vi.mock('@/components/ui/refresh-progress', () => ({ RefreshProgress: 'RefreshProgress' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
+const announcingToast = vi.hoisted(() => ({ error: vi.fn() }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast }));
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   getCommittedConnectivityStatus: () => 'online',
   useCommittedConnectivityStatus: () => 'online',
@@ -122,6 +129,97 @@ vi.mock('@/lib/utils', () => ({
 }));
 
 type PullControl = ReactElement<{ refreshing: boolean; onRefresh: () => void }>;
+
+const REFRESH_KEY = [['organizations', 'invoicesPageSentinel']] as const;
+const INVOICES_QUERY_KEY = [
+  ...REFRESH_KEY,
+  { input: { organizationId: 'org-1', period: 'year' }, type: 'query' },
+] as const;
+const DEAD_SIBLING_KEY = [
+  ...REFRESH_KEY,
+  { input: { organizationId: 'org-dead', period: 'year' }, type: 'query' },
+] as const;
+
+type InvoicePage = { entries: readonly Invoice[]; nextCursor: string | null; hasMore: boolean };
+
+function invoiceOf(id: string): Invoice {
+  return {
+    id,
+    number: `KL-${id}`,
+    status: 'paid',
+    amount_due: 1200,
+    currency: 'usd',
+    created: 1_791_000_000,
+    hosted_invoice_url: null,
+    invoice_pdf: null,
+  };
+}
+
+function pageOf(ids: readonly string[], nextCursor: string | null = null): InvoicePage {
+  return { entries: ids.map(id => invoiceOf(id)), nextCursor, hasMore: nextCursor !== null };
+}
+
+function InvoiceListHarness({
+  requests,
+  answer,
+}: {
+  requests: unknown[];
+  answer: (pageParam: unknown) => Promise<InvoicePage>;
+}) {
+  const query = useInfiniteQuery({
+    queryKey: INVOICES_QUERY_KEY,
+    queryFn: ({ pageParam }) => {
+      requests.push(pageParam);
+      return answer(pageParam);
+    },
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage: InvoicePage) => lastPage.nextCursor ?? undefined,
+    maxPages: 5,
+    staleTime: Infinity,
+    retry: false,
+  });
+  const pages = query.data?.pages ?? [];
+  const entries = pages.flatMap(page => page.entries);
+  return (
+    <InvoiceListScreen
+      title="organization.invoices.title"
+      backFallback={'/' as Href}
+      query={query}
+      refreshQueryKey={REFRESH_KEY}
+      entries={entries}
+      hasMore={false}
+      isRetentionLimited={false}
+      emptyTitle="organization.invoices.emptyTitle"
+      emptyDescription="invoices.personalEmptyDescription"
+    />
+  );
+}
+
+async function mountHarness({
+  seed,
+  answer,
+  queryClient = createTestQueryClient(),
+}: {
+  seed: { pages: InvoicePage[]; pageParams: unknown[] };
+  answer: (pageParam: unknown) => Promise<InvoicePage>;
+  queryClient?: QueryClient;
+}): Promise<RenderWithProvidersResult & { requests: unknown[] }> {
+  const requests: unknown[] = [];
+  queryClient.setQueryData(INVOICES_QUERY_KEY, seed);
+  const view = await renderWithProviders(createElement(InvoiceListHarness, { requests, answer }), {
+    queryClient,
+  });
+  mounted = view;
+  return { ...view, requests };
+}
+
+function listRows(view: RenderWithProvidersResult): readonly unknown[] {
+  const [list] = view.renderer.root.findAllByType('FlashList' as ElementType);
+  if (!list) {
+    throw new Error('the rows were not handed to the list');
+  }
+  return (list.props.data as readonly unknown[] | undefined) ?? [];
+}
 
 /** One invoice in the shape both scopes return; the rows are not rendered here. */
 const invoice: Invoice = {
@@ -183,6 +281,7 @@ async function mount(
       title: 'organization.invoices.title',
       backFallback: '/' as Href,
       query,
+      refreshQueryKey: REFRESH_KEY,
       entries,
       hasMore: flags.hasMore,
       isRetentionLimited: flags.isRetentionLimited,
@@ -205,6 +304,7 @@ function pullControl(host: ReactTestInstance): PullControl {
 afterEach(() => {
   mounted?.unmount();
   mounted = undefined;
+  announcingToast.error.mockClear();
 });
 
 /** Every string the list paints, so a footer note is visible to a test. */
@@ -224,26 +324,35 @@ function flattenText(node: ReactTestInstance): string[] {
 }
 
 describe('InvoiceListScreen pull to refresh', () => {
-  it('puts the pull on the empty state scroller and refetches from it', async () => {
-    const query = settledQuery();
-    const view = await mount([], query);
+  it('puts the pull on the empty state scroller and reconciles page one from it', async () => {
+    const view = await mountHarness({
+      seed: { pages: [pageOf([])], pageParams: [undefined] },
+      answer: () => Promise.resolve(pageOf([])),
+    });
     const scroll = view.renderer.root.findByType('ScrollView' as ElementType);
     const control = pullControl(scroll);
     expect(control.type).toBe('RefreshControl');
     expect(control.props.refreshing).toBe(false);
-    // The gesture is not in flight, so nothing spins until the pull starts.
-    expect(query.refetch).not.toHaveBeenCalled();
+    // The gesture is not in flight, so no page-one request has fired yet.
+    expect(view.requests).toEqual([]);
 
-    await act(async () => {
+    await act(() => {
       control.props.onRefresh();
-      await Promise.resolve();
     });
-    expect(query.refetch).toHaveBeenCalledTimes(1);
+    await waitFor(() => view.requests.length === 1 && !pullControl(scroll).props.refreshing);
+    expect(view.requests).toEqual([undefined]);
+    expect(announcingToast.error).not.toHaveBeenCalled();
   });
 
-  it('hands the same control to the list when rows are present', async () => {
-    const query = settledQuery();
-    const view = await mount([invoice], query);
+  it('hands the same control to the list and reconciles only page one of a retained multi-page read', async () => {
+    const seed = {
+      pages: [pageOf(['in_1'], 'cursor-2'), pageOf(['in_2'], 'cursor-3'), pageOf(['in_3'])],
+      // The first retained param is no longer page one after eviction; the
+      // reconcile re-anchors it before fetching.
+      pageParams: ['cursor-oldest', 'cursor-2', 'cursor-3'],
+    };
+    const refreshed = Promise.withResolvers<InvoicePage>();
+    const view = await mountHarness({ seed, answer: () => refreshed.promise });
     const [list] = view.renderer.root.findAllByType('FlashList' as ElementType);
     if (!list) {
       throw new Error('the rows were not handed to the list');
@@ -256,12 +365,94 @@ describe('InvoiceListScreen pull to refresh', () => {
       (list.props.ListEmptyComponent as ReactElement<{ refreshControl?: unknown }>).props
         .refreshControl
     ).toBeUndefined();
+    expect(view.requests).toEqual([]);
 
-    await act(async () => {
+    await act(() => {
       control.props.onRefresh();
-      await Promise.resolve();
     });
-    expect(query.refetch).toHaveBeenCalledTimes(1);
+    await waitFor(() => view.requests.length === 1);
+
+    // Only page one is requested, re-anchored at the initial page param, and
+    // the retained rows stay visible while it is in flight.
+    expect(view.requests).toEqual([undefined]);
+    expect(listRows(view)).toHaveLength(3);
+    expect(pullControl(list).props.refreshing).toBe(true);
+
+    await act(() => {
+      // The server still offers another page: a full-chain refetch would keep
+      // requesting pages two and three, while the reconcile stops at page one.
+      refreshed.resolve(pageOf(['in_refreshed'], 'cursor-2'));
+    });
+    await waitFor(() => view.queryClient.isFetching() === 0);
+    await waitFor(() => listRows(view).length === 1);
+    expect(view.requests).toEqual([undefined]);
+    expect(pullControl(list).props.refreshing).toBe(false);
+  });
+
+  it('keeps retained rows and reports an error when the page-one pull fails', async () => {
+    const seed = {
+      pages: [pageOf(['in_1'], 'cursor-2'), pageOf(['in_2'], 'cursor-3'), pageOf(['in_3'])],
+      pageParams: [undefined, 'cursor-2', 'cursor-3'],
+    };
+    const view = await mountHarness({
+      seed,
+      answer: () => Promise.reject(new Error('read failed')),
+    });
+    const [list] = view.renderer.root.findAllByType('FlashList' as ElementType);
+    if (!list) {
+      throw new Error('the rows were not handed to the list');
+    }
+    const control = pullControl(list);
+
+    await act(() => {
+      control.props.onRefresh();
+    });
+    await waitFor(() => view.requests.length === 1 && !pullControl(list).props.refreshing);
+
+    expect(view.requests).toEqual([undefined]);
+    expect(listRows(view)).toHaveLength(3);
+    expect(announcingToast.error).toHaveBeenCalledWith('common.couldNotRefresh');
+  });
+
+  it('ignores an unmounted failed sibling entry under the refreshed prefix', async () => {
+    const queryClient = createTestQueryClient();
+    const fetchSibling = vi.fn(() => Promise.reject(new Error('cold open failed')));
+    await queryClient.prefetchQuery({
+      queryKey: DEAD_SIBLING_KEY,
+      queryFn: fetchSibling,
+      retry: false,
+    });
+    const deadEntry = queryClient.getQueryCache().find({ queryKey: DEAD_SIBLING_KEY, exact: true });
+    expect(deadEntry?.state.status).toBe('error');
+    expect(deadEntry?.observers).toHaveLength(0);
+    expect(fetchSibling).toHaveBeenCalledTimes(1);
+
+    const seed = {
+      pages: [pageOf(['in_1'], 'cursor-2'), pageOf(['in_2'], 'cursor-3'), pageOf(['in_3'])],
+      pageParams: [undefined, 'cursor-2', 'cursor-3'],
+    };
+    const view = await mountHarness({
+      seed,
+      answer: () => Promise.resolve(pageOf(['in_refreshed'])),
+      queryClient,
+    });
+    const [list] = view.renderer.root.findAllByType('FlashList' as ElementType);
+    if (!list) {
+      throw new Error('the rows were not handed to the list');
+    }
+
+    await act(() => {
+      pullControl(list).props.onRefresh();
+    });
+    await waitFor(() => view.requests.length === 1 && !pullControl(list).props.refreshing);
+
+    expect(view.requests).toEqual([undefined]);
+    expect(announcingToast.error).not.toHaveBeenCalled();
+    expect(fetchSibling).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState(DEAD_SIBLING_KEY)?.status).toBe('error');
+    expect(
+      queryClient.getQueryCache().find({ queryKey: DEAD_SIBLING_KEY, exact: true })
+    ).toBeDefined();
   });
 
   it('draws the static band above the rows with the same control', async () => {

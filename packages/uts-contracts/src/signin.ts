@@ -24,12 +24,12 @@ export const MAX_ADMIN_RETURN_PATH_LENGTH = 2048;
 
 const ADMIN_RETURN_PATH = /^\/admin(?:\/|\?|#|$)/;
 const ADMIN_RETURN_BASE = 'https://admin.invalid';
-// WHATWG URL parsing strips ASCII tab/newline and leading/trailing C0 controls; reject them so
-// normalization cannot silently introduce `//` or alter the path.
+// Reject anything outside printable ASCII so WHATWG URL parsing cannot strip controls and
+// silently introduce `//`, and non-ASCII code units cannot slip through normalization.
 function hasAdminReturnControlChar(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
-    if (code <= 0x1f || code === 0x7f) return true;
+    if (code < 0x20 || code > 0x7e) return true;
   }
   return false;
 }
@@ -197,6 +197,9 @@ export const UTS_PENDING_SIGNUP_LIFETIME_SECONDS = UTS_SIGN_IN_FLOW_LIFETIME_SEC
 
 /** Prefer ES384, with ES256 for authenticators that only support P-256. */
 export const PASSKEY_REGISTRATION_ALGORITHMS = [-35, -7];
+
+/** The relying-party display name shown in passkey prompts. */
+export const PASSKEY_RP_NAME = 'Kilo Code';
 
 /** A passkey ceremony's challenge lifetime; the browser timeout matches it but grants nothing. */
 export const UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS = 300;

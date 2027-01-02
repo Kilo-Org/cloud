@@ -17,8 +17,9 @@ import { z } from 'zod';
  * failed or deadline-stopped concurrent-index migration can leave indexes behind while its
  * ledger row stays absent, so a pending entry does not guarantee that none of its DDL ran.
  *
- * The production launcher connects as the database's admin login with verified TLS, directly or
- * through the project's session pooler. It never sends these transactions through the Worker.
+ * The production launcher connects with verified TLS, directly or through the project's session
+ * pooler, as either the database's admin login (`postgres`) or the short-lived leased CI login
+ * (`kilo_mig_<digits>_<id>`). It never sends these transactions through the Worker.
  */
 
 export const MIGRATIONS_DIR = fileURLToPath(new URL('../migrations', import.meta.url).href);

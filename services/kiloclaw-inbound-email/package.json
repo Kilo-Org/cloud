@@ -6,12 +6,12 @@
     "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "deploy": "wrangler deploy",
     "test": "vitest run",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/kiloclaw-inbound-email/src",
     "cf-typegen": "wrangler types --env-file /dev/null"
   },
   "devDependencies": {
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "wrangler": "catalog:"

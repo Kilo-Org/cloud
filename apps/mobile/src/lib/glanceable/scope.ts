@@ -1,12 +1,12 @@
 import {
   type GatedReadStore,
   readGatedValueForUpdate,
-  WIDGET_STORE_CLASS_MARKER,
   widgetSecureStore,
+  widgetStoreClassApplied,
 } from '@/lib/auth/secure-store-gated';
-import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
+import { readGatedOrganizationSelection } from '@/lib/organization-selection-storage';
 import { isProtectedDataAvailable } from '@/lib/protected-data';
-import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 
 /**
  * Scope reads shared by the push handler (`@/lib/notifications`) and the
@@ -56,8 +56,10 @@ export function _setScopeStoreForTests(next: GatedReadStore | null): void {
  * A missing hint only matches a personal scope; it cannot revive an org scope.
  */
 export async function getSelectedOrganizationId(): Promise<string | null> {
-  const stored = await readHint(ORGANIZATION_STORAGE_KEY);
-  return organizationIdFromStoredSelection(stored);
+  const read = await readGatedOrganizationSelection(readStore);
+  return read.status === 'value' && read.selection.kind === 'organization'
+    ? read.selection.organizationId
+    : null;
 }
 
 /**
@@ -78,6 +80,12 @@ export async function getActiveUserId(): Promise<string | null> {
 export type ScopeKeychain = GatedReadStore;
 
 /**
+ * The account and organization a followed session card belongs to. One shape
+ * shared by restores, follow contexts, and the persisted card-scope records.
+ */
+export type FollowScope = { userId: string; organizationId: string | null };
+
+/**
  * The signed-in scope as the snapshot fence needs it. Three outcomes, not two:
  * `absent` is a device with no account signed in, `unavailable` is a read that
  * did not complete (a keychain that has not been unlocked since boot, a failed
@@ -86,7 +94,7 @@ export type ScopeKeychain = GatedReadStore;
  * either.
  */
 export type SignedInScope =
-  | { readonly status: 'known'; readonly userId: string; readonly organizationId: string | null }
+  | ({ readonly status: 'known' } & FollowScope)
   | { readonly status: 'absent' }
   | { readonly status: 'unavailable' };
 
@@ -97,7 +105,7 @@ export type SignedInScope =
  * cards as they are.
  */
 export type SessionRestoreScope =
-  | { kind: 'account'; ctx: { userId: string; organizationId: string | null } }
+  | { kind: 'account'; ctx: FollowScope }
   | { kind: 'signedOut' }
   | { kind: 'unreadable' };
 
@@ -114,23 +122,18 @@ export type SessionRestoreScope =
 export async function readSignedInScope(
   keychain: ScopeKeychain = readStore()
 ): Promise<SignedInScope> {
-  // Both hint reads verify a `null` through the class marker. Share one lookup
-  // within this call so two absent hints do not read the same marker twice.
-  let classMarkerRead: Promise<string | null> | null = null;
-  const perCallKeychain: GatedReadStore = {
-    getItemAsync(key, options) {
-      const read = () =>
-        options === undefined ? keychain.getItemAsync(key) : keychain.getItemAsync(key, options);
-      if (key !== WIDGET_STORE_CLASS_MARKER.key) {
-        return read();
-      }
-      classMarkerRead ??= Promise.resolve(read());
-      return classMarkerRead;
-    },
+  // Both hint reads verify a `null` through the class marker. Memoize the
+  // marker check for this call so two absent hints share one keychain read even
+  // when the first settles before the second read returns.
+  const readKeychain = () => keychain;
+  let markerCheck: Promise<boolean> | undefined = undefined;
+  const classApplied = (): Promise<boolean> => {
+    markerCheck ??= widgetStoreClassApplied(readKeychain);
+    return markerCheck;
   };
-  const [userId, organizationId] = await Promise.all([
-    readGatedValueForUpdate(() => perCallKeychain, ACTIVE_USER_ID_KEY),
-    readGatedValueForUpdate(() => perCallKeychain, ORGANIZATION_STORAGE_KEY),
+  const [userId, organizationRead] = await Promise.all([
+    readGatedValueForUpdate(readKeychain, ACTIVE_USER_ID_KEY, classApplied),
+    readGatedOrganizationSelection(readKeychain, classApplied),
   ]);
   if (userId.status === 'unreadable') {
     return { status: 'unavailable' };
@@ -138,13 +141,16 @@ export async function readSignedInScope(
   if (userId.value === null) {
     return { status: 'absent' };
   }
-  if (organizationId.status === 'unreadable') {
+  if (organizationRead.status === 'unreadable') {
     return { status: 'unavailable' };
   }
   return {
     status: 'known',
     userId: userId.value,
-    organizationId: organizationIdFromStoredSelection(organizationId.value),
+    organizationId:
+      organizationRead.selection.kind === 'organization'
+        ? organizationRead.selection.organizationId
+        : null,
   };
 }
 

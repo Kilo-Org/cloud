@@ -6,7 +6,8 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { sessions } from '../db/sqlite-schema';
 import type { Env } from '../env';
 import migrations from '../../drizzle/migrations';
-import { hasStoredTable, migrationsCurrent } from './migrations';
+import { migrationsCurrent } from '@kilocode/worker-utils';
+import { hasStoredTable } from './migrations';
 
 const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
 
@@ -402,33 +403,28 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
   }
 
   /**
-   * Drops lapsed scope-identity fences, upgrades legacy string fences with an expiry, and evicts
-   * the oldest fences past the hard cap while keeping the fence for `currentKey`.
+   * Drops entries under `prefix` that `inspect` rejects, and evicts the oldest entries past the
+   * hard cap while keeping the entry for `currentKey`. `inspect` returns the entry's expiry, or
+   * null when the entry was already dropped.
    */
-  private pruneScopeIdentityEntries(now: number, currentKey: string): void {
+  private pruneExpiringPrefix(
+    prefix: string,
+    maxEntries: number,
+    currentKey: string,
+    now: number,
+    inspect: (key: string, value: unknown, now: number) => number | null
+  ): void {
     const live: Array<{ key: string; expiresAt: number }> = [];
-    for (const [key, value] of this.ctx.storage.kv.list<unknown>({
-      prefix: SCOPE_IDENTITY_KEY_PREFIX,
-    })) {
-      if (typeof value === 'string') {
-        const expiresAt = now + SESSION_ACCESS_SCOPE_FENCE_TTL_MS;
-        this.ctx.storage.kv.put(key, { identity: value, expiresAt } satisfies StoredScopeIdentity);
-        live.push({ key, expiresAt });
-        continue;
-      }
-      if (!isStoredScopeIdentity(value) || value.expiresAt <= now) {
-        this.ctx.storage.kv.delete(key);
-        continue;
-      }
-      live.push({ key, expiresAt: value.expiresAt });
+    for (const [key, value] of this.ctx.storage.kv.list<unknown>({ prefix })) {
+      const expiresAt = inspect(key, value, now);
+      if (expiresAt === null) continue;
+      live.push({ key, expiresAt });
     }
     live.sort((a, b) => a.expiresAt - b.expiresAt);
     const currentLive = live.some(entry => entry.key === currentKey);
-    // When the current fence is already live it occupies one slot; otherwise keep a slot free
-    // for the fence about to be written.
-    const limit = currentLive
-      ? MAX_SCOPE_IDENTITY_CACHE_ENTRIES
-      : MAX_SCOPE_IDENTITY_CACHE_ENTRIES - 1;
+    // When the current entry is already live it occupies one slot; otherwise keep a slot free
+    // for the entry about to be written.
+    const limit = currentLive ? maxEntries : maxEntries - 1;
     let excess = live.length - limit;
     for (const entry of live) {
       if (excess <= 0) break;
@@ -436,6 +432,32 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
       this.ctx.storage.kv.delete(entry.key);
       excess -= 1;
     }
+  }
+
+  /**
+   * Drops lapsed scope-identity fences, upgrades legacy string fences with an expiry, and evicts
+   * the oldest fences past the hard cap while keeping the fence for `currentKey`.
+   */
+  private pruneScopeIdentityEntries(now: number, currentKey: string): void {
+    this.pruneExpiringPrefix(
+      SCOPE_IDENTITY_KEY_PREFIX,
+      MAX_SCOPE_IDENTITY_CACHE_ENTRIES,
+      currentKey,
+      now,
+      (key, value, at) => {
+        if (typeof value === 'string') {
+          const expiresAt = at + SESSION_ACCESS_SCOPE_FENCE_TTL_MS;
+          const stored: StoredScopeIdentity = { identity: value, expiresAt };
+          this.ctx.storage.kv.put(key, stored);
+          return expiresAt;
+        }
+        if (!isStoredScopeIdentity(value) || value.expiresAt <= at) {
+          this.ctx.storage.kv.delete(key);
+          return null;
+        }
+        return value.expiresAt;
+      }
+    );
   }
 
   private scopedChildConflictsWith(access: CachedSessionAccess, now: number): boolean {
@@ -455,26 +477,19 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
    * linger and a pre-existing over-cap store converges back to the bound.
    */
   private pruneScopedChildEntries(now: number, currentKey: string): void {
-    const live: Array<{ key: string; expiresAt: number }> = [];
-    for (const [key, value] of this.ctx.storage.kv.list<unknown>({
-      prefix: SCOPED_CHILD_KEY_PREFIX,
-    })) {
-      if (!isStoredScopedChildAccess(value) || value.expiresAt <= now) {
-        this.ctx.storage.kv.delete(key);
-        continue;
+    this.pruneExpiringPrefix(
+      SCOPED_CHILD_KEY_PREFIX,
+      MAX_SCOPED_CHILD_CACHE_ENTRIES,
+      currentKey,
+      now,
+      (key, value, at) => {
+        if (!isStoredScopedChildAccess(value) || value.expiresAt <= at) {
+          this.ctx.storage.kv.delete(key);
+          return null;
+        }
+        return value.expiresAt;
       }
-      live.push({ key, expiresAt: value.expiresAt });
-    }
-    live.sort((a, b) => a.expiresAt - b.expiresAt);
-    const currentLive = live.some(entry => entry.key === currentKey);
-    const limit = currentLive ? MAX_SCOPED_CHILD_CACHE_ENTRIES : MAX_SCOPED_CHILD_CACHE_ENTRIES - 1;
-    let excess = live.length - limit;
-    for (const entry of live) {
-      if (excess <= 0) break;
-      if (entry.key === currentKey) continue;
-      this.ctx.storage.kv.delete(entry.key);
-      excess -= 1;
-    }
+    );
   }
 
   /**

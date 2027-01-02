@@ -5,6 +5,8 @@ import * as z from 'zod';
 import {
   isActiveSecretChangeRequestStatus,
   SECRET_CHANGE_REASON_CODES,
+  SECRET_CRUD_CONFIRM_RETURN_PARAMS,
+  SECRET_CRUD_DECISIONS,
   SecretFolderSchema,
   SecretKeySchema,
   type SecretChangeRequestView,
@@ -70,7 +72,7 @@ function isStepUpRequired(error: unknown): boolean {
  */
 const PendingConfirmationSchema = z.object({
   nonce: z.string().min(1),
-  decision: z.enum(['approve', 'reject']),
+  decision: z.enum(SECRET_CRUD_DECISIONS),
 });
 
 function pendingConfirmationKey(requestId: string): string {
@@ -188,9 +190,9 @@ export default function AdminSecretsPage() {
     let resolvedTab = tabFromSearch(window.location.search);
     try {
       const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-      const confirmCode = params.get('confirm_code');
-      const requestId = params.get('request_id');
-      const decision = params.get('decision');
+      const confirmCode = params.get(SECRET_CRUD_CONFIRM_RETURN_PARAMS.confirmCode);
+      const requestId = params.get(SECRET_CRUD_CONFIRM_RETURN_PARAMS.requestId);
+      const decision = params.get(SECRET_CRUD_CONFIRM_RETURN_PARAMS.decision);
       if (confirmCode !== null && requestId !== null && decision !== null) {
         resolvedTab = 'production';
         const pending = readPendingConfirmation(requestId);
@@ -224,7 +226,7 @@ export default function AdminSecretsPage() {
               }
             },
           };
-          if (pending.decision === 'approve') approve.mutate(input, settle);
+          if (pending.decision === SECRET_CRUD_DECISIONS[0]) approve.mutate(input, settle);
           else reject.mutate(input, settle);
         }
       } else if (reauthRequiredFromSearch(window.location.search)) {

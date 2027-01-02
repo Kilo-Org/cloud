@@ -67,6 +67,7 @@ jest.mock('./github-pr-review-router', () => ({
 // repository identity and the ctx-derived owner — nothing else.
 const gitlabRead = {
   getMergeRequest: jest.fn(),
+  getMergeRequestStateAndHead: jest.fn(),
   listChangedFiles: jest.fn(),
   getFileLines: jest.fn(),
   listDiscussions: jest.fn(),
@@ -76,6 +77,7 @@ const gitlabRead = {
 };
 jest.mock('@/lib/provider-review/gitlab-read', () => ({
   getMergeRequest: (...a: unknown[]) => gitlabRead.getMergeRequest(...a),
+  getMergeRequestStateAndHead: (...a: unknown[]) => gitlabRead.getMergeRequestStateAndHead(...a),
   listChangedFiles: (...a: unknown[]) => gitlabRead.listChangedFiles(...a),
   getFileLines: (...a: unknown[]) => gitlabRead.getFileLines(...a),
   listDiscussions: (...a: unknown[]) => gitlabRead.listDiscussions(...a),
@@ -86,6 +88,7 @@ jest.mock('@/lib/provider-review/gitlab-read', () => ({
 
 const bitbucketRead = {
   getPullRequest: jest.fn(),
+  getPullRequestStateAndHead: jest.fn(),
   listChangedFiles: jest.fn(),
   getFileLines: jest.fn(),
   listDiscussions: jest.fn(),
@@ -95,6 +98,7 @@ const bitbucketRead = {
 };
 jest.mock('@/lib/provider-review/bitbucket-read', () => ({
   getPullRequest: (...a: unknown[]) => bitbucketRead.getPullRequest(...a),
+  getPullRequestStateAndHead: (...a: unknown[]) => bitbucketRead.getPullRequestStateAndHead(...a),
   listChangedFiles: (...a: unknown[]) => bitbucketRead.listChangedFiles(...a),
   getFileLines: (...a: unknown[]) => bitbucketRead.getFileLines(...a),
   listDiscussions: (...a: unknown[]) => bitbucketRead.listDiscussions(...a),
@@ -227,6 +231,14 @@ beforeEach(() => {
   mockMarkReconcilePending.mockResolvedValue(admittedRow({ status: 'reconcile_pending' }));
   mockRecordOperationAcceptance.mockResolvedValue(null);
   gitlabRead.getMergeRequest.mockResolvedValue(summaryFixture());
+  gitlabRead.getMergeRequestStateAndHead.mockResolvedValue({
+    state: 'open',
+    headSha: 'a'.repeat(40),
+  });
+  bitbucketRead.getPullRequestStateAndHead.mockResolvedValue({
+    state: 'open',
+    headSha: 'a'.repeat(40),
+  });
   gitlabWrite.addComment.mockResolvedValue({ done: true, replayed: false });
   gitlabWrite.mergePullRequest.mockResolvedValue({
     done: true,
@@ -526,6 +538,94 @@ describe('providerReviewRouter signed organization scope', () => {
       undefined
     );
   });
+
+  it('forbids a mismatched organization-bound credential on Bitbucket reads and writes', async () => {
+    const orgCaller = callerWith({ signedOrganizationId: MISMATCHED_ORG_ID });
+
+    await expect(
+      orgCaller.listInbox({ platform: 'bitbucket', organizationId: ORG_ID })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      orgCaller.addComment({ ...bitbucketBase, body: 'hi', operationKey: 'key-bb-org-mismatch' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(bitbucketRead.listInbox).not.toHaveBeenCalled();
+    expect(bitbucketWrite.addComment).not.toHaveBeenCalled();
+    expect(mockAdmitOperation).not.toHaveBeenCalled();
+  });
+
+  it('forbids a mismatched UTS-bound credential on Bitbucket reads and writes', async () => {
+    const orgCaller = callerWith({ utsSignedOrganizationId: MISMATCHED_ORG_ID });
+
+    await expect(
+      orgCaller.listInbox({ platform: 'bitbucket', organizationId: ORG_ID })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      orgCaller.addComment({ ...bitbucketBase, body: 'hi', operationKey: 'key-bb-uts-mismatch' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(bitbucketRead.listInbox).not.toHaveBeenCalled();
+    expect(bitbucketWrite.addComment).not.toHaveBeenCalled();
+    expect(mockAdmitOperation).not.toHaveBeenCalled();
+  });
+
+  it('forbids a personal-only credential on Bitbucket reads and writes', async () => {
+    const personalCaller = callerWith({ utsPersonalScopeOnly: true });
+
+    await expect(
+      personalCaller.listInbox({ platform: 'bitbucket', organizationId: ORG_ID })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      personalCaller.addComment({
+        ...bitbucketBase,
+        body: 'hi',
+        operationKey: 'key-bb-personal',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(bitbucketRead.listInbox).not.toHaveBeenCalled();
+    expect(bitbucketWrite.addComment).not.toHaveBeenCalled();
+    expect(mockAdmitOperation).not.toHaveBeenCalled();
+  });
+
+  it('accepts a matching organization case-insensitively for Bitbucket credentials', async () => {
+    const orgCaller = callerWith({ signedOrganizationId: ORG_ID });
+    bitbucketRead.listInbox.mockResolvedValue({ items: [], nextCursor: null });
+
+    await orgCaller.listInbox({
+      platform: 'bitbucket',
+      organizationId: ORG_ID.toUpperCase(),
+    });
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      ORG_ID.toUpperCase()
+    );
+    expect(bitbucketRead.listInbox).toHaveBeenCalledWith(
+      { type: 'organization', organizationId: ORG_ID.toUpperCase(), userId: USER_ID },
+      undefined
+    );
+  });
 });
 
 // ----- provider connection failures -------------------------------------------------
@@ -711,6 +811,69 @@ describe('providerReviewRouter ledger', () => {
       outcome: 'completed',
       surface: 'pr',
     });
+  });
+
+  it('uses the stable user id as the outbox distinctId even when an email is present', async () => {
+    const canaryEmail = 'canary-user@example.com';
+    const emailCaller = callerWith({
+      user: { id: USER_ID, is_admin: false, google_user_email: canaryEmail } as User,
+    });
+    await emailCaller.addComment({
+      ...gitlabBase,
+      body: 'hello',
+      operationKey: 'key-email',
+    });
+    const event = (mockSettleOperation.mock.calls[0][1] as { outboxEvent: any }).outboxEvent;
+    expect(event.distinctId).toBe(USER_ID);
+    expect(JSON.stringify(event)).not.toContain(canaryEmail);
+  });
+
+  it('redacts the user email and query parameters from ledger failure logs', async () => {
+    const canaryEmail = 'canary-ledger@example.com';
+    const canaryError = () => {
+      const error = new Error(
+        `Failed query: update operation_ledger set payload = $1\nparams: ${canaryEmail}`
+      ) as Error & { query?: string; params?: unknown[] };
+      error.query = 'update operation_ledger set payload = $1';
+      error.params = [canaryEmail];
+      return error;
+    };
+    const emailCaller = callerWith({
+      user: { id: USER_ID, is_admin: false, google_user_email: canaryEmail } as User,
+    });
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      // Completed-settle failure.
+      mockSettleOperation.mockRejectedValueOnce(canaryError());
+      await expect(
+        emailCaller.addComment({ ...gitlabBase, body: 'hello', operationKey: 'key-settle' })
+      ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+      // Reconcile-pending failure.
+      gitlabWrite.addComment.mockRejectedValueOnce(
+        new GitLabReviewError('retryable', 'Could not reach GitLab. Please try again.')
+      );
+      mockMarkReconcilePending.mockRejectedValueOnce(canaryError());
+      await expect(
+        emailCaller.addComment({ ...gitlabBase, body: 'hello', operationKey: 'key-reconcile' })
+      ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+      // Best-effort failed-settle write failure.
+      gitlabWrite.addComment.mockRejectedValueOnce(
+        new GitLabReviewError('stale_head', GITLAB_STALE_HEAD_REASON)
+      );
+      mockSettleOperation.mockRejectedValueOnce(canaryError());
+      await expect(
+        emailCaller.addComment({ ...gitlabBase, body: 'hello', operationKey: 'key-failed-settle' })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+      const logged = errorSpy.mock.calls.flat().join(' ');
+      expect(logged).toContain('Failed query');
+      expect(logged).toContain('[redacted]');
+      expect(logged).not.toContain(canaryEmail);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('replays a settled duplicate without re-executing the provider write', async () => {
@@ -1088,7 +1251,7 @@ describe('providerReviewRouter inline anchors', () => {
         instanceHint: undefined,
         number: 7,
         event: 'approve',
-        expectedHeadSha,
+        commitSha: expectedHeadSha,
       }
     );
     expect(mockAdmitOperation).toHaveBeenCalledWith(
@@ -1113,6 +1276,41 @@ describe('providerReviewRouter inline anchors', () => {
 
     expect(bitbucketWrite.submitReview).toHaveBeenCalledWith(
       expect.objectContaining({ event: 'comment', comments })
+    );
+  });
+
+  it('Bitbucket submitReview forwards expectedHeadSha and folds it as commitSha into the fingerprint', async () => {
+    bitbucketWrite.submitReview.mockResolvedValueOnce({
+      done: true,
+      replayed: false,
+    });
+    const expectedHeadSha = 'a'.repeat(40);
+
+    await caller.submitReview({
+      ...bitbucketBase,
+      event: 'approve',
+      expectedHeadSha,
+      operationKey: 'key-1',
+    });
+
+    expect(bitbucketWrite.submitReview).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'approve', expectedHeadSha })
+    );
+    const expectedKey = providerLedgerResourceKey(
+      'submit_review',
+      { platform: 'bitbucket', workspace: 'acme', repoSlug: 'widgets', prId: 12 },
+      {
+        platform: 'bitbucket',
+        workspace: 'acme',
+        repoSlug: 'widgets',
+        number: 12,
+        event: 'approve',
+        commitSha: expectedHeadSha,
+      }
+    );
+    expect(mockAdmitOperation).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ resourceKey: expectedKey })
     );
   });
 
@@ -1201,7 +1399,10 @@ describe('providerReviewRouter merge head fence', () => {
     admittingOnce('duplicate_reconcile_pending', {
       status: 'reconcile_pending',
     });
-    gitlabRead.getMergeRequest.mockResolvedValueOnce(summaryFixture({ state: 'merged' }));
+    gitlabRead.getMergeRequestStateAndHead.mockResolvedValueOnce({
+      state: 'merged',
+      headSha: 'a'.repeat(40),
+    });
     await expect(
       caller.mergePullRequest({
         ...gitlabBase,
@@ -1211,13 +1412,18 @@ describe('providerReviewRouter merge head fence', () => {
     ).resolves.toMatchObject({ done: true, replayed: true });
     // The reconcile read used the input's identity with the ctx owner — the
     // same authorization the write path uses.
-    expect(gitlabRead.getMergeRequest).toHaveBeenCalledWith(
+    expect(gitlabRead.getMergeRequestStateAndHead).toHaveBeenCalledWith(
       { type: 'user', userId: USER_ID },
       'group/sub/repo',
       7,
       undefined
     );
+    expect(gitlabRead.getMergeRequest).not.toHaveBeenCalled();
     expect(gitlabWrite.mergePullRequest).not.toHaveBeenCalled();
+    expect(mockAdmitOperation).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ intent: 'merge' })
+    );
     expect(mockSettleOperation).toHaveBeenCalledWith(
       {},
       expect.objectContaining({
@@ -1231,7 +1437,10 @@ describe('providerReviewRouter merge head fence', () => {
     admittingOnce('duplicate_reconcile_pending', {
       status: 'reconcile_pending',
     });
-    gitlabRead.getMergeRequest.mockResolvedValueOnce(summaryFixture({ headSha: 'b'.repeat(40) }));
+    gitlabRead.getMergeRequestStateAndHead.mockResolvedValueOnce({
+      state: 'open',
+      headSha: 'b'.repeat(40),
+    });
     await expect(
       caller.mergePullRequest({
         ...gitlabBase,
@@ -1242,6 +1451,7 @@ describe('providerReviewRouter merge head fence', () => {
       code: 'CONFLICT',
       message: GITLAB_STALE_HEAD_REASON,
     });
+    expect(gitlabRead.getMergeRequest).not.toHaveBeenCalled();
     expect(gitlabWrite.mergePullRequest).not.toHaveBeenCalled();
     expect(mockSettleOperation).toHaveBeenCalledWith(
       {},
@@ -1261,7 +1471,9 @@ describe('providerReviewRouter merge head fence', () => {
     admittingOnce('duplicate_reconcile_pending', {
       status: 'reconcile_pending',
     });
-    gitlabRead.getMergeRequest.mockRejectedValueOnce(new GitLabReviewError('not_found', 'gone'));
+    gitlabRead.getMergeRequestStateAndHead.mockRejectedValueOnce(
+      new GitLabReviewError('not_found', 'gone')
+    );
     await expect(
       caller.mergePullRequest({
         ...gitlabBase,
@@ -1271,6 +1483,31 @@ describe('providerReviewRouter merge head fence', () => {
     ).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(mockMarkReconcilePending).toHaveBeenCalled();
     expect(mockSettleOperation).not.toHaveBeenCalled();
+  });
+
+  it('reconciles a pending Bitbucket merge through the lightweight owner-bound reader', async () => {
+    admittingOnce('duplicate_reconcile_pending', {
+      status: 'reconcile_pending',
+    });
+    bitbucketRead.getPullRequestStateAndHead.mockResolvedValueOnce({
+      state: 'merged',
+      headSha: 'a'.repeat(40),
+    });
+    await expect(
+      caller.mergePullRequest({
+        ...bitbucketBase,
+        expectedHeadSha: 'a'.repeat(40),
+        operationKey: 'key-bb-merge',
+      })
+    ).resolves.toMatchObject({ done: true, replayed: true });
+    expect(bitbucketRead.getPullRequestStateAndHead).toHaveBeenCalledWith(
+      { type: 'organization', organizationId: ORG_ID, userId: USER_ID },
+      'acme',
+      'widgets',
+      12
+    );
+    expect(bitbucketRead.getPullRequest).not.toHaveBeenCalled();
+    expect(bitbucketWrite.mergePullRequest).not.toHaveBeenCalled();
   });
 });
 

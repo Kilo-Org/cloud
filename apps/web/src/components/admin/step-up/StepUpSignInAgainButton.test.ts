@@ -74,6 +74,8 @@ describe('resolveStepUpCallbackPath', () => {
       '/admin/secrets'
     );
     expect(resolveStepUpCallbackPath('/\\evil.example', '/admin/secrets')).toBe('/admin/secrets');
+    expect(resolveStepUpCallbackPath('/admin/secrets\t', '/admin/secrets')).toBe('/admin/secrets');
+    expect(resolveStepUpCallbackPath('/admin/\u00e9', '/admin/secrets')).toBe('/admin/secrets');
   });
 
   it('falls back to the pathname, then to the admin home', () => {

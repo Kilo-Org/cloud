@@ -299,6 +299,6 @@ test('real script partitions are disjoint and cover every suite once', () => {
   const all = expectedScriptCommands(null);
   assert.equal(new Set([...first, ...second]).size, first.length + second.length);
   assert.deepEqual([...first, ...second].sort(), [...all].sort());
-  assert.ok(all.includes('full-verdict'));
-  assert.ok(all.includes('deploy-batch'));
+  assert.ok(all.includes('test:validate'));
+  assert.ok(all.includes('execution-record-jest'));
 });

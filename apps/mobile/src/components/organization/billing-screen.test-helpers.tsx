@@ -1,3 +1,4 @@
+import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import { vi } from 'vitest';
 
 import { type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
@@ -87,8 +88,7 @@ const platform = vi.hoisted(() => ({ linkAllowed: true }));
 export { boundary, hookCalls, parentLinkQuery, platform, queries, reads };
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  isMoneyRole: (role?: string) =>
-    role === 'owner' || role === 'admin' || role === 'billing_manager',
+  isMoneyRole: canManageOrganizationBilling,
   useOrgBoundary: (organizationIdOverride?: string) => {
     boundary.override = organizationIdOverride;
     const organizationId = organizationIdOverride ?? 'org-1';

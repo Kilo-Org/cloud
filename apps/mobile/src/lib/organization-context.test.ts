@@ -314,6 +314,39 @@ describe('OrganizationProvider lost-membership recovery', () => {
     unmount();
   });
 
+  it('keeps the context value and setOrganizationId stable across membership-list updates', async () => {
+    storeSelection();
+    hoisted.list.mockResolvedValue([
+      { organizationId: 'org-lost', organizationName: 'Doomed org', role: 'member' },
+      { organizationId: 'org-kept', organizationName: 'Kept org', role: 'member' },
+    ]);
+    const { getCtx, queryClient, unmount } = await mountProvider();
+    const initialCtx = getCtx();
+    const initialSetOrganizationId = initialCtx.setOrganizationId;
+
+    // A refetch returns a new array with changed entries; the selection stays
+    // present, so no phase changes and the published value must not change.
+    await refetchListWith(queryClient, [
+      { organizationId: 'org-kept', organizationName: 'Kept org', role: 'member' },
+      { organizationId: 'org-lost', organizationName: 'Renamed org', role: 'member' },
+    ]);
+
+    expect(getCtx()).toBe(initialCtx);
+    expect(getCtx().setOrganizationId).toBe(initialSetOrganizationId);
+
+    // The latest list is still the snapshot a manual selection lands against.
+    await act(() => {
+      getCtx().setOrganizationId('org-kept');
+    });
+
+    expect(getCtx().organizationId).toBe('org-kept');
+    expect(hoisted.writePrivacySnapshotAndEnd).toHaveBeenCalledTimes(1);
+    expect(hoisted.unregisterActivityTokensAndTombstone).toHaveBeenCalledTimes(1);
+    expect(hoisted.setAccountMetadata).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY, 'org-kept');
+
+    unmount();
+  });
+
   it('falls back to Personal, writes the marker, and names Personal when no membership remains', async () => {
     storeSelection();
     hoisted.list.mockResolvedValue([

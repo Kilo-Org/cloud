@@ -1,5 +1,5 @@
 import type { WorkerDb } from '@kilocode/db/client';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { cli_sessions_v2, shared_cloud_agent_sessions } from '@kilocode/db/schema';
 import type * as WorkerUtils from '@kilocode/worker-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -51,6 +51,7 @@ function manifestSelectBuilder(value: unknown[]) {
     from: vi.fn(() => ({
       where: vi.fn(() => ({
         limit: vi.fn(() => ({ for: vi.fn(() => Promise.resolve(value)) })),
+        orderBy: vi.fn(() => ({ for: vi.fn(() => Promise.resolve(value)) })),
       })),
     })),
   };
@@ -101,7 +102,7 @@ function createDb(
     deleteRows: boolean;
     rows?: DeleteRow[];
     treeRows?: { session_id: string; depth: number }[];
-    manifestRows?: unknown[][];
+    manifestRows?: unknown[];
     userId?: string;
     organizationId?: string | null;
   } = { deleteRows: false }
@@ -116,10 +117,15 @@ function createDb(
   const deleteCalls: { table: unknown }[] = [];
   const rows = options.rows ?? [deleteRow(kiloSessionId, workspaceId)];
   const treeRows = options.treeRows ?? [{ session_id: kiloSessionId, depth: 0 }];
-  const worktreeCount = new Set(
-    rows.flatMap(row => (row.cloud_agent_worktree_id == null ? [] : [row.cloud_agent_worktree_id]))
-  ).size;
-  const manifestRows = options.manifestRows ?? Array.from({ length: worktreeCount }, () => []);
+  const worktreeIds = [
+    ...new Set(
+      rows.flatMap(row =>
+        row.cloud_agent_worktree_id == null ? [] : [row.cloud_agent_worktree_id]
+      )
+    ),
+  ];
+  const manifestRows =
+    options.manifestRows ?? worktreeIds.map(worktree_id => ({ worktree_id, session_manifest: [] }));
   const builders = [
     selectBuilder([{ ...target, organization_id: organizationId }]),
     lockedSelectBuilder(
@@ -153,10 +159,7 @@ function createDb(
       true
     ),
     ...(options.deleteRows
-      ? [
-          lockedSelectBuilder(rows, () => undefined, true),
-          ...manifestRows.map(value => manifestSelectBuilder(value)),
-        ]
+      ? [lockedSelectBuilder(rows, () => undefined, true), manifestSelectBuilder(manifestRows)]
       : []),
   ];
   let selectIndex = 0;
@@ -251,8 +254,10 @@ describe('hosted workspace session delete lock order', () => {
     });
 
     expect(tabUpdates()).toHaveLength(1);
-    expect(deleteCalls).toHaveLength(1);
-    expect(deleteCalls[0]?.table).toBe(cli_sessions_v2);
+    expect(deleteCalls.map(call => call.table)).toEqual([
+      cli_sessions_v2,
+      shared_cloud_agent_sessions,
+    ]);
   });
 
   it('rejects a descendant from another organization when requirePersonalSubtree is unset', async () => {
@@ -351,6 +356,9 @@ describe('hosted workspace session delete lock order', () => {
     });
 
     expect(tabUpdates()).toHaveLength(2);
-    expect(deleteCalls).toHaveLength(1);
+    expect(deleteCalls.map(call => call.table)).toEqual([
+      cli_sessions_v2,
+      shared_cloud_agent_sessions,
+    ]);
   });
 });

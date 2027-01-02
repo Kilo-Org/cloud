@@ -87,12 +87,15 @@ export function agentAvatarIdentity(id: string) {
 }
 
 /** Siblings keep their hashed color while it is free, so the first eight never share one. */
-function assignColors(ids: readonly string[]) {
+function assignColors(
+  ids: readonly string[],
+  identity: (id: string) => ReturnType<typeof agentAvatarIdentity>
+) {
   const used = new Set<number>();
   const colors = new Map<string, number>();
   for (const id of ids) {
     if (used.size >= AVATAR_COLORS) used.clear();
-    const base = agentAvatarIdentity(id).color;
+    const base = identity(id).color;
     const color =
       Array.from({ length: AVATAR_COLORS }, (_, step) => (base + step) % AVATAR_COLORS).find(
         hue => !used.has(hue)
@@ -116,18 +119,33 @@ export function projectAgentBoard(board: AgentBoard): AgentBoardRow[] {
     see(message.from, message.fromLabel);
     see(message.to, message.toLabel);
   }
-  const colors = assignColors(agentIds);
+  const identities = new Map<string, ReturnType<typeof agentAvatarIdentity>>();
+  const identity = (id: string) => {
+    let value = identities.get(id);
+    if (!value) {
+      value = agentAvatarIdentity(id);
+      identities.set(id, value);
+    }
+    return value;
+  };
+  const colors = assignColors(agentIds, identity);
   const main: AgentBoardParticipant = { kind: 'main', label: 'Primary agent' };
-  const participant = (id: string): AgentBoardParticipant =>
-    id === MAIN
-      ? main
-      : {
-          kind: 'agent',
-          sessionId: id,
-          label: labels.get(id) ?? 'Agent',
-          color: colors.get(id) ?? agentAvatarIdentity(id).color,
-          cells: agentAvatarIdentity(id).cells,
-        };
+  const participants = new Map<string, AgentBoardParticipant>();
+  participants.set(MAIN, main);
+  const participant = (id: string): AgentBoardParticipant => {
+    const cached = participants.get(id);
+    if (cached) return cached;
+    const { color, cells } = identity(id);
+    const created: AgentBoardParticipant = {
+      kind: 'agent',
+      sessionId: id,
+      label: labels.get(id) ?? 'Agent',
+      color: colors.get(id) ?? color,
+      cells,
+    };
+    participants.set(id, created);
+    return created;
+  };
   // A message to all agents reaches the participants seen so far, not agents that join later.
   const present = new Set([MAIN]);
   return board.messages.map((message: AgentBoardMessage) => {

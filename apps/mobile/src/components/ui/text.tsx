@@ -5,6 +5,7 @@ import { I18nManager, Text as RNText, type Role, type TextStyle } from 'react-na
 
 import { useSystemFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { resolveFontScaleCap } from '@/lib/font-scale/text-scale-cap';
+import { TEXT_LARGE_TYPOGRAPHY_CLASS, TEXT_MUTED_TYPOGRAPHY_CLASS } from '@/lib/layout';
 
 import {
   containsJoinedScript,
@@ -25,14 +26,14 @@ const textVariants = cva('text-foreground text-base font-medium', {
       default: '',
       h2: 'border-border border-b pb-2 text-3xl font-semibold tracking-tight',
       h3: 'text-2xl font-semibold tracking-tight',
-      large: 'text-lg font-semibold',
+      large: TEXT_LARGE_TYPOGRAPHY_CLASS,
       heading: 'text-base font-semibold',
       small: 'text-sm font-medium leading-none',
       figure: 'text-2xl font-bold tabular-nums',
       // A half-width stat tile's number: one step under `figure`, and still
       // tabular so two tiles' digits line up down the row.
       stat: 'text-lg font-bold tabular-nums',
-      muted: 'text-muted-foreground text-sm',
+      muted: TEXT_MUTED_TYPOGRAPHY_CLASS,
       caption: 'text-xs text-muted-foreground',
       mono: 'font-mono-medium text-sm',
       eyebrow: 'font-mono-medium text-[10px] text-muted-foreground',

@@ -2,8 +2,15 @@ import jwt from 'jsonwebtoken';
 import { NextRequest } from 'next/server';
 import { eq, inArray } from 'drizzle-orm';
 import type { User } from '@kilocode/db/schema';
-import { device_sessions, kilocode_users } from '@kilocode/db/schema';
+import {
+  device_sessions,
+  kilocode_users,
+  organization_memberships,
+  organization_sso_domains,
+  organizations,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import type * as KiloTokenPolicy from '@kilocode/worker-utils/kilo-token-policy';
@@ -23,6 +30,7 @@ jest.mock('@kilocode/worker-utils/kilo-token-policy', () => {
 const secret = 'cloud-agent-reuse-auth-test-secret';
 const originalEnv = process.env;
 const cleanupUsers: string[] = [];
+const cleanupOrganizations: string[] = [];
 let user: User;
 
 beforeEach(async () => {
@@ -35,6 +43,16 @@ beforeEach(async () => {
 afterEach(async () => {
   jest.restoreAllMocks();
   process.env = originalEnv;
+  if (cleanupOrganizations.length > 0) {
+    await db
+      .delete(organization_sso_domains)
+      .where(inArray(organization_sso_domains.organization_id, cleanupOrganizations));
+    await db
+      .delete(organization_memberships)
+      .where(inArray(organization_memberships.organization_id, cleanupOrganizations));
+    await db.delete(organizations).where(inArray(organizations.id, cleanupOrganizations));
+    cleanupOrganizations.length = 0;
+  }
   await db.delete(kilocode_users).where(inArray(kilocode_users.id, cleanupUsers));
   cleanupUsers.length = 0;
 });
@@ -76,11 +94,11 @@ function deviceSourceToken(deviceSessionId: string) {
   );
 }
 
-function request(token: string) {
+function request(token: string, body: unknown = {}) {
   return new NextRequest('https://example.test/api/cloud-agent-next/token', {
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-    body: JSON.stringify({}),
+    body: JSON.stringify(body),
   });
 }
 
@@ -96,7 +114,7 @@ function requestWithBodyHook(token: string, onBody: () => Promise<void>) {
   return req;
 }
 
-it('verifies the credential once and rechecks the primary row before issuance', async () => {
+it('verifies the credential once and reads the primary row once before issuance', async () => {
   const primaryUserRead = jest.spyOn(db.query.kilocode_users, 'findFirst');
 
   const response = await POST(request(legacySourceToken()));
@@ -104,10 +122,10 @@ it('verifies the credential once and rechecks the primary row before issuance', 
   expect(response.status).toBe(200);
   expect(await response.json()).toHaveProperty('token');
   expect(jest.mocked(verifyKiloTokenForPolicy)).toHaveBeenCalledTimes(1);
-  expect(primaryUserRead).toHaveBeenCalledTimes(2);
+  expect(primaryUserRead).toHaveBeenCalledTimes(1);
 });
 
-it('verifies the credential once and rechecks primary user and device session before issuance', async () => {
+it('verifies the credential once and reads primary user and device session once before issuance', async () => {
   const [device] = await db
     .insert(device_sessions)
     .values({ kilo_user_id: user.id, user_agent: 'reuse-auth-test' })
@@ -120,8 +138,52 @@ it('verifies the credential once and rechecks primary user and device session be
   expect(response.status).toBe(200);
   expect(await response.json()).toHaveProperty('token');
   expect(jest.mocked(verifyKiloTokenForPolicy)).toHaveBeenCalledTimes(1);
-  expect(primaryUserRead).toHaveBeenCalledTimes(2);
-  expect(deviceSessionRead).toHaveBeenCalledTimes(2);
+  expect(primaryUserRead).toHaveBeenCalledTimes(1);
+  expect(deviceSessionRead).toHaveBeenCalledTimes(1);
+});
+
+it('returns the authentication refusal before body-validation errors', async () => {
+  for (const body of ['{', JSON.stringify({ organizationId: 'invalid-id' })]) {
+    const response = await POST(
+      new NextRequest('https://example.test/api/cloud-agent-next/token', {
+        method: 'POST',
+        headers: { authorization: 'Bearer not-a-valid-token', 'content-type': 'application/json' },
+        body,
+      })
+    );
+    expect(response.status).toBe(401);
+    expect(await response.json()).not.toHaveProperty('token');
+  }
+
+  const unauthenticated = await POST(
+    new NextRequest('https://example.test/api/cloud-agent-next/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{',
+    })
+  );
+  expect(unauthenticated.status).toBe(401);
+});
+
+it('does not read or parse the request body before refusing an unauthenticated or invalid bearer', async () => {
+  const headerCases: Record<string, string>[] = [
+    { 'content-type': 'application/json' },
+    { authorization: 'Bearer not-a-valid-token', 'content-type': 'application/json' },
+  ];
+  for (const headers of headerCases) {
+    const req = new NextRequest('https://example.test/api/cloud-agent-next/token', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ organizationId: 'invalid-id' }),
+    });
+    const parseBody = jest.fn(async () => ({ organizationId: 'invalid-id' }));
+    Object.defineProperty(req, 'json', { value: parseBody });
+
+    const response = await POST(req);
+
+    expect(response.status).toBe(401);
+    expect(parseBody).not.toHaveBeenCalled();
+  }
 });
 
 it('rejects an account blocked while the request body is parsed', async () => {
@@ -134,7 +196,7 @@ it('rejects an account blocked while the request body is parsed', async () => {
     })
   );
 
-  expect(response.status).toBe(401);
+  expect(response.status).toBe(403);
   expect(await response.json()).not.toHaveProperty('token');
 });
 
@@ -263,4 +325,116 @@ it('rejects an unbranded verified context and checks the primary state fresh', a
   expect(jest.mocked(verifyKiloTokenForPolicy)).toHaveBeenCalledTimes(1);
   expect(primaryUserRead).toHaveBeenCalledTimes(1);
   expect(deviceSessionRead).toHaveBeenCalledTimes(1);
+});
+
+it('ignores an unbranded Cloud Agent auth proof on a device bearer and reads primary state fresh', async () => {
+  const [device] = await db
+    .insert(device_sessions)
+    .values({ kilo_user_id: user.id, user_agent: 'reuse-auth-test' })
+    .returning();
+  const token = deviceSourceToken(device.id);
+  const primaryUserRead = jest.spyOn(db.query.kilocode_users, 'findFirst');
+  const deviceSessionRead = jest.spyOn(db.query.device_sessions, 'findFirst');
+
+  const result = await createControlTokenForRequest(user, 'cloud-agent-next', {
+    headers: new Headers({ authorization: `Bearer ${token}` }),
+    expiresIn: 900,
+    verifiedCloudAgentAuth: {
+      verifiedBearer: {},
+      user,
+      directOrganizationId: null,
+      verifiedDeviceSessionId: device.id,
+      bearerDigest: '00',
+    } as never,
+  });
+
+  expect(result.token).toEqual(expect.any(String));
+  expect(jest.mocked(verifyKiloTokenForPolicy)).toHaveBeenCalledTimes(1);
+  expect(primaryUserRead).toHaveBeenCalledTimes(1);
+  expect(deviceSessionRead).toHaveBeenCalledTimes(1);
+});
+
+it('falls back to fresh primary reads when a device bearer proof was minted for another bearer', async () => {
+  const [device] = await db
+    .insert(device_sessions)
+    .values({ kilo_user_id: user.id, user_agent: 'reuse-auth-test' })
+    .returning();
+  const legacyToken = legacySourceToken();
+  const deviceToken = deviceSourceToken(device.id);
+  const auth = await getUserFromAuth({
+    adminOnly: false,
+    requestHeaders: new Headers({ authorization: `Bearer ${legacyToken}` }),
+    requestPathname: '/api/cloud-agent-next/token',
+    verifyBearerForPolicy: true,
+  });
+  expect(auth.user).not.toBeNull();
+  jest.mocked(verifyKiloTokenForPolicy).mockClear();
+  const primaryUserRead = jest.spyOn(db.query.kilocode_users, 'findFirst');
+  const deviceSessionRead = jest.spyOn(db.query.device_sessions, 'findFirst');
+
+  const result = await createControlTokenForRequest(user, 'cloud-agent-next', {
+    headers: new Headers({ authorization: `Bearer ${deviceToken}` }),
+    expiresIn: 900,
+    verifiedCloudAgentAuth: auth.user ? auth.verifiedCloudAgentAuth : undefined,
+  });
+
+  expect(result.token).toEqual(expect.any(String));
+  expect(jest.mocked(verifyKiloTokenForPolicy)).toHaveBeenCalledTimes(1);
+  expect(primaryUserRead).toHaveBeenCalledTimes(1);
+  expect(deviceSessionRead).toHaveBeenCalledTimes(1);
+});
+
+it('still checks direct organization membership when reusing a non-scoped proof', async () => {
+  const [organization] = await db
+    .insert(organizations)
+    .values({
+      name: `Cloud Agent reuse auth ${crypto.randomUUID()}`,
+      created_by_kilo_user_id: user.id,
+      require_seats: false,
+    })
+    .returning();
+  cleanupOrganizations.push(organization.id);
+  await db.insert(organization_memberships).values({
+    kilo_user_id: user.id,
+    organization_id: organization.id,
+    role: 'member',
+  });
+
+  const memberResponse = await POST(
+    request(legacySourceToken(), { organizationId: organization.id })
+  );
+  expect(memberResponse.status).toBe(200);
+
+  await db
+    .delete(organization_memberships)
+    .where(eq(organization_memberships.organization_id, organization.id));
+  const response = await POST(request(legacySourceToken(), { organizationId: organization.id }));
+  expect(response.status).toBe(401);
+  expect(await response.json()).not.toHaveProperty('token');
+});
+
+it('still enforces organization SSO policy when reusing a non-scoped proof', async () => {
+  const [organization] = await db
+    .insert(organizations)
+    .values({
+      name: `Cloud Agent reuse auth SSO ${crypto.randomUUID()}`,
+      created_by_kilo_user_id: user.id,
+      require_seats: false,
+    })
+    .returning();
+  cleanupOrganizations.push(organization.id);
+  await db.insert(organization_memberships).values({
+    kilo_user_id: user.id,
+    organization_id: organization.id,
+    role: 'member',
+  });
+  await db.insert(organization_sso_domains).values({
+    organization_id: organization.id,
+    domain: `sso-${crypto.randomUUID().slice(0, 8)}.example.test`,
+  });
+
+  const response = await POST(request(legacySourceToken(), { organizationId: organization.id }));
+
+  expect(response.status).toBe(403);
+  expect(await response.json()).not.toHaveProperty('token');
 });

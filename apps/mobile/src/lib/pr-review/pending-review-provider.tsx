@@ -141,11 +141,11 @@ type PersistenceSyncState =
  * Hydration: on mount the stored items load and merge into the in-memory
  * list, THEN `hydrated` flips true. The persistence effect writes ONLY after
  * hydration, so a slow load can never be overwritten by the initial empty
- * list (first-write guard). The layout mounts the provider with a key of
- * `entity:user`, so any entity or account change remounts it and both the
- * in-memory items and the hydration state die with the old instance; the
- * hydration effect also carries an `isActive` cleanup flag so a load that
- * resolves after unmount never applies.
+ * list (first-write guard). The hydration effect resets the queue when the
+ * identity or entity changes in place, so the previous account/PR items and
+ * hydration state are discarded before the new load or memory-only settle; it
+ * also carries a generation cleanup guard so a load that resolves after
+ * unmount or an identity change never applies.
  */
 export function PendingReviewProvider({
   children,
@@ -187,8 +187,8 @@ export function PendingReviewProvider({
     })();
   }, []);
 
-  // Guards hydration against a result that resolves after unmount, after a
-  // key change, or after an explicit clear: every effect run captures the
+  // Guards hydration against a result that resolves after unmount, after an
+  // identity change, or after an explicit clear: every effect run captures the
   // current generation and every cleanup (unmount or a superseding run) bumps
   // it, so a stale load never applies. `removeComments()` (submit) and
   // `clear()` (discard) bump the generation too, so a late hydration can never
@@ -196,9 +196,20 @@ export function PendingReviewProvider({
   // discard (refs dodge the flow narrowing that
   // makes a local `let active` read as always-truthy to type-aware lint).
   const hydrationGenerationRef = useRef(0);
+  // The identity whose queue is currently in memory. The layout no longer
+  // remounts this provider on identity changes (that would remount the whole
+  // navigation Stack), so an in-place identity change resets the previously
+  // held queue before hydrating or settling memory-only for the new one.
+  const activeIdentityRef = useRef<string | null>(null);
   useEffect(() => {
     hydrationGenerationRef.current += 1;
     const generation = hydrationGenerationRef.current;
+    const identity = `${userId ?? ''}\u0000${draftEntityKey ?? ''}`;
+    if (activeIdentityRef.current !== null && activeIdentityRef.current !== identity) {
+      commitItems([]);
+      setHydrated(false);
+    }
+    activeIdentityRef.current = identity;
     if (!userId || !draftEntityKey) {
       // Memory-only queue: no read will ever start, so the empty queue is
       // already final. Without this a body that waits for hydration would

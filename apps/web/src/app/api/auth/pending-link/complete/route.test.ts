@@ -161,6 +161,51 @@ describe('/api/auth/pending-link/complete', () => {
     expect(mockComplete).not.toHaveBeenCalled();
   });
 
+  it.each(['GET', 'POST'] as const)(
+    '%s starts the session read while the pending-link lookup is still pending',
+    async method => {
+      let resolveRow!: (row: never) => void;
+      const rowPromise = new Promise<never>(resolve => {
+        resolveRow = resolve;
+      });
+      mockGetPending.mockReturnValue(rowPromise);
+      if (method === 'POST') {
+        mockComplete.mockResolvedValue({ status: 'linked', provider: 'apple' });
+      }
+      const responsePromise = method === 'GET' ? GET(new Request(completeUrl)) : postComplete();
+
+      // Let the handler reach the concurrent reads without settling the row lookup.
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(mockGetPending).toHaveBeenCalledWith('secret-1');
+      expect(mockSession).toHaveBeenCalledTimes(1);
+
+      resolveRow((method === 'POST' ? explicitRow : liveRow) as never);
+      const response = await responsePromise;
+      expect(response.status).toBe(method === 'GET' ? 307 : 200);
+    }
+  );
+
+  it.each(['GET', 'POST'] as const)(
+    '%s skips both reads and clears the cookie when no secret is present',
+    async method => {
+      mockReadSecret.mockResolvedValue(null);
+
+      const response =
+        method === 'GET' ? await GET(new Request(completeUrl)) : await postComplete(codeProof);
+
+      expect(mockGetPending).not.toHaveBeenCalled();
+      expect(mockSession).not.toHaveBeenCalled();
+      expect(mockClearCookie).toHaveBeenCalled();
+      if (method === 'GET') {
+        expect(response.headers.get('location')).toContain('error=EXPIRED');
+      } else {
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ error: 'EXPIRED' });
+      }
+    }
+  );
+
   it('GET with another account signed in redirects with WRONG_ACCOUNT', async () => {
     mockSession.mockResolvedValue({ user: { id: 'someone-else' } } as never);
 

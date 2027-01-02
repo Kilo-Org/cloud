@@ -36,6 +36,7 @@ import {
   removeCommand,
   replaceCommand,
   SKILL_NAME_MAX_LENGTH,
+  skillNameCandidateFromMarkdown,
   skillNameFromMarkdown,
   validateProfileDescription,
   validateProfileName,
@@ -113,6 +114,7 @@ describe('parseSkillFrontmatter', () => {
   it('returns nothing without a leading frontmatter block', () => {
     expect(parseSkillFrontmatter('# Just markdown')).toEqual({});
     expect(parseSkillFrontmatter('')).toEqual({});
+    expect(parseSkillFrontmatter('---\nname: unterminated')).toEqual({});
   });
 
   it('accepts +++ delimiters and a closing delimiter at EOF', () => {
@@ -229,6 +231,56 @@ describe('skillNameFromMarkdown', () => {
     expect(
       validateSkillInput({ name: name ?? '', content: skillMarkdown('Quality Review') })
     ).toMatchObject({ error: null });
+  });
+
+  it('keeps the slug rules for quoted, CRLF, +++, missing, and unterminated headers', () => {
+    expect(skillNameFromMarkdown('---\r\nname: "CRLF Skill"\r\n---\r\nBody')).toBe('crlf-skill');
+    expect(skillNameFromMarkdown('+++\nname: Plus Skill\n+++\nBody')).toBe('plus-skill');
+    expect(skillNameFromMarkdown("---\nname: 'Single Quoted'\n---")).toBe('single-quoted');
+    expect(skillNameFromMarkdown('---\nname: unterminated')).toBeUndefined();
+    expect(skillNameFromMarkdown('---\n')).toBeUndefined();
+  });
+
+  it('locates only the frontmatter header without slicing the markdown body', () => {
+    const header = ['---', 'name: fast-skill', 'description: Fast', '---'].join('\n');
+    const markdown = `${header}\n${'Body line\n'.repeat(20_000)}`;
+    const slices: { start: number; end: number }[] = [];
+    const spy = {
+      length: markdown.length,
+      indexOf(search: string, position?: number) {
+        return markdown.indexOf(search, position);
+      },
+      slice(start?: number, end?: number) {
+        const from = start ?? 0;
+        const to = end ?? markdown.length;
+        slices.push({ start: from, end: to });
+        return markdown.slice(start, end);
+      },
+    } as unknown as string;
+
+    const candidate = skillNameCandidateFromMarkdown(spy);
+
+    expect(candidate.name).toBe('fast-skill');
+    expect(candidate.headerKey).toBe(header);
+    expect(slices.length).toBeGreaterThan(0);
+    expect(slices.every(slice => slice.start >= 0 && slice.end <= header.length)).toBe(true);
+  });
+
+  it('reuses the previous candidate while only the body changes and recomputes on a header edit', () => {
+    const header = ['---', 'name: Actual Skill', '---'].join('\n');
+    const first = skillNameCandidateFromMarkdown(`${header}\nBody one`);
+    expect(first.name).toBe('actual-skill');
+
+    const cached = { headerKey: first.headerKey, name: 'cached-name' };
+    const bodyEdited = skillNameCandidateFromMarkdown(`${header}\nBody two`, cached);
+    expect(bodyEdited).toEqual({ headerKey: first.headerKey, name: 'cached-name' });
+
+    const headerEdited = skillNameCandidateFromMarkdown(
+      ['---', 'name: New Skill', '---', 'Body two'].join('\n'),
+      bodyEdited
+    );
+    expect(headerEdited.headerKey).not.toBe(first.headerKey);
+    expect(headerEdited.name).toBe('new-skill');
   });
 });
 

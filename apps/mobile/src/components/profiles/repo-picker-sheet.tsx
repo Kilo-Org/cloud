@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the sheet owns its local and server-side search modes, empty/error states, and virtualized list in one surface */
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { type Href, useRouter } from 'expo-router';
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
@@ -11,20 +12,25 @@ import { selectProfileReadErrorView } from '@/components/profiles/profile-read-e
 import {
   filterRepositoryOptions,
   type RepoOption,
+  type RepoPickerProviders,
   repositoryOptionKey,
+  selectRepoPickerView,
 } from '@/components/profiles/repo-bindings-model';
 import { QueryError } from '@/components/query-error';
 import { SheetHeader } from '@/components/sheet-header';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { ChoiceRow } from '@/components/ui/choice-row';
 import { Eyebrow } from '@/components/ui/eyebrow';
-import { GitBranch, Lock, Plug, SearchX, Unlock } from '@/components/ui/icons';
+import { GitBranch, Lock, Plug, RotateCcw, SearchX, Unlock } from '@/components/ui/icons';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { SearchField } from '@/components/ui/search-field';
 import { Text } from '@/components/ui/text';
+import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { CONTROL_TO_STATE_GAP_CLASS } from '@/lib/layout';
 import { dismissSearchPickerKeyboard, SEARCHABLE_PICKER_LIST_PROPS } from '@/lib/picker-list';
+import { cn } from '@/lib/utils';
 
 // FlashList takes `style`/`contentContainerStyle` (never `className`), and the
 // list fills the sheet's body. The row list owns the padded bottom previously
@@ -38,10 +44,27 @@ type RepoPickerSheetProps = Readonly<{
   isError: boolean;
   /** The failed read's error, classified by the shared selector. */
   error: unknown;
+  /**
+   * Per-provider read states when the caller runs both providers. With them the
+   * sheet shows whichever provider has succeeded immediately and treats a
+   * failed sibling as a non-blocking banner; without them it keeps the
+   * aggregate `isLoading`/`isError` gate for a single-provider caller.
+   */
+  providers?: RepoPickerProviders;
   onRetry: () => void;
   selectedKey: string | null;
   onSelect: (repo: RepoOption) => void;
   onClose: () => void;
+  /**
+   * Server-side mode: when `onSearchChange` is provided the caller filters and
+   * paginates the provider snapshot, so the sheet renders `repositories`
+   * directly instead of copying and filtering them in JavaScript.
+   */
+  search?: string;
+  onSearchChange?: (search: string) => void;
+  hasMore?: boolean;
+  isFetchingMore?: boolean;
+  onLoadMore?: () => void;
   /**
    * Where the empty state sends the reader to connect a repository service: the
    * Connected services screen for this scope, so a person with no repository to
@@ -123,19 +146,64 @@ export function RepoPickerSheet({
   isLoading,
   isError,
   error,
+  providers,
   onRetry,
   selectedKey,
   onSelect,
   onClose,
+  search,
+  onSearchChange,
+  hasMore,
+  isFetchingMore,
+  onLoadMore,
   connectedServicesHref,
 }: Readonly<RepoPickerSheetProps>) {
   const { t } = useTranslation();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const connectivity = useCommittedConnectivityStatus();
-  const readError = selectProfileReadErrorView({ error, connectivity });
-  const [search, setSearch] = useState('');
-  const deferredSearch = useDeferredValue(search);
+  const [localSearch, setLocalSearch] = useState('');
+  const serverSide = onSearchChange !== undefined;
+  const searchText = serverSide ? (search ?? localSearch) : localSearch;
+  const deferredSearch = useDeferredValue(searchText);
+  const visibleRepos = useMemo(
+    () => (serverSide ? repositories : filterRepositoryOptions(repositories, deferredSearch)),
+    [serverSide, repositories, deferredSearch]
+  );
+  const handleSearchChange = useCallback(
+    (text: string) => {
+      if (onSearchChange !== undefined) {
+        onSearchChange(text);
+      } else {
+        setLocalSearch(text);
+      }
+    },
+    [onSearchChange]
+  );
+  const handleEndReached = useCallback(() => {
+    if (!serverSide || hasMore !== true || isFetchingMore === true) {
+      return;
+    }
+    onLoadMore?.();
+  }, [hasMore, isFetchingMore, onLoadMore, serverSide]);
+  const providerView = providers === undefined ? null : selectRepoPickerView(providers);
+  // A succeeded provider with no matching rows must not show the empty state
+  // while its sibling is still pending: there may be matching rows on the way.
+  const anyProviderPending =
+    providers !== undefined && (providers.github.isPending || providers.gitlab.isPending);
+  const showLoading =
+    providerView === null
+      ? isLoading
+      : providerView.kind === 'loading' ||
+        (providerView.kind === 'list' && visibleRepos.length === 0 && anyProviderPending);
+  const showError = providerView === null ? isError : providerView.kind === 'error';
+  const effectiveError = providerView?.kind === 'error' ? providerView.error : error;
+  const readError = selectProfileReadErrorView({ error: effectiveError, connectivity });
+  const showPartialErrorBanner =
+    !showLoading &&
+    providerView?.kind === 'list' &&
+    providers !== undefined &&
+    (providers.github.isError || providers.gitlab.isError);
   // The sheet presents in place and the caller unmounts it from `onClose`, so
   // the dismissal animation needs a `visible` of its own: closing sets it false,
   // the native sheet slides out, and the caller's close runs from the dismissal
@@ -166,11 +234,7 @@ export function RepoPickerSheet({
       router.push(then);
     }
   };
-  const visibleRepos = useMemo(
-    () => filterRepositoryOptions(repositories, deferredSearch),
-    [repositories, deferredSearch]
-  );
-  const isSearching = deferredSearch.trim().length > 0;
+  const isSearching = (serverSide ? searchText : deferredSearch).trim().length > 0;
   const handleSelect = useCallback(
     (repo: RepoOption) => {
       dismissSearchPickerKeyboard();
@@ -210,9 +274,9 @@ export function RepoPickerSheet({
   }, [deferredSearch]);
 
   let body = null;
-  if (isLoading) {
+  if (showLoading) {
     body = <RepoPickerSkeleton />;
-  } else if (isError) {
+  } else if (showError) {
     body = (
       <QueryError
         variant={readError.variant}
@@ -273,9 +337,37 @@ export function RepoPickerSheet({
       <SearchField
         className="mx-4 my-3"
         placeholder={t('profiles.repoBindings.search')}
-        hasText={search !== ''}
-        onChangeText={setSearch}
+        hasText={searchText !== ''}
+        onChangeText={handleSearchChange}
       />
+      {providers === undefined ? null : (
+        // The slot stays mounted at the height of its row and Retry, so a
+        // sibling failing or recovering never shifts the list below it.
+        <View
+          className={cn(
+            'mx-4 mb-3 flex-row items-center justify-between gap-2',
+            STATE_ACTION_CLASS
+          )}
+        >
+          {showPartialErrorBanner ? (
+            <>
+              <AccessibleStatus
+                message={t('common.couldNotLoadRepositories')}
+                tone="status"
+                className="min-w-0 flex-1 text-xs"
+              />
+              {readError.showRetry ? (
+                <StateAction
+                  label={t('common.retry')}
+                  icon={RotateCcw}
+                  emphasis="quiet"
+                  onPress={onRetry}
+                />
+              ) : null}
+            </>
+          ) : null}
+        </View>
+      )}
       {body === null ? (
         <FlashList<RepoOption>
           ref={listRef}
@@ -288,6 +380,7 @@ export function RepoPickerSheet({
           maintainVisibleContentPosition={{ disabled: true }}
           keyExtractor={keyExtractor}
           renderItem={renderItem}
+          onEndReached={handleEndReached}
         />
       ) : (
         <ScrollView

@@ -93,7 +93,7 @@ describe('Review Memory structured model output', () => {
             properties?: {
               proposal?: {
                 anyOf?: Array<{
-                  properties?: Record<string, unknown>;
+                  properties?: Record<string, { enum?: string[] }>;
                   required?: string[];
                 }>;
               };
@@ -110,6 +110,13 @@ describe('Review Memory structured model output', () => {
     expect(proposeBranch?.properties?.value).toEqual(expect.objectContaining({ type: 'string' }));
     expect(JSON.stringify(proposeBranch?.properties?.value)).not.toContain('null');
     expect(JSON.stringify(schema)).not.toContain('oneOf');
+    expect(JSON.stringify(schema)).not.toContain('"const"');
+    for (const status of ['no_change', 'propose']) {
+      const branch = proposalSchema?.anyOf?.find(
+        candidate => candidate.properties?.status?.enum?.[0] === status
+      );
+      expect(branch?.properties?.status).toEqual({ type: 'string', enum: [status] });
+    }
   });
 
   it('aborts the gateway request when the caller aborts', async () => {

@@ -3,7 +3,11 @@ import { eq } from 'drizzle-orm';
 import * as React from 'react';
 
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import { maintenance_windows, type User } from '@kilocode/db/schema';
+import {
+  maintenance_window_notifications,
+  maintenance_windows,
+  type User,
+} from '@kilocode/db/schema';
 import { MaintenanceWindowAudience, MaintenanceWindowStatus } from '@kilocode/db/schema-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { MaintenanceWindowInput } from '@/routers/admin/maintenance-router';
@@ -75,6 +79,35 @@ describe('adminMaintenanceRouter', () => {
       .where(eq(maintenance_windows.id, created.id));
     expect(row.status).toBe('cancelled');
     expect(row.cancelled_at).not.toBeNull();
+  });
+
+  it('counts only sent notice notifications per window', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const created = await caller.admin.maintenance.create(windowInput);
+
+    await db.insert(maintenance_window_notifications).values([
+      {
+        window_id: created.id,
+        kind: 'notice',
+        recipient: 'sent@example.com',
+        sent_at: '2026-12-03T10:00:00.000Z',
+      },
+      {
+        window_id: created.id,
+        kind: 'notice',
+        recipient: 'unsent@example.com',
+        sent_at: null,
+      },
+      {
+        window_id: created.id,
+        kind: 'cancellation',
+        recipient: 'cancelled@example.com',
+        sent_at: '2026-12-03T10:00:00.000Z',
+      },
+    ]);
+
+    const list = await caller.admin.maintenance.list();
+    expect(list).toEqual([expect.objectContaining({ id: created.id, noticed_recipients: 1 })]);
   });
 
   it('defaults audience to all and accepts every canonical audience value', async () => {

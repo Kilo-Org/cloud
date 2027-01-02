@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { kilocode_users, type User } from '@kilocode/db/schema';
 import type { InternalReadProxyEligibilityResponse } from '@kilocode/sts-contracts';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
 export function userIsSuperadmin(user: User): boolean {
@@ -53,7 +54,8 @@ export function evaluateInternalReadProxyEligibility(
 // applies to a session that is already signed in.
 export async function currentUserHasPermission(
   kiloUserId: string,
-  hasPermission: (user: User) => boolean
+  hasPermission: (user: User) => boolean,
+  options?: { webSessionPepper?: string | null }
 ): Promise<boolean> {
   const currentUser = await db.query.kilocode_users.findFirst({
     where: eq(kilocode_users.id, kiloUserId),
@@ -67,6 +69,10 @@ export async function currentUserHasPermission(
     return false;
   }
 
+  if (options !== undefined && !isWebSessionCurrent(options.webSessionPepper, currentUser)) {
+    return false;
+  }
+
   return hasPermission(currentUser);
 }
 
@@ -74,8 +80,25 @@ export function canCurrentUserViewSessions(kiloUserId: string): Promise<boolean>
   return currentUserHasPermission(kiloUserId, userCanViewSessions);
 }
 
-export function canCurrentUserExportApiRequestLogs(kiloUserId: string): Promise<boolean> {
-  return currentUserHasPermission(kiloUserId, userCanExportApiRequestLogs);
+export function canCurrentUserExportApiRequestLogs(
+  kiloUserId: string,
+  options?: { webSessionPepper?: string | null }
+): Promise<boolean> {
+  return currentUserHasPermission(kiloUserId, userCanExportApiRequestLogs, options);
+}
+
+export function isCurrentUserAdmin(
+  kiloUserId: string,
+  options?: { webSessionPepper?: string | null }
+): Promise<boolean> {
+  return currentUserHasPermission(kiloUserId, user => user.is_admin, options);
+}
+
+export function isCurrentUserSuperadmin(
+  kiloUserId: string,
+  options?: { webSessionPepper?: string | null }
+): Promise<boolean> {
+  return currentUserHasPermission(kiloUserId, userIsSuperadmin, options);
 }
 
 export function canCurrentUserUseInternalReadProxy(kiloUserId: string): Promise<boolean> {

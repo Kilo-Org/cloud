@@ -1,12 +1,16 @@
 import { beforeAll, describe, expect, test } from '@jest/globals';
 import { and, desc, eq } from 'drizzle-orm';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter } from '@/routers/router-test-caller';
+import { byokRouter } from '@/routers/byok-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, organization_audit_logs, organizations } from '@kilocode/db/schema';
 import type { Organization, User } from '@kilocode/db/schema';
+
+const testRouter = createTRPCRouter({ byok: byokRouter });
 
 async function auditMessages(organizationId: string) {
   const rows = await db
@@ -41,7 +45,7 @@ describe('BYOK Kilo credits fallback setting', () => {
 
   describe('personal', () => {
     test('is off until the user turns it on', async () => {
-      const caller = await createCallerForUser(memberUser.id);
+      const caller = await createCallerForRouter(testRouter, memberUser.id);
       expect(await caller.byok.getKiloCreditsFallback({})).toEqual({
         enabled: false,
       });
@@ -63,7 +67,7 @@ describe('BYOK Kilo credits fallback setting', () => {
     });
 
     test('changes only the caller', async () => {
-      const caller = await createCallerForUser(outsider.id);
+      const caller = await createCallerForRouter(testRouter, outsider.id);
       await caller.byok.setKiloCreditsFallback({ enabled: true });
 
       const [other] = await db
@@ -77,7 +81,7 @@ describe('BYOK Kilo credits fallback setting', () => {
 
   describe('organization', () => {
     test('is off by default and reports that the value is the default', async () => {
-      const caller = await createCallerForUser(memberUser.id);
+      const caller = await createCallerForRouter(testRouter, memberUser.id);
       expect(await caller.byok.getKiloCreditsFallback({ organizationId: organization.id })).toEqual(
         { enabled: false }
       );
@@ -85,7 +89,7 @@ describe('BYOK Kilo credits fallback setting', () => {
 
     test.each(['owner', 'admin'] as const)('lets an %s change it', async role => {
       const user = role === 'owner' ? ownerUser : adminUser;
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
 
       expect(
         await caller.byok.setKiloCreditsFallback({ organizationId: organization.id, enabled: true })
@@ -110,7 +114,7 @@ describe('BYOK Kilo credits fallback setting', () => {
         .update(organizations)
         .set({ settings: { minimum_balance: 7 } })
         .where(eq(organizations.id, organization.id));
-      const caller = await createCallerForUser(ownerUser.id);
+      const caller = await createCallerForRouter(testRouter, ownerUser.id);
       await caller.byok.setKiloCreditsFallback({ organizationId: organization.id, enabled: true });
 
       const [row] = await db
@@ -133,7 +137,7 @@ describe('BYOK Kilo credits fallback setting', () => {
             : role === 'billing_manager'
               ? billingManagerUser
               : outsider;
-        const caller = await createCallerForUser(user.id);
+        const caller = await createCallerForRouter(testRouter, user.id);
         const logsBefore = await auditMessages(organization.id);
 
         await expect(
@@ -156,21 +160,21 @@ describe('BYOK Kilo credits fallback setting', () => {
           : role === 'billing_manager'
             ? billingManagerUser
             : adminUser;
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       expect(
         await caller.byok.getKiloCreditsFallback({ organizationId: organization.id })
       ).toMatchObject({ enabled: expect.any(Boolean) });
     });
 
     test('denies a non-member reading it', async () => {
-      const caller = await createCallerForUser(outsider.id);
+      const caller = await createCallerForRouter(testRouter, outsider.id);
       await expect(
         caller.byok.getKiloCreditsFallback({ organizationId: organization.id })
       ).rejects.toThrow('You do not have access to this organization');
     });
 
     test('writes an audit log when the value changes, and none when it does not', async () => {
-      const caller = await createCallerForUser(ownerUser.id);
+      const caller = await createCallerForRouter(testRouter, ownerUser.id);
       const logsBefore = await auditMessages(organization.id);
 
       await caller.byok.setKiloCreditsFallback({ organizationId: organization.id, enabled: true });

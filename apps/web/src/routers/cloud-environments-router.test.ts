@@ -1,5 +1,7 @@
 import { afterEach, beforeAll, describe, expect, jest, test } from '@jest/globals';
-import type * as TestUtils from '@/routers/test-utils';
+import type { CallerForRouterOptions, RouterCaller } from '@/routers/router-test-caller';
+import type { cloudAgentSettingsRouter as CloudAgentSettingsRouterType } from './cloud-agent-settings-router';
+import type { cloudEnvironmentsRouter as CloudEnvironmentsRouterType } from './cloud-environments-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
@@ -22,6 +24,11 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import type { GetSandboxSelectionOptionsInput } from '@/lib/cloud-agent-next/cloud-agent-client';
 import type * as GitLabHelpers from '@/lib/cloud-agent/gitlab-integration-helpers';
+
+type TestCaller = {
+  cloudAgentSettings: RouterCaller<typeof CloudAgentSettingsRouterType>;
+  cloudEnvironments: RouterCaller<typeof CloudEnvironmentsRouterType>;
+};
 
 // The Worker offers every allocation.
 function offerAll(): SandboxSelectionCapabilities {
@@ -93,11 +100,26 @@ async function storedValue(environmentId: string, key: string): Promise<string |
 }
 
 describe('cloudEnvironmentsRouter', () => {
-  let createCallerForUser: typeof TestUtils.createCallerForUser;
+  let createCallerForUser: (userId: string, opts?: CallerForRouterOptions) => Promise<TestCaller>;
 
   // The router graph loads after the mocks above, so it uses them.
   beforeAll(async () => {
-    ({ createCallerForUser } = await import('@/routers/test-utils'));
+    const [
+      { createTRPCRouter },
+      { createCallerForRouter },
+      { cloudAgentSettingsRouter },
+      { cloudEnvironmentsRouter },
+    ] = await Promise.all([
+      import('@kilocode/web-shared/lib/trpc/init'),
+      import('@/routers/router-test-caller'),
+      import('./cloud-agent-settings-router'),
+      import('./cloud-environments-router'),
+    ]);
+    const testRouter = createTRPCRouter({
+      cloudAgentSettings: cloudAgentSettingsRouter,
+      cloudEnvironments: cloudEnvironmentsRouter,
+    });
+    createCallerForUser = (userId, opts) => createCallerForRouter(testRouter, userId, opts);
   });
 
   afterEach(async () => {

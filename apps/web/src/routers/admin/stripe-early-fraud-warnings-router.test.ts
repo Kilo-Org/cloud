@@ -1,13 +1,19 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 import { cleanupDbForTest, db, Pool } from '@kilocode/web-shared/lib/drizzle';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createSessionCallerForRouter } from '@/routers/router-test-caller';
+import { adminStripeEarlyFraudWarningsRouter } from './stripe-early-fraud-warnings-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { organizations, stripe_early_fraud_warning_cases, type User } from '@kilocode/db/schema';
 import {
   StripeEarlyFraudWarningCaseStatus,
   StripeEarlyFraudWarningOwnerClassification,
 } from '@kilocode/db/schema-types';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ earlyFraudWarnings: adminStripeEarlyFraudWarningsRouter }),
+});
 
 let admin: User;
 let nonAdmin: User;
@@ -40,7 +46,7 @@ beforeEach(async () => {
 
 describe('admin early fraud warnings list', () => {
   it('rejects non-admin users', async () => {
-    const caller = await createSessionCallerForUser(nonAdmin.id);
+    const caller = await createSessionCallerForRouter(testRouter, nonAdmin.id);
 
     await expect(
       caller.admin.earlyFraudWarnings.list({ page: 1, limit: 25 })
@@ -86,7 +92,7 @@ describe('admin early fraud warnings list', () => {
       },
     ]);
 
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     const result = await caller.admin.earlyFraudWarnings.list({ page: 1, limit: 25 });
 
     expect(result.pagination).toEqual({ page: 1, limit: 25, total: 2, totalPages: 1 });
@@ -144,7 +150,7 @@ describe('admin early fraud warnings list', () => {
       },
     ]);
 
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     const firstPage = await caller.admin.earlyFraudWarnings.list({ page: 1, limit: 1 });
     const secondPage = await caller.admin.earlyFraudWarnings.list({ page: 2, limit: 1 });
     const thirdPage = await caller.admin.earlyFraudWarnings.list({ page: 3, limit: 1 });
@@ -184,7 +190,7 @@ describe('admin early fraud warnings list', () => {
       },
     ]);
 
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     const poolSpy = jest.spyOn(Pool.prototype, 'query');
     let result: Awaited<ReturnType<typeof caller.admin.earlyFraudWarnings.list>> | undefined;
     try {
@@ -256,7 +262,7 @@ describe('admin early fraud warnings list', () => {
       },
     ]);
 
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     const result = await caller.admin.earlyFraudWarnings.list({ page: 1, limit: 25 });
 
     expect(result.pagination).toEqual({ page: 1, limit: 25, total: 3, totalPages: 1 });

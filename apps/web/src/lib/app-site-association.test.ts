@@ -1,4 +1,4 @@
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 import {
@@ -13,8 +13,11 @@ import {
 import type { AasaComponent } from '@kilocode/app-shared/universal-links';
 import { load as loadYaml } from 'js-yaml';
 import { GET, HEAD } from '@/app/.well-known/apple-app-site-association/route';
+import {
+  GET as GET_ASSET_LINKS,
+  HEAD as HEAD_ASSET_LINKS,
+} from '@/app/.well-known/assetlinks.json/route';
 
-const wellKnownDir = join(__dirname, '../../public/.well-known');
 const repoRoot = join(__dirname, '../../../..');
 
 type EnvManifest = {
@@ -77,8 +80,7 @@ describe('apple-app-site-association', () => {
 });
 
 describe('assetlinks.json', () => {
-  const raw = readFileSync(join(wellKnownDir, 'assetlinks.json'), 'utf8');
-  const parsed = JSON.parse(raw) as Array<{
+  type AssetLinkDocument = Array<{
     relation: string[];
     target: {
       namespace: string;
@@ -87,11 +89,24 @@ describe('assetlinks.json', () => {
     };
   }>;
 
-  it('is a single-entry Digital Asset Links array', () => {
+  async function fetchAssetLinks() {
+    const response = GET_ASSET_LINKS();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    expect(response.headers.get('cache-control')).toBe('public, max-age=3600');
+    return {
+      response,
+      parsed: (await response.json()) as AssetLinkDocument,
+    };
+  }
+
+  it('is a single-entry Digital Asset Links array', async () => {
+    const { parsed } = await fetchAssetLinks();
     expect(parsed).toHaveLength(1);
   });
 
-  it('delegates handle_all_urls and passkey get_login_creds to the Android app package', () => {
+  it('delegates handle_all_urls and passkey get_login_creds to the Android app package', async () => {
+    const { parsed } = await fetchAssetLinks();
     const entry = parsed[0];
     expect(entry?.relation).toContain('delegate_permission/common.handle_all_urls');
     expect(entry?.relation).toContain('delegate_permission/common.get_login_creds');
@@ -99,14 +114,27 @@ describe('assetlinks.json', () => {
     expect(entry?.target.package_name).toBe(ANDROID_PACKAGE_NAME);
   });
 
-  it('lists the upload and Play app signing certificate fingerprints', () => {
+  it('lists the upload and Play app signing certificate fingerprints', async () => {
+    const { parsed } = await fetchAssetLinks();
     expect(parsed[0]?.target.sha256_cert_fingerprints).toEqual([
       ...ANDROID_RELEASE_CERT_FINGERPRINTS,
     ]);
   });
 
-  it('matches androidAssetLinksDocument() from app-shared', () => {
+  it('matches androidAssetLinksDocument() from app-shared', async () => {
+    const { parsed } = await fetchAssetLinks();
     expect(parsed).toEqual(androidAssetLinksDocument());
+  });
+
+  it('answers HEAD with the same headers and an empty body', () => {
+    const response = HEAD_ASSET_LINKS();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    expect(response.headers.get('cache-control')).toBe('public, max-age=3600');
+  });
+
+  it('does not ship a static assetlinks.json copy', () => {
+    expect(existsSync(join(repoRoot, 'apps/web/public/.well-known/assetlinks.json'))).toBe(false);
   });
 });
 

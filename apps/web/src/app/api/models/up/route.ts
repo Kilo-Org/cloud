@@ -15,6 +15,11 @@ import {
   authorizeInternalServiceRequest,
   authorizeLegacyBearerSecret,
 } from '@/lib/internal-api-auth';
+import {
+  LIVE_PROBE_BUCKET_MS,
+  getLiveProbeModelStats,
+  type ModelHealthModelStats,
+} from './model-health-cache';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const;
 
@@ -50,7 +55,6 @@ const BASELINE_WINDOW_MS = 120 * MINUTE_MS;
 const BASELINE_WINDOW_COUNT = 6;
 
 const BucketSchema = z.enum(['current', 'previous', 'baseline']);
-type Bucket = z.infer<typeof BucketSchema>;
 
 const ModelBucketRowSchema = z.object({
   model: z.string(),
@@ -59,8 +63,7 @@ const ModelBucketRowSchema = z.object({
   unique_users: z.coerce.number(),
 });
 
-type BucketStats = { requests: number; uniqueUsers: number };
-type ModelStats = Record<Bucket, BucketStats>;
+type ModelStats = ModelHealthModelStats;
 
 function emptyModelStats(): ModelStats {
   return {
@@ -205,11 +208,25 @@ export async function GET(request: Request): Promise<Response> {
 
   try {
     const queryStartTime = Date.now();
-    const anchor = anchorTime ?? new Date(queryStartTime);
     // Analytics Engine stores the resolved model without `:free`-style suffixes,
     // so free and paid variants share one normalized ID and are reported together.
     const modelIds = [...new Set(monitoredModels.map(toAnalyticsEngineModelId))];
-    const statsByModel = await queryModelStats(anchor.getTime(), modelIds);
+    let anchor: Date;
+    let statsByModel: Map<string, ModelStats>;
+    if (anchorTime) {
+      // Explicit historical probes keep their exact anchor and bypass the cache.
+      anchor = anchorTime;
+      statsByModel = await queryModelStats(anchor.getTime(), modelIds);
+    } else {
+      const anchorMs = Math.floor(queryStartTime / LIVE_PROBE_BUCKET_MS) * LIVE_PROBE_BUCKET_MS;
+      anchor = new Date(anchorMs);
+      statsByModel = await getLiveProbeModelStats(
+        anchorMs,
+        modelIds,
+        queryStartTime,
+        queryModelStats
+      );
+    }
 
     const models: Record<string, ModelHealthMetrics> = {};
     for (const modelId of modelIds) {

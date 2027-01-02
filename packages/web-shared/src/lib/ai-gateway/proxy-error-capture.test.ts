@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from '@jest/globals';
+import { after } from 'next/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
 import { captureProxyError } from './proxy-error-capture';
@@ -129,6 +130,52 @@ describe('captureProxyError', () => {
       expect(await response.json()).toEqual({ error: 'upstream unavailable' });
     }
   );
+
+  it('alerts Sentry on a platform 403 key-limit response without logging the raw message text', async () => {
+    const leakedMessage =
+      'Key limit exceeded (daily limit). Manage it using https://openrouter.ai/workspaces/default/keys/synthetic-key-hash $250.02 of $250.00 used.';
+    const response = Response.json(
+      { error: { code: 403, message: leakedMessage, metadata: { provider_name: 'upstage' } } },
+      { status: 403 }
+    );
+    let deferred: (() => Promise<unknown>) | Promise<unknown> | undefined;
+    jest.mocked(after).mockImplementationOnce((work: unknown) => {
+      deferred = work as (() => Promise<unknown>) | Promise<unknown>;
+    });
+
+    const replacement = await applyUpstreamErrorPolicy({
+      response,
+      providerId: 'custom-public',
+      isUserByok: false,
+      user: { id: 'synthetic-user' },
+      request: { model: 'upstage/solar-mini-4-5' },
+      organizationId: undefined,
+      model: 'upstage/solar-mini-4-5',
+      gatewayModel: 'upstage/solar-mini-4-5-free',
+    });
+    // Simulate Next.js `after()`: the handler cancels the original upstream body before `after()`
+    // runs its diagnostic read.
+    await response.body?.cancel();
+    await (typeof deferred === 'function' ? deferred() : deferred);
+
+    const data = await capturedErrorData();
+    expect(replacement?.status).toBe(503);
+    expect(mockedErrorExceptInTest).toHaveBeenCalledWith(
+      'custom-public returned 403 Key limit exceeded',
+      expect.objectContaining({
+        status: 403,
+        gatewayModel: 'upstage/solar-mini-4-5-free',
+        upstreamErrorCode: '403',
+        upstreamProviderName: 'upstage',
+      })
+    );
+    expect(JSON.stringify(data)).not.toContain('openrouter.ai');
+    expect(JSON.stringify(data)).not.toContain('synthetic-key-hash');
+    expect(captureMessage).toHaveBeenCalledWith(
+      'custom-public returned 403 Key limit exceeded',
+      expect.objectContaining({ level: 'error' })
+    );
+  });
 
   it('logs the gateway model, BYOK providers, and request field names', async () => {
     await captureProxyError({

@@ -10,6 +10,7 @@ import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import { AWS_SETUP_UNAVAILABLE_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import { AWS_SETUP_ERRORS, type AwsSetupErrorCode } from '@kilocode/worker-utils/aws-onboarding';
 import type { AwsSetupRequest } from '@kilocode/worker-utils/aws-onboarding-api';
 import { STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP } from '@kilocode/sts-contracts';
@@ -73,7 +74,7 @@ export async function awsSetupRequest<T>(
       const error = z.object({ error: z.string() }).safeParse(body);
       if (error.success && knownError(error.data.error)) {
         const retryableOutage =
-          options.markRetryableOutage === true && error.data.error === 'byoc_aws_setup_unavailable';
+          options.markRetryableOutage === true && error.data.error === AWS_SETUP_UNAVAILABLE_CODE;
         throw new TRPCError({
           // Only a pending-draft check asks for the retry marker. Every other action keeps the
           // base status and error, so the browser shows the failure at once.
@@ -89,7 +90,7 @@ export async function awsSetupRequest<T>(
     if (error instanceof TRPCError) throw error;
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
-      message: AWS_SETUP_ERRORS.byoc_aws_setup_unavailable,
+      message: AWS_SETUP_ERRORS[AWS_SETUP_UNAVAILABLE_CODE],
     });
   }
 }

@@ -10,7 +10,6 @@ jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
 }));
 
 jest.mock('@/lib/device-auth/device-auth', () => ({ cleanupExpiredDeviceAuthRequests: jest.fn() }));
-jest.mock('@/lib/auth/native-admission', () => ({ cleanupExpiredAdmissionChallenges: jest.fn() }));
 jest.mock('@/lib/auth/pending-link', () => ({ cleanupExpiredPendingAuthLinks: jest.fn() }));
 jest.mock('@/lib/auth/device-sessions', () => ({
   cleanupExpiredDeviceRefreshTokens: jest.fn(),
@@ -50,7 +49,6 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 
 import { cleanupExpiredDeviceAuthRequests } from '@/lib/device-auth/device-auth';
 import { cleanupExpiredBrowserAuthorityRows } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { cleanupExpiredAdmissionChallenges } from '@/lib/auth/native-admission';
 import { cleanupExpiredPendingAuthLinks } from '@/lib/auth/pending-link';
 import { cleanupExpiredDeviceRefreshTokens } from '@/lib/auth/device-sessions';
 import { cleanupExpiredPasskeyRows } from '@/lib/auth/passkey';
@@ -75,7 +73,6 @@ const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 function mockAllCleanupResults() {
   jest.mocked(cleanupExpiredDeviceAuthRequests).mockResolvedValue(2);
   jest.mocked(cleanupExpiredDeviceRefreshTokens).mockResolvedValue(7);
-  jest.mocked(cleanupExpiredAdmissionChallenges).mockResolvedValue(1);
   jest.mocked(cleanupExpiredPendingAuthLinks).mockResolvedValue(11);
   jest.mocked(cleanupExpiredBrowserAuthorityRows).mockResolvedValue(undefined);
   jest.mocked(cleanupExpiredPasskeyRows).mockResolvedValue({
@@ -128,7 +125,6 @@ describe('GET /api/cron/cleanup-device-auth', () => {
   it('emits cleanup counts', async () => {
     jest.mocked(cleanupExpiredDeviceAuthRequests).mockResolvedValue(2);
     jest.mocked(cleanupExpiredDeviceRefreshTokens).mockResolvedValue(7);
-    jest.mocked(cleanupExpiredAdmissionChallenges).mockResolvedValue(1);
     jest.mocked(cleanupExpiredPendingAuthLinks).mockResolvedValue(11);
     jest
       .mocked(cleanupExpiredPasskeyRows)
@@ -155,7 +151,6 @@ describe('GET /api/cron/cleanup-device-auth', () => {
       outcome: 'succeeded',
       deleted_device_auth_request_count: 2,
       deleted_refresh_token_count: 7,
-      deleted_admission_challenge_count: 1,
       deleted_pending_auth_link_count: 11,
       deleted_passkey_challenge_count: 5,
       deleted_passkey_sign_in_ticket_count: 6,
@@ -168,6 +163,8 @@ describe('GET /api/cron/cleanup-device-auth', () => {
       deleted_revoked_web_session_count: 12,
       deleted_web_session_signout_attempt_count: 13,
     });
+    const body = await response.json();
+    expect(body).not.toHaveProperty('challengesDeleted');
   });
 
   it('emits one failure event then rethrows a cleanup error', async () => {
@@ -205,7 +202,6 @@ describe('GET /api/cron/cleanup-device-auth', () => {
 
     jest.mocked(cleanupExpiredDeviceAuthRequests).mockImplementation(() => track(2));
     jest.mocked(cleanupExpiredDeviceRefreshTokens).mockImplementation(() => track(7));
-    jest.mocked(cleanupExpiredAdmissionChallenges).mockImplementation(() => track(1));
     jest.mocked(cleanupExpiredPendingAuthLinks).mockImplementation(() => track(11));
     jest.mocked(cleanupExpiredBrowserAuthorityRows).mockImplementation(trackVoid);
     jest.mocked(retireGitHubForgeGrants).mockImplementation(trackVoid);

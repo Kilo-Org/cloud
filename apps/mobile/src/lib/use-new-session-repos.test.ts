@@ -10,6 +10,8 @@ import {
   type NewSessionRepository,
   setSelectedBranchOverride,
 } from '@/components/agents/new-session-repository-state';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   PROVIDER_QUERY_SETTLE_BOUND_MS,
   useNewSessionRepos,
@@ -24,16 +26,20 @@ const mocks = vi.hoisted(() => ({
   reportLateLaunchFailure: vi.fn(),
   refreshGitHubForceFresh: vi.fn(async () => undefined),
   openGithub: vi.fn(async (): Promise<void> => undefined),
-  listBranches: vi.fn(async (_input: unknown): Promise<unknown> => ({
-    defaultBranch: 'main',
-    branches: ['main'],
-  })),
+  listBranches: vi.fn(
+    async (_input: unknown, _opts?: { signal?: AbortSignal }): Promise<unknown> => ({
+      defaultBranch: 'main',
+      branches: ['main'],
+    })
+  ),
   /** Every `useQuery` call in mount order, so a test can read the branch query's options. */
   queryCalls: [] as { queryKey?: unknown[]; enabled?: boolean; staleTime?: number }[],
   /** Result the branch query (the one with a `queryFn`) reports. */
   branchQueryResult: emptyQueryResult(),
   /** Provider list queries, by their key's first element, still in their first load. */
   pendingProviders: [] as string[],
+  /** Options passed to the recent-repositories query hook. */
+  recentCalls: [] as unknown[],
   /** The browser launch every provider's connect flow waits on. */
   openAuthorization: vi.fn(async (_url: string): Promise<void> => undefined),
   /** The route push that opens the app's own Bitbucket connect sheet. */
@@ -96,7 +102,10 @@ vi.mock('@tanstack/react-query', () => ({
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.example.com' }));
 
 vi.mock('@/lib/hooks/use-agent-sessions', () => ({
-  useRecentAgentRepositories: () => ({ data: undefined }),
+  useRecentAgentRepositories: (options: unknown) => {
+    mocks.recentCalls.push(options);
+    return { data: undefined };
+  },
 }));
 
 vi.mock('@/lib/app-shell-handoff', () => ({
@@ -185,12 +194,14 @@ type ReposResult = ReturnType<typeof useNewSessionRepos>;
 
 function Harness({
   organizationId,
+  enabled,
   resultRef,
 }: {
   organizationId: string | undefined;
+  enabled?: boolean;
   resultRef: { current: ReposResult | null };
 }) {
-  const result = useNewSessionRepos({ organizationId });
+  const result = useNewSessionRepos({ organizationId, enabled });
   resultRef.current = result;
   return null;
 }
@@ -258,10 +269,35 @@ function mockFetchQuery(resultForBitbucket: unknown, gitlabAndGithub: unknown) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSignOutActive(false);
+  bumpAuthEpoch();
   mocks.query.mockImplementation(async (_opts: unknown) => ({ repositories: [] }));
   mocks.queryCalls.length = 0;
   mocks.branchQueryResult = {};
   mocks.pendingProviders = [];
+  mocks.recentCalls.length = 0;
+});
+
+describe('useNewSessionRepos deferral', () => {
+  it('defaults eager fetching on so existing callers keep their behavior', () => {
+    mountRepos('org-1');
+
+    expect(mocks.queryCalls.map(options => options.enabled)).toEqual([true, true, true]);
+    expect(mocks.recentCalls).toEqual([{ organizationId: 'org-1', enabled: true }]);
+  });
+
+  it('gates every provider and recent query when enabled is false', () => {
+    const resultRef: { current: ReposResult | null } = { current: null };
+    act(() => {
+      TestRenderer.create(
+        React.createElement(Harness, { organizationId: 'org-1', enabled: false, resultRef })
+      );
+    });
+
+    expect(mocks.queryCalls.map(options => options.enabled)).toEqual([false, false, false]);
+    expect(mocks.recentCalls).toEqual([{ organizationId: 'org-1', enabled: false }]);
+    expect(requireResult(resultRef).providerQueriesResolved).toBe(true);
+  });
 });
 
 describe('useNewSessionRepos force-fresh Bitbucket cache write', () => {
@@ -303,6 +339,73 @@ describe('useNewSessionRepos force-fresh Bitbucket cache write', () => {
     });
 
     expect(mocks.setQueryData).toHaveBeenCalledWith(['bitbucket', false], available);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.announceForAccessibility).not.toHaveBeenCalled();
+  });
+});
+
+// The shared force-refresh flows fence cache writes and the aggregated toast
+// to the auth epoch captured when the refresh started.
+describe('useNewSessionRepos force-fresh auth fencing', () => {
+  function deferred<T>() {
+    let resolve: (value: T) => void = () => undefined;
+    const promise = new Promise<T>(_resolve => {
+      resolve = _resolve;
+    });
+    return { promise, resolve };
+  }
+
+  function deferProviderQueries() {
+    const gitlab = deferred<unknown>();
+    const bitbucket = deferred<unknown>();
+    mocks.query.mockImplementation((opts: unknown) => {
+      const queryKey = (opts as { queryKey?: unknown[] }).queryKey;
+      return Array.isArray(queryKey) && queryKey[0] === 'bitbucket'
+        ? bitbucket.promise
+        : gitlab.promise;
+    });
+    return {
+      resolve: () => {
+        gitlab.resolve({ repositories: [], integrationInstalled: true });
+        bitbucket.resolve({ status: 'available', repositories: [] });
+      },
+    };
+  }
+
+  it('skips GitLab and Bitbucket cache writes and the toast when sign-out starts in flight', async () => {
+    const providers = deferProviderQueries();
+    const resultRef = mountRepos('org-1');
+    let refreshPromise: Promise<void> | undefined = undefined;
+    act(() => {
+      refreshPromise = requireResult(resultRef).refreshReposForceFresh();
+    });
+
+    await act(async () => {
+      setSignOutActive(true);
+      providers.resolve();
+      await refreshPromise;
+    });
+
+    expect(mocks.setQueryData).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.announceForAccessibility).not.toHaveBeenCalled();
+  });
+
+  it('skips GitLab and Bitbucket cache writes and the toast when the account switches in flight', async () => {
+    const providers = deferProviderQueries();
+    const resultRef = mountRepos('org-1');
+    let refreshPromise: Promise<void> | undefined = undefined;
+    act(() => {
+      refreshPromise = requireResult(resultRef).refreshReposForceFresh();
+    });
+
+    await act(async () => {
+      bumpAuthEpoch();
+      providers.resolve();
+      await refreshPromise;
+    });
+
+    expect(mocks.setQueryData).not.toHaveBeenCalled();
     expect(mocks.toastError).not.toHaveBeenCalled();
     expect(mocks.announceForAccessibility).not.toHaveBeenCalled();
   });
@@ -628,6 +731,72 @@ describe('useNewSessionRepos connect busy state', () => {
     expect(mocks.toastError).not.toHaveBeenCalled();
     expect(mocks.announceForAccessibility).not.toHaveBeenCalled();
   });
+
+  it('skips the post-return refresh when sign-out starts during the GitLab browser wait', async () => {
+    const pending = deferred();
+    mocks.openAuthorization.mockImplementationOnce(async () => pending.promise);
+    const resultRef = mountRepos('org-1');
+
+    act(() => {
+      requireResult(resultRef).openIntegration('gitlab');
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.openAuthorization).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      setSignOutActive(true);
+      pending.resolve();
+      await pending.promise;
+    });
+
+    expect(mocks.query).not.toHaveBeenCalled();
+    expect(mocks.setQueryData).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('skips the post-return refresh when the account switches during the GitLab browser wait', async () => {
+    const pending = deferred();
+    mocks.openAuthorization.mockImplementationOnce(async () => pending.promise);
+    const resultRef = mountRepos('org-1');
+
+    act(() => {
+      requireResult(resultRef).openIntegration('gitlab');
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.openAuthorization).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      bumpAuthEpoch();
+      pending.resolve();
+      await pending.promise;
+    });
+
+    expect(mocks.query).not.toHaveBeenCalled();
+    expect(mocks.setQueryData).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('guards a late GitLab launch failure after an account switch', async () => {
+    let lateFailure: (() => void) | undefined = undefined;
+    mocks.reportLateLaunchFailure.mockImplementationOnce(
+      (_wait: unknown, handlers: { onFailure: () => void }) => {
+        lateFailure = handlers.onFailure;
+      }
+    );
+    const resultRef = mountRepos('org-1');
+
+    await act(async () => {
+      requireResult(resultRef).openIntegration('gitlab');
+    });
+    bumpAuthEpoch();
+    act(() => {
+      lateFailure?.();
+    });
+
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
 });
 
 // ── Branches of the selected repository ──────────────────────────────
@@ -698,12 +867,14 @@ describe('useRepositoryBranches', () => {
     expect(result.isEnabled).toBe(true);
     expect(branchQueryOptions().enabled).toBe(true);
     expect(branchQueryOptions().queryKey?.[0]).toBe('branches');
+    expect(branchQueryOptions().staleTime).toBe(300_000);
   });
 
   it('queries the organization procedure inside an organization', () => {
     mountBranches(githubRepo, 'org-1');
 
     expect(branchQueryOptions().queryKey?.[0]).toBe('org-branches');
+    expect(branchQueryOptions().staleTime).toBe(300_000);
     expect(branchQueryOptions().queryKey?.[1]).toMatchObject({
       organizationId: 'org-1',
       platform: 'github',
@@ -781,6 +952,17 @@ describe('useRepositoryBranches', () => {
     expect(result.isRetryableError).toBe(false);
   });
 
+  it('classifies a server-shaped error envelope', () => {
+    mocks.branchQueryResult = {
+      isError: true,
+      error: { shape: { data: { code: 'FORBIDDEN' } } },
+    };
+    const result = mountBranches(githubRepo);
+
+    expect(result.isPermanentError).toBe(true);
+    expect(result.isRetryableError).toBe(false);
+  });
+
   it('reports a refused provider connection as permanent, not retryable', () => {
     // The selector has no reconnect control, so a refused connection takes the
     // same note as a permission refusal instead of a retry that cannot work.
@@ -812,14 +994,87 @@ describe('useRepositoryBranches', () => {
 
   it('fetches through the organization procedure when the query runs', async () => {
     mountBranches(githubRepo, 'org-1');
-    const queryFn = (branchQueryOptions() as { queryFn?: () => Promise<unknown> }).queryFn;
+    const queryFn = (
+      branchQueryOptions() as {
+        queryFn?: (context: { signal: AbortSignal }) => Promise<unknown>;
+      }
+    ).queryFn;
+    const controller = new AbortController();
 
-    await queryFn?.();
+    await queryFn?.({ signal: controller.signal });
 
-    expect(mocks.listBranches).toHaveBeenCalledWith({
-      organizationId: 'org-1',
-      platform: 'github',
-      repository: { fullName: 'owner/repo' },
+    expect(mocks.listBranches).toHaveBeenCalledWith(
+      {
+        organizationId: 'org-1',
+        platform: 'github',
+        repository: { fullName: 'owner/repo' },
+      },
+      { signal: controller.signal }
+    );
+  });
+
+  it('fetches through the personal procedure with the query signal', async () => {
+    mountBranches(githubRepo);
+    const queryFn = (
+      branchQueryOptions() as {
+        queryFn?: (context: { signal: AbortSignal }) => Promise<unknown>;
+      }
+    ).queryFn;
+    const controller = new AbortController();
+
+    await queryFn?.({ signal: controller.signal });
+
+    expect(mocks.listBranches).toHaveBeenCalledWith(
+      { platform: 'github', repository: { fullName: 'owner/repo' } },
+      { signal: controller.signal }
+    );
+  });
+
+  it('propagates abort from the query signal to the branch request', async () => {
+    let observed: AbortSignal | undefined = undefined;
+    let aborted = false;
+    mocks.listBranches.mockImplementationOnce(
+      (_input: unknown, opts?: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          observed = opts?.signal;
+          opts?.signal?.addEventListener('abort', () => {
+            aborted = true;
+            reject(new Error('aborted'));
+          });
+        })
+    );
+    mountBranches(githubRepo, 'org-1');
+    const queryFn = (
+      branchQueryOptions() as {
+        queryFn?: (context: { signal: AbortSignal }) => Promise<unknown>;
+      }
+    ).queryFn;
+    const controller = new AbortController();
+
+    const pending = queryFn?.({ signal: controller.signal });
+    controller.abort();
+
+    await expect(pending).rejects.toThrow('aborted');
+    expect(observed).toBe(controller.signal);
+    expect(aborted).toBe(true);
+  });
+
+  it('returns the listing when the query signal is not aborted', async () => {
+    mocks.listBranches.mockResolvedValueOnce({
+      defaultBranch: 'develop',
+      branches: ['develop'],
+    });
+    mountBranches(githubRepo, 'org-1');
+    const queryFn = (
+      branchQueryOptions() as {
+        queryFn?: (context: { signal: AbortSignal }) => Promise<unknown>;
+      }
+    ).queryFn;
+    const controller = new AbortController();
+
+    await expect(queryFn?.({ signal: controller.signal })).resolves.toEqual({
+      defaultBranch: 'develop',
+      branches: ['develop'],
     });
   });
 });

@@ -5,7 +5,7 @@ import { type SshHost } from '../hosts';
 import { attempt } from './attempt';
 import { MAX_RECONNECT_ATTEMPTS, reconnectDelayMs } from './backoff';
 import { releaseShell } from './connection';
-import { clearTimer, type LiveSession, stillOpen } from './live';
+import { clearAttemptRuntime, clearTimer, type LiveSession, stillOpen } from './live';
 import { setPhase } from './session-store';
 import { isRetryableReason, type SshCloseReason } from './types';
 
@@ -36,15 +36,10 @@ export function fail(entry: LiveSession, reason: SshCloseReason, options: FailOp
   }
   failing.add(entry);
   try {
-    clearTimer(entry);
+    clearAttemptRuntime(entry);
     const origin = options.origin ?? 'connect';
-    entry.attemptAbort?.abort();
     releaseShell(entry);
-    entry.prompts = null;
-    entry.hostKey = null;
     const failedHost = options.hop ?? entry.host;
-    entry.connectAttemptId = null;
-    entry.connectAttemptTarget = null;
     if (reason === 'AuthFailed' && failedHost.authMethod === 'password') {
       entry.passwords.delete(failedHost.id);
       entry.authHostId = failedHost.id;

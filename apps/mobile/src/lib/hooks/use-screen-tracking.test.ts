@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => {
     stale: true as boolean | undefined,
     postHogReady: false,
     generation: 1,
+    clientGeneration: 1,
   };
   const readyListeners = new Set<() => void>();
   const navStateListeners = new Set<() => void>();
@@ -36,6 +37,9 @@ const mocks = vi.hoisted(() => {
     decide: vi.fn<(input: { accountGeneration: number }) => void>(),
     setPostHogReady(ready: boolean): void {
       state.postHogReady = ready;
+      if (ready) {
+        state.clientGeneration = state.generation;
+      }
       for (const listener of readyListeners) {
         listener();
       }
@@ -84,6 +88,8 @@ vi.mock('expo-router', () => ({
 vi.mock('@/lib/analytics/posthog', () => ({
   captureScreen: mocks.captureScreen,
   isPostHogReady: () => mocks.state.postHogReady,
+  livePostHogClient: () =>
+    mocks.state.postHogReady ? { generation: mocks.state.clientGeneration } : null,
   subscribeToPostHogReady: (listener: () => void) => mocks.subscribePostHogReady(listener),
 }));
 
@@ -153,6 +159,7 @@ describe('useScreenTracking', () => {
     mocks.state.stale = false;
     mocks.state.postHogReady = true;
     mocks.state.generation = 1;
+    mocks.state.clientGeneration = 1;
     mocks.captureScreen.mockReset();
     mocks.decide.mockReset();
   });

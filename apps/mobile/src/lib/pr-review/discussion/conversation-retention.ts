@@ -13,6 +13,12 @@
 // and writes nothing here, so a mount without a tenant can never publish or be
 // served another tenant's comments.
 //
+// The store is bounded: entries expire after `CONVERSATION_RETENTION_TTL_MS`
+// and the cache holds at most `MAX_CONVERSATION_RETENTION_ENTRIES` records,
+// evicting the least-recently-used key. Reading or replacing an unexpired
+// record refreshes both its recency and its expiry, so an active conversation
+// survives trim and remount while long-idle and excess entries are discarded.
+//
 // The stored entry carries the server's truncation marker beside the comments.
 // The server drops issue-comment pages past its ceiling and says so, and the
 // tab must keep saying so after the trim evicts page one and after a remount:
@@ -41,7 +47,29 @@ type ConversationPage<C> = {
   readonly truncated?: boolean;
 };
 
-const conversationRetention = new Map<string, RetainedConversation<ConversationComment>>();
+/** Maximum number of conversations kept in the process-lifetime store. */
+export const MAX_CONVERSATION_RETENTION_ENTRIES = 64;
+
+/** How long an untouched retained conversation stays valid. */
+export const CONVERSATION_RETENTION_TTL_MS = 30 * 60 * 1000;
+
+const conversationRetention = new Map<string, number>();
+const retainedEntries: (RetainedConversation<ConversationComment> | undefined)[] = Array.from({
+  length: MAX_CONVERSATION_RETENTION_ENTRIES,
+});
+const retainedKeys: (string | undefined)[] = Array.from({
+  length: MAX_CONVERSATION_RETENTION_ENTRIES,
+});
+const retainedExpiresAt: number[] = Array.from(
+  { length: MAX_CONVERSATION_RETENTION_ENTRIES },
+  () => 0
+);
+const newerSlot: number[] = Array.from({ length: MAX_CONVERSATION_RETENTION_ENTRIES }, () => -1);
+const olderSlot: number[] = Array.from({ length: MAX_CONVERSATION_RETENTION_ENTRIES }, () => -1);
+const freeSlots: number[] = [];
+let nextFreeSlot = 0;
+let newestSlot = -1;
+let oldestSlot = -1;
 
 // Shared empty references so an empty first page keeps a stable identity across
 // renders instead of a fresh object on every call.
@@ -62,6 +90,45 @@ export function conversationRetentionKey(input: {
   return JSON.stringify([input.userId, input.organizationId, providerPrRefKey(input.ref)]);
 }
 
+/** Unlink one slot from the recency list. */
+function unlinkSlot(slot: number): void {
+  const newer = newerSlot[slot] ?? -1;
+  const older = olderSlot[slot] ?? -1;
+  if (newer !== -1) {
+    olderSlot[newer] = older;
+  } else {
+    newestSlot = older;
+  }
+  if (older !== -1) {
+    newerSlot[older] = newer;
+  } else {
+    oldestSlot = newer;
+  }
+  newerSlot[slot] = -1;
+  olderSlot[slot] = -1;
+}
+
+/** Put one slot at the most-recently-used end of the recency list. */
+function moveToNewest(slot: number): void {
+  const newer = newestSlot;
+  olderSlot[slot] = newer;
+  newerSlot[slot] = -1;
+  if (newer !== -1) {
+    newerSlot[newer] = slot;
+  } else {
+    oldestSlot = slot;
+  }
+  newestSlot = slot;
+}
+
+/** Release one slot and return it to the free list. */
+function releaseSlot(slot: number): void {
+  retainedEntries[slot] = undefined;
+  retainedKeys[slot] = undefined;
+  retainedExpiresAt[slot] = 0;
+  freeSlots.push(slot);
+}
+
 /**
  * Drop every retained conversation.
  *
@@ -71,6 +138,63 @@ export function conversationRetentionKey(input: {
  */
 export function clearConversationRetention(): void {
   conversationRetention.clear();
+  retainedEntries.fill(undefined);
+  retainedKeys.fill(undefined);
+  retainedExpiresAt.fill(0);
+  newerSlot.fill(-1);
+  olderSlot.fill(-1);
+  freeSlots.length = 0;
+  nextFreeSlot = 0;
+  newestSlot = -1;
+  oldestSlot = -1;
+}
+
+/** Read an unexpired slot and refresh its recency and expiry. */
+function readRetained(key: string): number {
+  const slot = conversationRetention.get(key);
+  if (slot === undefined) {
+    return -1;
+  }
+  const now = Date.now();
+  const expiresAt = retainedExpiresAt[slot];
+  if (expiresAt === undefined || expiresAt <= now) {
+    unlinkSlot(slot);
+    conversationRetention.delete(key);
+    releaseSlot(slot);
+    return -1;
+  }
+  retainedExpiresAt[slot] = now + CONVERSATION_RETENTION_TTL_MS;
+  if (slot !== newestSlot) {
+    unlinkSlot(slot);
+    moveToNewest(slot);
+  }
+  return slot;
+}
+
+/** Store one new record within the size and expiry bounds. */
+function storeRetained(key: string, entry: RetainedConversation<ConversationComment>): void {
+  const freeSlot = freeSlots.pop();
+  let slot = freeSlot;
+  if (slot === undefined) {
+    if (nextFreeSlot < MAX_CONVERSATION_RETENTION_ENTRIES) {
+      slot = nextFreeSlot;
+      nextFreeSlot += 1;
+    } else {
+      // Drop the least recently used record, or an expired one once the store
+      // has fallen idle; either way its slot is available for the new record.
+      slot = oldestSlot;
+      const oldestKey = retainedKeys[slot];
+      if (oldestKey !== undefined) {
+        conversationRetention.delete(oldestKey);
+      }
+      unlinkSlot(slot);
+    }
+  }
+  retainedKeys[slot] = key;
+  retainedEntries[slot] = entry;
+  retainedExpiresAt[slot] = Date.now() + CONVERSATION_RETENTION_TTL_MS;
+  moveToNewest(slot);
+  conversationRetention.set(key, slot);
 }
 
 /**
@@ -133,13 +257,17 @@ export function retainConversationAcrossMounts(
   pages: readonly ConversationPage<ConversationComment>[] | undefined,
   firstPageLoaded: boolean
 ): RetainedConversation<ConversationComment> {
-  const retained =
-    key === null ? EMPTY_RETAINED : (conversationRetention.get(key) ?? EMPTY_RETAINED);
+  const slot = key === null ? -1 : readRetained(key);
+  const retained = slot === -1 ? EMPTY_RETAINED : (retainedEntries[slot] ?? EMPTY_RETAINED);
   const entry = firstPageLoaded
     ? liveEntry(pages?.[0], retained)
     : retainConversation(pages, retained);
   if (key !== null && entry !== retained) {
-    conversationRetention.set(key, entry);
+    if (slot === -1) {
+      storeRetained(key, entry);
+    } else {
+      retainedEntries[slot] = entry;
+    }
   }
   return entry;
 }

@@ -16,6 +16,7 @@ import {
   type CloudAgentAttachmentAllowedType,
   type CloudAgentAttachments,
 } from '@/lib/cloud-agent/constants';
+import { isSubmittableAttachment } from '@/components/cloud-agent-next/chat-input-attachments';
 import {
   preprocessImageFile,
   validateImageFileSize,
@@ -74,6 +75,12 @@ export type UseCloudAgentAttachmentUploadReturn = {
    * NOT released: the snapshot that owns them must decide that on settlement.
    */
   replaceAttachments: (attachments: CloudAgentAttachmentFile[]) => void;
+  /**
+   * Drop the visible attachments without releasing their pending-ledger rows.
+   * Used when the composer is retired across an account change: the rows must
+   * not be released under the next account's request context.
+   */
+  discardAttachments: () => void;
   hasUploadingAttachments: boolean;
   getAttachmentsData: () => CloudAgentAttachments | undefined;
   finalizeAttachments: () => Promise<CloudAgentAttachments | undefined>;
@@ -241,10 +248,7 @@ export function buildCloudAgentAttachments(
   attachments: CloudAgentAttachmentFile[]
 ): CloudAgentAttachments | undefined {
   const files = attachments
-    .filter(
-      (attachment): attachment is CloudAgentAttachmentFile & { r2Key: string } =>
-        attachment.status === 'complete' && Boolean(attachment.r2Key)
-    )
+    .filter(isSubmittableAttachment)
     .map(attachment => attachment.r2Key.split('/').at(-1))
     .filter((filename): filename is string => filename !== undefined);
 
@@ -260,6 +264,7 @@ export function useCloudAgentAttachmentUpload(
   const attachmentsRef = useRef(attachments);
   const isMountedRef = useRef(true);
   const cancelledAttachmentIdsRef = useRef(new Set<string>());
+  const discardedAttachmentIdsRef = useRef(new Set<string>());
   const activeUploadsRef = useRef(new Map<string, XMLHttpRequest>());
   const uploadingIdsRef = useRef(new Set<string>());
   const uploadAttachmentRef = useRef<(attachment: CloudAgentAttachmentFile) => Promise<void>>(
@@ -363,8 +368,11 @@ export function useCloudAgentAttachmentUpload(
         if (!canContinue()) {
           // Remove, clear, unmount or a conversation switch cancelled this file
           // while the presign was in flight, so no row holds the admitted key.
-          // Release it now instead of leaving it for the 24-hour reaper.
-          releasePendingUploadKeys([result.key]);
+          // Release it now instead of leaving it for the 24-hour reaper. Retirement
+          // keeps the row: the next session must not release it under its own context.
+          if (!discardedAttachmentIdsRef.current.has(attachment.id)) {
+            releasePendingUploadKeys([result.key]);
+          }
           return;
         }
 
@@ -422,6 +430,7 @@ export function useCloudAgentAttachmentUpload(
       } finally {
         uploadingIdsRef.current.delete(attachment.id);
         cancelledAttachmentIdsRef.current.delete(attachment.id);
+        discardedAttachmentIdsRef.current.delete(attachment.id);
       }
     },
     [getPresignedUrl, messageUuid, releasePendingUploadKeys]
@@ -476,6 +485,7 @@ export function useCloudAgentAttachmentUpload(
             )
           ) {
             cancelledAttachmentIdsRef.current.delete(pending.id);
+            discardedAttachmentIdsRef.current.delete(pending.id);
             return;
           }
           const previewUrl =
@@ -500,6 +510,7 @@ export function useCloudAgentAttachmentUpload(
             )
           ) {
             cancelledAttachmentIdsRef.current.delete(pending.id);
+            discardedAttachmentIdsRef.current.delete(pending.id);
             return;
           }
           const errorMessage = error instanceof Error ? error.message : 'Could not process file';
@@ -573,6 +584,22 @@ export function useCloudAgentAttachmentUpload(
       });
   }, []);
 
+  const discardAttachments = useCallback(() => {
+    attachmentsRef.current.forEach(attachment => {
+      if (shouldCancelCloudAgentAttachmentUpload(attachment.status)) {
+        cancelledAttachmentIdsRef.current.add(attachment.id);
+        discardedAttachmentIdsRef.current.add(attachment.id);
+      }
+      const xhr = activeUploadsRef.current.get(attachment.id);
+      if (xhr) {
+        xhr.abort();
+        activeUploadsRef.current.delete(attachment.id);
+      }
+      if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+    });
+    setAttachments([]);
+  }, []);
+
   const getAttachmentsData = useCallback(
     () => buildCloudAgentAttachments(messageUuid, attachmentsRef.current),
     [messageUuid]
@@ -621,8 +648,9 @@ export function useCloudAgentAttachmentUpload(
     removeAttachment,
     clearAttachments,
     replaceAttachments,
+    discardAttachments,
     hasUploadingAttachments: attachments.some(attachment =>
-      ['processing', 'pending', 'uploading'].includes(attachment.status)
+      shouldCancelCloudAgentAttachmentUpload(attachment.status)
     ),
     getAttachmentsData,
     finalizeAttachments,

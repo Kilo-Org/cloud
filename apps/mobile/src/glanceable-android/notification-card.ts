@@ -40,7 +40,10 @@ export function cardAction(snapshot: GlanceableAgentsSnapshot): NotificationActi
 }
 
 /** The card for `snapshot`, carrying the approve state `cardAction` reads. */
-export function cardFor(snapshot: GlanceableAgentsSnapshot, terminalText?: string): LiveUpdateCard {
+export function cardFor(
+  snapshot: GlanceableAgentsSnapshot,
+  terminalText?: string
+): Omit<LiveUpdateCard, 'needsInput'> {
   const action = cardAction(snapshot);
   const content =
     terminalText === undefined

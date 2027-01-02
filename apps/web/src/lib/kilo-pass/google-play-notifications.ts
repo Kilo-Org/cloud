@@ -1,8 +1,8 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 
-import { credit_transactions, kilo_pass_store_events } from '@kilocode/db/schema';
+import { credit_transactions } from '@kilocode/db/schema';
 import type { BouncerCreditEventOutboxTransaction } from '@kilocode/db/bouncer-credit-event-outbox';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   KiloPassAuditLogAction,
   KiloPassAuditLogResult,
@@ -17,6 +17,12 @@ import {
 import type { StoreCreditEvent, StoreEventKind } from '@kilocode/web-shared/lib/bouncer/client';
 import { enqueueCreditEvent } from '@kilocode/web-shared/lib/bouncer/credit-events';
 import { redactStoreAccountLinkedJson } from './store-payload-redaction';
+import {
+  claimStoreEventForProcessing,
+  markStoreEventProcessed,
+  type StoreEventClaimStatus,
+  type StoreNotificationProcessingResult,
+} from './store-event-claim';
 import { getStoreCreditProductByGoogleProductId } from '@/lib/credits/store-products';
 import { googlePlayCreditProviderTransactionId } from '@/lib/credits/store-verifier';
 import {
@@ -24,8 +30,6 @@ import {
   reverseStoreCreditPurchase,
   STORE_FULL_MILLIUNITS,
 } from '@/lib/credits/store-refund';
-
-type DbOrTx = DrizzleTransaction | typeof db;
 
 export type GooglePlayPubSubMessage = {
   data: string;
@@ -48,10 +52,7 @@ type GooglePlayDeveloperNotification = {
   };
 };
 
-export type GooglePlayKiloPassNotificationProcessingResult =
-  | { processed: true }
-  | { processed: true; status: 'already_processed' }
-  | { processed: false; status: 'in_flight' };
+export type GooglePlayKiloPassNotificationProcessingResult = StoreNotificationProcessingResult;
 
 // Google Play VoidedPurchaseNotification.productType and refundType:
 // https://developer.android.com/google/play/billing/rtdn-reference#voided
@@ -63,10 +64,6 @@ const GOOGLE_PLAY_VOIDED_REFUND_TYPE = {
   FULL_REFUND: 1,
   QUANTITY_BASED_PARTIAL_REFUND: 2,
 } as const;
-
-const STORE_EVENT_CLAIM_STALE_AFTER_MS = 5 * 60 * 1000;
-
-type StoreEventClaimStatus = 'claimed' | 'already_processed' | 'in_flight';
 
 function decodeGooglePlayDeveloperNotification(data: string): GooglePlayDeveloperNotification {
   const json = Buffer.from(data, 'base64').toString('utf8');
@@ -125,67 +122,16 @@ async function claimGooglePlayStoreEventForProcessing(params: {
   productId: string;
   environment: string;
 }): Promise<StoreEventClaimStatus> {
-  const processingStartedAtIso = new Date().toISOString();
-  const staleBeforeIso = new Date(Date.now() - STORE_EVENT_CLAIM_STALE_AFTER_MS).toISOString();
-
-  const payloadJson = getGooglePlayStoreEventPayload(params);
-
-  const claimedRows = await db
-    .insert(kilo_pass_store_events)
-    .values({
-      payment_provider: KiloPassPaymentProvider.GooglePlay,
-      event_id: params.eventId,
-      provider_subscription_id: params.purchaseToken,
-      provider_transaction_id: params.latestOrderId,
-      app_account_token: params.appAccountToken,
-      product_id: params.productId,
-      environment: params.environment,
-      payload_json: payloadJson,
-      processing_started_at: processingStartedAtIso,
-    })
-    .onConflictDoUpdate({
-      target: [kilo_pass_store_events.payment_provider, kilo_pass_store_events.event_id],
-      set: {
-        provider_subscription_id: params.purchaseToken,
-        provider_transaction_id: params.latestOrderId,
-        app_account_token: params.appAccountToken,
-        product_id: params.productId,
-        environment: params.environment,
-        payload_json: payloadJson,
-        processing_started_at: processingStartedAtIso,
-      },
-      setWhere: sql`${kilo_pass_store_events.processed_at} IS NULL AND (${kilo_pass_store_events.processing_started_at} IS NULL OR ${kilo_pass_store_events.processing_started_at} < ${staleBeforeIso})`,
-    })
-    .returning({ id: kilo_pass_store_events.id });
-
-  if (claimedRows.length > 0) {
-    return 'claimed';
-  }
-
-  const existingEvent = await db.query.kilo_pass_store_events.findFirst({
-    columns: { processed_at: true },
-    where: and(
-      eq(kilo_pass_store_events.payment_provider, KiloPassPaymentProvider.GooglePlay),
-      eq(kilo_pass_store_events.event_id, params.eventId)
-    ),
+  return claimStoreEventForProcessing({
+    paymentProvider: KiloPassPaymentProvider.GooglePlay,
+    eventId: params.eventId,
+    providerSubscriptionId: params.purchaseToken,
+    providerTransactionId: params.latestOrderId,
+    appAccountToken: params.appAccountToken,
+    productId: params.productId,
+    environment: params.environment,
+    payloadJson: getGooglePlayStoreEventPayload(params),
   });
-
-  return existingEvent?.processed_at ? 'already_processed' : 'in_flight';
-}
-
-async function markGooglePlayStoreEventProcessed(
-  eventId: string,
-  dbOrTx: DbOrTx = db
-): Promise<void> {
-  await dbOrTx
-    .update(kilo_pass_store_events)
-    .set({ processed_at: new Date().toISOString() })
-    .where(
-      and(
-        eq(kilo_pass_store_events.payment_provider, KiloPassPaymentProvider.GooglePlay),
-        eq(kilo_pass_store_events.event_id, eventId)
-      )
-    );
 }
 
 /** Play `eventTimeMillis` is milliseconds since the epoch, as a string or a number. */
@@ -267,7 +213,7 @@ export async function processGooglePlayKiloPassNotification(params: {
     });
     if (claim === 'already_processed') return { processed: true, status: 'already_processed' };
     if (claim === 'in_flight') return { processed: false, status: 'in_flight' };
-    await markGooglePlayStoreEventProcessed(eventId);
+    await markStoreEventProcessed(KiloPassPaymentProvider.GooglePlay, eventId);
     return { processed: true };
   }
 
@@ -395,15 +341,7 @@ export async function processGooglePlayKiloPassNotification(params: {
         event: { type: 'store.refund', reason: 'other' },
         userId: refundedUserId,
       });
-      await tx
-        .update(kilo_pass_store_events)
-        .set({ processed_at: new Date().toISOString() })
-        .where(
-          and(
-            eq(kilo_pass_store_events.payment_provider, KiloPassPaymentProvider.GooglePlay),
-            eq(kilo_pass_store_events.event_id, eventId)
-          )
-        );
+      await markStoreEventProcessed(KiloPassPaymentProvider.GooglePlay, eventId, tx);
     });
     return { processed: true };
   }

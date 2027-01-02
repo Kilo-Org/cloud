@@ -24,3 +24,37 @@ export const SPEND_ALERT_MAX_THRESHOLD_USD = 1_000_000;
 /** Inclusive spike-multiplier bounds in basis points (100 = 1x). */
 export const SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS = 100;
 export const SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS = 5_000;
+
+/**
+ * Stand-ins submitted for a rule kind the owner has switched off. The wire
+ * requires a value for every kind whatever its `enabled` flag, so a switched-off
+ * kind with no usable value submits the smallest value its schema accepts.
+ */
+export const SPEND_ALERT_DISABLED_THRESHOLD_USD = 1;
+export const SPEND_ALERT_DISABLED_MULTIPLIER_BASIS_POINTS = SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS;
+
+function isWithinBounds(
+  value: number | null | undefined,
+  minimum: number,
+  maximum: number
+): value is number {
+  return typeof value === 'number' && value >= minimum && value <= maximum;
+}
+
+/** Normalize a USD threshold against the inclusive bounds, else the disabled stand-in. */
+export function normalizeSpendAlertThresholdUsd(value: number | null | undefined): number {
+  return isWithinBounds(value, SPEND_ALERT_MIN_THRESHOLD_USD, SPEND_ALERT_MAX_THRESHOLD_USD)
+    ? value
+    : SPEND_ALERT_DISABLED_THRESHOLD_USD;
+}
+
+/** Normalize a multiplier in basis points against the inclusive bounds, else the disabled stand-in. */
+export function normalizeSpendAlertMultiplierBasisPoints(value: number | null | undefined): number {
+  return isWithinBounds(
+    value,
+    SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS,
+    SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS
+  )
+    ? value
+    : SPEND_ALERT_DISABLED_MULTIPLIER_BASIS_POINTS;
+}

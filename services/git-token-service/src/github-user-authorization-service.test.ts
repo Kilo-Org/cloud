@@ -957,6 +957,7 @@ describe('GitHubUserAuthorizationService disconnect', () => {
     database.leases.clear();
     database.accountBlocked = false;
     database.accountConditions = [];
+    database.selectSequence = undefined;
     vi.restoreAllMocks();
     clearGitHubRepoPushPermissionCache();
   });
@@ -1093,6 +1094,32 @@ describe('GitHubUserAuthorizationService disconnect', () => {
     expect(database.leaseDurations).toEqual([expectedLeaseMs]);
     expect(database.hasLiveDisconnectLease()).toBe(false);
     expect(database.deleted).toBe(true);
+  });
+
+  it('reports a conflict when the authorization vanishes before a disconnect reservation is finalized', async () => {
+    database.selectSequence = [
+      makeRow(),
+      makeRow(),
+      makeRow(),
+      makeRow(),
+      makeRow(),
+      makeRow(),
+      undefined,
+    ];
+    const request = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', request);
+
+    await expect(
+      makeService().disconnectUserAuthorization('user_1', {
+        authorizationId: 'authorization_1',
+        credentialVersion: 1,
+      })
+    ).rejects.toThrow('github_identity_conflict');
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(database.lockExecutions).toBe(3);
+    expect(database.leaseReleases).toBe(1);
+    expect(database.hasLiveDisconnectLease()).toBe(false);
+    expect(database.deleted).toBe(false);
   });
 
   it('holds a reservation on the rotated grant during revocation after a disconnect refresh', async () => {
@@ -1703,6 +1730,21 @@ describe('GitHubUserAuthorizationService disconnect', () => {
         credentialVersion: 1,
       })
     ).rejects.toThrow('github_identity_conflict');
+    expect(database.deleted).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects a disconnect when the authorization vanishes between identity locks', async () => {
+    database.selectSequence = [makeRow(), makeRow(), undefined];
+    vi.stubGlobal('fetch', vi.fn());
+
+    await expect(
+      makeService().disconnectUserAuthorization('user_1', {
+        authorizationId: 'authorization_1',
+        credentialVersion: 1,
+      })
+    ).rejects.toThrow('github_identity_conflict');
+    expect(database.lockExecutions).toBe(1);
     expect(database.deleted).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
   });

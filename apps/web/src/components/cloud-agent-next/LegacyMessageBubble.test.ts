@@ -10,6 +10,7 @@ jest.mock('remark-gfm', () =>
 
 import { LegacyMessageBubble } from './LegacyMessageBubble';
 import type { CloudMessage } from './legacy-session-types';
+import { SessionDollarVisibilityProvider } from './session-dollar-visibility';
 
 Object.assign(globalThis, { React });
 
@@ -83,5 +84,33 @@ describe('LegacyMessageBubble markdown', () => {
     const markup = renderMarkdown('<img src="x" onerror="alert(1)"><script>alert(1)</script>');
 
     expect(markup).not.toMatch(/<(img|script)\b/);
+  });
+});
+
+describe('LegacyMessageBubble API request costs', () => {
+  function renderApiRequest(hidden: boolean): string {
+    const message: CloudMessage = {
+      ts: 1,
+      type: 'assistant',
+      say: 'api_req_started',
+      metadata: { cost: 0.0123 },
+    };
+    return renderToStaticMarkup(
+      React.createElement(SessionDollarVisibilityProvider, {
+        hideDollarValues: hidden,
+        children: React.createElement(LegacyMessageBubble, { message }),
+      })
+    );
+  }
+
+  it('shows the recorded cost by default', () => {
+    expect(renderApiRequest(false)).toContain('API Request · $0.0123');
+  });
+
+  it('omits the recorded cost when session dollar values are hidden', () => {
+    const markup = renderApiRequest(true);
+    expect(markup).toContain('API Request');
+    expect(markup).not.toContain('$');
+    expect(markup).not.toContain('0.0123');
   });
 });

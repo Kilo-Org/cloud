@@ -8,7 +8,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createOsVoiceInputNative } from './os-voice-input-native';
 import { createVoiceInputController } from './voice-input-controller';
 import { makeStartOptions, recordFeedback } from './voice-input-controller-test-helpers';
-import { createSelectingVoiceInputNative } from './voice-input-engine-select';
 
 type KiloEvent = ExpoSpeechRecognitionNativeEventMap['kiloEvent'];
 const bridge = vi.hoisted(() => {
@@ -41,8 +40,7 @@ function emit(event: KiloEvent) {
 
 function build(os: 'ios' | 'android' = 'ios') {
   const native = createOsVoiceInputNative(ExpoSpeechRecognitionModule, { OS: os, Version: 36 });
-  const selecting = createSelectingVoiceInputNative({ os: native, gateway: native }, () => 'os');
-  return createVoiceInputController(selecting);
+  return createVoiceInputController({ os: native, gateway: native }, () => 'os');
 }
 
 function result(sessionId: number, transcript: string): KiloEvent {

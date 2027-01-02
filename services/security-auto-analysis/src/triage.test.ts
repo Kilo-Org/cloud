@@ -780,15 +780,43 @@ describe('triage API choice', () => {
     );
   });
 
-  it('logs a model that the catalog does not list', async () => {
+  it('falls back to the default model when the catalog does not list the configured slug', async () => {
     const warn = vi.spyOn(logger, 'warn');
-    stubGateway(() => triageToolResponse(triageArgs), []);
+    const { modelRequests } = stubGateway(() => triageToolResponse(triageArgs), []);
+    const resolved: string[] = [];
 
-    await triage('vendor/unlisted');
-
-    expect(warn).toHaveBeenCalledWith('Model is not in the catalog, using Chat Completions', {
-      model: 'vendor/unlisted',
+    const result = await triageSecurityFinding({
+      finding,
+      authToken: 'test-token',
+      model: 'opencode-go/retired-model',
+      backendBaseUrl,
+      organizationId: 'org-1',
+      onModelResolved: model => resolved.push(model),
     });
+
+    expect(result).toMatchObject(triageArgs);
+    expect(resolved).toEqual(['kilo-auto/efficient']);
+    expect(modelRequests()).toHaveLength(1);
+    expect(modelRequests()[0]?.body).toMatchObject({ model: 'kilo-auto/efficient' });
+    expect(warn).toHaveBeenCalledWith(
+      'Configured model is not in the catalog, using the default model',
+      {
+        configured_model: 'opencode-go/retired-model',
+        fallback_model: 'kilo-auto/efficient',
+        fallback_listed: false,
+      }
+    );
+  });
+
+  it('uses the default model catalog entry when falling back', async () => {
+    const { modelRequests } = stubGateway(messagesResult, [
+      { id: 'kilo-auto/efficient', opencode: { ai_sdk_provider: 'anthropic' } },
+    ]);
+
+    await triage('opencode-go/retired-model');
+
+    expect(modelRequests()[0]?.url).toBe(`${backendBaseUrl}/api/openrouter/messages`);
+    expect(modelRequests()[0]?.body).toMatchObject({ model: 'kilo-auto/efficient' });
   });
 
   it('logs and names an API that the model does not support', async () => {

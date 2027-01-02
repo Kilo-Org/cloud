@@ -8,10 +8,11 @@ import { getGlanceableDelivery } from '@/lib/glanceable/sink-registry';
 
 import * as cardScopes from './session-card-scope';
 import {
+  cleanupSessionTokens,
   discoverSessionCards,
   dropFollowedSessions,
   endAllSessionCards,
-  endCard,
+  endCardForCleanupCollectingErrors,
   isSessionCardDiscoveryReadable,
 } from './session-follow';
 
@@ -72,11 +73,12 @@ export async function restoreFollowedSessionCards(
     return;
   }
   // The record snapshot comes before the stored-account read: a Follow that
-  // lands during the scope await (the keychain read yields) enqueues its
-  // write after this snapshot, so the prune below keeps it, while a restore
-  // from a surface it read before the snapshot cannot resurrect a record.
-  const records = await cardScopes.readSessionCardScopes();
-  const stored = await readScope();
+  // lands during either await (the keychain read yields) enqueues its write
+  // after this snapshot, so the prune below keeps it, while a restore from a
+  // surface it read before the snapshot cannot resurrect a record. Both reads
+  // are independent, so start them together and await them concurrently.
+  const recordsRead = cardScopes.readSessionCardScopes();
+  const [records, stored] = await Promise.all([recordsRead, readScope()]);
   if (stored.kind === 'unreadable') {
     // A keychain that cannot answer says nothing about the stored account, so
     // it may not cost a card: the next foreground reads it again.
@@ -95,26 +97,38 @@ export async function restoreFollowedSessionCards(
   }
   const kept: string[] = [];
   const dropped: string[] = [];
-  for (const activity of live) {
-    const sessionId = activity.getProps()?.sessionId;
-    const scope = sessionId === undefined ? undefined : records.get(sessionId);
-    if (sessionId === undefined) {
-      endCard(activity, 'immediate');
-    } else if (scope !== undefined && cardScopes.isSessionCardScopeCurrent(scope, ctx)) {
-      kept.push(sessionId);
-      registerSessionActivityToken(activity.getId(), activity, {
-        sessionId,
-        userId: scope.userId,
-        organizationId: scope.organizationId,
-      });
-    } else {
-      // A card no record names (an earlier build kept none), or one followed
-      // under another account or organization: it is out of scope.
-      dropped.push(sessionId);
-      endCard(activity, 'immediate');
+  const tokens: Promise<string | null>[] = [];
+  const endErrors: unknown[] = [];
+  try {
+    for (const activity of live) {
+      const sessionId = activity.getProps()?.sessionId;
+      const scope = sessionId === undefined ? undefined : records.get(sessionId);
+      if (sessionId === undefined) {
+        endCardForCleanupCollectingErrors(activity, 'immediate', { tokens, errors: endErrors });
+      } else if (scope !== undefined && cardScopes.isSessionCardScopeCurrent(scope, ctx)) {
+        kept.push(sessionId);
+        registerSessionActivityToken(activity.getId(), activity, {
+          sessionId,
+          userId: scope.userId,
+          organizationId: scope.organizationId,
+        });
+      } else {
+        // A card no record names (an earlier build kept none), or one followed
+        // under another account or organization: it is out of scope.
+        dropped.push(sessionId);
+        endCardForCleanupCollectingErrors(activity, 'immediate', { tokens, errors: endErrors });
+      }
+    }
+  } finally {
+    try {
+      cleanupSessionTokens(tokens);
+    } finally {
+      dropFollowedSessions(dropped);
     }
   }
-  dropFollowedSessions(dropped);
+  if (endErrors.length > 0) {
+    throw endErrors[0];
+  }
   // An unreadable ActivityKit read proves nothing about which cards are live, so
   // its empty result must not prune the records the cards still rely on.
   if (discoveryRead) {

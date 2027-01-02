@@ -1,4 +1,5 @@
 import 'server-only';
+import { randomBytes } from 'node:crypto';
 import {
   decryptWithSymmetricKey,
   EncryptionConfigurationError,
@@ -16,7 +17,7 @@ const placeholderKey: PromoCodeKey = { key: '', allowPlaceholder: true };
 function placeholderPromoCode(encrypted: string): string {
   const previous = placeholderCodes.get(encrypted);
   if (previous !== undefined) return previous;
-  const code = `TEST-PROMO-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+  const code = `TEST-PROMO-${randomBytes(6).toString('hex').toUpperCase()}`;
   placeholderCodes.set(encrypted, code);
   return code;
 }

@@ -1,7 +1,40 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
 apply plugin: 'com.android.library'
 
 group = 'com.kilocode.artifactsprovider'
 version = '0.1.0'
+
+def artifactMirrorContract = new JsonSlurper().parse(new File(projectDir, '../../../plugins/artifact-mirror-contract.json'))
+
+def requireString = { value, path ->
+  if (!(value instanceof String) || value.isEmpty()) {
+    throw new GradleException("artifact-mirror-contract.json must define a non-empty string at ${path}")
+  }
+  value
+}
+
+def screamingSnake = { String key ->
+  key.replaceAll(/([a-z0-9])([A-Z])/, '$1_$2').toUpperCase()
+}
+
+def mirrorDirectoryName = requireString(artifactMirrorContract.mirrorDirectoryName, 'mirrorDirectoryName')
+def sessionsDirectoryName = requireString(artifactMirrorContract.sessionsDirectoryName, 'sessionsDirectoryName')
+def manifestFileName = requireString(artifactMirrorContract.manifestFileName, 'manifestFileName')
+def manifestVersion = artifactMirrorContract.manifestVersion
+if (!(manifestVersion instanceof Integer) || manifestVersion < 0) {
+  throw new GradleException('artifact-mirror-contract.json must define a non-negative integer at manifestVersion')
+}
+def manifestKeyFields = artifactMirrorContract.manifestKeys.collect { key, value ->
+  [
+    field: "ARTIFACT_MIRROR_KEY_${screamingSnake(key.toString())}",
+    value: requireString(value, "manifestKeys.${key}"),
+  ]
+}
+if (manifestKeyFields.isEmpty()) {
+  throw new GradleException('artifact-mirror-contract.json must define manifestKeys')
+}
 
 def expoModulesCorePlugin = new File(project(":expo-modules-core").projectDir.absolutePath, "ExpoModulesCorePlugin.gradle")
 apply from: expoModulesCorePlugin
@@ -12,6 +45,16 @@ useDefaultAndroidSdkVersions()
 
 android {
   namespace "com.kilocode.artifactsprovider"
+  buildFeatures { buildConfig true }
+  defaultConfig {
+    buildConfigField 'String', 'ARTIFACT_MIRROR_DIRECTORY_NAME', JsonOutput.toJson(mirrorDirectoryName)
+    buildConfigField 'String', 'ARTIFACT_MIRROR_SESSIONS_DIRECTORY_NAME', JsonOutput.toJson(sessionsDirectoryName)
+    buildConfigField 'String', 'ARTIFACT_MIRROR_MANIFEST_FILE_NAME', JsonOutput.toJson(manifestFileName)
+    buildConfigField 'int', 'ARTIFACT_MIRROR_MANIFEST_VERSION', "${manifestVersion}"
+    manifestKeyFields.each { entry ->
+      buildConfigField 'String', entry.field, JsonOutput.toJson(entry.value)
+    }
+  }
   lintOptions {
     abortOnError false
   }

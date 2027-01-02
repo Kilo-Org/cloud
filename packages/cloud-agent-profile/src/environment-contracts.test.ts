@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { MASKED_SECRET_VALUE } from './types';
 import {
   assertValidEnvironmentKey,
+  environmentRepositoryKey,
+  environmentRepositoryMemberOf,
+  environmentRepositoryMembers,
   isReservedEnvironmentKey,
   resolveEnvironmentIdentity,
   sameRepositoryIdentity,
@@ -165,6 +168,49 @@ describe('resolveEnvironmentIdentity', () => {
   });
 });
 
+describe('environmentRepositoryKey', () => {
+  it('normalizes GitHub and Bitbucket identities with platform prefixes', () => {
+    expect(environmentRepositoryKey({ platform: 'github', repoFullName: '  Acme/Web ' })).toBe(
+      'github:acme/web'
+    );
+    expect(
+      environmentRepositoryKey({
+        platform: 'bitbucket',
+        repoFullName: 'team/repo',
+        bitbucketWorkspaceUuid: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+        bitbucketRepositoryUuid: 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
+      })
+    ).toBe('bitbucket:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    expect(environmentRepositoryKey({ platform: 'github', repoFullName: 'acme/web' })).not.toBe(
+      environmentRepositoryKey({ platform: 'gitlab', repoFullName: 'acme/web' })
+    );
+  });
+
+  it('uses the lowercased project path from the clone URL for GitLab keys', () => {
+    expect(
+      environmentRepositoryKey({
+        platform: 'gitlab',
+        repoFullName: 'stale/name',
+        gitlabCloneUrl: 'https://gitlab.com/Group/Sub/Project.git',
+      })
+    ).toBe('gitlab:group/sub/project');
+    expect(
+      environmentRepositoryKey({
+        platform: 'gitlab',
+        repoFullName: 'group/sub/project',
+        gitlabCloneUrl: 'https://gitlab.com/group/sub/project.git',
+      })
+    ).toBe('gitlab:group/sub/project');
+    expect(
+      environmentRepositoryKey({
+        platform: 'gitlab',
+        repoFullName: 'Group/Project',
+        gitlabCloneUrl: 'not-a-url',
+      })
+    ).toBe('gitlab:group/project');
+  });
+});
+
 describe('sameRepositoryIdentity', () => {
   const bitbucket = (workspaceUuid: string, repositoryUuid: string) => ({
     platform: 'bitbucket' as const,
@@ -214,5 +260,88 @@ describe('sameRepositoryIdentity', () => {
         { platform: 'gitlab', cloneUrl: 'g/p' }
       )
     ).toBe(false);
+  });
+});
+
+describe('environmentRepositoryMembers', () => {
+  const github = {
+    platform: 'github' as const,
+    repoFullName: 'acme/widgets',
+    gitlabCloneUrl: null,
+    bitbucketWorkspaceUuid: null,
+    bitbucketRepositoryUuid: null,
+  };
+  const gitlab = {
+    platform: 'gitlab' as const,
+    repoFullName: 'group/project',
+    gitlabCloneUrl: 'https://gitlab.com/group/project.git',
+    bitbucketWorkspaceUuid: null,
+    bitbucketRepositoryUuid: null,
+  };
+  const bitbucket = {
+    platform: 'bitbucket' as const,
+    repoFullName: 'team/repo',
+    gitlabCloneUrl: null,
+    bitbucketWorkspaceUuid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    bitbucketRepositoryUuid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  };
+
+  it('flattens a V2 entry into a member with nulls for other platforms', () => {
+    expect(
+      environmentRepositoryMemberOf({ platform: 'github', repoFullName: 'acme/widgets' })
+    ).toEqual(github);
+    expect(
+      environmentRepositoryMemberOf({
+        platform: 'gitlab',
+        repoFullName: 'group/project',
+        gitlabCloneUrl: 'https://gitlab.com/group/project.git',
+      })
+    ).toEqual(gitlab);
+    expect(
+      environmentRepositoryMemberOf({
+        platform: 'bitbucket',
+        repoFullName: 'team/repo',
+        bitbucketWorkspaceUuid: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+        bitbucketRepositoryUuid: 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
+      })
+    ).toEqual({
+      ...bitbucket,
+      bitbucketWorkspaceUuid: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+      bitbucketRepositoryUuid: 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
+    });
+  });
+
+  it('reads V2 repositories and falls back to V1 identity columns', () => {
+    expect(environmentRepositoryMembers({ repositories: [github, gitlab] })).toEqual([
+      github,
+      gitlab,
+    ]);
+    expect(environmentRepositoryMembers(github)).toEqual([github]);
+    expect(environmentRepositoryMembers(bitbucket)).toEqual([bitbucket]);
+  });
+
+  it('returns a fresh five-field member for a V1 environment response', () => {
+    const v1Response = {
+      id: 'env-1',
+      name: 'widgets',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      plainVars: [],
+      commands: [],
+      startCommands: [],
+      configurationRevision: 1,
+      sandboxAllocation: null,
+      egressMode: null,
+      egressAllowlist: null,
+      egressRequiredHosts: [],
+      isDraft: false,
+      secretKeys: [],
+      ...bitbucket,
+    };
+
+    const members = environmentRepositoryMembers(v1Response);
+
+    expect(members).toEqual([bitbucket]);
+    expect(members[0]).not.toBe(v1Response);
   });
 });

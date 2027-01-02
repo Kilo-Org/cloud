@@ -1,6 +1,7 @@
-import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
-
-import { type ProjectFilterOption } from '@/components/agents/session-list-helpers';
+import {
+  type ProjectFilterOption,
+  projectOptionDisplayName,
+} from '@/components/agents/session-list-helpers';
 
 /**
  * Platform rows the sheet offers: every platform the caller supplies, plus any
@@ -41,7 +42,7 @@ export function mergeProjectOptions(params: {
     ...params.selectedProjects,
   ]) {
     if (gitUrl && !byGitUrl.has(gitUrl)) {
-      byGitUrl.set(gitUrl, { gitUrl, displayName: formatGitUrlProject(gitUrl) });
+      byGitUrl.set(gitUrl, { gitUrl, displayName: projectOptionDisplayName(gitUrl) });
     }
   }
   return (
@@ -64,7 +65,7 @@ export function buildProjectRows(
   const rowsByUrl = new Map(projectOptions.map(project => [project.gitUrl, project]));
   for (const gitUrl of selectedProjects) {
     if (!rowsByUrl.has(gitUrl)) {
-      rowsByUrl.set(gitUrl, { gitUrl, displayName: formatGitUrlProject(gitUrl) });
+      rowsByUrl.set(gitUrl, { gitUrl, displayName: projectOptionDisplayName(gitUrl) });
     }
   }
   return rowsByUrl;

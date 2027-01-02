@@ -11,6 +11,7 @@ import { agentRows, type AgentSource } from '@/components/profiles/profile-agent
 import { ProfileManageSlot } from '@/components/profiles/profile-manage-slot';
 import { selectProfileReadErrorView } from '@/components/profiles/profile-read-error-view';
 import { ProfileSectionHeader } from '@/components/profiles/profile-section-header';
+import { classifyProfileSaveRefusal } from '@/components/profiles/profile-save-failure';
 import { QueryError } from '@/components/query-error';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
@@ -32,7 +33,6 @@ import { isolateBidiText } from '@/lib/bidi';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useSheetRowTapGuard } from '@/lib/hooks/use-sheet-row-tap-guard';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { readTrpcErrorField } from '@/lib/trpc-error';
 import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
@@ -107,18 +107,7 @@ export function ProfileAgentsScreen({
       if (!form.isCurrent(generation)) {
         return;
       }
-      // A CONFLICT from the agent mutations is the per-profile slug index.
-      if (readTrpcErrorField(error, 'code') === 'CONFLICT') {
-        form.setNotes({ kind: 'slug-conflict' });
-        return;
-      }
-      // Only a create can pass the per-profile cap, and its service refuses it
-      // with this code and no other meaning on that path.
-      if (target === null && readTrpcErrorField(error, 'code') === 'PRECONDITION_FAILED') {
-        form.setNotes({ kind: 'limit' });
-        return;
-      }
-      form.setNotes({ kind: 'refused' });
+      form.setNotes(classifyProfileSaveRefusal(error, target === null, 'slug-conflict'));
       return;
     }
     if (form.isCurrent(generation)) {

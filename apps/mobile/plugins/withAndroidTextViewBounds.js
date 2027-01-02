@@ -1,5 +1,5 @@
 const { withAndroidStyles } = require('expo/config-plugins');
-const { setStyleItem: setItem } = require('./android-style-helpers');
+const { requireAppTheme, setStyleItem: setItem } = require('./android-style-helpers');
 
 /**
  * Measures and draws every Android TextView from glyph advances, matching
@@ -35,7 +35,6 @@ const { setStyleItem: setItem } = require('./android-style-helpers');
  * working fix, this plugin keeps the two sides on the same measure.
  */
 
-const THEME_NAME = 'AppTheme';
 const TEXT_STYLE_NAME = 'AppTextView';
 const TEXT_STYLE_PARENT = 'Widget.AppCompat.TextView';
 const TEXT_VIEW_STYLE_ITEM = 'android:textViewStyle';
@@ -44,10 +43,7 @@ const USE_BOUNDS_ITEM = 'android:useBoundsForWidth';
 function withTextViewBoundsStyles(config) {
   return withAndroidStyles(config, config => {
     const styles = config.modResults.resources.style ?? [];
-    const appTheme = styles.find(style => style.$?.name === THEME_NAME);
-    if (!appTheme) {
-      return config;
-    }
+    const appTheme = requireAppTheme(styles, 'withAndroidTextViewBounds');
     let textStyle = styles.find(style => style.$?.name === TEXT_STYLE_NAME);
     if (!textStyle) {
       textStyle = { $: { name: TEXT_STYLE_NAME, parent: TEXT_STYLE_PARENT } };

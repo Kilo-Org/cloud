@@ -2,7 +2,7 @@ import type { NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import {
   getBrowserSessionState,
-  readScopedUtsBrowserSession,
+  readScopedUtsBrowserSessionOrState,
 } from '@kilocode/web-shared/lib/user/server';
 import {
   assertOrganizationSso,
@@ -16,10 +16,11 @@ import {
   APP_SHELL_EXPIRED_PATH,
   APP_SHELL_HANDOFF_PATH,
   APP_SHELL_UNAVAILABLE_PATH,
-  appShellTargetSchema,
+  appShellHandoffTargetQuery,
   buildAppShellSignInPath,
   buildAppShellTargetPath,
   organizationIdOfTarget,
+  parseAppShellTarget,
 } from '@/lib/app-shell/shell-paths';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 
@@ -49,14 +50,6 @@ function isUserNavigationFromThisOrigin(request: NextRequest): boolean {
   );
 }
 
-/** The validated target, or null when a field is missing, invalid or repeated. */
-function parseTarget(params: URLSearchParams) {
-  const keys = [...params.keys()];
-  if (new Set(keys).size !== keys.length) return null;
-  const target = appShellTargetSchema.safeParse(Object.fromEntries(params));
-  return target.success ? target.data : null;
-}
-
 /**
  * The native app opens this URL in the system browser. The browser's own UTS
  * session mints the hand-off, so the URL carries no credential. Only the user's
@@ -68,24 +61,32 @@ function parseTarget(params: URLSearchParams) {
 export async function GET(request: NextRequest) {
   let destination = APP_SHELL_EXPIRED_PATH;
   let retryAfterSeconds: number | null = null;
-  const target = parseTarget(request.nextUrl.searchParams);
+  const target = parseAppShellTarget(request.nextUrl.searchParams);
   if (
     target &&
     !request.headers.has('authorization') &&
     (isSameOriginNavigation(request) || isDocumentNavigation(request))
   ) {
-    const browser = isUserNavigationFromThisOrigin(request)
-      ? await readScopedUtsBrowserSession(request.headers.get('cookie'))
-      : null;
-    if (browser?.status === 'active') {
+    const resolved = isUserNavigationFromThisOrigin(request)
+      ? await readScopedUtsBrowserSessionOrState(request.headers)
+      : {
+          kind: 'state' as const,
+          state: await getBrowserSessionState({ requestHeaders: request.headers }),
+        };
+    if (resolved.kind === 'session' && resolved.session.status === 'active') {
+      const browser = resolved.session;
       try {
         const organizationId = organizationIdOfTarget(target);
         if (organizationId) {
-          await ensureMemberOrganizationAccess(browser.user, organizationId);
-          await assertOrganizationSso(
-            browserSsoContextFromProvenance(browser),
-            organizationId.toLowerCase()
-          );
+          const [membership, sso] = await Promise.allSettled([
+            ensureMemberOrganizationAccess(browser.user, organizationId),
+            assertOrganizationSso(
+              browserSsoContextFromProvenance(browser),
+              organizationId.toLowerCase()
+            ),
+          ]);
+          if (membership.status === 'rejected') throw membership.reason;
+          if (sso.status === 'rejected') throw sso.reason;
         }
         const token = await createAppShellHandoff({
           userId: browser.user.id,
@@ -97,9 +98,9 @@ export async function GET(request: NextRequest) {
         const code = error instanceof TRPCError ? error.code : null;
         if (code !== 'UNAUTHORIZED' && code !== 'FORBIDDEN' && code !== 'NOT_FOUND') throw error;
       }
-    } else if (browser === null) {
-      const state = await getBrowserSessionState();
-      const query = `?${new URLSearchParams(Object.entries(target).filter((entry): entry is [string, string] => entry[1] !== undefined))}`;
+    } else if (resolved.kind === 'state') {
+      const { state } = resolved;
+      const query = `?${appShellHandoffTargetQuery(target)}`;
       if (state.status === 'signed_out') {
         // The full-web sign-in page drops `/app-shell` callbacks, so the
         // browser signs in on the shell's own page and returns here.

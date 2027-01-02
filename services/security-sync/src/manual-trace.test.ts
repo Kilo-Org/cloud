@@ -637,9 +637,9 @@ describe('queue failure trace attribution', () => {
     });
   });
 
-  it('attributes traceId on retry exhaustion while preserving retry behavior', async () => {
+  it('attributes traceId on retry exhaustion and acknowledges the terminal command', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.mocked(syncOwner).mockRejectedValue(new Error('github unavailable'));
     vi.mocked(releaseOwnerSyncLease).mockResolvedValue({ released: true });
     const ack = vi.fn();
@@ -662,19 +662,18 @@ describe('queue failure trace attribution', () => {
       } as CloudflareEnv
     );
 
-    expect(ack).not.toHaveBeenCalled();
-    expect(retry).toHaveBeenCalledTimes(1);
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
     const leaseLog = info.mock.calls.find(
       ([message]) => message === 'Security sync lease released'
     );
     expect(leaseLog?.[1]).toMatchObject({ reason: 'retries_exhausted', traceId: TRACE_ID });
-    const failureLog = errorLog.mock.calls.find(
-      ([message]) => message === 'Security sync queue processing failed'
+    const terminalLog = info.mock.calls.find(
+      ([message]) => message === 'Security Agent command delivery terminal after failure'
     );
-    expect(failureLog?.[1]).toMatchObject({
+    expect(terminalLog?.[1]).toMatchObject({
       traceId: TRACE_ID,
       attempts: 4,
-      result_code: 'QUEUE_RETRIES_EXHAUSTED',
     });
   });
 

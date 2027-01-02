@@ -23,7 +23,12 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import type { GetSandboxSelectionOptionsInput } from '@/lib/cloud-agent-next/cloud-agent-client';
 import type { ProfileOwner } from '@kilocode/cloud-agent-profile';
-import type * as TestUtils from '@/routers/test-utils';
+import type { cloudAgentSettingsRouter as CloudAgentSettingsRouterType } from '@/routers/cloud-agent-settings-router';
+import type {
+  CallerForRouterOptions,
+  RouterCaller,
+  UtsBearerCallerForRouterOptions,
+} from '@/routers/router-test-caller';
 
 const mockGetSandboxSelectionOptions = jest.fn<
   (input: GetSandboxSelectionOptionsInput) => Promise<SandboxSelectionCapabilities>
@@ -70,9 +75,19 @@ async function insertProfile(owner: ProfileOwner, name: string): Promise<string>
 // Jest's 5s default timeout on module transforms and per-test setup/teardown.
 jest.setTimeout(60_000);
 
+type CloudAgentSettingsTestCaller = {
+  cloudAgentSettings: RouterCaller<typeof CloudAgentSettingsRouterType>;
+};
+
 describe('cloud-agent-settings router', () => {
-  let createCallerForUser: typeof TestUtils.createCallerForUser;
-  let createUtsBearerCallerForUser: typeof TestUtils.createUtsBearerCallerForUser;
+  let createCallerForUser: (
+    userId: string,
+    opts?: CallerForRouterOptions
+  ) => Promise<CloudAgentSettingsTestCaller>;
+  let createUtsBearerCallerForUser: (
+    userId: string,
+    opts?: UtsBearerCallerForRouterOptions
+  ) => Promise<CloudAgentSettingsTestCaller>;
   let ownerUser: User;
   let memberUser: User;
   let otherUser: User;
@@ -163,7 +178,19 @@ describe('cloud-agent-settings router', () => {
   });
 
   beforeAll(async () => {
-    ({ createCallerForUser, createUtsBearerCallerForUser } = await import('@/routers/test-utils'));
+    const [
+      { createTRPCRouter },
+      { createCallerForRouter, createUtsBearerCallerForRouter },
+      { cloudAgentSettingsRouter },
+    ] = await Promise.all([
+      import('@kilocode/web-shared/lib/trpc/init'),
+      import('@/routers/router-test-caller'),
+      import('@/routers/cloud-agent-settings-router'),
+    ]);
+    const testRouter = createTRPCRouter({ cloudAgentSettings: cloudAgentSettingsRouter });
+    createCallerForUser = (userId, opts) => createCallerForRouter(testRouter, userId, opts);
+    createUtsBearerCallerForUser = (userId, opts) =>
+      createUtsBearerCallerForRouter(testRouter, userId, opts);
     ownerUser = await insertTestUser({ google_user_email: 'settings-owner@example.com' });
     memberUser = await insertTestUser({ google_user_email: 'settings-member@example.com' });
     otherUser = await insertTestUser({ google_user_email: 'settings-other@example.com' });

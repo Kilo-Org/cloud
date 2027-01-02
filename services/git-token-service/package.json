@@ -7,7 +7,7 @@
     "dev:test": "wrangler dev --config wrangler.test.jsonc",
     "deploy": "wrangler deploy",
     "test": "vitest run",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/git-token-service/src",
     "types": "wrangler types worker-configuration.d.ts --env-interface GitTokenServiceBindings --env-file .dev.vars.example"
   },
@@ -30,7 +30,7 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "@useblacksmith/vitest": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5",

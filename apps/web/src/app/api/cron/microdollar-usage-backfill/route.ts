@@ -4,9 +4,11 @@ import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { withCronRunLock } from '@/lib/cron-run-lock';
 import { backfillEstimate, createBackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 import { runUsageBackfill } from '@/lib/microdollar-usage-backfill';
+import { RUN_BUDGET_MS } from '@/lib/usage-backfill-pacing';
 
-// A late tick can be followed by an early one. Allow 40s for handoff before
-// the 58s work budget, leaving 22s for in-flight work, ETA and response.
+// A late tick can be followed by an early one. Allow 40s for handoff within
+// the 58s budget (including handoff wait), leaving 22s for in-flight work,
+// ETA and response.
 export const maxDuration = 120;
 const RUN_LOCK_TTL_MS = (maxDuration + 10) * 1000;
 const LOCK_WAIT_MS = 40_000;
@@ -22,7 +24,8 @@ export async function GET(request: Request) {
       RUN_LOCK_TTL_MS,
       () => {
         lockWaitMs = Date.now() - telemetry.started;
-        return runUsageBackfill(db, telemetry);
+        const remainingBudgetMs = Math.max(0, RUN_BUDGET_MS - Math.max(0, lockWaitMs));
+        return runUsageBackfill(db, telemetry, remainingBudgetMs);
       },
       { waitMs: LOCK_WAIT_MS }
     );

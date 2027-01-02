@@ -2,6 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { OrganizationGitHubInstallations } from './OrganizationGitHubInstallations';
 import { ReviewRepositoryAssignments } from './ReviewRepositoryAssignments';
+import { getGitHubAppInstallationErrorMessage } from './github-app-outcome';
 
 let mockRole: 'workflow' | 'agent_only' | null | undefined = 'workflow';
 let mockStatus = 'connected';
@@ -9,6 +10,12 @@ let mockGithubAppType: 'standard' | 'lite' = 'standard';
 let mockEgressEnabled: boolean | undefined;
 let mockSearchParams = new URLSearchParams();
 let mockListReviewAssignmentsQueries = 0;
+let mockInstallationsLoading = false;
+let mockInstallationsError = false;
+const mockModelSelectorListCalls: Array<{
+  organizationId: string | undefined;
+  enabled: boolean;
+}> = [];
 type MockInstallation = {
   id: string;
   githubInstallationId: string;
@@ -45,7 +52,10 @@ jest.mock('@/app/api/organizations/hooks', () => ({
   useOrganizationWithMembers: (...args: unknown[]) => mockUseOrganizationWithMembers(...args),
 }));
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: () => ({ data: { data: [] }, isLoading: false }),
+  useModelSelectorList: (organizationId: string | undefined, enabled = true) => {
+    mockModelSelectorListCalls.push({ organizationId, enabled });
+    return { data: { data: [] }, isLoading: false };
+  },
 }));
 jest.mock('@/components/ui/confirm', () => ({ useConfirm: () => jest.fn() }));
 jest.mock('@/components/ui/dropdown-menu', () => {
@@ -108,7 +118,8 @@ jest.mock('@tanstack/react-query', () => ({
       mockListReviewAssignmentsQueries += 1;
     }
     return {
-      isLoading: false,
+      isLoading: fixture === 'listOrganizationInstallations' ? mockInstallationsLoading : false,
+      isError: fixture === 'listOrganizationInstallations' ? mockInstallationsError : false,
       data:
         fixture === 'listOrganizationInstallations'
           ? {
@@ -167,6 +178,64 @@ beforeEach(() => {
   mockStatus = 'connected';
   mockListReviewAssignmentsQueries = 0;
   mockInstallations = null;
+  mockInstallationsLoading = false;
+  mockInstallationsError = false;
+  mockModelSelectorListCalls.length = 0;
+});
+
+test('enables the model catalog query only when a connected workflow installation is rendered', () => {
+  mockRole = 'workflow';
+  mockStatus = 'connected';
+  renderToStaticMarkup(
+    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+  );
+  expect(mockModelSelectorListCalls).toEqual([{ organizationId: 'org-1', enabled: true }]);
+});
+
+test.each([
+  ['agent-only connected', 'agent_only', 'connected', false],
+  ['agent-only disconnected', 'agent_only', 'disconnected', false],
+  ['workflow disconnected', 'workflow', 'disconnected', false],
+  ['workflow pending', 'workflow', 'pending', false],
+  ['workflow suspended', 'workflow', 'suspended', false],
+  ['workflow needs attention', 'workflow', 'needs_attention', false],
+  ['unassigned role', null, 'connected', false],
+] as const)(
+  'disables the model catalog query for %s installations',
+  (_label, role, status, expectedEnabled) => {
+    mockRole = role;
+    mockStatus = status;
+    renderToStaticMarkup(
+      React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+    );
+    expect(mockModelSelectorListCalls).toEqual([
+      { organizationId: 'org-1', enabled: expectedEnabled },
+    ]);
+  }
+);
+
+test('disables the model catalog query when installations are loading', () => {
+  mockInstallationsLoading = true;
+  renderToStaticMarkup(
+    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+  );
+  expect(mockModelSelectorListCalls).toEqual([{ organizationId: 'org-1', enabled: false }]);
+});
+
+test('disables the model catalog query when installations fail to load', () => {
+  mockInstallationsError = true;
+  renderToStaticMarkup(
+    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+  );
+  expect(mockModelSelectorListCalls).toEqual([{ organizationId: 'org-1', enabled: false }]);
+});
+
+test('disables the model catalog query when there are no installations', () => {
+  mockInstallations = [];
+  renderToStaticMarkup(
+    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+  );
+  expect(mockModelSelectorListCalls).toEqual([{ organizationId: 'org-1', enabled: false }]);
 });
 
 test.each([true, false, undefined])(
@@ -210,6 +279,7 @@ test('workflow model help remains scoped to GitHub bot usage', () => {
   expect(html).toContain('GitHub bot mentions');
   expect(html).toContain('data-model-disabled="false"');
   expect(html).not.toContain('Access unavailable');
+  expect(mockModelSelectorListCalls).toEqual([{ organizationId: 'org-1', enabled: true }]);
 });
 
 test('agent-only model help points to actual Slack and Cloud Agent model selection', () => {
@@ -251,6 +321,22 @@ test('disconnected agent access is not represented as currently available', () =
   expect(html).toContain('Disconnected from this Kilo organization');
   expect(html).toContain('access is unavailable until fresh verification');
   expect(html).not.toContain('github-model-selector');
+});
+
+test.each([
+  ['claimed_by_other_owner', 'installation_already_claimed'],
+  ['shared_installation_disabled', 'shared_installation_disabled'],
+  ['incompatible_workflow', 'incompatible_workflow'],
+])('uses canonical installation error copy for %s', (connectionError, canonicalCode) => {
+  mockRole = 'workflow';
+  mockStatus = 'connected';
+  mockSearchParams = new URLSearchParams({ github_connection_error: connectionError });
+  const html = renderToStaticMarkup(
+    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+  );
+  const canonicalMessage = getGitHubAppInstallationErrorMessage(canonicalCode);
+  expect(canonicalMessage).toBeDefined();
+  expect(html).toContain(canonicalMessage!);
 });
 
 test('tells a user that organization SSO sign-in is required instead of asking for a retry', () => {

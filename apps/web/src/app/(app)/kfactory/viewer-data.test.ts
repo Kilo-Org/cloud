@@ -294,6 +294,13 @@ function journalPage(
   };
 }
 
+function taskJournalPage(
+  entries: Array<{ id: string; timestamp: Date; action: string }>,
+  nextCursor: string | null = null
+) {
+  return { status: 'ok' as const, ...journalPage(entries, nextCursor) };
+}
+
 function baseMocks() {
   runtimeMock.listKFactoryConfigurationsForOwner.mockResolvedValue([configSummary()]);
   runtimeMock.listKFactoryTaskTreeForOwner.mockResolvedValue([
@@ -321,7 +328,7 @@ function baseMocks() {
     nextCursor: null,
   });
   runtimeMock.readKFactoryTaskJournalForOwner.mockResolvedValue(
-    journalPage([
+    taskJournalPage([
       { id: randomUUID(), timestamp: new Date('2026-01-03T00:00:00.000Z'), action: 'create_task' },
     ])
   );
@@ -437,7 +444,7 @@ describe('loadKFactoryViewer', () => {
     });
     runtimeMock.getKFactoryMessageForOwner.mockResolvedValue(message() as never);
     runtimeMock.readKFactoryTaskJournalForOwner.mockResolvedValue(
-      journalPage(
+      taskJournalPage(
         [
           {
             id: randomUUID(),
@@ -820,7 +827,7 @@ describe('loadKFactoryViewer', () => {
     runtimeMock.getKFactoryTaskTransitionsForOwner.mockResolvedValue(transitions());
     runtimeMock.readKFactoryTaskJournalForOwner
       .mockRejectedValueOnce(new KFactoryJournalCursorError())
-      .mockResolvedValueOnce(journalPage([]));
+      .mockResolvedValueOnce(taskJournalPage([]));
     handoffRuntimeMock.listKFactoryHandoffsForOwner.mockRejectedValueOnce(
       new KFactoryHandoffCursorError()
     );
@@ -867,6 +874,23 @@ describe('loadKFactoryViewer', () => {
     });
     expect(selected.activity?.journal).toEqual({ items: [], nextCursor: null, cursorStale: true });
     expect(runtimeMock.readKFactoryTaskJournalForOwner).toHaveBeenLastCalledWith(ownerId, taskId, {
+      limit: 20,
+    });
+  });
+
+  it('treats a missing task journal as an empty page', async () => {
+    runtimeMock.getKFactoryTaskForOwner.mockResolvedValue(task() as never);
+    runtimeMock.getKFactoryTaskTransitionsForOwner.mockResolvedValue(transitions());
+    runtimeMock.readKFactoryTaskJournalForOwner.mockResolvedValue({ status: 'not_found' });
+
+    const result = await loadKFactoryViewer(
+      ownerId,
+      parseKFactoryViewerQuery({ task: taskId, tab: 'execution' })
+    );
+    const selected = readyTask(result);
+
+    expect(selected.activity?.journal).toEqual({ items: [], nextCursor: null, cursorStale: false });
+    expect(runtimeMock.readKFactoryTaskJournalForOwner).toHaveBeenCalledWith(ownerId, taskId, {
       limit: 20,
     });
   });

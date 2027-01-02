@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useMemo, type ComponentProps } from 'react';
 import type { OpenRouterPricing } from '@kilocode/db/schema-types';
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { getUndiscountedDisplayRates } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
@@ -19,18 +19,23 @@ import { List } from 'lucide-react';
 import { LoadingCard } from '@/components/LoadingCard';
 import { ErrorCard } from '@/components/ErrorCard';
 import { formatModelPrices } from '@/components/models/util';
+import { useDialogFocusRestoration } from '@/hooks/useDialogFocusRestoration';
 
 type AvailableModelsDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus'];
   organizationId: string;
 };
 
 export function AvailableModelsDialog({
   open,
   onOpenChange,
+  onCloseAutoFocus,
   organizationId,
 }: AvailableModelsDialogProps) {
+  const { onOpenAutoFocus, onCloseAutoFocus: handleCloseAutoFocus } =
+    useDialogFocusRestoration(onCloseAutoFocus);
   const {
     data: modelsData,
     isLoading,
@@ -60,7 +65,11 @@ export function AvailableModelsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent
+        className="sm:max-w-2xl"
+        onOpenAutoFocus={onOpenAutoFocus}
+        onCloseAutoFocus={handleCloseAutoFocus}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center space-x-2">
             <List className="h-5 w-5" />

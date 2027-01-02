@@ -18,7 +18,7 @@ import {
   Users,
   Wallet,
 } from '@/components/ui/icons';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
@@ -70,9 +70,9 @@ import {
   useOrgKiloPassSummary,
   useOrgParentLink,
 } from '@/lib/hooks/use-organization-queries';
+import { useOrgDeepLinkSelection } from '@/lib/hooks/use-org-deep-link-selection';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { useOrganization } from '@/lib/organization-context';
-import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
+import { connectedServicesHref, PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { HIDDEN_BALANCE } from '@/lib/storage-keys';
 import { billingHrefFor } from '@/lib/trial-refusal';
@@ -107,26 +107,17 @@ function renameControlProps(control: RenameControl, label: string) {
   };
 }
 
-export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHubScreenProps = {}) {
+export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHubScreenProps) {
   const router = useRouter();
   const colors = useThemeColors();
-  const { organizationId, role, org, isResolving } = useOrgBoundary(organizationIdOverride);
-  const { setOrganizationId } = useOrganization();
-  const appliedOverrideRef = useRef<string | null>(null);
-
-  // A deep-linked org id must become the persisted selection so tabs and
-  // sibling screens keep working, but only after membership is confirmed
-  // (org non-null) and only once per override.
-  useEffect(() => {
-    if (organizationIdOverride == null || org == null) {
-      return;
-    }
-    if (appliedOverrideRef.current === organizationIdOverride) {
-      return;
-    }
-    appliedOverrideRef.current = organizationIdOverride;
-    setOrganizationId(organizationIdOverride);
-  }, [organizationIdOverride, org, setOrganizationId]);
+  const { organizationId, role, org, isResolving, contextOrganizationId, orgs, isLoading } =
+    useOrgBoundary(organizationIdOverride);
+  useOrgDeepLinkSelection({
+    orgParam: organizationIdOverride,
+    contextOrganizationId,
+    orgs,
+    isOrgListLoading: isLoading,
+  });
 
   // `organizations.list` carries the org's parent link, so the billing group
   // knows from its first frame whether this org has a Kilo Pass row instead of
@@ -444,7 +435,7 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
             icon={Plug}
             title={t('integrations.title')}
             onPress={() => {
-              router.push(`/(app)/(tabs)/(3_profile)/integrations?org=${organizationId}` as Href);
+              router.push(connectedServicesHref(organizationId));
             }}
           />
           {showMoney && (

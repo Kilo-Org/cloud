@@ -11,6 +11,15 @@ import {
   validateChargeFilterExclusivity,
   validateUsageWindowBounds,
   CHARGE_FILTER_EXCLUSIVITY_ERROR,
+  CLOUD_BILLING_SKU_DESCRIPTION_MAX_LENGTH,
+  CLOUD_BILLING_SKU_ID_MAX_LENGTH,
+  CLOUD_BILLING_SKU_MAX_EXAMPLE_MINUTES,
+  CLOUD_BILLING_SKU_NAME_MAX_LENGTH,
+  CLOUD_BILLING_SKU_UNIT,
+  cloudBillingSkuIdSchema,
+  createCloudBillingSkuInputSchema,
+  MAX_USAGE_SEARCH_ID_LENGTH,
+  MAX_USAGE_SUBJECT_ID_LENGTH,
 } from '@/lib/cloud-billing-sku';
 
 describe('cloudBillingSkuRateSchema', () => {
@@ -79,6 +88,62 @@ describe('cloud billing amount formatting', () => {
   it('floors exact fractional cents to the ledger microdollar amount', () => {
     expect(cloudBillingAmountMicrodollars('0.123456789012', 3)).toBe(3_703);
     expect(formatMicrodollars(3_703)).toBe('$0.003703');
+  });
+});
+
+describe('cloud billing shared validation limits', () => {
+  it('exports the canonical search and subject identifier limits', () => {
+    expect(MAX_USAGE_SEARCH_ID_LENGTH).toBe(512);
+    expect(MAX_USAGE_SUBJECT_ID_LENGTH).toBe(256);
+  });
+
+  it('exports the canonical SKU limits, unit, and example duration', () => {
+    expect(CLOUD_BILLING_SKU_ID_MAX_LENGTH).toBe(80);
+    expect(CLOUD_BILLING_SKU_NAME_MAX_LENGTH).toBe(120);
+    expect(CLOUD_BILLING_SKU_DESCRIPTION_MAX_LENGTH).toBe(1000);
+    expect(CLOUD_BILLING_SKU_UNIT).toBe('second');
+    expect(CLOUD_BILLING_SKU_MAX_EXAMPLE_MINUTES).toBe(525_600);
+  });
+
+  it('derives the SKU input schema bounds and unit from the shared constants', () => {
+    const base = {
+      name: 'Compute',
+      description: 'Compute usage',
+      unit: CLOUD_BILLING_SKU_UNIT,
+      rate_cents_per_unit: '0.000007',
+    };
+    const maxId = 'a'.repeat(CLOUD_BILLING_SKU_ID_MAX_LENGTH);
+    expect(cloudBillingSkuIdSchema.safeParse(maxId).success).toBe(true);
+    expect(cloudBillingSkuIdSchema.safeParse(`${maxId}a`).success).toBe(false);
+
+    const maxName = 'n'.repeat(CLOUD_BILLING_SKU_NAME_MAX_LENGTH);
+    expect(
+      createCloudBillingSkuInputSchema.safeParse({ ...base, id: 'sku-1', name: maxName }).success
+    ).toBe(true);
+    expect(
+      createCloudBillingSkuInputSchema.safeParse({ ...base, id: 'sku-1', name: `${maxName}n` })
+        .success
+    ).toBe(false);
+
+    const maxDescription = 'd'.repeat(CLOUD_BILLING_SKU_DESCRIPTION_MAX_LENGTH);
+    expect(
+      createCloudBillingSkuInputSchema.safeParse({
+        ...base,
+        id: 'sku-1',
+        description: maxDescription,
+      }).success
+    ).toBe(true);
+    expect(
+      createCloudBillingSkuInputSchema.safeParse({
+        ...base,
+        id: 'sku-1',
+        description: `${maxDescription}d`,
+      }).success
+    ).toBe(false);
+
+    expect(
+      createCloudBillingSkuInputSchema.safeParse({ ...base, id: 'sku-1', unit: 'minute' }).success
+    ).toBe(false);
   });
 });
 

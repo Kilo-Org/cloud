@@ -11,7 +11,7 @@ import { processDiscordBotMessage } from '@/lib/discord-bot';
 import { readDiscordBotToken } from '@/lib/discord-bot/credentials';
 import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
 import {
-  getInstallationByGuildId,
+  getInstallationStatusByGuildId,
   postDiscordMessage,
   addDiscordReaction,
   removeDiscordReaction,
@@ -110,7 +110,12 @@ export async function POST(request: NextRequest) {
     return new NextResponse('Invalid signature', { status: 401 });
   }
 
-  const body = JSON.parse(rawBody);
+  let body: { type?: number; data?: { name?: string } };
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    return new NextResponse('Invalid JSON body', { status: 400 });
+  }
 
   // Handle PING (Discord endpoint verification)
   if (body.type === InteractionType.PING) {
@@ -149,7 +154,7 @@ async function processGatewayMessage(event: ForwardedGatewayEvent & { botUserId:
 
   // A suspended connection must not react, reply, or start a session, so the
   // status is resolved before any visible side effect.
-  const installation = await getInstallationByGuildId(guildId);
+  const installation = await getInstallationStatusByGuildId(guildId);
   if (!installation || !isPlatformIntegrationActive(installation)) {
     console.log('[DiscordBot:Webhook] Refused gateway message for inactive installation', {
       guildId,

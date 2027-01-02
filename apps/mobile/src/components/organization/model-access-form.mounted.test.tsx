@@ -22,6 +22,10 @@ import {
   toggleModel,
   toggleProvider,
 } from '@/lib/organization/model-access';
+import {
+  type ProviderDetailsState,
+  type ProviderMetadataState,
+} from '@/lib/organization/provider-filters';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 
 const saved = vi.hoisted(() => ({ mutateAsync: vi.fn() }));
@@ -143,6 +147,9 @@ function element(
     disableNewModels?: boolean;
     catalog?: readonly CatalogModel[];
     models?: readonly AvailableModel[];
+    providerDetails?: ProviderDetailsState;
+    providerDetailsIsFetching?: boolean;
+    onRetryProviderDetails?: () => void;
   } = {}
 ) {
   return createElement(ModelAccessForm, {
@@ -160,6 +167,9 @@ function element(
     modelDenyList: overrides.modelDenyList ?? [],
     disableNewModels: overrides.disableNewModels,
     providerNames: {},
+    providerDetails: overrides.providerDetails,
+    providerDetailsIsFetching: overrides.providerDetailsIsFetching,
+    onRetryProviderDetails: overrides.onRetryProviderDetails,
     gateway: undefined,
     gatewayIsError: false,
     gatewayIsFetching: false,
@@ -406,6 +416,57 @@ describe('ModelAccessForm save', () => {
       modelDenyList: ['openai/gpt:free'],
     });
     expect(saveDisabled()).toBe(true);
+  });
+
+  it('counts pending auto-enable models when aggregating provider policy metadata', () => {
+    const providerDetails: ProviderDetailsState = {
+      status: 'ready',
+      providers: [
+        {
+          slug: 'openai',
+          displayName: 'OpenAI',
+          headquarters: 'US',
+          byokOnly: false,
+          noTraining: true,
+          zdr: true,
+          safetyRetention: false,
+          models: [
+            {
+              modelId: 'openai/gpt',
+              variantId: 'openai/gpt',
+              modelName: 'GPT',
+              description: '',
+              author: 'OpenAI',
+              inputModalities: ['text'],
+              outputModalities: ['text'],
+              promptPrice: '0',
+              completionPrice: '0',
+              noTraining: true,
+              zdr: true,
+              safetyRetention: false,
+              openRouterRequired: false,
+              inferenceRegions: [],
+            },
+          ],
+        },
+      ],
+    };
+    const root = render(undefined, {
+      catalog: CATALOG,
+      modelAllowList: ['anthropic/claude'],
+      disableNewModels: false,
+      providerDetails,
+    });
+
+    selectTab(root, 'providers');
+    const metadata = list(root, 'ProviderAllowList').props.metadata as ProviderMetadataState;
+    expect(metadata).toMatchObject({ status: 'ready' });
+    if (metadata.status === 'ready') {
+      expect(metadata.bySlug.get('openai')).toMatchObject({
+        noTraining: true,
+        zdr: true,
+      });
+    }
   });
 
   it('uses the saved new-model setting after a provider-only save without sending pending ids', async () => {
@@ -1492,6 +1553,58 @@ describe('ModelAccessForm durable draft', () => {
         modelAllowList: ['anthropic/claude', 'openai/gpt'],
       });
       expect(draftStore.clear).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('provider details query state', () => {
+  it('forwards the provider details payload and retry to the providers list', () => {
+    const onRetryProviderDetails = vi.fn<() => void>();
+    const providerDetails: ProviderDetailsState = {
+      status: 'ready',
+      providers: [],
+    };
+    const root = render(['anthropic'], {
+      providerDetails,
+      providerDetailsIsFetching: true,
+      onRetryProviderDetails,
+    });
+    selectTab(root, 'providers');
+
+    expect(list(root, 'ProviderAllowList').props).toMatchObject({
+      providerDetails: { providers: [] },
+      providerDetailsIsPending: false,
+      providerDetailsIsError: false,
+      providerDetailsIsFetching: true,
+      onRetryProviderDetails,
+    });
+  });
+
+  it('marks provider details loading while the catalog is pending', () => {
+    const root = render(['anthropic'], {
+      providerDetails: { status: 'loading' },
+      catalogIsPending: true,
+    });
+    selectTab(root, 'providers');
+
+    expect(list(root, 'ProviderAllowList').props).toMatchObject({
+      providerDetails: undefined,
+      providerDetailsIsPending: true,
+      providerDetailsIsError: false,
+    });
+  });
+
+  it('marks provider details failed when the catalog is unavailable', () => {
+    const root = render(['anthropic'], {
+      providerDetails: { status: 'error' },
+      catalogUnavailable: true,
+    });
+    selectTab(root, 'providers');
+
+    expect(list(root, 'ProviderAllowList').props).toMatchObject({
+      providerDetails: undefined,
+      providerDetailsIsPending: false,
+      providerDetailsIsError: true,
     });
   });
 });

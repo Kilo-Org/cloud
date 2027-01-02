@@ -116,15 +116,21 @@ describe('profile tab press', () => {
 
   function pressProfileTab({
     segments,
+    focused = segments.includes('(3_profile)'),
     stackKey = 'profile-stack',
     stackIndex = 0,
-  }: Readonly<{ segments: string[]; stackKey?: string; stackIndex?: number }>) {
+  }: Readonly<{
+    segments: string[];
+    focused?: boolean;
+    stackKey?: string;
+    stackIndex?: number;
+  }>) {
     const preventDefault = vi.fn<() => void>();
     const dispatch = vi.fn<(action: TabPressAction) => void>();
 
     profileTabPressListeners(segments)({
       navigation: {
-        isFocused: () => true,
+        isFocused: () => focused,
         getState: () => ({
           routes: [{ name: '(3_profile)', state: { key: stackKey, index: stackIndex } }],
         }),
@@ -160,6 +166,31 @@ describe('profile tab press', () => {
   it('pops back to the profile root from a screen above it', () => {
     const { preventDefault, dispatch } = pressProfileTab({
       segments: PROFILE_SEGMENTS,
+      stackIndex: 2,
+    });
+
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(dispatch.mock.calls).toEqual([
+      [JUMP_TO_PROFILE],
+      [{ type: 'POP_TO_TOP', target: 'profile-stack' }],
+    ]);
+  });
+
+  it('leaves the stack to the navigator when stale segments show the profile tab', () => {
+    const { preventDefault, dispatch } = pressProfileTab({
+      segments: PROFILE_SEGMENTS,
+      focused: false,
+      stackIndex: 2,
+    });
+
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(dispatch.mock.calls).toEqual([[JUMP_TO_PROFILE]]);
+  });
+
+  it('resets the profile stack when focus was captured before stale segments update', () => {
+    const { preventDefault, dispatch } = pressProfileTab({
+      segments: HOME_SEGMENTS,
+      focused: true,
       stackIndex: 2,
     });
 

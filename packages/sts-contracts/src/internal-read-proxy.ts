@@ -181,17 +181,18 @@ export const InternalReadProxyTokenNameSchema = z
 export const InternalReadProxyTokenIdSchema = z.uuid();
 export const InternalReadProxyGenerationSchema = z.number().int().nonnegative();
 
+export const InternalReadProxyMintRequestBaseSchema = z.strictObject({
+  service: InternalReadProxyKnownServiceSchema,
+  name: InternalReadProxyTokenNameSchema,
+  ttlDays: InternalReadProxyTtlDaysSchema.default(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS),
+  permissionGeneration: InternalReadProxyGenerationSchema,
+  allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
+  allowedGrants: InternalReadProxyR2AllowedGrantsSchema.optional(),
+});
+
 /** The Worker refuses a known service that is not enabled with `forbidden: service_not_enabled`. */
-export const InternalReadProxyMintRequestSchema = z
-  .strictObject({
-    service: InternalReadProxyKnownServiceSchema,
-    name: InternalReadProxyTokenNameSchema,
-    ttlDays: InternalReadProxyTtlDaysSchema.default(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS),
-    permissionGeneration: InternalReadProxyGenerationSchema,
-    allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
-    allowedGrants: InternalReadProxyR2AllowedGrantsSchema.optional(),
-  })
-  .superRefine(requireInternalReadProxyR2BucketBinding);
+export const InternalReadProxyMintRequestSchema =
+  InternalReadProxyMintRequestBaseSchema.superRefine(requireInternalReadProxyR2BucketBinding);
 export type InternalReadProxyMintRequest = z.infer<typeof InternalReadProxyMintRequestSchema>;
 
 /** Lowercase-hex SHA-256 digest of the canonical read-proxy mint scope parameters. */
@@ -499,7 +500,7 @@ export function serviceResultHttpStatus(
     case 'timeout':
       return 408;
     case 'response_too_large':
-      return 413;
+      return 502;
     case 'rate_limited':
       return 429;
     case 'unavailable':
@@ -676,6 +677,13 @@ const SubjectRevokedAttrsSchema = z.strictObject({
 
 const DbOperationSchema = z.enum(INTERNAL_READ_PROXY_OPERATIONS.db);
 
+/** Bounded machine error code recorded on `query.failed` audit events (SQLSTATE or identifier). */
+export const INTERNAL_READ_PROXY_AUDIT_ERROR_CODE_PATTERN =
+  /^(?:[A-Za-z][A-Za-z0-9_]{0,63}|[0-9A-Z]{5})$/;
+export const InternalReadProxyAuditErrorCodeSchema = z
+  .string()
+  .regex(INTERNAL_READ_PROXY_AUDIT_ERROR_CODE_PATTERN);
+
 /** Upstream object a query targeted (dataset, bucket, issue, ...); never a credential or URL. */
 export const InternalReadProxyAuditTargetSchema = z
   .string()
@@ -806,11 +814,13 @@ const QueryFailedAttrsSchema = z.discriminatedUnion('service', [
     operation: DbOperationSchema,
     resultStatus: z.string().min(1).max(64),
     bytesOut: z.number().int().nonnegative(),
+    errorCode: InternalReadProxyAuditErrorCodeSchema.optional(),
   }),
   ...upstreamServiceBranches({
     ...UpstreamRequestAttrsShape,
     ...UpstreamResultAttrsShape,
     resultStatus: z.string().min(1).max(64),
+    errorCode: InternalReadProxyAuditErrorCodeSchema.optional(),
   }),
 ]);
 

@@ -1,3 +1,4 @@
+import { waitField } from '@kilocode/harness-sdk/core';
 import { z } from 'zod';
 
 import { formatNumber } from '@/lib/format';
@@ -37,8 +38,7 @@ export function viewHeightOf(reported: number | undefined): number {
  * is what the server itself read.
  */
 export function viewArguments(input: Readonly<Record<string, unknown>>) {
-  const arguments_ = { ...input };
-  delete arguments_.wait;
+  const { [waitField]: _wait, ...arguments_ } = input;
   return arguments_;
 }
 
@@ -223,6 +223,11 @@ function policyIndex(html: string): number {
   return doctype;
 }
 
+/** The meta element that carries a document's policy. */
+export function viewPolicyMeta(policy: string): string {
+  return `<meta http-equiv="Content-Security-Policy" content="${policy.replaceAll('"', '&quot;')}">`;
+}
+
 /**
  * The view's HTML with its policy in front of it.
  *
@@ -243,7 +248,7 @@ function policyIndex(html: string): number {
  * never mistaken for one.
  */
 export function viewDocument(html: string, policy: string): string {
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${policy.replaceAll('"', '&quot;')}">`;
+  const meta = viewPolicyMeta(policy);
   const at = policyIndex(html);
   return `${html.slice(0, at)}${meta}${html.slice(at)}`;
 }

@@ -2,14 +2,14 @@
 import { memo, useCallback, useMemo } from 'react';
 import { type Part, type PreparationAttempt, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { AlertCircle, Clock } from '@/components/ui/icons';
-import { type AccessibilityActionEvent, Platform, Pressable, View } from 'react-native';
+import { type AccessibilityActionEvent, Pressable, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { AddCreditsRow } from '@/components/add-credits-row';
 import { Bubble } from '@/components/ui/bubble';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
-import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { compactPlatformTargetClass, STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type RemoteMcpToolView } from '@/lib/chat/remote-mcp-state';
 import { type AddCreditsDestination, addCreditsProps } from '@/lib/credits/add-credits-destination';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -46,9 +46,6 @@ import { type OpenChildSession } from './child-session-section';
 import { parseRuntimeContinuationMessage } from './runtime-continuation';
 import { RuntimeContinuationCard } from './runtime-continuation-card';
 
-/** Restore keeps the platform minimum target despite the compact button size. */
-const QUEUED_CONTROL_MIN_HEIGHT = Platform.OS === 'android' ? 'min-h-12' : 'min-h-11';
-
 type MessageBubbleProps = {
   message: StoredMessage;
   /**
@@ -69,7 +66,7 @@ type MessageBubbleProps = {
    * view was discovered from; omitted elsewhere so a foreign transcript cannot
    * mount a credentialed view for a matching tool name.
    */
-  resolveRemoteMcpView?: (toolName: string) => RemoteMcpToolView | undefined;
+  resolveRemoteMcpView?: (toolName: string, callId: string) => RemoteMcpToolView | undefined;
   /**
    * What the turn's delivery did, as the SDK recorded it or as the chat states
    * it (`MessageDeliveryStatement`). v1 surfaces only a "Queued" badge.
@@ -537,7 +534,7 @@ function MessageBubbleImpl({
                     <Button
                       variant="outline"
                       size="sm"
-                      className={QUEUED_CONTROL_MIN_HEIGHT}
+                      className={compactPlatformTargetClass()}
                       accessibilityRole="button"
                       accessibilityLabel={t('agentChat.messageBubble.restoreQueuedAccessibility')}
                       onPress={() => {

@@ -10,7 +10,6 @@ import {
   invalidateLeaderboardProviderRaceCache,
   loadProviderRace,
   MAX_CACHED_WEEKS,
-  WEEK_CACHE_TTL_MS,
 } from '@/lib/public-reports/leaderboard-provider-race';
 import { PROVIDER_RACE_START } from '@/lib/public-reports/provider-race-schema';
 
@@ -151,22 +150,35 @@ describe('loadProviderRace', () => {
     expect(usageScanSql(executeSpy)).toHaveLength(1);
   });
 
-  test('expires cached weeks after WEEK_CACHE_TTL_MS', async () => {
-    let now = Date.UTC(2026, 11, 1);
-    jest.spyOn(Date, 'now').mockImplementation(() => now);
+  test('keeps unchanged watermarks cached and reuses the memoized aggregate', async () => {
     await recordUsageDays(week1Start, week1End);
     await insertUsage(week1Start, 'anthropic/claude-opus-5.5', 9);
     const executeSpy = jest.spyOn(readDb, 'execute');
 
-    await loadProviderRace();
+    const first = await loadProviderRace();
+    expect(first).toEqual([
+      { weekStart: week1Start, provider: 'Anthropic', isOpenWeights: false, tokens: 10 },
+    ]);
     expect(usageScanSql(executeSpy)).toHaveLength(1);
 
-    now += WEEK_CACHE_TTL_MS - 1;
-    await loadProviderRace();
+    const second = await loadProviderRace();
+    expect(second).toBe(first);
+    expect(usageScanSql(executeSpy)).toHaveLength(1);
+  });
+
+  test('clears weekly rows and the memoized aggregate on invalidation', async () => {
+    await recordUsageDays(week1Start, week1End);
+    await insertUsage(week1Start, 'anthropic/claude-opus-5.5', 9);
+    const executeSpy = jest.spyOn(readDb, 'execute');
+
+    const first = await loadProviderRace();
     expect(usageScanSql(executeSpy)).toHaveLength(1);
 
-    now += 1;
-    await loadProviderRace();
+    invalidateLeaderboardProviderRaceCache();
+
+    const second = await loadProviderRace();
+    expect(second).not.toBe(first);
+    expect(second).toEqual(first);
     expect(usageScanSql(executeSpy)).toHaveLength(2);
   });
 

@@ -536,7 +536,7 @@ describe('FindingDetailScreen dismiss retry card states', () => {
       reason: 'not_used',
       comment: '',
       lastError: 'boom',
-      lastErrorKey: 'securityAgent.mutations.actionBlocked',
+      lastErrorKey: 'securityAgent.mutations.actionFailed',
       retryable: true,
     };
     const card = renderScreen().root.findByType(SecurityCommandRetryCard);

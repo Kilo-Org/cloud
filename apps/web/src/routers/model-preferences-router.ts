@@ -1,16 +1,26 @@
 import 'server-only';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { eq, sql } from 'drizzle-orm';
-import { user_model_preferences } from '@kilocode/db/schema';
+import { auto_routing_custom_routers, user_model_preferences } from '@kilocode/db/schema';
+import {
+  MAX_CUSTOM_ROUTERS_PER_OWNER,
+  customRouterModelId,
+  isCustomRouterModelId,
+  parseCustomRouterModelId,
+} from '@kilocode/auto-routing-contracts';
 import {
   baseProcedure,
   createTRPCRouter,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { loadOrganizationModelCatalog } from '@kilocode/web-shared/lib/ai-gateway/handlers/organization-model-catalog';
-import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
+import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
+import { addAutoRoutingModels } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
+import { KILO_AUTO_FREE_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { getAutoFreeCandidates } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
+import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
@@ -42,25 +52,86 @@ const getInput = z
 
 async function getAllowedModelIdsForOrg(
   organizationId: string,
-  ctx: TRPCContext
+  ctx: TRPCContext,
+  candidateModelIds: ReadonlySet<string>
 ): Promise<Set<string>> {
   // Use the same catalog composition as the organization model picker so saved
   // preferences agree with the models the picker lists (including custom routers
-  // and auto-routing visibility). Callers reach this after
-  // `ensureOrganizationAccess`, which also admits Kilo admins and
-  // parent-organization owners without a membership row, so mirror its
-  // `allowNonMember: true` admission.
-  const catalog = await loadOrganizationModelCatalog(() =>
-    loadAvailableModelsForOrganization({
-      userId: ctx.user.id,
-      organizationId,
-      audience: 'member',
-      allowNonMember: true,
-      headersList: ctx.headersList,
+  // and auto-routing visibility), but validate only the saved candidate ids.
+  // Callers reach this after `ensureOrganizationAccess`, which also admits Kilo
+  // admins and parent-organization owners without a membership row, so mirror
+  // its `allowNonMember: true` admission.
+  const allowed = new Set<string>();
+  const orgCustomRouterSlugs = new Set<string>();
+  const catalogCandidateIds = new Set<string>();
+  for (const id of candidateModelIds) {
+    if (isCustomRouterModelId(id)) {
+      const reference = parseCustomRouterModelId(id);
+      if (reference?.scope === 'org') orgCustomRouterSlugs.add(reference.slug);
+      // Personal custom routers are not usable in an organization scope.
+      continue;
+    }
+    catalogCandidateIds.add(id);
+  }
+
+  if (orgCustomRouterSlugs.size > 0) {
+    let rows: { slug: string }[] = [];
+    try {
+      rows = await db
+        .select({ slug: auto_routing_custom_routers.slug })
+        .from(auto_routing_custom_routers)
+        .where(eq(auto_routing_custom_routers.owned_by_organization_id, organizationId))
+        .limit(MAX_CUSTOM_ROUTERS_PER_OWNER);
+    } catch (error) {
+      captureException(error, {
+        tags: { endpoint: 'organizations/models' },
+        extra: { action: 'listing_custom_routers', organizationId },
+      });
+    }
+    for (const row of rows) {
+      if (orgCustomRouterSlugs.has(row.slug)) {
+        allowed.add(customRouterModelId('org', row.slug));
+      }
+    }
+  }
+
+  if (catalogCandidateIds.size === 0) return allowed;
+
+  let useFullCatalog = false;
+  let autoFreeCandidates: readonly string[] | null | undefined;
+  const candidateIdsWithAutoRouting = new Set(catalogCandidateIds);
+  if (candidateIdsWithAutoRouting.has(KILO_AUTO_FREE_MODEL.id)) {
+    try {
+      autoFreeCandidates = await getAutoFreeCandidates(null);
+      for (const id of autoFreeCandidates) {
+        candidateIdsWithAutoRouting.add(id);
+      }
+    } catch {
+      autoFreeCandidates = null;
+      // Without the free candidate list, compose the full catalog so the
+      // auto-routing visibility check sees exactly what the picker sees.
+      useFullCatalog = true;
+    }
+  }
+
+  const result = await getAvailableModelsForOrganization(
+    organizationId,
+    { type: 'member', kiloUserId: ctx.user.id, allowNonMember: true },
+    'member',
+    {
+      countryCode: requestCountryCode(ctx.headersList),
       fromDb: ctx.fromDb,
-    })
+      includeEnkrypt: false,
+      ...(useFullCatalog ? {} : { candidateModelIds: candidateIdsWithAutoRouting }),
+    }
   );
-  return new Set(catalog.data.map(model => model.id));
+  const data = catalogCandidateIds.has(KILO_AUTO_FREE_MODEL.id)
+    ? await addAutoRoutingModels(result.data, undefined, autoFreeCandidates)
+    : result.data;
+  for (const model of data) {
+    allowed.add(model.id);
+  }
+  return allowed;
 }
 
 function isAllowed(id: string, allowed: Set<string>): boolean {
@@ -94,7 +165,9 @@ export const modelPreferencesRouter = createTRPCRouter({
         return { favorites, lastSelected: row?.last_selected ?? null };
       }
 
-      const allowed = await getAllowedModelIdsForOrg(organizationId, ctx);
+      const candidateModelIds = new Set<string>(favorites);
+      if (row?.last_selected) candidateModelIds.add(row.last_selected.model);
+      const allowed = await getAllowedModelIdsForOrg(organizationId, ctx, candidateModelIds);
       return {
         favorites: favorites.filter(id => isAllowed(id, allowed)),
         lastSelected:

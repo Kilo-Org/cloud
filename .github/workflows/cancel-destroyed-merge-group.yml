@@ -15,7 +15,8 @@ permissions:
 
 jobs:
   cancel:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # Calls api.github.com against Kilo-Org, which enforces an org IP allow list; the default Blacksmith runner is allowlisted.
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 5
     steps:
       - name: Cancel in-flight runs for destroyed merge group

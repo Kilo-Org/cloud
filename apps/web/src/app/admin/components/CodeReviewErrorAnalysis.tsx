@@ -74,6 +74,7 @@ const CATEGORY_COLORS: Record<CodeReviewErrorCategory, string> = {
   'Repository Checkout Failure': 'bg-blue-500',
   'Session Import Failure': 'bg-teal-600',
   'Setup Command Failure': 'bg-teal-700',
+  'Summary Not Published': 'bg-amber-700',
   Timeout: 'bg-orange-500',
   'Upstream Server Error': 'bg-rose-600',
   'Context Window Exceeded': 'bg-purple-500',

@@ -36,6 +36,7 @@ import {
   splitHttpUrl,
 } from '@/lib/pr-review/provider-pr-url';
 import { parseParam } from '@/lib/route-params';
+import { PULL_REQUEST_HREF_PREFIX } from '@/lib/system-search-families';
 
 export { providerPrRefKey, type GitHubPrRef, type ProviderPrPlatform, type ProviderPrRef };
 
@@ -231,21 +232,50 @@ export function providerPrRoutePath(ref: ProviderPrRef): Href {
  */
 type ProviderPrChildRoute = 'file-navigator' | 'conversation-comment';
 
+export type ProviderPrSheetRoute =
+  | 'comment-composer'
+  | 'conversation-comment'
+  | 'review-submit'
+  | 'merge';
+
 export function providerPrChildRoutePath(ref: ProviderPrRef, child: ProviderPrChildRoute): Href {
   return providerPrHref(ref, `/${child}`);
 }
 
-function providerPrHref(ref: ProviderPrRef, suffix: string): Href {
+/**
+ * The href for one sheet under the ref's own route. A GitLab `instanceHint`
+ * rides as the `instance` query param — the same param the provider layout
+ * reads for the base route — so the sheet stays on the instance the reader
+ * opened. Extra params (composer position, merge mode) ride as query params
+ * after it.
+ */
+export function providerPrSheetHref(
+  ref: ProviderPrRef,
+  sheet: ProviderPrSheetRoute,
+  params: Record<string, string | number> = {}
+): Href {
+  return providerPrHref(ref, `/${sheet}`, params);
+}
+
+function providerPrHref(
+  ref: ProviderPrRef,
+  suffix: string,
+  params: Record<string, string | number> = {}
+): Href {
   const { platform, identity } = providerPrRouteSegments(ref);
   const encoded = identity.map(segment => encodeURIComponent(segment)).join('/');
-  if (ref.platform === 'github') {
-    return `/(app)/pr-review/${encoded}${suffix}` as Href;
+  const queryParts: string[] = [];
+  if (ref.platform === 'gitlab' && ref.instanceHint) {
+    queryParts.push(`instance=${encodeURIComponent(ref.instanceHint)}`);
   }
-  const query =
-    ref.platform === 'gitlab' && ref.instanceHint
-      ? `?instance=${encodeURIComponent(ref.instanceHint)}`
-      : '';
-  return `/(app)/pr-review/${platform}/${encoded}${suffix}${query}` as Href;
+  for (const [key, value] of Object.entries(params)) {
+    queryParts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
+  }
+  const search = queryParts.length > 0 ? `?${queryParts.join('&')}` : '';
+  if (ref.platform === 'github') {
+    return `${PULL_REQUEST_HREF_PREFIX}${encoded}${suffix}${search}` as Href;
+  }
+  return `${PULL_REQUEST_HREF_PREFIX}${platform}/${encoded}${suffix}${search}` as Href;
 }
 
 /**

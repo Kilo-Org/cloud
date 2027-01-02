@@ -12,8 +12,8 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import pg from 'pg';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { z } from 'zod';
-import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
-import { UTS_ENDPOINTS, UTS_SIGN_IN_RESOLVE_PATH } from '@kilocode/uts-contracts';
+import { UTS_SIGN_IN_RESOLVE_PATH } from '@kilocode/uts-contracts';
+import { localAuthOrigins } from '../../../dev/local/auth/paths';
 import { renderLocalWorker } from '../../../dev/local/auth/worker';
 import { localIdentityFiles } from '../../../dev/local/auth/state';
 import { getWranglerRegistryPath } from '../../../dev/local/wrangler-registry';
@@ -33,8 +33,7 @@ const root = resolve(import.meta.dirname, '../../..');
 const service = resolve(root, 'services/uts');
 const app = resolve(root, 'apps/web');
 const web = 'http://localhost:3000';
-const uts = UTS_ENDPOINTS.development.issuer;
-const sts = LOCAL_STS_ISSUER;
+const { utsOrigin: uts, stsOrigin: sts, managerOrigin } = localAuthOrigins(0);
 const gateway = 'http://localhost:3010';
 const protectedPath = '/organizations/new';
 assert(!process.env.VERCEL && !process.env.VERCEL_ENV && !process.env.VERCEL_TARGET_ENV);
@@ -57,7 +56,7 @@ function launch(
 ) {
   const child = spawn(bin, args, {
     cwd: dir,
-    env: { ...process.env, ...env, WRANGLER_SEND_METRICS: 'false' },
+    env: { ...process.env, ...env, KILO_PORT_OFFSET: '0', WRANGLER_SEND_METRICS: 'false' },
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -384,7 +383,7 @@ try {
   const tsx = join(root, 'node_modules/.bin/tsx');
   launch('manager', root, tsx, ['dev/local/auth/manager.ts']);
   launch('STS', join(root, 'services/sts'), tsx, [join(root, 'dev/local/auth/worker.ts')]);
-  await ready('manager', 'http://localhost:8826/health');
+  await ready('manager', `${managerOrigin}/health`);
   await ready('STS', `${sts}/.well-known/jwks.json`);
 
   const config = z

@@ -1,4 +1,4 @@
-import { describe, expect, it, jest } from '@jest/globals';
+import { beforeEach, describe, expect, it } from '@jest/globals';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type {
   BenchmarkRun,
@@ -21,6 +21,13 @@ import {
 } from './BenchmarkRequestsSection';
 
 jest.mock('sonner', () => ({ toast: { success: () => {}, info: () => {}, error: () => {} } }));
+
+const mockUseIsMobile = jest.fn(() => false);
+jest.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => mockUseIsMobile() }));
+
+beforeEach(() => {
+  mockUseIsMobile.mockReturnValue(false);
+});
 
 /** The list reads the query client and the confirmation context, so both are real here. */
 function withProviders(element: React.ReactElement): string {
@@ -250,15 +257,47 @@ describe('requester', () => {
 });
 
 describe('requests list', () => {
-  it('renders the wide table and the narrow cards from the same request', () => {
+  it('mounts only the desktop table on wide viewports', () => {
     const html = renderList([request()]);
-    expect(html).toContain('hidden overflow-x-auto rounded-md border md:block');
-    expect(html).toContain('flex flex-col gap-3 md:hidden');
+    expect(html).toContain('<table');
+    expect(html).not.toContain('<ul');
+    expect(html).not.toContain('md:hidden');
     expect(html).toContain('owner@example.com');
     expect(html).toContain('My pool');
     expect(html).toContain('$0.42');
     expect(html).toContain('16 / 22 cases settled');
     expect(html).toContain('owner@example.com 100% (9 requests)');
+    expect(html.match(/aria-label="Request progress:/g)).toHaveLength(1);
+  });
+
+  it('mounts only the mobile cards on narrow viewports', () => {
+    mockUseIsMobile.mockReturnValue(true);
+    const html = renderList([
+      request({ status: 'failed', failureReason: 'lane dead-lettered: provider 503' }),
+    ]);
+    expect(html).not.toContain('<table');
+    expect(html).toContain('<ul');
+    expect(html).toContain('owner@example.com');
+    expect(html).toContain('My pool');
+    expect(html).toContain('$0.42');
+    expect(html).toContain('16 / 22 cases settled');
+    expect(html).toContain('owner@example.com 100% (9 requests)');
+    expect(html).toContain('lane dead-lettered: provider 503');
+    expect(html.match(/aria-label="Request progress:/g)).toHaveLength(1);
+  });
+
+  it('computes each row case progress once per render', () => {
+    let countAccesses = 0;
+    const base = request();
+    const counts = new Proxy(base.counts, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && property in target) countAccesses += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const html = renderList([{ ...base, counts }]);
+    expect(html).toContain('16 / 22 cases settled');
+    expect(countAccesses).toBe(Object.keys(base.counts).length);
   });
 
   it('offers Pause only for a request that still spends', () => {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -47,6 +47,7 @@ export function DismissFindingDialog({
   const formDefaults = getDismissFindingFormDefaults(finding?.analysis);
   const [reason, setReason] = useState<DismissReason>(formDefaults.reason);
   const [comment, setComment] = useState(formDefaults.comment);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   const handleSubmit = () => {
     onDismiss(reason, comment || undefined);
@@ -64,7 +65,21 @@ export function DismissFindingDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent
+        onOpenAutoFocus={() => {
+          if (document.activeElement instanceof HTMLElement) {
+            openerRef.current = document.activeElement;
+          }
+        }}
+        onCloseAutoFocus={event => {
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (!opener?.isConnected || opener === document.body) return;
+          event.preventDefault();
+          opener.focus();
+        }}
+        className="max-w-md"
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <AlertTriangle className="h-5 w-5 text-yellow-500" />

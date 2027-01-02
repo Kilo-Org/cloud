@@ -9,6 +9,7 @@ export type BalanceForUser = {
   balance: number;
   microdollars_used: number;
   total_microdollars_acquired: number;
+  next_credit_expiration_at: string | null;
 };
 export async function getBalanceForUser(
   user: UserForBalance,
@@ -40,5 +41,6 @@ export async function getBalanceForUser(
     balance,
     microdollars_used: user.microdollars_used,
     total_microdollars_acquired: user.total_microdollars_acquired,
+    next_credit_expiration_at: user.next_credit_expiration_at,
   };
 }

@@ -19,7 +19,7 @@
     "build": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --external:openclaw --external:openclaw/* --outfile=dist/index.js",
     "clean": "rm -rf dist",
     "test": "vitest run",
-    "typecheck": "tsgo --noEmit"
+    "typecheck": "tsrs --noEmit"
   },
   "peerDependencies": {
     "openclaw": "2026.7.1"

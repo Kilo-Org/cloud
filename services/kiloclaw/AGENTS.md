@@ -232,7 +232,7 @@ Volumes are region-pinned. Once a user's volume is created in a region, their ma
 ## Commands
 
 ```bash
-pnpm typecheck        # tsgo
+pnpm typecheck        # tsrs
 pnpm lint             # oxlint
 pnpm format           # oxfmt
 pnpm test             # vitest (node)

@@ -13,6 +13,7 @@ import { type Href } from 'expo-router';
 import { z } from 'zod';
 
 import { parseParam } from '@/lib/route-params';
+import { FINDING_HREF_PREFIX } from '@/lib/system-search-families';
 
 type RouterInputs = inferRouterInputs<MobileRouter>;
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
@@ -35,7 +36,7 @@ export type OrganizationSecurityCommandStatusesInput =
   RouterInputs['organizations']['securityAgent']['getCommandStatuses'];
 
 export function getSecurityAgentPath(scope: string, suffix = ''): Href {
-  const path = `/(app)/security-agent/${scope}`;
+  const path = `${FINDING_HREF_PREFIX}${scope}`;
   return (suffix ? `${path}/${suffix}` : path) as Href;
 }
 

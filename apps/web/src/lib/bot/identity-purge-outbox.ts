@@ -1,5 +1,6 @@
 import 'server-only';
 import {
+  BOT_IDENTITY_PURGE_MALFORMED_ERROR,
   claimDueBotIdentityLinkPurges,
   deleteBotIdentityLinkPurge,
   markInviteEmailFailed,
@@ -15,6 +16,12 @@ import { getBotState } from '@/lib/bot/state';
 
 const DEFAULT_CLAIM_LIMIT = 100;
 const DEFAULT_DEADLINE_MS = 30_000;
+
+function isBotIdentityLinkPurgePayload(value: unknown): value is BotIdentityLinkPurgeOutboxPayload {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.userId === 'string' && record.userId.length > 0;
+}
 
 export type BotIdentityLinkPurgeSummary = {
   reclaimed: number;
@@ -60,13 +67,13 @@ export async function dispatchQueuedBotIdentityLinkPurges(
     const claims: Array<{ id: string; claimedAt: string; userId: string }> = [];
     for (const row of rows) {
       const claimedAt = row.claimed_at;
-      const payload = row.payload as BotIdentityLinkPurgeOutboxPayload;
-      if (!claimedAt || !payload.userId) {
+      const payload = row.payload;
+      if (!claimedAt || !isBotIdentityLinkPurgePayload(payload)) {
         if (claimedAt) {
           const failed = await markInviteEmailFailed(db, {
             id: row.id,
             claimedAt,
-            error: 'bot_identity_purge_malformed',
+            error: BOT_IDENTITY_PURGE_MALFORMED_ERROR,
           });
           if (failed) summary.failed += 1;
         } else {

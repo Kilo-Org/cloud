@@ -6,6 +6,8 @@ import { useAuth } from '@/lib/auth/auth-context';
 
 import { importSshConfig, type SshConfigPlan } from './config-import';
 import { normalizeAccountId } from './database';
+import { listForwardsForHost } from './forwards';
+import { stopForwardEverywhere } from './forwards-runtime';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
 import { createKey, listKeyMetadata, type SshKeyInput } from './keys';
 import { listKnownHosts, removeKnownHost } from './known-hosts';
@@ -18,11 +20,19 @@ import {
 } from './snippets';
 import { sshDatabase } from './store';
 
-/** Every ssh query lives under this key, so one invalidation refreshes a screen. */
+/** Every ssh query lives under this key, so a mutation can target one domain. */
 export const SSH_KEY = ['ssh'] as const;
 const HOSTS_KEY = [...SSH_KEY, 'hosts'] as const;
 const KNOWN_HOSTS_KEY = [...SSH_KEY, 'known-hosts'] as const;
 const SNIPPETS_KEY = [...SSH_KEY, 'snippets'] as const;
+
+export type SshQueryDomain =
+  | 'hosts'
+  | 'editor'
+  | 'known-hosts'
+  | 'snippets'
+  | 'forwards'
+  | 'backup';
 
 /** The account whose stored SSH rows a query belongs to, and whether it may run. */
 export function useSshAccountScope() {
@@ -95,33 +105,51 @@ export function useSshHostEditor(hostId: string | null) {
   });
 }
 
-/** The one invalidator every ssh mutation shares. */
-export function useSshInvalidation() {
+/**
+ * The one invalidator every ssh mutation shares. It invalidates only the named
+ * domains so writes do not refetch unrelated screens or the immutable
+ * export-minimum query.
+ */
+export function useSshInvalidation(domain: SshQueryDomain, ...rest: SshQueryDomain[]) {
   const client = useQueryClient();
-  return useCallback(() => client.invalidateQueries({ queryKey: SSH_KEY }), [client]);
+  const domains = [domain, ...rest].join(',');
+  return useCallback(() => {
+    const targets = [...new Set(domains.split(',') as SshQueryDomain[])];
+    return Promise.all(
+      targets.map(target => client.invalidateQueries({ queryKey: [...SSH_KEY, target] }))
+    ).then(() => undefined);
+  }, [client, domains]);
 }
 
 export function useSshHostMutations() {
-  const invalidate = useSshInvalidation();
+  const saveInvalidate = useSshInvalidation('hosts', 'editor', 'backup');
+  const removeInvalidate = useSshInvalidation('hosts', 'editor', 'snippets', 'forwards', 'backup');
   const { accountId } = useSshAccountScope();
   const save = useMutation({
     mutationFn: async (input: { id: string | null; host: SshHostInput }) => {
       const db = await sshDatabase(accountId);
       return input.id === null ? createHost(db, input.host) : updateHost(db, input.id, input.host);
     },
-    onSuccess: () => void invalidate(),
+    onSuccess: () => void saveInvalidate(),
   });
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      deleteHost(await sshDatabase(accountId), id);
+      const db = await sshDatabase(accountId);
+      const forwards = listForwardsForHost(db, id);
+      deleteHost(db, id);
+      // Status is published synchronously and native teardown stays tracked
+      // for account teardown, so removal must not wait on native teardown.
+      for (const forward of forwards) {
+        void stopForwardEverywhere(forward.id);
+      }
     },
-    onSuccess: () => void invalidate(),
+    onSuccess: () => void removeInvalidate(),
   });
   return { save, remove };
 }
 
 export function useSshKnownHostMutations() {
-  const invalidate = useSshInvalidation();
+  const invalidate = useSshInvalidation('known-hosts', 'backup');
   const { accountId } = useSshAccountScope();
   const remove = useMutation({
     mutationFn: async (id: string) => {
@@ -133,7 +161,7 @@ export function useSshKnownHostMutations() {
 }
 
 export function useSshKeyMutations() {
-  const invalidate = useSshInvalidation();
+  const invalidate = useSshInvalidation('editor', 'backup');
   const { accountId } = useSshAccountScope();
   const create = useMutation({
     mutationFn: async (input: SshKeyInput) => createKey(await sshDatabase(accountId), input),
@@ -156,7 +184,7 @@ type SaveSnippetInput = Readonly<{
 }>;
 
 export function useSshSnippetMutations() {
-  const invalidate = useSshInvalidation();
+  const invalidate = useSshInvalidation('snippets', 'backup');
   const { accountId } = useSshAccountScope();
   const save = useMutation({
     mutationFn: async (input: SaveSnippetInput) => {
@@ -184,7 +212,7 @@ export function useSshSnippetMutations() {
 }
 
 export function useSshConfigImport() {
-  const invalidate = useSshInvalidation();
+  const invalidate = useSshInvalidation('hosts', 'editor', 'forwards', 'backup');
   const { accountId } = useSshAccountScope();
   return useMutation({
     mutationFn: async (plan: SshConfigPlan) => importSshConfig(await sshDatabase(accountId), plan),

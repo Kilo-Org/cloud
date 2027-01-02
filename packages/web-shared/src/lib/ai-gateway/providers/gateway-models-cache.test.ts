@@ -198,12 +198,12 @@ describe('extractVercelEndpointRoutingInfo', () => {
     ]);
   });
 
-  it('excludes non-zone inference regions while keeping zone and legacy entries pinnable', () => {
+  it('pins a geography to zone, provider-specific and legacy entries, but not to global ones', () => {
     const model = gatewayModel({
       id: 'vendor/regional',
       endpoints: [
         {
-          provider_name: 'zone-only',
+          provider_name: 'zone-and-specific',
           inference_regions: [
             { scope: 'zone', geo_region: 'us' },
             { geo_region: 'eu' },
@@ -225,16 +225,16 @@ describe('extractVercelEndpointRoutingInfo', () => {
 
     expect(extractVercelEndpointRoutingInfo(model)).toEqual([
       {
-        providerId: 'zone-only',
+        providerId: 'zone-and-specific',
         hasNoTraining: false,
         hasZdr: false,
-        regions: new Set(['eu', 'us']),
+        regions: new Set(['eu', 'jp', 'us']),
       },
       {
         providerId: 'provider-specific-only',
         hasNoTraining: false,
         hasZdr: false,
-        regions: new Set(),
+        regions: new Set(['us']),
       },
     ]);
   });

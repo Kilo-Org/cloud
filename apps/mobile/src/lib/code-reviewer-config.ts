@@ -1,3 +1,4 @@
+import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
 import {
   CODE_REVIEW_PLATFORM_CAPABILITIES,
   CODE_REVIEW_PLATFORMS,
@@ -145,4 +146,6 @@ export type ConfigPatch = CodeReviewConfigPatch &
   Partial<{
     council: CouncilConfig | null;
     councilEnabledRepositoryIds: (number | string)[];
+    // Organization-only: `null` clears back to the dedicated Kilo review compute.
+    sandboxAllocation: SandboxAllocation | null;
   }>;

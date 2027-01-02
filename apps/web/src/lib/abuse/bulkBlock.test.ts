@@ -2,7 +2,10 @@ import '@/tests/setup/mock-device-session-realtime';
 import { closeBlockedAccounts } from '@/lib/auth/device-session-realtime';
 import { describe, test, expect } from '@jest/globals';
 import { bulkBlockUsers, unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
-import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
+import {
+  createDeletionInProgressBlockedReason,
+  createSoftDeletedBlockedReason,
+} from '@kilocode/db/user-soft-delete';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -347,6 +350,46 @@ describe('bulkBlockUsers (integration)', () => {
       blocked_at: null,
       blocked_by_kilo_user_id: null,
     });
+  });
+
+  test('never unblocks soft-deleted or deletion-in-progress accounts regardless of account-copy mode', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const targetDate = '2026-12-12';
+    const softDeletedReason = createSoftDeletedBlockedReason(
+      new Date(`${targetDate}T12:00:00.000Z`)
+    );
+    const deletingReason = createDeletionInProgressBlockedReason(
+      new Date(`${targetDate}T12:00:00.000Z`)
+    );
+    const softDeleted = await insertTestUser({
+      blocked_reason: softDeletedReason,
+      blocked_at: `${targetDate}T12:00:00.000Z`,
+      blocked_by_kilo_user_id: admin.id,
+    });
+    const deleting = await insertTestUser({
+      blocked_reason: deletingReason,
+      blocked_at: `${targetDate}T12:00:00.000Z`,
+      blocked_by_kilo_user_id: admin.id,
+    });
+
+    for (const reason of [softDeletedReason, deletingReason]) {
+      const result = await unblockBulkBlockedUsers(reason, targetDate, admin.id);
+      expect(result).toEqual({ updatedCount: 0, unblockedUserIds: [] });
+    }
+
+    for (const [id, reason] of [
+      [softDeleted.id, softDeletedReason],
+      [deleting.id, deletingReason],
+    ] as const) {
+      const row = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, id),
+      });
+      expect(row).toMatchObject({
+        blocked_reason: reason,
+        blocked_by_kilo_user_id: admin.id,
+      });
+      expect(row?.blocked_at).not.toBeNull();
+    }
   });
 
   test('never unblocks a retired internal bot regardless of account-copy mode', async () => {

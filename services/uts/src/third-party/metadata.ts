@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isPrivateHostname } from '@kilocode/app-shared/utils';
 import { isPublicJwk } from '@kilocode/sts-contracts';
 import { UTS_GRANT_TYPES, clientIdMetadataUrlProblem } from '@kilocode/uts-contracts';
 import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
@@ -95,8 +96,6 @@ export function clientMetadataFetchBudget(
   };
 }
 
-/** Host names of private name spaces, which never name a public client. */
-const PRIVATE_NAME_SUFFIXES = ['.localhost', '.local', '.internal', '.arpa'];
 const KILO_ZONES = ['kiloapps.io', 'kilo.ai', 'kilocode.ai', 'kilosessions.ai', 'kilo-sts.dev'];
 const IPV4_LITERAL = /^\d{1,3}(\.\d{1,3}){3}$/;
 /** A DNS name of at least two labels, each 1 to 63 letters, digits or hyphens, no edge hyphen. */
@@ -123,7 +122,7 @@ export function clientIdUrlProblem(clientId: string): limits.ClientIdProblem | n
 export function publicHostProblem(host: string): limits.ClientIdProblem | null {
   if (host.startsWith('[') || IPV4_LITERAL.test(host)) return 'names an IP address';
   if (!DOMAIN_NAME.test(host)) return 'does not name a domain';
-  if (host === 'localhost' || PRIVATE_NAME_SUFFIXES.some(suffix => host.endsWith(suffix))) {
+  if (isPrivateHostname(host)) {
     return 'names a private host';
   }
   if (KILO_ZONES.some(zone => host === zone || host.endsWith(`.${zone}`))) {

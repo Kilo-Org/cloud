@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import {
   AlertCircle,
@@ -19,6 +19,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -85,6 +86,7 @@ type EnvironmentDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   organizationId?: string;
+  organizationName?: string;
   repository: EnvironmentRepository | undefined;
   repositoryLabel?: string;
   environmentId: string | null;
@@ -355,6 +357,31 @@ export function EnvironmentDraftBadge({ className }: { className?: string }) {
   );
 }
 
+function samePlainVars(
+  plainVars: Record<string, string>,
+  savedPlainVars: readonly { key: string; value: string }[]
+): boolean {
+  const keys = Object.keys(plainVars);
+  return (
+    keys.length === savedPlainVars.length &&
+    savedPlainVars.every(
+      variable =>
+        Object.hasOwn(plainVars, variable.key) && plainVars[variable.key] === variable.value
+    )
+  );
+}
+
+function trySeedPendingSecretKeys(
+  initialText: string,
+  requests: Parameters<typeof seedPendingSecretKeys>[1]
+): ReturnType<typeof seedPendingSecretKeys> | null {
+  try {
+    return seedPendingSecretKeys(initialText, requests);
+  } catch {
+    return null;
+  }
+}
+
 function isEditorPage(value: string): value is EnvironmentEditorPage {
   return (
     value === 'overview' ||
@@ -367,6 +394,7 @@ function isEditorPage(value: string): value is EnvironmentEditorPage {
 
 function EnvironmentForm({
   organizationId,
+  organizationName,
   initialRepositories: newEnvironmentRepositories,
   onRepositoriesChange,
   repositoryLabel,
@@ -387,6 +415,8 @@ function EnvironmentForm({
 }: EnvironmentFormProps) {
   const { createEnvironment, updateEnvironment, deleteEnvironment } =
     useCloudAgentEnvironmentMutations();
+  const [peerSignedOut, setPeerSignedOut] = useState(false);
+  const peerSignedOutRef = useRef(false);
   const [page, setPage] = useState<EnvironmentEditorPage>(initialPage ?? 'overview');
   const { resolveSecretRequests } = useEnvironmentSetupRunMutations();
   const [skippedSecrets, setSkippedSecrets] = useState<string[]>([]);
@@ -443,11 +473,42 @@ function EnvironmentForm({
   const [initialVariablesText] = useState(() =>
     formatEnvironmentVariables(savedVariables.plainVars, savedVariables.secretKeys)
   );
-  const [seededSecrets] = useState(() =>
-    seedPendingSecretKeys(initialVariablesText, setupRun?.secretRequests ?? [])
+  const [seededSecrets] = useState(
+    () =>
+      trySeedPendingSecretKeys(initialVariablesText, setupRun?.secretRequests ?? []) ?? {
+        text: initialVariablesText,
+        seededKeys: [],
+      }
   );
+  const [seededSecretKeys, setSeededSecretKeys] = useState(seededSecrets.seededKeys);
   const [variablesText, setVariablesText] = useState(seededSecrets.text);
-  const [initialNetworkSecrets] = useState<NetworkSecretDraft[]>(existing?.networkSecrets ?? []);
+  const pendingSecretRequests = useMemo(
+    () => (setupRun?.secretRequests ?? []).filter(request => request.state === 'pending'),
+    [setupRun?.secretRequests]
+  );
+  const [handledSecretKeys, setHandledSecretKeys] = useState<string[]>(() =>
+    pendingSecretRequests.map(request => request.key)
+  );
+  const unseenSecretRequests = pendingSecretRequests.filter(
+    request => !handledSecretKeys.includes(request.key)
+  );
+  if (!peerSignedOut && unseenSecretRequests.length > 0) {
+    const newlySeeded = trySeedPendingSecretKeys(variablesText, unseenSecretRequests);
+    // Keep requests unhandled while the editor text is invalid so they seed once it parses.
+    if (newlySeeded) {
+      setHandledSecretKeys([
+        ...handledSecretKeys,
+        ...unseenSecretRequests.map(request => request.key),
+      ]);
+      if (newlySeeded.text !== variablesText) setVariablesText(newlySeeded.text);
+      if (newlySeeded.seededKeys.length > 0) {
+        setSeededSecretKeys(previous => [...previous, ...newlySeeded.seededKeys]);
+      }
+    }
+  }
+  const [initialNetworkSecrets, setInitialNetworkSecrets] = useState<NetworkSecretDraft[]>(
+    existing?.networkSecrets ?? []
+  );
   const [networkSecrets, setNetworkSecrets] = useState(initialNetworkSecrets);
   const [networkSecretForm, setNetworkSecretForm] = useState(emptyNetworkSecretForm);
   const pendingNetworkSecret = hasPendingNetworkSecret(networkSecretForm);
@@ -456,7 +517,8 @@ function EnvironmentForm({
     [initialNetworkSecrets, networkSecrets]
   );
   const hasUnsavedChanges =
-    hasEnvironmentFormChanges(
+    !peerSignedOut &&
+    (hasEnvironmentFormChanges(
       {
         name: existing ? initialName : defaultName,
         script: initialScript,
@@ -466,16 +528,16 @@ function EnvironmentForm({
       },
       { name: savedName, script, startScript, variablesText, sandboxAllocation }
     ) ||
-    repositoriesChanged ||
-    networkSecretChanges.length > 0 ||
-    pendingNetworkSecret;
+      repositoriesChanged ||
+      networkSecretChanges.length > 0 ||
+      pendingNetworkSecret);
   const [error, setError] = useState<string | null>(null);
   const variableState = useMemo(() => {
-    const text =
-      seededSecrets.seededKeys.length === 0
-        ? variablesText
-        : omitUnresolvedSeededSecrets(variablesText, seededSecrets.seededKeys, skippedSecrets);
     try {
+      const text =
+        seededSecretKeys.length === 0
+          ? variablesText
+          : omitUnresolvedSeededSecrets(variablesText, seededSecretKeys, skippedSecrets);
       return {
         variables: buildEnvironmentVariableChanges(
           text,
@@ -491,7 +553,7 @@ function EnvironmentForm({
           caught instanceof Error ? caught.message : 'Check the environment variables.',
       };
     }
-  }, [variablesText, seededSecrets.seededKeys, skippedSecrets, savedVariables]);
+  }, [variablesText, seededSecretKeys, skippedSecrets, savedVariables]);
   const { variables, variablesError } = variableState;
   const impact = useMemo(
     () =>
@@ -507,6 +569,21 @@ function EnvironmentForm({
     resolveSecretRequests.isPending || createEnvironment.isPending || updateEnvironment.isPending;
   const deletePending = deleteEnvironment.isPending;
   const isInline = variant === 'inline';
+
+  const retireDrafts = useCallback(() => {
+    peerSignedOutRef.current = true;
+    setPeerSignedOut(true);
+    setSavedVariables({ plainVars: [], secretKeys: [] });
+    setVariablesText('');
+    setSeededSecretKeys([]);
+    setSkippedSecrets([]);
+    setHandledSecretKeys([]);
+    setInitialNetworkSecrets([]);
+    setNetworkSecrets([]);
+    setNetworkSecretForm(emptyNetworkSecretForm);
+    setError(null);
+  }, []);
+  useRetireSecretDrafts(retireDrafts, { skipInitial: true });
 
   useEffect(() => {
     onDirtyChange?.(hasUnsavedChanges);
@@ -525,7 +602,7 @@ function EnvironmentForm({
   };
 
   const handleSave = async () => {
-    if (!canManage) return;
+    if (!canManage || peerSignedOutRef.current) return;
     if (!variables) {
       changePage('variables');
       return;
@@ -546,7 +623,9 @@ function EnvironmentForm({
           environmentId: existing.id,
           ...(savedNameChanged ? { name: savedName } : {}),
           repositories: repositoriesChanged ? repositories : undefined,
-          plainVars: variables.plainVars,
+          ...(samePlainVars(variables.plainVars, savedVariables.plainVars)
+            ? {}
+            : { plainVars: variables.plainVars }),
           secrets: variables.secrets,
           networkSecrets: networkSecretChanges,
           commands,
@@ -604,7 +683,7 @@ function EnvironmentForm({
     }
   };
   const handleDelete = async () => {
-    if (!canManage || !existing) return;
+    if (!canManage || !existing || peerSignedOutRef.current) return;
     try {
       await deleteEnvironment.mutateAsync({ organizationId, environmentId: existing.id });
       toast.success('Environment deleted');
@@ -625,13 +704,13 @@ function EnvironmentForm({
           id="environment-name"
           type="text"
           value={name}
-          readOnly={!canManage}
+          readOnly={!canManage || peerSignedOut}
           onChange={event => setName(event.target.value)}
           placeholder={defaultName}
           maxLength={ENVIRONMENT_LIMITS.MAX_NAME_LENGTH}
         />
       </div>
-      <fieldset disabled={!canManage} className="min-w-0">
+      <fieldset disabled={!canManage || peerSignedOut} className="min-w-0">
         <EnvironmentRepositoriesField
           organizationId={organizationId}
           repositories={repositories}
@@ -643,14 +722,14 @@ function EnvironmentForm({
           organizationId={organizationId}
           repository={sandboxRepository}
           value={sandboxAllocation}
-          disabled={!canManage || isSaving}
+          disabled={!canManage || peerSignedOut || isSaving}
           onChange={setSandboxAllocation}
         />
       )}
     </>
   );
 
-  const agentUpdate = canManage && existing && !existing.isDraft && (
+  const agentUpdate = canManage && existing && !existing.isDraft && !peerSignedOut && (
     <EnvironmentAgentUpdateButton
       active={active}
       organizationId={organizationId}
@@ -714,6 +793,7 @@ function EnvironmentForm({
   );
 
   const saveDisabled =
+    peerSignedOut ||
     isSaving ||
     deletePending ||
     profileQuery.isLoading ||
@@ -723,9 +803,10 @@ function EnvironmentForm({
     <EnvironmentSecretRequestList
       run={setupRun}
       organizationId={organizationId}
+      organizationName={organizationName}
       skipped={skippedSecrets}
       onSkippedChange={setSkippedSecrets}
-      disabled={!canManage || isSaving}
+      disabled={!canManage || peerSignedOut || isSaving}
     />
   );
   const saveAction = canManage && (
@@ -792,7 +873,10 @@ function EnvironmentForm({
         </div>
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
           {page === 'scripts' && buildPanel}
-          <fieldset disabled={isSaving || deletePending} className="min-w-0 space-y-5">
+          <fieldset
+            disabled={isSaving || deletePending || peerSignedOut}
+            className="min-w-0 space-y-5"
+          >
             <TabsContent value="network-secrets" className="mt-0">
               <NetworkSecretsEditor
                 source="environment"
@@ -800,7 +884,7 @@ function EnvironmentForm({
                 onChange={setNetworkSecrets}
                 form={networkSecretForm}
                 onFormChange={setNetworkSecretForm}
-                readOnly={!canManage}
+                readOnly={!canManage || peerSignedOut}
               />
             </TabsContent>
             <TabsContent value="overview" className="mt-0 space-y-5">
@@ -810,7 +894,7 @@ function EnvironmentForm({
               <EnvironmentScriptsEditor
                 script={script}
                 onChange={setScript}
-                readOnly={!canManage}
+                readOnly={!canManage || peerSignedOut}
               />
             </TabsContent>
             <TabsContent value="start" className="mt-0">
@@ -818,14 +902,14 @@ function EnvironmentForm({
                 kind="start"
                 script={startScript}
                 onChange={setStartScript}
-                readOnly={!canManage}
+                readOnly={!canManage || peerSignedOut}
               />
             </TabsContent>
             <TabsContent value="variables" className="mt-0 space-y-4">
               {secretRequests}
               <EnvironmentVariablesEditor
                 text={variablesText}
-                readOnly={!canManage}
+                readOnly={!canManage || peerSignedOut}
                 onChange={setVariablesText}
                 removedKeys={variables?.removedKeys ?? []}
                 error={variablesError}
@@ -843,7 +927,7 @@ function EnvironmentForm({
                 repositoryName={repositories.map(repositoryName).join(', ')}
                 onDelete={handleDelete}
                 isDeleting={deletePending}
-                disabled={isSaving}
+                disabled={isSaving || peerSignedOut}
               />
             )}
           </div>
@@ -908,7 +992,10 @@ function EnvironmentForm({
         )}
       </DialogHeader>
       <div className="min-h-0 space-y-5 overflow-y-auto px-6 pb-6">
-        <fieldset disabled={isSaving || deletePending} className="min-w-0 space-y-5">
+        <fieldset
+          disabled={isSaving || deletePending || peerSignedOut}
+          className="min-w-0 space-y-5"
+        >
           {page === 'overview' && (
             <>
               {overviewBaseFields}
@@ -959,14 +1046,18 @@ function EnvironmentForm({
             </>
           )}
           {page === 'scripts' && (
-            <EnvironmentScriptsEditor script={script} onChange={setScript} readOnly={!canManage} />
+            <EnvironmentScriptsEditor
+              script={script}
+              onChange={setScript}
+              readOnly={!canManage || peerSignedOut}
+            />
           )}
           {page === 'start' && (
             <EnvironmentScriptsEditor
               kind="start"
               script={startScript}
               onChange={setStartScript}
-              readOnly={!canManage}
+              readOnly={!canManage || peerSignedOut}
             />
           )}
           {page === 'variables' && (
@@ -974,7 +1065,7 @@ function EnvironmentForm({
               {secretRequests}
               <EnvironmentVariablesEditor
                 text={variablesText}
-                readOnly={!canManage}
+                readOnly={!canManage || peerSignedOut}
                 onChange={setVariablesText}
                 removedKeys={variables?.removedKeys ?? []}
                 error={variablesError}
@@ -988,7 +1079,7 @@ function EnvironmentForm({
               onChange={setNetworkSecrets}
               form={networkSecretForm}
               onFormChange={setNetworkSecretForm}
-              readOnly={!canManage}
+              readOnly={!canManage || peerSignedOut}
             />
           )}
         </fieldset>
@@ -1004,7 +1095,7 @@ function EnvironmentForm({
               repositoryName={repositories.map(repositoryName).join(', ')}
               onDelete={handleDelete}
               isDeleting={deletePending}
-              disabled={isSaving}
+              disabled={isSaving || peerSignedOut}
             />
           )}
         </div>

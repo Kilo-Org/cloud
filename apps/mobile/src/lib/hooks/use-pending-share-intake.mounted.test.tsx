@@ -95,10 +95,16 @@ const kvStore = vi.hoisted(
 const kvMock = vi.hoisted(() => ({
   isStorageEnvironmentError: vi.fn(() => false),
   getItem: vi.fn((_scope: string, _k: string): Promise<string | null> => Promise.resolve(null)),
+  getItems: vi.fn((_scope: string, _keys: readonly string[]): Promise<Map<string, string>> =>
+    Promise.resolve(new Map())
+  ),
   setItem: vi.fn((_scope: string, _k: string, _v: string): Promise<void> =>
     Promise.resolve(undefined)
   ),
   removeItem: vi.fn((_scope: string, _k: string): Promise<void> => Promise.resolve(undefined)),
+  removeItemIfValue: vi.fn((_scope: string, _k: string, _v: string): Promise<boolean> =>
+    Promise.resolve(false)
+  ),
   removeItems: vi.fn((_scope: string, _keys: readonly string[]): Promise<void> =>
     Promise.resolve(undefined)
   ),
@@ -141,6 +147,25 @@ function armDraftStorage(): void {
   kvMock.removeItem.mockImplementation((scope, k) => {
     kvStore.delete(storageKey(scope, k));
     return Promise.resolve();
+  });
+  kvMock.getItems.mockImplementation((scope, keys) => {
+    const found = new Map<string, string>();
+    for (const key of keys) {
+      const entry = kvStore.get(storageKey(scope, key));
+      if (entry) {
+        found.set(key, entry.v);
+      }
+    }
+    return Promise.resolve(found);
+  });
+  kvMock.removeItemIfValue.mockImplementation((scope, k, v) => {
+    const key = storageKey(scope, k);
+    const entry = kvStore.get(key);
+    if (entry?.v === v) {
+      kvStore.delete(key);
+      return Promise.resolve(true);
+    }
+    return Promise.resolve(false);
   });
   kvMock.removeItems.mockImplementation((scope, keys) => {
     for (const key of keys) {
@@ -356,6 +381,25 @@ describe('usePendingShareIntake account scoping', () => {
       href: `/(app)/agent-chat/new?shareId=${id}`,
       shareId: id,
     });
+
+    unmount(renderer);
+  });
+
+  it('restores cold-start share drafts with one batched storage read', async () => {
+    const id = await seedColdStartDraft('cold start batch');
+    vi.clearAllMocks();
+
+    const renderer = await mount('u1');
+
+    expect(currentControl().pendingShareId).toBe(id);
+    expect(peekSharePayload(id)?.text).toBe('cold start batch');
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItems).toHaveBeenCalledWith('draft:u1', [
+      'pending-share-id',
+      'share-payloads',
+      'share-navigation',
+    ]);
+    expect(kvMock.getItem).not.toHaveBeenCalled();
 
     unmount(renderer);
   });

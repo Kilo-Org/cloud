@@ -2,6 +2,8 @@ import { environmentReferenceSchema } from '../environment-build/reference.js';
 import { hostedGitHubRepositoriesSchema } from './hosted-github-repositories.js';
 import * as z from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
+import { GitHubAppTypeSchema } from '@kilocode/worker-utils/github-authorization';
+import { GATE_THRESHOLDS } from '@kilocode/app-shared/code-review';
 import { RuntimeTokensSchema } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   cloudAgentWorktreeIdSchema,
@@ -31,6 +33,7 @@ import {
 import { isControlSession } from '../session-identity.js';
 import { bitbucketReviewTargetSchema } from '../shared/bitbucket-review-target.js';
 import { optionalReviewBaseBranchSchema } from '../shared/git-branch.js';
+import { RuntimeProfileLimits } from '../shared/runtime-profile.js';
 import {
   isRetiredSandboxProvider,
   type RetiredSandboxProvider,
@@ -183,7 +186,7 @@ const MetadataRepositorySchema = z.preprocess(
           githubAccessPurpose: z.enum(['workflow', 'agent']).optional(),
           allowUserAuthorization: z.boolean().optional(),
           githubInstallationId: z.string().optional(),
-          githubAppType: z.enum(['standard', 'lite']).optional(),
+          githubAppType: GitHubAppTypeSchema.optional(),
           pullRequestNumber: z.number().int().positive().optional(),
           reviewBaseBranch: optionalReviewBaseBranchSchema,
           /** Exact pull-request head commit recorded for a synthetic review checkout. */
@@ -263,7 +266,7 @@ const MetadataAgentSchema = z
     // Variant values are provider-specific (for example `budget-32768`), and a
     // continued session may forward an empty string. Keep `""` distinct from an
     // absent variant; do not widen any other public input.
-    variant: z.string().max(50).optional(),
+    variant: z.string().max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_VARIANT_LENGTH).optional(),
     appendSystemPrompt: z.string().max(10000).optional(),
   })
   .strip();
@@ -273,7 +276,7 @@ const MetadataFinalizationSchema = z
     autoCommit: z.boolean().optional(),
     autoBranch: z.boolean().optional(),
     condenseOnComplete: z.boolean().optional(),
-    gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+    gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
   })
   .strip();
 

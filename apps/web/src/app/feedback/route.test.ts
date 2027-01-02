@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { TRPCError } from '@trpc/server';
 import { submitUserFeedback } from '@/lib/feedback/submit';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { POST } from './route';
@@ -52,9 +53,22 @@ describe('POST /feedback', () => {
     await expect(response.json()).resolves.toEqual({ id: 'feedback-1' });
   });
 
+  it('accepts feedback at the service bounds when the JSON body exceeds 64 KiB', async () => {
+    const response = await post(
+      {
+        feedback_text: 'x'.repeat(50_000),
+        context_json: { log: 'x'.repeat(60_000) },
+      },
+      { authorization: 'Bearer synthetic-token' }
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedSubmit).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses a body over the byte bound with 413', async () => {
     const response = await post(
-      { context_json: { log: 'x'.repeat(64 * 1024) } },
+      { context_json: { log: 'x'.repeat(128 * 1024) } },
       { authorization: 'Bearer synthetic-token' }
     );
 
@@ -62,8 +76,21 @@ describe('POST /feedback', () => {
     expect(mockedSubmit).not.toHaveBeenCalled();
   });
 
+  it('maps a BAD_REQUEST submission error to 400', async () => {
+    mockedSubmit.mockRejectedValueOnce(
+      new TRPCError({ code: 'BAD_REQUEST', message: 'Feedback cannot contain NUL characters' })
+    );
+
+    const response = await post({ feedback_text: 'bad\u0000text' }, sameOrigin);
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Feedback cannot contain NUL characters',
+    });
+  });
+
   it.each([
-    ['feedback_text', 32_001],
+    ['feedback_text', 50_001],
     ['feedback_for', 257],
     ['feedback_batch', 1_001],
     ['source', 257],

@@ -83,6 +83,28 @@ function queryStub(overrides: Partial<QueryStub> = {}): QueryStub {
 }
 
 describe('usePrDiffPageGate hold-until-drag', () => {
+  it('keeps touch moves enabled until the gate opens and re-arms on identity change', async () => {
+    const query = queryStub();
+    const { holder, rerender } = await mountGate('pr-1', query);
+    expect(gateOf(holder).touchMoveEnabled).toBe(true);
+
+    act(() => {
+      gateOf(holder).onDragStart();
+    });
+    expect(gateOf(holder).touchMoveEnabled).toBe(false);
+
+    rerender('pr-2');
+    expect(gateOf(holder).touchMoveEnabled).toBe(true);
+    act(() => {
+      gateOf(holder).onDragStart();
+    });
+    expect(gateOf(holder).touchMoveEnabled).toBe(false);
+
+    // Returning to the previously opened PR still starts from a fresh gate.
+    rerender('pr-1');
+    expect(gateOf(holder).touchMoveEnabled).toBe(true);
+  });
+
   it('holds an end-reach that arrives before any drag', async () => {
     const query = queryStub();
     const { holder } = await mountGate('pr-1', query);

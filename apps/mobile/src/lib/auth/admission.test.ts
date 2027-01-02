@@ -46,7 +46,12 @@ async function loadGetAdmissionWithEvents() {
     breadcrumbs.push(breadcrumb);
   });
   const fresh = await import('./admission');
-  return { getAdmission: fresh.getAdmission, events, breadcrumbs };
+  return {
+    getAdmission: fresh.getAdmission,
+    requestPlayIntegrityToken: fresh.requestPlayIntegrityToken,
+    events,
+    breadcrumbs,
+  };
 }
 
 const config = vi.hoisted(() => ({
@@ -500,7 +505,7 @@ describe('getAdmission', () => {
     expect(events).toEqual([]);
   });
 
-  it('keeps Android free of App Attest events', async () => {
+  it('reports Play Integrity failures under Play Integrity telemetry instead of App Attest', async () => {
     vi.mocked(Platform).OS = 'android';
     config.playIntegrityProjectNumber = '1234567890';
     config.nativeAdmissionDevSentinel = false;
@@ -514,7 +519,88 @@ describe('getAdmission', () => {
 
     await expect(getAdmission()).rejects.toThrow('Play Integrity unavailable');
 
+    expect(events).toEqual([
+      {
+        level: 'error',
+        message: 'Play Integrity failure',
+        tags: {
+          'play_integrity.step': 'requestIntegrityCheck',
+          'play_integrity.error_domain': 'expo_app_integrity',
+          'play_integrity.error_code': 'ERR_APP_INTEGRITY_API_NOT_AVAILABLE',
+        },
+      },
+    ]);
+  });
+
+  it('reports a prepareProvider failure once even when concurrent callers share the prepare', async () => {
+    vi.mocked(Platform).OS = 'android';
+    config.playIntegrityProjectNumber = '1234567890';
+    config.nativeAdmissionDevSentinel = false;
+    const { requestPlayIntegrityToken, events } = await loadGetAdmissionWithEvents();
+    const failure = Object.assign(new Error('[ExpoAppIntegrity]: Play Services not found'), {
+      code: 'ERR_APP_INTEGRITY_PLAY_SERVICES_NOT_FOUND',
+    });
+    vi.mocked(AppIntegrity.prepareIntegrityTokenProviderAsync).mockRejectedValue(failure);
+
+    const results = await Promise.allSettled([
+      requestPlayIntegrityToken('hash-1'),
+      requestPlayIntegrityToken('hash-2'),
+    ]);
+
+    expect(results.map(result => result.status)).toEqual(['rejected', 'rejected']);
+    expect(events).toEqual([
+      {
+        level: 'error',
+        message: 'Play Integrity failure',
+        tags: {
+          'play_integrity.step': 'prepareProvider',
+          'play_integrity.error_domain': 'expo_app_integrity',
+          'play_integrity.error_code': 'ERR_APP_INTEGRITY_PLAY_SERVICES_NOT_FOUND',
+        },
+      },
+    ]);
+    expect(JSON.stringify(events)).not.toContain('hash-1');
+    expect(JSON.stringify(events)).not.toContain('Play Services not found');
+  });
+
+  it('breadcrumbs a recovered PROVIDER_INVALID replacement and files an event only if replacement fails', async () => {
+    vi.mocked(Platform).OS = 'android';
+    config.playIntegrityProjectNumber = '1234567890';
+    config.nativeAdmissionDevSentinel = false;
+    const { requestPlayIntegrityToken, events, breadcrumbs } = await loadGetAdmissionWithEvents();
+    vi.mocked(AppIntegrity.requestIntegrityCheckAsync)
+      .mockRejectedValueOnce(providerInvalidError())
+      .mockResolvedValueOnce('replacement-token');
+
+    await expect(requestPlayIntegrityToken('hash-1')).resolves.toBe('replacement-token');
     expect(events).toEqual([]);
+    expect(breadcrumbs).toEqual([
+      {
+        category: 'auth',
+        message: 'Play Integrity provider retry',
+        level: 'warning',
+        data: {
+          'play_integrity.step': 'requestIntegrityCheck',
+          'play_integrity.error_domain': 'expo_app_integrity',
+          'play_integrity.error_code': 'ERR_APP_INTEGRITY_PROVIDER_INVALID',
+        },
+      },
+    ]);
+
+    const secondFailure = providerInvalidError();
+    vi.mocked(AppIntegrity.requestIntegrityCheckAsync).mockRejectedValue(secondFailure);
+    await expect(requestPlayIntegrityToken('hash-2')).rejects.toBe(secondFailure);
+    expect(events).toEqual([
+      {
+        level: 'error',
+        message: 'Play Integrity failure',
+        tags: {
+          'play_integrity.step': 'requestIntegrityCheck',
+          'play_integrity.error_domain': 'expo_app_integrity',
+          'play_integrity.error_code': 'ERR_APP_INTEGRITY_PROVIDER_INVALID',
+        },
+      },
+    ]);
   });
 
   // ── Android ────────────────────────────────────────────────────────────

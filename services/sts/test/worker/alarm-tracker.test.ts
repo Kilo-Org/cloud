@@ -1,98 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import {
+  createGatedFifoAlarmStorage,
+  createStrictFifoAlarmStorage,
+} from '../../../../packages/worker-utils/src/durable-object-alarm-test-helpers';
 import { AlarmTracker } from '../../src/audit/log';
-
-/**
- * Local strict-FIFO async storage stub: each getAlarm/setAlarm runs to
- * completion before the next queued operation, matching serialized Durable
- * Object storage ordering and deterministically exposing overlapping
- * read-modify-write races without timers or real infrastructure.
- */
-function createStrictFifoAlarmStorage(initial: number | null = null) {
-  let alarm = initial;
-  let getCalls = 0;
-  let setCalls = 0;
-  const queue: Array<() => Promise<void>> = [];
-  let draining = false;
-
-  async function drain(): Promise<void> {
-    if (draining) return;
-    draining = true;
-    while (queue.length > 0) {
-      const operation = queue.shift()!;
-      await operation();
-    }
-    draining = false;
-  }
-
-  function enqueue<T>(operation: () => T): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      queue.push(async () => {
-        try {
-          resolve(operation());
-        } catch (error) {
-          reject(error);
-        }
-      });
-      void drain();
-    });
-  }
-
-  return {
-    peek: () => alarm,
-    counts: () => ({ getCalls, setCalls }),
-    getAlarm: () => {
-      getCalls += 1;
-      return enqueue(() => alarm);
-    },
-    setAlarm: (scheduledTime: number | Date) => {
-      setCalls += 1;
-      return enqueue(() => {
-        alarm = scheduledTime instanceof Date ? scheduledTime.getTime() : scheduledTime;
-      });
-    },
-  };
-}
-
-/**
- * Strict-FIFO storage whose next setAlarm blocks until released, allowing a
- * test to hold an in-flight write open while issuing another tracker call.
- */
-function createGatedAlarmStorage(initial: number | null = null) {
-  const base = createStrictFifoAlarmStorage(initial);
-  // Resolves when setAlarm starts; release is assigned per gate below.
-  let signalEntered: (() => void) | undefined;
-  const setEntered = new Promise<void>(resolve => {
-    signalEntered = resolve;
-  });
-  let releaseGate: (() => void) | undefined;
-  let blockNextSet = false;
-
-  return {
-    peek: base.peek,
-    counts: base.counts,
-    async getAlarm() {
-      return await base.getAlarm();
-    },
-    async setAlarm(scheduledTime: number | Date) {
-      if (blockNextSet) {
-        blockNextSet = false;
-        const gate = new Promise<void>(resolve => {
-          releaseGate = resolve;
-        });
-        signalEntered?.();
-        await gate;
-      }
-      await base.setAlarm(scheduledTime);
-    },
-    blockSet() {
-      blockNextSet = true;
-      return setEntered;
-    },
-    releaseSet() {
-      releaseGate?.();
-    },
-  };
-}
 
 function asStorage(storage: unknown): DurableObjectStorage {
   return storage as DurableObjectStorage;
@@ -115,7 +26,7 @@ describe('AlarmTracker', () => {
   });
 
   it('does not short-circuit on a stale cached alarm while replaceAt is in flight', async () => {
-    const storage = createGatedAlarmStorage();
+    const storage = createGatedFifoAlarmStorage();
     const tracker = new AlarmTracker(asStorage(storage));
     const now = Date.now();
     const nearTerm = now + 10_000;
@@ -135,7 +46,7 @@ describe('AlarmTracker', () => {
   });
 
   it('does not repopulate stale cache when clear runs while a schedule is awaiting storage', async () => {
-    const storage = createGatedAlarmStorage();
+    const storage = createGatedFifoAlarmStorage();
     const tracker = new AlarmTracker(asStorage(storage));
     const now = Date.now();
     const nearTerm = now + 10_000;

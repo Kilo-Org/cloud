@@ -23,36 +23,26 @@ type RefreshFailure = {
   readonly atRevision: number | null;
 };
 
-export function useSessionChangesData(
-  sessionId: string,
-  initialScope?: {
-    readonly initialCloudAgentSessionId?: string | null;
-    readonly initialOrganizationId?: string;
-  }
-) {
+export function useSessionChangesData(sessionId: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { t } = useTranslation();
   const { utsUserId, signInWithUts } = useAuth();
   const personalDiffAvailable = utsUserId !== undefined;
 
-  const initialCloudAgentSessionId = parseCloudAgentSessionId(
-    initialScope?.initialCloudAgentSessionId
-  );
-  const initialOrganizationId = parseOrganizationScope(initialScope?.initialOrganizationId);
-
   const sessionQuery = useQuery(
     trpc.cliSessionsV2.getWithRuntimeState.queryOptions({ session_id: sessionId })
   );
-  // Route params let the worktree capture start beside the metadata read. Once
-  // the session read settles, its scope is authoritative over the route.
+  // Session metadata is the only source of the changes scope. Until it
+  // settles the scope stays unset and no capture or diff read starts.
   const cloudAgentSessionId = sessionQuery.isSuccess
     ? parseCloudAgentSessionId(sessionQuery.data.cloud_agent_session_id)
-    : initialCloudAgentSessionId;
+    : null;
   const organizationId = sessionQuery.isSuccess
     ? parseOrganizationScope(sessionQuery.data.organization_id)
-    : initialOrganizationId;
+    : undefined;
   const readOnly = sessionQuery.isSuccess && cloudAgentSessionId === null;
+  const diffEnabled = readOnly;
   const cloudSessionQuery = sessionQuery;
   const cloudSession = sessionQuery.data?.runtimeState ?? undefined;
 
@@ -82,13 +72,21 @@ export function useSessionChangesData(
   // A signed-in app holds `session-ingest:sessions.diff`, so the read-only change view reads
   // Session Ingest directly. A session with a Cloud Agent keeps its worktree capture, and a
   // build without a UTS identity keeps the Web procedure it has always called.
+  const directDiffOptions = useMemo(
+    () => personalSessionDiffQuery(utsUserId, sessionId),
+    [utsUserId, sessionId]
+  );
+  const webDiffOptions = useMemo(
+    () => trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
+    [trpc, sessionId]
+  );
   const directDiffQuery = useQuery({
-    ...personalSessionDiffQuery(utsUserId, sessionId),
-    enabled: readOnly && personalDiffAvailable,
+    ...directDiffOptions,
+    enabled: diffEnabled && personalDiffAvailable,
   });
   const webDiffQuery = useQuery({
-    ...trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
-    enabled: readOnly && !personalDiffAvailable,
+    ...webDiffOptions,
+    enabled: diffEnabled && !personalDiffAvailable,
   });
   const legacyDiffQuery = personalDiffAvailable ? directDiffQuery : webDiffQuery;
 
@@ -159,15 +157,15 @@ export function useSessionChangesData(
 
   const legacyFiles = useMemo(
     () =>
-      legacyDiffQuery.data?.kind === 'files'
+      readOnly && legacyDiffQuery.data?.kind === 'files'
         ? legacyDiffQuery.data.files.map(sessionDiffFileToPrReviewFile)
         : null,
-    [legacyDiffQuery.data]
+    [legacyDiffQuery.data, readOnly]
   );
   // A restored grant may predate the diff scope. Retrying the read cannot mint it, so the
   // screen offers a new authorization instead of a retry that would loop forever.
   const legacyReauthorizationRequired =
-    legacyDiffQuery.error instanceof SessionDiffReauthorizationRequiredError;
+    readOnly && legacyDiffQuery.error instanceof SessionDiffReauthorizationRequiredError;
   const [reauthorizing, setReauthorizing] = useState(false);
   const [reauthorizeError, setReauthorizeError] = useState<string | null>(null);
   const reauthorize = useCallback(async () => {

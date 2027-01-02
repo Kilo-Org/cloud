@@ -47,6 +47,14 @@ export type OfferingPricing = {
   completionPrice: string;
 };
 
+/**
+ * Prices for inference pinned to a region, for the regions where Vercel reports one.
+ * `surchargePercent` is relative to the global price shown.
+ */
+export type OfferingRegionalPrices = Partial<
+  Record<OrganizationDataRegion, OfferingPricing & { surchargePercent: number }>
+>;
+
 export type ProviderOffering = OfferingPricing & {
   openRouterRequired: boolean;
   providerSlug: string;
@@ -60,6 +68,7 @@ export type ProviderOffering = OfferingPricing & {
   byokOnlyDescription?: string;
   /** The regions where inference can be pinned for this model and provider. */
   inferenceRegions: OrganizationDataRegion[];
+  regionalPrices?: OfferingRegionalPrices;
 };
 
 export type ProviderModelRow = OfferingPricing & {
@@ -67,6 +76,7 @@ export type ProviderModelRow = OfferingPricing & {
   kiloByokOnly: boolean;
   openRouterRequired: boolean;
   inferenceRegions: OrganizationDataRegion[];
+  regionalPrices?: OfferingRegionalPrices;
   /** The base model ID, which policy applies to. Rows for variants of one model share it. */
   modelId: string;
   /** The exact ID the offering is served as, such as `vendor/model:free`. */

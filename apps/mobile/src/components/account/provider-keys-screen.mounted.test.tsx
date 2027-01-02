@@ -10,7 +10,7 @@ import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { ProviderKeysScreen } from './provider-keys-screen';
-import type * as ReactQuery from '@tanstack/react-query';
+import * as ReactQuery from '@tanstack/react-query';
 
 type Key = {
   id: string;
@@ -38,7 +38,7 @@ type MutationContext = {
 };
 type QueryCacheEvent = {
   type: 'updated' | 'removed';
-  query: { queryKey: readonly unknown[] };
+  query: { queryKey: readonly unknown[]; queryHash: string };
   action?: { type: string };
 };
 type MutationOptions = {
@@ -62,21 +62,24 @@ type MutationOptions = {
 
 const state = vi.hoisted(() => {
   const queryCacheListeners = new Set<(event: QueryCacheEvent) => void>();
-  const createClient = () => ({
-    invalidateQueries: vi.fn(),
-    cancelQueries: vi.fn(),
-    setQueryData: vi.fn(),
-    getQueryData: vi.fn(),
-    getQueryState: vi.fn(),
-    getQueryCache: () => ({
+  const createClient = () => {
+    const queryCache = {
       subscribe: (listener: (event: QueryCacheEvent) => void) => {
         queryCacheListeners.add(listener);
         return () => {
           queryCacheListeners.delete(listener);
         };
       },
-    }),
-  });
+    };
+    return {
+      invalidateQueries: vi.fn(),
+      cancelQueries: vi.fn(),
+      setQueryData: vi.fn(),
+      getQueryData: vi.fn(),
+      getQueryState: vi.fn(),
+      getQueryCache: () => queryCache,
+    };
+  };
   return {
     keys: [] as Key[],
     queryData: undefined as Key[] | undefined,
@@ -394,10 +397,12 @@ function startDelayedListRead(snapshot: Key[]) {
 
 /** Emits a query-cache action for the list query to the reconciliation listeners. */
 function emitListQueryAction(actionType: 'success' | 'error' | 'invalidate' | 'fetch') {
+  const queryKey: readonly unknown[] = [];
+  const queryHash = ReactQuery.hashKey(queryKey);
   for (const listener of state.queryCacheListeners) {
     listener({
       type: 'updated',
-      query: { queryKey: [] },
+      query: { queryKey, queryHash },
       action: { type: actionType },
     });
   }
@@ -824,6 +829,8 @@ describe('ProviderKeysScreen', () => {
       ['key-1', true],
       ['key-2b', true],
     ]);
+    expect(announcingToast.error).toHaveBeenCalledWith('toggle failed');
+    expect(state.toastError).not.toHaveBeenCalled();
 
     const newerInput = { id: 'key-1', is_enabled: false };
     const newerContext = await setEnabled.onMutate?.(newerInput);
@@ -1236,6 +1243,8 @@ describe('ProviderKeysScreen', () => {
 
     expect(state.queryData).toEqual(state.keys);
     expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+    expect(announcingToast.error).toHaveBeenCalledWith('delete failed');
+    expect(state.toastError).not.toHaveBeenCalled();
   });
 
   it('does not update the cached keys when the account changes before delete settles', async () => {
@@ -1810,7 +1819,8 @@ describe('ProviderKeysScreen', () => {
       await setCatalogMode.onError?.(new Error('catalog mode failed'), input, context);
     });
 
-    expect(state.toastError).toHaveBeenCalledWith('catalog mode failed');
+    expect(announcingToast.error).toHaveBeenCalledWith('catalog mode failed');
+    expect(state.toastError).not.toHaveBeenCalled();
     expect(state.queryData.find(row => row.id === 'key-1')?.serve_catalog_models).toBe(false);
   });
 
@@ -2157,7 +2167,8 @@ describe('ProviderKeysScreen', () => {
     });
 
     expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
-    expect(state.toastError).toHaveBeenCalledWith('Your API keys changed');
+    expect(announcingToast.error).toHaveBeenCalledWith('Your API keys changed');
+    expect(state.toastError).not.toHaveBeenCalled();
   });
 
   it('reorders the cached keys immediately and replaces them with the server order', async () => {
@@ -2236,7 +2247,8 @@ describe('ProviderKeysScreen', () => {
     });
 
     expect(state.queryData.map(row => row.id)).toEqual(['key-1', 'key-2b', 'chatgpt-1']);
-    expect(state.toastError).toHaveBeenCalledWith('Priority save failed');
+    expect(announcingToast.error).toHaveBeenCalledWith('Priority save failed');
+    expect(state.toastError).not.toHaveBeenCalled();
   });
 
   it('reconciles instead of rolling back when the list is stale during a failed reorder', async () => {
@@ -2270,7 +2282,8 @@ describe('ProviderKeysScreen', () => {
     });
 
     expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
-    expect(state.toastError).toHaveBeenCalledWith('Priority save failed');
+    expect(announcingToast.error).toHaveBeenCalledWith('Priority save failed');
+    expect(state.toastError).not.toHaveBeenCalled();
   });
 
   it('drops a reorder whose auth epoch changes while cancellation is pending', async () => {

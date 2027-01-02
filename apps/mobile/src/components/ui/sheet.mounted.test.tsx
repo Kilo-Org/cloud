@@ -165,6 +165,7 @@ function sheet(renderer: ReactTestRenderer): ReactTestInstance | undefined {
 }
 
 beforeEach(() => {
+  theme.colors.card = '#1F1F24';
   nativeSheet.mounts = 0;
   nativeSheet.handles.length = 0;
   nativeSheet.synchronous = false;
@@ -211,6 +212,47 @@ describe('Sheet', () => {
     // The default drag indicator is shown; null hides it.
     expect(node.props.handleComponent).toBeUndefined();
     expect(renderer.root.findAllByProps({ testID: 'sheet-content' })).toHaveLength(1);
+  });
+
+  it('keeps the same background style identity across unrelated rerenders', async () => {
+    const { renderer, queryClient } = await mount({ snapPoints: ['50%'] });
+    const initial = sheet(renderer)?.props.backgroundStyle;
+    expect(initial).toEqual({ backgroundColor: '#1F1F24' });
+
+    await updateSheet(renderer, queryClient, { snapPoints: ['50%'] });
+    await updateSheet(renderer, queryClient, { snapPoints: ['50%'] });
+
+    const current = sheet(renderer)?.props.backgroundStyle;
+    expect(current).toBe(initial);
+  });
+
+  it('updates the background style when the background override changes', async () => {
+    const { renderer, queryClient } = await mount({ background: '#FF0000' });
+    const initial = sheet(renderer)?.props.backgroundStyle;
+    expect(initial).toEqual({ backgroundColor: '#FF0000' });
+
+    await updateSheet(renderer, queryClient, { background: '#00FF00' });
+    const updated = sheet(renderer)?.props.backgroundStyle;
+    expect(updated).toEqual({ backgroundColor: '#00FF00' });
+    expect(updated).not.toBe(initial);
+
+    await updateSheet(renderer, queryClient, { background: '#00FF00' });
+    expect(sheet(renderer)?.props.backgroundStyle).toBe(updated);
+  });
+
+  it('updates the background style when the theme card colour changes', async () => {
+    const { renderer, queryClient } = await mount();
+    const initial = sheet(renderer)?.props.backgroundStyle;
+    expect(initial).toEqual({ backgroundColor: '#1F1F24' });
+
+    theme.colors.card = '#2B2B30';
+    await updateSheet(renderer, queryClient, {});
+    const updated = sheet(renderer)?.props.backgroundStyle;
+    expect(updated).toEqual({ backgroundColor: '#2B2B30' });
+    expect(updated).not.toBe(initial);
+
+    await updateSheet(renderer, queryClient, {});
+    expect(sheet(renderer)?.props.backgroundStyle).toBe(updated);
   });
 
   it('turns only the drag gesture off when the content scrolls', async () => {

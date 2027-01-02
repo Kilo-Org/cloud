@@ -212,15 +212,21 @@ jest.mock('@tanstack/react-query', () => ({
   }),
 }));
 
-const modelState: { modelOptions: ModelOption[]; isLoadingModels: boolean } = {
+const modelState: {
+  modelOptions: ModelOption[];
+  isLoadingModels: boolean;
+  isCatalogLoaded: boolean;
+} = {
   modelOptions: [{ id: DEFAULT_MODEL_SLUG, name: 'Claude Sonnet 4', variants: [] }],
   isLoadingModels: false,
+  isCatalogLoaded: true,
 };
 
 jest.mock('@/components/cloud-agent/hooks/useOrganizationModels', () => ({
   useOrganizationModels: () => ({
     modelOptions: modelState.modelOptions,
     isLoadingModels: modelState.isLoadingModels,
+    isCatalogLoaded: modelState.isCatalogLoaded,
     defaultModel: undefined,
   }),
 }));
@@ -487,6 +493,7 @@ describe('BitbucketReviewConfigForm', () => {
     mockMergeBranchEntriesCalls.count = 0;
     modelState.modelOptions = [{ id: DEFAULT_MODEL_SLUG, name: 'Claude Sonnet 4', variants: [] }];
     modelState.isLoadingModels = false;
+    modelState.isCatalogLoaded = true;
     dom = installDom();
     // Loaded after the module mocks are registered: @swc/jest does not hoist
     // jest.mock above static imports in this setup.

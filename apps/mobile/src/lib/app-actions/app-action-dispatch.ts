@@ -10,16 +10,24 @@ import { type NewSessionRepository } from '@/components/agents/new-session-repos
 
 import { i18n } from '@/i18n';
 import { isAppUnlocked, whenAppUnlocked } from '@/lib/app-lock-state';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { REPO_PLATFORM_LABEL_KEYS } from '@/lib/picker-bridge';
 
 import {
   appActionHref,
+  appActionOutcome,
   type AppActionRequest,
   type AppActionResult,
+  type NativeAppActionResult,
   parseAppActionPayload,
 } from './app-action-contract';
 import { setPendingAppAction } from './pending-app-action';
-import { preflightStartAgent } from './start-agent-preflight';
+import {
+  preflightStartAgent,
+  retryableStartFailure,
+  startCancelledResult,
+} from './start-agent-preflight';
 
 /** The `StartAgent` request without its discriminant: what `start-agent.ts` takes. */
 type StartAgentInput = Omit<Extract<AppActionRequest, { action: 'StartAgent' }>, 'action'>;
@@ -55,20 +63,31 @@ export type AppActionDispatcherDeps = {
   ) => Promise<AppActionResult>;
 };
 
-const defaultDeps: AppActionDispatcherDeps = {
-  resolveRepository: async input => {
-    const { resolveStartAgentRepository } = await import('./start-agent');
-    return resolveStartAgentRepository(input);
-  },
-  confirmStart: async input => {
-    const { confirmAppActionStart } = await import('./confirm-app-action-start');
-    return confirmAppActionStart(input);
-  },
-  startAgent: async input => {
-    const { startAgent } = await import('./start-agent');
-    return startAgent(input);
-  },
-};
+function createDefaultDeps(isStale: () => boolean): AppActionDispatcherDeps {
+  return {
+    resolveRepository: async input => {
+      const { resolveStartAgentRepository } = await import('./start-agent');
+      if (isStale()) {
+        return { ok: false, result: startCancelledResult() };
+      }
+      return resolveStartAgentRepository(input);
+    },
+    confirmStart: async input => {
+      const { confirmAppActionStart } = await import('./confirm-app-action-start');
+      if (isStale()) {
+        return false;
+      }
+      return confirmAppActionStart(input);
+    },
+    startAgent: async input => {
+      const { startAgent } = await import('./start-agent');
+      if (isStale()) {
+        return startCancelledResult();
+      }
+      return startAgent(input);
+    },
+  };
+}
 
 /**
  * Reports one error to Sentry. A failed report is swallowed: it is cosmetic,
@@ -127,20 +146,30 @@ export function unresolvedOpenActionRefusal(request: AppActionRequest): AppActio
  */
 export async function dispatchAppActionRequest(
   request: AppActionRequest,
-  deps: AppActionDispatcherDeps = defaultDeps
+  deps?: AppActionDispatcherDeps
 ): Promise<AppActionResult> {
   if (request.action === 'StartAgent') {
+    const authEpoch = currentAuthEpoch();
+    const isStale = (): boolean => !isCurrentAuthEpoch(authEpoch) || isSignOutActive();
+    const dispatcherDeps = deps ?? createDefaultDeps(isStale);
     const preflight = preflightStartAgent(request);
     if (!preflight.ok) {
       return preflight.result;
     }
-    const result = await runStartAgent(request, deps);
-    if (result.ok && result.sessionId !== undefined) {
-      // The move the in-app create makes through `replaceWithAgentSession`
-      // (`session-detail-routes.ts:45`): show the session the run created. The
-      // app may have been closed when the action ran, so park instead of
-      // navigating — the tabs consumer navigates once the shell is ready.
-      setPendingAppAction({ action: 'OpenSession', sessionId: result.sessionId });
+    const result = await runStartAgent(request, dispatcherDeps, isStale);
+    if (isStale()) {
+      return startCancelledResult();
+    }
+    // The move the in-app create makes through `replaceWithAgentSession`
+    // (`session-detail-routes.ts:45`): show the session the run created. The
+    // app may have been closed when the action ran, so park instead of
+    // navigating — the tabs consumer navigates once the shell is ready.
+    if (
+      result.ok &&
+      result.sessionId !== undefined &&
+      !setPendingAppAction({ action: 'OpenSession', sessionId: result.sessionId })
+    ) {
+      return startCancelledResult();
     }
     return result;
   }
@@ -148,7 +177,9 @@ export async function dispatchAppActionRequest(
   if (request.action === 'OpenNeedsInput') {
     // Data-dependent: the tabs consumer answers it from the live list once that
     // list has settled, so park the request and report that it was accepted.
-    setPendingAppAction(request);
+    if (!setPendingAppAction(request)) {
+      return cancelledActionResult(request);
+    }
     return { ok: true, action: 'OpenNeedsInput', message: '' };
   }
 
@@ -161,7 +192,9 @@ export async function dispatchAppActionRequest(
   // `getSpawnedAgentSessionPath` does rather than re-deriving the check the
   // refusal just made.
   const href = appActionHref(request) as string;
-  setPendingAppAction(request);
+  if (!setPendingAppAction(request)) {
+    return cancelledActionResult(request);
+  }
   return {
     ok: true,
     action: request.action,
@@ -174,9 +207,10 @@ export async function dispatchAppActionRequest(
 /** The create, with the outcome a caller can always be given. */
 async function runStartAgent(
   request: Extract<AppActionRequest, { action: 'StartAgent' }>,
-  deps: AppActionDispatcherDeps
+  deps: AppActionDispatcherDeps,
+  isStale: () => boolean
 ): Promise<AppActionResult> {
-  if (!(await whenAppUnlocked(START_UNLOCK_TIMEOUT_MS))) {
+  if (isStale() || !(await whenAppUnlocked(START_UNLOCK_TIMEOUT_MS)) || isStale()) {
     return startCancelledResult();
   }
   const input: StartAgentInput = {
@@ -189,6 +223,9 @@ async function runStartAgent(
   if (deps.resolveRepository !== undefined) {
     try {
       const resolution = await deps.resolveRepository(input);
+      if (isStale()) {
+        return startCancelledResult();
+      }
       if (!resolution.ok) {
         return resolution.result;
       }
@@ -199,30 +236,24 @@ async function runStartAgent(
         repository: `${provider}: ${resolution.repository.fullName}`,
       };
     } catch (error) {
+      if (isStale()) {
+        return startCancelledResult();
+      }
       await captureAppActionError(error, 'resolve_start_agent_repository');
-      return {
-        ok: false,
-        action: 'StartAgent',
-        retryable: true,
-        code: 'start-failed',
-        message: i18n.t('agentChat.session.serviceUnavailable'),
-      };
+      return retryableStartFailure();
     }
   }
   let confirmed = false;
   try {
     confirmed = await deps.confirmStart(confirmedInput);
   } catch (error) {
+    if (isStale()) {
+      return startCancelledResult();
+    }
     await captureAppActionError(error, 'confirm_start_agent');
-    return {
-      ok: false,
-      action: 'StartAgent',
-      retryable: true,
-      code: 'start-failed',
-      message: i18n.t('agentChat.session.serviceUnavailable'),
-    };
+    return retryableStartFailure();
   }
-  if (!confirmed || !isAppUnlocked()) {
+  if (isStale() || !confirmed || !isAppUnlocked()) {
     return startCancelledResult();
   }
   try {
@@ -231,27 +262,24 @@ async function runStartAgent(
       ...(resolvedRepository === undefined ? {} : { resolvedRepository }),
     });
   } catch (error) {
+    if (isStale()) {
+      return startCancelledResult();
+    }
     await captureAppActionError(error, 'start_agent');
-    return {
-      ok: false,
-      action: 'StartAgent',
-      retryable: true,
-      code: 'start-failed',
-      message: i18n.t('agentChat.session.serviceUnavailable'),
-    };
+    return retryableStartFailure();
   }
 }
 
 /**
- * The result a cancelled confirmation reports: the distinct non-retryable
- * `start-cancelled` code, and a message no consumer shows as an error.
+ * The result an open action reports when sign-out prevents it from parking:
+ * non-retryable, mapped to the native `cancelled` outcome.
  */
-function startCancelledResult(): AppActionResult {
+function cancelledActionResult(request: AppActionRequest): AppActionResult {
   return {
     ok: false,
-    action: 'StartAgent',
+    action: request.action,
     retryable: false,
-    code: 'start-cancelled',
+    code: 'cancelled',
     message: i18n.t('common.cancelled'),
   };
 }
@@ -295,11 +323,11 @@ export async function registerAppActionDispatcher(): Promise<void> {
  * recognize is a caller bug: reject rather than invent an action to report it
  * against — the platform half surfaces the rejection to whoever invoked it.
  */
-async function handleNativeAppActionPayload(payload: unknown): Promise<AppActionResult> {
+async function handleNativeAppActionPayload(payload: unknown): Promise<NativeAppActionResult> {
   const request = parseAppActionPayload(payload);
   if (request === null) {
     throw new Error('The app action payload does not match the app action contract.');
   }
   const result = await dispatchAppActionRequest(request);
-  return result;
+  return { ...result, outcome: appActionOutcome(result) };
 }

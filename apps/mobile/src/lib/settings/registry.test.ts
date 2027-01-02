@@ -1,11 +1,12 @@
 import { Effect, Result } from 'effect';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   appearance,
   applyLanguagePreference,
   confirmSettingChange,
   notificationMutation,
+  queryClientMock,
   resetSettingsTestMocks,
 } from './settings-test-helpers';
 import {
@@ -19,7 +20,10 @@ import { setThemePreference, THEME_PREFERENCES } from '@/lib/hooks/use-theme-pre
 import { setTrustedHosts } from '@/lib/hooks/use-trusted-hosts';
 
 import { i18n } from '@/i18n';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
+import { NOTIFICATION_PREFERENCES_QUERY_KEY } from './bindings';
 import { GUARDED_CHANGES, guardedChangeFor } from './confirm';
 import { APP_SETTINGS, settingNamed, settingsService } from './registry';
 
@@ -271,6 +275,158 @@ describe('guarded settings ask the person first', () => {
     expect(confirmSettingChange).not.toHaveBeenCalled();
     expect(notificationMutation.mutate).toHaveBeenCalledWith({ spendAlerts: true });
     expect(notificationMutation.mutate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('notification preference cache writes', () => {
+  it('updates the shared cache from the mutation response without refetching', async () => {
+    await expect(
+      Effect.runPromise(settingsService().read('notifications.agentAttention'))
+    ).resolves.toBe(false);
+    notificationMutation.query.mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+    notificationMutation.mutate.mockClear();
+
+    const report = await Effect.runPromise(
+      settingsService().write('notifications.sessionStatus', false)
+    );
+
+    expect(report).toBe('notifications.sessionStatus set to false');
+    expect(notificationMutation.mutate).toHaveBeenCalledWith({ sessionStatus: false });
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+    expect(notificationMutation.query).not.toHaveBeenCalled();
+
+    expect(queryClientMock.getQueryData(NOTIFICATION_PREFERENCES_QUERY_KEY)).toMatchObject({
+      sessionStatus: false,
+      // Capabilities come only from the query, so the mutation response keeps them.
+      capabilities: { pushEnabled: true, liveActivity: true },
+    });
+
+    await expect(
+      Effect.runPromise(settingsService().read('notifications.sessionStatus'))
+    ).resolves.toBe(false);
+    expect(notificationMutation.query).not.toHaveBeenCalled();
+  });
+
+  it('merges every field from the returned preference row, not only the sent patch', async () => {
+    await Effect.runPromise(settingsService().read('notifications.agentAttention'));
+    notificationMutation.mutate.mockResolvedValueOnce({
+      agentAttention: false,
+      agentUpdates: true,
+      sessionStatus: true,
+      balanceAlerts: false,
+      securityFindings: true,
+      spendAlerts: true,
+      agentPushEnabled: true,
+      notificationPreviews: 'generic',
+    });
+
+    await Effect.runPromise(settingsService().write('notifications.sessionStatus', true));
+
+    expect(queryClientMock.getQueryData(NOTIFICATION_PREFERENCES_QUERY_KEY)).toMatchObject({
+      sessionStatus: true,
+      balanceAlerts: false,
+      notificationPreviews: 'generic',
+      capabilities: { pushEnabled: true, liveActivity: true },
+    });
+  });
+
+  it('invalidates instead of writing when no notification preferences are cached', async () => {
+    queryClientMock.invalidateQueries.mockClear();
+
+    await Effect.runPromise(settingsService().write('notifications.agentAttention', false));
+
+    expect(queryClientMock.getQueryData(NOTIFICATION_PREFERENCES_QUERY_KEY)).toBeUndefined();
+    expect(queryClientMock.setQueryData).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: NOTIFICATION_PREFERENCES_QUERY_KEY,
+    });
+  });
+
+  it('does not publish a mutation response after the auth epoch changes', async () => {
+    await Effect.runPromise(settingsService().read('notifications.sessionStatus'));
+    queryClientMock.setQueryData.mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+    const deferred = Promise.withResolvers<Record<string, unknown>>();
+    notificationMutation.mutate.mockImplementationOnce(() => deferred.promise);
+
+    const pending = Effect.runPromise(
+      settingsService().write('notifications.sessionStatus', false)
+    );
+    await vi.waitFor(() => {
+      expect(notificationMutation.mutate).toHaveBeenCalled();
+    });
+    bumpAuthEpoch();
+    deferred.resolve({ ...(await notificationMutation.query()), sessionStatus: false });
+    await pending;
+
+    expect(queryClientMock.getQueryData(NOTIFICATION_PREFERENCES_QUERY_KEY)).toMatchObject({
+      sessionStatus: true,
+    });
+    expect(queryClientMock.setQueryData).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('does not publish a mutation response while sign-out is active', async () => {
+    await Effect.runPromise(settingsService().read('notifications.sessionStatus'));
+    queryClientMock.setQueryData.mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+    const deferred = Promise.withResolvers<Record<string, unknown>>();
+    notificationMutation.mutate.mockImplementationOnce(() => deferred.promise);
+
+    const pending = Effect.runPromise(
+      settingsService().write('notifications.sessionStatus', false)
+    );
+    await vi.waitFor(() => {
+      expect(notificationMutation.mutate).toHaveBeenCalled();
+    });
+    setSignOutActive(true);
+    try {
+      deferred.resolve({ ...(await notificationMutation.query()), sessionStatus: false });
+      await pending;
+    } finally {
+      setSignOutActive(false);
+    }
+
+    expect(queryClientMock.getQueryData(NOTIFICATION_PREFERENCES_QUERY_KEY)).toMatchObject({
+      sessionStatus: true,
+    });
+    expect(queryClientMock.setQueryData).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('ignores an older mutation response that arrives after a newer write', async () => {
+    await Effect.runPromise(settingsService().read('notifications.agentAttention'));
+    const deferred = Promise.withResolvers<Record<string, unknown>>();
+    notificationMutation.mutate.mockImplementationOnce(() => deferred.promise);
+    const newerRow = {
+      agentAttention: false,
+      agentUpdates: true,
+      sessionStatus: true,
+      balanceAlerts: true,
+      securityFindings: true,
+      spendAlerts: true,
+      agentPushEnabled: true,
+      notificationPreviews: 'generic',
+    };
+
+    const first = Effect.runPromise(settingsService().write('notifications.agentAttention', true));
+    await vi.waitFor(() => {
+      expect(notificationMutation.mutate).toHaveBeenCalledTimes(1);
+    });
+    notificationMutation.mutate.mockResolvedValueOnce(newerRow);
+    await Effect.runPromise(settingsService().write('notifications.previews', 'generic'));
+    deferred.resolve({
+      ...newerRow,
+      agentAttention: true,
+      notificationPreviews: 'full',
+    });
+    await first;
+
+    expect(queryClientMock.getQueryData(NOTIFICATION_PREFERENCES_QUERY_KEY)).toMatchObject({
+      agentAttention: false,
+      notificationPreviews: 'generic',
+    });
   });
 });
 

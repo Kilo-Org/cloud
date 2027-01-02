@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { stripQueryString, TRPC_PATH, trpcProcedureText } from '@/lib/telemetry/request-target';
+import {
+  isTrpcResponseErrorStatus,
+  stripQueryString,
+  TRPC_BATCH_SEPARATOR,
+  TRPC_PATH,
+  trpcProcedureText,
+} from '@/lib/telemetry/request-target';
 
 // Assembled from parts so the fixture reads as a plain URL value.
 const USERINFO = ['user', 'abcdefghijklmnopqrst'].join(':');
@@ -8,6 +14,21 @@ const USERINFO = ['user', 'abcdefghijklmnopqrst'].join(':');
 const HOST = 'example.com';
 const TRPC_PATH_FIXTURE = '/api/trpc/a.b';
 const MEMBER = ['member', HOST].join('@');
+
+describe('isTrpcResponseErrorStatus and TRPC_BATCH_SEPARATOR', () => {
+  it('treats error statuses and 207 as tRPC response errors', () => {
+    for (const status of [207, 400, 404, 500]) {
+      expect(isTrpcResponseErrorStatus(status)).toBe(true);
+    }
+    for (const status of [200, 204, 302, 399]) {
+      expect(isTrpcResponseErrorStatus(status)).toBe(false);
+    }
+  });
+
+  it('splits batched procedure lists on the canonical comma separator', () => {
+    expect(TRPC_BATCH_SEPARATOR).toBe(',');
+  });
+});
 
 describe('stripQueryString', () => {
   it('drops the query string', () => {

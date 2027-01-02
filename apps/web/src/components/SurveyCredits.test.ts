@@ -102,14 +102,19 @@ describe('SurveyCredits', () => {
     expect(result).toBeNull();
   });
 
-  it('renders the survey banner with encoded user details when eligible', async () => {
+  it('renders the survey banner without embedding user details or URL fragments', async () => {
     const result = await SurveyCredits(eligibleProps);
 
     expect(result).not.toBeNull();
     const html = renderToStaticMarkup(createElement(React.Fragment, null, result));
     expect(html).toContain('Get $5 in Free Credits');
-    expect(html).toContain(
-      `https://form.typeform.com/to/Oe82ZZlK#user_id=${encodeURIComponent(user.id)}&amp;email=${encodeURIComponent(user.google_user_email)}`
-    );
+    expect(html).toContain('href="https://form.typeform.com/to/Oe82ZZlK"');
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).not.toContain('#user_id=');
+    expect(html).not.toContain('email=');
+    expect(html).not.toContain(user.id);
+    expect(html).not.toContain(encodeURIComponent(user.id));
+    expect(html).not.toContain(user.google_user_email);
+    expect(html).not.toContain(encodeURIComponent(user.google_user_email));
   });
 });

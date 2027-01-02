@@ -55,6 +55,7 @@ jest.mock('@kilocode/db/schema', () => ({
     name: 'organizations.name',
     deleted_at: 'organizations.deleted_at',
     created_at: 'organizations.created_at',
+    free_trial_end_at: 'organizations.free_trial_end_at',
     seat_count: 'organizations.seat_count',
     settings: 'organizations.settings',
   },
@@ -71,8 +72,11 @@ jest.mock('drizzle-orm', () => ({
   and: jest.fn(),
   or: jest.fn(),
   gt: jest.fn(),
-  gte: jest.fn(),
   sql: jest.fn(),
+}));
+
+jest.mock('@kilocode/organization-entitlement', () => ({
+  ORGANIZATION_TRIAL_DURATION_DAYS: 21,
 }));
 
 jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
@@ -179,5 +183,31 @@ describe('enable-orgs script run', () => {
       SEATS_ORG.id,
     ]);
     expect(errorSpy).not.toHaveBeenCalled();
+    expect(logSpy.mock.calls.some(args => String(args[0]).includes('2 in free trial'))).toBe(true);
+    expect(logSpy.mock.calls.some(args => String(args[0]).includes('40 days old'))).toBe(false);
+  });
+
+  test('filters trial organizations with the canonical free trial window', async () => {
+    mockCliConfirm.mockResolvedValue(false);
+    const { sql } = jest.requireMock<{ sql: jest.Mock }>('drizzle-orm');
+    const { organizations } = jest.requireMock<{
+      organizations: { free_trial_end_at: string; created_at: string };
+    }>('@kilocode/db/schema');
+    const { run } = await import('@/scripts/managed-indexing/enable-orgs');
+
+    await run();
+
+    const trialPredicate = sql.mock.calls.find(
+      (args: unknown[]) => Array.isArray(args[0]) && String(args[0][0]).includes('COALESCE(')
+    ) as [string[], ...unknown[]] | undefined;
+    expect(trialPredicate).toBeDefined();
+    expect(trialPredicate?.[0].join('?')).toContain(
+      "COALESCE(?, ? + ? * INTERVAL '1 day') >= NOW()"
+    );
+    expect(trialPredicate?.slice(1)).toEqual([
+      organizations.free_trial_end_at,
+      organizations.created_at,
+      21,
+    ]);
   });
 });

@@ -44,16 +44,25 @@ export type ToolDiffModel = {
   tool: string;
 };
 
+export type ToolDiffInput = {
+  filePath?: string;
+  oldString?: string;
+  newString?: string;
+};
+
 /**
  * Convert an edit tool part into a diff model.
  * Returns null when the tool is not edit, the input is absent or
  * invalid, or the diff content is empty.
  */
-export function buildToolDiffModel(part: ToolPart): ToolDiffModel | null {
+export function buildToolDiffModel(
+  part: ToolPart,
+  inputFields?: ToolDiffInput
+): ToolDiffModel | null {
   const tool = part.tool;
 
   if (tool === 'edit') {
-    const fields = toolInputFields(part);
+    const fields = inputFields ?? toolInputFields(part);
     const filePath = fields.filePath ?? '';
     const oldString = fields.oldString ?? '';
     const newString = fields.newString ?? '';

@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // The drafts module imports the native encrypted-kv chain; the fake below is
 // an in-memory Map-backed KV that mirrors the real upsert/list semantics so
 // eviction and scope behavior behave like the SQLCipher store.
-const kvStore = new Map<string, { scope: string; k: string; v: string; updatedAt: number }>();
+const kvStore = new Map<
+  string,
+  { scope: string; k: string; v: string; updatedAt: number; hasVisibleText?: boolean | null }
+>();
 let nextUpdatedAt = 1;
 
 function isMockStorageEnvironmentError(value: unknown): boolean {
@@ -47,8 +50,22 @@ function compareDraftRows(
 const kvMock = vi.hoisted(() => ({
   isStorageEnvironmentError: vi.fn(isMockStorageEnvironmentError),
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
-  setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
+  getItems: vi.fn(
+    async (_scope: string, _keys: readonly string[]): Promise<Map<string, string>> => new Map()
+  ),
+  setItem: vi.fn(
+    // eslint-disable-next-line max-params -- mock mirrors setItem's optional metadata argument
+    async (
+      _scope: string,
+      _k: string,
+      _v: string,
+      _options?: { hasVisibleText?: boolean | null }
+    ): Promise<void> => undefined
+  ),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
+  removeItemIfValue: vi.fn(
+    async (_scope: string, _k: string, _v: string): Promise<boolean> => false
+  ),
   removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
   countEntries: vi.fn(async (_scope: string): Promise<number> => 0),
@@ -60,7 +77,7 @@ const kvMock = vi.hoisted(() => ({
       _scope: string,
       _after: { k: string; updatedAt: number } | null,
       _limit: number
-    ): Promise<{ k: string; v: string; updatedAt: number }[]> => []
+    ): Promise<{ k: string; v: string; updatedAt: number; hasVisibleText?: boolean | null }[]> => []
   ),
 }));
 
@@ -73,15 +90,19 @@ vi.mock('@sentry/react-native', () => ({
 /* eslint-disable import/first */
 import {
   agentComposerDraftKey,
+  awaitDraftSettled,
   clearDraft,
+  clearDraftIfStill,
   DRAFT_DEBOUNCE_MS,
   DRAFT_MAX_BYTES,
   DRAFT_MAX_ENTRIES,
   draftScope,
   flushAllDrafts,
   flushDraft,
+  flushDraftWithResult,
   isStringDraft,
   loadDraft,
+  loadDrafts,
   NEW_SESSION_DRAFT_KEY,
   newSessionRepositoryDraftKey,
   parseSecurityDismissDraftKey,
@@ -98,6 +119,13 @@ import {
 } from './drafts';
 import { forgetShapeMismatchesForTests } from './draft-read-report';
 import { isMergeDraft } from './merge-draft';
+import {
+  clearReplyDraftCache,
+  loadReplyDraft,
+  REPLY_DRAFT_CACHE_MAX_ENTRIES,
+  REPLY_DRAFT_CACHE_TTL_MS,
+  resetReplyDraftCacheForTests,
+} from './reply-draft-cache';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { inFlightSaveCount } from '@/lib/hooks/save-chain';
 import { setBreadcrumbSink, type TelemetryBreadcrumb } from '@/lib/telemetry/error-sink';
@@ -138,8 +166,20 @@ function storageKey(scope: string, k: string): string {
   return `${scope}\u0000${k}`;
 }
 
-function seedStoredValue(scope: string, k: string, v: string): void {
-  kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
+// eslint-disable-next-line max-params -- test helper mirrors kv row fields including visibility metadata
+function seedStoredValue(
+  scope: string,
+  k: string,
+  v: string,
+  hasVisibleText?: boolean | null
+): void {
+  kvStore.set(storageKey(scope, k), {
+    scope,
+    k,
+    v,
+    updatedAt: nextUpdatedAt,
+    hasVisibleText,
+  });
   nextUpdatedAt += 1;
 }
 
@@ -154,16 +194,53 @@ beforeEach(() => {
   kvStore.clear();
   nextUpdatedAt = 1;
   resetDraftTimersForTests();
+  resetReplyDraftCacheForTests();
   forgetShapeMismatchesForTests();
   kvMock.getItem.mockImplementation(
     async (scope, k) => kvStore.get(storageKey(scope, k))?.v ?? null
   );
-  kvMock.setItem.mockImplementation(async (scope, k, v) => {
-    kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
+  kvMock.getItems.mockImplementation(async (scope, keys) => {
+    const found = new Map<string, string>();
+    for (const k of keys) {
+      const entry = kvStore.get(storageKey(scope, k));
+      if (entry) {
+        found.set(k, entry.v);
+      }
+    }
+    return found;
+  });
+  // eslint-disable-next-line max-params -- mock mirrors setItem's optional metadata argument
+  kvMock.setItem.mockImplementation(async (scope, k, v, options) => {
+    kvStore.set(storageKey(scope, k), {
+      scope,
+      k,
+      v,
+      updatedAt: nextUpdatedAt,
+      hasVisibleText: options?.hasVisibleText ?? null,
+    });
     nextUpdatedAt += 1;
   });
   kvMock.removeItem.mockImplementation(async (scope, k) => {
     kvStore.delete(storageKey(scope, k));
+  });
+  kvMock.getItems.mockImplementation(async (scope, keys) => {
+    const found = new Map<string, string>();
+    for (const key of keys) {
+      const entry = kvStore.get(storageKey(scope, key));
+      if (entry) {
+        found.set(key, entry.v);
+      }
+    }
+    return found;
+  });
+  kvMock.removeItemIfValue.mockImplementation(async (scope, k, v) => {
+    const key = storageKey(scope, k);
+    const entry = kvStore.get(key);
+    if (entry?.v === v) {
+      kvStore.delete(key);
+      return true;
+    }
+    return false;
   });
   kvMock.removeItems.mockImplementation(async (scope, keys) => {
     for (const key of keys) {
@@ -183,7 +260,15 @@ beforeEach(() => {
   );
   kvMock.listBlankStringCandidates.mockImplementation(async (scope, after, limit) =>
     rowsForScope(scope)
-      .filter(entry => isBlankCandidateValue(entry.v))
+      .filter(entry => {
+        if (entry.hasVisibleText === true) {
+          return false;
+        }
+        if (entry.hasVisibleText === false) {
+          return true;
+        }
+        return isBlankCandidateValue(entry.v);
+      })
       .filter(
         entry =>
           after === null ||
@@ -191,7 +276,12 @@ beforeEach(() => {
           (entry.updatedAt === after.updatedAt && entry.k > after.k)
       )
       .slice(0, limit)
-      .map(entry => ({ k: entry.k, v: entry.v, updatedAt: entry.updatedAt }))
+      .map(entry => ({
+        k: entry.k,
+        v: entry.hasVisibleText === false ? '' : entry.v,
+        updatedAt: entry.updatedAt,
+        hasVisibleText: entry.hasVisibleText ?? null,
+      }))
   );
 });
 
@@ -477,7 +567,9 @@ describe('debounce', () => {
     expect(kvMock.setItem).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(300);
     expect(kvMock.setItem).toHaveBeenCalledTimes(1);
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"second"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"second"', {
+      hasVisibleText: true,
+    });
   });
 
   it('debounces per full storage key so a key switch never retargets an older timer', async () => {
@@ -485,17 +577,23 @@ describe('debounce', () => {
     saveDraft('u1', 'A', 'va');
     saveDraft('u1', 'B', 'vb');
     await flushDraft('u1', 'A');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'A', '"va"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'A', '"va"', {
+      hasVisibleText: true,
+    });
     expect(kvMock.setItem).not.toHaveBeenCalledWith('draft:u1', 'B', expect.anything());
     await flushDraft('u1', 'B');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '"vb"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '"vb"', {
+      hasVisibleText: true,
+    });
   });
 
   it('keeps the same entity key pending writes scoped to their own user', async () => {
     saveDraft('u1', 'k', 'a');
     saveDraft('u2', 'k', 'b');
     await flushDraft('u1', 'k');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"a"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"a"', {
+      hasVisibleText: true,
+    });
     expect(kvMock.setItem).not.toHaveBeenCalledWith('draft:u2', 'k', expect.anything());
   });
 
@@ -503,7 +601,9 @@ describe('debounce', () => {
     vi.useFakeTimers();
     saveDraft('u1', 'k', 'forced');
     await flushDraft('u1', 'k');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"forced"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"forced"', {
+      hasVisibleText: true,
+    });
     vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS * 2);
     expect(kvMock.setItem).toHaveBeenCalledTimes(1);
   });
@@ -518,8 +618,12 @@ describe('flushAllDrafts', () => {
     await expect(flushAllDrafts()).resolves.toBeUndefined();
 
     expect(kvMock.setItem).toHaveBeenCalledTimes(2);
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'A', '"va"');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '{"nested":true}');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'A', '"va"', {
+      hasVisibleText: true,
+    });
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '{"nested":true}', {
+      hasVisibleText: true,
+    });
 
     // The map was drained, so no debounced timer fires the same write again and
     // a second flush has nothing left to force.
@@ -538,7 +642,9 @@ describe('flushAllDrafts', () => {
     await flushAllDrafts();
 
     expect(kvMock.setItem).toHaveBeenCalledTimes(1);
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '"vb"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '"vb"', {
+      hasVisibleText: true,
+    });
     expect(kvMock.setItem).not.toHaveBeenCalledWith('draft:u1', 'A', expect.anything());
 
     await vi.advanceTimersByTimeAsync(DRAFT_DEBOUNCE_MS * 2);
@@ -592,9 +698,16 @@ describe('clear', () => {
     const gate = new Promise<void>(resolve => {
       releaseSet = resolve;
     });
-    kvMock.setItem.mockImplementationOnce(async (scope, k, v) => {
+    // eslint-disable-next-line max-params -- mock mirrors setItem's optional metadata argument
+    kvMock.setItem.mockImplementationOnce(async (scope, k, v, options) => {
       await gate;
-      kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
+      kvStore.set(storageKey(scope, k), {
+        scope,
+        k,
+        v,
+        updatedAt: nextUpdatedAt,
+        hasVisibleText: options?.hasVisibleText ?? null,
+      });
       nextUpdatedAt += 1;
     });
     const firstWrite = (async () => {
@@ -625,7 +738,9 @@ describe('size cap', () => {
     const exact = 'x'.repeat(DRAFT_MAX_BYTES - 2);
     saveDraft('u1', 'k', exact);
     await flushDraft('u1', 'k');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', expect.any(String));
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', expect.any(String), {
+      hasVisibleText: true,
+    });
   });
 
   it('loads null and reports Sentry for a stored value over the cap', async () => {
@@ -781,22 +896,58 @@ describe('unloadable entry handling', () => {
   });
 
   it('keeps a draft written after the failed read', async () => {
-    let reads = 0;
-    kvMock.getItem.mockImplementation(async () => {
-      reads += 1;
-      return reads === 1 ? 'not-json{{{' : '"newer"';
-    });
+    seedStoredValue('draft:u1', 'k', 'not-json{{{');
+    kvMock.removeItemIfValue.mockResolvedValueOnce(false);
 
     await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
 
     expect(kvMock.removeItem).not.toHaveBeenCalled();
+    expect(kvStore.has(storageKey('draft:u1', 'k'))).toBe(true);
+  });
+
+  it('forgets a shape mismatch only when the conditional clear removed the row', async () => {
+    seedStoredValue('draft:u1', 'k', '42');
+    await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+
+    kvMock.removeItemIfValue.mockResolvedValueOnce(false);
+    await expect(clearDraftIfStill('u1', 'k', '42')).resolves.toBe('unchanged');
+    await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+
+    await expect(clearDraftIfStill('u1', 'k', '42')).resolves.toBe('removed');
+    expect(kvStore.has(storageKey('draft:u1', 'k'))).toBe(false);
+    seedStoredValue('draft:u1', 'k', '42');
+    await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
+    expect(Sentry.captureException).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves a pending newer save intact when a conditional clear removes the old value', async () => {
+    seedStoredValue('draft:u1', 'k', '"old"');
+    saveDraft('u1', 'k', 'newer');
+
+    await expect(clearDraftIfStill('u1', 'k', '"old"')).resolves.toBe('removed');
+    await flushDraft('u1', 'k');
+
+    await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBe('newer');
+  });
+
+  it('reports a failed conditional clear and lets the next clear retry', async () => {
+    seedStoredValue('draft:u1', 'k', '"old"');
+    kvMock.removeItemIfValue.mockRejectedValueOnce(new Error('store busy'));
+
+    await expect(clearDraftIfStill('u1', 'k', '"old"')).resolves.toBe('failed');
+    expect(kvStore.has(storageKey('draft:u1', 'k'))).toBe(true);
+
+    await expect(clearDraftIfStill('u1', 'k', '"old"')).resolves.toBe('removed');
+    expect(kvStore.has(storageKey('draft:u1', 'k'))).toBe(false);
   });
 
   it('keeps the read report and the removal failure as separate events', async () => {
     seedStoredValue('draft:u1', 'k', 'not-json{{{');
     // A persistent implementation, not a `Once` queue: a change that skips the
     // removal must not leave a queued rejection for the next case.
-    kvMock.removeItem.mockRejectedValue(new Error('store busy'));
+    kvMock.removeItemIfValue.mockRejectedValue(new Error('store busy'));
 
     await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
 
@@ -805,6 +956,537 @@ describe('unloadable entry handling', () => {
       level: 'warning',
       tags: { 'error.subsystem': 'drafts', 'error.operation': 'clear' },
     });
+  });
+});
+
+describe('batched draft loads', () => {
+  it('loads valid siblings while reporting and clearing corrupt or oversized entries', async () => {
+    seedStoredValue('draft:u1', 'good', '"kept"');
+    seedStoredValue('draft:u1', 'bad', 'not-json{{{');
+    seedStoredValue('draft:u1', 'huge', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
+    seedStoredValue('draft:u1', 'other', '"sibling"');
+
+    const [good, bad, huge, other, missing] = await loadDrafts('u1', [
+      { entityKey: 'good', isValid: isStringDraft },
+      { entityKey: 'bad', isValid: isStringDraft },
+      { entityKey: 'huge', isValid: isStringDraft },
+      { entityKey: 'other', isValid: isStringDraft },
+      { entityKey: 'missing', isValid: isStringDraft },
+    ]);
+
+    expect([good, bad, huge, other, missing]).toEqual(['kept', null, null, 'sibling', null]);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+    expect(kvStore.has(storageKey('draft:u1', 'bad'))).toBe(false);
+    expect(kvStore.has(storageKey('draft:u1', 'huge'))).toBe(false);
+    expect(kvStore.has(storageKey('draft:u1', 'good'))).toBe(true);
+    expect(Sentry.captureException).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves a shape-mismatched sibling stored without suppressing valid ones', async () => {
+    seedStoredValue('draft:u1', 'good', '"kept"');
+    seedStoredValue('draft:u1', 'wrong', '42');
+
+    const [good, wrong] = await loadDrafts('u1', [
+      { entityKey: 'good', isValid: isStringDraft },
+      { entityKey: 'wrong', isValid: isStringDraft },
+    ]);
+
+    expect([good, wrong]).toEqual(['kept', null]);
+    expect(kvStore.has(storageKey('draft:u1', 'wrong'))).toBe(true);
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to independent reads when the batched read fails', async () => {
+    seedStoredValue('draft:u1', 'a', '"A"');
+    seedStoredValue('draft:u1', 'b', '"B"');
+    kvMock.getItems.mockRejectedValueOnce(new Error('batch unavailable'));
+
+    const [a, b] = await loadDrafts('u1', [
+      { entityKey: 'a', isValid: isStringDraft },
+      { entityKey: 'b', isValid: isStringDraft },
+    ]);
+
+    expect([a, b]).toEqual(['A', 'B']);
+    expect(kvMock.getItem).toHaveBeenCalledTimes(2);
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
+      level: 'warning',
+      tags: { 'error.subsystem': 'drafts', 'error.operation': 'read' },
+    });
+  });
+
+  it('skips the store when the request list is empty', async () => {
+    await expect(loadDrafts('u1', [])).resolves.toEqual([]);
+    expect(kvMock.getItems).not.toHaveBeenCalled();
+  });
+});
+
+describe('loadDrafts', () => {
+  it('skips the store read when userId or entityKeys is empty', async () => {
+    await expect(loadDrafts('', ['a'], isStringDraft)).resolves.toEqual(new Map());
+    await expect(loadDrafts('u1', [], isStringDraft)).resolves.toEqual(new Map());
+    expect(kvMock.getItems).not.toHaveBeenCalled();
+  });
+
+  it('reads all requested keys in one getItems call and preserves nullable values', async () => {
+    seedStoredValue('draft:u1', 'a', JSON.stringify('first'));
+    seedStoredValue('draft:u1', 'b', JSON.stringify('second'));
+    seedStoredValue('draft:u1', 'n', 'null');
+    seedStoredValue('draft:u1', 'other', JSON.stringify('outside'));
+
+    const allowsNull = (value: unknown): value is string | null =>
+      value === null || typeof value === 'string';
+    const loaded = await loadDrafts('u1', ['a', 'missing', 'b', 'n'], allowsNull);
+
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItems).toHaveBeenCalledWith('draft:u1', ['a', 'missing', 'b', 'n']);
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+    expect([...loaded.entries()]).toEqual([
+      ['a', 'first'],
+      ['b', 'second'],
+      ['n', null],
+    ]);
+  });
+
+  it('shares oversize, corrupt, and shape-mismatch cleanup with loadDraft', async () => {
+    seedStoredValue('draft:u1', 'ok', JSON.stringify('value'));
+    seedStoredValue('draft:u1', 'corrupt', 'not-json{{{');
+    seedStoredValue('draft:u1', 'oversize', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
+    seedStoredValue('draft:u1', 'mismatch', '42');
+
+    const loaded = await loadDrafts('u1', ['ok', 'corrupt', 'oversize', 'mismatch'], isStringDraft);
+
+    expect([...loaded.entries()]).toEqual([['ok', 'value']]);
+    expect(kvStore.has(storageKey('draft:u1', 'corrupt'))).toBe(false);
+    expect(kvStore.has(storageKey('draft:u1', 'oversize'))).toBe(false);
+    expect(kvStore.has(storageKey('draft:u1', 'mismatch'))).toBe(true);
+    expect(Sentry.captureException).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports a batch read rejection and returns an empty map', async () => {
+    kvMock.getItems.mockRejectedValueOnce(new Error('kv down'));
+
+    await expect(loadDrafts('u1', ['a'], isStringDraft)).resolves.toEqual(new Map());
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
+      level: 'warning',
+      tags: { 'error.subsystem': 'drafts', 'error.operation': 'read' },
+    });
+  });
+
+  it('demotes a storage environment batch read rejection to a breadcrumb', async () => {
+    kvMock.getItems.mockRejectedValueOnce(new Error('SQLITE_FULL: database or disk is full'));
+
+    await expect(loadDrafts('u1', ['a'], isStringDraft)).resolves.toEqual(new Map());
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(breadcrumbs).toEqual([
+      {
+        category: 'drafts',
+        level: 'warning',
+        message: 'draft storage skipped for device storage limit',
+        data: { operation: 'read' },
+      },
+    ]);
+  });
+});
+
+async function flushReplyMicrotasks(depth: number): Promise<void> {
+  if (depth <= 0) {
+    return;
+  }
+  await Promise.resolve();
+  await flushReplyMicrotasks(depth - 1);
+}
+
+describe('reply draft batch cache', () => {
+  it('coalesces concurrent reply loads into one deduplicated batch read', async () => {
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('alpha'));
+    seedStoredValue('draft:u1', 'reply:b', JSON.stringify('beta'));
+
+    const loaded = await Promise.all([
+      loadReplyDraft('u1', 'reply:a'),
+      loadReplyDraft('u1', 'reply:a'),
+      loadReplyDraft('u1', 'reply:b'),
+      loadReplyDraft('u1', 'reply:missing'),
+    ]);
+
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItems).toHaveBeenCalledWith('draft:u1', [
+      'reply:a',
+      'reply:b',
+      'reply:missing',
+    ]);
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+    expect(loaded).toEqual(['alpha', 'alpha', 'beta', null]);
+
+    await expect(loadReplyDraft('u1', 'reply:missing')).resolves.toBeNull();
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates a cached value when a save is scheduled and waits for the write on read', async () => {
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('old'));
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('old');
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+
+    saveDraft('u1', 'reply:a', 'new');
+
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('new');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'reply:a', JSON.stringify('new'), {
+      hasVisibleText: true,
+    });
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates on clearDraft and waits for an in-flight clear before reading', async () => {
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('saved'));
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('saved');
+    const gate = Promise.withResolvers<undefined>();
+    kvMock.removeItem.mockImplementationOnce(async (scope, k) => {
+      await gate.promise;
+      kvStore.delete(storageKey(scope, k));
+    });
+
+    const clearing = clearDraft('u1', 'reply:a');
+    const loading = loadReplyDraft('u1', 'reply:a');
+    let settled = false;
+    const waitForLoad = (async () => {
+      await loading;
+      settled = true;
+    })();
+    await flushReplyMicrotasks(20);
+    expect(settled).toBe(false);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+
+    gate.resolve(undefined);
+    await waitForLoad;
+    await expect(loading).resolves.toBeNull();
+    await expect(clearing).resolves.toBe(true);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for a save scheduled while an earlier write is settling', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    // eslint-disable-next-line max-params -- mock mirrors setItem's optional metadata argument
+    kvMock.setItem.mockImplementationOnce(async (scope, k, v, options) => {
+      await gate.promise;
+      kvStore.set(storageKey(scope, k), {
+        scope,
+        k,
+        v,
+        updatedAt: nextUpdatedAt,
+        hasVisibleText: options?.hasVisibleText ?? null,
+      });
+      nextUpdatedAt += 1;
+    });
+
+    saveDraft('u1', 'k', 'first');
+    const settling = awaitDraftSettled('u1', 'k');
+    await flushReplyMicrotasks(20);
+    saveDraft('u1', 'k', 'second');
+    gate.resolve(undefined);
+    await settling;
+
+    await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBe('second');
+  });
+
+  it('invalidates on clearDraftIfStill', async () => {
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('saved'));
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('saved');
+
+    await clearDraftIfStill('u1', 'reply:a', JSON.stringify('saved'));
+
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBeNull();
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not let a delayed batch result publish after an invalidation', async () => {
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('stale'));
+    const delayed = Promise.withResolvers<Map<string, string>>();
+    kvMock.getItems.mockImplementationOnce(() => delayed.promise);
+
+    const loading = loadReplyDraft('u1', 'reply:a');
+    await flushReplyMicrotasks(20);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+
+    await clearDraft('u1', 'reply:a');
+    delayed.resolve(new Map([['reply:a', JSON.stringify('stale')]]));
+
+    await expect(loading).resolves.toBeNull();
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBeNull();
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache a transient batch read failure as a missing draft', async () => {
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('saved'));
+    kvMock.getItems.mockRejectedValueOnce(new Error('kv down'));
+
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBeNull();
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('saved');
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds cached entries and evicts the oldest entry', async () => {
+    const keys = Array.from(
+      { length: REPLY_DRAFT_CACHE_MAX_ENTRIES + 2 },
+      (_, index) => `reply:${index}`
+    );
+    await Promise.all(keys.map(key => loadReplyDraft('u1', key)));
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+
+    const oldest = keys[0];
+    const newest = keys.at(-1);
+    if (!oldest || !newest) {
+      throw new Error('expected boundary cache keys');
+    }
+    await expect(loadReplyDraft('u1', oldest)).resolves.toBeNull();
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+
+    await expect(loadReplyDraft('u1', newest)).resolves.toBeNull();
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires cached entries after the TTL', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      await expect(loadReplyDraft('u1', 'reply:missing')).resolves.toBeNull();
+      expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(1_000 + REPLY_DRAFT_CACHE_TTL_MS + 1);
+      await expect(loadReplyDraft('u1', 'reply:missing')).resolves.toBeNull();
+      expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('clears the cache when the auth epoch changes', async () => {
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('saved'));
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('saved');
+
+    bumpAuthEpoch();
+
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('saved');
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops an in-flight batch read on an auth-epoch bump without retrying or caching it', async () => {
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('old-account'));
+    const delayed = Promise.withResolvers<Map<string, string>>();
+    kvMock.getItems.mockImplementationOnce(() => delayed.promise);
+
+    const loading = loadReplyDraft('u1', 'reply:a');
+    await flushReplyMicrotasks(20);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+
+    bumpAuthEpoch();
+    delayed.resolve(new Map([['reply:a', JSON.stringify('old-account')]]));
+
+    await expect(loading).resolves.toBeNull();
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('new-account'));
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('new-account');
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips queued reads whose auth epoch was superseded before the batch ran', async () => {
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('old-account'));
+    const draftsModule = await import('./drafts');
+    const settled = Promise.withResolvers<undefined>();
+    const spy = vi
+      .spyOn(draftsModule, 'awaitDraftSettled')
+      .mockImplementationOnce(() => settled.promise);
+    try {
+      const loading = loadReplyDraft('u1', 'reply:a');
+      settled.resolve(undefined);
+      await Promise.resolve();
+      bumpAuthEpoch();
+      await expect(loading).resolves.toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(kvMock.getItems).not.toHaveBeenCalled();
+  });
+
+  it('skips queued reads fenced by clearReplyDraftCache before the batch ran', async () => {
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('old-account'));
+    const draftsModule = await import('./drafts');
+    const settled = Promise.withResolvers<undefined>();
+    const spy = vi
+      .spyOn(draftsModule, 'awaitDraftSettled')
+      .mockImplementationOnce(() => settled.promise);
+    try {
+      const loading = loadReplyDraft('u1', 'reply:a');
+      settled.resolve(undefined);
+      await Promise.resolve();
+      clearReplyDraftCache();
+      await expect(loading).resolves.toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(kvMock.getItems).not.toHaveBeenCalled();
+  });
+
+  it('does not retry or cache a reader fenced by clearReplyDraftCache at the same epoch', async () => {
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('old-account'));
+    const delayed = Promise.withResolvers<Map<string, string>>();
+    kvMock.getItems.mockImplementationOnce(() => delayed.promise);
+
+    const loading = loadReplyDraft('u1', 'reply:a');
+    await flushReplyMicrotasks(20);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+
+    clearReplyDraftCache();
+    delayed.resolve(new Map([['reply:a', JSON.stringify('old-account')]]));
+
+    await expect(loading).resolves.toBeNull();
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('new-account'));
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('new-account');
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops cached entries and invalidates in-flight readers at the account boundary', async () => {
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('cached'));
+    seedStoredValue('draft:u1', 'reply:b', JSON.stringify('delayed'));
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('cached');
+
+    const delayed = Promise.withResolvers<Map<string, string>>();
+    kvMock.getItems.mockImplementationOnce(() => delayed.promise);
+    const loading = loadReplyDraft('u1', 'reply:b');
+    await flushReplyMicrotasks(20);
+
+    bumpAuthEpoch();
+    clearReplyDraftCache();
+    delayed.resolve(new Map([['reply:b', JSON.stringify('delayed')]]));
+    await expect(loading).resolves.toBeNull();
+
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('cached');
+    expect(kvMock.getItems).toHaveBeenCalledTimes(3);
+  });
+
+  it('invalidates reply cache entries removed by draft eviction', async () => {
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('cached reply'));
+    for (let index = 0; index < DRAFT_MAX_ENTRIES - 1; index += 1) {
+      seedStoredValue('draft:u1', `old:${index}`, JSON.stringify(`draft-${index}`));
+    }
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('cached reply');
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+
+    saveDraft('u1', 'new:entry', 'new value');
+    await flushDraft('u1', 'new:entry');
+
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBeNull();
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('loadDraft coalescing', () => {
+  it('keeps the single-key getItem path for a lone load', async () => {
+    seedStoredValue('draft:u1', 'a', JSON.stringify('alone'));
+
+    await expect(loadDraft('u1', 'a', isStringDraft)).resolves.toBe('alone');
+
+    expect(kvMock.getItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItem).toHaveBeenCalledWith('draft:u1', 'a');
+    expect(kvMock.getItems).not.toHaveBeenCalled();
+  });
+
+  it('coalesces concurrent same-scope loads into one getItems call with per-request validators', async () => {
+    seedStoredValue('draft:u1', 'a', JSON.stringify('first'));
+    seedStoredValue('draft:u1', 'b', JSON.stringify({ title: 'T' }));
+
+    const [a, b, missing] = await Promise.all([
+      loadDraft('u1', 'a', isStringDraft),
+      loadDraft('u1', 'b', isMergeDraft),
+      loadDraft('u1', 'missing', isStringDraft),
+    ]);
+
+    expect(a).toBe('first');
+    expect(b).toEqual({ title: 'T' });
+    expect(missing).toBeNull();
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItems).toHaveBeenCalledWith('draft:u1', ['a', 'b', 'missing']);
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+  });
+
+  it('drains the queue so later turns return to the single-key path', async () => {
+    seedStoredValue('draft:u1', 'a', JSON.stringify('a'));
+    seedStoredValue('draft:u1', 'b', JSON.stringify('b'));
+
+    await expect(loadDraft('u1', 'a', isStringDraft)).resolves.toBe('a');
+    await expect(loadDraft('u1', 'b', isStringDraft)).resolves.toBe('b');
+
+    expect(kvMock.getItem).toHaveBeenCalledTimes(2);
+    expect(kvMock.getItems).not.toHaveBeenCalled();
+  });
+
+  it('reports one batched read failure and resolves every request to null', async () => {
+    seedStoredValue('draft:u1', 'a', JSON.stringify('a'));
+    seedStoredValue('draft:u1', 'b', JSON.stringify('b'));
+    kvMock.getItems.mockRejectedValueOnce(new Error('kv down'));
+
+    const results = await Promise.all([
+      loadDraft('u1', 'a', isStringDraft),
+      loadDraft('u1', 'b', isStringDraft),
+    ]);
+
+    expect(results).toEqual([null, null]);
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
+      level: 'warning',
+      tags: { 'error.subsystem': 'drafts', 'error.operation': 'read' },
+    });
+  });
+
+  it('skips the store for blank userId and never mixes user scopes in one query', async () => {
+    seedStoredValue('draft:u1', 'a', JSON.stringify('u1-a'));
+    seedStoredValue('draft:u1', 'b', JSON.stringify('u1-b'));
+    seedStoredValue('draft:u2', 'a', JSON.stringify('u2-a'));
+
+    await expect(
+      Promise.all([loadDraft('', 'a', isStringDraft), loadDraft('', 'b', isStringDraft)])
+    ).resolves.toEqual([null, null]);
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+    expect(kvMock.getItems).not.toHaveBeenCalled();
+
+    const [u1a, u1b, u2a] = await Promise.all([
+      loadDraft('u1', 'a', isStringDraft),
+      loadDraft('u1', 'b', isStringDraft),
+      loadDraft('u2', 'a', isStringDraft),
+    ]);
+
+    expect([u1a, u1b, u2a]).toEqual(['u1-a', 'u1-b', 'u2-a']);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItems).toHaveBeenCalledWith('draft:u1', ['a', 'b']);
+    expect(kvMock.getItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItem).toHaveBeenCalledWith('draft:u2', 'a');
+  });
+
+  it('preserves per-entry corrupt, oversize, and shape-mismatch handling in a batch', async () => {
+    seedStoredValue('draft:u1', 'ok', JSON.stringify('value'));
+    seedStoredValue('draft:u1', 'corrupt', 'not-json{{{');
+    seedStoredValue('draft:u1', 'oversize', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
+    seedStoredValue('draft:u1', 'mismatch', '42');
+
+    const results = await Promise.all([
+      loadDraft('u1', 'ok', isStringDraft),
+      loadDraft('u1', 'corrupt', isStringDraft),
+      loadDraft('u1', 'oversize', isStringDraft),
+      loadDraft('u1', 'mismatch', isStringDraft),
+    ]);
+
+    expect(results).toEqual(['value', null, null, null]);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    expect(kvStore.has(storageKey('draft:u1', 'corrupt'))).toBe(false);
+    expect(kvStore.has(storageKey('draft:u1', 'oversize'))).toBe(false);
+    expect(kvStore.has(storageKey('draft:u1', 'mismatch'))).toBe(true);
   });
 });
 
@@ -900,11 +1582,13 @@ describe('write rejection boundary', () => {
     expect(Object.keys(reported)).not.toContain('params');
   });
 
-  it('flushDraft reports and resolves when eviction fails', async () => {
+  it('confirms the committed draft when post-write eviction fails', async () => {
     kvMock.countEntries.mockRejectedValueOnce(new Error('count down'));
     saveDraft('u1', 'k', 'v');
-    await expect(flushDraft('u1', 'k')).resolves.toBeUndefined();
+    await expect(flushDraftWithResult('u1', 'k')).resolves.toBe(true);
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
     expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBe('v');
   });
 
   it('clearDraft reports and returns false when the remove fails', async () => {
@@ -1063,5 +1747,74 @@ describe('eviction at the entry cap', () => {
     expect(evicted).toContain('empty-late');
     expect(evicted).toHaveLength(2);
     expect(kvMock.removeItem).not.toHaveBeenCalled();
+  });
+
+  it('records draft visibility at write time for blank, visible, and structured values', async () => {
+    saveDraft('u1', 'blank', ' \t\n ');
+    await flushDraft('u1', 'blank');
+    expect(kvMock.setItem).toHaveBeenLastCalledWith('draft:u1', 'blank', JSON.stringify(' \t\n '), {
+      hasVisibleText: false,
+    });
+
+    saveDraft('u1', 'visible-non-ascii', 'é');
+    await flushDraft('u1', 'visible-non-ascii');
+    expect(kvMock.setItem).toHaveBeenLastCalledWith('draft:u1', 'visible-non-ascii', '"é"', {
+      hasVisibleText: true,
+    });
+
+    saveDraft('u1', 'structured', { title: '' });
+    await flushDraft('u1', 'structured');
+    expect(kvMock.setItem).toHaveBeenLastCalledWith('draft:u1', 'structured', '{"title":""}', {
+      hasVisibleText: true,
+    });
+  });
+
+  it('excludes visible non-ASCII drafts written via saveDraft from eviction reads and parsing', async () => {
+    for (let index = 0; index < DRAFT_MAX_ENTRIES; index += 1) {
+      const key = `visible-${index}`;
+      saveDraft('u1', key, 'é');
+      // eslint-disable-next-line no-await-in-loop -- each draft must land before the next key is seeded
+      await flushDraft('u1', key);
+    }
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      saveDraft('u1', 'overflow', 'v');
+      await flushDraft('u1', 'overflow');
+
+      expect(kvMock.listBlankStringCandidates).toHaveBeenCalledTimes(1);
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(kvMock.removeItems).toHaveBeenCalledWith('draft:u1', ['visible-0']);
+      const entries = await kvMock.listEntries('draft:u1');
+      expect(entries).toHaveLength(DRAFT_MAX_ENTRIES);
+      expect(entries.some(entry => entry.k === 'visible-0')).toBe(false);
+      expect(entries.some(entry => entry.k === 'overflow')).toBe(true);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('evicts a known-blank draft written via saveDraft without parsing its value', async () => {
+    for (let index = 0; index < DRAFT_MAX_ENTRIES - 1; index += 1) {
+      seedStoredValue('draft:u1', `visible-${index}`, '"é"', true);
+    }
+    saveDraft('u1', 'blank', '   ');
+    await flushDraft('u1', 'blank');
+    expect(kvMock.setItem).toHaveBeenLastCalledWith('draft:u1', 'blank', '"   "', {
+      hasVisibleText: false,
+    });
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      saveDraft('u1', 'overflow', 'v');
+      await flushDraft('u1', 'overflow');
+
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(kvMock.removeItems).toHaveBeenCalledWith('draft:u1', ['blank']);
+      const entries = await kvMock.listEntries('draft:u1');
+      expect(entries).toHaveLength(DRAFT_MAX_ENTRIES);
+      expect(entries.some(entry => entry.k === 'blank')).toBe(false);
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 });

@@ -37,12 +37,27 @@ export function isRepositoryRegionSettled(input: {
   seedPending: boolean;
   /** A stored selection its provider's list no longer contains, still to be dropped. */
   storedSelectionGone: boolean;
+  /**
+   * This render pass is applying a stored-draft or route-prefill selection. The
+   * caller still sees the pre-seed selection (and its hint read as ready), so
+   * the region must stay unsettled until the seeded selection is committed and
+   * its own hint read resolves.
+   */
+  seedApplying: boolean;
+  /**
+   * The GitHub identity hint's own authorization read resolved (or can never
+   * paint). The hint sits above the rows gated on this signal, so withholding
+   * it until it settles keeps a cold-cache card from shifting them later.
+   */
+  githubIdentityHintReady: boolean;
 }): boolean {
   return (
     input.providerQueriesResolved &&
     input.connectCtasLoaded &&
     input.draftSettled &&
     !input.seedPending &&
-    !input.storedSelectionGone
+    !input.seedApplying &&
+    !input.storedSelectionGone &&
+    input.githubIdentityHintReady
   );
 }

@@ -10,6 +10,7 @@ import {
   OPENROUTER_ATTRIBUTION_HEADERS,
   OPENROUTER_HTTP_REFERER,
   OPENROUTER_SYSTEM_ONE_URL,
+  requestSystemOne,
   VERCEL_SYSTEM_ONE_URL,
 } from './system-one-classifier';
 
@@ -504,6 +505,108 @@ describe('classifyInRegion', () => {
       cost: 0.00002,
       inferenceProvider: 'vertex',
     });
+  });
+});
+
+describe('request serialization', () => {
+  it('serializes standard classifier request bodies byte-equivalently', async () => {
+    const model = 'typesafe/jev-1.13';
+    const provider = { data_collection: 'deny' as const, only: ['typesafe'] };
+    const openRouterFetch = mockFetch(
+      Response.json({
+        answers: answers({ 'implementation/feature_development': 1 }),
+        usage: { cost: 0.000265 },
+      })
+    );
+    await classifyWithSystemOne(client, input, model, provider);
+    expect(openRouterFetch.mock.calls[0][1].body).toBe(
+      JSON.stringify(buildClassifierRequest(input, model, provider))
+    );
+
+    const target = { model: 'lab/decider', only: ['vertex'], region: 'eu' as const };
+    const policy = { data_collection: 'deny' as const, zdr: true };
+    const regionFetch = mockFetch(
+      Response.json({
+        model: 'lab/decider',
+        answers: answers({ 'debugging/bug_fixing': 1 }),
+        usage: { input_tokens: 10, output_tokens: 0 },
+        provider_metadata: {
+          gateway: { marketCost: '0.00001', routing: { finalProvider: 'vertex' } },
+        },
+      })
+    );
+    await classifyInRegion('vck-test', input, target, policy);
+    expect(regionFetch.mock.calls[0][1].body).toBe(
+      JSON.stringify({
+        ...buildClassifierRequest(input, 'lab/decider'),
+        providerOptions: {
+          gateway: {
+            only: ['vertex'],
+            inferenceRegion: { scope: 'zone', geoRegion: 'eu' },
+            zeroDataRetention: true,
+            disallowPromptTraining: true,
+          },
+        },
+      })
+    );
+  });
+
+  it('does not reserialize the static questions taxonomy for standard requests', async () => {
+    const fetchMock = mockFetch(
+      Response.json({
+        answers: answers({ 'debugging/bug_fixing': 1 }),
+        usage: { cost: 0.000265 },
+      })
+    );
+    const taxonomy = buildClassifierRequest(input, 'typesafe/jev-1.13').questions;
+    const taxonomyJson = JSON.stringify(taxonomy);
+    const serializeSpy = vi.spyOn(JSON, 'stringify');
+
+    await classifyWithSystemOne(client, input, 'typesafe/jev-1.13');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const taxonomySerializations = serializeSpy.mock.calls.filter(([value]) => {
+      if (typeof value !== 'object' || value === null) return false;
+      return value === taxonomy || (value as { questions?: unknown }).questions === taxonomy;
+    });
+    expect(taxonomySerializations).toHaveLength(0);
+    const serializedChars = serializeSpy.mock.results.reduce(
+      (sum, result) => sum + (result.type === 'return' ? String(result.value).length : 0),
+      0
+    );
+    expect(serializedChars).toBeLessThan(taxonomyJson.length);
+  });
+
+  it('keeps JSON.stringify for requests with custom questions', async () => {
+    const fetchMock = mockFetch(Response.json({}));
+    const request = { model: 'typesafe/jev-1.13', questions: { custom: true } };
+
+    await requestSystemOne(client, request, 'typesafe/jev-1.13');
+
+    expect(fetchMock.mock.calls[0][1].body).toBe(JSON.stringify(request));
+  });
+
+  it('reuses one serialized body across retried attempts', async () => {
+    const serializeSpy = vi.spyOn(JSON, 'stringify');
+    const bodies: string[] = [];
+    const serializeCallsAtAttempt: number[] = [];
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      bodies.push(typeof init.body === 'string' ? init.body : '');
+      serializeCallsAtAttempt.push(serializeSpy.mock.calls.length);
+      return bodies.length === 1
+        ? new Response('busy', { status: 429 })
+        : Response.json({
+            answers: answers({ 'debugging/bug_fixing': 1 }),
+            usage: { cost: 0.0003 },
+          });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await classifyWithSystemOne(client, input, 'typesafe/jev-1.13');
+
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect(serializeCallsAtAttempt[1]).toBe(serializeCallsAtAttempt[0]);
   });
 });
 

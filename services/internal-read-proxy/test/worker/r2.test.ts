@@ -684,11 +684,11 @@ describe('R2 read proxy', () => {
       body: { status: 'unavailable' },
     });
     expect(await post(PATHS.r2List, list, { token, fetchImpl })).toEqual({
-      status: 413,
+      status: 502,
       body: { status: 'response_too_large' },
     });
     expect(await post(PATHS.r2Get, get, { token, fetchImpl })).toEqual({
-      status: 413,
+      status: 502,
       body: { status: 'response_too_large' },
     });
     expect(await post(PATHS.r2Get, get, { token, fetchImpl })).toMatchObject({
@@ -709,7 +709,7 @@ describe('R2 read proxy', () => {
     );
     const error = { status: 'response_too_large' };
     expect(await post(PATHS.r2List, { bucket: RUNTIME }, { token, fetchImpl })).toEqual({
-      status: 413,
+      status: 502,
       body: error,
     });
     const events = await auditEvents(summary.tokenId);

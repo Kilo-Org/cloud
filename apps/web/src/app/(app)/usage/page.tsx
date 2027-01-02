@@ -18,6 +18,7 @@ import {
 } from '@/components/usage-analytics/dashboard-state';
 import { rootRouter } from '@/routers/root-router';
 import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
+import { toURLSearchParams } from '@/lib/utils';
 
 /** A slow backend must not hold the page; the client loads what the server did not. */
 const USAGE_PAGE_PREFETCH_TIMEOUT_MS = 1500;
@@ -43,18 +44,6 @@ function reportPrefetchError(error: unknown) {
   }
   if (isExpectedPrefetchAbort(error)) return;
   Sentry.captureException(error);
-}
-
-function toURLSearchParams(search: UsagePageSearchParams): URLSearchParams {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(search)) {
-    if (Array.isArray(value)) {
-      for (const item of value) params.append(key, item);
-    } else if (value !== undefined) {
-      params.set(key, value);
-    }
-  }
-  return params;
 }
 
 /**
@@ -119,8 +108,6 @@ export default async function UsagePage({
           const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
           const results = await Promise.allSettled([
             queryClient.query(trpc.usageAnalytics.getDashboard.queryOptions(inputs.dashboard)),
-            queryClient.query(trpc.usageAnalytics.getTimeseries.queryOptions(inputs.timeseries)),
-            queryClient.query(trpc.usageAnalytics.getTable.queryOptions(inputs.table)),
           ]);
           for (const result of results) {
             if (

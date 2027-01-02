@@ -41,8 +41,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getOpenRouterTranscriptionModels: jest.fn(async () => ({ data: [] })),
 }));
 
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
-import { BYOK_KEY_TEST_TIMEOUT_MS } from '@/routers/byok-router';
+import {
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { BYOK_KEY_TEST_TIMEOUT_MS, byokRouter } from '@/routers/byok-router';
 import type * as ByokDataKeyCache from '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
@@ -70,8 +75,7 @@ import {
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { MANAGED_KEY_PROVIDER_OCCUPIED_MESSAGE } from '@kilocode/app-shared/byok-errors';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
-import { rootRouter } from '@/routers/root-router';
+import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   ai_gateway_metadata_cache,
   byok_api_keys,
@@ -96,6 +100,12 @@ import {
   testByokEnvelope,
   useFakeByokKms,
 } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
+
+const testRouter = createTRPCRouter({ byok: byokRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 type Caller = Awaited<ReturnType<typeof createCallerForUser>>;
 
@@ -177,7 +187,7 @@ describe('BYOK Router', () => {
     signedOrganizationId?: string;
     utsInteractiveSso?: { amr: readonly string[] | undefined };
   }) {
-    return createCallerFactory(rootRouter)({
+    return createCallerFactory(testRouter)({
       user: ownerUser,
       authViaToken: true,
       credential: 'human_bearer',

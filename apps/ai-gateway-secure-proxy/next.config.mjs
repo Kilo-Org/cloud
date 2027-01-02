@@ -5,6 +5,14 @@ const monorepoRoot = resolve(import.meta.dirname, '../..');
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   poweredByHeader: false,
+
+  // Typechecking is enforced locally and in GitHub Actions CI. Hosted Vercel
+  // builds only run after that gate and would otherwise repeat the same
+  // single-threaded tsc pass in the deployment build.
+  typescript: {
+    ignoreBuildErrors: process.env.VERCEL === '1' || process.env.CI_SKIP_NEXT_TYPECHECK === '1',
+  },
+
   // Both values MUST be set to the monorepo root and kept in sync; see apps/web/next.config.mjs.
   outputFileTracingRoot: monorepoRoot,
   turbopack: {

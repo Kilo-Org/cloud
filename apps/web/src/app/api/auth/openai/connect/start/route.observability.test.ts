@@ -83,6 +83,10 @@ function start() {
   );
 }
 
+function captureExceptionArguments(): unknown[] {
+  return jest.mocked(captureException).mock.calls[0] ?? [];
+}
+
 function errorEvents(spy: jest.SpyInstance): Array<Record<string, unknown>> {
   return spy.mock.calls.flatMap(call => {
     try {
@@ -168,9 +172,56 @@ test('authorization build failure is attributed without leaking request values',
   expect(logged).not.toContain('sensitive-session-value');
   expect(logged).not.toContain(failure.message);
   expect(captureException).toHaveBeenCalledTimes(1);
-  expect(captureException).toHaveBeenCalledWith(failure, {
+  const captured = captureExceptionArguments();
+  expect(captured[0]).toBeInstanceOf(Error);
+  expect(captured[0]).toMatchObject({
+    name: 'Error',
+    message: 'OpenAI connect start failed during build_authorization',
+  });
+  expect((captured[0] as Error).stack).not.toContain(failure.message);
+  expect(captured[1]).toEqual({
     tags: { route: ROUTE, operation: 'build_authorization' },
   });
+});
+
+test('authorization build failure never forwards canary values to Sentry', async () => {
+  const canaryError = Object.assign(
+    new Error(
+      `state=${state} verifier=${codeVerifier} nonce=${nonce} cookie=sensitive-session-value`
+    ),
+    {
+      cause: new Error('cause-sensitive-session-value'),
+      state,
+      codeVerifier,
+      nonce,
+      cookie: 'sensitive-session-value',
+    }
+  );
+  jest.mocked(buildOpenAiConnectAuthorization).mockRejectedValue(canaryError);
+
+  await start();
+
+  expect(captureException).toHaveBeenCalledTimes(1);
+  const serialized = JSON.stringify(captureExceptionArguments(), (_key, value) =>
+    value instanceof Error
+      ? {
+          ...value,
+          name: value.name,
+          message: value.message,
+          stack: value.stack,
+          cause: value.cause,
+        }
+      : value
+  );
+  for (const canary of [
+    state,
+    codeVerifier,
+    nonce,
+    'sensitive-session-value',
+    'cause-sensitive-session-value',
+  ]) {
+    expect(serialized).not.toContain(canary);
+  }
 });
 
 test('continuation store failure is attributed without leaking request values', async () => {
@@ -198,9 +249,30 @@ test('continuation store failure is attributed without leaking request values', 
   expect(logged).not.toContain('sensitive-session-value');
   expect(logged).not.toContain(failure.message);
   expect(captureException).toHaveBeenCalledTimes(1);
-  expect(captureException).toHaveBeenCalledWith(failure, {
+  const captured = captureExceptionArguments();
+  expect(captured[0]).toBeInstanceOf(Error);
+  expect(captured[0]).toMatchObject({
+    name: 'Error',
+    message: 'OpenAI connect start failed during store_continuation',
+  });
+  expect((captured[0] as Error).stack).not.toContain(failure.message);
+  expect(captured[1]).toEqual({
     tags: { route: ROUTE, operation: 'store_continuation' },
   });
+  const serialized = JSON.stringify(captured, (_key, value) =>
+    value instanceof Error
+      ? {
+          ...value,
+          name: value.name,
+          message: value.message,
+          stack: value.stack,
+          cause: value.cause,
+        }
+      : value
+  );
+  for (const canary of [state, codeVerifier, nonce, 'sensitive-session-value', failure.message]) {
+    expect(serialized).not.toContain(canary);
+  }
 });
 
 test.each([
@@ -218,9 +290,21 @@ test.each([
   const events = errorEvents(errorSpy);
   expect(events).toHaveLength(1);
   expect(events[0]?.errorName).toBe(expectedName);
-  expect(captureException).toHaveBeenCalledWith(thrown, {
+  expect(captureException).toHaveBeenCalledTimes(1);
+  const captured = captureExceptionArguments();
+  expect(captured[0]).toBeInstanceOf(Error);
+  expect((captured[0] as Error).name).toBe(expectedName);
+  expect(captured[1]).toEqual({
     tags: { route: ROUTE, operation: 'build_authorization' },
   });
+  const serialized = JSON.stringify(captured, (_key, value) =>
+    value instanceof Error
+      ? { name: value.name, message: value.message, stack: value.stack }
+      : value
+  );
+  expect(serialized).not.toContain('sensitive-string-throw');
+  expect(serialized).not.toContain('state leak');
+  expect(serialized).not.toContain('bad name');
 });
 
 test('a non-throwing continuation store failure is quiet', async () => {

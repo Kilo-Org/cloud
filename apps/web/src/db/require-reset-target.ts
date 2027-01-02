@@ -5,12 +5,14 @@
  * `@kilocode/web-shared/lib/drizzle`, because module evaluation follows import order and drizzle
  * reads `IS_SCRIPT` and the connection URL once, at load.
  */
+import { selectedPostgresUrlVariable } from '@kilocode/db';
 import { refusalMessage, resolveResetTarget } from './reset-target';
 
-const target = resolveResetTarget(process.env.POSTGRES_URL, process.env.POSTGRES_SCRIPT_URL);
+const appUrlVariable = selectedPostgresUrlVariable();
+const target = resolveResetTarget(process.env[appUrlVariable], process.env.POSTGRES_SCRIPT_URL);
 
 if (target.kind === 'refuse') {
-  console.error(refusalMessage(target));
+  console.error(refusalMessage(target, appUrlVariable));
   process.exit(1);
 }
 

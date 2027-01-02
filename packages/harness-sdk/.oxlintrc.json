@@ -2,7 +2,8 @@
   "$schema": "../../node_modules/oxlint/configuration_schema.json",
   "plugins": ["oxc", "typescript", "unicorn", "import", "promise", "node", "vitest"],
   "jsPlugins": [
-    { "name": "credentialed-fetch", "specifier": "../../tools/oxlint/credentialed-fetch/index.ts" }
+    { "name": "credentialed-fetch", "specifier": "../../tools/oxlint/credentialed-fetch/index.ts" },
+    { "name": "test-hygiene", "specifier": "../../tools/oxlint/test-hygiene/index.ts" }
   ],
   "options": {
     "typeAware": true
@@ -140,7 +141,8 @@
         "src/plugins/remote-mcp/remote-mcp-oauth-fixture.ts",
         "src/plugins/conformance.test.ts",
         "src/core/resume-fixture.ts",
-        "src/core/image.test.ts"
+        "src/core/image.test.ts",
+        "src/compiler-toolchain.test.ts"
       ],
       "rules": {
         "import/no-nodejs-modules": "off"
@@ -156,6 +158,13 @@
       "files": ["src/plugins/remote-mcp/validator.ts"],
       "rules": {
         "typescript/no-unsafe-type-assertion": "off"
+      }
+    },
+    {
+      "files": ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx"],
+      "rules": {
+        "test-hygiene/no-empty-test": "error",
+        "test-hygiene/no-tautological-expect": "error"
       }
     }
   ]

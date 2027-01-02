@@ -284,8 +284,9 @@ export type BalanceUpdateResult = { newMicrodollarsUsed: number } | null;
  *
  * This lives here rather than in `processUsage.ts` because
  * `usage-record-client.ts` needs it while `processUsage.ts` imports that client:
- * declaring it there makes the two modules mutually dependent, which the
- * `dependency-cycle-check` script rejects even for type-only imports.
+ * declaring it there makes the two modules mutually dependent. The
+ * `dependency-cycle-check` script rejects runtime value cycles; keeping this
+ * type here avoids even the type-only back-edge.
  */
 export type UsageRecordInsertResult = {
   usageId: string;

@@ -35,11 +35,24 @@ export class GitHubApiError extends Error {
   }
 }
 
+/** Structured application error codes that are safe to emit in Worker logs. */
+const ALLOWED_ERROR_CODES: Record<string, true> = {
+  FINDING_RENAME_CONFLICT: true,
+  LEGACY_FINDING_MISMATCH: true,
+};
+/** Structured application reasons that are safe to emit in Worker logs. */
+const ALLOWED_ERROR_REASONS: Record<string, true> = {
+  legacy_finding_conflict: true,
+  legacy_finding_mismatch: true,
+};
+
 export type ErrorLogIdentity = {
   error_class: string;
   sql_state?: string;
   httpStatus?: number;
   operation?: GitHubApiOperation;
+  error_code?: string;
+  reason?: string;
 };
 
 /**
@@ -50,10 +63,26 @@ export type ErrorLogIdentity = {
 export function errorClass(error: unknown): ErrorLogIdentity {
   if (!(error instanceof Error)) return { error_class: 'UnknownError' };
   const error_class = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(error.name) ? error.name : 'Error';
+  const error_code =
+    'error_code' in error &&
+    typeof error.error_code === 'string' &&
+    ALLOWED_ERROR_CODES[error.error_code] === true
+      ? error.error_code
+      : undefined;
+  const reason =
+    'reason' in error &&
+    typeof error.reason === 'string' &&
+    ALLOWED_ERROR_REASONS[error.reason] === true
+      ? error.reason
+      : undefined;
+  const structured = {
+    ...(error_code === undefined ? {} : { error_code }),
+    ...(reason === undefined ? {} : { reason }),
+  };
   if (error instanceof GitHubApiError) {
     return isSafeHttpStatus(error.status) && GITHUB_API_OPERATIONS.includes(error.operation)
-      ? { error_class, httpStatus: error.status, operation: error.operation }
-      : { error_class };
+      ? { error_class, httpStatus: error.status, operation: error.operation, ...structured }
+      : { error_class, ...structured };
   }
   // Drizzle wraps the driver error: its outer error has no SQLSTATE and a message that can
   // contain bound parameters. Only a validated code from the error or its cause is emitted.
@@ -62,5 +91,7 @@ export function errorClass(error: unknown): ErrorLogIdentity {
     typeof cause === 'object' && cause !== null ? (cause as { code?: unknown }).code : undefined;
   const code = (error as { code?: unknown }).code ?? causeCode;
   const sql_state = typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? code : undefined;
-  return sql_state === undefined ? { error_class } : { error_class, sql_state };
+  return sql_state === undefined
+    ? { error_class, ...structured }
+    : { error_class, sql_state, ...structured };
 }

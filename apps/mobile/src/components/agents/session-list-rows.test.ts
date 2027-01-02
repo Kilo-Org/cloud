@@ -14,8 +14,14 @@ function session(id: string): StoredSession {
   return { session_id: id } as unknown as StoredSession;
 }
 
-function section(title: string, ids: string[], timeZone = 'UTC'): SessionSection {
-  return { title, data: ids.map(id => session(id)), timeZone };
+function section(
+  title: string,
+  ids: string[],
+  options: string | { timeZone?: string; todayIndex?: number } = 'UTC'
+): SessionSection {
+  const timeZone = typeof options === 'string' ? options : (options.timeZone ?? 'UTC');
+  const todayIndex = typeof options === 'string' ? undefined : options.todayIndex;
+  return { title, data: ids.map(id => session(id)), timeZone, todayIndex };
 }
 
 function titles(rows: readonly SessionListRow[]): string[] {
@@ -107,6 +113,18 @@ describe('flattenSessionSections', () => {
     expect(first.title).toBe(snapshot.title);
     expect(first.data).toEqual(snapshot.data);
     expect(first.data[0]).toBe(snapshot.data[0]);
+  });
+
+  it('carries each section shared current-day index onto its session rows', () => {
+    const rows = flattenSessionSections([
+      section('Today', ['a'], { timeZone: 'UTC', todayIndex: 20_000 }),
+      section('Yesterday', ['b', 'c'], {
+        timeZone: 'Pacific/Kiritimati',
+        todayIndex: 19_999,
+      }),
+    ]);
+    const carried = rows.flatMap(row => (row.kind === 'session' ? [row.todayIndex] : []));
+    expect(carried).toEqual([20_000, 19_999, 19_999]);
   });
 
   it('carries each section heading onto its session rows', () => {

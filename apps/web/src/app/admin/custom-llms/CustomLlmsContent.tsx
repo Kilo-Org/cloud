@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useCallback, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useMemo, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -62,6 +62,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { JsonConfigEditor } from '@/app/admin/components/JsonConfigEditor';
+import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
 import { checkDraftProviders } from './draft-providers';
 
 const StrictCustomLlmDefinitionSchema = deepStrict(CustomLlmDefinitionSchema);
@@ -200,6 +201,11 @@ const initialEditorState: EditorState = {
   validationError: null,
 };
 
+const EMPTY_DRAFT_PROVIDERS: { toCreate: string[]; byokOnly: string[] } = {
+  toCreate: [],
+  byokOnly: [],
+};
+
 export function CustomLlmsContent() {
   const { data, isLoading } = useCustomLlms();
   const { data: providerSlugs } = useProviderSlugs();
@@ -211,10 +217,20 @@ export function CustomLlmsContent() {
   const [copy, setCopy] = useState<CopyState | null>(null);
   const [pendingChange, setPendingChange] = useState<PendingChange | null>(null);
 
-  const { toCreate: providersToCreate, byokOnly: byokOnlyProviders } = checkDraftProviders(
-    editor.definitionJson,
-    providerSlugs
+  const { toCreate: providersToCreate, byokOnly: byokOnlyProviders } = useMemo(
+    () =>
+      editor.open
+        ? checkDraftProviders(editor.definitionJson, providerSlugs)
+        : EMPTY_DRAFT_PROVIDERS,
+    [editor.open, editor.definitionJson, providerSlugs]
   );
+
+  useRetireSecretDrafts(() => {
+    setEditor(initialEditorState);
+    setPendingChange(null);
+    setCopy(null);
+    upsertMutation.reset();
+  });
 
   const openCreate = useCallback(() => {
     setEditor({

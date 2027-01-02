@@ -20,7 +20,6 @@ import { ComposerInlineError } from '@/components/pr-review/composer-inline-erro
 import {
   CommentBodyField,
   ComposerFooter,
-  composerRangeLabel,
   ContextPreview,
 } from '@/components/pr-review/pr-review-comment-composer-parts';
 import { Button } from '@/components/ui/button';
@@ -28,17 +27,18 @@ import { useConfirmDialog } from '@/components/ui/dialog';
 import { Text } from '@/components/ui/text';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useSideInsetStyle } from '@/lib/screen-insets';
-import { ensureTermsAcceptedOutcome } from '@/components/pr-review/discussion/reply-input';
+import { useTermsGate } from '@/components/pr-review/use-terms-gate';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { connectionRefusesWrites } from '@/lib/hooks/use-offline-banner-state';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
-import { type SurfaceAttempt } from '@/lib/surface-feedback';
 import { clearDraft, prCommentDraftKey, saveDraft } from '@/lib/persist/drafts';
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
 import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
 import { buildSuggestionFence } from '@/lib/pr-review/build-suggestion-fence';
 import { getDiffSelection } from '@/lib/pr-review/diff-selection-bridge';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
+import { formatLineRangeLabel } from '@/lib/pr-review/line-range-label';
+import { prMutationRetryableCopyKey } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { usePendingReview } from '@/lib/pr-review/pending-review-provider';
 import { type ReviewSide } from '@kilocode/app-shared/pr-review';
 import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
@@ -109,10 +109,15 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
   // Durable comment draft (create mode only). Edit mode edits an already-queued
   // item, durable through the pending-review provider, so no draft there.
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
+  const providerScope = useProviderPrScopeOrNull();
   const positionDraftKey = prCommentDraftKey(owner, repo, number, path, side, line, startLine);
-  // Provider arms fold the collision-free ref identity into the key (identity
-  // rule 17); the GitHub bytes stay exactly as stored before this slice.
-  const commentDraftKey = providerPrScopedKey(prRef, positionDraftKey);
+  // Provider arms fold the collision-free ref identity and live organization
+  // scope into the key (identity rule 17); the GitHub bytes stay exactly as
+  // stored before this slice.
+  let commentDraftKey = providerPrScopedKey(prRef, positionDraftKey);
+  if (prRef && prRef.platform !== 'github') {
+    commentDraftKey = `${commentDraftKey}@org:${JSON.stringify(providerScope?.organizationId ?? null)}`;
+  }
   const draftUserId = isEdit ? undefined : userId;
   const draft = useFencedDraftLoad({
     userId: draftUserId,
@@ -144,18 +149,15 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
   const { feedback, failure, begin, clearWhere } = useSurfaceFeedback<PrInlineFailure>();
   // The route publishes the provider scope for every pr-review screen; a
   // GitLab/Bitbucket composer names its own provider in the reconnect copy.
-  const platform = useProviderPrScopeOrNull()?.ref.platform;
+  const platform = providerScope?.ref.platform;
 
   const isSubmitting = feedback.status === 'pending';
   // The Terms gate runs before the write is dispatched, so it must not lock
   // dismissal: a stalled status read would otherwise leave a dead Cancel behind
   // a spinner. Cancel stays live while the gate is the only work in flight.
-  const [awaitingGate, setAwaitingGate] = useState(false);
+  const { awaitingGate, cancelGate, runGate } = useTermsGate(userId);
   const dismissalLocked = isSubmitting && !awaitingGate;
-  // The attempt admitted for a submit whose Terms gate is still running; a
-  // dismissal abandons it so the continuation leaves nothing to write.
-  const gateAttemptRef = useRef<SurfaceAttempt<PrInlineFailure> | null>(null);
-  const lineRangeLabel = composerRangeLabel(line, startLine);
+  const lineRangeLabel = formatLineRangeLabel(line, startLine);
 
   // automaticallyAdjustKeyboardInsets can scroll the focused field under the
   // pinned header. Compact kb layout fits at offset 0 — snap back so body +
@@ -241,35 +243,12 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
     if (connectionRefusesWrites()) {
       attempt.fail({
         kind: 'retryable',
-        message: t('prReview.mutationError.couldNotPostComment'),
+        message: t(prMutationRetryableCopyKey('create-comment')),
         announce: 'here',
       });
       return;
     }
-    setAwaitingGate(true);
-    gateAttemptRef.current = attempt;
-    const outcome = await ensureTermsAcceptedOutcome({ userId });
-    // A newer attempt may own the slot by now (the user cancelled this one and
-    // started another while this gate was pending): only the owner clears it.
-    if (gateAttemptRef.current === attempt) {
-      gateAttemptRef.current = null;
-      setAwaitingGate(false);
-    }
-    if (!attempt.owns()) {
-      // Dismissed (or unmounted) while the gate ran: this token no longer owns
-      // the phase, so it must not dispatch the write.
-      return;
-    }
-    if (outcome.kind === 'dismissed') {
-      attempt.abandon();
-      return;
-    }
-    if (outcome.kind === 'outdated') {
-      attempt.fail({
-        kind: 'bad-request',
-        message: t('prReview.discussion.termsOutdatedCopy'),
-        announce: 'toast',
-      });
+    if (!(await runGate(attempt))) {
       return;
     }
     try {
@@ -338,8 +317,7 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
       return;
     }
     // A pending gate is not a write: leaving abandons the admitted attempt.
-    gateAttemptRef.current?.abandon();
-    gateAttemptRef.current = null;
+    cancelGate();
     const dirty = isEdit
       ? bodyRef.current !== bodyBaselineRef.current
       : bodyRef.current.trim().length > 0;

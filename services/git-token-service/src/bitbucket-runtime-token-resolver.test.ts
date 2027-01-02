@@ -15,13 +15,10 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { BitbucketApiError, type BitbucketRepository } from './bitbucket-api.js';
 import {
-  buildFindCachedBitbucketRepositoryQuery,
   buildOrgBitbucketRuntimeLookupQuery,
   listBitbucketRepositories,
-  parseCachedBitbucketRepository,
   resolveBitbucketCapabilitySubject,
   resolveBitbucketToken,
-  selectCachedBitbucketRepository,
 } from './bitbucket-runtime-token-resolver.js';
 import {
   BITBUCKET_API_MINIMUM_VALIDITY_MS,
@@ -387,77 +384,6 @@ describe('Bitbucket runtime token resolver', () => {
   });
 });
 
-describe('selectCachedBitbucketRepository', () => {
-  const cachedTarget = {
-    id: repositoryUuid,
-    name: 'Widgets',
-    full_name: 'acme/widgets',
-    private: true,
-    default_branch: 'main',
-  };
-
-  it('resolves the target repository even when the cache holds more than 500 repositories', () => {
-    // Filler entries deliberately use non-UUID ids and are never validated: only
-    // the matched target must be well-formed. A workspace this size previously
-    // failed the whole-array `.max(500)` parse and returned temporarily_unavailable.
-    const filler = Array.from({ length: 2091 }, (_, index) => ({
-      id: `filler-${index}`,
-      name: `repo-${index}`,
-      full_name: `acme/repo-${index}`,
-      private: false,
-    }));
-
-    expect(
-      selectCachedBitbucketRepository([...filler, cachedTarget], {
-        workspaceUuid,
-        repositoryUuid,
-      })
-    ).toEqual({
-      status: 'available',
-      repository: {
-        id: repositoryUuid,
-        workspaceUuid,
-        name: 'Widgets',
-        fullName: 'acme/widgets',
-        private: true,
-        defaultBranch: 'main',
-      },
-    });
-  });
-
-  it('checks the cached entry count before selecting a repository', () => {
-    const entries = Array.from({ length: BITBUCKET_MAX_REPOSITORY_ITEMS + 1 }, (_value, index) => ({
-      id: `entry-${index}`,
-      name: `entry-${index}`,
-      full_name: `acme/entry-${index}`,
-      private: false,
-    }));
-
-    expect(selectCachedBitbucketRepository(entries, { workspaceUuid, repositoryUuid })).toEqual({
-      status: 'temporarily_unavailable',
-    });
-  });
-
-  it('returns repository_not_found when the target repository is absent from the cache', () => {
-    expect(selectCachedBitbucketRepository([], { workspaceUuid, repositoryUuid }).status).toBe(
-      'repository_not_found'
-    );
-  });
-
-  it('returns repository_not_found when the matched cache entry is malformed', () => {
-    const malformed = [{ id: repositoryUuid, name: '', full_name: 'x', private: 'nope' }];
-    expect(
-      selectCachedBitbucketRepository(malformed, { workspaceUuid, repositoryUuid }).status
-    ).toBe('repository_not_found');
-  });
-
-  it('returns temporarily_unavailable when the cached value is not an array', () => {
-    expect(selectCachedBitbucketRepository(null, { workspaceUuid, repositoryUuid }).status).toBe(
-      'temporarily_unavailable'
-    );
-  });
-});
-
 describe('Bitbucket runtime token resolver unified organization lookup', () => {
   const integrationId = '123e4567-e89b-12d3-a456-426614174033';
   const credentialId = '123e4567-e89b-12d3-a456-426614174034';
@@ -731,93 +657,23 @@ describe('Bitbucket runtime token resolver unified organization lookup', () => {
       expect(database.updates).toBe(1);
     }
   );
-});
 
-describe('parseCachedBitbucketRepository', () => {
-  it('projects a valid cached entry to the API repository shape', () => {
-    expect(
-      parseCachedBitbucketRepository(
-        {
-          id: repositoryUuid,
-          name: 'Widgets',
-          full_name: 'acme/widgets',
-          private: true,
-          default_branch: 'main',
-        },
-        workspaceUuid
-      )
-    ).toEqual({
-      status: 'available',
-      repository: {
-        id: repositoryUuid,
-        workspaceUuid,
-        name: 'Widgets',
-        fullName: 'acme/widgets',
-        private: true,
-        defaultBranch: 'main',
-      },
-    });
-  });
-
-  it('returns repository_not_found for a missing or malformed entry', () => {
-    expect(parseCachedBitbucketRepository(null, workspaceUuid)).toEqual({
-      status: 'repository_not_found',
-    });
-    expect(
-      parseCachedBitbucketRepository(
-        { id: repositoryUuid, name: '', full_name: 'acme/widgets', private: true },
-        workspaceUuid
-      )
-    ).toEqual({ status: 'repository_not_found' });
-  });
-});
-
-describe('buildFindCachedBitbucketRepositoryQuery', () => {
-  const db = getWorkerDb('https://example.test/query-builder');
-  const integrationId = '123e4567-e89b-12d3-a456-426614174033';
-
-  it('projects only the matching repository and metadata instead of the whole cache array', () => {
-    const query = buildFindCachedBitbucketRepositoryQuery(db, {
-      integrationId,
-      organizationId,
-      workspace: { uuid: workspaceUuid, slug: 'acme' },
-      repositoryUuid,
-    }).toSQL();
-
-    expect(query.sql).not.toMatch(/select\s+"platform_integrations"\."repositories"/i);
-    expect(query.sql).toContain('jsonb_array_length');
-    expect(query.sql).toContain('jsonb_array_elements');
-    expect(query.sql).toContain("jsonb_typeof(candidate) = 'object'");
-    expect(query.sql).toContain("candidate->>'id' =");
-    expect(query.sql).not.toContain('jsonb_path_query_first');
-    expect(query.params).toContain(BITBUCKET_MAX_REPOSITORY_ITEMS);
-    expect(query.params).toContain(repositoryUuid);
-  });
-
-  it('preserves the integration, organization, workspace and lifecycle predicates', () => {
-    const query = buildFindCachedBitbucketRepositoryQuery(db, {
-      integrationId,
-      organizationId,
-      workspace: { uuid: workspaceUuid, slug: 'acme' },
-      repositoryUuid,
-    }).toSQL();
-
-    expect(query.sql).toContain('inner join "organizations"');
-    expect(query.sql).toContain('"platform_integrations"."id" =');
-    expect(query.sql).toContain('"platform_integrations"."owned_by_organization_id" =');
-    expect(query.sql).toContain('"platform_integrations"."owned_by_user_id" is null');
-    expect(query.sql).toContain('"platform_integrations"."platform" =');
-    expect(query.sql).toContain('"platform_integrations"."integration_status" =');
-    expect(query.sql).toContain('"platform_integrations"."suspended_at" is null');
-    expect(query.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
-    expect(query.sql).toContain('"organizations"."deleted_at" is null');
-    expect(query.sql).toContain('"platform_integrations"."platform_account_id" =');
-    expect(query.sql).toContain('"platform_integrations"."platform_account_login" =');
-    expect(query.sql).toContain('limit');
-    expect(query.params).toContain(integrationId);
-    expect(query.params).toContain(organizationId);
-    expect(query.params).toContain(workspaceUuid);
-    expect(query.params).toContain('acme');
-    expect(query.params).toContain('active');
-  });
+  it.each([
+    ['missing', { repository: null }],
+    [
+      'malformed',
+      { repository: { id: repositoryUuid, name: '', full_name: 'acme/widgets', private: true } },
+    ],
+  ] as const)(
+    'returns repository_not_found for a %s cached repository entry',
+    async (_label, metadataOverrides) => {
+      resetDatabase(workspaceIntegrationRow(metadataOverrides));
+      await expect(resolveBitbucketToken(rsaEnv, tokenParams())).resolves.toEqual({
+        success: false,
+        reason: 'repository_not_found',
+      });
+      expect(database.selects).toBe(1);
+      expect(database.updates).toBe(1);
+    }
+  );
 });

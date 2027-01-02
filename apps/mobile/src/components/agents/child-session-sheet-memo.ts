@@ -1,10 +1,16 @@
+/* eslint-disable max-lines -- incremental snapshot derivation keeps transcript alignment and model-source reuse together. */
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
-import { getChildSessionModelLabel } from './child-session-model';
-import { resolveMessageDisplayModel } from './message-model-label';
+import {
+  type ChildSessionModelResolver,
+  createChildSessionModelResolver,
+} from './child-session-model';
+import { type ResolvedModel } from './message-model-label';
 import { partRendersContent } from './message-visibility';
+
+const EMPTY_MODEL_OPTIONS: SessionModelOption[] = [];
 
 export type ChildSessionSheetMessageInput = {
   sessionId: string;
@@ -19,39 +25,32 @@ export type ChildSessionSheetMessageSnapshot = {
   rowMessages: StoredMessage[];
   modelSource: StoredMessage | null;
   modelSourceIndex: number;
+  modelResolved?: ResolvedModel | null;
   modelOptions: SessionModelOption[] | undefined;
   modelLabel: string | null;
 };
 
-type MessageAlignment = {
-  prevStart: number;
-  nextStart: number;
-  length: number;
-};
+const fallbackResolvers = new WeakMap<
+  ChildSessionSheetMessageSnapshot,
+  ChildSessionModelResolver
+>();
 
-type ModelMessageMatch = {
-  message: StoredMessage;
-  index: number;
-};
-
-type DeriveVisibleFlagsInput = {
-  previous: ChildSessionSheetMessageSnapshot;
-  messages: StoredMessage[];
-  alignment: MessageAlignment | null;
-};
-
-type DeriveRowMessagesInput = {
-  previous: ChildSessionSheetMessageSnapshot;
-  messages: StoredMessage[];
-  visible: boolean[];
-};
-
-function isSameSession(
+function getFallbackResolver(
   previous: ChildSessionSheetMessageSnapshot | null,
   sessionId: string
-): previous is ChildSessionSheetMessageSnapshot {
-  return previous?.sessionId === sessionId;
+): ChildSessionModelResolver {
+  if (previous?.sessionId === sessionId) {
+    const cached = fallbackResolvers.get(previous);
+    if (cached !== undefined) {
+      return cached;
+    }
+  }
+  return createChildSessionModelResolver();
 }
+
+type MessageSegment = { prevStart: number; nextStart: number; length: number };
+type MessageGap = { start: number; end: number };
+type MessageDiff = { segments: MessageSegment[]; fullyEqual: boolean };
 
 export function areStoredMessageListsEqual(
   first: readonly StoredMessage[],
@@ -75,213 +74,269 @@ function messageRenders(message: StoredMessage | undefined): boolean {
   return message ? message.parts.some(partRendersContent) : false;
 }
 
-function alignMessageLists(
+function diffMessageLists(
   previous: readonly StoredMessage[],
   next: readonly StoredMessage[]
-): MessageAlignment | null {
-  const maxOverlap = Math.min(previous.length, next.length);
-  if (maxOverlap === 0) {
-    return null;
-  }
+): MessageDiff {
+  const prevLength = previous.length;
+  const nextLength = next.length;
+  const maxOverlap = Math.min(prevLength, nextLength);
   let prefix = 0;
   while (prefix < maxOverlap && previous[prefix] === next[prefix]) {
     prefix += 1;
   }
+  if (prevLength === nextLength && prefix === prevLength) {
+    const segments = prefix > 0 ? [{ prevStart: 0, nextStart: 0, length: prefix }] : [];
+    return { segments, fullyEqual: true };
+  }
   let suffix = 0;
   while (
-    suffix < maxOverlap &&
-    previous[previous.length - 1 - suffix] === next[next.length - 1 - suffix]
+    suffix < maxOverlap - prefix &&
+    previous[prevLength - 1 - suffix] === next[nextLength - 1 - suffix]
   ) {
     suffix += 1;
   }
-  if (prefix >= suffix && prefix > 0) {
-    return { prevStart: 0, nextStart: 0, length: prefix };
+  const segments: MessageSegment[] = [];
+  if (prefix > 0) {
+    segments.push({ prevStart: 0, nextStart: 0, length: prefix });
   }
   if (suffix > 0) {
-    return { prevStart: previous.length - suffix, nextStart: next.length - suffix, length: suffix };
+    segments.push({
+      prevStart: prevLength - suffix,
+      nextStart: nextLength - suffix,
+      length: suffix,
+    });
   }
-  // Neither end aligned, so a page could have been prepended and appended in
-  // the same update. Anchor on the previous first row to recover the overlap.
-  const anchor = previous[0];
-  if (!anchor) {
-    return null;
-  }
-  let best: MessageAlignment | null = null;
-  for (let nextStart = 1; nextStart < next.length; nextStart += 1) {
-    if (next[nextStart] === anchor) {
-      let length = 0;
-      while (
-        length < previous.length &&
-        nextStart + length < next.length &&
-        previous[length] === next[nextStart + length]
-      ) {
-        length += 1;
-      }
-      if (length > 0 && (best === null || length > best.length)) {
-        best = { prevStart: 0, nextStart, length };
+  if (segments.length === 0) {
+    // A page may be prepended and appended together; anchor on the previous
+    // first row to recover the overlap in the middle.
+    const anchor = previous[0];
+    let best: MessageSegment | null = null;
+    for (let nextStart = 1; nextStart < nextLength; nextStart += 1) {
+      if (anchor !== undefined && next[nextStart] === anchor) {
+        let length = 1;
+        while (
+          length < prevLength &&
+          nextStart + length < nextLength &&
+          previous[length] === next[nextStart + length]
+        ) {
+          length += 1;
+        }
+        if (best === null || length > best.length) {
+          best = { prevStart: 0, nextStart, length };
+        }
       }
     }
-  }
-  return best;
-}
-
-function findLastModelMessage(
-  messages: readonly StoredMessage[],
-  endIndex: number,
-  startIndexExclusive: number
-): ModelMessageMatch | undefined {
-  for (let index = endIndex; index > startIndexExclusive; index -= 1) {
-    const message = messages[index];
-    if (message && resolveMessageDisplayModel(message) !== null) {
-      return { message, index };
+    if (best !== null) {
+      segments.push(best);
     }
   }
-  return undefined;
+  return { segments, fullyEqual: false };
 }
 
-function findIncrementalModelSource(
+function getGaps(
+  length: number,
+  segments: readonly MessageSegment[],
+  key: 'prevStart' | 'nextStart'
+): MessageGap[] {
+  const gaps: MessageGap[] = [];
+  let cursor = 0;
+  for (const segment of segments) {
+    const start = segment[key];
+    gaps.push({ start: cursor, end: start });
+    cursor = start + segment.length;
+  }
+  gaps.push({ start: cursor, end: length });
+  return gaps;
+}
+
+function countVisibleInRange(visible: readonly boolean[], start: number, length: number): number {
+  let count = 0;
+  for (let index = start; index < start + length; index += 1) {
+    count += visible[index] ? 1 : 0;
+  }
+  return count;
+}
+
+function deriveVisibleAndRows(
   previous: ChildSessionSheetMessageSnapshot,
-  messages: readonly StoredMessage[],
-  alignment: MessageAlignment | null
-): ModelMessageMatch | undefined {
-  if (!alignment) {
-    return findLastModelMessage(messages, messages.length - 1, -1);
-  }
-  const { prevStart, nextStart, length } = alignment;
-  const tail = findLastModelMessage(messages, messages.length - 1, nextStart + length - 1);
-  if (tail !== undefined) {
-    return tail;
-  }
-  const overlapPrevEnd = prevStart + length;
-  if (
-    previous.modelSource !== null &&
-    previous.modelSourceIndex >= prevStart &&
-    previous.modelSourceIndex < overlapPrevEnd
-  ) {
-    return {
-      message: previous.modelSource,
-      index: previous.modelSourceIndex + (nextStart - prevStart),
-    };
-  }
-  // When the previous transcript had no model-bearing row, every overlapping
-  // row is known to lack one too; only a newly prepended prefix needs a scan.
-  const scanEnd = previous.modelSource === null ? nextStart - 1 : nextStart + length - 1;
-  return findLastModelMessage(messages, scanEnd, -1);
-}
-
-function deriveVisibleFlags({ previous, messages, alignment }: DeriveVisibleFlagsInput): boolean[] {
-  if (previous.messages === messages) {
-    return previous.visible;
-  }
+  messages: StoredMessage[],
+  segments: readonly MessageSegment[]
+) {
+  const prevGaps = getGaps(previous.messages.length, segments, 'prevStart');
+  const nextGaps = getGaps(messages.length, segments, 'nextStart');
   const visible = Array.from({ length: messages.length }, () => false);
-  for (let index = 0; index < messages.length; index += 1) {
-    const alignedPrevIndex =
-      alignment && index >= alignment.nextStart && index < alignment.nextStart + alignment.length
-        ? alignment.prevStart + (index - alignment.nextStart)
-        : -1;
-    visible[index] =
-      alignedPrevIndex >= 0
-        ? (previous.visible[alignedPrevIndex] ?? messageRenders(messages[index]))
-        : messageRenders(messages[index]);
+  for (const segment of segments) {
+    for (let offset = 0; offset < segment.length; offset += 1) {
+      visible[segment.nextStart + offset] = previous.visible[segment.prevStart + offset] === true;
+    }
   }
-  return visible;
+  const newGapRows: StoredMessage[][] = [];
+  const oldGapCounts: number[] = [];
+  let rowsChanged = false;
+  for (let gapIndex = 0; gapIndex < nextGaps.length; gapIndex += 1) {
+    const nextGap = nextGaps[gapIndex] ?? { start: 0, end: 0 };
+    const prevGap = prevGaps[gapIndex] ?? { start: 0, end: 0 };
+    const gapRows: StoredMessage[] = [];
+    for (let index = nextGap.start; index < nextGap.end; index += 1) {
+      const message = messages[index];
+      const renders = messageRenders(message);
+      visible[index] = renders;
+      if (renders && message !== undefined) {
+        gapRows.push(message);
+      }
+    }
+    let oldCount = 0;
+    let same = true;
+    for (let index = prevGap.start; index < prevGap.end; index += 1) {
+      if (previous.visible[index]) {
+        same &&= gapRows[oldCount] === previous.messages[index];
+        oldCount += 1;
+      }
+    }
+    same = same && oldCount === gapRows.length;
+    newGapRows.push(gapRows);
+    oldGapCounts.push(oldCount);
+    rowsChanged ||= !same;
+  }
+  if (!rowsChanged) {
+    return { visible, rowMessages: previous.rowMessages };
+  }
+
+  const pieces: StoredMessage[][] = [newGapRows[0] ?? []];
+  let cursor = 0;
+  for (const [segmentIndex, segment] of segments.entries()) {
+    cursor += oldGapCounts[segmentIndex] ?? 0;
+    const count = countVisibleInRange(previous.visible, segment.prevStart, segment.length);
+    pieces.push(previous.rowMessages.slice(cursor, cursor + count));
+    cursor += count;
+    pieces.push(newGapRows[segmentIndex + 1] ?? []);
+  }
+  return { visible, rowMessages: pieces.flat() };
 }
 
-function deriveRowMessages({
+type ReuseSnapshotInput = {
+  previous: ChildSessionSheetMessageSnapshot;
+  messages: StoredMessage[];
+  modelOptions: SessionModelOption[] | undefined;
+  optionList: readonly SessionModelOption[];
+  resolver: ChildSessionModelResolver;
+};
+
+function reuseSnapshot({
   previous,
   messages,
-  visible,
-}: DeriveRowMessagesInput): StoredMessage[] {
-  if (previous.messages === messages) {
-    return previous.rowMessages;
-  }
-  const previousRows = previous.rowMessages;
-  let matches = true;
-  let previousCursor = 0;
-  for (let index = 0; index < messages.length; index += 1) {
-    if (visible[index]) {
-      if (previousRows[previousCursor] !== messages[index]) {
-        matches = false;
-        break;
-      }
-      previousCursor += 1;
-    }
-  }
-  if (matches && previousCursor === previousRows.length) {
-    return previousRows;
-  }
-  return messages.filter((_, index) => visible[index]);
-}
-
-export function deriveChildSessionSheetMessageSnapshot(
-  previous: ChildSessionSheetMessageSnapshot | null,
-  input: ChildSessionSheetMessageInput
-): ChildSessionSheetMessageSnapshot {
-  const { sessionId, messages, modelOptions } = input;
-  if (!isSameSession(previous, sessionId)) {
-    const visible = messages.map(message => messageRenders(message));
-    const rowMessages = messages.filter((_, index) => visible[index]);
-    const found = findLastModelMessage(messages, messages.length - 1, -1);
-    const modelSource = found?.message ?? null;
-    const modelSourceIndex = found?.index ?? -1;
-    const modelLabel =
-      modelSource === null ? null : getChildSessionModelLabel([modelSource], modelOptions ?? []);
-    return {
-      sessionId,
-      messages,
-      visible,
-      rowMessages,
-      modelSource,
-      modelSourceIndex,
-      modelOptions,
-      modelLabel,
-    };
-  }
-
-  // The manager's child getter allocates a fresh array on every call, so an
-  // unchanged transcript reaches this function with new array identity. Reuse
-  // the snapshot element-wise so both the snapshot and its derived arrays keep
-  // their identity across unrelated renders.
-  if (
-    previous.modelOptions === modelOptions &&
-    areStoredMessageListsEqual(previous.messages, messages)
-  ) {
+  modelOptions,
+  optionList,
+  resolver,
+}: ReuseSnapshotInput): ChildSessionSheetMessageSnapshot {
+  if (previous.modelOptions === modelOptions) {
     return previous;
   }
+  const model = resolver.resolveTranscript(messages, optionList);
+  return {
+    ...previous,
+    messages,
+    modelOptions,
+    modelSource: model.source,
+    modelSourceIndex: model.sourceIndex,
+    modelResolved: model.resolved,
+    modelLabel: model.label,
+  };
+}
 
-  const alignment =
-    previous.messages === messages ? null : alignMessageLists(previous.messages, messages);
-  const visible = deriveVisibleFlags({ previous, messages, alignment });
-  const rowMessages = deriveRowMessages({ previous, messages, visible });
+type UpdatedSnapshotInput = {
+  previous: ChildSessionSheetMessageSnapshot;
+  sessionId: string;
+  messages: StoredMessage[];
+  modelOptions: SessionModelOption[] | undefined;
+  optionList: readonly SessionModelOption[];
+  resolver: ChildSessionModelResolver;
+};
 
-  let modelSource: StoredMessage | null = null;
-  let modelSourceIndex = -1;
+function createUpdatedSnapshot({
+  previous,
+  sessionId,
+  messages,
+  modelOptions,
+  optionList,
+  resolver,
+}: UpdatedSnapshotInput): ChildSessionSheetMessageSnapshot {
   if (previous.messages === messages) {
-    modelSource = previous.modelSource;
-    modelSourceIndex = previous.modelSourceIndex;
-  } else {
-    const found = findIncrementalModelSource(previous, messages, alignment);
-    modelSource = found?.message ?? null;
-    modelSourceIndex = found?.index ?? -1;
+    return reuseSnapshot({
+      previous,
+      messages,
+      modelOptions,
+      optionList,
+      resolver,
+    });
   }
-
-  let modelLabel: string | null = null;
-  if (previous.modelOptions === modelOptions && previous.modelSource === modelSource) {
-    modelLabel = previous.modelLabel;
-  } else if (modelSource === null) {
-    modelLabel = null;
-  } else {
-    modelLabel = getChildSessionModelLabel([modelSource], modelOptions ?? []);
+  const diff = diffMessageLists(previous.messages, messages);
+  // The manager's child getter allocates a fresh array on every call, so an
+  // unchanged transcript reaches this function with new array identity. Reuse
+  // the snapshot element-wise so its derived arrays keep their identity.
+  if (diff.fullyEqual) {
+    return reuseSnapshot({
+      previous,
+      messages,
+      modelOptions,
+      optionList,
+      resolver,
+    });
   }
-
+  const { visible, rowMessages } = deriveVisibleAndRows(previous, messages, diff.segments);
+  const model = resolver.resolveTranscript(messages, optionList);
   return {
     sessionId,
     messages,
     visible,
     rowMessages,
-    modelSource,
-    modelSourceIndex,
+    modelSource: model.source,
+    modelSourceIndex: model.sourceIndex,
+    modelResolved: model.resolved,
     modelOptions,
-    modelLabel,
+    modelLabel: model.label,
   };
+}
+
+export function deriveChildSessionSheetMessageSnapshot(
+  previous: ChildSessionSheetMessageSnapshot | null,
+  input: ChildSessionSheetMessageInput,
+  resolver?: ChildSessionModelResolver
+): ChildSessionSheetMessageSnapshot {
+  const { sessionId, messages, modelOptions } = input;
+  const optionList = modelOptions ?? EMPTY_MODEL_OPTIONS;
+  const activeResolver = resolver ?? getFallbackResolver(previous, sessionId);
+  if (!previous || previous.sessionId !== sessionId) {
+    const visible = messages.map(message => messageRenders(message));
+    const rowMessages = messages.filter((_, index) => visible[index]);
+    const model = activeResolver.resolveTranscript(messages, optionList);
+    const snapshot: ChildSessionSheetMessageSnapshot = {
+      sessionId,
+      messages,
+      visible,
+      rowMessages,
+      modelSource: model.source,
+      modelSourceIndex: model.sourceIndex,
+      modelResolved: model.resolved,
+      modelOptions,
+      modelLabel: model.label,
+    };
+    if (resolver === undefined) {
+      fallbackResolvers.set(snapshot, activeResolver);
+    }
+    return snapshot;
+  }
+  const snapshot = createUpdatedSnapshot({
+    previous,
+    sessionId,
+    messages,
+    modelOptions,
+    optionList,
+    resolver: activeResolver,
+  });
+  if (resolver === undefined) {
+    fallbackResolvers.set(snapshot, activeResolver);
+  }
+  return snapshot;
 }

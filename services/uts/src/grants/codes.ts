@@ -4,6 +4,7 @@ import {
   KILO_EXTENSION_CLIENT_ID,
   KILO_MCP_AUDIENCE as MCP_AUDIENCE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE as MCP_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
   isOidcScope,
   oidcClaimsOf,
@@ -275,6 +276,15 @@ export async function issueCode(
   ) {
     return { outcome: 'grant_limit' };
   }
+  const mobileBrowserVerified = input.mobileBrowserVerified === true;
+  if (
+    mobileBrowserVerified &&
+    (client.kind !== 'first_party' ||
+      client.clientId !== KILO_MOBILE_CLIENT_ID ||
+      browserSessionId === null)
+  ) {
+    return { outcome: 'access_denied' };
+  }
   const provenAuthTime =
     browserSessionId === null
       ? (input.provenAuthTime?.toISOString() ?? null)
@@ -283,7 +293,7 @@ export async function issueCode(
     code_hash, client_id, client_kind, account_id, browser_session_id, redirect_uri, resources, scopes,
     org_id, code_challenge, dpop_jkt, auth_time, amr, expires_at, consent_id,
     selected_sso_connection, selected_sso_organization, selected_sso_activation, service_account_id,
-    nonce, authorization_details, proven_auth_time
+    nonce, authorization_details, proven_auth_time, mobile_browser_verified
   ) VALUES (${input.codeHash}, ${client.clientId}, ${clientKind}, ${accountId}, ${browserSessionId},
     ${redirectUri}, ${sql.param(audiences)}::uts.audience[], ${sql.param(scopes)}::text[], ${orgId},
     ${input.codeChallenge}, ${client.kind === 'first_party' ? client.dpopJkt : null}, ${input.authTime},
@@ -293,7 +303,7 @@ export async function issueCode(
     ${proof?.connection ?? null}, ${proof?.organization ?? null}, ${proof?.activation ?? null},
     ${delegatedServiceAccountId}, ${oidc ? (input.nonce ?? null) : null},
     ${authorizationDetails === null ? null : JSON.stringify(authorizationDetails)}::jsonb,
-    ${provenAuthTime})`);
+    ${provenAuthTime}, ${mobileBrowserVerified})`);
   await writeAuditEvent(tx, {
     environment: input.environment,
     type: 'ai.kilo.uts.authorization_code.issued',
@@ -308,6 +318,7 @@ export async function issueCode(
       scopes,
       audiences: scopes.map(scope => scope.split(':', 1)[0]),
       org: orgId,
+      ...(mobileBrowserVerified ? { mobileBrowserVerified: true } : {}),
     },
   });
   return { outcome: 'issued', orgRole: role };

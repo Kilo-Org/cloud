@@ -1,6 +1,7 @@
 import {
   KILO_MOBILE_CLIENT_ID,
   UTS_ATTESTATION_PARAMS,
+  UTS_ATTESTATION_REFUSAL_HEADER,
   UTS_MAX_ATTESTATION_CHARS,
   UtsAttestationTypeSchema,
   type UtsAttestationType,
@@ -441,6 +442,7 @@ export function secondsUntilPacificMidnight(now: number): number {
 function responseForClaim(claim: Exclude<ClaimResult, { outcome: 'claimed' }>): GateOutcome {
   switch (claim.outcome) {
     case 'attested':
+    case 'browser_verified':
     case 'reused':
       return { status: 'exchange' };
     case 'proof_required':
@@ -449,7 +451,9 @@ function responseForClaim(claim: Exclude<ClaimResult, { outcome: 'claimed' }>): 
     case 'busy':
       return temporarilyUnavailable();
     case 'refused':
-      return oauthError('invalid_grant', 400, 'the device attestation was refused');
+      return oauthError('invalid_grant', 400, 'the device attestation was refused', {
+        [UTS_ATTESTATION_REFUSAL_HEADER]: '1',
+      });
     case 'invalid_grant':
       return oauthError('invalid_grant', 400, 'the grant is invalid, expired or revoked');
   }
@@ -460,7 +464,9 @@ function responseForSettle(outcome: SettleOutcome): GateOutcome {
     case 'attested':
       return { status: 'exchange' };
     case 'refused':
-      return oauthError('invalid_grant', 400, 'the device attestation was refused');
+      return oauthError('invalid_grant', 400, 'the device attestation was refused', {
+        [UTS_ATTESTATION_REFUSAL_HEADER]: '1',
+      });
     case 'key_known':
       // An attestation of a key UTS holds already: the app uses that key with assertions, or
       // attests a new one; this code stays usable.

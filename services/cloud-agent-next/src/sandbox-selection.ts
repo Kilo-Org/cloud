@@ -8,18 +8,25 @@ import {
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { withTimeout } from '@kilocode/worker-utils';
 import {
-  CLOUDFLARE_SANDBOX_SMALL_NATIVE_ALLOCATION,
+  KILO_HOSTED_REVIEW_COMPUTE_REASON,
   SELECTABLE_SANDBOX_ALLOCATIONS,
   getSandboxAllocation,
   getSandboxAllocationInstance,
   getSandboxAllocationProvider,
   getSandboxAllocationRequest,
   isSandboxAllocationAvailable,
+  isSelectableSandboxAllocation,
+  normalizeSandboxAllocation,
+  reviewComputeAllocationReason,
   type CloudflareContainersInstance,
   type SandboxAllocation,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
+import {
+  egressRequestSupported,
+  providerSupports,
+  type EgressRequest,
+} from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import { PROVIDER_DESCRIPTORS } from './shared/sandbox-provider.js';
 import { getDefaultSandboxDestination, isOrgInList } from './sandbox-id.js';
 import {
@@ -50,6 +57,18 @@ function eligibilityOwnerFor(
   return owner.orgId === undefined ? {} : { orgId: owner.orgId };
 }
 
+/** Selectable saved allocations whose provider supports the requested egress policy. */
+export function eligibleSavedSandboxAllocations(
+  candidates: readonly (string | undefined)[],
+  runtime: EgressRequest | undefined
+): SandboxAllocation[] {
+  return candidates
+    .filter(isSelectableSandboxAllocation)
+    .filter(allocation =>
+      egressRequestSupported(getSandboxAllocationProvider(allocation), runtime ?? {})
+    );
+}
+
 export const RETIRED_SANDBOX_ALLOCATION_MESSAGE =
   'This sandbox allocation has been retired. Choose one of the available allocations.';
 
@@ -60,12 +79,7 @@ export const RETIRED_SANDBOX_ALLOCATION_MESSAGE =
  * default.
  */
 export function isRetiredSandboxAllocation(allocation: SandboxAllocation): boolean {
-  return (
-    allocation === 'cloudflare-shared' ||
-    allocation === 'isolated-standard' ||
-    allocation === 'vercel-small' ||
-    allocation === 'vercel-large'
-  );
+  return !isSelectableSandboxAllocation(normalizeSandboxAllocation(allocation));
 }
 
 /**
@@ -77,8 +91,7 @@ export function isRetiredSandboxAllocation(allocation: SandboxAllocation): boole
  */
 export type SandboxAllocationCapability = 'review' | 'remediation';
 
-export const KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE =
-  'Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.';
+export { KILO_HOSTED_REVIEW_COMPUTE_REASON as KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE };
 
 /** Uncharged default runs do not grant access to selectable sizes or the managed API. */
 export function billingAllowsManagedSelection(admission: BillingPolicyAdmission): boolean {
@@ -93,8 +106,10 @@ export function sandboxAllocationProviderCapabilityReason(
   const provider = getSandboxAllocationProvider(allocation);
   // A review runs on the dedicated Kilo review container or the customer's own
   // BYOC compute. Kilo-hosted container sizes are not a review choice.
-  if (capability === 'review' && provider === 'cloudflare-containers') {
-    return KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE;
+  if (capability === 'review') {
+    const reviewReason = reviewComputeAllocationReason(allocation);
+    if (reviewReason === undefined) return undefined;
+    if (reviewReason === KILO_HOSTED_REVIEW_COMPUTE_REASON) return reviewReason;
   }
   if (providerSupports(provider, 'scmCliTools')) return undefined;
   const { label } = PROVIDER_DESCRIPTORS[provider];
@@ -368,8 +383,7 @@ export async function assertSandboxAllocationAvailable(
     });
   }
   if (isSandboxAllocationAvailable(capabilities, allocation)) return;
-  const effectiveAllocation =
-    allocation === 'cloudflare-single' ? CLOUDFLARE_SANDBOX_SMALL_NATIVE_ALLOCATION : allocation;
+  const effectiveAllocation = normalizeSandboxAllocation(allocation);
   const option = capabilities.options.find(
     candidate => getSandboxAllocation(candidate.allocation) === effectiveAllocation
   );

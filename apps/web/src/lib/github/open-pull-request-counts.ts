@@ -751,21 +751,6 @@ function setTeamInteractionCache(cacheKey: string, value: PullRequestTeamInterac
   }
 }
 
-export function invalidatePullRequestInteractionCache(options?: {
-  repoId?: string;
-  prNumber?: number;
-}): void {
-  if (!options || (options.repoId === undefined && options.prNumber === undefined)) {
-    teamCommentedCache.clear();
-    return;
-  }
-  for (const key of [...teamCommentedCache.keys()]) {
-    if (options.repoId !== undefined && !key.startsWith(`${options.repoId}:`)) continue;
-    if (options.prNumber !== undefined && !key.endsWith(`:${options.prNumber}`)) continue;
-    teamCommentedCache.delete(key);
-  }
-}
-
 function isClassifiedReviewState(state: string): boolean {
   return state === 'APPROVED' || state === 'CHANGES_REQUESTED' || state === 'COMMENTED';
 }

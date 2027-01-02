@@ -43,6 +43,7 @@ import {
   type FindingRepositoryResolution,
 } from './repository-identity.js';
 import {
+  findingMatchesOwner,
   resolveSecurityAgentModels,
   SECURITY_ANALYSIS_OWNER_CAP,
   type QueueOwner,
@@ -94,15 +95,6 @@ function commandOwner(command: ManualAnalysisStartCommand): QueueOwner {
   return command.owner.organizationId
     ? { type: 'org', id: command.owner.organizationId }
     : { type: 'user', id: command.owner.userId ?? command.actorUserId };
-}
-
-function findingMatchesOwner(
-  finding: Pick<SecurityFindingRecord, 'owned_by_organization_id' | 'owned_by_user_id'>,
-  owner: QueueOwner
-): boolean {
-  return owner.type === 'org'
-    ? finding.owned_by_organization_id === owner.id
-    : finding.owned_by_user_id === owner.id;
 }
 
 type ManualAnalysisRepository = { token: string; githubRepo: string };

@@ -42,6 +42,10 @@ const mergeOperationKeyMock = vi.hoisted(() => ({
   clearMergeOperationKeys: vi.fn(),
 }));
 
+const replyDraftCacheMock = vi.hoisted(() => ({
+  clearReplyDraftCache: vi.fn(),
+}));
+
 const startAgentRuntimeMock = vi.hoisted(() => ({
   rotateKey: vi.fn(),
 }));
@@ -125,6 +129,7 @@ vi.mock('@/lib/system-search-collect', () => systemSearchCollectMock);
 // The draft map has no reader outside a mounted form, so the boundary's call is
 // spied here; the store's own behavior is pinned in `lib/form-draft.mounted.test.tsx`.
 vi.mock('@/lib/form-draft', () => formDraftMock);
+vi.mock('@/lib/persist/reply-draft-cache', () => replyDraftCacheMock);
 
 // The retained merge intent keys live in a module-level store; the boundary's
 // call is spied here and the store's own behavior is pinned in
@@ -189,10 +194,10 @@ import {
   writeSession,
 } from '@/lib/ssh/session/session-store';
 import { trackInFlightConnect, waitForSshClear } from '@/lib/ssh/session/native-teardown';
-import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
+import { SSH_SESSION_OWNER_KEY, SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY } from '@/lib/storage-keys';
 import {
-  clearSystemSearchIndexOnSignedOutLaunch,
   clearSessionScopedState,
+  clearSystemSearchIndexOnSignedOutLaunch,
 } from './session-scoped-state';
 import {
   markNeedsInputPosted,
@@ -289,7 +294,7 @@ const fakeFs = vi.hoisted(() => {
 const mocks = vi.hoisted(() => ({
   clearClipboardImages: vi.fn(),
   clearLiveSessionFilterCache: vi.fn(),
-  clearChatBackends: vi.fn(),
+  clearProjectOptionCache: vi.fn(),
   forgetMcpState: vi.fn(),
   waitForMcpStateClears: vi.fn<() => Promise<void>>(),
   clearFilePartCache: vi.fn(),
@@ -299,14 +304,10 @@ const mocks = vi.hoisted(() => ({
   clearSessionAutoApprove: vi.fn(),
   clearUserSessionTitles: vi.fn(),
   clearToolCardImageCache: vi.fn(),
-  clearRemoteMcpServers: vi.fn(),
-  clearSettingsToolsEnabled: vi.fn(),
   clearTrustedHosts: vi.fn(),
   waitForTrustedHostsClear: vi.fn<() => Promise<void>>(),
   clearTrustedImageHosts: vi.fn(),
   waitForTrustedImageHostsClear: vi.fn<() => Promise<void>>(),
-  clearRepoSelectionSenders: vi.fn(),
-  clearCouncilSaveSenders: vi.fn(),
   clearReviewConfigSaveSenders: vi.fn(),
   clearLauncherSurfaces: vi.fn(),
   clearLastOpenedSession: vi.fn(),
@@ -314,6 +315,8 @@ const mocks = vi.hoisted(() => ({
   clearLastRoute: vi.fn(),
   waitForLastRouteClear: vi.fn<() => Promise<void>>(),
   notifyArtifactsChanged: vi.fn(),
+  setArtifactsProviderFenced: vi.fn(),
+  isArtifactsProviderFenced: vi.fn<() => boolean>(),
   reapTempFiles: vi.fn(),
   resetArtifactMirrorSyncState: vi.fn(),
 }));
@@ -337,6 +340,9 @@ vi.mock('@/lib/document-preview', () => ({
 // call is observed through this spy, and the filter suite pins what it caches.
 vi.mock('@/components/agents/live-session-filters', () => ({
   clearLiveSessionFilterCache: mocks.clearLiveSessionFilterCache,
+}));
+vi.mock('@/components/agents/session-list-helpers', () => ({
+  clearProjectOptionCache: mocks.clearProjectOptionCache,
 }));
 vi.mock('@/components/agents/markdown-image-confirm', () => ({
   clearMarkdownImageConfirmMemory: mocks.clearMarkdownImageConfirmMemory,
@@ -373,30 +379,14 @@ vi.mock('@/lib/hooks/use-trusted-image-hosts', () => ({
 vi.mock('@/lib/temp-file-registry', () => ({ reapTempFiles: mocks.reapTempFiles }));
 // Account-boundary MCP teardown is centralized in sign-out; its own suite pins
 // the full set of caches and stores it clears, while the cold-launch test below
-// still observes the individual durable clears it re-runs.
+// observes the shared durable clears it re-runs.
 vi.mock('@/lib/chat/sign-out', () => ({
   forgetMcpState: mocks.forgetMcpState,
   waitForMcpStateClears: mocks.waitForMcpStateClears,
 }));
-vi.mock('@/lib/chat/remote-mcp-store', () => ({
-  clearRemoteMcpServers: mocks.clearRemoteMcpServers,
-}));
-// The backend store reaches native crypto and SecureStore. Its own tests cover
-// credential removal across account changes.
-vi.mock('@/lib/chat/backend-store', () => ({
-  clearChatBackends: mocks.clearChatBackends,
-}));
-vi.mock('@/lib/chat/settings-tools-switch', () => ({
-  clearSettingsToolsEnabled: mocks.clearSettingsToolsEnabled,
-}));
-// The debounced repository-selection send state is a separate module, so the
-// boundary suite observes the clear through this spy.
-vi.mock('@/lib/hooks/repo-selection-senders', () => ({
-  clearRepoSelectionSenders: mocks.clearRepoSelectionSenders,
-}));
-vi.mock('@/lib/hooks/council-save-senders', () => ({
-  clearCouncilSaveSenders: mocks.clearCouncilSaveSenders,
-}));
+// The unified debounced review-config send registry owns general config,
+// repository-selection, and council state, so the boundary suite observes one
+// clear through this spy.
 vi.mock('@/lib/hooks/review-config-save-senders', () => ({
   clearReviewConfigSaveSenders: mocks.clearReviewConfigSaveSenders,
 }));
@@ -417,6 +407,8 @@ vi.mock('@/lib/last-route', () => ({
 }));
 vi.mock('@/lib/artifacts/artifact-provider-native', () => ({
   notifyArtifactsChanged: mocks.notifyArtifactsChanged,
+  setArtifactsProviderFenced: mocks.setArtifactsProviderFenced,
+  isArtifactsProviderFenced: mocks.isArtifactsProviderFenced,
 }));
 // The engine's memo reset is observed through this spy; its own suite covers
 // what the reset does to a later run.
@@ -429,7 +421,9 @@ const SESSION_MEMBERS = [
   mocks.clearTrustedHosts,
   mocks.clearTrustedImageHosts,
   mocks.clearMarkdownImageConfirmMemory,
+  replyDraftCacheMock.clearReplyDraftCache,
   mocks.clearLiveSessionFilterCache,
+  mocks.clearProjectOptionCache,
   mocks.clearToolCardImageCache,
   mocks.clearFilePartCache,
   mocks.clearDocumentPreviewCache,
@@ -438,8 +432,6 @@ const SESSION_MEMBERS = [
   mocks.clearSessionAutoApprove,
   mocks.clearUserSessionTitles,
   mocks.forgetMcpState,
-  mocks.clearRepoSelectionSenders,
-  mocks.clearCouncilSaveSenders,
   mocks.clearReviewConfigSaveSenders,
   shareMock.clearAccountStagedSharePayloads,
   shareMock.clearAccountStagedShareNavigation,
@@ -477,6 +469,7 @@ beforeEach(async () => {
   mocks.waitForTrustedImageHostsClear.mockResolvedValue(undefined);
   mocks.waitForLastOpenedSessionClear.mockResolvedValue(undefined);
   mocks.waitForLastRouteClear.mockResolvedValue(undefined);
+  mocks.isArtifactsProviderFenced.mockReturnValue(false);
   fakeFs.deleted.length = 0;
   fakeFs.state.rootExists = true;
   fakeFs.state.cacheDirs.clear();
@@ -794,6 +787,17 @@ describe('clearSessionScopedState', () => {
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
   });
 
+  it('drops the stored system search organization evidence', async () => {
+    secureStoreMock.items.set(
+      SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY,
+      JSON.stringify({ version: 1, organizations: ['org-1'] })
+    );
+
+    await clearSessionScopedState();
+
+    expect(secureStoreMock.items.has(SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY)).toBe(false);
+  });
+
   it('drops the OS launcher surfaces and the durable last-session records', () => {
     // The shortcuts/tile labels and the two records belong to the account that
     // wrote them, and both boundaries drop them with the other account-scoped
@@ -877,25 +881,54 @@ describe('clearSessionScopedState', () => {
     });
   });
 
-  it('stays synchronous and reports a rejected native clear instead of swallowing it', async () => {
+  it('starts the native clear synchronously, reports its rejection, clears everything else, and rejects', async () => {
     const failure = new Error('The system search index failed with code 2.');
     nativeSearchMock.clearSystemSearchIndex.mockRejectedValue(failure);
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    const clearing = clearSessionScopedState();
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
 
-    // The fire-and-forget clear owns its own rejection handler: the failure is
-    // reported, never left unhandled (an unhandled rejection fails this file).
-    await vi.waitFor(() => {
-      expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
-        error: failure,
-        level: 'warning',
-        tags: { 'error.subsystem': 'system-search', 'error.operation': 'clear' },
-        fingerprint: ['system-search', 'clear'],
-      });
+    await expect(clearing).rejects.toBe(failure);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'system-search', 'error.operation': 'clear' },
+      fingerprint: ['system-search', 'clear'],
     });
+    expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+    expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects when the native clear throws synchronously and still clears the rest', async () => {
+    const failure = new Error('The system search index refused the clear.');
+    nativeSearchMock.clearSystemSearchIndex.mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    const clearing = clearSessionScopedState();
+    expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+
+    await expect(clearing).rejects.toBe(failure);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'system-search', 'error.operation': 'clear' },
+      fingerprint: ['system-search', 'clear'],
+    });
+    expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+    expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an unanswered native clear without reporting it and keeps clearing', async () => {
+    const timeout = Object.assign(new Error('The system search index did not respond.'), {
+      code: 'ERR_SYSTEM_SEARCH_TIMEOUT',
+    });
+    nativeSearchMock.clearSystemSearchIndex.mockRejectedValue(timeout);
+
+    await expect(clearSessionScopedState()).rejects.toBe(timeout);
+    expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+    expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
+    expect(telemetryMock.captureTelemetry).not.toHaveBeenCalled();
   });
 });
 
@@ -912,13 +945,21 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     for (const clear of [
       mocks.clearTrustedHosts,
       mocks.clearTrustedImageHosts,
-      mocks.clearRemoteMcpServers,
-      mocks.clearChatBackends,
-      mocks.clearSettingsToolsEnabled,
+      mocks.forgetMcpState,
+      mocks.clearUserSessionTitles,
       mocks.clearLastOpenedSession,
       mocks.clearLastRoute,
     ]) {
       expect(clear).toHaveBeenCalledTimes(1);
+    }
+    for (const wait of [
+      mocks.waitForTrustedHostsClear,
+      mocks.waitForTrustedImageHostsClear,
+      mocks.waitForMcpStateClears,
+      mocks.waitForLastOpenedSessionClear,
+      mocks.waitForLastRouteClear,
+    ]) {
+      expect(wait).toHaveBeenCalledTimes(1);
     }
   });
 
@@ -928,6 +969,19 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     // Siri for the whole signed-out window.
     clearSystemSearchIndexOnSignedOutLaunch();
     expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-runs the stored system search organization evidence delete for the signed-out launch', async () => {
+    secureStoreMock.items.set(
+      SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY,
+      JSON.stringify({ version: 1, organizations: ['org-1'] })
+    );
+
+    clearSystemSearchIndexOnSignedOutLaunch();
+
+    await vi.waitFor(() => {
+      expect(secureStoreMock.items.has(SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY)).toBe(false);
+    });
   });
 
   it('re-runs the OS launcher-surface clear for the signed-out launch', () => {

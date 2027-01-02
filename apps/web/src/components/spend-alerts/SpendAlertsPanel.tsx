@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useId, useState, type ReactNode } from 'react';
-import { skipToken, useMutation, useQuery } from '@tanstack/react-query';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { AlertCircle, ExternalLink } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -30,12 +30,10 @@ import {
   SPEND_ALERT_WINDOW_HOURS,
   WINDOW_LABELS,
   derivePanelView,
-  draftAfterSave,
   panelControlsVisible,
   pushChannelNote,
   pushControlDisabled,
   scopeLine,
-  toDraft,
   toSaveInput,
   type SpendAlertFieldErrors,
   type SpendAlertRuleDraft,
@@ -100,35 +98,25 @@ export type SpendAlertsPanelProps = {
 export function SpendAlertsPanel({ organizationId, callerRole }: SpendAlertsPanelProps) {
   const trpc = useTRPC();
   const fieldId = useId();
-  const [draft, setDraft] = useState<SpendAlertsDraft | null>(null);
+  const scopeKey = organizationId ?? '';
+  const [edit, setEdit] = useState<{ scope: string; draft: SpendAlertsDraft } | null>(null);
+  const queryClient = useQueryClient();
+  const saveRequestId = useRef(0);
 
   // A non-billing caller never has settings to read: skip the query rather than
   // asking the server for an answer the panel will not render.
   const roleCanManage = callerRole === undefined || canManageOrganizationBilling(callerRole);
+  const queryInput = organizationId ? { organizationId } : {};
 
-  const query = useQuery(
-    trpc.spendAlerts.get.queryOptions(
-      roleCanManage ? (organizationId ? { organizationId } : {}) : skipToken
-    )
-  );
+  const query = useQuery(trpc.spendAlerts.get.queryOptions(roleCanManage ? queryInput : skipToken));
 
-  const saveMutation = useMutation(
-    trpc.spendAlerts.save.mutationOptions({
-      onSuccess: () => {
-        toast.success(SPEND_ALERTS_SAVED);
-        // The save also writes the viewer's push category column, so re-read it
-        // to keep the channel-agreement note honest.
-        void query.refetch();
-      },
-    })
-  );
+  const saveMutation = useMutation(trpc.spendAlerts.save.mutationOptions({}));
 
-  // Seed the editable draft once; a background refetch must not discard edits.
+  // A local edit belongs to the scope that made it; switching scopes drops it so
+  // returning to the old scope cannot restore a stale draft.
   useEffect(() => {
-    const data = query.data;
-    if (data === undefined) return;
-    setDraft(current => current ?? toDraft(data));
-  }, [query.data]);
+    setEdit(null);
+  }, [scopeKey]);
 
   const view = derivePanelView(
     { isLoading: query.isLoading, isError: query.isError, data: query.data },
@@ -196,7 +184,10 @@ export function SpendAlertsPanel({ organizationId, callerRole }: SpendAlertsPane
     );
   }
 
-  const currentDraft = draft ?? view.draft;
+  // Derive untouched fields from the latest query data; only an edit made in
+  // the active scope overrides the server draft.
+  const activeEdit = edit !== null && edit.scope === scopeKey ? edit.draft : null;
+  const currentDraft = activeEdit ?? view.draft;
   const validation = toSaveInput(currentDraft);
   const masterOff = !currentDraft.enabled;
   // Off with a saved row is not the empty state: its switch, its rules and Save
@@ -215,7 +206,7 @@ export function SpendAlertsPanel({ organizationId, callerRole }: SpendAlertsPane
   const updateDraft = (next: SpendAlertsDraft) => {
     // An edit invalidates a save failure the caller has not retried yet.
     saveMutation.reset();
-    setDraft(next);
+    setEdit({ scope: scopeKey, draft: next });
   };
 
   const updateRule = (kind: SpendAlertRuleKind, patch: Partial<SpendAlertRuleDraft>) => {
@@ -234,10 +225,25 @@ export function SpendAlertsPanel({ organizationId, callerRole }: SpendAlertsPane
     // observer and a second `mutate` moves it to the newer call, so the older
     // response is dropped instead of overwriting the newer draft.
     const submitted = currentDraft;
+    const requestId = ++saveRequestId.current;
     saveMutation.mutate(
       organizationId ? { organizationId, ...validation.input } : validation.input,
       {
-        onSuccess: saved => setDraft(current => draftAfterSave(current, submitted, saved)),
+        onSuccess: saved => {
+          // Ignore a superseded response: adopting its payload would overwrite
+          // the cache with values older than the latest save in flight.
+          if (requestId !== saveRequestId.current) return;
+          toast.success(SPEND_ALERTS_SAVED);
+          // The save returns the complete updated payload, including the viewer's
+          // push category, so seed the active scope's cache directly instead of
+          // refetching the rolling spend rollup.
+          queryClient.setQueryData(trpc.spendAlerts.get.queryKey(queryInput), saved);
+          setEdit(current => {
+            if (current === null) return null;
+            if (current.scope !== scopeKey) return current;
+            return current.draft === submitted ? null : current;
+          });
+        },
       }
     );
   };

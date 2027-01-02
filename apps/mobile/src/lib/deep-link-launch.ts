@@ -17,6 +17,7 @@ import { isRemovedMobileDeepLink } from './deep-link-policy';
 import { parsePendingDeepLinkRecord, type PendingDeepLinkRecord } from './deep-link-record';
 import { currentRouteHref } from './current-route-href';
 import { opensDestination, shellRouteHref } from './deep-link-destination';
+import { chainSave } from './hooks/save-chain';
 import { PENDING_DEEP_LINK_KEY } from './storage-keys';
 import { hasAppScheme, isSystemSearchFamilyLink } from './system-search-families';
 
@@ -220,19 +221,15 @@ function getSecureStore(): SecureStoreLike {
   return require('expo-secure-store') as SecureStoreLike;
 }
 
-// Serializes every SecureStore write to PENDING_DEEP_LINK_KEY through one FIFO
-// chain so a later delete (consume or sign-out) always lands after an earlier
-// persist. Each write stays fire-and-forget from the caller's view, but chains
-// onto the previous write so call order is preserved.
-let pendingDeepLinkWriteChain: Promise<void> = Promise.resolve();
-
+// Serializes every SecureStore write and delete for PENDING_DEEP_LINK_KEY through
+// the shared per-key FIFO chain, so persist, consume, and sign-out's delete run
+// in call order across modules. Each mutation stays fire-and-forget from the
+// caller's view; failures are reported to Sentry and never reject.
 function enqueuePendingDeepLinkWrite(write: () => Promise<void>): void {
-  const previous = pendingDeepLinkWriteChain;
-  pendingDeepLinkWriteChain = (async () => {
+  void (async () => {
     try {
-      await previous;
-      await write();
-    } catch (error) {
+      await chainSave(PENDING_DEEP_LINK_KEY, write);
+    } catch (error: unknown) {
       Sentry.captureException(error, {
         tags: { 'error.subsystem': 'deep_link', 'error.operation': 'write_pending_link' },
       });
@@ -652,7 +649,6 @@ export function _resetDeepLinkLaunchForTests(): void {
   currentDeepLinkUserId = null;
   deepLinkUserSettled = false;
   deferredSystemSearchHref = null;
-  pendingDeepLinkWriteChain = Promise.resolve();
 }
 
 /** Test-only: stub the synchronous launch-URL reader without loading expo-linking. */

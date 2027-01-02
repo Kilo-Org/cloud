@@ -297,6 +297,22 @@ describe('hasCopyableText', () => {
     }
   });
 
+  it('counts a truncated-payload notice as copyable content', () => {
+    const part = {
+      ...makeToolPart('pending_tool', { status: 'pending', input: {}, raw: '' }),
+      cloudDetail: {
+        version: 1,
+        revision: 2,
+        omitted: ['output'],
+        omittedCount: 1,
+        omittedBytes: 4096,
+      },
+    } as unknown as ToolPart;
+    const parts = [part];
+    expect(collectCopyableText(message(parts)).length).toBeGreaterThan(0);
+    expect(hasCopyableText(message(parts))).toBe(true);
+  });
+
   it('is true for a long streamed reasoning part without joining it', () => {
     const long = 'x'.repeat(250_000);
     expect(hasCopyableText(message([makeReasoningPart({ text: long })]))).toBe(true);

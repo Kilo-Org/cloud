@@ -8,6 +8,7 @@ import { renderWithProviders } from '@/test/render-with-providers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PartDetailSheet } from './part-detail-sheet';
+import { ToolAttachmentSessionContext } from './tool-attachment-session-context';
 
 type Renderer = Awaited<ReturnType<typeof renderWithProviders>>['renderer'];
 type Instance = Renderer['root'];
@@ -15,8 +16,10 @@ type Instance = Renderer['root'];
 const cache = vi.hoisted(() => new Map<string, string>());
 vi.mock('./tool-card-image-cache', () => ({
   isToolCardImagePending: () => false,
-  useToolCardImageUri: (id: string) => cache.get(id),
+  useToolCardImageUri: (sessionId: string | null, id: string) =>
+    sessionId === null ? undefined : cache.get(id),
 }));
+vi.mock('@shopify/flash-list', () => ({ FlashList: 'FlashList' }));
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false },
   Modal: 'Modal',
@@ -120,7 +123,11 @@ function makePart(state = completedState): ToolPart {
   };
 }
 function sheet(part: ToolPart, visible = true) {
-  return createElement(PartDetailSheet, { part, visible, onClose: vi.fn<() => void>() });
+  return createElement(
+    ToolAttachmentSessionContext.Provider,
+    { value: 's1' },
+    createElement(PartDetailSheet, { part, visible, onClose: vi.fn<() => void>() })
+  );
 }
 async function mount(part: ToolPart) {
   const result = await renderWithProviders(sheet(part));

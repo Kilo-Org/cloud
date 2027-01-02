@@ -1,4 +1,4 @@
-import { type Ref, useEffect } from 'react';
+import { memo, type Ref, useEffect } from 'react';
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import Animated, { Extrapolation, interpolate, useAnimatedStyle } from 'react-native-reanimated';
 import { View } from 'react-native';
@@ -15,6 +15,8 @@ import { WorkingIndicator } from '@/components/agents/working-indicator';
 import { BlurBar } from '@/components/ui/blur-bar';
 import { announceForA11y } from '@/lib/a11y/announce';
 import { CREDITS_FAILURE_KEY } from '@/lib/chat/backend-target';
+import { liveAnswerMessage } from '@/lib/chat/turns';
+import { useChatAnswer } from '@/lib/chat/use-chat';
 import { type AddCreditsDestination } from '@/lib/credits/add-credits-destination';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
@@ -31,7 +33,11 @@ async function noSessionChange(): Promise<boolean> {
 async function noSessionExit(): Promise<void> {}
 /* eslint-enable require-await, @typescript-eslint/require-await, no-empty-function */
 
+const MemoizedChatComposer = memo(ChatComposer);
+
 type ChatComposerAreaProps = {
+  /** The chat whose live answer drives the working row's status. */
+  sessionId: string;
   /** The harness chat state the area draws its status from. */
   status: 'opening' | 'idle' | 'working';
   /** The transcript the working row names its current step from. */
@@ -66,6 +72,7 @@ type ChatComposerAreaProps = {
  * failure row, and the composer.
  */
 export function ChatComposerArea({
+  sessionId,
   status,
   messages,
   failureKey,
@@ -119,7 +126,7 @@ export function ChatComposerArea({
           while a reply is generating, so an idle chat ends at the composer. */}
       {status === 'working' ? (
         <View className="bg-background">
-          <WorkingIndicator messages={messages} isStreaming announceInitial={false} />
+          <LiveWorkingIndicator sessionId={sessionId} messages={messages} />
         </View>
       ) : null}
 
@@ -131,7 +138,7 @@ export function ChatComposerArea({
         />
       ) : null}
 
-      <ChatComposer
+      <MemoizedChatComposer
         barClassName="border-t-0"
         toolbarClassName="pb-1"
         controlRef={composerControlRef}
@@ -159,5 +166,26 @@ export function ChatComposerArea({
         <Animated.View testID="chat-composer-inset" style={composerInset} />
       </BlurBar>
     </>
+  );
+}
+
+/**
+ * The working row isolates the live answer subscription: streaming tokens
+ * update this row's status and announcements without re-rendering the
+ * composer or the settled chat screen.
+ */
+function LiveWorkingIndicator({
+  sessionId,
+  messages,
+}: Readonly<{ sessionId: string; messages: StoredMessage[] }>) {
+  const answering = useChatAnswer(sessionId);
+  const liveMessage = liveAnswerMessage(sessionId, answering);
+  return (
+    <WorkingIndicator
+      messages={messages}
+      liveMessage={liveMessage}
+      isStreaming
+      announceInitial={false}
+    />
   );
 }

@@ -10,6 +10,7 @@
 // the inner view) clears the device safe area. The two are separate because the
 // lift view owns its own padding slot.
 
+import { type ReactNode } from 'react';
 import { MessageSquarePlus } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -21,6 +22,24 @@ import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useDetailScreenBottomPadding } from '@/lib/screen-insets';
+
+type LiftedPrCommentCtaProps = Readonly<{
+  children: ReactNode;
+}>;
+
+/**
+ * The keyboard-aware wrapper around the bar. Mounted only while the lift is
+ * active so gated-off bars never hold a global keyboard subscription, and
+ * selecting only `height` keeps unrelated keyboard-state changes from
+ * re-rendering the bar.
+ */
+function LiftedPrCommentCta({ children }: LiftedPrCommentCtaProps) {
+  const { bottom } = useSafeAreaInsets();
+  const keyboardHeight = useKeyboardState(state => state.height);
+  return (
+    <KeyboardLiftView height={Math.max(0, keyboardHeight - bottom)}>{children}</KeyboardLiftView>
+  );
+}
 
 type PrCommentCtaProps = Readonly<{
   onPress: () => void;
@@ -39,8 +58,6 @@ export function PrCommentCta({ onPress, keyboardLift }: PrCommentCtaProps) {
   const { t } = useTranslation();
   const colors = useThemeColors();
   const bottomPadding = useDetailScreenBottomPadding();
-  const { bottom } = useSafeAreaInsets();
-  const { height: keyboardHeight } = useKeyboardState();
   const bar = (
     <View className="px-4 pt-3" style={{ paddingBottom: bottomPadding }}>
       <Button
@@ -59,9 +76,5 @@ export function PrCommentCta({ onPress, keyboardLift }: PrCommentCtaProps) {
   // reduced by that inset and the button never floats a navigation-bar height
   // above the keyboard. The lift itself comes from the keyboard's own state, so
   // it cannot fall short of a container frame the platform reported late.
-  return keyboardLift ? (
-    <KeyboardLiftView height={Math.max(0, keyboardHeight - bottom)}>{bar}</KeyboardLiftView>
-  ) : (
-    bar
-  );
+  return keyboardLift ? <LiftedPrCommentCta>{bar}</LiftedPrCommentCta> : bar;
 }

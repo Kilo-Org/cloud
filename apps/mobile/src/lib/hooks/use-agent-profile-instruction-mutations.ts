@@ -6,7 +6,12 @@ import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   invalidateAgentProfileLists,
   invalidateAgentProfileSection,
+  invalidateAgentProfileSectionToggle,
   invalidateAgentProfileSummary,
+  markOptimisticBurstDirty,
+  scopedMutationKey,
+  settleOptimisticBurst,
+  trackOptimisticBurst,
   withOrganization,
   withRowEnabled,
 } from '@/lib/hooks/agent-profile-mutation-helpers';
@@ -32,20 +37,6 @@ type InstructionToggleContext = {
   epoch: number;
   previousEnabled: boolean | undefined;
 };
-
-/** In-flight toggles for one instruction row, so a superseded failure still reconciles. */
-type InstructionToggleBurst = {
-  epoch: number;
-  pending: Set<number>;
-  dirty: boolean;
-};
-
-/**
- * Shared across every mounted hook instance so a failure in one instance's
- * burst still reaches the latest mutation's reconciliation in another. The
- * epoch ties each burst to the account that started it.
- */
-const instructionToggleBursts = new Map<string, InstructionToggleBurst>();
 
 /**
  * Every mutation the profile Instructions screen calls. A failed call toasts
@@ -77,6 +68,13 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
       organizationId,
     });
   };
+  const invalidateToggle = (profileId: string) => {
+    invalidateAgentProfileSectionToggle(queryClient, trpc.agentProfiles, {
+      section: 'instructions',
+      profileId,
+      organizationId,
+    });
+  };
   const invalidateInstruction = (profileId: string, instructionId: string) => {
     void queryClient.invalidateQueries({
       queryKey: trpc.agentProfiles.instruction.queryKey({
@@ -94,21 +92,16 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
     context: InstructionToggleContext,
     variables: { profileId: string; instructionId: string }
   ) => {
-    const burst = instructionToggleBursts.get(context.mutationKey);
-    if (!burst || burst.epoch !== context.epoch) {
-      return;
-    }
-    burst.pending.delete(context.generation);
-    if (burst.pending.size > 0) {
-      return;
-    }
-    instructionToggleBursts.delete(context.mutationKey);
-    if (!burst.dirty || !isCurrentAuthEpoch(context.epoch)) {
-      return;
-    }
-    // One reconciliation for the whole failed burst restores server truth.
-    invalidateSection(variables.profileId);
-    invalidateInstruction(variables.profileId, variables.instructionId);
+    settleOptimisticBurst({
+      mutationKey: context.mutationKey,
+      generation: context.generation,
+      epoch: context.epoch,
+      onDirty: () => {
+        // One reconciliation for the whole failed burst restores server truth.
+        invalidateSection(variables.profileId);
+        invalidateInstruction(variables.profileId, variables.instructionId);
+      },
+    });
   };
   // `networkMode: 'always'` keeps a save settling while the online manager is
   // offline, so the sheet's save button always returns to idle.
@@ -132,9 +125,8 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
       _data: unknown,
       { profileId, instructionId }: { profileId: string; instructionId: string }
     ) => {
-      invalidateSection(profileId);
       invalidateInstruction(profileId, instructionId);
-      invalidateSummary(profileId);
+      invalidateToggle(profileId);
     },
   };
   const deleteCallbacks = {
@@ -187,7 +179,12 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
             instructionId: variables.instructionId,
             organizationId,
           });
-          const mutationKey = `${INSTRUCTION_MUTATION_KEY}:${organizationId ?? 'personal'}:${variables.profileId}:${variables.instructionId}`;
+          const mutationKey = scopedMutationKey(
+            INSTRUCTION_MUTATION_KEY,
+            organizationId,
+            variables.profileId,
+            variables.instructionId
+          );
           await Promise.all([
             queryClient.cancelQueries(metadataFilter),
             queryClient.cancelQueries(instructionsFilter),
@@ -216,11 +213,6 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
           const previousEnabled = findCachedEnabled();
           const generation = nextMutationGeneration(mutationKey);
           const epoch = currentAuthEpoch();
-          const existingBurst = instructionToggleBursts.get(mutationKey);
-          const burst: InstructionToggleBurst =
-            existingBurst?.epoch === epoch
-              ? existingBurst
-              : { epoch, pending: new Set<number>(), dirty: false };
           const update = <T extends { id: string; enabled: boolean }>(rows: T[]) =>
             withRowEnabled(rows, variables.instructionId, variables.enabled);
           queryClient.setQueriesData<AgentProfileInstructionMetadataRow[]>(metadataFilter, old =>
@@ -235,10 +227,7 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
           // Register only once the optimistic writes succeeded: a throwing
           // updater rejects `onMutate` without a context, so a pre-registered
           // generation would stay pending forever and poison the burst.
-          burst.pending.add(generation);
-          if (burst !== existingBurst) {
-            instructionToggleBursts.set(mutationKey, burst);
-          }
+          trackOptimisticBurst(mutationKey, generation, epoch);
           return {
             mutationKey,
             generation,
@@ -293,10 +282,7 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
               // A newer toggle for the same row owns the cache; mark the row
               // dirty so the latest generation reconciles with server truth
               // instead of rolling back over its optimistic value.
-              const burst = instructionToggleBursts.get(context.mutationKey);
-              if (burst?.epoch === context.epoch) {
-                burst.dirty = true;
-              }
+              markOptimisticBurstDirty(context.mutationKey, context.epoch);
             }
           }
           if (context) {

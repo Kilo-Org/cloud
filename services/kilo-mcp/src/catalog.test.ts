@@ -180,3 +180,95 @@ describe('byok catalog', () => {
     }
   );
 });
+
+describe('autoRoutingAnalytics.getSavings catalog', () => {
+  it('describes the nullable clipped half-open usage window and gaps', () => {
+    const row = catalog['autoRoutingAnalytics.getSavings'];
+    for (const text of [row.summary, row.searchBlob]) {
+      expect(text).toContain('nullable usageWindow is the half-open part');
+      expect(text).toContain('null means no verified hour is readable');
+      expect(text).toContain('It can contain gaps without verified hours');
+    }
+  });
+
+  it('rejects the window bounds the server rejects: not a whole UTC hour or over 40 characters', () => {
+    const validator = new Validator(
+      catalog['autoRoutingAnalytics.getSavings'].inputSchema as Schema,
+      '2020-12',
+      false
+    );
+    const input = (startDate: string) => ({
+      organizationId,
+      router: 'efficient',
+      startDate,
+      endDate: '2026-11-21T00:00:00Z',
+    });
+
+    for (const accepted of [
+      '2026-11-20T10:00:00Z',
+      '2026-11-20T10:00:00.000Z',
+      '2026-11-20T10:00:00.0000000000000000000Z',
+    ]) {
+      expect(validator.validate(input(accepted)).valid).toBe(true);
+    }
+    for (const rejected of [
+      '2026-11-20T10:30:00.000Z',
+      '2026-11-20T10:00:01Z',
+      '2026-11-20T10:00:00.5Z',
+      '2026-11-20T10:00:00.00000000000000000000Z',
+    ]) {
+      expect(validator.validate(input(rejected)).valid).toBe(false);
+    }
+  });
+});
+
+describe('cloud agent session id catalog schemas', () => {
+  it.each([
+    'cliSessions.create',
+    'cliSessions.createV2',
+    'cliSessions.getByCloudAgentSessionId',
+    'cliSessions.linkCloudAgent',
+    'cliSessionsV2.getByCloudAgentSessionId',
+  ])('limits %s cloud_agent_session_id to the stored 256-character contract', path => {
+    const schema = catalog[path].inputSchema;
+    const properties = schema.properties as Record<string, unknown>;
+    expect(properties.cloud_agent_session_id).toEqual({
+      type: 'string',
+      minLength: 1,
+      maxLength: 256,
+    });
+
+    const validator = new Validator(schema as Schema, '2020-12');
+    const base =
+      path === 'cliSessions.linkCloudAgent'
+        ? { kilo_session_id: organizationId }
+        : path === 'cliSessions.create' || path === 'cliSessions.createV2'
+          ? { created_on_platform: 'vscode' }
+          : {};
+    expect(validator.validate({ ...base, cloud_agent_session_id: 'a'.repeat(256) }).valid).toBe(
+      true
+    );
+    expect(validator.validate({ ...base, cloud_agent_session_id: 'a'.repeat(257) }).valid).toBe(
+      false
+    );
+    expect(validator.validate({ ...base, cloud_agent_session_id: '' }).valid).toBe(false);
+  });
+
+  it.each([
+    'cloudAgentNext.getBackgroundActivity',
+    'cloudAgentNext.getAgentBoard',
+    'organizations.cloudAgentNext.getBackgroundActivity',
+    'organizations.cloudAgentNext.getAgentBoard',
+  ])('publishes the stored 256-character contract on %s', path => {
+    const schema = catalog[path].inputSchema;
+    const validator = new Validator(schema as Schema, '2020-12');
+    const base = path.startsWith('organizations.') ? { organizationId } : {};
+
+    expect(validator.validate({ ...base, cloudAgentSessionId }).valid).toBe(true);
+    expect(
+      validator.validate({ ...base, cloudAgentSessionId: 'workspace_legacy-session-id' }).valid
+    ).toBe(true);
+    expect(validator.validate({ ...base, cloudAgentSessionId: '' }).valid).toBe(false);
+    expect(validator.validate({ ...base, cloudAgentSessionId: 'a'.repeat(257) }).valid).toBe(false);
+  });
+});

@@ -3,7 +3,14 @@ import {
   fetchKiloMarketplaceMcps,
   invalidateKiloMarketplaceCache,
 } from './kilo-marketplace';
-import { adaptMcpRegistryList } from './mcp-registry';
+import {
+  MCP_REGISTRY_NOT_FOUND_CACHE_TTL_MS,
+  MCP_REGISTRY_SERVER_CACHE_MAX_SIZE,
+  MCP_REGISTRY_SERVER_CACHE_TTL_MS,
+  adaptMcpRegistryList,
+  getMcpRegistryServer,
+  invalidateMcpRegistryServerCache,
+} from './mcp-registry';
 import { normalizeHomepageUrl } from './types';
 
 const KILO_YAML = `
@@ -412,5 +419,255 @@ items:
     const cached = await fetchKiloMarketplaceMcps();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(cached).toBe(second);
+  });
+});
+
+describe('getMcpRegistryServer', () => {
+  const serverEntry = (name: string, title = name) => ({
+    server: { name, title },
+    _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active' } },
+  });
+  const serverResponse = (name: string, title = name) =>
+    new Response(JSON.stringify(serverEntry(name, title)), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+
+  beforeEach(() => {
+    jest.restoreAllMocks();
+    invalidateMcpRegistryServerCache();
+  });
+
+  afterEach(() => {
+    invalidateMcpRegistryServerCache();
+  });
+
+  it('caches a server item across calls', async () => {
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(serverResponse('io.example/server', 'Example'));
+
+    const first = await getMcpRegistryServer('io.example/server');
+    const second = await getMcpRegistryServer('io.example/server');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(first).not.toBeNull();
+    expect(second).toBe(first);
+    expect(second?.name).toBe('Example');
+  });
+
+  it('coalesces concurrent cold lookups for the same server', async () => {
+    let resolveFetch!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => {
+      resolveFetch = resolve;
+    });
+    const fetchMock = jest.spyOn(global, 'fetch').mockReturnValue(pending);
+
+    const first = getMcpRegistryServer('io.example/server');
+    const second = getMcpRegistryServer('io.example/server');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    resolveFetch(serverResponse('io.example/server', 'Example'));
+    const [firstItem, secondItem] = await Promise.all([first, second]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(secondItem).toBe(firstItem);
+  });
+
+  it('refetches a cached server after the positive TTL expires', async () => {
+    let now = 1_700_000_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation(async () => serverResponse('io.example/server', 'Example'));
+
+    const first = await getMcpRegistryServer('io.example/server');
+    now += MCP_REGISTRY_SERVER_CACHE_TTL_MS - 1;
+    const cached = await getMcpRegistryServer('io.example/server');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(cached).toBe(first);
+
+    now += 1;
+    const refreshed = await getMcpRegistryServer('io.example/server');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(refreshed).not.toBe(first);
+    expect(refreshed).toEqual(first);
+  });
+
+  it('caches a genuine 404 for the shorter negative TTL', async () => {
+    let now = 1_700_000_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(serverResponse('io.example/server', 'Example'));
+
+    expect(await getMcpRegistryServer('io.example/server')).toBeNull();
+    now += MCP_REGISTRY_NOT_FOUND_CACHE_TTL_MS - 1;
+    expect(await getMcpRegistryServer('io.example/server')).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    now += 1;
+    const server = await getMcpRegistryServer('io.example/server');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(server?.name).toBe('Example');
+  });
+
+  it('evicts the least recently used server at max capacity, respecting refreshes', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async input => {
+      const url = new URL(String(input));
+      const segment = url.pathname.split('/')[3];
+      const name = decodeURIComponent(segment ?? '');
+      return serverResponse(name);
+    });
+
+    for (let i = 0; i < MCP_REGISTRY_SERVER_CACHE_MAX_SIZE; i += 1) {
+      await getMcpRegistryServer(`io.example/server-${i}`);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(MCP_REGISTRY_SERVER_CACHE_MAX_SIZE);
+
+    const refreshed = await getMcpRegistryServer('io.example/server-0');
+    expect(fetchMock).toHaveBeenCalledTimes(MCP_REGISTRY_SERVER_CACHE_MAX_SIZE);
+    expect(refreshed?.sourceId).toBe('io.example/server-0');
+
+    await getMcpRegistryServer('io.example/overflow');
+    expect(fetchMock).toHaveBeenCalledTimes(MCP_REGISTRY_SERVER_CACHE_MAX_SIZE + 1);
+
+    await getMcpRegistryServer('io.example/server-0');
+    expect(fetchMock).toHaveBeenCalledTimes(MCP_REGISTRY_SERVER_CACHE_MAX_SIZE + 1);
+
+    await getMcpRegistryServer('io.example/server-1');
+    expect(fetchMock).toHaveBeenCalledTimes(MCP_REGISTRY_SERVER_CACHE_MAX_SIZE + 2);
+  });
+
+  it('does not cache a 503 response and retries on the next call', async () => {
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(serverResponse('io.example/server'));
+
+    await expect(getMcpRegistryServer('io.example/server')).rejects.toThrow(
+      'The MCP registry responded with 503.'
+    );
+    const server = await getMcpRegistryServer('io.example/server');
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(server?.sourceId).toBe('io.example/server');
+  });
+
+  it('does not cache a rejected fetch and retries on the next call', async () => {
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockRejectedValueOnce(new Error('The operation was aborted due to timeout'))
+      .mockResolvedValueOnce(serverResponse('io.example/server'));
+
+    await expect(getMcpRegistryServer('io.example/server')).rejects.toThrow(
+      'The operation was aborted due to timeout'
+    );
+    const server = await getMcpRegistryServer('io.example/server');
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(server?.sourceId).toBe('io.example/server');
+  });
+
+  it('does not cache malformed 200 payloads and retries on the next call', async () => {
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(new Response('not json'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ foo: 'bar' })))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            server: { name: 'io.example/old' },
+            _meta: { 'io.modelcontextprotocol.registry/official': { status: 'deprecated' } },
+          })
+        )
+      )
+      .mockResolvedValueOnce(serverResponse('io.example/server'));
+
+    await expect(getMcpRegistryServer('io.example/server')).rejects.toThrow();
+    expect(await getMcpRegistryServer('io.example/server')).toBeNull();
+    expect(await getMcpRegistryServer('io.example/server')).toBeNull();
+    const server = await getMcpRegistryServer('io.example/server');
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(server?.sourceId).toBe('io.example/server');
+  });
+
+  it('invalidates cached servers and refetches on the next call', async () => {
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation(async () => serverResponse('io.example/server', 'Example'));
+
+    const first = await getMcpRegistryServer('io.example/server');
+    invalidateMcpRegistryServerCache();
+    const second = await getMcpRegistryServer('io.example/server');
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(second).not.toBe(first);
+    expect(second).toEqual(first);
+  });
+
+  it('does not let a pre-invalidation request repopulate the cache or clobber a newer in-flight request', async () => {
+    let resolveFirst!: (response: Response) => void;
+    let resolveSecond!: (response: Response) => void;
+    const firstResponse = new Promise<Response>(resolve => {
+      resolveFirst = resolve;
+    });
+    const secondResponse = new Promise<Response>(resolve => {
+      resolveSecond = resolve;
+    });
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockImplementationOnce(() => firstResponse)
+      .mockImplementationOnce(() => secondResponse);
+
+    const firstRequest = getMcpRegistryServer('io.example/server');
+    invalidateMcpRegistryServerCache();
+    const secondRequest = getMcpRegistryServer('io.example/server');
+
+    resolveFirst(serverResponse('io.example/server', 'Stale'));
+    expect((await firstRequest)?.name).toBe('Stale');
+
+    // While the stale request settled, the newer request must still be shared.
+    const thirdRequest = getMcpRegistryServer('io.example/server');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    resolveSecond(serverResponse('io.example/server', 'Fresh'));
+    const [second, third] = await Promise.all([secondRequest, thirdRequest]);
+    expect(third).toBe(second);
+    expect(second?.name).toBe('Fresh');
+
+    const cached = await getMcpRegistryServer('io.example/server');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(cached?.name).toBe('Fresh');
+  });
+
+  it('does not let a pre-invalidation request repopulate the cache after a newer request settles', async () => {
+    let resolveFirst!: (response: Response) => void;
+    let resolveSecond!: (response: Response) => void;
+    const firstResponse = new Promise<Response>(resolve => {
+      resolveFirst = resolve;
+    });
+    const secondResponse = new Promise<Response>(resolve => {
+      resolveSecond = resolve;
+    });
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockImplementationOnce(() => firstResponse)
+      .mockImplementationOnce(() => secondResponse);
+
+    const firstRequest = getMcpRegistryServer('io.example/server');
+    invalidateMcpRegistryServerCache();
+    const secondRequest = getMcpRegistryServer('io.example/server');
+
+    resolveSecond(serverResponse('io.example/server', 'Fresh'));
+    expect((await secondRequest)?.name).toBe('Fresh');
+    resolveFirst(serverResponse('io.example/server', 'Stale'));
+    expect((await firstRequest)?.name).toBe('Stale');
+
+    const cached = await getMcpRegistryServer('io.example/server');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(cached?.name).toBe('Fresh');
   });
 });

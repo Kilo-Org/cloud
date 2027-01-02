@@ -25,7 +25,8 @@ vi.mock('./uploads', () => ({ pickDocuments: vi.fn(), pickPhotos: vi.fn() }));
 vi.mock('./transfers', () => ({
   subscribeTransfers: () => vi.fn<() => void>(),
   transfersSnapshot: () => snapshot,
-  transfersForSession: () => snapshot,
+  subscribeSessionTransfers: () => vi.fn<() => void>(),
+  sessionTransfersSnapshot: () => snapshot,
   transferLocalUri: (id: string) => `file://${id}`,
   downloadedFileUri: vi.fn(),
   startDownload: vi.fn(),

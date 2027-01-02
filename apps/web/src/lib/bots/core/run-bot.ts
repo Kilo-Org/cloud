@@ -92,7 +92,7 @@ export async function runBot(input: BotRunInput): Promise<BotRunResult> {
     });
 
     if (!result.ok) {
-      console.error(`${logPrefix} API error response:`, result.error);
+      console.error(`${logPrefix} API error response, status:`, result.status);
       finalResponse = `Sorry, there was an error calling the AI service (${result.status}): ${result.error.slice(0, 200)}`;
       break;
     }
@@ -103,8 +103,8 @@ export async function runBot(input: BotRunInput): Promise<BotRunResult> {
 
     if (!choice) {
       console.log(
-        `${logPrefix} No choice in response, response body:`,
-        JSON.stringify(responseBody)
+        `${logPrefix} No choice in response, choices count:`,
+        responseBody.choices?.length ?? 0
       );
       finalResponse = 'Sorry, I could not generate a response.';
       errorMessage = 'No choice in OpenRouter response';

@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BENCHMARK_CATALOG_BODY_TIMEOUT_MS,
   BenchmarkModelCatalogSchema,
   benchmarkPairUnavailability,
   CATALOG_CONTEXT_TOO_SMALL_REASON,
@@ -11,6 +12,7 @@ import {
   catalogCandidatePrices,
   catalogModelVariants,
   catalogUsageCostUsd,
+  createBenchmarkModelCatalogIndex,
   fetchBenchmarkModelCatalog,
   catalogSupportsBenchmarkPair,
   invalidateBenchmarkModelCatalogCache,
@@ -296,6 +298,130 @@ describe('platform catalog expansion', () => {
     expect(catalogModelVariants(parsed, '~vendor/chain')).toBeNull();
   });
 
+  it('builds a reusable index with last-wins duplicate ids, aliases and variants', () => {
+    let passes = 0;
+    const parsed = BenchmarkModelCatalogSchema.parse({
+      data: [
+        {
+          id: 'vendor/model',
+          opencode: {
+            variants: {
+              low: { reasoning: { effort: 'low' } },
+              high: { reasoning: { effort: 'high' } },
+            },
+          },
+          pricing: { prompt: '0.001', completion: '0.002' },
+        },
+        {
+          id: 'vendor/model',
+          opencode: { variants: { max: { reasoning: { effort: 'max' } } } },
+          pricing: { prompt: '0.003', completion: '0.004' },
+        },
+        { id: '~vendor/latest', alias_target: 'vendor/model' },
+        { id: '~vendor/blank', alias_target: '   ' },
+        { id: '~vendor/chain', alias_target: '~vendor/latest' },
+        { id: 'vendor/plain' },
+      ],
+    });
+    const catalog = {
+      ...parsed,
+      data: new Proxy(parsed.data, {
+        get(target, property, receiver) {
+          if (property === Symbol.iterator || property === 'map') passes += 1;
+          return Reflect.get(target, property, receiver);
+        },
+      }),
+    };
+    const index = createBenchmarkModelCatalogIndex(catalog);
+    expect(passes).toBe(1);
+    expect(index.modelVariants('vendor/model')).toEqual({
+      model: 'vendor/model',
+      variants: ['max'],
+    });
+    expect(index.modelVariants('~vendor/latest')).toEqual({
+      model: 'vendor/model',
+      variants: ['max'],
+    });
+    expect(index.modelVariants('~vendor/blank')).toBeNull();
+    expect(index.modelVariants('~vendor/chain')).toBeNull();
+    expect(index.modelVariants('vendor/plain')).toEqual({
+      model: 'vendor/plain',
+      variants: [null],
+    });
+    expect(index.candidatePrices().get('vendor/model')).toEqual({
+      promptUsdPerToken: 0.003,
+      completionUsdPerToken: 0.004,
+      cacheReadUsdPerToken: null,
+    });
+    expect(index.candidatePrices().has('~vendor/latest')).toBe(false);
+    expect(passes).toBe(1);
+  });
+
+  it('scans catalog data once across repeated resolution, pricing, and admission lookups', () => {
+    let scans = 0;
+    const parsed = BenchmarkModelCatalogSchema.parse({
+      data: [
+        { id: '~vendor/latest', alias_target: 'vendor/current' },
+        {
+          id: 'vendor/current',
+          opencode: { variants: { high: { reasoning: { effort: 'high' } } } },
+          pricing: { prompt: '0.001', completion: '0.002' },
+        },
+        { id: 'vendor/plain' },
+      ],
+    });
+    const catalog = {
+      ...parsed,
+      data: new Proxy(parsed.data, {
+        get(target, property, receiver) {
+          if (property === Symbol.iterator || property === 'map' || property === 'forEach') {
+            scans += 1;
+          }
+          return Reflect.get(target, property, receiver);
+        },
+      }),
+    };
+    const config = { deciderModels: [{ id: '~vendor/latest' }, { id: 'vendor/current' }] };
+    expect(platformRegistryEntries(config, catalog)).toEqual([
+      { model: 'vendor/current', variant: 'high' },
+    ]);
+    expect(catalogModelVariants(catalog, '~vendor/latest')).toEqual({
+      model: 'vendor/current',
+      variants: ['high'],
+    });
+    expect(catalogModelVariants(catalog, '~vendor/latest')).toEqual({
+      model: 'vendor/current',
+      variants: ['high'],
+    });
+    expect(
+      catalogSupportsBenchmarkPair(catalog, { model: 'vendor/current', variant: 'high' })
+    ).toBe(true);
+    expect(
+      benchmarkPairUnavailability(catalog, { model: 'vendor/current', variant: 'high' })
+    ).toBeNull();
+    const prices = catalogCandidatePrices(catalog);
+    expect(prices.get('~vendor/latest')).toBeNull();
+    expect(prices.get('vendor/current')).toEqual({
+      promptUsdPerToken: 0.001,
+      completionUsdPerToken: 0.002,
+      cacheReadUsdPerToken: null,
+    });
+    const index = createBenchmarkModelCatalogIndex(catalog);
+    expect(index.candidatePrices().has('~vendor/latest')).toBe(false);
+    expect(index.modelVariants('~vendor/latest')).toEqual({
+      model: 'vendor/current',
+      variants: ['high'],
+    });
+    expect(scans).toBe(1);
+
+    invalidateBenchmarkModelCatalogCache();
+    expect(catalogModelVariants(catalog, 'vendor/plain')).toEqual({
+      model: 'vendor/plain',
+      variants: [null],
+    });
+    expect(scans).toBe(2);
+  });
+
   it('expands manual and auto models into all and only explicit reasoning configurations', () => {
     expect(
       platformRegistryEntries(
@@ -541,18 +667,23 @@ describe('platform catalog expansion', () => {
 
   // Native AbortSignal.timeout bypasses Vitest's fake clock; exercise real fetch body cancellation.
   it('bounds stalled catalog body reads before queue work can remain blocked', async () => {
+    expect(BENCHMARK_CATALOG_BODY_TIMEOUT_MS).toBe(10_000);
     let finishBody: ReturnType<typeof setTimeout> | undefined;
     const server = createServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' });
       response.write('{"data":[');
-      finishBody = setTimeout(() => response.end('{"id":"m"}]}'), 12_000);
+      finishBody = setTimeout(() => response.end('{"id":"m"}]}'), 1_000);
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Missing local server port');
     try {
       await expect(
-        fetchBenchmarkModelCatalog({ KILO_WEB_API_BASE_URL: `http://127.0.0.1:${address.port}` })
+        fetchBenchmarkModelCatalog(
+          { KILO_WEB_API_BASE_URL: `http://127.0.0.1:${address.port}` },
+          undefined,
+          { bodyTimeoutMs: 50 }
+        )
       ).rejects.toMatchObject({ name: expect.stringMatching(/^(AbortError|TimeoutError)$/) });
     } finally {
       clearTimeout(finishBody);
@@ -561,7 +692,7 @@ describe('platform catalog expansion', () => {
         server.close(error => (error ? reject(error) : resolve()))
       );
     }
-  }, 20_000);
+  }, 5_000);
 });
 
 describe('benchmark model catalog cache', () => {

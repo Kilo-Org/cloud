@@ -41,6 +41,16 @@ describe('single-choice answers', () => {
     expect(isAnswered({ kind: 'custom' }, 'deploy')).toBe(true);
   });
 
+  it('keeps the answer reference when custom selection already matches the text state', () => {
+    expect(typeSingleCustom(SINGLE_NONE, false)).toBe(SINGLE_NONE);
+    const preset: SingleAnswer = { kind: 'one', choice: 0 };
+    expect(typeSingleCustom(preset, false)).toBe(preset);
+    const custom: SingleAnswer = { kind: 'custom' };
+    expect(typeSingleCustom(custom, true)).toBe(custom);
+    expect(typeSingleCustom(SINGLE_NONE, true)).toEqual({ kind: 'custom' });
+    expect(typeSingleCustom(preset, true)).toEqual({ kind: 'custom' });
+  });
+
   it('rejects an answer that holds a set of presets by type', () => {
     // @ts-expect-error A single-choice answer holds one choice index, not a set.
     const presetSet: SingleAnswer = { kind: 'presets', chosen: new Set([1, 2]) };
@@ -94,5 +104,26 @@ describe('multi-choice answers', () => {
     expect(answer).toEqual({ kind: 'custom' });
 
     expect(typeMultiCustom(answer, false)).toBe(MULTI_NONE);
+  });
+
+  it('keeps the answer reference when custom membership already matches the text state', () => {
+    const presets: MultiAnswer = { kind: 'presets', chosen: new Set([0]) };
+    expect(typeMultiCustom(presets, false)).toBe(presets);
+    expect(typeMultiCustom(presets, true)).toEqual({
+      kind: 'presets-and-custom',
+      chosen: presets.chosen,
+    });
+
+    const combined: MultiAnswer = { kind: 'presets-and-custom', chosen: new Set([0, 1]) };
+    expect(typeMultiCustom(combined, true)).toBe(combined);
+    expect(typeMultiCustom(combined, false)).toEqual({
+      kind: 'presets',
+      chosen: combined.chosen,
+    });
+
+    const custom: MultiAnswer = { kind: 'custom' };
+    expect(typeMultiCustom(custom, true)).toBe(custom);
+    expect(typeMultiCustom(MULTI_NONE, false)).toBe(MULTI_NONE);
+    expect(typeMultiCustom(MULTI_NONE, true)).toEqual({ kind: 'custom' });
   });
 });

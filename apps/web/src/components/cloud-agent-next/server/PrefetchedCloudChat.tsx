@@ -8,7 +8,6 @@ import {
   type CachedSessionSnapshotPage,
   type CloudAgentSessionId,
   type CloudSessionSnapshotPage,
-  type FetchedSessionData,
   type KiloSessionId,
 } from '@kilocode/cloud-agent-sdk';
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
@@ -24,12 +23,14 @@ import {
 } from '@/routers/cli-sessions-v2-router';
 import { readCloudAgentSessionMessagesPageForSession } from '@/routers/cloud-agent-next-router';
 import { readOrganizationCloudAgentSessionMessagesPage } from '@/routers/organizations/organization-cloud-agent-next-router';
-import { normalizeAlias } from '../session-config';
+import { toFetchedSessionData } from '../fetched-session-data';
 import {
   fetchWebCloudSessionSnapshotPage,
   fetchWebSessionSnapshotPage,
+  type CloudSessionPageTrpcClient,
 } from '../session-page-adapter';
 import {
+  CACHED_MESSAGE_LIMIT,
   toCachedTranscriptPage,
   transcriptCacheKey,
   transcriptCacheScope,
@@ -121,51 +122,97 @@ async function readFirstPage(
   const sessionId = session.session_id as KiloSessionId;
   const cloudAgentSessionId = session.cloud_agent_session_id;
   if (cloudAgentSessionId && isControlPlaneSessionId(cloudAgentSessionId)) {
-    const wirePage = await fetchWebCloudSessionSnapshotPage(
-      {
+    const trpcClient: CloudSessionPageTrpcClient = {
+      cloudAgentNext: {
+        getSessionMessagesPage: {
+          query: (input, options) =>
+            readCloudAgentSessionMessagesPageForSession(context, {
+              rootKiloSessionId: sessionId,
+              input: input as CloudAgentSessionPageInput,
+              signal: options?.signal ?? signal,
+            }),
+        },
+      },
+      organizations: {
         cloudAgentNext: {
           getSessionMessagesPage: {
             query: (input, options) =>
-              readCloudAgentSessionMessagesPageForSession(context, {
-                rootKiloSessionId: sessionId,
-                input: input as CloudAgentSessionPageInput,
-                signal: options?.signal ?? signal,
-              }),
-          },
-        },
-        organizations: {
-          cloudAgentNext: {
-            getSessionMessagesPage: {
-              query: (input, options) =>
-                readOrganizationCloudAgentSessionMessagesPage(
-                  context,
-                  input as OrgCloudAgentSessionPageInput,
-                  options?.signal ?? signal
-                ),
-            },
+              readOrganizationCloudAgentSessionMessagesPage(
+                context,
+                input as OrgCloudAgentSessionPageInput,
+                options?.signal ?? signal
+              ),
           },
         },
       },
-      cloudAgentSessionId as CloudAgentSessionId,
-      organizationId ? { organizationId, signal } : { signal }
-    );
-    if (signal.aborted || wirePage === null || wirePage.kind !== 'success') return null;
-    // The adapter validated the wire shape; the transform can still reject a
-    // source that belongs to another session. A seed is optional, so both the
-    // rejected result and a throwing transform seed nothing.
-    let page: CloudSessionSnapshotPage | null;
-    try {
-      const parsed = cloudSessionMessagesPageSchema.safeParse(wirePage);
-      page = parsed.success ? parsed.data : null;
-    } catch {
-      return null;
+    };
+    const readCloudPage = async (
+      limit: number,
+      cursor?: string
+    ): Promise<CloudSessionSnapshotPage | null> => {
+      if (signal.aborted) return null;
+      const wirePage = await fetchWebCloudSessionSnapshotPage(
+        trpcClient,
+        cloudAgentSessionId as CloudAgentSessionId,
+        {
+          ...(organizationId ? { organizationId } : {}),
+          limit,
+          ...(cursor === undefined ? {} : { cursor }),
+          signal,
+        }
+      );
+      if (signal.aborted || wirePage === null || wirePage.kind !== 'success') return null;
+      // The adapter validated the wire shape; the transform can still reject a
+      // source that belongs to another session. A seed is optional, so both the
+      // rejected result and a throwing transform seed nothing.
+      let page: CloudSessionSnapshotPage | null;
+      try {
+        const parsed = cloudSessionMessagesPageSchema.safeParse(wirePage);
+        page = parsed.success ? parsed.data : null;
+      } catch {
+        return null;
+      }
+      return page;
+    };
+    const first = await readCloudPage(CACHED_MESSAGE_LIMIT);
+    if (!first) return null;
+    // Preview pages stop at a user-turn boundary when more history remains, so
+    // the first page can be shorter than the cache tail. Follow older cursors
+    // until the tail is filled or history ends, asking only for the missing
+    // rows and bounding the reads so an unhelpful cursor cannot spin.
+    let messages = first.messages.slice(-CACHED_MESSAGE_LIMIT);
+    let cursor = first.nextCursor;
+    const seenCursors = new Set<string>();
+    let pageReads = 1;
+    while (
+      messages.length < CACHED_MESSAGE_LIMIT &&
+      cursor !== null &&
+      !seenCursors.has(cursor) &&
+      pageReads < CACHED_MESSAGE_LIMIT
+    ) {
+      seenCursors.add(cursor);
+      pageReads += 1;
+      const remaining = CACHED_MESSAGE_LIMIT - messages.length;
+      let older: CloudSessionSnapshotPage | null;
+      try {
+        older = await readCloudPage(remaining, cursor);
+      } catch (error) {
+        if (signal.aborted || isAbortError(error)) throw error;
+        // The tail already read is still useful; the live page owns pagination.
+        break;
+      }
+      if (!older) break;
+      cursor = older.nextCursor;
+      if (older.messages.length > 0) {
+        messages = [...older.messages.slice(-remaining), ...messages];
+      }
     }
-    if (!page) return null;
     return {
-      info: page.info,
-      messages: page.messages,
-      nextCursor: page.nextCursor,
-      omittedItemCount: page.omittedItemCount,
+      info: first.info,
+      messages,
+      // The cache holds only a tail; the live first page owns pagination.
+      nextCursor: null,
+      omittedItemCount: 0,
     };
   }
   const outcome = await fetchWebSessionSnapshotPage(
@@ -251,28 +298,7 @@ async function seedCachedTranscript(
   }
   if (signal.aborted || !page) return;
 
-  const data: FetchedSessionData = {
-    kiloSessionId: sessionId,
-    cloudAgentSessionId: loaded.cloud_agent_session_id as CloudAgentSessionId | null,
-    title: null,
-    organizationId: loaded.organization_id,
-    gitUrl: null,
-    gitBranch: runtimeState?.branchName ?? null,
-    worktreeId: loaded.cloud_agent_worktree_id ?? null,
-    environmentId: runtimeState?.environmentId ?? null,
-    mode: normalizeAlias(runtimeState?.mode),
-    model: runtimeState?.model ?? null,
-    variant: runtimeState?.variant ?? null,
-    repository: runtimeState?.githubRepo ?? null,
-    isInitiated: Boolean(runtimeState?.initiatedAt),
-    isPreparingAsync: Boolean(runtimeState && !runtimeState.preparedAt),
-    routeReady: runtimeState?.routeReady,
-    prompt: runtimeState?.prompt ?? null,
-    initialMessageId: runtimeState?.initialMessageId ?? null,
-    runtimeAgents: runtimeState?.runtimeAgents,
-    associatedPr: null,
-    totalCostMicrodollars: null,
-  };
+  const data = toFetchedSessionData(sessionId, { ...loaded, runtimeState });
   // Settings are cached only for Cloud Agent sessions, as the SDK caches them.
   const isCloudAgent = data.cloudAgentSessionId !== null && runtimeState !== null;
   queryClient.setQueryData(

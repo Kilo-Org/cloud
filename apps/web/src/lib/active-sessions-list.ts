@@ -10,7 +10,9 @@ import {
 } from '@kilocode/app-shared/cloud-agent';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import {
+  ACTIVE_SESSIONS_PATH,
   ACTIVE_SESSIONS_REFUSAL_ID_HEADER,
+  SCOPED_ACTIVE_SESSIONS_PATH,
   scopedRosterResponseSchema,
 } from '@kilocode/session-ingest-contracts';
 import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
@@ -191,20 +193,18 @@ export const CLOUD_AGENT_CANDIDATE_LIMIT = 500;
  * per candidate row, and each scope keeps its tenant index usable.
  */
 const joinedUserSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'user',
 });
 const joinedOrganizationSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'organization',
 });
 const joinedMixedSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'mixed',
 });
 
 type EnrichmentRow = {
   session_id: string;
+  cloud_agent_session_id: string | null;
   cloud_agent_worktree_id: string | null;
   created_on_platform: string | null;
   created_at: string;
@@ -247,7 +247,6 @@ type EnrichmentRow = {
 type CloudCandidateRow = EnrichmentRow & {
   git_url: string | null;
   git_branch: string | null;
-  cloud_agent_session_id: string | null;
   /**
    * The tray's own liveness proof, selected alongside the candidate columns
    * with the same EXISTS clause the WHERE liveness predicate uses: true when
@@ -292,10 +291,12 @@ function associatedPrFromRow(row: EnrichmentRow): z.infer<typeof associatedPrSch
  * asynchronously and reads `idle` (or null) while the agent works, so the
  * open run — the tray's own liveness proof (`cloud_agent_session_runs.
  * terminal_at IS NULL`) — wins: a non-attention stored status reports `busy`
- * while the run is open. Attention statuses pass through unchanged (a run
- * open while the agent waits on the user must still show needs-input), and a
- * row without an open run keeps its stored status, so the finished state
- * (terminal run + fresh idle) still reads idle in the warm-idle window.
+ * while the run is open. Attention statuses and `retry` pass through unchanged
+ * (a run open while the agent waits on the user must still show needs-input,
+ * and a retrying session with an open run must still show retry rather than
+ * busy), and a row without an open run keeps its stored status, so the
+ * finished state (terminal run + fresh idle) still reads idle in the
+ * warm-idle window.
  */
 export function resolveCloudCandidateStatus(
   storedStatus: string | null | undefined,
@@ -348,6 +349,9 @@ function mapEnrichedHeartbeatSession(
   }
   if (row.total_cost_microdollars != null) {
     mapped.totalCostMicrodollars = row.total_cost_microdollars;
+  }
+  if (row.cloud_agent_session_id != null) {
+    mapped.cloudAgentSessionId = row.cloud_agent_session_id;
   }
   const associatedPr = associatedPrFromRow(row);
   if (associatedPr) {
@@ -838,7 +842,7 @@ export async function listScopedRoster(
   signal: AbortSignal
 ) {
   const token = await mint(organizationId, signal);
-  const url = new URL(`${SESSION_INGEST_WORKER_URL}/api/sessions/active/scoped`);
+  const url = new URL(`${SESSION_INGEST_WORKER_URL}${SCOPED_ACTIVE_SESSIONS_PATH}`);
   if (organizationId !== null) url.searchParams.set('organizationId', organizationId);
 
   let raw: unknown;
@@ -1088,8 +1092,8 @@ async function listHeartbeatAndCloudSessions({
       // shared mint the process keeps for later answers.
       const credential = sessionIngestWebRequest(
         sessionId === undefined
-          ? '/api/sessions/active'
-          : `/api/sessions/active?sessionId=${encodeURIComponent(sessionId)}`,
+          ? ACTIVE_SESSIONS_PATH
+          : `${ACTIVE_SESSIONS_PATH}?sessionId=${encodeURIComponent(sessionId)}`,
         userId,
         STS_SESSION_INGEST_ACTIVE_SESSIONS_READ
       );
@@ -1252,6 +1256,7 @@ async function listHeartbeatAndCloudSessions({
             db
               .select({
                 session_id: cli_sessions_v2.session_id,
+                cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
                 cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
                 created_on_platform: cli_sessions_v2.created_on_platform,
                 created_at: cli_sessions_v2.created_at,
@@ -1303,55 +1308,37 @@ async function listHeartbeatAndCloudSessions({
         )
       : undefined;
 
-  // Phase 2a outcome: enrich the heartbeat rows, or degrade exactly as before.
+  // Phase 2a outcome: enrich the heartbeat rows. Attribution and access are
+  // only knowable through the join, so every caller — filtered or not — must
+  // fail closed when it cannot complete. Returning raw heartbeat rows would
+  // skip the organization-access check.
   let enrichmentRows: EnrichmentRow[] = [];
-  let enrichmentFailed = false;
   if (enrichmentRead) {
     const enrichment = await enrichmentRead;
     if (enrichment.ok) {
       enrichmentRows = enrichment.rows;
     } else {
       logDatabaseReadFailure('enrichment', enrichment.error);
-      // Attribution is unknowable without the join. An unfiltered caller (web,
-      // `resolveSession`) keeps the existing best-effort unenriched passthrough —
-      // a DB blip must not collapse its list. A filtered caller cannot be
-      // answered at all: calling every row personal would lie (breaking AC 1)
-      // and returning an empty list would silently blank the tray with no
-      // explanation. So fail the query and let the client's already-shipped
-      // retryable state handle it (D11).
-      if (organizationId === undefined) {
-        enrichmentFailed = true;
-        if (!includeCloudAgentSessions) {
-          return parsed;
-        }
-      } else {
-        throwOrgContextFailure(enrichment.error);
-      }
+      throwOrgContextFailure(enrichment.error);
     }
   }
 
-  let sessions: ActiveSession[];
-  if (enrichmentFailed) {
-    // Unfiltered + flag on: keep wire rows unenriched, still attempt cloud.
-    sessions = [...parsed.sessions];
-  } else {
-    const byId = new Map(enrichmentRows.map(r => [r.session_id, r]));
-    sessions = [];
-    for (const session of parsed.sessions) {
-      const row = byId.get(session.id);
-      // No `cli_sessions_v2` row → unattributable → personal. Filtering in SQL
-      // cannot tell that case apart from "belongs to an organization the caller
-      // can no longer access", so the access decision is made after enrichment:
-      // a former-organization row must be dropped, not relabelled personal.
-      const rowOrganizationId = row?.organization_id ?? null;
-      if (organizationId !== undefined && rowOrganizationId !== organizationId) {
-        continue;
-      }
-      if (organizationId === undefined && row && !row.organization_is_accessible) {
-        continue;
-      }
-      sessions.push(mapEnrichedHeartbeatSession(session, row));
+  const byId = new Map(enrichmentRows.map(r => [r.session_id, r]));
+  let sessions: ActiveSession[] = [];
+  for (const session of parsed.sessions) {
+    const row = byId.get(session.id);
+    // No `cli_sessions_v2` row → unattributable → personal. Filtering in SQL
+    // cannot tell that case apart from "belongs to an organization the caller
+    // can no longer access", so the access decision is made after enrichment:
+    // a former-organization row must be dropped, not relabelled personal.
+    const rowOrganizationId = row?.organization_id ?? null;
+    if (organizationId !== undefined && rowOrganizationId !== organizationId) {
+      continue;
     }
+    if (organizationId === undefined && row && !row.organization_is_accessible) {
+      continue;
+    }
+    sessions.push(mapEnrichedHeartbeatSession(session, row));
   }
 
   // Phase 2b outcome: merge the candidates read started before phase 2a was

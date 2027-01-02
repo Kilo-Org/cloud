@@ -86,6 +86,14 @@ const suspendedInstallation = {
   installation: { ...activeInstallation.installation, status: 'suspended' },
 };
 
+const activeStatusSuspendedInstallation = {
+  ...activeInstallation,
+  installation: {
+    ...activeInstallation.installation,
+    suspendedAt: '2026-09-04T00:00:00.000Z',
+  },
+};
+
 const notConnectedInstallation = { installed: false, installation: null };
 
 function renderCard(props: React.ComponentProps<typeof SlackIntegrationDetails>) {
@@ -143,6 +151,17 @@ describe('SlackIntegrationDetails model selection state', () => {
     } finally {
       dom.cleanup();
     }
+  });
+});
+
+describe('SlackIntegrationDetails suspension state', () => {
+  test('treats an active installation with a suspension timestamp as suspended', () => {
+    mockInstallationData = activeStatusSuspendedInstallation;
+    const markup = renderCard({ organizationId: 'organization-id', canManage: true });
+
+    expect(markup).toContain('Slack integration suspended');
+    expect(markup).toContain('Suspended:');
+    expect(markup).not.toContain('Not Connected');
   });
 });
 

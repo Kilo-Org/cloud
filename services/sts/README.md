@@ -29,7 +29,11 @@ Worker.
   their discovery and JWKS requests, with a 5 s fetch timeout per request and no retry. A body-stream
   `TypeError` after a 200 response still rejects verification. Vercel fetches its fixed JWKS endpoint
   directly (see [Vercel callers](#vercel-callers)). Each isolate caches completed key sets and, for
-  Fly and GitHub, discovery results. Concurrent cold requests never share a pending provider fetch.
+  Fly and GitHub, discovery results. Concurrent cold or stale-key requests coalesce per issuer
+  through plain-data markers without sharing a pending promise: one owner fetches, followers poll
+  the cache with backoff (15, 30, 60, 120, 240 ms, then every 250 ms up to 12 s), pick up the filled
+  entry or recorded failure, and at most one follower takes over if the owner's 100 ms heartbeat
+  goes stale for 500 ms or its 30 s marker expires; otherwise they return retryable `unavailable`.
   A failed bundle object call logs its workload, channel (`http` or `worker_rpc`), elapsed
   milliseconds and one bounded error line. Every OIDC route (the deploy-token, GitHub App token and
   DB migration lease routes) logs a refusal with no bearer token, and a provider lookup it cannot
@@ -136,7 +140,20 @@ The body is read only after the token verified, through a 4 KB budget like `/v1/
   `service:<workload>`, `client_id` = `req` = the workload, `env`, one `aud`, one `scope`, a random
   `jti`, `iat`, and `exp = min(iat + 300, attestation exp)`. A Worker binding has no attestation,
   so its tokens live 300 s. Header: `alg` is the signing key's algorithm (`ML-DSA-87` for
-  ML-DSA-87 keys or `EdDSA` for legacy Ed25519 keys), `typ: at+jwt`, `kid`.
+  ML-DSA-87 keys or `EdDSA` for legacy Ed25519 keys), `typ: at+jwt`, `kid`. A request may carry an
+  optional `dpopJkt` (`MintRequestSchema`); the signer binds it to the issued token as the
+  `cnf.jkt` claim (`TokenSignerDO`).
+- **DPoP.** An HTTP caller proves possession of the DPoP key with a `DPoP` header; `POST /v1/token`
+  verifies the proof against the request method and `${config.issuer}/v1/token`. A mismatched
+  `dpopJkt` (not equal to the proof's `jkt`) or a bare `dpopJkt` without a `DPoP` header is refused
+  with `400 invalid_request`; bare `dpopJkt` is accepted only on trusted Worker service bindings. A
+  failed proof logs `sts.token.dpop_refused` with its reason and records an `identity_rejected`
+  token denial. Before signing, the isolate checks `(jkt, jti)` in its bounded
+  `PartitionedDpopReplayCache`: default 50,000 entries isolate-wide and 10,000 per
+  `${environment}:${workload}`, each entry retained for `DPOP_REPLAY_LIFETIME_SECONDS` (121 s). A
+  replay answers `400 invalid_request`, logs `sts.token.dpop_refused` with reason `dpop_replayed`,
+  records an `identity_rejected` denial, and does not record policy refusals. Cache capacity
+  exhaustion answers `503 unavailable` with `Retry-After: 10` and records the policy refusals.
 - **One signer hop.** A whole call makes at most one `TokenSignerDO` call, only when at least one
   token passed the policy. The signer signs every allowed token and appends one
   `ai.kilo.sts.token.issued` row listing each `jti`, audience and scope (parallel lists) in the same
@@ -262,7 +279,10 @@ replace expires. Concurrent reads share one rebuild. Each isolate keeps the answ
 together with the list it was read under, until 5 minutes after the shard reads that built the
 document, not after its own call, so the object's document and the isolate copy together are
 never older than 5 minutes. Requests of one isolate that find the copy stale at the same moment
-each make the object call, because no promise is shared across requests. So a scheduled removal
+coalesce through `loadSingleFlight` without sharing a pending promise: one owner calls
+`TokenKeySetDO`, followers poll for up to 465 ms (15, 30, 60, 120, 240 ms), return the filled copy,
+or answer retryable 503 if the owner fails or another owner is active; at most one follower per
+cohort takes over if the owner is still running past the poll window. So a scheduled removal
 (a retired key leaving its ring) reaches verifiers up to 10 minutes later: up to 5 minutes from the
 shard read in the object's document and an isolate copy, then up to 5 in the verifier's. An
 emergency removal is filtered from every answer, so it reaches them within 5 minutes (see the
@@ -670,7 +690,8 @@ at the start of each entry.
 | `DB_MIGRATION_LEASE_TARGETS` | JSON map of the migration-lease targets this environment may issue for (`app`, `uts`, `app-readonly`, `app-dml`), each `hyperdrive` (binding, client host, port, database) or `direct` (host, port, user, password secret), and an SSL mode. Empty: no target is enabled ([Database migration leases](#database-migration-leases)). |
 | `GITHUB_APP_RELAY_URL` | Base URL of `services/github-app-relay` for Kilo Maintainer GitHub App calls, `https://github-app-relay.kiloapps.io/sts-github-app` in production ([GitHub App installation tokens](#github-app-installation-tokens)). Empty in local dev and tests (`https://api.github.com` directly). |
 | `JWKS_SNAPSHOT_KEY_VERSION` | The `kid` that signs `/.well-known/jwks-snapshot`. Empty or absent: this environment serves no signed snapshot. |
-| `JWKS_SNAPSHOT_PUBLIC_KEY` | The pinned Ed25519 public key the key-set object checks its bootstrap private key against. A fresh or rebuilt object cannot sign without it, so set it beside `JWKS_SNAPSHOT_KEY_VERSION`. |
+| `JWKS_SNAPSHOT_PUBLIC_KEY` | The pinned Ed25519 (`x`) or ML-DSA-87 (`pub`) public key(s) the key-set object checks its bootstrap private key against: 1 or 2 comma-separated pins, with no empty segments or duplicates. A fresh or rebuilt object cannot sign without it, so set it beside `JWKS_SNAPSHOT_KEY_VERSION`. |
+| `JWKS_SNAPSHOT_PUBLIC_KEY_NEXT` | Optional single-pin rotation var; requires `JWKS_SNAPSHOT_PUBLIC_KEY`, and together they may hold at most 2 distinct pins. Keeps each Worker var within Cloudflare's 5,120-byte plain-text var limit during ML-DSA-87 rotation. |
 
 Wrangler inherits no vars into an env block, so every block sets each var, and
 `test/repo/worker-configs.test.ts` checks that each STS block passes the same schema `readConfig`
@@ -754,7 +775,8 @@ so a policy without it requests nothing. No policy may name a minting credential
 (`CLOUDFLARE_MINTING_TOKEN`, `KILOCODE_MAINTAINER_APP_PRIVATE_KEY`,
 `KWF_READONLY_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`,
 `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, `KILO_ENV_SYNC_APP_PRIVATE_KEY`,
-`KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, `KILO_INFRA_GITHUB_APP_PRIVATE_KEY`) in `secrets`,
+`KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, `KILO_INFRA_GITHUB_APP_PRIVATE_KEY`,
+`DB_MIGRATION_ISSUER_APP_PASSWORD`, `DB_MIGRATION_ISSUER_UTS_PASSWORD`) in `secrets`,
 whatever its identity.
 
 ```yaml
@@ -1046,15 +1068,14 @@ Infrastructure plan and daily drift jobs (STS environment `production` only, on 
 
 | Workload | Repository | Workflow file | GitHub environment | Events | Cloudflare token | Secrets |
 |---|---|---|---|---|---|---|
-| `ci-infra-cloud-apply` | `Kilo-Org/cloud` | `infra-apply.yml` | `production` | `schedule`, `workflow_dispatch` | read-only | none |
-| `ci-infra-bouncer-apply` | `Kilo-Org/bouncer` | `infra-apply.yml` | `production-infra-apply` | `workflow_dispatch` | read-only | `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
-| `ci-infra-byok-apply` | `Kilo-Org/byok_lambda` | `infra-apply.yml` | `production` | `schedule` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
-| `ci-infra-bouncer-drift` | `Kilo-Org/bouncer` | `infra-drift.yml` | `infra-drift` | `schedule` | read-only | `KWF_SLACK_ALERT_WEBHOOK_URL`; `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
+| `ci-infra-cloud-apply` | `Kilo-Org/infra` | `infra-apply.yml` | `production-infra-cloud` | `workflow_dispatch` | read-only | none |
+| `ci-infra-bouncer-apply` | `Kilo-Org/infra` | `infra-apply.yml` | `production-infra-apply` | `workflow_dispatch` | read-only | `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
+| `ci-infra-bouncer-drift` | `Kilo-Org/bouncer` | `watch-image-pins.yml` | `infra-drift` | `schedule` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 | `ci-infra-cloud-drift` | `Kilo-Org/infra` | `infra-drift.yml` | `production` | `schedule` | read-only | none |
-| `ci-infra-private-drift` | `Kilo-Org/infra` | `infra-drift.yml` | `infra-drift` | `schedule` | read-only | Same webhook and provider keys as `ci-infra-bouncer-drift`. The four provider keys come only from `/ci/ci-infra-bouncer-drift`. |
+| `ci-infra-private-drift` | `Kilo-Org/infra` | `infra-drift.yml` | `infra-drift` | `schedule` | read-only | `KWF_SLACK_ALERT_WEBHOOK_URL`; `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN`. The four provider keys come only from `/ci/ci-infra-bouncer-drift`. |
 | `ci-kwf-infra-drift` | `Kilo-Org/kilo-workflow` | `infra-drift.yml` | `production` | `schedule`, `workflow_dispatch` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 
-Only the two bouncer infra jobs and `ci-infra-private-drift` can request `kilo-infra-github` installation tokens for
+Only the bouncer infra apply job and `ci-infra-private-drift` can request `kilo-infra-github` installation tokens for
 `cloud`, `bouncer`, `byok_lambda` and `kilo-workflow`. The grant allows repository Administration
 and Actions read and organization Members read. Actions read also grants access to the workflow
 logs and artifacts of all four repositories.
@@ -1455,8 +1476,11 @@ App's from `/ci/minting/KWF_READONLY_APP_PRIVATE_KEY`, the KWF publisher App's f
 JWT itself (GitHub allows at most 10 minutes), resolves the App's installation id from a cache in
 the object's DO KV storage (kept up to 24h under `(owner, slug, clientId, keyThumbprint)`), and
 calls `POST /app/installations/<id>/access_tokens` with the grant's exact
-`repositories` and `permissions`. The key stays in STS; the App JWT and the token are never logged
-or stored. GitHub caps the token at one hour, so the grant has no lifetime field.
+`repositories` and `permissions`. The key stays in STS; the App JWT is never logged or stored. A
+minted token is kept sealed under an object-local key in `github_app_token.sealed_token` until it
+expires, solely so the object's alarm can revoke it when its grant is withdrawn or narrowed; the
+plaintext token never enters a row, a log or an audit event, and a mint fails closed (revoking the
+token) if sealing it fails. GitHub caps the token at one hour, so the grant has no lifetime field.
 
 On a cache miss the relay checks GitHub's `GET /orgs/Kilo-Org/installation` reply against
 the pinned App ID, installation ID, slug and owner. A missing or mismatched `app_id` blocks
@@ -1481,8 +1505,10 @@ Rules the loader enforces:
   every STS environment. `workflow_run` is refused except for the pinned `ci-kilo-mcp-release`
   exception (which also pins `callerWorkflowRefs` to `deploy-production.yml@refs/heads/main`), and
   `issue_comment` is refused except for the pinned `ci-meta-janitor-approve` exception. A policy
-  may list up to 4 `github-app-token` entries with disjoint repositories; each request matches at
-  most one entry and never unions repositories or permissions across entries.
+  can list up to 4 `github-app-token` entries. Repositories must be disjoint except for the pinned
+  production `kwf-publisher` workload, whose separate `checks: write`-only grant shares
+  `Kilo-Org/cloud` with its default PR grant. Each request selects one entry and never combines
+  repositories or permissions across entries.
 - A `vercel-oidc` policy holds the grant in `environmentGrants.production` alone, with every
   permission at `read`: any pull request builds a preview deployment, so no preview
   target may hold an installation token, and its caller names no run (`maxPerRun` is refused and
@@ -2083,8 +2109,7 @@ identity:
   requireRefProtected: true
   directWorkflow: true
   events: [push, schedule]
-secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
-localOnlySecrets: [BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
+secrets: [KWF_SLACK_ALERT_WEBHOOK_URL, BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
 dynamic:
   - grant: cloudflare-deploy
     permissionSet: bouncer-deploy
@@ -2106,7 +2131,7 @@ dynamic:
 
 Bouncer's `deploy.yml` can run on push while the scheduled controller rolls out. Both events
 require the same direct workflow on protected `main` in `production`. The health check reads
-`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN` only from `/ci/ci-deploy-bouncer`; alerts use
+`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN` from `/shared`; alerts use
 `KWF_SLACK_ALERT_WEBHOOK_URL` from `/shared`. The scheduled `bouncer-alarm` job uses
 `ci-bouncer-alarm` to read only that webhook, without a deploy grant or service-token scope.
 
@@ -2127,8 +2152,8 @@ gate when adding `schedule`, removing `push` or rolling STS back across either c
 **Bouncer look-only job.** Create the GitHub environment `bouncer-plan` on `Kilo-Org/bouncer`
 for `main` only, without required reviewers. Only a scheduled, direct `deploy.yml` job on
 protected `main` in that environment matches `ci-deploy-bouncer-plan`. Its only secret is
-`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN`, a query-only token in `/ci/ci-deploy-bouncer-plan` with
-no shared fallback. The plan accepts only `{}` and grants no alert webhook, account-wide
+`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN`, the same query-only token in `/shared` used by deploy.
+The plan accepts only `{}` and grants no alert webhook, account-wide
 permission or zone permission.
 
 The plan gets `Individual Workers Content Read-Only` on exactly the two script tags held by
@@ -2248,7 +2273,7 @@ workflow; changing a credential selector does not affect them.
 | `ci-deploy-cloud-agent-next` | production | `production` | `deploy-cloud-agent-next.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `cloud-agent-next`; Containers, Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.ai` and `kilosessions.ai` | 1 h, 1 active, 12/h, 4 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 45 min, 1 active, 30/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
-| `ci-cloud-self-serve-create` | production | `production-infra-apply` | `infra-self-serve-apply.yml` | `workflow_dispatch` | D1, Queues, Workers KV Storage and Workers R2 Storage Write | 15 min, 1 active, 6/h |
+| `ci-cloud-self-serve-create` | production | `production-infra-apply` | `Kilo-Org/infra` → `infra-self-serve-apply.yml` | `workflow_dispatch` | D1, Queues, Workers KV Storage and Workers R2 Storage Write | 15 min, 1 active, 6/h |
 
 - **`workflow_run` (Q71 carve-out, Q71b, decided by Igor 2026-11-27).** Q71 keeps `workflow_run`
   out of production and alone in its list, because STS cannot see the upstream run.
@@ -3005,10 +3030,13 @@ out of the key set the identity trusts (or remove the identity's JWT Auth method
 succeeds, and the last access token expires within 10 minutes (design 4.2).
 
 Infisical fetches the key set (`GET /manager-auth/.well-known/jwks.json`) for each STS login. Each
-isolate serves it from memory for 5 minutes. A cold or expired isolate makes one `SignerDO` call
-per request that arrives before the first call lands, since requests share only the stored key
-set, never a pending call; while `SignerDO` fails, each request makes its own call (up to 3
-attempts) and nothing is cached.
+isolate serves it from memory for 5 minutes. Cold or expired misses coalesce through
+`loadSingleFlight` without sharing a pending promise: one owner calls `SignerDO.getJwks` (marked
+`retryable()`, so the runtime retries transport failures), while concurrent followers poll for up
+to 465 ms (15, 30, 60, 120, 240 ms) and otherwise answer retryable 503; if the owner fails or
+another owner is active, followers answer retryable 503 instead of each calling `SignerDO`, at
+most one follower per cohort takes over when the owner is still running past the poll window, and
+a failed call is not cached.
 
 The identity's project role grants `describeSecret` and `readValue` on `/workloads/**` and
 `/shared/**` of its own environment in the `kilo` project, and no write. Infisical reads a value
@@ -3284,11 +3312,16 @@ with the PR's proof, not in the repository.
 Worker has no signing path and no fallback. `TokenKeySetDO` keeps the key in its
 own storage under `snapshot-signing-key:<version>` and never generates one,
 because the snapshot verifier pins `JWKS_SNAPSHOT_PUBLIC_KEY`, the same key this
-object checks a bootstrap against. The `JWKS_SNAPSHOT_SIGNING_KEY_PKCS8` secret
-stays as the bootstrap seed: a fresh or rebuilt object imports it once, verifies
-its signature against the public pin, and stores it. Without the secret a fresh
-object cannot sign, and a generated replacement would sign snapshots no verifier
-accepts.
+object checks a bootstrap against. The key-set object checks the bootstrap
+against the matching-algorithm pins from `JWKS_SNAPSHOT_PUBLIC_KEY` and
+`JWKS_SNAPSHOT_PUBLIC_KEY_NEXT`. The `JWKS_SNAPSHOT_SIGNING_KEY_PKCS8` secret
+stays as the bootstrap seed: it accepts an ML-DSA-87 AKP JWK
+(`{ kty: "AKP", alg: "ML-DSA-87", pub, priv }`), an Ed25519 OKP JWK
+(`{ kty: "OKP", crv: "Ed25519", alg?: "EdDSA", x, d }`), or an Ed25519 PEM
+PKCS#8. A fresh or rebuilt object imports it once, verifies its signature
+against a matching-algorithm public pin, and stores it. Without the secret a
+fresh object cannot sign, and a generated replacement would sign snapshots no
+verifier accepts.
 
 The route answers 404 when `JWKS_SNAPSHOT_KEY_VERSION` is empty or unset and 503
 when the key-set object cannot sign; it never serves a partial or unsigned body.

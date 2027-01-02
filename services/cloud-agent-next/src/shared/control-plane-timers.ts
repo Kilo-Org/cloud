@@ -27,6 +27,10 @@ export type ControlPlaneTimers = {
     queuedStatusCheckMs: number;
     /** Total bound on serving one scope handle through a surviving member. */
     scopeResolutionMs: number;
+    /** Bound on opening one Sandbox status stream upgrade (DO-to-DO call). */
+    sandboxStatusOpenDeadlineMs: number;
+    /** Wait before the one reopen attempt after the status proxy closes. */
+    sandboxStatusReopenDelayMs: number;
   };
   sandbox: {
     providerCreateMs: number;
@@ -246,6 +250,8 @@ function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
   return {
     session: {
       sandboxRpcDeadlineMs: 2_000,
+      sandboxStatusOpenDeadlineMs: ms(5_000),
+      sandboxStatusReopenDelayMs: ms(2_000),
       // Bounds external work (member token renewal), so it stays real. Well
       // under the facade's retry budget: a handle that cannot be served in this
       // window fails as `unavailable` rather than hanging the proxy response.

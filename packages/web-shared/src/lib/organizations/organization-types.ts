@@ -162,6 +162,14 @@ export type UserOrganizationWithInheritedChildren = UserOrganizationWithSeats & 
   inheritedChildren: InheritedChildOrganization[];
 };
 
+/** Lean organization row consumed by the authenticated app shell. */
+export type SidebarOrganization = Pick<
+  UserOrganizationWithSeats,
+  'organizationId' | 'organizationName' | 'role'
+> & {
+  inheritedChildren: InheritedChildOrganization[];
+};
+
 export const InvitedOrganizationMemberSchema = z.object({
   email: z.string(),
   role: OrganizationRoleSchema,

@@ -1,4 +1,5 @@
 export * from './routing-metadata';
+export { GATEWAY_HEADER_VALUE_MAX_LENGTH } from '@kilocode/auto-routing-contracts';
 import { RETIRED_USAGE_KEYS } from './parse-usage-record';
 export { parseUsageRecordWireBody } from './parse-usage-record';
 import {

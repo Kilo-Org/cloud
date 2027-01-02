@@ -22,7 +22,11 @@ import {
   environmentRepositoryEntrySchema,
 } from '../environment-contracts';
 import { ENVIRONMENT_SETUP_LIMITS } from '../environment-setup-contracts';
-import { MAX_PROFILE_COMMAND_LENGTH, MAX_PROFILE_COMMANDS } from '../profile-commands-service';
+import {
+  filterWritableCommands,
+  MAX_PROFILE_COMMAND_LENGTH,
+  MAX_PROFILE_COMMANDS,
+} from '../profile-commands-service';
 import { MAX_PROFILE_VARS } from '../profile-vars-service';
 import { setupScriptSchema } from '../setup-script';
 import { profileSummarySchema } from './profiles';
@@ -86,17 +90,45 @@ export const environmentRequiredHostsSchema = z
   .array(egressDomainSchema)
   .max(ENVIRONMENT_SETUP_LIMITS.MAX_REQUIRED_HOSTS);
 
+const githubRepositorySelectionSchema = z.object({
+  platform: z.literal('github'),
+  fullName: z.string().min(1).max(500),
+});
+
+const gitlabRepositorySelectionSchema = z.object({
+  platform: z.literal('gitlab'),
+  projectPath: z.string().min(1).max(500),
+});
+
+const bitbucketRepositorySelectionSchema = z.object({
+  platform: z.literal('bitbucket'),
+  fullName: z.string().min(1).max(500),
+  workspaceUuid: z.uuid(),
+  repositoryUuid: z.uuid(),
+});
+
 /** One repository selected by a caller. GitLab names a project path, not a clone URL. */
 export const environmentRepositorySelectionSchema = z.discriminatedUnion('platform', [
-  z.object({ platform: z.literal('github'), fullName: z.string().min(1).max(500) }),
-  z.object({ platform: z.literal('gitlab'), projectPath: z.string().min(1).max(500) }),
-  z.object({
-    platform: z.literal('bitbucket'),
-    fullName: z.string().min(1).max(500),
-    workspaceUuid: z.uuid(),
-    repositoryUuid: z.uuid(),
+  githubRepositorySelectionSchema,
+  gitlabRepositorySelectionSchema,
+  bitbucketRepositorySelectionSchema,
+]);
+
+export type EnvironmentRepositorySelection = z.infer<typeof environmentRepositorySelectionSchema>;
+
+/**
+ * A list-filter repository. Bitbucket selects by UUIDs, so `fullName` is optional
+ * but keeps the same bounds as the selection schema when supplied.
+ */
+export const environmentRepositoryFilterSchema = z.discriminatedUnion('platform', [
+  githubRepositorySelectionSchema,
+  gitlabRepositorySelectionSchema,
+  bitbucketRepositorySelectionSchema.extend({
+    fullName: bitbucketRepositorySelectionSchema.shape.fullName.optional(),
   }),
 ]);
+
+export type EnvironmentRepositoryFilter = z.infer<typeof environmentRepositoryFilterSchema>;
 
 export const environmentRepositorySelectionListSchema = z
   .array(environmentRepositorySelectionSchema)
@@ -234,19 +266,28 @@ export const profileNameSchema = z.string().min(1).max(MAX_PROFILE_NAME_LENGTH);
 export const profileDescriptionSchema = z.string().max(MAX_PROFILE_DESCRIPTION_LENGTH);
 
 export const profileVarInputSchema = z.object({
-  key: z.string().min(1).max(256),
-  value: z.string().max(10000),
+  key: z.string().min(1).max(ENVIRONMENT_LIMITS.MAX_KEY_LENGTH),
+  value: z.string().max(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH),
   isSecret: z.boolean(),
   networkSecret: networkSecretPolicySchema.optional(),
 });
 
-/** The service drops whitespace-only rows before applying the cap; the schema counts those rows. */
+/**
+ * The service drops whitespace-only rows before applying the cap; the schema uses the same filter.
+ * The raw array is still bounded so blank rows cannot pad it without limit: at most one full set
+ * of blank rows may accompany the writable commands.
+ */
 export const profileCommandsInputSchema = z
   .array(z.string().max(MAX_PROFILE_COMMAND_LENGTH))
-  .max(MAX_PROFILE_COMMANDS + 1)
+  .max(MAX_PROFILE_COMMANDS * 2)
   .refine(
-    commands =>
-      commands.filter(command => command.trim().length > 0).length <= MAX_PROFILE_COMMANDS,
+    commands => {
+      const writableCount = filterWritableCommands(commands).length;
+      return (
+        writableCount <= MAX_PROFILE_COMMANDS &&
+        commands.length - writableCount <= MAX_PROFILE_COMMANDS
+      );
+    },
     { message: `Profiles are limited to ${MAX_PROFILE_COMMANDS} setup commands` }
   );
 

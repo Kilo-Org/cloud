@@ -143,3 +143,78 @@ describe('Android launcher-surfaces tile-placement contract', () => {
     expect(source.match(/tile\.updateTile\(\)/g)).toHaveLength(1);
   });
 });
+
+/** The inner text of the first brace block following a marker. */
+function braceBlockAfter(source: string, marker: string): string {
+  const start = source.indexOf(marker);
+  if (start === -1) {
+    return '';
+  }
+  const open = source.indexOf('{', start + marker.length);
+  if (open === -1) {
+    return '';
+  }
+  let depth = 0;
+  for (let index = open; index < source.length; index += 1) {
+    const char = source[index];
+    if (char === '{') {
+      depth += 1;
+    } else if (char === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return source.slice(open + 1, index);
+      }
+    }
+  }
+  return '';
+}
+
+describe('Android launcher-surfaces cache work-avoidance contract', () => {
+  const source = readFileSync(join(KOTLIN_PACKAGE_DIR, 'KiloLauncherSurfacesModule.kt'), 'utf8');
+
+  it('compares both tile actions against the cached payload', () => {
+    const body = functionBody(source, 'cacheSurfaces');
+    const readIndex = body.indexOf('val cached = LauncherSurfacesStore.read(context)');
+    expect(readIndex).toBeGreaterThan(-1);
+
+    const condition = body.slice(readIndex, body.indexOf('if (tileChanged)'));
+    expect(condition).toContain('cached == null');
+    expect(condition).toContain('cached.newAgent != surfaces.newAgent');
+    expect(condition).toContain('cached.needsInput != surfaces.needsInput');
+    expect(condition).not.toContain('openLastSession');
+    expect(condition).not.toContain('tileAction');
+  });
+
+  it('commits and refreshes the tile only when tile actions change', () => {
+    const body = functionBody(source, 'cacheSurfaces');
+    const guardIndex = body.indexOf('if (tileChanged)');
+    expect(guardIndex).toBeGreaterThan(-1);
+    const guardBlock = braceBlockAfter(body, 'if (tileChanged)');
+
+    // Exactly one commit and one tile refresh per call, both guarded.
+    expect(body.match(/\.commit\(\)/g)).toHaveLength(1);
+    expect(body.match(/requestTileRefresh\(\)/g)).toHaveLength(1);
+    expect(guardBlock).toContain('editor.commit()');
+    expect(guardBlock).toContain('requestTileRefresh()');
+    expect(body.slice(0, guardIndex)).not.toContain('commit()');
+    expect(body.slice(0, guardIndex)).not.toContain('requestTileRefresh()');
+
+    // Shortcut repinning always runs, including shortcut-only updates.
+    expect(guardBlock).not.toContain('pinDynamicShortcuts(surfaces)');
+    expect(body.slice(0, guardIndex)).not.toContain('pinDynamicShortcuts(surfaces)');
+    const guardClose = body.indexOf(guardBlock, guardIndex) + guardBlock.length;
+    const afterGuard = body.slice(guardClose + 1);
+    expect(afterGuard).toContain('pinDynamicShortcuts(surfaces)');
+    expect(body.match(/pinDynamicShortcuts\(surfaces\)/g)).toHaveLength(1);
+  });
+
+  it('rejects a missing New agent action before reading the cache', () => {
+    const body = functionBody(source, 'cacheSurfaces');
+    const requireIndex = body.indexOf('requireNotNull(');
+    const readIndex = body.indexOf('LauncherSurfacesStore.read(context)');
+    const prefsIndex = body.indexOf('LauncherSurfacesStore.prefs(context)');
+    expect(requireIndex).toBeGreaterThan(-1);
+    expect(requireIndex).toBeLessThan(readIndex);
+    expect(requireIndex).toBeLessThan(prefsIndex);
+  });
+});

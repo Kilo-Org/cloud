@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 import {
@@ -6,6 +6,7 @@ import {
   isAttentionAcked,
   reconcileSessionAttention,
   type SessionAttentionHydration,
+  sessionAttentionRaiseId,
   shouldShowNeedsInput,
   useSessionAttentionHydration,
   useSessionAttentionRevision,
@@ -44,19 +45,24 @@ export function useActiveSessionAttention({
     }
     batchSessionAttention(() => {
       for (const session of activeSessions) {
-        reconcileSessionAttention(session.id, session.status, null);
+        reconcileSessionAttention(session.id, session.status, session.statusUpdatedAt ?? null);
       }
     });
   }, [activeSessions, orgLoaded, attentionRevision]);
-  const rows = activeSessions.map(session => ({
-    id: session.id,
-    status: session.status,
-    statusUpdatedAt: session.statusUpdatedAt,
-    hydration: attentionHydration,
-    isAcked: isAttentionAcked(session.id, {
-      raiseId: session.statusUpdatedAt ?? session.status,
+  const rows = useMemo(() => {
+    // `isAttentionAcked` reads the module-level ack store; the revision is the
+    // dependency that tells this derivation when those entries changed.
+    void attentionRevision;
+    return activeSessions.map(session => ({
+      id: session.id,
       status: session.status,
-    }),
-  }));
+      statusUpdatedAt: session.statusUpdatedAt,
+      hydration: attentionHydration,
+      isAcked: isAttentionAcked(session.id, {
+        raiseId: sessionAttentionRaiseId(session.statusUpdatedAt, session.status),
+        status: session.status,
+      }),
+    }));
+  }, [activeSessions, attentionHydration, attentionRevision]);
   return { attentionHydration, rows };
 }

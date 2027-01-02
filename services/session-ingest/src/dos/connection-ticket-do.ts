@@ -110,9 +110,13 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     await this.armAlarmFor(ticket.expiresAt, isShard);
   }
 
-  async consumeInterrupt(secret: string): Promise<InterruptTicket | null> {
-    const key = await interruptStorageKey(secret);
-    const result = await this.ctx.storage.transaction(async txn => {
+  private async consumeSlot<T extends { expiresAt: number; secret: string }>(
+    key: string,
+    legacyKey: string,
+    schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } },
+    secret: string
+  ): Promise<{ value: T | null; deleted: boolean; isShard: boolean }> {
+    return this.ctx.storage.transaction(async txn => {
       let isShard = this.shardMarkerWritten || this.ctx.id?.name !== undefined;
       if (!isShard && (await txn.get(SHARD_MARKER_KEY)) !== undefined) {
         isShard = true;
@@ -122,15 +126,15 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       if (keyed !== undefined) {
         await txn.delete(key);
         if (!isShard) {
-          const legacy = await txn.get(LEGACY_INTERRUPT_KEY);
+          const legacy = await txn.get(legacyKey);
           if (legacy !== undefined) {
-            const legacyParsed = interruptTicketSchema.safeParse(legacy);
+            const legacyParsed = schema.safeParse(legacy);
             if (legacyParsed.success && timingSafeEqual(legacyParsed.data.secret, secret)) {
-              await txn.delete(LEGACY_INTERRUPT_KEY);
+              await txn.delete(legacyKey);
             }
           }
         }
-        const parsed = interruptTicketSchema.safeParse(keyed);
+        const parsed = schema.safeParse(keyed);
         const valid =
           parsed.success &&
           parsed.data.expiresAt > Date.now() &&
@@ -138,10 +142,11 @@ export class ConnectionTicketDO extends DurableObject<Env> {
         return { value: valid && parsed.success ? parsed.data : null, deleted: true, isShard };
       }
       if (isShard) return { value: null, deleted: false, isShard };
-      const legacy = await txn.get(LEGACY_INTERRUPT_KEY);
+      const legacy = await txn.get(legacyKey);
       if (legacy !== undefined) {
-        await txn.delete(LEGACY_INTERRUPT_KEY);
-        const parsed = interruptTicketSchema.safeParse(legacy);
+        // Legacy single-slot tickets burn on any attempt, so a wrong secret cannot be retried.
+        await txn.delete(legacyKey);
+        const parsed = schema.safeParse(legacy);
         const valid =
           parsed.success &&
           parsed.data.expiresAt > Date.now() &&
@@ -150,6 +155,11 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       }
       return { value: null, deleted: false, isShard };
     });
+  }
+
+  async consumeInterrupt(secret: string): Promise<InterruptTicket | null> {
+    const key = await interruptStorageKey(secret);
+    const result = await this.consumeSlot(key, LEGACY_INTERRUPT_KEY, interruptTicketSchema, secret);
     if (result.deleted && !result.isShard) {
       await this.syncExpiryAlarm();
     }
@@ -207,45 +217,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
 
   async consume(secret: string): Promise<ConnectionTicketConsumeResponse | null> {
     const key = await ticketStorageKey(secret);
-    const result = await this.ctx.storage.transaction(async txn => {
-      let isShard = this.shardMarkerWritten || this.ctx.id?.name !== undefined;
-      if (!isShard && (await txn.get(SHARD_MARKER_KEY)) !== undefined) {
-        isShard = true;
-        this.shardMarkerWritten = true;
-      }
-      const keyed = await txn.get<TicketState>(key);
-      if (keyed !== undefined) {
-        await txn.delete(key);
-        if (!isShard) {
-          const legacy = await txn.get<TicketState>(LEGACY_TICKET_KEY);
-          if (legacy !== undefined) {
-            const legacyParsed = ticketStateSchema.safeParse(legacy);
-            if (legacyParsed.success && timingSafeEqual(legacyParsed.data.secret, secret)) {
-              await txn.delete(LEGACY_TICKET_KEY);
-            }
-          }
-        }
-        const parsed = ticketStateSchema.safeParse(keyed);
-        const valid =
-          parsed.success &&
-          parsed.data.expiresAt > Date.now() &&
-          timingSafeEqual(parsed.data.secret, secret);
-        return { value: valid && parsed.success ? parsed.data : null, deleted: true, isShard };
-      }
-      if (isShard) return { value: null, deleted: false, isShard };
-      const legacy = await txn.get<TicketState>(LEGACY_TICKET_KEY);
-      if (legacy !== undefined) {
-        // Legacy single-slot tickets burn on any attempt, so a wrong secret cannot be retried.
-        await txn.delete(LEGACY_TICKET_KEY);
-        const parsed = ticketStateSchema.safeParse(legacy);
-        const valid =
-          parsed.success &&
-          parsed.data.expiresAt > Date.now() &&
-          timingSafeEqual(parsed.data.secret, secret);
-        return { value: valid && parsed.success ? parsed.data : null, deleted: true, isShard };
-      }
-      return { value: null, deleted: false, isShard };
-    });
+    const result = await this.consumeSlot(key, LEGACY_TICKET_KEY, ticketStateSchema, secret);
 
     if (result.deleted && !result.isShard) {
       await this.syncExpiryAlarm();

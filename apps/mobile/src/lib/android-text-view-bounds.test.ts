@@ -143,14 +143,12 @@ describe('Android text-view bounds plugin', () => {
     expect(allItems.some(item => item.$?.name === 'android:editTextStyle')).toBe(false);
   });
 
-  it('returns the tree unchanged when the activity theme is absent', () => {
+  it('rejects when the activity theme is absent', () => {
     const { mod } = captureStylesMod();
     const tree: StylesTree = {
       resources: { style: [{ $: { name: 'Theme.App.SplashScreen' }, item: [] }] },
     };
-    const before = JSON.stringify(tree);
-    const result = mod({ modResults: tree });
-    expect(JSON.stringify(result.modResults)).toBe(before);
+    expect(() => mod({ modResults: tree })).toThrow(/withAndroidTextViewBounds.*missing.*AppTheme/);
   });
 
   it('registers one Android styles mod and nothing else', () => {

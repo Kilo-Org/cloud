@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
@@ -85,6 +86,17 @@ describe('addReflectionReasoningPlaceholders for chat completions', () => {
 
     expect(chatAssistant(request).reasoning_details).toContainEqual(placeholderDetail);
   });
+
+  it.each([null, 'text', { type: 'reasoning.text', text: 'thought' }, 42])(
+    'treats non-array reasoning_details %j as missing',
+    reasoning_details => {
+      const request = makeChatRequest({ reasoning_details });
+
+      addReflectionReasoningPlaceholders(MODEL, request);
+
+      expect(chatAssistant(request).reasoning_details).toEqual([placeholderDetail]);
+    }
+  );
 
   it('keeps encrypted details from another model and appends the placeholder', () => {
     const encrypted = {

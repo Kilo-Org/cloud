@@ -853,7 +853,9 @@ describe('session card layout: surfaces', () => {
     });
     for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
       const buttons = collect(surface).filter(item => item.kind === 'Button');
-      expect(buttons.map(button => button.props.target)).toEqual([approveTarget]);
+      expect(buttons.map(button => button.props)).toMatchObject([
+        { target: approveTarget, openAppWhenRun: true },
+      ]);
     }
   });
 });

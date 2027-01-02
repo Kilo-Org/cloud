@@ -4,10 +4,11 @@ import {
   securityDismissFailureCopy,
 } from '@/lib/hooks/use-security-dismiss-draft';
 import {
-  isSecuritySyncRetryable,
+  isSecurityDismissCopyKeyRetryable,
   isSecurityTrialRefusal,
   SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE,
   SECURITY_OPERATION_REPLAY_FAILED_MESSAGE,
+  securityMutationCopyKey,
 } from '@/lib/security-agent-ledger';
 import { trialRefusalCopyKey } from '@/lib/trial-refusal-copy';
 
@@ -23,34 +24,32 @@ export type DismissFailure =
  * so a reopened sheet must read it to keep a terminal CTA down.
  */
 /**
- * Whether the ledger marker's own copy asks the reader to try again. Both
- * markers end the *same* operation key (`securityRetainsOperationKey` rotates
- * it), so a fresh submit is a new intent — and their copy says "try again", so
- * the terminal kind would disable the only control that can.
+ * Legacy drafts recorded before `lastErrorKey` stored the raw server marker in
+ * their message. Both markers rotate the operation key on failure, so a fresh
+ * submit is a new intent and the terminal kind must not disable it.
  */
-function markerInvitesRetry(message: string): boolean {
+function legacyMarkerInvitesRetry(message: string): boolean {
   return (
     message === SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE ||
     message === SECURITY_OPERATION_REPLAY_FAILED_MESSAGE
   );
 }
 
-/** Retryability for the dismissal form: the sync classification, plus the retry-inviting ledger markers. */
-export function isDismissFailureRetryable(error: unknown): boolean {
-  if (error instanceof Error && markerInvitesRetry(error.message)) {
-    return true;
-  }
-  return isSecuritySyncRetryable(error);
-}
-
-/** Whether a persisted dismiss draft's recorded failure can still be retried. */
+/**
+ * Whether a persisted dismiss draft's recorded failure can still be retried.
+ * A draft that stored its copy key decides from the key alone, so a stale
+ * `retryable` flag cannot disagree with the failure's identity. Drafts written
+ * before the key existed keep the legacy flag with the two retry-inviting raw
+ * marker strings as the exception.
+ */
 export function isDismissDraftRetryable(
-  draft: Pick<SecurityDismissDraft, 'lastError' | 'retryable'>
+  draft: Pick<SecurityDismissDraft, 'lastError' | 'lastErrorKey' | 'retryable'>
 ): boolean {
-  // A draft written before this rule can still carry `retryable: false` for a
-  // marker whose copy invites the retry; read the stored message too.
+  if (draft.lastErrorKey != null) {
+    return isSecurityDismissCopyKeyRetryable(draft.lastErrorKey);
+  }
   if (draft.retryable === false) {
-    return draft.lastError != null && markerInvitesRetry(draft.lastError);
+    return draft.lastError != null && legacyMarkerInvitesRetry(draft.lastError);
   }
   return true;
 }
@@ -68,7 +67,11 @@ export function resolveDismissFailure(
 ): DismissFailure | null {
   if (mutationError !== null) {
     return {
-      kind: isDismissFailureRetryable(mutationError) ? 'retryable' : 'terminal',
+      kind: isSecurityDismissCopyKeyRetryable(
+        securityMutationCopyKey(mutationError, canManageBilling)
+      )
+        ? 'retryable'
+        : 'terminal',
       // A refusal mapped before the membership list settled carries the
       // rejection-time sentence; re-translate it for this reader, as the draft
       // branch does, so the sentence and the step under it describe one role.

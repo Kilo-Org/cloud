@@ -8,6 +8,17 @@ import {
   constants,
   type KeyObject,
 } from 'node:crypto';
+import {
+  ENCRYPTED_ENVELOPE_ALGORITHM,
+  ENCRYPTED_ENVELOPE_VERSION,
+  type EncryptedEnvelope,
+} from './envelope-constants';
+
+export {
+  ENCRYPTED_ENVELOPE_ALGORITHM,
+  ENCRYPTED_ENVELOPE_VERSION,
+  type EncryptedEnvelope,
+} from './envelope-constants';
 
 export class EncryptionConfigurationError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -22,19 +33,6 @@ export class EncryptionFormatError extends Error {
     this.name = 'EncryptionFormatError';
   }
 }
-
-/**
- * Envelope encryption structure for RSA + AES encryption
- */
-export const ENCRYPTED_ENVELOPE_ALGORITHM = 'rsa-aes-256-gcm';
-export const ENCRYPTED_ENVELOPE_VERSION = 1;
-
-export type EncryptedEnvelope = {
-  encryptedData: string; // AES-encrypted value (base64)
-  encryptedDEK: string; // RSA-encrypted DEK (base64)
-  algorithm: typeof ENCRYPTED_ENVELOPE_ALGORITHM;
-  version: typeof ENCRYPTED_ENVELOPE_VERSION;
-};
 
 export type EnvelopePrivateKey = string | Buffer | KeyObject;
 

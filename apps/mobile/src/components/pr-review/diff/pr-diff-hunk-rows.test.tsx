@@ -13,7 +13,17 @@ import {
 } from './pr-diff-hunk-rows';
 import { TabStateMessage } from './pr-diff-tab-state-message';
 
+const platformMock = vi.hoisted(() => ({ os: 'ios' as 'ios' | 'android' }));
+const accessibilityMock = vi.hoisted(() => ({
+  announceForAccessibility: vi.fn(),
+}));
 vi.mock('react-native', () => ({
+  AccessibilityInfo: accessibilityMock,
+  Platform: {
+    get OS() {
+      return platformMock.os;
+    },
+  },
   View: 'View',
   Pressable: 'Pressable',
   RefreshControl: 'RefreshControl',
@@ -143,6 +153,36 @@ describe('PaginationRow', () => {
     } finally {
       await i18n.changeLanguage('en');
     }
+  });
+
+  it('announces the failure as an alert while keeping the retry action', () => {
+    platformMock.os = 'ios';
+    accessibilityMock.announceForAccessibility.mockClear();
+    const onRetry = vi.fn<() => void>();
+    const renderer = mountNode(
+      createElement(PaginationRow, {
+        state: 'error',
+        loadedFiles: 2,
+        totalFiles: 5,
+        onRetry,
+        onFetchAll: vi.fn<() => void>(),
+      })
+    );
+    const [retry] = renderer.root.findAll(node => String(node.type) === 'Pressable');
+    const [message] = renderer.root.findAll(node => String(node.type) === 'Text');
+    if (retry === undefined || message === undefined) {
+      throw new Error('expected the pagination retry control and error text');
+    }
+    expect(retry.props.accessibilityRole).toBe('button');
+    const retryOnPress = retry.props.onPress as () => void;
+    expect(retryOnPress).toBe(onRetry);
+    expect(message.props.accessibilityRole).toBe('alert');
+    expect(message.props.accessibilityLiveRegion).toBe('polite');
+    expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledExactlyOnceWith(
+      'Failed to load more files — tap to retry'
+    );
+    retryOnPress();
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -56,6 +56,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: async () => 'provider-fixture',
   getOrCreateProjectAccessToken: async () => null,
+  invalidateGitLabCredentialStatusCache: () => {},
 }));
 jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
 jest.mock('@/lib/bot-users/bot-user-service', () => ({
@@ -181,7 +182,7 @@ type AttemptInsert = typeof attempts.$inferInsert;
 
 let drainPendingWorkGrantRevocations: typeof WorkGrants.drainPendingWorkGrantRevocations;
 let reconcileWorkGrants: typeof WorkGrants.reconcileWorkGrants;
-let revokePendingWorkGrants: typeof WorkGrants.revokePendingWorkGrants;
+let publishWorkGrantRetirements: typeof WorkGrants.publishWorkGrantRetirements;
 let key: CryptoKey;
 let POST: typeof LinkPost;
 let getGitLabReviewProjectConfig: typeof GetGitLabReviewProjectConfig;
@@ -271,7 +272,7 @@ function requestUrl() {
 
 async function request(
   body: unknown,
-  options: { workload?: string; grantedScope?: string } = {}
+  options: { workload?: string; grantedScope?: string; signal?: AbortSignal } = {}
 ): Promise<Response> {
   return POST(
     new Request(requestUrl(), {
@@ -281,6 +282,7 @@ async function request(
         'content-type': 'application/json',
       },
       body: JSON.stringify(body),
+      ...(options.signal ? { signal: options.signal } : {}),
     })
   );
 }
@@ -311,7 +313,7 @@ beforeAll(async () => {
     throw new Error('Unexpected network request in work grant link test');
   });
   // Load the route after Jest has installed the loopback deployment fixture.
-  ({ drainPendingWorkGrantRevocations, reconcileWorkGrants, revokePendingWorkGrants } =
+  ({ drainPendingWorkGrantRevocations, reconcileWorkGrants, publishWorkGrantRetirements } =
     await import('@/lib/agent-config/db/unattended-work-grants'));
   POST = (await import('./route')).POST;
   ({ getGitLabReviewProjectConfig } = await import('@/lib/agent-config/db/agent-configs'));
@@ -600,7 +602,8 @@ it('shares the GitLab webhook project allowlist regardless of stored mode', asyn
     expect(projectAccess).toHaveBeenLastCalledWith(
       'provider-fixture',
       String(gitlabProject),
-      gitlabInstance
+      gitlabInstance,
+      expect.any(AbortSignal)
     );
     projectAccess.mockResolvedValueOnce(10);
     await expectNotFound(gitlabQueued);
@@ -615,6 +618,41 @@ it('shares the GitLab webhook project allowlist regardless of stored mode', asyn
       .update(integrations)
       .set({ repositories: [repository(gitlabProject)] })
       .where(integration);
+  }
+});
+
+it('forwards the request abort signal to live GitLab checks', async () => {
+  const controller = new AbortController();
+  let received: AbortSignal | undefined;
+  let started: (() => void) | undefined;
+  const startedPromise = new Promise<void>(resolve => {
+    started = resolve;
+  });
+  projectAccess.mockImplementationOnce(async (_token, _project, _instance, signal) => {
+    received = signal;
+    started?.();
+    return await new Promise<number | null>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  try {
+    const pending = request(gitlabQueued, { signal: controller.signal });
+    await startedPromise;
+    const reason = new Error('request cancelled');
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    expect(received).toBeInstanceOf(AbortSignal);
+    expect(received?.aborted).toBe(true);
+  } finally {
+    projectAccess.mockImplementation(async (_token, project, instance) => {
+      if (
+        instance === gitlabInstance &&
+        (project === String(gitlabProject) || project === String(otherProject))
+      )
+        return 30;
+      if (project === String(orgProject) && instance === undefined) return 30;
+      return null;
+    });
   }
 });
 
@@ -842,12 +880,14 @@ it('retries signed root retirement after both the installation and its config ha
         else await expectValid(retirement);
         return new Response(null, { status });
       });
-      const publish = revokePendingWorkGrants([retirement]);
+      const publish = publishWorkGrantRetirements([retirement]);
       if (!acknowledged && status !== 204) {
-        await expect(publish).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
-        expect(await pendingQuery).toEqual([expect.objectContaining(retirement)]);
+        await expect(publish).resolves.toBe(1);
+        const [pendingRow] = await pendingQuery;
+        expect(pendingRow).toEqual(expect.objectContaining(retirement));
+        expect(Date.parse(pendingRow!.due_at)).toBeGreaterThan(Date.now() + 30 * 60 * 1000);
       } else {
-        await publish;
+        await expect(publish).resolves.toBe(0);
         acknowledged = true;
         expect(await pendingQuery).toEqual([]);
       }
@@ -953,10 +993,14 @@ it('completes an exact retirement after its account deletion is acknowledged, th
 
     await jest.mocked(fetch).withImplementation(
       async () => new Response(null, { status: 404 }),
-      async () =>
-        expect(revokePendingWorkGrants([retirement])).rejects.toMatchObject({
-          code: 'SERVICE_UNAVAILABLE',
-        })
+      async () => {
+        await expect(publishWorkGrantRetirements([retirement])).resolves.toBe(1);
+        const [pendingRow] = await db
+          .select()
+          .from(work_grant_root_retirements)
+          .where(eq(work_grant_root_retirements.grant_id, retirement.grant_id));
+        expect(Date.parse(pendingRow!.due_at)).toBeGreaterThan(Date.now() + 30 * 60 * 1000);
+      }
     );
     await expectValid(retirement);
     expect(
@@ -995,6 +1039,10 @@ it('completes an exact retirement after its account deletion is acknowledged, th
       }
     );
 
+    await db
+      .update(work_grant_root_retirements)
+      .set({ due_at: sql`now() - interval '1 minute'` })
+      .where(eq(work_grant_root_retirements.grant_id, retirement.grant_id));
     for (const item of [retirement, unrelated]) {
       if (item === unrelated) {
         await seedIssuerRoot(userId, unrelated);

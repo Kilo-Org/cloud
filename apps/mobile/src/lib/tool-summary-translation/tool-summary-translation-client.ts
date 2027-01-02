@@ -1,12 +1,21 @@
 import { z } from 'zod';
 
+import { readBoundedResponseText } from '@kilocode/app-shared/bounded-response';
 import { FEATURE_HEADER, type FeatureValue } from '@kilocode/app-shared/platforms';
 import { isSupportedLanguage, LANGUAGE_ENDONYMS } from '@/i18n/languages';
-import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { gatewayAccessToken, gatewayOrigin } from '@/lib/auth/uts-api';
-import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
-import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
-import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
+import { readOrganizationSelection } from '@/lib/organization-selection-storage';
+import {
+  TOOL_SUMMARY_TRANSLATION_MAX_BATCH_CHARS as MAX_BATCH_CHARS,
+  TOOL_SUMMARY_TRANSLATION_MAX_BATCH_TEXTS as MAX_BATCH_TEXTS,
+  TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH,
+  TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH,
+} from '@/lib/tool-summary-translation/tool-summary-translation-limits';
+
+export {
+  TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH,
+  TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH,
+} from '@/lib/tool-summary-translation/tool-summary-translation-limits';
 
 /**
  * The single Kilo gateway entry point for tool-summary translation, one
@@ -26,17 +35,6 @@ import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 
 export const TOOL_SUMMARY_TRANSLATION_TIMEOUT_MS = 15_000;
 
-/** Most item requests one batch may have in flight at once. */
-const MAX_CONCURRENT_TRANSLATIONS = 4;
-
-/** Longest single summary text accepted at the gateway boundary. */
-export const TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH = 500;
-/** Total source characters one batch may carry. */
-const MAX_BATCH_CHARS = 4000;
-/** Most distinct texts one batch may carry. */
-const MAX_BATCH_TEXTS = 20;
-/** Longest single translated entry accepted from the model. */
-export const TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH = 2000;
 /** Bounds for the completion budget sent with each request. */
 const MIN_MAX_TOKENS = 128;
 const MAX_MAX_TOKENS = 8192;
@@ -46,6 +44,8 @@ const PER_TEXT_MAX_TOKENS = 32;
 const MAX_TOKENS_PER_SOURCE_CHAR = 2;
 
 const GATEWAY_CHAT_COMPLETIONS_PATH = '/api/v1/chat/completions';
+/** Upper bound on bytes read from one gateway reply before parsing. */
+const MAX_RESPONSE_BYTES = 64 * 1024;
 const FEATURE_VALUE: FeatureValue = 'tool-summary-translation';
 
 /** Wire contract for the chat-completions response. Untrusted upstream at the entry boundary. */
@@ -177,9 +177,18 @@ async function translateItem(text: string, context: ItemRequestContext): Promise
       signal: controller.signal,
     });
     if (!response.ok) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Canceling a discarded response body may fail once the request closes.
+      }
       return null;
     }
-    const parsed = TranslationResponseSchema.safeParse(await response.json());
+    const bodyText = await readBoundedResponseText(response, MAX_RESPONSE_BYTES);
+    if (bodyText === null) {
+      return null;
+    }
+    const parsed = TranslationResponseSchema.safeParse(JSON.parse(bodyText));
     if (!parsed.success) {
       return null;
     }
@@ -198,8 +207,9 @@ async function translateItem(text: string, context: ItemRequestContext): Promise
 
 /**
  * Translate a batch of tool summaries through the Kilo gateway, one isolated
- * request per text with bounded concurrency. Returns one entry per text in the
- * same order — the trimmed translation, or null at a position whose request
+ * request per text. A validated batch dispatches all of its items concurrently,
+ * bounded by the batch size and character limits. Returns one entry per text in
+ * the same order — the trimmed translation, or null at a position whose request
  * failed or whose entry was unusable. Batch-level failures (no token, fenced
  * before dispatch) return one null per text. Each item request checks the
  * fence before dispatch, carries its own deadline, and aborts when the batch
@@ -236,14 +246,13 @@ export async function requestToolSummaryTranslations({
   }
   // The organization scope the translation is attributed to; null is personal.
   // A storage read failure fails closed rather than attributing the batch to
-  // personal scope or rejecting past the batch fallback contract.
+  // personal scope or rejecting past the batch fallback contract. The canonical
+  // storage wrapper already reported the failure.
   let organizationId: string | null = null;
   try {
-    organizationId = organizationIdFromStoredSelection(
-      await readStoredValue(ORGANIZATION_STORAGE_KEY)
-    );
-  } catch (error) {
-    reportSecureStoreFailure('read', error);
+    const selection = await readOrganizationSelection();
+    organizationId = selection.kind === 'organization' ? selection.organizationId : null;
+  } catch {
     return nullResults(texts.length);
   }
   // Both reads await a secure store, long enough for a sign-out, a profile
@@ -271,19 +280,18 @@ export async function requestToolSummaryTranslations({
   const context: ItemRequestContext = { headers, model, prompt, scope };
 
   const results: (string | null)[] = nullResults(texts.length);
-  let nextIndex = 0;
-  const runWorker = async (): Promise<void> => {
+  const runItem = async (index: number): Promise<void> => {
+    results[index] = await translateItem(texts[index] as string, context);
+  };
+  const requests: Promise<void>[] = [];
+  for (let index = 0; index < texts.length; index += 1) {
     // Re-check the fence before dispatching each item: once the account or
     // configuration changed, the remaining items are skipped entirely.
-    if (nextIndex >= texts.length || scope.signal.aborted || !scope.isCurrent()) {
-      return;
+    if (scope.signal.aborted || !scope.isCurrent()) {
+      break;
     }
-    const index = nextIndex;
-    nextIndex += 1;
-    results[index] = await translateItem(texts[index] as string, context);
-    await runWorker();
-  };
-  const workerCount = Math.min(MAX_CONCURRENT_TRANSLATIONS, texts.length);
-  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    requests.push(runItem(index));
+  }
+  await Promise.all(requests);
   return results;
 }

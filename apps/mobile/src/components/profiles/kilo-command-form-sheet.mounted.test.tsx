@@ -467,6 +467,73 @@ describe('KiloCommandFormSheet refetched command', () => {
       renderer.unmount();
     });
   });
+
+  it('keeps the mounted title and update mode when the command refetch renames or clears it', () => {
+    const command: KiloCommandSource = {
+      id: 'cmd-1',
+      name: 'release-notes',
+      description: 'Draft the release notes',
+      template: 'Summarize $ARGUMENTS',
+      agent: 'reviewer',
+      model: null,
+      subtask: false,
+      enabled: true,
+      sortOrder: 0,
+    };
+    function SheetHost({ refetched }: Readonly<{ refetched: KiloCommandSource | null }>) {
+      return createElement(KiloCommandFormSheet, {
+        draftScope: 'profiles:slash-commands:profile-1',
+        command: refetched,
+        existingNames: [],
+        isSaving: false,
+        onClose: () => {
+          h.onClose();
+        },
+        onCreate: (payload: unknown) => {
+          h.onCreate(payload);
+        },
+        onUpdate: (payload: unknown) => {
+          h.onUpdate(payload);
+        },
+        onFieldEdited: () => undefined,
+      });
+    }
+    const mounted: { renderer?: TestRenderer.ReactTestRenderer } = {};
+    act(() => {
+      mounted.renderer = TestRenderer.create(createElement(SheetHost, { refetched: command }));
+    });
+    const renderer = mounted.renderer;
+    if (!renderer) {
+      throw new Error('the sheet did not mount');
+    }
+
+    act(() => {
+      renderer.update(
+        createElement(SheetHost, { refetched: { ...command, name: 'renamed-command' } })
+      );
+    });
+    expect(findOne(renderer.root, 'SheetHeader').props.title).toBe('release-notes');
+
+    act(() => {
+      renderer.update(createElement(SheetHost, { refetched: null }));
+    });
+    expect(findOne(renderer.root, 'SheetHeader').props.title).toBe('release-notes');
+    callHandler(findOne(renderer.root, 'SheetHeader'), 'onDone');
+
+    expect(h.onCreate).not.toHaveBeenCalled();
+    expect(h.onUpdate).toHaveBeenCalledWith({
+      name: 'release-notes',
+      description: 'Draft the release notes',
+      template: 'Summarize $ARGUMENTS',
+      agent: 'reviewer',
+      model: null,
+      subtask: false,
+    });
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
 });
 
 describe('KiloCommandFormSheet cap refusal', () => {

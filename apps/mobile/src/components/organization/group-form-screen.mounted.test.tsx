@@ -52,6 +52,9 @@ const query = vi.hoisted(
 const errorView = vi.hoisted((): { current: { variant: string; showRetry: boolean } } => ({
   current: { variant: 'generic', showRetry: false },
 }));
+const memberSearch = vi.hoisted((): { calls: [string | null, string, boolean][] } => ({
+  calls: [],
+}));
 
 vi.mock('expo-router', () => ({
   useLocalSearchParams: () => params.current,
@@ -114,11 +117,23 @@ vi.mock('@/lib/hooks/use-org-groups-queries', () => ({
     query.calls.push([organizationId, groupId, enabled]);
     return query.current;
   },
+  useOrgGroupMemberSearch: (input: {
+    organizationId: string | null;
+    query: string;
+    enabled: boolean;
+  }) => {
+    memberSearch.calls.push([input.organizationId, input.query, input.enabled]);
+    return { data: undefined, isPending: false, isError: false };
+  },
 }));
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   isMoneyRole: () => false,
   useOrgBoundary: () => boundary.current,
+}));
+
+vi.mock('@/lib/hooks/use-leave-stale-organization-scope', () => ({
+  useLeaveStaleOrganizationScope: () => false,
 }));
 
 vi.mock('@/lib/hooks/use-repair-organization-route-stack', () => ({
@@ -187,6 +202,7 @@ beforeEach(() => {
     refetch: vi.fn<() => void>(),
   };
   errorView.current = { variant: 'generic', showRetry: false };
+  memberSearch.calls = [];
 });
 
 describe('OrganizationGroupFormRoute groupId normalization', () => {
@@ -241,6 +257,50 @@ describe('OrganizationGroupFormRoute groupId normalization', () => {
 
     expect(findByType(renderer.root, 'Skeleton').length).toBeGreaterThan(0);
     expect(findByType(renderer.root, 'GroupForm')).toHaveLength(0);
+    expect(memberSearch.calls).toEqual([['org-1', '', true]]);
+
+    unmount(renderer);
+  });
+
+  it('keeps the not-found state even when stale seeded data exists', () => {
+    params.current = { groupId: 'missing-group' };
+    query.current = {
+      isPending: false,
+      isError: true,
+      isFetching: false,
+      error: new Error('not found'),
+      data: { group: { id: 'missing-group' } },
+      refetch: vi.fn<() => void>(),
+    };
+    errorView.current = { variant: 'not-found', showRetry: false };
+    const renderer = mountRoute();
+
+    const queryError = findByType(renderer.root, 'QueryError');
+    expect(queryError).toHaveLength(1);
+    expect(propOf(queryError[0], 'variant')).toBe('not-found');
+    expect(findByType(renderer.root, 'GroupForm')).toHaveLength(0);
+    expect(memberSearch.calls).toEqual([['org-1', '', false]]);
+
+    unmount(renderer);
+  });
+
+  it('keeps the form mounted on a transient background refetch error with data present', () => {
+    params.current = { groupId: 'group-1' };
+    query.current = {
+      isPending: false,
+      isError: true,
+      isFetching: false,
+      error: new Error('network failed'),
+      data: { group: { id: 'group-1' } },
+      refetch: vi.fn<() => void>(),
+    };
+    const renderer = mountRoute();
+
+    const groupForm = findByType(renderer.root, 'GroupForm');
+    expect(groupForm).toHaveLength(1);
+    expect(propOf(groupForm[0], 'group')).toEqual({ id: 'group-1' });
+    expect(findByType(renderer.root, 'QueryError')).toHaveLength(0);
+    expect(memberSearch.calls).toEqual([['org-1', '', false]]);
 
     unmount(renderer);
   });
@@ -284,9 +344,19 @@ describe('OrganizationGroupFormScreen groupId prop', () => {
     const renderer = mountScreen(null);
 
     expect(query.calls).toEqual([['org-1', null, true]]);
+    expect(memberSearch.calls).toEqual([['org-1', '', false]]);
     const groupForm = findByType(renderer.root, 'GroupForm');
     expect(groupForm).toHaveLength(1);
     expect(propOf(groupForm[0], 'group')).toBeUndefined();
+
+    unmount(renderer);
+  });
+
+  it('does not prefetch members when the group query is already settled', () => {
+    const renderer = mountScreen('group-1');
+
+    expect(memberSearch.calls).toEqual([['org-1', '', false]]);
+    expect(findByType(renderer.root, 'GroupForm')).toHaveLength(1);
 
     unmount(renderer);
   });
@@ -297,6 +367,7 @@ describe('OrganizationGroupFormScreen groupId prop', () => {
 
     expect(findByType(renderer.root, 'EmptyState')).toHaveLength(1);
     expect(query.calls).toEqual([['org-1', 'group-1', false]]);
+    expect(memberSearch.calls).toEqual([['org-1', '', false]]);
 
     unmount(renderer);
   });
@@ -307,6 +378,24 @@ describe('OrganizationGroupFormScreen groupId prop', () => {
 
     expect(findByType(renderer.root, 'PermissionDenied')).toHaveLength(1);
     expect(query.calls).toEqual([['org-1', 'group-1', false]]);
+    expect(memberSearch.calls).toEqual([['org-1', '', false]]);
+
+    unmount(renderer);
+  });
+
+  it('does not prefetch members when the group read fails', () => {
+    query.current = {
+      isPending: false,
+      isError: true,
+      isFetching: false,
+      error: new Error('failed'),
+      data: undefined,
+      refetch: vi.fn<() => void>(),
+    };
+    const renderer = mountScreen('group-1');
+
+    expect(findByType(renderer.root, 'QueryError')).toHaveLength(1);
+    expect(memberSearch.calls).toEqual([['org-1', '', false]]);
 
     unmount(renderer);
   });

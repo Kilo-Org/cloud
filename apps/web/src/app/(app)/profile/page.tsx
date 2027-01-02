@@ -49,7 +49,8 @@ import { TRPCError } from '@trpc/server';
 import { rootRouter } from '@/routers/root-router';
 import { prefetchSignedInDevices } from '@/lib/auth/signed-in-devices-prefetch';
 import { prefetchAccountPats } from '@/lib/auth/account-pats-prefetch';
-import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
+import { currentUsageReadScope, withUsageReadScope } from '@/lib/usage-analytics/read-scope';
+import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
@@ -63,7 +64,8 @@ function reportProfilePrefetchError(error: unknown) {
     error instanceof TRPCError &&
     (error.code === 'UNAUTHORIZED' ||
       error.code === 'FORBIDDEN' ||
-      error.code === 'SERVICE_UNAVAILABLE')
+      error.code === 'SERVICE_UNAVAILABLE' ||
+      error.code === 'TIMEOUT')
   ) {
     return;
   }
@@ -73,13 +75,32 @@ function reportProfilePrefetchError(error: unknown) {
 async function prefetchProfileQueries(
   queryClient: QueryClient,
   user: Awaited<ReturnType<typeof userOrRedirect>>
-): Promise<void> {
+): Promise<boolean> {
+  let usageUnavailable = false;
   try {
     const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx: { user }, queryClient });
+    const kiloPassState = queryClient
+      .fetchQuery(trpc.kiloPass.getState.queryOptions())
+      .then(async state => {
+        const subscription = state.subscription;
+        if (subscription != null && !isStripeSubscriptionEnded(subscription.status)) {
+          return;
+        }
+        if (currentUsageReadScope()?.remainingTimeoutMs() === 0) {
+          usageUnavailable = true;
+          return;
+        }
+        try {
+          await queryClient.fetchQuery(
+            trpc.kiloPass.getAverageMonthlyUsageLast3Months.queryOptions()
+          );
+        } catch (error) {
+          reportProfilePrefetchError(error);
+          usageUnavailable = true;
+        }
+      });
     const results = await Promise.allSettled([
-      queryClient.fetchQuery(
-        trpc.kiloPass.getState.queryOptions({ includeAverageMonthlyUsageLast3Months: true })
-      ),
+      kiloPassState,
       queryClient.fetchQuery(trpc.user.getCreditSummary.queryOptions({})),
       queryClient.fetchQuery(trpc.user.getPaidCreditPolicy.queryOptions()),
       queryClient.fetchQuery(trpc.user.getAutoTopUpPaymentMethod.queryOptions()),
@@ -90,6 +111,7 @@ async function prefetchProfileQueries(
   } catch (error) {
     reportProfilePrefetchError(error);
   }
+  return usageUnavailable;
 }
 
 export default async function ProfilePage({ searchParams }: AppPageProps) {
@@ -118,8 +140,8 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
     withUsageReadScope(() => prefetchProfileQueries(queryClient, user), {
       deadlineAt: kiloPassUsageDeadlineAt,
     }),
-    new Promise<void>(resolve => {
-      prefetchTimer = setTimeout(resolve, KILO_PASS_PREFETCH_TIMEOUT_MS);
+    new Promise<boolean>(resolve => {
+      prefetchTimer = setTimeout(() => resolve(true), KILO_PASS_PREFETCH_TIMEOUT_MS);
     }),
   ]).finally(() => clearTimeout(prefetchTimer));
   const sessionRefPromise = getCredentialCardReference(user.id, auth);
@@ -148,6 +170,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
     contributorChampionBadge,
     sessionRef,
     initialKeys,
+    usageUnavailable,
   ] = await Promise.all([
     getSandboxCredentialAccess(user.id),
     summarizeUserPayments(user.id),
@@ -197,7 +220,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
           </Card>
         </div>
 
-        <ProfileKiloPassSection />
+        <ProfileKiloPassSection usageUnavailable={usageUnavailable} />
 
         <ProfileOrganizationsSection orgs={orgs} />
 

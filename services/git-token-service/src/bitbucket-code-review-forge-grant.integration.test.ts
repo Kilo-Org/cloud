@@ -301,6 +301,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       { organization_id: otherOrganizationId, kilo_user_id: manager, role: 'owner' },
     ]);
     uts = await createUtsFixture();
+    uts.setHeadAgeSeconds(10);
     stsKey = await createEd25519KeyPair();
     webKey = await createEd25519KeyPair();
   });
@@ -626,12 +627,9 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       const token = await workflowToken(path, grant);
       expect((await send(path, token)).status).toBe(200);
 
-      // A feed head carries whole seconds and the verifier adopts only a strictly newer head, so
-      // this must cross a real second against the signer's clock; fake timers would not move the
-      // `iat` the Ed25519 head is signed with.
-      const { promise: tick, resolve: resolveTick } = Promise.withResolvers<void>();
-      setTimeout(resolveTick, 1_100);
-      await tick;
+      // The verifier adopts a changed list only under a strictly newer signed head; move the
+      // fixture's head clock instead of waiting a real second.
+      uts.advanceHeadClockSeconds(1);
       await uts.setRevokedSessions([grant]);
       expect(await send(path, token)).toEqual({ status: 401, body: { error: 'invalid_token' } });
     }

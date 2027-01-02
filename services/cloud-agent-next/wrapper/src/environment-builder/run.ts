@@ -5,6 +5,7 @@ import {
   isReservedProfileEnvVar,
   isStrippedGitConfigEnvVar,
   isStrippedInheritedEnvVar,
+  isStrippedRepositorySelectionGitEnvVar,
 } from '../../../src/shared/runtime-environment.js';
 import {
   CONTROL_PLANE_SETUP_EVENTS,
@@ -29,8 +30,9 @@ import {
   isTimeoutTermination,
   mapWithConcurrency,
   type ExecResult,
-  type ProcessOptions,
+  type GitOptions,
 } from '../utils.js';
+import { WORKLOAD_HARDENED_GIT_CONFIG_ARGS } from '../control-plane/workload-identity.js';
 import {
   LOCAL_GIT_TIMEOUT_MS,
   type RepositoryPreparation,
@@ -75,13 +77,19 @@ export function builderSetupEnvironment(input: {
       value !== undefined &&
       !isStrippedInheritedEnvVar(name) &&
       !builderOwned(name) &&
-      !isStrippedGitConfigEnvVar(name)
+      !isStrippedGitConfigEnvVar(name) &&
+      !isStrippedRepositorySelectionGitEnvVar(name)
     ) {
       env[name] = value;
     }
   }
   for (const [name, value] of Object.entries(input.vars)) {
-    if (!isReservedProfileEnvVar(name) && !builderOwned(name) && !isStrippedGitConfigEnvVar(name)) {
+    if (
+      !isReservedProfileEnvVar(name) &&
+      !builderOwned(name) &&
+      !isStrippedGitConfigEnvVar(name) &&
+      !isStrippedRepositorySelectionGitEnvVar(name)
+    ) {
       env[name] = value;
     }
   }
@@ -97,17 +105,15 @@ export function builderSetupEnvironment(input: {
 
 /** One readable line per setup event; command text is not repeated in the log. */
 export function setupEventLine(event: ControlPlaneSetupEvent): string | null {
-  const properties = event.properties as Record<string, unknown>;
-  const command = typeof properties.command === 'number' ? properties.command : undefined;
   switch (event.type) {
     case CONTROL_PLANE_SETUP_EVENTS.started:
-      return `▶ Setup command ${command} of ${String(properties.commandCount)}`;
+      return `▶ Setup command ${event.properties.command} of ${event.properties.commandCount}`;
     case CONTROL_PLANE_SETUP_EVENTS.output:
-      return typeof properties.output === 'string' ? properties.output.replace(/\n$/, '') : null;
+      return event.properties.output.replace(/\n$/, '');
     case CONTROL_PLANE_SETUP_EVENTS.finished:
-      return properties.exitCode === 0
-        ? `✓ Setup command ${command} finished`
-        : `✗ ${typeof properties.safeError === 'string' ? properties.safeError : `Setup command ${command} failed`} (exit ${String(properties.exitCode)})`;
+      return event.properties.exitCode === 0
+        ? `✓ Setup command ${event.properties.command} finished`
+        : `✗ ${event.properties.safeError ?? `Setup command ${event.properties.command} failed`} (exit ${event.properties.exitCode})`;
     default:
       return null;
   }
@@ -116,8 +122,11 @@ export function setupEventLine(event: ControlPlaneSetupEvent): string | null {
 export type BuildRunDeps = {
   input: EnvironmentBuildInput;
   reporter: Pick<BuildReporter, 'setStep' | 'line'>;
-  repository: Pick<RepositoryPreparation, 'cloneRepository' | 'runSetupCommands'>;
-  runGit: (args: string[], options?: ProcessOptions) => Promise<ExecResult>;
+  repository: Pick<
+    RepositoryPreparation,
+    'validateCloneUrl' | 'cloneRepository' | 'runSetupCommands'
+  >;
+  runGit: (args: string[], options?: GitOptions) => Promise<ExecResult>;
   stopProcesses: () => Promise<void>;
   /** Acknowledged authority retirement after setup descendants stop. */
   retireScm?: () => Promise<void>;
@@ -137,6 +146,38 @@ function failure(
   detail?: string
 ): EnvironmentBuildResult {
   return { outcome: 'failed', step, reason, ...(detail === undefined ? {} : { detail }) };
+}
+
+/** Leading Git flags that keep repository-local configuration inert. */
+const BUILDER_GIT_CONFIG_ARGS = [
+  '--no-pager',
+  ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
+  '-c',
+  'core.attributesFile=/dev/null',
+  '-c',
+  'filter.lfs.smudge=',
+  '-c',
+  'filter.lfs.clean=',
+  '-c',
+  'filter.lfs.process=',
+  '-c',
+  'filter.lfs.required=false',
+] as const;
+
+/**
+ * The minimal Git environment for commands run outside the sealed owned process
+ * scope: only PATH from the setup environment, plus platform-pinned config.
+ */
+function builderGitCommandEnvironment(env: Record<string, string>): Record<string, string> {
+  return {
+    ...(env.PATH === undefined ? {} : { PATH: env.PATH }),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_ATTR_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_LFS_SKIP_SMUDGE: '1',
+  };
 }
 
 function setupFailureReason(error: unknown): EnvironmentBuildRunnerFailure {
@@ -228,6 +269,7 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
     directory,
     isV2,
   });
+  const gitEnv = builderGitCommandEnvironment(env);
   const redact = createSecretRedactor(
     {},
     [
@@ -241,6 +283,16 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
   let step: EnvironmentBuildRunnerStep = 'clone';
   try {
     reporter.setStep('clone');
+    for (const target of targets) {
+      try {
+        repository.validateCloneUrl(target.url);
+      } catch (error) {
+        if (target.repoFullName === undefined || !(error instanceof WrapperBootstrapError)) {
+          throw error;
+        }
+        throw new TargetCloneError(cloneFailureDetail(target.repoFullName, 'clone failed'));
+      }
+    }
     if (isV2) {
       await writeGitCredentialRecordSet({
         home,
@@ -283,8 +335,9 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
           // One invocation resolves both the pinned commit and the default branch.
           const headResult = await deps.runGit(['rev-parse', 'HEAD', '--abbrev-ref', 'HEAD'], {
             cwd: target.directory,
-            env,
+            env: gitEnv,
             inheritEnv: false,
+            configArgs: BUILDER_GIT_CONFIG_ARGS,
             timeoutMs: LOCAL_GIT_TIMEOUT_MS,
             signal: targetSignal,
           });
@@ -369,8 +422,9 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
           git: args =>
             deps.runGit(args, {
               cwd: target.directory,
-              env,
+              env: gitEnv,
               inheritEnv: false,
+              configArgs: BUILDER_GIT_CONFIG_ARGS,
               timeoutMs: LOCAL_GIT_TIMEOUT_MS,
               signal: targetSignal,
             }),

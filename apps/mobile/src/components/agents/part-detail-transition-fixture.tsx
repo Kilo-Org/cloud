@@ -16,6 +16,7 @@ import { useOpenPartDetail } from './open-part-detail-context';
 import { PartDetailSheetHost } from './part-detail-sheet-host';
 import { SessionMessageList } from './session-message-list';
 import { cacheToolAttachment, clearToolCardImageCache } from './tool-card-image-cache';
+import { ToolAttachmentSessionContext } from './tool-attachment-session-context';
 import { ToolDetailScopeContext } from './tool-detail-scope-context';
 import { toolDetailQueryKey, type ToolDetailScope } from './tool-part-detail-state';
 
@@ -24,6 +25,8 @@ const PART = 'part-detail-transition-file';
 const MEDIA_PART = 'part-detail-transition-image';
 const EDIT_DIAGNOSTICS_PART = 'part-detail-transition-edit-diagnostics';
 const WRITE_DIAGNOSTICS_PART = 'part-detail-transition-write-diagnostics';
+const BASH_TERMINAL_PART = 'part-detail-transition-bash-terminal';
+const GENERIC_TERMINAL_PART = 'part-detail-transition-generic-terminal';
 const TOOL_DETAIL_PART = 'prt_part_detail_tool_detail';
 const TOOL_DETAIL_MESSAGE = 'msg_part_detail_tool_detail';
 const TOOL_DETAIL_MARKER = {
@@ -266,6 +269,41 @@ const writeDiagnosticsPart: ToolPart = {
   },
 };
 
+const bashTerminalPart: ToolPart = {
+  id: BASH_TERMINAL_PART,
+  sessionID: SESSION,
+  messageID: 'file-answer',
+  type: 'tool',
+  callID: 'bash-terminal-call',
+  tool: 'bash',
+  state: {
+    status: 'completed',
+    input: { command: 'npm run build' },
+    output:
+      '\u001B[32mcompiled successfully\u001B[0m\r\nDownloading 10%\rDownloading 50%\rDownloading 100%\n',
+    title: 'bash',
+    metadata: {},
+    time: { start: 0, end: 1 },
+  },
+};
+
+const genericTerminalPart: ToolPart = {
+  id: GENERIC_TERMINAL_PART,
+  sessionID: SESSION,
+  messageID: 'file-answer',
+  type: 'tool',
+  callID: 'generic-terminal-call',
+  tool: 'deploy_script',
+  state: {
+    status: 'completed',
+    input: { script: 'deploy.sh' },
+    output: '\u001B[31mdeploy: attempt 1 failed\u001B[0m\r\u001B[32mdeploy: complete\u001B[0m\n',
+    title: 'deploy_script',
+    metadata: {},
+    time: { start: 0, end: 1 },
+  },
+};
+
 function buildMessages(part: ToolPart, reply: string, messageId = 'file-answer'): StoredMessage[] {
   return [
     ...Array.from({ length: 6 }, (_, index) =>
@@ -310,6 +348,8 @@ const writeDiagnosticsMessages = buildMessages(
   writeDiagnosticsPart,
   'Created src/new-diagnostics.ts.'
 );
+const bashTerminalMessages = buildMessages(bashTerminalPart, 'Ran the build.');
+const genericTerminalMessages = buildMessages(genericTerminalPart, 'Ran deploy.sh.');
 const toolDetailMessages = buildMessages(
   toolDetailPreviewPart,
   'Read the build log.',
@@ -318,6 +358,23 @@ const toolDetailMessages = buildMessages(
 const unavailableCommand = () => Promise.resolve(false);
 const ignoreAction = () => undefined;
 const ignoreExit = () => Promise.resolve();
+
+let mediaBlockerCleanupTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+
+function cancelMediaBlockerCleanup(): void {
+  if (mediaBlockerCleanupTimer !== undefined) {
+    clearTimeout(mediaBlockerCleanupTimer);
+    mediaBlockerCleanupTimer = undefined;
+  }
+}
+
+function deleteMediaBlockerBestEffort(blocker: File): void {
+  try {
+    blocker.delete();
+  } catch {
+    // Best-effort cleanup: the blocker may already be gone.
+  }
+}
 
 /**
  * Put the tool card image cache behind `MEDIA_PART` into one settled state.
@@ -338,23 +395,24 @@ const ignoreExit = () => Promise.resolve();
 function seedMediaState(media: 'loaded' | 'failed' | 'superseded'): void {
   // A fresh generation: one target can run twice in one app process.
   clearToolCardImageCache();
+  cancelMediaBlockerCleanup();
+  const cacheDirectory = new Directory(Paths.cache, 'tool-card-images');
+  const staleBlocker = new File(Paths.cache, 'tool-card-images');
+  // An earlier pass in this process may have left the cache directory here (a
+  // finished write) or a leftover blocker file; both must go before the file
+  // that breaks the directory create can exist.
+  if (media === 'failed' && cacheDirectory.exists) {
+    cacheDirectory.delete();
+  }
+  if (staleBlocker.exists) {
+    deleteMediaBlockerBestEffort(staleBlocker);
+  }
   let blocker: File | undefined = undefined;
   if (media === 'failed') {
-    // An earlier pass in this process may have left the cache directory here (a
-    // finished write) or a leftover blocker file; both must go before the file
-    // that breaks the directory create can exist.
-    const cacheDirectory = new Directory(Paths.cache, 'tool-card-images');
-    const staleBlocker = new File(Paths.cache, 'tool-card-images');
-    if (cacheDirectory.exists) {
-      cacheDirectory.delete();
-    }
-    if (staleBlocker.exists) {
-      staleBlocker.delete();
-    }
     blocker = new File(Paths.cache, 'tool-card-images');
     blocker.create({ intermediates: true });
   }
-  cacheToolAttachment(MEDIA_PART, {
+  cacheToolAttachment(SESSION, MEDIA_PART, {
     mime: 'image/png',
     filename: 'screenshot.png',
     dataUrl: `data:image/png;base64,${IMAGE_PNG_BASE64}`,
@@ -365,7 +423,14 @@ function seedMediaState(media: 'loaded' | 'failed' | 'superseded'): void {
     clearToolCardImageCache();
   }
   if (blocker) {
-    blocker.delete();
+    // The cache probe runs on a later event-loop turn; keep the blocker in
+    // place until it has attempted directory creation, then remove it
+    // best-effort so later fixture generations are not left blocked.
+    const doomed = blocker;
+    mediaBlockerCleanupTimer = setTimeout(() => {
+      mediaBlockerCleanupTimer = undefined;
+      deleteMediaBlockerBestEffort(doomed);
+    }, 0);
   }
 }
 
@@ -422,11 +487,13 @@ function ToolDetailFixture({
   });
   return (
     <QueryClientProvider client={queryClient}>
-      <ToolDetailScopeContext.Provider value={TOOL_DETAIL_SCOPE}>
-        <PartDetailSheetHost messages={toolDetailMessages}>
-          <OpenInitialPart partId={TOOL_DETAIL_PART} />
-        </PartDetailSheetHost>
-      </ToolDetailScopeContext.Provider>
+      <ToolAttachmentSessionContext.Provider value={SESSION}>
+        <ToolDetailScopeContext.Provider value={TOOL_DETAIL_SCOPE}>
+          <PartDetailSheetHost messages={toolDetailMessages}>
+            <OpenInitialPart partId={TOOL_DETAIL_PART} />
+          </PartDetailSheetHost>
+        </ToolDetailScopeContext.Provider>
+      </ToolAttachmentSessionContext.Provider>
     </QueryClientProvider>
   );
 }
@@ -477,7 +544,7 @@ export function PartDetailTransitionFixture({
     if (running || toolDetail !== undefined) {
       return;
     }
-    cacheToolAttachment(PART, {
+    cacheToolAttachment(SESSION, PART, {
       mime: 'text/plain',
       filename: 'random.txt',
       dataUrl: 'data:text/plain;base64,SGVsbG8K',
@@ -500,9 +567,19 @@ export function PartDetailTransitionFixture({
   }
   const isDiagnosticsRequest =
     initialPartId === EDIT_DIAGNOSTICS_PART || initialPartId === WRITE_DIAGNOSTICS_PART;
+  const isTerminalRequest =
+    initialPartId === BASH_TERMINAL_PART || initialPartId === GENERIC_TERMINAL_PART;
+  const overriddenPartId =
+    media === undefined && !running && (isDiagnosticsRequest || isTerminalRequest)
+      ? initialPartId
+      : undefined;
   const diagnosticsPartId =
-    media === undefined && !running && isDiagnosticsRequest ? initialPartId : undefined;
-  if (diagnosticsPartId === EDIT_DIAGNOSTICS_PART) {
+    isDiagnosticsRequest && media === undefined && !running ? initialPartId : undefined;
+  if (overriddenPartId === BASH_TERMINAL_PART) {
+    shownMessages = bashTerminalMessages;
+  } else if (overriddenPartId === GENERIC_TERMINAL_PART) {
+    shownMessages = genericTerminalMessages;
+  } else if (diagnosticsPartId === EDIT_DIAGNOSTICS_PART) {
     shownMessages = editDiagnosticsMessages;
   } else if (diagnosticsPartId === WRITE_DIAGNOSTICS_PART) {
     shownMessages = writeDiagnosticsMessages;
@@ -510,8 +587,8 @@ export function PartDetailTransitionFixture({
   let openedPartId = initialPartId;
   if (media !== undefined) {
     openedPartId = MEDIA_PART;
-  } else if (isDiagnosticsRequest) {
-    openedPartId = diagnosticsPartId;
+  } else if (isDiagnosticsRequest || isTerminalRequest) {
+    openedPartId = overriddenPartId;
   }
   // The media variants exist to show the sheet's attachment surface. The
   // transcript and composer behind it belong to the chat fixture and are not
@@ -552,9 +629,11 @@ export function PartDetailTransitionFixture({
     ) : null;
 
   return (
-    <PartDetailSheetHost messages={shownMessages}>
-      <OpenInitialPart partId={openedPartId} />
-      {behindSheet}
-    </PartDetailSheetHost>
+    <ToolAttachmentSessionContext.Provider value={SESSION}>
+      <PartDetailSheetHost messages={shownMessages}>
+        <OpenInitialPart partId={openedPartId} />
+        {behindSheet}
+      </PartDetailSheetHost>
+    </ToolAttachmentSessionContext.Provider>
   );
 }

@@ -24,6 +24,7 @@ import {
   type ClassifierPolicy,
   type CustomRouterDefinition,
 } from '@kilocode/auto-routing-contracts';
+import { parseTraceContext } from '@kilocode/ai-gateway-secure-proxy-contracts';
 
 const originalFetch = globalThis.fetch;
 const mockedFetch = jest.fn() as jest.MockedFunction<typeof globalThis.fetch>;
@@ -77,6 +78,20 @@ const validResponse = {
   cost: 0.001,
   decision: validDecision,
   classifierResult: null,
+};
+
+const previewResponse = {
+  model: validDecision.model,
+  predictedVariant: null,
+  taskType: validDecision.taskType,
+  subtaskType: validDecision.subtaskType,
+  classifierAttributes: {
+    contextComplexity: 'medium',
+    reasoningComplexity: 'high',
+    riskLevel: 'low',
+    executionMode: 'code_change',
+    requiresTools: true,
+  },
 };
 
 describe('fetchAutoRoutingPreview', () => {
@@ -182,6 +197,56 @@ describe('fetchAutoRoutingPreview', () => {
 
     await expect(fetchAutoRoutingPreview(draft(), options)).resolves.toEqual(prediction);
   });
+
+  it('forwards validated trace context headers without altering the JSON body', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'congo=t61rcWkgMzE';
+    const traceContext = parseTraceContext(new Headers({ traceparent, tracestate }));
+    mockedFetch.mockResolvedValueOnce(Response.json(previewResponse));
+
+    await fetchAutoRoutingPreview(draft(), { ...options, traceContext });
+
+    const [, init] = mockedFetch.mock.calls[0];
+    const headers = init?.headers as Record<string, string>;
+    expect(headers.authorization).toBe('Bearer preview-test-sts');
+    expect(headers['content-type']).toBe('application/json');
+    expect(headers.traceparent).toBe(traceparent);
+    expect(headers.tracestate).toBe(tracestate);
+    expect(JSON.parse(init?.body as string)).not.toHaveProperty('traceContext');
+    expect(JSON.parse(init?.body as string)).not.toHaveProperty('traceparent');
+  });
+
+  it('drops a malformed tracestate but keeps a valid traceparent', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const traceContext = parseTraceContext(
+      new Headers({ traceparent, tracestate: 'x'.repeat(513) })
+    );
+    mockedFetch.mockResolvedValueOnce(Response.json(previewResponse));
+
+    await fetchAutoRoutingPreview(draft(), { ...options, traceContext });
+
+    const [, init] = mockedFetch.mock.calls[0];
+    const headers = init?.headers as Record<string, string>;
+    expect(headers.traceparent).toBe(traceparent);
+    expect(headers.tracestate).toBeUndefined();
+  });
+
+  it('drops trace headers entirely when traceparent is malformed', async () => {
+    const traceContext = parseTraceContext(
+      new Headers({
+        traceparent: 'ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+        tracestate: 'congo=t61rcWkgMzE',
+      })
+    );
+    mockedFetch.mockResolvedValueOnce(Response.json(previewResponse));
+
+    await fetchAutoRoutingPreview(draft(), { ...options, traceContext });
+
+    const [, init] = mockedFetch.mock.calls[0];
+    const headers = init?.headers as Record<string, string>;
+    expect(headers.traceparent).toBeUndefined();
+    expect(headers.tracestate).toBeUndefined();
+  });
 });
 
 const poolDefinition: CustomRouterDefinition = {
@@ -230,7 +295,26 @@ describe('fetchEfficientAutoDecision', () => {
     const headers = init?.headers as Headers;
     expect(headers.get('authorization')).toBe('Bearer decide-test-sts');
     expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('traceparent')).toBeNull();
+    expect(headers.get('tracestate')).toBeNull();
     expect(result).toMatchObject({ decision: validDecision, costUsd: 0.001 });
+  });
+
+  it('forwards validated trace context headers on the decide call', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'congo=t61rcWkgMzE';
+    const traceContext = parseTraceContext(new Headers({ traceparent, tracestate }));
+    mockedFetch.mockResolvedValueOnce(new Response(JSON.stringify(validResponse), { status: 200 }));
+
+    await fetchEfficientAutoDecision(makeParams(), { ...options, traceContext });
+
+    const [, init] = mockedFetch.mock.calls[0];
+    const headers = init?.headers as Headers;
+    expect(headers.get('authorization')).toBe('Bearer decide-test-sts');
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('traceparent')).toBe(traceparent);
+    expect(headers.get('tracestate')).toBe(tracestate);
+    expect(JSON.parse(init?.body as string)).not.toHaveProperty('traceContext');
   });
 
   describe('routing record compatibility', () => {
@@ -1114,5 +1198,24 @@ describe('fetchCustomRouterDecision', () => {
       message: 'Messages cannot be classified',
     });
     expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it('forwards validated trace context headers on the custom-router decide call', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'congo=t61rcWkgMzE';
+    const traceContext = parseTraceContext(new Headers({ traceparent, tracestate }));
+    mockedFetch.mockResolvedValueOnce(
+      Response.json({ cost: 0, decision: customDecision, classifierResult: null })
+    );
+
+    await fetchCustomRouterDecision(customParams(), { ...options, traceContext });
+
+    const [, init] = mockedFetch.mock.calls[0];
+    const headers = init?.headers as Headers;
+    expect(headers.get('authorization')).toBe('Bearer decide-test-sts');
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('traceparent')).toBe(traceparent);
+    expect(headers.get('tracestate')).toBe(tracestate);
+    expect(JSON.parse(init?.body as string)).not.toHaveProperty('traceContext');
   });
 });

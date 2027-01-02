@@ -63,6 +63,17 @@ export async function fetchPlatformMeasurements(
 export function entryLabel(entry: CustomRouterEntryRef): string {
   return entry.kind === 'gateway' ? entry.model : `${entry.provider}/${entry.model}`;
 }
+export const EMPTY_ALIAS_TARGETS: ReadonlyMap<string, string> = new Map();
+
+export function aliasTargetsFromModels(
+  models: ReadonlyArray<{ id: string; alias_target?: string }> | undefined
+): Map<string, string> {
+  const targets = new Map<string, string>();
+  for (const model of models ?? []) {
+    if (model.alias_target !== undefined) targets.set(model.id, model.alias_target);
+  }
+  return targets;
+}
 
 async function errorMessage(response: Response): Promise<string> {
   const body: unknown = await response.json().catch(() => null);
@@ -132,6 +143,20 @@ type EntryRoutingInputs = {
   paused?: PausedRequestInfo | null;
 };
 
+type EntryVariantStatus = CustomRouterListEntry['variants'][number];
+
+export type EntryRowFacts = {
+  label: string;
+  pin: NonNullable<CustomRouterListEntry['servingPin']> | null;
+  aliasTarget: string | null;
+  serving: boolean;
+  running: boolean;
+  permanent: EntryVariantStatus | undefined;
+  failed: EntryVariantStatus | undefined;
+  fallback: EntryVariantStatus | undefined;
+  fallbackTarget: string | null;
+};
+
 /**
  * Only ready/stale rows serve. The backend reports a usable old measurement as
  * ready/stale before any running row, so a lone `running` row is a first
@@ -139,6 +164,80 @@ type EntryRoutingInputs = {
  */
 function servesNow(entry: CustomRouterListEntry): boolean {
   return entry.variants.some(variant => variant.status === 'ready' || variant.status === 'stale');
+}
+
+function entryIdentityMatchesPausedModels(
+  entry: CustomRouterListEntry,
+  pausedModels: readonly string[]
+): boolean {
+  if (pausedModels.includes(entryLabel(entry.entry))) return true;
+  // Status rows only carry the concrete target for failed variants, so an unpinned alias
+  // entry's aliasTarget is what names the paused model for pending/running variants.
+  if (entry.aliasTarget != null && pausedModels.includes(entry.aliasTarget)) return true;
+  const pin =
+    entry.servingPin ??
+    (entry.entry.kind === 'gateway' ? entry.entry.servingPin : undefined) ??
+    null;
+  return pin !== null && pausedModels.includes(pin.model);
+}
+
+function entryMatchesPausedModels(
+  entry: CustomRouterListEntry,
+  pausedModels: readonly string[]
+): boolean {
+  return (
+    entryIdentityMatchesPausedModels(entry, pausedModels) ||
+    entry.variants.some(
+      variant => variant.resolvedModel != null && pausedModels.includes(variant.resolvedModel)
+    )
+  );
+}
+
+function variantMatchesPausedModels(
+  entry: CustomRouterListEntry,
+  variant: EntryVariantStatus,
+  pausedModels: readonly string[]
+): boolean {
+  return (
+    entryIdentityMatchesPausedModels(entry, pausedModels) ||
+    (variant.resolvedModel != null && pausedModels.includes(variant.resolvedModel))
+  );
+}
+
+/**
+ * The single interpretation of a status row shared by routing status and
+ * benchmark warnings. The fallback target is the status row's concrete
+ * `servingModel` first, then the catalog's alias target.
+ */
+export function entryRowFacts(
+  entry: CustomRouterListEntry,
+  aliasTargets?: ReadonlyMap<string, string>
+): EntryRowFacts {
+  const { variants } = entry;
+  // A status-resolved target (including an explicit null) wins over the catalog map, which is
+  // only consulted for older Worker responses that omit the field.
+  const aliasTarget =
+    entry.aliasTarget !== undefined
+      ? entry.aliasTarget
+      : (aliasTargets?.get(entry.entry.model) ?? null);
+  const fallback = variants.find(variant => variant.servingFallback === true);
+  return {
+    label: entryLabel(entry.entry),
+    pin:
+      entry.servingPin ??
+      (entry.entry.kind === 'gateway' ? entry.entry.servingPin : undefined) ??
+      null,
+    aliasTarget,
+    serving: servesNow(entry),
+    running: variants.some(variant => variant.status === 'pending' || variant.status === 'running'),
+    permanent: variants.find(
+      variant =>
+        variant.failure?.kind === 'permanent' || variant.availability === 'permanent_failure'
+    ),
+    failed: variants.find(variant => variant.status === 'failed'),
+    fallback,
+    fallbackTarget: fallback?.servingModel ?? aliasTarget ?? null,
+  };
 }
 
 /**
@@ -157,19 +256,9 @@ export function entryRoutingStatus(
   inputs: EntryRoutingInputs = {}
 ): EntryRoutingStatus {
   const { variants } = entry;
-  const label = entryLabel(entry.entry);
-  const pin =
-    entry.servingPin ??
-    (entry.entry.kind === 'gateway' ? entry.entry.servingPin : undefined) ??
-    null;
-  const serving = servesNow(entry);
-  const running = variants.some(
-    variant => variant.status === 'pending' || variant.status === 'running'
-  );
+  const { label, pin, aliasTarget, serving, running, permanent, fallback, fallbackTarget } =
+    entryRowFacts(entry, inputs.aliasTargets);
 
-  const permanent = variants.find(
-    variant => variant.failure?.kind === 'permanent' || variant.availability === 'permanent_failure'
-  );
   if (permanent !== undefined) {
     const reason =
       permanent.failure?.reason ??
@@ -191,12 +280,9 @@ export function entryRoutingStatus(
   // The saved pin's target is gone from the catalog, so the live alias target
   // serves instead. This must come before the plain "not benchmarked" fallback:
   // a dead pin on an unmeasured target is exactly the case the owner must see.
-  const fallbackVariant = variants.find(variant => variant.servingFallback === true);
-  if (fallbackVariant !== undefined) {
+  if (fallback !== undefined) {
     const benchmarked = pin?.model ?? null;
-    const servedTarget =
-      fallbackVariant.servingModel ?? inputs.aliasTargets?.get(entry.entry.model) ?? null;
-    const target = servedTarget ?? "the alias's current target";
+    const target = fallbackTarget ?? "the alias's current target";
     const targetState = serving
       ? `Routing uses ${target}, which is measured in this pool.`
       : running
@@ -228,14 +314,7 @@ export function entryRoutingStatus(
   }
 
   if (inputs.paused != null && inputs.paused.models !== undefined && !serving) {
-    const pausedModels = inputs.paused.models;
-    const pausedModel =
-      pausedModels.includes(label) ||
-      (pin !== null && pausedModels.includes(pin.model)) ||
-      variants.some(
-        variant => variant.resolvedModel != null && pausedModels.includes(variant.resolvedModel)
-      );
-    if (pausedModel) {
+    if (entryMatchesPausedModels(entry, inputs.paused.models)) {
       return {
         kind: 'paused',
         label: 'Paused',
@@ -288,14 +367,13 @@ export function entryRoutingStatus(
     };
   }
 
-  const liveTarget = inputs.aliasTargets?.get(entry.entry.model) ?? null;
-  if (pin !== null && liveTarget !== null && liveTarget !== pin.model) {
+  if (pin !== null && aliasTarget !== null && aliasTarget !== pin.model) {
     return {
       kind: 'active-old-target',
       label: 'Active on old target',
       detail: [
         `Serving the benchmarked ${pin.model};`,
-        `the alias now resolves to ${liveTarget}.`,
+        `the alias now resolves to ${aliasTarget}.`,
         'Benchmark this pool again to follow the alias.',
       ].join(' '),
       tone: 'warning',
@@ -323,20 +401,60 @@ export function entryRoutingStatus(
 }
 
 /**
- * True while a row can flip without the owner clicking: not measured yet,
- * queued/measuring, or a status a later global measurement can replace. This is
- * what lets another pool's published result turn this pool's row Active.
+ * True while a pool has a live paid benchmark request or a row has an active
+ * benchmark (a pending or running variant) that can finish without the owner
+ * clicking. Idle, failed, paused, and unbenchmarked rows stay stable, so they
+ * must not keep the list polling.
  */
 export function hasUnsettledEntries(routers: CustomRouterSummary[]): boolean {
-  return routers.some(router =>
-    router.entries.some(entry => {
-      const kind = entryRoutingStatus(entry).kind;
-      return (
-        kind === 'not-benchmarked' ||
-        kind === 'benchmarking' ||
-        kind === 'failed' ||
-        kind === 'unknown'
-      );
-    })
-  );
+  for (let r = 0; r < routers.length; r++) {
+    const router = routers[r];
+    // A preparing request has not enrolled its pairs yet, so the entries still
+    // look idle while the request advances its staging slices.
+    if (router.activeBenchmark != null) return true;
+    // Paused requests can leave pending rows behind. Only the rows the paused request names stay
+    // stable; other pending/running rows (e.g. an independent client eval or linked measurement)
+    // can still settle on their own and must keep the poll alive.
+    const pausedModels = router.pausedBenchmark?.pausedModels;
+    const entries = router.entries;
+    for (let e = 0; e < entries.length; e++) {
+      const entry = entries[e];
+      const variants = entry.variants;
+      // Empty variant lists (a failed status fetch or a legacy response) render as "Status
+      // unavailable" and recover through focus refetching rather than an endless poll.
+      if (variants.length === 0) continue;
+      let active = false;
+      for (let v = 0; v < variants.length; v++) {
+        const variant = variants[v];
+        const status = variant.status;
+        if (status !== 'pending' && status !== 'running') continue;
+        if (
+          router.pausedBenchmark != null &&
+          (pausedModels === undefined || variantMatchesPausedModels(entry, variant, pausedModels))
+        ) {
+          continue;
+        }
+        active = true;
+        break;
+      }
+      if (!active) continue;
+
+      // Permanent failures and dead alias targets take precedence over
+      // "benchmarking" in entryRoutingStatus, so they are not unsettled.
+      let shadowed = false;
+      for (let v = 0; v < variants.length; v++) {
+        const variant = variants[v];
+        if (
+          variant.failure?.kind === 'permanent' ||
+          variant.availability === 'permanent_failure' ||
+          variant.servingFallback === true
+        ) {
+          shadowed = true;
+          break;
+        }
+      }
+      if (!shadowed) return true;
+    }
+  }
+  return false;
 }

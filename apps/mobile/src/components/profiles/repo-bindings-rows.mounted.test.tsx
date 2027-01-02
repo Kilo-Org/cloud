@@ -29,6 +29,7 @@ vi.mock('@/components/ui/icons', () => ({
 }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
+vi.mock('sonner-native', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ mutedForeground: '#777777' }),
 }));
@@ -132,5 +133,35 @@ describe('RepoBindingRow', () => {
     expect(remove.props.hitSlop).toBe(COMPACT_CONTROL_HIT_SLOP_DP);
 
     unmount();
+  });
+
+  it('reports the row repository and platform to a shared remove callback', async () => {
+    const onRemove = vi.fn<(repoFullName: string, platform: string) => void>();
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(RepoBindingRow, {
+        repoFullName: 'acme/api',
+        platform: 'github',
+        profileName: 'Backend debugging',
+        isRemoving: false,
+        onRemove,
+      })
+    );
+
+    const remove = renderer.root
+      .findAll(node => String(node.type) === 'Pressable')
+      .find(node => node.props.accessibilityRole === 'button');
+    if (!remove) {
+      throw new Error('The remove control did not render');
+    }
+    (remove.props as { onPress: () => void }).onPress();
+
+    expect(onRemove).toHaveBeenCalledWith('acme/api', 'github');
+    unmount();
+  });
+
+  it('is memoized so unchanged row props skip reconciliation', () => {
+    expect((RepoBindingRow as unknown as { $$typeof: symbol }).$$typeof).toBe(
+      Symbol.for('react.memo')
+    );
   });
 });

@@ -109,13 +109,41 @@ jest.mock('@/components/ui/dialog', () => {
   } | null>(null);
 
   function Dialog({ open, onOpenChange, children }: any) {
+    React.useEffect(() => {
+      if (!open) return;
+      const onKeyDown = (event: Event) => {
+        if ((event as KeyboardEvent).key === 'Escape') onOpenChange(false);
+      };
+      document.addEventListener('keydown', onKeyDown);
+      return () => document.removeEventListener('keydown', onKeyDown);
+    }, [open, onOpenChange]);
     return React.createElement(Context.Provider, { value: { open, onOpenChange } }, children);
   }
 
-  function DialogContent({ children }: any) {
+  function DialogContent({ children, onCloseAutoFocus }: any) {
     const context = React.useContext(Context);
+    const contentRef = React.useRef<HTMLDivElement>(null);
+    const callbackRef = React.useRef(onCloseAutoFocus);
+    callbackRef.current = onCloseAutoFocus;
+    const wasOpenRef = React.useRef(false);
+    React.useEffect(() => {
+      const isOpen = context?.open ?? false;
+      const wasOpen = wasOpenRef.current;
+      wasOpenRef.current = isOpen;
+      if (!wasOpen && isOpen) {
+        contentRef.current?.focus?.();
+      } else if (wasOpen && !isOpen) {
+        const event = {
+          defaultPrevented: false,
+          preventDefault() {
+            this.defaultPrevented = true;
+          },
+        };
+        callbackRef.current?.(event);
+      }
+    });
     if (!context?.open) return null;
-    return React.createElement('div', { role: 'dialog' }, children);
+    return React.createElement('div', { role: 'dialog', tabIndex: -1, ref: contentRef }, children);
   }
 
   const block = (tag: string) =>
@@ -168,6 +196,12 @@ function hasButton(container: ParentNode, text: string): boolean {
   );
 }
 
+function spyFocus(element: HTMLElement) {
+  const focus = jest.fn();
+  Object.defineProperty(element, 'focus', { configurable: true, value: focus });
+  return focus;
+}
+
 /** The inline failure notices currently rendered, by their text. */
 function alerts(container: ParentNode): string[] {
   return Array.from(container.querySelectorAll('[role="alert"]')).map(
@@ -192,6 +226,35 @@ async function settle() {
 
 function dialog(): HTMLElement | null {
   return mounted!.container.querySelector('[role="dialog"]');
+}
+
+function accessibleName(element: Element): string {
+  const ariaLabel = element.getAttribute('aria-label')?.trim();
+  if (ariaLabel) return ariaLabel;
+
+  const labelledBy = element.getAttribute('aria-labelledby');
+  if (labelledBy) {
+    const name = labelledBy
+      .split(/\s+/)
+      .map(id => document.getElementById(id)?.textContent?.trim() ?? '')
+      .filter(Boolean)
+      .join(' ');
+    if (name) return name;
+  }
+
+  const id = element.getAttribute('id');
+  if (id) {
+    const labels = Array.from(document.querySelectorAll('label')).filter(
+      label => label.getAttribute('for') === id
+    );
+    const name = labels
+      .map(label => label.textContent?.trim() ?? '')
+      .filter(Boolean)
+      .join(' ');
+    if (name) return name;
+  }
+
+  return '';
 }
 
 /**
@@ -402,6 +465,45 @@ describe('PasskeysCard', () => {
     expect(hasButton(mounted.container, 'Remove')).toBe(true);
   });
 
+  it('closes the remove dialog and restores focus to the Remove button after a failed removal', async () => {
+    const removal = Promise.withResolvers<unknown>();
+    mockDeletePasskey.mockReturnValueOnce(removal.promise);
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const removeOpener = button(mounted.container, 'Remove');
+    const removeFocus = spyFocus(removeOpener);
+    const addFocus = spyFocus(button(mounted.container, 'Add a passkey'));
+    const cardFocus = spyFocus(mounted.container.firstElementChild as HTMLElement);
+
+    act(() => removeOpener.click());
+    expect(dialog()).not.toBeNull();
+    act(() => button(dialog()!, 'Yes, remove passkey').click());
+    await flush();
+
+    act(() => {
+      const escape = new Event('keydown', { bubbles: true });
+      Object.defineProperty(escape, 'key', { value: 'Escape' });
+      document.dispatchEvent(escape);
+    });
+    expect(dialog()).not.toBeNull();
+
+    await act(async () => {
+      removal.reject(new Error('boom'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(dialog()).toBeNull();
+    expect(alerts(mounted.container)).toContain('Could not remove that passkey. Try again.');
+    expect(mounted.container.querySelectorAll('[role="listitem"]')).toHaveLength(1);
+    expect(button(mounted.container, 'Remove').disabled).toBe(false);
+    expect(removeFocus).toHaveBeenCalledTimes(1);
+    expect(addFocus).not.toHaveBeenCalled();
+    expect(cardFocus).not.toHaveBeenCalled();
+  });
+
   it('removes the passkey once the server accepts it', async () => {
     mockQueryResult.data = { passkeys: [ROW] };
     mounted = mountCard();
@@ -424,6 +526,7 @@ describe('PasskeysCard', () => {
     expect(dialog).not.toBeNull();
     const input = dialog?.querySelector('input') as HTMLInputElement;
     expect(input.value).toBe('Work laptop');
+    expect(accessibleName(input)).toBe('Passkey name');
     act(() => button(dialog ?? mounted!.container, 'Save').click());
     await flush();
 
@@ -821,5 +924,158 @@ describe('PasskeysCard', () => {
     expect(hasButton(mounted.container, 'Add a passkey')).toBe(false);
     expect(alerts(mounted.container)).toContain('Could not load your passkeys. Try again.');
     expect(hasButton(mounted.container, 'Try again')).toBe(true);
+  });
+
+  it('restores focus to the Rename button when the rename dialog closes', () => {
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const opener = button(mounted.container, 'Rename');
+    const focus = spyFocus(opener);
+
+    act(() => opener.click());
+    expect(dialog()).not.toBeNull();
+    act(() => button(dialog()!, 'Cancel').click());
+
+    expect(dialog()).toBeNull();
+    expect(focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores focus to the Remove button when removal is cancelled', () => {
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const opener = button(mounted.container, 'Remove');
+    const focus = spyFocus(opener);
+
+    act(() => opener.click());
+    expect(dialog()).not.toBeNull();
+    act(() => button(dialog()!, 'Cancel').click());
+
+    expect(dialog()).toBeNull();
+    expect(focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('focuses the card when the remove dialog closes after its opener is detached', () => {
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const removeOpener = button(mounted.container, 'Remove');
+    const removeFocus = spyFocus(removeOpener);
+    const cardFocus = spyFocus(mounted.container.firstElementChild as HTMLElement);
+
+    act(() => removeOpener.click());
+    expect(dialog()).not.toBeNull();
+
+    mockQueryResult.data = { passkeys: [] };
+    act(() => mounted!.root.render(createElement(PasskeysCard)));
+    expect(removeOpener.isConnected).toBe(false);
+    expect(dialog()).not.toBeNull();
+
+    act(() => button(dialog()!, 'Cancel').click());
+
+    expect(dialog()).toBeNull();
+    expect(removeFocus).not.toHaveBeenCalled();
+    expect(cardFocus).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the remove dialog and restores focus when Escape is pressed while idle', () => {
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const opener = button(mounted.container, 'Remove');
+    const focus = spyFocus(opener);
+
+    act(() => opener.click());
+    expect(dialog()).not.toBeNull();
+    act(() => {
+      const escape = new Event('keydown', { bubbles: true });
+      Object.defineProperty(escape, 'key', { value: 'Escape' });
+      document.dispatchEvent(escape);
+    });
+
+    expect(dialog()).toBeNull();
+    expect(mockDeletePasskey).not.toHaveBeenCalled();
+    expect(focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves focus to Add a passkey after a successful removal', async () => {
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const removeOpener = button(mounted.container, 'Remove');
+    const removeFocus = spyFocus(removeOpener);
+    const addFocus = spyFocus(button(mounted.container, 'Add a passkey'));
+
+    act(() => removeOpener.click());
+    act(() => button(dialog()!, 'Yes, remove passkey').click());
+    await flush();
+
+    expect(dialog()).toBeNull();
+    expect(addFocus).toHaveBeenCalledTimes(1);
+    expect(removeFocus).not.toHaveBeenCalled();
+  });
+
+  it('keeps the remove dialog open while removal is pending', async () => {
+    let resolveRemove: ((value: unknown) => void) | undefined;
+    mockDeletePasskey.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRemove = resolve;
+        })
+    );
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const removeOpener = button(mounted.container, 'Remove');
+    const addFocus = spyFocus(button(mounted.container, 'Add a passkey'));
+
+    act(() => removeOpener.click());
+    act(() => button(dialog()!, 'Yes, remove passkey').click());
+    await flush();
+    expect(dialog()).not.toBeNull();
+
+    act(() => {
+      const escape = new Event('keydown', { bubbles: true });
+      Object.defineProperty(escape, 'key', { value: 'Escape' });
+      document.dispatchEvent(escape);
+    });
+    expect(dialog()).not.toBeNull();
+
+    await act(async () => {
+      resolveRemove?.({ success: true });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(dialog()).toBeNull();
+    expect(addFocus).toHaveBeenCalledTimes(1);
+  });
+
+  it('focuses the card when a removal succeeds without an add control', async () => {
+    mockBrowserSupportsWebAuthn.mockReturnValue(false);
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const card = mounted.container.firstElementChild as HTMLElement;
+    const cardFocus = spyFocus(card);
+    const removeOpener = button(mounted.container, 'Remove');
+
+    act(() => removeOpener.click());
+    act(() => button(dialog()!, 'Yes, remove passkey').click());
+    await flush();
+
+    expect(dialog()).toBeNull();
+    expect(cardFocus).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores focus to Add a passkey when the enrollment dialog closes', async () => {
+    mockQueryResult.data = { passkeys: [ROW] };
+    mockFetch.mockResolvedValueOnce(SENT);
+    mounted = mountCard();
+    const opener = button(mounted.container, 'Add a passkey');
+    const focus = spyFocus(opener);
+
+    act(() => opener.click());
+    await settle();
+    expect(dialog()).not.toBeNull();
+    act(() => button(dialog()!, 'Cancel').click());
+
+    expect(dialog()).toBeNull();
+    expect(focus).toHaveBeenCalledTimes(1);
   });
 });

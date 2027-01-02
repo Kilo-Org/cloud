@@ -98,6 +98,11 @@ const KNOWN_HINTS: Record<string, DeletionAttentionHint> = {
     title: 'Could not read a customer email from this Pylon ticket',
     action: 'Paste the customer email next to the ticket, or confirm the ticket has a requester.',
   },
+  ticket_requester_unverified: {
+    title: 'Pylon ticket email is not verified as the customer mailbox',
+    action:
+      'Confirm mailbox ownership with the customer, cancel this request, then re-enqueue with the verified customer email and ticket.',
+  },
   duplicate_entry: {
     title: 'Duplicate entry in this batch',
     action: 'Remove the duplicate line and submit again.',
@@ -393,6 +398,11 @@ const KNOWN_HINTS: Record<string, DeletionAttentionHint> = {
   usage_prefix_progress_invalid: {
     title: 'Usage prompt cleanup progress is invalid',
     action: 'Inspect the task progress and repair it before retrying the cleanup.',
+  },
+  kfactory_erasure_failed: {
+    title: 'KFactory database erasure failed',
+    action:
+      'Confirm KFactory database migrations and factory_app grants are applied and the database is reachable, then Retry.',
   },
 };
 

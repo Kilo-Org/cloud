@@ -7,9 +7,13 @@ import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobil
  */
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
+/** Canonical profile owner tag from the `listCombined` contract. */
+export type AgentProfileOwnerType =
+  RouterOutputs['agentProfiles']['listCombined']['orgProfiles'][number]['ownerType'];
+
 /** A profile summary as the list surfaces render it. Org summaries add `ownerType`. */
 export type AgentProfileListItem = RouterOutputs['agentProfiles']['list'][number] & {
-  ownerType?: 'organization' | 'user';
+  ownerType?: AgentProfileOwnerType;
 };
 
 export type AgentProfileListCombined = RouterOutputs['agentProfiles']['listCombined'];

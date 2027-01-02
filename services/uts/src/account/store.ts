@@ -34,6 +34,8 @@ import {
   type PersonalDomainSsoMode,
 } from '../grants/personal-domain-sso-mode';
 import { resolvePersonalGrantSso } from '../grants/personal-sso';
+import { consumeProof } from '../grants/refresh-queries';
+import type { DpopProof } from '../oauth/dpop';
 import { accountPersonalTarget, accountSessionTarget } from '../sso-authority/prefetch';
 import { assertMembershipAuthorityFence, originalConnectionLive } from '../subjects/selected-sso';
 import {
@@ -197,11 +199,12 @@ export type RevokeOidcPolicyInput = OrgSession & {
 export type RevokeOidcPolicyResult = RevokeBotKeyResult;
 
 export type AccountStore = {
+  consumeDpopProof(proof: DpopProof): Promise<boolean>;
   createPat(input: CreatePatInput): Promise<CreatePatResult>;
   listPats(session: ListPatsInput): Promise<ListPatsResult>;
   revokePat(input: RevokePatInput): Promise<RevokeResult>;
   createBotKey(input: CreateBotKeyInput): Promise<CreateBotKeyResult>;
-  listBotKeys(session: OrgSession): Promise<ListBotKeysResult>;
+  listBotKeys(session: OrgSession, botUserId?: string): Promise<ListBotKeysResult>;
   revokeBotKey(input: BotKeyActionInput): Promise<RevokeBotKeyResult>;
   keepBotKey(input: BotKeyActionInput): Promise<KeepBotKeyResult>;
   listOidcPolicies(
@@ -402,6 +405,10 @@ export function identityStoreAccount(
   }
 
   return {
+    async consumeDpopProof(proof) {
+      return store.drizzle(db => consumeProof(db, proof));
+    },
+
     async createPat(input) {
       if (input.orgId === null) {
         const target = await store.drizzle(db => accountPersonalTarget(db, input));
@@ -486,11 +493,18 @@ export function identityStoreAccount(
       );
     },
 
-    async listBotKeys(session) {
+    async listBotKeys(session, botUserId) {
       const admitted = await admitOrg(session, session.orgId, 'not_org_admin', true);
       if (!admitted.admitted) return { outcome: admitted.outcome };
       const row = await store.transaction(tx =>
-        readBotKeys(tx, session, admitted.sso, admitted.sessionSso, admitted.authorityVersion)
+        readBotKeys(
+          tx,
+          session,
+          admitted.sso,
+          admitted.sessionSso,
+          admitted.authorityVersion,
+          botUserId
+        )
       );
       return row.outcome === 'listed'
         ? { outcome: 'listed', botKeys: BotKeyListSchema.parse(row.keys) }

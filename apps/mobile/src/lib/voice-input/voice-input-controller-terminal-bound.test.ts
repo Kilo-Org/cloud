@@ -51,7 +51,13 @@ describe('createVoiceInputController - bounded terminal wait', () => {
         owner: null,
         status: 'idle',
       });
-      // A late end from the abandoned session changes nothing.
+      // The abandoned session's engine subscriptions are removed, so a late
+      // event cannot reach the controller or a superseding session.
+      expect(harness.listenerCount('start')).toBe(0);
+      expect(harness.listenerCount('result')).toBe(0);
+      expect(harness.listenerCount('nomatch')).toBe(0);
+      expect(harness.listenerCount('error')).toBe(0);
+      expect(harness.listenerCount('end')).toBe(0);
       harness.emit('end', null);
       expect(controller.getSnapshot().status).toBe('idle');
       expect(feedback).toHaveLength(1);
@@ -69,12 +75,15 @@ describe('createVoiceInputController - bounded terminal wait', () => {
       harness.emit('start', null);
 
       const aborted = controller.abort('A');
+      expect(harness.listenerCount('end')).toBe(1);
       await vi.advanceTimersByTimeAsync(BOUND_MS);
       await expect(aborted).resolves.toBe(false);
 
       expect(feedback).toEqual([]);
       expect(controller.getSnapshot().owner).toBeNull();
       expect(controller.getSnapshot().status).toBe('idle');
+      expect(harness.listenerCount('result')).toBe(0);
+      expect(harness.listenerCount('end')).toBe(0);
     } finally {
       vi.useRealTimers();
     }

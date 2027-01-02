@@ -16,9 +16,14 @@ const state = vi.hoisted(() => ({
   queryOrgGitHub: vi.fn(),
   queryOrgGitLab: vi.fn(),
   toastError: vi.fn(),
+  announceForAccessibility: vi.fn(),
 }));
 
 vi.mock('sonner-native', () => ({ toast: { error: state.toastError } }));
+
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: state.announceForAccessibility },
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -118,6 +123,7 @@ beforeEach(() => {
   state.queryOrgGitHub.mockReset();
   state.queryOrgGitLab.mockReset();
   state.toastError.mockReset();
+  state.announceForAccessibility.mockReset();
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 });
 
@@ -182,7 +188,8 @@ describe('useReviewerRepositoriesResync', () => {
     });
 
     expect(queryClient.getQueryData(ORG_GITHUB_KEY)).toEqual(previous);
-    expect(state.toastError).toHaveBeenCalledWith('common.couldNotRefresh');
+    expect(state.toastError).toHaveBeenCalledWith('common.couldNotRefresh', undefined);
+    expect(state.announceForAccessibility).toHaveBeenCalledWith('common.couldNotRefresh');
     expect(mounted.latest().resyncing).toBe(false);
     mounted.unmount();
   });
@@ -236,6 +243,7 @@ describe('useReviewerRepositoriesResync', () => {
 
     expect(queryClient.getQueryData(PERSONAL_GITHUB_KEY)).toEqual(previous);
     expect(state.toastError).not.toHaveBeenCalled();
+    expect(state.announceForAccessibility).not.toHaveBeenCalled();
     expect(mounted.latest().resyncing).toBe(false);
     mounted.unmount();
   });
@@ -258,6 +266,7 @@ describe('useReviewerRepositoriesResync', () => {
     });
 
     expect(state.toastError).not.toHaveBeenCalled();
+    expect(state.announceForAccessibility).not.toHaveBeenCalled();
     expect(mounted.latest().resyncing).toBe(false);
     mounted.unmount();
   });

@@ -8,7 +8,7 @@ import {
   childSessionCallbackCopyText,
   parseChildSessionCallbackMessage,
 } from './child-session-callback';
-import { collectCopyableText, messageTextParts } from './collect-copyable-text';
+import { collectCopyableText, hasCopyableText, messageTextParts } from './collect-copyable-text';
 import { formatCost } from './context-usage-display';
 import { type MessageDeliveryStatement, selectMessageFailure } from './message-failure-state';
 import { resolveMessageDisplayModel } from './message-model-label';
@@ -58,31 +58,44 @@ export function getMessageDetailsContent(
       : i18n.t('agentChat.messageDetails.roleAssistant');
   const sentTimeLabel = formatMessageSentTime(message.info.time.created);
   const continuation = parseRuntimeContinuationMessage(message, deliveryState);
-  // The select-text view renders every copyable part — the thinking block and
-  // the tool output included — so manual selection still sees the whole
-  // message. Only the Copy action (below) is scoped to the message's own text.
-  // A runtime continuation's synthetic prompt is never selectable or copyable.
-  const selectable = continuation ? '' : collectCopyableText(message);
   // Copy message copies the message's own text only. The details sheet shows
   // the thinking block above an assistant reply as its own row; the clipboard
   // must start with the reply, so reasoning and tool parts are not collected.
   // A child-session callback row copies its result or failure copy rather than
   // the generated wrapper and JSON.
   const callback = continuation ? null : parseChildSessionCallbackMessage(message);
-  let copyable = collectCopyableText({ parts: messageTextParts(message.parts) });
-  if (continuation) {
-    copyable = '';
-  } else if (callback) {
+  let copyable = continuation
+    ? ''
+    : collectCopyableText({ parts: messageTextParts(message.parts) });
+  if (callback) {
     copyable = childSessionCallbackCopyText(callback) ?? '';
   }
   const failureCopyDetail =
     selectMessageFailure({ deliveryState, info: message.info })?.copyDetail ?? '';
-  const copyableText = continuation !== null || selectable.length === 0 ? null : selectable;
   const fullCopy = [copyable, failureCopyDetail].filter(text => text.length > 0).join('\n\n');
   const copyText = fullCopy.length > 0 ? fullCopy : null;
+  // The select-text view renders every copyable part — the thinking block and
+  // the tool output included — so manual selection still sees the whole
+  // message. Only the Copy action (above) is scoped to the message's own text.
+  // A runtime continuation's synthetic prompt is never selectable or copyable.
+  // The full text is only needed when the Select text view opens, so it is
+  // materialized on first read (which serializes tool inputs) and cached for
+  // the lifetime of this projection.
+  let selectableText: string | null = null;
+  let isSelectableTextResolved = false;
+  const getSelectableText = (): string | null => {
+    if (!isSelectableTextResolved) {
+      isSelectableTextResolved = true;
+      if (continuation === null) {
+        const text = collectCopyableText(message);
+        selectableText = text.length > 0 ? text : null;
+      }
+    }
+    return selectableText;
+  };
   const canSelectText =
     continuation === null &&
-    copyableText !== null &&
+    hasCopyableText(message) &&
     !message.parts.some(part => isPartInFlightForSelect(part, message.info.role));
 
   if (message.info.role !== 'assistant') {
@@ -92,7 +105,9 @@ export function getMessageDetailsContent(
       modelLabel: null,
       costLabel: null,
       tokenRows: null,
-      copyableText,
+      get copyableText() {
+        return getSelectableText();
+      },
       copyText,
       canSelectText,
     };
@@ -121,7 +136,9 @@ export function getMessageDetailsContent(
           { label: i18n.t('agentChat.messageDetails.total'), value: usage.total },
         ]
       : null,
-    copyableText,
+    get copyableText() {
+      return getSelectableText();
+    },
     copyText,
     canSelectText,
   };

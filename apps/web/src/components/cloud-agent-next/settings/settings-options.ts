@@ -1,30 +1,31 @@
+import { canonicalRepoFullName } from '@kilocode/cloud-agent-profile';
 import {
   SELECTABLE_SANDBOX_ALLOCATIONS,
-  getSandboxAllocation,
   getSandboxAllocationRequest,
-  isSelectableSandboxAllocation,
   type SandboxDestination,
-  type SandboxSelectionCapabilities,
   type SelectableSandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   formatSandboxCapacity,
   formatSandboxInstance,
   formatSandboxProviderName,
-  getSandboxSelectionOptions,
 } from '../sandbox-selection';
+import {
+  describeDefaultSandbox,
+  getEligibleAllocationChoices,
+  groupChoicesByProvider,
+  type DefaultSandboxDescription,
+  type SandboxAllocationChoice,
+  type SandboxAllocationGroup,
+} from '@kilocode/app-shared/cloud-agent';
 
-export type SandboxAllocationChoice = {
-  allocation: SelectableSandboxAllocation;
-  provider: string;
-  instance: string;
-  summary: string;
-  unavailableReason?: string;
-};
-
-export type SandboxAllocationGroup = {
-  provider: string;
-  choices: SandboxAllocationChoice[];
+export {
+  describeDefaultSandbox,
+  getEligibleAllocationChoices,
+  groupChoicesByProvider,
+  type DefaultSandboxDescription,
+  type SandboxAllocationChoice,
+  type SandboxAllocationGroup,
 };
 
 function toChoice(
@@ -38,36 +39,6 @@ function toChoice(
     instance: formatSandboxInstance(destination),
     summary: `${provider} · ${formatSandboxCapacity(destination)}`,
   };
-}
-
-export type DefaultSandboxDescription = {
-  /** Provider and capacity, as a selected choice reads. */
-  summary: string;
-  /** Provider and full instance, for a place that offers no choice. */
-  full: string;
-};
-
-/** Names the sandbox a session uses when nothing is chosen. */
-export function describeDefaultSandbox(
-  destination: SandboxDestination | undefined
-): DefaultSandboxDescription | undefined {
-  if (!destination) return undefined;
-  const provider = formatSandboxProviderName(destination.provider);
-  return {
-    summary: `${provider} · ${formatSandboxCapacity(destination)}`,
-    full: `${provider} · ${formatSandboxInstance(destination)}`,
-  };
-}
-
-export function getEligibleAllocationChoices(
-  capabilities: SandboxSelectionCapabilities | undefined
-): SandboxAllocationChoice[] {
-  return getSandboxSelectionOptions(capabilities).flatMap(option => {
-    const allocation = getSandboxAllocation(option.allocation);
-    return allocation && isSelectableSandboxAllocation(allocation)
-      ? [toChoice(allocation, option.allocation)]
-      : [];
-  });
 }
 
 export function withSavedChoice(
@@ -86,21 +57,6 @@ export function withSavedChoice(
   ];
 }
 
-export function groupChoicesByProvider(
-  choices: SandboxAllocationChoice[]
-): SandboxAllocationGroup[] {
-  const groups: SandboxAllocationGroup[] = [];
-  for (const choice of choices) {
-    const group = groups.find(candidate => candidate.provider === choice.provider);
-    if (group) {
-      group.choices.push(choice);
-    } else {
-      groups.push({ provider: choice.provider, choices: [choice] });
-    }
-  }
-  return groups;
-}
-
 export function describeUnavailableSandbox(reason: string): string {
   const sentence = /[.!?]$/.test(reason) ? reason : `${reason}.`;
   return `${sentence} Sessions use the next available default.`;
@@ -112,7 +68,7 @@ export function toSelectableAllocation(value: string | null): SelectableSandboxA
 }
 
 export function repositoryRowKey(fullName: string, platform: string): string {
-  return `${platform}:${fullName.trim().toLowerCase()}`;
+  return `${platform}:${canonicalRepoFullName(fullName)}`;
 }
 
 export function splitRepositoryName(fullName: string): { owner: string; name: string } {

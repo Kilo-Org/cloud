@@ -7,10 +7,7 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import {
-  personalUtsBearerSsoContext,
-  type InteractiveOrganizationSsoContext,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { failClosedOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 import { isServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
 import {
   assertSignedOrganizationScope,
@@ -162,19 +159,6 @@ async function runSessionSync<T>(work: () => Promise<T>): Promise<T> {
   } catch (error) {
     throw sessionSyncTrpcError(error);
   }
-}
-
-/**
- * Non-UTS credentials that lack verified browser-session SSO provenance still
- * answer to an organization's live SSO policy. A legacy credential or a cookie
- * session without `webSessionId` carries no verified provenance, so supplying an
- * empty `browserSso` makes it fail closed instead of letting `assertOrganizationSso`
- * skip the policy read. UTS credentials keep their existing provenance rules.
- */
-function failClosedOrganizationSsoContext<T extends InteractiveOrganizationSsoContext>(ctx: T): T {
-  if (ctx.userBearerFamily === 'uts') return personalUtsBearerSsoContext(ctx);
-  if (ctx.browserSso !== undefined) return ctx;
-  return { ...ctx, browserSso: {} };
 }
 
 async function resolveCaller(

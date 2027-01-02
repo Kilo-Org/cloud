@@ -33,6 +33,8 @@ import {
 
 const SIGNAL = new AbortController().signal;
 
+const ipv4 = (...octets: number[]) => octets.join('.');
+
 async function listen(handler: RequestListener): Promise<{ server: Server; port: number }> {
   const server = createServer(handler);
   server.listen(0, '127.0.0.1');
@@ -651,18 +653,15 @@ describe('createUpstream', () => {
     }
   });
 
-  it('does not let the setup bound interrupt a long upload on a reused socket', async () => {
-    const ports: Array<number | undefined> = [];
-    const bodies: string[] = [];
+  it('bounds a slow upload on a reused socket by the connect budget', async () => {
     const { server, port } = await listen((request, response) => {
-      const chunks: Buffer[] = [];
-      request.on('data', chunk => chunks.push(Buffer.from(chunk)));
-      request.on('end', () => {
-        bodies.push(Buffer.concat(chunks).toString());
-        ports.push(request.socket.remotePort);
-        response.writeHead(200, { 'content-type': 'text/plain' });
-        response.end('accepted');
-      });
+      if (request.url === '/slow') {
+        request.resume();
+        return;
+      }
+      request.resume();
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.end('ok');
     });
     const body = new PassThrough();
     try {
@@ -670,25 +669,23 @@ describe('createUpstream', () => {
         resolve: async () => '140.82.112.3',
         request: pooledFactory(port),
         connectTimeoutMs: 50,
-        upstreamTimeoutMs: 50,
+        upstreamTimeoutMs: 10_000,
       });
       const firstResponse = await forward(upstreamRequest(), NO_HOOKS);
-      await expect(readBody(firstResponse.body)).resolves.toBe('accepted');
+      await expect(readBody(firstResponse.body)).resolves.toBe('ok');
+      const started = Date.now();
       const forwarding = forward(
-        upstreamRequest({ method: 'POST', path: '/graphql', body }),
+        upstreamRequest({ method: 'POST', path: '/slow', body }),
         NO_HOOKS
       );
-      // The upload outlives both the setup bound and the response deadline.
-      for (let index = 0; index < 10; index += 1) {
-        body.write('.');
-        await new Promise(resolve => setTimeout(resolve, 20));
+      // The upload stays active but outlives the single connect budget.
+      const writer = setInterval(() => body.write('.'), 10);
+      try {
+        await expect(forwarding).rejects.toMatchObject({ code: 'timeout' });
+      } finally {
+        clearInterval(writer);
       }
-      body.end();
-      const response = await forwarding;
-      expect(response.status).toBe(200);
-      await expect(readBody(response.body)).resolves.toBe('accepted');
-      expect(ports[0]).toBe(ports[1]);
-      expect(bodies[1]).toBe('.'.repeat(10));
+      expect(Date.now() - started).toBeLessThan(1_000);
     } finally {
       body.destroy();
       await close(server);
@@ -778,7 +775,7 @@ describe('createUpstream', () => {
     });
   });
 
-  it('fails the deadline while DNS is pending and never connects on a late answer', async () => {
+  it('fails the connect deadline while DNS is pending and never connects on a late answer', async () => {
     const dns = Promise.withResolvers<string>();
     let requests = 0;
     const forward = createUpstream({
@@ -787,7 +784,7 @@ describe('createUpstream', () => {
         requests += 1;
         throw new Error('must not connect');
       },
-      upstreamTimeoutMs: 30,
+      connectTimeoutMs: 30,
     });
 
     await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({
@@ -796,6 +793,27 @@ describe('createUpstream', () => {
     dns.resolve('140.82.112.3');
     await new Promise(resolve => setTimeout(resolve, 5));
     expect(requests).toBe(0);
+  });
+
+  it('shares the connect budget between DNS and socket setup', async () => {
+    const forward = createUpstream({
+      resolve: async () => {
+        await new Promise(resolve => setTimeout(resolve, 400));
+        return ipv4(140, 82, 112, 3);
+      },
+      request: options =>
+        httpRequest({
+          ...options,
+          hostname: 'stalled.example.test',
+          lookup: () => undefined,
+          agent: false,
+        }),
+      connectTimeoutMs: 500,
+      upstreamTimeoutMs: 10_000,
+    });
+    const started = Date.now();
+    await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({ code: 'timeout' });
+    expect(Date.now() - started).toBeLessThan(750);
   });
 
   it('honors the caller abort while DNS is pending', async () => {
@@ -845,7 +863,7 @@ describe('createUpstream', () => {
         request: () => {
           throw new Error('must not connect');
         },
-        upstreamTimeoutMs: 25_000,
+        connectTimeoutMs: 25_000,
       })(upstreamRequest({ signal }), NO_HOOKS);
     }
 
@@ -969,7 +987,7 @@ describe('createUpstream', () => {
           request: () => {
             throw new Error('must not connect');
           },
-          upstreamTimeoutMs: 0,
+          connectTimeoutMs: 0,
         })(upstreamRequest({ signal: controller.signal }), NO_HOOKS)
       ).rejects.toMatchObject({ code: 'timeout' });
 

@@ -198,7 +198,9 @@ describe('DashboardSections priority card', () => {
     expect(copy(card)).toContain('securityAgent.dashboard.noOpenFindings');
     expect(card.findAllByType('ShieldCheck')).toHaveLength(1);
     // The all-clear row opens the findings list; the next test pins its floor.
-    expect(card.findAllByType('Pressable')).toHaveLength(1);
+    const pressables = card.findAllByType('Pressable');
+    expect(pressables).toHaveLength(1);
+    expect(pressables[0]?.props.accessibilityRole).toBe('button');
   });
 
   // Regression: the all-clear row was sized by its one text line plus `py-3`,
@@ -236,6 +238,7 @@ describe('DashboardSections priority card', () => {
 
     const pressables = card.findAllByType('Pressable');
     expect(pressables).toHaveLength(1);
+    expect(pressables[0]?.props.accessibilityRole).toBe('button');
     expect(String(pressables[0]?.props.className).split(' ')).toContain(ROW_TARGET_CLASS);
   });
 });
@@ -334,6 +337,7 @@ describe('DashboardSections repository row', () => {
 
     expect(rows).toHaveLength(repoHealth.length);
     for (const row of rows) {
+      expect(row.props.accessibilityRole).toBe('button');
       expect(String(row.props.className).split(' ')).toContain(ROW_TARGET_CLASS);
       expect(row.props.hitSlop).toBeUndefined();
     }
@@ -590,7 +594,9 @@ describe('DashboardSections Codebase risk card', () => {
       'Pressable'
     );
 
+    expect(pressables).toHaveLength(4);
     for (const pressable of pressables) {
+      expect(pressable.props.accessibilityRole).toBe('button');
       (pressable.props.onPress as () => void)();
     }
 

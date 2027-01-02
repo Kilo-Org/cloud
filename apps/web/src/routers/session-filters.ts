@@ -2,6 +2,7 @@ import 'server-only';
 import { eq, inArray, notInArray, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import * as z from 'zod';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
+import { MAX_GIT_URL_LENGTH } from '@kilocode/session-ingest-contracts';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
 
 export const PAGE_SIZE = 10;
@@ -17,7 +18,7 @@ export const createdOnPlatformFilter = z.union([
   z.array(createdOnPlatformField).min(1).max(100),
 ]);
 
-export const gitUrlFilterField = z.string().max(2048);
+export const gitUrlFilterField = z.string().max(MAX_GIT_URL_LENGTH);
 export const gitUrlFilter = z.union([
   gitUrlFilterField,
   z.array(gitUrlFilterField).min(1).max(100),

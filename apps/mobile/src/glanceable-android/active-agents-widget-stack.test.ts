@@ -12,7 +12,7 @@ vi.mock('react-native-android-widget', () => ({
 describe('stack', () => {
   it('measures slack without invoking draw callbacks', () => {
     let draws = 0;
-    const blocks: Block[] = [
+    const blocks: Block<string>[] = [
       { top: 10, bottom: 30 },
       {
         top: 40,
@@ -47,7 +47,7 @@ describe('stack', () => {
   });
 
   it('spreads positive slack evenly across the present gaps and tail', () => {
-    const blocks: Block[] = [
+    const blocks: Block<string>[] = [
       { top: 10, bottom: 30 },
       { top: 40, bottom: 60, draw: dy => [`a:${dy}`] },
       { top: 70, bottom: 100, height: 20, draw: dy => [`b1:${dy}`, `b2:${dy}`] },

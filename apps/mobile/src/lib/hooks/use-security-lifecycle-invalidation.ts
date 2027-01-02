@@ -45,10 +45,10 @@ export function invalidateSecurityLifecycleScope(
 }
 
 /**
- * Invalidates the findings, finding-details, and command-status families for
- * every scope (personal and all organizations) with no scope in hand. Used on
- * AppState return to `active` and on React Query reconnect: a missed push must
- * not leave findings stale, so the whole family refetches from the server.
+ * Invalidates every security family for every scope (personal and all
+ * organizations) with no scope in hand. Preserved as an explicit full pass for
+ * callers that need all families; foreground/reconnect recovery uses the
+ * volatile-family coalescing pass instead.
  */
 export function invalidateAllSecurityLifecycleScopes(
   deps: SecurityLifecycleInvalidationDeps
@@ -59,10 +59,10 @@ export function invalidateAllSecurityLifecycleScopes(
 /**
  * Registers the three recovery sources and returns a single cleanup function:
  * foreground push receipt (scope-specific), AppState return to `active`, and
- * React Query reconnect (both family-wide). The notification data is
+ * React Query reconnect (both volatile-family-wide). The notification data is
  * Zod-parsed first, so an old or unknown event value is dropped without any
  * invalidation. Overlapping foreground and reconnect triggers coalesce into one
- * leading-edge full-family burst within `FULL_INVALIDATION_COALESCE_MS`.
+ * leading-edge volatile-family burst within `FULL_INVALIDATION_COALESCE_MS`.
  */
 export function subscribeToSecurityLifecycleInvalidation(
   deps: SecurityLifecycleInvalidationDeps

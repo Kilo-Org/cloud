@@ -1,10 +1,11 @@
+import { STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { bundleFolder, policyFileProblems } from '../../src/policy/schema';
-import { createProvider, providerFetch, signToken } from './support';
+import { providerFetch, sharedProvider, signToken } from './support';
 
-// The daily OpenTofu drift job of Kilo-Org/bouncer: infra-drift.yml on main,
+// The scheduled image-pin watch of Kilo-Org/bouncer: watch-image-pins.yml on main,
 // GitHub environment infra-drift, schedule event only. Top-level `environments`
 // names the STS environment (production); `identity.environment` names the
 // GitHub environment the job runs in.
@@ -23,7 +24,7 @@ function claims(
   {
     event = 'schedule',
     ref = 'refs/heads/main',
-    file = 'infra-drift.yml',
+    file = 'watch-image-pins.yml',
     environment = 'infra-drift',
   } = {}
 ): Record<string, string> {
@@ -45,7 +46,7 @@ function claims(
 }
 
 async function verify(body: Record<string, string>): Promise<VerifyOutcome> {
-  const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+  const github = await sharedProvider(GITHUB_ISSUER, STS_ISSUER);
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment: 'production',
@@ -56,26 +57,27 @@ async function verify(body: Record<string, string>): Promise<VerifyOutcome> {
 }
 
 describe(`shipped ${WORKLOAD} policy`, () => {
-  it('grants the webhook and the read-only keys of its own folder, in production', () => {
+  it('grants only the webhook, in production', () => {
     const policy = policyIndex.get('production', WORKLOAD);
     if (policy === null) throw new Error(`${WORKLOAD} is not served in production`);
     expect(policy.environments).toEqual(['production']);
-    expect(policy.identity.kind === 'github-oidc' ? policy.identity.environment : undefined).toBe(
-      'infra-drift'
-    );
-    expect(policy.secrets).toEqual([
-      'KWF_SLACK_ALERT_WEBHOOK_URL',
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ]);
-    expect(policy.localOnlySecrets).toEqual([
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ]);
+    if (policy.identity.kind !== 'github-oidc') throw new Error('missing github identity');
+    expect(policy.identity).toMatchObject({
+      repository: 'Kilo-Org/bouncer',
+      repositoryId: '1395255492',
+      repositoryOwnerId: '201822503',
+      environment: 'infra-drift',
+      refs: ['refs/heads/main'],
+      jobWorkflowRefs: ['Kilo-Org/bouncer/.github/workflows/watch-image-pins.yml@refs/heads/main'],
+      events: ['schedule'],
+      directWorkflow: true,
+      requireRefProtected: true,
+    });
+    expect(policy.identity.callerWorkflowRefs).toBeUndefined();
+    expect(policy.aliases).toBeUndefined();
+    expect(policy.secrets).toEqual(['KWF_SLACK_ALERT_WEBHOOK_URL']);
+    expect(policy.localOnlySecrets ?? []).toEqual([]);
+    expect(policy.dynamic).toEqual([]);
     expect(policy.scopes).toEqual([]);
     expect(bundleFolder(policy).path).toBe(`/ci/${WORKLOAD}`);
     expect(policyIndex.get('development', WORKLOAD)).toBeNull();
@@ -90,7 +92,54 @@ describe(`shipped ${WORKLOAD} policy`, () => {
     );
   });
 
-  it('accepts infra-drift.yml on main in infra-drift for schedule', async () => {
+  it('refuses any widening or identity change to the pinned policy', () => {
+    const policy = policyIndex.get('production', WORKLOAD);
+    if (!policy) throw new Error('missing drift policy');
+    expect(policyFileProblems(policy)).toEqual([]);
+    const identity = policy.identity;
+    if (identity.kind !== 'github-oidc') throw new Error('missing github identity');
+    const scope = Object.values(STS_SCOPE_REGISTRY)[0]?.scopes[0];
+    if (scope === undefined) throw new Error('missing registered scope');
+    const mutations: [string, typeof policy][] = [
+      ['widened secrets', { ...policy, secrets: [...policy.secrets, 'BOUNCER_INFRA_AXIOM_TOKEN'] }],
+      ['local-only secret', { ...policy, localOnlySecrets: ['KWF_SLACK_ALERT_WEBHOOK_URL'] }],
+      [
+        'alias',
+        { ...policy, aliases: { KWF_SLACK_ALERT_WEBHOOK_URL: 'BOUNCER_INFRA_AXIOM_TOKEN' } },
+      ],
+      ['scope', { ...policy, scopes: [scope] }],
+      ['extra environment', { ...policy, environments: ['production', 'development'] }],
+      [
+        'another repository id',
+        { ...policy, identity: { ...identity, repositoryId: '999999999' } },
+      ],
+      ['another environment', { ...policy, identity: { ...identity, environment: 'production' } }],
+      [
+        'another event',
+        { ...policy, identity: { ...identity, events: ['schedule', 'workflow_dispatch'] } },
+      ],
+      ['unprotected ref', { ...policy, identity: { ...identity, requireRefProtected: undefined } }],
+      ['indirect workflow', { ...policy, identity: { ...identity, directWorkflow: undefined } }],
+      [
+        'caller workflow',
+        {
+          ...policy,
+          identity: {
+            ...identity,
+            directWorkflow: undefined,
+            callerWorkflowRefs: [
+              'Kilo-Org/bouncer/.github/workflows/watch-image-pins.yml@refs/heads/main',
+            ],
+          },
+        },
+      ],
+    ];
+    for (const [name, mutated] of mutations) {
+      expect(policyFileProblems(mutated), name).not.toEqual([]);
+    }
+  });
+
+  it('accepts watch-image-pins.yml on main in infra-drift for schedule', async () => {
     expect(await verify(claims(REPOSITORY))).toMatchObject({
       status: 'verified',
       workload: WORKLOAD,
@@ -127,7 +176,7 @@ describe(`shipped ${WORKLOAD} policy`, () => {
 
   it('refuses another workflow file, another caller and another GitHub environment', async () => {
     const refused = {
-      'workflow file': claims(REPOSITORY, { file: 'infra-apply.yml' }),
+      'workflow file': claims(REPOSITORY, { file: 'infra-drift.yml' }),
       caller: {
         ...claims(REPOSITORY),
         workflow_ref: claims(REPOSITORY, { file: 'ci.yml' }).workflow_ref,

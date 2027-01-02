@@ -11,14 +11,31 @@ const mockCredits = jest.fn();
 const mockModels = jest.fn();
 const mockPermissions = jest.fn();
 const mockUsageBreakdown = jest.fn();
+const mockRouterPush = jest.fn();
+const mockRouterPrefetch = jest.fn();
 
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
+  useRouter: () => ({ push: mockRouterPush, replace: jest.fn(), prefetch: mockRouterPrefetch }),
   useSearchParams: () => new URLSearchParams(),
 }));
 
+const mockTriggerProps = new Map<string, { onMouseEnter?: () => void; onFocus?: () => void }>();
+
+jest.mock('@/components/ui/tabs', () => ({
+  Tabs: (props: { children?: unknown }) => props.children ?? null,
+  TabsList: (props: { children?: unknown }) => props.children ?? null,
+  TabsContent: (props: { children?: unknown }) => props.children ?? null,
+  TabsTrigger: (props: { value: string; onMouseEnter?: () => void; onFocus?: () => void }) => {
+    mockTriggerProps.set(props.value, {
+      onMouseEnter: props.onMouseEnter,
+      onFocus: props.onFocus,
+    });
+    return null;
+  },
+}));
+
 jest.mock('@/app/api/organizations/hooks', () => ({
-  useOrganizationWithMembers: () => emptyQuery,
+  useOrganizationSummary: () => emptyQuery,
   useSubOrganizationOverview: (...args: unknown[]) => mockOverview(...args),
   useSubOrganizationUsage: (...args: unknown[]) => mockUsage(...args),
   useSubOrganizationPeople: (...args: unknown[]) => mockPeople(...args),
@@ -57,6 +74,7 @@ function renderPage(activeSection: SubOrganizationSection) {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockTriggerProps.clear();
   mockOverview.mockReturnValue(emptyQuery);
   mockUsage.mockReturnValue(emptyQuery);
   mockPeople.mockReturnValue(emptyQuery);
@@ -126,5 +144,26 @@ describe('SubOrganizationsPage query gating', () => {
       })
     );
     expect(mockUsageBreakdown).not.toHaveBeenCalled();
+  });
+});
+
+describe('SubOrganizationsPage tab prefetch', () => {
+  it.each([
+    'overview',
+    'people',
+    'usage',
+    'credits',
+    'distribute-funds',
+    'models',
+    'permissions',
+  ] as const)('prefetches the %s route on hover intent only', section => {
+    renderPage('overview');
+    const handlers = mockTriggerProps.get(section);
+    if (!handlers) throw new Error(`missing trigger handlers for ${section}`);
+    const expectedHref = `/organizations/${encodeURIComponent(organizationId)}/sub-organizations/${section}`;
+
+    expect(handlers.onFocus).toBeUndefined();
+    handlers.onMouseEnter?.();
+    expect(mockRouterPrefetch).toHaveBeenCalledWith(expectedHref);
   });
 });

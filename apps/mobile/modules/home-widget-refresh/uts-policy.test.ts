@@ -1,16 +1,24 @@
 /* eslint-disable import/no-nodejs-modules -- the compile check shells out to the Swift toolchain, which only a Node test can do */
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath, URL } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 
 import { expect, it } from 'vitest';
 
-import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
+import { runSwiftChecks, swiftToolchain } from '../../src/test/swift-toolchain';
 
 const SOURCE = readFileSync(new URL('ios/HomeWidgetUtsPolicy.swift', import.meta.url), 'utf8');
 const UTS_SOURCE = readFileSync(new URL('ios/HomeWidgetUts.swift', import.meta.url), 'utf8');
+const ANDROID_POLICY_SOURCE = readFileSync(
+  new URL(
+    'android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetUtsPolicy.kt',
+    import.meta.url
+  ),
+  'utf8'
+);
+const ANDROID_UTS_SOURCE = readFileSync(
+  new URL('android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetUts.kt', import.meta.url),
+  'utf8'
+);
 
 // The widget target compiles this file beside the app module, so a decision
 // shared by both must not reach for a UI, security or Expo module.
@@ -45,23 +53,27 @@ it('derives the persisted renewal limit from the shared replacement margin predi
   expect(renewBody).not.toMatch(/86_400_000|7 \* day/);
 });
 
-function runSwiftPolicyChecks([command, ...compilerArgs]: SwiftToolchain): void {
-  const directory = mkdtempSync(join(tmpdir(), 'home-widget-uts-policy-'));
-  const binary = join(directory, 'policy-tests');
-  try {
-    execFileSync(command, [
-      ...compilerArgs,
-      '-parse-as-library',
-      fileURLToPath(new URL('ios/HomeWidgetUtsPolicy.swift', import.meta.url)),
-      fileURLToPath(new URL('tests/HomeWidgetUtsPolicyTests.swift', import.meta.url)),
-      '-o',
-      binary,
-    ]);
-    expect(execFileSync(binary, { encoding: 'utf8' })).toContain('all checks passed');
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
+it('derives the Android persisted renewal limit from the shared replacement margin predicate', () => {
+  const policyStart = ANDROID_POLICY_SOURCE.indexOf('fun refreshLimited(');
+  expect(policyStart).toBeGreaterThanOrEqual(0);
+  const policyBody = ANDROID_POLICY_SOURCE.slice(
+    policyStart,
+    ANDROID_POLICY_SOURCE.indexOf('\n  }', policyStart)
+  );
+  expect(policyBody).toContain('refreshExpiresAt - now < replacementMargin');
+  expect(policyBody).not.toContain('refreshExpiresAt - now <= replacementMargin');
+
+  const renewStart = ANDROID_UTS_SOURCE.indexOf('fun renew(');
+  expect(renewStart).toBeGreaterThanOrEqual(0);
+  const renewBody = ANDROID_UTS_SOURCE.slice(
+    renewStart,
+    ANDROID_UTS_SOURCE.indexOf('\n  }\n}', renewStart)
+  );
+  expect(renewBody).toContain('HomeWidgetUtsPolicy.refreshLimited(');
+  expect(renewBody).toContain('REPLACEMENT_MARGIN');
+  // The renewal path cannot drift by recomputing its own seven-day literal.
+  expect(renewBody).not.toMatch(/86_400_000|7L? \* 86_400_000/);
+});
 
 // The skip decision and the compiler the body receives come from the one probe
 // result, so a host with no usable toolchain skips instead of throwing.
@@ -69,6 +81,13 @@ if (toolchain === undefined) {
   it.skip('executes the native UTS policy checks');
 } else {
   it('executes the native UTS policy checks', () => {
-    runSwiftPolicyChecks(toolchain);
+    runSwiftChecks(toolchain, {
+      prefix: 'home-widget-uts-policy-',
+      binaryName: 'policy-tests',
+      sources: [
+        new URL('ios/HomeWidgetUtsPolicy.swift', import.meta.url),
+        new URL('tests/HomeWidgetUtsPolicyTests.swift', import.meta.url),
+      ],
+    });
   });
 }

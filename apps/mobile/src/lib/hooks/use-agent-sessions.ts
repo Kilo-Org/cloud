@@ -5,7 +5,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 
 import { getLanguageSnapshot } from '@/i18n';
 import { useActiveSessions } from '@/lib/active-sessions-query';
-import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import {
+  currentAuthEpoch,
+  isCurrentAuthEpoch,
+  subscribeAuthEpochChange,
+} from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   getActiveSessionsQueryMetadata,
@@ -15,10 +19,7 @@ import {
 import { createOperationCoordinator } from '@/components/agents/use-history-backfill';
 import { sortActiveSessionsByCreatedAt } from '@/lib/active-session-order';
 import { stabilizeSessionIdSet } from '@/lib/stable-string-set';
-import {
-  filterActiveSessionsByOrganization,
-  selectActiveExclusionIds,
-} from '@/lib/active-sessions-live';
+import { filterActiveSessionsByOrganization } from '@/lib/active-sessions-live';
 import {
   collectSearchPages,
   collectUnfilteredPages,
@@ -223,8 +224,10 @@ export function useAgentSessionSearch(options: UseAgentSessionSearchOptions) {
 /** Nothing retained for this scope, shared so the empty case allocates nothing. */
 const NO_CONFIRMED_ROWS: ActiveSession[] = [];
 
-export function useAgentSessions(options?: UseAgentSessionsOptions) {
-  const sortBy = resolveSortBy(options?.sortBy);
+function useAgentSessionsCore(
+  options: UseAgentSessionsOptions | undefined,
+  sortActiveSessions: boolean
+) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const stored = useStoredSessions(options);
@@ -291,17 +294,15 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
 
   // The server already filters by context; this covers the window where a WS
   // heartbeat has introduced a row the client has not enriched yet (see
-  // `filterActiveSessionsByOrganization`).
-  const activeSessions = useMemo(
-    () =>
-      sortActiveSessionsByCreatedAt(
-        filterActiveSessionsByOrganization(
-          active.canRead ? (active.data?.sessions ?? []) : [],
-          options?.organizationId ?? null
-        )
-      ),
-    [active.canRead, active.data, options?.organizationId]
-  );
+  // `filterActiveSessionsByOrganization`). Callers that only need membership
+  // (the share gate) skip the active-session sort; the full hook keeps it.
+  const activeSessions = useMemo(() => {
+    const filtered = filterActiveSessionsByOrganization(
+      active.canRead ? (active.data?.sessions ?? []) : [],
+      options?.organizationId ?? null
+    );
+    return sortActiveSessions ? sortActiveSessionsByCreatedAt(filtered) : filtered;
+  }, [active.canRead, active.data, options?.organizationId, sortActiveSessions]);
 
   // Heartbeats and polls re-deliver the active list even when membership is
   // unchanged. Keep the Set reference stable across those updates so list
@@ -315,27 +316,6 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
     stableActiveIdsRef.current = stable;
     return stable;
   }, [activeSessions]);
-
-  // Unfiltered cache ids for history exclusion. Differs from
-  // `activeSessionIds` (org-filtered, tray-oriented) by also covering live
-  // rows the org filter hides until enrichment — the Agents list excludes
-  // those from history immediately (direct move into the tray at enrichment).
-  // The departure-refetch effect below intentionally keeps diffing the
-  // filtered set: an unenriched row that disappears re-renders from the
-  // already-loaded stored pages as soon as the exclusion lifts.
-  // Compatibility: the old Agents combined list used it for exclusion; remove
-  // when no caller remains.
-  const activeExclusionIds = useMemo(
-    () => selectActiveExclusionIds(active.canRead ? (active.data?.sessions ?? []) : []),
-    [active.canRead, active.data]
-  );
-
-  const now = useRelativeTimeNow();
-  // Same traced tick as the search hook above, so a zone change reaches the
-  // stored list's headings on the next minute tick instead of never.
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- the tick is the dependency, not an input the body reads
-  const timeZone = useMemo(() => deviceTimeZone(), [now]);
-  const dateGroups = useGroupedAgentSessions(storedSessions, sortBy, now, timeZone);
 
   // Departure-triggered stored reset. Only the active poll has a refetch
   // interval (10s); the stored/history list does not. When a session id
@@ -400,9 +380,6 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
     storedSessions,
     activeSessions,
     activeSessionIds,
-    activeExclusionIds,
-    dateGroups,
-    timeZone,
     isLoading: stored.isLoading || active.isLoading,
     isError: stored.isError || active.isError,
     // Stored and active sessions come from independent queries with very
@@ -458,11 +435,40 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
     // flag for the same reason.
     isFetchNextPageError: stored.isFetchNextPageError,
     fetchNextPage,
-    // Pull-to-refresh, retry and the Share Gate's refresh reconcile page one.
+    // Stored-only reconcile for surfaces that own their refresh lifecycle and
+    // already share the live cache (history focus, foreground, pull). Never
+    // overlaps a next-page fetch on the same infinite query.
+    refetchStored: storedReconcile,
+    // Retry paths and callers such as the Share Gate refresh both stored and
+    // active sessions.
     refetch: async () => {
       await Promise.all([storedReconcile(), active.refetch()]);
     },
   };
+}
+
+export function useAgentSessions(options?: UseAgentSessionsOptions) {
+  const core = useAgentSessionsCore(options, true);
+  const sortBy = resolveSortBy(options?.sortBy);
+  const now = useRelativeTimeNow();
+  // Same traced tick as the search hook above, so a zone change reaches the
+  // stored list's headings on the next minute tick instead of never.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the tick is the dependency, not an input the body reads
+  const timeZone = useMemo(() => deviceTimeZone(), [now]);
+  const dateGroups = useGroupedAgentSessions(core.storedSessions, sortBy, now, timeZone);
+  return { ...core, dateGroups, timeZone };
+}
+
+/**
+ * Lightweight selector for surfaces that only need stored rows, active
+ * membership/capabilities, and query state (the share gate). It shares the
+ * query keys, cache entries, lifecycle reconciliation, and refetch behavior
+ * with `useAgentSessions`, but does not subscribe to the relative-time ticker,
+ * probe the device time zone, sort active sessions, or parse stored rows for
+ * date grouping.
+ */
+export function useAgentSessionsSelector(options?: UseAgentSessionsOptions) {
+  return useAgentSessionsCore(options, false);
 }
 
 /**
@@ -472,6 +478,11 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
  */
 export function useLiveAgentSessions(options?: UseAgentSessionsOptions) {
   const active = useActiveSessions(options);
+  const authEpoch = useSyncExternalStore(
+    subscribeAuthEpochChange,
+    currentAuthEpoch,
+    currentAuthEpoch
+  );
   const queryClient = useQueryClient();
   const query = active.canRead
     ? queryClient.getQueryCache().find({ queryKey: active.queryKey, exact: true })
@@ -505,13 +516,13 @@ export function useLiveAgentSessions(options?: UseAgentSessionsOptions) {
     scopeKey: '',
     rows: NO_CONFIRMED_ROWS,
   });
-  const scopeKey = JSON.stringify(active.queryKey);
+  const scopeKey = `${authEpoch}:${JSON.stringify(active.queryKey)}`;
   useEffect(() => {
     if (cacheSessions.length > 0) {
       confirmedRowsRef.current = { scopeKey, rows: cacheSessions };
     } else if (confirmedRowsRef.current.scopeKey !== scopeKey) {
-      // A context change must never show the previous context's rows (the same
-      // rule the render hold's scope key keeps).
+      // A context or account change must never show the previous scope's rows
+      // (the same rule the render hold's scope key keeps).
       confirmedRowsRef.current = { scopeKey, rows: NO_CONFIRMED_ROWS };
     }
   }, [cacheSessions, scopeKey]);
@@ -545,7 +556,8 @@ export function useLiveAgentSessions(options?: UseAgentSessionsOptions) {
   // `cli.disconnected`) empty the live set the moment a CLI socket blips, and
   // the reconnect restores the rows a moment later. Hold the last rows through
   // that window so the surface does not flash the empty state on a reconnect;
-  // the hold is scoped to the query key so a context change still loads.
+  // the hold is scoped to the query key and auth epoch so a context or
+  // account change still loads.
   const renderedActiveSessions = useLiveSessionsHold({
     current: activeSessions,
     scopeKey,

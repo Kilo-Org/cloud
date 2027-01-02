@@ -6,7 +6,7 @@ import type { SetupRunResponse } from '@/lib/cloud-agent/environment-setup/respo
 import {
   environmentSetupStatusLabels,
   canContinueEnvironmentSetup,
-  canPublishEnvironmentSetupRun,
+  environmentSetupPublishRequirement,
   formatEnvironmentSetupDiff,
   formatSetupDuration,
   setupTestChatId,
@@ -63,18 +63,23 @@ describe('environment setup display', () => {
   });
 
   it.each([
-    ['running', 'draft-id', true],
-    ['verifying', 'draft-id', true],
-    ['running', null, false],
-    ['needs_input', 'draft-id', false],
-    ['publish_conflict', 'draft-id', false],
-    ['failed', 'draft-id', false],
-    ['published', 'draft-id', false],
-    ['cancelled', 'draft-id', false],
-  ] as const)('offers Publish for %s with draft %s: %s', (status, environmentId, expected) => {
-    const run = { status, draftEnvironmentId: environmentId } as SetupRunResponse;
-    expect(canPublishEnvironmentSetupRun(run)).toBe(expected);
-  });
+    ['running', 'draft-id', 'owner'],
+    ['verifying', 'draft-id', 'owner'],
+    ['publish_conflict', 'draft-id', 'force'],
+    ['failed', 'draft-id', 'force'],
+    ['running', null, null],
+    ['publish_conflict', null, null],
+    ['failed', null, null],
+    ['needs_input', 'draft-id', null],
+    ['published', 'draft-id', null],
+    ['cancelled', 'draft-id', null],
+  ] as const)(
+    'derives Publish requirement for %s with draft %s: %s',
+    (status, environmentId, expected) => {
+      const run = { status, draftEnvironmentId: environmentId } as SetupRunResponse;
+      expect(environmentSetupPublishRequirement(run)).toBe(expected);
+    }
+  );
 
   it('formats configuration changes without displaying variable values', () => {
     const diff = buildSetupRunDiff(baseline, {

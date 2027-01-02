@@ -1,7 +1,8 @@
-import { Pressable, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { Text } from '@/components/ui/text';
+import { useStatusAnnouncement } from '@/lib/a11y/status-announcement';
 import { cn } from '@/lib/utils';
 
 import { useMessageDetailsCopyFeedback } from './message-details-copy';
@@ -20,6 +21,7 @@ const COPY_STATUS_KEYS: readonly string[] = [
 export function DetailsCopyAction({ copyText }: Readonly<{ copyText: string }>) {
   const { t } = useTranslation();
   const copy = useMessageDetailsCopyFeedback();
+  useStatusAnnouncement(copy.status);
   return (
     <View className="gap-2">
       <Pressable
@@ -57,6 +59,7 @@ export function DetailsCopyAction({ copyText }: Readonly<{ copyText: string }>) 
             testID="message-details-copy-feedback-live"
           >
             <Text
+              accessibilityLiveRegion={Platform.OS === 'android' ? 'polite' : undefined}
               className={cn(
                 'text-center text-sm',
                 copy.feedback.status === 'failed' ? 'text-destructive' : 'text-foreground'

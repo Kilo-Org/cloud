@@ -7,6 +7,7 @@ import {
   type WaitUntil,
 } from '../../src/db/client';
 import { grantsAccess } from '../../src/grants/binding';
+import { resetObservePersonalDomainSsoCache } from '../../src/grants/personal-sso';
 import {
   identityStoreGrants,
   type DelegatedExchangeInput,
@@ -572,6 +573,7 @@ function noHttpCases(): {
 
 beforeEach(() => {
   resetRequiredSsoHints();
+  resetObservePersonalDomainSsoCache();
   activeClients = new Set();
   connectedIds = [];
   useCounts = new Map();

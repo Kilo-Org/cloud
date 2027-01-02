@@ -1,6 +1,11 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { forgetCallResults, mcpCallResultOf, rememberCallResult } from './remote-mcp-call-results';
+import {
+  forgetCallResults,
+  forgetCallResultsFor,
+  mcpCallResultOf,
+  rememberCallResult,
+} from './remote-mcp-call-results';
 
 /**
  * The answers kept for the rows that draw them: the newest is what a row asks
@@ -14,11 +19,77 @@ const answered = (callId: string, text: string) => ({
   structuredContent: undefined,
 });
 
+type Answer = Parameters<typeof rememberCallResult>[0];
+
+function answerAtSerializedLength(
+  callId: string,
+  total: number,
+  extra?: Record<string, unknown>
+): Answer {
+  const base: Record<string, unknown> = { ...answered(callId, '') };
+  if (extra !== undefined) {
+    base.structuredContent = extra;
+  }
+  const padding = total - JSON.stringify(base).length;
+  if (padding < 0) {
+    throw new Error('base answer is larger than requested length');
+  }
+  const answer = { ...base, content: [{ type: 'text', text: 'x'.repeat(padding) }] };
+  if (JSON.stringify(answer).length !== total) {
+    throw new Error('fixture does not have requested serialized length');
+  }
+  return answer as unknown as Answer;
+}
+
 beforeEach(() => {
   forgetCallResults();
 });
 
 describe('the answers kept for a view', () => {
+  it('delivers an answer only to the server, config and tool it was recorded for', () => {
+    const config = 'https://alpha.example/mcp\u001Fnone\u001F1';
+    rememberCallResult(answered('call_1', 'one'), { serverId: 'alpha', config });
+
+    expect(
+      mcpCallResultOf('call_1', { serverId: 'alpha', serverToolName: 'chart', config })?.callId
+    ).toBe('call_1');
+    expect(
+      mcpCallResultOf('call_1', { serverId: 'beta', serverToolName: 'chart', config })
+    ).toBeUndefined();
+    expect(
+      mcpCallResultOf('call_1', { serverId: 'alpha', serverToolName: 'other', config })
+    ).toBeUndefined();
+    expect(
+      mcpCallResultOf('call_1', {
+        serverId: 'alpha',
+        serverToolName: 'chart',
+        config: 'https://moved.example/mcp\u001Fnone\u001F1',
+      })
+    ).toBeUndefined();
+  });
+
+  it('drops one server’s answers without touching another server’s', () => {
+    rememberCallResult(answered('call_alpha', 'alpha'), {
+      serverId: 'alpha',
+      config: 'https://alpha.example/mcp\u001Fnone\u001F1',
+    });
+    rememberCallResult(answered('call_beta', 'beta'), {
+      serverId: 'beta',
+      config: 'https://beta.example/mcp\u001Fnone\u001F1',
+    });
+
+    forgetCallResultsFor('alpha');
+
+    expect(mcpCallResultOf('call_alpha')).toBeUndefined();
+    expect(
+      mcpCallResultOf('call_beta', {
+        serverId: 'beta',
+        serverToolName: 'chart',
+        config: 'https://beta.example/mcp\u001Fnone\u001F1',
+      })?.callId
+    ).toBe('call_beta');
+  });
+
   it('keeps what a row asks for and drops the rest', () => {
     rememberCallResult(answered('call_1', 'one'));
     rememberCallResult(answered('call_2', 'two'));
@@ -113,5 +184,118 @@ describe('the answers kept for a view', () => {
 
     expect(mcpCallResultOf('call_early')).toBeUndefined();
     expect(readLater).toBe(false);
+  });
+
+  it('counts string escapes, surrogates, arrays, boxed values and toJSON like JSON.stringify', () => {
+    const mixed: unknown[] = [];
+    mixed.length = 3;
+    mixed[0] = 1;
+    mixed[2] = 3;
+    mixed.push(
+      undefined,
+      () => 1,
+      Symbol('s'),
+      null,
+      true,
+      false,
+      -0,
+      Number.NaN,
+      Infinity,
+      1e21,
+      1e-7
+    );
+    const withHook: Record<string, unknown> = { marker: 1 };
+    withHook.toJSON = function hook(this: unknown, key: string) {
+      return { key, same: this === withHook };
+    };
+    const cases: Record<string, Record<string, unknown>> = {
+      escapes: {
+        text: 'quote" backslash\\ controls:\u0000\u0001\b\f\n\r\t high:\uDBFF low:\uDFFF pair:\uD83D\uDE00',
+      },
+      array: { mixed },
+      omitted: {
+        keep: 1,
+        gone: undefined,
+        fn: () => 1,
+        sym: Symbol('x'),
+        nested: { alsoGone: undefined },
+      },
+      hook: { withHook, nested: { child: { toJSON: (key: string) => `k:${key}` } } },
+      boxed: {
+        // oxlint-disable unicorn/new-for-builtins -- boxed primitives exercise JSON.stringify unboxing
+        // oxlint-disable eslint/no-new-wrappers -- boxed primitives exercise JSON.stringify unboxing
+        values: [
+          new Number(5),
+          new String('a"b\\c\n\uD800'),
+          new Boolean(false),
+          new Object(Symbol('boxed')),
+        ],
+        // oxlint-enable unicorn/new-for-builtins
+        // oxlint-enable eslint/no-new-wrappers
+      },
+    };
+
+    for (const [name, extra] of Object.entries(cases)) {
+      const keptId = `call_kept_${name}`;
+      rememberCallResult(answerAtSerializedLength(keptId, 1_000_000, extra));
+      expect(mcpCallResultOf(keptId), name).toBeDefined();
+      forgetCallResults();
+
+      const droppedId = `call_dropped_${name}`;
+      rememberCallResult(answerAtSerializedLength(droppedId, 1_000_001, extra));
+      expect(mcpCallResultOf(droppedId), name).toBeUndefined();
+      forgetCallResults();
+    }
+  });
+
+  it('keeps non-measurable answers and counts each as one character', () => {
+    const cyclic: Record<string, unknown> = { name: 'cycle' };
+    cyclic.self = cyclic;
+    const unmeasurable = [
+      { ...answered('call_cycle', 'small'), structuredContent: cyclic },
+      { ...answered('call_bigint', 'small'), structuredContent: { big: 1n } },
+      {
+        ...answered('call_getter', 'small'),
+        structuredContent: {
+          get bad(): never {
+            throw new Error('unreadable');
+          },
+        },
+      },
+      {
+        callId: 'call_to_json_throws',
+        toJSON() {
+          throw new Error('unreadable');
+        },
+      },
+      {
+        callId: 'call_to_json_undefined',
+        toJSON() {
+          return undefined;
+        },
+      },
+    ];
+
+    for (const answer of unmeasurable) {
+      rememberCallResult(answer as unknown as Answer);
+    }
+    const fillsRest = answerAtSerializedLength('call_fills_rest', 1_000_000 - unmeasurable.length);
+    rememberCallResult(fillsRest);
+
+    for (const answer of unmeasurable) {
+      expect(mcpCallResultOf((answer as { callId: string }).callId)).toBe(answer);
+    }
+    expect(mcpCallResultOf('call_fills_rest')).toBe(fillsRest);
+  });
+
+  it('measures an answer without calling JSON.stringify', () => {
+    const spy = vi.spyOn(JSON, 'stringify');
+    try {
+      rememberCallResult(answered('call_spy', 'small'));
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(mcpCallResultOf('call_spy')).toBeDefined();
   });
 });

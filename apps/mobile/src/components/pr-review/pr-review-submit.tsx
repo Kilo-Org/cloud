@@ -55,8 +55,8 @@ import {
 } from '@/lib/pr-review/build-submit-review-input';
 import { PrReviewReconnectNotice } from '@/components/pr-review/pr-review-reconnect-notice';
 import { providerPrNounKey } from '@/components/pr-review/pr-review-provider-noun';
-import { ensureTermsAcceptedOutcome } from '@/components/pr-review/discussion/reply-input';
 import { i18n } from '@/i18n';
+import { ensureTermsAcceptedOutcome } from '@/lib/pr-review/ugc-terms-gate';
 import { formatNumber } from '@/lib/format';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import {
@@ -67,8 +67,7 @@ import { type ProviderReviewEvent } from '@kilocode/app-shared/provider-review';
 import { useSubmitReviewMutation } from '@/lib/pr-review/use-pr-review-mutations';
 import { type PendingReviewItem, usePendingReview } from '@/lib/pr-review/pending-review-provider';
 import { partitionPendingItems } from '@/lib/pr-review/partition-pending-items';
-import { providerPrSheetHref } from '@/components/pr-review/pr-review-provider-sheet-href';
-import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
+import { type ProviderPrRef, providerPrSheetHref } from '@/lib/pr-review/provider-pr-ref';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { usePrReviewFooterPreference } from '@/lib/hooks/use-pr-review-footer-preference';
 import { maybeAskAfterSuccessfulOutcome } from '@/lib/feedback';
@@ -258,12 +257,18 @@ export function PrReviewSubmit(props: PrReviewSubmitProps) {
       // position, and the summary stays the review body. An item without an
       // anchor keeps the text-anchored body fallback.
       const provider = buildProviderSubmitInput(body, fresh);
+      const providerEvent = selectProviderReviewEvent(event);
+      const includeHeadFence =
+        prRef?.platform === 'gitlab'
+          ? headSha.length > 0
+          : prRef?.platform === 'bitbucket' && providerEvent === 'approve' && headSha.length >= 6;
       await submitReview.mutateAsync(
         prRef
           ? {
-              event: selectProviderReviewEvent(event),
+              event: providerEvent,
               ...(provider.body.length > 0 ? { body: provider.body } : {}),
               ...(provider.comments.length > 0 ? { comments: provider.comments } : {}),
+              ...(includeHeadFence ? { expectedHeadSha: headSha } : {}),
             }
           : buildSubmitReviewInput({
               owner,

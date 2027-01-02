@@ -2,7 +2,7 @@ import { Validator, type Schema } from '@cfworker/json-schema';
 import { z } from 'zod';
 import { patternSafetyIssue } from './pattern-safety';
 
-const MAX_SCHEMA_BYTES = 32_768;
+export const WEBHOOK_BODY_SCHEMA_MAX_BYTES = 32_768;
 const MAX_SCHEMA_DEPTH = 16;
 const MAX_SCHEMA_NODES = 512;
 const instanceType = z.enum(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']);
@@ -218,11 +218,12 @@ const boundedSchema = z.unknown().superRefine((value, ctx) => {
   }
   try {
     const serialized = JSON.stringify(value);
+    const maxKiB = WEBHOOK_BODY_SCHEMA_MAX_BYTES / 1024;
     if (
       serialized === undefined ||
-      new TextEncoder().encode(serialized).length > MAX_SCHEMA_BYTES
+      new TextEncoder().encode(serialized).length > WEBHOOK_BODY_SCHEMA_MAX_BYTES
     ) {
-      ctx.addIssue({ code: 'custom', message: 'Schema must be at most 32 KiB' });
+      ctx.addIssue({ code: 'custom', message: `Schema must be at most ${maxKiB} KiB` });
     }
   } catch {
     ctx.addIssue({ code: 'custom', message: 'Schema must contain JSON values' });

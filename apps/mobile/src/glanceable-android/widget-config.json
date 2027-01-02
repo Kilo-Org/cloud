@@ -9,7 +9,7 @@
       "maxResizeWidth": "440dp",
       "maxResizeHeight": "400dp",
       "resizeMode": "horizontal|vertical",
-      "updatePeriodMillis": 1800000
+      "updatePeriodMillis": 0
     }
   ]
 }

@@ -11,11 +11,11 @@ export type ContextTone = 'primary' | 'warning' | 'destructive' | 'neutral';
 const WARNING_TONE_THRESHOLD = 75;
 const DESTRUCTIVE_TONE_THRESHOLD = 90;
 
-export function formatExactTokens(tokens: number): string {
+export function formatExactTokens(tokens: number, locale: string = i18n.language): string {
   if (!Number.isFinite(tokens) || tokens < 0) {
     return '0';
   }
-  return formatNumber(Math.trunc(tokens), i18n.language);
+  return formatNumber(Math.trunc(tokens), locale);
 }
 
 export function formatCost(cost: number): string {
@@ -123,8 +123,8 @@ type PillCostSlot = 'label' | 'loading' | 'unreported';
  * defect the design gate reports as an error, on every screen, not only on a
  * session that happens to spend four figures.
  */
-const COST_SLOT_SIZER_TWO_DECIMALS_MICRODOLLARS = 12_340_000;
-const COST_SLOT_SIZER_FOUR_DECIMALS_MICRODOLLARS = 4_999;
+const TWO_DECIMAL_COST_MICRODOLLARS = 12_340_000;
+const FOUR_DECIMAL_COST_MICRODOLLARS = 4_999;
 
 /**
  * The percentages the slot has to hold: a fractional reading just below the
@@ -133,21 +133,46 @@ const COST_SLOT_SIZER_FOUR_DECIMALS_MICRODOLLARS = 4_999;
  */
 const PERCENTAGE_SLOT_SIZER_VALUES = [99.9, 100];
 
-export function getPillSlotSizers() {
-  const twoDecimals = formatSessionCostBadge(COST_SLOT_SIZER_TWO_DECIMALS_MICRODOLLARS) ?? '$0.00';
-  const fourDecimals =
-    formatSessionCostBadge(COST_SLOT_SIZER_FOUR_DECIMALS_MICRODOLLARS) ?? '$0.0000';
-  let percentage = '';
-  for (const value of PERCENTAGE_SLOT_SIZER_VALUES) {
-    const reading = formatPercent(value, i18n.language);
-    if (reading.length > percentage.length) {
-      percentage = reading;
-    }
-  }
+/** How long a locale's computed slot sizers stay reusable. */
+export const PILL_SLOT_SIZERS_CACHE_TTL_MS = 5 * 60 * 1000;
+/** Maximum cached locale sizer pairs before the oldest entry is evicted. */
+export const PILL_SLOT_SIZERS_CACHE_MAX_ENTRIES = 32;
+
+export type PillSlotSizers = Readonly<{ percentage: string; cost: string }>;
+
+const pillSlotSizersCache = new Map<string, { value: PillSlotSizers; createdAt: number }>();
+
+/** Drop every cached locale sizer pair so the next read recomputes it. */
+export function clearPillSlotSizersCache(): void {
+  pillSlotSizersCache.clear();
+}
+
+function computePillSlotSizers(locale: string): PillSlotSizers {
+  const twoDecimals = formatSessionCostBadge(TWO_DECIMAL_COST_MICRODOLLARS, locale) ?? '$0.00';
+  const fourDecimals = formatSessionCostBadge(FOUR_DECIMAL_COST_MICRODOLLARS, locale) ?? '$0.0000';
+  const fractional = formatPercent(PERCENTAGE_SLOT_SIZER_VALUES[0] ?? 99.9, locale);
+  const whole = formatPercent(PERCENTAGE_SLOT_SIZER_VALUES[1] ?? 100, locale);
   return {
-    percentage,
+    percentage: fractional.length >= whole.length ? fractional : whole,
     cost: fourDecimals.length >= twoDecimals.length ? fourDecimals : twoDecimals,
   };
+}
+
+export function getPillSlotSizers(locale: string = i18n.language): PillSlotSizers {
+  const now = Date.now();
+  const entry = pillSlotSizersCache.get(locale);
+  if (entry && now >= entry.createdAt && now - entry.createdAt < PILL_SLOT_SIZERS_CACHE_TTL_MS) {
+    pillSlotSizersCache.delete(locale);
+    pillSlotSizersCache.set(locale, entry);
+    return entry.value;
+  }
+  const value = computePillSlotSizers(locale);
+  pillSlotSizersCache.delete(locale);
+  if (pillSlotSizersCache.size >= PILL_SLOT_SIZERS_CACHE_MAX_ENTRIES) {
+    pillSlotSizersCache.delete(pillSlotSizersCache.keys().next().value ?? locale);
+  }
+  pillSlotSizersCache.set(locale, { value, createdAt: now });
+  return value;
 }
 
 /**
@@ -187,11 +212,13 @@ export function getHeaderPillContent({
   totalCostMicrodollars,
   hasMessages,
   loading = false,
+  language = i18n.language,
 }: {
   info: SessionContextInfo | undefined;
   totalCostMicrodollars: number | null;
   hasMessages: boolean;
   loading?: boolean;
+  language?: string;
 }): HeaderPillContent {
   if (info) {
     const tone = getContextTone(info.percentage);
@@ -200,9 +227,8 @@ export function getHeaderPillContent({
     // paints nothing for it: the ring's bare track carries the unknown,
     // the sheet still shows the tokens, and a marker here would sit right
     // before the cost and read as a negative amount.
-    const primary =
-      info.percentage === undefined ? null : formatPercent(info.percentage, i18n.language);
-    const secondary = formatSessionCostBadge(totalCostMicrodollars);
+    const primary = info.percentage === undefined ? null : formatPercent(info.percentage, language);
+    const secondary = formatSessionCostBadge(totalCostMicrodollars, language);
     return {
       primary,
       secondary,
@@ -214,7 +240,7 @@ export function getHeaderPillContent({
     };
   }
 
-  const costText = hasMessages ? formatSessionCostBadge(totalCostMicrodollars) : null;
+  const costText = hasMessages ? formatSessionCostBadge(totalCostMicrodollars, language) : null;
   // Nothing has reported usage yet. The pill paints nothing beside its ring: a
   // value that has not arrived is not a value, and a dash standing in for it
   // would read as a reading that is still pending. Both slots keep their widths
@@ -311,15 +337,22 @@ export function getContextSheetContent(
  * loading has stopped, unknown usage is named as unavailable instead of
  * reading as an empty, unlabeled control.
  */
-function getUnknownUsageBody(spoken: string | null, usageUnavailable: boolean): string {
+function getUnknownUsageBody(
+  spoken: string | null,
+  usageUnavailable: boolean,
+  language: string
+): string {
   if (!usageUnavailable) {
     // The loading placeholder speaks only the cost. Its sentence ends the way
     // the catalog closes one, so the tap hint after it stays a separate
     // sentence in a locale that writes no space there.
-    return spoken ? i18n.t('agentChat.contextUsage.loadingCostSpoken', { cost: spoken }) : '';
+    return spoken
+      ? i18n.t('agentChat.contextUsage.loadingCostSpoken', { cost: spoken, lng: language })
+      : '';
   }
   return i18n.t('agentChat.contextUsage.usageUnavailable', {
-    costClause: spokenCostClause(spoken),
+    costClause: spokenCostClause(spoken, language),
+    lng: language,
   });
 }
 
@@ -329,8 +362,10 @@ function getUnknownUsageBody(spoken: string | null, usageUnavailable: boolean): 
  * sentence terminator — where its grammar puts them; the code adds no
  * punctuation of its own. An absent cost contributes nothing.
  */
-function spokenCostClause(spoken: string | null): string {
-  return spoken === null ? '' : i18n.t('agentChat.contextUsage.costClause', { cost: spoken });
+function spokenCostClause(spoken: string | null, language: string): string {
+  return spoken === null
+    ? ''
+    : i18n.t('agentChat.contextUsage.costClause', { cost: spoken, lng: language });
 }
 
 export function getMetricsAccessibilityLabel({
@@ -338,31 +373,37 @@ export function getMetricsAccessibilityLabel({
   totalCostMicrodollars,
   interactive,
   usageUnavailable = false,
+  language = i18n.language,
 }: {
   info: SessionContextInfo | undefined;
   totalCostMicrodollars: number | null;
   interactive: boolean;
   usageUnavailable?: boolean;
+  language?: string;
 }): string {
-  const spoken = formatSpokenCost(totalCostMicrodollars);
-  const tapPart = interactive ? i18n.t('agentChat.contextUsage.tapToViewDetails') : '';
+  const spoken = formatSpokenCost(totalCostMicrodollars, language);
+  const tapPart = interactive
+    ? i18n.t('agentChat.contextUsage.tapToViewDetails', { lng: language })
+    : '';
 
   if (!info) {
-    return `${getUnknownUsageBody(spoken, usageUnavailable)}${tapPart}`.trim();
+    return `${getUnknownUsageBody(spoken, usageUnavailable, language)}${tapPart}`.trim();
   }
 
-  const costClause = spokenCostClause(spoken);
+  const costClause = spokenCostClause(spoken, language);
   const body =
     info.contextWindow === undefined
       ? i18n.t('agentChat.contextUsage.tokensWindowUnavailable', {
-          used: formatExactTokens(info.contextTokens),
+          used: formatExactTokens(info.contextTokens, language),
           costClause,
+          lng: language,
         })
       : i18n.t('agentChat.contextUsage.tokensUsage', {
-          used: formatExactTokens(info.contextTokens),
-          window: formatExactTokens(info.contextWindow),
-          percentage: formatPercent(info.percentage ?? 0, i18n.language),
+          used: formatExactTokens(info.contextTokens, language),
+          window: formatExactTokens(info.contextWindow, language),
+          percentage: formatPercent(info.percentage ?? 0, language),
           costClause,
+          lng: language,
         });
   return `${body}${tapPart}`;
 }

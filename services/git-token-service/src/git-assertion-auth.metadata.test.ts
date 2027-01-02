@@ -1,3 +1,4 @@
+import { STS_GIT_TOKEN_SERVICE_ROUTES } from '@kilocode/sts-contracts';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
   BITBUCKET_REPOSITORIES_READ_SCOPE,
@@ -92,14 +93,17 @@ describe('Git token service admission', () => {
 });
 
 describe('STS-protected resource metadata', () => {
-  it('serves the document for its configured resource', () => {
-    expect(
-      gitServiceResourceMetadata({
-        WORKER_ENV: 'production',
-        STS_ENVIRONMENT: 'production',
-        STS_RESOURCE_ORIGIN: 'https://git-token-service.kilosessions.ai',
-      })?.status
-    ).toBe(200);
+  it('serves the document for its configured resource in route declaration order', async () => {
+    const response = gitServiceResourceMetadata({
+      WORKER_ENV: 'production',
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: 'https://git-token-service.kilosessions.ai',
+    });
+    expect(response?.status).toBe(200);
+    const body = (await response?.json()) as { scopes_supported?: string[] };
+    expect(body.scopes_supported).toEqual([
+      ...new Set(Object.values(STS_GIT_TOKEN_SERVICE_ROUTES).map(route => route.scope)),
+    ]);
   });
 
   it('names its own metadata path', () => {

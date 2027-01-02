@@ -39,23 +39,26 @@ function scrollEvent(
   return event as unknown as NativeSyntheticEvent<NativeScrollEvent>;
 }
 
-function mountAutoScroll(itemCount: number) {
+function mountAutoScroll(itemCount: number, initialResetKey = 'session-1') {
   const probe: { current: AutoScrollApi | null } = { current: null };
 
-  function Probe({ count }: Readonly<{ count: number }>) {
+  function Probe({ count, resetKey }: Readonly<{ count: number; resetKey: string }>) {
     probe.current = useSessionListAutoScroll<string>({
       itemCount: count,
       // The hook gates the item-count follow on the newest key changing. This
       // test only exercises viewport resize, but the param is required and a
       // constant list has a constant newest key.
-      newestItemKey: `item-${count}`,
-      resetKey: 'session-1',
+      newestItemKey: `${resetKey}-item-${count}`,
+      resetKey,
     });
     return createElement('View', null);
   }
 
+  let mounted: TestRenderer.ReactTestRenderer | null = null;
   act(() => {
-    TestRenderer.create(createElement(Probe, { count: itemCount }));
+    mounted = TestRenderer.create(
+      createElement(Probe, { count: itemCount, resetKey: initialResetKey })
+    );
   });
 
   const api = probe.current;
@@ -66,7 +69,19 @@ function mountAutoScroll(itemCount: number) {
   const scrollToEnd = vi.fn();
   const handle: { scrollToEnd: typeof scrollToEnd } = { scrollToEnd };
   api.listRef.current = handle as unknown as FlashListRef<string>;
-  return { scrollToEnd, api };
+  return {
+    scrollToEnd,
+    api,
+    update: (next: { count: number; resetKey: string }) => {
+      const renderer = mounted;
+      if (renderer === null) {
+        throw new Error('the auto-scroll probe did not mount');
+      }
+      act(() => {
+        renderer.update(createElement(Probe, next));
+      });
+    },
+  };
 }
 
 function closeProgrammaticScrollWindow() {
@@ -144,6 +159,19 @@ describe('useSessionListAutoScroll viewport resize', () => {
     });
 
     expect(scrollToEnd).not.toHaveBeenCalled();
+  });
+
+  it('clears the previous session suppression so a session switch scrolls to latest', () => {
+    vi.useFakeTimers();
+    const { scrollToEnd, api, update } = mountAutoScroll(1);
+    api.suppressAutoFollow(1000);
+    scrollToEnd.mockClear();
+
+    // Switch sessions while the previous session's programmatic-scroll window
+    // and follow retry are still armed.
+    update({ count: 2, resetKey: 'session-2' });
+
+    expect(scrollToEnd).toHaveBeenCalledTimes(1);
   });
 
   it('never yanks a viewport resize during a drag', () => {

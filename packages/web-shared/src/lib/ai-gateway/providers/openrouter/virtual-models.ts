@@ -45,6 +45,13 @@ export function snapshotModelKey(model: SnapshotModel): string {
     : normalizeModelId(model.slug);
 }
 
+/** OpenRouter labels only some of its own routers, so `openrouter/auto` is just "Auto Router". */
+export function withOpenRouterNamePrefix({ id, name }: { id: string; name: string }): string {
+  return id.startsWith('openrouter/')
+    ? `OpenRouter: ${name.replace(/^OpenRouter:?\s+/, '')}`
+    : name;
+}
+
 function toVirtualSnapshotModel(model: OpenRouterCatalogModel): SnapshotModel {
   const { prompt, completion } = model.pricing;
   const isFree = Number(prompt) === 0 && Number(completion) === 0;
@@ -52,7 +59,7 @@ function toVirtualSnapshotModel(model: OpenRouterCatalogModel): SnapshotModel {
   const variant = model.id.slice(slug.length + 1);
   return {
     slug,
-    name: model.name,
+    name: withOpenRouterNamePrefix(model),
     author: slug.split('/')[0] ?? '',
     description: model.description,
     context_length: model.context_length,

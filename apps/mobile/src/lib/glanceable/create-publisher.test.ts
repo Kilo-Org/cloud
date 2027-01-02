@@ -7,6 +7,7 @@ import {
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 
+import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 
 import { writeSignedOutSnapshotAndEnd } from './cleanup';
@@ -36,11 +37,11 @@ import {
   _setSecureStoreForTests,
   getWaitingAsk,
 } from './waiting-ask';
+import { HOME_WIDGET_DATA_KEY } from './widget-store';
 
 const NOW = 1_750_000_000_000;
 const CTX = { userId: 'u1', organizationId: null };
 const ASK_KEY = 'glanceable-waiting-ask';
-const SNAPSHOT_KEY = 'glanceable-snapshot';
 
 const store = new Map<string, string>();
 
@@ -86,6 +87,7 @@ describe('createGlanceablePublisher', () => {
     _resetHomeWidgetDataForTests();
     _setSecureStoreForTests(secureStoreMock);
     store.clear();
+    store.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
     vi.clearAllMocks();
   });
 
@@ -223,7 +225,9 @@ describe('createGlanceablePublisher', () => {
     );
     writeSignedOutSnapshotAndEnd();
     await _flushGlanceableMirrorForTests();
-    expect(JSON.parse(store.get(SNAPSHOT_KEY) ?? 'null')).toMatchObject({ status: 'happy' });
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toMatchObject({
+      snapshot: { status: 'happy' },
+    });
 
     // A restart: no in-memory state, the stored record as the failed write left
     // it, and the signed-in identity of the context below.

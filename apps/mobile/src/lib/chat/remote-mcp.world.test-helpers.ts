@@ -105,6 +105,7 @@ export const {
   remoteMcpState,
   remoteServerToolNames,
   remoteServerTools,
+  subscribeRemoteMcp,
 } = await import('./remote-mcp');
 
 export { discovery, world };

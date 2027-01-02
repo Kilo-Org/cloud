@@ -1041,7 +1041,7 @@ export async function fetchFakeWaiters(fakeLlmUrl: string): Promise<FakeWaitersS
   if (!res.ok) {
     throw new Error(`fetchFakeWaiters failed: ${res.status} ${res.statusText}`);
   }
-  return (await res.json()) as FakeWaitersSnapshot;
+  return await res.json<FakeWaitersSnapshot>();
 }
 
 export type FakeRequestSnapshot = {
@@ -1061,7 +1061,7 @@ export async function fetchFakeRequests(
   if (!res.ok) {
     throw new Error(`fetchFakeRequests failed: ${res.status} ${res.statusText}`);
   }
-  return (await res.json()) as FakeRequestSnapshot;
+  return await res.json<FakeRequestSnapshot>();
 }
 
 /**
@@ -1078,7 +1078,7 @@ export async function fetchFakeLastPrompt(
   if (!res.ok) {
     throw new Error(`fetchFakeLastPrompt failed: ${res.status} ${res.statusText}`);
   }
-  const body = (await res.json()) as { text?: unknown };
+  const body = await res.json<{ text?: unknown }>();
   return typeof body.text === 'string' ? body.text : '';
 }
 
@@ -1092,7 +1092,7 @@ export async function fetchFakeScenarioStatus(
   if (!response.ok) {
     throw new Error(`fetchFakeScenarioStatus(${tag}) failed: ${response.status}`);
   }
-  return (await response.json()) as FakeScenarioStatus;
+  return await response.json<FakeScenarioStatus>();
 }
 
 /**
@@ -1153,7 +1153,7 @@ export async function waitForGateEngaged(
     try {
       const res = await fetch(url, { ...(await fakeControlInit(url)), signal });
       if (res.ok) {
-        const body = (await res.json()) as { engaged?: boolean };
+        const body = await res.json<{ engaged?: boolean }>();
         if (body.engaged === true) return true;
       }
     } catch {

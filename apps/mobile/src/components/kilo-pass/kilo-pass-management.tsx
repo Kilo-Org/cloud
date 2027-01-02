@@ -49,22 +49,24 @@ export function KiloPassManagementSections({
   const { confirm, dialog } = useConfirmDialog();
   const storeManaged = isStoreManagedPass(subscription);
 
-  const invalidateKiloPass = () => {
+  const invalidateKiloPass = ({ billingHistory = false }: { billingHistory?: boolean } = {}) => {
     void queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getState.pathKey() });
     void queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getScheduledChange.pathKey() });
-    // Both ledgers are infinite lists that keep several pages. Invalidating one
-    // refetches every retained page — one Stripe `invoices.list` per billing
-    // page — so the refresh reads page one and leaves the rows on screen until
-    // it lands.
-    void reconcileFirstPage(queryClient, trpc.kiloPass.getBillingHistory.pathFilter().queryKey);
-    void reconcileFirstPage(queryClient, trpc.kiloPass.getCreditHistory.pathFilter().queryKey);
+    // Billing history is an infinite list that keeps several pages. Invalidating
+    // it refetches every retained page — one Stripe `invoices.list` per page —
+    // so only the mutations that can void or abandon invoices reconcile page
+    // one and leave the rows on screen until it lands. Management mutations
+    // never touch credit history, so it is left alone.
+    if (billingHistory) {
+      void reconcileFirstPage(queryClient, trpc.kiloPass.getBillingHistory.pathFilter().queryKey);
+    }
   };
 
   const cancelSubscription = useMutation(
     trpc.kiloPass.cancelSubscription.mutationOptions({
       onSuccess: () => {
         toast.success(t('kiloPass.manage.cancelled'));
-        invalidateKiloPass();
+        invalidateKiloPass({ billingHistory: true });
       },
       onError: error => {
         toast.error(error.message);
@@ -95,7 +97,9 @@ export function KiloPassManagementSections({
   );
   const cancelScheduledChange = useMutation(
     trpc.kiloPass.cancelScheduledChange.mutationOptions({
-      onSuccess: invalidateKiloPass,
+      onSuccess: () => {
+        invalidateKiloPass({ billingHistory: true });
+      },
       onError: error => {
         toast.error(error.message);
       },

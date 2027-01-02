@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { Organization } from '@kilocode/db/schema';
 import type * as SessionModule from '@/lib/app-shell/session';
-import type * as GuardsModule from '@/lib/app-shell/guards';
+import type * as EffectiveMembership from '@kilocode/web-shared/lib/organizations/effective-membership';
 import type * as SsoPolicyModule from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type * as AdminAuditModule from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import type * as AutoRoutingAdminClientModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
@@ -15,9 +15,15 @@ jest.mock('next/headers', () => ({
 jest.mock('@/lib/app-shell/session', () => ({
   readActiveAppShellSession: jest.fn(),
 }));
-jest.mock('@/lib/app-shell/guards', () => ({
-  loadAppShellOrganization: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
+  const actual = jest.requireActual<typeof EffectiveMembership>(
+    '@kilocode/web-shared/lib/organizations/effective-membership'
+  );
+  return {
+    ...actual,
+    loadEffectiveMembershipRowsWithOrganization: jest.fn(),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   assertOrganizationSso: jest.fn(),
 }));
@@ -43,8 +49,9 @@ jest.mock('@kilocode/web-shared/lib/admin/admin-action-audit', () => ({
 // mocks are registered.
 const { readActiveAppShellSession } =
   jest.requireMock<typeof SessionModule>('@/lib/app-shell/session');
-const { loadAppShellOrganization } =
-  jest.requireMock<typeof GuardsModule>('@/lib/app-shell/guards');
+const { loadEffectiveMembershipRowsWithOrganization } = jest.requireMock<
+  typeof EffectiveMembership
+>('@kilocode/web-shared/lib/organizations/effective-membership');
 const { assertOrganizationSso } = jest.requireMock<typeof SsoPolicyModule>(
   '@kilocode/web-shared/lib/organizations/organization-sso-policy'
 );
@@ -65,7 +72,7 @@ const {
 } = jest.requireActual<typeof ActionsModule>('./actions');
 
 const mockReadActiveAppShellSession = jest.mocked(readActiveAppShellSession);
-const mockLoadAppShellOrganization = jest.mocked(loadAppShellOrganization);
+const mockLoadMembership = jest.mocked(loadEffectiveMembershipRowsWithOrganization);
 const mockAssertOrganizationSso = jest.mocked(assertOrganizationSso);
 const mockRunElevatedOrganizationWrite = jest.mocked(runElevatedOrganizationWrite);
 const mockAdminActionContextFromHeaders = jest.mocked(adminActionContextFromHeaders);
@@ -105,7 +112,14 @@ beforeEach(() => {
     session: { userId: 'user-1', webSessionBinding: null, utsSessionId: null },
     user: shellUser('user-1'),
   });
-  mockLoadAppShellOrganization.mockResolvedValue({ organization, role: 'owner' });
+  mockLoadMembership.mockResolvedValue([
+    {
+      role: 'owner',
+      organizationId: ORG_ID,
+      membershipOrganizationId: ORG_ID,
+      organization,
+    },
+  ] as never);
   mockAssertOrganizationSso.mockResolvedValue(undefined);
   mockGetAutoRoutingMode.mockResolvedValue({ status: 200, body: MODE_RESPONSE });
   mockUpdateAutoRoutingMode.mockResolvedValue({ status: 200, body: MODE_RESPONSE });
@@ -125,7 +139,7 @@ describe.each([
       error: 'Invalid organization ID.',
     });
     expect(mockReadActiveAppShellSession).not.toHaveBeenCalled();
-    expect(mockLoadAppShellOrganization).not.toHaveBeenCalled();
+    expect(mockLoadMembership).not.toHaveBeenCalled();
   });
 
   it('still requires an active session for a valid organization ID', async () => {
@@ -165,7 +179,37 @@ describe.each(directActions)('$name direct call authorization', ({ run }) => {
     await expect(run()).resolves.toMatchObject({ ok: true });
 
     expect(mockReadActiveAppShellSession).toHaveBeenCalledTimes(1);
-    expect(mockLoadAppShellOrganization).toHaveBeenCalledTimes(1);
+    expect(mockLoadMembership).toHaveBeenCalledTimes(1);
     expect(mockAssertOrganizationSso).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('organization custom router ownership scope', () => {
+  it('binds list and delete queries to the normalized organization owner', async () => {
+    await loadOrganizationAutoRouting({ organizationId: ORG_ID });
+    expect(mockListCustomRoutersCore).toHaveBeenCalledWith(
+      expect.objectContaining({
+        verifiedOrganizationId: ORG_ID,
+        organization: expect.objectContaining({ id: ORG_ID }),
+      })
+    );
+
+    mockListCustomRoutersCore.mockClear();
+    await refreshOrganizationCustomRouters({ organizationId: ORG_ID });
+    expect(mockListCustomRoutersCore).toHaveBeenCalledWith(
+      expect.objectContaining({
+        verifiedOrganizationId: ORG_ID,
+        organization: expect.objectContaining({ id: ORG_ID }),
+      })
+    );
+
+    await deleteOrganizationCustomRouter({ organizationId: ORG_ID, slug: 'router' });
+    expect(mockDeleteCustomRouterCore).toHaveBeenCalledWith(
+      expect.objectContaining({
+        verifiedOrganizationId: ORG_ID,
+        organization: expect.objectContaining({ id: ORG_ID }),
+      }),
+      { scope: 'org', slug: 'router' }
+    );
   });
 });

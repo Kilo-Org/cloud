@@ -15,17 +15,10 @@ import { useState } from 'react';
 import { AuditLogDetailModal } from './AuditLogDetailModal';
 import { AuditLogsFilters } from './AuditLogsFilters';
 import type { AuditLogAction } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import type { AuditLog } from '@kilocode/db/schema';
 import type { AuditLogsFilters as AuditLogsFiltersType } from './useAuditLogsFilters';
 
-type AuditLogEntry = {
-  id: string;
-  action: string;
-  actor_id: string | null;
-  actor_email: string | null;
-  actor_name: string | null;
-  message: string;
-  created_at: string;
-};
+type AuditLogEntry = Omit<AuditLog, 'organization_id' | 'details'>;
 
 type AuditLogsTableProps = {
   logs: AuditLogEntry[];
@@ -85,13 +78,11 @@ export function AuditLogsTable({
     setSelectedLog(null);
   };
 
-  const handleAddActionFilter = (action: string, event: React.MouseEvent) => {
+  const handleAddActionFilter = (action: AuditLogAction, event: React.MouseEvent) => {
     event.stopPropagation(); // Prevent row click
     const currentActions = filters?.action || [];
-    // Type assertion since we know the action comes from the audit log
-    const typedAction = action as AuditLogAction;
-    if (!currentActions.includes(typedAction)) {
-      const newActions = [...currentActions, typedAction];
+    if (!currentActions.includes(action)) {
+      const newActions = [...currentActions, action];
       onFilterChange?.('action', newActions);
     }
   };

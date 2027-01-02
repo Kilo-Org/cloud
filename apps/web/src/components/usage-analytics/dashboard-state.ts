@@ -203,3 +203,49 @@ export function parseDashboardStateFromParams(
     usageView,
   };
 }
+
+/**
+ * Serializes the dashboard state into URL search params. Shared by the client
+ * state hook so URL key names and default-omission rules stay aligned with
+ * {@link parseDashboardStateFromParams}.
+ */
+export function serializeDashboardStateToParams(
+  params: URLSearchParams,
+  state: DashboardState,
+  defaultOrgScope: string
+): void {
+  params.set('period', state.period);
+  params.set('granularity', state.granularity);
+  params.set('metric', state.chartMetric);
+  params.set('group', state.groupBy);
+
+  if (state.costSource === 'market') {
+    params.set('costSource', state.costSource);
+  } else {
+    params.delete('costSource');
+  }
+
+  if (state.accountFilter === 'all') {
+    params.delete('accounts');
+  } else {
+    params.set('accounts', state.accountFilter);
+  }
+
+  if (state.personalView && state.personalView !== PERSONAL_VIEW_PERSONAL_ONLY) {
+    params.set('personalView', state.personalView);
+  } else {
+    params.delete('personalView');
+  }
+
+  serializeOrgScopeParam(params, state.orgScope, defaultOrgScope);
+  // Drop the legacy org-wide param once migrated to `scope` (see dashboard).
+  params.delete('viewAs');
+
+  if (state.usageView === 'overview') {
+    params.delete('view');
+  } else {
+    params.set('view', state.usageView);
+  }
+
+  serializeFiltersToParams(params, state.filters);
+}

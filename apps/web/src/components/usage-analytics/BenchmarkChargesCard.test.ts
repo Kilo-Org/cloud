@@ -5,8 +5,8 @@
  * one visible remainder row so the numbers still reconcile.
  *
  * `React.createElement` is used instead of JSX so this suite needs no JSX
- * transform; the global shim below mirrors `MetricCard.test.ts`, since the card
- * and its UI primitives are written for Next.js's automatic runtime.
+ * transform; the global React shim below satisfies components written for
+ * Next.js's automatic runtime.
  */
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';

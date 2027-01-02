@@ -31,8 +31,9 @@ export const SurveyCredits = async (props: SurveyCreditsProps) => {
         <p className="text-sm text-green-700">Share your feedback in our quick 2-minute survey</p>
       </div>
       <a
-        href={`https://form.typeform.com/to/Oe82ZZlK#user_id=${encodeURIComponent(user.id)}&email=${encodeURIComponent(user.google_user_email)}`}
+        href="https://form.typeform.com/to/Oe82ZZlK"
         target="_blank"
+        rel="noopener noreferrer"
         className="ring-offset-background focus-visible:ring-ring inline-flex h-10 items-center justify-center rounded-md bg-green-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-green-700 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
       >
         Take Survey

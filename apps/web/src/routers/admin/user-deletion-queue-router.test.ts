@@ -29,11 +29,22 @@ import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
 import { encryptDeletionCredential } from '@/lib/user/deletion-queue/deletion-crypto';
 import { scrubControlPlanePii } from '@/lib/user/deletion-queue/deletion-enqueue';
 import type { inferRouterInputs } from '@trpc/server';
-import { createSessionCallerForUser } from '@/routers/test-utils';
-import type { RootRouter } from '@/routers/root-router';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import type { adminRouter } from '@/routers/admin-router';
+import { adminUserDeletionQueueRouter, COMPLETED_WINDOW_DAYS } from './user-deletion-queue-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
-type DeletionQueueInputs = inferRouterInputs<RootRouter>['admin']['userDeletionQueue'];
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ userDeletionQueue: adminUserDeletionQueueRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
+
+type DeletionQueueInputs = inferRouterInputs<typeof adminRouter>['userDeletionQueue'];
 type _AssertNoSetPaused = 'setPaused' extends keyof DeletionQueueInputs ? never : true;
 const _noSetPaused: _AssertNoSetPaused = true;
 void _noSetPaused;
@@ -158,6 +169,26 @@ describe('adminUserDeletionQueueRouter', () => {
     expect(steps.map(step => step.stepKey)).toContain(UserDeletionStepKey.ApiRequestLogs);
     expect(steps.map(step => step.stepKey)).toContain(UserDeletionStepKey.KfactoryData);
     expect(USER_DELETION_CATALOG_VERSION).toBe(5);
+  });
+
+  it('submit enforces the previewed trusted user id', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const [mismatch] = await caller.admin.userDeletionQueue.submit({
+      entries: [{ email: targetUser.google_user_email, trustedUserId: regularUser.id }],
+    });
+    expect(mismatch).toEqual({ status: 'invalid', code: 'user_hint_mismatch' });
+
+    const [absenceMismatch] = await caller.admin.userDeletionQueue.submit({
+      entries: [{ email: targetUser.google_user_email, trustedUserId: null }],
+    });
+    expect(absenceMismatch).toEqual({ status: 'invalid', code: 'user_hint_mismatch' });
+
+    const [matched] = await caller.admin.userDeletionQueue.submit({
+      entries: [{ email: targetUser.google_user_email, trustedUserId: ` ${targetUser.id} ` }],
+    });
+    expect(matched?.status).toBe('enqueued');
+    if (matched?.status === 'enqueued') requestIds.push(matched.requestId);
   });
 
   it('submit records the queued deletion against the target user', async () => {
@@ -386,7 +417,16 @@ describe('adminUserDeletionQueueRouter', () => {
     expect(afterComplete.queued).toBe(before.queued);
     expect(afterComplete.needsAttention).toBe(before.needsAttention);
     expect(afterComplete.completedLast7Days).toBe(before.completedLast7Days + 1);
-    expect(afterComplete.completedWindowDays).toBe(7);
+    expect(COMPLETED_WINDOW_DAYS).toBe(7);
+    expect(afterComplete.completedWindowDays).toBe(COMPLETED_WINDOW_DAYS);
+
+    await db
+      .update(user_deletion_requests)
+      .set({ completed_at: sql`now() - make_interval(days => ${COMPLETED_WINDOW_DAYS + 1})` })
+      .where(eq(user_deletion_requests.id, enqueued.requestId));
+
+    const afterWindow = await caller.admin.userDeletionQueue.summary();
+    expect(afterWindow.completedLast7Days).toBe(before.completedLast7Days);
   });
 
   it.each([

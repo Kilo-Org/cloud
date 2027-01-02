@@ -1,6 +1,11 @@
 import type * as CloudAgentSession from './cloud-agent-session';
 import type * as PendingPermission from './pending-permission';
-import { getWaitingAsk, recordWaitingAsk, type WaitingAsk } from './waiting-ask';
+import {
+  getWaitingAsk,
+  recordWaitingAsk,
+  type WaitingAsk,
+  waitingAskIdentity,
+} from './waiting-ask';
 
 /**
  * The bind that keeps an aggregate Approve aimed at the request its surface
@@ -65,15 +70,6 @@ async function readPermissionId(input: AskBindingInput): Promise<PermissionBindi
     organizationId: input.organizationId,
   });
   return permissionId === null ? null : { permissionId, cloudAgentSessionId };
-}
-
-/**
- * What makes two selects the same ask. `recordedAt` moves on every derive, so
- * it cannot be part of it, while the status time changes exactly when the
- * session's wait does: a binding is never carried onto a different request.
- */
-function askIdentity(ask: WaitingAsk): string {
-  return `${ask.kiloSessionId}|${ask.status}|${ask.statusUpdatedAt ?? ''}`;
 }
 
 // Every bind still reading, keyed by the ask it names. The settled promise is
@@ -173,7 +169,7 @@ async function bind(ask: WaitingAsk, identity: string): Promise<void> {
     return;
   }
   const current = getWaitingAsk();
-  if (current === null || askIdentity(current) !== identity) {
+  if (current === null || waitingAskIdentity(current) !== identity) {
     // The ask moved on while the read ran: its binding is the older surface's.
     return;
   }
@@ -187,7 +183,7 @@ async function bind(ask: WaitingAsk, identity: string): Promise<void> {
 }
 
 function kickBind(ask: WaitingAsk): void {
-  const identity = askIdentity(ask);
+  const identity = waitingAskIdentity(ask);
   if (inFlight.has(identity)) {
     return;
   }
@@ -216,7 +212,7 @@ export function recordSelectedAsk(ask: WaitingAsk | null): void {
   }
   const current = getWaitingAsk();
   const approvable = ask.status === 'permission' && ask.isCloudAgent;
-  if (current !== null && askIdentity(current) === askIdentity(ask)) {
+  if (current !== null && waitingAskIdentity(current) === waitingAskIdentity(ask)) {
     // A heartbeat re-selects the same ask with only `recordedAt` moved. The
     // store keeps the in-memory record for an unchanged ask and, once the disk
     // mirror is confirmed in sync, skips the SecureStore write; a failed mirror
@@ -252,7 +248,7 @@ export function recordSelectedAsk(ask: WaitingAsk | null): void {
 export async function whenAskBindingSettled(): Promise<void> {
   for (;;) {
     const ask = getWaitingAsk();
-    const pending = ask === null ? undefined : inFlight.get(askIdentity(ask));
+    const pending = ask === null ? undefined : inFlight.get(waitingAskIdentity(ask));
     if (pending === undefined) {
       return;
     }

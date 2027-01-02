@@ -7,10 +7,12 @@ import type { KFactoryDatabase, KFactoryTransaction } from './database';
 import { checkKFactoryIdempotentWrite, runKFactoryIdempotentWrite } from './idempotency';
 import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
-import type {
-  KFactoryProfileInstructionRecord,
-  KFactoryProfileSkillRecord,
-  KFactoryProfileStore,
+import {
+  emptyKFactorySkillSyncResult,
+  type KFactoryProfileInstructionRecord,
+  type KFactoryProfileSkillRecord,
+  type KFactoryProfileStore,
+  type KFactorySkillSyncResult,
 } from './profile-store';
 import {
   KFACTORY_PROFILE_INSTRUCTION_NAME,
@@ -698,39 +700,54 @@ export async function publishKFactoryConfigurationProfile(input: {
     finalInstructionId = plan.instruction.cloudId;
   }
 
-  for (const removal of plan.removals) {
-    if (removal.action === 'remove_identity') {
-      finalManagedSkills.delete(removal.name);
-      continue;
-    }
-    try {
-      await input.profileStore.deleteSkill(binding.profileId, removal.cloudId);
-      finalManagedSkills.delete(removal.name);
-    } catch {
-      // Read-back keeps the identity and reports the skill as not removed.
-    }
+  const skillSyncPlan = {
+    deletes: plan.removals.flatMap(removal =>
+      removal.action === 'delete' ? [{ name: removal.name, skillId: removal.cloudId }] : []
+    ),
+    updates: plan.targets.flatMap(target =>
+      target.action.type === 'update'
+        ? [
+            {
+              name: target.name,
+              skillId: target.action.cloudId,
+              rawMarkdown: target.rawMarkdown,
+            },
+          ]
+        : []
+    ),
+    creates: plan.targets.flatMap(target =>
+      target.action.type === 'create'
+        ? [{ name: target.name, rawMarkdown: target.rawMarkdown }]
+        : []
+    ),
+  };
+  let skillSync: KFactorySkillSyncResult;
+  try {
+    skillSync = await input.profileStore.syncSkills(binding.profileId, skillSyncPlan);
+  } catch {
+    // A failed write is verified by read-back before any outcome is reported.
+    skillSync = emptyKFactorySkillSyncResult();
   }
 
+  const deletedSkillNames = new Set(
+    skillSync.deletes.filter(result => result.status === 'deleted').map(result => result.name)
+  );
+  for (const removal of plan.removals) {
+    if (removal.action === 'remove_identity' || deletedSkillNames.has(removal.name)) {
+      finalManagedSkills.delete(removal.name);
+    }
+    // Read-back keeps a failed removal's identity and reports it as not removed.
+  }
+
+  const createdSkillIds = new Map<string, string>();
+  for (const result of skillSync.creates) {
+    if (result.status === 'created') createdSkillIds.set(result.name, result.id);
+  }
   for (const targetSkill of plan.targets) {
     if (targetSkill.action.type === 'create') {
-      try {
-        const created = await input.profileStore.createSkill(binding.profileId, {
-          name: targetSkill.name,
-          rawMarkdown: targetSkill.rawMarkdown,
-        });
-        finalManagedSkills.set(targetSkill.name, created.id);
-      } catch {
-        // Read-back may adopt an ambiguous create or report it as missing.
-      }
-    } else if (targetSkill.action.type === 'update') {
-      try {
-        await input.profileStore.updateSkill(binding.profileId, targetSkill.action.cloudId, {
-          rawMarkdown: targetSkill.rawMarkdown,
-        });
-      } catch {
-        // Read-back verifies the write and reports a partial result.
-      }
-      finalManagedSkills.set(targetSkill.name, targetSkill.action.cloudId);
+      const createdId = createdSkillIds.get(targetSkill.name);
+      if (createdId !== undefined) finalManagedSkills.set(targetSkill.name, createdId);
+      // Read-back may adopt an ambiguous create or report it as missing.
     } else {
       finalManagedSkills.set(targetSkill.name, targetSkill.action.cloudId);
     }

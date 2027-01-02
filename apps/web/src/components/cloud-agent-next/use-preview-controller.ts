@@ -19,6 +19,8 @@ export type PreviewPortDialogProps = {
   onOpenChange: (open: boolean) => void;
   target: PreviewTarget;
   organizationId: string | undefined;
+  openPreview: (target: PreviewTarget, port: number, path?: string) => Promise<boolean>;
+  isOpening: boolean;
 };
 
 export type PreviewController = {
@@ -48,7 +50,7 @@ export function usePreviewController({
     [actionTarget, canOpenPreview]
   );
   const urlTemplate = usePreviewUrlTemplate(target, organizationId);
-  const { openPreview } = useOpenPreview(organizationId);
+  const { openPreview, isOpening } = useOpenPreview(organizationId);
   const [dialogOpen, setDialogOpen] = useState(false);
 
   useEffect(() => {
@@ -78,6 +80,8 @@ export function usePreviewController({
           onOpenChange: setDialogOpen,
           target,
           organizationId,
+          openPreview,
+          isOpening,
         }
       : null;
 

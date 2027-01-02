@@ -1,5 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import {
   user_deletion_activity,
@@ -82,15 +82,27 @@ const ATTENTION_TASK_STATUS_SQL = sql.join(
 const ListTabSchema = z.enum(DELETION_QUEUE_TAB_VALUES);
 const StepKeySchema = z.enum(UserDeletionStepKey);
 
-const EntrySchema = z
-  .object({
-    email: z.string().max(320).optional(),
-    pylonTicket: z.string().max(256).optional(),
-  })
-  .refine(entry => Boolean(entry.email?.trim() || entry.pylonTicket?.trim()));
+const EntryFieldsSchema = z.object({
+  email: z.string().max(320).optional(),
+  pylonTicket: z.string().max(256).optional(),
+});
+
+const EntrySchema = EntryFieldsSchema.refine(entry =>
+  Boolean(entry.email?.trim() || entry.pylonTicket?.trim())
+);
 
 const EntriesInputSchema = z.object({
   entries: z.array(EntrySchema).min(1).max(100),
+});
+
+const SubmitEntrySchema = EntryFieldsSchema.extend({
+  trustedUserId: z
+    .union([z.string().trim().min(1).max(USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH), z.null()])
+    .optional(),
+}).refine(entry => Boolean(entry.email?.trim() || entry.pylonTicket?.trim()));
+
+const SubmitEntriesInputSchema = z.object({
+  entries: z.array(SubmitEntrySchema).min(1).max(100),
 });
 
 const HistoricalUserIdSchema = z
@@ -169,7 +181,7 @@ const ReplaceCredentialInputSchema = z.object({
   totpSecret: z.string().max(512).optional(),
 });
 
-const COMPLETED_WINDOW_DAYS = 7;
+export const COMPLETED_WINDOW_DAYS = 7;
 
 type ListTab = DeletionQueueTab;
 type HistoricalUserResult = { userId: string } & (BackfillResult | { status: 'failed' });
@@ -414,7 +426,7 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
 
   submit: adminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['user_deletion.request.create'] } })
-    .input(EntriesInputSchema)
+    .input(SubmitEntriesInputSchema)
     .mutation(async ({ ctx, input }) => {
       const results = await enqueueUserDeletionTargets({
         actor: { kiloUserId: ctx.user.id, email: ctx.user.google_user_email },
@@ -616,32 +628,32 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
   }),
 
   summary: adminProcedure.query(async () => {
-    const count = async (condition: ReturnType<typeof tabCondition>) => {
-      const [row] = await readDb
-        .select({ count: sql<number>`count(*)::int` })
-        .from(user_deletion_requests)
-        .where(condition);
-      return Number(row?.count ?? 0) || 0;
-    };
+    const completedCondition = and(
+      eq(user_deletion_requests.status, UserDeletionRequestStatus.Completed),
+      sql`${user_deletion_requests.completed_at} >= now() - make_interval(days => ${COMPLETED_WINDOW_DAYS})`
+    );
+    const summaryFlags = readDb
+      .select({
+        queued: sql<boolean>`${tabCondition('open')}`.as('queued'),
+        needsAttention: sql<boolean>`${tabCondition('needs_attention')}`.as('needs_attention'),
+        completed: sql<boolean>`${completedCondition}`.as('completed'),
+      })
+      .from(user_deletion_requests)
+      .where(or(ACTIVE_STATUS_CONDITION, completedCondition))
+      .as('summary_flags');
 
-    const [queued, needsAttention, [completed]] = await Promise.all([
-      count(tabCondition('open')),
-      count(tabCondition('needs_attention')),
-      readDb
-        .select({ count: sql<number>`count(*)::int` })
-        .from(user_deletion_requests)
-        .where(
-          and(
-            eq(user_deletion_requests.status, UserDeletionRequestStatus.Completed),
-            sql`${user_deletion_requests.completed_at} >= now() - interval '7 days'`
-          )
-        ),
-    ]);
+    const [row] = await readDb
+      .select({
+        queued: sql<number>`count(*) FILTER (WHERE ${summaryFlags.queued})::int`,
+        needsAttention: sql<number>`count(*) FILTER (WHERE ${summaryFlags.needsAttention})::int`,
+        completedLast7Days: sql<number>`count(*) FILTER (WHERE ${summaryFlags.completed})::int`,
+      })
+      .from(summaryFlags);
 
     return {
-      queued,
-      needsAttention,
-      completedLast7Days: Number(completed?.count ?? 0) || 0,
+      queued: Number(row?.queued ?? 0) || 0,
+      needsAttention: Number(row?.needsAttention ?? 0) || 0,
+      completedLast7Days: Number(row?.completedLast7Days ?? 0) || 0,
       completedWindowDays: COMPLETED_WINDOW_DAYS,
     };
   }),

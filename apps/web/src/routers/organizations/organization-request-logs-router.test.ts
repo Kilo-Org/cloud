@@ -1,4 +1,6 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { organizationRequestLogsRouter } from './organization-request-logs-router';
 import { provisionEnkryptUsagePartitions } from '@/lib/usage-partitions';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -46,6 +48,12 @@ import {
 import { eq, inArray } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { REQUEST_LOGS_LIMIT } from '@/lib/request-logs/filters';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ requestLogs: organizationRequestLogsRouter }),
+});
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@/lib/request-logs/request-log-queries', () => {
   const actual = jest.requireActual<{

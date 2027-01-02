@@ -1,23 +1,31 @@
 /**
- * Single source of truth for the user-facing routes whose paths are also
- * inspected by auth middleware before or outside the Hono route match.
+ * Re-exports the canonical Session Ingest HTTP route constants from
+ * `@kilocode/session-ingest-contracts` so existing internal imports keep
+ * working without duplicate definitions.
  */
-export const API_PREFIX = '/api';
-
-export const CLI_WEBSOCKET_ROUTE = '/user/cli';
-export const WEB_WEBSOCKET_ROUTE = '/user/web';
-export const WEB_TICKET_ROUTE = '/user/web-ticket';
-export const WEB_SUBSCRIPTION_TICKET_ROUTE = '/user/web-subscription-ticket';
-export const SESSION_RENAME_NOTIFY_ROUTE = '/session/:sessionId/rename-notify';
-
-export const CLI_WEBSOCKET_PATH = `${API_PREFIX}${CLI_WEBSOCKET_ROUTE}`;
-export const WEB_WEBSOCKET_PATH = `${API_PREFIX}${WEB_WEBSOCKET_ROUTE}`;
-export const WEB_TICKET_PATH = `${API_PREFIX}${WEB_TICKET_ROUTE}`;
-export const WEB_SUBSCRIPTION_TICKET_PATH = `${API_PREFIX}${WEB_SUBSCRIPTION_TICKET_ROUTE}`;
-export const SESSION_RENAME_NOTIFY_FULL_ROUTE = `${API_PREFIX}${SESSION_RENAME_NOTIFY_ROUTE}`;
-
-export const RELAY_TICKET_MINT_PATHS = [WEB_TICKET_PATH, WEB_SUBSCRIPTION_TICKET_PATH];
-
-export const SESSION_RENAME_NOTIFY_PATH = new RegExp(
-  `^${API_PREFIX}${SESSION_RENAME_NOTIFY_ROUTE.replace(':sessionId', '[^/]+')}$`
-);
+export {
+  ACTIVE_SESSIONS_PATH,
+  ACTIVE_SESSIONS_ROUTE,
+  API_PREFIX,
+  CLI_WEBSOCKET_PATH,
+  CLI_WEBSOCKET_ROUTE,
+  INSTANCES_ACTIVE_PATH,
+  INSTANCES_ACTIVE_ROUTE,
+  RELAY_TICKET_MINT_PATHS,
+  SCOPED_ACTIVE_SESSIONS_PATH,
+  SCOPED_ACTIVE_SESSIONS_ROUTE,
+  SCOPED_INTERRUPT_PATH,
+  SCOPED_INTERRUPT_ROUTE,
+  SCOPED_INTERRUPT_TICKET_PATH,
+  SCOPED_INTERRUPT_TICKET_ROUTE,
+  SESSION_RENAME_NOTIFY_FULL_ROUTE,
+  SESSION_RENAME_NOTIFY_PATH,
+  SESSION_RENAME_NOTIFY_ROUTE,
+  WEB_SUBSCRIPTION_TICKET_PATH,
+  WEB_SUBSCRIPTION_TICKET_ROUTE,
+  WEB_TICKET_PATH,
+  WEB_TICKET_ROUTE,
+  WEB_WEBSOCKET_PATH,
+  WEB_WEBSOCKET_ROUTE,
+  sessionRenameNotifyPath,
+} from '@kilocode/session-ingest-contracts';

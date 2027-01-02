@@ -10,15 +10,6 @@ const telemetryJsUri =
     ? 'https://login-test.kilo.ai/telemetry.js'
     : 'https://login.kilo.ai/telemetry.js';
 
-function isSafeRelativeRedirect(url: unknown): url is string {
-  return (
-    typeof url === 'string' &&
-    url.startsWith('/') &&
-    !url.startsWith('//') &&
-    !url.startsWith('/\\')
-  );
-}
-
 export const StytchClient = ({ children }: React.PropsWithChildren) => {
   const [freshTelemetryId, setFreshTelemetryId] = useState<string | null>(null);
   const submittedIdRef = useRef<string | null>(null);
@@ -51,7 +42,7 @@ export const StytchClient = ({ children }: React.PropsWithChildren) => {
           data && typeof data === 'object' && 'redirectUrl' in data
             ? (data as { redirectUrl?: unknown }).redirectUrl
             : undefined;
-        if (!isSafeRelativeRedirect(redirectUrl)) return;
+        if (typeof redirectUrl !== 'string' || !isValidCallbackPath(redirectUrl)) return;
         window.location.replace(redirectUrl);
       } catch (error) {
         console.error('Failed to complete account verification:', error);

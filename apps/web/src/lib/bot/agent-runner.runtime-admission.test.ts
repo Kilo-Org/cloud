@@ -1,3 +1,4 @@
+// @jest-needs-db
 import type { PlatformIntegration, User } from '@kilocode/db';
 import type { Thread } from 'chat';
 import jwt from 'jsonwebtoken';

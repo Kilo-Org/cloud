@@ -1,11 +1,9 @@
 import { z } from 'zod';
 import type { Hono } from 'hono';
 import type { HonoContext } from '../hono-context.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
-import { parseSandboxLaunchBearer, verifySandboxLaunchCredential } from './credential.js';
 import { boundedBodyReadFailureResponse, readBoundedBytes } from './sandbox-transfer-http.js';
-import { reportSandboxControlSecretReadFailure } from './socket-admission.js';
+import { verifySandboxLaunchAuthorization } from './socket-admission.js';
 import { getSandboxControlStub, isSandboxControlId } from './stub.js';
 
 export const STARTUP_FAILURES = {
@@ -40,6 +38,14 @@ export const STARTUP_FAILURE_LOCK_HOLDERS = [
   'flock',
   'MainThread',
 ] as const;
+
+export const STARTUP_FAILURE_UNKNOWN = 'unknown';
+
+/** The bounded setup-lock states a startup-failure report may carry. */
+export const STARTUP_FAILURE_LOCK_STATES = ['acquired', 'held', 'free', 'probe_failed'] as const;
+
+/** The largest Linux pid a startup-failure report may carry. */
+export const STARTUP_FAILURE_LOCK_HOLDER_PID_MAX = 4_194_304;
 
 /** Platform process names that may be named as the lock holder, and their label. */
 export const STARTUP_FAILURE_LOCK_PROCESS_NAMES: Readonly<
@@ -91,7 +97,16 @@ export const STARTUP_FAILURE_CAUSE_CODES = [
   'EXDEV',
 ] as const;
 
-const UNKNOWN = 'unknown';
+const UNKNOWN = STARTUP_FAILURE_UNKNOWN;
+
+/** The canonical diagnostic vocabulary shared by the report schema and bootstrap scripts. */
+export const STARTUP_FAILURE_DIAGNOSTIC_CONTRACT = {
+  lockStates: STARTUP_FAILURE_LOCK_STATES,
+  lockHolderCommands: [...STARTUP_FAILURE_LOCK_HOLDERS, UNKNOWN],
+  stages: [...STARTUP_FAILURE_STAGES, UNKNOWN],
+  causeCodes: [...STARTUP_FAILURE_CAUSE_CODES, UNKNOWN],
+  lockHolderPidMax: STARTUP_FAILURE_LOCK_HOLDER_PID_MAX,
+} as const;
 
 /**
  * Bounded facts the bootstrap observed about the failure. `lock` is the setup
@@ -102,20 +117,19 @@ const UNKNOWN = 'unknown';
  */
 export const startupFailureDiagnosticSchema = z
   .object({
-    lock: z.enum(['acquired', 'held', 'free', 'probe_failed']).optional(),
-    lockHolderPid: z.number().int().positive().max(4_194_304).optional(),
+    lock: z.enum(STARTUP_FAILURE_DIAGNOSTIC_CONTRACT.lockStates).optional(),
+    lockHolderPid: z
+      .number()
+      .int()
+      .positive()
+      .max(STARTUP_FAILURE_DIAGNOSTIC_CONTRACT.lockHolderPidMax)
+      .optional(),
     lockHolderCommand: z
-      .enum([...STARTUP_FAILURE_LOCK_HOLDERS, UNKNOWN])
+      .enum(STARTUP_FAILURE_DIAGNOSTIC_CONTRACT.lockHolderCommands)
       .catch(UNKNOWN)
       .optional(),
-    stage: z
-      .enum([...STARTUP_FAILURE_STAGES, UNKNOWN])
-      .catch(UNKNOWN)
-      .optional(),
-    causeCode: z
-      .enum([...STARTUP_FAILURE_CAUSE_CODES, UNKNOWN])
-      .catch(UNKNOWN)
-      .optional(),
+    stage: z.enum(STARTUP_FAILURE_DIAGNOSTIC_CONTRACT.stages).catch(UNKNOWN).optional(),
+    causeCode: z.enum(STARTUP_FAILURE_DIAGNOSTIC_CONTRACT.causeCodes).catch(UNKNOWN).optional(),
   })
   .strict();
 
@@ -134,18 +148,19 @@ export function registerStartupFailureRoute(app: Hono<HonoContext>): void {
   app.post('/sandbox-control/:sandboxId/startup-failure', async c => {
     const sandboxId = c.req.param('sandboxId');
     if (!isSandboxControlId(sandboxId)) return c.text('Invalid sandboxId', 400);
-    const token = parseSandboxLaunchBearer(c.req.header('Authorization') ?? null);
-    if (token === null) return c.text('Unauthorized', 401);
-    let secret: string;
-    try {
-      secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c));
-    } catch (error) {
-      reportSandboxControlSecretReadFailure('startup_failure', error);
-      return c.text('Authentication unavailable', 503);
+    const verification = await verifySandboxLaunchAuthorization(
+      c.req.header('Authorization') ?? null,
+      c.env,
+      sandboxId,
+      'startup_failure',
+      requestContext(c)
+    );
+    if (!verification.ok) {
+      return verification.reason === 'secret_unavailable'
+        ? c.text('Authentication unavailable', 503)
+        : c.text('Unauthorized', 401);
     }
-    if (!secret) return c.text('Authentication unavailable', 503);
-    const launch = verifySandboxLaunchCredential(token, secret);
-    if (launch === null || launch.sandboxId !== sandboxId) return c.text('Unauthorized', 401);
+    const { launch } = verification;
     // Streaming limit also applies when Content-Length is absent or incorrect.
     let bytes: Uint8Array | undefined;
     try {

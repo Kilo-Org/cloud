@@ -128,12 +128,16 @@ export async function validateKFactoryWriteRequest<
     }
     if (optionalBody.status === 'empty') {
       if (bodyMode === 'optional-or-empty') {
+        const parsedEmpty = schema.safeParse(emptyValue);
+        if (!parsedEmpty.success) {
+          return { ok: false, response: kfactoryErrorResponse(400, 'invalid_request') };
+        }
         return {
           ok: true,
           admission: admitted.admission,
           ids,
           idempotencyKey: idempotencyKey as TIdempotency extends 'required' ? string : undefined,
-          body: emptyValue as z.infer<TSchema>,
+          body: parsedEmpty.data,
         };
       }
       return { ok: false, response: kfactoryErrorResponse(400, 'invalid_request') };

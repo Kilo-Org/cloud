@@ -12,6 +12,7 @@ import {
   sanitizeServiceFeeAssessmentMetadata,
   settleLoadedServiceFeeAssessment,
   settleServiceFeeAssessment,
+  summarizeServiceFeePreSettlementRefunds,
   upsertServiceFeeAssessment,
   type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
@@ -252,6 +253,71 @@ describe('upsertServiceFeeAssessment', () => {
       service_fee_rate_deviation: true,
       refund_allocation_unresolved: true,
     });
+  });
+
+  test('counts out-of-band credit-note fees separately from unallocated charge refunds', () => {
+    const summary = summarizeServiceFeePreSettlementRefunds({
+      refundedGrossMinor: 0,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      metadata: {
+        pre_settlement_charge_refunded_gross_minor: 2_000,
+        pre_settlement_credit_note_refunds: {
+          cn_fee_only: { grossMinor: 250, productMinor: 0, feeMinor: 250, complete: true },
+        },
+      },
+    });
+
+    expect(summary).toMatchObject({
+      effectiveGrossMinor: 2_250,
+      knownProductMinor: 0,
+      knownFeeMinor: 250,
+      unresolvedGrossMinor: 2_000,
+    });
+  });
+
+  test('does not double-count a credit note refunded through the charge', () => {
+    const summary = summarizeServiceFeePreSettlementRefunds({
+      refundedGrossMinor: 0,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      metadata: {
+        pre_settlement_charge_refunded_gross_minor: 250,
+        pre_settlement_credit_note_refunds: {
+          cn_fee_only: {
+            grossMinor: 250,
+            productMinor: 0,
+            feeMinor: 250,
+            complete: true,
+            chargeRefundedMinor: 250,
+          },
+        },
+      },
+    });
+
+    expect(summary).toMatchObject({
+      effectiveGrossMinor: 250,
+      knownProductMinor: 0,
+      knownFeeMinor: 250,
+      unresolvedGrossMinor: 0,
+    });
+  });
+
+  test('rejects reserved keys in pre-settlement credit-note metadata', () => {
+    const raw = JSON.parse(
+      '{"pre_settlement_credit_note_refunds":{' +
+        '"__proto__":{"grossMinor":1,"productMinor":1,"feeMinor":0,"complete":true},' +
+        '"constructor":{"grossMinor":1,"productMinor":1,"feeMinor":0,"complete":true},' +
+        '"prototype":{"grossMinor":1,"productMinor":1,"feeMinor":0,"complete":true},' +
+        '"cn_ok":{"grossMinor":2,"productMinor":2,"feeMinor":0,"complete":true}}}'
+    );
+    const sanitized = sanitizeServiceFeeAssessmentMetadata(raw);
+
+    expect(Object.keys(sanitized.pre_settlement_credit_note_refunds ?? {})).toEqual(['cn_ok']);
+    expect(sanitized.pre_settlement_credit_note_refunds).toEqual({
+      cn_ok: { grossMinor: 2, productMinor: 2, feeMinor: 0, complete: true },
+    });
+    expect(Object.prototype.hasOwnProperty.call(Object.prototype, 'grossMinor')).toBe(false);
   });
 });
 
@@ -580,6 +646,42 @@ describe('refunds and disputes', () => {
       unresolved: false,
     });
     expect(resolved.metadata.refund_allocation_unresolved).toBeUndefined();
+
+    await store.update(pending.assessmentKey, {
+      metadata: { service_fee_rate_deviation: true },
+    });
+    const withLedger = await observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: pending.assessmentKey,
+      refundedProductMinor: 4_000,
+      refundedFeeMinor: 200,
+      refundedGrossMinor: 4_200,
+      unresolved: true,
+      metadata: {
+        pre_settlement_credit_note_refunds: {
+          cn_1: { grossMinor: 4_200, productMinor: 4_000, feeMinor: 200, complete: true },
+        },
+      },
+    });
+    expect(withLedger.metadata).toMatchObject({
+      service_fee_rate_deviation: true,
+      refund_allocation_unresolved: true,
+      pre_settlement_credit_note_refunds: {
+        cn_1: { grossMinor: 4_200, productMinor: 4_000, feeMinor: 200, complete: true },
+      },
+    });
+    const resolvedWithLedger = await observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: pending.assessmentKey,
+      refundedProductMinor: 4_000,
+      refundedFeeMinor: 200,
+      refundedGrossMinor: 4_200,
+      unresolved: false,
+    });
+    expect(resolvedWithLedger.metadata.service_fee_rate_deviation).toBe(true);
+    expect(resolvedWithLedger.metadata.pre_settlement_credit_note_refunds).toEqual({
+      cn_1: { grossMinor: 4_200, productMinor: 4_000, feeMinor: 200, complete: true },
+    });
 
     await expect(
       observeServiceFeeAssessmentRefunds({

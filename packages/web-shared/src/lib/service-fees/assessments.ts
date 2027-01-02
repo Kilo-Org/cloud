@@ -5,9 +5,9 @@ import { calculateServiceFeeMinor } from '@kilocode/web-shared/lib/service-fees/
 import {
   SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
   SERVICE_FEE_ASSESSMENT_METADATA_KEYS,
-  SERVICE_FEE_ASSESSMENT_METADATA_KEY_LIST,
   SERVICE_FEE_VERSION,
   type ServiceFeeAssessmentMetadata,
+  type ServiceFeePreSettlementCreditNoteRefund,
 } from '@kilocode/web-shared/lib/service-fees/constants';
 import type { OrganizationServiceFeeExemptionRecord } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
 import {
@@ -50,6 +50,14 @@ export type ServiceFeeAssessmentConflictReason =
   | 'dispute_exceeds_settled'
   | 'invalid_failure_code'
   | 'invalid_amount';
+
+export class ServiceFeeAssessmentWriteConflictError extends Error {
+  readonly name = 'ServiceFeeAssessmentWriteConflictError';
+
+  constructor(readonly assessmentKey: string) {
+    super(`service fee assessment ${assessmentKey} was updated concurrently`);
+  }
+}
 
 export class ServiceFeeAssessmentConflictError extends Error {
   readonly name = 'ServiceFeeAssessmentConflictError';
@@ -139,7 +147,8 @@ export type ServiceFeeAssessmentStore = {
   insert(record: ServiceFeeAssessmentRecord): Promise<ServiceFeeAssessmentRecord>;
   update(
     assessmentKey: string,
-    patch: Partial<ServiceFeeAssessmentRecord>
+    patch: Partial<ServiceFeeAssessmentRecord>,
+    options?: { expectedMetadata?: ServiceFeeAssessmentMetadata }
   ): Promise<ServiceFeeAssessmentRecord>;
 };
 
@@ -172,6 +181,74 @@ function assertNonEmptyAssessmentKey(assessmentKey: string): void {
   }
 }
 
+const PRE_SETTLEMENT_CREDIT_NOTE_ID_PATTERN = /^[A-Za-z0-9_]{1,255}$/;
+const MAX_PRE_SETTLEMENT_CREDIT_NOTE_ENTRIES = 100;
+const RESERVED_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function sanitizePreSettlementCreditNoteRefund(
+  raw: unknown
+): ServiceFeePreSettlementCreditNoteRefund | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (
+    !isNonNegativeSafeInteger(record.grossMinor) ||
+    !isNonNegativeSafeInteger(record.productMinor) ||
+    !isNonNegativeSafeInteger(record.feeMinor) ||
+    typeof record.complete !== 'boolean' ||
+    (record.chargeRefundedMinor !== undefined &&
+      !isNonNegativeSafeInteger(record.chargeRefundedMinor))
+  ) {
+    return null;
+  }
+  return {
+    grossMinor: record.grossMinor,
+    productMinor: record.productMinor,
+    feeMinor: record.feeMinor,
+    complete: record.complete,
+    ...(record.chargeRefundedMinor !== undefined
+      ? { chargeRefundedMinor: record.chargeRefundedMinor }
+      : {}),
+  };
+}
+
+export function isSafePreSettlementCreditNoteId(id: string): boolean {
+  return PRE_SETTLEMENT_CREDIT_NOTE_ID_PATTERN.test(id) && !RESERVED_OBJECT_KEYS.has(id);
+}
+
+function setOwnCreditNoteRefund(
+  ledger: Record<string, ServiceFeePreSettlementCreditNoteRefund>,
+  id: string,
+  entry: ServiceFeePreSettlementCreditNoteRefund
+): void {
+  Object.defineProperty(ledger, id, {
+    value: entry,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function sanitizePreSettlementCreditNoteRefunds(
+  raw: unknown
+): Record<string, ServiceFeePreSettlementCreditNoteRefund> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const sanitized: Record<string, ServiceFeePreSettlementCreditNoteRefund> = {};
+  let count = 0;
+  for (const [id, value] of Object.entries(raw)) {
+    if (!isSafePreSettlementCreditNoteId(id)) continue;
+    const entry = sanitizePreSettlementCreditNoteRefund(value);
+    if (!entry) continue;
+    setOwnCreditNoteRefund(sanitized, id, entry);
+    count += 1;
+    if (count >= MAX_PRE_SETTLEMENT_CREDIT_NOTE_ENTRIES) break;
+  }
+  return sanitized;
+}
+
 export function sanitizeServiceFeeAssessmentMetadata(
   metadata: Record<string, unknown> | ServiceFeeAssessmentMetadata | null | undefined
 ): ServiceFeeAssessmentMetadata {
@@ -180,12 +257,85 @@ export function sanitizeServiceFeeAssessmentMetadata(
   }
 
   const sanitized: ServiceFeeAssessmentMetadata = {};
-  for (const key of SERVICE_FEE_ASSESSMENT_METADATA_KEY_LIST) {
-    if (metadata[key] === true) {
-      sanitized[key] = true;
-    }
+  if (metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.RATE_DEVIATION] === true) {
+    sanitized.service_fee_rate_deviation = true;
+  }
+  if (metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.REFUND_ALLOCATION_UNRESOLVED] === true) {
+    sanitized.refund_allocation_unresolved = true;
+  }
+  const chargeGross =
+    metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS];
+  if (isNonNegativeSafeInteger(chargeGross)) {
+    sanitized.pre_settlement_charge_refunded_gross_minor = chargeGross;
+  }
+  const creditNoteRefunds = sanitizePreSettlementCreditNoteRefunds(
+    metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS]
+  );
+  if (creditNoteRefunds !== undefined) {
+    sanitized.pre_settlement_credit_note_refunds = creditNoteRefunds;
   }
   return sanitized;
+}
+
+export type ServiceFeePreSettlementRefundSummary = {
+  hasPreSettlementSources: boolean;
+  effectiveGrossMinor: number;
+  knownProductMinor: number;
+  knownFeeMinor: number;
+  unresolvedGrossMinor: number;
+};
+
+export function summarizeServiceFeePreSettlementRefunds(
+  assessment: Pick<
+    ServiceFeeAssessmentRecord,
+    'metadata' | 'refundedGrossMinor' | 'refundedProductMinor' | 'refundedFeeMinor'
+  >
+): ServiceFeePreSettlementRefundSummary {
+  const chargeGross =
+    assessment.metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS];
+  const creditNotes =
+    assessment.metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS];
+  const hasPreSettlementSources = chargeGross !== undefined || creditNotes !== undefined;
+  if (!hasPreSettlementSources) {
+    const gross = Math.max(0, assessment.refundedGrossMinor);
+    const product = Math.max(0, assessment.refundedProductMinor);
+    const fee = Math.max(0, assessment.refundedFeeMinor);
+    return {
+      hasPreSettlementSources: false,
+      effectiveGrossMinor: gross,
+      knownProductMinor: product,
+      knownFeeMinor: fee,
+      unresolvedGrossMinor: product === 0 && fee === 0 ? gross : 0,
+    };
+  }
+
+  let ledgerGrossMinor = 0;
+  let ledgerProductMinor = 0;
+  let ledgerFeeMinor = 0;
+  let ledgerChargeRefundedMinor = 0;
+  for (const entry of Object.values(creditNotes ?? {})) {
+    ledgerGrossMinor += entry.grossMinor;
+    ledgerProductMinor += entry.productMinor;
+    ledgerFeeMinor += entry.feeMinor;
+    ledgerChargeRefundedMinor += Math.min(
+      entry.grossMinor,
+      Math.max(0, entry.chargeRefundedMinor ?? 0)
+    );
+  }
+  const chargeGrossMinor = chargeGross ?? 0;
+  const ledgerNonChargeGrossMinor = Math.max(0, ledgerGrossMinor - ledgerChargeRefundedMinor);
+  const effectiveGrossMinor =
+    Math.max(chargeGrossMinor, ledgerChargeRefundedMinor) + ledgerNonChargeGrossMinor;
+  const knownProductMinor = Math.max(assessment.refundedProductMinor, ledgerProductMinor);
+  const knownFeeMinor = Math.max(assessment.refundedFeeMinor, ledgerFeeMinor);
+  const knownAllocationMinor = Math.min(effectiveGrossMinor, knownProductMinor + knownFeeMinor);
+  return {
+    hasPreSettlementSources: true,
+    effectiveGrossMinor,
+    knownProductMinor,
+    knownFeeMinor,
+    unresolvedGrossMinor: Math.max(0, effectiveGrossMinor - knownAllocationMinor),
+  };
 }
 
 export function assertServiceFeeFailureCode(failureCode: string, assessmentKey = ''): string {
@@ -882,103 +1032,136 @@ export async function settleServiceFeeAssessment(params: {
   });
 }
 
+export type ServiceFeeAssessmentMetadataUpdate =
+  | ServiceFeeAssessmentMetadata
+  | ((existing: ServiceFeeAssessmentMetadata) => ServiceFeeAssessmentMetadata);
+
+const MAX_REFUND_OBSERVATION_WRITE_ATTEMPTS = 4;
+
 export async function observeServiceFeeAssessmentRefunds(params: {
   store: ServiceFeeAssessmentStore;
   assessmentKey: string;
   refundedProductMinor: number;
   refundedFeeMinor: number;
-  refundedGrossMinor?: number;
+  refundedGrossMinor?: number | ((existing: ServiceFeeAssessmentRecord) => number);
   unresolved?: boolean;
+  metadata?: ServiceFeeAssessmentMetadataUpdate;
   now?: Date;
 }): Promise<ServiceFeeAssessmentRecord> {
   assertNonEmptyAssessmentKey(params.assessmentKey);
   assertNonNegativeSafeInteger(params.refundedProductMinor, 'refundedProductMinor');
   assertNonNegativeSafeInteger(params.refundedFeeMinor, 'refundedFeeMinor');
-  if (params.refundedGrossMinor !== undefined) {
+  if (typeof params.refundedGrossMinor === 'number') {
     assertNonNegativeSafeInteger(params.refundedGrossMinor, 'refundedGrossMinor');
   }
   const nowIso = toIsoTimestamp(params.now ?? new Date());
 
-  return params.store.transact(async store => {
-    const existing = requireAssessment(
-      params.assessmentKey,
-      await store.findByAssessmentKey(params.assessmentKey)
-    );
+  const attemptUpdate = () =>
+    params.store.transact(async store => {
+      const existing = requireAssessment(
+        params.assessmentKey,
+        await store.findByAssessmentKey(params.assessmentKey)
+      );
+      const refundedGrossMinor =
+        typeof params.refundedGrossMinor === 'function'
+          ? params.refundedGrossMinor(existing)
+          : params.refundedGrossMinor;
+      if (refundedGrossMinor !== undefined) {
+        assertNonNegativeSafeInteger(refundedGrossMinor, 'refundedGrossMinor');
+      }
 
-    if (params.refundedProductMinor < existing.refundedProductMinor) {
-      throw new ServiceFeeAssessmentConflictError(
-        existing.assessmentKey,
-        'non_monotonic_refund',
-        'refundedProductMinor',
-        existing.refundedProductMinor,
-        params.refundedProductMinor
-      );
-    }
-    if (params.refundedFeeMinor < existing.refundedFeeMinor) {
-      throw new ServiceFeeAssessmentConflictError(
-        existing.assessmentKey,
-        'non_monotonic_refund',
-        'refundedFeeMinor',
-        existing.refundedFeeMinor,
-        params.refundedFeeMinor
-      );
-    }
-    if (
-      params.refundedGrossMinor !== undefined &&
-      params.refundedGrossMinor < existing.refundedGrossMinor
-    ) {
-      throw new ServiceFeeAssessmentConflictError(
-        existing.assessmentKey,
-        'non_monotonic_refund',
-        'refundedGrossMinor',
-        existing.refundedGrossMinor,
-        params.refundedGrossMinor
-      );
-    }
-    if (params.refundedProductMinor > existing.settledProductMinor) {
-      throw new ServiceFeeAssessmentConflictError(
-        existing.assessmentKey,
-        'refund_exceeds_settled',
-        'refundedProductMinor',
-        existing.settledProductMinor,
-        params.refundedProductMinor
-      );
-    }
-    if (params.refundedFeeMinor > existing.chargedFeeMinor) {
-      throw new ServiceFeeAssessmentConflictError(
-        existing.assessmentKey,
-        'refund_exceeds_settled',
-        'refundedFeeMinor',
-        existing.chargedFeeMinor,
-        params.refundedFeeMinor
-      );
-    }
+      if (params.refundedProductMinor < existing.refundedProductMinor) {
+        throw new ServiceFeeAssessmentConflictError(
+          existing.assessmentKey,
+          'non_monotonic_refund',
+          'refundedProductMinor',
+          existing.refundedProductMinor,
+          params.refundedProductMinor
+        );
+      }
+      if (params.refundedFeeMinor < existing.refundedFeeMinor) {
+        throw new ServiceFeeAssessmentConflictError(
+          existing.assessmentKey,
+          'non_monotonic_refund',
+          'refundedFeeMinor',
+          existing.refundedFeeMinor,
+          params.refundedFeeMinor
+        );
+      }
+      if (refundedGrossMinor !== undefined && refundedGrossMinor < existing.refundedGrossMinor) {
+        throw new ServiceFeeAssessmentConflictError(
+          existing.assessmentKey,
+          'non_monotonic_refund',
+          'refundedGrossMinor',
+          existing.refundedGrossMinor,
+          refundedGrossMinor
+        );
+      }
+      if (params.refundedProductMinor > existing.settledProductMinor) {
+        throw new ServiceFeeAssessmentConflictError(
+          existing.assessmentKey,
+          'refund_exceeds_settled',
+          'refundedProductMinor',
+          existing.settledProductMinor,
+          params.refundedProductMinor
+        );
+      }
+      if (params.refundedFeeMinor > existing.chargedFeeMinor) {
+        throw new ServiceFeeAssessmentConflictError(
+          existing.assessmentKey,
+          'refund_exceeds_settled',
+          'refundedFeeMinor',
+          existing.chargedFeeMinor,
+          params.refundedFeeMinor
+        );
+      }
 
-    const nextMetadata =
-      params.unresolved === undefined
-        ? undefined
-        : sanitizeServiceFeeAssessmentMetadata(
-            params.unresolved
-              ? {
-                  ...existing.metadata,
-                  [SERVICE_FEE_ASSESSMENT_METADATA_KEYS.REFUND_ALLOCATION_UNRESOLVED]: true,
-                }
-              : Object.fromEntries(
-                  Object.entries(existing.metadata).filter(
-                    ([key]) =>
-                      key !== SERVICE_FEE_ASSESSMENT_METADATA_KEYS.REFUND_ALLOCATION_UNRESOLVED
-                  )
-                )
-          );
+      let nextMetadata: ServiceFeeAssessmentMetadata | undefined;
+      if (params.unresolved !== undefined || params.metadata !== undefined) {
+        const incomingMetadata =
+          typeof params.metadata === 'function'
+            ? params.metadata(existing.metadata)
+            : params.metadata;
+        const merged = sanitizeServiceFeeAssessmentMetadata(
+          params.metadata === undefined
+            ? existing.metadata
+            : typeof params.metadata === 'function'
+              ? incomingMetadata
+              : { ...existing.metadata, ...incomingMetadata }
+        );
+        if (params.unresolved === true) {
+          merged[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.REFUND_ALLOCATION_UNRESOLVED] = true;
+        } else if (params.unresolved === false) {
+          delete merged[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.REFUND_ALLOCATION_UNRESOLVED];
+        }
+        nextMetadata = merged;
+      }
 
-    return store.update(existing.assessmentKey, {
-      refundedProductMinor: params.refundedProductMinor,
-      refundedFeeMinor: params.refundedFeeMinor,
-      refundedGrossMinor: params.refundedGrossMinor ?? existing.refundedGrossMinor,
-      ...(nextMetadata === undefined ? {} : { metadata: nextMetadata }),
-      updatedAt: nowIso,
+      return store.update(
+        existing.assessmentKey,
+        {
+          refundedProductMinor: params.refundedProductMinor,
+          refundedFeeMinor: params.refundedFeeMinor,
+          refundedGrossMinor: refundedGrossMinor ?? existing.refundedGrossMinor,
+          ...(nextMetadata === undefined ? {} : { metadata: nextMetadata }),
+          updatedAt: nowIso,
+        },
+        nextMetadata === undefined ? undefined : { expectedMetadata: existing.metadata }
+      );
     });
-  });
+
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await attemptUpdate();
+    } catch (error) {
+      if (
+        !(error instanceof ServiceFeeAssessmentWriteConflictError) ||
+        attempt >= MAX_REFUND_OBSERVATION_WRITE_ATTEMPTS - 1
+      ) {
+        throw error;
+      }
+    }
+  }
 }
 
 export async function observeServiceFeeAssessmentDispute(params: {

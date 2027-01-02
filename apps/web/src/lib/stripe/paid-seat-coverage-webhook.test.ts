@@ -23,11 +23,15 @@ jest.mock('@kilocode/web-shared/lib/stripe-invoice-payments', () => ({
 jest.mock('@/lib/stripe/disputes', () => ({
   observeStripeDisputeCreated: jest.fn(async () => undefined),
 }));
-jest.mock('@/lib/service-fees/refunds', () => ({
-  isServiceFeeOnlyRefundedCharge: jest.fn(async () => false),
-  observeServiceFeeChargeRefunded: jest.fn(async () => ({ assessment: null })),
-  observeServiceFeeCreditNote: jest.fn(async () => ({ status: 'ignored' })),
-}));
+jest.mock('@/lib/service-fees/refunds', () => {
+  class ServiceFeeObservationNotReadyError extends Error {}
+  return {
+    ServiceFeeObservationNotReadyError,
+    isServiceFeeOnlyRefundedCharge: jest.fn(async () => false),
+    observeServiceFeeChargeRefunded: jest.fn(async () => ({ assessment: null })),
+    observeServiceFeeCreditNote: jest.fn(async () => ({ status: 'ignored' })),
+  };
+});
 jest.mock('@/lib/service-fees/disputes', () => ({
   observeServiceFeeDisputeClosed: jest.fn(async () => undefined),
   observeServiceFeeDisputeFundsWithdrawn: jest.fn(async () => undefined),
@@ -68,6 +72,8 @@ import { markPersonalKiloPassReferralPaymentAdverse } from '@/lib/impact/kilo-pa
 import {
   isServiceFeeOnlyRefundedCharge,
   observeServiceFeeChargeRefunded,
+  observeServiceFeeCreditNote,
+  ServiceFeeObservationNotReadyError,
 } from '@/lib/service-fees/refunds';
 import { processStripePaymentEventHook } from '@/lib/stripe';
 
@@ -320,6 +326,32 @@ describe('paid seat coverage webhook dispatch', () => {
       });
     }
   );
+
+  test('credit_note.voided pre-settlement observation failure still dispatches the coverage handler', async () => {
+    const creditNote = {
+      id: 'cn_seat_voided_unsettled',
+      object: 'credit_note',
+      invoice: 'in_seat_webhook',
+      status: 'void',
+      amount: 1_000,
+      lines: { object: 'list', data: [], has_more: false, url: '' },
+    } as unknown as Stripe.CreditNote;
+    jest
+      .mocked(observeServiceFeeCreditNote)
+      .mockRejectedValueOnce(new ServiceFeeObservationNotReadyError('assessment:1'));
+
+    await processStripePaymentEventHook({
+      ...organizationEventBase(),
+      type: 'credit_note.voided',
+      data: { object: creditNote, previous_attributes: {} },
+    } as Stripe.Event);
+
+    expect(handlePaidSeatCoverageCreditNoteEvent).toHaveBeenCalledWith({
+      creditNote,
+      eventCreated,
+      stripe: expect.anything(),
+    });
+  });
 
   test.each(['charge.dispute.funds_withdrawn', 'charge.dispute.funds_reinstated'] as const)(
     '%s dispatches the dispute charge to the coverage handler',

@@ -11,6 +11,7 @@ import {
 } from '@kilocode/web-shared/lib/service-fees/assessments';
 import {
   SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+  SERVICE_FEE_ASSESSMENT_METADATA_KEYS,
   SERVICE_FEE_DESCRIPTION,
   SERVICE_FEE_METADATA_TYPE,
   SERVICE_FEE_RATE_BASIS_POINTS,
@@ -151,6 +152,78 @@ function deps(
       throw new Error(SERVICE_FEE_FAILURE_APPLICATION);
     },
     ...overrides,
+  };
+}
+
+async function prepareChargedCheckoutScenario(
+  store: ServiceFeeAssessmentStore,
+  suffix: string
+): Promise<{
+  assessmentKey: string;
+  charge: {
+    id: string;
+    amount: number;
+    created: number;
+    customer: string;
+  };
+  paymentIntent: {
+    id: string;
+    metadata: { serviceFeeAssessmentKey: string; serviceFeePrincipalMinor: string };
+    customer: string;
+  };
+}> {
+  const prepared = await prepareTopUpCheckoutFee({
+    flow: 'personal_top_up',
+    principalMinor: 10_000,
+    kiloUserId: 'user_1',
+    deps: deps(store, { resolveTaxInput: async () => approvedTax() }),
+  });
+  await createTopUpCheckoutSession({
+    prepared,
+    buildSessionParams: line => ({
+      mode: 'payment',
+      line_items: line ? [{ quantity: 1 }, line] : [{ quantity: 1 }],
+    }),
+    createSession: async () => ({
+      id: `cs_${suffix}`,
+      created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+      url: `https://checkout.stripe.com/${suffix}`,
+      line_items: {
+        data: [
+          {
+            id: `li_fee_${suffix}`,
+            price: {
+              id: `price_fee_${suffix}`,
+              product: {
+                metadata: {
+                  type: SERVICE_FEE_METADATA_TYPE,
+                  serviceFeeVersion: SERVICE_FEE_VERSION,
+                },
+              },
+            },
+          } as unknown as Stripe.LineItem,
+        ],
+        has_more: false,
+      },
+    }),
+    deps: deps(store, { resolveTaxInput: async () => approvedTax() }),
+  });
+  return {
+    assessmentKey: prepared.assessmentKey,
+    charge: {
+      id: `ch_${suffix}`,
+      amount: 10_500,
+      created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+      customer: 'cus_1',
+    },
+    paymentIntent: {
+      id: `pi_${suffix}`,
+      metadata: {
+        serviceFeeAssessmentKey: prepared.assessmentKey,
+        serviceFeePrincipalMinor: '10000',
+      },
+      customer: 'cus_1',
+    },
   };
 }
 
@@ -1538,6 +1611,77 @@ describe('top-up settlement work boundaries', () => {
     expect(observed.counts).toEqual({ transact: 1, find: 1, insert: 0, update: 0 });
   });
 
+  test('pre-settlement full credit note reconciles refunded gross on auto-top-up settlement', async () => {
+    const store = createMemoryAssessmentStore();
+    const prepared = await prepareAutoTopUpInvoiceFee({
+      flow: 'personal_auto_top_up',
+      invoiceId: 'in_credit_note_full_both',
+      principalMinor: 5_000,
+      kiloUserId: 'user_1',
+      stripeCustomerId: 'cus_1',
+      deps: deps(store, { resolveTaxInput: async () => approvedTax() }),
+    });
+    await attachPreparedAutoTopUpInvoiceFee({
+      prepared,
+      deps: deps(store, { createInvoiceItem: async () => ({ id: 'ii_credit_note_full_both' }) }),
+    });
+    await observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: prepared.assessmentKey,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      unresolved: true,
+      metadata: {
+        [SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS]: {
+          cn_full_both: {
+            grossMinor: 5_250,
+            productMinor: 5_000,
+            feeMinor: 250,
+            complete: true,
+          },
+        },
+      },
+      now: ACTIVATION,
+    });
+
+    const result = await settleTrustedAutoTopUpInvoice({
+      invoice: {
+        id: 'in_credit_note_full_both',
+        amount_paid: 5_250,
+        created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        metadata: {
+          type: 'auto-topup',
+          serviceFeeAssessmentKey: prepared.assessmentKey,
+          serviceFeePrincipalMinor: '5000',
+        },
+        status_transitions: {
+          finalized_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          marked_uncollectible_at: null,
+          paid_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          voided_at: null,
+        },
+        customer: 'cus_1',
+      },
+      chargeId: 'ch_credit_note_full_both',
+      kiloUserId: 'user_1',
+      flow: 'personal_auto_top_up',
+      deps: deps(store),
+    });
+
+    expect(result).toMatchObject({
+      shouldCredit: false,
+      principalMinor: 0,
+      chargedFeeMinor: 250,
+      grossPaidMinor: 5_250,
+    });
+    expect(result.assessment).toMatchObject({
+      refundedGrossMinor: 5_250,
+      refundedProductMinor: 5_000,
+      refundedFeeMinor: 250,
+      metadata: {},
+    });
+  });
+
   test('full refund on an exempt assessment reconciles product refund and withholds credits', async () => {
     const store = createMemoryAssessmentStore();
     const prepared = await prepareAutoTopUpInvoiceFee({
@@ -1602,7 +1746,7 @@ describe('top-up settlement work boundaries', () => {
     });
   });
 
-  test('partial refund recorded before auto-top-up settlement still credits principal', async () => {
+  test('partial refund recorded before auto-top-up settlement withholds the refunded gross', async () => {
     const store = createMemoryAssessmentStore();
     const prepared = await prepareAutoTopUpInvoiceFee({
       flow: 'personal_auto_top_up',
@@ -1652,7 +1796,7 @@ describe('top-up settlement work boundaries', () => {
 
     expect(result).toMatchObject({
       shouldCredit: true,
-      principalMinor: 5_000,
+      principalMinor: 3_000,
       chargedFeeMinor: 250,
       grossPaidMinor: 5_250,
     });
@@ -1661,6 +1805,252 @@ describe('top-up settlement work boundaries', () => {
       refundedProductMinor: 0,
       refundedFeeMinor: 0,
       metadata: { refund_allocation_unresolved: true },
+    });
+  });
+
+  test('fee-only refund recorded before auto-top-up settlement still credits principal', async () => {
+    const store = createMemoryAssessmentStore();
+    const prepared = await prepareAutoTopUpInvoiceFee({
+      flow: 'personal_auto_top_up',
+      invoiceId: 'in_fee_only_refunded',
+      principalMinor: 5_000,
+      kiloUserId: 'user_1',
+      stripeCustomerId: 'cus_1',
+      deps: deps(store, { resolveTaxInput: async () => approvedTax() }),
+    });
+    await attachPreparedAutoTopUpInvoiceFee({
+      prepared,
+      deps: deps(store, { createInvoiceItem: async () => ({ id: 'ii_fee_only' }) }),
+    });
+    await observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: prepared.assessmentKey,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      refundedGrossMinor: 250,
+      unresolved: true,
+      metadata: {
+        [SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS]: {
+          cn_fee_only_before: {
+            grossMinor: 250,
+            productMinor: 0,
+            feeMinor: 250,
+            complete: true,
+          },
+        },
+      },
+      now: ACTIVATION,
+    });
+
+    const result = await settleTrustedAutoTopUpInvoice({
+      invoice: {
+        id: 'in_fee_only_refunded',
+        amount_paid: 5_250,
+        created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        metadata: {
+          type: 'auto-topup',
+          serviceFeeAssessmentKey: prepared.assessmentKey,
+          serviceFeePrincipalMinor: '5000',
+        },
+        status_transitions: {
+          finalized_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          marked_uncollectible_at: null,
+          paid_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          voided_at: null,
+        },
+        customer: 'cus_1',
+      },
+      chargeId: 'ch_fee_only_refunded',
+      kiloUserId: 'user_1',
+      flow: 'personal_auto_top_up',
+      deps: deps(store),
+    });
+
+    expect(result).toMatchObject({
+      shouldCredit: true,
+      principalMinor: 5_000,
+      chargedFeeMinor: 250,
+      grossPaidMinor: 5_250,
+    });
+  });
+
+  test('pre-settlement unresolved gross withholds the full refunded gross', async () => {
+    const store = createMemoryAssessmentStore();
+    const prepared = await prepareAutoTopUpInvoiceFee({
+      flow: 'personal_auto_top_up',
+      invoiceId: 'in_credit_note_before_settlement',
+      principalMinor: 5_000,
+      kiloUserId: 'user_1',
+      stripeCustomerId: 'cus_1',
+      deps: deps(store, { resolveTaxInput: async () => approvedTax() }),
+    });
+    await attachPreparedAutoTopUpInvoiceFee({
+      prepared,
+      deps: deps(store, { createInvoiceItem: async () => ({ id: 'ii_credit_note_before' }) }),
+    });
+    await observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: prepared.assessmentKey,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      refundedGrossMinor: 5_000,
+      unresolved: true,
+      now: ACTIVATION,
+    });
+
+    const result = await settleTrustedAutoTopUpInvoice({
+      invoice: {
+        id: 'in_credit_note_before_settlement',
+        amount_paid: 5_250,
+        created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        metadata: {
+          type: 'auto-topup',
+          serviceFeeAssessmentKey: prepared.assessmentKey,
+          serviceFeePrincipalMinor: '5000',
+        },
+        status_transitions: {
+          finalized_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          marked_uncollectible_at: null,
+          paid_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          voided_at: null,
+        },
+        customer: 'cus_1',
+      },
+      chargeId: 'ch_credit_note_before',
+      kiloUserId: 'user_1',
+      flow: 'personal_auto_top_up',
+      deps: deps(store),
+    });
+
+    expect(result).toMatchObject({
+      shouldCredit: false,
+      principalMinor: 0,
+      chargedFeeMinor: 250,
+      grossPaidMinor: 5_250,
+    });
+  });
+
+  test('pre-settlement complete product credit note allocation withholds the product principal', async () => {
+    const store = createMemoryAssessmentStore();
+    const prepared = await prepareAutoTopUpInvoiceFee({
+      flow: 'personal_auto_top_up',
+      invoiceId: 'in_credit_note_before_allocated',
+      principalMinor: 5_000,
+      kiloUserId: 'user_1',
+      stripeCustomerId: 'cus_1',
+      deps: deps(store, { resolveTaxInput: async () => approvedTax() }),
+    });
+    await attachPreparedAutoTopUpInvoiceFee({
+      prepared,
+      deps: deps(store, {
+        createInvoiceItem: async () => ({ id: 'ii_credit_note_before_allocated' }),
+      }),
+    });
+    await observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: prepared.assessmentKey,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      refundedGrossMinor: 5_000,
+      unresolved: true,
+      metadata: {
+        [SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS]: {
+          cn_before_allocated: {
+            grossMinor: 5_000,
+            productMinor: 5_000,
+            feeMinor: 0,
+            complete: true,
+          },
+        },
+      },
+      now: ACTIVATION,
+    });
+
+    const result = await settleTrustedAutoTopUpInvoice({
+      invoice: {
+        id: 'in_credit_note_before_allocated',
+        amount_paid: 5_250,
+        created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        metadata: {
+          type: 'auto-topup',
+          serviceFeeAssessmentKey: prepared.assessmentKey,
+          serviceFeePrincipalMinor: '5000',
+        },
+        status_transitions: {
+          finalized_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          marked_uncollectible_at: null,
+          paid_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          voided_at: null,
+        },
+        customer: 'cus_1',
+      },
+      chargeId: 'ch_credit_note_before_allocated',
+      kiloUserId: 'user_1',
+      flow: 'personal_auto_top_up',
+      deps: deps(store),
+    });
+
+    expect(result).toMatchObject({
+      shouldCredit: false,
+      principalMinor: 0,
+      chargedFeeMinor: 250,
+      grossPaidMinor: 5_250,
+    });
+  });
+
+  test('resolved fee-only refund above the charged fee does not withhold principal', async () => {
+    const store = createMemoryAssessmentStore();
+    const prepared = await prepareAutoTopUpInvoiceFee({
+      flow: 'personal_auto_top_up',
+      invoiceId: 'in_fee_only_resolved',
+      principalMinor: 5_000,
+      kiloUserId: 'user_1',
+      stripeCustomerId: 'cus_1',
+      deps: deps(store, { resolveTaxInput: async () => approvedTax() }),
+    });
+    await attachPreparedAutoTopUpInvoiceFee({
+      prepared,
+      deps: deps(store, { createInvoiceItem: async () => ({ id: 'ii_fee_only_resolved' }) }),
+    });
+    await observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: prepared.assessmentKey,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 250,
+      refundedGrossMinor: 1_000,
+      unresolved: false,
+      now: ACTIVATION,
+    });
+
+    const result = await settleTrustedAutoTopUpInvoice({
+      invoice: {
+        id: 'in_fee_only_resolved',
+        amount_paid: 5_250,
+        created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        metadata: {
+          type: 'auto-topup',
+          serviceFeeAssessmentKey: prepared.assessmentKey,
+          serviceFeePrincipalMinor: '5000',
+        },
+        status_transitions: {
+          finalized_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          marked_uncollectible_at: null,
+          paid_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          voided_at: null,
+        },
+        customer: 'cus_1',
+      },
+      chargeId: 'ch_fee_only_resolved',
+      kiloUserId: 'user_1',
+      flow: 'personal_auto_top_up',
+      deps: deps(store),
+    });
+
+    expect(result).toMatchObject({
+      shouldCredit: true,
+      principalMinor: 5_000,
+      chargedFeeMinor: 250,
+      grossPaidMinor: 5_250,
     });
   });
 
@@ -1733,6 +2123,90 @@ describe('top-up settlement work boundaries', () => {
       refundedProductMinor: 5_000,
       refundedFeeMinor: 0,
       refundedGrossMinor: 0,
+    });
+  });
+
+  test('pre-settlement full charge refund withholds all top-up credits', async () => {
+    const store = createMemoryAssessmentStore();
+    const scenario = await prepareChargedCheckoutScenario(store, 'charge_full_refund');
+    await observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: scenario.assessmentKey,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      refundedGrossMinor: 10_500,
+      unresolved: true,
+      now: ACTIVATION,
+    });
+
+    const result = await settleTrustedTopUpCharge({
+      charge: scenario.charge,
+      paymentIntent: scenario.paymentIntent,
+      kiloUserId: 'user_1',
+      deps: deps(store),
+    });
+
+    expect(result).toMatchObject({
+      shouldCredit: false,
+      principalMinor: 0,
+      chargedFeeMinor: 500,
+      grossPaidMinor: 10_500,
+    });
+  });
+
+  test('pre-settlement partial charge refund withholds the full refunded gross', async () => {
+    const store = createMemoryAssessmentStore();
+    const scenario = await prepareChargedCheckoutScenario(store, 'charge_partial_refund');
+    await observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: scenario.assessmentKey,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      refundedGrossMinor: 2_100,
+      unresolved: true,
+      now: ACTIVATION,
+    });
+
+    const result = await settleTrustedTopUpCharge({
+      charge: scenario.charge,
+      paymentIntent: scenario.paymentIntent,
+      kiloUserId: 'user_1',
+      deps: deps(store),
+    });
+
+    expect(result).toMatchObject({
+      shouldCredit: true,
+      principalMinor: 7_900,
+      chargedFeeMinor: 500,
+      grossPaidMinor: 10_500,
+    });
+  });
+
+  test('pre-settlement unresolved charge refund equal to the charged fee withholds that gross', async () => {
+    const store = createMemoryAssessmentStore();
+    const scenario = await prepareChargedCheckoutScenario(store, 'charge_fee_refund');
+    await observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: scenario.assessmentKey,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      refundedGrossMinor: 500,
+      unresolved: true,
+      now: ACTIVATION,
+    });
+
+    const result = await settleTrustedTopUpCharge({
+      charge: scenario.charge,
+      paymentIntent: scenario.paymentIntent,
+      kiloUserId: 'user_1',
+      deps: deps(store),
+    });
+
+    expect(result).toMatchObject({
+      shouldCredit: true,
+      principalMinor: 9_500,
+      chargedFeeMinor: 500,
+      grossPaidMinor: 10_500,
     });
   });
 

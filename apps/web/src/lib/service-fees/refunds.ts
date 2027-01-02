@@ -8,12 +8,21 @@ import {
   sendAdminSlackNotification,
 } from '@kilocode/web-shared/lib/slack/admin-notifications';
 import {
+  isSafePreSettlementCreditNoteId,
   isServiceFeeTerminalOmittedOutcome,
   observeServiceFeeAssessmentRefunds,
+  sanitizeServiceFeeAssessmentMetadata,
+  summarizeServiceFeePreSettlementRefunds,
+  type ServiceFeeAssessmentMetadataUpdate,
   type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
 } from '@kilocode/web-shared/lib/service-fees/assessments';
-import { SERVICE_FEE_REFUND_ALLOCATION_UNRESOLVED } from '@kilocode/web-shared/lib/service-fees/constants';
+import {
+  SERVICE_FEE_ASSESSMENT_METADATA_KEYS,
+  SERVICE_FEE_REFUND_ALLOCATION_UNRESOLVED,
+  type ServiceFeeAssessmentMetadata,
+  type ServiceFeePreSettlementCreditNoteRefund,
+} from '@kilocode/web-shared/lib/service-fees/constants';
 import {
   isCountedRefund,
   parseServiceFeeRefundAllocationMetadata,
@@ -43,6 +52,8 @@ export {
 export { SERVICE_FEE_REFUND_ALLOCATION_UNRESOLVED };
 export const SERVICE_FEE_REFUND_ALLOCATION_UNRESOLVED_SENTRY_TAG =
   'service_fee_refund_allocation_unresolved';
+const SERVICE_FEE_PRE_SETTLEMENT_CREDIT_NOTE_SENTRY_TAG =
+  'service_fee_pre_settlement_credit_note_observation';
 
 const PAGE_SIZE = 100;
 
@@ -69,7 +80,10 @@ export type ServiceFeeRefundAssessmentStore = ServiceFeeAssessmentStore & {
 export type ServiceFeeCreditNoteObservation = Pick<
   Stripe.CreditNote,
   'id' | 'invoice' | 'status' | 'lines'
->;
+> & {
+  amount?: number;
+  refunds?: Array<{ amount_refunded?: number }> | null;
+};
 
 export type ServiceFeeRefundStripeClient = {
   refunds: {
@@ -201,16 +215,38 @@ export async function observeServiceFeeChargeRefunded(params: {
   if (!assessment.settledAt) {
     const refundedGrossMinor = Math.max(0, params.charge.amount_refunded);
     const isFullRefund = params.charge.amount > 0 && refundedGrossMinor >= params.charge.amount;
+    const terminal = isServiceFeeTerminalOmittedOutcome(assessment.outcome);
+    const metadataFor = (
+      existingMetadata: ServiceFeeAssessmentMetadata
+    ): ServiceFeeAssessmentMetadata => {
+      const metadata = buildPreSettlementBaseMetadata(assessment, existingMetadata);
+      metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS] =
+        Math.max(
+          metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS] ?? 0,
+          refundedGrossMinor
+        );
+      const effectiveGrossMinor = preSettlementEffectiveGrossMinor(metadata);
+      if (!isFullRefund && !terminal && effectiveGrossMinor > 0) {
+        metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.REFUND_ALLOCATION_UNRESOLVED] = true;
+      } else {
+        delete metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.REFUND_ALLOCATION_UNRESOLVED];
+      }
+      return metadata;
+    };
     const updated = await persistRefundObservation({
       store: params.store,
       assessment,
-      refundedGrossMinor,
+      refundedGrossMinor: existing =>
+        Math.max(
+          existing.refundedGrossMinor,
+          preSettlementEffectiveGrossMinor(metadataFor(existing.metadata))
+        ),
       refundedProductMinor: assessment.refundedProductMinor,
       refundedFeeMinor: assessment.refundedFeeMinor,
-      unresolved: !isFullRefund && !isServiceFeeTerminalOmittedOutcome(assessment.outcome),
+      metadata: metadataFor,
       now: params.now,
     });
-    if (isServiceFeeTerminalOmittedOutcome(assessment.outcome)) {
+    if (terminal) {
       return ignoredResult(updated, refundedGrossMinor);
     }
     throw new ServiceFeeObservationNotReadyError(assessment.assessmentKey);
@@ -316,6 +352,7 @@ export async function observeServiceFeeCreditNote(params: {
   creditNote: ServiceFeeCreditNoteObservation;
   stripe?: ServiceFeeRefundStripeClient;
   now?: Date;
+  deps?: ServiceFeeRefundObservationDependencies;
 }): Promise<ServiceFeeRefundObservationResult> {
   const invoiceId = stripeReferenceId(params.creditNote.invoice);
   const assessment = await resolveServiceFeeAssessmentFromStripeRefs({
@@ -326,6 +363,31 @@ export async function observeServiceFeeCreditNote(params: {
     return ignoredResult(assessment, assessment?.refundedGrossMinor ?? 0);
   }
   if (!assessment.settledAt) {
+    const buildObservation = await observePreSettlementCreditNoteRefund({
+      assessment,
+      invoiceId,
+      creditNote: params.creditNote,
+      stripe: params.stripe,
+      deps: params.deps,
+    });
+    const unresolvedKey = SERVICE_FEE_ASSESSMENT_METADATA_KEYS.REFUND_ALLOCATION_UNRESOLVED;
+    await persistRefundObservation({
+      store: params.store,
+      assessment,
+      refundedProductMinor: assessment.refundedProductMinor,
+      refundedFeeMinor: assessment.refundedFeeMinor,
+      metadata: existingMetadata => {
+        const observed = buildObservation(existingMetadata);
+        const nextMetadata = sanitizeServiceFeeAssessmentMetadata(observed.metadata);
+        if (observed.effectiveGrossMinor > 0) {
+          nextMetadata[unresolvedKey] = true;
+        } else {
+          delete nextMetadata[unresolvedKey];
+        }
+        return nextMetadata;
+      },
+      now: params.now,
+    });
     throw new ServiceFeeObservationNotReadyError(assessment.assessmentKey);
   }
 
@@ -354,7 +416,6 @@ export async function observeServiceFeeCreditNote(params: {
   const updated = await persistRefundObservation({
     store: params.store,
     assessment,
-    refundedGrossMinor: assessment.refundedGrossMinor,
     refundedProductMinor: applied.productMinor,
     refundedFeeMinor: applied.feeMinor,
     unresolved: false,
@@ -405,7 +466,11 @@ export async function applyDeferredServiceFeeRefunds(params: {
 }): Promise<ServiceFeeAssessmentRecord> {
   const assessment = params.assessment;
   if (!assessment.settledAt) return assessment;
-  if (assessment.grossPaidMinor <= 0 || assessment.refundedGrossMinor < assessment.grossPaidMinor) {
+  const refundSummary = summarizeServiceFeePreSettlementRefunds(assessment);
+  if (
+    assessment.grossPaidMinor <= 0 ||
+    refundSummary.effectiveGrossMinor < assessment.grossPaidMinor
+  ) {
     return assessment;
   }
   if (
@@ -418,7 +483,8 @@ export async function applyDeferredServiceFeeRefunds(params: {
   return persistRefundObservation({
     store: params.store,
     assessment,
-    refundedGrossMinor: assessment.refundedGrossMinor,
+    refundedGrossMinor: existing =>
+      Math.max(existing.refundedGrossMinor, refundSummary.effectiveGrossMinor),
     refundedProductMinor: assessment.settledProductMinor,
     refundedFeeMinor: assessment.chargedFeeMinor,
     unresolved: false,
@@ -479,10 +545,11 @@ function applyAllocation(
 async function persistRefundObservation(params: {
   store: ServiceFeeAssessmentStore;
   assessment: ServiceFeeAssessmentRecord;
-  refundedGrossMinor: number;
+  refundedGrossMinor?: number | ((existing: ServiceFeeAssessmentRecord) => number);
   refundedProductMinor: number;
   refundedFeeMinor: number;
-  unresolved: boolean;
+  unresolved?: boolean;
+  metadata?: ServiceFeeAssessmentMetadataUpdate;
   now?: Date;
 }): Promise<ServiceFeeAssessmentRecord> {
   return observeServiceFeeAssessmentRefunds({
@@ -490,8 +557,11 @@ async function persistRefundObservation(params: {
     assessmentKey: params.assessment.assessmentKey,
     refundedProductMinor: params.refundedProductMinor,
     refundedFeeMinor: params.refundedFeeMinor,
-    refundedGrossMinor: params.refundedGrossMinor,
-    unresolved: params.unresolved,
+    ...(params.refundedGrossMinor === undefined
+      ? {}
+      : { refundedGrossMinor: params.refundedGrossMinor }),
+    ...(params.unresolved === undefined ? {} : { unresolved: params.unresolved }),
+    ...(params.metadata === undefined ? {} : { metadata: params.metadata }),
     now: params.now,
   });
 }
@@ -576,6 +646,360 @@ function sumRefundMetadataAllocations(
     feeMinor += allocation.feeMinor;
   }
   return { productMinor, feeMinor };
+}
+
+function buildPreSettlementBaseMetadata(
+  assessment: ServiceFeeAssessmentRecord,
+  existingMetadata: ServiceFeeAssessmentMetadata = assessment.metadata
+): ServiceFeeAssessmentMetadata {
+  const metadata = sanitizeServiceFeeAssessmentMetadata(existingMetadata);
+  if (
+    metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS] ===
+      undefined &&
+    metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS] ===
+      undefined &&
+    assessment.refundedGrossMinor > 0
+  ) {
+    metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS] =
+      assessment.refundedGrossMinor;
+  }
+  return metadata;
+}
+
+function preSettlementEffectiveGrossMinor(metadata: ServiceFeeAssessmentMetadata): number {
+  const chargeGross =
+    metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS] ?? 0;
+  const creditNotes =
+    metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS] ?? {};
+  let creditNoteGross = 0;
+  let creditNoteChargeRefunded = 0;
+  for (const entry of Object.values(creditNotes)) {
+    creditNoteGross += entry.grossMinor;
+    creditNoteChargeRefunded += Math.min(
+      entry.grossMinor,
+      Math.max(0, entry.chargeRefundedMinor ?? 0)
+    );
+  }
+  return (
+    Math.max(chargeGross, creditNoteChargeRefunded) +
+    Math.max(0, creditNoteGross - creditNoteChargeRefunded)
+  );
+}
+
+function capturePreSettlementCreditNoteError(
+  params: {
+    assessment: ServiceFeeAssessmentRecord;
+    invoiceId: string;
+    creditNote: ServiceFeeCreditNoteObservation;
+    deps?: ServiceFeeRefundObservationDependencies;
+  },
+  error: unknown
+): void {
+  const capture = params.deps?.captureException ?? captureException;
+  capture(
+    error instanceof Error ? error : new Error('Pre-settlement credit-note observation failed'),
+    {
+      tags: { source: SERVICE_FEE_PRE_SETTLEMENT_CREDIT_NOTE_SENTRY_TAG },
+      extra: {
+        assessmentKey: params.assessment.assessmentKey,
+        invoiceId: params.invoiceId,
+        creditNoteId: params.creditNote.id,
+      },
+    }
+  );
+}
+
+function setCreditNoteLedgerEntry(
+  ledger: Record<string, ServiceFeePreSettlementCreditNoteRefund>,
+  id: string,
+  entry: ServiceFeePreSettlementCreditNoteRefund
+): void {
+  Object.defineProperty(ledger, id, {
+    value: entry,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function deleteCreditNoteLedgerEntry(
+  ledger: Record<string, ServiceFeePreSettlementCreditNoteRefund>,
+  id: string
+): void {
+  if (Object.prototype.hasOwnProperty.call(ledger, id)) {
+    delete ledger[id];
+  }
+}
+
+function getCreditNoteLedgerEntry(
+  ledger: Record<string, ServiceFeePreSettlementCreditNoteRefund>,
+  id: string
+): ServiceFeePreSettlementCreditNoteRefund | undefined {
+  if (!Object.prototype.hasOwnProperty.call(ledger, id)) return undefined;
+  return ledger[id];
+}
+
+type PreparedCreditNoteLines = {
+  items: Stripe.CreditNoteLineItem[];
+  complete: boolean;
+  failed: boolean;
+};
+
+function creditNoteChargeRefundedMinor(
+  note: ServiceFeeCreditNoteObservation,
+  grossMinor: number
+): number {
+  if (!Array.isArray(note.refunds)) return 0;
+  let refundedMinor = 0;
+  for (const refund of note.refunds) {
+    const amount = refund && typeof refund === 'object' ? refund.amount_refunded : undefined;
+    if (typeof amount === 'number' && Number.isSafeInteger(amount) && amount >= 0) {
+      refundedMinor += amount;
+    }
+  }
+  return Math.min(grossMinor, refundedMinor);
+}
+
+function withChargeRefundedMinor(
+  entry: ServiceFeePreSettlementCreditNoteRefund,
+  chargeRefundedMinor: number
+): ServiceFeePreSettlementCreditNoteRefund {
+  return chargeRefundedMinor > 0 ? { ...entry, chargeRefundedMinor } : entry;
+}
+
+async function observePreSettlementCreditNoteRefund(params: {
+  assessment: ServiceFeeAssessmentRecord;
+  invoiceId: string;
+  creditNote: ServiceFeeCreditNoteObservation;
+  stripe?: ServiceFeeRefundStripeClient;
+  deps?: ServiceFeeRefundObservationDependencies;
+}): Promise<
+  (existingMetadata: ServiceFeeAssessmentMetadata) => {
+    metadata: ServiceFeeAssessmentMetadata;
+    effectiveGrossMinor: number;
+  }
+> {
+  let invoiceLinesById = new Map<string, Stripe.InvoiceLineItem>();
+  if (params.stripe?.invoices) {
+    try {
+      const invoiceLines = await listInvoiceLines(params.invoiceId, params.stripe);
+      invoiceLinesById = new Map(invoiceLines.items.map(line => [line.id, line]));
+    } catch (error) {
+      capturePreSettlementCreditNoteError(params, error);
+    }
+  }
+
+  const parseCreditNoteAmount = (
+    note: ServiceFeeCreditNoteObservation,
+    value: unknown
+  ): { present: boolean; valid: boolean; value: number } => {
+    if (value === undefined || value === null) {
+      return { present: false, valid: true, value: 0 };
+    }
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+      return { present: true, valid: true, value };
+    }
+    capturePreSettlementCreditNoteError(
+      { ...params, creditNote: note },
+      new Error('Invalid pre-settlement credit-note amount')
+    );
+    const normalized =
+      typeof value === 'number' && Number.isFinite(value) && value > 0
+        ? Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(value))
+        : 0;
+    return { present: true, valid: false, value: normalized };
+  };
+
+  const preparedLines = new Map<string, PreparedCreditNoteLines>();
+  const getPreparedLines = (note: ServiceFeeCreditNoteObservation): PreparedCreditNoteLines => {
+    const prepared = preparedLines.get(note.id);
+    if (!prepared) {
+      throw new Error(`pre-settlement credit note ${note.id} was not prepared`);
+    }
+    return prepared;
+  };
+  const prepareLines = async (
+    note: ServiceFeeCreditNoteObservation
+  ): Promise<PreparedCreditNoteLines> => {
+    const cached = preparedLines.get(note.id);
+    if (cached) return cached;
+    let lines: { items: Stripe.CreditNoteLineItem[]; complete: boolean };
+    let failed = false;
+    try {
+      lines = await listCreditNoteLines(note, params.stripe);
+    } catch (error) {
+      capturePreSettlementCreditNoteError({ ...params, creditNote: note }, error);
+      failed = true;
+      lines = { items: note.lines?.data ?? [], complete: false };
+    }
+    const prepared = { ...lines, failed };
+    preparedLines.set(note.id, prepared);
+    return prepared;
+  };
+
+  const classifyNote = (
+    note: ServiceFeeCreditNoteObservation,
+    lines: PreparedCreditNoteLines,
+    previous?: ServiceFeePreSettlementCreditNoteRefund
+  ): ServiceFeePreSettlementCreditNoteRefund => {
+    if (lines.failed && previous) {
+      return previous;
+    }
+
+    let lineGrossMinor = 0;
+    let productMinor = 0;
+    let feeMinor = 0;
+    let unknownLine = false;
+    let invalidAmount = false;
+    for (const line of lines.items) {
+      const parsedAmount = parseCreditNoteAmount(note, line.amount);
+      if (!parsedAmount.valid) invalidAmount = true;
+      const amount = parsedAmount.value;
+      lineGrossMinor += amount;
+      const classified = classifyCreditNoteLine(line, params.assessment, invoiceLinesById);
+      if (classified === 'fee') {
+        feeMinor += amount;
+      } else if (classified === 'product') {
+        productMinor += amount;
+      } else if (classified === 'unknown') {
+        unknownLine = true;
+      }
+    }
+
+    const parsedNoteAmount = parseCreditNoteAmount(note, note.amount);
+    if (!parsedNoteAmount.valid) invalidAmount = true;
+    const grossMinor = parsedNoteAmount.present ? parsedNoteAmount.value : lineGrossMinor;
+    const complete = lines.complete && !unknownLine && !invalidAmount;
+    const chargeRefundedMinor = creditNoteChargeRefundedMinor(note, grossMinor);
+
+    if (!complete && previous) {
+      if (previous.complete) return previous;
+      const mergedGrossMinor = Math.max(previous.grossMinor, grossMinor);
+      return withChargeRefundedMinor(
+        {
+          grossMinor: mergedGrossMinor,
+          productMinor: Math.max(previous.productMinor, productMinor),
+          feeMinor: Math.max(previous.feeMinor, feeMinor),
+          complete: false,
+        },
+        Math.min(mergedGrossMinor, Math.max(previous.chargeRefundedMinor ?? 0, chargeRefundedMinor))
+      );
+    }
+
+    return withChargeRefundedMinor(
+      {
+        grossMinor,
+        productMinor,
+        feeMinor,
+        complete,
+      },
+      chargeRefundedMinor
+    );
+  };
+
+  const creditNotes = params.stripe?.creditNotes;
+  let usedAuthoritativeList = false;
+  let authoritativeNotes: ServiceFeeCreditNoteObservation[] | null = null;
+  let authoritativeCurrent: ServiceFeeCreditNoteObservation | undefined;
+  if (creditNotes) {
+    try {
+      const allNotes = await listAllPages(startingAfter =>
+        creditNotes.list({
+          invoice: params.invoiceId,
+          limit: PAGE_SIZE,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        })
+      );
+      authoritativeCurrent = allNotes.find(note => note.id === params.creditNote.id);
+      const effectiveCurrent = authoritativeCurrent ?? params.creditNote;
+      for (const note of allNotes) {
+        if (note.id === params.creditNote.id) continue;
+        if (note.status === 'void') continue;
+        if (!isSafePreSettlementCreditNoteId(note.id)) continue;
+        await prepareLines(note);
+      }
+      if (
+        effectiveCurrent.status !== 'void' &&
+        isSafePreSettlementCreditNoteId(effectiveCurrent.id)
+      ) {
+        await prepareLines(effectiveCurrent);
+      }
+      authoritativeNotes = allNotes;
+      usedAuthoritativeList = true;
+    } catch (error) {
+      capturePreSettlementCreditNoteError(params, error);
+    }
+  }
+
+  if (!usedAuthoritativeList) {
+    if (
+      params.creditNote.status !== 'void' &&
+      isSafePreSettlementCreditNoteId(params.creditNote.id)
+    ) {
+      await prepareLines(params.creditNote);
+    }
+  }
+
+  return (existingMetadata: ServiceFeeAssessmentMetadata) => {
+    const baseMetadata = buildPreSettlementBaseMetadata(params.assessment, existingMetadata);
+    const previousLedger =
+      baseMetadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS] ?? {};
+    let ledger: Record<string, ServiceFeePreSettlementCreditNoteRefund> = { ...previousLedger };
+
+    if (usedAuthoritativeList && authoritativeNotes) {
+      const nextLedger: Record<string, ServiceFeePreSettlementCreditNoteRefund> = {};
+      for (const note of authoritativeNotes) {
+        if (note.id === params.creditNote.id) continue;
+        if (note.status === 'void') continue;
+        if (!isSafePreSettlementCreditNoteId(note.id)) continue;
+        setCreditNoteLedgerEntry(
+          nextLedger,
+          note.id,
+          classifyNote(
+            note,
+            getPreparedLines(note),
+            getCreditNoteLedgerEntry(previousLedger, note.id)
+          )
+        );
+      }
+      const effectiveCurrent = authoritativeCurrent ?? params.creditNote;
+      if (effectiveCurrent.status === 'void') {
+        deleteCreditNoteLedgerEntry(nextLedger, params.creditNote.id);
+      } else if (isSafePreSettlementCreditNoteId(effectiveCurrent.id)) {
+        setCreditNoteLedgerEntry(
+          nextLedger,
+          effectiveCurrent.id,
+          classifyNote(
+            effectiveCurrent,
+            getPreparedLines(effectiveCurrent),
+            getCreditNoteLedgerEntry(previousLedger, effectiveCurrent.id)
+          )
+        );
+      }
+      ledger = nextLedger;
+    } else if (params.creditNote.status === 'void') {
+      deleteCreditNoteLedgerEntry(ledger, params.creditNote.id);
+    } else if (isSafePreSettlementCreditNoteId(params.creditNote.id)) {
+      setCreditNoteLedgerEntry(
+        ledger,
+        params.creditNote.id,
+        classifyNote(
+          params.creditNote,
+          getPreparedLines(params.creditNote),
+          getCreditNoteLedgerEntry(previousLedger, params.creditNote.id)
+        )
+      );
+    }
+
+    const metadata = sanitizeServiceFeeAssessmentMetadata({
+      ...baseMetadata,
+      [SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS]: ledger,
+    });
+    return {
+      metadata,
+      effectiveGrossMinor: preSettlementEffectiveGrossMinor(metadata),
+    };
+  };
 }
 
 async function collectCreditNoteAllocations(params: {

@@ -1,6 +1,7 @@
 import 'server-only';
 
 import {
+  ServiceFeeAssessmentWriteConflictError,
   sanitizeServiceFeeAssessmentMetadata,
   type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
@@ -21,7 +22,7 @@ import {
   type OrganizationServiceFeeExemption,
   type StripeServiceFeeAssessment,
 } from '@kilocode/db/schema';
-import { and, desc, eq, isNull, lte, or } from 'drizzle-orm';
+import { and, desc, eq, isNull, lte, or, sql } from 'drizzle-orm';
 
 export type ServiceFeeDbOrTx = typeof db | DrizzleTransaction;
 
@@ -113,7 +114,7 @@ export function createServiceFeeAssessmentStore(
       return toAssessmentRecord(row);
     },
 
-    async update(assessmentKey, patch) {
+    async update(assessmentKey, patch, options) {
       const set = toAssessmentUpdate(patch);
       if (Object.keys(set).length === 0) {
         const existing = await store.findByAssessmentKey(assessmentKey);
@@ -123,13 +124,26 @@ export function createServiceFeeAssessmentStore(
         return existing;
       }
 
+      const guard = assessmentUpdateGuard(assessmentKey, patch);
+      const updateGuard =
+        options?.expectedMetadata === undefined
+          ? guard
+          : and(
+              guard,
+              sql`${stripe_service_fee_assessments.metadata} = ${JSON.stringify(
+                sanitizeServiceFeeAssessmentMetadata(options.expectedMetadata)
+              )}::jsonb`
+            );
       const [row] = await dbOrTx
         .update(stripe_service_fee_assessments)
         .set(set)
-        .where(assessmentUpdateGuard(assessmentKey, patch))
+        .where(updateGuard)
         .returning();
 
       if (!row) {
+        if (options?.expectedMetadata !== undefined) {
+          throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
+        }
         throw new Error(`service fee assessment ${assessmentKey} was not updated`);
       }
 

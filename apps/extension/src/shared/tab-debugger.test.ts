@@ -324,8 +324,14 @@ describe('tab debugger helpers', () => {
     const expression = evaluateCall?.params?.['expression'];
 
     expect(expression).toBeTypeOf('string');
-    expect(expression).toContain('location.origin');
-    expect(expression).toContain('return await (async () => { return 7; })();');
+    const runExpression = (origin: string): Promise<unknown> =>
+      // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-call
+      new Function('location', `return ${String(expression)}`)({ origin });
+
+    await expect(runExpression('https://other.example')).rejects.toThrow(
+      'Origin mismatch: expected https://example.com, got https://other.example'
+    );
+    await expect(runExpression('https://example.com')).resolves.toBe(7);
   });
 
   it('fails closed when the top-level frame cannot be resolved', async () => {

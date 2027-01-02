@@ -13,7 +13,10 @@ import { session } from '../../src/db/sqlite-schema';
 import { createdSessions, usage } from '../../src/db/tenant-sqlite-schema';
 import { getSessionSyncDOStub, RETENTION_MS } from '../../src/dos/SessionSyncDO';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
-import { ERASURE_PAGE_ITEMS } from '../../src/dos/session-sync/user-erasure';
+import {
+  ERASURE_PAGE_ITEMS,
+  ERASURE_RPC_TIMEOUT_MS,
+} from '../../src/dos/session-sync/user-erasure';
 import { batch, client, grant, member, newSessionID, personal, sha256, testEnv } from '../helpers';
 import type { Principal } from '../../src/protocol';
 import type { Env } from '../../src/env';
@@ -26,7 +29,168 @@ import {
 } from './sts-token-fixture';
 
 const DAY = 24 * 60 * 60 * 1000;
+const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+const realClearTimeout = globalThis.clearTimeout.bind(globalThis);
 let signer: TestSigner;
+
+type ErasureFault = 'ok' | 'rate_limited' | 'bad_gateway' | 'unavailable' | 'timeout' | 'crash';
+
+type DeferredErase = {
+  promise: Promise<{ ok: true }>;
+  resolve: (value: { ok: true }) => void;
+  reject: (error: unknown) => void;
+};
+
+function deferredErase(): DeferredErase {
+  let resolve!: DeferredErase['resolve'];
+  let reject!: DeferredErase['reject'];
+  const promise = new Promise<{ ok: true }>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function mulberry32(seed: number) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let value = Math.imul(state ^ (state >>> 15), 1 | state);
+    value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value;
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function installFakeErasureTimers() {
+  const pending = new Map<number, { callback: () => void; delay: number }>();
+  const delays: number[] = [];
+  let nextID = -1;
+  const setTimer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+    callback: (...args: unknown[]) => void,
+    delay?: number,
+    ...args: unknown[]
+  ) => {
+    if (delay === ERASURE_RPC_TIMEOUT_MS) {
+      const id = nextID--;
+      pending.set(id, { callback: () => callback(...args), delay });
+      delays.push(delay);
+      return id;
+    }
+    return realSetTimeout(callback, delay, ...args);
+  }) as unknown as typeof globalThis.setTimeout);
+  const clearTimer = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((id?: number) => {
+    if (typeof id === 'number' && id < 0) {
+      pending.delete(id);
+      return;
+    }
+    realClearTimeout(id);
+  }) as unknown as typeof globalThis.clearTimeout);
+  return {
+    pending,
+    delays,
+    fire(id: number) {
+      const timer = pending.get(id);
+      if (!timer) throw new Error('Missing erasure timeout timer');
+      pending.delete(id);
+      timer.callback();
+    },
+    fireAll() {
+      for (const id of [...pending.keys()]) this.fire(id);
+    },
+    restore() {
+      setTimer.mockRestore();
+      clearTimer.mockRestore();
+    },
+  };
+}
+
+function faultingSessionNamespace(
+  namespace: Env['SESSION_SYNC_DO'],
+  faults: ReadonlyMap<string, ErasureFault>,
+  attempted: string[],
+  deferreds: DeferredErase[]
+): Env['SESSION_SYNC_DO'] {
+  return {
+    idFromName: (name: string) => name,
+    get: (name: string) => {
+      const [, , sessionID] = JSON.parse(name) as [string, string, string];
+      return {
+        eraseForUser: (input: unknown) => {
+          attempted.push(sessionID);
+          const fault = faults.get(sessionID) ?? 'ok';
+          if (fault === 'crash') throw new Error('Synthetic session crash');
+          if (fault === 'rate_limited')
+            return Promise.reject(
+              Object.assign(new Error('Synthetic rate limited'), {
+                name: 'RateLimitError',
+                status: 429,
+              })
+            );
+          if (fault === 'bad_gateway')
+            return Promise.reject(
+              Object.assign(new Error('Synthetic bad gateway'), {
+                name: 'BadGatewayError',
+                status: 502,
+              })
+            );
+          if (fault === 'unavailable')
+            return Promise.resolve({
+              ok: false as const,
+              error: { code: 'unavailable', message: 'Synthetic session unavailable' },
+            });
+          if (fault === 'timeout') {
+            const deferred = deferredErase();
+            deferreds.push(deferred);
+            return deferred.promise;
+          }
+          return namespace.get(namespace.idFromName(name)).eraseForUser(input);
+        },
+      };
+    },
+  } as unknown as Env['SESSION_SYNC_DO'];
+}
+
+async function waitFor(check: () => boolean, message: string, timeoutMs = 2_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(message);
+    await new Promise<void>(resolve => realSetTimeout(resolve, 1));
+  }
+}
+
+async function withDeadline<T>(promise: Promise<T>, timeoutMs = 2_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = realSetTimeout(
+          () => reject(new Error('Timed out waiting for account erasure alarm')),
+          timeoutMs
+        );
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) realClearTimeout(timer);
+  }
+}
+
+function expectedFaultError(fault: ErasureFault) {
+  switch (fault) {
+    case 'crash':
+      return { name: 'Error', message: 'Synthetic session crash' };
+    case 'rate_limited':
+      return { name: 'RateLimitError', message: 'Synthetic rate limited' };
+    case 'bad_gateway':
+      return { name: 'BadGatewayError', message: 'Synthetic bad gateway' };
+    case 'unavailable':
+      return { name: 'Error', message: 'Session account erasure unavailable' };
+    case 'timeout':
+      return { name: 'Error', message: 'Session account erasure timed out' };
+    default:
+      throw new Error('Expected a failing fault');
+  }
+}
 
 beforeAll(async () => {
   signer = await testSigner();
@@ -337,6 +501,345 @@ it('retries account erasure after a committed session deletion loses its respons
   await expect(runDurableObjectAlarm(owner)).rejects.toThrow('Synthetic lost erasure response');
   await runInDurableObject(owner, async (_instance, state) => {
     expect(await state.storage.getAlarm()).not.toBeNull();
+  });
+  await drain(principal.userID);
+  for (const fixture of fixtures) {
+    expect(await fixture.stub.getState({ principal, sessionID: fixture.sessionID })).toMatchObject({
+      ok: true,
+      value: { deleted: true },
+    });
+  }
+});
+
+it('isolates a hung first session erasure and retries after the RPC timeout', async () => {
+  const principal = personal(`hung-erasure-${crypto.randomUUID()}`);
+  const fixtures = [
+    await register(principal),
+    await register(principal),
+    await register(principal),
+  ];
+  const ordered = [...fixtures].sort((left, right) =>
+    left.sessionID.localeCompare(right.sessionID)
+  );
+  const hung = ordered[0]!;
+  const owner = getTenantStub(testEnv, principal.tenant);
+  expect((await erase(principal.userID)).status).toBe(202);
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const unhandled: unknown[] = [];
+  const onUnhandled = (event: Event & { reason: unknown }) => {
+    event.preventDefault();
+    unhandled.push(event.reason);
+  };
+  try {
+    await runInDurableObject(owner, async (instance, state) => {
+      const db = drizzle(state.storage);
+      const exposed = instance as unknown as { env: Env };
+      const originalEnv = exposed.env;
+      const fake = installFakeErasureTimers();
+      const deferreds: DeferredErase[] = [];
+      const attempted: string[] = [];
+      const alarmStartedAt = Date.now();
+      globalThis.addEventListener('unhandledrejection', onUnhandled as EventListener);
+      try {
+        exposed.env = {
+          ...originalEnv,
+          SESSION_SYNC_DO: faultingSessionNamespace(
+            originalEnv.SESSION_SYNC_DO,
+            new Map([[hung.sessionID, 'timeout']]),
+            attempted,
+            deferreds
+          ),
+        };
+        const outcome = instance.alarm().then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error })
+        );
+        await waitFor(
+          () =>
+            fake.pending.size === 1 &&
+            db.select().from(createdSessions).all().length === fixtures.length - 2,
+          'Healthy sessions did not complete while the first session hung'
+        );
+        expect(attempted).toHaveLength(fixtures.length);
+        expect([...fake.pending.values()].map(timer => timer.delay)).toEqual([
+          ERASURE_RPC_TIMEOUT_MS,
+        ]);
+        expect(
+          db
+            .select()
+            .from(createdSessions)
+            .all()
+            .map(row => row.session_id)
+        ).toEqual([hung.sessionID]);
+        fake.fireAll();
+        const result = await withDeadline(outcome);
+        expect(result).toMatchObject({
+          ok: false,
+          error: { message: 'Session account erasure timed out' },
+        });
+        expect(fake.pending.size).toBe(0);
+        const alarmAt = await state.storage.getAlarm();
+        expect(alarmAt).not.toBeNull();
+        expect(alarmAt!).toBeGreaterThanOrEqual(alarmStartedAt + 60_000);
+        expect(log.mock.calls).toContainEqual([
+          'session-sync account erasure failed',
+          { error: 'Error' },
+        ]);
+        expect(JSON.stringify(log.mock.calls)).not.toContain(principal.userID);
+        expect(deferreds).toHaveLength(1);
+        deferreds[0]!.reject(new Error('Synthetic late erasure rejection'));
+        await new Promise<void>(resolve => realSetTimeout(resolve, 5));
+        expect(unhandled).toEqual([]);
+        expect(
+          db
+            .select()
+            .from(createdSessions)
+            .all()
+            .map(row => row.session_id)
+        ).toEqual([hung.sessionID]);
+      } finally {
+        globalThis.removeEventListener('unhandledrejection', onUnhandled as EventListener);
+        fake.restore();
+        for (const deferred of deferreds) deferred.resolve({ ok: true });
+        exposed.env = originalEnv;
+      }
+    });
+  } finally {
+    log.mockRestore();
+  }
+  await drain(principal.userID);
+  for (const fixture of fixtures) {
+    expect(await fixture.stub.getState({ principal, sessionID: fixture.sessionID })).toMatchObject({
+      ok: true,
+      value: { deleted: true },
+    });
+  }
+});
+
+it('checkpoints healthy entries and retains seeded faults for idempotent retry', async () => {
+  const principal = personal(`seeded-erasure-${crypto.randomUUID()}`);
+  const fixtures = [];
+  for (let index = 0; index < 12; index++) fixtures.push(await register(principal));
+  const ordered = [...fixtures].sort((left, right) =>
+    left.sessionID.localeCompare(right.sessionID)
+  );
+  const random = mulberry32(0x5eed1234);
+  const categories: ErasureFault[] = [
+    'ok',
+    'ok',
+    'ok',
+    'ok',
+    'ok',
+    'rate_limited',
+    'bad_gateway',
+    'unavailable',
+    'timeout',
+    'timeout',
+    'crash',
+    'crash',
+  ];
+  for (let index = categories.length - 1; index > 0; index--) {
+    const swap = Math.floor(random() * (index + 1));
+    [categories[index], categories[swap]] = [categories[swap]!, categories[index]!];
+  }
+  const faults = new Map(ordered.map((fixture, index) => [fixture.sessionID, categories[index]!]));
+  const faultedIDs = ordered
+    .filter(fixture => faults.get(fixture.sessionID) !== 'ok')
+    .map(fixture => fixture.sessionID);
+  const healthy = ordered.filter(fixture => faults.get(fixture.sessionID) === 'ok');
+  const faulted = ordered.filter(fixture => faults.get(fixture.sessionID) !== 'ok');
+  const timeoutCount = categories.filter(category => category === 'timeout').length;
+  const firstFault = faulted[0]!;
+  const owner = getTenantStub(testEnv, principal.tenant);
+  expect((await erase(principal.userID)).status).toBe(202);
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await runInDurableObject(owner, async (instance, state) => {
+      const db = drizzle(state.storage);
+      const exposed = instance as unknown as { env: Env };
+      const originalEnv = exposed.env;
+      const fake = installFakeErasureTimers();
+      const deferreds: DeferredErase[] = [];
+      const attempted: string[] = [];
+      const alarmStartedAt = Date.now();
+      try {
+        exposed.env = {
+          ...originalEnv,
+          SESSION_SYNC_DO: faultingSessionNamespace(
+            originalEnv.SESSION_SYNC_DO,
+            faults,
+            attempted,
+            deferreds
+          ),
+        };
+        const outcome = instance.alarm().then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error })
+        );
+        await waitFor(
+          () =>
+            fake.pending.size === timeoutCount &&
+            attempted.length === fixtures.length &&
+            db.select().from(createdSessions).all().length === faulted.length,
+          'Healthy and immediately failing entries did not settle'
+        );
+        expect(
+          db
+            .select()
+            .from(createdSessions)
+            .all()
+            .map(row => row.session_id)
+            .sort()
+        ).toEqual([...faultedIDs].sort());
+        expect(deferreds).toHaveLength(timeoutCount);
+        fake.fireAll();
+        const result = await withDeadline(outcome);
+        expect(result).toMatchObject({
+          ok: false,
+          error: expectedFaultError(faults.get(firstFault.sessionID)!),
+        });
+        expect(fake.pending.size).toBe(0);
+        const alarmAt = await state.storage.getAlarm();
+        expect(alarmAt).not.toBeNull();
+        expect(alarmAt!).toBeGreaterThanOrEqual(alarmStartedAt + 60_000);
+        for (const deferred of deferreds) deferred.resolve({ ok: true });
+        await new Promise<void>(resolve => realSetTimeout(resolve, 5));
+        expect(
+          db
+            .select()
+            .from(createdSessions)
+            .all()
+            .map(row => row.session_id)
+            .sort()
+        ).toEqual([...faultedIDs].sort());
+      } finally {
+        fake.restore();
+        for (const deferred of deferreds) deferred.resolve({ ok: true });
+        exposed.env = originalEnv;
+      }
+    });
+  } finally {
+    log.mockRestore();
+  }
+  for (const fixture of healthy) {
+    expect(await fixture.stub.getState({ principal, sessionID: fixture.sessionID })).toMatchObject({
+      ok: true,
+      value: { deleted: true },
+    });
+  }
+  for (const fixture of faulted) {
+    expect(await fixture.stub.getState({ principal, sessionID: fixture.sessionID })).toMatchObject({
+      ok: true,
+      value: { deleted: false },
+    });
+  }
+  await drain(principal.userID);
+  for (const fixture of fixtures) {
+    expect(await fixture.stub.getState({ principal, sessionID: fixture.sessionID })).toMatchObject({
+      ok: true,
+      value: { deleted: true },
+    });
+  }
+});
+
+it('drains entries beyond the first page while the first session keeps hanging', async () => {
+  const principal = personal(`paged-hung-${crypto.randomUUID()}`);
+  const fixtures = [];
+  for (let index = 0; index < ERASURE_PAGE_ITEMS + 1; index++)
+    fixtures.push(await register(principal));
+  const ordered = [...fixtures].sort((left, right) =>
+    left.sessionID.localeCompare(right.sessionID)
+  );
+  const hung = ordered[0]!;
+  const beyondFirstPage = ordered[ERASURE_PAGE_ITEMS]!;
+  const owner = getTenantStub(testEnv, principal.tenant);
+  expect((await erase(principal.userID)).status).toBe(202);
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await runInDurableObject(owner, async (instance, state) => {
+      const db = drizzle(state.storage);
+      const exposed = instance as unknown as { env: Env };
+      const originalEnv = exposed.env;
+      const fake = installFakeErasureTimers();
+      const deferreds: DeferredErase[] = [];
+      const attempted: string[] = [];
+      try {
+        exposed.env = {
+          ...originalEnv,
+          SESSION_SYNC_DO: faultingSessionNamespace(
+            originalEnv.SESSION_SYNC_DO,
+            new Map([[hung.sessionID, 'timeout']]),
+            attempted,
+            deferreds
+          ),
+        };
+        const firstOutcome = instance.alarm().then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error })
+        );
+        await waitFor(
+          () =>
+            fake.pending.size === 1 &&
+            attempted.length === ERASURE_PAGE_ITEMS &&
+            db.select().from(createdSessions).all().length === 2,
+          'First page did not isolate the hung session'
+        );
+        fake.fireAll();
+        expect(await withDeadline(firstOutcome)).toMatchObject({
+          ok: false,
+          error: { message: 'Session account erasure timed out' },
+        });
+        expect(
+          db
+            .select()
+            .from(createdSessions)
+            .all()
+            .map(row => row.session_id)
+            .sort()
+        ).toEqual([hung.sessionID, beyondFirstPage.sessionID].sort());
+        const secondOutcome = instance.alarm().then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error })
+        );
+        await waitFor(
+          () =>
+            fake.pending.size === 1 &&
+            attempted.length === ERASURE_PAGE_ITEMS + 2 &&
+            db.select().from(createdSessions).all().length === 1,
+          'Retry page did not drain entries beyond the first page'
+        );
+        fake.fireAll();
+        expect(await withDeadline(secondOutcome)).toMatchObject({
+          ok: false,
+          error: { message: 'Session account erasure timed out' },
+        });
+        expect(fake.pending.size).toBe(0);
+        expect(await state.storage.getAlarm()).not.toBeNull();
+        expect(
+          db
+            .select()
+            .from(createdSessions)
+            .all()
+            .map(row => row.session_id)
+        ).toEqual([hung.sessionID]);
+      } finally {
+        fake.restore();
+        for (const deferred of deferreds) deferred.resolve({ ok: true });
+        exposed.env = originalEnv;
+      }
+    });
+  } finally {
+    log.mockRestore();
+  }
+  expect(
+    await beyondFirstPage.stub.getState({
+      principal,
+      sessionID: beyondFirstPage.sessionID,
+    })
+  ).toMatchObject({ ok: true, value: { deleted: true } });
+  expect(await hung.stub.getState({ principal, sessionID: hung.sessionID })).toMatchObject({
+    ok: true,
+    value: { deleted: false },
   });
   await drain(principal.userID);
   for (const fixture of fixtures) {

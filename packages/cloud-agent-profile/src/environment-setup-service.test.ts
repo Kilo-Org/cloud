@@ -1914,6 +1914,19 @@ describe('setup run variable policy preservation', () => {
       version: 1,
     },
   });
+  const POLICY_NETWORK_SECRET_VALUE = JSON.stringify({
+    network: {
+      scheme: 'gcp-kms-aes-256-gcm',
+      version: 1,
+      kmsKeyVersionName:
+        'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/cloud-agent-env/cryptoKeyVersions/1',
+      wrappedDek: Buffer.alloc(48, 1).toString('base64'),
+      iv: Buffer.alloc(12, 2).toString('base64'),
+      tag: Buffer.alloc(16, 3).toString('base64'),
+      ciphertext: Buffer.from('sealed').toString('base64'),
+    },
+    aadVersion: 2,
+  });
   const ENV_SECRET_VALUE = 'sealed-env-secret';
 
   test('fork copies a network secret with its delivery and policy metadata', async () => {
@@ -2241,6 +2254,7 @@ describe('setup run variable policy preservation', () => {
 
   test.each([
     ['a wrapped Cloudflare envelope', NETWORK_SECRET_VALUE],
+    ['a policy-bound two-key KMS envelope', POLICY_NETWORK_SECRET_VALUE],
     ['an AWS SSM reference', AWS_NETWORK_SECRET_VALUE],
   ])('revert refuses a legacy snapshot containing %s', async (_label, legacyValue) => {
     const run = setupRunRow({

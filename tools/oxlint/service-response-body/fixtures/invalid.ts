@@ -1,5 +1,6 @@
-import { fetchWithTimeout } from '@kilocode/worker-utils';
+import { fetchWithTimeout, withTimeoutSignal } from '@kilocode/worker-utils';
 import { postWeb } from '../../../../services/uts/src/web-internal';
+import { callWorkspaceUtsGrant } from '../../../../services/cloud-agent-next/src/workspace-uts-grants';
 
 declare const binding: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
 
@@ -185,4 +186,45 @@ export async function inlineFallbackInjectedFetch(
 ): Promise<unknown> {
   const response = await (input.fetchImpl ?? fetch)(url);
   return response.blob(); // reported
+}
+
+export async function withTimeoutSignalDirectCallbackReturn(url: string): Promise<unknown> {
+  const response = await withTimeoutSignal(1_000, async () => fetch(url));
+  return response.json(); // reported
+}
+
+export async function withTimeoutSignalAssignedCallbackReturn(url: string): Promise<unknown> {
+  const response = await withTimeoutSignal(1_000, async signal => {
+    const fetched = await fetch(url, { signal });
+    return fetched;
+  });
+  return response.text(); // reported
+}
+
+async function fetchValidationResponseLike(url: string): Promise<{ response: Response }> {
+  const response = await fetchWithTimeout(
+    async (input, requestInit) => {
+      const fetched = await fetch(input, requestInit);
+      return fetched;
+    },
+    url,
+    {},
+    1_000
+  );
+  return { response };
+}
+
+export async function wrapperReturnedResponseRead(url: string): Promise<unknown> {
+  const fetched = await fetchValidationResponseLike(url);
+  return fetched.response.json(); // reported
+}
+
+export async function workspaceGrantResponseRead(): Promise<unknown> {
+  const response = await callWorkspaceUtsGrant(
+    undefined as never,
+    undefined,
+    '/internal/workspace-sidebar-grants' as never,
+    {}
+  );
+  return response.json(); // reported
 }

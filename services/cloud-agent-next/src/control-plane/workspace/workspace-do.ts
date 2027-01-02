@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
+import { readBoundedBody } from '@kilocode/worker-utils';
 import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { CONTROL_PLANE_SESSION_PREFIX } from '@kilocode/session-ingest-contracts';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
@@ -73,7 +74,15 @@ const UNADOPTABLE_RECHECK_MS = 10 * 60_000;
 const CHILD_PREFIX = 'child:';
 const CHILD_WORKTREE_PREFIX = 'child_worktree:';
 const CHILD_WORKTREE_INDEX_READY_KEY = 'child_worktree_index_ready';
+const SIDEBAR_GRANT_RESPONSE_MAX_BYTES = 64 * 1024;
 export const STACK_TARGET_PROBE_CONCURRENCY = 8;
+
+async function readSidebarGrantJson(response: Response): Promise<unknown> {
+  if (response.body === null) throw new Error('Workspace sidebar grant response has no body');
+  const read = await readBoundedBody(response.body, SIDEBAR_GRANT_RESPONSE_MAX_BYTES);
+  if (!read.ok) throw new Error('Workspace sidebar grant response exceeds byte limit');
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes));
+}
 
 /** A session id this Worker allocated; an RPC caller never chooses one. */
 function serverAllocatedSessionId(candidate: string): string {
@@ -265,7 +274,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     });
     try {
       assertWorkspaceAuthority(await this.requireUnchanged(record), authority);
-      return SidebarGrantStatusSchema.parse(await response.json());
+      return SidebarGrantStatusSchema.parse(await readSidebarGrantJson(response));
     } catch (error) {
       discardResponseBody(response);
       throw error;
@@ -304,7 +313,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     try {
       assertWorkspaceAuthority(await this.requireUnchanged(record), input.authority);
       if (input.proof === undefined) {
-        return { proof: SidebarGrantProofSchema.parse(await response.json()).token };
+        return { proof: SidebarGrantProofSchema.parse(await readSidebarGrantJson(response)).token };
       }
       discardResponseBody(response);
       return { verified: true };

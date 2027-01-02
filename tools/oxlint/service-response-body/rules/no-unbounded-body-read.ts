@@ -410,6 +410,17 @@ function calleeIsPostWeb(sourceCode: SourceCode, expression: ESTree.Expression):
   return calleeIsExternalNamedFunction(sourceCode, expression, 'postWeb');
 }
 
+function calleeIsWithTimeoutSignal(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+  return calleeIsExternalNamedFunction(sourceCode, expression, 'withTimeoutSignal');
+}
+
+function calleeIsCallWorkspaceUtsGrant(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression
+): boolean {
+  return calleeIsExternalNamedFunction(sourceCode, expression, 'callWorkspaceUtsGrant');
+}
+
 function isServiceBindingIdentifier(name: string): boolean {
   return (
     name === 'binding' ||
@@ -484,6 +495,107 @@ function functionReturnsFetchResponse(
   return tainted;
 }
 
+function objectLiteralHasFetchResponseProperty(
+  sourceCode: SourceCode,
+  object: ESTree.ObjectExpression,
+  seen: SeenSet
+): boolean {
+  for (const property of object.properties) {
+    if (property.type !== 'Property' || property.kind !== 'init') continue;
+    const key = property.key;
+    const name = property.computed
+      ? key.type === 'Literal' && typeof key.value === 'string'
+        ? key.value
+        : null
+      : key.type === 'Identifier'
+        ? key.name
+        : key.type === 'Literal' && typeof key.value === 'string'
+          ? key.value
+          : null;
+    if (name !== 'response') continue;
+    if (isFetchResponse(sourceCode, property.value as ESTree.Expression, seen)) return true;
+  }
+  return false;
+}
+
+function functionReturnsResponseWrapper(
+  sourceCode: SourceCode,
+  fn: FunctionNode,
+  seen: SeenSet
+): boolean {
+  if (seen.has(fn)) return false;
+  const nextSeen = new Set(seen);
+  nextSeen.add(fn);
+  if (fn.body.type !== 'BlockStatement') {
+    const body = unwrap(fn.body as ESTree.Expression);
+    return (
+      body.type === 'ObjectExpression' &&
+      objectLiteralHasFetchResponseProperty(sourceCode, body, nextSeen)
+    );
+  }
+  let tainted = false;
+  const visit = (node: ESTree.Node) => {
+    if (tainted) return;
+    if (node !== fn && isFunctionNode(node)) return;
+    if (node.type === 'ReturnStatement') {
+      if (node.argument !== null && isResponseWrapperResult(sourceCode, node.argument, nextSeen)) {
+        tainted = true;
+      }
+      return;
+    }
+    for (const child of childNodes(node)) visit(child);
+  };
+  visit(fn.body);
+  return tainted;
+}
+
+function isResponseWrapperResult(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  seen: SeenSet
+): boolean {
+  const target = unwrap(expression);
+  switch (target.type) {
+    case 'Identifier': {
+      const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+      if (variable === null || !hasUserDefinition(variable) || seen.has(variable)) return false;
+      const nextSeen = new Set(seen);
+      nextSeen.add(variable);
+      return variableWriteExpressions(variable).some(candidate =>
+        isResponseWrapperResult(sourceCode, candidate, nextSeen)
+      );
+    }
+    case 'AwaitExpression':
+      return isResponseWrapperResult(sourceCode, target.argument, seen);
+    case 'CallExpression': {
+      const helper = calleeSameFileFunction(sourceCode, target.callee);
+      if (helper === null) return false;
+      return functionReturnsResponseWrapper(sourceCode, helper, seen);
+    }
+    case 'ObjectExpression':
+      return objectLiteralHasFetchResponseProperty(sourceCode, target, seen);
+    case 'LogicalExpression':
+      if (target.operator === '&&') return isResponseWrapperResult(sourceCode, target.right, seen);
+      return (
+        isResponseWrapperResult(sourceCode, target.left, seen) ||
+        isResponseWrapperResult(sourceCode, target.right, seen)
+      );
+    case 'ConditionalExpression':
+      return (
+        isResponseWrapperResult(sourceCode, target.consequent, seen) ||
+        isResponseWrapperResult(sourceCode, target.alternate, seen)
+      );
+    case 'SequenceExpression': {
+      const last = target.expressions[target.expressions.length - 1];
+      return last !== undefined && isResponseWrapperResult(sourceCode, last, seen);
+    }
+    case 'AssignmentExpression':
+      return isResponseWrapperResult(sourceCode, target.right, seen);
+    default:
+      return false;
+  }
+}
+
 function isPostWebResult(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
@@ -547,12 +659,25 @@ function isFetchResponse(
       return isFetchResponse(sourceCode, target.argument, seen);
     case 'MemberExpression': {
       if (memberPropertyName(target) !== 'response') return false;
-      return isPostWebResult(sourceCode, target.object as ESTree.Expression, seen);
+      const object = target.object as ESTree.Expression;
+      return (
+        isPostWebResult(sourceCode, object, seen) ||
+        isResponseWrapperResult(sourceCode, object, seen)
+      );
     }
     case 'CallExpression': {
       if (calleeIsGlobalFetch(sourceCode, target.callee)) return true;
       if (calleeIsFetchWithTimeout(sourceCode, target.callee)) return true;
       if (calleeIsServiceBindingFetch(target.callee)) return true;
+      if (calleeIsCallWorkspaceUtsGrant(sourceCode, target.callee)) return true;
+      if (calleeIsWithTimeoutSignal(sourceCode, target.callee)) {
+        return target.arguments.some(argument => {
+          if (callbackReturnsFetchResponse(sourceCode, argument, seen, false)) return true;
+          if (argument.type === 'SpreadElement') return false;
+          const callback = calleeSameFileFunction(sourceCode, argument);
+          return callback !== null && functionReturnsFetchResponse(sourceCode, callback, seen);
+        });
+      }
       const helper = calleeSameFileFunction(sourceCode, target.callee);
       if (helper !== null && functionReturnsFetchResponse(sourceCode, helper, seen)) return true;
       const callee = unwrap(target.callee);

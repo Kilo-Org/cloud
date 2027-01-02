@@ -139,6 +139,55 @@ async function unDefaultedFetcherParameter(url: string, fetcher: typeof fetch): 
   return response.json();
 }
 
+async function callWorkspaceUtsGrant(_env: unknown, _ctx: unknown, _path: string, _body: unknown) {
+  return { json: async () => ({ local: true }) };
+}
+
+async function locallyDefinedCallWorkspaceUtsGrant(): Promise<unknown> {
+  const response = await callWorkspaceUtsGrant(undefined, undefined, '/local', {});
+  return response.json();
+}
+
+async function withTimeoutSignal(
+  _timeoutMs: number,
+  callback: (signal: AbortSignal) => Promise<unknown>
+): Promise<unknown> {
+  return callback(new AbortController().signal);
+}
+
+async function locallyDefinedWithTimeoutSignal(): Promise<unknown> {
+  const value = await withTimeoutSignal(1_000, async () => ({
+    json: async () => ({ local: true }),
+  }));
+  return value.json();
+}
+
+async function locallyWrappedResponse(): Promise<{ response: Response }> {
+  const response = Response.json({ ok: true });
+  return { response };
+}
+
+async function readsLocallyWrappedResponse(): Promise<unknown> {
+  const fetched = await locallyWrappedResponse();
+  return fetched.response.json();
+}
+
+async function locallyDefinedFetchWithTimeoutWrapper(url: string): Promise<{ response: Response }> {
+  void url;
+  const response = Response.json({ ok: true });
+  return { response };
+}
+
+async function readsLocallyDefinedFetchWithTimeoutWrapper(url: string): Promise<unknown> {
+  const fetched = await locallyDefinedFetchWithTimeoutWrapper(url);
+  return fetched.response.text();
+}
+
+async function boundedWrapperRead(response: Response): Promise<unknown> {
+  const bounded = await readBoundedJsonBody(response.body!, 64 * 1024);
+  return { bounded };
+}
+
 export {
   boundedReads,
   cancellationAndStreams,
@@ -158,4 +207,9 @@ export {
   thenNullAndCatchOfNonFetchPromise,
   thenPassThroughOfNonFetchPromise,
   unrelatedFetchHelper,
+  locallyDefinedCallWorkspaceUtsGrant,
+  locallyDefinedWithTimeoutSignal,
+  readsLocallyWrappedResponse,
+  readsLocallyDefinedFetchWithTimeoutWrapper,
+  boundedWrapperRead,
 };

@@ -9,7 +9,7 @@ import {
   validateFeatureHeader,
   type FeatureValue,
 } from '@kilocode/app-shared/platforms';
-import { fetchWithTimeout } from '@kilocode/worker-utils';
+import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   issueRuntimeProxyAttestation,
@@ -25,6 +25,7 @@ import { dispatchedKilocodeModelId } from './persistence/model-utils.js';
 import type { PersistenceEnv } from './persistence/types.js';
 
 const MODEL_VALIDATION_TIMEOUT_MS = 5_000;
+const MODEL_VALIDATION_RESPONSE_MAX_BYTES = 64 * 1024;
 const MODEL_VALIDATION_DEADLINE_MS = MODEL_VALIDATION_TIMEOUT_MS;
 const MODEL_VALIDATION_MAX_ATTEMPTS = 3;
 const MODEL_VALIDATION_RETRY_BASE_DELAY_MS = 100;
@@ -289,6 +290,13 @@ async function fetchValidationResponse(
   }
 }
 
+async function readBoundedResponseJson(response: Response, maxBytes: number): Promise<unknown> {
+  if (response.body === null) throw new Error('Response has no body');
+  const read = await readBoundedBody(response.body, maxBytes);
+  if (!read.ok) throw new Error('Response body exceeds byte limit');
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes));
+}
+
 function isTransientValidationStatus(status: number): boolean {
   return status === 429 || (status >= 500 && status <= 599);
 }
@@ -469,7 +477,7 @@ async function validateEndpoint(
 
     let body: unknown;
     try {
-      body = await response.json();
+      body = await readBoundedResponseJson(response, MODEL_VALIDATION_RESPONSE_MAX_BYTES);
     } catch {
       logValidationAttemptFailure(source, attempt + 1, 'invalid-json');
       if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {

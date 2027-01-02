@@ -12,6 +12,7 @@ import {
   CODE_REVIEW_ATTEMPT_PROOF_HEADER,
   type CloudAgentSessionHealthOutput,
   type CloudAgentTerminalReason,
+  readBoundedBody,
 } from '@kilocode/worker-utils';
 import {
   isSelectedModelActionRequiredMessage,
@@ -53,6 +54,7 @@ import {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const GIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
+const STATUS_CALLBACK_RESPONSE_MAX_BYTES = 64 * 1024;
 
 type BitbucketCloudReviewSessionInput = SessionInput &
   Required<
@@ -1025,11 +1027,32 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     );
 
     if (!response.ok) {
-      const errorText = await response.text();
+      const boundedError = response.body
+        ? await readBoundedBody(response.body, STATUS_CALLBACK_RESPONSE_MAX_BYTES)
+        : null;
+      let errorText = '';
+      if (boundedError?.ok) {
+        try {
+          errorText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(
+            boundedError.bytes
+          );
+        } catch {
+          errorText = '';
+        }
+      }
       throw new Error(`Failed to update DB status: ${response.status} ${errorText}`);
     }
 
-    const body = InternalStatusResponseSchema.parse(await response.json());
+    const boundedBody = response.body
+      ? await readBoundedBody(response.body, STATUS_CALLBACK_RESPONSE_MAX_BYTES)
+      : null;
+    if (boundedBody === null || !boundedBody.ok) {
+      throw new Error(`Failed to update DB status: ${response.status} invalid response body`);
+    }
+    const decodedBody = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(
+      boundedBody.bytes
+    );
+    const body = InternalStatusResponseSchema.parse(JSON.parse(decodedBody));
     if (body.message === 'Review already in terminal state' && body.currentStatus) {
       await this.setLocalTerminalStateFromDB(body.currentStatus, body.terminalReason);
       return 'db-terminal';

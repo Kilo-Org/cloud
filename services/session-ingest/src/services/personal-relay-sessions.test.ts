@@ -244,6 +244,22 @@ describe('personal relay lineage witness validation', () => {
     expect(compiled.params).toContain(PERSONAL_RELAY_LINEAGE_MAX_DEPTH);
   });
 
+  it('omits rows without a non-empty lineage path', async () => {
+    const execute = vi.fn(async () => ({
+      rows: [
+        { id: 'missing', parent: null, root: 'missing' },
+        { id: 'empty', parent: null, root: 'empty', path: [] },
+      ],
+    }));
+
+    const result = await readPersonalRelayLineageWithWitnesses({ execute } as never, user, [
+      'missing',
+      'empty',
+    ]);
+
+    expect(result.size).toBe(0);
+  });
+
   it('resolves lineage witnesses deeper than the cache limit but leaves them uncached', async () => {
     const deep = lineage('leaf', 'root', PERSONAL_LINEAGE_CACHE_MAX_ENTRY_WITNESS_NODES + 1);
     const execute = vi.fn(async () => ({

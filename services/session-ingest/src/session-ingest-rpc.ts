@@ -158,7 +158,7 @@ import {
   assertHostedWorkspaceSessionDeletable as checkHostedWorkspaceSessionDeletable,
   deleteHostedWorkspaceSessionRows,
   HostedWorkspaceSessionDeleteError,
-  removeWorkspaceSessionTabs,
+  removeWorkspaceSessionTabsBatch,
 } from './services/hosted-workspace-session';
 import { clearSessionLocalState } from './services/session-local-state';
 import { drainSessionErases } from './services/session-erasure';
@@ -2419,7 +2419,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       );
       const [row] = await tx.select().from(cli_sessions_v2).where(owned).limit(1).for('update');
       if (!row) return undefined;
-      await removeWorkspaceSessionTabs(tx, parsed.kiloUserId, row);
+      await removeWorkspaceSessionTabsBatch(tx, parsed.kiloUserId, [row]);
       await tx.delete(cli_sessions_v2).where(owned);
       await removeDeletedSessionsFromManifests(tx, [row], lockedManifests);
       return row;

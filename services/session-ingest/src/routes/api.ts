@@ -150,7 +150,7 @@ import {
 import {
   lockAndAssertWorkspaceRootSurvives,
   HostedWorkspaceSessionDeleteError,
-  removeWorkspaceSessionTabs,
+  removeWorkspaceSessionTabsBatch,
   lockSessionWorkspaces,
 } from '../services/hosted-workspace-session';
 import { lockScopedUploadAccess } from '../ingest/scoped-upload';
@@ -832,7 +832,7 @@ async function deleteOwnedLeafSession(
       await revokeSessionShareGenerations(tx, { kiloUserId, sessionIds: [sessionId] });
       await tx.delete(cli_sessions_v2).where(ownedSession);
       if (leaf.cloud_agent_worktree_id != null) {
-        await removeWorkspaceSessionTabs(tx, kiloUserId, leaf);
+        await removeWorkspaceSessionTabsBatch(tx, kiloUserId, [leaf]);
       }
       await removeDeletedSessionsFromManifests(tx, [leaf], lockedManifests);
       return { kind: 'deleted', kiloUserId, leaf } as const;
@@ -1413,9 +1413,7 @@ api.delete('/session/:sessionId', async c => {
       const workspaceSessions = deletedRows.filter(row => row.cloud_agent_worktree_id != null);
       if (workspaceSessions.length > 0) {
         await lockSessionWorkspaces(tx, kiloUserId, workspaceSessions);
-        for (const row of workspaceSessions) {
-          await removeWorkspaceSessionTabs(tx, kiloUserId, row);
-        }
+        await removeWorkspaceSessionTabsBatch(tx, kiloUserId, workspaceSessions);
       }
       if (deletionTarget) {
         await lockAndAssertWorkspaceRootSurvives(tx, {

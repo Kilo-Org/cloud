@@ -1209,6 +1209,8 @@ async function settleIdentity(
         })
       );
       if (settled instanceof Response) return settled;
+      if (settled.outcome === 'invalid_code' || settled.outcome === 'invalid_link')
+        return refusal('invalid_code', 'that code is not right');
       if (settled.outcome !== 'signed_in') return signInRefusal(settled.outcome);
       return settledSessionOf(settled.signedIn);
     } catch (error) {
@@ -1290,8 +1292,11 @@ function flowRefusal(outcome: Exclude<CompleteFlowResult['outcome'], 'signed_in'
 }
 
 /** A refused email code settlement. */
-function signInRefusal(outcome: AccountRefusal): Response {
+function signInRefusal(outcome: AccountRefusal | 'invalid_code' | 'invalid_link'): Response {
   switch (outcome) {
+    case 'invalid_code':
+    case 'invalid_link':
+      return refusal('invalid_code', 'that code is not right');
     case 'sso_required':
       return refusal('sso_required', 'the address signs in through its organization');
     case 'account_blocked':

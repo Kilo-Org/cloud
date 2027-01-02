@@ -16,6 +16,7 @@ import {
   signInWithMethod,
 } from '../identity-settlement';
 import { lockReplacedSession } from '../../bff/session-end';
+import { consumeEmailChallenge } from '../email/store';
 import type {
   BeginSignUpInput,
   CompleteSignUpInput,
@@ -54,6 +55,14 @@ export async function beginSignUp(
   tx: UtsDb,
   input: BeginSignUpInput
 ): Promise<{ id: string; secret: string } | null> {
+  if (input.emailChallenge !== undefined) {
+    const consumed = await consumeEmailChallenge(
+      tx,
+      input.emailChallenge.id,
+      input.emailChallenge.method
+    );
+    if (!consumed) return null;
+  }
   if (
     input.provider === 'openai' &&
     input.providerIssuer != null &&

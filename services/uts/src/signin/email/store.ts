@@ -330,6 +330,34 @@ export async function readRecoveryDeadline(tx: UtsDb, input: RecoveryDeadlineInp
   return row === undefined ? undefined : new Date(row.expiresAt);
 }
 
+/**
+ * Consumes an open deferred email challenge in the caller's transaction. Conditional on the
+ * challenge still being open for a sign-in purpose, unexpired, and (for codes) carrying a code
+ * hash, so a concurrent settlement lets at most one caller win.
+ */
+export async function consumeEmailChallenge(
+  tx: UtsDb,
+  id: string,
+  method: (typeof EMAIL_SIGN_IN_METHODS)[number]
+): Promise<boolean> {
+  const consumed = await tx
+    .update(emailCodes)
+    .set({ status: 'consumed', consumedAt: now })
+    .where(
+      and(
+        eq(emailCodes.id, id),
+        inArray(emailCodes.purpose, EMAIL_SIGN_IN_PURPOSES),
+        method === 'email_code'
+          ? eq(emailCodes.status, 'pending')
+          : inArray(emailCodes.status, EMAIL_CODE_OPEN_STATUSES),
+        method === 'email_code' ? isNotNull(emailCodes.codeHash) : undefined,
+        gt(emailCodes.expiresAt, now)
+      )
+    )
+    .returning({ id: emailCodes.id });
+  return consumed.length > 0;
+}
+
 export async function verifyEmailCode(
   tx: UtsDb,
   input: VerifyCodeInput,
@@ -473,7 +501,9 @@ export async function verifyEmailCode(
   }
   if (proof.mailboxRecovery !== null && (!bound || !input.redeemOnly))
     return { outcome: 'invalid_code', entriesLeft: 0, returnTo: null, bound: false };
-  await tx.update(c).set({ status: 'consumed', consumedAt: now }).where(eq(c.id, row.id));
+  const deferConsume = input.redeemOnly === true && input.deferConsume === true;
+  if (!deferConsume)
+    await tx.update(c).set({ status: 'consumed', consumedAt: now }).where(eq(c.id, row.id));
   if (input.redeemOnly)
     return {
       outcome: 'redeemed_email',
@@ -482,6 +512,7 @@ export async function verifyEmailCode(
       turnstilePassed: proof.turnstilePassed,
       bound,
       ...(proof.mailboxRecovery === null ? {} : { mailboxRecovery: proof.mailboxRecovery }),
+      ...(deferConsume ? { challengeId: row.id } : {}),
     };
   return finishEmailSignIn(tx, input, proof, 'email_code', undefined, sso);
 }
@@ -530,10 +561,12 @@ export async function completeEmailLink(
   // name that browser's device code): it lands on the signed-in path, as an unbound code entry
   // does instead of its start's path.
   const returnTo = bound ? proof.returnTo : UTS_SIGNED_IN_PATH;
-  await tx
-    .update(emailCodes)
-    .set({ status: 'consumed', consumedAt: now })
-    .where(eq(emailCodes.id, row.id));
+  const deferConsume = input.redeemOnly === true && input.deferConsume === true;
+  if (!deferConsume)
+    await tx
+      .update(emailCodes)
+      .set({ status: 'consumed', consumedAt: now })
+      .where(eq(emailCodes.id, row.id));
   if (input.redeemOnly)
     return {
       outcome: 'redeemed_email',
@@ -542,6 +575,7 @@ export async function completeEmailLink(
       turnstilePassed: proof.turnstilePassed,
       bound,
       ...(proof.mailboxRecovery === null ? {} : { mailboxRecovery: proof.mailboxRecovery }),
+      ...(deferConsume ? { challengeId: row.id } : {}),
     };
   return finishEmailSignIn(tx, input, { ...proof, returnTo }, 'email_link', undefined, sso);
 }

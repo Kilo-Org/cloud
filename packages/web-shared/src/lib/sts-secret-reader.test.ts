@@ -24,7 +24,12 @@ import {
   readServerSecrets,
   serverSecretFromSts,
 } from '@kilocode/web-shared/lib/server-secret';
-import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
+import {
+  markStsTransportLoadFailure,
+  StsSecretReadConfigError,
+  stsSecretReadFailureReason,
+} from '@kilocode/web-shared/lib/sts-secret-read-failure';
+import type * as StsSecretReadFailure from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import {
   createStsSecretRead,
   installStsSecretRead,
@@ -285,6 +290,29 @@ describe('lazyStsSecretReader', () => {
     expect(jest.getTimerCount()).toBe(0);
     await expect(read('A')).resolves.toBe(DELIVERED);
     expect(load).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('the STS read failure marks', () => {
+  it('are shared with another module instance of the reader', async () => {
+    let other: typeof StsSecretReadFailure | undefined;
+    // Next.js loads the instrumentation and a route as separate module instances.
+    await jest.isolateModulesAsync(async () => {
+      other = await import('@kilocode/web-shared/lib/sts-secret-read-failure');
+    });
+    if (other === undefined) throw new Error('Expected an isolated module instance');
+
+    const loaded = new Error('The STS secret transport did not load in time');
+    markStsTransportLoadFailure(loaded);
+    expect(other.stsSecretReadFailureReason(loaded)).toBe('load');
+
+    const replaced = new Error('The Web token signer is not configured');
+    other.markStsSecretReadFailure(replaced, 'config');
+    expect(stsSecretReadFailureReason(replaced)).toBe('config');
+
+    // A config error from the other layer's own class instance is classified without instanceof.
+    const misconfigured = new other.StsSecretReadConfigError('no STS environment for this build');
+    expect(stsSecretReadFailureReason(misconfigured)).toBe('config');
   });
 });
 

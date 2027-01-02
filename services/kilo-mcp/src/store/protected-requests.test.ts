@@ -369,6 +369,52 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
     });
   });
 
+  it('keeps invalidated precedence over expiry for the owner', async () => {
+    const secret = enroll();
+    const request = await createRequest();
+    const wrongCode = wrongCodeFor(await totpCode(secret, NOW_MS));
+    for (let attempt = 0; attempt < MAX_OTP_ATTEMPTS; attempt++) {
+      await claim(request.id, wrongCode);
+    }
+
+    expect(await store.peekProtectedRequest(request.id, 'session-1', AFTER_REQUEST_TTL)).toEqual({
+      status: 'invalidated',
+    });
+    expect(
+      await claim(request.id, await totpCode(secret, Date.parse(AFTER_REQUEST_TTL)), {
+        nowIso: AFTER_REQUEST_TTL,
+      })
+    ).toEqual({ status: 'invalidated' });
+  });
+
+  it('refuses a claim from another admin in the same session with the uniform refusal', async () => {
+    const request = await createRequest();
+    expect(await claim(request.id, '123456', { kiloUserId: 'admin-2' })).toEqual({
+      status: 'not_pending',
+    });
+    expect(await store.peekProtectedRequest(request.id, 'session-1', NOW)).toEqual({
+      status: 'pending',
+    });
+  });
+
+  it('preserves last_used_step for replay detection after a lockout expires', async () => {
+    const secret = enroll();
+    const code = await totpCode(secret, NOW_MS);
+    const first = await createRequest();
+    expect((await claim(first.id, code)).status).toBe('ok');
+
+    db.prepare('UPDATE mcp_admin_authenticators SET failed_attempts = ?').run(MAX_OTP_FAILURES);
+    db.prepare('UPDATE mcp_admin_authenticators SET locked_until = ?').run(
+      '2026-09-16T12:00:01.000Z'
+    );
+
+    const twoSecondsLater = '2026-09-16T12:00:02.000Z';
+    const second = await createRequest();
+    expect(await claim(second.id, code, { nowIso: twoSecondsLater })).toEqual({
+      status: 'reused_code',
+    });
+  });
+
   it('answers not_pending for a used request', async () => {
     const secret = enroll();
     const code = await totpCode(secret, NOW_MS);

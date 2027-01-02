@@ -322,30 +322,21 @@ export class KiloMcpOAuthStore
     | { status: 'gone' }
     | { status: 'locked'; retryAfterSeconds: number }
   > {
-    const row = this.db
-      .select()
-      .from(mcpProtectedRequests)
-      .where(and(eq(mcpProtectedRequests.id, id), eq(mcpProtectedRequests.session_id, sessionId)))
-      .get();
+    const lookup = this.lookupProtectedRequest(id, sessionId, nowIso);
     // An unknown id, another session's id and an already-used row answer the
     // uniform `gone`. The owning connection already holds the id, so telling it
     // why its own request is no longer submittable discloses nothing new.
-    if (!row || row.status === 'used') {
+    if (lookup.status === 'missing') {
       return { status: 'gone' };
     }
-    // Same order as `claimProtectedRequest`, so a peek and a claim agree on a
-    // row that is both cancelled and past its TTL.
-    if (row.status === 'invalidated') {
-      return { status: 'invalidated' };
-    }
-    if (row.expires_at <= nowIso) {
-      return { status: 'expired' };
+    if (lookup.status === 'invalidated' || lookup.status === 'expired') {
+      return { status: lookup.status };
     }
     // The account-wide wrong-code lock follows the owner, not the row, so a
     // fresh request cannot sidestep it. Reporting it here lets the handler
     // refuse before it spends an upstream admin re-check on a locked account;
     // `claimProtectedRequest` checks it again for the peek/claim race.
-    const lock = this.authenticatorLockState(row.kilo_user_id, nowIso);
+    const lock = this.authenticatorState(lookup.row.kilo_user_id, nowIso);
     if (lock.locked) {
       return { status: 'locked', retryAfterSeconds: lock.retryAfterSeconds };
     }
@@ -409,30 +400,24 @@ export class KiloMcpOAuthStore
     input: { id: string; sessionId: string; kiloUserId: string; nowIso: string },
     verification: TotpVerification | null
   ): OtpSubmitOutcome {
-    const row = this.db
-      .select()
-      .from(mcpProtectedRequests)
-      .where(
-        and(
-          eq(mcpProtectedRequests.id, input.id),
-          eq(mcpProtectedRequests.session_id, input.sessionId)
-        )
-      )
-      .get();
+    const lookup = this.lookupProtectedRequest(
+      input.id,
+      input.sessionId,
+      input.nowIso,
+      input.kiloUserId
+    );
     // An unknown id, another session's id, another admin's id and an
     // already-used row share one uniform refusal that names no path, kind,
     // client or owner: enumerating ids learns nothing.
-    if (!row || row.status === 'used' || row.kilo_user_id !== input.kiloUserId) {
+    if (lookup.status === 'missing') {
       return { status: 'not_pending' };
     }
     // Only the owner reaches the informative answers below; they already hold
     // the id and the row, so nothing new is disclosed.
-    if (row.status === 'invalidated') {
-      return { status: 'invalidated' };
+    if (lookup.status === 'invalidated' || lookup.status === 'expired') {
+      return { status: lookup.status };
     }
-    if (row.expires_at <= input.nowIso) {
-      return { status: 'expired' };
-    }
+    const { row } = lookup;
     if (!verification) {
       return { status: 'no_authenticator' };
     }
@@ -441,15 +426,14 @@ export class KiloMcpOAuthStore
     // a holder of an opted-in grant keep guessing; this count is on the
     // authenticator and survives a new request. A live lock refuses even a
     // correct code, and an expired lock starts a fresh window.
-    const lock = this.authenticatorLockState(input.kiloUserId, input.nowIso);
+    const lock = this.authenticatorState(input.kiloUserId, input.nowIso);
     if (lock.locked) {
       return { status: 'locked', retryAfterSeconds: lock.retryAfterSeconds };
     }
     // A code from the recorded step or an earlier one is a replay of an
     // already-accepted execution code and must never run a second call.
     if (verification.ok) {
-      const lastUsedStep = this.lastUsedStep(input.kiloUserId);
-      if (lastUsedStep !== null && verification.step <= lastUsedStep) {
+      if (lock.lastUsedStep !== null && verification.step <= lock.lastUsedStep) {
         return { status: 'reused_code' };
       }
     }
@@ -509,31 +493,61 @@ export class KiloMcpOAuthStore
     return { status: 'ok', path: row.path, inputJson: row.input_json };
   }
 
-  /** The admin's recorded single-use step, or null when none has been accepted. */
-  private lastUsedStep(kiloUserId: string): number | null {
-    return (
-      this.db
-        .select({ last_used_step: mcpAdminAuthenticators.last_used_step })
-        .from(mcpAdminAuthenticators)
-        .where(eq(mcpAdminAuthenticators.kilo_user_id, kiloUserId))
-        .get()?.last_used_step ?? null
-    );
+  /**
+   * Resolve a protected request by id and session, applying the terminal-status
+   * precedence shared by peek and claim: missing/used(/wrong owner) before
+   * invalidated before expired before pending.
+   */
+  private lookupProtectedRequest(
+    id: string,
+    sessionId: string,
+    nowIso: string,
+    kiloUserId?: string
+  ):
+    | { status: 'missing' }
+    | {
+        status: 'invalidated' | 'expired' | 'pending';
+        row: typeof mcpProtectedRequests.$inferSelect;
+      } {
+    const row = this.db
+      .select()
+      .from(mcpProtectedRequests)
+      .where(and(eq(mcpProtectedRequests.id, id), eq(mcpProtectedRequests.session_id, sessionId)))
+      .get();
+    if (
+      !row ||
+      row.status === 'used' ||
+      (kiloUserId !== undefined && row.kilo_user_id !== kiloUserId)
+    ) {
+      return { status: 'missing' };
+    }
+    if (row.status === 'invalidated') {
+      return { status: 'invalidated', row };
+    }
+    if (row.expires_at <= nowIso) {
+      return { status: 'expired', row };
+    }
+    return { status: 'pending', row };
   }
 
   /**
-   * The authenticator's account-wide wrong-code state at `nowIso`. A
-   * `locked_until` still in the future locks the gate; an expired one starts a
-   * fresh window with no carried-over failures, so waiting out the lockout is
-   * not punished with an immediate re-lock on the next mistype.
+   * The authenticator's account-wide wrong-code and replay state at `nowIso`.
+   * A `locked_until` still in the future locks the gate; an expired one starts
+   * a fresh window with no carried-over failures, so waiting out the lockout is
+   * not punished with an immediate re-lock on the next mistype. `lastUsedStep`
+   * is always the recorded single-use step, independent of lock state.
    */
-  private authenticatorLockState(
+  private authenticatorState(
     kiloUserId: string,
     nowIso: string
-  ): { locked: false; failures: number } | { locked: true; retryAfterSeconds: number } {
+  ):
+    | { locked: false; failures: number; lastUsedStep: number | null }
+    | { locked: true; retryAfterSeconds: number } {
     const row = this.db
       .select({
         failed_attempts: mcpAdminAuthenticators.failed_attempts,
         locked_until: mcpAdminAuthenticators.locked_until,
+        last_used_step: mcpAdminAuthenticators.last_used_step,
       })
       .from(mcpAdminAuthenticators)
       .where(eq(mcpAdminAuthenticators.kilo_user_id, kiloUserId))
@@ -543,9 +557,13 @@ export class KiloMcpOAuthStore
       if (remainingMs > 0) {
         return { locked: true, retryAfterSeconds: Math.ceil(remainingMs / 1000) };
       }
-      return { locked: false, failures: 0 };
+      return { locked: false, failures: 0, lastUsedStep: row.last_used_step ?? null };
     }
-    return { locked: false, failures: row?.failed_attempts ?? 0 };
+    return {
+      locked: false,
+      failures: row?.failed_attempts ?? 0,
+      lastUsedStep: row?.last_used_step ?? null,
+    };
   }
 
   async getRefreshToken(hash: string, nowIso: string) {

@@ -137,8 +137,7 @@ export function UsageContent({
   const seriesErrorView =
     usage.seriesError === null ? null : selectUsageErrorView(usage.seriesError);
   const showsUsers = scopeIncludesUserDimension(scope);
-  const showActiveUsers =
-    scope.kind === 'all-organizations' || (scope.kind === 'organization' && scope.orgWide);
+  const showActiveUsers = scope.kind === 'all-organizations' || showsUsers;
   const projectLabels = useMemo(
     () =>
       projectDisplayLabels(

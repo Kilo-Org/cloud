@@ -46,6 +46,7 @@ import {
   type UsageSuggestionIndexRow,
 } from './usage-filters';
 import { selectUsageErrorView } from './usage-error-view';
+import { singleOrgIdForUserLabels } from './usage-scope';
 import {
   estimateStackedListHeight,
   normalizeFontScale,
@@ -169,9 +170,7 @@ export function UsageFilterSheetView({
   }, [visible]);
   const isPresented = visible || sheetPresented;
   const organizationId =
-    isPresented && dimension === 'user' && scope.kind === 'organization' && scope.orgWide
-      ? scope.organizationId
-      : null;
+    isPresented && dimension === 'user' ? singleOrgIdForUserLabels(scope) : null;
   const orgWithMembers = useOrgWithMembers(organizationId);
   const memberLabels = useMemo(
     () => (isPresented ? buildUsageUserLabelMap(orgWithMembers.data?.members) : EMPTY_USER_LABELS),

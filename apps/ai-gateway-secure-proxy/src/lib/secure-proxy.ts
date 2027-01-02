@@ -207,7 +207,7 @@ async function forward(request: Request, deps: ForwardDeps): Promise<Response> {
   }
 
   if (isRedirect(response)) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     console.error('[secure-proxy] Upstream responded with a redirect', {
       upstreamHost,
       status: response.status,

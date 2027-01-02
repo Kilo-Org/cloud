@@ -1198,7 +1198,8 @@
       "files": [
         "packages/worker-utils/src/**/*.ts",
         "packages/web-shared/src/**/*.ts",
-        "services/audit-relay/src/**/*.ts"
+        "services/audit-relay/src/**/*.ts",
+        "apps/ai-gateway-secure-proxy/src/**/*.ts"
       ],
       "excludeFiles": [
         "**/*.test.ts",

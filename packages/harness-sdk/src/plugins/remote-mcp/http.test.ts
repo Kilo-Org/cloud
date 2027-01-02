@@ -101,6 +101,7 @@ const blockedTargets: readonly string[] = [
   `https://${bracket('', '', `ffff:${loopbackDestination}`)}/mcp`,
   `https://${bracket('', '', `ffff:${ipv4(192, 0, 2, 1)}`)}/mcp`,
   `https://${bracket('2001', '100', '', '1')}/mcp`,
+  `https://${bracket('2001', 'db8', '', '1')}/mcp`,
   `https://${bracket('2002', '7f00', '1', '', '')}/mcp`,
   `https://${bracket('3fff', '', '1')}/mcp`,
   `https://${bracket('64', 'ff9b', '', '7f00', '1')}/mcp`,

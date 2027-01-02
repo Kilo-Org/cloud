@@ -171,9 +171,10 @@ const isGlobalUnicastIPv6 = (first: number): boolean =>
   (first & IPV6_GLOBAL_UNICAST_MASK) === IPV6_GLOBAL_UNICAST_PREFIX;
 
 const isBlockedIPv6 = (first: number, second: number): boolean => {
-  // IETF Protocol Assignments (2001::/23), 6to4 (2002::/16), and 3fff::/20.
+  // IETF Protocol Assignments (2001::/23), documentation (2001:db8::/32),
+  // 6to4 (2002::/16), and 3fff::/20.
   if (first === 8_193) {
-    return (second & 0xfe00) === 0;
+    return second === 3_512 || (second & 0xfe00) === 0;
   }
   if (first === 8_194) {
     return true;

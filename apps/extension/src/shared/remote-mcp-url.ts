@@ -42,11 +42,8 @@ export const isNonPublicHostname = (rawHostname: string): boolean => {
   if (isPrivateHostname(hostname)) {
     return true;
   }
-  if (isIpAddress(hostname)) {
+  if (isIpAddress(hostname) || hostname.includes(':')) {
     return !isPublicIp(hostname);
-  }
-  if (hostname.includes(':')) {
-    return true;
   }
   return !hostname.includes('.');
 };

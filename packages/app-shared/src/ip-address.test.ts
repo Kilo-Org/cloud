@@ -130,10 +130,14 @@ describe('isIpAddress', () => {
     }
   );
 
-  it.each(['', dotted(256, 0, 0, 1), dotted(1, 2, 3), '2001:db8:::1', 'example.com'])(
-    'rejects non-literal %j',
-    value => {
-      expect(isIpAddress(value)).toBe(false);
-    }
-  );
+  it.each([
+    '',
+    dotted(256, 0, 0, 1),
+    dotted(1, 2, 3),
+    '2001:db8:::1',
+    '::ffff:127.0.0.1',
+    'example.com',
+  ])('rejects non-literal %j', value => {
+    expect(isIpAddress(value)).toBe(false);
+  });
 });

@@ -156,7 +156,11 @@ function matchesIpv6Prefix(address: readonly number[], prefix: Ipv6PrefixCheck):
 }
 
 export function isIpAddress(value: string): boolean {
-  return ipv4Pattern.test(value) || parseIpv6(value) !== null;
+  if (ipv4Pattern.test(value)) return true;
+  // Dotted IPv4-in-IPv6 literals are parsed for range classification, but the
+  // literal predicate has historically rejected them.
+  if (normalizeIpLiteral(value).includes('.')) return false;
+  return parseIpv6(value) !== null;
 }
 
 /** Hostname suffixes that name private, loopback, or reserved name spaces. */

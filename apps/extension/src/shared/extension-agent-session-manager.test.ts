@@ -2716,10 +2716,10 @@ describe('createExtensionAgentSessionManager', () => {
       expect(data.gitBranch).toBe('fallback-branch');
     });
 
-    it('retries on NOT_FOUND and succeeds on a later attempt', async () => {
+    it('fails fast on NOT_FOUND without retrying', async () => {
       const trpc = makeTrpcMock();
-      vi.spyOn(trpc.cliSessionsV2.getWithRuntimeState, 'query')
-        .mockRejectedValueOnce(notFoundError())
+      const query = vi
+        .spyOn(trpc.cliSessionsV2.getWithRuntimeState, 'query')
         .mockRejectedValueOnce(notFoundError())
         .mockResolvedValue({
           associatedPr: null,
@@ -2735,8 +2735,8 @@ describe('createExtensionAgentSessionManager', () => {
         });
       const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
       createExtensionAgentSessionManager(opts);
-      const data = await capturedConfig!.fetchSession(SESSION_ID);
-      expect(data.title).toBe('found');
+      await expect(capturedConfig!.fetchSession(SESSION_ID)).rejects.toThrow('Session not found');
+      expect(query).toHaveBeenCalledTimes(1);
     });
   });
 });

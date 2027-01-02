@@ -26,6 +26,10 @@ import type {
   TransportSendPayload,
 } from './transport';
 import { modelRefsEqual } from './remote-model-catalog';
+import {
+  FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS,
+  SPAWNED_NOT_FOUND_MAX_ATTEMPTS,
+} from './session-fetch';
 import type {
   ModelRef,
   ModelSelection,
@@ -884,9 +888,6 @@ export type SpawnedSessionOpenOptions = {
   /** Cap on NOT_FOUND retries per spawned session, so a missing row still surfaces. */
   maxAttempts?: number;
 };
-
-const DEFAULT_SPAWNED_RETRY_DELAY_MS = 1_000;
-const DEFAULT_SPAWNED_MAX_ATTEMPTS = 10;
 
 /**
  * Terminal not-available text for a session the backend answered 404, used by
@@ -3114,7 +3115,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
       spawnedSessions.delete(kiloSessionId);
       return false;
     }
-    const maxAttempts = options.maxAttempts ?? DEFAULT_SPAWNED_MAX_ATTEMPTS;
+    const maxAttempts = options.maxAttempts ?? SPAWNED_NOT_FOUND_MAX_ATTEMPTS;
     if (spawned.attempts >= maxAttempts) {
       spawnedSessions.delete(kiloSessionId);
       return false;
@@ -3150,7 +3151,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
    * or the retry budget runs out.
    */
   function scheduleSpawnedRetry(open: SessionOpen): void {
-    const delay = config.spawnedSessionOpen?.retryDelayMs ?? DEFAULT_SPAWNED_RETRY_DELAY_MS;
+    const delay = config.spawnedSessionOpen?.retryDelayMs ?? FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS;
     clearSpawnedRetry(open.kiloSessionId);
     spawnedRetryTimers.set(
       open.kiloSessionId,

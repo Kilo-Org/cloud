@@ -3,7 +3,6 @@ import type { createTRPCClient } from '@trpc/client';
 import {
   createBrowserLifecycleHooks,
   createSessionManager,
-  fetchSessionWithNotFoundRetry,
   requestCloudAgentStreamTicket,
 } from '@kilocode/cloud-agent-sdk';
 import { sessionSnapshotPageOutcomeFromMessagesPage } from '@kilocode/cloud-agent-sdk/snapshot-page';
@@ -974,11 +973,7 @@ class ExtensionSessionLookup {
   async fetchSession(kiloSessionId: KiloSessionId): Promise<FetchedSessionData> {
     const { epoch } = this;
     const cachedMetadata = this.takeSessionMetadata(kiloSessionId);
-    const sessionResult =
-      cachedMetadata ??
-      (await fetchSessionWithNotFoundRetry(kiloSessionId, {
-        query: id => this.querySessionMetadata(id),
-      }));
+    const sessionResult = cachedMetadata ?? (await this.querySessionMetadata(kiloSessionId));
     if (epoch === this.epoch) {
       if (
         sessionResult.cloud_agent_session_id !== null &&
@@ -1118,7 +1113,7 @@ interface CreateExtensionAgentSessionManagerOptions {
  * prepare / initiate / fetchSession patterns into extension-owned code with:
  * - injected `trpcClient`, `organizationId`, `getToken`, and `apiBaseUrl`
  * - `createBrowserLifecycleHooks` for extension-side panel lifecycle
- * - shared `readFetchSessionErrorCode` and NOT_FOUND retry from the SDK
+ * - shared `readFetchSessionErrorCode` from the SDK; manager owns NOT_FOUND retries
  * - extension-owned page-adapter for paged snapshots
  */
 export function createExtensionAgentSessionManager({

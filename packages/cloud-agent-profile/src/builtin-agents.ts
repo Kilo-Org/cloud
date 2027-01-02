@@ -1,8 +1,12 @@
-import { BUILTIN_AGENT_MODES, type BuiltinAgentMode } from '@kilocode/app-shared/agent-profile';
+import {
+  BUILTIN_AGENT_MODES,
+  RUNTIME_LIMITS,
+  type BuiltinAgentMode,
+} from '@kilocode/app-shared/agent-profile';
 import * as z from 'zod';
 
-export const MAX_BUILTIN_AGENT_MODEL_LENGTH = 200;
-export const MAX_BUILTIN_AGENT_VARIANT_LENGTH = 50;
+export const MAX_BUILTIN_AGENT_MODEL_LENGTH = RUNTIME_LIMITS.MAX_RUNTIME_AGENT_MODEL_LENGTH;
+export const MAX_BUILTIN_AGENT_VARIANT_LENGTH = RUNTIME_LIMITS.MAX_RUNTIME_AGENT_VARIANT_LENGTH;
 
 export type CloudAgentBuiltinAgentDefinition = {
   slug: string;

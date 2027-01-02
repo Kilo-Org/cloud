@@ -444,7 +444,7 @@ test('format record carries family counts', () => {
   );
   assert.equal(record.counts.web, 72);
   assert.equal(record.counts['cloud-agent'], 69);
-  assert.equal(record.counts.db, 4);
+  assert.equal(record.counts.db, 5);
   assert.equal(record.counts.mobile, 29);
   assert.equal(record.counts.extension, 6);
 });

@@ -1850,7 +1850,8 @@ const CASES = [
       const db = rowsByFamily(doc, 'test-scripts-db').sort();
       assert.deepEqual(db, [
         'test-scripts-db/container-usage',
-        'test-scripts-db/session-ingest-do',
+        'test-scripts-db/session-ingest-do-1',
+        'test-scripts-db/session-ingest-do-2',
         'test-scripts-db/session-ingest-pg',
         'test-scripts-db/worker-utils',
       ]);

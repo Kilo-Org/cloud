@@ -297,7 +297,7 @@ jobs:
             fi
           fi
           if [ "$TEST_SCRIPTS_DB" = "true" ]; then
-            test_scripts_db_suites='["container-usage","session-ingest-do","session-ingest-pg","worker-utils"]'
+            test_scripts_db_suites='["container-usage","session-ingest-do-1","session-ingest-do-2","session-ingest-pg","worker-utils"]'
           else
             test_scripts_db_suites=$(jq -c '
               (if .full == true then [] else (.packages // []) end) as $packages |
@@ -305,7 +305,7 @@ jobs:
               ($packages | contains(["cloudflare-session-ingest"])) as $session |
               [
                 (if $meter then "container-usage" else empty end),
-                (if $session then "session-ingest-do", "session-ingest-pg" else empty end),
+                (if $session then "session-ingest-do-1", "session-ingest-do-2", "session-ingest-pg" else empty end),
                 (if ($meter or $session) then "worker-utils" else empty end)
               ]' <<< "$affected")
           fi
@@ -1578,7 +1578,7 @@ jobs:
             container-usage)
               args=(--filter 'container-usage-meter...' --filter '@kilocode/db...' --filter kilocode-monorepo)
               ;;
-            session-ingest-do)
+            session-ingest-do-1|session-ingest-do-2)
               args=(--filter 'cloudflare-session-ingest...' --filter 'notifications...' --filter 'cloudflare-security-auto-analysis...')
               ;;
             session-ingest-pg)
@@ -1598,9 +1598,13 @@ jobs:
         if: matrix.suite == 'container-usage' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true')
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter container-usage-meter test:postgres
 
-      - name: Run Session Ingest Durable Object regressions
-        if: matrix.suite == 'session-ingest-do' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true')
-        run: pnpm --filter cloudflare-session-ingest run test:integration
+      - name: Run Session Ingest Durable Object regressions (1/2)
+        if: matrix.suite == 'session-ingest-do-1' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true')
+        run: pnpm --filter cloudflare-session-ingest run test:integration --shard=1/2
+
+      - name: Run Session Ingest Durable Object regressions (2/2)
+        if: matrix.suite == 'session-ingest-do-2' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true')
+        run: pnpm --filter cloudflare-session-ingest run test:integration --shard=2/2
 
       - name: Run Session Ingest Postgres tests
         if: matrix.suite == 'session-ingest-pg' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true')

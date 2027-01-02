@@ -3594,7 +3594,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   );
   assert.ok(
     affectedStep.run.includes(
-      `test_scripts_db_suites='["container-usage","session-ingest-do","session-ingest-pg","worker-utils"]'`
+      `test_scripts_db_suites='["container-usage","session-ingest-do-1","session-ingest-do-2","session-ingest-pg","worker-utils"]'`
     ),
     'the data filter selects every DB suite'
   );
@@ -3602,8 +3602,8 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   assert.match(affectedStep.run, /contains\(\["cloudflare-session-ingest"\]\)/);
   assert.match(
     affectedStep.run,
-    /if \$session then "session-ingest-do", "session-ingest-pg" else empty end/,
-    'the session-ingest suites run as two parallel rows'
+    /if \$session then "session-ingest-do-1", "session-ingest-do-2", "session-ingest-pg" else empty end/,
+    'the session-ingest suites run as three parallel rows'
   );
   assert.match(affectedStep.run, /if \(\$meter or \$session\) then "worker-utils" else empty end/);
   assert.match(affectedStep.run, /echo "test_scripts_db_suites=\$test_scripts_db_suites"/);
@@ -3694,7 +3694,8 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     'the meter suite reads its filter and the detector answer'
   );
   for (const [name, suite] of [
-    ['Run Session Ingest Durable Object regressions', 'session-ingest-do'],
+    ['Run Session Ingest Durable Object regressions (1/2)', 'session-ingest-do-1'],
+    ['Run Session Ingest Durable Object regressions (2/2)', 'session-ingest-do-2'],
     ['Run Session Ingest Postgres tests', 'session-ingest-pg'],
   ]) {
     assert.equal(
@@ -3703,6 +3704,16 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
       `${name}: gated on the data filter, its matrix suite, and the detector answer`
     );
   }
+  assert.equal(
+    dbStep('Run Session Ingest Durable Object regressions (1/2)').run,
+    'pnpm --filter cloudflare-session-ingest run test:integration --shard=1/2',
+    'the first durable object shard forwards its shard selector'
+  );
+  assert.equal(
+    dbStep('Run Session Ingest Durable Object regressions (2/2)').run,
+    'pnpm --filter cloudflare-session-ingest run test:integration --shard=2/2',
+    'the second durable object shard forwards its shard selector'
+  );
   assert.equal(
     dbStep('Run Session Ingest Postgres tests').run,
     'NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-ingest test:postgres',
@@ -3758,7 +3769,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
       "--filter 'container-usage-meter...' --filter '@kilocode/db...' --filter kilocode-monorepo",
     ],
     [
-      'session-ingest-do',
+      'session-ingest-do-1|session-ingest-do-2',
       "--filter 'cloudflare-session-ingest...' --filter 'notifications...' --filter 'cloudflare-security-auto-analysis...'",
     ],
     [

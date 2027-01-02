@@ -1,4 +1,4 @@
-/* eslint-disable max-classes-per-file, vitest/no-hooks -- pool reset and mock reset must run before every test */
+/* eslint-disable max-classes-per-file, max-lines, vitest/no-hooks -- pool reset and mock reset must run before every test */
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 // Static despite the vi.mock below: vitest applies the mock before these bindings are used.
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -76,6 +76,10 @@ vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => {
 });
 
 // eslint-disable-next-line import/first
+import { getDefaultStore } from 'jotai';
+// eslint-disable-next-line import/first
+import { clearPerConversationAtoms, remoteMcpStoreAtom } from './agent-chat-atoms';
+// eslint-disable-next-line import/first
 import { callRemoteMcpTool, clearRemoteMcpSessionPool } from './remote-mcp-client';
 
 // eslint-disable-next-line promise/prefer-await-to-then, @typescript-eslint/no-unsafe-type-assertion
@@ -115,6 +119,7 @@ const createStorage = (servers: readonly RemoteMcpServer[]): RemoteMcpStorageAre
 
 describe('remote MCP tool call against an OAuth server', () => {
   beforeEach(() => {
+    clearPerConversationAtoms();
     clearRemoteMcpSessionPool();
     mocks.connect.mockReset();
     mocks.callTool.mockReset();
@@ -291,5 +296,25 @@ describe('remote MCP tool call against an OAuth server', () => {
       lastError: NEEDS_CREDENTIALS_MESSAGE,
       status: 'needs_auth',
     });
+  });
+
+  it('publishes needs_auth into the shared remote MCP store', async () => {
+    mocks.connect.mockRejectedValueOnce(new UnauthorizedError('needs sign-in'));
+    const storage = createStorage([oauthServer]);
+    const store = getDefaultStore();
+    store.set(remoteMcpStoreAtom, { servers: [oauthServer] });
+
+    const result = await callRemoteMcpTool({
+      arguments: {},
+      fetch: noopFetch,
+      route,
+      server: oauthServer,
+      storageArea: storage,
+    });
+
+    expect(result).toMatchObject({ isError: true });
+    expect(store.get(remoteMcpStoreAtom).servers).toStrictEqual([
+      { ...oauthServer, lastError: NEEDS_CREDENTIALS_MESSAGE, status: 'needs_auth' },
+    ]);
   });
 });

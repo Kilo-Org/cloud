@@ -1,11 +1,16 @@
 /* eslint-disable max-dependencies, max-lines */
 import { storage } from '#imports';
-import { useAtom } from 'jotai';
+import { useAtom, useStore } from 'jotai';
 import { ChevronDown, ChevronRight, KeyRound, Plus, RefreshCw, Server, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { JSX } from 'react';
 import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
-import { loadRemoteMcpStore, updateRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
+import {
+  loadRemoteMcpServerMetadata,
+  loadRemoteMcpStore,
+  remoteMcpServerMetadataMatchesStore,
+  updateRemoteMcpStore,
+} from '../../src/shared/remote-mcp-storage';
 import { accountScopeGeneration } from '../../src/shared/account-scope';
 import { remoteMcpHydratedAtom, remoteMcpStoreAtom } from './agent-chat-atoms';
 import { ErrorNotice } from './error-notice';
@@ -463,27 +468,36 @@ const ServerRow = ({
 };
 
 export const RemoteMcpSettings = (): JSX.Element => {
+  const atomStore = useStore();
   const [store, setStore] = useAtom(remoteMcpStoreAtom);
-  const [hydrated, setHydrated] = useAtom(remoteMcpHydratedAtom);
+  const [hydratedGeneration, setHydratedGeneration] = useAtom(remoteMcpHydratedAtom);
+  const generation = accountScopeGeneration();
+  const hydrated = hydratedGeneration === generation;
+  const visibleStore = hydrated ? store : { servers: [] };
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingServer, setEditingServer] = useState<RemoteMcpServer | null>(null);
   /* A saved server connects immediately, so its row must show that attempt rather than read as idle. */
   const [connectingIds, setConnectingIds] = useState<readonly string[]>([]);
 
   useEffect(() => {
-    if (hydrated) {
-      return;
-    }
     let cancelled = false;
-    const generation = accountScopeGeneration();
     void (async () => {
       try {
+        if (atomStore.get(remoteMcpHydratedAtom) === generation) {
+          const metadata = await loadRemoteMcpServerMetadata(storage);
+          if (cancelled || accountScopeGeneration() !== generation) {
+            return;
+          }
+          if (remoteMcpServerMetadataMatchesStore(atomStore.get(remoteMcpStoreAtom), metadata)) {
+            return;
+          }
+        }
         const loaded = await loadRemoteMcpStore(storage);
         if (cancelled || accountScopeGeneration() !== generation) {
           return;
         }
         setStore(loaded);
-        setHydrated(true);
+        setHydratedGeneration(generation);
       } catch {
         // A failed hydration leaves the shared store untouched and must not reject.
       }
@@ -491,7 +505,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
     return () => {
       cancelled = true;
     };
-  }, [hydrated, setHydrated, setStore]);
+  }, [atomStore, generation, setHydratedGeneration, setStore]);
 
   const connectServer = async (server: RemoteMcpServer): Promise<void> => {
     setConnectingIds(prev => (prev.includes(server.id) ? prev : [...prev, server.id]));
@@ -571,7 +585,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <h2 className="type-label text-foreground-muted">Remote MCP servers</h2>
-      {store.servers.map(server =>
+      {visibleStore.servers.map(server =>
         editingServer?.id === server.id ? (
           <div className="rounded-xl border border-border bg-surface-raised p-3" key={server.id}>
             <ServerForm existingServer={server} onCancel={handleCancelForm} onSave={handleSave} />

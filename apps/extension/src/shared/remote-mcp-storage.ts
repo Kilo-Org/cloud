@@ -45,7 +45,8 @@ export type RemoteMcpServerDraft = Pick<
     >
   >;
 
-type RemoteMcpServerRecord = Omit<RemoteMcpServer, 'cachedTools'>;
+export type RemoteMcpServerMetadata = Omit<RemoteMcpServer, 'cachedTools'>;
+type RemoteMcpServerRecord = RemoteMcpServerMetadata;
 interface StoredRemoteMcpServerStore {
   servers: RemoteMcpServerRecord[];
 }
@@ -619,6 +620,30 @@ export const loadRemoteMcpStore = (storageArea: RemoteMcpStorageArea): Promise<R
   });
 };
 
+/*
+ * Metadata-only read of the server key. Settings uses it to detect writes made
+ * outside the shared atom (tool auth failures, OAuth refreshes, another
+ * side-panel document) without revalidating the cached tool schemas.
+ */
+export const loadRemoteMcpServerMetadata = (
+  storageArea: RemoteMcpStorageArea
+): Promise<readonly RemoteMcpServerMetadata[]> => {
+  const key = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  return storeUpdateChain.enqueue(async () => {
+    if (accountScopeGeneration() !== generation) {
+      return [];
+    }
+    const raw = await storageArea.getItem(key);
+    if (accountScopeGeneration() !== generation) {
+      return [];
+    }
+    return normalizeOAuthStore(raw).servers.map(
+      ({ cachedTools: _cachedTools, ...record }) => record
+    );
+  });
+};
+
 export const loadRemoteMcpOAuthState = (
   storageArea: RemoteMcpStorageArea,
   serverId: string
@@ -682,6 +707,31 @@ const cachedToolValueEqual = (left: unknown, right: unknown): boolean => {
     }
   }
   return true;
+};
+
+export const remoteMcpServerMetadataMatchesStore = (
+  store: RemoteMcpStore,
+  metadata: readonly RemoteMcpServerMetadata[]
+): boolean => {
+  if (store.servers.length !== metadata.length) {
+    return false;
+  }
+  const serversById = new Map(store.servers.map(server => [server.id, server]));
+  return metadata.every(record => {
+    const server = serversById.get(record.id);
+    return (
+      server !== undefined &&
+      server.allowInSafeMode === record.allowInSafeMode &&
+      server.displayName === record.displayName &&
+      server.enabled === record.enabled &&
+      server.lastConnectedAt === record.lastConnectedAt &&
+      server.lastError === record.lastError &&
+      server.slug === record.slug &&
+      server.status === record.status &&
+      server.url === record.url &&
+      cachedToolValueEqual(server.auth, record.auth)
+    );
+  });
 };
 
 const cachedToolsEqual = (left: RemoteMcpStore, right: RemoteMcpStore): boolean => {

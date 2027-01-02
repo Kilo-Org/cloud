@@ -9,8 +9,10 @@ import {
   REMOTE_MCP_STORAGE_KEY,
   REMOTE_MCP_TOOLS_STORAGE_KEY,
   loadRemoteMcpOAuthState,
+  loadRemoteMcpServerMetadata,
   loadRemoteMcpStore,
   normalizeRemoteMcpStore,
+  remoteMcpServerMetadataMatchesStore,
   remoteMcpStoreMutationVersion,
   updateRemoteMcpOAuthState,
   updateRemoteMcpServerStatus,
@@ -1175,5 +1177,49 @@ describe('serialized store updates', () => {
     } finally {
       setAccountScope(null);
     }
+  });
+
+  it('loads metadata without reading cached tools and compares it to the shared store', async () => {
+    const values = new Map<string, unknown>([
+      [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord] }],
+      [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+    ]);
+    const accesses: string[] = [];
+    const storage: RemoteMcpStorageArea = {
+      getItem: key => {
+        accesses.push(`get:${key}`);
+        return values.get(key);
+      },
+      setItem: (key, value) => {
+        accesses.push(`set:${key}`);
+        values.set(key, value);
+      },
+    };
+
+    const loaded = await loadRemoteMcpStore(storage);
+    accesses.length = 0;
+    const metadata = await loadRemoteMcpServerMetadata(storage);
+
+    expect(accesses).toStrictEqual([`get:${REMOTE_MCP_STORAGE_KEY}`]);
+    expect(metadata).toStrictEqual([savedServerRecord]);
+    expect(remoteMcpServerMetadataMatchesStore(loaded, metadata)).toBe(true);
+    expect(
+      remoteMcpServerMetadataMatchesStore(
+        loaded,
+        metadata.map(server => ({ ...server, status: 'needs_auth' as const }))
+      )
+    ).toBe(false);
+    expect(
+      remoteMcpServerMetadataMatchesStore(loaded, [
+        ...metadata,
+        {
+          ...savedServerRecord,
+          displayName: 'Extra',
+          id: 'server-2',
+          slug: 'extra',
+          url: 'https://extra.example/mcp',
+        },
+      ])
+    ).toBe(false);
   });
 });

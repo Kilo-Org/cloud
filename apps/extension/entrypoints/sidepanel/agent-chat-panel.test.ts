@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import { getDefaultStore } from 'jotai';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { accountScopeGeneration } from '@/src/shared/account-scope';
 import { TARGET_TAB_UNAVAILABLE_ABORT_REASON } from '@/src/shared/agent-llm-turn-runner-core';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
@@ -1368,7 +1369,7 @@ describe('hidden panel idle work', () => {
     render(renderPanelWithVisibility(true));
 
     await waitFor(() => {
-      expect(store.get(remoteMcpHydratedAtom)).toBe(true);
+      expect(store.get(remoteMcpHydratedAtom)).toBe(accountScopeGeneration());
     });
     expect(panelFixture.loadRemoteMcpStore).toHaveBeenCalledOnce();
   });
@@ -1387,7 +1388,7 @@ describe('hidden panel idle work', () => {
       await Promise.resolve();
     });
 
-    expect(store.get(remoteMcpHydratedAtom)).toBe(false);
+    expect(store.get(remoteMcpHydratedAtom)).toBeNull();
   });
 
   it('retries draft hydration on show when hidden before it completes', async () => {

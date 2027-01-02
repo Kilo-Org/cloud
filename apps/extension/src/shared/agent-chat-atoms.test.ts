@@ -131,9 +131,9 @@ describe('per-conversation atom eviction', () => {
         },
       ],
     });
-    store.set(remoteMcpHydratedAtom, true);
+    store.set(remoteMcpHydratedAtom, 1);
     clearPerConversationAtoms();
     expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
-    expect(store.get(remoteMcpHydratedAtom)).toBe(false);
+    expect(store.get(remoteMcpHydratedAtom)).toBeNull();
   });
 });

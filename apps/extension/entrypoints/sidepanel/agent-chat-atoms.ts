@@ -14,12 +14,12 @@ export { conversationStoreAtom };
 export const remoteMcpStoreAtom = atom<RemoteMcpStore>({ servers: [] });
 
 /*
- * Whether remoteMcpStoreAtom has been hydrated from storage for the current
- * account scope generation. Hydration is only marked after a load commits to
- * the shared store, and is reset with the store on sign-out/account switch so
- * the next account hydrates its own servers.
+ * The account-scope generation remoteMcpStoreAtom was hydrated for, or null when
+ * it has not been hydrated. Consumers skip loading only while this matches the
+ * current generation, so an account switch hydrates its own servers even when
+ * it bypasses clearPerConversationAtoms.
  */
-export const remoteMcpHydratedAtom = atom(false);
+export const remoteMcpHydratedAtom = atom<number | null>(null);
 
 /*
  * Per-conversation draft text, mirrored to storage (`local:kiloAgentDrafts`) on every edit so a
@@ -120,7 +120,7 @@ export const clearPerConversationAtoms = (): void => {
   // The shared remote MCP servers carry the previous account's credentials.
   // The next account must start from an empty store and hydrate its own.
   store.set(remoteMcpStoreAtom, { servers: [] });
-  store.set(remoteMcpHydratedAtom, false);
+  store.set(remoteMcpHydratedAtom, null);
   /*
    * Drop the active conversation store so a different account cannot read the
    * previous account's active conversation id or mode.

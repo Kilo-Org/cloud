@@ -1,5 +1,6 @@
 /* eslint-disable import/max-dependencies, max-lines -- one transport adapter per MCP concern; the connect/retry flow reads better in one file */
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
+import { getDefaultStore } from 'jotai';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import {
   StreamableHTTPClientTransport,
@@ -30,6 +31,7 @@ import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '../../src/shared/remote-mcp-tools';
 import { RemoteMcpOAuthRedirectError } from '../../src/shared/remote-mcp-oauth';
 import { assertAllowedRemoteMcpRequestUrl } from '../../src/shared/remote-mcp-url';
+import { remoteMcpStoreAtom } from './agent-chat-atoms';
 import type { RemoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
 import {
   AUTH_INCOMPLETE_MESSAGE,
@@ -1183,10 +1185,29 @@ const persistNeedsAuth = async (
     return;
   }
 
-  await updateRemoteMcpServerStatus(storageArea, serverId, {
+  const generation = accountScopeGeneration();
+  const outcome = await updateRemoteMcpServerStatus(storageArea, serverId, {
     lastError: message,
     status: 'needs_auth',
   });
+  if (outcome.status !== 'applied' || accountScopeGeneration() !== generation) {
+    return;
+  }
+  const store = getDefaultStore();
+  const current = store.get(remoteMcpStoreAtom);
+  const target = current.servers.find(server => server.id === serverId);
+  if (target === undefined || (target.status === 'needs_auth' && target.lastError === message)) {
+    return;
+  }
+  const servers: RemoteMcpServer[] = [];
+  for (const server of current.servers) {
+    if (server.id === serverId) {
+      servers.push({ ...server, lastError: message, status: 'needs_auth' });
+    } else {
+      servers.push(server);
+    }
+  }
+  store.set(remoteMcpStoreAtom, { servers });
 };
 
 const isAuthFailure = (error: unknown): boolean =>

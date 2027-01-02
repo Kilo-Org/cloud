@@ -113,14 +113,19 @@ export const WorkflowSettings = (): JSX.Element => {
 
   useEffect(() => {
     if (pendingView.kind !== 'list') {
-      return undefined;
+      return;
     }
     let cancelled = false;
-    void deriveWorkflowSettingsView({ isLoaded, loadError, workflows }).then(view => {
-      if (!cancelled) {
-        setResolvedView({ view, workflows });
+    void (async () => {
+      try {
+        const view = await deriveWorkflowSettingsView({ isLoaded, loadError, workflows });
+        if (!cancelled) {
+          setResolvedView({ view, workflows });
+        }
+      } catch {
+        // Keep the conservative unapproved view when hashing fails.
       }
-    });
+    })();
     return () => {
       cancelled = true;
     };

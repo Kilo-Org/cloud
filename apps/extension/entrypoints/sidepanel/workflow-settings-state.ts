@@ -53,11 +53,11 @@ export const toWorkflowSettingsListItem = (
   scope: formatWorkflowScope(workflow),
 });
 
-type WorkflowSettingsViewInput = {
+interface WorkflowSettingsViewInput {
   isLoaded: boolean;
   loadError: boolean;
   workflows: readonly AgentWorkflow[];
-};
+}
 
 const deriveWorkflowSettingsViewWith = (
   { isLoaded, loadError, workflows }: WorkflowSettingsViewInput,

@@ -84,6 +84,10 @@
       "specifier": "../../tools/oxlint/mobile-optimistic-rollback/index.ts"
     },
     {
+      "name": "mobile-toast-a11y",
+      "specifier": "../../tools/oxlint/mobile-toast-a11y/index.ts"
+    },
+    {
       "name": "no-json-stringify-equality",
       "specifier": "../../tools/oxlint/no-json-stringify-equality/index.ts"
     }
@@ -439,6 +443,7 @@
     "mobile-mutation-error-toast/require-refusal-copy": "error",
     "mobile-mutation-invalidation/no-awaited-invalidation": "error",
     "mobile-optimistic-rollback/require-generation-guard": "error",
+    "mobile-toast-a11y/require-announcing-toast": "error",
     "no-json-stringify-equality/no-json-stringify-equality": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
@@ -604,6 +609,7 @@
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",
         "mobile-trpc-error-envelope/require-envelope-helper": "off",
+        "mobile-toast-a11y/require-announcing-toast": "off",
         "no-json-stringify-equality/no-json-stringify-equality": "off",
         "sheet-safe-area/require-bottom-inset": "off",
         "zod-utils/no-inline-zod-schema": "off"
@@ -797,6 +803,99 @@
       "files": ["src/lib/trpc-error.ts"],
       "rules": {
         "mobile-trpc-error-envelope/require-envelope-helper": "off"
+      }
+    },
+    {
+      // The announcing-toast adapter is the single home for consequential
+      // sonner-native toast methods; it is the one module allowed to call them
+      // directly so it can add the screen-reader announcement.
+      "files": ["src/lib/a11y/announcing-toast.ts"],
+      "rules": {
+        "mobile-toast-a11y/require-announcing-toast": "off"
+      }
+    },
+    {
+      // Existing mobile screens and modules call consequential sonner-native
+      // toast methods directly instead of announcingToast; they are
+      // grandfathered here so new calls route through announcingToast and
+      // screen readers hear the outcome.
+      "files": [
+        "src/components/account-settings-screen.tsx",
+        "src/components/account/blocked-people-screen.tsx",
+        "src/components/account/byok-kilo-credits-fallback-card.tsx",
+        "src/components/account/profile-edit-screen.tsx",
+        "src/components/agent-briefing/briefing-notification-toggle.tsx",
+        "src/components/agent-briefing/briefing-sync-mount.tsx",
+        "src/components/agents/advanced-config-panel.tsx",
+        "src/components/agents/chat-link-actions.ts",
+        "src/components/agents/environment-build-detail.tsx",
+        "src/components/agents/markdown-image-confirm.ts",
+        "src/components/agents/markdown-link-confirm.ts",
+        "src/components/agents/new-session-prompt.tsx",
+        "src/components/agents/session-detail-content.tsx",
+        "src/components/agents/session-preview-row.tsx",
+        "src/components/agents/session-row-actions.ts",
+        "src/components/agents/session-sandbox-section.tsx",
+        "src/components/agents/use-interaction-handlers.ts",
+        "src/components/agents/use-new-session-creator.ts",
+        "src/components/agents/use-new-session-discard-guard.ts",
+        "src/components/chat/mcp-settings-sheet.tsx",
+        "src/components/code-reviewer/action-required-banner.tsx",
+        "src/components/consent/voice-transcription-control.tsx",
+        "src/components/credits/credit-history-screen.tsx",
+        "src/components/credits/credit-purchase-screen.tsx",
+        "src/components/device-sessions-screen.tsx",
+        "src/components/invoice-list-row.tsx",
+        "src/components/kilo-pass/kilo-pass-management.tsx",
+        "src/components/language-picker-sheet.tsx",
+        "src/components/login/idle-auth.tsx",
+        "src/components/moderation/report-receipt-screen.tsx",
+        "src/components/notification-history-screen.tsx",
+        "src/components/notifications-screen.tsx",
+        "src/components/pr-review/pr-review-overview.tsx",
+        "src/components/profiles/new-profile-screen.tsx",
+        "src/components/profiles/profile-agents-screen.tsx",
+        "src/components/profiles/profile-config-import-sheet.tsx",
+        "src/components/profiles/profile-instructions-screen.tsx",
+        "src/components/profiles/profile-kilo-commands-screen.tsx",
+        "src/components/profiles/profile-mcp-screen.tsx",
+        "src/components/profiles/profile-overview-screen.tsx",
+        "src/components/profiles/profile-repo-pins-section.tsx",
+        "src/components/profiles/profile-skills-screen.tsx",
+        "src/components/profiles/profile-variables-screen.tsx",
+        "src/components/profiles/repo-bindings-rows.tsx",
+        "src/components/profiles/repo-bindings-screen.tsx",
+        "src/components/security-agent/dashboard-screen.tsx",
+        "src/components/security-agent/finding-list-screen.tsx",
+        "src/components/share/share-gate-sheet.tsx",
+        "src/components/ssh/files/files-content.tsx",
+        "src/components/ssh/known-hosts-screen.tsx",
+        "src/components/ssh/public-key-block.tsx",
+        "src/components/ssh/ssh-config-import-screen.tsx",
+        "src/components/todos/save-draft-as-todo-sheet.tsx",
+        "src/components/todos/session-todo-link.tsx",
+        "src/components/todos/use-start-todo.ts",
+        "src/components/usage/usage-breakdown-screen.tsx",
+        "src/glanceable-ios/interaction.ts",
+        "src/lib/auth/resolve-admission.ts",
+        "src/lib/auth/use-native-auth.ts",
+        "src/lib/chat/use-chat-flag.ts",
+        "src/lib/cloud-environments/use-environments-list.ts",
+        "src/lib/hooks/use-agent-profile-instruction-mutations.ts",
+        "src/lib/hooks/use-org-settings-queries.ts",
+        "src/lib/native-remote/use-native-inventory.ts",
+        "src/lib/native-remote/use-native-session.ts",
+        "src/lib/pr-review/use-check-github-connection.ts",
+        "src/lib/pr-review/use-check-provider-connection.ts",
+        "src/lib/ssh/files/use-file-actions.ts",
+        "src/lib/ssh/use-backup-import.ts",
+        "src/lib/ssh/use-forwards.ts",
+        "src/lib/ssh/use-key-bar-layout.ts",
+        "src/lib/ssh/use-ssh.ts",
+        "src/lib/voice-input/use-voice-input-actions.ts"
+      ],
+      "rules": {
+        "mobile-toast-a11y/require-announcing-toast": "off"
       }
     },
     {

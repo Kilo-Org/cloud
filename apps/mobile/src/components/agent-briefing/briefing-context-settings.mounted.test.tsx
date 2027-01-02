@@ -601,8 +601,8 @@ it('routes a failed save through the announcing error toast', () => {
   act(() => {
     onError(new Error('save failed'), {}, undefined);
   });
-  expect(paid.announceError).toHaveBeenCalledWith('Could not save setting.');
-  expect(toast.error).not.toHaveBeenCalled();
+  expect(paid.announceForAccessibility).toHaveBeenCalledWith('Could not save setting.');
+  expect(toast.error).toHaveBeenCalledWith('Could not save setting.', undefined);
   act(() => {
     mounted.unmount();
   });

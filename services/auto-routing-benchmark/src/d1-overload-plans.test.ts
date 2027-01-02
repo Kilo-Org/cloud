@@ -1120,6 +1120,29 @@ describe('benchmark profile current-engine query plans', () => {
     expect(detail).not.toMatch(/\bSCAN benchmark_profiles\b/);
   });
 
+  it('queue-drain pending listing keeps the index seek with a keyset cursor', async () => {
+    const captured: string[] = [];
+    await listPendingCurrentProfiles(capturingD1(captured), current, 'user', {
+      limit: 100,
+      after: {
+        requested_at: '2026-01-01T00:00:00.000Z',
+        model: 'vendor/model',
+        variant: '',
+      },
+    });
+    const sql = captured.find(statement => /from\s+"benchmark_profiles"/i.test(statement));
+    expect(sql).toBeDefined();
+    expect(sql).toMatch(/limit \?/i);
+    const detail = plan(sql as string);
+    expect(detail).toContain(
+      'SEARCH benchmark_profiles USING INDEX IX_benchmark_profiles_current_status ' +
+        '(router=? AND engine_identity=? AND repetitions=? AND status=?'
+    );
+    expect(detail).toContain('(requested_at,model,variant)>(?,?,?)');
+    expect(detail).not.toContain('TEMP B-TREE');
+    expect(detail).not.toMatch(/\bSCAN benchmark_profiles\b/);
+  });
+
   it('status counts seek the current-status index and group without sorting', async () => {
     const captured: string[] = [];
     await countCurrentProfilesByStatus(capturingD1(captured), current, 'user', null);

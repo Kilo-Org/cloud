@@ -4104,6 +4104,16 @@ export async function listLaneFailures(
   return rows.results;
 }
 
+/** Default page size for the queue-drain pending profile and remeasure listings. */
+export const DEFAULT_QUEUE_DRAIN_PAGE_SIZE = 100;
+
+/** Keyset position in the queue-drain listing order: `(requested_at, model, variant)`. */
+export type PendingQueueCursor = {
+  requested_at: string;
+  model: string;
+  variant: string;
+};
+
 /**
  * Pending current-engine registry rows for one queue, oldest request first.
  * Used by the per-queue drain to claim the next batch. A row wanted by both
@@ -4114,6 +4124,10 @@ export async function listLaneFailures(
  * that predates it is legacy measurement the deploy must not schedule again. It stays
  * `pending` (measured rows and routing artifacts untouched) until an explicit requeue or
  * a new membership commit re-stamps `requested_at`.
+ *
+ * Results are bounded to `options.limit` (default {@link DEFAULT_QUEUE_DRAIN_PAGE_SIZE})
+ * so a drain reads O(page) D1 rows instead of the whole backlog. Callers page with
+ * `options.after` using the last row of the previous page.
  */
 export async function listPendingCurrentProfiles(
   db: D1Database,
@@ -4123,7 +4137,8 @@ export async function listPendingCurrentProfiles(
     repetitions: number;
     requestedAfter?: string;
   },
-  queue: BenchmarkRunPurpose
+  queue: BenchmarkRunPurpose,
+  options?: { limit?: number; after?: PendingQueueCursor }
 ): Promise<Array<{ model: string; variant: string; requested_at: string }>> {
   return drizzle(db)
     .select({
@@ -4141,6 +4156,9 @@ export async function listPendingCurrentProfiles(
         current.requestedAfter
           ? gte(benchmarkProfiles.requested_at, current.requestedAfter)
           : undefined,
+        options?.after
+          ? sql`(${benchmarkProfiles.requested_at}, ${benchmarkProfiles.model}, ${benchmarkProfiles.variant}) > (${options.after.requested_at}, ${options.after.model}, ${options.after.variant})`
+          : undefined,
         queue === 'platform'
           ? eq(benchmarkProfiles.platform_requested, true)
           : eq(benchmarkProfiles.user_requested, true)
@@ -4150,10 +4168,14 @@ export async function listPendingCurrentProfiles(
       asc(benchmarkProfiles.requested_at),
       asc(benchmarkProfiles.model),
       asc(benchmarkProfiles.variant)
-    );
+    )
+    .limit(options?.limit ?? DEFAULT_QUEUE_DRAIN_PAGE_SIZE);
 }
 
-/** Queued, unclaimed re-measures of ready current-engine rows wanted by one queue. */
+/**
+ * Queued, unclaimed re-measures of ready current-engine rows wanted by one queue.
+ * Bounded and keyset-pageable like {@link listPendingCurrentProfiles}.
+ */
 export async function listQueuedRemeasures(
   db: D1Database,
   current: {
@@ -4162,7 +4184,8 @@ export async function listQueuedRemeasures(
     repetitions: number;
     requestedAfter?: string;
   },
-  queue: BenchmarkRunPurpose
+  queue: BenchmarkRunPurpose,
+  options?: { limit?: number; after?: PendingQueueCursor }
 ): Promise<Array<{ model: string; variant: string; requested_at: string }>> {
   return drizzle(db)
     .select({
@@ -4190,6 +4213,9 @@ export async function listQueuedRemeasures(
         current.requestedAfter
           ? gte(profileRemeasures.requested_at, current.requestedAfter)
           : undefined,
+        options?.after
+          ? sql`(${profileRemeasures.requested_at}, ${profileRemeasures.model}, ${profileRemeasures.variant}) > (${options.after.requested_at}, ${options.after.model}, ${options.after.variant})`
+          : undefined,
         sql.raw(readyProfileSql('benchmark_profiles')),
         queue === 'platform'
           ? sql.raw(`(${activePlatformRequestedProfileSql('benchmark_profiles')})`)
@@ -4200,7 +4226,8 @@ export async function listQueuedRemeasures(
       asc(profileRemeasures.requested_at),
       asc(profileRemeasures.model),
       asc(profileRemeasures.variant)
-    );
+    )
+    .limit(options?.limit ?? DEFAULT_QUEUE_DRAIN_PAGE_SIZE);
 }
 
 /**

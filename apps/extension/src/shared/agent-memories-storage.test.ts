@@ -409,7 +409,6 @@ describe('agent memories storage', () => {
       });
       searchAgentMemories(await loadAgentMemories(storage), 'unchanged');
       // Query tokenization plus only the newly added memory.
-      // eslint-disable-next-line vitest/prefer-called-times -- Exact tokenization count is the assertion.
       expect(toLowerCase).toHaveBeenCalledTimes(2);
 
       toLowerCase.mockClear();
@@ -424,7 +423,6 @@ describe('agent memories storage', () => {
       await saveAgentMemories(storage, [updatedKeep, added]);
       searchAgentMemories(await loadAgentMemories(storage), 'updated');
       // Query tokenization plus only the edited memory.
-      // eslint-disable-next-line vitest/prefer-called-times -- Exact tokenization count is the assertion.
       expect(toLowerCase).toHaveBeenCalledTimes(2);
     } finally {
       toLowerCase.mockRestore();
@@ -475,13 +473,11 @@ describe('agent memories storage', () => {
       ]);
       searchAgentMemories(await loadAgentMemories(storage), 'target');
       // Query tokenization plus the four edited memories; untouched stays cached.
-      // eslint-disable-next-line vitest/prefer-called-times -- Exact tokenization count is the assertion.
       expect(toLowerCase).toHaveBeenCalledTimes(5);
 
       toLowerCase.mockClear();
       searchAgentMemories([doomed], 'target');
       // Query tokenization plus the deleted memory, proving its tokens were invalidated.
-      // eslint-disable-next-line vitest/prefer-called-times -- Exact tokenization count is the assertion.
       expect(toLowerCase).toHaveBeenCalledTimes(2);
     } finally {
       toLowerCase.mockRestore();
@@ -507,7 +503,6 @@ describe('agent memories storage', () => {
       invalidateAgentMemoriesCache(storage);
       searchAgentMemories([memory], 'explicit');
       // Query tokenization plus the freshly invalidated memory.
-      // eslint-disable-next-line vitest/prefer-called-times -- Exact tokenization count is the assertion.
       expect(toLowerCase).toHaveBeenCalledTimes(2);
     } finally {
       toLowerCase.mockRestore();

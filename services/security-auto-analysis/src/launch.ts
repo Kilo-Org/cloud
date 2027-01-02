@@ -57,7 +57,7 @@ import {
   resolveGatewayModelWithCatalog,
   type GatewayCatalog,
 } from './gateway-model.js';
-import { readAnalysisCreditAdmission } from './credit-admission.js';
+import { readAnalysisCreditAdmission, type AnalysisCreditAdmission } from './credit-admission.js';
 import { securityBindingTarget } from './callback-credential.js';
 import {
   CloudAgentPrepareAuthError,
@@ -121,6 +121,11 @@ Provide a markdown analysis with:
 - Brief summary`;
 }
 
+export type PrefetchedCreditAdmission = {
+  controlToken: string;
+  admission: AnalysisCreditAdmission;
+};
+
 type StartSecurityAnalysisParams = {
   db: WorkerDb;
   env: Env;
@@ -156,6 +161,12 @@ type StartSecurityAnalysisParams = {
   onAnalysisTransition?: (transition: AnalysisStartTransition) => void;
   /** Validated inbound W3C trace context forwarded on internal downstream calls. */
   trace?: TraceContext;
+  /**
+   * Read-only credit admission and control token started before repository
+   * resolution. Reused after the lease succeeds; falls back on its own when
+   * absent or failed.
+   */
+  prefetchedCreditAdmission?: Promise<PrefetchedCreditAdmission | undefined>;
 };
 
 export async function buildSecurityAnalysisCallbackTarget(
@@ -213,6 +224,9 @@ export async function startSecurityAnalysis(
   params: StartSecurityAnalysisParams
 ): Promise<StartSecurityAnalysisResult> {
   const correlationId = randomUUID();
+  // Attach the rejection handler before any early return can skip awaiting it,
+  // so a rejecting prefetch never becomes an unhandled rejection.
+  const prefetchedCreditAdmission = params.prefetchedCreditAdmission?.catch(() => undefined);
 
   const preloadedFinding = params.finding?.id === params.findingId ? params.finding : undefined;
   const finding = preloadedFinding ?? (await getSecurityFindingById(params.db, params.findingId));
@@ -290,21 +304,28 @@ export async function startSecurityAnalysis(
       );
       return triageTokenPromise;
     };
+    const prefetched = prefetchedCreditAdmission ? await prefetchedCreditAdmission : undefined;
     // The control token is minted first because the credit admission read and
-    // any cleanup interrupt authenticate with it.
-    controlToken = await generateControlToken(
-      params.actorUser,
-      params.nextAuthSecret,
-      environment,
-      finding.owned_by_organization_id ?? undefined
-    );
-
-    const admission = await readAnalysisCreditAdmission({
-      env: params.env,
-      authToken: controlToken,
-      organizationId: finding.owned_by_organization_id ?? undefined,
-      trace: params.trace,
-    });
+    // any cleanup interrupt authenticate with it. A prefetched pair already
+    // carries both, so the fallback mints and reads only when it is absent.
+    let admission: AnalysisCreditAdmission;
+    if (prefetched) {
+      controlToken = prefetched.controlToken;
+      admission = prefetched.admission;
+    } else {
+      controlToken = await generateControlToken(
+        params.actorUser,
+        params.nextAuthSecret,
+        environment,
+        finding.owned_by_organization_id ?? undefined
+      );
+      admission = await readAnalysisCreditAdmission({
+        env: params.env,
+        authToken: controlToken,
+        organizationId: finding.owned_by_organization_id ?? undefined,
+        trace: params.trace,
+      });
+    }
     if (admission.outcome === 'insufficient_credits') {
       // The denial is raised before any paid work runs; the caller settles the
       // credit-gated outcome.

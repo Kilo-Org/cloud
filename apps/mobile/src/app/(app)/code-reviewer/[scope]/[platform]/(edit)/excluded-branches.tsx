@@ -1,3 +1,4 @@
+import { MAX_EXCLUDED_BASE_BRANCHES } from '@kilocode/app-shared/code-review';
 import { type Href } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -12,7 +13,6 @@ import { InvalidRouteState } from '@/components/invalid-route-state';
 import { QueryError } from '@/components/query-error';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { type ReviewerPlatform } from '@/lib/code-reviewer-config';
-import { MAX_EXCLUDED_BASE_BRANCHES } from '@/lib/code-reviewer-excluded-branches';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import {
   useReviewConfig,
